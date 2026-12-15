@@ -41,7 +41,7 @@ export function useEditorFileSession({
   onDirty(dirty: boolean): void;
   /** `null` releases `released`: only the handle this pane registered. */
   onSaveHandle?(handle: EditorFileHandle | null, released?: EditorFileHandle): void;
-  syncLspRef: RefObject<(kind?: 'change' | 'save') => Promise<boolean>>;
+  syncLspRef: RefObject<(kind?: 'change' | 'save', savedContent?: string) => Promise<boolean>>;
 }) {
   const api = window.mixdogDesktop;
   const readModel = useCallback(
@@ -255,7 +255,7 @@ export function useEditorFileSession({
           backupTimer.current = null;
         }
         await settleBackup(changedAfterSave ? currentContent : null, generation).catch(() => undefined);
-        void syncLspRef.current('save');
+        void syncLspRef.current('save', content);
         // An edit held during the write is still not in the file.
         if (richHeldRef.current) {
           markDirty(true);

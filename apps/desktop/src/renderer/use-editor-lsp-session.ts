@@ -18,8 +18,12 @@ import {
   lspReadyLanguages,
   type EditorGraphContext,
 } from './editor-monaco-providers';
+import { localCoreLink, subscribeLocalCoreLink } from './local-core-link';
+import { currentRemoteConnectionState, subscribeRemoteConnectionState } from './remote-connection-state';
 
 type EditorInstance = import('monaco-editor').editor.IStandaloneCodeEditor;
+
+const REMOTE_RECONNECTED_EVENT = 'mixdog:remote-reconnected';
 
 let nextLspAttachmentSeq = 0;
 
@@ -61,6 +65,8 @@ export function useEditorLspSession({
   );
   const [modelUri, setModelUri] = useState('');
   const [, setFeatureRevision] = useState(0);
+  const mountedRef = useRef(true);
+  const linkInterrupted = useRef(false);
   const lspReady = useRef(false);
   const lspCapabilities = useRef<DesktopLspCapabilities | null>(null);
   const lspCapabilitiesKey = useRef('');
@@ -93,6 +99,10 @@ export function useEditorLspSession({
     (state: DesktopLspServerState, languageId: string) => {
       acceptEditorLspState(projectPath, relPath, languageId, state);
       lspReady.current = state.available;
+      if (!state.available) {
+        lspLastVersion.current = -1;
+        if (state.status === 'stopped') lspReopenAt.current = 0;
+      }
       lspCapabilities.current = state.capabilities ?? null;
       graphContextRef.current.lspCapabilities = state.capabilities ?? undefined;
       callHierarchyContextKey.current?.set(Boolean(state.available && state.capabilities?.callHierarchy));
@@ -112,6 +122,16 @@ export function useEditorLspSession({
     [callHierarchyContextKey, graphContextRef, projectPath, relPath]
   );
 
+  const ownsDocument = useCallback(
+    (model: import('monaco-editor').editor.ITextModel, epoch: number) =>
+      mountedRef.current &&
+      !linkInterrupted.current &&
+      lspAttached.current &&
+      epoch === lspAttachmentEpoch.current &&
+      !model.isDisposed?.(),
+    []
+  );
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: `api` is the bridge object; its methods are read at call time.
   const openAttachedDocument = useCallback(
     (
@@ -120,85 +140,114 @@ export function useEditorLspSession({
       epoch: number,
       attachmentId: string
     ): Promise<DesktopLspServerState | null> => {
-      if (!api?.lspDocument) return Promise.resolve(null);
-      const opening = api.lspDocument({
+      const lspDocument = api?.lspDocument;
+      if (!lspDocument || !ownsDocument(model, epoch)) return Promise.resolve(null);
+      const version = model.getVersionId();
+      const opening = lspDocument({
         kind: 'open',
         projectPath,
         relPath,
         languageId,
-        version: model.getVersionId(),
+        version,
         content: model.getValue(),
         attachmentId,
       });
       lspOpenPromise.current = opening;
       return opening.then((state) => {
-        if (epoch !== lspAttachmentEpoch.current || !lspAttached.current) return null;
-        acceptLspState(state, languageId);
+        if (!ownsDocument(model, epoch)) return null;
         if (state.available) {
           lspEverOpened.current = true;
-          lspLastVersion.current = model.getVersionId();
+          lspLastVersion.current = version;
+          lspReopenAt.current = 0;
         }
+        acceptLspState(state, languageId);
         return state;
       });
     },
-    [acceptLspState, api, projectPath, relPath]
+    [acceptLspState, api, ownsDocument, projectPath, relPath]
   );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `api` is the bridge object; its methods are read at call time.
   const syncLsp = useCallback(
-    async (kind: 'change' | 'save' = 'change'): Promise<boolean> => {
+    async (kind: 'change' | 'save' = 'change', savedContent?: string): Promise<boolean> => {
       const model = readModel();
-      if (!model || !api?.lspDocument) return false;
+      const lspDocument = api?.lspDocument;
+      const epoch = lspAttachmentEpoch.current;
+      if (!model || !lspDocument || !ownsDocument(model, epoch)) return false;
+      const saved = kind === 'save' ? { version: model.getVersionId(), content: savedContent ?? model.getValue() } : null;
+      if (lspClosePromise.current) await lspClosePromise.current;
       if (lspOpenPromise.current) await lspOpenPromise.current.catch(() => undefined);
-      if (!lspReady.current) {
-        if (!lspAttached.current || Date.now() < lspReopenAt.current) return false;
-        lspReopenAt.current = Date.now() + 5_000;
-        const epoch = lspAttachmentEpoch.current;
-        if (!lspAttachmentId.current) lspAttachmentId.current = createLspAttachmentId();
-        try {
-          const state = await openAttachedDocument(model, model.getLanguageId(), epoch, lspAttachmentId.current);
-          return Boolean(state?.available);
-        } catch {
-          return false;
-        }
-      }
-      const version = model.getVersionId();
-      if (kind === 'change' && version === lspLastVersion.current) return true;
+      if (!ownsDocument(model, epoch)) return false;
+      const priorOpen = lspOpenPromise.current;
       const attachmentId = lspAttachmentId.current;
-      const state = await api.lspDocument({
-        kind,
-        projectPath,
-        relPath,
-        languageId: model.getLanguageId(),
-        version,
-        content: model.getValue(),
-        ...(attachmentId ? { attachmentId } : {}),
-      });
-      acceptLspState(state, model.getLanguageId());
-      if (state.available) {
-        lspEverOpened.current = true;
-        lspLastVersion.current = version;
+      const languageId = model.getLanguageId();
+      const send = async (): Promise<DesktopLspServerState | null> => {
+        const opening = lspOpenPromise.current;
+        const version = saved?.version ?? model.getVersionId();
+        const state = await lspDocument({
+          kind,
+          projectPath,
+          relPath,
+          languageId,
+          version,
+          content: saved?.content ?? model.getValue(),
+          ...(attachmentId ? { attachmentId } : {}),
+        });
+        if (!ownsDocument(model, epoch)) return null;
+        if (opening !== lspOpenPromise.current) return state;
+        // didSave reports disk contents; only didOpen and didChange replace the server's buffer.
+        if (state.available && !saved) lspLastVersion.current = version;
+        acceptLspState(state, languageId);
+        return state;
+      };
+
+      // A feed can announce a ready server before this editor has opened its buffer.
+      if (lspReady.current && lspLastVersion.current !== -1) {
+        if (kind === 'change' && model.getVersionId() === lspLastVersion.current) return true;
+        const state = await send();
+        if (!state || !ownsDocument(model, epoch)) return false;
+        if (state.available || state.status !== 'stopped') return state.available;
+      } else {
+        if (Date.now() < lspReopenAt.current) return false;
+        lspReopenAt.current = Date.now() + 5_000;
       }
-      return state.available;
+
+      const opening = lspOpenPromise.current;
+      const recovery =
+        opening && opening !== priorOpen ? opening : openAttachedDocument(model, languageId, epoch, attachmentId);
+      const opened = await recovery.catch(() => null);
+      if (!opened?.available || !ownsDocument(model, epoch)) return false;
+      if (kind === 'change' && model.getVersionId() === lspLastVersion.current) return true;
+      return Boolean((await send())?.available);
     },
-    [acceptLspState, api, readModel, projectPath, relPath]
+    [acceptLspState, api, openAttachedDocument, ownsDocument, projectPath, readModel, relPath]
   );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `api` is the bridge object; its methods are read at call time.
   const requestLsp = useCallback(
     async (method: DesktopLspRequestMethod, params: Record<string, unknown> = {}): Promise<unknown> => {
       const model = readModel();
-      if (!model || !api?.lspRequest || !(await syncLsp('change'))) return undefined;
-      const response = await api.lspRequest({
+      const lspRequest = api?.lspRequest;
+      if (!model || !lspRequest || !(await syncLsp('change'))) return undefined;
+      const epoch = lspAttachmentEpoch.current;
+      if (!ownsDocument(model, epoch) || lspLastVersion.current === -1) return undefined;
+      const response = await lspRequest({
         projectPath,
         relPath,
         languageId: model.getLanguageId(),
         method,
         params,
       });
+      if (!ownsDocument(model, epoch)) return undefined;
+      if (!response.available && response.status === 'stopped') {
+        lspReady.current = false;
+        lspLastVersion.current = -1;
+        lspReopenAt.current = 0;
+        return undefined;
+      }
       return response.available && response.status !== 'error' ? response.result : undefined;
     },
-    [api, readModel, projectPath, relPath, syncLsp]
+    [api, ownsDocument, readModel, projectPath, relPath, syncLsp]
   );
 
   const applyWorkspaceEdit = useCallback(
@@ -216,8 +265,9 @@ export function useEditorLspSession({
 
   const updateOutline = useCallback(async (): Promise<void> => {
     const model = readModel();
-    if (!model) return;
+    if (!model || model.isDisposed?.() || !mountedRef.current) return;
     const raw = await requestLsp('textDocument/documentSymbol');
+    if (!mountedRef.current || model.isDisposed?.()) return;
     const converted = lspDocumentSymbols(model, raw, graphContextRef.current);
     if (converted.outline.length) {
       publishOutline(model.uri.toString(), converted.outline);
@@ -229,11 +279,55 @@ export function useEditorLspSession({
     }
     try {
       const rows = parseCodeGraphSymbols(await codeGraph('outline', relPath));
+      if (!mountedRef.current || model.isDisposed?.()) return;
       publishOutline(model.uri.toString(), codeGraphOutlineItems(model, graphContextRef.current, rows));
     } catch {
+      if (!mountedRef.current || model.isDisposed?.()) return;
       publishOutline(model.uri.toString(), []);
     }
   }, [codeGraph, readModel, graphContextRef, publishOutline, relPath, requestLsp]);
+
+  const invalidateAttachedDocument = useCallback(() => {
+    lspAttachmentEpoch.current += 1;
+    lspOpenPromise.current = null;
+    lspEverOpened.current = false;
+    lspReady.current = false;
+    lspLastVersion.current = -1;
+    lspReopenAt.current = 0;
+  }, []);
+
+  const attachOpenDocument = useCallback(
+    (model: import('monaco-editor').editor.ITextModel, reuseAttachmentId = false) => {
+      const languageId = model.getLanguageId();
+      invalidateAttachedDocument();
+      const epoch = lspAttachmentEpoch.current;
+      const attachmentId = (reuseAttachmentId && lspAttachmentId.current) || createLspAttachmentId();
+      lspAttachmentId.current = attachmentId;
+      lspLanguageId.current = languageId;
+      const priorClose = lspClosePromise.current;
+      const runOpen = () => openAttachedDocument(model, languageId, epoch, attachmentId);
+      const opened = priorClose ? priorClose.then(runOpen) : runOpen();
+      void opened
+        .then((state) => {
+          if (state && ownsDocument(model, epoch)) void updateOutline();
+        })
+        .catch(() => {
+          if (epoch === lspAttachmentEpoch.current) lspReady.current = false;
+        });
+    },
+    [invalidateAttachedDocument, openAttachedDocument, ownsDocument, updateOutline]
+  );
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `api` is the bridge object; its methods are read at call time.
+  const resyncAfterReconnect = useCallback(() => {
+    if (!lspAttached.current || !activeRef.current || !api?.lspDocument) return;
+    const model = readModel();
+    if (!model || model.isDisposed?.()) return;
+    attachOpenDocument(model, true);
+  }, [api, attachOpenDocument, readModel]);
+
+  const resyncRef = useRef(resyncAfterReconnect);
+  resyncRef.current = resyncAfterReconnect;
 
   /** Detaches the open document and tells the server to close it once any
    *  in-flight open has settled. */
@@ -241,17 +335,13 @@ export function useEditorLspSession({
   const closeAttachedDocument = useCallback(
     (model: import('monaco-editor').editor.ITextModel) => {
       lspAttached.current = false;
-      lspAttachmentEpoch.current += 1;
       const pendingOpen = lspOpenPromise.current;
       const wasOpened = lspEverOpened.current;
       const attachmentId = lspAttachmentId.current;
       const languageId = lspLanguageId.current || model.getLanguageId();
       const version = model.getVersionId();
-      lspOpenPromise.current = null;
       lspAttachmentId.current = '';
-      lspEverOpened.current = false;
-      lspReady.current = false;
-      lspLastVersion.current = -1;
+      invalidateAttachedDocument();
       const closeWork = Promise.resolve(pendingOpen)
         .then(
           (state) => wasOpened || Boolean(state?.available),
@@ -274,7 +364,7 @@ export function useEditorLspSession({
         if (lspClosePromise.current === closeWork) lspClosePromise.current = null;
       });
     },
-    [api, projectPath, relPath]
+    [api, invalidateAttachedDocument, projectPath, relPath]
   );
 
   /** Runs `run` with the LSP document open, transiently opening and closing it
@@ -283,12 +373,15 @@ export function useEditorLspSession({
   const withLspDocument = useCallback(
     async <T>(run: () => Promise<T>): Promise<T> => {
       const model = readModel();
-      if (!model || !api?.lspDocument || lspAttached.current) return run();
+      if (!model || model.isDisposed?.() || !mountedRef.current || !api?.lspDocument || lspAttached.current) {
+        return run();
+      }
       lspBackgroundUses.current += 1;
       let openedHere = false;
       let epoch = 0;
       try {
         if (lspClosePromise.current) await lspClosePromise.current.catch(() => undefined);
+        if (!mountedRef.current || model.isDisposed?.()) return await run();
         if (!lspAttached.current) {
           openedHere = true;
           lspAttached.current = true;
@@ -303,10 +396,10 @@ export function useEditorLspSession({
         return await run();
       } finally {
         lspBackgroundUses.current = Math.max(0, lspBackgroundUses.current - 1);
-        if (openedHere && lspAttachmentEpoch.current === epoch && lspAttached.current) {
+        if (openedHere && lspAttached.current) {
           if (lspBackgroundUses.current === 0 && !activeRef.current) {
             closeAttachedDocument(model);
-          } else if (activeRef.current && lspReady.current) {
+          } else if (lspAttachmentEpoch.current === epoch && activeRef.current && lspReady.current) {
             void updateOutline();
           }
         }
@@ -315,47 +408,50 @@ export function useEditorLspSession({
     [api, closeAttachedDocument, openAttachedDocument, readModel, updateOutline]
   );
 
+  useEffect(() => {
+    mountedRef.current = true;
+    const lost = () => {
+      if (linkInterrupted.current) return;
+      linkInterrupted.current = true;
+      invalidateAttachedDocument();
+    };
+    const resume = () => {
+      linkInterrupted.current = false;
+      resyncRef.current();
+    };
+    const remote = currentRemoteConnectionState();
+    const local = localCoreLink();
+    linkInterrupted.current = remote !== null ? remote === 'reconnecting' : local === 'opening' || local === 'failed';
+    const stop = remote !== null
+      ? subscribeRemoteConnectionState(() => {
+          // Same-connection wake also passes through syncing, without releasing the document.
+          if (currentRemoteConnectionState() === 'reconnecting') lost();
+        })
+      : subscribeLocalCoreLink(() => {
+          if (localCoreLink() !== 'open') lost();
+          else if (linkInterrupted.current) resume();
+        });
+    if (remote !== null) window.addEventListener(REMOTE_RECONNECTED_EVENT, resume);
+    return () => {
+      mountedRef.current = false;
+      stop();
+      if (remote !== null) window.removeEventListener(REMOTE_RECONNECTED_EVENT, resume);
+    };
+  }, [invalidateAttachedDocument]);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: `modelUri` re-runs the attach when the editor swaps models; `api` is the bridge object.
   useEffect(() => {
     const model = readModel();
-    if (!model || !api?.lspDocument) return;
-    const languageId = model.getLanguageId();
+    if (!model || model.isDisposed?.() || !api?.lspDocument) return;
     if (active) {
       if (lspAttached.current) return;
       lspAttached.current = true;
-      const epoch = ++lspAttachmentEpoch.current;
-      const attachmentId = createLspAttachmentId();
-      lspAttachmentId.current = attachmentId;
-      lspEverOpened.current = false;
-      lspLanguageId.current = languageId;
-      const priorClose = lspClosePromise.current;
-      void Promise.resolve(priorClose)
-        .catch(() => undefined)
-        .then(() => {
-          if (epoch !== lspAttachmentEpoch.current || !lspAttached.current) return null;
-          return openAttachedDocument(model, languageId, epoch, attachmentId);
-        })
-        .then((state) => {
-          if (state) void updateOutline();
-        })
-        .catch(() => {
-          if (epoch === lspAttachmentEpoch.current) lspReady.current = false;
-        });
+      attachOpenDocument(model);
       return;
     }
     if (!lspAttached.current || lspBackgroundUses.current > 0) return;
     closeAttachedDocument(model);
-  }, [
-    active,
-    api,
-    closeAttachedDocument,
-    modelUri,
-    openAttachedDocument,
-    projectPath,
-    readModel,
-    relPath,
-    updateOutline,
-  ]);
+  }, [active, api, attachOpenDocument, closeAttachedDocument, modelUri, projectPath, readModel, relPath]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `api` is the bridge object; its methods are read at call time.
   const disposeLsp = useCallback(
@@ -363,12 +459,19 @@ export function useEditorLspSession({
       if (lspChangeTimer.current !== null) window.clearTimeout(lspChangeTimer.current);
       if (outlineTimer.current !== null) window.clearTimeout(outlineTimer.current);
       for (const disposable of languageDisposables.current.splice(0)) disposable.dispose();
-      if (!model) return;
+      if (!model) {
+        lspAttached.current = false;
+        invalidateAttachedDocument();
+        return;
+      }
       clearActiveEditorDocument(model.uri.toString());
-      if (!lspAttached.current || !api?.lspDocument) return;
+      if (!lspAttached.current || !api?.lspDocument) {
+        invalidateAttachedDocument();
+        return;
+      }
       closeAttachedDocument(model);
     },
-    [api, closeAttachedDocument]
+    [api, closeAttachedDocument, invalidateAttachedDocument]
   );
 
   return {

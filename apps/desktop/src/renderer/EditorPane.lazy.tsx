@@ -166,7 +166,7 @@ export default function EditorPane({
     relPath,
     lightTheme,
   });
-  const syncLspRef = useRef<(kind?: 'change' | 'save') => Promise<boolean>>(async () => false);
+  const syncLspRef = useRef<(kind?: 'change' | 'save', savedContent?: string) => Promise<boolean>>(async () => false);
   const withLspDocumentRef = useRef<<T>(run: () => Promise<T>) => Promise<T>>((run) => run());
   const {
     load,
