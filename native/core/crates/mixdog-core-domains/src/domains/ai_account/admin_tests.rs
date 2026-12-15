@@ -151,6 +151,26 @@ async fn rig(has_flow: bool, adc: Result<Option<String>, String>) -> Rig {
 }
 
 async fn rig_over(has_flow: bool, adc: Result<Option<String>, String>, http: Arc<dyn UsageHttp>, source: Arc<dyn UsageSource>) -> Rig {
+    let started = Arc::new(Mutex::new(Vec::new()));
+    let signed_in = Arc::new(AtomicBool::new(false));
+    let (admin, world) = rig_admin(
+        vec![Arc::new(FakeOAuth { id: "openai-oauth", has_flow, started: started.clone(), signed_in: signed_in.clone() })],
+        adc,
+        http,
+        source,
+        Arc::new(super::collaborators::NoBrowser),
+    )
+    .await;
+    Rig { admin, world, started, signed_in }
+}
+
+async fn rig_admin(
+    providers: Vec<Arc<dyn OAuthProvider>>,
+    adc: Result<Option<String>, String>,
+    http: Arc<dyn UsageHttp>,
+    source: Arc<dyn UsageSource>,
+    browser: Arc<dyn super::collaborators::LoginBrowser>,
+) -> (Arc<ProviderAdmin>, World) {
     let world = world(Default::default()).await;
     let tokens = mixdog_rt::testing::tokens();
     let io = || CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
@@ -164,10 +184,8 @@ async fn rig_over(has_flow: bool, adc: Result<Option<String>, String>, http: Arc
         log: Arc::new(|_: &str| {}),
         data_dir: world._dir.path().to_path_buf(),
     });
-    let started = Arc::new(Mutex::new(Vec::new()));
-    let signed_in = Arc::new(AtomicBool::new(false));
-    let admin = ProviderAdmin::new(
-        vec![Arc::new(FakeOAuth { id: "openai-oauth", has_flow, started: started.clone(), signed_in: signed_in.clone() })],
+    let admin = ProviderAdmin::with_browser(
+        providers,
         world.builder.clone(),
         world.accounts.clone(),
         world.vault.clone(),
@@ -177,8 +195,9 @@ async fn rig_over(has_flow: bool, adc: Result<Option<String>, String>, http: Arc
         Arc::new(ProviderRegistry::new(world.builder.clone())),
         usage,
         io(),
+        browser,
     );
-    Rig { admin, world, started, signed_in }
+    (admin, world)
 }
 
 fn stored(rig: &Rig, provider: &str) -> Value {
@@ -392,4 +411,91 @@ async fn an_express_vertex_key_and_a_plain_provider_key_are_stored_in_the_vault_
     };
     assert_eq!(refused("nope", "k").await, "unknown API-key provider \"nope\"");
     assert_eq!(refused("openai", "  ").await, "API key is required for openai");
+}
+
+#[tokio::test]
+async fn synchronous_acp_login_opens_delayed_authorize_page_once_for_local_caller_only() {
+    use std::collections::VecDeque;
+
+    use super::collaborators::LoginBrowser;
+
+    struct RecordingBrowser(Mutex<Vec<String>>);
+
+    impl LoginBrowser for RecordingBrowser {
+        fn open(&self, url: &str) {
+            self.0.lock().unwrap().push(url.to_owned());
+        }
+    }
+
+    struct QueuedFlow {
+        target: LoginTarget,
+        sessions: Arc<Mutex<VecDeque<LiveLoginSession>>>,
+    }
+
+    #[async_trait]
+    impl LoginFlow for QueuedFlow {
+        fn target(&self) -> &LoginTarget {
+            &self.target
+        }
+        async fn start(&self) -> Result<Box<dyn LoginSession>, LoginError> {
+            Ok(Box::new(self.sessions.lock().unwrap().pop_front().expect("queued login session")))
+        }
+    }
+
+    struct QueuedOAuth(Arc<Mutex<VecDeque<LiveLoginSession>>>);
+
+    #[async_trait]
+    impl OAuthProvider for QueuedOAuth {
+        fn id(&self) -> &'static str {
+            "acp-antigravity"
+        }
+        async fn describe(&self, _: &str) -> Value {
+            json!({ "authenticated": true, "status": "Connected" })
+        }
+        async fn forget(&self, _: &str) -> Result<Value, String> {
+            Ok(json!({ "removed": false }))
+        }
+        fn login_flow(&self, _: &str) -> Option<Arc<dyn LoginFlow>> {
+            Some(Arc::new(QueuedFlow { target: LoginTarget::Github, sessions: self.0.clone() }))
+        }
+    }
+
+    let scripted = |initial: LoginState, steps: &[LoginState]| {
+        let session = LiveLoginSession::new(initial);
+        for state in steps {
+            session.emit(state.clone());
+        }
+        session
+    };
+
+    let delayed_url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=test&state=delayed";
+    let delayed_auth = LoginState::Authorize { url: delayed_url.into(), manual_url: Some(delayed_url.into()) };
+    let delayed_steps =
+        [LoginState::Starting, delayed_auth.clone(), delayed_auth, LoginState::Waiting, LoginState::Done { account: Some("user@example.test".into()) }];
+    let immediate_url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=test&state=immediate";
+    let immediate_auth = LoginState::Authorize { url: immediate_url.into(), manual_url: None };
+
+    let sessions = Arc::new(Mutex::new(VecDeque::from([
+        scripted(LoginState::Starting, &delayed_steps),
+        scripted(LoginState::Starting, &delayed_steps),
+        scripted(LoginState::Starting, &delayed_steps),
+        scripted(immediate_auth.clone(), &[immediate_auth, LoginState::Done { account: Some("user@example.test".into()) }]),
+    ])));
+    let browser = Arc::new(RecordingBrowser(Default::default()));
+    let (admin, _world) = rig_admin(vec![Arc::new(QueuedOAuth(sessions))], Ok(None), Arc::new(Offline), Arc::new(Offline), browser.clone()).await;
+
+    let res = admin.login_oauth_provider("acp-antigravity", true).await.unwrap();
+    assert_eq!(res["authenticated"], json!(true));
+    assert_eq!(*browser.0.lock().unwrap(), [delayed_url]);
+    browser.0.lock().unwrap().clear();
+
+    admin.login_oauth_provider("acp-antigravity", false).await.unwrap();
+    assert!(browser.0.lock().unwrap().is_empty());
+
+    let (session, _settle) = admin.begin_oauth_provider_login("acp-antigravity", &json!({}), true).await.unwrap();
+    assert_eq!(session.started(), LoginState::Starting);
+    assert!(browser.0.lock().unwrap().is_empty());
+
+    admin.login_oauth_provider("acp-antigravity", true).await.unwrap();
+    assert_eq!(*browser.0.lock().unwrap(), [immediate_url]);
 }

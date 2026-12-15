@@ -191,17 +191,23 @@ fn sweep_due(rows: &[Account], selected: Option<&str>, now: i64) -> Vec<String> 
 
 /// `if (openBrowser) await openLoginUrl(url)` of every provider's `beginOAuthLogin` (`openBrowser` defaults to true):
 /// the authorize page of a browser sign-in, the verification page of a device-code one. The loopback callback or the
-/// pasted code then completes it. The page is the one the start produced (`started`), whatever the flow has moved on to. A
-/// request from another machine never opens it, and a local client that signs in elsewhere sends `openBrowser: false`.
-pub(super) fn open_sign_in_page(browser: &dyn LoginBrowser, local: bool, options: &Value, started: &LoginState) {
+/// pasted code then completes it. Synchronous logins can receive the page after startup. A request from another
+/// machine never opens it, and a local client that signs in elsewhere sends `openBrowser: false`.
+pub(super) fn open_sign_in_page(browser: &dyn LoginBrowser, local: bool, options: &Value, started: &LoginState) -> bool {
     // The browser is this machine's: a request from an SSH or relay client never opens it, whatever it sends.
     if !local || options.get("openBrowser") == Some(&Value::Bool(false)) {
-        return;
+        return false;
     }
     match started {
-        LoginState::Authorize { url, .. } => browser.open(url),
-        LoginState::DeviceCode { verification_uri, .. } => browser.open(verification_uri),
-        _ => {}
+        LoginState::Authorize { url, .. } => {
+            browser.open(url);
+            true
+        }
+        LoginState::DeviceCode { verification_uri, .. } => {
+            browser.open(verification_uri);
+            true
+        }
+        _ => false,
     }
 }
 
@@ -615,12 +621,17 @@ impl ProviderAdmin {
         let name = provider_display_name(id);
         let flow = oauth.login_flow(&account).ok_or_else(|| Failure::error(format!("{name} login did not complete")))?;
         let session = flow.start().await.map_err(|e| Failure::error(e.to_string()))?;
-        open_sign_in_page(&*self.browser, local, &json!({}), &session.started());
+        let no_options = Value::Object(Map::new());
+        let mut page_opened = open_sign_in_page(&*self.browser, local, &no_options, &session.started());
         let done = loop {
             match session.next().await {
                 Some(LoginState::Done { .. }) => break true,
                 Some(LoginState::Failed(_) | LoginState::Cancelled) | None => break false,
-                Some(_) => {}
+                Some(state) => {
+                    if !page_opened {
+                        page_opened = open_sign_in_page(&*self.browser, local, &no_options, &state);
+                    }
+                }
             }
         };
         if !done {
