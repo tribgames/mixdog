@@ -45,8 +45,9 @@ mod window;
 
 use document::{Document, IMAGE_SIGNATURE_BYTES, document_kind, image_ext, image_inline_refusal, is_notebook, sniffed_image};
 use window::{
-    CLIP_TAIL_BYTES, Collector, ReadText, WindowFacts, binary_preview, buffered_window, char_starts, cut_of, decode_for_read, invalid_utf8_note,
-    render_read_line, smart_stream_summary, stream_window, utf16_bom,
+    BufferedPrefix, CLIP_TAIL_BYTES, Collector, OwnedNonUtf16, ReadText, Utf16Scan, WindowFacts, binary_preview, buffered_utf16_window_with_prefix,
+    buffered_window, char_starts, cut_of, decode_for_read, decode_non_utf16_owned, hash_utf16_text, invalid_utf8_note, render_read_line, scan_utf16,
+    smart_stream_summary, stream_window, utf16_bom,
 };
 pub(super) use window::{clip_line, content_hash_of};
 
@@ -186,14 +187,28 @@ impl RetainBudget {
     }
 }
 
-/// Decoded text and metadata retained during one batch `pipeline` pass so over-budget trimming
-/// re-slices from memory without re-statting or re-reading the file from disk.
+/// Decoded UTF-8 text and metadata retained during one batch `pipeline` pass so over-budget
+/// trimming re-slices from memory without re-statting or re-reading the file from disk.
 struct DecodedRead {
     text: Arc<String>,
-    utf16: bool,
     invalid_bytes: usize,
     file_len: u64,
-    shown: String,
+    entry: Entry,
+    was_tail: bool,
+    version: Option<FileVersion>,
+    key_path: String,
+    cacheable: bool,
+    bytes_hash: Option<String>,
+    _alloc: RetainedAllocation,
+}
+
+/// Bounded rendered prefix retained from a UTF-16 buffered read during one batch `pipeline` pass
+/// so over-budget trimming re-cuts in memory without retaining raw file bytes or decoding whole.
+struct Utf16Read {
+    prefix: Arc<BufferedPrefix>,
+    invalid_bytes: usize,
+    full_content_hash: Option<String>,
+    file_len: u64,
     entry: Entry,
     was_tail: bool,
     version: Option<FileVersion>,
@@ -218,6 +233,7 @@ struct CachedBytesRead {
 
 enum RetainedRead {
     Decoded(Box<DecodedRead>),
+    Utf16(Box<Utf16Read>),
     CachedBytes(Box<CachedBytesRead>),
     /// Output does not depend on `max_output` (refusal, error, binary preview).
     Fixed,
@@ -225,7 +241,7 @@ enum RetainedRead {
 
 enum DecodedOutcome {
     Binary { out: String, meta: SnapshotMeta, bytes_hash: Option<String> },
-    Text { numbered: String, meta: SnapshotMeta, bytes_hash: Option<String>, retained: Option<Box<DecodedRead>> },
+    Text { numbered: String, meta: SnapshotMeta, bytes_hash: Option<String>, retained: Option<RetainedRead> },
 }
 
 /// One entry's result: text, or text plus media parts.
@@ -572,23 +588,12 @@ fn read_cache_key(key_path: &str, v: &FileVersion, e: &Entry, mode: Mode) -> Str
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_text_window(
-    text: &str,
-    utf16: bool,
-    invalid_bytes: usize,
-    e: &Entry,
-    shown: &str,
-    file_len: u64,
-    mode: Mode,
-    output_max: usize,
-) -> (String, SnapshotMeta) {
+fn render_text_window(text: &str, invalid_bytes: usize, e: &Entry, file_len: u64, mode: Mode, output_max: usize) -> (String, SnapshotMeta) {
     let with_encoding_note = |body: String| {
         if invalid_bytes > 0 { format!("{}\n{body}", invalid_utf8_note(invalid_bytes)) } else { body }
     };
     // A call with no window over the output cap is answered by the smart elision of the file's head and tail.
-    if !utf16
-        && !e.ranged
+    if !e.ranged
         && !e.full
         && file_len >= output_max as u64
         && let Some((out, ranges, total)) = smart_stream_summary(text, file_len)
@@ -597,17 +602,67 @@ fn render_text_window(
         let meta = SnapshotMeta { ranges: Some(ranges), file_line_count: Some(total), ..SnapshotMeta::new("read_smart_stream") };
         return (out, meta);
     }
-    // A batch child streams its window, as does any file over 128 KiB; a UTF-16 body is always
-    // decoded whole and read buffered, with its total in the footer.
-    let stream = !utf16 && e.ranged && !e.full && (mode.force_stream() || file_len > READ_STREAM_RANGE_MIN_BYTES);
+    // A batch child streams its window, as does any file over 128 KiB.
+    let stream = e.ranged && !e.full && (mode.force_stream() || file_len > READ_STREAM_RANGE_MIN_BYTES);
     let (numbered, meta) = if stream {
         streamed_window(text, e, file_len, mode)
     } else {
-        let (out, facts) = buffered_window(text, e, shown, file_len, mode.max_output());
+        let (out, facts) = buffered_window(text, e, file_len, mode.max_output());
         let meta = buffered_snapshot(text, e, &facts);
         (out, meta)
     };
     (with_encoding_note(numbered), meta)
+}
+
+/// UTF-16 windows render directly from raw code-unit pairs with the total in the footer, avoiding a
+/// full-file UTF-8 decode.
+fn render_utf16_window(
+    bytes: &[u8],
+    little: bool,
+    scan: Utf16Scan,
+    e: &Entry,
+    file_len: u64,
+    mode: Mode,
+    capture_prefix: bool,
+) -> (String, SnapshotMeta, Option<BufferedPrefix>) {
+    let pairs = bytes[2..].as_chunks::<2>().0;
+    let (out, facts, prefix) = buffered_utf16_window_with_prefix(pairs, little, scan.total, e, file_len, mode.max_output(), capture_prefix);
+    let meta = buffered_snapshot_with_hash(|| hash_utf16_text(pairs, little), e, &facts);
+    let numbered = if scan.invalid_bytes > 0 { format!("{}\n{out}", invalid_utf8_note(scan.invalid_bytes)) } else { out };
+    (numbered, meta, prefix)
+}
+
+fn render_utf16_prefix(
+    prefix: &BufferedPrefix,
+    invalid_bytes: usize,
+    full_content_hash: Option<&str>,
+    e: &Entry,
+    file_len: u64,
+    mode: Mode,
+) -> (String, SnapshotMeta) {
+    let (out, facts) = prefix.render(e, file_len, mode.max_output());
+    let meta = buffered_snapshot_with_optional_hash(|| full_content_hash.map(str::to_owned), e, &facts);
+    let numbered = if invalid_bytes > 0 { format!("{}\n{out}", invalid_utf8_note(invalid_bytes)) } else { out };
+    (numbered, meta)
+}
+
+fn resolve_tail_entry(e: Entry, total_lines: u64) -> (Entry, bool) {
+    match e.tail {
+        Some(tail) => (
+            Entry {
+                path: String::new(),
+                tail: None,
+                offset: total_lines.saturating_sub(tail),
+                limit: tail,
+                ranged: true,
+                injected: e.injected,
+                full: e.full,
+                base: e.base,
+            },
+            true,
+        ),
+        None => (e, false),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -625,39 +680,19 @@ fn decode_and_render_bytes(
     retain: Option<RetainBudget>,
 ) -> DecodedOutcome {
     let bytes_hash = need_hash.then(|| hash_bytes(&bytes));
-    match decode_for_read(&bytes) {
-        ReadText::Binary => {
-            let start = (e.offset as usize).min(bytes.len());
-            let out = binary_preview(&shown, &bytes[start..], e.offset, bytes.len() as u64);
-            let meta = SnapshotMeta { ranges: Some(Vec::new()), ..SnapshotMeta::new("read_hex") };
-            DecodedOutcome::Binary { out, meta, bytes_hash }
-        }
-        ReadText::Text { text, utf16, invalid_bytes } => {
-            drop(bytes);
-            let was_tail = e.tail.is_some();
-            // Count the same decoded rows we render, using the very same read. An I/O failure cannot become a head window.
-            let resolved_entry = match e.tail {
-                Some(tail) => Entry {
-                    path: String::new(),
-                    tail: None,
-                    offset: (text.lines().count() as u64).saturating_sub(tail),
-                    limit: tail,
-                    ranged: true,
-                    injected: e.injected,
-                    full: e.full,
-                    base: e.base,
-                },
-                None => e,
-            };
-            let (numbered, meta) = render_text_window(&text, utf16, invalid_bytes, &resolved_entry, &shown, file_len, mode, output_max);
-            let text_len = text.len();
-            let retained = retain.and_then(|budget| budget.try_reserve(text_len)).map(|alloc| {
-                Box::new(DecodedRead {
-                    text: Arc::new(text),
-                    utf16,
-                    invalid_bytes,
+    if let Some(little) = utf16_bom(&bytes) {
+        let scan = scan_utf16(bytes[2..].as_chunks::<2>().0, little);
+        // Count the same decoded rows we render, using the very same read. An I/O failure cannot become a head window.
+        let (resolved_entry, was_tail) = resolve_tail_entry(e, scan.tail_lines);
+        let (numbered, meta, prefix) = render_utf16_window(&bytes, little, scan, &resolved_entry, file_len, mode, retain.is_some());
+        drop(bytes);
+        let retained = match (retain, prefix) {
+            (Some(budget), Some(prefix)) => budget.try_reserve(prefix.byte_len()).map(|alloc| {
+                RetainedRead::Utf16(Box::new(Utf16Read {
+                    prefix: Arc::new(prefix),
+                    invalid_bytes: scan.invalid_bytes,
+                    full_content_hash: meta.content_hash.clone(),
                     file_len,
-                    shown,
                     entry: resolved_entry,
                     was_tail,
                     version,
@@ -665,7 +700,40 @@ fn decode_and_render_bytes(
                     cacheable,
                     bytes_hash: bytes_hash.clone(),
                     _alloc: alloc,
-                })
+                }))
+            }),
+            // Empty, out-of-range, and elided UTF-16 outputs do not vary with a smaller output share.
+            (Some(_), None) => Some(RetainedRead::Fixed),
+            (None, _) => None,
+        };
+        return DecodedOutcome::Text { numbered, meta, bytes_hash, retained };
+    }
+    match decode_non_utf16_owned(bytes) {
+        OwnedNonUtf16::Binary(bytes) => {
+            let start = (e.offset as usize).min(bytes.len());
+            let out = binary_preview(&shown, &bytes[start..], e.offset, bytes.len() as u64);
+            let meta = SnapshotMeta { ranges: Some(Vec::new()), ..SnapshotMeta::new("read_hex") };
+            DecodedOutcome::Binary { out, meta, bytes_hash }
+        }
+        OwnedNonUtf16::Text { text, invalid_bytes } => {
+            // Count the same decoded rows we render, using the very same read. An I/O failure cannot become a head window.
+            let tail_lines = if e.tail.is_some() { text.lines().count() as u64 } else { 0 };
+            let (resolved_entry, was_tail) = resolve_tail_entry(e, tail_lines);
+            let (numbered, meta) = render_text_window(&text, invalid_bytes, &resolved_entry, file_len, mode, output_max);
+            let text_len = text.len();
+            let retained = retain.and_then(|budget| budget.try_reserve(text_len)).map(|alloc| {
+                RetainedRead::Decoded(Box::new(DecodedRead {
+                    text: Arc::new(text),
+                    invalid_bytes,
+                    file_len,
+                    entry: resolved_entry,
+                    was_tail,
+                    version,
+                    key_path,
+                    cacheable,
+                    bytes_hash: bytes_hash.clone(),
+                    _alloc: alloc,
+                }))
             });
             DecodedOutcome::Text { numbered, meta, bytes_hash, retained }
         }
@@ -683,6 +751,14 @@ fn streamed_window(text: &str, e: &Entry, size: u64, mode: Mode) -> (String, Sna
 }
 
 fn buffered_snapshot(text: &str, e: &Entry, facts: &WindowFacts) -> SnapshotMeta {
+    buffered_snapshot_with_hash(|| hash_text(text), e, facts)
+}
+
+fn buffered_snapshot_with_hash(hash: impl FnOnce() -> String, e: &Entry, facts: &WindowFacts) -> SnapshotMeta {
+    buffered_snapshot_with_optional_hash(|| Some(hash()), e, facts)
+}
+
+fn buffered_snapshot_with_optional_hash(hash: impl FnOnce() -> Option<String>, e: &Entry, facts: &WindowFacts) -> SnapshotMeta {
     let full_view = e.offset == 0 && e.offset.saturating_add(e.limit) >= facts.line_count && !facts.byte_capped && !facts.elided;
     let ranges = if full_view {
         vec![LineRange::WHOLE]
@@ -693,12 +769,7 @@ fn buffered_snapshot(text: &str, e: &Entry, facts: &WindowFacts) -> SnapshotMeta
     } else {
         Vec::new()
     };
-    SnapshotMeta {
-        ranges: Some(ranges),
-        content_hash: full_view.then(|| hash_text(text)),
-        file_line_count: Some(facts.line_count),
-        ..SnapshotMeta::new("read")
-    }
+    SnapshotMeta { ranges: Some(ranges), content_hash: full_view.then(hash).flatten(), file_line_count: Some(facts.line_count), ..SnapshotMeta::new("read") }
 }
 
 fn cut_caller_window(slot: &BEntry, body: CBody, object: bool, base: u64) -> CBody {
@@ -1047,7 +1118,7 @@ impl ReadTool {
             Ok(b) => b.bytes,
             Err(err) => return Err(read_failure(&err, &abs, &shown)),
         };
-        let content = match glance_content(&bytes, stat.len, &named) {
+        let content = match glance_content(bytes, stat.len, &named) {
             Ok(content) => content,
             Err(refusal) => return Ok(refusal),
         };
@@ -1237,17 +1308,23 @@ impl ReadTool {
 
 /// The text a glance mode works over, or the refusal it answers with. A file of streaming size is decoded with U+FFFD
 /// for its invalid bytes, as Node's streaming decoder does, and is not refused.
-fn glance_content(bytes: &[u8], len: u64, named: &str) -> Result<String, String> {
-    match decode_for_read(bytes) {
-        ReadText::Binary => Err(format!("Error: file appears to be binary (contains null bytes): {named}")),
-        ReadText::Text { text, utf16: true, .. } => Ok(text),
-        ReadText::Text { utf16: false, .. } => {
-            let body = bytes.strip_prefix(&[0xef, 0xbb, 0xbf][..]).unwrap_or(bytes);
-            match std::str::from_utf8(body) {
-                Ok(text) => Ok(text.to_owned()),
-                Err(_) if len > READ_STREAM_RANGE_MIN_BYTES => Ok(String::from_utf8_lossy(body).into_owned()),
-                Err(_) => Err("Error: invalid UTF-8 in text file: The encoded data was not valid for encoding utf-8".to_owned()),
+fn glance_content(bytes: Vec<u8>, len: u64, named: &str) -> Result<String, String> {
+    if utf16_bom(&bytes).is_some() {
+        return match decode_for_read(&bytes) {
+            ReadText::Text { text, .. } => Ok(text),
+            ReadText::Binary => unreachable!("UTF-16 BOM is always text"),
+        };
+    }
+    match decode_non_utf16_owned(bytes) {
+        OwnedNonUtf16::Binary(_) => Err(format!("Error: file appears to be binary (contains null bytes): {named}")),
+        OwnedNonUtf16::Text { mut text, invalid_bytes } => {
+            if invalid_bytes > 0 && len <= READ_STREAM_RANGE_MIN_BYTES {
+                return Err("Error: invalid UTF-8 in text file: The encoded data was not valid for encoding utf-8".to_owned());
             }
+            if text.starts_with('\u{feff}') {
+                text.drain(..'\u{feff}'.len_utf8());
+            }
+            Ok(text)
         }
     }
 }
@@ -1586,7 +1663,7 @@ impl ReadTool {
         }
         let bytes = guarded(ctx, "read", ctx.files.read(ctx.io.interactive, abs.clone(), ReadRange::default())).await.ok()?.ok()?.bytes;
         // `edit` refuses text that does not decode cleanly, so such a file gets no view.
-        let ReadText::Text { text, invalid_bytes: 0, .. } = decode_for_read(&bytes) else { return None };
+        let ReadText::Text { text, invalid_bytes: 0 } = decode_for_read(&bytes) else { return None };
         // What the views this answer waits on hold together stays within what the store may keep: past it a file gets no
         // view, before its lines are split.
         let held: usize = PENDING_VIEWS.with(|views| views.borrow().iter().map(|view| view.lines.bytes()).sum());
@@ -2061,20 +2138,34 @@ impl ReadTool {
             RetainedRead::Decoded(d) => {
                 let text = Arc::clone(&d.text);
                 let entry = d.entry.clone();
-                let shown = d.shown.clone();
-                let (utf16, invalid_bytes, file_len) = (d.utf16, d.invalid_bytes, d.file_len);
-                let (numbered, meta) = guarded(
-                    ctx,
-                    "read",
-                    on_interactive(ctx, move || render_text_window(&text, utf16, invalid_bytes, &entry, &shown, file_len, mode, output_max)),
-                )
-                .await??;
+                let (invalid_bytes, file_len) = (d.invalid_bytes, d.file_len);
+                let (numbered, meta) =
+                    guarded(ctx, "read", on_interactive(ctx, move || render_text_window(&text, invalid_bytes, &entry, file_len, mode, output_max))).await??;
                 if let (Some(state), Some(v), Some(hash), true, false) = (&self.state, d.version, d.bytes_hash.as_ref(), d.cacheable, d.was_tail) {
                     let key = read_cache_key(&d.key_path, &v, &d.entry, mode);
                     state.cache_set(&key, numbered.clone(), &[d.key_path.as_str()], Some(meta.clone()), hash.clone());
                 }
                 let seen = d.version.map(|v| Observed { path: d.key_path.clone(), version: v, meta });
                 let next = if retain.is_some() { RetainedChild::Read(RetainedRead::Decoded(d)) } else { RetainedChild::Recompute };
+                Ok((CBody::Str(numbered), seen, next))
+            }
+            RetainedRead::Utf16(u) => {
+                let prefix = Arc::clone(&u.prefix);
+                let entry = u.entry.clone();
+                let full_content_hash = u.full_content_hash.clone();
+                let (invalid_bytes, file_len) = (u.invalid_bytes, u.file_len);
+                let (numbered, meta) = guarded(
+                    ctx,
+                    "read",
+                    on_interactive(ctx, move || render_utf16_prefix(&prefix, invalid_bytes, full_content_hash.as_deref(), &entry, file_len, mode)),
+                )
+                .await??;
+                if let (Some(state), Some(v), Some(hash), true, false) = (&self.state, u.version, u.bytes_hash.as_ref(), u.cacheable, u.was_tail) {
+                    let key = read_cache_key(&u.key_path, &v, &u.entry, mode);
+                    state.cache_set(&key, numbered.clone(), &[u.key_path.as_str()], Some(meta.clone()), hash.clone());
+                }
+                let seen = u.version.map(|v| Observed { path: u.key_path.clone(), version: v, meta });
+                let next = if retain.is_some() { RetainedChild::Read(RetainedRead::Utf16(u)) } else { RetainedChild::Recompute };
                 Ok((CBody::Str(numbered), seen, next))
             }
             RetainedRead::CachedBytes(cb) => {
@@ -2105,7 +2196,11 @@ impl ReadTool {
                     }
                     DecodedOutcome::Text { numbered, meta, bytes_hash, retained } => {
                         cache(&numbered, &meta, bytes_hash);
-                        let next = retained.map_or(RetainedChild::Recompute, |d| RetainedChild::Read(RetainedRead::Decoded(d)));
+                        let next = match retained {
+                            Some(RetainedRead::Fixed) => RetainedChild::Fixed,
+                            Some(other) => RetainedChild::Read(other),
+                            None => RetainedChild::Recompute,
+                        };
                         Ok((CBody::Str(numbered), observe(meta), next))
                     }
                 }
@@ -2392,7 +2487,7 @@ impl ReadTool {
             DecodedOutcome::Text { numbered, meta, bytes_hash, retained } => {
                 cache(&numbered, &meta, bytes_hash.as_deref());
                 let mut body = Body::numbered(numbered, observe(meta), mode);
-                body.retained = retained.map(RetainedRead::Decoded);
+                body.retained = retained;
                 Ok(body)
             }
         }
@@ -2907,6 +3002,138 @@ mod office_text_tests {
         drop(first);
         assert!(budget.try_reserve(500).is_some(), "dropping a retained allocation frees its budget");
         drop(second);
+        assert_eq!(budget.used.load(std::sync::atomic::Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn utf16_batch_retention_stays_bounded_under_tight_budget_and_rerenders_identically() {
+        let encode_utf16 = |s: &str, little: bool| -> Vec<u8> {
+            let mut out = if little { vec![0xff, 0xfe] } else { vec![0xfe, 0xff] };
+            for u in s.encode_utf16() {
+                out.extend_from_slice(&if little { u.to_le_bytes() } else { u.to_be_bytes() });
+            }
+            out
+        };
+
+        // Four ASCII-heavy UTF-16 files: ~1.05 MiB raw (~537 KiB decoded) under a 300 KiB cap,
+        // mirroring four 9 MiB raw (36 MiB) / ~18 MiB decoded UTF-16 files under the 32 MiB cap.
+        let body: String = (1..=2500).map(|i| format!("row{i:04}-{}\r\n", "a".repeat(45))).collect();
+        let files = [encode_utf16(&body, true), encode_utf16(&body, true), encode_utf16(&body, false), encode_utf16(&body, false)];
+        let total_raw: usize = files.iter().map(Vec::len).sum();
+        let total_decoded = body.len() * files.len();
+        let cap = 300 * 1024;
+        assert!(total_raw > cap && total_decoded > cap);
+
+        let budget = RetainBudget::with_cap(cap);
+        let first_cap = 50 * 1024;
+        let ranged = Entry { path: String::new(), offset: 0, tail: None, limit: 2000, ranged: true, injected: false, full: false, base: 1 };
+        let mut retained = Vec::new();
+        for (i, raw) in files.iter().enumerate() {
+            let len = raw.len() as u64;
+            let outcome = decode_and_render_bytes(
+                raw.clone(),
+                ranged.clone(),
+                format!("u{i}.txt"),
+                len,
+                None,
+                format!("u{i}.txt"),
+                false,
+                Mode::Child { max_output: first_cap },
+                output_max_bytes(),
+                false,
+                Some(budget.clone()),
+            );
+            let DecodedOutcome::Text { retained: Some(RetainedRead::Utf16(u)), .. } = outcome else {
+                panic!("UTF-16 entry {i} must stay retained within tight budget");
+            };
+            retained.push((raw, u));
+        }
+        let used = budget.used.load(std::sync::atomic::Ordering::Acquire);
+        assert!(used > 0 && used <= files.len() * first_cap, "retained {used} bytes across 4 UTF-16 files");
+
+        for (raw, u) in &retained {
+            for share in [12 * 1024, 1024, 256] {
+                let mode = Mode::Child { max_output: share };
+                let (re_out, re_meta) = render_utf16_prefix(&u.prefix, u.invalid_bytes, u.full_content_hash.as_deref(), &u.entry, u.file_len, mode);
+                let DecodedOutcome::Text { numbered, meta, .. } = decode_and_render_bytes(
+                    (*raw).clone(),
+                    u.entry.clone(),
+                    "u.txt".into(),
+                    u.file_len,
+                    None,
+                    "u.txt".into(),
+                    false,
+                    mode,
+                    output_max_bytes(),
+                    false,
+                    None,
+                ) else {
+                    unreachable!("UTF-16 is always text");
+                };
+                assert_eq!(re_out, numbered, "share={share}");
+                assert_eq!(re_meta, meta, "share={share}");
+            }
+        }
+
+        // Elided and out-of-range UTF-16 outputs stay Fixed with zero budget charge.
+        let elided_entry = Entry { ranged: false, ..ranged.clone() };
+        let oob_entry = Entry { offset: 5000, limit: 10, ..ranged.clone() };
+        for entry in [elided_entry, oob_entry] {
+            let outcome = decode_and_render_bytes(
+                files[0].clone(),
+                entry,
+                "u0.txt".into(),
+                files[0].len() as u64,
+                None,
+                "u0.txt".into(),
+                false,
+                Mode::Child { max_output: first_cap },
+                output_max_bytes(),
+                false,
+                Some(budget.clone()),
+            );
+            assert!(matches!(outcome, DecodedOutcome::Text { retained: Some(RetainedRead::Fixed), .. }));
+        }
+        assert_eq!(budget.used.load(std::sync::atomic::Ordering::Acquire), used);
+
+        // Full-view UTF-16 retains content_hash when still uncapped and drops it once a smaller share caps.
+        let small = encode_utf16("one\r\ntwo\r\nthree\r\n", true);
+        let DecodedOutcome::Text { retained: Some(RetainedRead::Utf16(small_u)), .. } = decode_and_render_bytes(
+            small.clone(),
+            ranged,
+            "small.txt".into(),
+            small.len() as u64,
+            None,
+            "small.txt".into(),
+            false,
+            Mode::Child { max_output: first_cap },
+            output_max_bytes(),
+            false,
+            Some(budget.clone()),
+        ) else {
+            panic!("small UTF-16 must retain prefix");
+        };
+        let (_, still_full) = render_utf16_prefix(
+            &small_u.prefix,
+            small_u.invalid_bytes,
+            small_u.full_content_hash.as_deref(),
+            &small_u.entry,
+            small_u.file_len,
+            Mode::Child { max_output: 256 },
+        );
+        assert_eq!(still_full.content_hash, content_hash_of(&small));
+        let (_, now_capped) = render_utf16_prefix(
+            &small_u.prefix,
+            small_u.invalid_bytes,
+            small_u.full_content_hash.as_deref(),
+            &small_u.entry,
+            small_u.file_len,
+            Mode::Child { max_output: 10 },
+        );
+        assert!(now_capped.content_hash.is_none());
+
+        drop(small_u);
+        drop(retained);
         assert_eq!(budget.used.load(std::sync::atomic::Ordering::Acquire), 0);
     }
 }

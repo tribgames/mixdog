@@ -756,3 +756,125 @@ async fn read_one_windowed_output_matches_exact_lines_and_metadata() {
     assert!(streamed.contains(&format!("big1002-{}", "a".repeat(70))), "{streamed}");
     assert!(!streamed.contains("big999-") && !streamed.contains("big1003-"), "{streamed}");
 }
+
+fn utf16_be(text: &str) -> Vec<u8> {
+    let mut out = vec![0xFE, 0xFF];
+    for unit in text.encode_utf16() {
+        out.extend(unit.to_be_bytes());
+    }
+    out
+}
+
+#[tokio::test]
+async fn utf16_le_and_be_windows_preserve_bom_crlf_tail_snapshot_and_omitted_ranges() {
+    use crate::fs::read_state::LineRange;
+
+    let big_le_src: String = (1..=2100).map(|i| format!("r{i:04}\r\n")).collect();
+    let big_le_bytes = utf16(big_le_src.as_bytes());
+
+    let bom_be_bytes = utf16_be("\u{feff}first\u{010a}\r\nsecond\r\nthird\r\n");
+
+    let mut surrogate_bytes = vec![0xFF, 0xFE];
+    for unit in "one\r\ntwo\r\nthree\r\n".encode_utf16() {
+        surrogate_bytes.extend(unit.to_le_bytes());
+    }
+    surrogate_bytes.extend(0xD800_u16.to_le_bytes());
+
+    let long_src = format!("{}{}{}\r\n", "A".repeat(1_500), "M".repeat(300), "Z".repeat(300));
+    let long_bytes = utf16(long_src.as_bytes());
+
+    let (_dir, mut ctx) = workspace(vec![
+        ("big_le.txt", big_le_bytes),
+        ("bom_be.txt", bom_be_bytes.clone()),
+        ("surrogate.txt", surrogate_bytes),
+        ("long_u16.txt", long_bytes.clone()),
+    ])
+    .await;
+    ctx.thread_id = ThreadId::from("u16win");
+    let state = Arc::new(ReadState::new(None));
+    let tool = ReadTool::new(None, None).with_state(Arc::clone(&state));
+
+    let ranged = run(&tool, &ctx, serde_json::json!({ "file_path": "big_le.txt", "offset": 1500, "limit": 3 })).await;
+    assert!(ranged.starts_with("1500\tr1500\n1501\tr1501\n1502\tr1502\n"), "{ranged}");
+    assert!(ranged.contains("of 2100; offset:1503 for more"), "{ranged}");
+    assert!(!ranged.contains('\r'), "{ranged}");
+    let big_key = read_state_key(&ctx.cwd.as_path().join("big_le.txt"));
+    let snap = state.snapshot(Some("u16win"), &big_key).expect("ranged snapshot");
+    assert_eq!(snap.ranges, vec![LineRange { start: 1500, end: Some(1502) }]);
+    assert_eq!(snap.file_line_count, Some(2100));
+    assert!(snap.content_hash.is_none());
+
+    // Unranged UTF-16 over 2000 lines elides the middle and records only the visible head/tail ranges.
+    state.forget_snapshots("u16win");
+    let elided = run(&tool, &ctx, serde_json::json!({ "path": "big_le.txt", "mode": "full" })).await;
+    assert!(elided.contains("lines 1201-1700 of 2100 omitted"), "{elided}");
+    assert!(has_row(&elided, "r0001") && has_row(&elided, "r1200") && has_row(&elided, "r1701") && has_row(&elided, "r2100"), "{elided}");
+    assert!(!has_row(&elided, "r1500"), "{elided}");
+    let elided_snap = state.snapshot(Some("u16win"), &big_key).expect("elided snapshot");
+    assert_eq!(elided_snap.ranges, vec![LineRange { start: 1, end: Some(1200) }, LineRange { start: 1701, end: Some(2100) }]);
+    assert_eq!(elided_snap.file_line_count, Some(2100));
+    assert!(elided_snap.content_hash.is_none());
+
+    // UTF-16BE: strips leading BOM + inner line-1 BOM + CRLF, preserves U+010A, records full-view hash.
+    let full_be = run(&tool, &ctx, serde_json::json!({ "file_path": "bom_be.txt" })).await;
+    assert_eq!(full_be, "1\tfirst\u{010a}\n2\tsecond\n3\tthird");
+    let be_key = read_state_key(&ctx.cwd.as_path().join("bom_be.txt"));
+    let be_snap = state.snapshot(Some("u16win"), &be_key).expect("full BE snapshot");
+    assert_eq!(be_snap.ranges, vec![LineRange::WHOLE]);
+    assert_eq!(be_snap.file_line_count, Some(3));
+    assert_eq!(be_snap.content_hash, crate::fs::read::content_hash_of(&bom_be_bytes));
+
+    let tail_be = run(&tool, &ctx, serde_json::json!({ "file_path": "bom_be.txt", "tail": 2 })).await;
+    assert_eq!(tail_be, "2\tsecond\n3\tthird");
+
+    // Unpaired surrogate outside the requested window still produces the file-wide replacement note.
+    let sur = run(&tool, &ctx, serde_json::json!({ "file_path": "surrogate.txt", "offset": 1, "limit": 2 })).await;
+    assert!(sur.starts_with("[note: non-UTF-8 text; 2 invalid bytes replaced with U+FFFD]\n"), "{sur}");
+    assert!(has_row(&sur, "one") && has_row(&sur, "two") && !has_row(&sur, "three"), "{sur}");
+    assert!(sur.contains("of 4; offset:3 for more"), "{sur}");
+
+    // Streaming UTF-16 line clipping preserves exact head/tail/char count and full-view content_hash.
+    let clipped = run(&tool, &ctx, serde_json::json!({ "file_path": "long_u16.txt" })).await;
+    assert!(clipped.contains("[line truncated: 2100 chars total]"), "{clipped}");
+    assert!(clipped.ends_with(&"Z".repeat(300)), "{clipped}");
+    let long_key = read_state_key(&ctx.cwd.as_path().join("long_u16.txt"));
+    let long_snap = state.snapshot(Some("u16win"), &long_key).expect("clipped full-view snapshot");
+    assert_eq!(long_snap.ranges, vec![LineRange::WHOLE]);
+    assert_eq!(long_snap.content_hash, crate::fs::read::content_hash_of(&long_bytes));
+}
+
+#[tokio::test]
+async fn utf16_over_budget_batch_rebudgets_from_retained_bytes_without_rereading_disk() {
+    let (_dir, root) = small_dir();
+    let control = Arc::new(StatControl { reads: Some(std::sync::Mutex::default()), ..StatControl::default() });
+    let files = Arc::new(StatFails(local_ctx_files(), &[], &[], control.clone()));
+    let body_src: String = (1..=400).map(|i| format!("row{i:03}-{}\r\n", "x".repeat(50))).collect();
+    let le = utf16(body_src.as_bytes());
+    let be = utf16_be(&body_src);
+    let seeds = vec![("u1.txt".into(), le.clone()), ("u2.txt".into(), le), ("u3.txt".into(), be.clone()), ("u4.txt".into(), be)];
+    let mut ctx = context_seeded_local(&root, files, seeds);
+    ctx.thread_id = ThreadId::from("u16batch");
+    let state = Arc::new(ReadState::new(None));
+    let tool = ReadTool::new(None, None).with_state(Arc::clone(&state));
+
+    let out = run(&tool, &ctx, serde_json::json!({ "path": ["u1.txt", "u2.txt", "u3.txt", "u4.txt"] })).await;
+    let p1 = out.find("u1.txt [ok]").expect("u1");
+    let p2 = out.find("u2.txt [ok]").expect("u2");
+    let p3 = out.find("u3.txt [ok]").expect("u3");
+    let p4 = out.find("u4.txt [ok]").expect("u4");
+    assert!(p1 < p2 && p2 < p3 && p3 < p4, "UTF-16 batch must keep deterministic order:\n{out}");
+    assert!(out.contains("output capped"), "UTF-16 batch over 50 KiB must re-budget:\n{out}");
+    assert!(!out.contains('\r'), "CRLF must be stripped in UTF-16 batch output");
+
+    let reads: Vec<_> =
+        control.reads.as_ref().unwrap().lock().unwrap().iter().filter(|p| p.as_path() != std::path::Path::new("/proc/version")).cloned().collect();
+    assert_eq!(reads.len(), 4, "over-budget UTF-16 batch must read each file once and re-slice from RetainedRead::Utf16: {reads:?}");
+
+    let u1_key = read_state_key(&ctx.cwd.as_path().join("u1.txt"));
+    let snap = state.snapshot(Some("u16batch"), &u1_key).expect("u1 snapshot");
+    assert_eq!(snap.file_line_count, Some(400));
+    assert!(snap.content_hash.is_none(), "capped UTF-16 batch child must not record full content_hash");
+    assert_eq!(snap.ranges.len(), 1);
+    assert_eq!(snap.ranges[0].start, 1);
+    assert!(snap.ranges[0].end.is_some_and(|end| end > 0 && end < 400), "unexpected trimmed range: {:?}", snap.ranges);
+}
