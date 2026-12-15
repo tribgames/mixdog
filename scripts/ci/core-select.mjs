@@ -311,7 +311,7 @@ const DOCTEST_DIRS = JSON.parse(
 // `mixdog-m4-gate` is reserved for signing and packaging, except non-release `core-real (macos)` below.
 const OWN_MACS = { macos_side: 'mixdog-m4-build2' };
 
-// core-real's systems, with the target of the shipped mixdogd the release's call boots (release.yml `mixdogd-unix`).
+// core-real's systems, with the target of the shipped mixdogd the release's call boots.
 const REAL = {
   // Always hosted ubuntu-22.04: keeps the 20-core PC free of a 4th concurrent Rust build alongside mixdog-pc, mixdog-pc2,
   // and mixdog-pc-linux (and keeps mixdog-pc-linux2 free for mixdogd-build.yml arm64 builds on release calls).

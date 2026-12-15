@@ -641,6 +641,9 @@ jobs:
         with:
           ref: ${{ needs.prepare-app.outputs.sha }}
           persist-credentials: false
+          sparse-checkout: |
+            scripts
+            src/runtime/effort-judge
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -681,6 +684,8 @@ jobs:
         with:
           ref: ${{ needs.prepare-app.outputs.sha }}
           persist-credentials: false
+          sparse-checkout: scripts/release-timing-report.mjs
+          sparse-checkout-cone-mode: false
       - name: Record timing and warn on material regressions
         continue-on-error: true
         env:
@@ -689,7 +694,7 @@ jobs:
         run: |
           set -euo pipefail
           gh api --paginate --slurp \
-            "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=30" \
+            "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
             > /tmp/current-jobs.json
           WORKFLOW_ID=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .workflow_id)
           # The baseline is the last release: a rehearsal (run-name) builds and publishes a different job set. Rehearsals are
@@ -707,7 +712,7 @@ jobs:
           done
           if [[ -n "$PREVIOUS_ID" ]]; then
             gh api --paginate --slurp \
-              "repos/${GITHUB_REPOSITORY}/actions/runs/${PREVIOUS_ID}/jobs?per_page=30" \
+              "repos/${GITHUB_REPOSITORY}/actions/runs/${PREVIOUS_ID}/jobs?per_page=100" \
               > /tmp/previous-jobs.json
           else
             printf '[]\n' > /tmp/previous-jobs.json

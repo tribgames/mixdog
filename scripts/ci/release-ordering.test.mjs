@@ -34,7 +34,6 @@ try {
 process.stdout.write(JSON.stringify([...reads]));
 `;
 const release = load('release.yml');
-const build = load('mixdogd-build.yml');
 const needsOf = (job) => [job?.needs ?? []].flat();
 const ancestors = (jobs, name, seen = new Set()) => {
   for (const dep of needsOf(jobs[name]))
@@ -45,20 +44,6 @@ const ancestors = (jobs, name, seen = new Set()) => {
   return seen;
 };
 
-/** The targets a call of mixdogd-build.yml builds: each job its `platforms` input lets run, with its matrix. */
-function targetsOf(platforms) {
-  return Object.values(build.jobs)
-    .filter((job) => job.strategy?.matrix?.include)
-    .filter((job) => {
-      const gate = /inputs\.platforms != '(\w+)'/.exec(job.if ?? '');
-      assert.ok(gate, 'every build job is selected by the platforms input');
-      return platforms !== gate[1];
-    })
-    .flatMap((job) => job.strategy.matrix.include.map((leg) => leg.target))
-    .sort();
-}
-const UNIX = ['aarch64-apple-darwin', 'aarch64-unknown-linux-gnu', 'x86_64-apple-darwin', 'x86_64-unknown-linux-gnu'];
-
 test('no job of the release holds a runner to poll for another job’s artifacts', () => {
   for (const name of ['release.yml', 'release-gate.yml', 'server-cores-build.yml', 'mixdogd-build.yml'])
     for (const [job, body] of Object.entries(load(name).jobs))
@@ -66,26 +51,25 @@ test('no job of the release holds a runner to poll for another job’s artifacts
         assert.doesNotMatch(step.run ?? '', /wait-for-artifact\.sh/, `${name} ${job} polls for an artifact`);
 });
 
-test('the Unix programs are one call of their own, which the gate, the server bundles and the relay need', () => {
-  const callOf = (platforms) =>
-    Object.entries(release.jobs).find(
-      ([, job]) => job.uses === './.github/workflows/mixdogd-build.yml' && (job.with?.platforms ?? 'all') === platforms
-    )?.[0];
-  const unix = callOf('unix');
-  const windows = callOf('windows');
-  assert.ok(unix && windows, 'release.yml calls the build once for the Unix legs and once for Windows');
-  assert.deepEqual(targetsOf('unix'), UNIX);
-  assert.deepEqual(targetsOf('windows'), ['x86_64-pc-windows-msvc']);
-  assert.deepEqual(targetsOf('all'), [...UNIX, 'x86_64-pc-windows-msvc'].sort(), 'other callers still build every leg');
-  for (const job of ['coverage-gate', 'server-cores', 'stage-relay']) {
-    assert.ok(needsOf(release.jobs[job]).includes(unix), `${job} needs the Unix call`);
-    assert.ok(!ancestors(release.jobs, job).has(windows), `${job} never waits for the Windows build`);
-  }
-  // every reader of a program of the run needs the call that built it
-  assert.ok(needsOf(release.jobs['desktop-windows']).includes(windows));
-  for (const call of [unix, windows]) assert.ok(needsOf(release.jobs['pack-npm']).includes(call));
+test('the relay and gate wait only for their programs, but publication waits for all platforms', () => {
+  const calls = Object.entries(release.jobs).filter(([, job]) => job.uses === './.github/workflows/mixdogd-build.yml');
+  const platformsBefore = (job) => {
+    const before = ancestors(release.jobs, job);
+    return calls
+      .filter(([name]) => before.has(name))
+      .map(([, call]) => call.with.platforms)
+      .sort();
+  };
+  const unix = ['linux-x64', 'macos-arm64', 'unix-extra'];
+  const all = [...unix, 'windows'];
+  assert.equal(calls.length, all.length);
+  assert.deepEqual(platformsBefore('stage-relay'), ['linux-x64']);
+  assert.deepEqual(platformsBefore('coverage-gate'), ['linux-x64', 'macos-arm64']);
+  assert.deepEqual(platformsBefore('server-cores'), unix);
+  for (const job of ['desktop-windows', 'pack-npm', 'push-release-refs', 'publish'])
+    assert.deepEqual(platformsBefore(job), all, job);
   for (const job of ['desktop-darwin-arm64', 'desktop-darwin-x64', 'desktop-linux-x64', 'desktop-linux-arm64'])
-    assert.ok(ancestors(release.jobs, job).has(unix), job);
+    assert.deepEqual(platformsBefore(job), unix, job);
 });
 
 test('the branch and the tag move only once the hidden draft holds the whole release', () => {
@@ -168,7 +152,9 @@ test('Linux arm64 source tests run before Linux packaging or mixdogd completes',
     'desktop-linux-arm64',
     'desktop-linux-x64-prepare',
     'desktop-linux-arm64-prepare',
-    'mixdogd-unix',
+    'mixdogd-linux-x64',
+    'mixdogd-macos-arm64',
+    'mixdogd-unix-extra',
     'mixdogd-windows',
     'server-cores',
   ])

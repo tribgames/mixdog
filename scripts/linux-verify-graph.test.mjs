@@ -349,8 +349,8 @@ test('a release builds server bundles once and verifies its actual Linux package
   assert.equal(release.jobs['server-cores'].uses, './.github/workflows/server-cores-build.yml');
   assert.deepEqual(
     needsOf(release.jobs['server-cores']).filter((job) => job.startsWith('mixdogd')),
-    ['mixdogd-unix'],
-    'server cores need the call of the Unix legs only'
+    ['mixdogd-linux-x64', 'mixdogd-macos-arm64', 'mixdogd-unix-extra'],
+    'server cores need all four Unix legs and no Windows programs'
   );
   assert.ok(needsOf(release.jobs['seal-release']).includes('server-cores'));
   for (const name of [
@@ -500,10 +500,9 @@ test('release: the process-tree helper is built beside mixdogd and the packagers
   assert.match(pack, /treerun-\$\{\{ steps\.helper\.outputs\.target \}\}/);
   assert.doesNotMatch(pack, /wait-for-artifact/, 'the packagers start after their producers, they do not poll');
   const serverCores = JSON.stringify(load('server-cores-build.yml').jobs['server-cores'].steps);
-  assert.doesNotMatch(serverCores, /wait-for-artifact/, 'server-cores starts after the Unix call, it does not poll');
-  assert.ok(needsOf(release.jobs['server-cores']).includes('mixdogd-unix'));
+  assert.doesNotMatch(serverCores, /wait-for-artifact/, 'server-cores starts after the Unix builds, it does not poll');
   assert.doesNotMatch(serverCores, /pc-windows/);  // Only the x86_64 relay is built and used.
-  const include = load('mixdogd-build.yml').jobs.build.strategy.matrix.include;
+  const include = Object.values(load('mixdogd-build.yml').jobs).flatMap((job) => job.strategy?.matrix.include ?? []);
   assert.deepEqual(
     include.filter((leg) => leg.relay).map((leg) => leg.target),
     ['x86_64-unknown-linux-gnu']

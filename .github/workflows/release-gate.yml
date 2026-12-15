@@ -1699,7 +1699,7 @@ jobs:
     env:
       MIXDOG_LEG: linux/mobile/1of1
       MIXDOG_LEG_OS: linux
-      # The release's call builds nothing here: release.yml `mixdogd-unix` (mixdogd-build.yml) builds the shipping relay of this
+      # The release's call builds nothing here: release.yml `mixdogd-linux-x64` (mixdogd-build.yml) builds the shipping relay of this
       # run for Linux x64, and the transport suite below runs against that build.
       SHIPPED_BUILD: ${{ inputs.gate == 'release' }}
     steps:
@@ -4117,7 +4117,7 @@ jobs:
       # runs build no shipping release mixdogd here and instead run non-shipping dev verification (while still emitting the
       # `core-session` receipt required by full-gate reconciliation and gate-proof.mjs).
       SHIPPING: ${{ inputs.ref != '' || (github.event_name == 'workflow_dispatch' && inputs.full_gate) }}
-      # The release's call builds nothing here: release.yml `mixdogd-unix` (mixdogd-build.yml) builds the shipping mixdogd of this
+      # The release's call builds nothing here: release.yml's Linux x64 and macOS arm64 jobs build the shipping mixdogd of this
       # run for every target, and the smoke below runs on that build.
       SHIPPED_BUILD: ${{ inputs.gate == 'release' }}
     steps:

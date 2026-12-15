@@ -48,7 +48,7 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           ref: ${{ inputs.sha }}
-          fetch-depth: 0
+          sparse-checkout: native/mixdog-graph
           persist-credentials: false
 
       # The tag is made here and never moved: an existing tag
@@ -128,6 +128,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
+      # The syntax corpus test walks the whole repository.
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           ref: ${{ inputs.sha }}
@@ -205,6 +206,13 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: &graph-build-inputs |
+            /.gitattributes
+            /rust-toolchain.toml
+            /scripts/cargo-cache-key.mjs
+            /native/mixdog-graph/
+            /apps/desktop/build/mixdog.ico
 
       # The repository's one toolchain pin: rustup reads the same file for every
       # cargo call below, so the version installed here cannot drift from it.
@@ -330,6 +338,8 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *graph-build-inputs
 
       # The repository's one toolchain pin: rustup reads the same file for every
       # cargo call below, so the version installed here cannot drift from it.
@@ -390,7 +400,7 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           ref: ${{ inputs.sha }}
-          fetch-depth: 0
+          sparse-checkout: native/mixdog-graph
           persist-credentials: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -653,7 +663,8 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           ref: ${{ inputs.sha }}
-          fetch-depth: 0
+          sparse-checkout: src/runtime/agent/orchestrator/tools/graph-manifest.json
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
