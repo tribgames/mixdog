@@ -10,6 +10,7 @@ import type { HistoryEntry } from './history';
 import {
   createHydratedTab,
   createVisualizeParkStore,
+  deduplicateParkedSession,
   parkDirectoryFor,
   type ParkedSession,
   type ParkedTab,
@@ -18,6 +19,9 @@ import {
 } from './park-store';
 import {
   activePanelTab,
+  cloneHistoryEntries,
+  cloneHostState,
+  cloneSessionState,
   type FileTarget,
   markFileTabMissing,
   rekeyFileTab,
@@ -431,6 +435,7 @@ export function createSessionParking({ ctx, isDisposed }: SessionParkingDeps) {
       parkedSessions.delete(sessionId);
       return;
     }
+    deduplicateParkedSession(data);
     const hydratedTabs: TabState[] = [];
     const droppedIds = new Set<string>();
     const versionChangedTabs = new Set<TabState>();
@@ -507,7 +512,7 @@ export function createSessionParking({ ctx, isDisposed }: SessionParkingDeps) {
           ? data.active
           : (hydratedTabs.filter((tab) => !tab.url && !tab.verify).at(-1)?.id ?? null);
       const hold = ctx.holds.get(sessionId);
-      const preRekeyHistory = hold?.fromParked ? structuredClone(data.history) : null;
+      const preRekeyHistory = hold?.fromParked ? cloneHistoryEntries(data.history) : null;
       const sessionState: SessionState = {
         tabs: hydratedTabs,
         active,
@@ -661,10 +666,11 @@ export function createSessionParking({ ctx, isDisposed }: SessionParkingDeps) {
       const parked = parkedSessions.get(sessionId);
       if (!parked) return null;
       return {
-        ...structuredClone({ state: parked.state, host: parked.host }),
+        state: cloneSessionState(parked.state),
+        host: cloneHostState(parked.host),
         keys: new Map(parked.keys),
         fileTabs: new Map(parked.fileTabs),
-        history: structuredClone(parked.history),
+        history: cloneHistoryEntries(parked.history),
         turn: new Set(),
       };
     },

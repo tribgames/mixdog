@@ -786,3 +786,180 @@ test('an export within the host deadline writes its file', async () => {
   await quick.run({ tab: 'v1', format: 'png', output: 'design/ok.png' });
   assert.equal(existsSync(join(cwd, 'design', 'ok.png')), true);
 });
+
+function trackedInlineLeases() {
+  let seq = 0;
+  const active = new Set();
+  const revokes = new Map();
+  const issued = [];
+  return {
+    active,
+    issued,
+    revokeCount: (url) => revokes.get(url) ?? 0,
+    prepareInlinePage: async () => {
+      const url = `http://127.0.0.1:4100/virtual-${++seq}/index.html`;
+      active.add(url);
+      issued.push(url);
+      return url;
+    },
+    revokeInlinePage: (url) => {
+      revokes.set(url, (revokes.get(url) ?? 0) + 1);
+      active.delete(url);
+    },
+  };
+}
+
+test('numbered inline exports release temporary virtual leases once on success and failure without revoking tab or hold leases', async () => {
+  const cwd = project();
+  const leases = trackedInlineLeases();
+  let failRender = false;
+  const seen = [];
+  const { service, open, run } = exportSetup(cwd, {
+    prepareInlinePage: leases.prepareInlinePage,
+    revokeInlinePage: leases.revokeInlinePage,
+    renderExport: async (pane, format) => {
+      seen.push({ url: pane.url, active: leases.active.has(pane.url) });
+      if (failRender) throw new Error('render exploded');
+      return { data: format === 'png' ? pngBytes() : Buffer.from('%PDF-1.7 x'), problems: [] };
+    },
+  });
+
+  try {
+    await open({ content: { kind: 'html', source: '<p>one</p>', title: 'Sketch' } });
+    const holdUrl = service.tabView('s1', 'v1').panes[0].url;
+    await service.setTurnActive('s1', true);
+    await open({ content: { kind: 'html', source: '<p>two</p>', title: 'Sketch' } });
+    const liveUrl = service.tabView('s1', 'v1').panes[0].url;
+
+    await run({ tab: 'v1', format: 'pdf', output: 'design/live.pdf' });
+    assert.equal(seen.at(-1).url, liveUrl);
+    assert.deepEqual([...leases.active], [holdUrl, liveUrl]);
+
+    for (const output of ['design/v1-a.pdf', 'design/v1-b.pdf']) {
+      await run({ tab: 'v1', format: 'pdf', output, version: 1 });
+      const temp = seen.at(-1);
+      assert.equal(temp.active, true, 'temporary lease stays active during render');
+      assert.equal(leases.active.has(temp.url), false, 'temporary lease revokes once export finishes');
+      assert.equal(leases.revokeCount(temp.url), 1);
+      assert.deepEqual([...leases.active], [holdUrl, liveUrl]);
+    }
+
+    await service.setTurnActive('s1', false);
+    assert.equal(leases.revokeCount(holdUrl), 1);
+    assert.deepEqual([...leases.active], [liveUrl]);
+
+    failRender = true;
+    await assert.rejects(run({ tab: 'v1', format: 'pdf', output: 'design/fail.pdf', version: 1 }), /render exploded/);
+    const failed = seen.at(-1);
+    assert.equal(leases.active.has(failed.url), false);
+    assert.equal(leases.revokeCount(failed.url), 1);
+    assert.deepEqual([...leases.active], [liveUrl]);
+
+    await service.execute({ sessionId: 's1', cwd, action: 'close', input: {} });
+    await service.releaseSession('s1');
+    assert.deepEqual([...leases.active], []);
+    for (const url of leases.issued) assert.equal(leases.revokeCount(url), 1);
+  } finally {
+    service.dispose();
+  }
+});
+
+test('numbered inline exports release temporary virtual leases once on abort', async (t) => {
+  const cwd = project();
+  const leases = trackedInlineLeases();
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  let mode = 'honour';
+  let holdPrep = false;
+  let started = false;
+  let currentUrl = '';
+  let releaseStubborn;
+  let releasePrep;
+  let latePreparedUrl = '';
+  const renderedUrls = [];
+
+  const { service, open, run } = exportSetup(cwd, {
+    exportDeadlineMs: 30,
+    prepareInlinePage: async () => {
+      if (holdPrep) {
+        holdPrep = false;
+        started = true;
+        await new Promise((resolve) => (releasePrep = resolve));
+        latePreparedUrl = await leases.prepareInlinePage();
+        return latePreparedUrl;
+      }
+      return leases.prepareInlinePage();
+    },
+    revokeInlinePage: leases.revokeInlinePage,
+    renderExport: (pane, _format, _network, options) => {
+      renderedUrls.push(pane.url);
+      currentUrl = pane.url;
+      started = true;
+      return new Promise((resolve, reject) => {
+        if (mode === 'honour') options.signal.addEventListener('abort', () => reject(new Error('cancelled')));
+        else releaseStubborn = () => resolve({ data: Buffer.from('%PDF-1.7 x'), problems: [] });
+      });
+    },
+  });
+
+  try {
+    await open({ content: { kind: 'html', source: '<p>one</p>', title: 'Abortable' } });
+    await open({ content: { kind: 'html', source: '<p>two</p>', title: 'Abortable' } });
+    const liveUrl = service.tabView('s1', 'v1').panes[0].url;
+
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+
+    // Render honouring abort.
+    const honour = assert.rejects(
+      run({ tab: 'v1', format: 'pdf', output: 'design/honour.pdf', version: 1 }),
+      /timed out/
+    );
+    await waitUntil(() => started, 'honouring render to start');
+    assert.equal(leases.active.has(currentUrl), true);
+    t.mock.timers.tick(30);
+    await honour;
+    assert.equal(leases.revokeCount(currentUrl), 1);
+    assert.deepEqual([...leases.active], [liveUrl]);
+
+    // Render ignoring abort and settling late: revoked once on abort, never double-revoked.
+    mode = 'stubborn';
+    started = false;
+    const stubborn = assert.rejects(
+      run({ tab: 'v1', format: 'pdf', output: 'design/stubborn.pdf', version: 1 }),
+      /timed out/
+    );
+    await waitUntil(() => releaseStubborn, 'stubborn render to start');
+    const stubbornUrl = currentUrl;
+    assert.equal(leases.active.has(stubbornUrl), true);
+    t.mock.timers.tick(30);
+    await stubborn;
+    assert.equal(leases.revokeCount(stubbornUrl), 1);
+    releaseStubborn();
+    await turn();
+    assert.equal(leases.revokeCount(stubbornUrl), 1);
+    assert.deepEqual([...leases.active], [liveUrl]);
+
+    // Abort while prepareInlinePage is in flight: late lease is revoked once and never rendered.
+    holdPrep = true;
+    started = false;
+    renderedUrls.length = 0;
+    const prepAbort = assert.rejects(
+      run({ tab: 'v1', format: 'pdf', output: 'design/prep.pdf', version: 1 }),
+      /timed out/
+    );
+    await waitUntil(() => started, 'inline page preparation to start');
+    t.mock.timers.tick(30);
+    await prepAbort;
+    releasePrep();
+    await turn();
+    assert.ok(latePreparedUrl);
+    assert.deepEqual(renderedUrls, []);
+    assert.equal(leases.revokeCount(latePreparedUrl), 1);
+    assert.deepEqual([...leases.active], [liveUrl]);
+
+    await service.releaseSession('s1');
+    assert.deepEqual([...leases.active], []);
+    for (const url of leases.issued) assert.equal(leases.revokeCount(url), 1);
+  } finally {
+    service.dispose();
+  }
+});

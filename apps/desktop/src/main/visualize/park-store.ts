@@ -13,7 +13,13 @@ import {
 } from '../../shared/visualize';
 import type { VisualizeAnnotation } from '../../shared/visualize-annotations';
 import type { HistoryEntry } from './history';
-import { type FileTarget, resolvedCanonicalKey, type SessionState, type TabState } from './tab-state';
+import {
+  type FileTarget,
+  internInlineContent,
+  resolvedCanonicalKey,
+  type SessionState,
+  type TabState,
+} from './tab-state';
 
 export interface ParkedTab {
   id: string;
@@ -112,6 +118,28 @@ export function serializeSession(state: SessionState, cwd?: string): ParkedSessi
       ...(tab.lastCanonicalKey ? { lastCanonicalKey: tab.lastCanonicalKey } : {}),
     })),
   };
+}
+
+/** Intern identical immutable inline source strings in memory after JSON.parse
+ *  while keeping every content shell object isolated and the on-disk format unchanged. */
+export function deduplicateParkedSession(data: ParkedSession): ParkedSession {
+  const pool = new Map<string, string>();
+  if (Array.isArray(data?.history)) {
+    for (const entry of data.history) {
+      if (entry.content) entry.content = internInlineContent(entry.content, pool);
+    }
+  }
+  if (Array.isArray(data?.tabs)) {
+    for (const tab of data.tabs) {
+      if (tab.inlineHistory) {
+        for (const entry of tab.inlineHistory) {
+          entry.content = internInlineContent(entry.content, pool);
+        }
+      }
+      if (tab.inline) tab.inline = internInlineContent(tab.inline, pool);
+    }
+  }
+  return data;
 }
 
 export interface ParkStoreFs {
@@ -259,7 +287,7 @@ export function createVisualizeParkStore(directory?: string, fsOverrides?: Parti
         throw error;
       }
       try {
-        return JSON.parse(raw) as ParkedSession;
+        return deduplicateParkedSession(JSON.parse(raw) as ParkedSession);
       } catch {
         return null;
       }
@@ -319,6 +347,22 @@ export type VisualizeParkStore = ReturnType<typeof createVisualizeParkStore>;
 
 export function createHydratedTab(parked: ParkedTab, panes: TabState['panes'], shown: TabState['shown']): TabState {
   const lastCanonicalKey = parked.lastCanonicalKey ?? resolvedCanonicalKey(parked.targets);
+  const pool = new Map<string, string>();
+  const inlineHistory = parked.inlineHistory?.map((entry) => ({
+    ...entry,
+    content: internInlineContent(entry.content, pool),
+  }));
+  const inline = parked.inline ? internInlineContent(parked.inline, pool) : undefined;
+  if (inline) {
+    for (const pane of panes) {
+      if (pane.inline) pane.inline = internInlineContent(pane.inline, pool);
+    }
+    if (shown) {
+      for (const pane of shown.panes) {
+        if (pane.inline) pane.inline = internInlineContent(pane.inline, pool);
+      }
+    }
+  }
   return {
     id: parked.id,
     label: parked.label,
@@ -344,8 +388,8 @@ export function createHydratedTab(parked: ParkedTab, panes: TabState['panes'], s
     ...(parked.liveStat ? { liveStat: parked.liveStat } : {}),
     ...(parked.thumbnail ? { thumbnail: parked.thumbnail } : {}),
     ...(parked.thumbnailVersion !== undefined ? { thumbnailVersion: parked.thumbnailVersion } : {}),
-    ...(parked.inline ? { inline: parked.inline } : {}),
-    ...(parked.inlineHistory ? { inlineHistory: parked.inlineHistory } : {}),
+    ...(inline ? { inline } : {}),
+    ...(inlineHistory ? { inlineHistory } : {}),
     ...(parked.annotations ? { annotations: parked.annotations } : {}),
     ...(parked.missing ? { missing: true } : {}),
     ...(lastCanonicalKey ? { lastCanonicalKey } : {}),

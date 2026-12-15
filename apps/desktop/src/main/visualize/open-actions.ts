@@ -23,7 +23,9 @@ import {
   requestedTargetsKey,
   resolvedCanonicalKey,
   resolveFileTabKey,
+  reuseInlineSource,
   sameInline,
+  sessionInlineSources,
   summary,
   type TabState,
   type VisualizeResult,
@@ -534,16 +536,20 @@ async function openInline(
   assertSessionHeld(ctx, sessionId, releaseEpoch, [pane]);
   const state = sessionOf(sessionId);
   let tab = state.tabs.find((candidate) => candidate.key === key);
+  const sharedSource = content.deferred ? content.source : reuseInlineSource(content.source, sessionInlineSources(state, tab));
+  // Each slot owns a fresh shell sharing only the immutable source string so races and historical versions stay isolated.
+  const liveInline: VisualizeInlineContent = { ...content, source: sharedSource };
+  pane.inline = { ...liveInline };
   if (tab) {
     ctx.tabs.releasePanes(tab.panes);
     if (tab.shown) ctx.tabs.releasePanes(tab.shown.panes);
-    reuseTab(ctx, state.tabs, tab, request.label, cwd, [pane], { inline: content });
+    reuseTab(ctx, state.tabs, tab, request.label, cwd, [pane], { inline: liveInline });
   } else {
     tab = addNewTab(ctx, state, sessionId, {
       label: request.label ?? pane.label,
       key,
       cwd,
-      inline: content,
+      inline: liveInline,
       inlineHistory: [],
       panes: [pane],
       allowNetwork: true,
@@ -556,8 +562,8 @@ async function openInline(
   tab.compare = false;
   ctx.leases.claimLeases(sessionId, tab, tab.panes);
   const history = tab.inlineHistory ?? [];
-  if (!history.length || !sameInline(history[history.length - 1].content, content)) {
-    history.push({ n: (history.at(-1)?.n ?? 0) + 1, at: Date.now(), content });
+  if (!history.length || !sameInline(history[history.length - 1].content, liveInline)) {
+    history.push({ n: (history.at(-1)?.n ?? 0) + 1, at: Date.now(), content: { ...liveInline } });
     if (history.length > MAX_VISUALIZE_VERSIONS) history.shift();
   }
   tab.inlineHistory = history;

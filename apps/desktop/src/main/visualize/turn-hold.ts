@@ -7,6 +7,9 @@ import type { HistoryEntry } from './history';
 import type { VisualizeServiceDeps } from './service';
 import {
   activePanelTab,
+  cloneHistoryEntries,
+  cloneHostState,
+  cloneSessionState,
   displayedPanes,
   requestedPathsKey,
   type SessionState,
@@ -269,12 +272,13 @@ export function shownNow(ctx: Pick<VisualizeServiceContext, 'views' | 'sessions'
   const state = ctx.sessions.get(sessionId);
   const tabs = state?.tabs ?? [];
   return {
-    ...structuredClone({ state: ctx.views.stateOf(sessionId), host: ctx.views.hostStateOf(sessionId) }),
+    state: cloneSessionState(ctx.views.stateOf(sessionId)),
+    host: cloneHostState(ctx.views.hostStateOf(sessionId)),
     keys: new Map(tabs.filter((tab) => !tab.url && !tab.verify).map((tab) => [tab.id, tab.key])),
     fileTabs: new Map(
       tabs.filter((tab) => !tab.url && !tab.verify && !tab.inline).map((tab) => [tab.id, shownFileTabOf(tab)])
     ),
-    history: structuredClone(state?.history ?? []),
+    history: cloneHistoryEntries(state?.history ?? []),
     turn: new Set(),
   };
 }

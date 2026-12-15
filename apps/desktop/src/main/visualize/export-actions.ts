@@ -65,6 +65,7 @@ export function createExportActions(
     if (tab.url) throw new Error(`tab ${tab.id} lives in the browser panel; capture it with the browser tool`);
     const rel = await resolveExportOutput(request.cwd, request.output, format);
     const panes = await exportPanes(request.sessionId, tab, version);
+    const temporary = version !== undefined && tab.inline ? panes : null;
     const page = panes.length === 1 && panes[0].kind === 'html' ? panes[0] : null;
     if (format === 'pdf' && !page)
       throw new Error(`Save as PDF is for a single HTML page; tab ${tab.id} shows no such page (export png instead)`);
@@ -74,12 +75,22 @@ export function createExportActions(
     let problemLines: string[] = [];
     let how: string;
     if (page) {
-      if (!deps.renderExport) throw new Error('exporting to a file is unavailable');
-      ({ data, problems: problemLines } = await deps.renderExport(page, format, tab.allowNetwork === true, {
-        roots: [request.cwd, ...problemRootsOf(tab)],
-        signal,
-      }));
-      how = 'rendered off screen: the tab did not need to be on screen';
+      const releaseTemporary = (): void => {
+        signal.removeEventListener('abort', releaseTemporary);
+        if (temporary) ctx.tabs.releasePanes(temporary);
+      };
+      try {
+        if (temporary && signal.aborted) signal.throwIfAborted();
+        if (!deps.renderExport) throw new Error('exporting to a file is unavailable');
+        if (temporary) signal.addEventListener('abort', releaseTemporary, { once: true });
+        ({ data, problems: problemLines } = await deps.renderExport(page, format, tab.allowNetwork === true, {
+          roots: [request.cwd, ...problemRootsOf(tab)],
+          signal,
+        }));
+        how = 'rendered off screen: the tab did not need to be on screen';
+      } finally {
+        releaseTemporary();
+      }
     } else if (offscreen(ctx, request.sessionId, tab)) {
       // An agent turn leaves the panel alone (a verify-only tab is never
       // shown): drawn off screen instead.
