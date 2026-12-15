@@ -21,6 +21,8 @@ function hook(t, name, run) {
   });
 }
 
+const caseInsensitive = 'fixture filesystem does not support distinct case-variant directories';
+
 async function fixture(t, outside = false, distinctCase = false) {
   const base = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'mixdog-forward-destination-')));
   t.after(() => fs.rm(base, { recursive: true, force: true }));
@@ -32,10 +34,7 @@ async function fixture(t, outside = false, distinctCase = false) {
   const kind = process.platform === 'win32' ? 'junction' : 'dir';
   await fs.mkdir(original, { recursive: true });
   await fs.mkdir(other, { recursive: true });
-  if (distinctCase && (await fs.realpath(original)) === (await fs.realpath(other))) {
-    t.skip('fixture filesystem does not support distinct case-variant directories');
-    return null;
-  }
+  if (distinctCase && (await fs.realpath(original)) === (await fs.realpath(other))) return null;
   for (const dir of [original, other]) {
     await fs.writeFile(join(dir, 'b.txt'), 'B0');
   }
@@ -87,7 +86,7 @@ for (const multiple of [false, true])
     for (const phase of ['read', 'open', 'recheck']) {
       test(`${multiple ? 'batch' : 'single'} save refuses ${label} alias retarget during ${phase}`, async (t) => {
         const f = await fixture(t, outside, distinctCase);
-        if (!f) return;
+        if (!f) return t.skip(caseInsensitive);
         const file = join(f.alias, 'b.txt');
         const swaps = [];
         hookProjectSwap(t, { after: (path) => swaps.push(path) });
@@ -141,7 +140,7 @@ for (const phase of ['preflight', 'earlier commit'])
   for (const [label, outside, distinctCase] of destinations) {
     test(`batch preflight identity survives retarget ${label} during ${phase}`, async (t) => {
       const f = await fixture(t, outside, distinctCase);
-      if (!f) return;
+      if (!f) return t.skip(caseInsensitive);
       if (phase === 'preflight') {
         // Change a later entry while the FIRST entry is being read. All batch
         // identities must already be owned, not collected after each await.

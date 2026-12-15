@@ -181,12 +181,11 @@ test('a package without a runtime manifest (a source checkout) says so and exits
   }
 });
 
-/** This host's runtime key, or a skip when mixdog has none for it (a host of a supported platform always has one). */
-function hostKey(t) {
+const unsupportedHost = `${process.platform}-${process.arch} is not a platform mixdog supports`;
+function hostKey() {
   const candidate = PLATFORMS.find(({ key }) => nativeCandidates().includes(key));
   if (!candidate) {
     assert.ok(!nativeCandidates().some((key) => SUPPORTED_KEYS.includes(key)), `${process.platform}-${process.arch} is supported and has no candidate`);
-    t.skip(`${process.platform}-${process.arch} is not a platform mixdog supports`);
   }
   return candidate;
 }
@@ -202,8 +201,8 @@ function installWithRuntime(dir, candidate) {
 }
 
 test('the launcher, and the command an install made by 1.4.5 links to, start the program of the runtime in the cache', (t) => {
-  const candidate = hostKey(t);
-  if (!candidate) return;
+  const candidate = hostKey();
+  if (!candidate) return t.skip(unsupportedHost);
   const dir = scratch();
   try {
     const { packageRoot, data, folder } = installWithRuntime(dir, candidate);
@@ -226,8 +225,8 @@ test('the launcher, and the command an install made by 1.4.5 links to, start the
 });
 
 test('at first use the launcher fetches the runtime the install\'s scripts did not, and offline names the asset and the import command', async (t) => {
-  const candidate = hostKey(t);
-  if (!candidate) return;
+  const candidate = hostKey();
+  if (!candidate) return t.skip(unsupportedHost);
   const dir = scratch();
   try {
     const built = join(dir, 'built');
@@ -301,8 +300,8 @@ function fakeProcesses(stderr) {
 }
 
 test('a failed re-run falls back to the program in place, fetching its runtime first; one still missing then is an error, never a start of nothing', async (t) => {
-  const candidate = hostKey(t);
-  if (!candidate) return;
+  const candidate = hostKey();
+  if (!candidate) return t.skip(unsupportedHost);
   const dir = scratch();
   try {
     const built = join(dir, 'built');

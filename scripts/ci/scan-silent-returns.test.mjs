@@ -31,6 +31,14 @@ test("returns of nested helpers and returns after an assertion are not the test'
   assert.deepEqual(kinds('const helper = () => {\n  if (x) return;\n};'), []);
 });
 
+test('a method returns to its caller, but a return inside a control block exits the test', () => {
+  const methods = 'const history = { back() { if (!cursor) return; }, forward(n) { if (!n) return; } };';
+  assert.deepEqual(kinds(`test('a', () => { ${methods} assert.ok(history); });`), []);
+  assert.deepEqual(kinds(`test('a', () => { ${methods}\n if (flag) { return; } });`), ['2:early']);
+  assert.deepEqual(kinds("test('a', () => { if (flag) { return; } });"), ['1:early']);
+  assert.deepEqual(kinds("test('a', () => { const f = { read() { if (!existsSync(p)) return; } }; });"), ['1:guard']);
+});
+
 test('comments and strings holding the patterns are not code', () => {
   assert.deepEqual(
     kinds(

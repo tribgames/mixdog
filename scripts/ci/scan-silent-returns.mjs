@@ -19,6 +19,7 @@ import { tokenize } from './check-clean-checkout.mjs';
 
 const TEST_FILE = /\.test\.(?:mjs|ts)$/;
 const CALLS = new Set(['test', 'it']);
+const CONTROL_BLOCKS = new Set(['if', 'for', 'while', 'switch', 'catch', 'with']);
 const GUARDS = new Set(['existsSync', 'statSync', 'accessSync', 'lstatSync']);
 const isAssertion = (word) =>
   /^(?:assert|expect|strictEqual|deepEqual|ok|equal|notEqual|throws|rejects|doesNotMatch|match)/.test(word);
@@ -70,6 +71,18 @@ function earlyReturnHits(tokens, at, bodyEnd, seen) {
   let asserted = false;
   for (let j = at + 1; j < bodyEnd; j += 1) {
     const t = tokens[j];
+    if (
+      t.kind === 'word' &&
+      !CONTROL_BLOCKS.has(t.value) &&
+      ['{', ','].includes(tokens[j - 1].value) &&
+      tokens[j + 1]?.value === '('
+    ) {
+      const body = closing(tokens, j + 1) + 1;
+      if (tokens[body]?.value === '{') {
+        j = closing(tokens, body);
+        continue;
+      }
+    }
     if ((t.value === '=' && tokens[j + 1]?.value === '>') || (t.kind === 'word' && t.value === 'function')) {
       const open = tokens.findIndex((candidate, index) => index > j && index < bodyEnd && candidate.value === '{');
       const arrowExpression = t.value === '=' && tokens[j + 2]?.value !== '{';
