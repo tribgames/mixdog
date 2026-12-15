@@ -12,7 +12,8 @@ export function devStoreProblem(root, names, read) {
     const files = parseDepInfo(read(name));
     if (files.some((file) => !isAbsolute(file))) return `${name}: relative path in Cargo dep-info`;
     const paths = files.map((file) => relative(root, file).split(sep).join('/'));
-    if (!paths.includes(`native/core/crates/${programs[name]}/src/main.rs`)) return `${name}: missing main source in Cargo dep-info`;
+    if (!paths.includes(`native/core/crates/${programs[name]}/src/main.rs`))
+      return `${name}: missing main source in Cargo dep-info`;
     const compiled = paths.find(devTestSource);
     if (compiled) return `${name} reads ${compiled}, whose contents are not in the dev key`;
   }
@@ -22,7 +23,9 @@ export function devStoreProblem(root, names, read) {
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const target = process.env.CARGO_TARGET_DIR || 'native/core/target';
   const names = process.argv[2] === 'dev-controls' ? Object.keys(programs) : ['mixdogd'];
-  const problem = devStoreProblem(process.cwd(), names, (name) => readFileSync(join(target, 'debug', `${name}.d`), 'utf8'));
+  const problem = devStoreProblem(process.cwd(), names, (name) =>
+    readFileSync(join(target, 'debug', `${name}.d`), 'utf8')
+  );
   if (problem) console.error(`::warning::Not caching dev programs: ${problem}`);
   console.log(`cacheable=${!problem}`);
 }

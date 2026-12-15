@@ -69,11 +69,10 @@ function coreBuildArgs(profile = CORE_PROFILE) {
  *  or under the user's local data without one. The worktree's folder name is what the gate names its target after,
  *  so every deploy builds in the same warm target. */
 function deployLocations({ gate = '', env = process.env } = {}) {
-  const root = env.MIXDOG_DEPLOY_BUILD_ROOT
-    ? resolve(env.MIXDOG_DEPLOY_BUILD_ROOT)
-    : gate
-      ? join(dirname(dirname(resolve(gate))), 'deploy')
-      : join(env.LOCALAPPDATA || homedir(), 'mixdog-dev-deploy');
+  let root;
+  if (env.MIXDOG_DEPLOY_BUILD_ROOT) root = resolve(env.MIXDOG_DEPLOY_BUILD_ROOT);
+  else if (gate) root = join(dirname(dirname(resolve(gate))), 'deploy');
+  else root = join(env.LOCALAPPDATA || homedir(), 'mixdog-dev-deploy');
   return { root, worktree: join(root, BUILD_WORKTREE_NAME), store: join(root, 'core-artifacts') };
 }
 
@@ -415,16 +414,18 @@ export async function lookupArtifact({
     ...TOOLCHAIN_FILES,
     ...manifests.flatMap((manifest) => manifest.external ?? []),
   ]);
-  const candidates = manifests.filter((manifest) =>
-    [...CORE_ROOT_INPUTS, ...(manifest.external ?? [])].every((path) => manifest.inputs.objects[path] === ids[path])
-  );
+  const candidates = [];
+  for (const manifest of manifests) {
+    const paths = [...CORE_ROOT_INPUTS, ...(manifest.external ?? [])];
+    if (paths.every((path) => manifest.inputs.objects[path] === ids[path])) candidates.push({ manifest, paths });
+  }
   if (!candidates.length) return null;
   const [compiler, privateDigest] = await Promise.all([
     toolchain ?? toolchainOfCommit(repo, resolved, store, env, ids),
     privateInputsDigest(privateRoot),
   ]);
-  for (const manifest of candidates) {
-    const objects = pick(ids, [...CORE_ROOT_INPUTS, ...(manifest.external ?? [])]);
+  for (const { manifest, paths } of candidates) {
+    const objects = pick(ids, paths);
     const environment = await buildEnvironment(env, {
       names: keyedEnvNames(env, manifest.envNames ?? []),
       toolchain: compiler,

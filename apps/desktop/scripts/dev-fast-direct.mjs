@@ -478,7 +478,10 @@ async function fingerprint(inputs, root = repoRoot, { left = new Set(), trackMti
   files.sort((left, right) => left.localeCompare(right));
   const details = new Array(files.length);
   await mapPool(files, 12, async (file, index) => {
-    const [metadata, contents] = await Promise.all([trackMtime ? metadataForFile(file) : null, contentsForFingerprint(file)]);
+    const [metadata, contents] = await Promise.all([
+      trackMtime ? metadataForFile(file) : null,
+      contentsForFingerprint(file),
+    ]);
     details[index] = { file, metadata, contents };
   });
   const hash = createHash('sha256');
@@ -608,7 +611,9 @@ export async function bundleChanges(bundleInputs, root = repoRoot, contents = ne
       const path = join(root, ...rel.split('/'));
       try {
         const bytes = await memoized(contents, path, () => readFile(path));
-        const actual = createHash('sha256').update(packagingManifestContents(path, bytes) ?? bytes).digest('hex');
+        const actual = createHash('sha256')
+          .update(packagingManifestContents(path, bytes) ?? bytes)
+          .digest('hex');
         if (actual !== expected) changed[target] = true;
       } catch (error) {
         if (error?.code !== 'ENOENT') throw error;

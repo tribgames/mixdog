@@ -118,9 +118,7 @@ async function storeDurations(failureDir) {
     }
   }
   if (Object.keys(measured).length === 0) return;
-  const existing = Object.fromEntries(
-    Object.entries(await readDurations()).filter(([, ms]) => isValidDuration(ms))
-  );
+  const existing = Object.fromEntries(Object.entries(await readDurations()).filter(([, ms]) => isValidDuration(ms)));
   await mkdir(dirname(DURATIONS_STORE), { recursive: true });
   const temporary = `${DURATIONS_STORE}.${process.pid}.tmp`;
   await writeFile(temporary, JSON.stringify({ ...existing, ...measured }));
@@ -681,7 +679,10 @@ async function runBatches(
   return { outcomes, failures, hung, status };
 }
 
-function batchSpawnSettings(nodeArgs, { coverageDir, scratchDir, poolEnv, recordDurations, activePids, isInterrupted }) {
+function batchSpawnSettings(
+  nodeArgs,
+  { coverageDir, scratchDir, poolEnv, recordDurations, activePids, isInterrupted }
+) {
   // Node 24's test runner drops V8 flags from each test process's execArgv; the environment still reaches it.
   const heapOptions = nodeArgs.filter((arg) => HEAP_FLAG.test(arg));
   const nodeOptions = [process.env.NODE_OPTIONS, ...heapOptions].filter(Boolean).join(' ');
