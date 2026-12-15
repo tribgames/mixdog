@@ -3,6 +3,7 @@
 //! (FORMAT.md §8.2). Patterns are the JavaScript ones run by an ECMAScript engine, and
 //! lengths count UTF-16 code units, so the result equals the desktop's.
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use mixdog_js::is_js_space;
@@ -99,10 +100,10 @@ pub fn clean_session_preview(text: &str, max: usize) -> String {
 /// the whole text, however short the preview.
 pub fn clean_session_text(text: &str) -> String {
     let p = &*P;
-    let text = strip_injected_blocks(&strip_session_envelope(text), true);
-    let text = replace(&PREVIEW_CHIP, &text, " ", true);
-    let text = replace(&p.reference_files, &text, "", false);
-    let text = replace(&p.spaces, &text, " ", true);
+    let text = strip_injected_blocks(strip_session_envelope(text), true);
+    let text = replace(&PREVIEW_CHIP, text, " ", true);
+    let text = replace(&p.reference_files, text, "", false);
+    let text = replace(&p.spaces, text, " ", true);
     js_trim(&text).to_owned()
 }
 
@@ -123,7 +124,8 @@ pub fn summary_preview_cut(cleaned: &str, max: usize) -> String {
     if utf16_len(&value) <= max {
         return value;
     }
-    js_trim(&replace(&TRAILING_WORD, &utf16_prefix(&value, max), "", false)).to_owned()
+    let prefix = utf16_prefix(&value, max);
+    js_trim(&replace(&TRAILING_WORD, Cow::Borrowed(&prefix), "", false)).to_owned()
 }
 
 /// The 1.4.5 prompt-history key (`promptHistoryKey`): `text.trim().replace(/\s+/g, ' ')`.
@@ -136,48 +138,54 @@ fn utf16_len(s: &str) -> usize {
 }
 
 /// `text.replace(re, ' ')` with the `g` flag when `all`.
-fn replace(re: &Regex, text: &str, with: &str, all: bool) -> String {
-    if all { re.replace_all(text, with) } else { re.replace(text, with) }
+fn replace<'a>(re: &Regex, text: Cow<'a, str>, with: &str, all: bool) -> Cow<'a, str> {
+    if re.find(&text).is_none() {
+        return text;
+    }
+    Cow::Owned(if all { re.replace_all(&text, with) } else { re.replace(&text, with) })
 }
 
-fn strip_session_envelope(value: &str) -> String {
+fn strip_session_envelope(value: &str) -> Cow<'_, str> {
     let p = &*P;
-    let mut text = value.to_owned();
+    let mut text = Cow::Borrowed(value);
     for re in &p.envelope {
-        text = replace(re, &text, "", false);
+        text = replace(re, text, "", false);
     }
     text
 }
 
-fn strip_injected_blocks(value: &str, drop_unterminated: bool) -> String {
-    let mut text = value.to_owned();
+fn strip_injected_blocks(mut text: Cow<'_, str>, drop_unterminated: bool) -> Cow<'_, str> {
     for (closed, open, orphan) in &P.injected {
-        text = replace(closed, &text, " ", true);
+        text = replace(closed, text, " ", true);
         if drop_unterminated {
-            text = replace(open, &text, " ", false);
+            text = replace(open, text, " ", false);
         }
-        text = replace(orphan, &text, " ", true);
+        text = replace(orphan, text, " ", true);
     }
     text
 }
 
-fn strip_session_reference(source: &str) -> String {
+fn strip_session_reference(source: Cow<'_, str>) -> Cow<'_, str> {
     let p = &*P;
-    if let Some(m) = p.reference_quote.find(source) {
-        return replace(&p.reference_deictic, &source[m.end()..], "", false);
+    if let Some(m) = p.reference_quote.find(&source) {
+        let end = m.end();
+        return match source {
+            Cow::Borrowed(s) => replace(&p.reference_deictic, Cow::Borrowed(&s[end..]), "", false),
+            Cow::Owned(s) => Cow::Owned(replace(&p.reference_deictic, Cow::Borrowed(&s[end..]), "", false).into_owned()),
+        };
     }
     replace(&p.reference_prefix, source, "", false)
 }
 
 fn clean(source: &str) -> String {
     let p = &*P;
-    let text = strip_session_reference(&strip_injected_blocks(&strip_session_envelope(source), true));
-    let text = replace(&p.file_block, &text, " ", true);
-    let text = replace(&p.pasted, &text, " ", true);
-    let text = replace(&p.media, &text, " ", true);
-    let text = replace(&p.file_chip, &text, " ", true);
-    let text = replace(&p.reference_files, &text, "", false);
-    let text = replace(&p.spaces, &text, " ", true);
+    let text = strip_session_reference(strip_injected_blocks(strip_session_envelope(source), true));
+    let text = replace(&p.file_block, text, " ", true);
+    let text = replace(&p.pasted, text, " ", true);
+    let text = replace(&p.media, text, " ", true);
+    let text = replace(&p.file_chip, text, " ", true);
+    let text = replace(&p.reference_files, text, "", false);
+    let text = replace(&p.spaces, text, " ", true);
     js_trim(&text).to_owned()
 }
 
@@ -409,5 +417,25 @@ mod tests {
         let (shown, kind) =
             session_display_title(None, Some("[Video #1]"), &PlaceholderLabels { image: "이미지".into(), video: "영상".into(), file: "파일".into() });
         assert_eq!((shown.as_str(), kind), ("영상", Some(TitleKind::Video)));
+    }
+
+    #[test]
+    fn unchanged_replacements_borrow_without_allocating() {
+        let text = "plain user prompt without injected tags or chips";
+        let same_slice = |out: Cow<'_, str>| matches!(out, Cow::Borrowed(s) if s.as_ptr() == text.as_ptr() && s.len() == text.len());
+        assert!(same_slice(strip_session_envelope(text)));
+        assert!(same_slice(strip_injected_blocks(Cow::Borrowed(text), true)));
+        assert!(same_slice(strip_session_reference(Cow::Borrowed(text))));
+        assert!(same_slice(replace(&PREVIEW_CHIP, Cow::Borrowed(text), " ", true)));
+        assert!(same_slice(replace(&P.reference_files, Cow::Borrowed(text), "", false)));
+        assert!(same_slice(replace(&P.file_block, Cow::Borrowed(text), " ", true)));
+        assert!(same_slice(replace(&P.pasted, Cow::Borrowed(text), " ", true)));
+        assert!(same_slice(replace(&P.media, Cow::Borrowed(text), " ", true)));
+        assert!(same_slice(replace(&P.file_chip, Cow::Borrowed(text), " ", true)));
+
+        let owned = String::from(text);
+        let ptr = owned.as_ptr();
+        let kept = strip_injected_blocks(Cow::Owned(owned), true);
+        assert!(matches!(kept, Cow::Owned(ref s) if s.as_ptr() == ptr));
     }
 }
