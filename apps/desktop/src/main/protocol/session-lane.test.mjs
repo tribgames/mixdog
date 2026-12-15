@@ -1144,3 +1144,59 @@ test('an unlisted session leaves the pushed catalog with its event and is told a
   assert.deepEqual(deleted, []);
   lane.dispose();
 });
+
+test('chat() loads chat modules lazily on first use, shares concurrent loads, retries after failure, and resolves live client after import', async () => {
+  let loads = 0;
+  let failOnce = true;
+  let release;
+  const seenClients = [];
+  const fakeApi = { submitNewTask: async () => ({ sessionId: 's1' }) };
+  const core = connection(async () => ({ data: [] }));
+  let activeClient = core.protocol.client();
+  const protocol = { ...core.protocol, client: () => activeClient };
+  const lane = createSessionLane({
+    protocol,
+    loadChat: () => {
+      loads += 1;
+      if (failOnce) {
+        failOnce = false;
+        return Promise.reject(new Error('load failed'));
+      }
+      return new Promise((resolve) => {
+        release = resolve;
+      });
+    },
+  });
+
+  // Construction, roster reads and state subscriptions stay off the chat modules.
+  const offStates = lane.subscribeSessionStates(() => undefined);
+  await lane.listSessions();
+  assert.equal(loads, 0);
+
+  await assert.rejects(lane.chat(), /load failed/);
+  assert.equal(loads, 1);
+
+  const first = lane.chat();
+  const second = lane.chat();
+  const replacedClient = { ...activeClient, tag: 'replaced' };
+  activeClient = replacedClient;
+  assert.equal(loads, 2, 'concurrent callers after a failed load share one retry');
+  release([
+    {
+      createChatHostApi: (client) => {
+        seenClients.push(client);
+        return fakeApi;
+      },
+    },
+    { createChatApi: () => ({}), sharedFor: () => ({}) },
+  ]);
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(a, fakeApi);
+  assert.equal(b, fakeApi);
+  assert.deepEqual(seenClients, [replacedClient, replacedClient], 'uses the client live after the cold import');
+  assert.equal(await lane.chat(), fakeApi);
+  assert.equal(loads, 2);
+
+  offStates();
+  lane.dispose();
+});

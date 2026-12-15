@@ -10,11 +10,9 @@ const finite = (value: unknown): number | undefined =>
 const projectionInputOf = (row: ThreadRow): ThreadRow => {
   const { classification, projectPath, forkedFromId, ...rest } = row;
   // The core names the inherit source `forkedFromId`; the projection reads `inheritedFromSessionId`.
-  const named =
-    typeof forkedFromId === 'string' && forkedFromId ? { ...rest, inheritedFromSessionId: forkedFromId } : rest;
-  return typeof classification === 'string'
-    ? { ...named, desktopSession: { classification, projectPath: projectPath ?? null } }
-    : named;
+  if (typeof forkedFromId === 'string' && forkedFromId) rest.inheritedFromSessionId = forkedFromId;
+  if (typeof classification === 'string') rest.desktopSession = { classification, projectPath: projectPath ?? null };
+  return rest;
 };
 
 const withCoreFields = (summary: DesktopSessionSummary, core: ThreadRow): DesktopSessionSummary => {
@@ -58,8 +56,12 @@ export function summariesOfThreadRows(
   names: Readonly<Record<string, string>> = {},
   taskWorkspace = ''
 ): DesktopSessionSummary[] {
-  const byId = new Map(rows.map((row) => [String(row.id ?? ''), row]));
-  return desktopSessionSummaries(rows.map(projectionInputOf), titles, names, taskWorkspace).map((summary) =>
-    withCoreFields(summary, byId.get(summary.id) ?? {})
-  );
+  const byId = new Map<string, ThreadRow>();
+  for (const row of rows) byId.set(String(row.id ?? ''), row);
+  const summaries = desktopSessionSummaries(rows, titles, names, taskWorkspace, projectionInputOf);
+  for (let i = 0; i < summaries.length; i += 1) {
+    const summary = summaries[i];
+    summaries[i] = withCoreFields(summary, byId.get(summary.id) ?? {});
+  }
+  return summaries;
 }

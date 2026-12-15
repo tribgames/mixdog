@@ -19,23 +19,24 @@ import type {
 } from '../contract';
 import { undoParams } from '../contract-session';
 import { remoteSessionIdOf, withRemoteSession } from '../blank-snapshot';
-import { createChatHostApi, type ChatHostApi } from '../../renderer/remote-chat-host';
-import {
-  createChatApi,
-  pageLanded,
-  pageWindow,
-  remoteSession,
-  sharedFor,
-  type ChatClient,
-} from '../../renderer/remote-protocol-chat';
+import type { ChatHostApi } from '../../renderer/remote-chat-host';
+import type { ChatClient } from '../../renderer/remote-protocol-chat';
 import { createRosterFeed, type RosterClient } from '../../renderer/remote-roster-feed';
 import { DESKTOP_TRANSCRIPT_TAIL_BYTES, DESKTOP_TRANSCRIPT_TAIL_ITEMS } from './transcript-support';
 import type { ProtocolConnection } from '../../main/protocol/connection';
 import { coreErrorForWindow } from './core-error';
+import { pageLanded, pageWindow, remoteSession } from './session-page';
 import { createStatePublisher } from './state-publisher';
 import { summariesOfThreadRows } from './thread-rows';
 
 type Client = ProtocolClient<SessionFold>;
+type ChatModules = readonly [
+  typeof import('../../renderer/remote-chat-host'),
+  typeof import('../../renderer/remote-protocol-chat'),
+];
+
+const defaultLoadChat = (): Promise<ChatModules> =>
+  Promise.all([import('../../renderer/remote-chat-host'), import('../../renderer/remote-protocol-chat')]);
 
 export interface SessionLane {
   /** The chat calls, over the client that is open now. */
@@ -86,12 +87,23 @@ export interface SessionLane {
 
 export function createSessionLane({
   protocol,
+  loadChat = defaultLoadChat,
 }: {
   protocol: Pick<
     ProtocolConnection,
     'call' | 'client' | 'whenSynced' | 'onEvent' | 'onStoreChange' | 'onReplaced' | 'resumeThread'
   >;
+  /** Override for loading the chat host modules on first `chat()` call (tests). */
+  loadChat?: () => Promise<ChatModules>;
 }): SessionLane {
+  let chatModules: Promise<ChatModules> | null = null;
+  const loadChatModules = (): Promise<ChatModules> => {
+    chatModules ??= loadChat().catch((error: unknown) => {
+      chatModules = null;
+      throw error;
+    });
+    return chatModules;
+  };
   const sessionListeners = new Set<(sessions: DesktopSessionSummary[]) => void>();
   const deletedListeners = new Set<(sessionId: string) => void>();
   const held = (): Client | null => protocol.client() as unknown as Client | null;
@@ -234,6 +246,7 @@ export function createSessionLane({
 
   return {
     async chat() {
+      const [{ createChatHostApi }, { createChatApi, sharedFor }] = await loadChatModules();
       const client = (await live()) as unknown as ChatClient;
       const shared = sharedFor(client);
       return createChatHostApi(client, shared, createChatApi(client, shared), {

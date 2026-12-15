@@ -108,7 +108,7 @@ function taskAgentSource(row: Record<string, unknown>): string[] {
 /** The session whose reading also reads each delegated row (`readWith`): a
  *  task session a bot made from its chat → that chat; an agent-owned session
  *  below a task session (child, grandchild…) → the session it works under. */
-function readWithIds(rows: Array<Record<string, unknown>>): Map<string, string> {
+function readWithIds(rows: ReadonlyArray<Record<string, unknown>>): Map<string, string> {
   const upper = new Map<string, string>();
   const delegated = new Set<string>();
   for (const row of rows) {
@@ -274,18 +274,19 @@ function summarizeSessionRow(
 }
 
 export function desktopSessionSummaries(
-  rows: Array<Record<string, unknown>>,
+  rows: ReadonlyArray<SessionRow>,
   titles: Readonly<Record<string, string>> = {},
   names: Readonly<Record<string, string>> = {},
   /** The host's exact task workspace path: what a legacy row (no stored
    *  classification) running there is classified a task by. */
-  taskWorkspace = ''
+  taskWorkspace = '',
+  projectionInput?: (row: SessionRow) => SessionRow
 ): DesktopSessionSummary[] {
   const readWith = readWithIds(rows);
-  return rows
-    .flatMap((row) => {
-      const summary = summarizeSessionRow(row, readWith, titles, names, taskWorkspace);
-      return summary ? [summary] : [];
-    })
-    .filter((row) => isSessionId(row.id));
+  const summaries: DesktopSessionSummary[] = [];
+  for (const row of rows) {
+    const summary = summarizeSessionRow(projectionInput ? projectionInput(row) : row, readWith, titles, names, taskWorkspace);
+    if (summary && isSessionId(summary.id)) summaries.push(summary);
+  }
+  return summaries;
 }
