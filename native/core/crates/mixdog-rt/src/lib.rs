@@ -342,10 +342,11 @@ where
     spawned
 }
 
-struct Instrumented<F> {
+// Tokio's task harness is shared by output type instead of being generated for every async block.
+struct Instrumented<T> {
     name: &'static str,
     class: TaskClass,
-    inner: Pin<Box<F>>,
+    inner: Pin<Box<dyn Future<Output = T> + Send>>,
 }
 
 struct PollGuard {
@@ -361,10 +362,10 @@ impl Drop for PollGuard {
     }
 }
 
-impl<F: Future> Future for Instrumented<F> {
-    type Output = F::Output;
+impl<T> Future for Instrumented<T> {
+    type Output = T;
 
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
         let this = self.get_mut();
         let active = PollGuard { class: this.class, active: backend().begin_poll(this.name, this.class) };
         let started = Instant::now();
