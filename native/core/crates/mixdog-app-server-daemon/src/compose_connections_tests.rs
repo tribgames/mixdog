@@ -117,7 +117,7 @@ async fn a_tool_that_cannot_be_started_is_the_error_of_the_run() {
 #[tokio::test]
 async fn nothing_staged_is_a_local_payload_failure_and_an_identity_that_matches_no_server() {
     let spawner: Arc<dyn SshSpawner> = Arc::new(FakeSpawner { started: Mutex::new(Vec::new()), child: Mutex::new(None) });
-    let payloads = LocalPayloads::new(test_env(spawner, None), Arc::default());
+    let payloads = LocalPayloads::new(Arc::new(test_env(spawner, None)), Arc::default());
     assert_eq!(payloads.identity(), &ServerIdentity { version: String::new(), build: String::new() });
     let error = payloads.binary(ServerPlatform { os: ServerOs::Linux, arch: ServerArch::X64 }).err().expect("no runtime is staged");
     assert_eq!(error.code, "local-payload");
@@ -354,7 +354,9 @@ fn a_replacing_claim_attaches_before_the_old_one_is_dropped_and_keeps_its_own_re
 fn the_server_runtimes_are_read_from_the_folder_a_claim_that_arrives_later_names() {
     let spawner: Arc<dyn SshSpawner> = Arc::new(FakeSpawner { started: Mutex::new(Vec::new()), child: Mutex::new(None) });
     let claims = Arc::new(ResourceClaims::default());
-    let payloads = LocalPayloads::new(test_env(spawner, None), claims.resources());
+    let env = Arc::new(test_env(spawner, None));
+    let payloads = LocalPayloads::new(env.clone(), claims.resources());
+    assert!(Arc::ptr_eq(&payloads.env, &env));
     let platform = ServerPlatform { os: ServerOs::Linux, arch: ServerArch::X64 };
     let before = payloads.binary(platform).err().expect("nothing is staged");
     let no_folder = mixdog_ssh::said::APP_LACKS_FILES.english;

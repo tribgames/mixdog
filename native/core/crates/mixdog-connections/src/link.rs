@@ -99,13 +99,13 @@ pub(crate) trait LinkDialer: Send + Sync {
 
 /// This PC's OpenSSH and a WebSocket to the tunnel's local end.
 struct SshDialer {
-    env: SshEnv,
+    env: Arc<SshEnv>,
     payloads: Arc<dyn ServerPayloads + Send>,
 }
 
 impl LinkDialer for SshDialer {
     fn session(&self, config: RemoteSessionConfig, context: AttemptContext) -> Arc<RemoteSession> {
-        Arc::new(RemoteSession::over_ssh(config, self.env.clone(), context, self.payloads.clone()))
+        Arc::new(RemoteSession::over_ssh(config, (*self.env).clone(), context, self.payloads.clone()))
     }
 
     fn connector(&self, resolver: Arc<dyn EndpointResolver>) -> Arc<dyn Connector> {
@@ -113,7 +113,7 @@ impl LinkDialer for SshDialer {
     }
 
     fn forwards(&self, host_id: &str, context: ContextSource, store: Arc<PortForwardStore>) -> ServerPortForwards {
-        ServerPortForwards::new(self.env.clone(), context, host_id, store)
+        ServerPortForwards::new((*self.env).clone(), context, host_id, store)
     }
 
     fn diagnostics(&self) -> Arc<Diagnostics> {

@@ -59,9 +59,11 @@ pub struct LinkPool {
 }
 
 impl LinkPool {
-    pub fn new(env: SshEnv, stores: LinkStores, local_proxy: Arc<dyn LocalModelProxy>) -> Self {
-        let dialer = Arc::new(SshDialer { env: env.clone(), payloads: stores.payloads });
-        Self::with_dialer(dialer, env.platform, env.env.get(GRACE_ENV).cloned(), stores.hosts, stores.port_forwards, local_proxy, stores.host)
+    pub fn new(env: Arc<SshEnv>, stores: LinkStores, local_proxy: Arc<dyn LocalModelProxy>) -> Self {
+        let platform = env.platform;
+        let grace_env = env.env.get(GRACE_ENV).cloned();
+        let dialer = Arc::new(SshDialer { env, payloads: stores.payloads });
+        Self::with_dialer(dialer, platform, grace_env, stores.hosts, stores.port_forwards, local_proxy, stores.host)
     }
 
     pub(crate) fn with_dialer(

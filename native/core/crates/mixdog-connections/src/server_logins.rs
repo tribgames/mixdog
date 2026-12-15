@@ -161,7 +161,7 @@ impl Forward for CallbackForward {
     }
 }
 
-struct SshForwarder(SshEnv);
+struct SshForwarder(Arc<SshEnv>);
 
 #[async_trait]
 impl CallbackForwarder for SshForwarder {
@@ -173,7 +173,7 @@ impl CallbackForwarder for SshForwarder {
             ..HostSettings::default()
         });
         let context = AttemptContext { settings, diagnostics_key: Some(diagnostics_key_for(&target)), ..AttemptContext::default() };
-        let forward = open_callback_forward(self.0.clone(), Some(context), target, port).await.map_err(|error| error.to_string())?;
+        let forward = open_callback_forward((*self.0).clone(), Some(context), target, port).await.map_err(|error| error.to_string())?;
         Ok(Arc::new(forward))
     }
 }
@@ -399,7 +399,7 @@ impl Drop for ServerLogins {
 }
 
 impl ServerLogins {
-    pub fn new(pool: LinkPool, stores: ServerLoginStores, env: SshEnv) -> Self {
+    pub fn new(pool: LinkPool, stores: ServerLoginStores, env: Arc<SshEnv>) -> Self {
         Self::with_parts(Arc::new(PoolServers(pool)), stores.hosts, Arc::new(SshForwarder(env)))
     }
 

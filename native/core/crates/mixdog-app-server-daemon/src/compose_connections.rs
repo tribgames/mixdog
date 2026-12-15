@@ -168,7 +168,7 @@ impl SshConfigFiles for NoConfigFiles {
 /// needs them (a desktop that ships none reports `local-payload` on every attempt, as the earlier desktop did, and reads the folder
 /// again on the next one, so a claim that arrives later is seen).
 pub struct LocalPayloads {
-    env: SshEnv,
+    env: Arc<SshEnv>,
     resources: Arc<ClaimedResources>,
     staged: std::sync::OnceLock<StagedPayloads<'static, mixdog_fsio::Unlaned>>,
     /// What [`ServerPayloads::identity`] answers while nothing is staged: it matches no server's build.
@@ -176,7 +176,7 @@ pub struct LocalPayloads {
 }
 
 impl LocalPayloads {
-    pub fn new(env: SshEnv, resources: Arc<ClaimedResources>) -> Self {
+    pub fn new(env: Arc<SshEnv>, resources: Arc<ClaimedResources>) -> Self {
         Self { env, resources, staged: std::sync::OnceLock::new(), absent: ServerIdentity { version: String::new(), build: String::new() } }
     }
 
@@ -602,7 +602,7 @@ pub async fn compose_connections(inputs: ConnectionsInputs) -> Connections {
         workspace,
     } = inputs;
     let machine = ssh_machine(home, data_dir, &*env, processes, spawn_io).await;
-    let (ssh_env, configs) = (machine.env, machine.configs);
+    let (ssh_env, configs) = (Arc::new(machine.env), machine.configs);
     let payloads: Arc<LocalPayloads> = Arc::new(LocalPayloads::new(ssh_env.clone(), claims.resources()));
 
     let paths = ConnectionsPaths::new(user_data_dir.clone());
@@ -629,7 +629,6 @@ pub async fn compose_connections(inputs: ConnectionsInputs) -> Connections {
     let pool = Arc::new(PoolHandle::new(link_pool, windows.clone(), watchers));
     workspace.set_remote_files(Arc::new(PoolFiles(pool.pool().clone())));
 
-    let ssh_env = Arc::new(ssh_env);
     let login = Arc::new(EnvLoginHelpers::new(ssh_env.clone(), durability_io, user_data_dir, claims.resources()));
     let opener = Arc::new(ServerWindowOpener::new(windows.clone(), window_restore.clone(), pool.clone()));
     let attempts = Attempts::new(pool.clone(), Arc::new(NotifierPush(notifier.clone())));
@@ -652,11 +651,11 @@ pub async fn compose_connections(inputs: ConnectionsInputs) -> Connections {
     let os_release = HostInfo::current().map(|info| info.os_release).unwrap_or_default();
     let diagnostics = Arc::new(DiagnosticsOps::new(hosts.clone(), Arc::new(EnvDiagnostics { env: ssh_env.clone(), os_release })));
     let host_list = Arc::new(HostList::new(hosts.clone(), pool.clone(), attempts));
-    let logins = Arc::new(ServerLogins::new(pool.pool().clone(), ServerLoginStores { hosts: hosts.clone() }, (*ssh_env).clone()));
+    let logins = Arc::new(ServerLogins::new(pool.pool().clone(), ServerLoginStores { hosts: hosts.clone() }, ssh_env.clone()));
     let restore = Arc::new(Restore::new(window_restore.clone(), hosts.clone()));
     let feed = Arc::new(ConnectionsFeed::start(scoped_feeds, Arc::new(pool.pool().clone()), hosts.clone(), window_restore.clone(), &restore));
 
-    let (relay_env, version_of, hosts_env) = (env.clone(), outgoing, ssh_env.clone());
+    let (relay_env, version_of, hosts_env) = (env.clone(), outgoing, ssh_env);
     let service = Arc::new(ConnectionsService::new(ConnectionsDeps {
         opener,
         hosts,
