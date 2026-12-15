@@ -14,6 +14,11 @@ on:
         required: false
         default: false
         type: boolean
+      read_only_program_cache:
+        description: "Reuse cached programs without saving new copies for this manual run"
+        required: false
+        default: false
+        type: boolean
   # The full-release gate. Every publication path calls this with the immutable commit it publishes (release.yml `coverage-gate`,
   # deploy.yml `coverage-gate`, tidy-engines-mirror.yml `coverage-gate`) and lists the call in its `needs`: a call is never made
   # for a branch name, and a run that is not for that commit proves nothing about it. A call runs every lane (the path selection
@@ -1794,7 +1799,7 @@ jobs:
           cd native/core && cargo build --profile release-relay --locked --manifest-path Cargo.toml -p mixdog-relay
           mkdir -p ../../relay-store && cp target/release-relay/mixdog-relay ../../relay-store/mixdog-relay
       - name: Keep the relay in the store
-        if: github.event_name != 'pull_request' && env.SHIPPED_BUILD != 'true' && steps.store.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && env.SHIPPED_BUILD != 'true' && steps.store.outputs.cache-hit != 'true' && !inputs.read_only_program_cache
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: relay-store
@@ -2632,7 +2637,7 @@ jobs:
           rm -rf ../../mixdogd-store && mkdir -p ../../mixdogd-store
           cp target/debug/mixdogd${{ matrix.exe }} target/debug/mixdog${{ matrix.exe }} target/debug/mixdog-askpass${{ matrix.exe }} ../../mixdogd-store/
       - name: Keep the programs in the store
-        if: steps.store.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        if: steps.store.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && !inputs.read_only_program_cache
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: mixdogd-store
@@ -2786,7 +2791,7 @@ jobs:
           rm -rf ../../mixdogd-store && mkdir -p ../../mixdogd-store
           cp "$target_dir/debug/mixdogd${{ matrix.exe }}" "$target_dir/debug/mixdog${{ matrix.exe }}" "$target_dir/debug/mixdog-askpass${{ matrix.exe }}" ../../mixdogd-store/
       - name: Keep the programs in the store
-        if: steps.store.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        if: steps.store.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && !inputs.read_only_program_cache
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: mixdogd-store
@@ -4232,7 +4237,7 @@ jobs:
             cp "$target_dir/cargo-timings/cargo-timing.html" target/cargo-timings/cargo-timing.html
           fi
       - name: Keep the release mixdogd in the store
-        if: matrix.unix && github.event_name != 'pull_request' && env.SHIPPING == 'true' && env.SHIPPED_BUILD != 'true' && steps.store.outputs.cache-hit != 'true'
+        if: matrix.unix && github.event_name != 'pull_request' && env.SHIPPING == 'true' && env.SHIPPED_BUILD != 'true' && steps.store.outputs.cache-hit != 'true' && !inputs.read_only_program_cache
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: mixdogd-store
@@ -4254,7 +4259,7 @@ jobs:
           # Clear the parallel front-end wrapper so subsequent builds (process-tree helper, tests) use plain rustc.
           printf 'RUSTC_WORKSPACE_WRAPPER=\n' >> "$GITHUB_ENV"
       - name: Keep the non-shipping dev mixdogd in the store
-        if: matrix.unix && github.event_name != 'pull_request' && env.SHIPPING != 'true' && env.SHIPPED_BUILD != 'true' && steps.dev-store.outputs.cache-hit != 'true'
+        if: matrix.unix && github.event_name != 'pull_request' && env.SHIPPING != 'true' && env.SHIPPED_BUILD != 'true' && steps.dev-store.outputs.cache-hit != 'true' && !inputs.read_only_program_cache
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: mixdogd-dev-nonshipping-store

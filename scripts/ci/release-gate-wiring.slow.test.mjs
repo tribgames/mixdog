@@ -1920,6 +1920,16 @@ test('release-gate.yml: the core runs on Linux for a pull request, on three syst
 });
 
 test('release-gate.yml: a program of unchanged inputs is taken from a store keyed by them and built only on a miss', () => {
+  const readOnly = gate.on.workflow_dispatch.inputs.read_only_program_cache;
+  assert.equal(readOnly.type, 'boolean');
+  assert.equal(readOnly.default, false);
+  for (const job of Object.values(gate.jobs)) {
+    for (const step of stepsOf(job)) {
+      const savesProgram = step.uses?.startsWith('actions/cache/save@') && /steps\.(?:dev-)?store\./.test(step.with.key);
+      assert.equal(!!step.if?.includes('inputs.read_only_program_cache'), !!savesProgram, step.name);
+      if (savesProgram) assert.match(step.if, /&& !inputs\.read_only_program_cache$/);
+    }
+  }
   const outputs = gate.jobs.changes.outputs;
   for (const [job, store, keyed, builds] of [
     [
