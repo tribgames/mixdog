@@ -329,7 +329,7 @@ const SNAPSHOT_RESULT_SOURCE = `    candidates.sort((left, right) => right.match
       url: String(location.href),
       title: compact(document.title, 150),
       scrollY: Math.round(window.scrollY),
-      scrollHeight: Math.round(document.documentElement.scrollHeight),
+      scrollHeight: Math.round(document.documentElement?.scrollHeight ?? viewportHeight),
       viewportWidth: Math.round(viewportWidth),
       viewportHeight: Math.round(viewportHeight),
       elements,

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { createBrowserSnapshotCapture } from './snapshot-capture.ts';
+import { browserSnapshotExpression } from './snapshot-scripts.ts';
 
 function fixture({ childFailure = false, pageDocument } = {}) {
   const refs = new Map();
@@ -81,6 +82,21 @@ test('an unavailable child frame is reported without discarding the parent contr
     ['Parent action']
   );
   assert.match(snapshot.warnings.join('\n'), /child detached/);
+});
+
+test('a document between roots has no scroll range in either snapshot path', async () => {
+  const dom = new JSDOM('', { runScripts: 'outside-only' });
+  try {
+    dom.window.document.documentElement.remove();
+    const f = fixture({ pageDocument: dom });
+    const page = await f.capture.captureAccessibilitySnapshot({}, {});
+    const fallback = dom.window.eval(browserSnapshotExpression({ snapshotId: 'p1-s2' }));
+    assert.equal(page.scrollHeight, dom.window.innerHeight);
+    assert.equal(fallback.scrollHeight, dom.window.innerHeight);
+    assert.equal(fallback.elements.length, 0);
+  } finally {
+    dom.window.close();
+  }
 });
 
 test('an empty rendered body never falls back to hidden content or script source', async () => {

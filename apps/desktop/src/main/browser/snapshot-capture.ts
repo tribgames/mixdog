@@ -57,7 +57,7 @@ function pageInfoExpression(snapshotTextChars: number): string {
         url: String(location.href),
         title: String(document.title || ''),
         scrollY: Math.round(window.scrollY),
-        scrollHeight: Math.round(document.documentElement.scrollHeight),
+        scrollHeight: Math.round(document.documentElement?.scrollHeight ?? window.innerHeight),
         viewportHeight: Math.round(window.innerHeight),
         viewportWidth: Math.round(window.innerWidth),
         text: normalized.slice(0, ${snapshotTextChars}),

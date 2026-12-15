@@ -341,20 +341,19 @@ test('a hidden checkbox resolves through its label, and the label can still be c
 });
 
 test('the snapshot script text stays byte-identical across representative options', () => {
-  // Captured from the single-template builder before it was split into
-  // fragments. The semantic matcher is its own module's text, so it is
+  // The semantic matcher is its own module's text, so it is
   // replaced by a placeholder: these digests pin only this builder's output.
   const golden = [
-    [{ snapshotId: 'p1-s1' }, 12173, '3ddc0927f2e4617afd51bb0f784bead2f0d2ebb0cf04d8c15f08894761679a96'],
+    [{ snapshotId: 'p1-s1' }, 12192, '08155ac3ea0212b632067edcfbe42985654b5a8fb652e57f1331bd9889a8ea59'],
     [
       { snapshotId: 'p2-s9', maxElements: 0, textChars: 0, query: '', viewportOnly: false },
-      12173,
-      '8cbc904622ab0cec94b7872a21d281252ecf332d490997ced7bec498086f92b4',
+      12192,
+      '9438ad43e7c941aff6456dbadbadf5ce25bec205827d768a88681a82abefc05e',
     ],
     [
       { snapshotId: 'p3-s1', maxElements: 9999, textChars: 99999, query: '  Sign in  ', viewportOnly: true },
-      12180,
-      '01d512c768fab76763e39d09396c1d9c406300c7c2f50f6d06a907549f182685',
+      12199,
+      '44353e99461f3db349dd5b32adf6f2c66b818b7d350990ab7137897a4d5078c0',
     ],
     [
       {
@@ -364,8 +363,8 @@ test('the snapshot script text stays byte-identical across representative option
         query: 'a"b\\c`\x24{x}`',
         viewportOnly: false,
       },
-      12194,
-      '5a1826e611d5a4734610bcddc7191e711c84ada5b899784bcd86c508f0e2642e',
+      12213,
+      '3418691ab9068c980a19e709e82fd0283033b9976a33d85f3c476e9460607959',
     ],
   ];
   for (const [options, length, digest] of golden) {
