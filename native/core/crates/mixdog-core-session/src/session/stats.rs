@@ -4,6 +4,7 @@
 //! (`runtime/shared/usage-readout-totals.mjs`: the cache and speed totals behind the composer readout) and
 //! `contextMeasurementStats` (`runtime/shared/context-measurement.mjs`: the last measured prompt).
 
+use mixdog_core_api::ids::TurnId;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
@@ -73,6 +74,8 @@ enum Measurement {
     Unavailable(i64),
     /// The prompt tokens of the last API request and when they were read.
     Known(f64, i64),
+    /// Only the reporting run can carry this reading across its tool handoffs.
+    Occupancy { turn: TurnId, tokens: u64, at: i64 },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -102,6 +105,23 @@ impl SessionStats {
 
     /// One model call's usage event (`usage_delta`).
     pub(crate) fn fold(&mut self, usage: &Value) {
+        let known = self.fold_counts(usage);
+        let at = usage.get("ts").and_then(Value::as_i64).unwrap_or(0);
+        let measured = positive(usage, "contextPromptTokens");
+        self.measurement = if !known {
+            Measurement::Unavailable(at)
+        } else if measured > 0.0 {
+            Measurement::Known(measured, at)
+        } else {
+            Measurement::Pending
+        };
+    }
+
+    pub(crate) fn has_live_occupancy(&self, turn: &TurnId, tokens: u64) -> bool {
+        tokens > 0 && matches!(&self.measurement, Measurement::Occupancy { turn: owner, tokens: used, .. } if owner == turn && *used == tokens)
+    }
+
+    pub(crate) fn fold_counts(&mut self, usage: &Value) -> bool {
         let (input, output) = (num(usage, "deltaInput"), num(usage, "deltaOutput"));
         let (cached, cache_write, prompt) = (num(usage, "deltaCachedRead"), num(usage, "deltaCacheWrite"), num(usage, "deltaPrompt"));
         self.input += input;
@@ -116,15 +136,6 @@ impl SessionStats {
         self.latest_prompt = prompt;
         self.cost_usd += num(usage, "costUsd");
         let known = usage.get("promptKnown") != Some(&Value::Bool(false));
-        let at = usage.get("ts").and_then(Value::as_i64).unwrap_or(0);
-        let measured = positive(usage, "contextPromptTokens");
-        self.measurement = if !known {
-            Measurement::Unavailable(at)
-        } else if measured > 0.0 {
-            Measurement::Known(measured, at)
-        } else {
-            Measurement::Pending
-        };
         self.folded = true;
         let mut readout = self.readout.take().unwrap_or_else(Readout::fresh);
         if known {
@@ -145,12 +156,13 @@ impl SessionStats {
             readout.request_ms += request_ms;
         }
         self.readout = Some(readout);
+        known
     }
 
     /// A reading of the context taken between model calls (an agent's report): the context's reading only, every usage figure
     /// stays as it was.
-    pub(crate) fn measured(&mut self, tokens: f64, at: i64) {
-        self.measurement = Measurement::Known(tokens, at);
+    pub(crate) fn measured(&mut self, turn: TurnId, tokens: u64, at: i64) {
+        self.measurement = Measurement::Occupancy { turn, tokens, at };
         self.folded = true;
     }
 
@@ -212,6 +224,7 @@ impl SessionStats {
         stats.insert("turns".into(), json!(turns));
         let (tokens, source, at) = match self.measurement {
             Measurement::Known(tokens, at) => (number(tokens), "last_api_request", json!(at)),
+            Measurement::Occupancy { tokens, at, .. } => (number(tokens as f64), "last_api_request", json!(at)),
             Measurement::Unavailable(at) => (Value::Null, "unavailable", json!(at)),
             Measurement::Pending => (Value::Null, "pending", Value::Null),
         };
@@ -304,7 +317,7 @@ mod tests {
             &json!({ "deltaInput": 1200, "deltaOutput": 24, "deltaPrompt": 1200, "contextPromptTokens": 1200, "requestMs": 27, "ts": 5000, "costUsd": 0.5 }),
         );
         let before = stats.json(1);
-        stats.measured(9000.0, 6000);
+        stats.measured(TurnId::from("t1"), 9000, 6000);
         let after = stats.json(1);
         assert_eq!((after["currentContextTokens"].clone(), after["currentContextUpdatedAt"].clone()), (json!(9000), json!(6000)));
         let (mut a, mut b) = (after.as_object().unwrap().clone(), before.as_object().unwrap().clone());

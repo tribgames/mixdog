@@ -146,6 +146,83 @@ fn view_order(turn: &Turn) -> Vec<String> {
     turn.handle.cell.view.load_full().items.iter().map(|item: &Arc<ThreadItem>| item.id().as_str().to_owned()).collect()
 }
 
+async fn antigravity_occupancy(port: &RunPort) {
+    let set = [("provider".into(), json!("acp-antigravity")), ("model".into(), json!("m"))].into_iter().collect();
+    port.save_header(mixdog_store::schema::record::HeaderChange { set, ..Default::default() }).await.expect("native route");
+    let mut reading = usage();
+    reading.delta_tool_calls = 0;
+    reading.delta_prompt = 0;
+    reading.usage = Default::default();
+    reading.usage.raw = Some(json!({ "context_only": true, "input_tokens_scope": "turn", "context_tokens": 208_873 }));
+    port.usage(reading).await.expect("occupancy");
+}
+
+fn unmetered_handoff() -> crate::session::UsageReport {
+    crate::session::UsageReport { usage: Default::default(), delta_prompt: 0, ..usage() }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unmetered_antigravity_tool_handoff_does_not_reuse_the_previous_runs_occupancy() {
+    let mut first = Turn::start(|port, mut barrier| async move {
+        antigravity_occupancy(&port).await;
+        barrier.wait().await;
+    })
+    .await;
+    first.reached().await;
+    first.release();
+    let handle = &first.handle;
+    crate::eventually_on!(&[&handle.cell.stepped], || crate::session::tests::settled_idle(handle).then_some(())).await;
+    let stats = || handle.cell.view.load_full().state.context.clone().and_then(|context| context.stats).expect("stats");
+    assert_eq!(stats()["currentContextTokens"], json!(208_873));
+    assert_eq!(handle.live_header().header()["lastContextTokens"], json!(208_873));
+    first.rig.set_script(Arc::new(|run| {
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            run.port.usage(unmetered_handoff()).await.expect("tool handoff");
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    turn(handle, "continue", "op-2").await;
+    crate::eventually_on!(&[&handle.cell.stepped], || crate::session::tests::settled_idle(handle).then_some(())).await;
+    assert_eq!(stats()["currentContextTokens"], Value::Null);
+    assert_eq!(stats()["currentContextSource"], "pending");
+    assert_eq!(handle.live_header().header()["lastContextTokens"], Value::Null);
+    assert_eq!(handle.live_header().header()["totalToolCalls"], json!(2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unmetered_antigravity_tool_handoff_keeps_the_last_measured_occupancy() {
+    let mut turn = Turn::start(|port, mut barrier| async move {
+        antigravity_occupancy(&port).await;
+        port.usage(unmetered_handoff()).await.expect("tool handoff");
+        port.draft(json!({ "tools": true })).await.expect("draft");
+        barrier.wait().await;
+        let mut billed = usage();
+        billed.iteration = 2;
+        billed.delta_tool_calls = 0;
+        billed.usage.raw = Some(json!({ "input_tokens_scope": "turn", "context_tokens": 209_000 }));
+        port.usage(billed).await.expect("terminal usage");
+    })
+    .await;
+    turn.reached().await;
+    let stats = || turn.handle.cell.view.load_full().state.context.clone().and_then(|context| context.stats).expect("stats");
+    assert_eq!(stats()["currentContextTokens"], json!(208_873));
+    assert_eq!(stats()["currentContextSource"], json!("last_api_request"));
+    let live = turn.handle.live_header();
+    assert_eq!(live.header()["lastContextTokens"], json!(208_873));
+    assert_eq!(live.header()["totalToolCalls"], json!(2));
+    assert_eq!(live.header()["tokensCumulative"], json!(0));
+    let files = turn.rig.store.draft_files(&turn.handle.id);
+    let reading = files.iter().flat_map(|(_, bodies)| bodies).rev().find_map(|body| body.get("contextTokens"));
+    assert_eq!(reading, Some(&json!(208_873)));
+    turn.release();
+    crate::eventually_on!(&[&turn.handle.cell.stepped], || crate::session::tests::idle(&turn.handle).then_some(())).await;
+    assert_eq!(stats()["currentContextTokens"], json!(209_000));
+    let live = turn.handle.live_header();
+    assert_eq!(live.header()["totalToolCalls"], json!(2));
+    assert_eq!(live.header()["tokensCumulative"], json!(12));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_step_with_a_call_still_blocked_is_published_as_it_happens() {
     let mut turn = Turn::start(|port, mut barrier| async move {

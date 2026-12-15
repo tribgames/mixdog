@@ -80,7 +80,7 @@ impl SessionActor {
                 }
                 self.withdraw_live_tool_calls(&turn);
             }
-            RunShown::Usage(report) => self.shown_usage(report),
+            RunShown::Usage(report) => self.shown_usage(turn, report),
             RunShown::Call(mark) => self.shown_call(mark),
             RunShown::Check(check) => {
                 if let Some(books) = self.deps.compaction.books(&self.id, &self.projected.header) {
@@ -180,9 +180,9 @@ impl SessionActor {
     }
 
     /// An agent's report of its context between model calls: the context's reading follows it, and no usage figure moves.
-    fn shown_context(&mut self, used: u64) {
+    fn shown_context(&mut self, turn: TurnId, used: u64) {
         let now = self.deps.clock.now_ms();
-        self.stats.measured(used as f64, now);
+        self.stats.measured(turn, used, now);
         let set = [("lastContextTokens", json!(used)), ("lastContextTokensUpdatedAt", json!(now)), ("lastContextTokensStaleAfterCompact", json!(false))]
             .into_iter()
             .map(|(key, value)| (key.to_owned(), value))
@@ -194,17 +194,16 @@ impl SessionActor {
         self.publish_stats();
     }
 
-    fn shown_usage(&mut self, report: super::super::run::UsageReport) {
+    fn shown_usage(&mut self, turn: TurnId, report: super::super::run::UsageReport) {
         let context_only = report.usage.raw.as_ref().filter(|raw| raw.get("context_only") == Some(&Value::Bool(true)));
         if let Some(used) = context_only.and_then(|raw| raw.get("context_tokens")).and_then(Value::as_u64) {
-            return self.shown_context(used);
+            return self.shown_context(turn, used);
         }
         if let Some(run) = self.run.as_mut() {
             run.live.usage(report.usage.output_tokens);
         }
         let now = self.deps.clock.now_ms();
         let usage = super::super::live_rows::usage_delta(self.id.as_str(), &report, now);
-        self.stats.fold(&usage);
         self.usage_incremental = true;
         let books = self.deps.compaction.books(&self.id, &self.projected.header);
         let pressure_usage = mixdog_agent::compact::pressure::with_prompt_cache_evidence(&self.projected.header, &usage, &report.usage);
@@ -217,7 +216,25 @@ impl SessionActor {
             books.as_ref(),
             (report.sent_at_ms as f64, now as f64),
         );
-        let change = super::super::usage_books::with_tail_book(change, report.tail_book.as_ref());
+        let mut change = super::super::usage_books::with_tail_book(change, report.tail_book.as_ref());
+        // A native Antigravity tool handoff ends a send, not the prompt whose occupancy was reported separately.
+        let header = &self.projected.header;
+        let handoff = report.delta_tool_calls > 0
+            && report.delta_prompt == 0
+            && report.usage == Default::default()
+            && header.get("provider").and_then(Value::as_str) == Some(mixdog_ai::providers::antigravity_cli::PROVIDER_ID)
+            && header.get("lastContextTokensStaleAfterCompact") != Some(&Value::Bool(true))
+            && header.get("lastContextTokens").and_then(Value::as_u64).is_some_and(|tokens| self.stats.has_live_occupancy(&turn, tokens));
+        if handoff {
+            self.stats.fold_counts(&usage);
+            if let Some(change) = &mut change {
+                for key in ["lastContextTokens", "lastContextTokensUpdatedAt", "lastContextTokensStaleAfterCompact"] {
+                    change.set.shift_remove(key);
+                }
+            }
+        } else {
+            self.stats.fold(&usage);
+        }
         if let (Some(run), Some(reading)) = (self.run.as_mut(), change.as_ref().and_then(|change| change.set.get("lastContextTokens"))) {
             if reading.is_null() {
                 run.journal.context(None);
