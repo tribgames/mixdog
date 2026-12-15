@@ -23,7 +23,8 @@ impl WorkspaceService {
         let project = s(params, "projectPath")?;
         let root = self.root(req.ctx.origin, params).await?;
         let document = DocumentInput::from_value(params.get("document").unwrap_or(&Value::Null))?;
-        value(self.lsp.document(project, &root, document).await?)
+        let owner = Self::owner(req).to_string();
+        value(self.lsp.document_for(&owner, project, &root, document, &req.ctx.cancel).await?)
     }
 
     pub(super) async fn handle_lsp_request(self: &Arc<Self>, req: &CoreRequest) -> WsResult<Reply> {
