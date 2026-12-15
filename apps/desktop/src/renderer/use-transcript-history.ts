@@ -378,16 +378,32 @@ const NO_TURNS: ReadonlySet<string> = new Set();
 /** The changed-files cards of the rows around `place` in `items` are asked for as the rows arrive, so that a row
  *  mounts with the reply held where the core has answered by then (TurnChangesCard.tsx starts from it). Only the cards
  *  a view mounts hold its reveal for their reads; nothing waits for these. */
-function usePlaceCards(sessionId: string, items: readonly unknown[] | null, place: ReaderPlace | null): void {
+function usePlaceCards(
+  sessionId: string,
+  items: readonly unknown[] | null,
+  place: ReaderPlace | null,
+  shownItems: readonly unknown[] | null,
+  release: boolean
+): void {
   const projector = useRef<ReturnType<typeof createSettledProjector> | null>(null);
-  projector.current ??= createSettledProjector();
-  const settled = projector.current;
   const position = place?.position ?? '';
-  const asked = useRef<{ items: readonly unknown[] | null; position: string }>({ items: null, position: '' });
+  const asked = useRef<{ sessionId: string; items: readonly unknown[]; position: string } | null>(null);
   useEffect(() => {
-    if (!items || !place || (asked.current.items === items && asked.current.position === position)) return;
-    asked.current = { items, position };
-    for (const card of cardsAround(settled.project, sessionId, items, place))
+    if (release || !sessionId) {
+      asked.current = null;
+      projector.current = null;
+      return;
+    }
+    const staleSession = asked.current !== null && asked.current.sessionId !== sessionId;
+    const staleItems = !place && asked.current !== null && asked.current.items !== shownItems;
+    if (staleSession || staleItems) {
+      asked.current = null;
+      projector.current = null;
+    }
+    if (!items || !place || (asked.current?.items === items && asked.current.position === position)) return;
+    asked.current = { sessionId, items, position };
+    projector.current ??= createSettledProjector();
+    for (const card of cardsAround(projector.current.project, sessionId, items, place))
       prefetchTurnChanges(sessionId, card.checkpointId, card.boundary);
   });
 }
@@ -489,9 +505,10 @@ function usePositionedTranscriptWindow<T extends { readonly id?: unknown }>(
   // Rows the pane is to open at are shown as they arrive: a reply not parsed yet is drawn as tall as its parse, and the
   // list keeps its reader on the row as bodies land (TranscriptList.tsx).
   const arriving = held !== null && held !== shown.current.items ? held : null;
-  usePlaceCards(sessionId, arriving, opening);
   items = held ?? shown.current.items ?? (EMPTY_ITEMS as readonly T[]);
   if (held !== null) shown.current.items = items;
+  const historyActive = items !== liveItems;
+  usePlaceCards(sessionId, arriving, opening, items, !opening && !historyActive);
   const inView = views.find((view) => view.items === items);
   // A reader back on the tail lets go of the stretch it read apart from it; the window keeps the ones other panes
   // stand in (protocol-client `windowWant`). The tail itself is kept as it grows: following asks for nothing while
@@ -501,7 +518,6 @@ function usePositionedTranscriptWindow<T extends { readonly id?: unknown }>(
   useEffect(() => {
     if (loose) move({ kind: 'follow' });
   }, [loose, move, facts?.version]);
-  const historyActive = items !== liveItems;
   const hasOlder = inView ? inView.older : !historyActive && liveHasOlder;
   // Rows kept on screen while their stretch is away are of no stretch held: what lies above them is not known.
   const atStart = inView ? inView.older === false : !historyActive && liveHasOlder === false;

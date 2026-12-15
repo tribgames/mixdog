@@ -515,10 +515,11 @@ export function useTranscriptRows({
 }) {
   const failedTurns = useMemo(() => new Set(failedTurnKeys || []), [failedTurnKeys]);
   const turnKeys = Array.isArray(precomputedTurnKeys) ? (precomputedTurnKeys as string[]) : null;
+  const matchedTurnKeys = turnKeys?.length === settledItems.length ? turnKeys : null;
   // The keys this pane made itself (a list the lane's own keys do not cover) are carried on from the list before.
   const ownTurnKeys = useRef<{ items: readonly TranscriptItem[]; keys: string[] } | null>(null);
   const settledTurnKeys = useMemo(() => {
-    if (turnKeys?.length === settledItems.length) return turnKeys;
+    if (matchedTurnKeys) return matchedTurnKeys;
     const held = ownTurnKeys.current;
     const keys = transcriptTurnKeys(
       settledItems,
@@ -527,9 +528,11 @@ export function useTranscriptRows({
     // What is read of the keys (the rows, each turn's first place) is carried on from the keys left in place: a turn's end
     // renames the keys of the items it holds, so only the ones taken over as they were are known to be.
     if (held) noteCarried(keys, held.keys, sharedPrefix(keys, held.keys, turnKeysTakenOver(keys)));
-    ownTurnKeys.current = { items: settledItems, keys };
     return keys;
-  }, [turnKeys, settledItems]);
+  }, [matchedTurnKeys, settledItems]);
+  useLayoutEffect(() => {
+    ownTurnKeys.current = matchedTurnKeys ? null : { items: settledItems, keys: settledTurnKeys };
+  }, [matchedTurnKeys, settledItems, settledTurnKeys]);
   // Only TRAILING items leave, so the turn keys stay aligned by index: a room's typing rows, and a turn's end written
   // before the reply it names has settled. Until that reply is among the items (while it can still arrive) the end is
   // not shown at all: every row stands as it did before the end was written, and the end lands with its reply.

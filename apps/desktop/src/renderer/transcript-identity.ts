@@ -272,7 +272,16 @@ export function createTranscriptIdentityReconciler(): TranscriptIdentityReconcil
       const nextItems = adopted.items ?? items;
       const nextTail = adopted.tail ?? tail;
       sessions.delete(sessionId);
-      const { items: baselineItems, source } = nextBaseline(previous, nextItems, adopted.offset || 0, sameItems, kept);
+      // Only legacy frames can omit a head the lane still displays.
+      const positioned = (snapshot as Record<string, unknown>).transcriptPositioned === true;
+      const rebase = positioned && (!nextItems.length || above > 0 || (adopted.offset ?? 0) > 0);
+      const { items: baselineItems, source } = nextBaseline(
+        rebase ? undefined : previous,
+        nextItems,
+        adopted.offset || 0,
+        sameItems,
+        kept
+      );
       // Row for row under their own ids, below the records of an earlier window kept above: no id was adopted.
       const rawOffset = baselineItems.length - items.length;
       const rowForRow = !adopted.items && items.length > 0 && rawOffset >= 0;

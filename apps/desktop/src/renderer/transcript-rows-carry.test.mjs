@@ -7,7 +7,7 @@ import { createRoot } from 'react-dom/client';
 
 import { createTurnIndexer } from './conversation-turn-index.ts';
 import { installTestDom } from './test-support/test-dom.mjs';
-import { useTranscriptRows } from './use-conversation-rows.ts';
+import { releaseTranscriptRowLifecycle, useTranscriptRows } from './use-conversation-rows.ts';
 import { carriedFirsts, carriedFrom, carriedLast, carriedSum, noteCarried, placedHash } from './list-carry.ts';
 import { transcriptTurnKeys } from './renderer-logic.mjs';
 import { appendLiveTranscriptRows, createSettledProjector, projectSettledTranscriptRows } from './transcript-rows.ts';
@@ -593,4 +593,89 @@ test('a tool group does not keep the key of an item the transcript no longer hol
   assert.deepEqual(project(projector, [user, tool('a'), tool('b')]), ['prune:a:tool-activity']);
   project(projector, [user, tool('c')]);
   assert.deepEqual(project(projector, [user, tool('d'), tool('b')]), ['prune:d:tool-activity']);
+});
+
+test('returning to live with precomputed turn keys releases obsolete historical rows retained by ownTurnKeys', async (t) => {
+  const { restore } = installTestDom(null, { jsdom: { url: 'http://localhost/' } });
+  const root = createRoot(document.getElementById('root'));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    releaseTranscriptRowLifecycle('ret-pane');
+    restore();
+  });
+  let made;
+  const Pane = ({ list, precomputedTurnKeys }) => {
+    made = useTranscriptRows({
+      identity: 'ret-pane',
+      sessionKey: 'ret-pane',
+      settledItems: list,
+      settledRowItems: list,
+      failedTurnKeys: NONE,
+      precomputedTurnKeys,
+      pendingItems: NONE,
+      liveItem: null,
+      busy: false,
+      commandBusy: false,
+      commandActivityVisible: false,
+      optimisticActivityStartedAt: 0,
+    });
+    return null;
+  };
+
+  let oldHistoryReads = 0;
+  const hist1 = [
+    { id: 'h-u1', kind: 'user', text: 'old prompt 1' },
+    { id: 'h-a1', kind: 'assistant', text: 'old reply 1' },
+    { id: 'h-d1', kind: 'turndone', status: 'completed' },
+  ];
+  const hist2 = new Proxy(
+    [
+      ...hist1,
+      { id: 'h-u2', kind: 'user', text: 'old prompt 2' },
+      { id: 'h-a2', kind: 'assistant', text: 'old reply 2' },
+    ],
+    {
+      get(target, prop, receiver) {
+        if (prop === '0') oldHistoryReads += 1;
+        return Reflect.get(target, prop, receiver);
+      },
+    }
+  );
+  noteCarried(hist2, hist1, hist1.length);
+
+  await act(async () => root.render(React.createElement(Pane, { list: hist1, precomputedTurnKeys: undefined })));
+  const keys1 = made.settledTurnKeys;
+  await act(async () => root.render(React.createElement(Pane, { list: hist2, precomputedTurnKeys: undefined })));
+  const keys2 = made.settledTurnKeys;
+  assert.deepEqual(
+    carriedFrom(keys2),
+    { prior: keys1, kept: keys1.length },
+    'consecutive history frames carry ownTurnKeys incrementally'
+  );
+
+  // Return to live with matching precomputed turn keys.
+  const live = [
+    { id: 'l-u1', kind: 'user', text: 'live prompt' },
+    { id: 'l-a1', kind: 'assistant', text: 'live reply' },
+  ];
+  const liveKeys = transcriptTurnKeys(live);
+  await act(async () => root.render(React.createElement(Pane, { list: live, precomputedTurnKeys: liveKeys })));
+  assert.equal(made.settledTurnKeys, liveKeys, 'returning to live uses precomputed turn keys directly');
+
+  // Entering history again must not read or carry from the obsolete pre-live stretch.
+  oldHistoryReads = 0;
+  const hist3 = [
+    { id: 'h-u9', kind: 'user', text: 'new history prompt' },
+    { id: 'h-a9', kind: 'assistant', text: 'new history reply' },
+  ];
+  await act(async () => root.render(React.createElement(Pane, { list: hist3, precomputedTurnKeys: undefined })));
+  assert.equal(carriedFrom(made.settledTurnKeys), undefined, 'ownTurnKeys drops pre-live history keys on return to live');
+  assert.equal(oldHistoryReads, 0, 'ownTurnKeys drops pre-live history items on return to live');
+
+  // Incremental carry resumes cleanly for subsequent frames within the new history view.
+  const keys3 = made.settledTurnKeys;
+  const hist4 = [...hist3, { id: 'h-d9', kind: 'turndone', status: 'completed' }];
+  noteCarried(hist4, hist3, hist3.length);
+  await act(async () => root.render(React.createElement(Pane, { list: hist4, precomputedTurnKeys: undefined })));
+  assert.deepEqual(carriedFrom(made.settledTurnKeys), { prior: keys3, kept: keys3.length });
 });

@@ -3,6 +3,8 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { PaneKeyContext } from './pane-key-context.ts';
+import { SurfaceActiveContext } from './surface-activity.ts';
 import {
   TRANSCRIPT_HISTORY_TOP_PX,
   transcriptHistoryLead,
@@ -12,7 +14,10 @@ import {
 } from './use-transcript-history.ts';
 import { registerTranscriptScrollGeometry } from './use-transcript-follow.ts';
 import { historyPagePending, resetFullToolOutputs } from './tool-full-output.tsx';
+import { openReaderPlace, voidReaderPlace } from './transcript-list-reader-place.ts';
+import { resetTurnChangesCache } from './turn-changes-model.ts';
 import { desktopSessionState, sessionReducer } from '../../../../packages/protocol-client/src/index.ts';
+import { setHistoryPositions } from '../../../../packages/protocol-client/src/rows.ts';
 
 /** A DOM whose desktop bridge records each `prefetchSession` request so a test
  *  can settle it by hand. */
@@ -617,5 +622,144 @@ test('olderReading stays true when moveTranscriptWindow settles before a newer w
     });
     defaultSessionLaneStore.clear();
     await restoreHistoryDom(env, root);
+  }
+});
+
+function positionedTurn(prefix, index, checkpointId) {
+  return [
+    setHistoryPositions(
+      { id: `${prefix}-u${index}`, kind: 'user', text: `prompt ${index}`, checkpointId },
+      `${prefix}:u${index}`,
+      `${prefix}:u${index}`
+    ),
+    setHistoryPositions(
+      { id: `${prefix}-a${index}`, kind: 'assistant', text: `reply ${index}` },
+      `${prefix}:a${index}`,
+      `${prefix}:a${index}`
+    ),
+    setHistoryPositions(
+      { id: `${prefix}-d${index}`, kind: 'turndone', status: 'completed', checkpointId },
+      `${prefix}:d${index}`,
+      `${prefix}:d${index}`
+    ),
+  ];
+}
+
+test('returning to live releases obsolete historical rows retained by place-card caches while preserving prefetch, dedup, in-flight and hidden history readers', async () => {
+  const env = installHistoryDom();
+  const paneId = 'pane-place-release';
+  const sessionId = 's-place-release';
+  const moves = [];
+  const capabilityCalls = [];
+  window.innerHeight = 800;
+  window.mixdogDesktop.moveTranscriptWindow = (_sessionId, move) => {
+    moves.push(move);
+    return Promise.resolve(true);
+  };
+  window.mixdogDesktop.invokeCapability = async ({ capability, args }) => {
+    capabilityCalls.push({ capability, checkpointId: args?.[0]?.checkpointId });
+    // `pending` is not cached in turn-changes-model replyCache, so dedup is observed directly on usePlaceCards.
+    return {
+      value: {
+        status: 'pending',
+        checkpointId: String(args?.[0]?.checkpointId ?? ''),
+        revision: 1,
+        root: '',
+        files: [],
+        canUndo: false,
+        canReapply: false,
+      },
+    };
+  };
+  const root = createRoot(document.getElementById('root'));
+  let shown;
+  const Pane = ({ liveItems, following, positioned }) => {
+    shown = useTranscriptWindow(sessionId, liveItems, true, following, undefined, undefined, positioned);
+    return null;
+  };
+  const render = ({ active = true, ...props }) =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          PaneKeyContext.Provider,
+          { value: paneId },
+          React.createElement(SurfaceActiveContext.Provider, { value: active }, React.createElement(Pane, props))
+        )
+      )
+    );
+
+  try {
+    const live = positionedTurn(sessionId, 300, 'cp-300');
+    await render({ liveItems: live, following: true, positioned: { views: [], version: 1 } });
+
+    // In-flight jump: committed live rows stay shown until the historical stretch arrives.
+    await act(async () => openReaderPlace(paneId, sessionId, { position: `${sessionId}:u40`, top: 'center' }));
+    await render({ liveItems: live, following: false, positioned: { views: [], version: 1 } });
+    assert.equal(shown.aroundReading, true);
+    assert.equal(shown.items, live);
+    assert.equal(capabilityCalls.length, 0);
+
+    // Historical stretch arrives: prefetches card around the place once and deduplicates repeat commits.
+    let oldHistReads = 0;
+    const hist1 = new Proxy(positionedTurn(sessionId, 40, 'cp-40'), {
+      get(target, prop, receiver) {
+        if (prop === '0') oldHistReads += 1;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const view1 = { views: [{ items: hist1, older: true, newer: true }], version: 2 };
+    await render({ liveItems: live, following: false, positioned: view1 });
+    assert.equal(shown.items, hist1);
+    assert.equal(shown.historyActive, true);
+    assert.deepEqual(capabilityCalls, [{ capability: 'getTurnChanges', checkpointId: 'cp-40' }]);
+
+    await render({ liveItems: live, following: false, positioned: view1 });
+    assert.equal(capabilityCalls.length, 1, 'place-card prefetch deduplicates repeated commits while opening');
+
+    // Hidden history reader withdraws from the shared window yet keeps its committed historical rows when detached.
+    await render({ liveItems: live, following: false, positioned: view1, active: false });
+    assert.equal(moves.at(-1)?.kind, 'follow', 'hiding withdraws from the shared window');
+    await render({ liveItems: live, following: false, positioned: { views: [], version: 3 }, active: false });
+    assert.equal(shown.items, hist1, 'hidden history reader keeps its committed rows');
+    assert.equal(shown.historyActive, true);
+
+    // Return to live: both the place-card projector and asked cache release obsolete historical rows.
+    await act(async () => voidReaderPlace(paneId, sessionId));
+    await render({ liveItems: live, following: true, positioned: { views: [], version: 4 }, active: true });
+    assert.equal(shown.items, live);
+    assert.equal(shown.historyActive, false);
+
+    // Next jump to another historical stretch must not read the released hist1 from place-card projector cache.
+    oldHistReads = 0;
+    const hist2 = positionedTurn(sessionId, 50, 'cp-50');
+    await act(async () => openReaderPlace(paneId, sessionId, { position: `${sessionId}:u50`, top: 'center' }));
+    await render({
+      liveItems: live,
+      following: false,
+      positioned: { views: [{ items: hist2, older: true, newer: true }], version: 5 },
+      active: true,
+    });
+    assert.equal(oldHistReads, 0, 'place-card projector released pre-live historical rows');
+    assert.deepEqual(capabilityCalls.at(-1), { capability: 'getTurnChanges', checkpointId: 'cp-50' });
+
+    // Return to live again, then re-open the same hist2 reference: asked cache must have been released on live return.
+    await act(async () => voidReaderPlace(paneId, sessionId));
+    await render({ liveItems: live, following: true, positioned: { views: [], version: 6 }, active: true });
+    await act(async () => openReaderPlace(paneId, sessionId, { position: `${sessionId}:u50`, top: 'center' }));
+    await render({
+      liveItems: live,
+      following: false,
+      positioned: { views: [{ items: hist2, older: true, newer: true }], version: 7 },
+      active: true,
+    });
+    assert.equal(
+      capabilityCalls.length,
+      3,
+      'place-card asked cache released pre-live stretch so a later jump prefetches again'
+    );
+  } finally {
+    await restoreHistoryDom(env, root);
+    voidReaderPlace(paneId, sessionId);
+    resetTurnChangesCache();
   }
 });
