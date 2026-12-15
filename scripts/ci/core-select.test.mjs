@@ -374,8 +374,7 @@ test('the full gate (a call, a manual full run) selects every crate on the three
     JSON.parse(result.core_real_matrix).include.map((entry) => `${entry.os}:${entry.target}`),
     ['linux:x86_64-unknown-linux-gnu', 'macos:aarch64-apple-darwin', 'windows:x86_64-pc-windows-msvc']
   );
-  // core-real (linux) always runs on hosted ubuntu-22.04 so the PC avoids a 4th concurrent Rust build;
-  // Release calls keep mixdog-pc2 and mixdog-m4-gate free for mixdogd-build.yml and signing/packaging.
+  // A manual shipping build has a persistent Linux target separate from the test archive.
   const realAndLint = (ownMachines, opts = {}) => {
     const run = select([], { all: true, ownMachines, ...opts });
     const of = (matrix, os) => JSON.parse(run[matrix]).include.find((entry) => entry.os === os).runner;
@@ -384,6 +383,13 @@ test('the full gate (a call, a manual full run) selects every crate on the three
   assert.deepEqual(realAndLint([]), ['ubuntu-22.04', 'windows-2022']);
   assert.deepEqual(realAndLint(['mixdog-pc-linux']), ['ubuntu-22.04', 'windows-2022']);
   assert.deepEqual(realAndLint(['mixdog-pc-linux2', 'mixdog-pc2']), ['ubuntu-22.04', 'mixdog-pc2']);
+  const manual = { shippingDispatch: true };
+  assert.deepEqual(realAndLint(['mixdog-pc-linux'], manual), ['ubuntu-22.04', 'windows-2022']);
+  assert.deepEqual(realAndLint(['mixdog-pc-linux2', 'mixdog-pc2'], manual), ['mixdog-pc-linux2', 'mixdog-pc2']);
+  assert.deepEqual(realAndLint(['mixdog-pc-linux2'], { ...manual, release: true, gate: 'release' }), [
+    'ubuntu-22.04',
+    'windows-2022',
+  ]);
   assert.deepEqual(realAndLint(['mixdog-pc-linux2', 'mixdog-pc2'], { release: true }), [
     'ubuntu-22.04',
     'windows-2022',

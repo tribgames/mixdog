@@ -421,7 +421,7 @@ jobs:
         id: core
         if: steps.paths.outputs.release_commit != 'true'
         env:
-          EVENT_NAME: ${{ github.event_name }}
+          SHIPPING_DISPATCH: ${{ github.event_name == 'workflow_dispatch' && inputs.full_gate }}
           FULL: ${{ (inputs.ref != '' && steps.proof.outputs.proven != 'true') || steps.paths.outputs.full == 'true' }}
           SHIPPED: ${{ steps.proof.outputs.proven == 'true' }}
           RELEASE_CALL: ${{ inputs.ref != '' }}
@@ -442,6 +442,7 @@ jobs:
           if [[ "$SHIPPED" == true ]]; then args+=(--shipped); fi
           # On a release/caller run, keep mixdog-pc2 and mixdog-pc-linux2 free for mixdogd-build.yml.
           if [[ "$RELEASE_CALL" == true ]]; then args+=(--release); fi
+          if [[ "$SHIPPING_DISPATCH" == true ]]; then args+=(--shipping-dispatch); fi
           # The project's own machines build an archive (and the dev daemon when core-build-<os> is not using it)
           # only while they are on (core-select.mjs SYSTEMS `buildRunner`): the runners online now, read with a token that may
           # list them (the workflow's own may not). Without the token, for a pull request from a fork and on a failed read,

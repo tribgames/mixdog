@@ -313,9 +313,8 @@ const OWN_MACS = { macos_side: 'mixdog-m4-build2' };
 
 // core-real's systems, with the target of the shipped mixdogd the release's call boots.
 const REAL = {
-  // Always hosted ubuntu-22.04: keeps the 20-core PC free of a 4th concurrent Rust build alongside mixdog-pc, mixdog-pc2,
-  // and mixdog-pc-linux (and keeps mixdog-pc-linux2 free for mixdogd-build.yml arm64 builds on release calls).
-  linux: { runner: 'ubuntu-22.04', unix: true, target: 'x86_64-unknown-linux-gnu' },
+  // Only a manual shipping build uses the persistent release target. Release calls need this runner for arm64.
+  linux: { runner: 'ubuntu-22.04', ownRunner: 'mixdog-pc-linux2', unix: true, target: 'x86_64-unknown-linux-gnu' },
   // On non-release runs, mixdog-m4-gate handles macOS core-real; on release/shipped calls (`reserveForMixdogd`), stay on
   // hosted macos-15 so core-real never blocks signing/packaging on mixdog-m4-gate.
   macos: { runner: 'macos-15', ownRunner: 'mixdog-m4-gate', unix: true, target: 'aarch64-apple-darwin' },
@@ -549,6 +548,7 @@ export function selectCore({
   all = false,
   shipped = false,
   release = false,
+  shippingDispatch = false,
   gate = '',
   ownMachines = [],
   mixdogdDev = false,
@@ -624,7 +624,8 @@ export function selectCore({
   const real = (shipped ? SYSTEMS.map((system) => system.os) : systems).map((os) => {
     const { ownRunner, ...system } = REAL[os];
     const useOwn =
-      Boolean(ownRunner) && ownMachines.includes(ownRunner) && !(reserveForMixdogd && ownRunner === 'mixdog-m4-gate');
+      Boolean(ownRunner) && ownMachines.includes(ownRunner) &&
+      (os === 'linux' ? all && shippingDispatch && !release && !shipped : !reserveForMixdogd);
     return { os, ...system, runner: useOwn ? ownRunner : system.runner };
   });
   // Clippy and the plain stable compile on the systems the core is built for (the full gate's three, Linux otherwise).
@@ -696,6 +697,7 @@ function parseArgs(argv) {
     if (arg === '--all') out.all = true;
     else if (arg === '--shipped') out.shipped = true;
     else if (arg === '--release') out.release = true;
+    else if (arg === '--shipping-dispatch') out.shippingDispatch = true;
     else if (arg === '--gate') out.gate = argv[++i];
     else if (arg === '--own-machines') out.ownMachines = argv[++i].split(',').filter(Boolean);
     else if (arg === '--changed') out.changed = argv[++i];
@@ -719,6 +721,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     all: args.all,
     shipped: args.shipped,
     release: args.release,
+    shippingDispatch: args.shippingDispatch,
     gate: args.gate ?? process.env.GATE_NAME ?? '',
     ownMachines: args.ownMachines,
     mixdogdDev: args.mixdogdDev,
