@@ -48,6 +48,7 @@ use super::lowering::LowerContext;
 use super::lowering::WireContent;
 use super::lowering::WireMessage;
 use super::lowering::lower_messages;
+use super::lowering::text_block;
 use super::reminders::append_tail_reminder;
 use super::reminders::append_turn_reminder;
 use super::reminders::split_tail_reminder;
@@ -238,7 +239,7 @@ enum Tier {
 }
 
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-fn system_items(request: &ModelRequest) -> Result<Vec<(String, Tier)>, ProviderError> {
+fn system_items(request: &ModelRequest) -> Result<Vec<(&str, Tier)>, ProviderError> {
     let mut items = Vec::new();
     for message in request.messages.iter().filter(|m| m.role == Role::System) {
         let tier = match message.cache_tier {
@@ -246,18 +247,22 @@ fn system_items(request: &ModelRequest) -> Result<Vec<(String, Tier)>, ProviderE
             Some(CacheTier::Env) => Tier::Env,
             None => Tier::System,
         };
-        let mut push = |text: &str| {
-            let text = text.trim();
-            if !text.is_empty() {
-                items.push((text.to_owned(), tier));
-            }
-        };
         match &message.content {
-            Content::Text(text) => push(text),
+            Content::Text(text) => {
+                let text = text.trim();
+                if !text.is_empty() {
+                    items.push((text, tier));
+                }
+            }
             Content::Parts(parts) => {
                 for part in parts {
                     match part {
-                        ContentPart::Text(text, _) => push(text),
+                        ContentPart::Text(text, _) => {
+                            let text = text.trim();
+                            if !text.is_empty() {
+                                items.push((text, tier));
+                            }
+                        }
                         _ => {
                             return Err(local_error("Anthropic system instructions must be text"));
                         }
@@ -269,15 +274,15 @@ fn system_items(request: &ModelRequest) -> Result<Vec<(String, Tier)>, ProviderE
     Ok(items)
 }
 
-fn system_blocks(flavor: Flavor, items: &[(String, Tier)], cache: &CacheStrategy) -> Vec<Value> {
-    let mut blocks: Vec<Value> = Vec::new();
+fn system_blocks(flavor: Flavor, items: &[(&str, Tier)], cache: &CacheStrategy) -> Vec<Value> {
+    let mut blocks: Vec<Value> = Vec::with_capacity(items.len() + usize::from(flavor == Flavor::OAuth));
     let mut last_system: Option<usize> = None;
     let mut last_tier3: Option<usize> = None;
     if flavor == Flavor::OAuth {
-        blocks.push(json!({ "type": "text", "text": OAUTH_SYSTEM_PREFIX }));
+        blocks.push(text_block(OAUTH_SYSTEM_PREFIX.to_owned()));
     }
     for (index, (text, tier)) in items.iter().enumerate() {
-        let mut body = text.as_str();
+        let mut body = *text;
         if flavor == Flavor::OAuth && index == 0 && body.starts_with(OAUTH_SYSTEM_PREFIX) {
             body = body[OAUTH_SYSTEM_PREFIX.len()..].trim();
             if body.is_empty() {
@@ -288,7 +293,7 @@ fn system_blocks(flavor: Flavor, items: &[(String, Tier)], cache: &CacheStrategy
         // the first opens with a paragraph break.
         let text = if blocks.is_empty() { body.to_owned() } else { format!("\n\n{body}") };
         let block_index = blocks.len();
-        blocks.push(json!({ "type": "text", "text": text }));
+        blocks.push(text_block(text));
         match tier {
             Tier::System => last_system = Some(block_index),
             Tier::Tier3 => last_tier3 = Some(block_index),
@@ -353,11 +358,28 @@ fn mark_message_tail(messages: &mut [WireMessage], ttl: CacheTtl, budget: usize)
     }
 }
 
-/// The block a content holds at `block_index`, as the JSON it is sent as.
-fn block_key(content: &WireContent, block_index: usize) -> Option<Value> {
+#[derive(Clone, Copy)]
+enum BlockRef<'a> {
+    Text(&'a str),
+    Block(&'a Value),
+}
+
+impl PartialEq for BlockRef<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Text(a), BlockRef::Text(b)) => a == b,
+            (Self::Block(a), BlockRef::Block(b)) => a == b,
+            (Self::Text(a), BlockRef::Block(Value::String(b))) | (Self::Block(Value::String(b)), BlockRef::Text(a)) => *a == b.as_str(),
+            _ => false,
+        }
+    }
+}
+
+/// The block a content holds at `block_index`, borrowed for equality against another lowering.
+fn block_ref(content: &WireContent, block_index: usize) -> Option<BlockRef<'_>> {
     match content {
-        WireContent::Text(text) => (block_index == 0).then(|| Value::String(text.clone())),
-        WireContent::Blocks(blocks) => blocks.get(block_index).cloned(),
+        WireContent::Text(text) => (block_index == 0).then_some(BlockRef::Text(text.as_str())),
+        WireContent::Blocks(blocks) => blocks.get(block_index).map(BlockRef::Block),
     }
 }
 
@@ -372,13 +394,14 @@ fn mark_shared_prefix(messages: &mut [WireMessage], lowered_prefix: Option<Vec<W
         return;
     };
     for (index, block_index) in tail_markable_messages(&prefix, budget) {
-        let Some(key) = block_key(&prefix[index].content, block_index) else {
+        let Some(key) = block_ref(&prefix[index].content, block_index) else {
             continue;
         };
         let Some(message) = messages.get_mut(index) else {
             continue;
         };
-        if block_key(&message.content, block_index) == Some(key) {
+        let matches = block_ref(&message.content, block_index).is_some_and(|current| current == key);
+        if matches {
             mark_block(message, block_index, ttl);
         }
     }
@@ -387,12 +410,11 @@ fn mark_shared_prefix(messages: &mut [WireMessage], lowered_prefix: Option<Vec<W
 fn mark_block(message: &mut WireMessage, block_index: usize, ttl: CacheTtl) {
     match &mut message.content {
         WireContent::Text(text) => {
-            let text = std::mem::take(text);
-            message.content = WireContent::Blocks(vec![json!({
-                "type": "text",
-                "text": text,
-                "cache_control": ttl.control(),
-            })]);
+            let mut block = Map::with_capacity(3);
+            block.insert("type".into(), Value::String("text".into()));
+            block.insert("text".into(), Value::String(std::mem::take(text)));
+            block.insert("cache_control".into(), ttl.control());
+            message.content = WireContent::Blocks(vec![Value::Object(block)]);
         }
         WireContent::Blocks(blocks) => {
             if blocks[block_index].get("cache_control").is_none() {
@@ -552,18 +574,17 @@ pub(crate) fn wire_tools(tools: &[ToolDefinition], provider: &str, eager: bool, 
                     return None;
                 }
             };
-            let mut entry = json!({
-                "name": tool.name,
-                "description": tool.description,
-                "input_schema": schema,
-            });
+            let mut entry = Map::with_capacity(3 + usize::from(tool.defer_loading) + usize::from(eager));
+            entry.insert("name".into(), Value::String(tool.name.clone()));
+            entry.insert("description".into(), Value::String(tool.description.clone()));
+            entry.insert("input_schema".into(), schema);
             if tool.defer_loading {
-                entry["defer_loading"] = Value::Bool(true);
+                entry.insert("defer_loading".into(), Value::Bool(true));
             }
             if eager {
-                entry["eager_input_streaming"] = Value::Bool(true);
+                entry.insert("eager_input_streaming".into(), Value::Bool(true));
             }
-            Some(entry)
+            Some(Value::Object(entry))
         })
         .collect()
 }
@@ -778,7 +799,7 @@ fn lower_conversation(
             }
         }
     }
-    if turn_scoped { append_turn_reminder(messages, &reminder) } else { append_tail_reminder(messages, &reminder) }
+    if turn_scoped { append_turn_reminder(messages, reminder) } else { append_tail_reminder(messages, reminder) }
 }
 
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
@@ -822,7 +843,7 @@ pub(crate) fn build_body_map(cfg: &BodyConfig<'_>, request: &ModelRequest) -> Re
     let choice = if tools.is_empty() { None } else { tool_choice(request.options.tool_choice.as_deref(), reasoning.thinking_active(), disable_parallel) };
     let fast = request.options.fast && !cfg.custom_endpoint && cfg.caps.is_some_and(|c| c.fast_mode) && cfg.fast_mode.available(super::fast_mode::now_ms());
 
-    let messages_json = Value::Array(messages.iter().map(WireMessage::to_json).collect());
+    let messages_json = Value::Array(messages.into_iter().map(WireMessage::into_json).collect());
     let fallback = server_fallback(cfg, &request.model, parameters);
     let mut body = Map::new();
     body.insert("model".into(), Value::String(request.model.clone()));

@@ -11,10 +11,10 @@ use mixdog_core_api::domain::provider::ContentPart;
 use mixdog_core_api::domain::provider::Message;
 use mixdog_core_api::domain::provider::MessageSource;
 use mixdog_core_api::domain::provider::Role;
-use serde_json::json;
 
 use super::lowering::WireContent;
 use super::lowering::WireMessage;
+use super::lowering::text_block;
 
 /// `splitTailReminder`: the request's messages without its reminder, and the reminder's text (empty when the
 /// last message is not one).
@@ -49,8 +49,8 @@ fn follows_user_turn(messages: &[WireMessage]) -> bool {
     messages[index].role == "user"
 }
 
-fn turn_reminder_message(text: &str) -> WireMessage {
-    let mut message = WireMessage::new("system", WireContent::Blocks(vec![json!({ "type": "text", "text": text })]));
+fn turn_reminder_message(text: String) -> WireMessage {
+    let mut message = WireMessage::new("system", WireContent::Blocks(vec![text_block(text)]));
     message.clear_at = true;
     message
 }
@@ -59,19 +59,31 @@ fn turn_reminder_message(text: &str) -> WireMessage {
 /// (after any effort control), exactly where that turn's own request carried it as its last message. String
 /// contents become one text block, so a cache marker (which turns a string into a block list on the turn it
 /// lands) never changes a message's shape between requests: the wire stays append-only.
-pub(crate) fn with_turn_reminders(messages: Vec<WireMessage>) -> Vec<WireMessage> {
+pub(crate) fn with_turn_reminders(mut messages: Vec<WireMessage>) -> Vec<WireMessage> {
+    if !messages.iter().any(|m| m.role == "assistant" && m.turn_reminder.is_some()) {
+        for message in &mut messages {
+            if let WireContent::Text(text) = &mut message.content
+                && !text.trim().is_empty()
+            {
+                let text = std::mem::take(text);
+                message.content = WireContent::Blocks(vec![text_block(text)]);
+            }
+        }
+        return messages;
+    }
     let mut out: Vec<WireMessage> = Vec::with_capacity(messages.len());
     for mut message in messages {
         if message.role == "assistant"
-            && let Some(text) = message.turn_reminder.clone()
             && follows_user_turn(&out)
+            && let Some(text) = message.turn_reminder.take()
         {
-            out.push(turn_reminder_message(&text));
+            out.push(turn_reminder_message(text));
         }
-        if let WireContent::Text(text) = &message.content
+        if let WireContent::Text(text) = &mut message.content
             && !text.trim().is_empty()
         {
-            message.content = WireContent::Blocks(vec![json!({ "type": "text", "text": text })]);
+            let text = std::mem::take(text);
+            message.content = WireContent::Blocks(vec![text_block(text)]);
         }
         out.push(message);
     }
@@ -81,7 +93,7 @@ pub(crate) fn with_turn_reminders(messages: Vec<WireMessage>) -> Vec<WireMessage
 /// The current reminder as a turn-scoped system message ending the request. A tail that is not a user turn (an
 /// assistant continuation) cannot take one and gets no reminder at all: anything else would be missing from the
 /// next request, which replays that turn without one.
-pub(crate) fn append_turn_reminder(mut messages: Vec<WireMessage>, reminder: &str) -> Vec<WireMessage> {
+pub(crate) fn append_turn_reminder(mut messages: Vec<WireMessage>, reminder: String) -> Vec<WireMessage> {
     if !reminder.is_empty() && follows_user_turn(&messages) {
         messages.push(turn_reminder_message(reminder));
     }
@@ -89,20 +101,19 @@ pub(crate) fn append_turn_reminder(mut messages: Vec<WireMessage>, reminder: &st
 }
 
 /// The legacy layout: the reminder is the final text block of the last user message, after the breakpoint.
-pub(crate) fn append_tail_reminder(mut messages: Vec<WireMessage>, reminder: &str) -> Vec<WireMessage> {
+pub(crate) fn append_tail_reminder(mut messages: Vec<WireMessage>, reminder: String) -> Vec<WireMessage> {
     if reminder.is_empty() {
         return messages;
     }
-    let block = json!({ "type": "text", "text": reminder });
+    let block = text_block(reminder);
     match messages.last_mut() {
-        Some(last) if last.role == "user" => {
-            let mut blocks = match &last.content {
-                WireContent::Text(text) => vec![json!({ "type": "text", "text": text })],
-                WireContent::Blocks(blocks) => blocks.clone(),
-            };
-            blocks.push(block);
-            last.content = WireContent::Blocks(blocks);
-        }
+        Some(last) if last.role == "user" => match &mut last.content {
+            WireContent::Text(text) => {
+                let text = std::mem::take(text);
+                last.content = WireContent::Blocks(vec![text_block(text), block]);
+            }
+            WireContent::Blocks(blocks) => blocks.push(block),
+        },
         _ => messages.push(WireMessage::new("user", WireContent::Blocks(vec![block]))),
     }
     messages

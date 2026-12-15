@@ -12,12 +12,20 @@ use mixdog_core_api::domain::provider::Role;
 use mixdog_protocol::ProviderId;
 use mixdog_protocol::tool_call_ids;
 use mixdog_protocol::tool_call_ids::ANTHROPIC_IDS;
+use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 
 const ERROR_RESULT_EMPTY_TEXT: &str = "[error result had no text; its attached content follows this block]";
 const ERROR_RESULT_MEDIA_NOTE: &str = "[attached screenshot/media for this failed call follows this block]";
 const MISSING_RESULT_TEXT: &str = mixdog_core_api::domain::provider::MISSING_TOOL_RESULT;
+
+pub(crate) fn text_block(text: String) -> Value {
+    let mut block = Map::with_capacity(2);
+    block.insert("type".into(), Value::String("text".into()));
+    block.insert("text".into(), Value::String(text));
+    Value::Object(block)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum WireContent {
@@ -48,24 +56,27 @@ impl WireMessage {
     /// A lowered assistant turn, with the reminder its request carried.
     fn assistant(message: &Message, content: WireContent) -> Self {
         let mut wire = Self::new("assistant", content);
-        wire.turn_reminder = message.turn_reminder.clone().filter(|text| !text.is_empty());
+        wire.turn_reminder = message.turn_reminder.as_deref().filter(|text| !text.is_empty()).map(str::to_owned);
         wire
     }
 
-    pub(crate) fn to_json(&self) -> Value {
-        let content = match &self.content {
-            WireContent::Text(text) => Value::String(text.clone()),
-            WireContent::Blocks(blocks) => Value::Array(blocks.clone()),
-        };
-        let mut message = json!({ "role": self.role });
+    pub(crate) fn into_json(self) -> Value {
+        let content = wire_to_json(self.content);
+        let mut message = Map::with_capacity(2 + usize::from(self.clear_at) + usize::from(self.output_config.is_some()));
+        message.insert("role".into(), Value::String(self.role.into()));
         if self.clear_at {
-            message["clear_at"] = Value::String("next_user_message".into());
+            message.insert("clear_at".into(), Value::String("next_user_message".into()));
         }
-        message["content"] = content;
-        if let Some(output_config) = &self.output_config {
-            message["output_config"] = output_config.clone();
+        message.insert("content".into(), content);
+        if let Some(output_config) = self.output_config {
+            message.insert("output_config".into(), output_config);
         }
-        message
+        Value::Object(message)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn to_json(&self) -> Value {
+        self.clone().into_json()
     }
 
     fn user_blocks(&self) -> Option<&Vec<Value>> {
@@ -96,12 +107,10 @@ fn block_type(block: &Value) -> Option<&str> {
 /// id → wire id for every id Anthropic would refuse. A valid id passes
 /// unchanged; a call and its result always map to the same stand-in.
 fn wire_id_map(messages: &[Message]) -> HashMap<String, String> {
-    let ids = messages.iter().flat_map(|message| -> Vec<&str> {
-        match message.role {
-            Role::Assistant => message.tool_calls.iter().map(|call| call.id.as_str()).collect(),
-            Role::Tool => message.tool_call_id.as_deref().into_iter().collect(),
-            _ => Vec::new(),
-        }
+    let ids = messages.iter().flat_map(|message| {
+        let calls = (message.role == Role::Assistant).then_some(message.tool_calls.as_slice()).into_iter().flatten().map(|call| call.id.as_str());
+        let result = (message.role == Role::Tool).then_some(message.tool_call_id.as_deref()).flatten().into_iter();
+        calls.chain(result)
     });
     tool_call_ids::wire_id_map(ids, ANTHROPIC_IDS)
 }
@@ -118,15 +127,24 @@ fn data_url_parts(url: &str) -> Option<(&str, &str)> {
 /// `normalizeAnthropicPart` for a file: a PDF is a base64 document block, a text file a text document block, any other
 /// file its extracted text or its description.
 fn file_block(filename: Option<&str>, mime_type: &str, data: &str) -> Value {
-    let mut block = match file_kind(mime_type, data, filename) {
-        FileKind::Pdf => json!({ "type": "document", "source": { "type": "base64", "media_type": "application/pdf", "data": data } }),
-        FileKind::Text => json!({ "type": "document", "source": { "type": "text", "media_type": "text/plain", "data": file_decoded_text(data) } }),
-        _ => return json!({ "type": "text", "text": file_fallback_text(filename, mime_type, data) }),
-    };
-    if let Some(title) = filename.filter(|t| !t.is_empty()) {
-        block["title"] = Value::String(title.to_owned());
+    let title = filename.filter(|t| !t.is_empty());
+    match file_kind(mime_type, data, filename) {
+        FileKind::Pdf => {
+            let mut source = Map::with_capacity(3);
+            source.insert("type".into(), Value::String("base64".into()));
+            source.insert("media_type".into(), Value::String("application/pdf".into()));
+            source.insert("data".into(), Value::String(data.to_owned()));
+            document_block(Value::Object(source), title)
+        }
+        FileKind::Text => {
+            let mut source = Map::with_capacity(3);
+            source.insert("type".into(), Value::String("text".into()));
+            source.insert("media_type".into(), Value::String("text/plain".into()));
+            source.insert("data".into(), Value::String(file_decoded_text(data)));
+            document_block(Value::Object(source), title)
+        }
+        _ => text_block(file_fallback_text(filename, mime_type, data)),
     }
-    block
 }
 
 fn part_to_block(part: &ContentPart) -> Value {
@@ -157,7 +175,7 @@ fn part_to_block(part: &ContentPart) -> Value {
                 BinarySource::AttachmentRef(_) => {
                     let name = filename.as_deref().and_then(|f| f.rsplit(['/', '\\']).next()).unwrap_or("");
                     let label = [name, mime_type.as_str(), "file"].into_iter().find(|v| !v.is_empty()).unwrap_or("file");
-                    json!({ "type": "text", "text": format!("[attachment unavailable: {label}]") })
+                    text_block(format!("[attachment unavailable: {label}]"))
                 }
             }
         }
@@ -172,11 +190,13 @@ fn part_to_block(part: &ContentPart) -> Value {
 }
 
 fn document_block(source: Value, title: Option<&str>) -> Value {
-    let mut block = json!({ "type": "document", "source": source });
+    let mut block = Map::with_capacity(2 + usize::from(title.is_some()));
+    block.insert("type".into(), Value::String("document".into()));
+    block.insert("source".into(), source);
     if let Some(title) = title {
-        block["title"] = Value::String(title.to_owned());
+        block.insert("title".into(), Value::String(title.to_owned()));
     }
-    block
+    Value::Object(block)
 }
 
 fn normalize_content(content: &Content) -> WireContent {
@@ -222,21 +242,34 @@ fn split_error_content(content: WireContent) -> (WireContent, Vec<Value>) {
     let WireContent::Blocks(blocks) = content else {
         return (content, Vec::new());
     };
-    let mut texts = Vec::new();
+    let has_hoisted = blocks.iter().any(|block| !(block_type(block) == Some("text") && block.get("text").is_some_and(Value::is_string)) && block.is_object());
+    if !has_hoisted {
+        return (WireContent::Blocks(blocks), Vec::new());
+    }
+    let mut text = String::new();
     let mut hoisted = Vec::new();
-    for block in &blocks {
-        match (block_type(block), block.get("text").and_then(Value::as_str)) {
-            (Some("text"), Some(text)) => texts.push(text.to_owned()),
-            _ if block.is_object() => hoisted.push(block.clone()),
-            _ => {}
+    for block in blocks {
+        if block_type(&block) == Some("text")
+            && let Some(part) = block.get("text").and_then(Value::as_str)
+        {
+            let trimmed = part.trim();
+            if !trimmed.is_empty() {
+                if !text.is_empty() {
+                    text.push_str("\n\n");
+                }
+                text.push_str(trimmed);
+            }
+        } else if block.is_object() {
+            hoisted.push(block);
         }
     }
-    if hoisted.is_empty() {
-        return (WireContent::Blocks(blocks), hoisted);
+    if text.is_empty() {
+        text.push_str(ERROR_RESULT_EMPTY_TEXT);
+    } else {
+        text.push_str("\n\n");
+        text.push_str(ERROR_RESULT_MEDIA_NOTE);
     }
-    let text = texts.iter().map(|t| t.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
-    let text = if text.is_empty() { ERROR_RESULT_EMPTY_TEXT.to_owned() } else { format!("{text}\n\n{ERROR_RESULT_MEDIA_NOTE}") };
-    (WireContent::Blocks(vec![json!({ "type": "text", "text": text })]), hoisted)
+    (WireContent::Blocks(vec![text_block(text)]), hoisted)
 }
 
 fn tool_references(message: &Message, own_provider: &str) -> Vec<String> {
@@ -270,33 +303,26 @@ fn tool_result_content(message: &Message, references: &[String], available: &Has
     let content = match normalized {
         WireContent::Text(text) if !is_blank(&text) => WireContent::Text(text),
         WireContent::Blocks(blocks) if !blocks.is_empty() => WireContent::Blocks(blocks),
-        _ => WireContent::Blocks(vec![json!({
-            "type": "text",
-            "text": format!("[tool references dropped - no longer available: {}]", references.join(", ")),
-        })]),
+        _ => WireContent::Blocks(vec![text_block(format!("[tool references dropped - no longer available: {}]", references.join(", ")))]),
     };
     (content, Vec::new())
 }
 
 // Folding of user text into the trailing tool result
 
-/// `true` when the text was folded (the caller must not push the message).
-fn fold_user_text_into_tool_result_tail(result: &mut [WireMessage], content: &WireContent) -> bool {
-    let Some(last) = result.last_mut() else {
-        return false;
-    };
-    let Some(blocks) = last.user_blocks_mut() else {
-        return false;
-    };
-    let Some(tail) = blocks.last_mut() else {
+fn has_foldable_tool_result_tail(result: &[WireMessage]) -> bool {
+    let Some(tail) = result.last().and_then(WireMessage::user_blocks).and_then(|blocks| blocks.last()) else {
         return false;
     };
     if block_type(tail) != Some("tool_result") {
         return false;
     }
-    if let Some(inner) = tail.get("content").and_then(Value::as_array)
-        && inner.iter().any(|b| block_type(b) == Some("tool_reference"))
-    {
+    !tail.get("content").and_then(Value::as_array).is_some_and(|inner| inner.iter().any(|b| block_type(b) == Some("tool_reference")))
+}
+
+/// `true` when the text was folded (the caller must not push the message).
+fn fold_user_text_into_tool_result_tail(result: &mut [WireMessage], content: &WireContent) -> bool {
+    if !has_foldable_tool_result_tail(result) {
         return false;
     }
     let Some(texts) = foldable_texts(content) else {
@@ -305,14 +331,17 @@ fn fold_user_text_into_tool_result_tail(result: &mut [WireMessage], content: &Wi
     if texts.is_empty() {
         return true;
     }
+    let Some(tail) = result.last_mut().and_then(WireMessage::user_blocks_mut).and_then(|blocks| blocks.last_mut()) else {
+        return false;
+    };
     append_text_to_tool_result(tail, texts.join("\n\n"))
 }
 
-fn foldable_texts(content: &WireContent) -> Option<Vec<String>> {
+fn foldable_texts(content: &WireContent) -> Option<Vec<&str>> {
     match content {
         WireContent::Text(text) => {
             let trimmed = text.trim();
-            Some(if trimmed.is_empty() { Vec::new() } else { vec![trimmed.to_owned()] })
+            Some(if trimmed.is_empty() { Vec::new() } else { vec![trimmed] })
         }
         WireContent::Blocks(parts) => {
             let mut texts = Vec::new();
@@ -321,7 +350,7 @@ fn foldable_texts(content: &WireContent) -> Option<Vec<String>> {
                     (Some("text"), Some(text)) => {
                         let trimmed = text.trim();
                         if !trimmed.is_empty() {
-                            texts.push(trimmed.to_owned());
+                            texts.push(trimmed);
                         }
                     }
                     _ => return None,
@@ -333,25 +362,31 @@ fn foldable_texts(content: &WireContent) -> Option<Vec<String>> {
 }
 
 fn append_text_to_tool_result(tail: &mut Value, joined: String) -> bool {
-    match tail.get("content").cloned() {
+    match tail.get_mut("content") {
         Some(Value::String(existing)) => {
-            let next = if is_blank(&existing) { joined } else { format!("{existing}\n\n{joined}") };
-            tail["content"] = Value::String(next);
+            if is_blank(existing) {
+                *existing = joined;
+            } else {
+                existing.push_str("\n\n");
+                existing.push_str(&joined);
+            }
             true
         }
-        Some(Value::Array(mut inner)) => {
+        Some(Value::Array(inner)) => {
             let appended = match inner.last_mut() {
-                Some(prev) if block_type(prev) == Some("text") && prev.get("text").is_some_and(Value::is_string) => {
-                    let text = prev["text"].as_str().unwrap_or_default();
-                    prev["text"] = Value::String(format!("{text}\n\n{joined}"));
-                    true
-                }
+                Some(prev) if block_type(prev) == Some("text") => match prev.get_mut("text") {
+                    Some(Value::String(text)) => {
+                        text.push_str("\n\n");
+                        text.push_str(&joined);
+                        true
+                    }
+                    _ => false,
+                },
                 _ => false,
             };
             if !appended {
-                inner.push(json!({ "type": "text", "text": joined }));
+                inner.push(text_block(joined));
             }
-            tail["content"] = Value::Array(inner);
             true
         }
         _ => false,
@@ -361,11 +396,19 @@ fn append_text_to_tool_result(tail: &mut Value, joined: String) -> bool {
 /// Sibling blocks of a user message that follows an already-sent tool-result
 /// tail; blank text is dropped.
 fn sibling_blocks(content: WireContent) -> Vec<Value> {
-    let blocks = match content {
-        WireContent::Text(text) => vec![json!({ "type": "text", "text": text })],
-        WireContent::Blocks(blocks) => blocks,
-    };
-    blocks.into_iter().filter(|b| !(block_type(b) == Some("text") && b.get("text").and_then(Value::as_str).is_some_and(is_blank))).collect()
+    match content {
+        WireContent::Text(text) => {
+            if is_blank(&text) {
+                Vec::new()
+            } else {
+                vec![text_block(text)]
+            }
+        }
+        WireContent::Blocks(mut blocks) => {
+            blocks.retain(|b| !(block_type(b) == Some("text") && b.get("text").and_then(Value::as_str).is_some_and(is_blank)));
+            blocks
+        }
+    }
 }
 
 /// Whether `content` ends with text.
@@ -379,18 +422,21 @@ fn ends_with_text(content: &WireContent) -> bool {
 /// Opens the first block with a paragraph break when it is text: Anthropic joins the text blocks of one user turn
 /// (consecutive user messages are one turn) with nothing between them.
 fn break_before(blocks: &mut [Value]) {
-    if let Some(first) = blocks.first_mut()
-        && block_type(first) == Some("text")
-        && let Some(text) = first.get("text").and_then(Value::as_str)
-    {
-        first["text"] = Value::String(format!("\n\n{text}"));
+    let Some(first) = blocks.first_mut().filter(|block| block_type(block) == Some("text")) else {
+        return;
+    };
+    if let Some(Value::String(text)) = first.get_mut("text") {
+        text.insert_str(0, "\n\n");
     }
 }
 
 /// [`break_before`] for a message's content.
 fn after_paragraph_break(content: WireContent) -> WireContent {
     match content {
-        WireContent::Text(text) => WireContent::Text(format!("\n\n{text}")),
+        WireContent::Text(mut text) => {
+            text.insert_str(0, "\n\n");
+            WireContent::Text(text)
+        }
         WireContent::Blocks(mut blocks) => {
             break_before(&mut blocks);
             WireContent::Blocks(blocks)
@@ -418,14 +464,15 @@ fn push_tool_result(result: &mut Vec<WireMessage>, message: &Message, cx: &Lower
     let (content, mut siblings) = tool_result_content(message, &references, cx.available_tools);
     let (content, hoisted) = if message.is_error { split_error_content(content) } else { (content, Vec::new()) };
     siblings.extend(hoisted);
-    let mut block = json!({
-        "type": "tool_result",
-        "tool_use_id": message.tool_call_id.as_deref().map(wire_id).unwrap_or_default(),
-        "content": wire_to_json(content),
-    });
+    let tool_use_id = message.tool_call_id.as_deref().map(wire_id).unwrap_or_default();
+    let mut map = Map::with_capacity(3 + usize::from(message.is_error));
+    map.insert("type".into(), Value::String("tool_result".into()));
+    map.insert("tool_use_id".into(), Value::String(tool_use_id));
+    map.insert("content".into(), wire_to_json(content));
     if message.is_error {
-        block["is_error"] = Value::Bool(true);
+        map.insert("is_error".into(), Value::Bool(true));
     }
+    let block = Value::Object(map);
     match result.last_mut().and_then(WireMessage::user_blocks_mut) {
         Some(blocks) => {
             if blocks.iter().any(|b| block_type(b) == Some("text")) {
@@ -502,7 +549,8 @@ pub(crate) fn lower_messages(messages: &[Message], cx: &LowerContext<'_>) -> Vec
         }
         // Text right after a tool result belongs to it, except words a record
         // names the user's own: folded, they read as tool output.
-        if is_user && !users_words && !turn_boundary {
+        let mut pre_normalized = None;
+        if is_user && !users_words && !turn_boundary && has_foldable_tool_result_tail(&result) {
             let content = normalize_content(&message.content);
             if fold_user_text_into_tool_result_tail(&mut result, &content) {
                 if already_sent(message) {
@@ -511,6 +559,7 @@ pub(crate) fn lower_messages(messages: &[Message], cx: &LowerContext<'_>) -> Vec
                 text_tail = false;
                 continue;
             }
+            pre_normalized = Some(content);
         }
         if message.role == Role::Assistant && is_blank_content(&message.content) {
             after_dropped_final = true;
@@ -521,7 +570,7 @@ pub(crate) fn lower_messages(messages: &[Message], cx: &LowerContext<'_>) -> Vec
             text_tail = false;
             continue;
         }
-        let mut content = normalize_content(&message.content);
+        let mut content = pre_normalized.unwrap_or_else(|| normalize_content(&message.content));
         if opens_apart {
             content = after_paragraph_break(content);
         }
@@ -559,15 +608,15 @@ fn assistant_blocks(message: &Message, cx: &LowerContext<'_>, wire_id: &dyn Fn(&
     let mut blocks: Vec<Value> = thinking.into_iter().flatten().filter(|b| b.is_object()).cloned().collect();
     let text = assistant_text(&message.content);
     if !is_blank(&text) {
-        blocks.push(json!({ "type": "text", "text": text }));
+        blocks.push(text_block(text));
     }
     for call in &message.tool_calls {
-        blocks.push(json!({
-            "type": "tool_use",
-            "id": wire_id(&call.id),
-            "name": call.name,
-            "input": call.arguments,
-        }));
+        let mut tool_use = Map::with_capacity(4);
+        tool_use.insert("type".into(), Value::String("tool_use".into()));
+        tool_use.insert("id".into(), Value::String(wire_id(&call.id)));
+        tool_use.insert("name".into(), Value::String(call.name.clone()));
+        tool_use.insert("input".into(), call.arguments.clone());
+        blocks.push(Value::Object(tool_use));
     }
     Some(blocks)
 }
@@ -602,77 +651,195 @@ fn tool_use_ids(message: &WireMessage) -> Vec<String> {
     }
 }
 
+fn missing_tool_result_block(id: &str) -> Value {
+    json!({
+        "type": "tool_result",
+        "tool_use_id": id,
+        "content": MISSING_RESULT_TEXT,
+        "is_error": true,
+    })
+}
+
 fn sanitize_content_pairs(messages: Vec<WireMessage>) -> Vec<WireMessage> {
-    let mut work = messages;
-    let mut out: Vec<WireMessage> = Vec::with_capacity(work.len());
+    let mut out: Vec<WireMessage> = Vec::with_capacity(messages.len());
     let mut pending: HashSet<String> = HashSet::new();
-    for i in 0..work.len() {
-        if let Some(had_results) = work[i].user_blocks().map(|blocks| blocks.iter().any(|b| block_type(b) == Some("tool_result"))) {
-            strip_orphan_tool_results(&mut work[i], &pending);
+    let mut iter = messages.into_iter().peekable();
+    while let Some(mut message) = iter.next() {
+        if let Some(had_results) = message.user_blocks().map(|blocks| blocks.iter().any(|b| block_type(b) == Some("tool_result"))) {
+            strip_orphan_tool_results(&mut message, &pending);
             if had_results {
                 pending.clear();
             }
         }
-        if work[i].role == "assistant"
-            && let WireContent::Blocks(blocks) = &mut work[i].content
+        if message.role == "assistant"
+            && let WireContent::Blocks(blocks) = &mut message.content
         {
             blocks.retain(|b| !(block_type(b) == Some("tool_use") && b.get("id").and_then(Value::as_str).is_none_or(str::is_empty)));
         }
-        if work[i].user_blocks().is_some_and(Vec::is_empty) {
+        if message.user_blocks().is_some_and(Vec::is_empty) {
             continue;
         }
-        let ids = tool_use_ids(&work[i]);
-        let is_assistant_blocks = work[i].role == "assistant" && matches!(work[i].content, WireContent::Blocks(_));
-        out.push(work[i].clone());
+        let ids = tool_use_ids(&message);
+        let is_assistant_blocks = message.role == "assistant" && matches!(message.content, WireContent::Blocks(_));
+        out.push(message);
         if !is_assistant_blocks {
             continue;
         }
-        pending = ids.iter().cloned().collect();
+        pending.clear();
         if ids.is_empty() {
             continue;
         }
-        let answered: HashSet<String> = match work.get_mut(i + 1) {
+        pending.extend(ids.iter().cloned());
+        match iter.peek_mut() {
             Some(next) if next.user_blocks().is_some() => {
                 strip_orphan_tool_results(next, &pending);
-                next.user_blocks()
-                    .into_iter()
-                    .flatten()
-                    .filter(|b| block_type(b) == Some("tool_result"))
-                    .filter_map(|b| b.get("tool_use_id").and_then(Value::as_str))
-                    .filter(|id| !id.is_empty())
-                    .map(str::to_owned)
-                    .collect()
+                let stubs: Vec<Value> = {
+                    let answered: HashSet<&str> = next
+                        .user_blocks()
+                        .into_iter()
+                        .flatten()
+                        .filter(|b| block_type(b) == Some("tool_result"))
+                        .filter_map(|b| b.get("tool_use_id").and_then(Value::as_str))
+                        .filter(|id| !id.is_empty())
+                        .collect();
+                    ids.iter().filter(|id| !answered.contains(id.as_str())).map(|id| missing_tool_result_block(id)).collect()
+                };
+                lead_with_tool_results(next, stubs);
             }
-            _ => HashSet::new(),
-        };
-        let stubs: Vec<Value> = ids
-            .iter()
-            .filter(|id| !answered.contains(*id))
-            .map(|id| {
-                json!({
-                    "type": "tool_result",
-                    "tool_use_id": id,
-                    "content": MISSING_RESULT_TEXT,
-                    "is_error": true,
-                })
-            })
-            .collect();
-        match work.get_mut(i + 1) {
-            Some(next) if next.user_blocks().is_some() => lead_with_tool_results(next, stubs),
-            _ if !stubs.is_empty() => out.push(WireMessage::new("user", WireContent::Blocks(stubs))),
-            _ => {}
+            _ => {
+                let stubs: Vec<Value> = ids.iter().map(|id| missing_tool_result_block(id)).collect();
+                if !stubs.is_empty() {
+                    out.push(WireMessage::new("user", WireContent::Blocks(stubs)));
+                }
+            }
         }
     }
     out
 }
 
 /// Tool results lead the user message that answers a tool use.
-fn lead_with_tool_results(message: &mut WireMessage, stubs: Vec<Value>) {
+fn lead_with_tool_results(message: &mut WireMessage, mut stubs: Vec<Value>) {
     let Some(blocks) = message.user_blocks_mut() else {
         return;
     };
+    if stubs.is_empty() && !blocks.iter().skip_while(|b| block_type(b) == Some("tool_result")).any(|b| block_type(b) == Some("tool_result")) {
+        return;
+    }
     let (results, others): (Vec<Value>, Vec<Value>) = std::mem::take(blocks).into_iter().partition(|b| block_type(b) == Some("tool_result"));
-    blocks.extend(stubs);
-    blocks.extend(results);
-    blocks.extend(others);
+    stubs.reserve(results.len() + others.len());
+    stubs.extend(results);
+    stubs.extend(others);
+    *blocks = stubs;
+}
+
+#[cfg(test)]
+mod tests {
+    use mixdog_core_api::domain::provider::ToolCall;
+
+    use super::*;
+
+    fn image_part(data: &str) -> ContentPart {
+        ContentPart::Image(ImageSource::Base64 { data: data.into(), mime_type: "image/png".into(), width: None, height: None })
+    }
+
+    fn image_block(data: &str) -> Value {
+        json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": data } })
+    }
+
+    #[test]
+    fn wire_message_into_json_preserves_exact_wire_key_order() {
+        let mut reminder = WireMessage::new("system", WireContent::Blocks(vec![text_block("tail".into())]));
+        reminder.clear_at = true;
+        let mut control = WireMessage::new("system", WireContent::Blocks(Vec::new()));
+        control.output_config = Some(json!({ "effort": "high" }));
+        let mut both = WireMessage::new("system", WireContent::Blocks(vec![text_block("x".into())]));
+        both.clear_at = true;
+        both.output_config = Some(json!({ "effort": "medium" }));
+        let cases = [
+            (WireMessage::new("user", WireContent::Text("hello".into())), r#"{"role":"user","content":"hello"}"#),
+            (
+                WireMessage::new("user", WireContent::Blocks(vec![image_block("QUFB")])),
+                r#"{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUFB"}}]}"#,
+            ),
+            (reminder, r#"{"role":"system","clear_at":"next_user_message","content":[{"type":"text","text":"tail"}]}"#),
+            (control, r#"{"role":"system","content":[],"output_config":{"effort":"high"}}"#),
+            (both, r#"{"role":"system","clear_at":"next_user_message","content":[{"type":"text","text":"x"}],"output_config":{"effort":"medium"}}"#),
+        ];
+        for (case, expected) in cases {
+            assert_eq!(case.to_json().to_string(), expected);
+            assert_eq!(case.into_json().to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn sanitize_content_pairs_repairs_orphans_stubs_and_tool_result_ordering() {
+        let img = image_block("QUFB");
+        let input = vec![
+            WireMessage::new("user", WireContent::Blocks(vec![json!({ "type": "tool_result", "tool_use_id": "orphan_0", "content": "x" })])),
+            WireMessage::new(
+                "assistant",
+                WireContent::Blocks(vec![
+                    json!({ "type": "tool_use", "id": "", "name": "bad", "input": {} }),
+                    json!({ "type": "tool_use", "id": "t1", "name": "a", "input": {} }),
+                    json!({ "type": "tool_use", "id": "t2", "name": "b", "input": {} }),
+                ]),
+            ),
+            WireMessage::new(
+                "user",
+                WireContent::Blocks(vec![
+                    text_block("note".into()),
+                    json!({ "type": "tool_result", "tool_use_id": "t2", "content": "ok" }),
+                    json!({ "type": "tool_result", "tool_use_id": "orphan_1", "content": "drop" }),
+                    img.clone(),
+                ]),
+            ),
+            WireMessage::new("assistant", WireContent::Blocks(vec![json!({ "type": "tool_use", "id": "t3", "name": "c", "input": {} })])),
+            WireMessage::new("user", WireContent::Blocks(vec![json!({ "type": "tool_result", "tool_use_id": "t3", "content": "done" }), img.clone()])),
+            WireMessage::new("assistant", WireContent::Blocks(vec![json!({ "type": "tool_use", "id": "t4", "name": "d", "input": {} })])),
+            WireMessage::new("user", WireContent::Text("plain".into())),
+        ];
+        let out: Vec<Value> = sanitize_content_pairs(input).into_iter().map(WireMessage::into_json).collect();
+        assert_eq!(out.len(), 7);
+        assert_eq!(out[0]["content"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            out[1]["content"],
+            json!([
+                { "type": "tool_result", "tool_use_id": "t1", "content": MISSING_RESULT_TEXT, "is_error": true },
+                { "type": "tool_result", "tool_use_id": "t2", "content": "ok" },
+                { "type": "text", "text": "note" },
+                img,
+            ])
+        );
+        assert_eq!(out[3]["content"], json!([{ "type": "tool_result", "tool_use_id": "t3", "content": "done" }, img]));
+        assert_eq!(out[5]["role"], "user");
+        assert_eq!(out[5]["content"][0]["tool_use_id"], "t4");
+        assert_eq!(out[5]["content"][0]["is_error"], true);
+        assert_eq!(out[6], json!({ "role": "user", "content": "plain" }));
+    }
+
+    #[test]
+    fn media_lowering_preserves_in_place_folding_and_unfolded_user_media() {
+        let owner = ProviderId::from("anthropic");
+        let tools = HashSet::new();
+        let cx = LowerContext { owner: &owner, own_provider: "anthropic", available_tools: &tools };
+
+        let mut call_1 = Message::new(Role::Assistant, Content::Text(String::new().into()));
+        call_1.tool_calls.push(ToolCall { id: "t1".into(), name: "snap".into(), arguments: json!({}), native_type: None });
+        let mut res_1 = Message::new(Role::Tool, Content::Parts(vec![image_part("QUFB"), ContentPart::Text("first".into(), None)]));
+        res_1.tool_call_id = Some("t1".into());
+        let follow_text = Message::new(Role::User, Content::Text("  second  ".into()));
+
+        let mut call_2 = Message::new(Role::Assistant, Content::Text(String::new().into()));
+        call_2.tool_calls.push(ToolCall { id: "t2".into(), name: "snap".into(), arguments: json!({}), native_type: None });
+        let mut res_2 = Message::new(Role::Tool, Content::Parts(vec![image_part("QUFC")]));
+        res_2.tool_call_id = Some("t2".into());
+        let follow_img = Message::new(Role::User, Content::Parts(vec![image_part("QUFD")]));
+
+        let lowered: Vec<Value> =
+            lower_messages(&[call_1, res_1, follow_text, call_2, res_2, follow_img], &cx).into_iter().map(WireMessage::into_json).collect();
+        assert_eq!(lowered.len(), 5);
+        assert_eq!(lowered[1]["content"][0]["content"], json!([image_block("QUFB"), { "type": "text", "text": "first\n\nsecond" }]));
+        assert_eq!(lowered[3]["content"][0]["content"], json!([image_block("QUFC")]));
+        assert_eq!(lowered[4]["content"], json!([image_block("QUFD")]));
+    }
 }

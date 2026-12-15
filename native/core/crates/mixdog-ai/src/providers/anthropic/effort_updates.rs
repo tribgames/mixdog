@@ -20,6 +20,7 @@ use super::lowering::LowerContext;
 use super::lowering::WireContent;
 use super::lowering::WireMessage;
 use super::lowering::lower_messages;
+use super::lowering::text_block;
 
 /// The beta that admits the update messages.
 pub(crate) const BETA: &str = "mid-conversation-output-config-2026-07-01";
@@ -144,30 +145,26 @@ pub(crate) fn lower_with_updates(messages: &[Message], updates: &BTreeMap<usize,
 /// The turn-scoped layout (first-party route, model taking `clear_at` system
 /// messages): a non-blank string content becomes one text block, so a cache
 /// marker never changes a message's shape between requests.
-pub(crate) fn turn_scoped_layout(messages: Vec<WireMessage>) -> Vec<WireMessage> {
+pub(crate) fn turn_scoped_layout(mut messages: Vec<WireMessage>) -> Vec<WireMessage> {
+    for message in &mut messages {
+        if let WireContent::Text(text) = &mut message.content
+            && !text.trim().is_empty()
+        {
+            let text = std::mem::take(text);
+            message.content = WireContent::Blocks(vec![text_block(text)]);
+        }
+    }
     messages
-        .into_iter()
-        .map(|mut message| {
-            if let WireContent::Text(text) = &message.content
-                && !text.trim().is_empty()
-            {
-                message.content = WireContent::Blocks(vec![json!({ "type": "text", "text": text })]);
-            }
-            message
-        })
-        .collect()
 }
 
-fn canonical(messages: Vec<WireMessage>) -> Vec<WireMessage> {
+fn canonical(mut messages: Vec<WireMessage>) -> Vec<WireMessage> {
+    for message in &mut messages {
+        if let WireContent::Text(text) = &mut message.content {
+            let text = std::mem::take(text);
+            message.content = WireContent::Blocks(vec![text_block(text)]);
+        }
+    }
     messages
-        .into_iter()
-        .map(|mut message| {
-            if let WireContent::Text(text) = &message.content {
-                message.content = WireContent::Blocks(vec![json!({ "type": "text", "text": text })]);
-            }
-            message
-        })
-        .collect()
 }
 
 /// The `output_config` of an update message.
