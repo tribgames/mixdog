@@ -61,6 +61,12 @@ pub trait RunOwners: Send + Sync {
     async fn owner_of(&self, session_id: &str) -> Option<String>;
 }
 
+/// On-demand catalog lookup for a session whose wait or blocked goal arrives before any live row update.
+#[async_trait]
+pub trait ThreadSummaries: Send + Sync {
+    async fn summary(&self, session_id: &str) -> Result<Option<ThreadSummary>, String>;
+}
+
 /// What the producer decides with and delivers through.
 pub struct ProducerEnv {
     pub engine: Arc<NotificationEngine>,
@@ -92,6 +98,7 @@ pub struct SessionWait {
 
 enum Msg {
     Row(Box<ThreadSummary>),
+    SeedRow(Box<ThreadSummary>),
     RowGone(String),
     Pool(Vec<Value>),
     State(Box<SessionWait>),
@@ -118,11 +125,66 @@ enum Msg {
         held: HashSet<String>,
         due: Delivery,
     },
+    /// On-demand metadata lookup for an uncached session whose child work settled via `agent_pool`.
+    PoolEnded {
+        session_id: String,
+        end: TurnEnd,
+        row: Result<Option<Box<Row>>, ()>,
+        due: Delivery,
+    },
+}
+
+#[derive(Default)]
+struct InputGate {
+    follower: Option<Arc<GoalFollower>>,
+    active_seeds: usize,
+    seed_touched: HashSet<String>,
 }
 
 /// What feeds the producer. Cloned freely; sending after the producer ended is a no-op.
 #[derive(Clone)]
-pub struct NotifierInput(mpsc::UnboundedSender<Msg>, Arc<Mutex<Option<Arc<GoalFollower>>>>);
+pub struct NotifierInput(mpsc::UnboundedSender<Msg>, Arc<Mutex<InputGate>>);
+
+/// Scoped initial-seed handle: any live `row` or `row_gone` landing while alive supersedes late
+/// seed rows, and the temporary tracking set is cleared as soon as seeding finishes.
+pub struct CatalogSeed {
+    input: NotifierInput,
+}
+
+impl CatalogSeed {
+    /// Whether a live update or deletion already arrived for `session_id` since seeding began.
+    pub fn is_touched(&self, session_id: &str) -> bool {
+        let gate = self.input.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        gate.seed_touched.contains(session_id)
+    }
+
+    /// Feeds one persisted initial row unless a live update or deletion has already superseded it.
+    pub fn row(&self, row: ThreadSummary) {
+        let session = row.id.as_str().to_owned();
+        if session.is_empty() {
+            return;
+        }
+        let gate = self.input.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if gate.seed_touched.contains(&session) {
+            return;
+        }
+        let _ = self.input.0.send(Msg::SeedRow(Box::new(row)));
+        if let Some(follower) = gate.follower.as_ref() {
+            follower.observe(&session);
+        }
+    }
+}
+
+impl Drop for CatalogSeed {
+    fn drop(&mut self) {
+        let mut gate = self.input.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        gate.active_seeds = gate.active_seeds.saturating_sub(1);
+        if gate.active_seeds == 0 {
+            gate.seed_touched.clear();
+            gate.seed_touched.shrink_to_fit();
+        }
+    }
+}
 
 #[async_trait]
 trait GoalSnapshots: Send + Sync {
@@ -212,20 +274,38 @@ impl GoalFollower {
 }
 
 impl NotifierInput {
+    /// Starts a scoped initial seed whose late rows yield to any live update or deletion.
+    pub fn begin_seed(&self) -> CatalogSeed {
+        let mut gate = self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        gate.active_seeds += 1;
+        CatalogSeed { input: self.clone() }
+    }
+
+    #[cfg(test)]
+    fn seed_touched_held(&self) -> usize {
+        self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner).seed_touched.len()
+    }
+
     /// A roster row as the catalog publishes it (every send of a thread row).
     pub fn row(&self, row: ThreadSummary) {
         let session = row.id.as_str().to_owned();
-        let follower = self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut gate = self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if gate.active_seeds > 0 && !session.is_empty() {
+            gate.seed_touched.insert(session.clone());
+        }
         let _ = self.0.send(Msg::Row(Box::new(row)));
-        if let Some(follower) = follower.as_ref() {
+        if let Some(follower) = gate.follower.as_ref() {
             follower.observe(&session);
         }
     }
 
     /// A thread left the catalog.
     pub fn row_gone(&self, session_id: &str) {
-        let follower = self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(follower) = follower.as_ref() {
+        let mut gate = self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if gate.active_seeds > 0 && !session_id.is_empty() {
+            gate.seed_touched.insert(session_id.to_owned());
+        }
+        if let Some(follower) = gate.follower.as_ref() {
             follower.removed(session_id);
         }
         let _ = self.0.send(Msg::RowGone(session_id.to_owned()));
@@ -259,6 +339,7 @@ impl NotifierInput {
 /// The running producer; dropping it stops it.
 pub struct SessionNotifier {
     task: JoinHandle<()>,
+    ctx: Arc<Ctx>,
     input: NotifierInput,
     goal_subscription: Option<mixdog_core_goal::goal::Subscription>,
     goal_log: Arc<dyn Fn(&str) + Send + Sync>,
@@ -270,8 +351,13 @@ impl SessionNotifier {
         let (tx, rx) = mpsc::unbounded_channel();
         let goal_log = env.log.clone();
         let ctx = Arc::new(Ctx::new(env, tx.clone()));
-        let notifier = Notifier::new(ctx);
-        Self { task: tokio::spawn(notifier.run(rx)), input: NotifierInput(tx, Arc::default()), goal_subscription: None, goal_log }
+        let notifier = Notifier::new(ctx.clone());
+        Self { task: tokio::spawn(notifier.run(rx)), ctx, input: NotifierInput(tx, Arc::default()), goal_subscription: None, goal_log }
+    }
+
+    /// Connects on-demand catalog summary lookup for waits and goals arriving before a live row update. Set once.
+    pub fn set_summaries(&self, summaries: Arc<dyn ThreadSummaries>) {
+        let _ = self.ctx.summaries.set(summaries);
     }
 
     /// Keep the goal listener for this producer's lifetime. Rebinding drops the former listener.
@@ -288,8 +374,8 @@ impl SessionNotifier {
             let goal = event.goal.clone().map(Value::Object);
             listener.changed(&event.session_id, goal.as_ref());
         }));
-        let mut slot = self.input.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(previous) = slot.replace(follower) {
+        let mut gate = self.input.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(previous) = gate.follower.replace(follower) {
             previous.stopped.cancel();
         }
     }
@@ -301,7 +387,7 @@ impl SessionNotifier {
 
 impl Drop for SessionNotifier {
     fn drop(&mut self) {
-        if let Some(follower) = self.input.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+        if let Some(follower) = self.input.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner).follower.take() {
             follower.stopped.cancel();
         }
         self.task.abort();
@@ -309,6 +395,7 @@ impl Drop for SessionNotifier {
 }
 
 /// What the producer keeps of a roster row.
+#[derive(Clone)]
 struct Row {
     id: String,
     /// A room's own name, else the session's title (a bot's home chat is renamed to its bot when told).
@@ -448,6 +535,7 @@ struct Ctx {
     env: ProducerEnv,
     wake: mpsc::UnboundedSender<Msg>,
     pending_toasts: Mutex<HashMap<String, Delivery>>,
+    summaries: std::sync::OnceLock<Arc<dyn ThreadSummaries>>,
 }
 
 /// `turn-notification-<step> {details}`: the line of one step of a notification.
@@ -474,7 +562,23 @@ fn english_label(kind: AttachmentKind) -> &'static str {
 
 impl Ctx {
     fn new(env: ProducerEnv, wake: mpsc::UnboundedSender<Msg>) -> Self {
-        Self { env, wake, pending_toasts: Mutex::default() }
+        Self { env, wake, pending_toasts: Mutex::default(), summaries: std::sync::OnceLock::new() }
+    }
+
+    async fn lookup_row_result(&self, session_id: &str) -> Result<Option<Row>, ()> {
+        let Some(summaries) = self.summaries.get() else { return Ok(None) };
+        match summaries.summary(session_id).await {
+            Ok(Some(summary)) => Ok(Some(Row::of(&summary))),
+            Ok(None) => Ok(None),
+            Err(error) => {
+                self.log(&format!("row {session_id} lookup failed: {error}"));
+                Err(())
+            }
+        }
+    }
+
+    async fn lookup_row(&self, session_id: &str) -> Option<Row> {
+        self.lookup_row_result(session_id).await.ok().flatten()
     }
 
     fn enabled(&self) -> bool {
@@ -517,6 +621,20 @@ impl Ctx {
             .and_then(|params| self.env.host.notify(HostCapability::Notifications, SHOW, params).map_err(|error| format!("{error:?}")));
         if let Err(error) = sent {
             self.log(&format!("failed {error}"));
+        }
+    }
+
+    fn clear_pending_toast(&self, thread_id: &str) {
+        let mut pending = self.pending_toasts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.env.engine.thread_read(thread_id);
+        pending.remove(thread_id);
+    }
+
+    fn clear_pending_toast_if(&self, delivery: &Delivery) {
+        let mut pending = self.pending_toasts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending.get(&delivery.target).is_some_and(|queued| Arc::ptr_eq(&queued.live, &delivery.live)) {
+            self.env.engine.thread_read(&delivery.target);
+            pending.remove(&delivery.target);
         }
     }
 
@@ -665,7 +783,16 @@ impl Ctx {
 
     /// A blocked goal waits for the user: a phone is told, this PC's window shows it itself.
     async fn goal(&self, session_id: String, row: Option<(String, SessionFields)>, due: Delivery) {
-        let (title, fields) = row.unwrap_or_default();
+        if !self.enabled() {
+            return;
+        }
+        let (title, fields) = match row {
+            Some(row) => row,
+            None => self.lookup_row(&session_id).await.map(|row| (row.push_title, row.fields)).unwrap_or_default(),
+        };
+        if !due.current() || !self.enabled() {
+            return;
+        }
         let conversation = self.conversation(&session_id, &fields).await;
         let push = ThreadEvent {
             thread_id: session_id.clone(),
@@ -695,11 +822,14 @@ struct Notifier {
     results_live: HashMap<String, Delivery>,
     waits_live: HashMap<String, Delivery>,
     goals_live: HashMap<String, Delivery>,
+    pool_ends_live: HashMap<String, Delivery>,
+    /// Uncached child-work settlements whose on-demand summary lookup failed transiently, recovered on the next known row.
+    deferred_pool_ends: HashMap<String, TurnEnd>,
 }
 
 impl Drop for Notifier {
     fn drop(&mut self) {
-        for delivery in self.results_live.values().chain(self.waits_live.values()).chain(self.goals_live.values()) {
+        for delivery in self.results_live.values().chain(self.waits_live.values()).chain(self.goals_live.values()).chain(self.pool_ends_live.values()) {
             delivery.invalidate();
         }
     }
@@ -730,6 +860,8 @@ impl Notifier {
             results_live: HashMap::new(),
             waits_live: HashMap::new(),
             goals_live: HashMap::new(),
+            pool_ends_live: HashMap::new(),
+            deferred_pool_ends: HashMap::new(),
         }
     }
 
@@ -746,6 +878,7 @@ impl Notifier {
     fn on_msg(&mut self, msg: Msg) {
         match msg {
             Msg::Row(summary) => self.on_row(&summary),
+            Msg::SeedRow(summary) => self.on_seed_row(&summary),
             Msg::RowGone(id) => self.on_row_gone(&id),
             Msg::Pool(rows) => self.on_pool(&rows),
             Msg::State(update) => self.on_state(&update),
@@ -783,13 +916,15 @@ impl Notifier {
                     }));
                 }
             }
+            Msg::PoolEnded { session_id, end, row, due } => self.on_pool_ended(session_id, end, row, due),
         }
     }
 
     fn on_host_attached(&self) {
         let ready: Vec<_> = {
             let mut pending = self.ctx.pending_toasts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.ctx.env.engine.host_attached().into_iter().filter_map(|toast| pending.remove(&toast.thread_id).map(|delivery| (toast, delivery))).collect()
+            let mut deliveries = std::mem::take(&mut *pending);
+            self.ctx.env.engine.host_attached().into_iter().filter_map(|toast| deliveries.remove(&toast.thread_id).map(|delivery| (toast, delivery))).collect()
         };
         // Do not hold the queue lock while taking a delivery lock: tell takes them in the reverse order.
         for (toast, delivery) in ready {
@@ -807,19 +942,53 @@ impl Notifier {
             if let Some(delivery) = self.results_live.remove(&row.id) {
                 delivery.invalidate();
             }
-            self.ctx.env.engine.thread_read(&row.id);
+            self.ctx.clear_pending_toast(&row.id);
+        }
+        if (row.working || row.archived)
+            && let Some(delivery) = self.pool_ends_live.remove(&row.id)
+        {
+            delivery.invalidate();
         }
         let now = self.now();
-        let ended = self.watch.observe(&row.id, &row.facts(), now, &self.pending_work).map(|end| (end, Completion::of(&row)));
+        let facts = row.facts();
+        let deferred = self.deferred_pool_ends.remove(&row.id);
+        let ended = self
+            .watch
+            .observe(&row.id, &facts, now, &self.pending_work)
+            .or_else(|| (!facts.working && !self.pending_work.contains(&row.id) && !facts.silent).then_some(deferred).flatten())
+            .map(|end| (end, Completion::of(&row)));
         self.rows.insert(row.id.clone(), row);
         self.after_observe(ended.into_iter().collect());
     }
 
+    fn on_seed_row(&mut self, summary: &ThreadSummary) {
+        let mut row = Row::of(summary);
+        if row.id.is_empty() || self.rows.contains_key(&row.id) {
+            return;
+        }
+        // Seed rows carry idle metadata only; live `Msg::Row` owns busy and read transitions.
+        row.working = false;
+        row.lead_busy = false;
+        let ended = self
+            .deferred_pool_ends
+            .remove(&row.id)
+            .filter(|_| self.watch.is_idle(&row.id) && !self.pending_work.contains(&row.id) && !row.facts().silent)
+            .map(|end| (end, Completion::of(&row)));
+        self.rows.insert(row.id.clone(), row);
+        if let Some(ended) = ended {
+            self.after_observe(vec![ended]);
+        }
+    }
+
     fn on_row_gone(&mut self, id: &str) {
-        for deliveries in [&mut self.results_live, &mut self.waits_live, &mut self.goals_live] {
+        let mut canceled_other_targets = Vec::new();
+        for deliveries in [&mut self.results_live, &mut self.waits_live, &mut self.goals_live, &mut self.pool_ends_live] {
             deliveries.retain(|origin, delivery| {
                 if origin == id || delivery.target == id {
                     delivery.invalidate();
+                    if delivery.target != id {
+                        canceled_other_targets.push(delivery.clone());
+                    }
                     false
                 } else {
                     true
@@ -827,20 +996,101 @@ impl Notifier {
             });
         }
         self.rows.remove(id);
+        self.deferred_pool_ends.remove(id);
         self.watch.forget(id);
         self.on_approval(&SessionWait { session_id: id.to_owned(), ..Default::default() });
         self.goals.remove(id);
-        self.ctx.env.engine.thread_read(id);
-        self.ctx.pending_toasts.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
+        self.ctx.clear_pending_toast(id);
+        for delivery in canceled_other_targets {
+            self.ctx.clear_pending_toast_if(&delivery);
+        }
     }
 
     fn on_pool(&mut self, pool: &[Value]) {
         // Background work settling with no new Lead turn means the answer the Lead already gave was the final one.
-        self.pending_work = sessions_with_pending_work(pool);
+        let previous_pending = std::mem::replace(&mut self.pending_work, sessions_with_pending_work(pool));
+        for id in &self.pending_work {
+            self.deferred_pool_ends.remove(id);
+            if let Some(delivery) = self.pool_ends_live.remove(id) {
+                delivery.invalidate();
+            }
+        }
         let now = self.now();
-        let Self { watch, rows, pending_work, .. } = self;
-        let ended = rows.values().filter_map(|row| watch.observe(&row.id, &row.facts(), now, pending_work).map(|end| (end, Completion::of(row)))).collect();
+        let mut ended = Vec::new();
+        let mut uncached_ended = Vec::new();
+        {
+            let Self { watch, rows, pending_work, .. } = self;
+            for row in rows.values() {
+                if let Some(end) = watch.observe(&row.id, &row.facts(), now, pending_work) {
+                    ended.push((end, Completion::of(row)));
+                }
+            }
+            let idle = TurnFacts { working: false, lead_busy: false, silent: false };
+            for id in pending_work.union(&previous_pending) {
+                if rows.contains_key(id) {
+                    continue;
+                }
+                if let Some(end) = watch.observe(id, &idle, now, pending_work) {
+                    uncached_ended.push((id.clone(), end));
+                }
+            }
+        }
         self.after_observe(ended);
+        for (session_id, end) in uncached_ended {
+            let due = Delivery::new(session_id.clone());
+            if let Some(previous) = self.pool_ends_live.insert(session_id.clone(), due.clone()) {
+                previous.invalidate();
+            }
+            let ctx = self.ctx.clone();
+            drop(tokio::spawn(async move {
+                let delivery = due.clone();
+                delivery
+                    .run(async {
+                        let row = ctx.lookup_row_result(&session_id).await.map(|row| row.map(Box::new));
+                        let _ = ctx.wake.send(Msg::PoolEnded { session_id, end, row, due });
+                    })
+                    .await;
+            }));
+        }
+    }
+
+    fn on_pool_ended(&mut self, session_id: String, end: TurnEnd, looked_up: Result<Option<Box<Row>>, ()>, due: Delivery) {
+        if self.pool_ends_live.get(&session_id).is_some_and(|live| Arc::ptr_eq(&live.live, &due.live)) {
+            self.pool_ends_live.remove(&session_id);
+        }
+        if !self.ctx.enabled() || !due.current() || !self.watch.is_idle(&session_id) {
+            return;
+        }
+        let completion = if let Some(live) = self.rows.get(&session_id) {
+            self.deferred_pool_ends.remove(&session_id);
+            (!live.archived && !live.agent_session).then(|| Completion::of(live))
+        } else {
+            match looked_up {
+                Ok(Some(mut fetched)) => {
+                    self.deferred_pool_ends.remove(&session_id);
+                    if !fetched.archived && !fetched.agent_session {
+                        fetched.working = false;
+                        fetched.lead_busy = false;
+                        let completion = Completion::of(&fetched);
+                        self.rows.insert(session_id, *fetched);
+                        Some(completion)
+                    } else {
+                        None
+                    }
+                }
+                Ok(None) => {
+                    self.deferred_pool_ends.remove(&session_id);
+                    None
+                }
+                Err(()) => {
+                    self.deferred_pool_ends.insert(session_id, end);
+                    None
+                }
+            }
+        };
+        if let Some(completion) = completion {
+            self.after_observe(vec![(end, completion)]);
+        }
     }
 
     fn after_observe(&mut self, ended: Vec<(TurnEnd, Completion)>) {
@@ -888,6 +1138,7 @@ impl Notifier {
             && let Some(delivery) = self.waits_live.remove(session_id)
         {
             delivery.invalidate();
+            self.ctx.clear_pending_toast_if(&delivery);
         }
         // An approval no session shows any more is done with; its id is forgotten.
         if !previous.is_empty() && previous != key && !self.waits.values().any(|shown| *shown == previous) {
@@ -909,11 +1160,11 @@ impl Notifier {
         let wait = if approval.get("kind").and_then(Value::as_str) == Some("question") { Wait::Question } else { Wait::Approval };
         // A sub-agent's request is answered in the top-level chat it shows in.
         let target = approval.get("surfaceSessionId").and_then(Value::as_str).filter(|id| !id.is_empty()).unwrap_or(session_id).to_owned();
-        let row = self.rows.get(&target);
-        let origin_row = self.rows.get(session_id);
+        let row = self.rows.get(&target).cloned();
+        let origin_row = self.rows.get(session_id).cloned();
         let delivery = Delivery::new(target.clone());
         self.waits_live.insert(session_id.to_owned(), delivery.clone());
-        let tell = WaitTell {
+        let mut tell = WaitTell {
             origin: session_id.to_owned(),
             delivery,
             target: target.clone(),
@@ -921,17 +1172,35 @@ impl Notifier {
             wait,
             announce,
             allow_once: wait == Wait::Approval && allow_once_decision(approval).is_some(),
-            origin_title: origin_row.map(|row| row.push_title.clone()).unwrap_or_default(),
-            origin_fields: origin_row.map(|row| row.fields.clone()).unwrap_or_default(),
-            agent_home: row.and_then(|row| row.agent_home.clone()),
-            fields: row.map(|row| row.fields.clone()).unwrap_or_default(),
+            origin_title: String::new(),
+            origin_fields: SessionFields::default(),
+            agent_home: None,
+            fields: SessionFields::default(),
         };
-        let fallback = row.map_or_else(|| DEFAULT_TITLE.to_owned(), |row| row.title.clone());
         let ctx = self.ctx.clone();
         drop(tokio::spawn(async move {
             let delivery = tell.delivery.clone();
             delivery
                 .run(async {
+                    let row = match row {
+                        Some(row) => Some(row),
+                        None if tell.announce || tell.origin == tell.target => ctx.lookup_row(&tell.target).await,
+                        None => None,
+                    };
+                    let origin_row = match origin_row {
+                        Some(row) => Some(row),
+                        None if tell.origin == tell.target => row.clone(),
+                        None => ctx.lookup_row(&tell.origin).await,
+                    };
+                    if let Some(origin) = &origin_row {
+                        tell.origin_title = origin.push_title.clone();
+                        tell.origin_fields = origin.fields.clone();
+                    }
+                    if let Some(target) = &row {
+                        tell.agent_home = target.agent_home.clone();
+                        tell.fields = target.fields.clone();
+                    }
+                    let fallback = row.as_ref().map_or_else(|| DEFAULT_TITLE.to_owned(), |row| row.title.clone());
                     let name =
                         if tell.announce { Some(ctx.bot_name(tell.agent_home.as_deref()).await.unwrap_or_else(|| ctx.toast_title(&fallback))) } else { None };
                     let _ = ctx.wake.send(Msg::WaitNamed { tell: Box::new(tell), name });

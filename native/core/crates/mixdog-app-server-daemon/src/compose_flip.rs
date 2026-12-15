@@ -1992,39 +1992,6 @@ async fn behind_owed_projection(
     }
 }
 
-/// The notifier's first view of the catalog, page by page: the persisted idle sessions it has not heard of through a row change.
-async fn seed_notifier_catalog(
-    thread_list: Arc<mixdog_core_session::session::thread_list::ThreadListService>,
-    input: crate::domain_seams::notify_producer::NotifierInput,
-    log: Arc<dyn Fn(&str) + Send + Sync>,
-) {
-    let mut notification_cursor: Option<String> = None;
-    loop {
-        let page = match thread_list.summaries_page(notification_cursor.clone(), 256).await {
-            Ok(page) => page,
-            Err(error) => {
-                log(&format!("[mixdog-turn-notification] initial catalog failed: {error}"));
-                break;
-            }
-        };
-        for summary in page.rows {
-            input.row(summary);
-        }
-        for (id, error) in page.failed {
-            log(&format!("[mixdog-turn-notification] initial row {} failed: {error}", id.as_str()));
-        }
-        let next = page.next;
-        if next.is_none() {
-            break;
-        }
-        if next == notification_cursor {
-            log("[mixdog-turn-notification] initial catalog cursor did not advance");
-            break;
-        }
-        notification_cursor = next;
-    }
-}
-
 /// `session.cwd` and `hookCommonPayload` of the loaded session (`common_of_header`); a session that is not loaded runs hooks in the startup folder with Node's defaults.
 fn hook_place(late: &LateDirectory, startup_cwd: &std::path::Path, session: &str) -> (std::path::PathBuf, mixdog_mcp::hook_bus::HookCommon) {
     match late.live_header(session) {
@@ -5717,14 +5684,27 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             }
         }
     }));
-    // Subscribe before seeding persisted idle sessions; announce() only covers later changes.
-    // Composition has not started serving requests yet, so the initial rows precede live client work.
+    let notifier_summaries = Arc::new(crate::domain_seams::notify_sources::ThreadListSummaries::new(thread_list.clone()));
+    session_notifier.set_summaries(notifier_summaries.clone());
+    // Subscribe and arm seed precedence before serving starts: live updates/deletions win over any
+    // late seed row, immediate waits/goals resolve missing rows on demand, and only sessions with a
+    // stored Goal file need background seeding so startup never scans the whole catalog.
     boot.boot_mark("before-notifier-catalog-seed");
-    let seed = seed_notifier_catalog(thread_list.clone(), session_notifier.input(), b.log.line_log());
-    // A page of the catalog rests on every session: while the index still owes projections (a rebuild, the repairs of a
-    // start) it waits for them all, and the start does not wait with it. The seed then runs behind the serving core, once
-    // the catalog is whole; the rows the repairs write meanwhile reach the notifier as any other row change does.
-    behind_owed_projection(catalog_index.owes_projection(), &b.log, "notifier-catalog-seed", "notifier-catalog-seed-ended", seed).await;
+    let notifier_seed = session_notifier.input().begin_seed();
+    let seed_goals = mixdog_core_goal::goal::storage::goals_root(&b.data_dir.to_string_lossy());
+    {
+        let lane = b.tokens.maintenance_io;
+        let cancel = b.cancel.child_token();
+        let line_log = b.log.line_log();
+        let boot_log = b.log.clone();
+        drop(mixdog_rt::spawn("notifier-catalog-seed", mixdog_rt::TaskClass::Work, async move {
+            crate::domain_seams::notify_sources::seed_notifier_goal_sessions(seed_goals, lane, notifier_summaries, notifier_seed, line_log, cancel.clone())
+                .await;
+            if !cancel.is_cancelled() {
+                boot_log.boot_mark("notifier-catalog-seed-ended");
+            }
+        }));
+    }
     let heartbeat = mixdog_core::run_host::heartbeat_parts::production_heartbeat(mixdog_core::run_host::heartbeat_parts::HeartbeatHolds {
         clock: channel_clock.clone(),
         store: heartbeat_store.clone(),

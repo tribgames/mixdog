@@ -226,6 +226,11 @@ impl Rig {
             foreground_thread: None,
         });
     }
+    fn pending_toast_threads(&self) -> Vec<String> {
+        let mut threads: Vec<String> = self._notifier.ctx.pending_toasts.lock().unwrap().keys().cloned().collect();
+        threads.sort();
+        threads
+    }
 }
 
 fn row_with(id: &str, title: &str, working: bool, extra: Value) -> ThreadSummary {
@@ -341,7 +346,7 @@ fn attach_initial_goal(rig: &Rig, gate: Option<Arc<AsyncGate>>) -> Arc<GoalFollo
         stopped: CancellationToken::new(),
         log: Arc::new(|_| {}),
     });
-    *rig.input.1.lock().unwrap() = Some(follower.clone());
+    rig.input.1.lock().unwrap().follower = Some(follower.clone());
     follower
 }
 
@@ -1096,15 +1101,51 @@ async fn deletion_while_audience_is_pending_cannot_send_or_queue_a_stale_toast()
 }
 #[tokio::test(start_paused = true)]
 async fn clearing_an_approval_also_cancels_a_toast_already_waiting_for_a_host() {
-    let rig = rig_with_chats();
-    rig.listeners.supported.store(false, Ordering::SeqCst);
-    rig.input.approval_state("code", Some(shell()), false);
-    advance(0).await;
-    rig.input.approval_state("code", None, false);
-    rig.listeners.supported.store(true, Ordering::SeqCst);
-    rig.input.host_attached();
-    advance(0).await;
-    assert!(rig.toasts().is_empty());
+    for (origin, remove_origin) in [("sub", true), ("sub", false), ("code", false)] {
+        let rig = rig_with_chats();
+        rig.listeners.supported.store(false, Ordering::SeqCst);
+        if origin != "code" {
+            rig.input.row(row(origin, "Sub", false));
+        }
+        let ask = if origin == "code" { shell() } else { json!({ "id": "a1", "kind": "approval", "surfaceSessionId": "code" }) };
+        rig.input.approval_state(origin, Some(ask), false);
+        advance(0).await;
+        assert_eq!(rig.pending_toast_threads(), ["code"]);
+        if remove_origin {
+            rig.input.row_gone(origin);
+        } else {
+            rig.input.approval_state(origin, None, false);
+        }
+        settle().await;
+        assert!(rig.pending_toast_threads().is_empty(), "origin={origin} remove_origin={remove_origin}");
+        assert!(rig.engine.host_attached().is_empty(), "origin={origin} remove_origin={remove_origin}");
+        rig.listeners.supported.store(true, Ordering::SeqCst);
+        rig.input.host_attached();
+        advance(0).await;
+        assert!(rig.toasts().is_empty());
+    }
+
+    for remove_origin in [false, true] {
+        let rig = rig_with_chats();
+        rig.listeners.supported.store(false, Ordering::SeqCst);
+        rig.input.row(row("sub", "Sub", false));
+        rig.input.approval_state("sub", Some(json!({ "id": "a1", "kind": "approval", "surfaceSessionId": "code" })), false);
+        advance(0).await;
+        rig.input.approval_state("code", Some(question()), false);
+        advance(0).await;
+        if remove_origin {
+            rig.input.row_gone("sub");
+        } else {
+            rig.input.approval_state("sub", None, false);
+        }
+        settle().await;
+        assert_eq!(rig.pending_toast_threads(), ["code"], "remove_origin={remove_origin}");
+        rig.listeners.supported.store(true, Ordering::SeqCst);
+        rig.input.host_attached();
+        advance(0).await;
+        assert_eq!(rig.titles(), vec!["Fix the bug · 답변을 기다리고 있습니다.".to_owned()]);
+        assert!(rig.pending_toast_threads().is_empty());
+    }
 }
 #[tokio::test(start_paused = true)]
 async fn a_skipped_question_does_not_reassign_an_older_approvals_queued_toast() {
@@ -1124,6 +1165,50 @@ async fn a_skipped_question_does_not_reassign_an_older_approvals_queued_toast() 
         advance(0).await;
         assert_eq!(rig.toasts().len(), usize::from(!cancel_approval), "a skipped question must preserve the original toast's cancellation");
     }
+}
+#[tokio::test(start_paused = true)]
+async fn read_archived_and_working_transitions_clear_pending_hostless_deliveries() {
+    let rig = rig();
+    rig.phone("phone", DevicePreferences::default());
+    rig.listeners.supported.store(false, Ordering::SeqCst);
+    rig.listeners.desktop_active.store(true, Ordering::SeqCst);
+    for id in ["read", "arch", "work", "keep"] {
+        rig.answer(id, Ok(Some(done("Done."))));
+    }
+    rig.input.row(row_with("wait", "Wait", false, json!({ "messageCount": 2, "readMessageCount": 0 })));
+    for (id, title) in [("read", "Read"), ("arch", "Archived"), ("work", "Working"), ("keep", "Keep")] {
+        rig.input.row(row_with(id, title, true, json!({ "messageCount": 0, "readMessageCount": 0 })));
+    }
+    settle().await;
+    for (id, title) in [("read", "Read"), ("arch", "Archived"), ("work", "Working"), ("keep", "Keep")] {
+        rig.input.row(row_with(id, title, false, json!({ "messageCount": 2, "readMessageCount": 0 })));
+    }
+    rig.input.approval_state("wait", Some(shell()), false);
+    advance(LEAD_FINISHED_MS + 50).await;
+
+    assert!(rig.toasts().is_empty());
+    assert!(rig.pushes().is_empty());
+    assert_eq!(rig.pending_toast_threads(), ["arch", "keep", "read", "wait", "work"]);
+
+    rig.input.row(row_with("read", "Read", false, json!({ "messageCount": 2, "readMessageCount": 2 })));
+    rig.input.row(row_with("arch", "Archived", false, json!({ "messageCount": 2, "readMessageCount": 0, "archived": true })));
+    rig.input.row(row_with("work", "Working", true, json!({ "messageCount": 2, "readMessageCount": 0 })));
+    rig.input.row(row_with("wait", "Wait", false, json!({ "messageCount": 2, "readMessageCount": 2 })));
+    settle().await;
+
+    assert_eq!(rig.pending_toast_threads(), ["keep"], "read, archived, and working transitions drop stale pending deliveries");
+
+    rig.listeners.supported.store(true, Ordering::SeqCst);
+    rig.input.host_attached();
+    advance(0).await;
+    assert_eq!(rig.titles(), vec!["Keep".to_owned()]);
+    assert!(rig.pending_toast_threads().is_empty(), "attaching a host leaves no stale pending deliveries behind");
+    assert!(rig.engine.host_attached().is_empty());
+
+    advance(DESKTOP_HOLD_MS).await;
+    let mut pushed: Vec<(String, Event)> = rig.pushes().into_iter().map(|push| (push.thread_id, push.event)).collect();
+    pushed.sort_by(|left, right| left.0.cmp(&right.0));
+    assert_eq!(pushed, vec![("keep".to_owned(), Event::Finished), ("wait".to_owned(), Event::Approval)]);
 }
 #[tokio::test(start_paused = true)]
 async fn first_catalog_observation_seeds_an_existing_blocked_goal_once() {
@@ -1213,4 +1298,214 @@ async fn goal_follower_removes_revisions_for_gone_sessions() {
 
     rig.input.row_gone("s2");
     assert_eq!(follower.revisions_held(), 0, "all gone sessions removed from GoalFollower::revisions");
+}
+
+#[derive(Default)]
+struct FakeSummaries {
+    rows: Mutex<HashMap<String, Result<Option<ThreadSummary>, String>>>,
+    reads: Mutex<Vec<String>>,
+    gate: Mutex<Option<Arc<AsyncGate>>>,
+}
+
+#[async_trait]
+impl ThreadSummaries for FakeSummaries {
+    async fn summary(&self, session_id: &str) -> Result<Option<ThreadSummary>, String> {
+        self.reads.lock().unwrap().push(session_id.to_owned());
+        let gate = self.gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.wait().await;
+        }
+        self.rows.lock().unwrap().get(session_id).cloned().unwrap_or(Ok(None))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_updates_win_over_a_late_seed_without_triggering_false_finish_or_cancelling_toasts() {
+    let rig = rig();
+    rig.phone("phone", DevicePreferences::default());
+    rig.listeners.supported.store(false, Ordering::SeqCst);
+    rig.listeners.desktop_active.store(true, Ordering::SeqCst);
+    rig.answer("a", Ok(Some(done("Finished."))));
+    let seed = rig.input.begin_seed();
+
+    // Live turn starts and finishes unread before the late seed arrives.
+    rig.input.row(row_with("a", "Live Title", true, json!({ "messageCount": 4, "readMessageCount": 4 })));
+    settle().await;
+    rig.input.row(row_with("a", "Live Title", false, json!({ "messageCount": 6, "readMessageCount": 4 })));
+    advance(LEAD_FINISHED_MS + 50).await;
+
+    // A stale seed claiming read == messageCount and an older title must neither cancel the queued toast nor drop the held push.
+    seed.row(row_with("a", "Stale Title", false, json!({ "messageCount": 4, "readMessageCount": 4 })));
+    // A late seed for an actively working session must never trigger an early completion.
+    rig.answer("b", Ok(Some(done("Not done."))));
+    rig.input.row(row("b", "Running", true));
+    settle().await;
+    seed.row(row("b", "Stale Idle", false));
+    advance(LEAD_FINISHED_MS + 50).await;
+    assert!(rig.answers.reads.lock().unwrap().iter().all(|id| id != "b"), "late idle seed must not end a live turn");
+
+    // Reconnecting desktop receives the queued toast under the live title, and held phone push still fires.
+    rig.listeners.supported.store(true, Ordering::SeqCst);
+    rig.input.host_attached();
+    advance(DESKTOP_HOLD_MS).await;
+    assert_eq!(rig.titles(), vec!["Live Title".to_owned()]);
+    assert_eq!(rig.pushes().len(), 1);
+    assert_eq!(rig.pushes()[0].title, "Live Title");
+
+    assert_eq!(rig.input.seed_touched_held(), 2);
+    drop(seed);
+    assert_eq!(rig.input.seed_touched_held(), 0, "dropping the seed releases temporary live-tracking state");
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_deletion_wins_over_a_late_seed_and_prevents_resurrection() {
+    let rig = rig();
+    rig.phone("phone", DevicePreferences::default());
+    let follower = attach_initial_goal(&rig, None);
+    let seed = rig.input.begin_seed();
+
+    rig.input.row_gone("gone");
+    seed.row(row("gone", "Deleted", false));
+    advance(DESKTOP_HOLD_MS).await;
+
+    assert!(rig.pushes().is_empty(), "deleted session must not trigger a goal push from a late seed");
+    assert_eq!(follower.revisions_held(), 0, "deleted session must not re-enter GoalFollower");
+    drop(seed);
+    assert_eq!(rig.input.seed_touched_held(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_seed_row_carrying_working_true_stays_quiet_and_never_triggers_a_spurious_finish() {
+    let rig = rig();
+    rig.answer("quiet", Ok(Some(done("Old."))));
+    let seed = rig.input.begin_seed();
+    seed.row(row("quiet", "Quiet", true));
+    settle().await;
+    rig.input.row(row("quiet", "Quiet", false));
+    advance(STABILIZE_MS * 2).await;
+    assert!(rig.toasts().is_empty());
+    assert!(rig.answers.reads.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn immediate_wait_and_live_goal_resolve_unseeded_session_metadata_on_demand() {
+    let rig = rig();
+    rig.listeners.devices.lock().unwrap().push(PairedDevice {
+        device_id: "phone".into(),
+        view: PreferencesView {
+            preferences: DevicePreferences::default(),
+            overrides: vec![ConversationOverride { kind: TargetKind::Agent, id: "muted-bot".into(), setting: OverrideSetting::Muted { until: None } }],
+        },
+        foreground_thread: None,
+    });
+    rig.preferences(|view| {
+        view.preferences.scope = Scope::Bots;
+        view.overrides = vec![ConversationOverride { kind: TargetKind::Agent, id: "muted-bot".into(), setting: OverrideSetting::Muted { until: None } }];
+    });
+    let summaries = Arc::new(FakeSummaries::default());
+    summaries.rows.lock().unwrap().insert("home".into(), Ok(Some(row_with("home", "", false, json!({ "agentHome": "secretary" })))));
+    summaries.rows.lock().unwrap().insert("muted".into(), Ok(Some(row_with("muted", "", false, json!({ "agentHome": "muted-bot" })))));
+    summaries
+        .rows
+        .lock()
+        .unwrap()
+        .insert("room".into(), Ok(Some(row_with("room", "기획 회의", false, json!({ "agentRoom": { "id": "r1", "name": "기획 회의" } })))));
+    summaries.rows.lock().unwrap().insert("broken".into(), Err("store busy".into()));
+    rig._notifier.set_summaries(summaries.clone());
+
+    // A session already observed live needs no on-demand lookup.
+    rig.input.row(row("cached", "Cached", false));
+    rig.input.approval_state("cached", Some(json!({ "id": "a-cached", "kind": "approval" })), false);
+    // Immediate approval on unseeded bot home chat resolves bot name and passes Scope::Bots.
+    rig.input.approval_state("home", Some(shell()), false);
+    // Immediate approval on unseeded muted bot is suppressed by its Agent override on both PC and phone.
+    rig.input.approval_state("muted", Some(json!({ "id": "a-muted", "kind": "approval" })), false);
+    // Immediate sub-agent question docked into unseeded room resolves room name and passes Scope::Bots.
+    rig.input.approval_state("sub", Some(json!({ "id": "a-room", "kind": "question", "surfaceSessionId": "room" })), false);
+    // Immediate live blocked goal on unseeded session resolves its title and fields.
+    rig.input.goal_state("room", Some("g1:blocked:input".into()));
+    // Lookup failure degrades cleanly to default title instead of dropping the wait notification.
+    rig.input.approval_state("broken", Some(json!({ "id": "a-broken", "kind": "approval" })), false);
+    advance(0).await;
+
+    assert_eq!(rig.titles(), vec!["기획 회의 · 답변을 기다리고 있습니다.".to_owned(), "비서 · 승인을 기다리고 있습니다.".to_owned()]);
+    assert!(rig.pushes().iter().any(|push| push.thread_id == "room" && push.title == "기획 회의" && push.event == Event::Question));
+    assert!(rig.pushes().iter().any(|push| push.thread_id == "broken" && push.title == DEFAULT_TITLE && push.event == Event::Approval));
+    assert!(!rig.pushes().iter().any(|push| push.thread_id == "muted"), "muted bot wait stays silent");
+    assert!(rig.log.lock().unwrap().iter().any(|line| line.contains("row broken lookup failed: store busy")));
+    let reads = summaries.reads.lock().unwrap();
+    assert!(!reads.iter().any(|id| id == "cached"), "cached live row should not trigger on-demand lookup");
+    assert_eq!(reads.iter().filter(|id| id.as_str() == "home").count(), 1, "origin == target shares one lookup");
+}
+
+#[tokio::test(start_paused = true)]
+async fn clearing_or_deleting_while_on_demand_summary_lookup_is_in_flight_cancels_delivery() {
+    for deleted in [false, true] {
+        let rig = rig();
+        rig.phone("phone", DevicePreferences::default());
+        let gate = Arc::new(AsyncGate::default());
+        let summaries = Arc::new(FakeSummaries::default());
+        summaries.rows.lock().unwrap().insert("code".into(), Ok(Some(row("code", "Fix", false))));
+        *summaries.gate.lock().unwrap() = Some(gate.clone());
+        rig._notifier.set_summaries(summaries);
+
+        rig.input.approval_state("code", Some(shell()), false);
+        gate.entered.notified().await;
+        if deleted {
+            rig.input.row_gone("code");
+        } else {
+            rig.input.approval_state("code", None, false);
+        }
+        settle().await;
+        gate.release.notify_one();
+        advance(DESKTOP_HOLD_MS).await;
+
+        assert!(rig.toasts().is_empty());
+        assert!(rig.pushes().is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn uncached_session_child_work_starting_and_settling_before_row_arrival_still_notifies() {
+    let rig = rig();
+    rig.answer("lead", Ok(Some(done("Done."))));
+    rig.answer("arch", Ok(Some(done("Done."))));
+    let summaries = Arc::new(FakeSummaries::default());
+    summaries.rows.lock().unwrap().insert("lead".into(), Ok(Some(row("lead", "Background Lead", false))));
+    summaries.rows.lock().unwrap().insert("arch".into(), Ok(Some(row_with("arch", "Archived Lead", false, json!({ "archived": true })))));
+    rig._notifier.set_summaries(summaries);
+
+    let worker = |owner: &str, status: &str| json!({ "tag": "t", "sessionId": format!("w-{owner}"), "ownerSessionId": owner, "status": status });
+    rig.input.agent_pool(vec![worker("lead", "running"), worker("arch", "running")]);
+    settle().await;
+    rig.input.agent_pool(vec![worker("lead", "done"), worker("arch", "done")]);
+    advance(STABILIZE_MS + 50).await;
+
+    assert_eq!(rig.titles(), vec!["Background Lead".to_owned()]);
+    assert!(rig.answers.reads.lock().unwrap().iter().all(|id| id != "arch"), "archived uncached owner stays silent");
+}
+
+#[tokio::test(start_paused = true)]
+async fn uncached_pool_settlement_recovers_on_next_idle_row_after_transient_lookup_error_and_clears_on_delete() {
+    let rig = rig();
+    rig.answer("recover", Ok(Some(done("Done."))));
+    rig.answer("deleted", Ok(Some(done("Done."))));
+    let summaries = Arc::new(FakeSummaries::default());
+    summaries.rows.lock().unwrap().insert("recover".into(), Err("busy".into()));
+    summaries.rows.lock().unwrap().insert("deleted".into(), Err("busy".into()));
+    rig._notifier.set_summaries(summaries);
+
+    let worker = |owner: &str, status: &str| json!({ "tag": "t", "sessionId": format!("w-{owner}"), "ownerSessionId": owner, "status": status });
+    rig.input.agent_pool(vec![worker("recover", "running"), worker("deleted", "running")]);
+    settle().await;
+    rig.input.agent_pool(vec![worker("recover", "done"), worker("deleted", "done")]);
+    settle().await;
+
+    rig.input.row(row("recover", "Recovered", false));
+    rig.input.row_gone("deleted");
+    rig.input.row(row("deleted", "Recreated", false));
+    advance(STABILIZE_MS + 50).await;
+
+    assert_eq!(rig.titles(), vec!["Recovered".to_owned()]);
+    assert!(rig.answers.reads.lock().unwrap().iter().all(|id| id != "deleted"), "deletion clears deferred pool settlement");
 }
