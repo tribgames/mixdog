@@ -26,9 +26,9 @@ use super::record::Thinking;
 use super::rosters::CachedWindows;
 use super::route_meta::RouteProvider;
 use super::service::CatalogService;
+use super::store::CatalogSnapshot;
 use crate::service::admin_route::clean;
 use crate::service::admin_route::truthy;
-
 const FAST_CAPABLE_PROVIDERS: [&str; 6] = ["anthropic", "anthropic-oauth", "openai", "openai-oauth", "cursor-oauth", "cursor-api"];
 
 fn flag(c: Capability) -> Option<bool> {
@@ -76,6 +76,23 @@ fn row_of(record: &ModelRecord) -> Value {
     Value::Object(row)
 }
 
+struct MemoEntry {
+    value: Arc<Value>,
+    stamp: u64,
+}
+
+struct RememberedSnapshot {
+    snapshot: Arc<CatalogSnapshot>,
+    stamp: u64,
+}
+
+#[derive(Clone)]
+struct OmittedRecord {
+    provider: ProviderId,
+    record: ModelRecord,
+    stamp: u64,
+}
+
 /// `modelMetaByRoute` with `placeholderKeys` (`createModelMetaIndex`): the first answer for a (provider, model) is
 /// pinned until a full load remembers the listed row, a fetching lookup replaces a placeholder, or the registry's
 /// catalog revision moves and the memo is cleared.
@@ -83,9 +100,16 @@ fn row_of(record: &ModelRecord) -> Value {
 pub(super) struct MetaMemo {
     /// `observedCatalogRevision`.
     revision: u64,
-    rows: HashMap<String, Arc<Value>>,
+    /// Monotonic write counter ordering snapshot recalls against individual route writes.
+    stamp: u64,
+    rows: HashMap<String, MemoEntry>,
     /// Keys holding only the bare-id placeholder: a fetching lookup replaces them.
     placeholders: HashSet<String>,
+    /// Latest catalog snapshot recalled by a completed load; expanded on demand per route.
+    remembered: Option<RememberedSnapshot>,
+    /// Compact records from earlier loads omitted by a later snapshot before invalidation;
+    /// expanded on demand so unqueried routes stay resolvable without keeping old snapshots.
+    omitted: HashMap<String, OmittedRecord>,
 }
 
 impl MetaMemo {
@@ -99,14 +123,82 @@ impl MetaMemo {
     pub(super) fn clear(&mut self) {
         self.rows.clear();
         self.placeholders.clear();
+        self.remembered = None;
+        self.omitted.clear();
+    }
+
+    pub(super) fn forget_rows(&mut self) {
+        self.rows.clear();
+        self.remembered = None;
+        self.omitted.clear();
+    }
+
+    pub(super) fn forget_remembered(&mut self) {
+        self.remembered = None;
+        self.omitted.clear();
+    }
+
+    fn next_stamp(&mut self) -> u64 {
+        self.stamp += 1;
+        self.stamp
+    }
+}
+
+/// Selectability check reusing `is_selectable_llm_model` over only the fields it inspects,
+/// avoiding full `listing_value` / cache-row expansion during snapshot diffs.
+fn is_selectable_record(record: &ModelRecord) -> bool {
+    if record.id.is_empty() {
+        return false;
+    }
+    let mut listing = serde_json::Map::new();
+    listing.insert("id".into(), Value::String(record.id.clone()));
+    if let Some(display) = &record.display_name {
+        listing.insert("display".into(), Value::String(display.clone()));
+    }
+    if let Some(name) = &record.name {
+        listing.insert("name".into(), Value::String(name.clone()));
+    }
+    if let Some(mode) = &record.mode {
+        listing.insert("mode".into(), Value::String(mode.clone()));
+    }
+    crate::service::admin_models::is_selectable_llm_model(&Value::Object(listing))
+}
+
+fn preserve_omitted_records(memo: &mut MetaMemo, prev: &RememberedSnapshot, next: &CatalogSnapshot) {
+    for (provider, prev_records) in &prev.snapshot.models {
+        let next_records = next.models.get(provider);
+        if next_records.is_some_and(|records| prev_records.shares_records(records)) {
+            continue;
+        }
+        let next_ids: HashSet<&str> = next_records
+            .map(|records| {
+                records.iter().filter(|record| is_selectable_record(record)).map(|record| mixdog_js::js_trim(&record.id)).filter(|id| !id.is_empty()).collect()
+            })
+            .unwrap_or_default();
+        for record in prev_records {
+            let clean_id = mixdog_js::js_trim(&record.id);
+            if clean_id.is_empty() || next_ids.contains(clean_id) {
+                continue;
+            }
+            let key = meta_key(provider.as_str(), clean_id);
+            if memo.omitted.get(&key).is_some_and(|entry| entry.stamp == prev.stamp) {
+                continue;
+            }
+            if memo.rows.get(&key).is_some_and(|entry| entry.stamp >= prev.stamp && !memo.placeholders.contains(&key)) {
+                continue;
+            }
+            if !is_selectable_record(record) {
+                continue;
+            }
+            memo.omitted.insert(key, OmittedRecord { provider: provider.clone(), record: record.clone(), stamp: prev.stamp });
+        }
     }
 }
 
 /// `modelMetaKey`.
 fn meta_key(provider: &str, model: &str) -> String {
-    format!("{}\n{}", clean(Some(&Value::from(provider))), clean(Some(&Value::from(model))))
+    format!("{}\n{}", mixdog_js::js_trim(provider), mixdog_js::js_trim(model))
 }
-
 fn placeholder(provider: &str, model: &str) -> Value {
     json!({"id": model, "provider": provider})
 }
@@ -192,6 +284,109 @@ impl CatalogService {
         snapshot.models_of(&ProviderId::from(provider)).iter().find(|r| r.id == model).map(read)
     }
 
+    /// Enriches a catalog record directly without re-scanning the snapshot.
+    pub fn listed_meta_of(&self, record: &ModelRecord) -> Value {
+        let listed = row_of(record);
+        self.with_lookup(|lookup| enrich_model(lookup, &listed))
+    }
+
+    /// Builds the cache row (`providerModelCacheRow`) from `record` and its already-built `listing`
+    /// object, computing `listed_meta_of` only for providers that support web search.
+    pub fn cache_row_of(&self, provider: &str, record: &ModelRecord, listing: &Value) -> Obj {
+        let web_search = if crate::service::routes::is_web_search_capable_provider(provider) {
+            let catalog_row = self.listed_meta_of(record);
+            crate::service::routes::web_search_capable_for(provider, &record.id, Some(listing), Some(&catalog_row))
+        } else {
+            false
+        };
+        crate::service::admin_models::provider_model_cache_row(provider, listing, web_search)
+    }
+
+    /// The selectable cache row of `record` (`providerModelCacheRow`), or `None` when the id is
+    /// empty or the model is not selectable. Hidden custom models still produce a row so routes on
+    /// them keep resolving.
+    pub fn loaded_row_of(&self, provider: &str, record: &ModelRecord) -> Option<Obj> {
+        if record.id.is_empty() {
+            return None;
+        }
+        let listing = crate::service::model_listing::listing_value(record);
+        if !crate::service::admin_models::is_selectable_llm_model(&listing) {
+            return None;
+        }
+        Some(self.cache_row_of(provider, record, &listing))
+    }
+
+    fn snapshot_loaded_row(&self, snapshot: &CatalogSnapshot, provider: &str, model: &str) -> Option<Value> {
+        let clean_provider = mixdog_js::js_trim(provider);
+        let clean_model = mixdog_js::js_trim(model);
+        if clean_provider.is_empty() || clean_model.is_empty() {
+            return None;
+        }
+        let (name, records) = match snapshot.models.get(&ProviderId::from(clean_provider)) {
+            Some(records) => (clean_provider, records),
+            None => snapshot.models.iter().find(|(id, _)| mixdog_js::js_trim(id.as_str()) == clean_provider).map(|(id, records)| (id.as_str(), records))?,
+        };
+        records
+            .iter()
+            .filter(|record| !record.id.is_empty() && mixdog_js::js_trim(&record.id) == clean_model)
+            .find_map(|record| self.loaded_row_of(name, record))
+            .map(Value::Object)
+    }
+
+    /// Resolves `key` from `MetaMemo`, expanding from the latest remembered snapshot on demand when
+    /// that snapshot is newer than any per-route entry. `Err(stamp)` returns the snapshot stamp
+    /// that was already checked (or `None` if no snapshot was remembered) so callers can detect a
+    /// concurrent snapshot update before falling through.
+    fn lookup_memo(&self, key: &str, provider: &str, model: &str, allow_placeholder: bool) -> Result<Arc<Value>, Option<u64>> {
+        loop {
+            let (snapshot, snap_stamp, omitted) = {
+                let memo = self.memo();
+                let remembered = memo.remembered.as_ref();
+                if let Some(entry) = memo.rows.get(key)
+                    && remembered.is_none_or(|snap| entry.stamp >= snap.stamp)
+                {
+                    return if allow_placeholder || !memo.placeholders.contains(key) {
+                        Ok(Arc::clone(&entry.value))
+                    } else {
+                        Err(remembered.map(|snap| snap.stamp))
+                    };
+                }
+                let Some(snap) = remembered else {
+                    return Err(None);
+                };
+                let omitted = memo.omitted.get(key).filter(|entry| memo.rows.get(key).is_none_or(|existing| entry.stamp > existing.stamp)).cloned();
+                (Arc::clone(&snap.snapshot), snap.stamp, omitted)
+            };
+            let loaded = self
+                .snapshot_loaded_row(&snapshot, provider, model)
+                .or_else(|| omitted.as_ref().and_then(|entry| self.loaded_row_of(entry.provider.as_str(), &entry.record).map(Value::Object)))
+                .map(Arc::new);
+            let mut memo = self.memo();
+            if memo.remembered.as_ref().map(|snap| snap.stamp) != Some(snap_stamp) {
+                continue;
+            }
+            if let Some(row) = loaded {
+                if let Some(existing) = memo.rows.get(key)
+                    && existing.stamp > snap_stamp
+                {
+                    return if allow_placeholder || !memo.placeholders.contains(key) { Ok(Arc::clone(&existing.value)) } else { Err(Some(snap_stamp)) };
+                }
+                memo.placeholders.remove(key);
+                memo.omitted.remove(key);
+                memo.rows.insert(key.to_owned(), MemoEntry { value: Arc::clone(&row), stamp: snap_stamp });
+                return Ok(row);
+            }
+            if let Some(existing) = memo.rows.get_mut(key) {
+                if existing.stamp < snap_stamp {
+                    existing.stamp = snap_stamp;
+                }
+                let value = Arc::clone(&existing.value);
+                return if allow_placeholder || !memo.placeholders.contains(key) { Ok(value) } else { Err(Some(snap_stamp)) };
+            }
+            return Err(Some(snap_stamp));
+        }
+    }
+
     /// The provider's listed row of the model, enriched from the catalog layers (`enrichModels`), or the bare
     /// `{id, provider}` placeholder when the provider lists no such model. Not the route memo: the rows a listing
     /// itself builds (`providerModelCacheRow`, the web-search scan) read the listing as it is now.
@@ -213,10 +408,20 @@ impl CatalogService {
     /// reads them from the provider and the entry adds nothing.
     pub fn model_meta_in(&self, provider: &str, model: &str, _entry: Option<&Value>) -> Value {
         let key = meta_key(provider, model);
-        let mut memo = self.memo();
-        if let Some(meta) = memo.rows.get(&key) {
-            return (**meta).clone();
-        }
+        let mut memo = loop {
+            let checked_snap = match self.lookup_memo(&key, provider, model, true) {
+                Ok(meta) => return (*meta).clone(),
+                Err(stamp) => stamp,
+            };
+            let memo = self.memo();
+            if memo.remembered.as_ref().map(|snap| snap.stamp) != checked_snap {
+                continue;
+            }
+            if let Some(entry) = memo.rows.get(&key) {
+                return (*entry.value).clone();
+            }
+            break memo;
+        };
         let mut warm = false;
         let meta = match self.route_provider(provider) {
             Some(RouteProvider { listing: Some(_), cached }) => match cached.and_then(|cached| cached.cached_row(model)) {
@@ -232,7 +437,8 @@ impl CatalogService {
             // No provider, or none with `listModels`: the fallback is pinned for good.
             _ => Arc::new(placeholder(provider, model)),
         };
-        memo.rows.insert(key, meta.clone());
+        let stamp = memo.next_stamp();
+        memo.rows.insert(key, MemoEntry { value: Arc::clone(&meta), stamp });
         drop(memo);
         // `scheduleProviderModelWarmup()`: the load that follows replaces the placeholder (`remember`).
         if warm {
@@ -248,25 +454,36 @@ impl CatalogService {
     /// answers the fallback and pins nothing.
     pub async fn model_meta_fetching(&self, provider: &str, model: &str, _entry: Option<&Value>) -> Value {
         let key = meta_key(provider, model);
-        let (revision, seq) = {
+        let (revision, seq) = loop {
+            let checked_snap = match self.lookup_memo(&key, provider, model, false) {
+                Ok(meta) => return (*meta).clone(),
+                Err(stamp) => stamp,
+            };
             let memo = self.memo();
-            if let Some(meta) = memo.rows.get(&key).filter(|_| !memo.placeholders.contains(&key)) {
-                return (**meta).clone();
+            if memo.remembered.as_ref().map(|snap| snap.stamp) != checked_snap {
+                continue;
             }
-            (self.catalog_revision(), self.load_seq())
+            if let Some(entry) = memo.rows.get(&key).filter(|_| !memo.placeholders.contains(&key)) {
+                return (*entry.value).clone();
+            }
+            break (self.catalog_revision(), self.load_seq());
         };
         let listing = match self.route_provider(provider) {
             Some(RouteProvider { listing: Some(listing), cached }) => {
                 if let Some(cached) = cached.and_then(|cached| cached.cached_row(model)) {
                     let meta = Arc::new(normalized(&cached, model, provider));
-                    self.memo().rows.insert(key, meta.clone());
+                    let mut memo = self.memo();
+                    let stamp = memo.next_stamp();
+                    memo.rows.insert(key, MemoEntry { value: Arc::clone(&meta), stamp });
                     return (*meta).clone();
                 }
                 listing
             }
             _ => {
                 let meta = Arc::new(placeholder(provider, model));
-                self.memo().rows.insert(key, meta.clone());
+                let mut memo = self.memo();
+                let stamp = memo.next_stamp();
+                memo.rows.insert(key, MemoEntry { value: Arc::clone(&meta), stamp });
                 return (*meta).clone();
             }
         };
@@ -275,11 +492,12 @@ impl CatalogService {
         let mut memo = self.memo();
         if revision == self.catalog_revision() && seq == self.load_seq() {
             memo.placeholders.remove(&key);
-            memo.rows.insert(key, meta.clone());
+            memo.omitted.remove(&key);
+            let stamp = memo.next_stamp();
+            memo.rows.insert(key, MemoEntry { value: Arc::clone(&meta), stamp });
         }
         (*meta).clone()
     }
-
     /// `providerImpl.getCachedModelInfo(model)` asked of the registered provider itself, outside the memo (the step
     /// judge's ladder asks every provider this way): `None` for a provider without the function or without the row.
     pub fn cached_row(&self, provider: &str, model: &str) -> Option<Arc<Value>> {
@@ -310,12 +528,46 @@ impl CatalogService {
         let key = meta_key(provider, model);
         let mut memo = self.memo();
         memo.placeholders.remove(&key);
-        memo.rows.insert(key, Arc::new(meta));
+        memo.omitted.remove(&key);
+        let stamp = memo.next_stamp();
+        memo.rows.insert(key, MemoEntry { value: Arc::new(meta), stamp });
+    }
+
+    /// Recalls `snapshot` as the loaded catalog backing the route memo without eagerly expanding
+    /// every model into resident JSON; routes materialize on demand on lookup. Selectable records
+    /// omitted from a newer snapshot stay resolvable until invalidation without retaining old snapshots.
+    pub fn remember_loaded_snapshot(&self, snapshot: Arc<CatalogSnapshot>) {
+        let mut memo = self.memo();
+        let stamp = memo.next_stamp();
+        if let Some(prev) = memo.remembered.take()
+            && !prev.snapshot.models.shares_map(&snapshot.models)
+        {
+            preserve_omitted_records(&mut memo, &prev, &snapshot);
+            if !memo.omitted.is_empty() {
+                memo.omitted.retain(|_, entry| {
+                    let clean_id = mixdog_js::js_trim(&entry.record.id);
+                    snapshot
+                        .models
+                        .get(&entry.provider)
+                        .is_none_or(|records| !records.iter().any(|r| mixdog_js::js_trim(&r.id) == clean_id && is_selectable_record(r)))
+                });
+            }
+        }
+        memo.remembered = Some(RememberedSnapshot { snapshot, stamp });
     }
 
     /// `modelMetaByRoute.clear()` of `invalidateProviderCaches` (the placeholder keys stay, as in Node).
     pub fn forget_route_meta(&self) {
-        self.memo().rows.clear();
+        self.memo().forget_rows();
+    }
+
+    pub(super) fn forget_remembered_snapshot(&self) {
+        self.memo().forget_remembered();
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn route_memo_entries(&self) -> usize {
+        self.memo().rows.len()
     }
 
     /// The route memo, dropped first when the registry's catalog revision moved (`syncCatalogRevision`).
@@ -347,13 +599,14 @@ impl CatalogService {
     /// `openAiCatalogMeta(model)`: the metadata of the id, else of the id
     /// without a dated snapshot suffix.
     fn openai_catalog_meta(&self, id: &str) -> Option<Obj> {
-        let mut candidates = vec![id];
-        if without_snapshot(id) != id {
-            candidates.push(without_snapshot(id));
+        if id.is_empty() {
+            return None;
         }
-        candidates.into_iter().filter(|c| !c.is_empty()).find_map(|c| self.sync_meta(c, "openai"))
+        self.sync_meta(id, "openai").or_else(|| {
+            let base = without_snapshot(id);
+            (base != id && !base.is_empty()).then(|| self.sync_meta(base, "openai")).flatten()
+        })
     }
-
     /// `openAiDirectSupportsFast`: the catalog's declaration decides, a
     /// published Priority rate is the same declaration, and a row silent on
     /// Fast keeps the documented ids.
@@ -372,8 +625,8 @@ impl CatalogService {
 
     /// `fastCapableFor(provider, model, effort, modelParameters)`.
     pub fn fast_capable(&self, provider: &str, model: &Value, effort: Option<&str>, params: &Value) -> bool {
-        let p = clean(Some(&Value::from(provider)));
-        if !FAST_CAPABLE_PROVIDERS.contains(&p.as_str()) {
+        let p = mixdog_js::js_trim(provider);
+        if !FAST_CAPABLE_PROVIDERS.contains(&p) {
             return false;
         }
         if p == "cursor-oauth" || p == "cursor-api" {
@@ -386,10 +639,10 @@ impl CatalogService {
             return own;
         }
         let id = model_id(model);
-        if let Some(declared) = self.declared_fast(&p, &id) {
+        if let Some(declared) = self.declared_fast(p, &id) {
             return declared;
         }
-        match p.as_str() {
+        match p {
             "openai" => self.openai_direct_fast(model),
             _ => self.supports_anthropic_fast_mode(&id),
         }
@@ -404,7 +657,7 @@ impl CatalogService {
 
     /// `ultrafastCapableFor(provider, model)`.
     pub fn ultrafast_capable(&self, provider: &str, model: &Value) -> bool {
-        match clean(Some(&Value::from(provider))).as_str() {
+        match mixdog_js::js_trim(provider) {
             "openai" => {
                 let id = model_id(model);
                 self.openai_catalog_meta(&id).is_some_and(|m| truthy(m.get("ultrafastPricing"))) || documented_ultrafast(&id)
@@ -566,5 +819,144 @@ pub(super) mod tests {
         assert!(s.fast_capable("cursor-oauth", &variants, Some("high"), &json!({"thinking": "on"})));
         assert!(!s.fast_capable("cursor-oauth", &variants, Some("high"), &json!({"thinking": "off"})));
         assert!(!s.fast_capable("cursor-oauth", &variants, Some("low"), &json!({})));
+    }
+
+    #[tokio::test]
+    async fn remembered_snapshot_expands_on_demand_preserving_hidden_rows_precedence_and_invalidation() {
+        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+        struct CountingListing(Arc<AtomicUsize>);
+        #[async_trait::async_trait]
+        impl crate::catalog::ListedRows for CountingListing {
+            async fn list_rows(&self) -> Result<Vec<Arc<Value>>, ()> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![Arc::new(json!({"id": "fetched-only", "provider": "custom-1", "display": "Fetched"}))])
+            }
+        }
+
+        let mut visible = ModelRecord::new(ProviderId::from("custom-1"), "m-visible");
+        visible.display_name = Some("Visible Model".into());
+        visible.context_window = Some(128_000);
+        visible.effective = true;
+        let mut hidden = ModelRecord::new(ProviderId::from("custom-1"), "m-hidden");
+        hidden.display_name = Some("Hidden Model".into());
+        hidden.hidden = true;
+        hidden.manual = true;
+        hidden.effective = true;
+        let mut embed = ModelRecord::new(ProviderId::from("custom-1"), "text-embedding-3");
+        embed.mode = Some("embedding".into());
+
+        let s = service(vec![visible, hidden, embed]).await;
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let rev = Arc::new(AtomicU64::new(1));
+        {
+            let rev = Arc::clone(&rev);
+            s.bind_revision(move || rev.load(Ordering::SeqCst));
+        }
+        {
+            let fetches = Arc::clone(&fetches);
+            s.bind_providers(Arc::new(move |provider| {
+                (provider == "custom-1").then(|| RouteProvider { cached: None, listing: Some(Arc::new(CountingListing(Arc::clone(&fetches)))) })
+            }));
+        }
+        let populated = s.snapshot();
+
+        // Cold lookup pins a placeholder before any load.
+        assert_eq!(s.model_meta("custom-1", "m-visible"), json!({"id": "m-visible", "provider": "custom-1"}));
+        assert_eq!(s.route_memo_entries(), 1);
+
+        // Recalling the loaded snapshot expands zero extra routes upfront.
+        s.remember_loaded_snapshot(Arc::clone(&populated));
+        assert_eq!(s.route_memo_entries(), 1, "unqueried catalog models must not be eagerly expanded into MetaMemo");
+
+        // Fetching lookup resolves the loaded row in place of the placeholder without calling list_rows.
+        let resolved = s.model_meta_fetching("custom-1", "m-visible", None).await;
+        assert_eq!(resolved["display"], json!("Visible Model"));
+        assert_eq!(resolved["contextWindow"], json!(128_000));
+        assert_eq!(fetches.load(Ordering::SeqCst), 0);
+
+        // Hidden custom model resolves on demand when queried.
+        let hidden_row = s.model_meta("custom-1", "m-hidden");
+        assert_eq!(hidden_row["display"], json!("Hidden Model"));
+        assert_eq!(hidden_row["hidden"], json!(true));
+        assert_eq!(s.route_memo_entries(), 2);
+
+        // Non-selectable model is not served from the remembered snapshot.
+        assert_eq!(s.model_meta("custom-1", "text-embedding-3"), json!({"id": "text-embedding-3", "provider": "custom-1"}));
+
+        // Explicit remember_meta after a load overrides the remembered snapshot.
+        s.remember_meta("custom-1", "m-visible", json!({"id": "m-visible", "provider": "custom-1", "display": "Overridden"}));
+        assert_eq!(s.model_meta("custom-1", "m-visible")["display"], json!("Overridden"));
+
+        // Missing route still fetches when model_meta_fetching is asked.
+        let fetched = s.model_meta_fetching("custom-1", "fetched-only", None).await;
+        assert_eq!(fetched["display"], json!("Fetched"));
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+
+        // A later refresh omitting an unqueried custom model or reclassifying its display to an excluded type without a revision bump preserves its earlier metadata until invalidation.
+        let mut omitted_model = ModelRecord::new(ProviderId::from("custom-1"), "m-omitted");
+        omitted_model.display_name = Some("Omitted Custom".into());
+        omitted_model.context_window = Some(64_000);
+        omitted_model.effective = true;
+        let mut reclassified_model = ModelRecord::new(ProviderId::from("custom-1"), "m-reclassified");
+        reclassified_model.display_name = Some("Custom Chat".into());
+        reclassified_model.context_window = Some(32_000);
+        reclassified_model.effective = true;
+        let mut kept_model = ModelRecord::new(ProviderId::from("custom-1"), "m-kept");
+        kept_model.display_name = Some("Kept V1".into());
+        kept_model.effective = true;
+        let mut snap1 = CatalogSnapshot::default();
+        snap1.models.insert(ProviderId::from("custom-1"), vec![omitted_model.clone(), reclassified_model.clone(), kept_model.clone()]);
+        let mut reclassified_excluded = reclassified_model.clone();
+        reclassified_excluded.display_name = Some("Custom Image".into());
+        let mut kept_v2 = kept_model;
+        kept_v2.display_name = Some("Kept V2".into());
+        let mut snap2 = CatalogSnapshot::default();
+        snap2.models.insert(ProviderId::from("custom-1"), vec![reclassified_excluded.clone(), kept_v2.clone()]);
+        let mut omitted_excluded = omitted_model.clone();
+        omitted_excluded.display_name = Some("Omitted Audio".into());
+        let mut snap2b = CatalogSnapshot::default();
+        snap2b.models.insert(ProviderId::from("custom-1"), vec![omitted_excluded, reclassified_excluded, kept_v2.clone()]);
+        s.forget_route_meta();
+        s.remember_loaded_snapshot(Arc::new(snap1));
+        s.remember_loaded_snapshot(Arc::new(snap2));
+        s.remember_loaded_snapshot(Arc::new(snap2b));
+        assert_eq!(s.route_memo_entries(), 0, "replacing a snapshot must not eagerly expand omitted or kept rows");
+        let omitted_meta = s.model_meta("custom-1", "m-omitted");
+        assert_eq!(omitted_meta["display"], json!("Omitted Custom"));
+        assert_eq!(omitted_meta["contextWindow"], json!(64_000));
+        let reclassified_meta = s.model_meta("custom-1", "m-reclassified");
+        assert_eq!(reclassified_meta["display"], json!("Custom Chat"));
+        assert_eq!(reclassified_meta["contextWindow"], json!(32_000));
+        assert_eq!(s.model_meta("custom-1", "m-kept")["display"], json!("Kept V2"));
+
+        // Re-adding previously omitted or excluded models as selectable supersedes the carried records.
+        let mut omitted_v2 = omitted_model;
+        omitted_v2.display_name = Some("Omitted Restored".into());
+        let mut reclassified_v2 = reclassified_model;
+        reclassified_v2.display_name = Some("Custom Chat V2".into());
+        let mut snap3 = CatalogSnapshot::default();
+        snap3.models.insert(ProviderId::from("custom-1"), vec![omitted_v2, reclassified_v2, kept_v2]);
+        s.remember_loaded_snapshot(Arc::new(snap3));
+        assert_eq!(s.model_meta("custom-1", "m-omitted")["display"], json!("Omitted Restored"));
+        assert_eq!(s.model_meta("custom-1", "m-reclassified")["display"], json!("Custom Chat V2"));
+        // forget_route_meta clears cached entries, remembered snapshot, and omitted records.
+        s.forget_route_meta();
+        assert_eq!(s.route_memo_entries(), 0);
+        assert_eq!(s.model_meta("custom-1", "m-hidden"), json!({"id": "m-hidden", "provider": "custom-1"}));
+        assert_eq!(s.model_meta("custom-1", "m-omitted"), json!({"id": "m-omitted", "provider": "custom-1"}));
+
+        // Account invalidation drops remembered snapshot and omitted records even before forget_route_meta.
+        s.remember_loaded_snapshot(Arc::clone(&populated));
+        s.remember_loaded_snapshot(Arc::new(CatalogSnapshot::default()));
+        s.invalidate_accounts();
+        assert_eq!(s.model_meta("custom-1", "m-visible"), json!({"id": "m-visible", "provider": "custom-1"}));
+
+        // Revision change clears everything including remembered snapshot and omitted records.
+        s.remember_loaded_snapshot(populated);
+        s.remember_loaded_snapshot(Arc::new(CatalogSnapshot::default()));
+        rev.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(s.route_memo_entries(), 0);
+        assert_eq!(s.model_meta("custom-1", "m-visible"), json!({"id": "m-visible", "provider": "custom-1"}));
     }
 }

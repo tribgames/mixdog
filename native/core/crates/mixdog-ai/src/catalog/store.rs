@@ -24,13 +24,157 @@ use super::failures::ListingReason;
 use super::record::ModelRecord;
 use super::sources::ModelSource;
 
+/// One provider's immutable catalog rows, shared across snapshot generations so updating another
+/// provider or listing status does not clone this provider's records.
+#[derive(Clone, PartialEq, Default)]
+pub struct ProviderModels(Arc<Vec<ModelRecord>>);
+
+impl ProviderModels {
+    pub fn as_slice(&self) -> &[ModelRecord] {
+        self.0.as_slice()
+    }
+
+    pub(crate) fn shares_records(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for ProviderModels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::ops::Deref for ProviderModels {
+    type Target = Vec<ModelRecord>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ProviderModels {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl<'a> IntoIterator for &'a ProviderModels {
+    type Item = &'a ModelRecord;
+    type IntoIter = std::slice::Iter<'a, ModelRecord>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl From<Vec<ModelRecord>> for ProviderModels {
+    fn from(rows: Vec<ModelRecord>) -> Self {
+        Self(Arc::new(rows))
+    }
+}
+
+impl Serialize for ProviderModels {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.as_slice().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ProviderModels {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::<ModelRecord>::deserialize(deserializer).map(Self::from)
+    }
+}
+
+/// Structural-sharing map of provider rosters: cloning shares the map in `O(1)`, and mutating one
+/// provider copies only the outer map shell while sharing every unchanged provider's [`ProviderModels`].
+#[derive(Clone, PartialEq, Default)]
+pub struct CatalogModels(Arc<BTreeMap<ProviderId, ProviderModels>>);
+
+impl CatalogModels {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert(&mut self, provider: ProviderId, rows: Vec<ModelRecord>) -> Option<ProviderModels> {
+        Arc::make_mut(&mut self.0).insert(provider, ProviderModels::from(rows))
+    }
+
+    pub(super) fn insert_shared(&mut self, provider: ProviderId, rows: ProviderModels) -> Option<ProviderModels> {
+        Arc::make_mut(&mut self.0).insert(provider, rows)
+    }
+
+    pub fn entry(&mut self, provider: ProviderId) -> std::collections::btree_map::Entry<'_, ProviderId, ProviderModels> {
+        Arc::make_mut(&mut self.0).entry(provider)
+    }
+
+    pub fn retain(&mut self, f: impl FnMut(&ProviderId, &mut ProviderModels) -> bool) {
+        Arc::make_mut(&mut self.0).retain(f);
+    }
+
+    pub fn remove(&mut self, provider: &ProviderId) -> Option<ProviderModels> {
+        Arc::make_mut(&mut self.0).remove(provider)
+    }
+
+    pub fn clear(&mut self) {
+        if !self.0.is_empty() {
+            self.0 = Arc::new(BTreeMap::new());
+        }
+    }
+
+    pub(crate) fn shares_map(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for CatalogModels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::ops::Deref for CatalogModels {
+    type Target = BTreeMap<ProviderId, ProviderModels>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a CatalogModels {
+    type Item = (&'a ProviderId, &'a ProviderModels);
+    type IntoIter = std::collections::btree_map::Iter<'a, ProviderId, ProviderModels>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl From<BTreeMap<ProviderId, Vec<ModelRecord>>> for CatalogModels {
+    fn from(models: BTreeMap<ProviderId, Vec<ModelRecord>>) -> Self {
+        Self(Arc::new(models.into_iter().map(|(provider, rows)| (provider, ProviderModels::from(rows))).collect()))
+    }
+}
+
+impl Serialize for CatalogModels {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (*self.0).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for CatalogModels {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        BTreeMap::<ProviderId, ProviderModels>::deserialize(deserializer).map(|models| Self(Arc::new(models)))
+    }
+}
+
 /// The catalog at one generation; also the content of `catalogs/snapshot.json`.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogSnapshot {
     /// 0 is the compiled-in catalog; each completed refresh adds one.
     pub generation: u64,
-    pub models: BTreeMap<ProviderId, Vec<ModelRecord>>,
+    pub models: CatalogModels,
     /// How the last listing of each provider went. A provider never listed
     /// has no entry.
     #[serde(default)]
@@ -148,7 +292,7 @@ impl CatalogSnapshot {
     }
 
     pub fn models_of(&self, provider: &ProviderId) -> &[ModelRecord] {
-        self.models.get(provider).map_or(&[], Vec::as_slice)
+        self.models.get(provider).map_or(&[], ProviderModels::as_slice)
     }
 
     pub fn to_json(&self) -> serde_json::Result<Vec<u8>> {
@@ -195,7 +339,30 @@ struct Unlisted {
     answered: bool,
 }
 
-type Listing = Result<super::sources::SourceListing, Unlisted>;
+#[derive(Clone)]
+struct ListedAnswer {
+    rows: ProviderModels,
+    complete: bool,
+    reason: Option<ProviderError>,
+    saved: bool,
+    rest: Option<RosterRest>,
+    on_published: Option<mixdog_core_api::domain::provider::RosterEffect>,
+}
+
+impl From<super::sources::SourceListing> for ListedAnswer {
+    fn from(listed: super::sources::SourceListing) -> Self {
+        Self {
+            rows: ProviderModels::from(listed.rows),
+            complete: listed.complete,
+            reason: listed.reason,
+            saved: listed.saved,
+            rest: listed.rest,
+            on_published: listed.on_published,
+        }
+    }
+}
+
+type Listing = Result<ListedAnswer, Unlisted>;
 
 /// A listing, and its place among every result the catalog obtained: a greater place is a later result.
 type Obtained = (u64, Listing);
@@ -298,7 +465,7 @@ enum Late {
 struct Landing {
     provider: ProviderId,
     place: u64,
-    rows: Option<Vec<ModelRecord>>,
+    rows: Option<ProviderModels>,
     status: ProviderStatus,
     failed: Option<ProviderError>,
     saved: bool,
@@ -647,9 +814,9 @@ mod tests {
         let rows = || vec![ModelRecord::new(go.clone(), "m")];
         let landing = |place, listing| Listed::one(0, go.clone(), (place, listing), 0);
         catalog.publish(landing(1, failed(ErrorKind::Transient, "lost", true)));
-        catalog.publish(landing(2, Ok(whole(rows(), true))));
+        catalog.publish(landing(2, Ok(whole(rows(), true).into())));
         assert!(matches!(catalog.snapshot().status.get(&go), Some(ProviderStatus::Missing { .. })), "{:?}", catalog.snapshot().status);
-        catalog.publish(landing(3, Ok(whole(rows(), false))));
+        catalog.publish(landing(3, Ok(whole(rows(), false).into())));
         assert_eq!(catalog.snapshot().status.get(&go), Some(&ProviderStatus::Ok));
         assert!(catalog.snapshot().reason(&go).is_none(), "the provider's answer clears it");
     }
@@ -659,7 +826,7 @@ mod tests {
     fn an_overtaken_result_is_not_in_its_refresh_outcome() {
         let catalog = ProviderCatalog::new(CatalogSnapshot::default());
         let go = ProviderId::from("go");
-        let newer = catalog.publish(Listed::one(0, go.clone(), (2, Ok(whole(vec![ModelRecord::new(go.clone(), "new")], false))), 0));
+        let newer = catalog.publish(Listed::one(0, go.clone(), (2, Ok(whole(vec![ModelRecord::new(go.clone(), "new")], false).into())), 0));
         assert_eq!(newer.refreshed, [go.clone()]);
         let older = catalog.publish(Listed::one(0, go.clone(), (1, failed(ErrorKind::Transient, "lost", true)), 0));
         assert!(older.refreshed.is_empty() && older.failed.is_empty(), "{older:?}");
@@ -678,12 +845,11 @@ mod tests {
         let roster = |name: &'static str| {
             let taken = taken.clone();
             let effect = RosterEffect::new(move || taken.lock().unwrap().push(name));
-            crate::catalog::SourceListing { on_published: Some(effect), ..whole(vec![ModelRecord::new(go.clone(), name)], false) }
+            ListedAnswer::from(crate::catalog::SourceListing { on_published: Some(effect), ..whole(vec![ModelRecord::new(go.clone(), name)], false) })
         };
         catalog.publish(Listed::one(0, go.clone(), (2, Ok(roster("new"))), 0));
         catalog.publish(Listed::one(0, go.clone(), (1, Ok(roster("old"))), 0));
         assert_eq!(*taken.lock().unwrap(), ["new"]);
-
         let v150 = br#"{"generation":3,"models":{},"status":{"a":{"state":"ok"},"b":{"state":"missing","retryAt":5,"message":"lost"},"c":{"state":"stale","retryAt":5,"message":""}}}"#;
         let read = CatalogSnapshot::from_json(v150).expect("a v1.5.0 snapshot reads");
         assert_eq!(read.reason(&ProviderId::from("b")).map(|reason| (reason.message.as_str(), reason.told)), Some(("lost", false)));
@@ -705,7 +871,7 @@ mod tests {
         assert_eq!(reason(&catalog), Some(("Signed out.".to_owned(), true, true)), "a deadline is no answer");
         catalog.publish(Listed::one(0, go.clone(), (3, failed(ErrorKind::Transient, "connection reset", true)), 0));
         assert_eq!(reason(&catalog), Some(("connection reset".to_owned(), false, true)), "the latest answer stands, told or not");
-        catalog.publish(Listed::one(0, go.clone(), (4, Ok(whole(vec![ModelRecord::new(go.clone(), "m")], false))), 0));
+        catalog.publish(Listed::one(0, go.clone(), (4, Ok(whole(vec![ModelRecord::new(go.clone(), "m")], false).into())), 0));
         assert_eq!(reason(&catalog), None);
     }
 
@@ -759,6 +925,58 @@ mod tests {
         assert_eq!(agy_calls.load(Ordering::SeqCst), 3);
         assert_eq!((codex_calls.load(Ordering::SeqCst), other_calls.load(Ordering::SeqCst)), (3, 1));
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn claim_overdue_and_partial_publish_share_unchanged_provider_models() {
+        let clock = Arc::new(AtomicU64::new(0));
+        let catalog = clocked(&clock);
+        let stable = ProviderId::from("stable");
+        let moving = ProviderId::from("moving");
+        let (bad_source, _) = failing("bad");
+        catalog
+            .refresh(&[
+                ModelSource::answering(stable.clone(), Ok(vec![ModelRecord::new(stable.clone(), "s1"), ModelRecord::new(stable.clone(), "s2")])),
+                ModelSource::answering(moving.clone(), Ok(vec![ModelRecord::new(moving.clone(), "m1")])),
+                bad_source.clone(),
+            ])
+            .await;
+        let initial = catalog.snapshot();
+
+        clock.store(RETRY_AFTER_MS, Ordering::SeqCst);
+        let claimed = catalog.claim_overdue(std::slice::from_ref(&bad_source));
+        assert_eq!(claimed.len(), 1);
+        let after_claim = catalog.snapshot();
+        assert!(initial.models.shares_map(&after_claim.models), "claim_overdue must share the models map without cloning");
+
+        // Re-publishing the identical roster keeps both the provider vec and outer map shared.
+        catalog.refresh_asking(&[ModelSource::answering(moving.clone(), Ok(vec![ModelRecord::new(moving.clone(), "m1")]))], Ask::All).await;
+        let after_same = catalog.snapshot();
+        assert!(after_claim.models.shares_map(&after_same.models), "identical roster publish shares the models map");
+
+        // Updating one provider keeps every unchanged provider's record slice shared.
+        catalog.refresh_asking(&[ModelSource::answering(moving.clone(), Ok(vec![ModelRecord::new(moving.clone(), "m2")]))], Ask::All).await;
+        let after_move = catalog.snapshot();
+        assert!(!after_same.models.shares_map(&after_move.models));
+        assert!(
+            after_same.models.get(&stable).unwrap().shares_records(after_move.models.get(&stable).unwrap()),
+            "unchanged provider records must not be cloned on another provider's publish"
+        );
+        assert_eq!(after_move.models_of(&moving).iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["m2"]);
+
+        // Status-only failure update shares the models map untouched.
+        catalog.refresh_asking(&[bad_source], Ask::All).await;
+        let after_fail = catalog.snapshot();
+        assert!(after_move.models.shares_map(&after_fail.models), "status-only failure publish must share the models map");
+
+        // JSON snapshot contract stays identical.
+        let round_tripped = CatalogSnapshot::from_json(&after_fail.to_json().unwrap()).unwrap();
+        assert_eq!(&round_tripped, &*after_fail);
+
+        // Account invalidation drops all previous models.
+        catalog.invalidate_accounts();
+        let cleared = catalog.snapshot();
+        assert!(cleared.models.is_empty() && cleared.status.is_empty());
+    }
 }
 
 impl ProviderCatalog {
@@ -804,7 +1022,8 @@ impl ProviderCatalog {
         let _publishing = self.publish_lock.lock().unwrap_or_else(PoisonError::into_inner);
         self.epoch.fetch_add(1, Ordering::SeqCst);
         // The statuses, and the reasons they carry, belonged to the previous account too (`clearProviderCatalogFailures`).
-        self.current.rcu(|current| Arc::new(CatalogSnapshot { generation: current.generation + 1, models: BTreeMap::new(), status: BTreeMap::new() }));
+        let generation = self.current.load().generation + 1;
+        self.current.store(Arc::new(CatalogSnapshot { generation, models: CatalogModels::default(), status: BTreeMap::new() }));
     }
 
     /// One bounded, single-flight listing (`boundedProviderCatalogOp`). The
@@ -838,7 +1057,7 @@ impl ProviderCatalog {
                     // as it leaves, under the tables' lock: a listing of the provider that starts once it left is placed
                     // after it, and a deadline handled while it is listed before it.
                     let work: Shared<BoxFuture<'static, Obtained>> = async move {
-                        let listing = source.listing().await.map_err(|error| Unlisted { error, answered: true });
+                        let listing = source.listing().await.map(ListedAnswer::from).map_err(|error| Unlisted { error, answered: true });
                         let mut tables = tables.lock().unwrap_or_else(PoisonError::into_inner);
                         let place = places.fetch_add(1, Ordering::SeqCst);
                         tables.settle(&settled, serial);
@@ -1010,7 +1229,7 @@ impl ProviderCatalog {
                 Late::Rest(rest, place) => (rest, place),
             };
             let Some(whole) = source.completed(&rest).await else { return };
-            tell(board.publish(Listed::one(epoch, provider, (place, Ok(whole)), now_ms()), false).1);
+            tell(board.publish(Listed::one(epoch, provider, (place, Ok(whole.into())), now_ms()), false).1);
         });
     }
 
@@ -1120,9 +1339,11 @@ impl Board {
             return (nothing(), false);
         }
         let mut outcome = nothing();
-        for answer in &answers {
-            match &answer.failed {
-                Some(error) => outcome.failed.push((answer.provider.clone(), error.clone())),
+        let mut models = current.models.clone();
+        let mut status = current.status.clone();
+        for answer in answers {
+            match answer.failed {
+                Some(error) => outcome.failed.push((answer.provider.clone(), error)),
                 None => outcome.refreshed.push(answer.provider.clone()),
             }
             // Only a listing of the current account lands (`callerGeneration === generation`).
@@ -1130,25 +1351,24 @@ impl Board {
                 places.insert(answer.provider.clone(), answer.place);
             }
             // The adapter's state is the published roster's: taken on here, in landing order, and nowhere else.
-            if let Some(effect) = &answer.effect {
+            if let Some(effect) = answer.effect {
                 effect.run();
             }
+            if let Some(rows) = answer.rows
+                && models.get(&answer.provider).is_none_or(|prev| prev.as_slice() != rows.as_slice())
+            {
+                models.insert_shared(answer.provider.clone(), rows);
+            }
+            status.insert(answer.provider, answer.status);
         }
-        self.current.rcu(|current| {
-            let mut models = current.models.clone();
-            let mut status = current.status.clone();
-            for answer in &answers {
-                if let Some(rows) = &answer.rows {
-                    models.insert(answer.provider.clone(), rows.clone());
-                }
-                status.insert(answer.provider.clone(), answer.status.clone());
-            }
-            if let Some(whole) = &listed.whole {
+        if let Some(whole) = &listed.whole {
+            if models.keys().any(|provider| !whole.contains(provider)) {
                 models.retain(|provider, _| whole.contains(provider));
-                status.retain(|provider, _| whole.contains(provider));
             }
-            Arc::new(CatalogSnapshot { generation: current.generation + 1, models, status })
-        });
+            status.retain(|provider, _| whole.contains(provider));
+        }
+        // `publish_lock` serializes every writer (`publish`, `claim_overdue`, `invalidate_accounts`), so one store suffices without re-cloning.
+        self.current.store(Arc::new(CatalogSnapshot { generation: current.generation + 1, models, status }));
         (outcome, true)
     }
 }

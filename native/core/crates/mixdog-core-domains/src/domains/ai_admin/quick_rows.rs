@@ -322,6 +322,7 @@ impl ModelListService {
     /// The quick rows over the providers of the loaded config, the live `route` and the loaded
     /// config's presets, workflow routes and agent routes; availability applied and sorted.
     pub(super) fn quick_rows(&self, snapshot: &CatalogSnapshot, providers: &Map<String, Value>, agent: &Obj, route: &Obj) -> Vec<Value> {
+        let _pass = self.catalog.pass();
         let mut quick = Quick { list: self, providers, rows: Vec::new(), seen: HashSet::new() };
         for (name, config) in providers {
             if truthy(config.get("enabled")).is_none() {

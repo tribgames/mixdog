@@ -24,8 +24,8 @@ use mixdog_core_config::config::Config;
 /// cached model info (or, for a cold cache, its listing).
 pub fn listed_row(catalog: &CatalogService, provider: &str, model: &str) -> Option<Value> {
     let snapshot = catalog.snapshot();
-    let (_, records) = snapshot.models.iter().find(|(p, _)| p.as_str() == provider)?;
-    records.iter().map(listing_value).find(|row| row.get("id").and_then(Value::as_str) == Some(model))
+    let records = snapshot.models.get(&mixdog_protocol::ProviderId::from(provider))?;
+    records.iter().find(|record| record.id == model).map(listing_value)
 }
 
 /// The live routes the rows follow.
@@ -63,7 +63,7 @@ impl Facts {
 
     fn listings(&self, name: &str) -> Option<Vec<Value>> {
         let snapshot = self.catalog.snapshot();
-        let (_, records) = snapshot.models.iter().find(|(p, _)| p.as_str() == name)?;
+        let records = snapshot.models.get(&mixdog_protocol::ProviderId::from(name))?;
         Some(records.iter().map(listing_value).collect())
     }
 
@@ -186,7 +186,7 @@ impl CatalogFacts for Facts {
     }
 
     fn can_list(&self, name: &str) -> bool {
-        self.listings(name).is_some()
+        self.catalog.snapshot().models.contains_key(&mixdog_protocol::ProviderId::from(name))
     }
 
     async fn refresh_models(&self, _: &str) -> Option<Result<Value, ()>> {

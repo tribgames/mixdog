@@ -17,13 +17,11 @@ use mixdog_ai::catalog::{CatalogService, CatalogSnapshot, ProviderReadiness};
 use mixdog_ai::registry::effective::EffectiveProviders;
 use mixdog_ai::registry::providers::NO_ENABLED_PROVIDERS;
 use mixdog_ai::service::admin_models::{
-    CatalogRowFacts, hydrate_provider_model_row, is_selectable_llm_model, model_proxy_client_mode, provider_available, provider_model_cache_row,
-    sort_provider_models, with_catalog_state,
+    CatalogRowFacts, hydrate_provider_model_row, is_selectable_llm_model, model_proxy_client_mode, provider_available, sort_provider_models, with_catalog_state,
 };
 use mixdog_ai::service::admin_route::Obj;
 use mixdog_ai::service::effort_configuration::UnsupportedEfforts;
 use mixdog_ai::service::model_listing::listing_value;
-use mixdog_ai::service::routes::web_search_capable_for;
 use mixdog_app_protocol::v2::params::ModelListParams;
 use mixdog_core_api::call::{CoreRequest, Reply};
 use mixdog_core_api::error::CoreError;
@@ -505,7 +503,13 @@ impl ModelListService {
 
     fn read_rows(&self, authoritative_read: bool, quick: bool, force: bool) -> CatalogRead {
         let snapshot = self.catalog.snapshot();
-        let mut rows = self.from_cache_rows(&snapshot, &self.cache_rows(&snapshot));
+        let config = self.config.agent();
+        let developer = config.get("developer").cloned().unwrap_or(Value::Null);
+        let client_mode = model_proxy_client_mode(&|name| std::env::var(name).ok());
+        let _pass = self.catalog.pass();
+        let cache_rows: Vec<Value> =
+            collect_picker_rows(&self.catalog, &snapshot, |name| provider_available(name, client_mode, &developer)).into_iter().map(Value::Object).collect();
+        let mut rows = self.hydrate_cache_rows(&snapshot, &cache_rows, &config, &developer, client_mode, true);
         let (complete_providers, failed_providers) = if authoritative_read {
             (
                 snapshot
@@ -571,7 +575,7 @@ impl ModelListService {
     }
     /// The catalog flattened into deduplicated cache rows; a hidden custom model leaves the picker.
     pub fn cache_rows(&self, snapshot: &CatalogSnapshot) -> Vec<Value> {
-        loaded_rows(&self.catalog, snapshot).into_iter().filter(|row| row.get("hidden") != Some(&Value::Bool(true))).map(Value::Object).collect()
+        collect_picker_rows(&self.catalog, snapshot, |_| true).into_iter().map(Value::Object).collect()
     }
 
     /// `providerModelsFromCacheRows`: availability applied at read time, then hydrated and sorted.
@@ -589,16 +593,28 @@ impl ModelListService {
         let config = self.config.agent();
         let developer = config.get("developer").cloned().unwrap_or(Value::Null);
         let client_mode = model_proxy_client_mode(&|name| std::env::var(name).ok());
-        let facts = CatalogRowFacts::new(&self.catalog, snapshot, &self.unsupported, &config);
         let _pass = self.catalog.pass();
+        self.hydrate_cache_rows(snapshot, rows, &config, &developer, client_mode, include_saved_effort)
+    }
+
+    fn hydrate_cache_rows(
+        &self,
+        snapshot: &CatalogSnapshot,
+        rows: &[Value],
+        config: &Obj,
+        developer: &Value,
+        client_mode: bool,
+        include_saved_effort: bool,
+    ) -> Vec<Value> {
+        let facts = CatalogRowFacts::new(&self.catalog, snapshot, &self.unsupported, config);
         let mut rows: Vec<Value> = rows
             .iter()
-            .filter(|row| provider_available(row.get("provider").and_then(Value::as_str).unwrap_or_default(), client_mode, &developer))
+            .filter(|row| provider_available(row.get("provider").and_then(Value::as_str).unwrap_or_default(), client_mode, developer))
             .map(|row| {
                 if include_saved_effort {
-                    hydrate_provider_model_row(&config, row, &facts)
+                    hydrate_provider_model_row(config, row, &facts)
                 } else {
-                    mixdog_ai::service::admin_models::hydrate_web_search_model_row(&config, row, &facts)
+                    mixdog_ai::service::admin_models::hydrate_web_search_model_row(config, row, &facts)
                 }
             })
             .collect();
@@ -607,29 +623,35 @@ impl ModelListService {
     }
 }
 
-/// The rows of a load (`rowsForEntry` over every entry, deduplicated by provider and id): ids that are empty and
-/// models that are not selectable are left out; a hidden custom model stays (it leaves the picker, not the load).
-pub(super) fn loaded_rows(catalog: &CatalogService, snapshot: &CatalogSnapshot) -> Vec<Obj> {
-    let mut seen = HashSet::new();
+/// The picker rows of a snapshot (`rowsForEntry` over every entry, deduplicated by provider and id):
+/// empty ids and non-selectable models are left out; hidden models leave the picker while still
+/// reserving their id against later duplicates and still resolving on demand in the route memo.
+fn collect_picker_rows(catalog: &CatalogService, snapshot: &CatalogSnapshot, mut allow_provider: impl FnMut(&str) -> bool) -> Vec<Obj> {
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
     let mut rows = Vec::new();
     let _pass = catalog.pass();
     for (provider, records) in &snapshot.models {
         let name = provider.as_str();
+        if !allow_provider(name) {
+            continue;
+        }
         for record in records {
-            let listing = listing_value(record);
-            if record.id.is_empty() || !is_selectable_llm_model(&listing) {
+            if record.id.is_empty() || seen.contains(&(name, record.id.as_str())) {
                 continue;
             }
-            let catalog_row = catalog.listed_meta(name, &record.id);
-            let web_search = web_search_capable_for(name, &record.id, Some(&listing), Some(&catalog_row));
-            if seen.insert(format!("{name}:{}", record.id)) {
-                rows.push(provider_model_cache_row(name, &listing, web_search));
+            let listing = listing_value(record);
+            if !is_selectable_llm_model(&listing) {
+                continue;
             }
+            seen.insert((name, record.id.as_str()));
+            if record.hidden {
+                continue;
+            }
+            rows.push(catalog.cache_row_of(name, record, &listing));
         }
     }
     rows
 }
-
 /// The listings a load asks for: every due provider on an unloaded cache, else the overdue ones in the background and a
 /// revalidation on open. The load's rows go to the route memo while `current` holds (`catalog-load.mjs` `remember`).
 async fn list_due(catalog: &CatalogService, loaded: bool, current: impl FnOnce() -> bool) {
@@ -658,15 +680,10 @@ fn ask_overdue_non_codex(catalog: &CatalogService) {
 }
 
 /// `if (meta.snapshotIsCurrent(revision, seq)) meta.remember(row.provider, row.id, row)` over the load's rows; the
-/// caller says the load is still current. A hidden custom model's metadata still resolves for routes already on it.
+/// caller says the load is still current. The snapshot itself backs the route memo lazily so unqueried rows stay
+/// unexpanded while hidden custom models still resolve on demand for routes already on them.
 fn remember_loaded_rows(catalog: &CatalogService) {
-    for row in loaded_rows(catalog, &catalog.snapshot()) {
-        let (Some(provider), Some(id)) = (row.get("provider").and_then(Value::as_str), row.get("id").and_then(Value::as_str)) else {
-            continue;
-        };
-        let (provider, id) = (provider.to_owned(), id.to_owned());
-        catalog.remember_meta(&provider, &id, Value::Object(row));
-    }
+    catalog.remember_loaded_snapshot(catalog.snapshot());
 }
 
 fn invalid(expected: &str) -> CoreError {

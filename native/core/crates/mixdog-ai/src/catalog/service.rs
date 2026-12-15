@@ -529,8 +529,8 @@ impl CatalogService {
     pub fn invalidate_accounts(&self) {
         self.roster_accounts.forget_all();
         self.catalog.invalidate_accounts();
+        self.forget_remembered_snapshot();
     }
-
     /// `sources`: the providers the caller read when its refresh began; `None` reads them now.
     /// `forced`: a refresh the user or the 24 h timer asked for, which asks each provider again whatever its saved roster
     /// holds (`refreshCodexCatalog`); otherwise a saved roster within its TTL answers.

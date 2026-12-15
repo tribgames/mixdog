@@ -471,6 +471,17 @@ async fn a_custom_providers_discovered_models_list_with_the_configured_ones_and_
     let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
     // `disc-b` is discovered and hidden by its override; `m1` is configured and not discovered.
     assert_eq!(ids, ["disc-a", "disc-c", "m1"]);
+    // Loading the catalog does not eagerly expand unqueried models into the route memo.
+    assert_eq!(rig.catalog.route_memo_entries(), 0);
+    // A hidden custom model still resolves on demand for routes already on it.
+    let hidden = rig.catalog.model_meta("custom-dddd", "disc-b");
+    assert_eq!(hidden["id"], json!("disc-b"));
+    assert_eq!(hidden["hidden"], json!(true));
+    assert_eq!(rig.catalog.route_memo_entries(), 1);
+    // Invalidating caches drops both the snapshot and materialized route entries.
+    rig.service.invalidate();
+    assert_eq!(rig.catalog.route_memo_entries(), 0);
+    assert!(rig.catalog.snapshot().models.is_empty());
 }
 
 #[tokio::test]
