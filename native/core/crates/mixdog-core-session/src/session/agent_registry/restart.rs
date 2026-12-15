@@ -14,7 +14,6 @@ use mixdog_agent::agent_tool::board::JobOwner;
 use mixdog_agent::agent_tool::board::NewJob;
 use mixdog_agent::agent_tool::scope::positive_int;
 use mixdog_agent::agent_tool::stamp::iso_from_ms;
-use mixdog_js::JsRegex;
 use serde_json::Value;
 
 use super::*;
@@ -41,17 +40,53 @@ pub struct Liveness<'a> {
     pub now_ms: i64,
 }
 
-fn matches_status(pattern: &str, text: &str) -> bool {
-    JsRegex::new_static(pattern, "i").is_match(text)
+fn is_cancelled_status(text: &str) -> bool {
+    if text.eq_ignore_ascii_case("cancelled") || text.eq_ignore_ascii_case("canceled") || text.eq_ignore_ascii_case("killed") {
+        return true;
+    }
+    let Some(rest) = text.get(..6).filter(|prefix| prefix.eq_ignore_ascii_case("cancel")).map(|_| &text[6..]) else {
+        return false;
+    };
+    let rest = rest.strip_prefix(|c: char| c == '-' || c == '_' || mixdog_js::is_js_space(c)).unwrap_or(rest);
+    rest.eq_ignore_ascii_case("unconfirmed") || rest.eq_ignore_ascii_case("pending")
+}
+
+fn is_active_status(text: &str) -> bool {
+    if text.eq_ignore_ascii_case("connecting")
+        || text.eq_ignore_ascii_case("requesting")
+        || text.eq_ignore_ascii_case("streaming")
+        || text.eq_ignore_ascii_case("running")
+        || text.eq_ignore_ascii_case("queued")
+        || text.eq_ignore_ascii_case("pending")
+        || text.eq_ignore_ascii_case("starting")
+        || text.eq_ignore_ascii_case("cancelling")
+    {
+        return true;
+    }
+    let Some(rest) = text.get(..4).filter(|prefix| prefix.eq_ignore_ascii_case("tool")).map(|_| &text[4..]) else {
+        return false;
+    };
+    let rest = rest.strip_prefix(|c: char| c == '-' || c == '_' || mixdog_js::is_js_space(c)).unwrap_or(rest);
+    rest.eq_ignore_ascii_case("running")
 }
 
 /// `isActiveWorkerRow`: `status` decides, `stage` only for a row with no status; a cancel in either is
 /// not work.
 pub fn is_active_worker_row(row: &Row) -> bool {
-    const CANCELLED: &str = r"^(?:cancelled|canceled|killed|cancel[-_\s]?(?:unconfirmed|pending))$";
-    const ACTIVE: &str = r"^(?:connecting|requesting|streaming|tool[-_\s]?running|running|queued|pending|starting|cancelling)$";
-    let (status, stage) = (clean(row.get("status")), clean(row.get("stage")));
-    !matches_status(CANCELLED, &status) && !matches_status(CANCELLED, &stage) && matches_status(ACTIVE, if status.is_empty() { &stage } else { &status })
+    let status = clean(row.get("status"));
+    if is_cancelled_status(&status) {
+        return false;
+    }
+    if !status.is_empty() && !is_active_status(&status) {
+        return false;
+    }
+    let stage = clean(row.get("stage"));
+    !is_cancelled_status(&stage) && (!status.is_empty() || is_active_status(&stage))
+}
+
+pub(super) fn runtime_pid_may_be_foreign(pid: Option<&Value>, own_pid: u64) -> bool {
+    let id = Some(mixdog_js::to_number_of(pid)).filter(|n| !n.is_nan()).unwrap_or(0.0);
+    id > 0.0 && id != own_pid as f64
 }
 
 impl Liveness<'_> {
@@ -127,28 +162,28 @@ impl Liveness<'_> {
 /// `recoverStaleWorkerRows({ deadOnly })` over the rows of every session: the rows that change (by
 /// session id) and whether anything was stale.
 pub fn settle_rows(rows: &[(String, Row)], dead_only: bool, live: &Liveness<'_>) -> (Vec<(String, Row)>, bool) {
-    let is_stale = |row: &Row| if dead_only { is_active_worker_row(row) && live.died(row) } else { live.stale_active(row) };
-    let stale_active = rows.iter().any(|(_, row)| is_stale(row));
-    let stale_waits = rows.iter().any(|(_, row)| live.stale_wait(row));
-    if !stale_active && !stale_waits {
-        return (Vec::new(), false);
-    }
+    let mut any = false;
     let mut changed = Vec::new();
     for (session, row) in rows {
-        let mut next = row.clone();
-        if is_stale(row) {
+        let stale = if dead_only { is_active_worker_row(row) && live.died(row) } else { live.stale_active(row) };
+        if stale {
+            any = true;
             let elsewhere = positive_int(row.get("runtimePid")).is_some_and(|pid| pid != live.own_pid);
-            next = if elsewhere { live.failed_row(row, PROCESS_RESTART_FAILURE, false) } else { live.idle_row(row, false) };
-        }
-        // `clearAwaitingUser(byKey, isStaleApprovalWait)`, after the settlement above.
-        if truthy(next.get("awaitingUser")) && live.stale_wait(&next) {
+            let next = if elsewhere { live.failed_row(row, PROCESS_RESTART_FAILURE, false) } else { live.idle_row(row, false) };
+            // `idle_row` (and `failed_row`) already clears `awaitingUser`.
+            if next != *row {
+                changed.push((session.clone(), next));
+            }
+        } else if live.stale_wait(row) {
+            any = true;
+            let mut next = row.clone();
             next.shift_remove("awaitingUser");
-        }
-        if next != *row {
-            changed.push((session.clone(), next));
+            if next != *row {
+                changed.push((session.clone(), next));
+            }
         }
     }
-    (changed, true)
+    (changed, any)
 }
 
 /// `isUnnotifiedRestartFailure(row)`.
@@ -189,7 +224,7 @@ impl AgentRegistry {
     }
 
     async fn settle_stale_rows(&self, dead_only: bool, live: &Liveness<'_>) -> Result<bool, String> {
-        let rows = Self::pool_rows(self.store.worker_maps().await?);
+        let rows = Self::pool_rows(self.store.settlement_worker_maps(dead_only, live.own_pid).await?);
         let (changed, any) = settle_rows(&rows, dead_only, live);
         let watchdog = self.watchdog_exit.get();
         for (session, mut row) in changed {
@@ -203,6 +238,13 @@ impl AgentRegistry {
             self.store.write(&session, Some(row));
         }
         Ok(any)
+    }
+
+    async fn restart_failure_rows(&self, unnotified_only: bool) -> Result<Vec<(String, Row)>, String> {
+        Ok(Self::pool_rows(self.store.restart_failure_worker_maps(unnotified_only).await?)
+            .into_iter()
+            .filter(|(_, row)| if unnotified_only { is_unnotified_restart_failure(row) } else { is_restart_failure(row) })
+            .collect())
     }
 
     /// The previous process `pid` was ended by the stall watchdog: the rows its end fails carry `cause`, and their failure and
@@ -223,7 +265,7 @@ impl AgentRegistry {
     pub async fn pending_restart_failures(&self) -> Result<Vec<(String, Row)>, String> {
         self.worker_rows_open().await?;
         let _ = self.store.settled().await;
-        Ok(Self::pool_rows(self.store.worker_maps().await?).into_iter().filter(|(_, row)| is_unnotified_restart_failure(row)).collect())
+        self.restart_failure_rows(true).await
     }
 
     /// The executions a completion for `owner` can still name from the stored rows: the task of every row of its agents
@@ -231,7 +273,7 @@ impl AgentRegistry {
     /// settled yet is among them, whatever its status says.
     pub async fn held_notices(&self, owner: &str) -> Result<Vec<String>, String> {
         self.store.settled().await?;
-        let rows = Self::pool_rows(self.store.worker_maps().await?);
+        let rows = Self::pool_rows(self.store.owner_notice_worker_maps(owner).await?);
         let owed = rows.iter().filter(|(_, row)| clean(row.get("ownerSessionId")) == owner && !truthy(row.get("restartNotified")));
         Ok(owed.flat_map(|(_, row)| [clean(row.get("task_id")), restart_notification_id(row)]).filter(|id| !id.is_empty()).collect())
     }
@@ -240,7 +282,10 @@ impl AgentRegistry {
     /// changed meanwhile is left alone.
     pub async fn mark_restart_notified(&self, sessions: &[String], stamp: &str) -> Result<(), String> {
         self.worker_rows_open().await?;
-        let rows = Self::pool_rows(self.store.worker_maps().await?);
+        if sessions.is_empty() {
+            return Ok(());
+        }
+        let rows = Self::pool_rows(self.store.worker_maps_by_ids(sessions).await?);
         for (session, row) in rows {
             if sessions.contains(&session) && is_unnotified_restart_failure(&row) {
                 let mut next = row;
@@ -444,10 +489,8 @@ pub async fn notify_restart_failures(registry: &AgentRegistry, notices: &dyn Res
     // The durable terminal task, not delivery of its notice, owns status visibility. Rebuild
     // even stamped failures and failures whose owner currently cannot accept a notification.
     registry.store.settled().await?;
-    for (_, row) in AgentRegistry::pool_rows(registry.store.worker_maps().await?) {
-        if is_restart_failure(&row) {
-            register_failed_task(board, &row);
-        }
+    for (_, row) in registry.restart_failure_rows(false).await? {
+        register_failed_task(board, &row);
     }
     let mut told = 0;
     for (session, row) in registry.pending_restart_failures().await? {

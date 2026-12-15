@@ -1068,6 +1068,101 @@ impl SqliteStore {
         .await
     }
 
+    /// Every listed worker map (newest session first), without reading `summary`.
+    pub async fn worker_maps(&self) -> Result<Vec<(String, serde_json::Map<String, serde_json::Value>)>, DbError> {
+        self.read(Need::Workers, move |c| {
+            let mut stmt = c.prepare_cached(crate::worker::MAPS_SQL)?;
+            let rows = stmt.query_map([], worker_map_row)?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .await
+    }
+
+    /// The listed worker maps for `sessions`, newest session first (`created_at DESC, id`), by primary-key lookup.
+    pub async fn worker_maps_by_ids(&self, sessions: &[String]) -> Result<Vec<(String, serde_json::Map<String, serde_json::Value>)>, DbError> {
+        if sessions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut seen = HashSet::with_capacity(sessions.len());
+        let ids: Vec<String> = sessions.iter().filter(|id| seen.insert(id.as_str())).cloned().collect();
+        self.read(Need::Workers, move |c| {
+            let own = read_snapshot(c)?;
+            let tx: &Connection = own.as_deref().unwrap_or(c);
+            let mut stmt = tx.prepare_cached(crate::worker::MAP_BY_ID_SQL)?;
+            let mut out = Vec::with_capacity(ids.len());
+            for id in ids {
+                if let Some(row) = stmt.query_row([&id], stamped_worker_map_row).optional()? {
+                    out.push(row);
+                }
+            }
+            Ok(sort_stamped_worker_maps(out))
+        })
+        .await
+    }
+
+    /// Subset of `sessions` currently listed as worker rows (primary-key lookup).
+    pub async fn listed_worker_ids(&self, sessions: &[String]) -> Result<HashSet<String>, DbError> {
+        if sessions.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let mut seen = HashSet::with_capacity(sessions.len());
+        let ids: Vec<String> = sessions.iter().filter(|id| seen.insert(id.as_str())).cloned().collect();
+        self.read(Need::Workers, move |c| {
+            let own = read_snapshot(c)?;
+            let tx: &Connection = own.as_deref().unwrap_or(c);
+            let mut stmt = tx.prepare_cached(crate::worker::LISTED_WORKER_ID_SQL)?;
+            let mut listed = HashSet::new();
+            for id in ids {
+                if stmt.query_row([&id], |_| Ok(())).optional()?.is_some() {
+                    listed.insert(id);
+                }
+            }
+            Ok(listed)
+        })
+        .await
+    }
+
+    /// Candidate worker maps that could change under stale-worker settlement, without reading `summary`.
+    pub async fn settlement_worker_maps(&self, dead_only: bool, own_pid: u64) -> Result<Vec<(String, serde_json::Map<String, serde_json::Value>)>, DbError> {
+        let pid_param = exact_pid_param(own_pid);
+        self.read(Need::Workers, move |c| {
+            let sql = if dead_only { crate::worker::SETTLE_DEAD_MAPS_SQL } else { crate::worker::SETTLE_ALL_MAPS_SQL };
+            let mut stmt = c.prepare_cached(sql)?;
+            let rows = stmt.query_map(params![pid_param], worker_map_row)?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .await
+    }
+
+    /// Worker maps failed with `process-restart` (`unnotified_only`: still awaiting notification), without reading `summary`.
+    pub async fn restart_failure_worker_maps(&self, unnotified_only: bool) -> Result<Vec<(String, serde_json::Map<String, serde_json::Value>)>, DbError> {
+        self.read(Need::Workers, move |c| {
+            let sql = if unnotified_only { crate::worker::PENDING_RESTART_FAILURE_MAPS_SQL } else { crate::worker::RESTART_FAILURE_MAPS_SQL };
+            let mut stmt = c.prepare_cached(sql)?;
+            let rows = stmt.query_map([], worker_map_row)?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .await
+    }
+
+    /// Candidate worker maps whose `ownerSessionId` may match `owner` and whose restart notice is not stamped,
+    /// without reading `summary`.
+    pub async fn owner_notice_worker_maps(&self, owner: &str) -> Result<Vec<(String, serde_json::Map<String, serde_json::Value>)>, DbError> {
+        let owner = owner.to_owned();
+        self.read(Need::Workers, move |c| {
+            if owner.is_empty() {
+                let mut stmt = c.prepare_cached(crate::worker::OWNER_NOTICE_EMPTY_MAPS_SQL)?;
+                let rows = stmt.query_map([], worker_map_row)?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            } else {
+                let mut stmt = c.prepare_cached(crate::worker::OWNER_NOTICE_MAPS_SQL)?;
+                let rows = stmt.query_map([&owner], worker_map_row)?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            }
+        })
+        .await
+    }
+
     /// The worker index the agent registry loads, from the revision it holds (`None`: none yet): the revision now and
     /// every session written since, with the sessions in `also` read again whatever their revision; every listed session
     /// when `since` is `None` or a revision this index never reached. The revision and the rows are one read transaction,
@@ -1200,6 +1295,43 @@ impl SqliteStore {
         })
         .await
     }
+}
+
+fn exact_pid_param(own_pid: u64) -> Option<i64> {
+    (own_pid <= (1u64 << 53)).then_some(own_pid as i64)
+}
+
+fn worker_map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(String, serde_json::Map<String, serde_json::Value>)> {
+    let mut worker =
+        serde_json::from_str(r.get_ref(1)?.as_str()?).map_err(|e| rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e)))?;
+    if r.get::<_, bool>(2)? {
+        withheld::keep_structural(&mut worker);
+    }
+    Ok((r.get(0)?, worker))
+}
+
+fn stamped_worker_map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Option<f64>, serde_json::Map<String, serde_json::Value>)> {
+    let mut worker =
+        serde_json::from_str(r.get_ref(1)?.as_str()?).map_err(|e| rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e)))?;
+    if r.get::<_, bool>(3)? {
+        withheld::keep_structural(&mut worker);
+    }
+    Ok((r.get(0)?, r.get(2)?, worker))
+}
+
+fn sort_stamped_worker_maps(
+    mut rows: Vec<(String, Option<f64>, serde_json::Map<String, serde_json::Value>)>,
+) -> Vec<(String, serde_json::Map<String, serde_json::Value>)> {
+    rows.sort_by(|a, b| {
+        match (a.1, b.1) {
+            (Some(x), Some(y)) => y.total_cmp(&x),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        }
+        .then_with(|| a.0.cmp(&b.0))
+    });
+    rows.into_iter().map(|(id, _, map)| (id, map)).collect()
 }
 
 fn indexed_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<crate::worker::IndexedSession> {

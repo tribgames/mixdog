@@ -8,6 +8,8 @@ use super::Place;
 use super::Revision;
 use super::Row;
 use super::WorkerStore;
+use super::restart::{is_active_worker_row, is_restart_failure, is_unnotified_restart_failure, runtime_pid_may_be_foreign};
+use super::rows::{is_lead_pool_agent, truthy};
 use super::signals;
 use async_trait::async_trait;
 use futures::StreamExt as _;
@@ -26,7 +28,6 @@ use mixdog_rt::InLane;
 use mixdog_rt::InteractiveIo;
 use mixdog_rt::TaskClass;
 use mixdog_store::sqlite::SqliteStore;
-use mixdog_store::worker::WorkerScope;
 use serde_json::Map;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -197,6 +198,25 @@ impl KeptMemory {
         all.sort_by_key(|(_, at, _)| *at);
         all
     }
+
+    fn matching(&self, pred: impl Fn(&str, &Row) -> bool) -> Vec<(String, Row)> {
+        let mut matched: Vec<(&String, u64, &Row)> = self.maps.iter().filter(|(id, (_, map))| pred(id, map)).map(|(id, (at, map))| (id, *at, map)).collect();
+        matched.sort_by_key(|(_, at, _)| *at);
+        matched.into_iter().map(|(id, _, map)| (id.clone(), map.clone())).collect()
+    }
+    fn by_ids(&self, sessions: &[String]) -> Vec<(String, Row)> {
+        let mut seen = HashSet::new();
+        let mut matched: Vec<(&String, u64, &Row)> = Vec::new();
+        for id in sessions {
+            if seen.insert(id.as_str())
+                && let Some((at, map)) = self.maps.get(id)
+            {
+                matched.push((id, *at, map));
+            }
+        }
+        matched.sort_by_key(|(_, at, _)| *at);
+        matched.into_iter().map(|(id, _, map)| (id.clone(), map.clone())).collect()
+    }
 }
 
 /// What a load of the kept maps hands over: every one, or each session changed since the revision asked about with its map
@@ -263,10 +283,15 @@ impl KeptRows {
             out.push((session, map));
         }
         // A row kept before rows had identities is given one, in a transaction that reads what the table holds then.
-        let held = self.state.meta_prefix(KEPT_IDENTITY_PREFIX).await.map_err(|e| format!("kept worker rows: {e}"))?;
-        let mut identities: HashMap<String, String> =
-            held.into_iter().map(|(key, identity)| (key.trim_start_matches(KEPT_IDENTITY_PREFIX).to_owned(), identity)).collect();
-        identities.retain(|session, _| out.iter().any(|(kept, _)| kept == session));
+        let mut identities: HashMap<String, String> = if out.is_empty() {
+            HashMap::new()
+        } else {
+            let held = self.state.meta_prefix(KEPT_IDENTITY_PREFIX).await.map_err(|e| format!("kept worker rows: {e}"))?;
+            let mut identities: HashMap<String, String> =
+                held.into_iter().map(|(key, identity)| (key.trim_start_matches(KEPT_IDENTITY_PREFIX).to_owned(), identity)).collect();
+            identities.retain(|session, _| out.iter().any(|(kept, _)| kept == session));
+            identities
+        };
         let lacking: Vec<String> = out.iter().map(|(session, _)| session.clone()).filter(|session| !identities.contains_key(session)).collect();
         if !lacking.is_empty() {
             let given = self
@@ -317,6 +342,34 @@ impl KeptRows {
     pub async fn load(&self) -> Result<Vec<(String, Row)>, String> {
         self.loaded().await?;
         Ok(self.rows().as_ref().map(KeptMemory::all).unwrap_or_default().into_iter().map(|(id, _, map)| (id, map)).collect())
+    }
+
+    /// Under one lock: returns matching kept maps (in keep order) once every matching id outside `present`
+    /// is in `checked`, else returns the unchecked matching ids so the caller can query index shadowing first.
+    fn take_or_need(
+        &self,
+        pred: &impl Fn(&Row) -> bool,
+        present: &HashSet<String>,
+        checked: &HashSet<String>,
+        listed: &HashSet<String>,
+    ) -> Result<Vec<(String, Row)>, Vec<String>> {
+        let rows = self.rows();
+        let Some(memory) = rows.as_ref() else { return Ok(Vec::new()) };
+        let missing: Vec<String> = memory
+            .maps
+            .iter()
+            .filter(|(id, (_, map))| !present.contains(id.as_str()) && !checked.contains(id.as_str()) && pred(map))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if !missing.is_empty() {
+            return Err(missing);
+        }
+        Ok(memory.matching(|id, map| !present.contains(id) && !listed.contains(id) && pred(map)))
+    }
+    /// Kept maps for `sessions`, in keep order.
+    async fn load_by_ids(&self, sessions: &[String]) -> Result<Vec<(String, Row)>, String> {
+        self.loaded().await?;
+        Ok(self.rows().as_ref().map(|memory| memory.by_ids(sessions)).unwrap_or_default())
     }
 
     /// The kept maps from the revision the caller holds (`None`: none yet): the revision now and what changed since, or
@@ -1223,11 +1276,53 @@ impl WorkerStore for StoreWorkers {
 
     /// The index's maps, then the kept maps of sessions the index no longer lists.
     async fn worker_maps(&self) -> Result<Vec<(String, Row)>, String> {
-        let rows = self.index.worker_rows(None, WorkerScope::All).await.map_err(|e| format!("{e:?}"))?;
-        let mut maps: Vec<(String, Row)> = rows.into_iter().map(|row| (row.session, row.worker)).collect();
+        let mut maps = self.index.worker_maps().await.map_err(|e| format!("{e:?}"))?;
         let kept = self.kept.load().await?;
-        let listed: HashSet<String> = maps.iter().map(|(id, _)| id.clone()).collect();
-        maps.extend(kept.into_iter().filter(|(id, _)| !listed.contains(id)));
+        if !kept.is_empty() {
+            let listed: HashSet<String> = maps.iter().map(|(id, _)| id.clone()).collect();
+            maps.extend(kept.into_iter().filter(|(id, _)| !listed.contains(id)));
+        }
+        Ok(maps)
+    }
+
+    async fn settlement_worker_maps(&self, dead_only: bool, own_pid: u64) -> Result<Vec<(String, Row)>, String> {
+        let maps = self.index.settlement_worker_maps(dead_only, own_pid).await.map_err(|e| format!("{e:?}"))?;
+        self.merge_kept(maps, |row| {
+            if is_lead_pool_agent(row.get("agent")) {
+                return false;
+            }
+            if dead_only {
+                (is_active_worker_row(row) || truthy(row.get("awaitingUser"))) && runtime_pid_may_be_foreign(row.get("runtimePid"), own_pid)
+            } else {
+                is_active_worker_row(row) || (truthy(row.get("awaitingUser")) && runtime_pid_may_be_foreign(row.get("runtimePid"), own_pid))
+            }
+        })
+        .await
+    }
+
+    async fn restart_failure_worker_maps(&self, unnotified_only: bool) -> Result<Vec<(String, Row)>, String> {
+        let maps = self.index.restart_failure_worker_maps(unnotified_only).await.map_err(|e| format!("{e:?}"))?;
+        self.merge_kept(maps, |row| {
+            !is_lead_pool_agent(row.get("agent")) && if unnotified_only { is_unnotified_restart_failure(row) } else { is_restart_failure(row) }
+        })
+        .await
+    }
+
+    async fn owner_notice_worker_maps(&self, owner: &str) -> Result<Vec<(String, Row)>, String> {
+        let maps = self.index.owner_notice_worker_maps(owner).await.map_err(|e| format!("{e:?}"))?;
+        self.merge_kept(maps, |row| !is_lead_pool_agent(row.get("agent")) && clean(row.get("ownerSessionId")) == owner && !truthy(row.get("restartNotified")))
+            .await
+    }
+    async fn worker_maps_by_ids(&self, sessions: &[String]) -> Result<Vec<(String, Row)>, String> {
+        if sessions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut maps = self.index.worker_maps_by_ids(sessions).await.map_err(|e| format!("{e:?}"))?;
+        let kept = self.kept.load_by_ids(sessions).await?;
+        if !kept.is_empty() {
+            let listed: HashSet<String> = maps.iter().map(|(id, _)| id.clone()).collect();
+            maps.extend(kept.into_iter().filter(|(id, _)| !listed.contains(id)));
+        }
         Ok(maps)
     }
 
@@ -1353,6 +1448,25 @@ impl WorkerStore for StoreWorkers {
 }
 
 impl StoreWorkers {
+    async fn merge_kept(&self, mut maps: Vec<(String, Row)>, pred: impl Fn(&Row) -> bool) -> Result<Vec<(String, Row)>, String> {
+        self.kept.loaded().await?;
+        let present: HashSet<String> = maps.iter().map(|(id, _)| id.clone()).collect();
+        let mut checked: HashSet<String> = HashSet::new();
+        let mut listed: HashSet<String> = HashSet::new();
+        loop {
+            match self.kept.take_or_need(&pred, &present, &checked, &listed) {
+                Ok(kept) => {
+                    maps.extend(kept);
+                    return Ok(maps);
+                }
+                Err(missing) => {
+                    let found = self.index.listed_worker_ids(&missing).await.map_err(|e| format!("{e:?}"))?;
+                    checked.extend(missing);
+                    listed.extend(found);
+                }
+            }
+        }
+    }
     /// Where a session's map is written: where it is kept when its record is gone, else its header.
     fn row_target(&self, session: &str) -> Target {
         if self.kept.holds(session) { Target::Kept } else { Target::Header }

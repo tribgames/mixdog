@@ -163,6 +163,25 @@ pub trait WorkerStore: Send + Sync {
     }
     /// Every session's `worker` map, newest session first.
     async fn worker_maps(&self) -> Result<Vec<(String, Row)>, String>;
+    /// Candidate worker maps that could change under stale-worker settlement (`dead_only`, `own_pid`).
+    /// Stores may narrow the read to a sound superset; defaults to [`Self::worker_maps`].
+    async fn settlement_worker_maps(&self, _dead_only: bool, _own_pid: u64) -> Result<Vec<(String, Row)>, String> {
+        self.worker_maps().await
+    }
+    /// Candidate worker maps failed with `process-restart` (`unnotified_only`: still awaiting notice).
+    /// Stores may narrow the read to a sound superset; defaults to [`Self::worker_maps`].
+    async fn restart_failure_worker_maps(&self, _unnotified_only: bool) -> Result<Vec<(String, Row)>, String> {
+        self.worker_maps().await
+    }
+    /// Candidate worker maps whose `ownerSessionId` may match `owner` and whose restart notice is unset.
+    /// Stores may narrow the read to a sound superset; defaults to [`Self::worker_maps`].
+    async fn owner_notice_worker_maps(&self, _owner: &str) -> Result<Vec<(String, Row)>, String> {
+        self.worker_maps().await
+    }
+    /// Worker maps for `sessions`, newest session first. Defaults to [`Self::worker_maps`].
+    async fn worker_maps_by_ids(&self, _sessions: &[String]) -> Result<Vec<(String, Row)>, String> {
+        self.worker_maps().await
+    }
     /// The agent-only sessions' list rows, closed ones included, most recent activity first.
     async fn agent_sessions(&self) -> Result<Vec<Row>, String>;
     /// [`Self::agent_sessions`] of the sessions not closed.

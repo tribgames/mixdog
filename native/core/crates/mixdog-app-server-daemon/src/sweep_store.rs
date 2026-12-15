@@ -84,8 +84,9 @@ pub trait SweepRows: Send + Sync {
     async fn known_ids(&self) -> Result<Vec<String>, String>;
 }
 
-/// [`SweepRows`] from the catalog's one session listing (`SqliteStore::sweep_sessions`): no
-/// session file is read again; only each newest log file is `stat`ed.
+/// [`SweepRows`] from the catalog's session listing: `rows` reads [`SqliteStore::sweep_sessions`]
+/// (`stat`ing each newest log file); `known_ids` reads [`SqliteStore::sweep_session_ids`] without
+/// materializing rows or `stat`ing log files.
 pub struct CatalogSweepRows {
     store: Arc<SqliteStore>,
     /// `<data>/sessions`.
@@ -132,8 +133,7 @@ impl SweepRows for CatalogSweepRows {
     }
 
     async fn known_ids(&self) -> Result<Vec<String>, String> {
-        let listed = self.store.sweep_sessions(self.sessions.clone()).await.map_err(|error| error.to_string())?;
-        Ok(listed.into_iter().map(|s| s.id).collect())
+        self.store.sweep_session_ids().await.map_err(|error| error.to_string())
     }
 }
 
@@ -592,6 +592,133 @@ mod tests {
         let rows = CatalogSweepRows::new(index, data.join("sessions"));
         assert!(rows.rows().await.unwrap().is_empty(), "no log yet: not judged");
         assert_eq!(rows.known_ids().await.unwrap(), ["sess_converting"]);
+    }
+
+    async fn open_test_index(data: &std::path::Path, start: mixdog_store::sqlite::RepairStart) -> Arc<SqliteStore> {
+        use mixdog_rt::LaneToken;
+        use mixdog_rt::testing::tokens;
+        let open = data.to_path_buf();
+        Arc::new(
+            tokens()
+                .maintenance_io
+                .submit(&CancellationToken::new(), move |lane| {
+                    SqliteStore::open_reporting(lane, tokens().sqlite_writer_thread, tokens().interactive_io, &open, None, start)
+                })
+                .unwrap()
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+    }
+
+    fn catalog_head(id: &str, log_id: &str, fields: serde_json::Value) -> mixdog_store::summary::CatalogHead {
+        let mut header = fields.as_object().unwrap().clone();
+        header.insert("id".into(), serde_json::json!(id));
+        mixdog_store::summary::CatalogHead { session: id.into(), log_id: log_id.into(), base_session: None, header: header.into() }
+    }
+
+    #[cfg(windows)]
+    fn age_dir(dir: &std::path::Path, modified: std::time::SystemTime) {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().access_mode(0x0000_0100).custom_flags(0x0200_0000).open(dir).unwrap().set_modified(modified).unwrap();
+    }
+
+    #[cfg(not(windows))]
+    fn age_dir(dir: &std::path::Path, modified: std::time::SystemTime) {
+        std::fs::File::open(dir).unwrap().set_modified(modified).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sweep_once_reap_scratch_uses_fresh_post_mutation_ids_and_fails_closed() {
+        use mixdog_rt::testing::tokens;
+        use mixdog_store::sqlite::DirtyMark;
+        use mixdog_store::sqlite::RepairStart;
+
+        struct MutatingSessions {
+            index: Arc<SqliteStore>,
+            fresh: i64,
+        }
+
+        #[async_trait]
+        impl GuardedSessions for MutatingSessions {
+            fn is_loaded(&self, _: &str) -> bool {
+                false
+            }
+            async fn delete(&self, id: &str, _: f64, _: &CancellationToken) -> Result<bool, String> {
+                self.index.mark_deleted(id).await.map_err(|e| e.to_string())?;
+                let added = catalog_head(
+                    "sess_created_mid_sweep",
+                    "L",
+                    serde_json::json!({"owner": "user", "createdAt": self.fresh, "updatedAt": self.fresh, "status": "idle"}),
+                );
+                self.index.upsert(added, DirtyMark::Clear).await.map_err(|e| e.to_string())?;
+                Ok(true)
+            }
+            async fn close(&self, _: &str, _: f64, _: &CancellationToken) -> Result<bool, String> {
+                Ok(false)
+            }
+            async fn automatic_closure(&self, _: &str) -> Result<bool, String> {
+                Ok(false)
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().to_path_buf();
+        let index = open_test_index(&data, RepairStart::FirstWait).await;
+        let (fresh, long_ago) = (NOW - 1_000, NOW - 3 * 24 * 60 * 60 * 1000);
+        let idle = serde_json::json!({"owner": "user", "createdAt": fresh, "updatedAt": fresh, "status": "idle"});
+        for (id, log_id, fields) in [
+            ("sess_keep", "L", idle.clone()),
+            ("sess_tombstone", "L", serde_json::json!({"owner": "user", "createdAt": long_ago, "updatedAt": long_ago, "closed": true, "status": "closed"})),
+            ("sess_agent", "L", serde_json::json!({"owner": "agent", "visibility": "agent-only", "createdAt": fresh, "updatedAt": fresh, "status": "idle"})),
+            ("sess_missing_log", "L", idle.clone()),
+            ("sess_withheld", "L", idle.clone()),
+            ("sess_unlisted", "", idle),
+        ] {
+            index.upsert(catalog_head(id, log_id, fields), DirtyMark::Clear).await.unwrap();
+        }
+        index.withhold(vec!["sess_withheld".into()]).await.unwrap();
+
+        for (id, mtime_ms) in [("sess_keep", fresh), ("sess_tombstone", long_ago), ("sess_agent", fresh), ("sess_withheld", fresh)] {
+            let dir = data.join("sessions").join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(mixdog_store::log::log_name(0));
+            std::fs::write(&path, b"").unwrap();
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_millis(mtime_ms as u64)).unwrap();
+        }
+
+        let old_time = std::time::SystemTime::now() - Duration::from_secs(3 * 60 * 60);
+        let scratch_of = |id: &str| mixdog_tools::exec::session_scratch_dir(&data, id).unwrap();
+        let make_old_scratch = |id: &str| {
+            let dir = scratch_of(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("note.txt"), b"x").unwrap();
+            age_dir(&dir, old_time);
+            dir
+        };
+        for id in ["sess_keep", "sess_tombstone", "sess_agent", "sess_missing_log", "sess_withheld", "sess_unlisted", "sess_created_mid_sweep", "sess_orphan"] {
+            make_old_scratch(id);
+        }
+
+        let rows = Arc::new(CatalogSweepRows::new(index.clone(), data.join("sessions")));
+        let sessions = Arc::new(MutatingSessions { index: index.clone(), fresh });
+        let store = DirectorySweepStore::new(rows.clone(), sessions, CancellationToken::new()).with_scratch(ScratchReaper::new(&data, tokens().maintenance_io));
+
+        let tally = sweep_once(&store, NOW).await.unwrap();
+        assert_eq!(tally.tombstones_cleaned, ["sess_tombstone"]);
+        for kept in ["sess_keep", "sess_agent", "sess_missing_log", "sess_withheld", "sess_created_mid_sweep"] {
+            assert!(scratch_of(kept).join("note.txt").exists(), "{kept} scratch must stay protected");
+        }
+        for removed in ["sess_tombstone", "sess_unlisted", "sess_orphan"] {
+            assert!(!scratch_of(removed).exists(), "{removed} scratch must be reaped");
+        }
+
+        // Closed store fails `known_ids()`, so `reap_scratch()` deletes nothing.
+        let orphan = make_old_scratch("sess_orphan_after_close");
+        index.close();
+        assert!(rows.known_ids().await.is_err());
+        store.reap_scratch().await;
+        assert!(orphan.join("note.txt").exists(), "unreadable store must delete nothing");
     }
 
     #[test]

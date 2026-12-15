@@ -40,25 +40,40 @@ pub struct Listed {
     pub newest_file_no: u32,
 }
 
-fn list_on(c: &Connection, agent_only: bool, after: Option<&CatalogCursor>, limit: Option<usize>) -> Result<Vec<Listed>, DbError> {
-    let mut stmt = c.prepare_cached(LIST_SQL)?;
-    let found: Vec<(String, u32, bool)> = stmt
-        .query_map(
-            params![agent_only, after.map(|a| a.activity), after.map(|a| a.id.clone()), limit.map_or(-1, |n| i64::try_from(n).unwrap_or(i64::MAX))],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?
-        .collect::<Result<_, _>>()?;
+fn decode_listed(summary: &str, newest_file_no: u32, withheld: bool) -> Result<Listed, DbError> {
     // A session owing its sensitive rewrite is listed without its content, decided in the statement that read its row.
-    found
-        .into_iter()
-        .map(|(summary, newest_file_no, withheld)| match serde_json::from_str::<Value>(&summary) {
-            Ok(Value::Object(mut row)) => {
-                super::lead::withhold(withheld, &mut row);
-                Ok(Listed { row, newest_file_no })
-            }
-            _ => Err(DbError::Sqlite(rusqlite::Error::InvalidColumnType(0, "summary".into(), rusqlite::types::Type::Text))),
-        })
-        .collect()
+    match serde_json::from_str::<Value>(summary) {
+        Ok(Value::Object(mut row)) => {
+            super::lead::withhold(withheld, &mut row);
+            Ok(Listed { row, newest_file_no })
+        }
+        _ => Err(DbError::Sqlite(rusqlite::Error::InvalidColumnType(0, "summary".into(), rusqlite::types::Type::Text))),
+    }
+}
+
+fn visit_listed_on(
+    c: &Connection,
+    agent_only: bool,
+    after: Option<&CatalogCursor>,
+    limit: Option<usize>,
+    mut visit: impl FnMut(Listed),
+) -> Result<(), DbError> {
+    let mut stmt = c.prepare_cached(LIST_SQL)?;
+    let mut rows =
+        stmt.query(params![agent_only, after.map(|a| a.activity), after.map(|a| a.id.as_str()), limit.map_or(-1, |n| i64::try_from(n).unwrap_or(i64::MAX))])?;
+    while let Some(r) = rows.next()? {
+        let summary: String = r.get(0)?;
+        let newest_file_no: u32 = r.get(1)?;
+        let withheld: bool = r.get(2)?;
+        visit(decode_listed(&summary, newest_file_no, withheld)?);
+    }
+    Ok(())
+}
+
+fn list_on(c: &Connection, agent_only: bool, after: Option<&CatalogCursor>, limit: Option<usize>) -> Result<Vec<Listed>, DbError> {
+    let mut listed = Vec::new();
+    visit_listed_on(c, agent_only, after, limit, |row| listed.push(row))?;
+    Ok(listed)
 }
 
 /// The session record's file stamp (`sessionRecordStampOfSync`).
@@ -152,5 +167,19 @@ impl SqliteStore {
                     .collect())
             })
             .await?)
+    }
+
+    /// Every listed session's id (agent-only and missing-log sessions included), in catalog order:
+    /// shares `LIST_SQL`, the `Need::All` completeness gate, and row decoding one row at a time
+    /// without materializing the full catalog or `stat`ing log files.
+    pub async fn sweep_session_ids(&self) -> Result<Vec<String>, DbError> {
+        self.read(super::Need::All, |c| {
+            let mut ids = Vec::new();
+            visit_listed_on(c, true, None, None, |listed| {
+                ids.push(get(&listed.row, "id").and_then(Value::as_str).unwrap_or_default().to_owned());
+            })?;
+            Ok(ids)
+        })
+        .await
     }
 }

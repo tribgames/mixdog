@@ -4632,6 +4632,72 @@ async fn the_heartbeat_catalog_reads_the_sweep_listing_without_agent_only_sessio
     assert_eq!(ids(env.store.list_sessions(true, None, None).await.unwrap()), ["l1", "l2", "l3"]);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sweep_session_ids_matches_sweep_sessions_and_fails_closed() {
+    let env = listing_env().await;
+    env.store.upsert(listed_head("l_withheld", json!({"createdAt": 105, "updatedAt": 120})), DirtyMark::Keep).await.unwrap();
+    env.store.withhold(vec!["l_withheld".into()]).await.unwrap();
+    env.store.upsert(listed_head("l_deleted", json!({"createdAt": 200, "updatedAt": 250})), DirtyMark::Keep).await.unwrap();
+    env.store.mark_deleted("l_deleted").await.unwrap();
+    let unlisted = CatalogHead {
+        session: "l_unlisted".into(),
+        log_id: String::new(),
+        base_session: None,
+        header: json!({"id": "l_unlisted", "updatedAt": 260}).as_object().unwrap().clone().into(),
+    };
+    env.store.upsert(unlisted, DirtyMark::Clear).await.unwrap();
+
+    let sessions_dir = env.data.join("sessions");
+    let expected: Vec<String> = env.store.sweep_sessions(sessions_dir.clone()).await.unwrap().into_iter().map(|s| s.id).collect();
+    assert_eq!(expected, ["l1", "l2", "l_withheld", "l3"]);
+    assert_eq!(env.store.sweep_session_ids().await.unwrap(), expected);
+
+    let conn = rusqlite::Connection::open(env.data.join(INDEX_FILE)).unwrap();
+    conn.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let original_l2: String = conn.query_row("SELECT summary FROM sessions WHERE id = 'l2'", [], |r| r.get(0)).unwrap();
+    for (raw, want_l2) in [(r#"{"id":"summary_override","updatedAt":150}"#, "summary_override"), (r#"{"updatedAt":150}"#, "")] {
+        conn.execute("UPDATE sessions SET summary = ?1 WHERE id = 'l2'", [raw]).unwrap();
+        let old: Vec<String> = env.store.sweep_sessions(sessions_dir.clone()).await.unwrap().into_iter().map(|s| s.id).collect();
+        let new = env.store.sweep_session_ids().await.unwrap();
+        assert_eq!(new, old);
+        assert_eq!(new[1], want_l2);
+    }
+
+    for bad in ["{broken", "[]", r#"{"id":"l2","n":1e999}"#] {
+        conn.execute("UPDATE sessions SET summary = ?1 WHERE id = 'l2'", [bad]).unwrap();
+        assert!(matches!(env.store.sweep_sessions(sessions_dir.clone()).await, Err(DbError::Sqlite(rusqlite::Error::InvalidColumnType(..)))));
+        assert!(matches!(env.store.sweep_session_ids().await, Err(DbError::Sqlite(rusqlite::Error::InvalidColumnType(..)))));
+    }
+    conn.execute("UPDATE sessions SET summary = ?1, newest_file_no = 'bad' WHERE id = 'l2'", [&original_l2]).unwrap();
+    assert!(matches!(env.store.sweep_sessions(sessions_dir.clone()).await, Err(DbError::Sqlite(rusqlite::Error::InvalidColumnType(..)))));
+    assert!(matches!(env.store.sweep_session_ids().await, Err(DbError::Sqlite(rusqlite::Error::InvalidColumnType(..)))));
+    conn.execute("UPDATE sessions SET newest_file_no = 0 WHERE id = 'l2'", []).unwrap();
+    assert_eq!(env.store.sweep_session_ids().await.unwrap(), expected);
+
+    // Completeness gate (`Need::All`): waits while held, fails on recovery failure and closed store.
+    let gated = Env::new();
+    gated.store.upsert(listed_head("s_held", json!({"updatedAt": 100})), DirtyMark::Set).await.unwrap();
+    gated.store.close();
+    let reopened = open_index(&gated.data).unwrap();
+    reopened.withhold(vec!["s_held".into()]).await.unwrap();
+    reopened.repairs_idle().await;
+    let mut waiters = reopened.reconcile_waiters();
+    let before = *waiters.borrow();
+    let waiting = tokio::spawn({
+        let reopened = reopened.clone();
+        async move { reopened.sweep_session_ids().await }
+    });
+    mixdog_rt::time::timeout(REPAIR_BOUND, waiters.wait_for(|n| *n > before)).await.expect("waited on Need::All").unwrap();
+    assert!(!waiting.is_finished());
+    assert!(reopened.fail_withheld("s_held", "rewrite failed"));
+    assert!(matches!(
+        mixdog_rt::time::timeout(REPAIR_BOUND, waiting).await.expect("failed after rewrite error").unwrap(),
+        Err(DbError::Recovery { ref session, .. }) if session == "s_held"
+    ));
+    reopened.close();
+    assert!(matches!(reopened.sweep_session_ids().await, Err(DbError::Stopped)));
+}
+
 /// The pages `listStoredSessionSummaryPage` answers: order, the limit rules, `nextCursor`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lead_pages_walk_by_activity_then_id_and_name_the_cursor_of_the_last_row() {
@@ -5276,4 +5342,135 @@ async fn dropping_the_last_handle_finishes_accepted_work_before_joining() {
     let summary = reopened.summary("s-drain").await.unwrap().expect("drained row persisted on disk");
     assert!(summary.contains("Drained"), "{summary}");
     reopened.close();
+}
+
+/// Lightweight worker-map queries avoid reading `summary`, match `worker_rows` order and withheld privacy,
+/// advance cleanly via `sessions_worker_rev`, and use indexes on every query plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lightweight_worker_map_queries_match_worker_rows_preserve_withheld_privacy_and_use_indexes() {
+    let env = Env::new();
+    let s = &env.store;
+    let upsert = |h: CatalogHead| async move { s.upsert(h, DirtyMark::Clear).await.unwrap() };
+
+    upsert(worker_head("w_idle", 10, json!({"tag":"t1","status":"idle","runtimePid":9999,"ownerSessionId":"own-1","task_id":"tk-idle"}))).await;
+    upsert(worker_head("w_own_run", 20, json!({"tag":"t2","status":"running","runtimePid":4242,"ownerSessionId":"own-1","task_id":"tk-own"}))).await;
+    upsert(worker_head("w_dead_run", 30, json!({"tag":"t3","status":"  RUNNING  ","runtimePid":9999,"ownerSessionId":"own-1","task_id":"tk-run"}))).await;
+    upsert(worker_head("w_stage_run", 40, json!({"tag":"t4","status":"","stage":"Tool\u{00a0}Running","runtimePid":"9999","ownerSessionId":"own-1"}))).await;
+    upsert(worker_head("w_await", 50, json!({"tag":"t5","status":"idle","awaitingUser":true,"runtimePid":9999,"ownerSessionId":"own-1"}))).await;
+    upsert(worker_head("w_await_false", 55, json!({"tag":"t6","status":"idle","awaitingUser":0,"runtimePid":9999,"ownerSessionId":"own-1"}))).await;
+    upsert(worker_head(
+        "w_fail_pending",
+        60,
+        json!({"tag":"t7","status":"failed","failureReason":"process-restart","parentSessionId":"other-parent","ownerSessionId":"own-1","task_id":"tk-fail"}),
+    ))
+    .await;
+    upsert(worker_head(
+        "w_fail_done",
+        70,
+        json!({"tag":"t8","status":"failed","failureReason":"process-restart","ownerSessionId":"own-1","restartNotified":"2026-01-01T00:00:00.000Z"}),
+    ))
+    .await;
+    upsert(worker_head(
+        "w_withheld_dead",
+        80,
+        json!({"tag":"t9","status":"running","awaitingUser":true,"runtimePid":9999,"ownerSessionId":"own-1","restartNotified":"2026-01-01T00:00:00.000Z","sessionId":"w_withheld_dead","task_id":"tk-held","result":"secret-payload"}),
+    ))
+    .await;
+    upsert(worker_head(
+        "w_withheld_await",
+        85,
+        json!({"tag":"t10","status":"idle","awaitingUser":true,"runtimePid":9999,"ownerSessionId":"own-2","result":"secret-await"}),
+    ))
+    .await;
+    upsert(worker_head(
+        "w_withheld_fail",
+        90,
+        json!({"tag":"t11","status":"failed","failureReason":"process-restart","ownerSessionId":"own-1","result":"secret-fail"}),
+    ))
+    .await;
+    upsert(worker_head("w_tomb", 95, json!({"tag":"t12","tombstone":{"tag":"t12"}}))).await;
+    upsert(head("plain", "task", "t")).await;
+    s.withhold(vec!["w_withheld_dead".into(), "w_withheld_await".into(), "w_withheld_fail".into()]).await.unwrap();
+
+    let expected_maps: Vec<(String, serde_json::Map<String, serde_json::Value>)> =
+        s.worker_rows(None, crate::worker::WorkerScope::All).await.unwrap().into_iter().map(|r| (r.session, r.worker)).collect();
+    assert_eq!(s.worker_maps().await.unwrap(), expected_maps);
+
+    let by_ids = s.worker_maps_by_ids(&["w_idle".into(), "w_withheld_dead".into(), "w_idle".into(), "plain".into(), "missing".into()]).await.unwrap();
+    let by_id_names: Vec<&str> = by_ids.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(by_id_names, ["w_withheld_dead", "w_idle"]);
+    assert!(!serde_json::Value::Object(by_ids[0].1.clone()).to_string().contains("secret-payload"));
+    assert!(!by_ids[0].1.contains_key("runtimePid") && !by_ids[0].1.contains_key("awaitingUser") && !by_ids[0].1.contains_key("restartNotified"));
+    assert_eq!(by_ids[0].1.get("status").and_then(|v| v.as_str()), Some("running"));
+
+    let listed = s.listed_worker_ids(&["w_idle".into(), "plain".into(), "missing".into()]).await.unwrap();
+    assert_eq!(listed, std::collections::HashSet::from(["w_idle".to_owned()]));
+    let dead = s.settlement_worker_maps(true, 4242).await.unwrap();
+    let dead_ids: Vec<&str> = dead.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(dead_ids, ["w_await", "w_stage_run", "w_dead_run"]);
+
+    let all_stale = s.settlement_worker_maps(false, 4242).await.unwrap();
+    let all_stale_ids: Vec<&str> = all_stale.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(all_stale_ids, ["w_withheld_dead", "w_await", "w_stage_run", "w_dead_run", "w_own_run"]);
+    assert!(!serde_json::Value::Object(all_stale[0].1.clone()).to_string().contains("secret-payload"));
+    assert!(!all_stale[0].1.contains_key("runtimePid") && !all_stale[0].1.contains_key("awaitingUser"));
+
+    let failures = s.restart_failure_worker_maps(false).await.unwrap();
+    let failure_ids: Vec<&str> = failures.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(failure_ids, ["w_fail_done", "w_fail_pending"]);
+
+    let pending = s.restart_failure_worker_maps(true).await.unwrap();
+    let pending_ids: Vec<&str> = pending.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(pending_ids, ["w_fail_pending"]);
+
+    let notices = s.owner_notice_worker_maps("own-1").await.unwrap();
+    let notice_ids: Vec<&str> = notices.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(
+        notice_ids,
+        ["w_withheld_fail", "w_withheld_dead", "w_fail_pending", "w_await_false", "w_await", "w_stage_run", "w_dead_run", "w_own_run", "w_idle"]
+    );
+    for (id, map) in &notices {
+        if id.starts_with("w_withheld_") {
+            assert!(!serde_json::Value::Object(map.clone()).to_string().contains("secret-"), "{id}: {map:?}");
+            assert!(!map.contains_key("sessionId") && !map.contains_key("restartNotified"), "{id}: {map:?}");
+        }
+    }
+
+    // Releasing withheld rows and settling/adding rows immediately reflects live state with no stale cache.
+    s.withhold(Vec::new()).await.unwrap();
+    for id in ["w_dead_run", "w_stage_run", "w_await", "w_fail_pending", "w_fail_done", "w_withheld_dead", "w_withheld_await", "w_withheld_fail"] {
+        upsert(worker_head(id, 100, json!({"tag": id, "status": "idle", "runtimePid": 4242}))).await;
+    }
+    assert!(s.settlement_worker_maps(true, 4242).await.unwrap().is_empty());
+    assert!(s.restart_failure_worker_maps(false).await.unwrap().is_empty());
+
+    upsert(worker_head("w_late_dead", 200, json!({"tag":"late1","status":"streaming","runtimePid":9999}))).await;
+    upsert(worker_head("w_late_fail", 201, json!({"tag":"late2","status":"failed","failureReason":"process-restart","ownerSessionId":"own-1"}))).await;
+    assert_eq!(s.settlement_worker_maps(true, 4242).await.unwrap().iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["w_late_dead"]);
+    assert_eq!(s.restart_failure_worker_maps(true).await.unwrap().iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["w_late_fail"]);
+
+    // Verify query plans use worker indexes (`sessions_workers` or PK), never a table scan.
+    let conn = rusqlite::Connection::open(env.data.join(INDEX_FILE)).unwrap();
+    let explain = |sql: &str| -> Vec<String> {
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let args: Vec<rusqlite::types::Value> = (0..stmt.parameter_count()).map(|_| rusqlite::types::Value::Integer(1)).collect();
+        stmt.query_map(rusqlite::params_from_iter(args), |r| r.get::<_, String>(3)).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    for sql in [
+        crate::worker::MAPS_SQL,
+        crate::worker::SETTLE_DEAD_MAPS_SQL,
+        crate::worker::SETTLE_ALL_MAPS_SQL,
+        crate::worker::RESTART_FAILURE_MAPS_SQL,
+        crate::worker::PENDING_RESTART_FAILURE_MAPS_SQL,
+        crate::worker::OWNER_NOTICE_MAPS_SQL,
+        crate::worker::OWNER_NOTICE_EMPTY_MAPS_SQL,
+    ] {
+        let plan = explain(sql);
+        assert!(plan.iter().any(|p| p.contains("USING INDEX sessions_workers")), "{sql}: {plan:?}");
+        assert!(plan.iter().all(|p| p.contains("USING INDEX") || p.contains("USING PRIMARY KEY") || p.contains("SUBQUERY")), "{sql}: {plan:?}");
+    }
+    for sql in [crate::worker::MAP_BY_ID_SQL, crate::worker::LISTED_WORKER_ID_SQL] {
+        let plan = explain(sql);
+        assert!(plan.iter().any(|p| p.contains("USING INDEX sqlite_autoindex_sessions_1")), "{sql}: {plan:?}");
+    }
 }
