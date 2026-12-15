@@ -641,12 +641,11 @@ jobs:
           }
           NODE
           # An asset that was already there was compared byte for byte above; only the ones uploaded now are read back.
-          while IFS=$'\t' read -r NAME ASSET_ID; do
-            if grep -qxF -- "$NAME" /tmp/verified-names; then continue; fi
+          xargs -r -n 2 -P "${#expected[@]}" bash -euo pipefail -c '
+            if grep -qxF -- "$1" /tmp/verified-names; then exit 0; fi
             gh api -H "Accept: application/octet-stream" \
-              "repos/${GITHUB_REPOSITORY}/releases/assets/${ASSET_ID}" > "/tmp/final-${NAME}"
-            cmp "_release/${NAME}" "/tmp/final-${NAME}"
-          done < /tmp/assets.tsv
+              "repos/${GITHUB_REPOSITORY}/releases/assets/$2" | cmp "_release/$1" -
+          ' verify < /tmp/assets.tsv
 
   # Publishes the verified draft. The manifest the app bundles stays an artifact of this run (supply-records-<run>):
   # Deploy's prepare-app commits it into the release commit, which is gated before the default branch moves; nothing here writes one.
@@ -775,11 +774,10 @@ jobs:
             console.log(`${asset.name}\t${asset.id}`);
           }
           NODE
-          while IFS=$'\t' read -r NAME ASSET_ID; do
+          xargs -r -n 2 -P "${#expected[@]}" bash -euo pipefail -c '
             gh api -H "Accept: application/octet-stream" \
-              "repos/${GITHUB_REPOSITORY}/releases/assets/${ASSET_ID}" > "/tmp/publish-${NAME}"
-            cmp "_expected/${NAME}" "/tmp/publish-${NAME}"
-          done < /tmp/assets.tsv
+              "repos/${GITHUB_REPOSITORY}/releases/assets/$2" | cmp "_expected/$1" -
+          ' verify < /tmp/assets.tsv
 
           git fetch --force origin "+refs/tags/${GRAPH_TAG}:refs/tags/${GRAPH_TAG}"
           test "$(git rev-list -n 1 "refs/tags/${GRAPH_TAG}")" = "$SOURCE_SHA"

@@ -76,7 +76,7 @@ async function writeTar(entries, file) {
     }
     yield Buffer.alloc(1024);
   }
-  await pipeline(blocks(), createGzip({ level: 9 }), createWriteStream(file));
+  await pipeline(blocks(), createGzip({ level: 6 }), createWriteStream(file));
 }
 
 async function sha256Of(file) {
