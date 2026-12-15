@@ -272,12 +272,34 @@ impl ResumedToolsGate {
 }
 
 pub struct SessionHandle {
+    /// Whether the images a restored history holds all have a verdict yet (open for a new session).
+    pub image_gate: Arc<super::image_gate::ImageGate>,
+    // A shared open passes this handle through a watch channel. Prove Send + Sync once, not for every waiting future.
+    state: Box<dyn std::borrow::Borrow<HandleState> + Send + Sync>,
+}
+
+impl SessionHandle {
+    pub(super) fn new(state: HandleState) -> Arc<Self> {
+        Arc::new(Self { image_gate: Default::default(), state: Box::new(state) })
+    }
+}
+
+impl std::ops::Deref for SessionHandle {
+    type Target = HandleState;
+
+    fn deref(&self) -> &HandleState {
+        std::borrow::Borrow::borrow(&*self.state)
+    }
+}
+
+#[doc(hidden)]
+pub struct HandleState {
     pub(crate) id: ThreadId,
     /// The desktop's control session: the kind its `session` record carries (`SessionRecord::control`), set by a control
     /// start's create and read back by every open. A fork's heir is created without it.
     pub(crate) control: bool,
     pub(crate) cell: Arc<ControlCell>,
-    #[allow(dead_code, reason = "Retain the handle-owned feed and its existing crate-internal replay access rather than change ownership or field layout")]
+    #[allow(dead_code, reason = "Retain the handle-owned feed and its crate-internal replay access")]
     pub(crate) feed: Arc<dyn Feed>,
     /// The thread feed as a subscriber attaches to it: what the subscribing replies (`thread/start`, `thread/resume`) hand out.
     pub(crate) subscriptions: Arc<CountedFeed>,
@@ -296,8 +318,6 @@ pub struct SessionHandle {
     /// originals (session-turns.mjs keeps the claim synchronous so a later send cannot
     /// overtake an earlier one).
     pub(crate) submits: mixdog_rt::Gate,
-    /// Whether the images a restored history holds all have a verdict yet (open for a new session).
-    pub image_gate: Arc<super::image_gate::ImageGate>,
     /// Tracks the background resumed-tools refresh launched on cold open.
     pub(crate) resumed_tools: Arc<ResumedToolsGate>,
     /// The order threads were loaded in (the order of Node's `_liveSessions` Map, which lists

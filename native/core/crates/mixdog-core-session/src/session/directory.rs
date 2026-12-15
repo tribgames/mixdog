@@ -628,7 +628,24 @@ type ListedKey = (ThreadId, Option<&'static [&'static str]>);
 /// A record read under way, for as long as a caller awaits it.
 type ListedRead = futures::future::WeakShared<futures::future::BoxFuture<'static, Result<Option<Header>, CoreError>>>;
 
-pub(crate) struct DirInner {
+// Check Send + Sync when the directory is built, not through the slot → handle → directory cycle in every future.
+pub(crate) struct DirInner(Box<dyn std::borrow::Borrow<DirState> + Send + Sync>);
+
+impl DirInner {
+    fn new_cyclic(build: impl FnOnce(&std::sync::Weak<Self>) -> DirState) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self(Box::new(build(me))))
+    }
+}
+
+impl std::ops::Deref for DirInner {
+    type Target = DirState;
+
+    fn deref(&self) -> &DirState {
+        std::borrow::Borrow::borrow(&*self.0)
+    }
+}
+
+pub(crate) struct DirState {
     pub(super) deps: Arc<SessionDeps>,
     shards: Box<[Mutex<HashMap<ThreadId, Slot_>>]>,
     me: std::sync::Weak<DirInner>,
@@ -637,7 +654,7 @@ pub(crate) struct DirInner {
     opens: std::sync::atomic::AtomicU64,
     /// Handles built, ever: each handle's `loaded_seq`.
     loads: std::sync::atomic::AtomicU64,
-    /// The record reads of listed headers under way ([`Self::read_listed_record`]), by session and members asked for.
+    /// The record reads of listed headers under way ([`DirInner::read_listed_record`]), by session and members asked for.
     listed_reads: Mutex<HashMap<ListedKey, ListedRead>>,
     /// Creates in flight (`getSessionCreatePromise()`): the idle probes of the background warm-ups read it.
     creating: std::sync::atomic::AtomicUsize,
@@ -673,7 +690,7 @@ pub(crate) struct DirInner {
     thread_ops: Mutex<std::sync::Weak<super::thread_ops::ThreadOps>>,
     /// The shutdown began: the session service is closed.
     closed: std::sync::atomic::AtomicBool,
-    /// The shutdown drains the slots: no thread is opened from here, whoever asks ([`Self::open_with`]).
+    /// The shutdown drains the slots: no thread is opened from here, whoever asks ([`DirInner::open_with`]).
     sealed: std::sync::atomic::AtomicBool,
     /// The close work of each unloaded runtime still running, by thread: the next open of the thread waits for it.
     teardowns: Mutex<HashMap<ThreadId, watch::Receiver<()>>>,
@@ -781,7 +798,7 @@ impl DirInner {
     }
 }
 impl SessionDirectory {
-    /// The directory a thread's handle reaches back to (it holds the shared state, [`SessionHandle::directory`]).
+    /// The directory a thread's handle reaches back to (it holds the shared state, [`super::handle::HandleState::directory`]).
     pub(super) fn over(inner: Arc<DirInner>) -> Self {
         Self { inner }
     }
@@ -1948,7 +1965,7 @@ impl DirInner {
             ResumedToolsMode::PendingOpen => resumed_tools.mark_pending_open(),
             ResumedToolsMode::None => {}
         }
-        let handle = Arc::new(SessionHandle {
+        let handle = SessionHandle::new(super::handle::HandleState {
             id: id.clone(),
             control,
             cell: cell.clone(),
@@ -1962,7 +1979,6 @@ impl DirInner {
             log_id: Arc::from(log_id.as_str()),
             reactions: Default::default(),
             submits: Default::default(),
-            image_gate: Default::default(),
             resumed_tools: resumed_tools.clone(),
             loaded_seq: self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
         });
@@ -2718,7 +2734,7 @@ impl SessionDirectory {
     pub fn new(deps: Arc<SessionDeps>) -> Self {
         #[cfg(feature = "replay-settled")]
         super::replay_settled::start();
-        let inner = Arc::new_cyclic(|me| DirInner {
+        let inner = DirInner::new_cyclic(|me| DirState {
             deps,
             shards: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(),
             me: me.clone(),
@@ -3197,13 +3213,13 @@ impl SessionDirectory {
 
     /// The live control threads, what the config's adoption keeps synced: a control start from before its route is first
     /// resolved ([`Starting`]), and a loaded thread whose `session` record names it the control session
-    /// ([`SessionHandle::control`]) while it takes work. A thread whose actor ended, that was closed, deleted or unloaded, or
+    /// ([`super::handle::HandleState::control`]) while it takes work. A thread whose actor ended, that was closed, deleted or unloaded, or
     /// whose create failed, has no slot or a closed cell.
     pub fn control_ids(&self) -> Vec<ThreadId> {
         self.controls().into_iter().map(|(id, _)| id).collect()
     }
 
-    /// Holds the next adoption between its listing and its writes ([`DirInner::adoption_gate`]).
+    /// Holds the next adoption between its listing and its writes ([`DirState::adoption_gate`]).
     #[cfg(any(test, feature = "test-support"))]
     #[cfg_attr(
         not(test),
@@ -3256,7 +3272,7 @@ impl SessionDirectory {
         self.inner.delete_target(id).await
     }
 
-    /// How many creates have begun ([`DirInner::created`]).
+    /// How many creates have begun ([`DirState::created`]).
     pub(crate) fn created_count(&self) -> u64 {
         self.inner.created.load(std::sync::atomic::Ordering::SeqCst)
     }
