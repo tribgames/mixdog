@@ -740,22 +740,23 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn codex_revalidates_on_open_and_ask_due_while_other_ok_providers_stay_skipped() {
+    async fn live_rosters_revalidate_on_open_and_ask_due_while_other_ok_providers_stay_skipped() {
         let clock = Arc::new(AtomicU64::new(1_000));
         let catalog = clocked(&clock);
         let (codex, codex_calls) = slow("openai-oauth", Some(Duration::from_millis(1)));
+        let (agy, agy_calls) = slow("acp-antigravity", Some(Duration::from_millis(1)));
         let (other, other_calls) = slow("anthropic", Some(Duration::from_millis(1)));
-        let sources = [codex, other];
+        let sources = [codex, agy, other];
         catalog.refresh_asking(&sources, Ask::Due).await;
         assert_eq!((codex_calls.load(Ordering::SeqCst), other_calls.load(Ordering::SeqCst)), (1, 1));
-        assert!(catalog.snapshot().complete(), "both initial listings settled Ok");
+        assert!(catalog.snapshot().complete());
 
-        // Revalidating on open asks Codex even when Ok, and never touches other Ok providers.
         assert!(catalog.revalidate_on_open(&sources).await);
+        assert_eq!(agy_calls.load(Ordering::SeqCst), 2);
         assert_eq!((codex_calls.load(Ordering::SeqCst), other_calls.load(Ordering::SeqCst)), (2, 1));
 
-        // Ask::Due over a populated snapshot also revalidates Codex while skipping other Ok providers.
         catalog.refresh_asking(&sources, Ask::Due).await;
+        assert_eq!(agy_calls.load(Ordering::SeqCst), 3);
         assert_eq!((codex_calls.load(Ordering::SeqCst), other_calls.load(Ordering::SeqCst)), (3, 1));
     }
 }
@@ -914,9 +915,9 @@ impl ProviderCatalog {
         claimed
     }
 
-    /// Whether `source`'s roster currency depends on a live client version checked at picker open (Codex).
+    /// Whether the picker should recheck a roster that depends on the live client or account.
     pub fn revalidates_on_open(source: &ModelSource) -> bool {
-        source.provider().as_str() == "openai-oauth"
+        matches!(source.provider().as_str(), "openai-oauth" | "acp-antigravity")
     }
 
     /// Revalidates providers whose roster currency depends on a live client version, bounded by [`LIST_DEADLINE`] and
