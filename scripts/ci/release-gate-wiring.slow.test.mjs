@@ -460,7 +460,7 @@ test('release-gate.yml: the desktop replays and fast shards build no Rust and de
     assert.ok(!stepsOf(gate.jobs[name]).some((step) => /\bcargo\s/.test(step.run ?? '')), name);
   assert.doesNotMatch(JSON.stringify(gate.jobs['desktop-slow']), /MIXDOGD_BIN|mixdogd/);
   assert.deepEqual(gate.jobs['desktop-slow'].needs, 'changes');
-  assert.deepEqual(gate.jobs['desktop-slow'].strategy.matrix, { shard: [1, 2, 3] });
+  assert.deepEqual(gate.jobs['desktop-slow'].strategy.matrix, { shard: [1, 2, 3, 4, 5] });
   assert.deepEqual(gate.jobs['desktop-tests'].needs, 'changes');
   assert.doesNotMatch(JSON.stringify(gate.jobs['desktop-tests']), /MIXDOGD_BIN|computer|windows|mixdogd/);
 
@@ -473,7 +473,7 @@ test('release-gate.yml: the desktop replays and fast shards build no Rust and de
   );
   assert.match(
     runOf(gate.jobs['desktop-slow']),
-    /--shard-weights \.\.\/\.\.\/scripts\/ci\/desktop-shard-weights\.json --test-shard=\$\{\{ matrix\.shard \}\}\/3/
+    /--shard-weights \.\.\/\.\.\/scripts\/ci\/desktop-shard-weights\.json --test-shard=\$\{\{ matrix\.shard \}\}\/5/
   );
   assert.doesNotMatch(
     JSON.stringify(gate.jobs['desktop-tests']),

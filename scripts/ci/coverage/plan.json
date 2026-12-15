@@ -127,7 +127,7 @@
       ]
     },
     {
-      "id": "linux/desktop-slow/1of3",
+      "id": "linux/desktop-slow/1of5",
       "os": "linux",
       "workflow": "release-gate.yml",
       "job": "desktop-slow",
@@ -148,7 +148,7 @@
       ]
     },
     {
-      "id": "linux/desktop-slow/2of3",
+      "id": "linux/desktop-slow/2of5",
       "os": "linux",
       "workflow": "release-gate.yml",
       "job": "desktop-slow",
@@ -160,7 +160,31 @@
       ]
     },
     {
-      "id": "linux/desktop-slow/3of3",
+      "id": "linux/desktop-slow/3of5",
+      "os": "linux",
+      "workflow": "release-gate.yml",
+      "job": "desktop-slow",
+      "slots": [
+        {
+          "id": "root",
+          "producer": "node"
+        }
+      ]
+    },
+    {
+      "id": "linux/desktop-slow/4of5",
+      "os": "linux",
+      "workflow": "release-gate.yml",
+      "job": "desktop-slow",
+      "slots": [
+        {
+          "id": "root",
+          "producer": "node"
+        }
+      ]
+    },
+    {
+      "id": "linux/desktop-slow/5of5",
       "os": "linux",
       "workflow": "release-gate.yml",
       "job": "desktop-slow",
@@ -850,7 +874,13 @@
       "exclude": ["apps/desktop/src/main/web-push-electron-runtime.slow.test.mjs"],
       "requires": [
         {
-          "anyOf": ["linux/desktop-slow/1of3#root", "linux/desktop-slow/2of3#root", "linux/desktop-slow/3of3#root"]
+          "anyOf": [
+            "linux/desktop-slow/1of5#root",
+            "linux/desktop-slow/2of5#root",
+            "linux/desktop-slow/3of5#root",
+            "linux/desktop-slow/4of5#root",
+            "linux/desktop-slow/5of5#root"
+          ]
         }
       ]
     },
@@ -861,7 +891,7 @@
       "include": ["apps/desktop/src/main/web-push-electron-runtime.slow.test.mjs"],
       "requires": [
         {
-          "anyOf": ["linux/desktop-slow/1of3#desktop-slow-web-push"]
+          "anyOf": ["linux/desktop-slow/1of5#desktop-slow-web-push"]
         }
       ]
     },
@@ -872,7 +902,7 @@
       "include": ["apps/relay/lib/web-push.test.mjs"],
       "requires": [
         {
-          "anyOf": ["linux/desktop-slow/1of3#child:apps/relay/lib/web-push.test.mjs"]
+          "anyOf": ["linux/desktop-slow/1of5#child:apps/relay/lib/web-push.test.mjs"]
         }
       ]
     },
