@@ -341,6 +341,7 @@ test('planPartitionThreads and buildParallelPlan cap total threads to machine co
     [10, 2],
     [20, 3],
     [20, 6],
+    [20, 9],
   ]) {
     const { parallelPasses, groupPass } = buildParallelPlan({
       scope: ['--profile', 'ci', '-E', 'all()'],
@@ -350,7 +351,9 @@ test('planPartitionThreads and buildParallelPlan cap total threads to machine co
       totalCores,
       parallelPartitions,
     });
-    assert.ok(groupPass.concurrent && groupPass.testThreads < parallelPasses[0].testThreads);
+    assert.equal(groupPass.concurrent, true);
+    assert.equal(groupPass.testThreads, 2);
+    assert.equal(parallelPasses.length, parallelPartitions);
     assert.equal(new Set(parallelPasses.map((pass) => pass.testThreads)).size, 1);
     assert.equal(
       parallelPasses.reduce((sum, pass) => sum + pass.testThreads, groupPass.testThreads),
