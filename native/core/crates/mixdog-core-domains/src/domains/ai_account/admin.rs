@@ -198,17 +198,13 @@ pub(super) fn open_sign_in_page(browser: &dyn LoginBrowser, local: bool, options
     if !local || options.get("openBrowser") == Some(&Value::Bool(false)) {
         return false;
     }
-    match started {
-        LoginState::Authorize { url, .. } => {
-            browser.open(url);
-            true
-        }
-        LoginState::DeviceCode { verification_uri, .. } => {
-            browser.open(verification_uri);
-            true
-        }
-        _ => false,
-    }
+    let url = match started {
+        LoginState::Authorize { url, .. } => url,
+        LoginState::DeviceCode { verification_uri, .. } => verification_uri,
+        _ => return false,
+    };
+    browser.open(url);
+    true
 }
 
 /// The selected account of a roster read: "default" when none is selected, or when the roster could
@@ -221,21 +217,32 @@ pub(crate) fn selected_of(pool: Result<mixdog_ai::accounts::Pool, AccountError>)
     }
 }
 
+async fn antigravity_plan(usage: &OAuthUsage, account_id: &str, auth: &Value) -> Option<String> {
+    let plan = clean(auth.get("plan"));
+    if !plan.is_empty() {
+        return Some(plan);
+    }
+    let owner = ["identityId", "email"].into_iter().map(|key| clean(auth.get(key))).find(|value| !value.is_empty())?;
+    let provider = mixdog_ai::providers::antigravity_cli::PROVIDER_ID;
+    let route = RouteInfo { provider: provider.to_owned(), model: String::new(), account_id: account_id.to_owned() };
+    let reading = usage.read_cached(&route, true).await?;
+    let stamp = mixdog_ai::catalog::account_fingerprint(&[provider, &owner]);
+    if !mixdog_ai::service::oauth_usage::reading_belongs(provider, &reading, Some(&stamp)) {
+        return None;
+    }
+    let plan = clean(reading.get("plan"));
+    (!plan.is_empty()).then_some(plan)
+}
+
 /// One roster row of `listProviderAccounts`.
 async fn account_row(oauth: &Arc<dyn OAuthProvider>, usage: &OAuthUsage, row: &Account, now: i64, use_credits: bool) -> Value {
     let auth = oauth.describe(&row.id).await;
-    let field = |key: &str| auth.get(key).and_then(Value::as_str).map(mixdog_js::js_trim).unwrap_or("").to_owned();
-    let (email, account_id, org) = (field("email"), field("accountId"), field("orgName"));
-    let mut identity = if !email.is_empty() {
-        Some(email.clone())
-    } else if !account_id.is_empty() {
-        Some(account_id)
-    } else {
-        None
+    let field = |key: &str| auth.get(key).and_then(Value::as_str).map(mixdog_js::js_trim).filter(|s| !s.is_empty());
+    let email = field("email");
+    let identity = match (email.or_else(|| field("accountId")), field("orgName")) {
+        (Some(id), Some(org)) => Some(format!("{id} · {org}")),
+        (id, org) => id.or(org).map(str::to_owned),
     };
-    if !org.is_empty() {
-        identity = Some(identity.map_or(org.clone(), |i| format!("{i} · {org}")));
-    }
     let limit = account_limit(row, now, use_credits).map_or(Value::Null, |limit| match limit {
         Limit::Account => json!({ "scope": "account" }),
         Limit::Model(families) => json!({ "scope": "model", "families": families }),
@@ -245,22 +252,10 @@ async fn account_row(oauth: &Arc<dyn OAuthProvider>, usage: &OAuthUsage, row: &A
     out.insert("label".into(), json!(row.label));
     out.insert("authenticated".into(), json!(auth.get("authenticated") == Some(&Value::Bool(true))));
     out.insert("reauthRequired".into(), json!(auth.get("reauthRequired") == Some(&Value::Bool(true))));
-    if oauth.id() == mixdog_ai::providers::antigravity_cli::PROVIDER_ID {
-        let mut plan = field("plan");
-        if plan.is_empty() {
-            let id = field("identityId");
-            let owner = if id.is_empty() { &email } else { &id };
-            let route = RouteInfo { provider: oauth.id().to_owned(), model: String::new(), account_id: row.id.clone() };
-            if !owner.is_empty() && let Some(reading) = usage.read_cached(&route, true).await {
-                let stamp = mixdog_ai::catalog::account_fingerprint(&[oauth.id(), owner]);
-                if mixdog_ai::service::oauth_usage::reading_belongs(oauth.id(), &reading, Some(&stamp)) {
-                    plan = clean(reading.get("plan"));
-                }
-            }
-        }
-        if !plan.is_empty() {
-            out.insert("plan".into(), json!(plan));
-        }
+    if oauth.id() == mixdog_ai::providers::antigravity_cli::PROVIDER_ID
+        && let Some(plan) = antigravity_plan(usage, &row.id, &auth).await
+    {
+        out.insert("plan".into(), json!(plan));
     }
     out.insert("usage".into(), row.usage.as_ref().map_or(Value::Null, |u| serde_json::to_value(u).unwrap_or(Value::Null)));
     out.insert("blockedUntil".into(), account_blocked_until(row, "").filter(|t| *t != 0).map_or(Value::Null, |t| json!(t)));
@@ -279,7 +274,7 @@ async fn account_row(oauth: &Arc<dyn OAuthProvider>, usage: &OAuthUsage, row: &A
     if let Some(identity) = identity {
         out.insert("identity".into(), json!(identity));
     }
-    if !email.is_empty() {
+    if let Some(email) = email {
         out.insert("email".into(), json!(email));
     }
     Value::Object(out)
@@ -623,19 +618,15 @@ impl ProviderAdmin {
         let session = flow.start().await.map_err(|e| Failure::error(e.to_string()))?;
         let no_options = Value::Object(Map::new());
         let mut page_opened = open_sign_in_page(&*self.browser, local, &no_options, &session.started());
-        let done = loop {
+        loop {
             match session.next().await {
-                Some(LoginState::Done { .. }) => break true,
-                Some(LoginState::Failed(_) | LoginState::Cancelled) | None => break false,
-                Some(state) => {
-                    if !page_opened {
-                        page_opened = open_sign_in_page(&*self.browser, local, &no_options, &state);
-                    }
+                Some(LoginState::Done { .. }) => break,
+                Some(LoginState::Failed(_) | LoginState::Cancelled) | None => {
+                    return Err(Failure::error(format!("{name} login did not complete")));
                 }
+                Some(state) if !page_opened => page_opened = open_sign_in_page(&*self.browser, local, &no_options, &state),
+                Some(_) => {}
             }
-        };
-        if !done {
-            return Err(Failure::error(format!("{name} login did not complete")));
         }
         let auth = oauth.describe(&self.current_account_id(id).await?).await;
         // Only a SUCCESSFUL login states `enabled`: a failed one is not a decision to turn the

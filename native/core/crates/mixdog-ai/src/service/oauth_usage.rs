@@ -269,10 +269,8 @@ pub fn stamp_reading(reading: &mut Value, stamp: Option<String>) {
 
 fn canonical_usage_provider(provider: &str) -> String {
     let lowered = mixdog_js::js_trim(provider).to_lowercase();
-    match crate::service::routes::canonical_route_provider(&lowered).as_str() {
-        "opencode-go" => "opencode-go-oauth".to_owned(),
-        other => other.to_owned(),
-    }
+    let canonical = crate::service::routes::canonical_route_provider(&lowered);
+    if canonical == "opencode-go" { "opencode-go-oauth".to_owned() } else { canonical }
 }
 
 /// Whether `provider` participates in OAuth/account plan-usage measurement.
@@ -311,8 +309,7 @@ pub fn credential_stamp(provider: &str, doc: &serde_json::Map<String, Value>) ->
 /// sign-in in force for its slot now, `current` (that slot's [`credential_stamp`], `accounts::slot_stamp`), by the stamp
 /// the reading was saved with. A reading without a stamp, or of a slot with no sign-in, is never shown.
 pub fn reading_belongs(provider: &str, reading: &Value, current: Option<&str>) -> bool {
-    let canonical = canonical_usage_provider(provider);
-    !ACCOUNT_PROVIDERS.contains(&canonical.as_str()) || current.is_some_and(|now| reading.get(CREDENTIAL_STAMP).and_then(Value::as_str) == Some(now))
+    !is_oauth_usage_provider(provider) || current.is_some_and(|now| reading.get(CREDENTIAL_STAMP).and_then(Value::as_str) == Some(now))
 }
 
 /// What the window states is left of it (dollars or credits), kept beside its percent, which is stored as observed: a
@@ -635,18 +632,18 @@ impl OAuthUsage {
     }
 
     /// The sign-in in force now for the route's account slot ([`credential_stamp`] of its credential).
-    async fn current_stamp(&self, route: &RouteInfo) -> Option<String> {
-        let provider = provider_key(route);
-        if !ACCOUNT_PROVIDERS.contains(&provider.as_str()) {
+    async fn current_stamp(&self, provider: &str, account_id: &str) -> Option<String> {
+        if !ACCOUNT_PROVIDERS.contains(&provider) {
             return None;
         }
-        self.deps.store.quota_credential(&provider, &route.account_id).await
+        self.deps.store.quota_credential(provider, account_id).await
     }
 
     /// [`reading_belongs`] for the route's slot: the reading, while the sign-in it was measured under is the one in force.
     async fn belongs(&self, route: &RouteInfo, reading: Value) -> Option<Value> {
-        let current = self.current_stamp(route).await;
-        reading_belongs(&provider_key(route), &reading, current.as_deref()).then_some(reading)
+        let provider = provider_key(route);
+        let current = self.current_stamp(&provider, &route.account_id).await;
+        reading_belongs(&provider, &reading, current.as_deref()).then_some(reading)
     }
 
     /// The stored `default`-slot reading of `provider`, only when it was measured for this provider under the sign-in
@@ -1035,7 +1032,7 @@ impl OAuthUsage {
                 return Some(own);
             }
             if self.cache.measured_nothing(&key, &provider_only).await {
-                let now = self.current_stamp(route).await;
+                let now = self.current_stamp(&provider, &route.account_id).await;
                 if self.caches().negative_stamps.get(&provider_only) == Some(&now) {
                     return None;
                 }
@@ -1097,7 +1094,7 @@ impl OAuthUsage {
             return None;
         }
         // Whose answer this is for the slot is decided by the sign-in in force when the measurement ends.
-        let current = self.current_stamp(route).await;
+        let current = self.current_stamp(provider, &route.account_id).await;
         let Some(snapshot) = snapshot.filter(contentful) else {
             // Nothing measured stands for the sign-in it was sent with (the one in force, when no credential went out),
             // and for that sign-in alone.
