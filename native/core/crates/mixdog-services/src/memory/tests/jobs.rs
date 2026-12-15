@@ -307,6 +307,44 @@ async fn the_watcher_ingests_appended_transcripts_and_stops() {
     assert_eq!(stored_rows(&db).await.len(), 2, "nothing is ingested after stop");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs Postgres (MIXDOG_PG_RUNTIME)"]
+async fn the_watcher_first_sweep_ingests_a_backlog_wider_than_sweep_concurrency() {
+    use crate::memory::transcript::tail::TAIL_CHUNK_BYTES;
+
+    mixdog_rt::testing::tokens();
+    let pg = TestPg::start().await;
+    let db = memory_db(&pg).await;
+    let root: PathBuf = mixdog_workspace::pathguard::canonical(&pg.dir.path().join("projects")).unwrap_or_else(|_| pg.dir.path().join("projects"));
+    let project_dir = root.join("proj");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let user = |text: &str| json!({"type": "user", "message": {"content": text}, "ts": 1_700_000_000}).to_string();
+    for idx in 0..7 {
+        let mut body = format!("{}\n", user(&format!("backlog session {idx} 한국어")));
+        if idx == 0 {
+            let filler = json!({"type": "summary", "note": "z".repeat(500)}).to_string();
+            while body.len() <= TAIL_CHUNK_BYTES + 256 {
+                body.push_str(&filler);
+                body.push('\n');
+            }
+            body.push_str(&format!("{}\n", user("after chunk boundary 🚀")));
+        }
+        std::fs::write(project_dir.join(format!("sess-b-{idx}.jsonl")), body).unwrap();
+    }
+    std::fs::write(project_dir.join("agent-sub.jsonl"), format!("{}\n", user("ignored sub-agent"))).unwrap();
+    let root = mixdog_workspace::pathguard::canonical(&root).unwrap();
+
+    let ingest = TranscriptIngest::new(db.clone(), io(), Arc::new(now_ms));
+    let sink = TranscriptSink::default();
+    let folders = Arc::new(FolderWatcher::new(sink.change_sink()).unwrap());
+    let timer = Arc::new(ManualTimer::default());
+    let watcher = start_transcript_watcher(root, Arc::clone(&ingest), Arc::clone(&folders), &sink, timer).await;
+
+    assert_eq!(stored_rows(&db).await.len(), 8, "every active transcript (including multi-chunk) is indexed, excluding sub-agent");
+    watcher.stop();
+    watcher.finished().await.unwrap();
+}
+
 type Armed = (Duration, Box<dyn FnOnce() + Send>);
 
 /// A retry timer a test fires by hand.

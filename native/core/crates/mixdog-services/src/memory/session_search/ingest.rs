@@ -194,6 +194,7 @@ impl SessionSearchIngest {
             return Ok(());
         }
         hash_messages(&mut hash, &mut bytes, &messages[prefix..])?;
+        drop(bytes);
         let digest = hash.finalize().into();
         if same_prefix {
             let tail = self.sensitive.redact_messages(session_id, &messages[prefix..]);

@@ -3,33 +3,173 @@
 //! active transcripts. The change source is the core's one OS watcher (`FolderWatcher`), attached
 //! recursively to the root on every platform.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures::StreamExt;
 use mixdog_rt::{CancellationToken, LaneToken};
 use mixdog_statefile::metadata;
 use mixdog_workspace::watcher::{ChangeKind, ChangeSink, FolderWatcher};
+use tokio::sync::Semaphore;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use super::TranscriptIngest;
-use super::discovery::{discover_active_transcripts, is_watchable, mtime_ms};
-use super::rows::cwd_from_transcript_path;
+use super::discovery::{Active, discover_active_transcripts, is_watchable, mtime_ms};
 use crate::bots::delivery::env::RetryTimer;
 use crate::memory::cycles::requests::wait;
 use crate::memory::error::Result;
-use crate::memory::lifecycle::Scope;
+use crate::memory::lifecycle::{Reservation, Scope};
 
 const SAFETY_POLL: Duration = Duration::from_secs(5 * 60);
 const DEBOUNCE: Duration = Duration::from_millis(500);
+/// Matches `BACKFILL_CONCURRENCY` (`service/maintenance.rs`).
+const SWEEP_CONCURRENCY: usize = 3;
 /// The id of the watch on the shared `FolderWatcher`; the composed sink routes batches carrying it
 /// to [`TranscriptSink::change_sink`].
 pub const WATCH_ID: &str = "memory-transcripts";
 
 fn log(message: &str) {
     mixdog_rt::memory_stderr!("{}", message.trim_end_matches('\n'));
+}
+
+fn select_unconsumed(mut active: Vec<Active>, consumed: &Mutex<HashMap<String, f64>>) -> Vec<PathBuf> {
+    active.sort_by(|a, b| b.mtime.total_cmp(&a.mtime));
+    let consumed = consumed.lock().expect("consumed");
+    if consumed.is_empty() {
+        return active.into_iter().map(|entry| entry.path).collect();
+    }
+    active
+        .into_iter()
+        .filter(|entry| {
+            let key = entry.path.to_string_lossy();
+            !consumed.get(key.as_ref()).is_some_and(|prev| *prev >= entry.mtime)
+        })
+        .map(|entry| entry.path)
+        .collect()
+}
+
+async fn run_bounded<T, F, Fut>(items: Vec<T>, concurrency: usize, stop: &CancellationToken, work: F)
+where
+    F: Fn(T) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    futures::stream::iter(items.into_iter().take_while(|_| !stop.is_cancelled()))
+        .map(work)
+        .buffer_unordered(concurrency.max(1))
+        .for_each(|()| std::future::ready(()))
+        .await;
+}
+
+#[derive(Default)]
+struct Queue {
+    closed: bool,
+    active: usize,
+    /// The debounce timer waiting for each file, under its number; cancelling it ends the wait.
+    pending: HashMap<String, (u64, CancellationToken)>,
+    next_timer: u64,
+    /// Fired debounces awaiting a free ingest slot, deduplicated by path key (zero waiting tasks).
+    ready: VecDeque<(String, PathBuf)>,
+    ready_keys: HashSet<String>,
+}
+
+struct Admission {
+    limit: usize,
+    queue: Mutex<Queue>,
+    slots: Semaphore,
+}
+
+struct AdmissionGuard<'a> {
+    admission: &'a Admission,
+    armed: bool,
+}
+
+impl Drop for AdmissionGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut queue = self.admission.queue.lock().expect("pending");
+            queue.active = queue.active.saturating_sub(1);
+        }
+    }
+}
+
+enum FireOutcome<'a> {
+    Admitted(AdmissionGuard<'a>, PathBuf),
+    Queued,
+    Ignored,
+}
+
+impl Admission {
+    fn new(limit: usize) -> Self {
+        Self { limit, queue: Mutex::default(), slots: Semaphore::new(limit) }
+    }
+
+    fn schedule(&self, key: String, work: &Scope) -> Option<(u64, CancellationToken, Reservation)> {
+        let mut queue = self.queue.lock().expect("pending");
+        if queue.closed || queue.ready_keys.contains(&key) {
+            return None;
+        }
+        // An inert slot under the lock; the work is installed after the lock is released, so a cut that refuses it destroys nothing under the lock.
+        let reservation = work.reserve()?;
+        queue.next_timer += 1;
+        let id = queue.next_timer;
+        let timer = CancellationToken::new();
+        let waiting = timer.clone();
+        if let Some((_, old)) = queue.pending.insert(key, (id, timer)) {
+            old.cancel();
+        }
+        Some((id, waiting, reservation))
+    }
+
+    fn fire(&self, key: &str, id: u64, file: PathBuf) -> FireOutcome<'_> {
+        let mut queue = self.queue.lock().expect("pending");
+        if !queue.pending.get(key).is_some_and(|(held, _)| *held == id) {
+            return FireOutcome::Ignored;
+        }
+        queue.pending.remove(key);
+        if queue.closed {
+            return FireOutcome::Ignored;
+        }
+        if queue.active < self.limit {
+            queue.active += 1;
+            FireOutcome::Admitted(AdmissionGuard { admission: self, armed: true }, file)
+        } else {
+            if queue.ready_keys.insert(key.to_owned()) {
+                queue.ready.push_back((key.to_owned(), file));
+            }
+            FireOutcome::Queued
+        }
+    }
+
+    fn next_or_release(&self, guard: &mut AdmissionGuard<'_>) -> Option<PathBuf> {
+        let mut queue = self.queue.lock().expect("pending");
+        if !queue.closed
+            && let Some((key, path)) = queue.ready.pop_front()
+        {
+            queue.ready_keys.remove(&key);
+            return Some(path);
+        }
+        queue.active = queue.active.saturating_sub(1);
+        guard.armed = false;
+        None
+    }
+
+    fn close(&self) {
+        let mut queue = self.queue.lock().expect("pending");
+        queue.closed = true;
+        for (_, (_, timer)) in queue.pending.drain() {
+            timer.cancel();
+        }
+        queue.ready.clear();
+        queue.ready_keys.clear();
+        self.slots.close();
+    }
+
+    #[cfg(test)]
+    fn timers_waiting(&self) -> usize {
+        self.queue.lock().expect("pending").pending.len()
+    }
 }
 
 struct Sink(UnboundedSender<Vec<String>>);
@@ -45,20 +185,19 @@ struct Shared {
     ingest: Arc<TranscriptIngest>,
     /// `consumedMtime`: a file whose mtime was fully consumed is not read again until it changes.
     consumed: Mutex<HashMap<String, f64>>,
-    /// The debounce timer waiting for each file, under its number; cancelling it ends the wait (its work then completes, never aborted).
-    pending: Mutex<HashMap<String, (u64, CancellationToken)>>,
-    next_timer: Mutex<u64>,
+    /// Bounds concurrent ingests and coalesces saturated debounces under one lock so `stop` cancels queued work.
+    admission: Admission,
     /// The watcher's group of the database's owner: the event and sweep tasks and every debounce, sleeping or ingesting. The registry is its only
     /// bookkeeping (a completed debounce retires with its slot); shutdown waits for the group before the store closes.
     work: Scope,
-    /// Set by `stop` under the `pending` lock: no timer is armed after it.
-    closed: AtomicBool,
     timer: Arc<dyn RetryTimer>,
 }
 
 impl Shared {
     /// `ingestOne`: ingests one file unless its mtime was already fully consumed.
     async fn ingest_one(&self, file: &Path) {
+        // Each path rejoins the FIFO behind waiting sweep paths, even under continuous edits.
+        let Ok(_slot) = self.admission.slots.acquire().await else { return };
         let lane = self.ingest.io.maintenance;
         let key = file.to_string_lossy().into_owned();
         let stat = {
@@ -72,11 +211,7 @@ impl Shared {
         if self.consumed.lock().expect("consumed").get(&key).is_some_and(|prev| *prev >= mtime) {
             return;
         }
-        let Ok(cwd) = cwd_from_transcript_path(lane, file).await else {
-            // Not consumed: the next sweep reads this file again.
-            return;
-        };
-        let ingested = self.ingest.ingest_transcript_file(file, cwd.as_deref()).await;
+        let ingested = self.ingest.ingest_transcript_file(file, None).await;
         match ingested {
             Ok(n) => {
                 // Marked consumed only once the persisted offset has passed the observed size: on a
@@ -94,55 +229,49 @@ impl Shared {
         }
     }
 
-    fn prune(&self, active: &[PathBuf]) {
-        let keep: std::collections::HashSet<String> = active.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    async fn ingest_and_drain(&self, mut file: PathBuf, mut guard: AdmissionGuard<'_>) {
+        loop {
+            self.ingest_one(&file).await;
+            match self.admission.next_or_release(&mut guard) {
+                Some(next) => file = next,
+                None => break,
+            }
+        }
+    }
+
+    fn prune(&self, active: &[Active]) {
+        if self.consumed.lock().expect("consumed").is_empty() {
+            return;
+        }
+        let keep: HashSet<String> = active.iter().map(|a| a.path.to_string_lossy().into_owned()).collect();
         self.consumed.lock().expect("consumed").retain(|key, _| keep.contains(key));
     }
 
-    /// `safetySweep`: every recently active transcript, concurrently.
-    async fn safety_sweep(&self) {
+    /// `safetySweep`: recently active transcripts, newest first with bounded concurrency.
+    async fn safety_sweep(&self, stop: &CancellationToken) {
+        if stop.is_cancelled() {
+            return;
+        }
         let now = (self.ingest.now)() as f64;
         let active = discover_active_transcripts(self.ingest.io.maintenance, &self.root, now).await;
-        let paths: Vec<PathBuf> = active.into_iter().map(|a| a.path).collect();
-        self.prune(&paths);
-        futures::future::join_all(paths.iter().map(|path| self.ingest_one(path))).await;
+        self.prune(&active);
+        let paths = select_unconsumed(active, &self.consumed);
+        run_bounded(paths, SWEEP_CONCURRENCY, stop, |path| async move { self.ingest_one(&path).await }).await;
     }
 
     /// `scheduleIngest`: a burst of events for one file becomes one ingest, 500 ms after the last.
     fn schedule_ingest(self: &Arc<Self>, file: PathBuf) {
         let key = file.to_string_lossy().into_owned();
-        // Held until the timer is registered, so `stop` either sees it or it sees `closed`.
-        let mut pending = self.pending.lock().expect("pending");
-        if self.closed.load(Ordering::SeqCst) {
-            return;
-        }
-        // An inert slot under the lock; the work is installed after the lock is released, so a cut that refuses it destroys nothing under the lock.
-        let Some(reservation) = self.work.reserve() else { return };
-        let id = {
-            let mut next = self.next_timer.lock().expect("timer ids");
-            *next += 1;
-            *next
-        };
+        let Some((id, waiting, reservation)) = self.admission.schedule(key.clone(), &self.work) else { return };
         let this = Arc::clone(self);
-        let timer_key = key.clone();
-        let timer = CancellationToken::new();
-        let waiting = timer.clone();
-        if let Some((_, old)) = pending.insert(key, (id, timer)) {
-            old.cancel();
-        }
-        drop(pending);
         let _debounce = reservation.activate("memory-transcript-debounce", async move {
             tokio::select! {
                 () = waiting.cancelled() => return,
                 () = wait(this.timer.as_ref(), DEBOUNCE) => {}
             }
-            {
-                let mut pending = this.pending.lock().expect("pending");
-                if pending.get(&timer_key).is_some_and(|(held, _)| *held == id) {
-                    pending.remove(&timer_key);
-                }
+            if let FireOutcome::Admitted(guard, file) = this.admission.fire(&key, id, file) {
+                this.ingest_and_drain(file, guard).await;
             }
-            this.ingest_one(&file).await;
         });
     }
 }
@@ -175,16 +304,14 @@ impl TranscriptWatcher {
             root,
             ingest: ingest.clone(),
             consumed: Mutex::default(),
-            pending: Mutex::default(),
-            next_timer: Mutex::new(0),
+            admission: Admission::new(SWEEP_CONCURRENCY),
             work: ingest.db.scope().sub_scope(),
-            closed: AtomicBool::new(false),
             timer,
         });
         Self { shared, folders, stop: CancellationToken::new() }
     }
 
-    /// The OS watch, the event and sweep tasks, then the first sweep. A watcher already stopped starts nothing.
+    /// The OS watch, the first sweep, then the periodic sweep task. A watcher already stopped starts nothing.
     pub async fn start(&self, sink: &TranscriptSink) {
         let (shared, folders, stop) = (&self.shared, &self.folders, &self.stop);
         let root = shared.root.clone();
@@ -215,6 +342,12 @@ impl TranscriptWatcher {
             }
             Err(error) => log(&format!("[transcript-watch] fs.watch setup failed: {} \u{2014} relying on safety sweep only\n", error.message)),
         }
+        // Runtime readiness includes the first sweep: without it a lazily started memory service can
+        // answer recall before the current session's persisted rows exist.
+        shared.safety_sweep(stop).await;
+        if stop.is_cancelled() {
+            return;
+        }
         let (sweeper, stopped) = (Arc::clone(shared), stop.clone());
         let _sweep = scope.spawn("memory-transcript-sweep", async move {
             loop {
@@ -222,12 +355,9 @@ impl TranscriptWatcher {
                     () = stopped.cancelled() => break,
                     () = wait(sweeper.timer.as_ref(), SAFETY_POLL) => {}
                 }
-                sweeper.safety_sweep().await;
+                sweeper.safety_sweep(&stopped).await;
             }
         });
-        // Runtime readiness includes the first sweep: without it a lazily started memory service can
-        // answer recall before the current session's persisted rows exist.
-        shared.safety_sweep().await;
     }
 }
 
@@ -268,11 +398,7 @@ impl TranscriptWatcher {
     }
 
     fn close_timers(&self) {
-        let mut pending = self.shared.pending.lock().expect("pending");
-        self.shared.closed.store(true, Ordering::SeqCst);
-        for (_, (_, timer)) in pending.drain() {
-            timer.cancel();
-        }
+        self.shared.admission.close();
     }
 
     /// Waits, after [`Self::stop`], for everything the watcher started: its group is sealed (no timer is armed after `stop`, which set `closed`)
@@ -297,6 +423,143 @@ impl TranscriptWatcher {
 impl TranscriptWatcher {
     /// Debounce timers armed and not yet fired.
     pub(crate) fn timers_waiting(&self) -> usize {
-        self.shared.pending.lock().expect("pending").len()
+        self.shared.admission.timers_waiting()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[test]
+    fn admission_coalesces_saturated_debounces_without_extra_waiters_and_drains_on_release() {
+        let admission = Admission::new(SWEEP_CONCURRENCY);
+        let scope = Scope::new();
+        let mut guards = Vec::new();
+        for idx in 0..SWEEP_CONCURRENCY {
+            let key = format!("busy-{idx}.jsonl");
+            let (id, _tok, _res) = admission.schedule(key.clone(), &scope).unwrap();
+            let FireOutcome::Admitted(guard, _) = admission.fire(&key, id, PathBuf::from(&key)) else {
+                panic!("slot {idx} should admit");
+            };
+            guards.push(guard);
+        }
+
+        let (id_a, _tok_a, _res_a) = admission.schedule("a.jsonl".into(), &scope).unwrap();
+        assert!(matches!(admission.fire("a.jsonl", id_a, PathBuf::from("a.jsonl")), FireOutcome::Queued));
+        assert!(admission.schedule("a.jsonl".into(), &scope).is_none());
+
+        let (id_b, _tok_b, _res_b) = admission.schedule("b.jsonl".into(), &scope).unwrap();
+        assert!(matches!(admission.fire("b.jsonl", id_b, PathBuf::from("b.jsonl")), FireOutcome::Queued));
+        assert_eq!(admission.timers_waiting(), 0);
+
+        let mut drained = Vec::new();
+        for mut guard in guards {
+            while let Some(path) = admission.next_or_release(&mut guard) {
+                drained.push(path);
+            }
+        }
+        assert_eq!(drained, vec![PathBuf::from("a.jsonl"), PathBuf::from("b.jsonl")]);
+        assert_eq!(admission.queue.lock().expect("pending").active, 0);
+    }
+
+    #[test]
+    fn admission_close_cancels_pending_and_clears_queued_ready_while_admitted_finish() {
+        let admission = Admission::new(SWEEP_CONCURRENCY);
+        let scope = Scope::new();
+        let mut guards = Vec::new();
+        for idx in 0..SWEEP_CONCURRENCY {
+            let key = format!("run-{idx}.jsonl");
+            let (id, _tok, _res) = admission.schedule(key.clone(), &scope).unwrap();
+            let FireOutcome::Admitted(guard, _) = admission.fire(&key, id, PathBuf::from(&key)) else {
+                panic!("slot {idx} should admit");
+            };
+            guards.push(guard);
+        }
+
+        let (id_q, _tok_q, _res_q) = admission.schedule("queued.jsonl".into(), &scope).unwrap();
+        assert!(matches!(admission.fire("queued.jsonl", id_q, PathBuf::from("queued.jsonl")), FireOutcome::Queued));
+        let (_id_p, tok_p, _res_p) = admission.schedule("pending.jsonl".into(), &scope).unwrap();
+        assert_eq!(admission.timers_waiting(), 1);
+
+        admission.close();
+        assert!(tok_p.is_cancelled());
+        assert_eq!(admission.timers_waiting(), 0);
+        assert!(admission.schedule("after-close.jsonl".into(), &scope).is_none());
+
+        for mut guard in guards {
+            assert!(admission.next_or_release(&mut guard).is_none());
+        }
+        assert_eq!(admission.queue.lock().expect("pending").active, 0);
+    }
+
+    #[test]
+    fn select_unconsumed_orders_newest_first_and_skips_already_consumed_files() {
+        let consumed = Mutex::new(HashMap::from([("done.jsonl".to_owned(), 200.0), ("updated.jsonl".to_owned(), 150.0)]));
+        let active = vec![
+            Active { path: PathBuf::from("older.jsonl"), mtime: 100.0 },
+            Active { path: PathBuf::from("done.jsonl"), mtime: 200.0 },
+            Active { path: PathBuf::from("updated.jsonl"), mtime: 250.0 },
+            Active { path: PathBuf::from("newest.jsonl"), mtime: 300.0 },
+        ];
+        assert_eq!(select_unconsumed(active, &consumed), vec![PathBuf::from("newest.jsonl"), PathBuf::from("updated.jsonl"), PathBuf::from("older.jsonl")]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn run_bounded_caps_concurrent_work_and_completes_every_item() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let completed = Arc::new(AtomicUsize::new(0));
+        let stop = CancellationToken::new();
+
+        run_bounded((0usize..12).collect(), SWEEP_CONCURRENCY, &stop, |_| {
+            let active = Arc::clone(&active);
+            let peak = Arc::clone(&peak);
+            let completed = Arc::clone(&completed);
+            async move {
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+                active.fetch_sub(1, Ordering::SeqCst);
+                completed.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+        .await;
+
+        assert_eq!(peak.load(Ordering::SeqCst), SWEEP_CONCURRENCY);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+        assert_eq!(completed.load(Ordering::SeqCst), 12);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn run_bounded_stops_admitting_after_cancel_while_finishing_in_flight() {
+        let started = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicUsize::new(0));
+        let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+        let release_tx = Arc::new(release_tx);
+        let stop = CancellationToken::new();
+
+        run_bounded((0usize..10).collect(), SWEEP_CONCURRENCY, &stop, |_| {
+            let started = Arc::clone(&started);
+            let finished = Arc::clone(&finished);
+            let release_tx = Arc::clone(&release_tx);
+            let mut release_rx = release_rx.clone();
+            let stop = stop.clone();
+            async move {
+                if started.fetch_add(1, Ordering::SeqCst) + 1 == SWEEP_CONCURRENCY {
+                    stop.cancel();
+                    let _ = release_tx.send(true);
+                } else {
+                    let _ = release_rx.wait_for(|&released| released).await;
+                }
+                finished.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+        .await;
+
+        assert_eq!(started.load(Ordering::SeqCst), SWEEP_CONCURRENCY);
+        assert_eq!(finished.load(Ordering::SeqCst), SWEEP_CONCURRENCY);
     }
 }

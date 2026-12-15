@@ -161,3 +161,94 @@ async fn a_file_rewritten_shorter_is_read_again_from_its_start_and_a_forgotten_f
     assert_eq!(ingest.forget_transcripts(std::slice::from_ref(&file)).await, 1);
     assert!(ingest.get_offset(&file).is_none());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn a_large_unicode_backlog_streams_across_chunks_with_exact_offsets_and_partial_line_resume() {
+    use crate::memory::transcript::tail::TAIL_CHUNK_BYTES;
+
+    let pg = TestPg::start().await;
+    let db = open(&pg).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sess-stream.jsonl");
+    let ingest = ingest_over(&db);
+
+    let mut content = String::new();
+    let filler = json!({ "type": "summary", "note": "x".repeat(400) }).to_string();
+    let empty_summary = json!({ "type": "summary", "note": "" }).to_string();
+    let pad_to = |buf: &mut String, target: usize| {
+        while buf.len() + filler.len() + 1 + empty_summary.len() + 1 <= target {
+            buf.push_str(&filler);
+            buf.push('\n');
+        }
+        let pad_n = target - (buf.len() + empty_summary.len() + 1);
+        buf.push_str(&json!({ "type": "summary", "note": "p".repeat(pad_n) }).to_string());
+        buf.push('\n');
+        assert_eq!(buf.len(), target);
+    };
+
+    // Place the first line 38 bytes before TAIL_CHUNK_BYTES so a multi-byte Korean character straddles it.
+    pad_to(&mut content, TAIL_CHUNK_BYTES - 38);
+    let boundary_one = format!("{}\r\n", user("경계 첫줄 한국어 🚀 스트리밍 테스트"));
+    assert!(content.len() < TAIL_CHUNK_BYTES && content.len() + boundary_one.len() > TAIL_CHUNK_BYTES);
+    content.push_str(&boundary_one);
+
+    // Place a NUL-prefixed Unicode line straddling 2 * TAIL_CHUNK_BYTES.
+    pad_to(&mut content, 2 * TAIL_CHUNK_BYTES - 40);
+    let boundary_two = format!("\0\0{}\n", user("두번째 경계 유니코드 🎉 통과"));
+    assert!(content.len() < 2 * TAIL_CHUNK_BYTES && content.len() + boundary_two.len() > 2 * TAIL_CHUNK_BYTES);
+    content.push_str(&boundary_two);
+
+    let complete_len = content.len();
+    let partial_head = "{\"type\":\"user\",\"message\":{\"content\":\"끝부분 한글 ";
+    let partial_tail = "완료\"}}\n";
+    std::fs::write(&file, format!("{content}{partial_head}")).unwrap();
+
+    assert_eq!(read(&ingest, &file, dir.path()).await, 2);
+    assert_eq!(ingest.get_offset(&file).unwrap().bytes, complete_len as f64);
+
+    let mut full = std::fs::read(&file).unwrap();
+    full.extend_from_slice(partial_tail.as_bytes());
+    std::fs::write(&file, &full).unwrap();
+
+    assert_eq!(read(&ingest, &file, dir.path()).await, 1);
+    assert_eq!(ingest.get_offset(&file).unwrap().bytes, full.len() as f64);
+    assert_eq!(
+        says(&stored(&db).await),
+        [("user", "경계 첫줄 한국어 🚀 스트리밍 테스트"), ("user", "두번째 경계 유니코드 🎉 통과"), ("user", "끝부분 한글 완료")]
+    );
+    assert_eq!(read(&ingest, &file, dir.path()).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn a_transient_insert_error_mid_backlog_stops_before_the_failing_line_and_retries_after_fix() {
+    use crate::memory::transcript::tail::TAIL_CHUNK_BYTES;
+
+    let pg = TestPg::start().await;
+    let db = open(&pg).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sess-retry.jsonl");
+    let ingest = ingest_over(&db);
+
+    let mut prefix = format!("{}\n", user("before failure"));
+    let filler = json!({ "type": "summary", "note": "p".repeat(500) }).to_string();
+    while prefix.len() < TAIL_CHUNK_BYTES + 128 {
+        prefix.push_str(&filler);
+        prefix.push('\n');
+    }
+    let bad_line = "{\"type\":\"user\",\"message\":{\"content\":\"retry target\"},\"ts\":1700000000000.5}\n";
+    let good_line = "{\"type\":\"user\",\"message\":{\"content\":\"retry target\"},\"ts\":1700000000000  }\n";
+    assert_eq!(bad_line.len(), good_line.len());
+    let after_line = format!("{}\n", user("after failure"));
+
+    std::fs::write(&file, format!("{prefix}{bad_line}{after_line}")).unwrap();
+    assert_eq!(read(&ingest, &file, dir.path()).await, 1);
+    assert_eq!(ingest.get_offset(&file).unwrap().bytes, prefix.len() as f64);
+    assert_eq!(says(&stored(&db).await), [("user", "before failure")]);
+
+    std::fs::write(&file, format!("{prefix}{good_line}{after_line}")).unwrap();
+    assert_eq!(read(&ingest, &file, dir.path()).await, 2);
+    assert_eq!(ingest.get_offset(&file).unwrap().bytes, (prefix.len() + good_line.len() + after_line.len()) as f64);
+    assert_eq!(says(&stored(&db).await), [("user", "before failure"), ("user", "retry target"), ("user", "after failure")]);
+}
