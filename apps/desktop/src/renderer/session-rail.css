@@ -141,8 +141,7 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .pane-cell {
    are in the rail: its hover wash never meets the panel's own edge. It is the
    left rail's heading (.sidebar-heading-toggle): the name from the rows' own
    left edge, the fold's chevron right after it, then what the category holds
-   at the head's end, on the rows' right edge in every section. A category's
-   actions stand in its foot, as the island panels' do. */
+   at the head's end, on the rows' right edge in every section. */
 .session-rail-hd {
   display: flex;
   align-items: center;
@@ -869,6 +868,14 @@ button.session-rail-row:focus-visible {
 .session-rail-goal-title {
   gap: 4px;
 }
+.session-rail-goal-title,
+.session-rail-goal-marked {
+  color: var(--mx-row-title-ink-active);
+  font-weight: var(--mx-weight-medium);
+}
+.session-rail-goal-title > .session-rail-cv {
+  margin-left: auto;
+}
 .session-rail-goal-title[data-whole] {
   height: auto;
   min-height: var(--session-rail-row);
@@ -910,18 +917,77 @@ button.session-rail-row:focus-visible {
   margin: 0 0 4px;
   overflow-wrap: anywhere;
 }
-.session-rail-goal-line {
-  height: var(--session-rail-row);
+.session-rail-goal-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
+  margin-right: 5px;
+}
+.session-rail-goal-actions .session-rail-icon {
+  width: 28px;
+  height: 28px;
+  color: var(--mx-text-soft);
+}
+.session-rail-goal-actions .session-rail-icon[data-primary] {
+  margin-right: 3px;
+  color: var(--mx-text-accent);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.session-rail-goal-actions .session-rail-icon[data-primary]:not(:disabled):hover {
+  background: color-mix(in srgb, currentColor 17%, transparent);
+}
+.session-rail-goal-divider {
+  width: 1px;
+  height: 13px;
+  margin-inline: 2px;
+  background: var(--mx-border);
+}
+.session-rail-goal-line {
+  min-height: 26px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-supporting);
   line-height: var(--mx-line-meta);
   font-variant-numeric: tabular-nums;
 }
-.session-rail-goal-line .session-rail-icon {
-  color: var(--mx-text);
+.session-rail-goal-elapsed,
+.session-rail-goal-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.session-rail-goal-elapsed {
+  white-space: nowrap;
+}
+.session-rail-goal-state {
+  position: relative;
+  color: var(--mx-text-soft);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.session-rail-goal-state > span {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--mx-text-muted);
+}
+.session-rail-goal-line .session-rail-goal-state > * {
+  position: absolute;
+  right: calc(100% + 16px);
+  transform: translateX(50%);
+}
+.session-rail-goal-state[data-state="active"] > span {
+  background: var(--mx-text-accent);
+}
+.session-rail-goal-state:is([data-state="blocked"], [data-state="waiting"]) > span {
+  background: var(--mx-warning);
+}
+.session-rail-goal-state > svg {
+  color: var(--mx-success);
 }
 .session-rail-goal-state[data-state="blocked"] {
   color: var(--mx-warning);

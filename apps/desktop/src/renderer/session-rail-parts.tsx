@@ -45,7 +45,7 @@ export function RailSection({
   summary?: ReactNode;
   /** The head's end in both states; replaces the summary. */
   meta?: ReactNode;
-  /** The category's one action, a button at the head's end, folded or open. */
+  /** Controls at the head's end, separate from the fold button. */
   action?: ReactNode;
   open: boolean;
   onToggle(): void;

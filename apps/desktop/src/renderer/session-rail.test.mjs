@@ -1747,7 +1747,7 @@ test("Info's usage row opens usage; a bot's home thread or a room reads its rout
   const { InfoSection } = await import('./session-rail-info.tsx');
   const opened = [];
   const noop = () => {};
-  const element = (sessionId) =>
+  const element = (sessionId, stats = { usageReadout: { input: 1200, output: 300 }, costUsd: 1.25 }) =>
     React.createElement(InfoSection, {
       open: true,
       onToggle: noop,
@@ -1755,7 +1755,7 @@ test("Info's usage row opens usage; a bot's home thread or a room reads its rout
         sessionId,
         contextPercent: 40,
         contextTokens: 200000,
-        stats: { usageReadout: { input: 1200, output: 300 }, costUsd: 1.25 },
+        stats,
       },
       sessionId,
       workspace: null,
@@ -1782,7 +1782,9 @@ test("Info's usage row opens usage; a bot's home thread or a room reads its rout
       onFlash: noop,
       onOpenCommandSurface: (surface) => opened.push(surface),
     });
-  const { document, root } = await mount(t, element(LEAD));
+  const { document, root } = await mount(t, element(LEAD, {}));
+  assertUsageIconOnly(document);
+  await act(async () => root.render(element(LEAD)));
   // A session that cannot be moved shows its project on a plain row.
   const project = document.querySelector('[data-category="info"] .session-rail-row[title="Project"]');
   assert.equal(project.tagName, 'DIV');
@@ -6724,6 +6726,14 @@ async function railPanes(t) {
   return { ...mounted, calls, pane, render, settle, cell, body };
 }
 
+function assertUsageIconOnly(container) {
+  const row = container.querySelector('[data-category="info"] .session-rail-usage');
+  assert.ok(row?.querySelector('svg.lucide-activity'), 'reserve the usage row with its activity icon');
+  assert.equal(row.querySelector('.sr-only')?.textContent, 'Usage');
+  assert.equal(row.textContent, 'Usage', 'no visible placeholder or numbers before the first reading');
+  assert.equal(row.tagName, 'DIV');
+}
+
 const menuItemNamed = (document, label) =>
   [...document.querySelectorAll('[role^="menuitem"]')].find((item) => item.textContent.trim() === label);
 
@@ -6743,9 +6753,9 @@ test("a New Task's panel holds its Info alone, each row the draft's own; its com
   assert.deepEqual(
     [...rail.querySelectorAll('[data-category]')].map((section) => section.dataset.category),
     ['info'],
-    'Info alone: no usage, Context, Goal, To-do, Agents, Shells, Changes or Git'
+    'Info alone: no Context, Goal, To-do, Agents, Shells, Changes or Git'
   );
-  assert.equal(rail.querySelector('.session-rail-usage'), null);
+  assertUsageIconOnly(rail);
   const row = (title) => rail.querySelector(`button.session-rail-row.session-rail-pick[title="${title}"]`);
   for (const title of ['Branch and worktree', 'Workflow', 'Delegation mode']) {
     assert.ok(row(title), `the ${title} row`);

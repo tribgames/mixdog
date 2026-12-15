@@ -200,9 +200,9 @@ const HARNESS = `
     return null;
   }
 
-  function Rail({ width, folded = [], height }) {
+  function Rail({ width, folded = [], height, goalSnapshot = snapshot }) {
     const folds = useSessionRailFolds(SESSION);
-    const goal = useSessionGoal(snapshot);
+    const goal = useSessionGoal(goalSnapshot);
     const fold = (category) => ({ open: !folded.includes(category), onToggle: noop });
     return <aside className="session-rail" style={{ width, height }}>
       <OpenKinds />
@@ -440,12 +440,12 @@ const HARNESS = `
       shellActions: [...shellRows].map(actions),
     };
   };
-  window.mountFixture = (width, folded, height) => {
+  window.mountFixture = (width, folded, height, goalSnapshot) => {
     openedKinds.clear();
     // The app measures the scrollbar's reserve at start; the lists pay their inset with it.
     installScrollbarMetrics();
     root ??= createRoot(document.getElementById('root'));
-    root.render(<Rail width={width} folded={folded} height={height} />);
+    root.render(<Rail width={width} folded={folded} height={height} goalSnapshot={goalSnapshot} />);
   };
   // The panel's column binds its position as SessionRailCard binds it.
   let unbindBody = null;
@@ -1547,6 +1547,44 @@ test('a shell whose stop was not confirmed shows that state, its tooltip and its
   assert.deepEqual(errors, []);
 });
 
+test('a responding goal at 300px keeps its Korean state and elapsed time on one line with icon actions in the head', async () => {
+  const { page, errors } = await openFixture();
+  try {
+    await page.evaluate(async (width) => {
+      await window.setLanguage('ko');
+      window.mountFixture(width, [], undefined, {
+        sessionId: 'busy-session',
+        busy: true,
+        goal: { id: 'responding', status: 'paused', objective: '빌드 성능 최적화', timeUsedMs: 3_335_000 },
+      });
+    }, SESSION_RAIL_MIN_WIDTH);
+    await page.waitForFunction(() => document.querySelector('.session-rail-goal-state')?.textContent === '답변 작성 중');
+    const { rows, actions, elapsed } = await page.evaluate(() => {
+      const section = document.querySelector('[data-category="goal"]');
+      const line = section.querySelector('.session-rail-goal-line');
+      const text = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      const rows = new Set();
+      while (text.nextNode()) {
+        range.selectNodeContents(text.currentNode);
+        for (const rect of range.getClientRects()) rows.add(Math.round(rect.top));
+      }
+      const actions = [...section.querySelectorAll('.session-rail-hd .session-rail-icon')].map((button) => [
+        button.getAttribute('aria-label'),
+        button.textContent,
+        Boolean(button.querySelector('svg')),
+      ]);
+      return { rows: rows.size, actions, elapsed: line.textContent };
+    });
+    assert.match(elapsed, /55분\s*35초/);
+    assert.equal(rows, 1, 'the state and elapsed time share a single line');
+    assert.deepEqual(actions, ['재개', '목표 수정', '중단', '목표 닫기'].map((label) => [label, '', true]));
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.evaluate(() => window.setLanguage('en'));
+  }
+});
+
 test("each section's head at the panel's minimum: its name at the rows' left edge with no icon before it, the fold's chevron right after it, its figures ending on the rows' right edge, nothing else in it and nothing overlapping, open or folded", async () => {
   const { page, errors } = await openFixture();
   const all = ['info', 'context', 'goal', 'todo', 'agents', 'shells', 'changes', 'git'];
@@ -1566,12 +1604,9 @@ test("each section's head at the panel's minimum: its name at the rows' left edg
       const label = `${head.category} (${head.open ? 'open' : 'folded'})`;
       assert.equal(head.open, !folded.includes(head.category), label);
       assert.equal(head.marks, 0, `${label}: no icon before the name`);
-      // A head holds its fold control alone, but for a category's one action, folded or open: Git's Run.
-      assert.deepEqual(
-        head.extra,
-        head.category === 'git' ? ['composer-island-button composer-island-git-run'] : [],
-        `${label}: no other action or menu in the head`
-      );
+      const extra = head.category === 'git' ? ['composer-island-button composer-island-git-run'] : [];
+      if (head.category === 'goal' && head.open) extra.push('session-rail-goal-actions');
+      assert.deepEqual(head.extra, extra, `${label}: no other action or menu in the head`);
       assert.deepEqual(head.chevron, { size: 12, down: head.open }, `${label}: the fold's chevron`);
       const kinds = head.parts.map(([kind]) => kind);
       assert.deepEqual(kinds.slice(0, 2), ['name', 'chevron'], `${label}: the chevron right after the name`);

@@ -344,15 +344,16 @@ export function DraftInfoSection({
       )}
       <RailModelRow model={model} agentMode={false} answersModelPickerRequests={answersModelPickerRequests} />
       {draft.contextControls && choices.map((choice) => <ChoiceRow key={choice.id} choice={choice} />)}
+      <EmptyUsageRow />
     </RailSection>
   );
 }
 
-function EmptyInfoRow({ icon: Icon, label }: { icon: typeof Activity; label: string }) {
+function EmptyBranchRow() {
   return (
     <div className="session-rail-row session-rail-muted">
-      <Icon size={14} className="session-rail-ic" aria-hidden="true" />
-      <span className="session-rail-cut">{label} —</span>
+      <GitBranch size={14} className="session-rail-ic" aria-hidden="true" />
+      <span className="session-rail-cut">{t('Branch')} —</span>
     </div>
   );
 }
@@ -428,9 +429,7 @@ export function InfoSection({
           locked={locked}
           onViewChanges={onViewChanges}
           onFlash={onFlash}
-          emptyTrigger={
-            sessionId && projectPath && !routines ? <EmptyInfoRow icon={GitBranch} label={t('Branch')} /> : undefined
-          }
+          emptyTrigger={sessionId && projectPath && !routines ? <EmptyBranchRow /> : undefined}
           renderTrigger={(button, view) => (
             <button
               {...button}
@@ -468,18 +467,32 @@ export function InfoSection({
 const sameLiveRate = (left: Snapshot, right: Snapshot) =>
   liveTokensPerSecond(left.spinner) === liveTokensPerSecond(right.spinner);
 
+function UsageMark() {
+  return (
+    <>
+      <Activity size={14} className="session-rail-ic" aria-hidden="true" />
+      <span className="sr-only">{t('Usage')}</span>
+    </>
+  );
+}
+
+function EmptyUsageRow() {
+  return (
+    <div className="session-rail-row session-rail-usage">
+      <UsageMark />
+    </div>
+  );
+}
+
 /** Info's Usage row: the session's totals from the panel's snapshot, and the streaming call's live rate, which only
  *  this row hears (the rest of the panel reads no spinner). */
 function RailUsageRow({ snapshot, sessionId, onOpen }: { snapshot: Snapshot; sessionId: string; onOpen(): void }) {
   const lane = useSessionLane(sessionId, defaultSessionLaneStore, sameLiveRate, Boolean(sessionId));
   const usage = usageWithCostVariants(lane ? { ...snapshot, spinner: lane.spinner } : snapshot);
-  if (!usage.some((items) => items.length > 0)) {
-    return sessionId ? <EmptyInfoRow icon={Activity} label={t('Usage')} /> : null;
-  }
+  if (!usage.some((items) => items.length > 0)) return <EmptyUsageRow />;
   return (
     <button type="button" className="session-rail-row session-rail-usage" title={t('Open usage')} onClick={onOpen}>
-      <Activity size={14} className="session-rail-ic" aria-hidden="true" />
-      <span className="sr-only">{t('Usage')}</span>
+      <UsageMark />
       <FittedReadout variants={usage} title={t('Session usage')} gap={4} />
     </button>
   );

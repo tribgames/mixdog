@@ -1,5 +1,5 @@
 // The session panel's Goal and To-do categories, on the island's goal model.
-import { ChevronDown, ChevronRight, Pause, Pencil, Play, Square, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Pause, Pencil, Play, Square, X } from 'lucide-react';
 import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react';
 import { CapabilityIcon } from './CapabilityIcon';
 import { ComposerGoalDialog } from './ComposerGoalDialog';
@@ -27,13 +27,14 @@ function GoalState({ model }: { model: GoalModel }) {
   return (
     <>
       <span className="session-rail-goal-state" data-state={model.kind}>
+        {model.kind === 'complete' ? <Check size={12} aria-hidden="true" /> : <span aria-hidden="true" />}
         {model.stateLabel}
       </span>
       {model.elapsedLabel && (
-        <>
+        <span className="session-rail-goal-elapsed">
           <span aria-hidden="true">·</span>
-          <span>{model.elapsedLabel}</span>
-        </>
+          {model.elapsedLabel}
+        </span>
       )}
     </>
   );
@@ -45,7 +46,7 @@ export function GoalSection({ model, open, onToggle }: { model: GoalModel; open:
   const [editing, setEditing] = useState<GoalSnapshot | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
   const root = useRef<HTMLDivElement>(null);
-  const line = useRef<HTMLDivElement>(null);
+  const actions = useRef<HTMLDivElement>(null);
   const cancelStop = useRef<HTMLButtonElement>(null);
   const stopButton = useRef<HTMLButtonElement | null>(null);
   // The control that opened the edit dialog (Edit, or Resume past the time budget) takes focus back.
@@ -65,13 +66,13 @@ export function GoalSection({ model, open, onToggle }: { model: GoalModel; open:
     if (!surfaceActive) setEditing(null);
   }, [surfaceActive]);
   // As the island's stop confirmation: Cancel takes focus, and leaving it hands
-  // focus back to Stop (or, once stopped, to what the line offers instead).
+  // focus back to Stop (or, once stopped, to Dismiss).
   const confirming = confirmStop && !terminal;
   const wasConfirming = useRef(false);
   useEffect(() => {
     if (confirming) cancelStop.current?.focus();
     else if (wasConfirming.current) {
-      (stopButton.current ?? line.current?.querySelector<HTMLButtonElement>('button'))?.focus();
+      (stopButton.current ?? actions.current?.querySelector<HTMLButtonElement>('button'))?.focus();
     }
     wasConfirming.current = confirming;
   }, [confirming]);
@@ -90,6 +91,7 @@ export function GoalSection({ model, open, onToggle }: { model: GoalModel; open:
       ref={ref}
       type="button"
       className="session-rail-icon"
+      data-primary={Icon === Play || Icon === Pause || undefined}
       data-danger={danger || undefined}
       aria-label={label}
       title={label}
@@ -150,8 +152,8 @@ export function GoalSection({ model, open, onToggle }: { model: GoalModel; open:
         });
     goalControls = (
       <>
-        {iconButton(t('Edit goal'), Pencil, edit)}
         {toggleControl}
+        {iconButton(t('Edit goal'), Pencil, edit)}
         {iconButton(t('Stop goal'), Square, () => setConfirmStop(true), {
           danger: true,
           ref: (button) => {
@@ -159,7 +161,12 @@ export function GoalSection({ model, open, onToggle }: { model: GoalModel; open:
           },
         })}
         {/* A stalled Goal (paused, blocked, out of time) waits for the user: it can be let go, as on the island. */}
-        {model.dismissible && iconButton(t('Dismiss goal'), X, () => void model.control('dismiss'))}
+        {model.dismissible && (
+          <>
+            <span className="session-rail-goal-divider" aria-hidden="true" />
+            {iconButton(t('Dismiss goal'), X, () => void model.control('dismiss'))}
+          </>
+        )}
       </>
     );
   }
@@ -180,16 +187,21 @@ export function GoalSection({ model, open, onToggle }: { model: GoalModel; open:
       open={open}
       onToggle={onToggle}
       summary={<GoalState model={model} />}
+      action={
+        open && goalControls && (
+          <div className="session-rail-goal-actions" ref={actions}>
+            {goalControls}
+          </div>
+        )
+      }
     >
       <div ref={root} className="session-rail-goal">
         {titleNode}
         {showObjective && !cutObjective && detail && (
           <p className="session-rail-goal-text session-rail-muted">{objective}</p>
         )}
-        <div ref={line} className="session-rail-goal-line" role="status">
+        <div className="session-rail-goal-line" role="status">
           <GoalState model={model} />
-          <span className="session-rail-grow" />
-          {goalControls}
         </div>
         {confirming && (
           // biome-ignore lint/a11y/useSemanticElements: a fieldset's border and padding would change the panel.
@@ -230,7 +242,7 @@ export function GoalSection({ model, open, onToggle }: { model: GoalModel; open:
           onClose={() => setEditing(null)}
           returnFocus={() => {
             const opener = editOpener.current;
-            (opener?.isConnected ? opener : line.current?.querySelector<HTMLButtonElement>('button'))?.focus();
+            (opener?.isConnected ? opener : actions.current?.querySelector<HTMLButtonElement>('button'))?.focus();
           }}
         />
       )}
