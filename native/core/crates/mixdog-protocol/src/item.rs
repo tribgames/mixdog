@@ -697,7 +697,8 @@ pub struct RoomLine {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum UserInput {
     Text {
-        text: String,
+        #[cfg_attr(feature = "codegen", schemars(with = "String"), ts(as = "String"))]
+        text: SharedText,
     },
     /// An image or file attachment, by content digest.
     #[serde(rename_all = "camelCase")]
@@ -745,7 +746,8 @@ pub enum ThreadItem {
         applied_skills: Option<Vec<String>>,
         /// The row text Node shows, chips included; the client's `user` row `text`.
         /// Computed at commit (migration: for 1.4.5 history).
-        display_text: String,
+        #[cfg_attr(feature = "codegen", schemars(with = "String"), ts(as = "String"))]
+        display_text: SharedText,
         /// Whether the prompt belongs in the composer's prompt history.
         /// Computed at commit (migration: for 1.4.5 history).
         counts_for_prompt_history: bool,

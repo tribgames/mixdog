@@ -288,3 +288,169 @@ async fn a_restart_between_any_two_writes_neither_loses_nor_repeats_a_completion
         }
     }
 }
+
+async fn listened(handle: &SessionHandle) -> Vec<(String, Option<String>)> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    handle.inbox.send(super::actor::Inbox::Listened(tx)).await.expect("actor takes inbox");
+    rx.await.expect("actor answers listened")
+}
+
+async fn idle_owner(directory: &SessionDirectory, name: &str) -> Arc<SessionHandle> {
+    let id = ThreadId::from(name);
+    let header = json!({ "autoWakeCompletions": false }).as_object().cloned().unwrap();
+    directory.create_with_id(id.clone(), header, json!({})).await.expect("owner");
+    directory.handle(&id).expect("loaded")
+}
+
+fn failed_preview(task_id: &str, error: &str) -> (String, Value) {
+    let text = format!(
+        "background task\ntask_id: {task_id}\nsurface: agent\noperation: spawn\nlabel: worker\nstatus: failed\nstarted: 2026-01-01T00:00:00.000Z\nfinished: 2026-01-01T00:00:01.000Z\nerror: {error}\ntag: worker\nagent: worker"
+    );
+    let meta = json!({
+        "type": "agent_task_result",
+        "model_visible": false,
+        "execution_surface": "agent",
+        "execution_id": task_id,
+        "status": "failed",
+        "instruction": format!("Agent \"{task_id}\" failed"),
+    });
+    (text, meta)
+}
+
+fn failed_envelope(task_id: &str, error: &str) -> String {
+    format!(
+        "<task-notification>\n<task-id>{task_id}</task-id>\n<tag>worker</tag>\n<status>failed</status>\n<summary>Agent \"worker\" failed</summary>\n<error>{error}</error>\n</task-notification>"
+    )
+}
+
+fn tool_cards(handle: &SessionHandle) -> Vec<(String, bool, Option<u32>)> {
+    handle
+        .cell
+        .view
+        .load_full()
+        .items
+        .iter()
+        .filter_map(|item| match item.as_ref() {
+            ThreadItem::ToolCall { id, run, meta, .. } => {
+                let has_body = meta.ext.get("agentResponseHasBody") == Some(&Value::Bool(true));
+                Some((id.as_str().to_owned(), has_body, run.count))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn queued_entry(rig: &Rig, id: &ThreadId, task_id: &str) -> Option<Value> {
+    rig.store.records(id).into_iter().find_map(|(_, record)| match record {
+        Record::Queue(q) if q.action == QueueAction::Enqueue => match q.entry {
+            Some(mixdog_store::schema::blob::Slot::Inline(entry)) if entry.get("executionId").and_then(Value::as_str) == Some(task_id) => Some(entry),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+fn assert_linked(rig: &Rig, id: &ThreadId, task_id: &str, card_id: &str) {
+    let entry = queued_entry(rig, id, task_id).expect("queued entry");
+    assert_eq!(entry.get("suppressDisplay"), Some(&Value::Bool(true)));
+    assert_eq!(entry.get("cardId").and_then(Value::as_str), Some(card_id));
+}
+
+/// Non-queued agent completion previews and post-queue restart cards never retain stale `listened`
+/// execution/card IDs, while preserving single-card display and queued `cardId` linking in both
+/// event orders and when interleaved between a body card and its notification.
+#[tokio::test(start_paused = true)]
+async fn late_agent_completion_preview_retains_no_listened_ids_and_preserves_delivery_in_both_orders() {
+    use std::time::Duration;
+
+    use mixdog_agent::agent_tool::flow::seams::OwnerNotify as _;
+
+    use super::agent_registry::flow::SessionCompletions;
+    use super::agent_registry::restart::RestartNotices;
+
+    let error = "agent 'worker' finished without a final answer (stopReason=none, 1 iterations, 0 tool calls)";
+    let rig = Rig::new();
+    let directory = Arc::new(SessionDirectory::new(rig.deps()));
+    let completions = SessionCompletions::new(directory.clone());
+
+    // 1. Body delivery before a late failed preview.
+    let late = idle_owner(&directory, "sess-late").await;
+    assert!(directory.finished(&late.id, "agent", "task-late", "failed", failed_envelope("task-late", error)).await);
+    eventually_on!(&[&late.cell.stepped, &rig.store.committed], || {
+        (queued_entry(&rig, &late.id, "task-late").is_some() && tool_cards(&late).len() == 1 && late.cell.unacked.load(SeqCst) == 0).then_some(())
+    })
+    .await;
+    let late_card = tool_cards(&late)[0].0.clone();
+    let (preview, meta) = failed_preview("task-late", error);
+    assert!(completions.notify(late.id.as_str(), &preview, &meta));
+    mixdog_rt::time::sleep(Duration::from_millis(50)).await;
+    assert!(listened(&late).await.is_empty(), "late preview must not retain listened ids");
+    assert_eq!(tool_cards(&late), vec![(late_card.clone(), true, Some(1))]);
+    assert_linked(&rig, &late.id, "task-late", &late_card);
+
+    // 2. Preview-only delivery without a matching notification.
+    let only = idle_owner(&directory, "sess-only").await;
+    let (preview, meta) = failed_preview("task-preview-only", error);
+    assert!(completions.notify(only.id.as_str(), &preview, &meta));
+    eventually_on!(&[&only.cell.stepped, &rig.store.committed], || {
+        (tool_cards(&only).len() == 1 && only.cell.unacked.load(SeqCst) == 0).then_some(())
+    })
+    .await;
+    assert!(listened(&only).await.is_empty(), "preview-only delivery must not retain listened ids");
+    assert!(only.cell.queue.load().is_empty());
+
+    // 3. Interleaved late preview between a body card and its matching notification.
+    let mid = idle_owner(&directory, "sess-mid").await;
+    let mid_body = failed_envelope("task-mid", error);
+    assert!(directory.show_completion(&mid.id, mid_body.clone(), json!({ "execution_surface": "agent", "execution_id": "task-mid", "status": "failed" })).await);
+    eventually_on!(&[&mid.cell.stepped, &rig.store.committed], || {
+        (tool_cards(&mid).len() == 1 && mid.cell.unacked.load(SeqCst) == 0).then_some(())
+    })
+    .await;
+    let mid_card = tool_cards(&mid)[0].0.clone();
+    let (preview, meta) = failed_preview("task-mid", error);
+    assert!(completions.notify(mid.id.as_str(), &preview, &meta));
+    mixdog_rt::time::sleep(Duration::from_millis(50)).await;
+    directory.queue_completion(&mid.id, "agent", "task-mid", "failed", mid_body).await;
+    eventually_on!(&[&mid.cell.stepped, &rig.store.committed], || {
+        (queued_entry(&rig, &mid.id, "task-mid").is_some() && mid.cell.unacked.load(SeqCst) == 0).then_some(())
+    })
+    .await;
+    assert!(listened(&mid).await.is_empty());
+    assert_eq!(tool_cards(&mid), vec![(mid_card.clone(), true, Some(1))]);
+    assert_linked(&rig, &mid.id, "task-mid", &mid_card);
+
+    // 4. Normal order: failed preview before body delivery.
+    let first = idle_owner(&directory, "sess-first").await;
+    let (preview, meta) = failed_preview("task-first", error);
+    assert!(completions.notify(first.id.as_str(), &preview, &meta));
+    eventually_on!(&[&first.cell.stepped, &rig.store.committed], || {
+        (tool_cards(&first).len() == 1 && first.cell.unacked.load(SeqCst) == 0).then_some(())
+    })
+    .await;
+    let first_card = tool_cards(&first)[0].0.clone();
+    assert!(listened(&first).await.is_empty());
+    assert!(directory.finished(&first.id, "agent", "task-first", "failed", failed_envelope("task-first", error)).await);
+    eventually_on!(&[&first.cell.stepped, &rig.store.committed], || {
+        (queued_entry(&rig, &first.id, "task-first").is_some()
+            && tool_cards(&first).first().is_some_and(|card| card.1)
+            && first.cell.unacked.load(SeqCst) == 0)
+            .then_some(())
+    })
+    .await;
+    assert!(listened(&first).await.is_empty());
+    assert_eq!(tool_cards(&first), vec![(first_card.clone(), true, Some(1))]);
+    assert_linked(&rig, &first.id, "task-first", &first_card);
+
+    // 5. Queue-less restart display (`queue_durably` before `show`).
+    let restart = idle_owner(&directory, "sess-restart").await;
+    let restart_body = failed_envelope("restart:task-r1", error);
+    RestartNotices::queue_durably(directory.as_ref(), &restart.id, "restart:task-r1", restart_body.clone()).await.expect("queued");
+    RestartNotices::show(directory.as_ref(), &restart.id, "restart:task-r1", restart_body).await;
+    eventually_on!(&[&restart.cell.stepped, &rig.store.committed], || {
+        (tool_cards(&restart).len() == 1 && restart.cell.unacked.load(SeqCst) == 0).then_some(())
+    })
+    .await;
+    assert!(listened(&restart).await.is_empty(), "post-queue restart card must not retain listened ids");
+    assert_eq!(tool_cards(&restart).len(), 1);
+}

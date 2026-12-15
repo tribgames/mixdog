@@ -1,4 +1,4 @@
-type EncodedBundle = (EncodedRecord, Vec<Shown>, Option<Record>, Vec<ThreadItem>);
+type EncodedBundle = (EncodedRecord, Vec<SharedShown>, Option<Record>, Vec<Arc<ThreadItem>>);
 type ActorAgentCompletion = (Option<Arc<dyn Fn(&TurnResult) + Send + Sync>>, oneshot::Sender<RunOutcome>);
 type DraftQueueEntry = (super::turn_draft::DraftWrite, Option<oneshot::Sender<Result<(), RunError>>>);
 
@@ -134,6 +134,8 @@ use super::state::Change;
 use super::state::Display;
 use super::state::Queued;
 use super::state::SessionState;
+use super::state::SharedShown;
+use super::state::ShownRef;
 use super::state::priority_rank;
 use super::stop::Facts as PromptFacts;
 use super::stop::PromptState;
@@ -1084,10 +1086,12 @@ pub(crate) enum Inbox {
     /// `onGoalStatusChange`: the thread's visible Goal changed.
     GoalChanged(Option<Goal>),
     /// A completion as the session's listeners receive it (`{content, meta}`): shown as a live
-    /// card when the card gates admit it.
+    /// card when the card gates admit it. `expect_notification` is true only when a matching
+    /// [`Self::TaskNotification`] is queued behind it.
     CompletionCard {
         content: String,
         meta: Value,
+        expect_notification: bool,
     },
     /// A visualize open a session working for this one drew in its panel: its card `key`, stored once as `row`; `stored`
     /// is told when that record is durable.
@@ -1300,6 +1304,8 @@ pub(crate) enum Inbox {
     /// the prune the turn stopped runs, as a turn's end runs it (`run_ended`).
     #[cfg(test)]
     AskEnded,
+    #[cfg(test)]
+    Listened(oneshot::Sender<Vec<(String, Option<String>)>>),
     /// The idle deadline, come now: a test on the real clock does not wait out [`IDLE_EVICT`]. The unload is decided as the
     /// deadline's is: a thread that is watched, working or busy stays.
     #[cfg(any(test, feature = "test-support"))]
@@ -2317,6 +2323,8 @@ pub(crate) struct SessionActor {
     /// This runtime's identity among every runtime of the process ([`RUNTIMES`]), minted at boot: its start and stop name it,
     /// since a reopened thread's runtime can start before the earlier one's stop lands.
     runtime: u64,
+    /// Last field: decrements the directory's live-actor count only after all actor-owned state drops.
+    _lifetime: super::residency::ActorLifetimeGuard,
 }
 
 /// The runtimes started in this process: each actor's identity is the next count.
@@ -2401,6 +2409,7 @@ impl SessionActor {
         state: SessionState,
         surface: watch::Sender<Arc<SessionSurface>>,
         ch: ActorChannels,
+        lifetime: super::residency::ActorLifetimeGuard,
     ) -> Self {
         // The owner's start is stamped by the first session of the process (`PENDING_PROCESS_START_MS`).
         pending::owner_started_ms(deps.clock.now_ms());
@@ -2637,6 +2646,7 @@ impl SessionActor {
             usage_incremental: false,
             runtime: 0,
             deps,
+            _lifetime: lifetime,
         }
     }
 
@@ -3267,7 +3277,15 @@ impl SessionActor {
                 };
                 // The record's unit: its rows as a page of the log reads them, from this commit and no later read.
                 let mut unit: Vec<ThreadItem> = match stored.as_ref().unwrap_or(&record) {
-                    Record::Item(logged) if logged.visible => deps.transcript.rows_as(lane, logged, end).into_iter().map(|(item, _)| item).collect(),
+                    Record::Item(logged) if logged.visible => deps
+                        .transcript
+                        .items_as(lane, logged, end)
+                        .into_iter()
+                        .filter_map(|shown| match shown {
+                            Shown::Item(item) => Some(item),
+                            Shown::Update(_) => None,
+                        })
+                        .collect(),
                     _ => Vec::new(),
                 };
                 if !provisional_calls.is_empty() {
@@ -3285,6 +3303,7 @@ impl SessionActor {
                 {
                     meta.ext.insert("turnFinal".into(), json!(true));
                 }
+                let unit: Vec<Arc<ThreadItem>> = unit.into_iter().map(Arc::new).collect();
                 if !shown {
                     return (encoded, Vec::new(), unit);
                 }
@@ -3331,6 +3350,16 @@ impl SessionActor {
                 {
                     meta.ext.insert("turnFinal".into(), json!(true));
                 }
+                let shown: Vec<SharedShown> = shown
+                    .into_iter()
+                    .map(|entry| match entry {
+                        Shown::Item(item) => {
+                            let shared = unit.iter().find(|u| u.id() == item.id() && ***u == item).cloned().unwrap_or_else(|| Arc::new(item));
+                            SharedShown::Item(shared)
+                        }
+                        Shown::Update(item) => SharedShown::Update(Arc::new(item)),
+                    })
+                    .collect();
                 (encoded, shown, unit)
             });
             result.map(|(encoded, shown, unit)| (encoded, shown, stored, unit))
@@ -3370,14 +3399,14 @@ impl SessionActor {
             }
             JobDone::PromptPersisted(persisted) => {
                 let persisted = self.redacted_prompts(&persisted);
-                self.accept_view(Change::PromptPersisted(persisted), Vec::new())
+                self.accept_view(Change::PromptPersisted(prompt_history::shared(persisted)), Vec::new())
             }
             JobDone::Archived(ordinals) => self.show_archived(ordinals),
             JobDone::UnitsRead(read) => self.units_read(*read),
             JobDone::PromptFlushed { list, unwritten } => {
                 if let Some(list) = list {
                     let list = self.redacted_prompts(&list);
-                    self.accept_view(Change::PromptPersisted(list), Vec::new());
+                    self.accept_view(Change::PromptPersisted(prompt_history::shared(list)), Vec::new());
                 }
                 let next = self.prompt_appends.flushed(unwritten);
                 self.run_prompt_step(next);
@@ -3638,7 +3667,7 @@ impl SessionActor {
                     && let Change::Record { display, .. } = &mut entry.change
                     && !shown.is_empty()
                 {
-                    *display = Display::Items(shown);
+                    *display = Display::Shared(shown);
                 }
                 self.outbox.encoded(id, encoded, stored, unit);
                 if self.outbox.has_unsaved() || self.outbox.awaits_retry() {
@@ -3855,6 +3884,7 @@ impl SessionActor {
         }
         if self.outbox.is_empty() {
             self.projected.share_window(&self.acked);
+            self.projected.share_prompts(&self.acked);
         }
         if !self.writes_landed.is_empty() {
             let (landed, waiting): (Vec<_>, Vec<_>) =
@@ -3908,7 +3938,7 @@ impl SessionActor {
             self.mark_archived();
         }
         if let Some(ordinal) = ordinal {
-            self.stored(&entry.change, &entry.unit, ordinal);
+            self.stored(&entry.change, entry.unit, ordinal);
         }
         for effect in entry.effects {
             self.effect_done(effect);
@@ -3919,11 +3949,8 @@ impl SessionActor {
     fn saved(&mut self, entry: &Entry, ordinal: Option<u64>) {
         let Some(ordinal) = ordinal else { return };
         self.acked_end = self.acked_end.max(ordinal + 1);
-        if let Change::Record { display: Display::Items(shown), .. } = &entry.change {
-            for item in shown.iter().filter_map(|shown| match shown {
-                Shown::Item(item) => Some(item),
-                Shown::Update(_) => None,
-            }) {
+        if let Change::Record { display, .. } = &entry.change {
+            for item in display.iter_shown().filter_map(ShownRef::into_item) {
                 for state in [&mut self.acked, &mut self.projected] {
                     if let Some(row) = state.window.iter_mut().find(|row| row.item.id() == item.id()) {
                         row.ordinal = Some(ordinal);
@@ -3996,6 +4023,9 @@ impl SessionActor {
             Arc::make_mut(&mut self.calls).released(call_id);
         }
         self.acked.apply(&entry.change, ordinal);
+        if let Change::Archived(ordinals) = &entry.change {
+            self.share_archived_with_tail(ordinals);
+        }
         // A room member's handed-off questions moved: its room is published again once this view
         // is out (`noteMemberRows`).
         if asked(&self.acked) != asked_before && mixdog_core_base::rooms::ids::room_member_of_session(self.id.as_str()).is_some() {
@@ -4046,7 +4076,7 @@ impl SessionActor {
             }
         }
         if let Some(ordinal) = ordinal {
-            self.stored(&entry.change, &entry.unit, ordinal);
+            self.stored(&entry.change, entry.unit, ordinal);
         }
         self.derived_notes(&entry.change, &title, &queue_rows, browser_approval_resolved, notes);
         // The list is replaced whole when an entry moves it: the same list is no change, with nothing compared.
@@ -4066,12 +4096,15 @@ impl SessionActor {
     }
 
     fn fold_shown_items(&mut self, change: &Change, ordinal: Option<u64>, notes: &mut Vec<Note>) {
-        let Change::Record { record, display: Display::Items(shown) } = change else { return };
+        let Change::Record { record, display } = change else { return };
+        if !display.has_items() {
+            return;
+        }
         match &**record {
             Record::Item(row) => {
-                for shown in shown {
+                for shown in display.iter_shown() {
                     match shown {
-                        Shown::Item(item) => {
+                        ShownRef::Item(item, _) => {
                             let folded = match item {
                                 ThreadItem::ToolCall { run, .. } => {
                                     run.call_id.as_ref().and_then(|call| self.early_results.remove(call)).and_then(|(_, update)| self.fold_early(&update))
@@ -4085,7 +4118,7 @@ impl SessionActor {
                                 projected.ordinal = Some(ordinal);
                             }
                         }
-                        Shown::Update(update) => {
+                        ShownRef::Update(update) => {
                             if let ThreadItem::ToolCall { run, .. } = update
                                 && let Some(call) = &run.call_id
                             {
@@ -4100,9 +4133,9 @@ impl SessionActor {
                 }
             }
             Record::Amend(_) => {
-                for shown in shown {
+                for shown in display.iter_shown() {
                     match shown {
-                        Shown::Update(update @ ThreadItem::ToolCall { run, .. }) => {
+                        ShownRef::Update(update @ ThreadItem::ToolCall { run, .. }) => {
                             if let Some(call) = &run.call_id {
                                 self.early_results.remove(call);
                             }
@@ -4118,7 +4151,7 @@ impl SessionActor {
                                 ));
                             }
                         }
-                        Shown::Update(update @ ThreadItem::TurnEnd { .. }) => {
+                        ShownRef::Update(update @ ThreadItem::TurnEnd { .. }) => {
                             let item = self.acked.shown_for(update).map_or_else(|| update.clone(), |merged| (*merged).clone());
                             let turn_id = match &item {
                                 ThreadItem::TurnEnd { meta, .. } => meta.turn_id.clone().unwrap_or_else(|| TurnId::from("")),
@@ -4135,14 +4168,15 @@ impl SessionActor {
     }
 
     fn tell_visible_items(&self, change: &Change, notes: &mut Vec<Note>) {
-        if let Change::Record { record, display: Display::Items(shown) } = change
+        if let Change::Record { record, display } = change
+            && display.has_items()
             && let Record::Item(row) = &**record
             && row.visible
         {
-            for shown in shown {
-                let Shown::Item(item) = shown else { continue };
-                let told = self.acked.window.iter().find(|held| held.item.id() == item.id()).map_or_else(|| item.clone(), |held| (*held.item).clone());
-                notes.push(item_completed(&self.id, row, &told));
+            for shown in display.iter_shown() {
+                let ShownRef::Item(item, _) = shown else { continue };
+                let told = self.acked.window.iter().find(|held| held.item.id() == item.id()).map_or(item, |held| held.item.as_ref());
+                notes.push(item_completed(&self.id, row, told));
             }
         }
     }
@@ -5899,7 +5933,7 @@ impl SessionActor {
     fn on_inbox(&mut self, msg: Inbox) {
         match msg {
             Inbox::GoalChanged(goal) => self.goal_changed(goal),
-            Inbox::CompletionCard { content, meta } => self.completion_card(&content, &meta),
+            Inbox::CompletionCard { content, meta, expect_notification } => self.completion_card(&content, &meta, expect_notification),
             Inbox::OwnerOpen { key, row, stored } => self.owner_open(key, row, stored),
             Inbox::SetupUiRequest { id, window } => self.setup_ui_request(id, window),
             Inbox::SetupUiSettled { id } => self.setup_ui_settled(&id),
@@ -6029,6 +6063,12 @@ impl SessionActor {
             Inbox::AskEnded => {
                 self.cell.ask_marked.store(false, SeqCst);
                 self.run_deferred_prune();
+            }
+            #[cfg(test)]
+            Inbox::Listened(tx) => {
+                let mut entries: Vec<(String, Option<String>)> = self.listened.iter().map(|(id, card)| (id.clone(), card.clone())).collect();
+                entries.sort();
+                let _ = tx.send(entries);
             }
             #[cfg(any(test, feature = "test-support"))]
             Inbox::IdleDue => self.on_idle_evict(),
@@ -6173,7 +6213,7 @@ impl SessionActor {
         hold: Option<mixdog_core_api::work_provenance::WorkLease>,
     ) {
         // The listener's card for this completion is this notification's to use, whether or not it queues anything.
-        let listened = self.listened.remove(&task_id);
+        let listened = self.listened.remove(mixdog_js::js_trim(&task_id));
         // A closing or closed owner never queues a completion (`notification-bus.mjs` `notifySessionCompletion`: `if
         // (!open) return handled`): the close cancels the session's shells, and their completions must not enqueue
         // model work for it.

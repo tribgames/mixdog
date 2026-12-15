@@ -5,13 +5,38 @@ impl SessionActor {
     /// the last inbound agent card extended. The card is a record of its own from the moment it shows (a display record,
     /// amended when a later completion extends it), so it is one occurrence where it showed, live and reopened; the
     /// completion's queued copy names it, and the row its turn stores shows nothing beside it.
-    pub(super) fn completion_card(&mut self, content: &str, meta: &Value) {
+    pub(super) fn completion_card(&mut self, content: &str, meta: &Value, expect_notification: bool) {
         let Some(card) = self.cards.admit(content, meta) else { return };
         let shown = if card { self.store_card(content, meta) } else { None };
+        if !expect_notification
+            || meta.get("model_visible") == Some(&Value::Bool(false))
+            || self.deleting
+            || self.tombstoned
+            || self.cell.closed.load(SeqCst)
+            || self.acked.header.get("closed") == Some(&Value::Bool(true))
+        {
+            return;
+        }
         // The listener queues this completion's model copy itself, with no row of its own
         // (`suppressDisplay`): its card (or the earlier one it would duplicate) stands for it.
-        if let Some(execution) = meta.get("execution_id").and_then(Value::as_str).filter(|e| !e.is_empty()) {
-            self.listened.insert(execution.to_owned(), shown);
+        let Some(execution) = meta.get("execution_id").and_then(Value::as_str).map(mixdog_js::js_trim).filter(|e| !e.is_empty()) else { return };
+        let qid = mixdog_store::completion_receipts::queue_id(execution, content);
+        if self.projected.queue.iter().any(|q| q.qid == qid)
+            || mixdog_store::completion_receipts::contains(&self.projected.header, &qid)
+            || self.stops.latched_identity(&mixdog_store::work_stops::queued(&qid)).is_some()
+            || self.completion_suppressed_by_provenance(Some(execution), Some(&qid))
+        {
+            return;
+        }
+        match self.listened.get_mut(execution) {
+            Some(existing) => {
+                if shown.is_some() {
+                    *existing = shown;
+                }
+            }
+            None => {
+                self.listened.insert(execution.to_owned(), shown);
+            }
         }
     }
 

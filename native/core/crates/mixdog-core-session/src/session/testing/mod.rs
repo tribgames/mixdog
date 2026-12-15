@@ -1826,18 +1826,21 @@ fn text_item(record: &ItemRecord, body: &Value) -> Option<ThreadItem> {
         let meta = ItemMeta { turn_id: record.turn.as_ref().map(|turn| TurnId::from(turn.as_str())), ..ItemMeta::default() };
         let id = record.iid.as_str().into();
         Some(match record.role.as_ref().map(|role| role.as_str()) {
-            Some("user") => ThreadItem::UserMessage {
-                id,
-                content: vec![UserInput::Text { text: text.clone() }],
-                device: None,
-                client_submission_id: None,
-                checkpoint_id: None,
-                applied_skills: None,
-                display_text: text,
-                counts_for_prompt_history: true,
-                details: Default::default(),
-                meta,
-            },
+            Some("user") => {
+                let text = mixdog_protocol::SharedText::from(text);
+                ThreadItem::UserMessage {
+                    id,
+                    content: vec![UserInput::Text { text: text.clone() }],
+                    device: None,
+                    client_submission_id: None,
+                    checkpoint_id: None,
+                    applied_skills: None,
+                    display_text: text,
+                    counts_for_prompt_history: true,
+                    details: Default::default(),
+                    meta,
+                }
+            }
             _ => ThreadItem::AgentMessage { id, text: MaybeBlob::Inline(text), imported_tool_runs: Vec::new(), meta },
         })
     }

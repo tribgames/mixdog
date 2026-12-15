@@ -157,7 +157,7 @@ pub(in crate::session) fn position_of_id<'a>(mut items: impl Iterator<Item = &'a
 
 fn user_item(mut row: Row, ctx: &Ctx<'_>) -> ThreadItem {
     let id = id_of(&mut row);
-    let text = take_str(&mut row, "text").unwrap_or_default();
+    let text = mixdog_protocol::SharedText::from(take_str(&mut row, "text").unwrap_or_default());
     let mut meta = meta_of(&mut row, ctx);
     let mut details = UserRowDetails {
         source: ctx.source.and_then(|s| serde_json::from_value::<MessageSource>(json!(s)).ok()),
@@ -492,7 +492,7 @@ pub fn message_items(record: &ItemRecord, message: &Value) -> Vec<Shown> {
 
 /// [`message_items`] of a record whose turn stores its end as `end` ([`message_shown_as`]).
 pub fn message_items_as(record: &ItemRecord, message: &Value, end: Option<TurnEndForm>) -> Vec<Shown> {
-    message_shown_as(record, message, end).into_iter().map(|(shown, _)| shown).collect()
+    message_projected_as(record, message, end, false).into_iter().map(|(shown, _)| shown).collect()
 }
 
 /// The item of a turn's live end row, the row the transcript holds when the turn closes. Not
@@ -507,6 +507,10 @@ pub fn live_end(row: serde_json::Map<String, Value>, turn: &str) -> ThreadItem {
 /// with no display row: its length is its typed item's. The record's turn stores its end as `end`
 /// ([`super::transcript_rows::restore_as`]).
 pub fn message_shown_as(record: &ItemRecord, message: &Value, end: Option<TurnEndForm>) -> Vec<(Shown, Option<usize>)> {
+    message_projected_as(record, message, end, true)
+}
+
+fn message_projected_as(record: &ItemRecord, message: &Value, end: Option<TurnEndForm>, measure: bool) -> Vec<(Shown, Option<usize>)> {
     let mut shown = Vec::new();
     let turn = record.turn.as_ref().map(|t| t.as_str());
     for restored in super::transcript_rows::restore_as(record, message, end) {
@@ -518,8 +522,8 @@ pub fn message_shown_as(record: &ItemRecord, message: &Value, end: Option<TurnEn
                     counts_prompt: record.prompt.is_some() && text_field_of(&row, "kind") == "user",
                     source: source.as_deref(),
                 };
-                let bytes = row_bytes(&row);
-                shown.push((Shown::Item(item_of(row, &ctx)), Some(bytes)));
+                let bytes = measure.then(|| row_bytes(&row));
+                shown.push((Shown::Item(item_of(row, &ctx)), bytes));
             }
             Restored::Result(fact) => {
                 let ctx = Ctx { turn, message: Some(message), counts_prompt: false, source: None };
@@ -528,8 +532,8 @@ pub fn message_shown_as(record: &ItemRecord, message: &Value, end: Option<TurnEn
             Restored::Room { id } => {
                 let ctx = Ctx { turn, message: Some(message), counts_prompt: false, source: None };
                 shown.extend(room_item(&id, message, &ctx).map(|item| {
-                    let bytes = serde_json::to_vec(&item).expect("protocol types serialize").len();
-                    (Shown::Item(item), Some(bytes))
+                    let bytes = measure.then(|| super::super::reads::json_bytes(&item));
+                    (Shown::Item(item), bytes)
                 }));
             }
         }
@@ -548,7 +552,7 @@ pub fn message_shown_as(record: &ItemRecord, message: &Value, end: Option<TurnEn
 }
 
 fn row_bytes(row: &Row) -> usize {
-    serde_json::to_vec(row).expect("a row is JSON").len()
+    super::super::reads::json_bytes(row)
 }
 
 /// The row an imported display record shows: its body, or the completion its card stores, with the id the item carries.
@@ -561,20 +565,25 @@ fn display_row(record: &ItemRecord, body: &Value) -> Option<Row> {
     Some(row)
 }
 
-/// The byte length of the row an imported display record shows.
-pub fn display_bytes(record: &ItemRecord, body: &Value) -> Option<usize> {
-    Some(row_bytes(&display_row(record, body)?))
+fn display_item_from_row(record: &ItemRecord, row: Row) -> ThreadItem {
+    let ctx = Ctx { turn: record.turn.as_ref().map(|t| t.as_str()), message: None, counts_prompt: record.prompt.is_some(), source: None };
+    let mut item = item_of(row, &ctx);
+    super::super::reads::mark_history_position(&mut item, record.iid.as_str(), 0);
+    item
+}
+
+/// The item and display-row byte length of a display record, built from one row copy.
+pub fn display_shown(record: &ItemRecord, body: &Value) -> Option<(ThreadItem, usize)> {
+    let row = display_row(record, body)?;
+    let bytes = row_bytes(&row);
+    Some((display_item_from_row(record, row), bytes))
 }
 
 /// The item of a display record: its body is the row shown, verbatim, or a completion's card stored as the completion it
 /// shows ([`super::transcript_response::stored_row`]). A turn's end stored as a display item ([`TurnEndForm::Display`]) is
 /// one: the end row the transcript holds when the turn closes ([`live_end`]), under the record's turn.
 pub fn display_item(record: &ItemRecord, body: &Value) -> Option<ThreadItem> {
-    let row = display_row(record, body)?;
-    let ctx = Ctx { turn: record.turn.as_ref().map(|t| t.as_str()), message: None, counts_prompt: record.prompt.is_some(), source: None };
-    let mut item = item_of(row, &ctx);
-    super::super::reads::mark_history_position(&mut item, record.iid.as_str(), 0);
-    Some(item)
+    Some(display_item_from_row(record, display_row(record, body)?))
 }
 
 #[cfg(test)]
@@ -846,5 +855,105 @@ mod tests {
             panic!("expected ThreadItem::TurnEnd");
         };
         assert_eq!(quota.as_ref().and_then(|q| q.get("model")), Some(&json!("GPT-5.4")));
+    }
+
+    #[test]
+    fn user_and_display_projections_preserve_exact_wire_fields_and_row_byte_counts() {
+        let make_user = |iid: &str, body: Value, prompt: &str| {
+            let mut record: ItemRecord = serde_json::from_value(json!({
+                "iid": iid, "turn": "t1", "role": "user", "form": "message",
+                "model": true, "visible": true, "refs": [], "body": { "inline": {} },
+            }))
+            .expect("record shape");
+            record.body = Slot::Inline(body);
+            record.prompt = Some(Slot::Inline(prompt.to_owned()));
+            record
+        };
+
+        let digest = "a".repeat(64);
+        let rich_body = json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": "check this\n[Image: source: pic.png, 10x10, displayed at 10x10]" },
+                { "type": "image", "attachmentRef": digest, "mimeType": "image/png" },
+            ],
+            "meta": {
+                "source": "steering",
+                "transcript": {
+                    "messageId": "m_rich",
+                    "at": 1234,
+                    "device": "desktop",
+                    "clientSubmissionId": "sub_rich",
+                    "checkpointId": "cp_rich",
+                    "appliedSkills": ["pdf"],
+                    "typed": true,
+                    "attachments": [{ "id": digest, "kind": "image", "name": "pic.png", "mimeType": "image/png", "size": 42 }],
+                    "reactions": [{ "agentId": "bot1", "emoji": "👍", "at": 1235 }],
+                }
+            }
+        });
+        let rich_prompt = "check this\n[Image: source: pic.png, 10x10, displayed at 10x10]";
+
+        let long = "한글\n\"row\" ".repeat(128);
+        for (iid, body, prompt) in [
+            ("u_plain", json!({ "role": "user", "content": long, "meta": { "transcript": { "messageId": "m1", "checkpointId": "cp1" } } }), long.as_str()),
+            ("u_empty", json!({ "role": "user", "content": "", "meta": { "transcript": { "messageId": "m2" } } }), ""),
+            ("u_rich", rich_body, rich_prompt),
+        ] {
+            let record = make_user(iid, body.clone(), prompt);
+            let measured = message_shown_as(&record, &body, Some(TurnEndForm::Display));
+            let unmeasured = message_items_as(&record, &body, Some(TurnEndForm::Display));
+            assert!(unmeasured.iter().eq(measured.iter().map(|(shown, _)| shown)), "{iid}: unmeasured and measured projections match");
+            let restored = super::super::transcript_rows::restore_as(&record, &body, Some(TurnEndForm::Display));
+            let [Restored::Row { row, .. }] = restored.as_slice() else { panic!("{iid}: one user row") };
+            let expected_bytes = serde_json::to_vec(row).expect("row json").len();
+            assert_eq!(measured[0].1, Some(expected_bytes), "{iid}: zero-alloc json_bytes matches to_vec");
+            let Shown::Item(item) = &unmeasured[0] else { panic!("{iid}: user item") };
+            if iid == "u_plain" {
+                let ThreadItem::UserMessage { content, display_text, .. } = item else { panic!("user row") };
+                let [UserInput::Text { text }] = content.as_slice() else { panic!("text input") };
+                let Shown::Item(ThreadItem::UserMessage { display_text: stored, .. }) = &measured[0].0 else { panic!("stored user row") };
+                assert_eq!(text.as_ptr(), display_text.as_ptr(), "content and display share the same user text");
+                assert_eq!(text.as_ptr(), stored.as_ptr(), "independent projections share identical long text");
+            }
+            let wire = serde_json::to_value(item).expect("item wire");
+            assert_eq!(wire["displayText"], json!(prompt));
+            assert_eq!(wire["content"], json!([{ "type": "text", "text": prompt }]));
+            assert_eq!(wire["meta"]["ext"]["historyPosition"], json!(format!("h1:0:{iid}")));
+            if iid == "u_rich" {
+                assert_eq!(displayed_id(item), "sub_rich");
+                assert_eq!(position_of_id(std::iter::once(item), "sub_rich"), Some(0));
+                assert_eq!(position_of_id(std::iter::once(item), "u_rich"), Some(0));
+                let keys: Vec<&str> = wire.as_object().expect("object").keys().map(String::as_str).collect();
+                assert_eq!(
+                    keys,
+                    vec![
+                        "type",
+                        "id",
+                        "content",
+                        "device",
+                        "clientSubmissionId",
+                        "checkpointId",
+                        "appliedSkills",
+                        "displayText",
+                        "countsForPromptHistory",
+                        "details",
+                        "meta",
+                    ]
+                );
+            }
+        }
+
+        let display_body = json!({ "kind": "notice", "text": "saved", "tone": "info" });
+        let mut display_rec: ItemRecord = serde_json::from_value(json!({
+            "iid": "d_row", "form": "display", "model": false, "visible": true, "refs": [], "body": { "inline": {} },
+        }))
+        .expect("display record");
+        display_rec.body = Slot::Inline(display_body.clone());
+        let (shown_item, shown_bytes) = display_shown(&display_rec, &display_body).expect("display_shown");
+        assert_eq!(Some(shown_item), display_item(&display_rec, &display_body));
+        let mut expected_row = display_body.as_object().cloned().unwrap();
+        expected_row.insert("id".into(), json!("d_row"));
+        assert_eq!(shown_bytes, serde_json::to_vec(&expected_row).expect("display row json").len());
     }
 }

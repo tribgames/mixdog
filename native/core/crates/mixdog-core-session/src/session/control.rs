@@ -569,6 +569,8 @@ pub(crate) struct ControlCell {
     /// its barrier failed, or the actor ended first). The replay barrier takes their accepted count as it arrives.
     #[cfg(any(test, feature = "test-support"))]
     pub record_marks: Arc<mixdog_rt::WriteMarks>,
+    /// Last field: decrements the directory's live-cell count only after all cell data drops.
+    pub _lifetime: super::residency::CellLifetimeGuard,
 }
 
 /// The directory's binding of [`super::thread_edges::LiveRows`], shared by every cell.

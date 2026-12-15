@@ -162,7 +162,7 @@ pub fn rows(handle: &SessionHandle) -> Vec<(&'static str, String)> {
 }
 
 pub fn prompt_list(handle: &SessionHandle) -> Vec<String> {
-    handle.cell.view.load_full().state.prompt_history_list.clone().unwrap_or_default()
+    handle.cell.view.load_full().state.prompt_history_list.as_ref().map(|list| super::prompt_history::strings(list)).unwrap_or_default()
 }
 
 pub fn idle(handle: &SessionHandle) -> bool {
@@ -2951,13 +2951,19 @@ async fn a_delete_whose_mark_fails_logs_no_close() {
     rig.store.fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
     let reply = delete(&handle, "op-fail").await;
     assert!(matches!(reply, Reply::Value(Value::Bool(false))), "{reply:?}");
+    // Discard goes straight to the delete mark, without the client's preceding detach write.
+    rig.store.fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
+    directory.discard(&handle.id).await;
+    assert!(!rig.store.fail_next.load(std::sync::atomic::Ordering::SeqCst));
     let closes = |rig: &Rig| lock(&rig.deletes.0).iter().filter(|step| step.starts_with("sessionClosed:")).count();
     assert_eq!(closes(&rig), 0, "an unacknowledged mark is not a close");
     assert!(lock(&rig.deletes.2).is_empty(), "nor does it release the session's MCP scope");
+    assert!(lock(&rig.side.forgets).is_empty(), "the session still owns its last request");
     let reply = delete(&other, "op-ok").await;
     assert!(matches!(reply, Reply::Value(Value::Bool(true))), "{reply:?}");
     assert_eq!(closes(&rig), 1);
     assert_eq!(*lock(&rig.deletes.2), [other.id.as_str().to_owned()]);
+    assert_eq!(*lock(&rig.side.forgets), [(other.id.as_str().to_owned(), super::turn_ops::SideEnd::Tombstone)]);
 }
 
 /// A fork of a live memory-cycle dispatch is the user's own Lead (`cold-heir.mjs` `ROOT_LEAD_IDENTITY.sourceType`): it does not
@@ -4601,11 +4607,14 @@ async fn promoting_a_held_later_prompt_wakes_and_delivers_it_and_takeover_starts
 
     turn(&handle, "work-3", "op-6").await;
     eventually_on!(&[&stage], || (reached.load(SeqCst) == 4).then_some(())).await;
-    let reply = handle.request(request(
-        "turn/start",
-        json!({ "threadId": handle.id, "opId": "op-7", "input": { "prompt": "now", "options": { "priority": "later" } } }),
-        "op-7",
-    )).await.unwrap();
+    let reply = handle
+        .request(request(
+            "turn/start",
+            json!({ "threadId": handle.id, "opId": "op-7", "input": { "prompt": "now", "options": { "priority": "later" } } }),
+            "op-7",
+        ))
+        .await
+        .unwrap();
     let Reply::Value(queued) = reply else { panic!("turn/start answers a value") };
     handle.cell.steer(None, QueuedId::from(queued["queuedId"].as_str().unwrap())).unwrap();
     eventually_on!(&[&stage], || (reached.load(SeqCst) == 5).then_some(())).await;
@@ -8613,7 +8622,7 @@ fn call_state(items: impl IntoIterator<Item = ThreadItem>, call: &str) -> Option
 
 /// The call `call` in the stored units a positioned snapshot of `handle` carries now.
 fn tail_call(handle: &SessionHandle, call: &str) -> Option<(bool, Option<u32>, Option<mixdog_protocol::ItemStatus>)> {
-    call_state(handle.cell.view.load_full().tail.units.iter().flat_map(|unit| unit.unit.items.clone()), call)
+    call_state(handle.cell.view.load_full().tail.units.iter().flat_map(|unit| unit.items.iter().map(|item| (**item).clone())), call)
 }
 
 /// The call `call` in wire units (`[{position, items}]`).
@@ -8911,7 +8920,7 @@ async fn a_late_result_far_from_its_call_reads_ended_in_a_window_anchored_at_it(
     let handle = start_thread(&directory).await;
     turn(&handle, "list", "op-1").await;
     // The records are read in the order they were stored: the result's is, once the one after it is in the tail.
-    let read = |handle: &SessionHandle| handle.cell.view.load_full().tail.units.iter().any(|unit| unit.unit.position == "h1:0:last");
+    let read = |handle: &SessionHandle| handle.cell.view.load_full().tail.units.iter().any(|unit| unit.position.as_ref() == "h1:0:last");
     eventually_on!(&[&handle.cell.stepped], || read(&handle).then_some(())).await;
     assert!(call_state(handle.cell.view.load_full().items.iter().map(|item| (**item).clone()), "c1").is_none(), "the card is out of the view");
     let (conn, _feed, _sub, snapshot) = positioned_subscriber(&directory, &handle.id, 1, "a").await;
@@ -8938,17 +8947,16 @@ fn a_call_whose_result_is_stored_stays_as_it_read_past_its_turn_until_its_record
         if result && let ThreadItem::ToolCall { run, .. } = &mut item {
             run.result = Some(mixdog_protocol::MaybeBlob::Inline(mixdog_protocol::SharedText::from("a.txt")));
         }
-        let unit = mixdog_app_protocol::v2::thread::TranscriptUnit { position: super::reads::record_position("a1"), items: vec![item], ordinal: Some(6) };
-        super::reads::StoredUnit { ordinal: 6, unit, bytes: 0 }
+        super::reads::StoredUnit::unmeasured(6, super::reads::record_position("a1"), vec![Arc::new(item)])
     };
     let (unread, read) = (record(false), record(true));
     let mut calls = super::window::Calls::default();
     calls.opened("c1", "t1", "a1");
     calls.opened("c2", "t1", "a2");
-    assert_eq!(calls.ended("c1", "t1", &read.unit.items[0], true).as_deref(), Some("a1"), "its record is read again");
+    assert_eq!(calls.ended("c1", "t1", &read.items[0], true).as_deref(), Some("a1"), "its record is read again");
     assert_eq!(calls.turn_ended("t1", &std::collections::HashSet::new()), ["a2"], "the record of the call with no stored result reads differently");
     let shown = calls.settled(&unread).expect("the call is held until its record is read");
-    assert_eq!(call_state(shown.unit.items, "c1"), Some((false, Some(0), None)), "as it read, not ended without its result");
+    assert_eq!(call_state(shown.items.iter().map(|item| (**item).clone()), "c1"), Some((false, Some(0), None)), "as it read, not ended without its result");
     calls.read(&read);
     assert!(calls.is_empty(), "nothing is held once the record is read with the result");
 }
@@ -8965,8 +8973,7 @@ fn detached_call_stays_open_past_turn_end_until_settled_or_released() {
             run.result = Some(mixdog_protocol::MaybeBlob::Inline(mixdog_protocol::SharedText::from("{\"answers\":{}}")));
             meta.status = Some(mixdog_protocol::ItemStatus::Completed);
         }
-        let unit = mixdog_app_protocol::v2::thread::TranscriptUnit { position: super::reads::record_position("a1"), items: vec![item], ordinal: Some(6) };
-        super::reads::StoredUnit { ordinal: 6, unit, bytes: 0 }
+        super::reads::StoredUnit::unmeasured(6, super::reads::record_position("a1"), vec![Arc::new(item)])
     };
     let (unread, read) = (record(false), record(true));
     let detached = std::collections::HashSet::from(["c1".to_owned()]);
@@ -8977,17 +8984,17 @@ fn detached_call_stays_open_past_turn_end_until_settled_or_released() {
     calls.opened("c2", "t1", "a2");
     assert_eq!(calls.turn_ended("t1", &detached), ["a2"], "only non-detached unanswered call ends with the turn");
     let open = calls.settled(&unread).expect("detached call stays held open past turn end");
-    assert_eq!(call_state(open.unit.items, "c1"), Some((false, Some(0), None)), "detached call stays open");
+    assert_eq!(call_state(open.items.iter().map(|item| (**item).clone()), "c1"), Some((false, Some(0), None)), "detached call stays open");
     assert_eq!(calls.released("c1").as_deref(), Some("a1"), "releasing unsettled detached call re-reads its record");
     assert!(calls.is_empty());
 
     // Settled before release: release does not drop or re-read prematurely before the amended record is read.
     calls.opened("c1", "t2", "a1");
     assert!(calls.turn_ended("t2", &detached).is_empty());
-    calls.settle_detached("c1", &read.unit.items[0]);
+    calls.settle_detached("c1", &read.items[0]);
     assert_eq!(calls.released("c1"), None, "settled detached call waits for the amended record read");
     let closed = calls.settled(&unread).expect("settled detached call shows final result before amend is read");
-    assert_eq!(call_state(closed.unit.items, "c1"), Some((true, Some(1), Some(mixdog_protocol::ItemStatus::Completed))));
+    assert_eq!(call_state(closed.items.iter().map(|item| (**item).clone()), "c1"), Some((true, Some(1), Some(mixdog_protocol::ItemStatus::Completed))));
     calls.read(&read);
     assert!(calls.is_empty(), "reading the amended record clears the settled detached call");
 }
@@ -9003,12 +9010,8 @@ fn a_result_shown_before_its_calls_record_is_stored_closes_that_call_alone() {
         });
         serde_json::from_value::<ThreadItem>(stored).expect("an item")
     };
-    let unit = mixdog_app_protocol::v2::thread::TranscriptUnit {
-        position: super::reads::record_position("a1"),
-        items: vec![call("c1", "agent"), call("c2", "shell")],
-        ordinal: Some(6),
-    };
-    let record = super::reads::StoredUnit { ordinal: 6, unit, bytes: 0 };
+    let record =
+        super::reads::StoredUnit::unmeasured(6, super::reads::record_position("a1"), vec![Arc::new(call("c1", "agent")), Arc::new(call("c2", "shell"))]);
     let early = json!({
         "type": "toolCall", "id": "call:c1", "name": "", "input": null,
         "run": { "callId": "c1", "completedAt": 1_000, "completedCount": 1 }, "meta": { "status": "completed" },
@@ -9023,7 +9026,7 @@ fn a_result_shown_before_its_calls_record_is_stored_closes_that_call_alone() {
     calls.opened("c2", "t1", "a1");
     let shown = calls.settled(&record).expect("the record's calls are held");
     let completed_at = |call: &str| {
-        shown.unit.items.iter().find_map(|item| match item {
+        shown.items.iter().find_map(|item| match item.as_ref() {
             ThreadItem::ToolCall { run, .. } if run.call_id.as_deref() == Some(call) => Some(run.completed_at),
             _ => None,
         })
@@ -9031,8 +9034,8 @@ fn a_result_shown_before_its_calls_record_is_stored_closes_that_call_alone() {
     assert_eq!(completed_at("c1"), Some(Some(1_000)), "the call that ended keeps its own end");
     assert_eq!(completed_at("c2"), Some(None), "its sibling has none");
     let ended = Some((true, Some(1), Some(mixdog_protocol::ItemStatus::Completed)));
-    assert_eq!(call_state(shown.unit.items.clone(), "c1"), ended, "the call that ended reads closed with its result");
-    assert_eq!(call_state(shown.unit.items, "c2"), Some((false, Some(0), None)), "its sibling still runs");
+    assert_eq!(call_state(shown.items.iter().map(|item| (**item).clone()), "c1"), ended, "the call that ended reads closed with its result");
+    assert_eq!(call_state(shown.items.iter().map(|item| (**item).clone()), "c2"), Some((false, Some(0), None)), "its sibling still runs");
 }
 
 /// A call whose result is stored more than 64 records after it, read once its turn has ended and again by a session
@@ -11388,7 +11391,7 @@ async fn log_units(handle: &SessionHandle) -> Vec<Value> {
     let read = super::reads::transcript_units(&deps.store, &deps.transcript, deps.lanes, &handle.id, super::seams::PageAt::Newest, 4096, &ctl);
     let page = read.await.expect("the log is read").expect("the store places its pages");
     assert!(page.reaches_start && page.reaches_end, "the page is the whole log");
-    page.units.into_iter().map(|unit| serde_json::to_value(unit.unit).expect("a unit is JSON")).collect()
+    page.units.into_iter().map(|unit| serde_json::to_value(unit.wire()).expect("a unit is JSON")).collect()
 }
 
 /// A publication fence: every record accepted so far is stored, and the client's lane has been sent what that made of
@@ -12646,6 +12649,116 @@ async fn cold_positioned_resume_honors_last_items_above_32_without_redundant_rea
     assert_eq!(units.as_slice(), &full_log[10..], "carried units match the newest 50 stored units");
     assert_eq!(snapshot["params"]["hasOlder"], json!(true));
     assert_eq!(snapshot["params"]["window"]["ranges"][0]["older"]["kind"], json!("continuation"));
+}
+
+/// Cold open shares one `Arc<ThreadItem>` payload between the displayed window (`view.items`) and the seeded
+/// positioned tail (`view.tail.units`) across user prompts, assistant replies, tool calls with folded results,
+/// archived rows, and compaction dividers, while preserving exact positioned wire snapshots.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cold_open_shares_retained_transcript_items_between_window_and_tail() {
+    let mut world = Fenced::recorded().await;
+    world.ran("seg reply").await;
+    world.compact_between_turns(500).await;
+    world.ran("seg reply").await;
+
+    let id = world.handle.id.clone();
+    let expected_log = log_units(&world.handle).await;
+    world.directory.release(&id).await;
+    world.directory.unload_settled(&id).await;
+    assert!(world.directory.handle(&id).is_none(), "thread unloaded before cold open");
+
+    let reopened = world.directory.open_handle(&id, &CallContext::internal("test")).await.expect("cold open");
+    let view = reopened.cell.view.load_full();
+    let tail_items: Vec<&Arc<ThreadItem>> = view.tail.units.iter().flat_map(|unit| unit.items.iter()).collect();
+    assert!(!tail_items.is_empty(), "cold open seeded positioned tail");
+    assert_eq!(tail_items.len(), view.items.len(), "window and tail hold the same retained rows");
+    for (window_item, tail_item) in view.items.iter().zip(tail_items.iter()) {
+        assert!(
+            Arc::ptr_eq(window_item, tail_item),
+            "cold open must share one Arc<ThreadItem> between displayed window and positioned tail for item {}",
+            window_item.id().as_str()
+        );
+    }
+    assert!(view.items.iter().any(|item| super::view::meta(item).ext.get("archived") == Some(&json!(true))), "archived rows must be present and shared");
+    assert!(
+        view.items.iter().any(|item| matches!(item.as_ref(), ThreadItem::ToolCall { run, .. } if run.result.is_some())),
+        "tool calls with folded results must be present and shared"
+    );
+    assert!(view.items.iter().any(|item| matches!(item.as_ref(), ThreadItem::ContextCompaction { .. })), "compaction divider must be present and shared");
+
+    let (_conn, _feed, _sub, snapshot) = positioned_subscriber(&world.directory, &id, 93, "sub-cold-shared").await;
+    let snapshot_units = snapshot["params"]["window"]["added"][0]["units"].as_array().expect("snapshot units");
+    assert_eq!(snapshot_units.as_slice(), expected_log.as_slice(), "positioned snapshot must match stored log");
+    world.directory.shutdown().await;
+}
+
+/// Live turn commits and live compaction share one `Arc<ThreadItem>` between `view.items` and `view.tail.units`
+/// whenever the displayed row and stored unit carry identical payloads (display `turnEnd` rows, compaction
+/// dividers, and archived rows re-shared after live compaction), without altering live-only fields where they differ.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_turn_commits_and_compaction_share_matching_items_between_window_and_tail() {
+    let mut world = Fenced::recorded().await;
+    world.ran("seg reply").await;
+
+    // Cold reopen turn 1 so its rows match stored units before live compaction archives them,
+    // then run a live compaction and a live turn 2 on the reopened handle.
+    let id = world.handle.id.clone();
+    world.directory.release(&id).await;
+    world.directory.unload_settled(&id).await;
+    world.handle = world.directory.open_handle(&id, &CallContext::internal("test")).await.expect("reopen");
+
+    world.compact_between_turns(500).await;
+    world.ran("seg reply").await;
+
+    let wait_tail = |handle: &SessionHandle| {
+        let inbox = handle.inbox.clone();
+        async move {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            inbox.send(super::actor::Inbox::TailReady { tx }).await.expect("tail ready ask");
+            rx.await.expect("tail ready recv").expect("tail ready ok");
+        }
+    };
+    wait_tail(&world.handle).await;
+    eventually_on!(&[&world.handle.cell.stepped], || {
+        world.handle.cell.view.load_full().items.iter().any(|item| super::view::meta(item).ext.get("archived") == Some(&json!(true))).then_some(())
+    })
+    .await;
+    wait_tail(&world.handle).await;
+
+    let view = world.handle.cell.view.load_full();
+    let tail_items: Vec<&Arc<ThreadItem>> = view.tail.units.iter().flat_map(|unit| unit.items.iter()).collect();
+    let mut shared_users = 0usize;
+    let mut shared_turn_ends = 0usize;
+    let mut shared_dividers = 0usize;
+    let mut shared_archived = 0usize;
+    for &tail_item in &tail_items {
+        if let Some(window_item) = view.items.iter().find(|item| item.id() == tail_item.id())
+            && **window_item == **tail_item
+        {
+            assert!(
+                Arc::ptr_eq(window_item, tail_item),
+                "identical live window and positioned tail item {} must share one Arc<ThreadItem>",
+                window_item.id().as_str()
+            );
+            if matches!(window_item.as_ref(), ThreadItem::UserMessage { .. }) {
+                shared_users += 1;
+            }
+            if matches!(window_item.as_ref(), ThreadItem::TurnEnd { .. }) {
+                shared_turn_ends += 1;
+            }
+            if matches!(window_item.as_ref(), ThreadItem::ContextCompaction { .. }) {
+                shared_dividers += 1;
+            }
+            if super::view::meta(window_item).ext.get("archived") == Some(&json!(true)) {
+                shared_archived += 1;
+            }
+        }
+    }
+    assert!(shared_users >= 1, "expected reopened user message shared across live compaction (got {shared_users})");
+    assert!(shared_turn_ends >= 2, "expected turnEnd display rows shared on live commits (got {shared_turn_ends})");
+    assert!(shared_dividers >= 1, "expected live compaction divider shared between window and tail (got {shared_dividers})");
+    assert!(shared_archived >= 1, "expected live-archived rows shared between window and tail (got {shared_archived})");
+    world.directory.shutdown().await;
 }
 
 /// An oversized newest stored unit whose encoded snapshot would exceed `max_snapshot_bytes` is omitted from the

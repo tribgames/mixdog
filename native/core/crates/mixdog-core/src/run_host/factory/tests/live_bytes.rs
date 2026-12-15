@@ -293,12 +293,26 @@ async fn worked(turns: usize, ring: usize) -> Measured {
     tokio::time::sleep(Duration::from_secs(1)).await;
     let (settled, settled_copies) = (live() - base, over(&copies()));
     let (in_run, in_run_copies) = lock(&sampling.sample).take().expect("the last request was sampled");
-    Measured { transcript, stored: stored_bytes(data.path()), in_run: in_run - base, worked, settled, in_run_copies: over(&in_run_copies), settled_copies }
+    let stored = stored_bytes(data.path());
+    let loaded = directory.residency_snapshot();
+    drop(subscribe);
+    drop(handle);
+    directory.release(&id).await;
+    directory.unload_settled(&id).await;
+    // The test's close recorder owns a copy of the entire context.
+    lock(&rig.closes.seen).clear();
+    let released = directory.residency_snapshot();
+    let remaining = live() - base;
+    let remaining_copies = summed(&over(&copies()));
+    eprintln!(
+        "ring {ring} bytes: live delta {settled} -> {remaining} bytes; row blocks after release {remaining_copies:?}; residency {loaded:?} -> {released:?}"
+    );
+    Measured { transcript, stored, in_run: in_run - base, worked, settled, in_run_copies: over(&in_run_copies), settled_copies }
 }
 
 /// Prints, for a session worked for six turns of twenty tool results each (about 1 MB of transcript), its live bytes per
 /// transcript byte and the blocks its rows' texts are held in: while its last request goes out, as that turn ended and a
-/// second later, with the feed ring at 4 MiB and bounded at 64 KiB.
+/// second later, then what remains after release, with the thread feed ring at 4 MiB and bounded at 64 KiB.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_bytes_of_a_worked_session() {
     // What the process builds once (compiled patterns, schema checks) is built by a first thread.

@@ -439,7 +439,7 @@ impl Transcript for RecordTranscript {
                     _ => None,
                 })
                 .collect(),
-            Form::Display => transcript_convert::display_item(record, body).zip(transcript_convert::display_bytes(record, body)).into_iter().collect(),
+            Form::Display => transcript_convert::display_shown(record, body).into_iter().collect(),
         }
     }
 

@@ -272,12 +272,34 @@ impl ResumedToolsGate {
 }
 
 pub struct SessionHandle {
+    /// Whether the images a restored history holds all have a verdict yet (open for a new session).
+    pub image_gate: Arc<super::image_gate::ImageGate>,
+    // A shared open passes this handle through a watch channel. Prove Send + Sync once, not for every waiting future.
+    state: Box<dyn std::borrow::Borrow<HandleState> + Send + Sync>,
+}
+
+impl SessionHandle {
+    pub(super) fn new(state: HandleState) -> Arc<Self> {
+        Arc::new(Self { image_gate: Default::default(), state: Box::new(state) })
+    }
+}
+
+impl std::ops::Deref for SessionHandle {
+    type Target = HandleState;
+
+    fn deref(&self) -> &HandleState {
+        std::borrow::Borrow::borrow(&*self.state)
+    }
+}
+
+#[doc(hidden)]
+pub struct HandleState {
     pub(crate) id: ThreadId,
     /// The desktop's control session: the kind its `session` record carries (`SessionRecord::control`), set by a control
     /// start's create and read back by every open. A fork's heir is created without it.
     pub(crate) control: bool,
     pub(crate) cell: Arc<ControlCell>,
-    #[allow(dead_code, reason = "Retain the handle-owned feed and its existing crate-internal replay access rather than change ownership or field layout")]
+    #[allow(dead_code, reason = "Retain the handle-owned feed and its crate-internal replay access")]
     pub(crate) feed: Arc<dyn Feed>,
     /// The thread feed as a subscriber attaches to it: what the subscribing replies (`thread/start`, `thread/resume`) hand out.
     pub(crate) subscriptions: Arc<CountedFeed>,
@@ -296,8 +318,6 @@ pub struct SessionHandle {
     /// originals (session-turns.mjs keeps the claim synchronous so a later send cannot
     /// overtake an earlier one).
     pub(crate) submits: mixdog_rt::Gate,
-    /// Whether the images a restored history holds all have a verdict yet (open for a new session).
-    pub image_gate: Arc<super::image_gate::ImageGate>,
     /// Tracks the background resumed-tools refresh launched on cold open.
     pub(crate) resumed_tools: Arc<ResumedToolsGate>,
     /// The order threads were loaded in (the order of Node's `_liveSessions` Map, which lists
@@ -479,6 +499,12 @@ impl SessionHandle {
         self.control(Ctl::CwdApplied { changed })
     }
 
+    // State Send here so each request need not prove it through every variant of Inbox.
+    fn send_to_actor(&self, message: Inbox) -> impl Future<Output = Result<(), CoreError>> + Send {
+        use futures::TryFutureExt;
+        self.inbox.send(message).map_err(|_| self.closing())
+    }
+
     /// Puts the request in the actor's inbox; the receiver answers once the actor has.
     async fn enqueue(&self, req: CoreRequest) -> Result<oneshot::Receiver<Result<Reply, CoreError>>, CoreError> {
         let (tx, rx) = oneshot::channel();
@@ -490,7 +516,7 @@ impl SessionHandle {
                 mpsc::error::TrySendError::Closed(_) => self.closing(),
             })?;
         } else {
-            self.inbox.send(msg).await.map_err(|_| self.closing())?;
+            self.send_to_actor(msg).await?;
         }
         Ok(rx)
     }
@@ -498,21 +524,21 @@ impl SessionHandle {
     /// The user conversation rows the actor has taken so far ([`Inbox::ConversationRows`]).
     pub(crate) async fn conversation_rows(&self) -> Result<u64, CoreError> {
         let (tx, rx) = oneshot::channel();
-        self.inbox.send(Inbox::ConversationRows { tx }).await.map_err(|_| self.closing())?;
+        self.send_to_actor(Inbox::ConversationRows { tx }).await?;
         rx.await.map_err(|_| self.closing())
     }
 
     /// A call on the thread scope's op store, answered by the actor.
     pub(crate) async fn op_call(&self, call: super::thread_ops::OpCall) -> Result<Reply, CoreError> {
         let (tx, rx) = oneshot::channel();
-        self.inbox.send(Inbox::Op { call, tx }).await.map_err(|_| self.closing())?;
+        self.send_to_actor(Inbox::Op { call, tx }).await?;
         rx.await.map_err(|_| self.closing())?
     }
 
     /// A header patch answered by its own record's journal barrier ([`Inbox::StoredPatch`]).
     pub(crate) async fn stored_patch(&self, req: CoreRequest, attempt: mixdog_core_ports::ports::threads::Attempt) -> Result<Reply, CoreError> {
         let (tx, rx) = oneshot::channel();
-        self.inbox.send(Inbox::StoredPatch { req, tx, attempt }).await.map_err(|_| self.closing())?;
+        self.send_to_actor(Inbox::StoredPatch { req, tx, attempt }).await?;
         rx.await.map_err(|_| self.closing())?
     }
 
@@ -682,7 +708,7 @@ impl SessionHandle {
         // read, and not at all when they were not.
         if wants_positioned {
             let (tx, rx) = oneshot::channel();
-            self.inbox.send(Inbox::TailReady { tx }).await.map_err(|_| self.closing())?;
+            self.send_to_actor(Inbox::TailReady { tx }).await?;
             rx.await.map_err(|_| self.closing())??;
         }
         let positioned = |window: Window| match window {
@@ -727,7 +753,7 @@ impl SessionHandle {
     )]
     pub async fn model_messages(&self, wanted: Option<&(dyn Fn(&serde_json::Value) -> bool + Sync)>) -> Result<Vec<serde_json::Value>, CoreError> {
         let (tx, rx) = oneshot::channel();
-        self.inbox.send(Inbox::UnsavedRows { tx }).await.map_err(|_| self.closing())?;
+        self.send_to_actor(Inbox::UnsavedRows { tx }).await?;
         let unsaved = rx.await.map_err(|_| self.closing())?;
         let context = self.history_context();
         // The count waits for a held store (a save that failed), which the whole read does not: a count that does not come at
@@ -950,7 +976,7 @@ impl SessionHandle {
     /// Durably amends stored `turndone` rows and notifies live subscribers when review state changes.
     pub(crate) async fn update_turn_end_changes(&self, patch: super::actor::TurnChangesPatch) -> Result<(), CoreError> {
         let (tx, rx) = oneshot::channel();
-        self.inbox.send(Inbox::UpdateTurnEndChanges { patch, tx }).await.map_err(|_| self.closing())?;
+        self.send_to_actor(Inbox::UpdateTurnEndChanges { patch, tx }).await?;
         rx.await.map_err(|_| self.closing())?
     }
 
@@ -1005,7 +1031,7 @@ impl SessionHandle {
 
     async fn fork_source(&self, idle: bool) -> Result<ForkSource, CoreError> {
         let (tx, rx) = oneshot::channel();
-        self.inbox.send(Inbox::ForkPlan { idle, tx }).await.map_err(|_| self.closing())?;
+        self.send_to_actor(Inbox::ForkPlan { idle, tx }).await?;
         rx.await.map_err(|_| self.closing())?
     }
 
@@ -1029,7 +1055,7 @@ impl SessionHandle {
 
     async fn commit_history(&self, req: CoreRequest, revision: HistoryRevision) -> Result<Reply, CoreError> {
         let (tx, rx) = oneshot::channel();
-        self.inbox.send(Inbox::CheckedHistory { req, revision, tx }).await.map_err(|_| self.closing())?;
+        self.send_to_actor(Inbox::CheckedHistory { req, revision, tx }).await?;
         rx.await.map_err(|_| self.closing())?
     }
 
@@ -1052,7 +1078,7 @@ impl SessionHandle {
         // The fork copies durable history: what the session holds unwritten (a turn's rows in flight, or what a failed save
         // held after the disk recovered) is written first. A write that fails leaves it unwritten, and the plan refuses.
         let (tx, rx) = oneshot::channel();
-        self.inbox.send(Inbox::WritesLanded { tx }).await.map_err(|_| self.closing())?;
+        self.send_to_actor(Inbox::WritesLanded { tx }).await?;
         rx.await.map_err(|_| self.closing())?.map_err(|_| super::actor::history_conflict())?;
         let source = self.fork_source(false).await?;
         let compact = params.compact == Some(true);
@@ -1710,7 +1736,7 @@ impl SessionHandle {
         }
         // Idle is asked first, as it always was: a running thread answers that, whatever the id names.
         let (tx, rx) = oneshot::channel();
-        self.inbox.send(Inbox::RewindRevision { tx }).await.map_err(|_| self.closing())?;
+        self.send_to_actor(Inbox::RewindRevision { tx }).await?;
         let revision = rx.await.map_err(|_| self.closing())??;
         let Some((stored, previous)) = self.stored_rewind(params.item_id.as_str(), &req.ctx.cancel).await? else {
             return Err(CoreError::ItemNotFound { thread_id: self.id.clone(), item_id: params.item_id });

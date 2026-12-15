@@ -178,7 +178,7 @@ pub(crate) struct Entry {
     pub effects: Vec<Effect>,
     /// The rows a page of the record reads once it is stored, as the log holds it: the record's unit for the positioned
     /// subscriptions. Empty for a record that shows none and for a view-only entry.
-    pub unit: Vec<mixdog_protocol::ThreadItem>,
+    pub unit: Vec<Arc<mixdog_protocol::ThreadItem>>,
     /// The entry this view-only one stands on: it is dropped with that entry when the record fails to encode.
     pub needs: Option<u64>,
     /// Released before it was durable (its barrier failed, [`Outbox::hold`]): its change is in the acked state and its
@@ -523,7 +523,7 @@ impl Outbox {
 
     /// Records an encode result; the bytes now count in the window. `stored`: the record as the log holds it when that
     /// differs from the one accepted, which the log is then handed. `unit`: [`Entry::unit`].
-    pub fn encoded(&mut self, id: u64, encoded: EncodedRecord, stored: Option<Record>, unit: Vec<mixdog_protocol::ThreadItem>) {
+    pub fn encoded(&mut self, id: u64, encoded: EncodedRecord, stored: Option<Record>, unit: Vec<Arc<mixdog_protocol::ThreadItem>>) {
         let bytes = encoded.bytes();
         let Some(entry) = self.get_mut(id) else {
             return;

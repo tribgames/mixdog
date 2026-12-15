@@ -293,7 +293,7 @@ fn fold_opened(lane: &InLane<CpuInteractive>, deps: &SessionDeps, log: OpenedLog
     state.history_rev = log.history_rev;
     state.lineage_start = log.lineage_start;
     state.has_older = log.has_older;
-    state.prompt_session = log.prompts;
+    state.prompt_session = super::prompt_history::shared(log.prompts);
     let mut next_ordinal = log.next_ordinal;
     let apply = |state: &mut SessionState, next_ordinal: &mut u64, ordinal: u64, record: Record| {
         let display = match &record {
@@ -320,20 +320,18 @@ fn fold_opened(lane: &InLane<CpuInteractive>, deps: &SessionDeps, log: OpenedLog
     for (ordinal, queue) in log.queue {
         apply(&mut state, &mut next_ordinal, ordinal, Record::Queue(queue));
     }
-    // Window rows were counted into `prompts` by the store; their fold must not re-add them.
-    let prompts = std::mem::take(&mut state.prompt_session);
     let mut tail_units: Vec<super::reads::StoredUnit> = if seed_tail { Vec::with_capacity(log.window.len() + log.dividers.len()) } else { Vec::new() };
     let mut dividers = log.dividers.into_iter().peekable();
     let mut show_dividers = |state: &mut SessionState, tail_units: &mut Vec<super::reads::StoredUnit>, before: usize| {
         while let Some(divider) = dividers.next_if(|divider| divider.before <= before) {
-            let items = super::transcript::boundary_items(&divider.cid, divider.at, &divider.model_switches);
+            let items: Vec<Arc<mixdog_protocol::ThreadItem>> =
+                super::transcript::boundary_items(&divider.cid, divider.at, &divider.model_switches).into_iter().map(Arc::new).collect();
+            for item in &items {
+                state.push_shown(divider.ordinal, Arc::clone(item));
+            }
             if seed_tail && !items.is_empty() {
                 let position = super::reads::record_position(items[0].id().as_str());
-                let unit = mixdog_app_protocol::v2::thread::TranscriptUnit { position, items: items.clone(), ordinal: Some(divider.ordinal) };
-                tail_units.push(super::reads::StoredUnit { ordinal: divider.ordinal, unit, bytes: 0 });
-            }
-            for item in items {
-                state.push_shown(divider.ordinal, item);
+                tail_units.push(super::reads::StoredUnit::unmeasured(divider.ordinal, position, items));
             }
         }
     };
@@ -343,46 +341,54 @@ fn fold_opened(lane: &InLane<CpuInteractive>, deps: &SessionDeps, log: OpenedLog
         let end = ends.get(item.iid.as_str()).copied().or_else(started);
         let shown = deps.transcript.items_as(lane, &item, end);
         let is_archived = log.archived.contains(&ordinal);
-        if seed_tail {
-            let mut unit_items = Vec::new();
-            for entry in &shown {
-                if let super::seams::Shown::Item(row) = entry {
-                    let mut row = row.clone();
+        let mut shared = Vec::with_capacity(shown.len());
+        let mut unit_items = Vec::new();
+        let mut updates: Vec<Arc<mixdog_protocol::ThreadItem>> = Vec::new();
+        for entry in shown {
+            match entry {
+                super::seams::Shown::Item(mut row) => {
                     if is_archived {
+                        // The rows the record just showed: `archived` in their `ext` is what a client shows as 1.4.5's archived row.
                         super::view::meta_mut(&mut row).ext.insert("archived".into(), serde_json::Value::Bool(true));
                     }
-                    unit_items.push(row);
+                    let row = Arc::new(row);
+                    if seed_tail {
+                        unit_items.push(Arc::clone(&row));
+                    }
+                    shared.push(super::state::SharedShown::Item(row));
+                }
+                super::seams::Shown::Update(update) => {
+                    let update = Arc::new(update);
+                    if seed_tail {
+                        updates.push(Arc::clone(&update));
+                    }
+                    shared.push(super::state::SharedShown::Update(update));
                 }
             }
-            if !unit_items.is_empty() {
-                let unit = mixdog_app_protocol::v2::thread::TranscriptUnit {
-                    position: super::reads::record_position(item.iid.as_str()),
-                    items: unit_items,
-                    ordinal: Some(ordinal),
-                };
-                tail_units.push(super::reads::StoredUnit { ordinal, unit, bytes: 0 });
-            }
-            for entry in &shown {
-                let super::seams::Shown::Update(update) = entry else { continue };
+        }
+        if seed_tail && !unit_items.is_empty() {
+            tail_units.push(super::reads::StoredUnit::unmeasured(ordinal, super::reads::record_position(item.iid.as_str()), unit_items));
+        }
+        next_ordinal = next_ordinal.max(ordinal + 1);
+        state.apply_record(&Record::Item(item), &Display::Shared(shared), Some(ordinal));
+        if seed_tail {
+            for update in &updates {
                 for stored in &mut tail_units {
-                    if let Some(row) = stored.unit.items.iter_mut().find(|row| super::seams::updates(row, update)) {
-                        *row = super::seams::merge_update(row, update);
+                    if let Some(row) = stored.items.iter_mut().find(|row| super::seams::updates(row, update)) {
+                        let reused = state.window.iter().find(|window_row| {
+                            window_row.ordinal == Some(stored.ordinal) && super::seams::updates(&window_row.item, update) && window_row.item.id() == row.id()
+                        });
+                        *row = match reused {
+                            Some(window_row) => Arc::clone(&window_row.item),
+                            None => Arc::new(super::seams::merge_update(row, update)),
+                        };
                         break;
                     }
                 }
             }
         }
-        next_ordinal = next_ordinal.max(ordinal + 1);
-        state.apply(&Change::Record { record: Arc::new(Record::Item(item)), display: Display::Items(shown) }, Some(ordinal));
-        if is_archived {
-            // The rows the record just showed: `archived` in their `ext` is what a client shows as 1.4.5's archived row.
-            for row in state.window.iter_mut().rev().take_while(|row| row.ordinal == Some(ordinal)) {
-                super::view::meta_mut(Arc::make_mut(&mut row.item)).ext.insert("archived".into(), serde_json::Value::Bool(true));
-            }
-        }
     }
     show_dividers(&mut state, &mut tail_units, usize::MAX);
-    state.prompt_session = prompts;
     state.has_older = log.has_older || state.has_older;
     for (ordinal, record) in log.tail {
         apply(&mut state, &mut next_ordinal, ordinal, record);
@@ -402,7 +408,7 @@ fn fold_opened(lane: &InLane<CpuInteractive>, deps: &SessionDeps, log: OpenedLog
             older = true;
         }
         for stored in &mut tail_units {
-            stored.bytes = super::reads::unit_bytes(&stored.unit);
+            stored.measure();
         }
         SeededTail { units: tail_units, older }
     });
@@ -628,7 +634,24 @@ type ListedKey = (ThreadId, Option<&'static [&'static str]>);
 /// A record read under way, for as long as a caller awaits it.
 type ListedRead = futures::future::WeakShared<futures::future::BoxFuture<'static, Result<Option<Header>, CoreError>>>;
 
-pub(crate) struct DirInner {
+// Check Send + Sync when the directory is built, not through the slot → handle → directory cycle in every future.
+pub(crate) struct DirInner(Box<dyn std::borrow::Borrow<DirState> + Send + Sync>);
+
+impl DirInner {
+    fn new_cyclic(build: impl FnOnce(&std::sync::Weak<Self>) -> DirState) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self(Box::new(build(me))))
+    }
+}
+
+impl std::ops::Deref for DirInner {
+    type Target = DirState;
+
+    fn deref(&self) -> &DirState {
+        std::borrow::Borrow::borrow(&*self.0)
+    }
+}
+
+pub(crate) struct DirState {
     pub(super) deps: Arc<SessionDeps>,
     shards: Box<[Mutex<HashMap<ThreadId, Slot_>>]>,
     me: std::sync::Weak<DirInner>,
@@ -637,7 +660,7 @@ pub(crate) struct DirInner {
     opens: std::sync::atomic::AtomicU64,
     /// Handles built, ever: each handle's `loaded_seq`.
     loads: std::sync::atomic::AtomicU64,
-    /// The record reads of listed headers under way ([`Self::read_listed_record`]), by session and members asked for.
+    /// The record reads of listed headers under way ([`DirInner::read_listed_record`]), by session and members asked for.
     listed_reads: Mutex<HashMap<ListedKey, ListedRead>>,
     /// Creates in flight (`getSessionCreatePromise()`): the idle probes of the background warm-ups read it.
     creating: std::sync::atomic::AtomicUsize,
@@ -673,7 +696,7 @@ pub(crate) struct DirInner {
     thread_ops: Mutex<std::sync::Weak<super::thread_ops::ThreadOps>>,
     /// The shutdown began: the session service is closed.
     closed: std::sync::atomic::AtomicBool,
-    /// The shutdown drains the slots: no thread is opened from here, whoever asks ([`Self::open_with`]).
+    /// The shutdown drains the slots: no thread is opened from here, whoever asks ([`DirInner::open_with`]).
     sealed: std::sync::atomic::AtomicBool,
     /// The close work of each unloaded runtime still running, by thread: the next open of the thread waits for it.
     teardowns: Mutex<HashMap<ThreadId, watch::Receiver<()>>>,
@@ -692,6 +715,8 @@ pub(crate) struct DirInner {
     remote_control: tokio::sync::Semaphore,
     /// The thread `remote_control` holds, written only under that gate.
     remote_thread: Mutex<Option<ThreadId>>,
+    /// Per-directory RAII residency counters (live actors, active teardowns, live control cells).
+    residency: Arc<super::residency::ResidencyCounters>,
     /// Woken whenever a thread leaves the directory (a test waits on `handle(..)` turning `None`).
     #[cfg(any(test, feature = "test-support"))]
     pub(super) left: tokio::sync::Notify,
@@ -781,7 +806,7 @@ impl DirInner {
     }
 }
 impl SessionDirectory {
-    /// The directory a thread's handle reaches back to (it holds the shared state, [`SessionHandle::directory`]).
+    /// The directory a thread's handle reaches back to (it holds the shared state, [`super::handle::HandleState::directory`]).
     pub(super) fn over(inner: Arc<DirInner>) -> Self {
         Self { inner }
     }
@@ -969,10 +994,14 @@ fn exists() -> CoreError {
     CoreError::PreconditionFailed { precondition: mixdog_core_api::error::Precondition::Revision { expected: "absent".into(), actual: "exists".into() } }
 }
 impl DirInner {
-    fn shard(&self, id: &ThreadId) -> &Mutex<HashMap<ThreadId, Slot_>> {
+    fn shard_index(id: &ThreadId) -> usize {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         id.hash(&mut hasher);
-        &self.shards[(hasher.finish() as usize) % SHARDS]
+        (hasher.finish() as usize) % SHARDS
+    }
+
+    fn shard(&self, id: &ThreadId) -> &Mutex<HashMap<ThreadId, Slot_>> {
+        &self.shards[Self::shard_index(id)]
     }
 
     fn lock_shard(&self, id: &ThreadId) -> MutexGuard<'_, HashMap<ThreadId, Slot_>> {
@@ -1131,21 +1160,24 @@ impl DirInner {
         }
         let directory = self.me.clone();
         self.vacate(&mut shard, id);
+        let teardown_guard = self.residency.track_teardown();
         struct PendingTeardown {
             directory: std::sync::Weak<DirInner>,
             thread: ThreadId,
+            teardown_guard: Option<super::residency::TeardownGuard>,
             // Dropping the sender wakes both reopen and shutdown after unregistering.
             _done: watch::Sender<()>,
         }
         impl Drop for PendingTeardown {
             fn drop(&mut self) {
+                drop(self.teardown_guard.take());
                 if let Some(directory) = self.directory.upgrade() {
                     // Reopen waits on this registration and fixed-id creation cannot pass it.
                     lock(&directory.teardowns).remove(&self.thread);
                 }
             }
         }
-        let pending = PendingTeardown { directory: self.me.clone(), thread: id.clone(), _done: done };
+        let pending = PendingTeardown { directory: self.me.clone(), thread: id.clone(), teardown_guard: Some(teardown_guard), _done: done };
         tokio::spawn(async move {
             futures::join!(
                 async {
@@ -1482,8 +1514,8 @@ impl DirInner {
         }
     }
 
-    async fn open(&self, id: &ThreadId, ctx: &CallContext) -> Result<Arc<SessionHandle>, CoreError> {
-        self.open_with(id, ctx, true).await
+    fn open(&self, id: &ThreadId, ctx: &CallContext) -> impl Future<Output = Result<Arc<SessionHandle>, CoreError>> + Send {
+        self.open_with(id, ctx, true)
     }
 
     /// `for_use`: the thread is opened for use, not for a delete or an op record.
@@ -1948,7 +1980,7 @@ impl DirInner {
             ResumedToolsMode::PendingOpen => resumed_tools.mark_pending_open(),
             ResumedToolsMode::None => {}
         }
-        let handle = Arc::new(SessionHandle {
+        let handle = SessionHandle::new(super::handle::HandleState {
             id: id.clone(),
             control,
             cell: cell.clone(),
@@ -1962,7 +1994,6 @@ impl DirInner {
             log_id: Arc::from(log_id.as_str()),
             reactions: Default::default(),
             submits: Default::default(),
-            image_gate: Default::default(),
             resumed_tools: resumed_tools.clone(),
             loaded_seq: self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
         });
@@ -1993,6 +2024,7 @@ impl DirInner {
                 #[cfg(feature = "replay-settled")]
                 settled,
             },
+            self.residency.track_actor(),
         );
         if let Some(seed) = seeded_tail {
             actor.seed_tail(seed.units, seed.older);
@@ -2116,6 +2148,7 @@ impl DirInner {
             prompt_marks: Arc::new(mixdog_rt::WriteMarks::new("the prompt history")),
             #[cfg(any(test, feature = "test-support"))]
             record_marks: Arc::new(mixdog_rt::WriteMarks::new("the thread's records")),
+            _lifetime: self.residency.track_cell(),
         })
     }
 
@@ -2718,7 +2751,7 @@ impl SessionDirectory {
     pub fn new(deps: Arc<SessionDeps>) -> Self {
         #[cfg(feature = "replay-settled")]
         super::replay_settled::start();
-        let inner = Arc::new_cyclic(|me| DirInner {
+        let inner = DirInner::new_cyclic(|me| DirState {
             deps,
             shards: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(),
             me: me.clone(),
@@ -2749,6 +2782,7 @@ impl SessionDirectory {
             queue_holds: Default::default(),
             remote_control: tokio::sync::Semaphore::new(1),
             remote_thread: Mutex::default(),
+            residency: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
             left: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
@@ -3021,8 +3055,16 @@ impl SessionDirectory {
     /// A completion handed to a live session's listeners (`notifySessionCompletion`): its card,
     /// when the card gates admit one. `false` when the session is not live here.
     pub(crate) async fn show_completion(&self, owner: &ThreadId, content: String, meta: Value) -> bool {
+        self.show_completion_card(owner, content, meta, true).await
+    }
+
+    /// [`Self::show_completion`], stating whether a matching [`Inbox::TaskNotification`] is queued
+    /// behind the card (`expect_notification`).
+    pub(crate) async fn show_completion_card(&self, owner: &ThreadId, content: String, meta: Value, expect_notification: bool) -> bool {
         let Some(handle) = self.inner.loaded(owner) else { return false };
-        handle.inbox.send(Inbox::CompletionCard { content, meta }).await.is_ok()
+        let execution = meta.get("execution_id").and_then(Value::as_str).map(mixdog_js::js_trim).unwrap_or_default();
+        let expect_notification = expect_notification && !self.completion_suppressed(owner, execution);
+        handle.inbox.send(Inbox::CompletionCard { content, meta, expect_notification }).await.is_ok()
     }
 
     /// The card `key` of a visualize open another session drew in `owner`'s panel, recorded by `owner` once as `row`:
@@ -3202,13 +3244,13 @@ impl SessionDirectory {
 
     /// The live control threads, what the config's adoption keeps synced: a control start from before its route is first
     /// resolved ([`Starting`]), and a loaded thread whose `session` record names it the control session
-    /// ([`SessionHandle::control`]) while it takes work. A thread whose actor ended, that was closed, deleted or unloaded, or
+    /// ([`super::handle::HandleState::control`]) while it takes work. A thread whose actor ended, that was closed, deleted or unloaded, or
     /// whose create failed, has no slot or a closed cell.
     pub fn control_ids(&self) -> Vec<ThreadId> {
         self.controls().into_iter().map(|(id, _)| id).collect()
     }
 
-    /// Holds the next adoption between its listing and its writes ([`DirInner::adoption_gate`]).
+    /// Holds the next adoption between its listing and its writes ([`DirState::adoption_gate`]).
     #[cfg(any(test, feature = "test-support"))]
     #[cfg_attr(
         not(test),
@@ -3261,7 +3303,7 @@ impl SessionDirectory {
         self.inner.delete_target(id).await
     }
 
-    /// How many creates have begun ([`DirInner::created`]).
+    /// How many creates have begun ([`DirState::created`]).
     pub(crate) fn created_count(&self) -> u64 {
         self.inner.created.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -3294,6 +3336,50 @@ impl SessionDirectory {
             .iter()
             .flat_map(|shard| lock(shard).iter().filter(|(_, slot)| matches!(slot, Slot_::Loaded(_))).map(|(id, _)| id.clone()).collect::<Vec<_>>())
             .collect()
+    }
+
+    /// Number of loaded threads without cloning thread identifiers.
+    pub fn loaded_count(&self) -> usize {
+        self.inner.shards.iter().map(|shard| lock(shard).values().filter(|slot| matches!(slot, Slot_::Loaded(_))).count()).sum()
+    }
+
+    /// Point-in-time residency counts and O(1) shallow published-buffer bytes across loaded sessions.
+    pub fn residency_snapshot(&self) -> super::residency::SessionResidencySnapshot {
+        self.residency_snapshot_inner(|_| {})
+    }
+
+    fn residency_snapshot_inner(&self, mut after_shard: impl FnMut(usize)) -> super::residency::SessionResidencySnapshot {
+        let mut loaded_sessions = 0u64;
+        let mut published_buffer_bytes = 0u64;
+        for (index, shard) in self.inner.shards.iter().enumerate() {
+            {
+                let guard = lock(shard);
+                for slot in guard.values() {
+                    if let Slot_::Loaded(handle) = slot {
+                        loaded_sessions = loaded_sessions.saturating_add(1);
+                        published_buffer_bytes = published_buffer_bytes.saturating_add(super::residency::published_buffer_bytes(&handle.cell));
+                    }
+                }
+            }
+            after_shard(index);
+        }
+        let (live_actors, teardown_sessions, live_cells) = self.inner.residency.counts();
+        super::residency::SessionResidencySnapshot { loaded_sessions, live_actors, teardown_sessions, live_cells, published_buffer_bytes }
+    }
+
+    #[cfg(test)]
+    pub(super) fn residency_snapshot_after_shard(&self, after_shard: impl FnMut(usize)) -> super::residency::SessionResidencySnapshot {
+        self.residency_snapshot_inner(after_shard)
+    }
+
+    #[cfg(test)]
+    pub(super) fn shard_index_for(&self, id: &ThreadId) -> usize {
+        DirInner::shard_index(id)
+    }
+
+    #[cfg(test)]
+    pub(super) fn residency_counts(&self) -> (u64, u64, u64) {
+        self.inner.residency.counts()
     }
 
     /// Every loaded thread's handle, in the order the threads were loaded (Node's `_liveSessions`

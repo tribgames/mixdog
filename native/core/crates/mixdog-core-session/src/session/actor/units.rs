@@ -100,11 +100,11 @@ async fn read_record(deps: &SessionDeps, id: &ThreadId, iid: &str) -> Result<Opt
     let position = reads::record_position(iid);
     // The record, with the few before it: the one shown before it is where a follower of the tail places it.
     let read = reads::transcript_units(&deps.store, &deps.transcript, deps.lanes, id, PageAt::Before(position.clone()), 4, &ctl);
-    let Some(page) = read.await? else { return Ok(None) };
-    let Some(at) = page.units.iter().position(|unit| unit.unit.position == position) else { return Ok(None) };
-    let after = at.checked_sub(1).map(|before| page.units[before].unit.position.clone());
+    let Some(mut page) = read.await? else { return Ok(None) };
+    let Some(at) = page.units.iter().position(|unit| unit.position.as_ref() == position.as_str()) else { return Ok(None) };
+    let after = at.checked_sub(1).map(|before| page.units[before].position.to_string());
     let older = after.is_some() || !page.reaches_start;
-    Ok(Some(Reading { rev: page.rev, unit: page.units[at].clone(), after, older }))
+    Ok(Some(Reading { rev: page.rev, unit: page.units.swap_remove(at), after, older }))
 }
 
 /// The records of each span (the position of its first record, the ordinal of its last), oldest first.
@@ -122,7 +122,7 @@ async fn read_held(deps: &SessionDeps, id: &ThreadId, spans: Vec<(Arc<str>, u64)
             let fresh: Vec<StoredUnit> =
                 page.units.into_iter().filter(|unit| through.is_none_or(|through| unit.ordinal > through) && unit.ordinal <= last).collect();
             let Some(newest) = fresh.last() else { break };
-            (at, through) = (newest.unit.position.clone(), Some(newest.ordinal));
+            (at, through) = (newest.position.to_string(), Some(newest.ordinal));
             units.extend(fresh);
             if page.reaches_end || through.is_some_and(|through| through >= last) {
                 break;
@@ -132,10 +132,8 @@ async fn read_held(deps: &SessionDeps, id: &ThreadId, spans: Vec<(Arc<str>, u64)
     Ok((rev, units))
 }
 
-fn sized(ordinal: u64, position: String, items: Vec<ThreadItem>) -> StoredUnit {
-    let unit = mixdog_app_protocol::v2::thread::TranscriptUnit { position, items, ordinal: Some(ordinal) };
-    let bytes = reads::unit_bytes(&unit);
-    StoredUnit { ordinal, unit, bytes }
+fn sized(ordinal: u64, position: String, items: Vec<Arc<ThreadItem>>) -> StoredUnit {
+    StoredUnit::new(ordinal, position, items)
 }
 
 impl SessionActor {
@@ -165,7 +163,7 @@ impl SessionActor {
     /// A record is stored at `ordinal`. An occurrence it adds to the transcript (`unit`: the rows its commit projected,
     /// or a compaction's divider) is sent as its unit to the positioned subscriptions whose grants hold it; the stored
     /// occurrences that read differently for it are read again.
-    pub(super) fn stored(&mut self, change: &Change, unit: &[ThreadItem], ordinal: u64) {
+    pub(super) fn stored(&mut self, change: &Change, unit: Vec<Arc<ThreadItem>>, ordinal: u64) {
         let Change::Record { record, display } = change else { return };
         match &**record {
             Record::Item(row) => {
@@ -180,8 +178,8 @@ impl SessionActor {
                             }
                         }
                     }
-                    for item in unit {
-                        if let ThreadItem::ToolCall { run, .. } = item
+                    for item in &unit {
+                        if let ThreadItem::ToolCall { run, .. } = item.as_ref()
                             && let Some(call_id) = run.call_id.as_deref().filter(|id| !id.is_empty())
                         {
                             self.record_committed_tool_call(call_id, ordinal, row.iid.as_str());
@@ -197,11 +195,9 @@ impl SessionActor {
                         }
                     }
                     // A call's result is stored by a later record and shown on the card of the record that made the call.
-                    if let Display::Items(shown) = display {
-                        for shown in shown {
-                            if let Shown::Update(update) = shown {
-                                self.call_ended(turn, update, true);
-                            }
+                    for shown in display.iter_shown() {
+                        if let ShownRef::Update(update) = shown {
+                            self.call_ended(turn, update, true);
                         }
                     }
                 }
@@ -212,7 +208,7 @@ impl SessionActor {
                     self.unit_job(if by_compaction {
                         UnitJob::Record(row.iid.as_str().to_owned())
                     } else {
-                        UnitJob::Unit(Box::new(sized(ordinal, reads::record_position(row.iid.as_str()), unit.to_vec())))
+                        UnitJob::Unit(Box::new(sized(ordinal, reads::record_position(row.iid.as_str()), unit)))
                     });
                 }
             }
@@ -226,32 +222,24 @@ impl SessionActor {
             }
             Record::Amend(amend) => {
                 let mut re_read = Vec::new();
-                if let Display::Items(shown) = display {
-                    for shown in shown {
-                        let Shown::Update(ThreadItem::ToolCall { run, .. }) = shown else { continue };
-                        let Some(call_id) = run.call_id.as_deref() else { continue };
-                        if !self.calls.is_empty() {
-                            Arc::make_mut(&mut self.calls).amended(call_id);
-                        }
-                        let assistant_iid = self.committed_tool_calls.get(call_id).map(|(_, iid)| iid.clone()).or_else(|| {
-                            self.acked
-                                .shown_for(match shown {
-                                    Shown::Item(item) | Shown::Update(item) => item,
-                                })
-                                .and_then(|item| match &*item {
-                                    ThreadItem::ToolCall { meta, .. } => meta
-                                        .ext
-                                        .get("historyPosition")
-                                        .and_then(Value::as_str)
-                                        .and_then(|pos| pos.rsplit_once(':').map(|(iid, _)| iid.to_owned())),
-                                    _ => None,
-                                })
-                        });
-                        if let Some(iid) = assistant_iid
-                            && !re_read.contains(&iid)
-                        {
-                            re_read.push(iid);
-                        }
+                for shown in display.iter_shown() {
+                    let ShownRef::Update(ThreadItem::ToolCall { run, .. }) = shown else { continue };
+                    let Some(call_id) = run.call_id.as_deref() else { continue };
+                    if !self.calls.is_empty() {
+                        Arc::make_mut(&mut self.calls).amended(call_id);
+                    }
+                    let assistant_iid = self.committed_tool_calls.get(call_id).map(|(_, iid)| iid.clone()).or_else(|| {
+                        self.acked.shown_for(shown.item()).and_then(|item| match &*item {
+                            ThreadItem::ToolCall { meta, .. } => {
+                                meta.ext.get("historyPosition").and_then(Value::as_str).and_then(|pos| pos.rsplit_once(':').map(|(iid, _)| iid.to_owned()))
+                            }
+                            _ => None,
+                        })
+                    });
+                    if let Some(iid) = assistant_iid
+                        && !re_read.contains(&iid)
+                    {
+                        re_read.push(iid);
                     }
                 }
                 if re_read.is_empty() {
@@ -268,7 +256,7 @@ impl SessionActor {
                 if compacted.silent != Some(true) {
                     let divider = super::super::transcript::divider_item(compacted.cid.as_str(), compacted.at);
                     let position = reads::record_position(divider.id().as_str());
-                    self.unit_job(UnitJob::Unit(Box::new(sized(ordinal, position, vec![divider]))));
+                    self.unit_job(UnitJob::Unit(Box::new(sized(ordinal, position, vec![Arc::new(divider)]))));
                     // Nothing released after the compaction's record goes out before its divider.
                     self.closing_pending += 1;
                     self.unit_job(UnitJob::Closing);
@@ -367,7 +355,7 @@ impl SessionActor {
                 UnitJob::Closing => self.closing_pending = self.closing_pending.saturating_sub(1),
                 UnitJob::Unit(unit) => {
                     // The record before it is the newest the tail holds: known here, with no read.
-                    let before = self.tail.iter().rev().find(|held| held.ordinal < unit.ordinal).map(|held| held.unit.position.clone());
+                    let before = self.tail.iter().rev().find(|held| held.ordinal < unit.ordinal).map(|held| held.position.to_string());
                     let older = before.is_some() || self.tail_older;
                     self.deliver_unit(self.acked.history_rev, *unit, before, older);
                 }
@@ -477,24 +465,81 @@ impl SessionActor {
             return false;
         }
         let mut changed = false;
-        for item in &mut unit.unit.items {
-            if let ThreadItem::ToolCall { id, run, meta, .. } = item
-                && let Some(identity) = run.call_id.as_deref().and_then(|cid| self.provisional_tool_identities.get(cid))
-            {
-                if *id != identity.item_id
-                    || (identity.started_at.is_some() && run.started_at != identity.started_at)
-                    || (identity.at.is_some() && meta.at != identity.at)
-                    || (identity.input_ready_at.is_some() && meta.ext.get("inputReadyAt").and_then(serde_json::Value::as_i64) != identity.input_ready_at)
-                {
-                    identity.stamp(id, &mut run.started_at, meta);
-                    changed = true;
+        for item in &mut unit.items {
+            let needs_stamp = match item.as_ref() {
+                ThreadItem::ToolCall { id, run, meta, .. } => {
+                    run.call_id.as_deref().and_then(|cid| self.provisional_tool_identities.get(cid)).filter(|identity| {
+                        *id != identity.item_id
+                            || (identity.started_at.is_some() && run.started_at != identity.started_at)
+                            || (identity.at.is_some() && meta.at != identity.at)
+                            || (identity.input_ready_at.is_some()
+                                && meta.ext.get("inputReadyAt").and_then(serde_json::Value::as_i64) != identity.input_ready_at)
+                    })
                 }
+                _ => None,
+            };
+            if let Some(identity) = needs_stamp
+                && let ThreadItem::ToolCall { id, run, meta, .. } = Arc::make_mut(item)
+            {
+                identity.stamp(id, &mut run.started_at, meta);
+                changed = true;
             }
         }
         if changed {
-            unit.bytes = reads::unit_bytes(&unit.unit);
+            unit.measure();
         }
         changed
+    }
+
+    /// Reuses matching `Arc<ThreadItem>` payloads already retained in `self.acked.window` for one `StoredUnit`.
+    fn share_unit_with_window(&self, unit: &mut StoredUnit) {
+        for item in &mut unit.items {
+            if let Some(shown) = self.acked.window.iter().rev().find(|row| row.ordinal == Some(unit.ordinal) && row.item.id() == item.id())
+                && !Arc::ptr_eq(item, &shown.item)
+                && **item == *shown.item
+            {
+                *item = Arc::clone(&shown.item);
+            }
+        }
+    }
+
+    /// Reuses matching `Arc<ThreadItem>` payloads already retained in `self.acked.window` across a freshly read tail.
+    fn share_units_with_window(&self, units: &mut [StoredUnit]) {
+        if self.acked.window.is_empty() || units.is_empty() {
+            return;
+        }
+        let by_ordinal_id: std::collections::HashMap<(u64, &str), &Arc<ThreadItem>> =
+            self.acked.window.iter().filter_map(|row| row.ordinal.map(|ordinal| ((ordinal, row.item.id().as_str()), &row.item))).collect();
+        for unit in units {
+            for item in &mut unit.items {
+                if let Some(&shown) = by_ordinal_id.get(&(unit.ordinal, item.id().as_str()))
+                    && !Arc::ptr_eq(item, shown)
+                    && **item == **shown
+                {
+                    *item = Arc::clone(shown);
+                }
+            }
+        }
+    }
+
+    /// Re-shares window rows just marked `archived` with identical archived units already held in `self.tail`.
+    pub(super) fn share_archived_with_tail(&mut self, ordinals: &[u64]) {
+        if self.tail.is_empty() || ordinals.is_empty() {
+            return;
+        }
+        for row in &mut self.acked.window {
+            let Some(ordinal) = row.ordinal else { continue };
+            if !ordinals.contains(&ordinal) {
+                continue;
+            }
+            if let Some(unit) = self.tail.iter().find(|unit| unit.ordinal == ordinal)
+                && let Some(shared) = unit.items.iter().find(|item| item.id() == row.item.id())
+                && !Arc::ptr_eq(&row.item, shared)
+                && *row.item == **shared
+            {
+                row.item = Arc::clone(shared);
+            }
+        }
     }
 
     /// `unit` with the calls of the running turns as the session holds them ([`window::Calls`]): the unit itself when
@@ -515,6 +560,7 @@ impl SessionActor {
         if !self.calls.is_empty() {
             Arc::make_mut(&mut self.calls).read(&unit);
         }
+        self.share_unit_with_window(&mut unit);
         let unit = Arc::new(unit);
         match self.tail.iter().position(|held| held.ordinal >= unit.ordinal) {
             Some(at) if self.tail[at].ordinal == unit.ordinal => self.tail[at] = unit.clone(),
@@ -537,10 +583,10 @@ impl SessionActor {
         let unit = self.settled_unit(&unit);
         let (thread, feed) = (self.id.clone(), self.feed_id.clone());
         let after = after.or_else(|| older.then(String::new));
-        self.feed.deliver(lineage, unit.ordinal, &unit.unit.position, after.as_deref(), Some(view), &mut |held, at| {
+        self.feed.deliver(lineage, unit.ordinal, &unit.position, after.as_deref(), Some(view), &mut |held, at| {
             let change = match held {
-                Held::Tail => TranscriptChange::Insert { after: after.clone().filter(|after| !after.is_empty()), unit: unit.unit.clone() },
-                Held::Range => TranscriptChange::Replace { unit: unit.unit.clone() },
+                Held::Tail => TranscriptChange::Insert { after: after.clone().filter(|after| !after.is_empty()), unit: unit.to_transcript_unit() },
+                Held::Range => TranscriptChange::Replace { unit: unit.to_transcript_unit() },
             };
             super::super::frames::unit_frame(&thread, lineage, change, &feed, at)
         });
@@ -552,6 +598,7 @@ impl SessionActor {
             for unit in &mut read.units {
                 self.apply_provisional_tool_identities(unit);
             }
+            self.share_units_with_window(&mut read.units);
             self.tail_next = self.tail_next.max(read.units.last().map_or(0, |last| last.ordinal + 1));
             self.tail_older = !read.reaches_start;
             self.tail = read.units.into_iter().map(Arc::new).collect();

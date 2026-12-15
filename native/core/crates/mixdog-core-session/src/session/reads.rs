@@ -283,14 +283,78 @@ pub(super) fn record_position(iid: &str) -> String {
     format!("{HISTORY_CURSOR_PREFIX}0:{iid}")
 }
 
+struct SharedItems<'a>(&'a [Arc<ThreadItem>]);
+
+impl serde::Serialize for SharedItems<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(Arc::as_ref))
+    }
+}
+
+/// Borrowed wire view of [`mixdog_app_protocol::v2::thread::TranscriptUnit`]: serializes byte-for-byte identically
+/// without cloning retained [`ThreadItem`] payloads.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WireTranscriptUnit<'a> {
+    position: &'a str,
+    items: SharedItems<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ordinal: Option<u64>,
+}
+
 /// One stored record as the positioned projection holds it: its rows as a page shows them (the archived mark and the
 /// dividers that follow it among them), with the results of its calls that later records store.
 #[derive(Clone, Debug)]
 pub(crate) struct StoredUnit {
     pub ordinal: u64,
-    pub unit: mixdog_app_protocol::v2::thread::TranscriptUnit,
+    pub position: Arc<str>,
+    pub items: Vec<Arc<ThreadItem>>,
     /// The unit's encoded length.
     pub bytes: usize,
+}
+
+impl StoredUnit {
+    pub(crate) fn new(ordinal: u64, position: impl Into<Arc<str>>, items: Vec<Arc<ThreadItem>>) -> Self {
+        let mut unit = Self::unmeasured(ordinal, position, items);
+        unit.measure();
+        unit
+    }
+
+    pub(crate) fn from_items(ordinal: u64, position: impl Into<Arc<str>>, items: Vec<ThreadItem>) -> Self {
+        Self::new(ordinal, position, items.into_iter().map(Arc::new).collect())
+    }
+
+    pub(crate) fn unmeasured(ordinal: u64, position: impl Into<Arc<str>>, items: Vec<Arc<ThreadItem>>) -> Self {
+        Self { ordinal, position: position.into(), items, bytes: 0 }
+    }
+
+    pub(crate) fn wire(&self) -> WireTranscriptUnit<'_> {
+        WireTranscriptUnit { position: &self.position, items: SharedItems(&self.items), ordinal: Some(self.ordinal) }
+    }
+
+    pub(crate) fn to_transcript_unit(&self) -> mixdog_app_protocol::v2::thread::TranscriptUnit {
+        mixdog_app_protocol::v2::thread::TranscriptUnit {
+            position: self.position.to_string(),
+            items: self.items.iter().map(|item| (**item).clone()).collect(),
+            ordinal: Some(self.ordinal),
+        }
+    }
+
+    pub(crate) fn into_transcript_unit(self) -> mixdog_app_protocol::v2::thread::TranscriptUnit {
+        mixdog_app_protocol::v2::thread::TranscriptUnit {
+            position: self.position.to_string(),
+            items: self.items.into_iter().map(Arc::unwrap_or_clone).collect(),
+            ordinal: Some(self.ordinal),
+        }
+    }
+
+    pub(crate) fn encoded_bytes(&self) -> usize {
+        json_bytes(&self.wire())
+    }
+
+    pub(crate) fn measure(&mut self) {
+        self.bytes = self.encoded_bytes();
+    }
 }
 
 /// The records of one stored page as units, oldest first.
@@ -321,6 +385,7 @@ pub(crate) fn json_bytes<T: serde::Serialize>(value: &T) -> usize {
 }
 
 /// Exact UTF-8 JSON byte length of `unit` without allocating a serialized buffer.
+#[cfg(test)]
 pub(crate) fn unit_bytes(unit: &mixdog_app_protocol::v2::thread::TranscriptUnit) -> usize {
     json_bytes(unit)
 }
@@ -328,9 +393,8 @@ pub(crate) fn unit_bytes(unit: &mixdog_app_protocol::v2::thread::TranscriptUnit)
 /// The unit of one compaction boundary.
 fn boundary_unit(boundary: &super::seams::PageBoundary) -> StoredUnit {
     let items = super::transcript::boundary_items(&boundary.cid, boundary.at, &boundary.model_switches);
-    let unit = mixdog_app_protocol::v2::thread::TranscriptUnit { position: record_position(items[0].id().as_str()), items, ordinal: Some(boundary.ordinal) };
-    let bytes = unit_bytes(&unit);
-    StoredUnit { ordinal: boundary.ordinal, unit, bytes }
+    let position = record_position(items[0].id().as_str());
+    StoredUnit::from_items(boundary.ordinal, position, items)
 }
 
 /// The one projector from a stored page to units: the one producer of what a positioned subscription holds of the
@@ -388,15 +452,14 @@ pub(super) async fn transcript_units(
         let mut units = Vec::with_capacity(read.units.len() + read.boundaries.len());
         // Records and boundaries are one order by ordinal: a boundary stands where its compaction's record does.
         let mut boundaries = read.boundaries.iter().peekable();
+        let mut row_slots: Vec<Option<ThreadItem>> = read.rows.into_iter().map(|(item, _)| Some(item)).collect();
         for ((ordinal, rows), iid) in read.units.iter().zip(&read.iids) {
             job.check()?;
             while let Some(boundary) = boundaries.next_if(|boundary| boundary.ordinal < *ordinal) {
                 units.push(boundary_unit(boundary));
             }
-            let items: Vec<ThreadItem> = read.rows[rows.clone()].iter().map(|(item, _)| item.clone()).collect();
-            let unit = mixdog_app_protocol::v2::thread::TranscriptUnit { position: record_position(iid), items, ordinal: Some(*ordinal) };
-            let bytes = unit_bytes(&unit);
-            units.push(StoredUnit { ordinal: *ordinal, unit, bytes });
+            let items: Vec<Arc<ThreadItem>> = rows.clone().filter_map(|idx| row_slots[idx].take().map(Arc::new)).collect();
+            units.push(StoredUnit::new(*ordinal, record_position(iid), items));
         }
         units.extend(boundaries.map(boundary_unit));
         Ok::<_, CoreError>(Units { rev: read.rev, units, reaches_start: read.reaches_start, reaches_end: read.reaches_end })
@@ -1987,22 +2050,21 @@ mod occurrence_tests {
         units
             .iter()
             .map(|held| {
-                assert_eq!(held.unit.ordinal, Some(held.ordinal), "a unit states the ordinal it is held under");
+                assert_eq!(held.to_transcript_unit().ordinal, Some(held.ordinal), "a unit states the ordinal it is held under");
                 let items: Vec<Value> = held
-                    .unit
                     .items
                     .iter()
                     .map(|item| {
-                        let whole = serde_json::to_value(item).expect("an item");
+                        let whole = serde_json::to_value(item.as_ref()).expect("an item");
                         let mut stated = json!({"type":whole["type"],"id":whole["id"]});
                         for (key, value) in [("text", &whole["text"]), ("status", &whole["status"]), ("elapsedMs", &whole["elapsedMs"])] {
-                            if !value.is_null() && !matches!(item, ThreadItem::ContextCompaction { .. }) {
+                            if !value.is_null() && !matches!(item.as_ref(), ThreadItem::ContextCompaction { .. }) {
                                 stated[key] = value.clone();
                             }
                         }
                         for key in ["turnId", "at", "detail"] {
                             let value = &whole["meta"][key];
-                            let own = match item {
+                            let own = match item.as_ref() {
                                 ThreadItem::ContextCompaction { .. } => key != "turnId",
                                 _ => key == "turnId",
                             };
@@ -2013,7 +2075,7 @@ mod occurrence_tests {
                         stated
                     })
                     .collect();
-                json!({"ordinal":held.ordinal,"position":held.unit.position,"items":items})
+                json!({"ordinal":held.ordinal,"position":held.position.as_ref(),"items":items})
             })
             .collect()
     }
@@ -2129,8 +2191,8 @@ mod occurrence_tests {
         let results = |units: &[StoredUnit]| -> Vec<(String, Option<bool>)> {
             units
                 .iter()
-                .flat_map(|held| held.unit.items.iter())
-                .filter_map(|item| match item {
+                .flat_map(|held| held.items.iter())
+                .filter_map(|item| match item.as_ref() {
                     ThreadItem::ToolCall { run, .. } => {
                         let call = run.call_id.clone().unwrap_or_default();
                         let stored = format!("the {call} result");
@@ -2237,5 +2299,23 @@ mod occurrence_tests {
                 "contextCompaction"
             ]
         );
+    }
+
+    #[test]
+    fn wire_unit_serializes_identically_to_protocol_transcript_unit() {
+        let msg = ThreadItem::AgentMessage {
+            id: ItemId::from("m1"),
+            text: mixdog_protocol::MaybeBlob::Inline("hello world".to_owned()),
+            imported_tool_runs: Vec::new(),
+            meta: mixdog_protocol::ItemMeta::default(),
+        };
+        let stored = StoredUnit::from_items(7, record_position("m1"), vec![msg]);
+        let owned = stored.to_transcript_unit();
+        let wire_bytes = serde_json::to_vec(&stored.wire()).expect("wire unit serializes");
+        let owned_bytes = serde_json::to_vec(&owned).expect("protocol unit serializes");
+        assert_eq!(wire_bytes, owned_bytes, "WireTranscriptUnit must match TranscriptUnit byte-for-byte");
+        assert_eq!(stored.bytes, owned_bytes.len(), "measured bytes match exact JSON byte length");
+        assert_eq!(stored.bytes, unit_bytes(&owned));
+        assert_eq!(stored.into_transcript_unit(), owned, "owned conversion preserves exact TranscriptUnit");
     }
 }

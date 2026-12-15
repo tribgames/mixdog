@@ -9,7 +9,6 @@ use bytes::Bytes;
 use mixdog_app_protocol::v2::thread::SnapshotWindow;
 use mixdog_app_protocol::v2::thread::StorageState;
 use mixdog_app_protocol::v2::thread::ThreadState;
-use mixdog_app_protocol::v2::thread::TranscriptUnit;
 use mixdog_app_protocol::v2::thread::WindowAdded;
 use mixdog_app_protocol::v2::thread::WindowEdge;
 use mixdog_app_protocol::v2::thread::WindowRange;
@@ -78,6 +77,36 @@ pub(crate) struct SnapshotParams<'a> {
     pub window: Option<SnapshotWindow>,
 }
 
+/// Borrowed wire view of [`WindowAdded`] over retained [`StoredUnit`]s (zero `ThreadItem` clones on snapshot encode).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PositionedWindowAdded<'a> {
+    range: &'static str,
+    units: Vec<super::reads::WireTranscriptUnit<'a>>,
+}
+
+/// Borrowed wire view of [`SnapshotWindow`] matching its exact JSON shape.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PositionedSnapshotWindow<'a> {
+    window_version: u64,
+    lineage: u64,
+    ranges: Vec<WindowRange>,
+    added: Vec<PositionedWindowAdded<'a>>,
+    follow_tail: bool,
+}
+
+/// Borrowed wire view of positioned `thread/snapshot` params matching [`SnapshotParams`] byte-for-byte.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PositionedSnapshotParams<'a> {
+    thread: &'a ThreadSummary,
+    state: &'a ThreadState,
+    items: Vec<&'a ThreadItem>,
+    has_older: bool,
+    window: PositionedSnapshotWindow<'a>,
+}
+
 pub(crate) use mixdog_core_api::feed::TAIL_RANGE;
 
 impl SessionView {
@@ -134,7 +163,7 @@ impl SessionView {
             let comma = usize::from(from < units.len());
             let next_bytes = bytes.saturating_add(unit.bytes).saturating_add(comma);
             let edge_extra = if bounded && (self.tail.older || from > 1) {
-                super::reads::json_bytes(&WindowEdge::Continuation { position: unit.unit.position.clone() }).saturating_sub(end_edge_len)
+                super::reads::json_bytes(&WindowEdge::Continuation { position: unit.position.to_string() }).saturating_sub(end_edge_len)
             } else {
                 0
             };
@@ -142,12 +171,12 @@ impl SessionView {
             let fits = if from == units.len() {
                 fits_frame
             } else {
-                fits_frame && next_bytes <= self.tail.budget / 2 && shown + unit.unit.items.len() <= usize::from(rows)
+                fits_frame && next_bytes <= self.tail.budget / 2 && shown + unit.items.len() <= usize::from(rows)
             };
             if !fits {
                 break;
             }
-            shown += unit.unit.items.len();
+            shown += unit.items.len();
             bytes = next_bytes;
             from -= 1;
         }
@@ -158,19 +187,19 @@ impl SessionView {
     /// carries, as units, and beside them only the output still in progress, whatever the window asks for. Every
     /// settled row is an occurrence of the log and reaches the subscription as its unit: a record shown and not yet
     /// stored is in neither, and its unit follows once it is stored.
-    fn positioned(&self, rows: u16, at: u64) -> (Vec<&ThreadItem>, bool, SnapshotWindow) {
+    fn positioned(&self, rows: u16, at: u64) -> (Vec<&ThreadItem>, bool, PositionedSnapshotWindow<'_>) {
         let (carried, has_older) = self.carried(rows);
         let older = match carried.first() {
-            Some(first) if has_older => WindowEdge::Continuation { position: first.unit.position.clone() },
+            Some(first) if has_older => WindowEdge::Continuation { position: first.position.to_string() },
             _ => WindowEdge::End,
         };
         let held = !carried.is_empty();
-        let units: Vec<TranscriptUnit> = carried.iter().map(|unit| unit.unit.clone()).collect();
-        let window = SnapshotWindow {
+        let units: Vec<super::reads::WireTranscriptUnit<'_>> = carried.iter().map(|unit| unit.wire()).collect();
+        let window = PositionedSnapshotWindow {
             window_version: at,
             lineage: self.lineage,
             ranges: held.then(|| WindowRange { id: TAIL_RANGE.into(), older, newer: WindowEdge::End }).into_iter().collect(),
-            added: held.then(|| WindowAdded { range: TAIL_RANGE.into(), units }).into_iter().collect(),
+            added: held.then(|| PositionedWindowAdded { range: TAIL_RANGE, units }).into_iter().collect(),
             follow_tail: true,
         };
         (self.in_progress_items(), has_older, window)
@@ -218,23 +247,25 @@ impl SessionView {
         }
     }
     fn encode_frame(&self, at: FeedPosition, window: &Window) -> Bytes {
-        let params = match window {
+        let note = match window {
             Window::Positioned(rows) => {
                 let (items, has_older, window) = self.positioned(*rows, at.seq);
-                SnapshotParams { thread: &self.summary, state: &self.state, has_older, items, window: Some(window) }
+                let params = PositionedSnapshotParams { thread: &self.summary, state: &self.state, items, has_older, window };
+                Note::new("thread/snapshot", &params)
             }
             window => {
                 let items = self.select(window);
-                SnapshotParams {
+                let params = SnapshotParams {
                     thread: &self.summary,
                     state: &self.state,
                     has_older: snapshot_has_older(self.has_older, window, items.len(), self.items.len()),
                     items,
                     window: None,
-                }
+                };
+                Note::new("thread/snapshot", &params)
             }
         };
-        frame(&Note::new("thread/snapshot", &params), &self.feed, &at.epoch, at.seq)
+        frame(&note, &self.feed, &at.epoch, at.seq)
     }
 }
 
@@ -258,7 +289,7 @@ impl FeedView for SessionView {
             .first()
             .zip(carried.last())
             .map(|(first, last)| {
-                let (from, to): (Arc<str>, Arc<str>) = (Arc::from(first.unit.position.as_str()), Arc::from(last.unit.position.as_str()));
+                let (from, to): (Arc<str>, Arc<str>) = (first.position.clone(), last.position.clone());
                 GrantRange {
                     id: Arc::from(TAIL_RANGE),
                     first: first.ordinal,
@@ -342,6 +373,8 @@ pub(crate) fn meta_mut(item: &mut ThreadItem) -> &mut ItemMeta {
 
 #[cfg(test)]
 mod has_older_tests {
+    use mixdog_app_protocol::v2::thread::TranscriptUnit;
+
     use super::*;
 
     fn stored_unit(ordinal: u64, iid: &str, text: &str, bytes_override: Option<usize>) -> Arc<StoredUnit> {
@@ -351,10 +384,15 @@ mod has_older_tests {
             imported_tool_runs: Vec::new(),
             meta: ItemMeta::default(),
         };
-        let unit = TranscriptUnit { position: super::super::reads::record_position(iid), items: vec![item], ordinal: Some(ordinal) };
+        let unit = TranscriptUnit { position: super::super::reads::record_position(iid), items: vec![item.clone()], ordinal: Some(ordinal) };
         let exact = serde_json::to_vec(&unit).expect("unit serializes").len();
         assert_eq!(super::super::reads::unit_bytes(&unit), exact, "allocation-free counter matches JSON byte length");
-        Arc::new(StoredUnit { ordinal, unit, bytes: bytes_override.unwrap_or(exact) })
+        let mut stored = StoredUnit::from_items(ordinal, unit.position, vec![item]);
+        assert_eq!(stored.bytes, exact, "shared wire unit counter matches protocol TranscriptUnit JSON byte length");
+        if let Some(bytes) = bytes_override {
+            stored.bytes = bytes;
+        }
+        Arc::new(stored)
     }
 
     fn view_with_tail(units: Vec<Arc<StoredUnit>>, older: bool, budget: usize) -> SessionView {
@@ -459,5 +497,28 @@ mod has_older_tests {
         assert_eq!(carried.first().unwrap().ordinal, 10);
         assert_eq!(carried.last().unwrap().ordinal, 59);
         assert!(has_older);
+    }
+
+    #[test]
+    fn positioned_snapshot_wire_matches_protocol_types_byte_for_byte() {
+        let units = vec![stored_unit(1, "u1", "first", None), stored_unit(2, "u2", "second", None)];
+        let view = view_with_tail(units.clone(), true, 64 << 10);
+        let at = FeedPosition { epoch: mixdog_core_api::ids::FeedEpoch::from("0193b2f2-7c1e-7d5a-9d0e-5f3c2a1b4c6d".to_owned()), seq: 42 };
+        let borrowed = view.encode_frame(at.clone(), &Window::Positioned(50));
+        let protocol_window = SnapshotWindow {
+            window_version: at.seq,
+            lineage: view.lineage,
+            ranges: vec![WindowRange {
+                id: TAIL_RANGE.into(),
+                older: WindowEdge::Continuation { position: units[0].position.to_string() },
+                newer: WindowEdge::End,
+            }],
+            added: vec![WindowAdded { range: TAIL_RANGE.into(), units: units.iter().map(|u| u.to_transcript_unit()).collect() }],
+            follow_tail: true,
+        };
+        let protocol_params =
+            SnapshotParams { thread: &view.summary, state: &view.state, items: view.in_progress_items(), has_older: true, window: Some(protocol_window) };
+        let owned = frame(&Note::new("thread/snapshot", &protocol_params), &view.feed, &at.epoch, at.seq);
+        assert_eq!(borrowed, owned, "zero-copy positioned snapshot must serialize byte-for-byte identically to protocol types");
     }
 }

@@ -56,7 +56,8 @@ impl SessionActor {
         let (prompts, jobs, cwd, lanes) = (self.deps.prompts.clone(), self.jobs_tx.clone(), self.cwd(), self.deps.lanes);
         let (marks, thread) = (self.deps.sensitive.clone(), self.id.clone());
         drop(mixdog_rt::spawn("prompt-history-append", TaskClass::Work, async move {
-            let kept = batch.clone();
+            let kept = Arc::new(batch);
+            let batch = kept.clone();
             let submitted = lanes
                 .durability
                 .submit_wait(&CancellationToken::new(), move |lane| {
@@ -66,16 +67,17 @@ impl SessionActor {
                         let done = prompts.append(lane, &cwd, &marks.redact_text(&thread, text));
                         list = Some(done.list);
                         if !done.written {
-                            return (list, batch[at..].to_vec());
+                            return (list, at);
                         }
                     }
-                    (list, Vec::new())
+                    (list, batch.len())
                 })
                 .await;
-            let (list, unwritten) = match submitted {
-                Ok(job) => job.await.unwrap_or((None, kept)),
-                Err(_) => (None, kept),
+            let (list, written) = match submitted {
+                Ok(job) => job.await.unwrap_or((None, 0)),
+                Err(_) => (None, 0),
             };
+            let unwritten = if written == kept.len() { Vec::new() } else { Arc::unwrap_or_clone(kept).into_iter().skip(written).collect() };
             let _ = jobs.send(JobDone::PromptFlushed { list, unwritten });
         }));
     }
@@ -83,20 +85,20 @@ impl SessionActor {
     /// A mark: the cwd's persisted prompt history keeps the marked values as the marker, entries written before included.
     /// The lists the thread holds go the same way, so the history a client is sent after the mark carries the marker only.
     /// A prompt list with this thread's marks applied.
-    pub(super) fn redacted_prompts(&self, list: &[String]) -> Vec<String> {
-        list.iter().map(|text| self.deps.sensitive.redact_text(&self.id, text)).collect()
+    pub(super) fn redacted_prompts(&self, list: &[impl AsRef<str>]) -> Vec<String> {
+        list.iter().map(|text| self.deps.sensitive.redact_text(&self.id, text.as_ref())).collect()
     }
 
     /// The session's prompt list (newest first) with the marks applied; oldest first into `recompute`, so two entries the
     /// marker made equal keep the newer one.
-    pub(super) fn redacted_session_prompts(&self, list: &[String]) -> Vec<String> {
-        prompt_history::recompute(&self.redacted_prompts(list).into_iter().rev().collect::<Vec<_>>())
+    pub(super) fn redacted_session_prompts(&self, list: &[impl AsRef<str>]) -> prompt_history::Prompts {
+        prompt_history::shared(prompt_history::recompute(&self.redacted_prompts(list).into_iter().rev().collect::<Vec<_>>()))
     }
 
     pub(super) fn redact_prompts(&mut self) {
         let (prompts, cwd, marks, thread) = (self.deps.prompts.clone(), self.cwd(), self.deps.sensitive.clone(), self.id.clone());
         let session = self.redacted_session_prompts(&self.acked.prompt_session);
-        let persisted = self.redacted_prompts(&self.acked.prompt_persisted);
+        let persisted = prompt_history::shared(self.redacted_prompts(&self.acked.prompt_persisted));
         if session != self.acked.prompt_session {
             self.accept_view(Change::PromptSession { session, publish: true }, Vec::new());
         }

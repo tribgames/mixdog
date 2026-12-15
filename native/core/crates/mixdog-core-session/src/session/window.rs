@@ -157,12 +157,12 @@ impl Calls {
     pub fn read(&mut self, unit: &StoredUnit) {
         let before = self.by_id.len();
         let closed = |call: &str| {
-            unit.unit.items.iter().find_map(|item| match item {
+            unit.items.iter().find_map(|item| match item.as_ref() {
                 ThreadItem::ToolCall { run, .. } if run.call_id.as_deref() == Some(call) => Some(run.result.is_some()),
                 _ => None,
             })
         };
-        self.by_id.retain(|call, held| !held.stored || !closed(call).unwrap_or_else(|| unit.unit.position == reads::record_position(&held.record)));
+        self.by_id.retain(|call, held| !held.stored || !closed(call).unwrap_or_else(|| unit.position.as_ref() == reads::record_position(&held.record)));
         if self.by_id.len() != before {
             self.invalidate();
         }
@@ -260,20 +260,20 @@ impl Calls {
 
     fn build_settled(&self, unit: &StoredUnit) -> StoredUnit {
         let mut settled = unit.clone();
-        for item in &mut settled.unit.items {
+        for item in &mut settled.items {
             let Some(call) = self.held(item) else { continue };
             match &call.ended {
-                Some(update) => closed_with(item, update),
-                None => super::live_end::open_call(item),
+                Some(update) => closed_with(Arc::make_mut(item), update),
+                None => super::live_end::open_call(Arc::make_mut(item)),
             }
         }
-        settled.bytes = reads::unit_bytes(&settled.unit);
+        settled.measure();
         settled
     }
 
     /// Whether `unit` shows a call held here.
     fn holds_any(&self, unit: &StoredUnit) -> bool {
-        !self.by_id.is_empty() && unit.unit.items.iter().any(|item| self.held(item).is_some())
+        !self.by_id.is_empty() && unit.items.iter().any(|item| self.held(item).is_some())
     }
 
     /// `unit` with each of its calls held here as it stands; `None` when it shows none of them.
@@ -342,7 +342,7 @@ pub(crate) fn wire_ranges(ranges: &[GrantRange]) -> Vec<WindowRange> {
 /// Whole units dropped from the far end (`front`: the oldest) until at most `rows` rows are left, never the last unit.
 fn trim(units: &mut Vec<StoredUnit>, rows: usize, front: bool) -> bool {
     let mut trimmed = false;
-    while units.len() > 1 && units.iter().map(|unit| unit.unit.items.len()).sum::<usize>() > rows.max(1) {
+    while units.len() > 1 && units.iter().map(|unit| unit.items.len()).sum::<usize>() > rows.max(1) {
         if front {
             units.remove(0);
         } else {
@@ -356,7 +356,7 @@ fn trim(units: &mut Vec<StoredUnit>, rows: usize, front: bool) -> bool {
 /// The range `units` make: `None` when there are none.
 fn range_of(id: &str, units: &[StoredUnit], reaches_start: bool, reaches_end: bool) -> Option<GrantRange> {
     let (first, last) = units.first().zip(units.last())?;
-    let (from, to): (Arc<str>, Arc<str>) = (Arc::from(first.unit.position.as_str()), Arc::from(last.unit.position.as_str()));
+    let (from, to): (Arc<str>, Arc<str>) = (first.position.clone(), last.position.clone());
     Some(GrantRange {
         id: Arc::from(id),
         first: first.ordinal,
@@ -396,8 +396,8 @@ async fn range(
     let older = page(deps, id, PageAt::Before(anchor.clone()), before, lineage, ctl).await?;
     let mut units = older.units;
     // The named record is the page's last, when it shows rows.
-    let Some(named) = units.last().filter(|unit| unit.unit.position == anchor) else { return Err(unknown()) };
-    let (ordinal, rows) = (named.ordinal, named.unit.items.len());
+    let Some(named) = units.last().filter(|unit| unit.position.as_ref() == anchor.as_str()) else { return Err(unknown()) };
+    let (ordinal, rows) = (named.ordinal, named.items.len());
     // The anchor's own rows are held whatever the count: a record travels whole.
     let trimmed = trim(&mut units, before.saturating_add(rows), true);
     let reaches_start = older.reaches_start && !trimmed;
@@ -421,7 +421,36 @@ fn units_json_bytes(units: &[StoredUnit]) -> usize {
     units.iter().map(|unit| unit.bytes).sum::<usize>() + units.len().saturating_sub(1)
 }
 
-fn preview_changed_params(id: &ThreadId, params: &ThreadWindowSetParams, held: &Grant, demand: &Demand, include_units: bool) -> ThreadWindowChangedParams {
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviewWindowAdded<'a> {
+    range: &'a str,
+    units: Vec<reads::WireTranscriptUnit<'a>>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviewWindowChangedParams<'a> {
+    thread_id: &'a ThreadId,
+    subscription_id: &'a mixdog_protocol::SubscriptionId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<&'a str>,
+    window_version: u64,
+    lineage: u64,
+    at_feed_position: mixdog_app_protocol::v2::feed::FeedPosition,
+    ranges: Vec<WindowRange>,
+    removed: Vec<String>,
+    added: Vec<PreviewWindowAdded<'a>>,
+    follow_tail: bool,
+}
+
+fn preview_changed_params<'a>(
+    id: &'a ThreadId,
+    params: &'a ThreadWindowSetParams,
+    held: &Grant,
+    demand: &'a Demand,
+    include_units: bool,
+) -> PreviewWindowChangedParams<'a> {
     let ranges: Vec<GrantRange> = demand.ranges.iter().map(|wanted| wanted.range.clone()).collect();
     let removed = held.ranges.iter().filter(|old| !ranges.iter().any(|range| range.id == old.id)).map(|old| old.id.to_string()).collect();
     let added = demand
@@ -429,16 +458,13 @@ fn preview_changed_params(id: &ThreadId, params: &ThreadWindowSetParams, held: &
         .iter()
         .filter_map(|wanted| {
             let units = wanted.units.as_ref()?;
-            Some(WindowAdded {
-                range: wanted.range.id.to_string(),
-                units: if include_units { units.iter().map(|unit| unit.unit.clone()).collect() } else { Vec::new() },
-            })
+            Some(PreviewWindowAdded { range: &wanted.range.id, units: if include_units { units.iter().map(StoredUnit::wire).collect() } else { Vec::new() } })
         })
         .collect();
-    ThreadWindowChangedParams {
-        thread_id: id.clone(),
-        subscription_id: params.subscription_id.clone(),
-        request_id: Some(params.request_id.clone()),
+    PreviewWindowChangedParams {
+        thread_id: id,
+        subscription_id: &params.subscription_id,
+        request_id: Some(params.request_id.as_str()),
         window_version: u64::MAX,
         lineage: held.lineage,
         at_feed_position: mixdog_app_protocol::v2::feed::FeedPosition { epoch: FeedEpoch::from(WORST_CASE_EPOCH), seq: u64::MAX },
@@ -611,7 +637,9 @@ pub(crate) fn changed(
     let added = demand
         .ranges
         .into_iter()
-        .filter_map(|wanted| Some(WindowAdded { range: wanted.range.id.to_string(), units: wanted.units?.into_iter().map(|unit| unit.unit).collect() }))
+        .filter_map(|wanted| {
+            Some(WindowAdded { range: wanted.range.id.to_string(), units: wanted.units?.into_iter().map(StoredUnit::into_transcript_unit).collect() })
+        })
         .collect();
     ThreadWindowChangedParams {
         thread_id: id.clone(),
@@ -1248,7 +1276,6 @@ impl SessionHandle {
 
 #[cfg(test)]
 mod tests {
-    use mixdog_app_protocol::v2::thread::TranscriptUnit;
     use mixdog_protocol::{ItemId, ItemMeta, ThreadItem, ToolRun};
     use serde_json::json;
 
@@ -1263,9 +1290,7 @@ mod tests {
             run: Box::new(ToolRun { call_id: Some(call_id.into()), started_at: Some(1_000), ..ToolRun::default() }),
             meta: ItemMeta { at: Some(1_000), ..ItemMeta::default() },
         };
-        let unit = TranscriptUnit { position: format!("h1:0:r{ordinal}"), items: vec![item], ordinal: Some(ordinal) };
-        let bytes = reads::unit_bytes(&unit);
-        StoredUnit { ordinal, unit, bytes }
+        StoredUnit::from_items(ordinal, format!("h1:0:r{ordinal}"), vec![item])
     }
 
     fn test_params(request_id: String) -> ThreadWindowSetParams {
@@ -1281,10 +1306,10 @@ mod tests {
     #[test]
     fn window_fit_refits_after_long_provisional_id_substitution_within_frame_budget() {
         let mut older = tool_unit(1, "r1", "c1");
-        if let ThreadItem::ToolCall { input, .. } = &mut older.unit.items[0] {
+        if let ThreadItem::ToolCall { input, .. } = Arc::make_mut(&mut older.items[0]) {
             *input = json!({ "file_path": "o".repeat(1_024) });
         }
-        older.bytes = reads::unit_bytes(&older.unit);
+        older.measure();
         let anchor = tool_unit(2, "r2", "c2");
         let range = range_of("q:req:0", &[older.clone(), anchor.clone()], true, true).expect("range");
         let params = test_params("req".into());
@@ -1300,10 +1325,10 @@ mod tests {
         // Substituting a long opaque `call:*` id grows the anchor past the remaining slack.
         let long_id = format!("call:{}", "x".repeat(512));
         let anchor_unit = &mut demand.ranges[0].units.as_mut().unwrap()[1];
-        if let ThreadItem::ToolCall { id, .. } = &mut anchor_unit.unit.items[0] {
+        if let ThreadItem::ToolCall { id, .. } = Arc::make_mut(&mut anchor_unit.items[0]) {
             *id = ItemId::from(long_id.as_str());
         }
-        anchor_unit.bytes = reads::unit_bytes(&anchor_unit.unit);
+        anchor_unit.measure();
         assert!(
             preview_frame_len(&params.thread_id, &params, &held, &feed_id, &demand, true) > budget,
             "substituted long opaque id must exceed pre-refit budget"
@@ -1335,9 +1360,7 @@ mod tests {
                 run: Box::new(ToolRun { call_id: Some(format!("c_{ordinal}")), started_at: Some(1_000), ..ToolRun::default() }),
                 meta: ItemMeta { at: Some(1_000), ..ItemMeta::default() },
             };
-            let unit = TranscriptUnit { position: format!("h1:0:r{ordinal}"), items: vec![item], ordinal: Some(ordinal) };
-            let bytes = reads::unit_bytes(&unit);
-            StoredUnit { ordinal, unit, bytes }
+            StoredUnit::from_items(ordinal, format!("h1:0:r{ordinal}"), vec![item])
         };
 
         // Case 1: 7 KiB request_id (appearing in requestId, ranges[0].id, and added[0].range = ~21 KiB envelope!)
@@ -1394,9 +1417,7 @@ mod tests {
                 run: Box::new(ToolRun { call_id: Some(format!("c_{ordinal}")), started_at: Some(1_000), ..ToolRun::default() }),
                 meta: ItemMeta { at: Some(1_000), ..ItemMeta::default() },
             };
-            let unit = TranscriptUnit { position: format!("h1:0:r{ordinal}"), items: vec![item], ordinal: Some(ordinal) };
-            let bytes = reads::unit_bytes(&unit);
-            StoredUnit { ordinal, unit, bytes }
+            StoredUnit::from_items(ordinal, format!("h1:0:r{ordinal}"), vec![item])
         };
 
         let r1_optional_45k = make_sized(1, 45 * 1024);
@@ -1459,11 +1480,11 @@ mod tests {
 
         let s1 = calls.settled_arc(&held_unit);
         assert!(!Arc::ptr_eq(&s1, &held_unit));
-        assert_eq!(s1.bytes, reads::unit_bytes(&s1.unit));
+        assert_eq!(s1.bytes, s1.encoded_bytes());
         let s2 = calls.settled_arc(&held_unit);
         assert!(Arc::ptr_eq(&s1, &s2), "same unit + same generation must reuse cached Arc");
 
-        let mut update = held_unit.unit.items[0].clone();
+        let mut update = (*held_unit.items[0]).clone();
         if let ThreadItem::ToolCall { run, .. } = &mut update {
             run.result = Some(mixdog_protocol::MaybeBlob::Inline(mixdog_protocol::SharedText::from("done")));
         }
@@ -1472,13 +1493,25 @@ mod tests {
 
         let s3 = calls.settled_arc(&held_unit);
         assert!(!Arc::ptr_eq(&s2, &s3), "generation change must invalidate cached settled unit");
-        assert_eq!(s3.bytes, reads::unit_bytes(&s3.unit));
+        assert_eq!(s3.bytes, s3.encoded_bytes());
         let s4 = calls.settled_arc(&held_unit);
         assert!(Arc::ptr_eq(&s3, &s4), "new generation must cache again");
 
         let replacement = Arc::new((*held_unit).clone());
         let s5 = calls.settled_arc(&replacement);
         assert!(!Arc::ptr_eq(&s4, &s5), "distinct source Arc at same ordinal must recompute");
+
+        // A sibling unaffected item inside the same StoredUnit keeps its shared Arc<ThreadItem> on settle.
+        let sibling_msg = Arc::new(ThreadItem::AgentMessage {
+            id: ItemId::from("m10"),
+            text: mixdog_protocol::MaybeBlob::Inline("shared prose".into()),
+            imported_tool_runs: Vec::new(),
+            meta: ItemMeta::default(),
+        });
+        let multi = Arc::new(StoredUnit::new(12, "h1:0:r12", vec![Arc::clone(&sibling_msg), Arc::clone(&held_unit.items[0])]));
+        let settled_multi = calls.settled_arc(&multi);
+        assert!(Arc::ptr_eq(&settled_multi.items[0], &sibling_msg), "untouched sibling item keeps shared Arc on settle");
+        assert!(!Arc::ptr_eq(&settled_multi.items[1], &held_unit.items[0]), "held call item is copy-on-write overlaid");
 
         calls.turn_ended("turn-1", &HashSet::new());
         assert!(Arc::ptr_eq(&calls.settled_arc(&held_unit), &held_unit), "ended turn releases call overlay");

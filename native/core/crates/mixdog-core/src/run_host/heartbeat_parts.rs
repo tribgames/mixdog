@@ -45,7 +45,7 @@ impl DirectorySessionReader {
 fn transcript_item(item: &ThreadItem) -> TranscriptItem {
     let id = Some(item.id().as_str().to_owned());
     match item {
-        ThreadItem::UserMessage { display_text, .. } => TranscriptItem { id, kind: "user".into(), text: display_text.clone() },
+        ThreadItem::UserMessage { display_text, .. } => TranscriptItem { id, kind: "user".into(), text: display_text.as_str().to_owned() },
         ThreadItem::AgentMessage { text: mixdog_protocol::MaybeBlob::Inline(text), .. } => TranscriptItem { id, kind: "assistant".into(), text: text.clone() },
         _ => TranscriptItem { id, kind: "other".into(), text: String::new() },
     }

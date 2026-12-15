@@ -41,17 +41,93 @@ use super::seams::Shown;
 use super::seams::merge_update;
 use super::seams::updates;
 
+/// One display item already wrapped for shared retention across states and positioned units.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SharedShown {
+    Item(Arc<ThreadItem>),
+    Update(Arc<ThreadItem>),
+}
+
+/// Borrowed view over either an owned [`Shown`] or a [`SharedShown`] entry in [`Display`].
+#[derive(Clone, Copy)]
+pub(crate) enum ShownRef<'a> {
+    Item(&'a ThreadItem, Option<&'a Arc<ThreadItem>>),
+    Update(&'a ThreadItem),
+}
+
+impl<'a> ShownRef<'a> {
+    pub(crate) fn item(self) -> &'a ThreadItem {
+        match self {
+            Self::Item(item, _) | Self::Update(item) => item,
+        }
+    }
+
+    pub(crate) fn into_item(self) -> Option<&'a ThreadItem> {
+        match self {
+            Self::Item(item, _) => Some(item),
+            Self::Update(_) => None,
+        }
+    }
+
+    pub(crate) fn to_arc(self) -> Arc<ThreadItem> {
+        match self {
+            Self::Item(_, Some(shared)) => Arc::clone(shared),
+            Self::Item(item, None) | Self::Update(item) => Arc::new(item.clone()),
+        }
+    }
+}
+
 /// What a record shows besides itself.
 #[derive(Clone, Debug)]
 pub(crate) enum Display {
     None,
     /// The display items of an `item`/`amend` record.
     Items(Vec<Shown>),
+    /// Shared display items of an `item`/`amend` record, avoiding per-state `ThreadItem` clones.
+    Shared(Vec<SharedShown>),
     /// A durable row that shows nothing live: a completion its card already stands for
     /// (Node's `suppressDisplay`); a reopen shows it where its turn took it in.
     Suppressed,
     /// The `queued` row of a `queue{enqueue}` record.
     Queued(Value),
+}
+
+impl Display {
+    pub(crate) fn has_items(&self) -> bool {
+        matches!(self, Self::Items(_) | Self::Shared(_))
+    }
+
+    pub(crate) fn iter_shown(&self) -> DisplayShownIter<'_> {
+        match self {
+            Self::Items(shown) => DisplayShownIter::Owned(shown.iter()),
+            Self::Shared(shown) => DisplayShownIter::Shared(shown.iter()),
+            Self::None | Self::Suppressed | Self::Queued(_) => DisplayShownIter::Empty,
+        }
+    }
+}
+
+pub(crate) enum DisplayShownIter<'a> {
+    Owned(std::slice::Iter<'a, Shown>),
+    Shared(std::slice::Iter<'a, SharedShown>),
+    Empty,
+}
+
+impl<'a> Iterator for DisplayShownIter<'a> {
+    type Item = ShownRef<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Owned(iter) => iter.next().map(|entry| match entry {
+                Shown::Item(item) => ShownRef::Item(item, None),
+                Shown::Update(item) => ShownRef::Update(item),
+            }),
+            Self::Shared(iter) => iter.next().map(|entry| match entry {
+                SharedShown::Item(item) => ShownRef::Item(item.as_ref(), Some(item)),
+                SharedShown::Update(item) => ShownRef::Update(item.as_ref()),
+            }),
+            Self::Empty => None,
+        }
+    }
 }
 
 /// One state change: a durable record, or a view-only change published in order with them.
@@ -79,11 +155,11 @@ pub(crate) enum Change {
     /// only drops the restored prompt from it (`replaceItems(.., {preserveSpill})`), and the
     /// next merge sees the remaining rows.
     PromptSession {
-        session: Vec<String>,
+        session: prompt_history::Prompts,
         publish: bool,
     },
     /// The persisted prompt history of the thread's cwd (oldest → newest).
-    PromptPersisted(Vec<String>),
+    PromptPersisted(prompt_history::Prompts),
     /// A prompt handed back to the composer leaves the published list.
     PromptWithout(String),
     /// No change: its effects run once every earlier record is durable.
@@ -176,10 +252,10 @@ pub(crate) struct SessionState {
     pub sections: ThreadState,
     pub view_items: usize,
     /// Prompt history (`prompt_history`): session part, persisted part, published list.
-    pub prompt_session: Vec<String>,
-    pub prompt_persisted: Vec<String>,
+    pub prompt_session: prompt_history::Prompts,
+    pub prompt_persisted: prompt_history::Prompts,
     /// Replaced whole when it changes, so a reader holds the list it took without a copy.
-    pub prompt_history: Arc<Vec<String>>,
+    pub prompt_history: prompt_history::Prompts,
     /// A thread created here, before its first status pass (a status signal tells no listener before it).
     pub status_pending: bool,
 }
@@ -355,6 +431,26 @@ mod tests {
         let plain_json = serde_json::to_value(&plain).unwrap();
         assert!(plain_json.get("answers").is_none());
         assert!(plain_json.get("reply").is_none());
+    }
+
+    #[test]
+    fn prompt_history_shares_identical_text_in_either_arrival_order() {
+        let mut state = SessionState::new(10);
+        let persisted = prompt_history::shared(vec!["one".into(), "two  words".into()]);
+        state.apply(&Change::PromptPersisted(persisted), None);
+        let previous = state.thread_state(StorageState::Ok);
+        let session = prompt_history::shared(vec!["two words".into(), "one".into()]);
+        state.apply(&Change::PromptSession { session, publish: true }, None);
+        assert!(Arc::ptr_eq(&state.prompt_session[1], &state.prompt_persisted[0]));
+        assert_eq!(&*state.prompt_persisted[1], "two  words");
+        let refreshed = prompt_history::shared(vec!["two words".into(), "one".into()]);
+        state.apply(&Change::PromptPersisted(refreshed), None);
+        assert!(Arc::ptr_eq(&state.prompt_session[0], &state.prompt_persisted[0]));
+        assert!(Arc::ptr_eq(&state.prompt_session[1], &state.prompt_persisted[1]));
+        assert_eq!(serde_json::to_value(previous).unwrap()["promptHistoryList"], json!(["two  words", "one"]));
+        let current = state.thread_state(StorageState::Ok);
+        assert_eq!(serde_json::to_value(&current).unwrap()["promptHistoryList"], json!(["two words", "one"]));
+        assert!(Arc::ptr_eq(current.prompt_history_list.as_ref().unwrap(), &state.prompt_history));
     }
 
     /// Node's session state carries no title: the fallback and the model's titles stay in the header, and only
@@ -534,8 +630,8 @@ impl SessionState {
 
     /// A shown row of no record of its own (a restored compaction divider and its boundaries),
     /// at the end of the window; it lives and goes with `ordinal` (the `compacted` frame's).
-    pub fn push_shown(&mut self, ordinal: u64, item: ThreadItem) {
-        self.window.push_back(WindowItem { ordinal: Some(ordinal), item: Arc::new(item), messages: 0 });
+    pub fn push_shown(&mut self, ordinal: u64, item: impl Into<Arc<ThreadItem>>) {
+        self.window.push_back(WindowItem { ordinal: Some(ordinal), item: item.into(), messages: 0 });
         self.trim_window();
     }
 
@@ -559,7 +655,15 @@ impl SessionState {
     /// The one fold. `ordinal` is the record's ordinal once acked (`None` in projected state).
     pub fn apply(&mut self, change: &Change, ordinal: Option<u64>) {
         match change {
-            Change::Record { record, display } => self.apply_record(record, display, ordinal),
+            Change::Record { record, display } => {
+                self.apply_record(record, display, ordinal);
+                if let Record::Item(item) = &**record
+                    && let Some(prompt) = item.prompt_text()
+                {
+                    prompt_history::push_session(Arc::make_mut(&mut self.prompt_session), prompt);
+                    self.remerge_prompts(true);
+                }
+            }
             Change::Section(section) => self.apply_section(section.clone()),
             Change::ItemStarted { turn, item } => {
                 self.live.retain(|live| live.item.id() != item.id());
@@ -577,13 +681,11 @@ impl SessionState {
             Change::LiveEnded(item) => self.live.retain(|live| live.item.id() != item),
             Change::PromptSession { session, publish } => {
                 self.prompt_session = session.clone();
-                if *publish {
-                    self.remerge_prompts();
-                }
+                self.remerge_prompts(*publish);
             }
             Change::PromptPersisted(persisted) => {
                 self.prompt_persisted = persisted.clone();
-                self.remerge_prompts();
+                self.remerge_prompts(true);
             }
             Change::PromptWithout(text) => {
                 self.prompt_history = Arc::new(prompt_history::without(&self.prompt_history, text));
@@ -626,11 +728,24 @@ impl SessionState {
         self.window.iter().find(|row| updates(&row.item, update)).map(|row| row.item.clone())
     }
 
-    fn remerge_prompts(&mut self) {
-        self.prompt_history = Arc::new(prompt_history::merge(&self.prompt_session, &self.prompt_persisted));
+    fn remerge_prompts(&mut self, publish: bool) {
+        prompt_history::share_text(&mut self.prompt_session, &self.prompt_persisted);
+        if publish {
+            self.prompt_history = Arc::new(prompt_history::merge(&self.prompt_session, &self.prompt_persisted));
+        }
     }
 
-    fn apply_record(&mut self, record: &Record, display: &Display, ordinal: Option<u64>) {
+    pub(super) fn share_prompts(&mut self, other: &Self) {
+        if !Arc::ptr_eq(&self.prompt_session, &other.prompt_session) && self.prompt_session == other.prompt_session {
+            self.prompt_session = other.prompt_session.clone();
+        }
+        if !Arc::ptr_eq(&self.prompt_history, &other.prompt_history) && self.prompt_history == other.prompt_history {
+            self.prompt_history = other.prompt_history.clone();
+        }
+    }
+
+    /// The store has already folded a restored window's prompts; only a new change updates them.
+    pub(super) fn apply_record(&mut self, record: &Record, display: &Display, ordinal: Option<u64>) {
         if let Some(qid) = completion_receipt_of(record) {
             mixdog_store::completion_receipts::record(Arc::make_mut(&mut self.header), &qid);
             self.queue.retain(|q| q.qid != qid);
@@ -649,11 +764,8 @@ impl SessionState {
             Record::Meta(meta) => self.apply_meta(meta),
             Record::Item(item) => self.apply_item(item, display, ordinal),
             Record::Amend(_) => {
-                if let Display::Items(shown) = display {
-                    for shown in shown {
-                        let (Shown::Item(new) | Shown::Update(new)) = shown;
-                        self.merge(new);
-                    }
+                for shown in display.iter_shown() {
+                    self.merge(shown.item());
                 }
             }
             Record::Rewind(rewind) => {
@@ -792,24 +904,21 @@ impl SessionState {
                 _ => {}
             }
         }
-        if let Some(prompt) = item.prompt_text() {
-            prompt_history::push_session(&mut self.prompt_session, prompt);
-            self.remerge_prompts();
-        }
         let mut messages = u32::from(item.model);
+        let has_shown_item = display.iter_shown().any(|shown| matches!(shown, ShownRef::Item(..)));
         if item.role.as_ref().is_some_and(|role| role.as_str() == "user")
-            && (!item.visible || !matches!(display, Display::Items(shown) if shown.iter().any(|shown| matches!(shown, Shown::Item(_)))))
+            && (!item.visible || !has_shown_item)
             && let Some(ordinal) = ordinal
         {
             self.hidden_prompt = Some((item.iid.as_str().to_owned(), ordinal));
         }
-        let Display::Items(shown) = display else {
+        if !display.has_items() {
             if let Some(last) = self.window.back_mut() {
                 last.messages += messages;
             }
             return;
-        };
-        if !shown.iter().any(|shown| matches!(shown, Shown::Item(_))) || !item.visible {
+        }
+        if !has_shown_item || !item.visible {
             if let Some(last) = self.window.back_mut() {
                 last.messages += messages;
             }
@@ -817,19 +926,20 @@ impl SessionState {
         }
         // The live-only rows of the record's items (its texts settled before their tool calls) become the record's rows:
         // all of them, in the record's order (each call after the text before it), where the first was shown.
-        let own = |row: &WindowItem| row.ordinal.is_none() && shown.iter().any(|shown| matches!(shown, Shown::Item(new) if new.id() == row.item.id()));
+        let own =
+            |row: &WindowItem| row.ordinal.is_none() && display.iter_shown().any(|shown| matches!(shown, ShownRef::Item(new, _) if new.id() == row.item.id()));
         let mut at = if item.visible { self.window.iter().position(own) } else { None };
         if at.is_some() {
             self.window.retain(|row| !own(row));
         }
-        for shown in shown {
+        for shown in display.iter_shown() {
             match shown {
-                Shown::Item(new) => {
+                ShownRef::Item(new, _) => {
                     self.live.retain(|live| live.item.id() != new.id());
                     if !item.visible {
                         continue;
                     }
-                    let row = WindowItem { ordinal, item: Arc::new(new.clone()), messages: std::mem::take(&mut messages) };
+                    let row = WindowItem { ordinal, item: shown.to_arc(), messages: std::mem::take(&mut messages) };
                     if let Some(at) = at.as_mut() {
                         self.window.insert(*at, row);
                         *at += 1;
@@ -838,7 +948,7 @@ impl SessionState {
                     self.window.push_back(row);
                     self.trim_window();
                 }
-                Shown::Update(update) => self.merge(update),
+                ShownRef::Update(update) => self.merge(update),
             }
         }
     }
@@ -915,12 +1025,16 @@ impl SessionState {
     /// The boundary row follows its anchor's rows (and the anchor's earlier boundaries) while the anchor is in view; it lives and
     /// goes with the anchor's ordinal.
     fn apply_model_switch(&mut self, switch: &ModelSwitchRecord, display: &Display) {
-        let Display::Items(shown) = display else { return };
+        if !display.has_items() {
+            return;
+        }
         let anchor = Some(switch.anchor.ordinal);
         let Some(last) = self.window.iter().rposition(|row| row.ordinal == anchor) else { return };
-        for (at, shown) in shown.iter().enumerate() {
-            let Shown::Item(new) = shown else { continue };
-            self.window.insert(last + 1 + at, WindowItem { ordinal: anchor, item: Arc::new(new.clone()), messages: 0 });
+        for (at, shown) in display.iter_shown().enumerate() {
+            if !matches!(shown, ShownRef::Item(..)) {
+                continue;
+            }
+            self.window.insert(last + 1 + at, WindowItem { ordinal: anchor, item: shown.to_arc(), messages: 0 });
         }
         self.trim_window();
     }
@@ -928,10 +1042,12 @@ impl SessionState {
     /// A live compaction shows its divider at the end of the window; it lives and goes with the `compacted` record's ordinal, as a
     /// restored one does.
     fn apply_compacted(&mut self, display: &Display, ordinal: Option<u64>) {
-        let Display::Items(shown) = display else { return };
-        for shown in shown {
-            if let Shown::Item(new) = shown {
-                self.window.push_back(WindowItem { ordinal, item: Arc::new(new.clone()), messages: 0 });
+        if !display.has_items() {
+            return;
+        }
+        for shown in display.iter_shown() {
+            if matches!(shown, ShownRef::Item(..)) {
+                self.window.push_back(WindowItem { ordinal, item: shown.to_arc(), messages: 0 });
             }
         }
         self.trim_window();
@@ -1120,7 +1236,7 @@ impl SessionState {
         state.agents.get_or_insert_with(Default::default);
         state.approvals.get_or_insert_with(Default::default);
         state.queued = Some(self.queued_rows());
-        state.prompt_history_list = Some(self.prompt_history.to_vec());
+        state.prompt_history_list = Some(self.prompt_history.clone());
         if storage != StorageState::Ok {
             state.runtime.get_or_insert_with(ThreadRuntime::default).storage = Some(storage);
         }

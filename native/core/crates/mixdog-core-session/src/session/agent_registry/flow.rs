@@ -198,7 +198,7 @@ impl SessionCompletions {
             let _hold = hold;
             let thread = ThreadId::from(target.as_str());
             if card {
-                directory.show_completion(&thread, content, meta.clone()).await;
+                directory.show_completion_card(&thread, content, meta.clone(), queue.is_some()).await;
             }
             if let Some(visible) = queue {
                 let field = |key: &str| clean(meta.get(key));

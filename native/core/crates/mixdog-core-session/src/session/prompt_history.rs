@@ -18,6 +18,7 @@
 //!
 //! The per-cwd files are `mixdog_core_files::prompt_history`'s, which the terminal interface reads too.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use mixdog_app_protocol::v2::thread::PromptHistoryChange;
@@ -178,16 +179,41 @@ impl AppendQueue {
     }
 }
 
+pub(super) type Prompts = Arc<Vec<Arc<str>>>;
+
+pub(super) fn shared(texts: Vec<String>) -> Prompts {
+    Arc::new(texts.into_iter().map(Arc::from).collect())
+}
+
+/// A collapsed key can hide different text. Only identical prompts can share their backing across both lists.
+pub(super) fn share_text(session: &mut Prompts, persisted: &[Arc<str>]) {
+    if session.is_empty() || persisted.is_empty() {
+        return;
+    }
+    let known: std::collections::HashMap<_, _> = persisted.iter().map(|text| (text.as_ref(), text)).collect();
+    for index in 0..session.len() {
+        if let Some(&same) = known.get(session[index].as_ref())
+            && !Arc::ptr_eq(&session[index], same)
+        {
+            Arc::make_mut(session)[index] = same.clone();
+        }
+    }
+}
+
+pub(super) fn strings(list: &[Arc<str>]) -> Vec<String> {
+    list.iter().map(ToString::to_string).collect()
+}
+
 /// A newer `user` row: it moves to the front of the session part (newest first).
-pub(crate) fn push_session(session: &mut Vec<String>, text: &str) {
+pub(crate) fn push_session(session: &mut Vec<Arc<str>>, text: &str) {
     let k = key(text);
     session.retain(|entry| key(entry) != k);
-    session.insert(0, trim(text).to_owned());
+    session.insert(0, Arc::from(trim(text)));
     session.truncate(PROMPT_HISTORY_LIMIT);
 }
 
 /// `buildMergedPromptHistory(session, persisted)`; `persisted` is oldest → newest.
-pub(crate) fn merge(session: &[String], persisted: &[String]) -> Vec<String> {
+pub(crate) fn merge(session: &[Arc<str>], persisted: &[Arc<str>]) -> Vec<Arc<str>> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for raw in session.iter().chain(persisted.iter().rev()) {
@@ -199,36 +225,33 @@ pub(crate) fn merge(session: &[String], persisted: &[String]) -> Vec<String> {
         if k.is_empty() || !seen.insert(k) {
             continue;
         }
-        out.push(text.to_owned());
+        out.push(if text.len() == raw.len() { raw.clone() } else { Arc::from(text) });
     }
     out
 }
 
 /// `promptHistoryWithout(list, text)`.
-pub(crate) fn without(list: &[String], text: &str) -> Vec<String> {
+pub(crate) fn without(list: &[Arc<str>], text: &str) -> Vec<Arc<str>> {
     let k = key(text);
     list.iter().filter(|entry| key(entry) != k).cloned().collect()
 }
 
 /// The client's apply of `PromptHistoryChange::Added`: drop the entry with the same key, put
 /// `prompt` in front, keep the first 50.
-fn added(list: &[String], prompt: &str) -> Vec<String> {
+fn is_addition(list: &[Arc<str>], prompt: &str, rest: &[Arc<str>]) -> bool {
     let k = key(prompt);
-    let mut next = vec![prompt.to_owned()];
-    next.extend(list.iter().filter(|entry| key(entry) != k).cloned());
-    next.truncate(PROMPT_HISTORY_LIMIT);
-    next
+    list.iter().filter(|entry| key(entry) != k).take(PROMPT_HISTORY_LIMIT - 1).eq(rest)
 }
 
 /// The `thread/promptHistory/updated` value taking `before` to `after`: `added` when the
 /// client's apply of it reproduces `after` exactly, else the whole list.
-pub(crate) fn change(before: &[String], after: &[String]) -> Option<PromptHistoryChange> {
+pub(crate) fn change(before: &[Arc<str>], after: &[Arc<str>]) -> Option<PromptHistoryChange> {
     if before == after {
         return None;
     }
-    Some(match after.first() {
-        Some(prompt) if added(before, prompt) == after => PromptHistoryChange::Added { prompt: prompt.clone() },
-        _ => PromptHistoryChange::Replaced { prompts: after.to_vec() },
+    Some(match after {
+        [prompt, rest @ ..] if is_addition(before, prompt, rest) => PromptHistoryChange::Added { prompt: prompt.to_string() },
+        _ => PromptHistoryChange::Replaced { prompts: strings(after) },
     })
 }
 
@@ -268,19 +291,26 @@ mod tests {
         for text in ["one", "two", " one ", "two\n  more"] {
             push_session(&mut session, text);
         }
-        assert_eq!(session, s(&["two\n  more", "one", "two"]));
+        assert_eq!(strings(&session), s(&["two\n  more", "one", "two"]));
         for n in 0..60 {
             push_session(&mut session, &format!("p{n}"));
         }
         assert_eq!(session.len(), PROMPT_HISTORY_LIMIT);
-        assert_eq!(session[0], "p59");
+        assert_eq!(&*session[0], "p59");
     }
 
     #[test]
     fn merge_puts_session_first_then_persisted_newest_first_without_duplicates() {
-        let merged = merge(&s(&["b", "a"]), &s(&["x", "a", "y"]));
-        assert_eq!(merged, s(&["b", "a", "y", "x"]));
-        assert_eq!(without(&merged, " a "), s(&["b", "y", "x"]));
+        let mut session = shared(s(&["b", "a"]));
+        let persisted = shared(s(&["x", "a", "y"]));
+        let merged = merge(&session, &persisted);
+        assert_eq!(strings(&merged), s(&["b", "a", "y", "x"]));
+        assert_eq!(strings(&without(&merged, " a ")), s(&["b", "y", "x"]));
+        let before = session.clone();
+        push_session(Arc::make_mut(&mut session), "c");
+        assert!(Arc::ptr_eq(&session[1], &before[0]));
+        assert!(Arc::ptr_eq(&merged[0], &before[0]));
+        assert!(Arc::ptr_eq(&merged[2], &persisted[2]));
     }
 
     /// The replay barrier's positions: an append pushed before the barrier holds it until its flush landed, one pushed after
@@ -314,9 +344,11 @@ mod tests {
 
     #[test]
     fn updates_are_added_when_the_client_rule_reproduces_the_list() {
-        assert_eq!(change(&s(&["a"]), &s(&["a"])), None);
-        assert_eq!(change(&s(&["a", "b"]), &s(&["b", "a"])), Some(PromptHistoryChange::Added { prompt: "b".into() }));
-        assert_eq!(change(&s(&["a", "b"]), &s(&["a"])), Some(PromptHistoryChange::Replaced { prompts: s(&["a"]) }));
+        let a = shared(s(&["a"]));
+        let ab = shared(s(&["a", "b"]));
+        assert_eq!(change(&a, &a), None);
+        assert_eq!(change(&ab, &shared(s(&["b", "a"]))), Some(PromptHistoryChange::Added { prompt: "b".into() }));
+        assert_eq!(change(&ab, &a), Some(PromptHistoryChange::Replaced { prompts: s(&["a"]) }));
     }
 
     struct Flaky {

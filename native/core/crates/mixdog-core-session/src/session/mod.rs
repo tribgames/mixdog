@@ -93,6 +93,7 @@ pub mod reminders;
 mod remote_control_tests;
 #[cfg(feature = "replay-settled")]
 mod replay_settled;
+pub mod residency;
 mod restore_hydrate;
 #[cfg(test)]
 mod resumed_tools_tests;
@@ -284,6 +285,7 @@ pub use self::prompt_history::Appended;
 pub use self::prompt_history::FilePromptHistory;
 pub use self::prompt_history::PromptHistoryStore;
 pub use self::reads::transcript_row;
+pub use self::residency::SessionResidencySnapshot;
 pub use self::run::CompactUsageReport;
 pub use self::run::ItemCommit;
 pub use self::run::RunError;

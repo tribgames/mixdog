@@ -1,5 +1,7 @@
 //! Thread, turn and item methods and thread-feed notifications (P §5, §6.3).
 
+use std::sync::Arc;
+
 use mixdog_protocol::ItemId;
 use mixdog_protocol::JsonValue;
 use mixdog_protocol::ModelSelection;
@@ -394,7 +396,7 @@ pub struct ThreadState {
     /// history of its cwd, newest first, trimmed, at most `PROMPT_HISTORY_LIMIT` (50), one
     /// entry per whitespace-collapsed text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_history_list: Option<Vec<String>>,
+    pub prompt_history_list: Option<Arc<Vec<Arc<str>>>>,
 }
 
 /// Value of `thread/promptHistory/updated`.
