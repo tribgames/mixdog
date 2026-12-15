@@ -219,6 +219,7 @@ pub fn embed_image<P: ReadProof>(proof: &P, store: &mut ObjectStore, fonts: &Svg
         return embed_jpeg(store, &data);
     }
     if looks_like_svg(&data, &extension) {
+        fonts.prepare_svg(proof, &data);
         return embed_svg(store, fonts, &data, image_path);
     }
     Err(EmbedError::new(format!("PDF images must be PNG, JPEG, or SVG: {image_path}")))

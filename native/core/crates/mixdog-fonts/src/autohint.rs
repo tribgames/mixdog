@@ -11,9 +11,7 @@
 //! 264b5fbf5b912b39f98d038bf75d39be0a73f21b, pinned by canvas 1.0.11's Skia dependency. Other
 //! alphabets are hinted with the Latin blue zones.
 
-use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::OnceLock;
 
 use ttf_parser::GlyphId;
@@ -1725,30 +1723,11 @@ pub fn stroked_bounds(contours: &[Vec<(f32, f32, Tag)>], half_width: f32) -> Opt
     Some((bx_min, bx_max, by_min, by_max))
 }
 
-// ---- cache ------------------------------------------------------------------------------------------------------------
-
-type CacheKey = (usize, usize, u32);
-
-struct Cached {
-    // Keeps the bytes the key points at alive, so the address is never reused for another font while the entry lives.
-    _data: Arc<[u8]>,
-    metrics: Arc<Metrics>,
-}
-
-fn cache() -> &'static Mutex<HashMap<CacheKey, Cached>> {
-    static CACHE: OnceLock<Mutex<HashMap<CacheKey, Cached>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
 /// The auto-hinter's metrics of a loaded face, computed once.
 pub fn metrics_of(face: &Face) -> Option<Arc<Metrics>> {
-    let data = face.bytes()?;
-    let key = (Arc::as_ptr(data) as *const u8 as usize, data.len(), face.index());
-    if let Some(found) = cache().lock().ok()?.get(&key) {
-        return Some(Arc::clone(&found.metrics));
+    if let Some(metrics) = face.hint_metrics.get() {
+        return Some(Arc::clone(metrics));
     }
     let parsed = face.parsed()?;
-    let metrics = Arc::new(Metrics::new(&parsed));
-    cache().lock().ok()?.insert(key, Cached { _data: Arc::clone(data), metrics: Arc::clone(&metrics) });
-    Some(metrics)
+    Some(Arc::clone(face.hint_metrics.get_or_init(|| Arc::new(Metrics::new(&parsed)))))
 }

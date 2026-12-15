@@ -153,6 +153,38 @@ async fn read_pictures(tokens: &LaneTokens, slides: &[Value]) -> Pictures {
     pictures
 }
 
+fn slide_svgs(slides: &[Value]) -> impl Iterator<Item = &str> {
+    slides
+        .iter()
+        .flat_map(|slide| slide["items"].as_array().into_iter().flatten())
+        .filter(|item| item["kind"] == "svg")
+        .filter_map(|item| item["markup"].as_str())
+}
+
+async fn prepare_slide_fonts(tokens: &LaneTokens, fonts: &SvgFonts, slides: Vec<Value>, cancel: &CancellationToken) -> Result<Vec<Value>, RunError> {
+    if slide_svgs(&slides).next().is_none() {
+        return Ok(slides);
+    }
+    let fonts = fonts.clone();
+    let signal = cancel.clone();
+    let failed = |message| if cancel.is_cancelled() { RunError::Cancelled } else { RunError::Failed(message) };
+    tokens
+        .interactive_io
+        .submit_wait(cancel, move |lane| {
+            for markup in slide_svgs(&slides) {
+                if signal.is_cancelled() {
+                    return Err(RunError::Cancelled);
+                }
+                fonts.prepare_svg(lane, markup.as_bytes());
+            }
+            Ok(slides)
+        })
+        .await
+        .map_err(|error| failed(error.to_string()))?
+        .await
+        .map_err(|error| failed(error.to_string()))?
+}
+
 /// The name a drawn item of `kind` is reported under; `None` for a kind the drift read does not take.
 fn label_of(kind: &str) -> Option<&'static str> {
     match kind {
@@ -304,7 +336,7 @@ pub async fn run_pptx_html_authoring(
     let shots = |page: usize| artifacts.shot(picture_folder, page);
     let mut measuring = MeasureOptions::new(&source, &shots);
     measuring.timeout = timeout;
-    measuring.cancel = cancel;
+    measuring.cancel = cancel.clone();
     measuring.prepare = prepare;
     let measured = match measure_html_deck(endpoint, &lanes, note, html, measuring).await {
         Ok(measured) => measured,
@@ -312,8 +344,12 @@ pub async fn run_pptx_html_authoring(
         Err(RunError::Failed(message)) => return Ok(failure(&message, started_at)),
     };
     let pictures = read_pictures(&tokens, &measured.slides).await;
-    let (canvas, slides, fonts) = (measured.canvas, measured.slides.clone(), fonts.clone());
-    let built = lanes.compute(move || build_pptx_from_measure(canvas, &slides, &fonts, &pictures)).await?;
+    let slides = prepare_slide_fonts(&tokens, fonts, measured.slides, &cancel).await?;
+    if cancel.is_cancelled() {
+        return Err(RunError::Cancelled);
+    }
+    let (canvas, fonts) = (measured.canvas, fonts.clone());
+    let (built, slides) = lanes.compute(move || (build_pptx_from_measure(canvas, &slides, &fonts, &pictures), slides)).await?;
     let bytes = match built {
         Ok(bytes) => bytes,
         Err(message) => return Ok(failure(&message, started_at)),
@@ -331,10 +367,10 @@ pub async fn run_pptx_html_authoring(
         "bytes": bytes.len(),
         "logs": logs,
         "kit": "html",
-        "slideCount": measured.slides.len(),
+        "slideCount": slides.len(),
         "normalizedParagraphs": removed,
         "htmlShots": measured.shots.iter().map(|shot| shot.display().to_string()).collect::<Vec<_>>(),
-        "htmlText": html_text_of(&measured.slides),
+        "htmlText": html_text_of(&slides),
         "htmlSource": source.display().to_string(),
         "geometry": measured.geometry,
         "elapsedMs": elapsed_ms(started_at),
@@ -642,6 +678,22 @@ pub async fn write_html_comparisons(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn slide_svg_text_has_its_face_before_the_compute_job() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mixdog-pdf/assets/standard_fonts/LiberationSans-Regular.ttf");
+        let bytes = mixdog_fsio::read(&mixdog_fsio::Unlaned, &path).unwrap();
+        let face = mixdog_fonts::Face::scanned_at(&path, &bytes).unwrap().remove(0);
+        let mut registry = mixdog_fonts::Registry::new();
+        let id = registry.register(std::sync::Arc::new(face), Some("Slide"), Some(&path));
+        let fonts = SvgFonts::from_registry(&mixdog_fsio::Unlaned, &registry);
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="32"><text x="1" y="24" font-family="Slide">Hi</text></svg>"#;
+        let slides = vec![json!({"items": []}), json!({"items": [{"kind":"svg", "markup":svg}]})];
+        assert!(registry.face(id).bytes().is_none());
+        let prepared = prepare_slide_fonts(&mixdog_rt::testing::tokens(), &fonts, slides.clone(), &CancellationToken::new()).await.unwrap();
+        assert_eq!(prepared, slides);
+        assert!(registry.face(id).bytes().is_some());
+    }
 
     fn rgb_image(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 3]) -> Pixels {
         let mut data = Vec::new();

@@ -2,10 +2,12 @@
 //! or none, and a directory scan lists members without loading their bytes.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use mixdog_fonts::Face;
+use mixdog_fonts::face::FontStyle;
 use mixdog_fonts::registry::Registry;
+use mixdog_fonts::{Face, FontError, Slant};
 use mixdog_fsio::Unlaned;
 
 struct Scratch(PathBuf);
@@ -80,21 +82,26 @@ fn a_registered_face_keeps_its_verified_bytes_when_the_file_is_replaced_or_remov
 fn a_directory_scan_lists_every_collection_member_once_and_loads_no_bytes() {
     let scratch = Scratch::new();
     let path = scratch.0.join("snapshot.ttc");
+    let neighbour = scratch.0.join("snapshot.ttf");
     let bytes = collection();
     mixdog_fsio::write(&Unlaned, &path, &bytes).unwrap();
+    mixdog_fsio::write(&Unlaned, &neighbour, face_bytes(false)).unwrap();
     let mut registry = Registry::new();
-    assert_eq!(registry.register_dir(&Unlaned, &scratch.0), 2);
+    assert_eq!(registry.register_dir(&Unlaned, &scratch.0), 3);
     assert_eq!(registry.register_dir(&Unlaned, &scratch.0), 0);
-    assert_eq!(registry.len(), 2);
+    assert_eq!(registry.len(), 3);
     assert_eq!((registry.face(0).index(), registry.face(1).index()), (0, 1));
     assert_eq!((registry.face(0).style.weight, registry.face(1).style.weight), (400, 700));
     for id in 0..2 {
         assert_eq!(registry.face(id).path(), Some(path.as_path()));
+    }
+    assert_eq!(registry.face(2).path(), Some(neighbour.as_path()));
+    for id in 0..3 {
         assert!(registry.face(id).bytes().is_none(), "a scan keeps no font bytes");
     }
     assert_eq!(registry.face(1).ensure_loaded(&Unlaned).unwrap().as_ref(), bytes.as_slice());
     assert!(registry.face(1).parsed().unwrap().glyph_index('A').is_some());
-    assert!(registry.face(0).bytes().is_none(), "using one face does not load its neighbours' files");
+    assert!(registry.face(2).bytes().is_none(), "using one face does not load its neighbours' files");
     let mut aliased = Registry::new();
     assert_eq!(aliased.register_bytes(&path, bytes, Some("Collection")).unwrap(), vec![0, 1]);
     assert_eq!(aliased.family("Collection"), Some(&[0, 1][..]));
@@ -105,8 +112,90 @@ fn a_collection_with_a_broken_later_member_registers_nothing() {
     let mut bytes = collection();
     bytes[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
     let mut registry = Registry::new();
-    assert!(registry.register_bytes(Path::new("not-read.ttc"), bytes, None).is_err());
+    let scratch = Scratch::new();
+    let path = scratch.0.join("snapshot.ttc");
+    mixdog_fsio::write(&Unlaned, &path, &bytes).unwrap();
+    assert_eq!(registry.register_dir(&Unlaned, &scratch.0), 0);
+    assert!(registry.register_bytes(&path, bytes, None).is_err());
     assert!(registry.is_empty());
+}
+
+#[test]
+fn scanned_collection_members_share_one_lazy_backing_without_caching_failures() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("snapshot.ttc");
+    let bytes = collection();
+    mixdog_fsio::write(&Unlaned, &path, &bytes).unwrap();
+
+    let mut registry = Registry::new();
+    assert_eq!(registry.register_dir(&Unlaned, &scratch.0), 2);
+
+    mixdog_fsio::remove_file(&Unlaned, &path).unwrap();
+    assert!(matches!(registry.face(0).ensure_loaded(&Unlaned), Err(FontError::Unreadable(_))));
+    assert!(matches!(registry.face(1).ensure_loaded(&Unlaned), Err(FontError::Unreadable(_))));
+    assert!(registry.face(0).bytes().is_none() && registry.face(1).bytes().is_none());
+
+    mixdog_fsio::write(&Unlaned, &path, &bytes).unwrap();
+    let first = Arc::clone(registry.face(0).ensure_loaded(&Unlaned).unwrap());
+    assert_eq!(first.as_ref(), bytes.as_slice());
+
+    // Removing the file ensures the sibling cannot satisfy ensure_loaded by rereading disk.
+    mixdog_fsio::remove_file(&Unlaned, &path).unwrap();
+    assert!(Arc::ptr_eq(&first, registry.face(1).bytes().expect("sibling shares loaded collection bytes")));
+    assert!(Arc::ptr_eq(&first, registry.face(1).ensure_loaded(&Unlaned).expect("sibling reuses shared backing")));
+    assert!(registry.face(0).has_glyph('A') && registry.face(1).has_glyph('A'));
+
+    mixdog_fsio::write(&Unlaned, &path, &bytes).unwrap();
+    let second_scan = Face::scanned_at(&path, &bytes).unwrap();
+    assert!(second_scan[0].bytes().is_none() && second_scan[1].bytes().is_none());
+    let second = second_scan[0].ensure_loaded(&Unlaned).unwrap();
+    assert!(!Arc::ptr_eq(&first, second));
+    assert!(Arc::ptr_eq(second, second_scan[1].bytes().expect("second scan shares internally")));
+
+    let weak = Arc::downgrade(&first);
+    drop(first);
+    drop(registry);
+    assert!(weak.upgrade().is_none(), "shared backing drops with its scanned faces");
+}
+
+#[test]
+fn unloaded_scanned_collection_covers_glyphs_without_loading_and_prefers_loaded_bytes() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("snapshot.ttc");
+    let bytes = collection();
+    mixdog_fsio::write(&Unlaned, &path, &bytes).unwrap();
+
+    let mut registry = Registry::new();
+    assert_eq!(registry.register_dir(&Unlaned, &scratch.0), 2);
+    mixdog_fsio::remove_file(&Unlaned, &path).unwrap();
+
+    for (id, weight) in [(0, 400), (1, 700)] {
+        let face = registry.face(id);
+        assert!(face.covers('A'));
+        assert!(!face.covers('\u{10FFFF}'));
+        assert!(!face.has_glyph('A'), "has_glyph stays false while face bytes are unloaded");
+        assert_eq!(face.svg_style(), Some(FontStyle { weight, width: 5, slant: Slant::Upright }));
+        assert!(face.bytes().is_none(), "covers and svg_style do not materialize an unloaded face");
+    }
+
+    let snapshot = Face::described(&path, &face_bytes(false)).unwrap();
+    assert!(snapshot.covers('A') && snapshot.has_glyph('A'));
+    assert!(!snapshot.covers('\u{10FFFF}'));
+
+    // Once loaded, covers and svg_style prefer the actual loaded bytes over scanned metadata.
+    mixdog_fsio::write(&Unlaned, &path, b"not-a-font").unwrap();
+    registry.face(0).ensure_loaded(&Unlaned).unwrap();
+    assert!(!registry.face(0).covers('A'));
+    assert!(!registry.face(1).covers('A'));
+    assert_eq!(registry.face(0).svg_style(), None);
+    assert_eq!(registry.face(1).svg_style(), None);
+
+    let replaced = Face::scanned_at(&path, &bytes).unwrap();
+    mixdog_fsio::write(&Unlaned, &path, face_bytes(true)).unwrap();
+    replaced[0].ensure_loaded(&Unlaned).unwrap();
+    assert_eq!(replaced[0].svg_style(), Some(FontStyle { weight: 700, width: 5, slant: Slant::Upright }));
+    assert_eq!(replaced[1].svg_style(), None);
+    assert_eq!(snapshot.svg_style(), Some(FontStyle { weight: 400, width: 5, slant: Slant::Upright }));
 }
 
 // ---- measuring and fitting text
@@ -185,6 +274,8 @@ fn the_auto_hinter_puts_the_cap_height_and_baseline_on_pixel_rows() {
         Face::from_file(&Unlaned, &Path::new(env!("CARGO_MANIFEST_DIR")).join("../mixdog-pdf/assets/standard_fonts/LiberationSans-Regular.ttf")).unwrap();
     let parsed = face.parsed().unwrap();
     let metrics = autohint::metrics_of(&face).unwrap();
+    let bytes = Arc::downgrade(face.bytes().unwrap());
+    assert!(Arc::ptr_eq(&metrics, &autohint::metrics_of(&face).unwrap()));
     let glyph = parsed.glyph_index('H').unwrap().0;
     for ppem in [12_i64, 16, 20, 33] {
         let hinted = metrics.hint(&parsed, glyph, ppem * 64, ppem * 64).unwrap();
@@ -195,6 +286,8 @@ fn the_auto_hinter_puts_the_cap_height_and_baseline_on_pixel_rows() {
         assert_eq!(high, high.round(), "cap height at {ppem}");
         assert!((high - unhinted).abs() <= 1.0, "{high} vs {unhinted}");
     }
+    drop(face);
+    assert!(bytes.upgrade().is_none(), "hinting must not keep the original font file alive after its face drops");
 }
 
 #[test]

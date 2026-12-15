@@ -6,6 +6,8 @@
 //! the caller, then shared behind an `Arc` and not changed.
 
 use std::collections::HashMap;
+use std::io::Read;
+use std::io::Seek;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -106,11 +108,15 @@ impl Registry {
         self.len() - before
     }
 
-    /// Registers every face of the file at `path` by what the file describes, keeping no bytes: one file is resident at a
-    /// time during a scan, and a face's bytes are read when a text first needs it.
+    /// Registers every face of the file at `path` by what the file describes, keeping no bytes; a face's bytes are read
+    /// when a text first needs it.
     fn register_scanned<P: ReadProof>(&mut self, proof: &P, path: &Path) -> Result<(), FontError> {
-        let bytes = mixdog_fsio::read(proof, path).map_err(|error| FontError::Unreadable(format!("{}: {error}", path.display())))?;
-        let faces = Face::scanned_at(path, &bytes)?;
+        let mut file = mixdog_fsio::File::open(proof, path).map_err(|error| FontError::Unreadable(format!("{}: {error}", path.display())))?;
+        self.register_scanned_reader(path, &mut file)
+    }
+
+    fn register_scanned_reader<R: Read + Seek>(&mut self, path: &Path, reader: &mut R) -> Result<(), FontError> {
+        let faces = Face::scanned_from_reader(path, reader)?;
         for face in faces {
             self.register(Arc::new(face), None, Some(path));
         }
@@ -243,5 +249,130 @@ mod tests {
         assert!(is_font_file(Path::new("a.ttc")));
         assert!(!is_font_file(Path::new("a.woff2")));
         assert!(!is_font_file(Path::new("fonts")));
+    }
+
+    struct CountedReader {
+        inner: std::io::Cursor<Vec<u8>>,
+        bytes_read: u64,
+        ranges: Vec<std::ops::Range<u64>>,
+    }
+
+    impl CountedReader {
+        fn new(data: Vec<u8>) -> Self {
+            Self { inner: std::io::Cursor::new(data), bytes_read: 0, ranges: Vec::new() }
+        }
+
+        fn touched(&self, span: std::ops::Range<u64>) -> bool {
+            self.ranges.iter().any(|read| read.start < span.end && span.start < read.end)
+        }
+    }
+
+    impl Read for CountedReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let start = self.inner.position();
+            let count = self.inner.read(buf)?;
+            if count > 0 {
+                self.ranges.push(start..start + count as u64);
+                self.bytes_read += count as u64;
+            }
+            Ok(count)
+        }
+    }
+
+    impl Seek for CountedReader {
+        fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    #[test]
+    fn register_scanned_reader_avoids_glyf_payload_with_metadata_parity() {
+        for name in ["LiberationSans-Regular.ttf", "LiberationSans-Italic.ttf"] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mixdog-pdf/assets/standard_fonts").join(name);
+            let bytes = mixdog_fsio::read(&mixdog_fsio::Unlaned, &path).expect("repository font");
+            let raw = ttf_parser::RawFace::parse(&bytes, 0).expect("raw face");
+            let glyf = raw.table_records.into_iter().find(|record| record.tag == ttf_parser::Tag::from_bytes(b"glyf")).expect("glyf table");
+            let glyf_range = u64::from(glyf.offset)..u64::from(glyf.offset) + u64::from(glyf.length);
+            let metadata_bytes: u64 = 12
+                + 16 * u64::from(raw.table_records.len())
+                + [b"head", b"hhea", b"maxp", b"OS/2", b"name", b"post", b"cmap", b"fvar", b"MVAR"]
+                    .into_iter()
+                    .filter_map(|tag| raw.table(ttf_parser::Tag::from_bytes(tag)))
+                    .map(|table| table.len() as u64)
+                    .sum::<u64>();
+            let expected = Face::scanned_at(&path, &bytes).expect("baseline scan");
+
+            let mut reader = CountedReader::new(bytes);
+            let mut registry = Registry::new();
+            registry.register_scanned_reader(&path, &mut reader).expect("register scanned");
+            assert_eq!(registry.len(), expected.len());
+            let face = registry.face(0);
+            let want = &expected[0];
+            assert_eq!(face.index(), want.index());
+            assert_eq!(face.path(), want.path());
+            assert_eq!(face.family, want.family);
+            assert_eq!(face.legacy_family, want.legacy_family);
+            assert_eq!(face.subfamily, want.subfamily);
+            assert_eq!(face.full_name, want.full_name);
+            assert_eq!(face.postscript_name, want.postscript_name);
+            assert_eq!(face.style, want.style);
+            assert_eq!(face.svg_style(), want.svg_style());
+            assert_eq!(face.units_per_em, want.units_per_em);
+            assert_eq!(face.metrics, want.metrics);
+            assert_eq!(face.glyph_count, want.glyph_count);
+            assert_eq!(face.axes, want.axes);
+            assert_eq!(face.instances, want.instances);
+            assert_eq!(face.is_variable(), want.is_variable());
+            assert!(face.bytes().is_none());
+            assert_eq!(face.covers('A'), want.covers('A'));
+            assert_eq!(face.covers('\u{10FFFF}'), want.covers('\u{10FFFF}'));
+
+            assert!(!reader.touched(glyf_range), "{name}: scan must not read glyf payload");
+            assert!(
+                reader.bytes_read <= metadata_bytes,
+                "{name}: scan read {} bytes, exceeding header and metadata tables ({metadata_bytes})",
+                reader.bytes_read
+            );
+        }
+    }
+
+    #[test]
+    fn unsorted_directory_keeps_the_loaded_faces_svg_eligibility() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mixdog-pdf/assets/standard_fonts/LiberationSans-Bold.ttf");
+        let mut bytes = mixdog_fsio::read(&mixdog_fsio::Unlaned, &path).unwrap();
+        let records = ttf_parser::RawFace::parse(&bytes, 0).unwrap().table_records;
+        let name = records.into_iter().position(|record| record.tag.to_bytes() == *b"name").unwrap();
+        let at = 12 + name * 16;
+        assert_eq!(&bytes[at + 16..at + 20], b"post");
+        bytes[at..at + 32].rotate_left(16);
+        let full = Face::scanned_at(&path, &bytes).unwrap();
+        assert_eq!(full[0].svg_style(), None);
+        let scanned = Face::scanned_from_reader(&path, &mut std::io::Cursor::new(bytes)).unwrap();
+        assert_eq!(scanned[0].svg_style(), full[0].svg_style());
+        assert_eq!(scanned[0].family, full[0].family);
+    }
+
+    #[test]
+    fn overlapping_collection_tables_read_the_shared_bytes_once() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mixdog-pdf/assets/standard_fonts/LiberationSans-Regular.ttf");
+        let mut font = mixdog_fsio::read(&mixdog_fsio::Unlaned, &path).unwrap();
+        let raw = ttf_parser::RawFace::parse(&font, 0).unwrap();
+        let name = raw.table_records.into_iter().find(|record| record.tag.to_bytes() == *b"name").unwrap();
+        let directory_end = 12 + usize::from(raw.table_records.len()) * 16;
+        let mut ttc = b"ttcf\0\x01\0\0\0\0\0\x02\0\0\0\x14\0\0\0\x14".to_vec();
+        for record in font[12..directory_end].chunks_exact_mut(16) {
+            let offset = if &record[..4] == b"post" {
+                record[12..16].copy_from_slice(&8u32.to_be_bytes());
+                name.offset + 4
+            } else {
+                u32::from_be_bytes(record[8..12].try_into().unwrap())
+            };
+            record[8..12].copy_from_slice(&(offset + 20).to_be_bytes());
+        }
+        ttc.extend(font);
+        let mut reader = CountedReader::new(ttc);
+        assert_eq!(Face::scanned_from_reader(&path, &mut reader).unwrap().len(), 2);
+        let shared = u64::from(name.offset) + 24;
+        assert_eq!(reader.ranges.iter().filter(|span| span.contains(&shared)).count(), 1);
     }
 }

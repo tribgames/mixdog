@@ -18,15 +18,17 @@
 //! * the error sentences are libvips's: `bad dimensions`, `zero-sized image`, the pixel limit, an unsupported format for bytes that are not
 //!   SVG, and sharp's own density range sentence.
 //!
-//! Text is shaped by usvg through the faces of a [`SvgFonts`], which loads the `mixdog-fonts` registry (the one font source of the
-//! product) into usvg's font database under the registry's family names; a family that is not registered falls to the registry's first
-//! family, as the canvas does. Relative links to files are not followed (a buffer has no base URL); embedded `data:` images are drawn.
+//! Text is shaped by usvg through the faces of a [`SvgFonts`], which indexes the `mixdog-fonts` registry (the one font source of the
+//! product) under the registry's family names and loads each face's bytes only when SVG text needs it; a family that is not registered falls
+//! to the registry's first family, as the canvas does. Relative links to files are not followed (a buffer has no base URL); embedded `data:`
+//! images are drawn.
 
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::Mutex;
 
-use mixdog_fonts::registry::FaceId;
+use mixdog_fonts::Face;
+use mixdog_fonts::Slant;
 use mixdog_fonts::registry::Registry;
 use mixdog_fsio::ReadProof;
 use mixdog_imaging::DEFAULT_PIXEL_LIMIT;
@@ -67,58 +69,306 @@ pub struct SvgMetadata {
     pub density: f64,
 }
 
-/// The faces SVG text is drawn with: a registry loaded into usvg's font database.
+/// The faces SVG text is drawn with: a lazy index over a `mixdog-fonts` registry whose bytes are read only when SVG text needs them.
 #[derive(Clone)]
 pub struct SvgFonts {
-    database: Arc<fontdb::Database>,
+    catalog: Arc<FontCatalog>,
+    empty_db: Arc<fontdb::Database>,
+}
+
+struct FontCatalog {
+    /// Metadata-only database (empty binary sources) shared with `usvg::FontResolver::default_font_selector`.
+    index: Arc<fontdb::Database>,
+    selector: usvg::FontSelectionFn<'static>,
+    /// Entries in exact registry registration order.
+    entries: Vec<CatalogEntry>,
+    /// Maps each `index` face ID back to its slot in `entries`.
+    by_index_id: HashMap<fontdb::ID, usize>,
     default_family: Option<String>,
+}
+
+struct CatalogEntry {
+    face: Arc<Face>,
+    info: fontdb::FaceInfo,
+}
+
+impl CatalogEntry {
+    fn family(&self) -> &str {
+        self.info.families.first().map_or("", |(name, _)| name.as_str())
+    }
+}
+
+/// Placeholder binary source for the metadata-only matching index; no font bytes are stored here.
+struct EmptyBytes;
+
+impl AsRef<[u8]> for EmptyBytes {
+    fn as_ref(&self) -> &[u8] {
+        &[]
+    }
 }
 
 impl SvgFonts {
     /// No faces: SVG text draws nothing.
     pub fn none() -> Self {
-        Self { database: Arc::new(fontdb::Database::new()), default_family: None }
+        Self {
+            catalog: Arc::new(FontCatalog {
+                index: Arc::new(fontdb::Database::new()),
+                selector: usvg::FontResolver::default_font_selector(),
+                entries: Vec::new(),
+                by_index_id: HashMap::new(),
+                default_family: None,
+            }),
+            empty_db: Arc::new(fontdb::Database::new()),
+        }
     }
 
-    /// Every face of `registry` that can be read, under the family name it is registered under (a registry alias is not a name here). A face that cannot
-    /// be read or parsed is not part of the set.
-    pub fn from_registry<P: ReadProof>(proof: &P, registry: &Registry) -> Self {
-        let mut database = fontdb::Database::new();
-        load_faces(&mut database, proof, registry);
+    /// Every face of `registry` that can be read, under the family name it is registered under (a registry alias is not a name here).
+    /// Scanned lazy faces stay unloaded until prepared via [`SvgFonts::prepare_svg`]; retained snapshots stay read-free without reopening disk.
+    pub fn from_registry<P: ReadProof>(_proof: &P, registry: &Registry) -> Self {
+        let mut index = fontdb::Database::new();
+        let mut entries = Vec::with_capacity(registry.len());
+        let mut by_index_id = HashMap::with_capacity(registry.len());
+        let empty_source: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(EmptyBytes);
+        for id in 0..registry.len() {
+            let face = registry.face(id);
+            if face.bytes().is_none() && face.path().is_none() {
+                continue;
+            }
+            let Some(style) = face.svg_style() else { continue };
+            let info = fontdb::FaceInfo {
+                id: fontdb::ID::dummy(),
+                source: fontdb::Source::Binary(Arc::clone(&empty_source)),
+                index: face.index(),
+                families: vec![(registry.family_of(id).to_owned(), fontdb::Language::English_UnitedStates)],
+                post_script_name: face.postscript_name.clone(),
+                style: fontdb_style(style.slant),
+                weight: fontdb::Weight(style.weight),
+                stretch: fontdb_stretch(style.width),
+                monospaced: false,
+            };
+            let index_id = index.push_face_info(info.clone());
+            let slot = entries.len();
+            by_index_id.insert(index_id, slot);
+            entries.push(CatalogEntry { face: Arc::clone(face), info });
+        }
         let default_family = registry.family_names().next().map(str::to_owned);
         if let Some(default) = &default_family {
-            route_unregistered_generics(&mut database, registry, default);
+            route_unregistered_generics(&mut index, registry, default);
         }
-        Self { database: Arc::new(database), default_family }
+        Self {
+            catalog: Arc::new(FontCatalog {
+                index: Arc::new(index),
+                selector: usvg::FontResolver::default_font_selector(),
+                entries,
+                by_index_id,
+                default_family,
+            }),
+            empty_db: Arc::new(fontdb::Database::new()),
+        }
+    }
+
+    /// Loads on demand only the lazy faces needed to lay out `bytes` (including nested SVG images and glyph fallbacks)
+    /// using `proof`, so later rendering on a compute lane is read-free. Shape-only SVGs, raster-only SVGs, and already-loaded
+    /// or snapshot registries perform no disk I/O; invalid SVGs are ignored here so rendering reports their normal error.
+    pub fn prepare_svg<P: ReadProof>(&self, proof: &P, bytes: &[u8]) {
+        if self.catalog.all_loaded() || bytes.is_empty() || Format::sniff(bytes) != Some(Format::Svg) {
+            return;
+        }
+        let Ok(document_text) = mixdog_imaging::svg_limits::document_text(bytes) else { return };
+        let Ok(document) = parse(&document_text) else { return };
+        let root = document.root_element();
+        if root.tag_name().name() != "svg" || !may_contain_text(&document) {
+            return;
+        }
+        let rewritten = match extent(&root, DEFAULT_DENSITY) {
+            Ok(Extent::Declared) => None,
+            Ok(Extent::Derived { width, height, rewrite }) => rewrite.then(|| with_size(&document_text, &root, width, height)),
+            Ok(Extent::Ink { unusable, .. }) => (!unusable.is_empty()).then(|| without_attributes(&document_text, &root, &unusable)),
+            Err(_) => return,
+        };
+        let rewritten_doc = match &rewritten {
+            Some(text) => match parse(text) {
+                Ok(doc) => Some(doc),
+                Err(_) => return,
+            },
+            None => None,
+        };
+        let target_doc = rewritten_doc.as_ref().unwrap_or(&document);
+
+        let mut failed = vec![false; self.catalog.entries.len()];
+        loop {
+            let state = Arc::new(PrepareState { failed: failed.clone(), pending: Mutex::new(Vec::new()) });
+            let opts = options(self, DEFAULT_DENSITY, usvg::ImageRendering::default(), Some(Arc::clone(&state)));
+            let _ = build(target_doc, &opts);
+            let pending = state.take_pending();
+            if pending.is_empty() {
+                break;
+            }
+            let mut progressed = false;
+            for slot in pending {
+                if failed[slot] {
+                    continue;
+                }
+                let entry = &self.catalog.entries[slot];
+                let usable = entry.face.ensure_loaded(proof).ok().is_some_and(|data| is_usable_face(data, entry.face.index()));
+                if !usable {
+                    failed[slot] = true;
+                }
+                progressed = true;
+            }
+            if !progressed {
+                break;
+            }
+        }
     }
 }
 
-fn load_faces<P: ReadProof>(database: &mut fontdb::Database, proof: &P, registry: &Registry) {
-    // What the font parser says of each distinct file, by the file's bytes and the face's index in it.
-    let mut parsed: HashMap<(usize, u32), fontdb::FaceInfo> = HashMap::new();
-    let mut files: HashSet<usize> = HashSet::new();
-    let mut order: Vec<(FaceId, (usize, u32))> = Vec::new();
-    for id in 0..registry.len() {
-        let face = registry.face(id);
-        let Ok(data) = face.ensure_loaded(proof) else { continue };
-        let file = data.as_ptr() as usize;
-        if files.insert(file) {
-            for loaded in database.load_font_source(fontdb::Source::Binary(Arc::new(SharedBytes(Arc::clone(data))))) {
-                if let Some(info) = database.face(loaded) {
-                    parsed.insert((file, info.index), info.clone());
+struct PrepareState {
+    failed: Vec<bool>,
+    pending: Mutex<Vec<usize>>,
+}
+
+impl PrepareState {
+    fn request(&self, slot: usize) {
+        let mut pending = self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !pending.contains(&slot) {
+            pending.push(slot);
+        }
+    }
+
+    fn take_pending(&self) -> Vec<usize> {
+        std::mem::take(&mut *self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    }
+}
+
+impl FontCatalog {
+    fn all_loaded(&self) -> bool {
+        self.entries.iter().all(|entry| entry.face.bytes().is_some())
+    }
+
+    fn select_font(&self, font: &usvg::Font, database: &mut Arc<fontdb::Database>, prepare: Option<&PrepareState>) -> Option<fontdb::ID> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let mut index = Arc::clone(&self.index);
+        loop {
+            let index_id = (self.selector)(font, &mut index)?;
+            let slot = self.by_index_id[&index_id];
+            if prepare.is_some_and(|state| state.failed[slot]) {
+                Arc::make_mut(&mut index).remove_face(index_id);
+                continue;
+            }
+            let entry = &self.entries[slot];
+            if let Some(data) = entry.face.bytes() {
+                if is_usable_face(data, entry.face.index()) {
+                    return Some(push_loaded_entry(entry, data, database));
                 }
-                database.remove_face(loaded);
+                Arc::make_mut(&mut index).remove_face(index_id);
+                continue;
+            }
+            if let Some(state) = prepare {
+                state.request(slot);
+                return None;
+            }
+            Arc::make_mut(&mut index).remove_face(index_id);
+        }
+    }
+
+    fn select_fallback(
+        &self,
+        character: char,
+        exclude_fonts: &[fontdb::ID],
+        database: &mut Arc<fontdb::Database>,
+        prepare: Option<&PrepareState>,
+    ) -> Option<fontdb::ID> {
+        let &base_font_id = exclude_fonts.first()?;
+        let base_face = database.face(base_font_id)?;
+        let (base_style, base_weight, base_stretch) = (base_face.style, base_face.weight, base_face.stretch);
+        let excluded: Vec<(usize, u32, String)> = exclude_fonts.iter().filter_map(|&id| face_key_in_db(database, id)).collect();
+
+        for (slot, entry) in self.entries.iter().enumerate() {
+            if base_style != entry.info.style && base_weight != entry.info.weight && base_stretch != entry.info.stretch {
+                continue;
+            }
+            if prepare.is_some_and(|state| state.failed[slot]) {
+                continue;
+            }
+            if let Some(data) = entry.face.bytes() {
+                let ptr = data.as_ptr() as usize;
+                let idx = entry.face.index();
+                let family = entry.family();
+                if excluded.iter().any(|(e_ptr, e_idx, e_family)| *e_ptr == ptr && *e_idx == idx && e_family == family) {
+                    continue;
+                }
+                if !entry.face.covers(character) {
+                    continue;
+                }
+                return Some(push_loaded_entry(entry, data, database));
+            }
+            if let Some(state) = prepare {
+                if !entry.face.covers(character) {
+                    continue;
+                }
+                state.request(slot);
+                return None;
             }
         }
-        order.push((id, (file, face.index())));
+        None
     }
-    for (id, key) in order {
-        if let Some(info) = parsed.get(&key) {
-            let mut info = info.clone();
-            info.families = vec![(registry.family_of(id).to_owned(), fontdb::Language::English_UnitedStates)];
-            database.push_face_info(info);
+}
+
+fn may_contain_text(document: &roxmltree::Document<'_>) -> bool {
+    document.descendants().any(|node| node.is_element() && matches!(node.tag_name().name(), "text" | "image" | "feImage"))
+}
+
+fn fontdb_style(slant: Slant) -> fontdb::Style {
+    match slant {
+        Slant::Upright => fontdb::Style::Normal,
+        Slant::Italic => fontdb::Style::Italic,
+        Slant::Oblique => fontdb::Style::Oblique,
+    }
+}
+
+fn fontdb_stretch(width: u8) -> fontdb::Stretch {
+    match width {
+        1 => fontdb::Stretch::UltraCondensed,
+        2 => fontdb::Stretch::ExtraCondensed,
+        3 => fontdb::Stretch::Condensed,
+        4 => fontdb::Stretch::SemiCondensed,
+        6 => fontdb::Stretch::SemiExpanded,
+        7 => fontdb::Stretch::Expanded,
+        8 => fontdb::Stretch::ExtraExpanded,
+        9 => fontdb::Stretch::UltraExpanded,
+        _ => fontdb::Stretch::Normal,
+    }
+}
+
+fn is_usable_face(data: &[u8], index: u32) -> bool {
+    ttf_parser::Face::parse(data, index).ok().is_some_and(|face| face.units_per_em() != 0)
+}
+
+fn face_key_in_db(database: &fontdb::Database, id: fontdb::ID) -> Option<(usize, u32, String)> {
+    let family = database.face(id)?.families.first()?.0.clone();
+    let (ptr, index) = database.with_face_data(id, |bytes, index| (bytes.as_ptr() as usize, index))?;
+    Some((ptr, index, family))
+}
+
+fn push_loaded_entry(entry: &CatalogEntry, data: &Arc<[u8]>, database: &mut Arc<fontdb::Database>) -> fontdb::ID {
+    let target_ptr = data.as_ptr() as usize;
+    let target_index = entry.face.index();
+    let target_family = entry.family();
+    for existing in database.faces() {
+        if existing.index == target_index
+            && existing.families.first().is_some_and(|(name, _)| name == target_family)
+            && database.with_face_data(existing.id, |bytes, _| bytes.as_ptr() as usize) == Some(target_ptr)
+        {
+            return existing.id;
         }
     }
+    let mut info = entry.info.clone();
+    info.id = fontdb::ID::dummy();
+    info.source = fontdb::Source::Binary(Arc::new(SharedBytes(Arc::clone(data))));
+    Arc::make_mut(database).push_face_info(info)
 }
 
 /// Every generic family (`serif`, `sans-serif`, ...) the registry has no face under is routed to `default`.
@@ -283,7 +533,7 @@ impl Document {
         // Gzip is inflated to the workspace's one bound (`mixdog_imaging::svg_limits`), not without end.
         let document_text = mixdog_imaging::svg_limits::document_text(bytes).map_err(|_| invalid_svg())?;
         let text: &str = &document_text;
-        let options = options(fonts, density, rendering);
+        let options = options(fonts, density, rendering, None);
         let document = parse(text)?;
         let root = document.root_element();
         if root.tag_name().name() != "svg" {
@@ -1162,16 +1412,23 @@ fn mean_of_blocks(big: &[tiny_skia::PremultipliedColorU8], width: usize, height:
     out
 }
 
-fn options(fonts: &SvgFonts, density: f64, rendering: usvg::ImageRendering) -> usvg::Options<'static> {
+fn options(fonts: &SvgFonts, density: f64, rendering: usvg::ImageRendering, prepare: Option<Arc<PrepareState>>) -> usvg::Options<'static> {
+    let select_catalog = Arc::clone(&fonts.catalog);
+    let fallback_catalog = Arc::clone(&fonts.catalog);
+    let select_state = prepare.clone();
     let mut options = usvg::Options {
         dpi: density as f32,
         image_rendering: rendering,
-        fontdb: Arc::clone(&fonts.database),
+        fontdb: Arc::clone(&fonts.empty_db),
+        font_resolver: usvg::FontResolver {
+            select_font: Box::new(move |font, database| select_catalog.select_font(font, database, select_state.as_deref())),
+            select_fallback: Box::new(move |character, exclude, database| fallback_catalog.select_fallback(character, exclude, database, prepare.as_deref())),
+        },
         // A buffer has no base URL: relative links are not followed; `data:` images are.
         image_href_resolver: usvg::ImageHrefResolver { resolve_string: Box::new(|_, _| None), ..usvg::ImageHrefResolver::default() },
         ..usvg::Options::default()
     };
-    if let Some(family) = &fonts.default_family {
+    if let Some(family) = &fonts.catalog.default_family {
         options.font_family = family.clone();
     }
     options
@@ -1356,6 +1613,14 @@ fn with_size(text: &str, root: &roxmltree::Node<'_, '_>, width: f64, height: f64
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use base64::Engine as _;
+    use mixdog_fonts::registry::FaceId;
+    use mixdog_fsio::Unlaned;
+
     use super::*;
 
     const NS: &str = "xmlns=\"http://www.w3.org/2000/svg\"";
@@ -1481,6 +1746,398 @@ mod tests {
     fn text_is_drawn_in_a_registered_family() {
         assert!(text_ink(&registered_fonts(), "Twin Lisu"));
         assert!(!text_ink(&SvgFonts::none(), "Twin Lisu"));
+    }
+
+    fn register_scanned(registry: &mut Registry, file_name: &str, family: &str) -> FaceId {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../mixdog-pdf/assets/standard_fonts").join(file_name);
+        let bytes = mixdog_fsio::read(&mixdog_fsio::Unlaned, &path).expect("the repository face reads");
+        let faces = mixdog_fonts::face::Face::scanned_at(&path, &bytes).expect("the repository face scans");
+        assert_eq!(faces.len(), 1);
+        registry.register(Arc::new(faces.into_iter().next().expect("face")), Some(family), Some(&path))
+    }
+
+    #[test]
+    fn from_registry_defers_face_loading_until_matching_text_renders() {
+        let mut registry = Registry::new();
+        let alpha_regular = register_scanned(&mut registry, "LiberationSans-Regular.ttf", "Alpha");
+        let alpha_italic = register_scanned(&mut registry, "LiberationSans-Italic.ttf", "Alpha");
+        let beta_bold = register_scanned(&mut registry, "LiberationSans-Bold.ttf", "Beta");
+        let beta_bold_italic = register_scanned(&mut registry, "LiberationSans-BoldItalic.ttf", "Beta");
+        for id in [alpha_regular, alpha_italic, beta_bold, beta_bold_italic] {
+            assert!(registry.face(id).bytes().is_none(), "scanned face {id} starts unloaded");
+        }
+
+        let fonts = SvgFonts::from_registry(&Unlaned, &registry);
+        for id in [alpha_regular, alpha_italic, beta_bold, beta_bold_italic] {
+            assert!(registry.face(id).bytes().is_none(), "SvgFonts::from_registry must not eagerly load face {id}");
+        }
+
+        let shape_only = svg("width=\"20\" height=\"20\"", "<rect width=\"20\" height=\"20\" fill=\"#000\"/>");
+        fonts.prepare_svg(&Unlaned, &shape_only);
+        let rendered = rasterize(&fonts, &shape_only, 72.0).expect("shape-only SVG renders");
+        assert_eq!((rendered.width(), rendered.height()), (20, 20));
+        for id in [alpha_regular, alpha_italic, beta_bold, beta_bold_italic] {
+            assert!(registry.face(id).bytes().is_none(), "shape-only SVG must not load face {id}");
+        }
+
+        let raster_only = svg("width=\"20\" height=\"20\"", "<image width=\"20\" height=\"20\" href=\"data:image/png;base64,AAAA\"/>");
+        fonts.prepare_svg(&Unlaned, &raster_only);
+        for id in [alpha_regular, alpha_italic, beta_bold, beta_bold_italic] {
+            assert!(registry.face(id).bytes().is_none(), "raster-only SVG must not load face {id}");
+        }
+
+        // Read-free rasterize never performs disk I/O on unloaded lazy faces.
+        let alpha_svg = svg("width=\"60\" height=\"40\"", "<text x=\"4\" y=\"30\" font-size=\"30\" font-family=\"Alpha\" fill=\"#000\">H</text>");
+        assert!(!rasterize(&fonts, &alpha_svg, 72.0).unwrap().rgba().chunks_exact(4).any(|pixel| pixel[3] > 0));
+        for id in [alpha_regular, alpha_italic, beta_bold, beta_bold_italic] {
+            assert!(registry.face(id).bytes().is_none(), "read-free rasterize must not load face {id}");
+        }
+
+        fonts.prepare_svg(&Unlaned, &alpha_svg);
+        assert!(registry.face(alpha_regular).bytes().is_some(), "prepare_svg loads matched face");
+        for id in [alpha_italic, beta_bold, beta_bold_italic] {
+            assert!(registry.face(id).bytes().is_none(), "unmatched face {id} stays unloaded");
+        }
+        assert!(rasterize(&fonts, &alpha_svg, 72.0).unwrap().rgba().chunks_exact(4).any(|pixel| pixel[3] > 0));
+        for id in [alpha_italic, beta_bold, beta_bold_italic] {
+            assert!(registry.face(id).bytes().is_none(), "unmatched face {id} stays unloaded after render");
+        }
+    }
+
+    struct ScratchDir(PathBuf);
+
+    impl ScratchDir {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!("mixdog-raster-svg-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            mixdog_fsio::create_dir(&Unlaned, &path).expect("unique scratch dir");
+            Self(path)
+        }
+    }
+
+    impl Drop for ScratchDir {
+        fn drop(&mut self) {
+            let _ = mixdog_fsio::remove_dir_all(&Unlaned, &self.0);
+        }
+    }
+
+    fn standard_font_bytes(file_name: &str) -> Vec<u8> {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../mixdog-pdf/assets/standard_fonts").join(file_name);
+        mixdog_fsio::read(&Unlaned, &path).expect("the repository face reads")
+    }
+
+    fn register_scanned_bytes(registry: &mut Registry, path: &Path, bytes: &[u8], family: &str) -> FaceId {
+        mixdog_fsio::write(&Unlaned, path, bytes).expect("scratch font writes");
+        let faces = Face::scanned_at(path, bytes).expect("scratch font scans");
+        assert_eq!(faces.len(), 1);
+        registry.register(Arc::new(faces.into_iter().next().expect("face")), Some(family), Some(path))
+    }
+
+    fn text_svg(attrs: &str, text: &str) -> Vec<u8> {
+        svg("width=\"60\" height=\"40\"", &format!("<text x=\"4\" y=\"30\" font-size=\"30\" {attrs} fill=\"#000\">{text}</text>"))
+    }
+
+    fn render_text(fonts: &SvgFonts, attrs: &str, text: &str) -> Image {
+        rasterize(fonts, &text_svg(attrs, text), 72.0).expect("text SVG renders")
+    }
+
+    fn prepare_and_render(fonts: &SvgFonts, attrs: &str, text: &str) -> Image {
+        let page = text_svg(attrs, text);
+        fonts.prepare_svg(&Unlaned, &page);
+        rasterize(fonts, &page, 72.0).expect("prepared text SVG renders")
+    }
+
+    fn single_char_ttf(base: &[u8], ch: char) -> Vec<u8> {
+        let gid = ttf_parser::Face::parse(base, 0).expect("base font parses").glyph_index(ch).expect("base font has char").0;
+        let cp = u16::try_from(u32::from(ch)).expect("BMP char");
+        let mut cmap = Vec::with_capacity(44);
+        cmap.extend_from_slice(&0u16.to_be_bytes());
+        cmap.extend_from_slice(&1u16.to_be_bytes());
+        cmap.extend_from_slice(&3u16.to_be_bytes());
+        cmap.extend_from_slice(&1u16.to_be_bytes());
+        cmap.extend_from_slice(&12u32.to_be_bytes());
+        cmap.extend_from_slice(&4u16.to_be_bytes());
+        cmap.extend_from_slice(&32u16.to_be_bytes());
+        cmap.extend_from_slice(&0u16.to_be_bytes());
+        cmap.extend_from_slice(&4u16.to_be_bytes());
+        cmap.extend_from_slice(&4u16.to_be_bytes());
+        cmap.extend_from_slice(&1u16.to_be_bytes());
+        cmap.extend_from_slice(&0u16.to_be_bytes());
+        cmap.extend_from_slice(&cp.to_be_bytes());
+        cmap.extend_from_slice(&0xFFFFu16.to_be_bytes());
+        cmap.extend_from_slice(&0u16.to_be_bytes());
+        cmap.extend_from_slice(&cp.to_be_bytes());
+        cmap.extend_from_slice(&0xFFFFu16.to_be_bytes());
+        cmap.extend_from_slice(&gid.wrapping_sub(cp).to_be_bytes());
+        cmap.extend_from_slice(&1u16.to_be_bytes());
+        cmap.extend_from_slice(&0u16.to_be_bytes());
+        cmap.extend_from_slice(&0u16.to_be_bytes());
+        assert_eq!(cmap.len(), 44);
+
+        let mut out = base.to_vec();
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        let offset = u32::try_from(out.len()).expect("ttf offset");
+        let length = u32::try_from(cmap.len()).expect("cmap length");
+        out.extend_from_slice(&cmap);
+        let tables = usize::from(u16::from_be_bytes([out[4], out[5]]));
+        let mut replaced = false;
+        for table in 0..tables {
+            let at = 12 + table * 16;
+            if &out[at..at + 4] == b"cmap" {
+                out[at + 8..at + 12].copy_from_slice(&offset.to_be_bytes());
+                out[at + 12..at + 16].copy_from_slice(&length.to_be_bytes());
+                replaced = true;
+                break;
+            }
+        }
+        assert!(replaced, "base font must contain a cmap table");
+        let parsed = ttf_parser::Face::parse(&out, 0).expect("patched font parses");
+        assert_eq!(parsed.glyph_index(ch).map(|g| g.0), Some(gid));
+        out
+    }
+
+    fn ttc_collection(fonts: &[Vec<u8>]) -> Vec<u8> {
+        let count = u32::try_from(fonts.len()).expect("collection count");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"ttcf\0\x01\0\0");
+        bytes.extend_from_slice(&count.to_be_bytes());
+        bytes.resize(12 + fonts.len() * 4, 0);
+        for (index, font) in fonts.iter().enumerate() {
+            while !bytes.len().is_multiple_of(4) {
+                bytes.push(0);
+            }
+            let base = u32::try_from(bytes.len()).expect("ttc base");
+            bytes[12 + index * 4..16 + index * 4].copy_from_slice(&base.to_be_bytes());
+            let mut copy = font.clone();
+            let tables = usize::from(u16::from_be_bytes([copy[4], copy[5]]));
+            for table in 0..tables {
+                let at = 12 + table * 16 + 8;
+                let offset = u32::from_be_bytes([copy[at], copy[at + 1], copy[at + 2], copy[at + 3]]);
+                copy[at..at + 4].copy_from_slice(&(offset + base).to_be_bytes());
+            }
+            bytes.extend_from_slice(&copy);
+        }
+        bytes
+    }
+
+    #[test]
+    fn lazy_svg_matching_preserves_aliases_family_order_styles_generics_and_nested_text() {
+        let regular_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../mixdog-pdf/assets/standard_fonts/LiberationSans-Regular.ttf");
+        let bold_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../mixdog-pdf/assets/standard_fonts/LiberationSans-Bold.ttf");
+        let bold_italic_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../mixdog-pdf/assets/standard_fonts/LiberationSans-BoldItalic.ttf");
+
+        let mut eager_regular = Registry::new();
+        eager_regular.register_file(&Unlaned, &regular_path, Some("RefRegular")).unwrap();
+        let ref_regular = render_text(&SvgFonts::from_registry(&Unlaned, &eager_regular), "font-family=\"RefRegular\"", "H");
+
+        let mut eager_bold = Registry::new();
+        eager_bold.register_file(&Unlaned, &bold_path, Some("RefBold")).unwrap();
+        let ref_bold = render_text(&SvgFonts::from_registry(&Unlaned, &eager_bold), "font-family=\"RefBold\"", "H");
+
+        let mut eager_bold_italic = Registry::new();
+        eager_bold_italic.register_file(&Unlaned, &bold_italic_path, Some("RefBI")).unwrap();
+        let ref_bold_italic = render_text(&SvgFonts::from_registry(&Unlaned, &eager_bold_italic), "font-family=\"RefBI\"", "H");
+
+        assert_ne!(ref_regular, ref_bold);
+        assert_ne!(ref_bold, ref_bold_italic);
+
+        // Family list order & registered alias (internal name "Liberation Sans" is not registered).
+        let mut order_registry = Registry::new();
+        let first = register_scanned(&mut order_registry, "LiberationSans-Regular.ttf", "First");
+        let second = register_scanned(&mut order_registry, "LiberationSans-Bold.ttf", "Second");
+        let order_fonts = SvgFonts::from_registry(&Unlaned, &order_registry);
+        assert_eq!(prepare_and_render(&order_fonts, "font-family=\"NoSuchFamily, Second, First\"", "H"), ref_bold);
+        assert!(order_registry.face(second).bytes().is_some());
+        assert!(order_registry.face(first).bytes().is_none(), "later fallback family stays unloaded");
+        assert_eq!(prepare_and_render(&order_fonts, "font-family=\"Liberation Sans\"", "H"), ref_regular);
+        assert!(order_registry.face(first).bytes().is_some(), "unregistered internal TTF name falls back to first family");
+
+        // CSS style/weight matching loads only the matched face within a multi-face family.
+        let mut style_registry = Registry::new();
+        let fam_reg = register_scanned(&mut style_registry, "LiberationSans-Regular.ttf", "Styled");
+        let fam_it = register_scanned(&mut style_registry, "LiberationSans-Italic.ttf", "Styled");
+        let fam_bold = register_scanned(&mut style_registry, "LiberationSans-Bold.ttf", "Styled");
+        let fam_bi = register_scanned(&mut style_registry, "LiberationSans-BoldItalic.ttf", "Styled");
+        let style_fonts = SvgFonts::from_registry(&Unlaned, &style_registry);
+        assert_eq!(prepare_and_render(&style_fonts, "font-family=\"Styled\" font-weight=\"bold\" font-style=\"italic\"", "H"), ref_bold_italic);
+        assert!(style_registry.face(fam_bi).bytes().is_some());
+        for id in [fam_reg, fam_it, fam_bold] {
+            assert!(style_registry.face(id).bytes().is_none(), "unmatched style face {id} stays unloaded");
+        }
+
+        // Generic routing: registered "Arial" serves sans-serif while unregistered serif falls back to first family.
+        let mut generic_registry = Registry::new();
+        let gen_first = register_scanned(&mut generic_registry, "LiberationSans-Regular.ttf", "First");
+        let gen_arial = register_scanned(&mut generic_registry, "LiberationSans-Bold.ttf", "Arial");
+        let generic_fonts = SvgFonts::from_registry(&Unlaned, &generic_registry);
+        assert_eq!(prepare_and_render(&generic_fonts, "font-family=\"sans-serif\"", "H"), ref_bold);
+        assert!(generic_registry.face(gen_arial).bytes().is_some());
+        assert!(generic_registry.face(gen_first).bytes().is_none());
+        assert_eq!(prepare_and_render(&generic_fonts, "font-family=\"serif\"", "H"), ref_regular);
+        assert!(generic_registry.face(gen_first).bytes().is_some());
+
+        // A registry alias is not a family name here: `sans-serif` ("Arial") stays unremapped and falls through to `serif` (First).
+        let mut alias_generic = Registry::new();
+        let ag_first = register_scanned(&mut alias_generic, "LiberationSans-Regular.ttf", "First");
+        let ag_second = register_scanned(&mut alias_generic, "LiberationSans-Bold.ttf", "Second");
+        alias_generic.set_alias("Second", "Arial");
+        let alias_fonts = SvgFonts::from_registry(&Unlaned, &alias_generic);
+        assert_eq!(prepare_and_render(&alias_fonts, "font-family=\"sans-serif\"", "H"), ref_regular);
+        assert!(alias_generic.face(ag_first).bytes().is_some());
+        assert!(alias_generic.face(ag_second).bytes().is_none());
+
+        // Embedded `data:image/svg+xml` image prepares and renders nested default text without loading unrelated faces.
+        let mut nested_registry = Registry::new();
+        let nested_default = register_scanned(&mut nested_registry, "LiberationSans-Regular.ttf", "NestedDefault");
+        let nested_unused = register_scanned(&mut nested_registry, "LiberationSans-Bold.ttf", "Unused");
+        let nested_fonts = SvgFonts::from_registry(&Unlaned, &nested_registry);
+        let inner = text_svg("", "H");
+        let outer = svg(
+            "width=\"60\" height=\"40\"",
+            &format!("<image width=\"60\" height=\"40\" href=\"data:image/svg+xml;base64,{}\"/>", base64::engine::general_purpose::STANDARD.encode(&inner)),
+        );
+        nested_fonts.prepare_svg(&Unlaned, &outer);
+        assert!(nested_registry.face(nested_default).bytes().is_some());
+        assert!(nested_registry.face(nested_unused).bytes().is_none());
+        let nested_rendered = rasterize(&nested_fonts, &outer, 72.0).expect("nested SVG renders");
+        assert!(nested_rendered.rgba().chunks_exact(4).any(|pixel| pixel[3] > 0));
+        assert_eq!(nested_rendered, rasterize(&SvgFonts::from_registry(&Unlaned, &eager_regular), &outer, 72.0).expect("ref nested SVG renders"));
+    }
+
+    #[test]
+    fn filter_images_prepare_embedded_svg_text() {
+        let mut registry = Registry::new();
+        let face = register_scanned(&mut registry, "LiberationSans-Regular.ttf", "Filter");
+        let fonts = SvgFonts::from_registry(&Unlaned, &registry);
+        let image = base64::engine::general_purpose::STANDARD.encode(text_svg("font-family=\"Filter\"", "H"));
+        let outer = svg(
+            "width=\"60\" height=\"40\"",
+            &format!(
+                r##"<defs><filter id="f"><feImage href="data:image/svg+xml;base64,{image}"/></filter></defs><rect width="60" height="40" filter="url(#f)"/>"##
+            ),
+        );
+        fonts.prepare_svg(&Unlaned, &outer);
+        assert!(registry.face(face).bytes().is_some());
+    }
+
+    #[test]
+    fn fallback_finds_missing_glyph_without_retaining_unrelated_faces() {
+        let scratch = ScratchDir::new();
+        let base = standard_font_bytes("LiberationSans-Regular.ttf");
+        let only_h = single_char_ttf(&base, 'H');
+        let only_x = single_char_ttf(&base, 'X');
+        let only_q = single_char_ttf(&base, 'Q');
+
+        let mut direct_q = Registry::new();
+        direct_q.register_described(&scratch.0.join("ref-q.ttf"), &only_q, Some("RefQ")).unwrap();
+        let expected_q = render_text(&SvgFonts::from_registry(&Unlaned, &direct_q), "font-family=\"RefQ\"", "Q");
+        assert!(expected_q.rgba().chunks_exact(4).any(|pixel| pixel[3] > 0));
+
+        let mut registry = Registry::new();
+        let alpha = register_scanned_bytes(&mut registry, &scratch.0.join("alpha.ttf"), &only_h, "Alpha");
+        let middle = register_scanned_bytes(&mut registry, &scratch.0.join("middle.ttf"), &only_x, "Middle");
+        let fallback = register_scanned_bytes(&mut registry, &scratch.0.join("fallback.ttf"), &only_q, "Fallback");
+        let after = register_scanned_bytes(&mut registry, &scratch.0.join("after.ttf"), &only_q, "After");
+        let fonts = SvgFonts::from_registry(&Unlaned, &registry);
+
+        assert_eq!(prepare_and_render(&fonts, "font-family=\"Alpha\"", "Q"), expected_q);
+        assert!(registry.face(alpha).bytes().is_some(), "primary face loads");
+        assert!(registry.face(middle).bytes().is_none(), "non-covering face stays unloaded");
+        assert!(registry.face(fallback).bytes().is_some(), "matched fallback face loads");
+        assert!(registry.face(after).bytes().is_none(), "later candidate stays unloaded");
+
+        // When no face covers the missing glyph, every candidate remains unloaded.
+        let mut miss_registry = Registry::new();
+        let m_alpha = register_scanned_bytes(&mut miss_registry, &scratch.0.join("m-alpha.ttf"), &only_h, "Alpha");
+        let m_middle = register_scanned_bytes(&mut miss_registry, &scratch.0.join("m-middle.ttf"), &only_x, "Middle");
+        let m_fallback = register_scanned_bytes(&mut miss_registry, &scratch.0.join("m-fallback.ttf"), &only_q, "Fallback");
+        let miss_fonts = SvgFonts::from_registry(&Unlaned, &miss_registry);
+        let _ = prepare_and_render(&miss_fonts, "font-family=\"Alpha\"", "Z");
+        assert!(miss_registry.face(m_alpha).bytes().is_some());
+        assert!(miss_registry.face(m_middle).bytes().is_none(), "missing glyph must not load non-covering middle face");
+        assert!(miss_registry.face(m_fallback).bytes().is_none(), "missing glyph must not load non-covering fallback face");
+
+        // Deleted or stale covering fallback retries deterministically to the next valid covering face.
+        let mut retry_registry = Registry::new();
+        let r_alpha = register_scanned_bytes(&mut retry_registry, &scratch.0.join("r-alpha.ttf"), &only_h, "Alpha");
+        let deleted_fb_path = scratch.0.join("r-deleted-fb.ttf");
+        let r_deleted = register_scanned_bytes(&mut retry_registry, &deleted_fb_path, &only_q, "DeletedFb");
+        let replaced_fb_path = scratch.0.join("r-replaced-fb.ttf");
+        let r_replaced = register_scanned_bytes(&mut retry_registry, &replaced_fb_path, &only_q, "ReplacedFb");
+        let r_good = register_scanned_bytes(&mut retry_registry, &scratch.0.join("r-good-fb.ttf"), &only_q, "GoodFb");
+        mixdog_fsio::remove_file(&Unlaned, &deleted_fb_path).unwrap();
+        mixdog_fsio::write(&Unlaned, &replaced_fb_path, &only_x).unwrap();
+        let retry_fonts = SvgFonts::from_registry(&Unlaned, &retry_registry);
+        assert_eq!(prepare_and_render(&retry_fonts, "font-family=\"Alpha\"", "Q"), expected_q);
+        assert!(retry_registry.face(r_alpha).bytes().is_some());
+        assert!(retry_registry.face(r_deleted).bytes().is_none());
+        assert!(retry_registry.face(r_replaced).bytes().is_some(), "stale candidate loaded once and failed selected-bytes check");
+        assert!(retry_registry.face(r_good).bytes().is_some(), "next valid covering face selected");
+    }
+
+    #[test]
+    fn retained_snapshots_collections_and_deleted_lazy_files_behave_consistently() {
+        let scratch = ScratchDir::new();
+        let regular = standard_font_bytes("LiberationSans-Regular.ttf");
+        let bold = standard_font_bytes("LiberationSans-Bold.ttf");
+        let italic = standard_font_bytes("LiberationSans-Italic.ttf");
+        let only_h = single_char_ttf(&regular, 'H');
+        let only_x = single_char_ttf(&regular, 'X');
+
+        let mut ref_h_reg = Registry::new();
+        ref_h_reg.register_described(&scratch.0.join("ref-h.ttf"), &only_h, Some("RefH")).unwrap();
+        let expected_h = render_text(&SvgFonts::from_registry(&Unlaned, &ref_h_reg), "font-family=\"RefH\"", "H");
+
+        let mut ref_bold_reg = Registry::new();
+        ref_bold_reg.register_described(&scratch.0.join("ref-b.ttf"), &bold, Some("RefB")).unwrap();
+        let expected_bold = render_text(&SvgFonts::from_registry(&Unlaned, &ref_bold_reg), "font-family=\"RefB\"", "H");
+
+        // Retained snapshot renders read-free (without prepare_svg) even after overwriting and deleting disk file.
+        let pinned_path = scratch.0.join("pinned.ttf");
+        mixdog_fsio::write(&Unlaned, &pinned_path, &only_h).unwrap();
+        let mut snapshot_registry = Registry::new();
+        snapshot_registry.register_described(&pinned_path, &only_h, Some("Pinned")).unwrap();
+        mixdog_fsio::write(&Unlaned, &pinned_path, &only_x).unwrap();
+        mixdog_fsio::remove_file(&Unlaned, &pinned_path).unwrap();
+        let snapshot_fonts = SvgFonts::from_registry(&Unlaned, &snapshot_registry);
+        assert_eq!(render_text(&snapshot_fonts, "font-family=\"Pinned\"", "H"), expected_h);
+
+        // Scanned TTC collection stays unloaded until prepared, shares one backing across members, and leaves neighbours unloaded.
+        let ttc_dir = ScratchDir::new();
+        let ttc_path = ttc_dir.0.join("snapshot.ttc");
+        let neighbour_path = ttc_dir.0.join("neighbour.ttf");
+        mixdog_fsio::write(&Unlaned, &ttc_path, &ttc_collection(&[regular.clone(), bold.clone()])).unwrap();
+        mixdog_fsio::write(&Unlaned, &neighbour_path, &italic).unwrap();
+        let mut ttc_registry = Registry::new();
+        assert_eq!(ttc_registry.register_dir(&Unlaned, &ttc_dir.0), 3);
+        let neighbour = (0..ttc_registry.len()).find(|&id| ttc_registry.face(id).path() == Some(neighbour_path.as_path())).expect("neighbour");
+        let ttc_regular =
+            (0..ttc_registry.len()).find(|&id| ttc_registry.face(id).path() == Some(ttc_path.as_path()) && ttc_registry.face(id).index() == 0).expect("ttc 0");
+        let ttc_bold =
+            (0..ttc_registry.len()).find(|&id| ttc_registry.face(id).path() == Some(ttc_path.as_path()) && ttc_registry.face(id).index() == 1).expect("ttc 1");
+        let ttc_fonts = SvgFonts::from_registry(&Unlaned, &ttc_registry);
+        for id in [neighbour, ttc_regular, ttc_bold] {
+            assert!(ttc_registry.face(id).bytes().is_none());
+        }
+        assert_eq!(prepare_and_render(&ttc_fonts, "font-family=\"Liberation Sans\" font-weight=\"bold\"", "H"), expected_bold);
+        let bold_bytes = ttc_registry.face(ttc_bold).bytes().expect("matched collection face loaded");
+        let regular_bytes = ttc_registry.face(ttc_regular).bytes().expect("collection sibling shares loaded bytes");
+        assert!(Arc::ptr_eq(bold_bytes, regular_bytes), "TTC members share one backing");
+        assert!(ttc_registry.face(neighbour).bytes().is_none(), "neighbour font stays unloaded");
+
+        // A lazy face whose file disappears after scan retries deterministically to the next candidate in the family list.
+        let deleted_path = scratch.0.join("deleted.ttf");
+        let good_path = scratch.0.join("good.ttf");
+        let mut deleted_registry = Registry::new();
+        let broken = register_scanned_bytes(&mut deleted_registry, &deleted_path, &regular, "Broken");
+        let good = register_scanned_bytes(&mut deleted_registry, &good_path, &bold, "Good");
+        mixdog_fsio::remove_file(&Unlaned, &deleted_path).unwrap();
+        let deleted_fonts = SvgFonts::from_registry(&Unlaned, &deleted_registry);
+        assert_eq!(prepare_and_render(&deleted_fonts, "font-family=\"Broken, Good\"", "H"), expected_bold);
+        assert!(deleted_registry.face(broken).bytes().is_none());
+        assert!(deleted_registry.face(good).bytes().is_some());
     }
 
     #[test]
