@@ -56,6 +56,7 @@ use super::acp_wire::AgentDefConfig;
 use super::acp_wire::AgySessionConfig;
 use super::acp_wire::MIXDOG_MCP_SERVER_NAME;
 use super::acp_wire::NoticeChunkAction;
+use super::acp_wire::NoticeChunkKind;
 use super::acp_wire::PermissionDecision;
 use super::acp_wire::PermissionRequest;
 use super::acp_wire::PromptResult;
@@ -426,11 +427,19 @@ impl AgyTransport for LiveAgyTransport {
     }
 }
 
-type ToolAnnouncements = HashMap<String, (String, Value)>;
+#[derive(Clone, Debug, PartialEq)]
+enum AnnouncementArgs {
+    Missing,
+    Empty,
+    Concrete(Value),
+}
+
+type ToolAnnouncements = HashMap<String, (String, AnnouncementArgs)>;
 
 struct LiveSession {
     connection: Arc<dyn AcpConnection>,
     mcp_bridge: Option<McpBridgeServer>,
+    buffered_incoming: VecDeque<AcpIncoming>,
     acp_incoming: mpsc::UnboundedReceiver<AcpIncoming>,
     mcp_calls: mpsc::UnboundedReceiver<ParkedToolCall>,
     session_config: AgySessionConfig,
@@ -443,6 +452,23 @@ struct LiveSession {
     tools_hash: String,
     cwd: PathBuf,
     credential_version: Option<String>,
+}
+
+fn try_recv_incoming(
+    buffered: &mut VecDeque<AcpIncoming>,
+    rx: &mut mpsc::UnboundedReceiver<AcpIncoming>,
+) -> Result<AcpIncoming, mpsc::error::TryRecvError> {
+    if let Some(inc) = buffered.pop_front() {
+        return Ok(inc);
+    }
+    rx.try_recv()
+}
+
+async fn recv_incoming(buffered: &mut VecDeque<AcpIncoming>, rx: &mut mpsc::UnboundedReceiver<AcpIncoming>) -> Option<AcpIncoming> {
+    if let Some(inc) = buffered.pop_front() {
+        return Some(inc);
+    }
+    rx.recv().await
 }
 
 struct Checkpoint {
@@ -490,6 +516,52 @@ impl Checkpoint {
             })
             .await
     }
+
+    fn completed(&self, held: usize) -> Self {
+        Self { io: self.io, path: self.path.with_extension(format!("{held}.completed")) }
+    }
+
+    async fn matching(&self, request: &ModelRequest, system: &str, tools: &str) -> Option<(Ledger, Vec<AcpContentBlock>)> {
+        let path = self.path.clone();
+        let bytes = self.io.read_job(move |lane| mixdog_fsio::read(lane, path)).await.ok()?;
+        let record: Ledger = serde_json::from_slice(&bytes).ok()?;
+        let blocks = record.restore_prompt(request, system, tools)?;
+        Some((record, blocks))
+    }
+
+    async fn previous(&self, request: &ModelRequest, system: &str, tools: &str) -> Option<(Self, Ledger, Vec<AcpContentBlock>)> {
+        if let Some((record, blocks)) = self.matching(request, system, tools).await {
+            return Some((Self { io: self.io, path: self.path.clone() }, record, blocks));
+        }
+        let history: Vec<_> = request.messages.iter().filter(|m| m.role != Role::System).collect();
+        for (i, pair) in history.windows(2).enumerate().rev() {
+            if pair[0].role != Role::Assistant || !pair[0].tool_calls.is_empty() || !matches!(pair[1].role, Role::User | Role::Developer) {
+                continue;
+            }
+            let slot = self.completed(i + 1);
+            if let Some((record, blocks)) = slot.matching(request, system, tools).await {
+                return Some((slot, record, blocks));
+            }
+        }
+        None
+    }
+
+    async fn preserve(&self, connection: &dyn AcpConnection, cwd: &Path, record: &Ledger, timeout: Duration, cancel: &CancellationToken) {
+        let id = &record.conversation_id;
+        let Ok(Ok(fork)) = race_cancel(cancel, connection.fork_session(id, cwd, Vec::new(), timeout)).await else {
+            return;
+        };
+        if fork.trim().is_empty() || fork == *id {
+            return;
+        }
+        if matches!(race_cancel(cancel, connection.close_session(&fork, timeout)).await, Ok(Ok(()))) {
+            let mut snapshot = record.clone();
+            snapshot.conversation_id = fork;
+            if let Err(err) = self.completed(record.message_digests.len()).save(&snapshot).await {
+                tracing::warn!(kind = ?err.kind(), "Antigravity recovery checkpoint unavailable");
+            }
+        }
+    }
 }
 
 enum WatchdogOutcome {
@@ -527,12 +599,45 @@ impl Drop for ActiveWatchdog {
     }
 }
 
+/// One ACP prompt may span several sends. A steering prompt can be running while
+/// the preceding prompt's output still awaits publication.
+#[derive(Default)]
+struct PromptTiming {
+    running_since: Option<Instant>,
+    parked: Duration,
+    settled: Duration,
+}
+
+impl PromptTiming {
+    fn park(&mut self) {
+        if let Some(start) = self.running_since.take() {
+            self.parked += start.elapsed();
+        }
+    }
+
+    fn settle(&mut self, usage: Option<&AcpUsage>) {
+        // Single-send output already has the registry's request duration.
+        let spans_sends = !self.parked.is_zero() || !self.settled.is_zero();
+        self.park();
+        let elapsed = std::mem::take(&mut self.parked);
+        if spans_sends && usage.is_some_and(|u| u.output_tokens > 0) {
+            self.settled += elapsed;
+        }
+    }
+
+    fn take_ms(&mut self, usage: Option<&Usage>) -> Option<u64> {
+        let elapsed = std::mem::take(&mut self.settled);
+        (!elapsed.is_zero() && usage.is_some_and(|u| u.output_tokens > 0)).then(|| elapsed.as_millis() as u64)
+    }
+}
+
 /// Stateful host owning one live `agy acp` process, its MCP bridge, its conversation ledger,
 /// parked parallel tool calls, and the 165-second hold watchdog.
 pub struct AgyHost {
     session: Option<LiveSession>,
     ledger: Option<Ledger>,
     unreported_usage: Option<(String, String, AcpUsage)>,
+    prompt_timing: PromptTiming,
     pub(super) cancellation_usage: Option<tokio::sync::oneshot::Sender<Usage>>,
     prompt_cost: Option<UsdTicks>,
     settled_cost: Option<UsdTicks>,
@@ -570,6 +675,7 @@ impl AgyHost {
             session: None,
             ledger: None,
             unreported_usage: None,
+            prompt_timing: PromptTiming::default(),
             cancellation_usage: None,
             prompt_cost: None,
             settled_cost: None,
@@ -646,18 +752,9 @@ impl AgyHost {
         let system_prompt = extract_system_prompt(&request.messages);
         let (system_hash, tools_hash) = hash_system_and_tools(&system_prompt, &request.tools);
         let checkpoint = Checkpoint::for_step(&params, &cwd);
-        let mut saved = None;
-        if self.is_turn_free() && let Some(store) = &checkpoint {
-            match store.take().await {
-                Ok(record) => saved = record,
-                Err(_) => self.reset_session().await,
-            }
-        }
-
+        let mut load_failed = false;
         for attempt in 0..2 {
             let allow_lost_retry = attempt == 0;
-            // A lost transport can leave the native session ahead of the claimed checkpoint.
-            let claimed = saved.take();
             let plan = if let Some(prompt) = isolated_summary_prompt(&request) {
                 TurnPlan::Fresh { system_prompt: system_prompt.clone(), replay_blocks: content_to_acp_blocks(prompt) }
             } else {
@@ -671,22 +768,18 @@ impl AgyHost {
 
             let setup_res = match plan {
                 TurnPlan::Fresh { system_prompt, replay_blocks } => {
-                    let restore = claimed.as_ref().and_then(|record| {
-                        let blocks = record.restore_prompt(&request, &system_hash, &tools_hash)?;
-                        Some((record.conversation_id.as_str(), blocks))
-                    });
+                    let restore = match &checkpoint {
+                        Some(store) if !load_failed => store.previous(&request, &system_hash, &tools_hash).await,
+                        _ => None,
+                    };
+                    let loading = restore.is_some();
                     let result = self.start_fresh_turn(&params, &system_prompt, &system_hash, &tools_hash, &cwd, &replay_blocks, restore, &cancel).await;
-                    if let Err((err, _)) = &result
-                        && err.kind == ErrorKind::ContextOverflow
-                        && err.delivery == DeliveryState::NotSent
-                        && let (Some(store), Some(record)) = (&checkpoint, &claimed)
-                        && let Err(err) = store.save(record).await
-                    {
-                        tracing::warn!(kind = ?err.kind(), "Antigravity session checkpoint unavailable");
-                    }
+                    load_failed = loading && result.is_err();
                     result
                 }
-                TurnPlan::Resume(delta) => self.resume_turn(&request, delta, &cancel).await,
+                TurnPlan::Resume(delta) => {
+                    self.resume_turn(&request, delta, checkpoint.as_ref(), &cancel).await
+                }
             };
 
             match setup_res {
@@ -854,14 +947,12 @@ impl AgyHost {
                     self.reset_session().await;
                 } else {
                     self.delayed_call_ids.extend(delayed_ids);
-                    if let Some(u) = usage {
-                        self.record_unreported_usage(&session_id, &model, u);
-                    }
+                    self.prompt_timing.settle(usage.as_ref());
                     reject_parked_calls(&mut self.parked_calls, "Tool call cancelled because the previous turn hit the hold deadline.");
                     reject_queued_calls(&mut self.queued_calls, "Tool call cancelled because the previous turn hit the hold deadline.");
                     let mut exited = false;
                     if let Some(session) = self.session.as_mut() {
-                        while let Ok(inc) = session.acp_incoming.try_recv() {
+                        while let Ok(inc) = try_recv_incoming(&mut session.buffered_incoming, &mut session.acp_incoming) {
                             match inc {
                                 AcpIncoming::Permission(req) => {
                                     let _ = session.connection.respond_permission(req.rpc_id, PermissionDecision::RejectOnce, &req.options);
@@ -877,7 +968,7 @@ impl AgyHost {
                             }
                         }
                     }
-                    self.settle_cost();
+                    self.settle_prompt_usage(&session_id, &model, usage);
                     self.drain_buffered_mcp_calls("Tool call cancelled because the previous turn hit the hold deadline.");
                     if exited {
                         self.reset_session().await;
@@ -896,6 +987,33 @@ impl AgyHost {
                 let _ = call.reply.send(McpToolReply::error(reason));
             }
         }
+    }
+
+    fn drain_settled_prompt_cost(&mut self, session_id: &str) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        let mut kept = VecDeque::with_capacity(session.buffered_incoming.len());
+        while let Some(inc) = session.buffered_incoming.pop_front().or_else(|| session.acp_incoming.try_recv().ok()) {
+            match inc {
+                AcpIncoming::Update { session_id: sid, update: AcpNotification::PromptSettled } if sid == session_id => break,
+                AcpIncoming::Update {
+                    session_id: sid,
+                    update: AcpNotification::UsageUpdate { used, size, cost: Some(cost) },
+                } if sid == session_id => {
+                    self.prompt_cost = Some(cost);
+                    if used > 0 || size > 0 {
+                        kept.push_back(AcpIncoming::Update {
+                            session_id: sid,
+                            update: AcpNotification::UsageUpdate { used, size, cost: None },
+                        });
+                    }
+                }
+                other => kept.push_back(other),
+            }
+        }
+        kept.append(&mut session.buffered_incoming);
+        session.buffered_incoming = kept;
     }
 
     async fn reset_session(&mut self) {
@@ -918,6 +1036,7 @@ impl AgyHost {
         self.delayed_call_ids.clear();
         self.ledger = None;
         self.unreported_usage = None;
+        self.prompt_timing = PromptTiming::default();
         self.prompt_cost = None;
         self.settled_cost = None;
         self.context_tokens = 0;
@@ -935,13 +1054,11 @@ impl AgyHost {
         tools_hash: &str,
         cwd: &Path,
         replay_blocks: &[AcpContentBlock],
-        restore: Option<(&str, Vec<AcpContentBlock>)>,
+        restore: Option<(Checkpoint, Ledger, Vec<AcpContentBlock>)>,
         cancel: &CancellationToken,
     ) -> Result<(), (ProviderError, bool)> {
-        if isolated_summary_prompt(&params.request).is_none() {
-            let candidate = restore.as_ref().map_or(replay_blocks, |(_, blocks)| blocks.as_slice());
-            check_replay_size(candidate).map_err(|err| (err, false))?;
-        }
+        let candidate = restore.as_ref().map_or(replay_blocks, |(_, _, blocks)| blocks.as_slice());
+        check_prompt_size(candidate).map_err(|err| (err, false))?;
         let reuse = !replay_blocks.is_empty() && self.is_turn_free() && self.session.as_ref().is_some_and(|s| {
             s.system_hash != system_hash && s.tools_hash == tools_hash && s.cwd == cwd && s.credential_version == params.credential_version
                 && s.supports_close.load(Ordering::Acquire) && !s.connection.is_transport_closed()
@@ -996,14 +1113,13 @@ impl AgyHost {
         let meta = session_meta(system_prompt, !params.request.tools.is_empty());
         let mut blocks = replay_blocks;
         let mut loaded = None;
-        if supports_load && let Some((id, prompts)) = &restore {
-            let load = connection.load_session(id, cwd, started.mcp_servers.clone(), meta.clone(), startup_timeout);
+        if supports_load && let Some((_, record, prompts)) = &restore {
+            let load = connection.load_session(&record.conversation_id, cwd, started.mcp_servers.clone(), meta.clone(), startup_timeout);
             match race_cancel(cancel, load).await {
                 Ok(Ok(config)) => {
                     loaded = Some(config);
                     blocks = prompts;
                 }
-                Ok(Err(AcpRpcError::Rpc { .. } | AcpRpcError::Protocol(_))) => {}
                 failed => {
                     shutdown_started(&connection, started.mcp_bridge).await;
                     return Err(match failed {
@@ -1021,7 +1137,7 @@ impl AgyHost {
         }
         if loaded.is_none()
             && restore.is_some()
-            && let Err(err) = check_replay_size(replay_blocks)
+            && let Err(err) = check_prompt_size(replay_blocks)
         {
             shutdown_started(&connection, started.mcp_bridge).await;
             return Err((err, false));
@@ -1048,6 +1164,21 @@ impl AgyHost {
             return Err(err);
         }
 
+        if supports_load && let Some((slot, record, _)) = &restore {
+            if !matches!(slot.take().await, Ok(Some(actual)) if actual == *record) {
+                shutdown_started(&connection, started.mcp_bridge).await;
+                return Err((lost_session_error("Antigravity session checkpoint was already claimed"), true));
+            }
+            if supports_fork && supports_close && let Some(store) = Checkpoint::for_step(params, cwd) {
+                store.preserve(&*connection, cwd, record, startup_timeout, cancel).await;
+            }
+            if cancel.is_cancelled() {
+                let _ = slot.save(record).await;
+                shutdown_started(&connection, started.mcp_bridge).await;
+                return Err((transient_error("Request cancelled", DeliveryState::NotSent), false));
+            }
+        }
+
         if changing_system || restore.is_some() {
             while let Ok(stale) = started.mcp_calls.try_recv() {
                 let _ = stale.reply.send(McpToolReply::error("Stale tool call cancelled before launching a new prompt."));
@@ -1065,6 +1196,7 @@ impl AgyHost {
         self.session = Some(LiveSession {
             connection,
             mcp_bridge: started.mcp_bridge,
+            buffered_incoming: VecDeque::new(),
             acp_incoming: started.acp_incoming,
             mcp_calls: started.mcp_calls,
             session_config,
@@ -1082,7 +1214,34 @@ impl AgyHost {
         Ok(())
     }
 
-    async fn resume_turn(&mut self, request: &ModelRequest, delta: MessageDelta, cancel: &CancellationToken) -> Result<(), (ProviderError, bool)> {
+    async fn resume_turn(
+        &mut self,
+        request: &ModelRequest,
+        delta: MessageDelta,
+        checkpoint: Option<&Checkpoint>,
+        cancel: &CancellationToken,
+    ) -> Result<(), (ProviderError, bool)> {
+        if delta.tool_results.is_empty() {
+            check_prompt_size(delta.prompt_messages.iter().flatten()).map_err(|err| (err, false))?;
+            if let (Some(store), Some(record), Some(session)) = (checkpoint, &self.ledger, &self.session)
+                && session.supports_load
+            {
+                match store.take().await {
+                    Ok(Some(saved)) if saved == *record => {
+                        if session.supports_fork && session.supports_close.load(Ordering::Acquire) {
+                            store.preserve(&*session.connection, &session.cwd, record, self.timers.startup_timeout, cancel).await;
+                        }
+                        if cancel.is_cancelled() {
+                            let _ = store.save(record).await;
+                            self.reset_session().await;
+                            return Err((transient_error("Request cancelled", DeliveryState::NotSent), false));
+                        }
+                    }
+                    Ok(None) => {}
+                    _ => return Err((lost_session_error("Antigravity session checkpoint changed"), true)),
+                }
+            }
+        }
         let (connection, session_id) = {
             let session = self.session.as_mut().ok_or_else(|| (transient_error("Antigravity CLI session missing on resume", DeliveryState::NotSent), true))?;
             if let Some(previous) = self.ledger.as_ref().map(|ledger| &ledger.signature)
@@ -1151,6 +1310,13 @@ impl AgyHost {
             }
 
             if !steer_blocks.is_empty() {
+                if let Err(err) = check_prompt_size(&steer_blocks) {
+                    for (parked, _) in parked_replies {
+                        let _ = parked.reply.send(McpToolReply::error("Tool results exceed the Antigravity CLI prompt limit."));
+                    }
+                    self.reset_session().await;
+                    return Err((err, false));
+                }
                 let previous = self.active_prompt.take();
                 let next_prompt = match connection.prompt(&session_id, &steer_blocks) {
                     Ok(fut) => fut,
@@ -1169,10 +1335,9 @@ impl AgyHost {
                     let settle_res = race_cancel(cancel, mixdog_rt::time::timeout(self.timers.steer_settle_timeout, prev)).await;
                     match settle_res {
                         Ok(Ok(Ok(prev_result))) => {
-                            self.settle_cost();
-                            if let Some(u) = prev_result.usage {
-                                self.record_unreported_usage(&session_id, &request.model, u);
-                            }
+                            self.drain_settled_prompt_cost(&session_id);
+                            self.prompt_timing.settle(prev_result.usage.as_ref());
+                            self.settle_prompt_usage(&session_id, &request.model, prev_result.usage);
                         }
                         Ok(Ok(Err(rpc_err))) => {
                             for (parked, _) in parked_replies {
@@ -1236,6 +1401,7 @@ impl AgyHost {
             for msg_blocks in delta.prompt_messages {
                 prompt_blocks.extend(msg_blocks);
             }
+            check_prompt_size(&prompt_blocks).map_err(|err| (err, false))?;
             let prompt_fut = match connection.prompt(&session_id, &prompt_blocks) {
                 Ok(fut) => fut,
                 Err(rpc_err) => {
@@ -1287,6 +1453,7 @@ impl AgyHost {
         cancel: &CancellationToken,
         allow_lost_retry: bool,
     ) -> TurnOutcome {
+        self.prompt_timing.running_since = Some(Instant::now());
         let Some(mut active_prompt) = self.active_prompt.take() else {
             let _ = tx.send(Err(transient_error("Antigravity CLI has no active prompt for this turn", DeliveryState::NotSent))).await;
             return TurnOutcome::Done;
@@ -1346,6 +1513,7 @@ impl AgyHost {
                                 &mut emitted_text,
                                 &mut output_started,
                                 &mut text_item_open,
+                                &mut reasoning_item_open,
                                 tx,
                                 cancel,
                                 allow_lost_retry,
@@ -1373,7 +1541,7 @@ impl AgyHost {
                 tokio::select! {
                     biased;
                     () = cancel.cancelled() => LoopEvent::Cancelled,
-                    inc = session.acp_incoming.recv() => LoopEvent::Incoming(inc),
+                    inc = recv_incoming(&mut session.buffered_incoming, &mut session.acp_incoming) => LoopEvent::Incoming(inc),
                     call = session.mcp_calls.recv(), if !mcp_closed => LoopEvent::McpCall(call),
                     res = &mut active_prompt => LoopEvent::PromptDone(res),
                 }
@@ -1392,6 +1560,7 @@ impl AgyHost {
                         .handle_incoming(
                             &connection,
                             &session_id,
+                            &request.tools,
                             incoming,
                             &mut announced_mcp_calls,
                             &mut notice_hold,
@@ -1445,6 +1614,7 @@ impl AgyHost {
                                 &mut emitted_text,
                                 &mut output_started,
                                 &mut text_item_open,
+                                &mut reasoning_item_open,
                                 tx,
                                 cancel,
                                 allow_lost_retry,
@@ -1498,6 +1668,7 @@ impl AgyHost {
                                         &mut emitted_text,
                                         &mut output_started,
                                         &mut text_item_open,
+                                        &mut reasoning_item_open,
                                         tx,
                                         cancel,
                                         allow_lost_retry,
@@ -1514,7 +1685,7 @@ impl AgyHost {
                 LoopEvent::PromptDone(res) => {
                     // Drain any buffered ACP notifications that raced ahead of the prompt response.
                     loop {
-                        let buffered = self.session.as_mut().and_then(|s| s.acp_incoming.try_recv().ok());
+                        let buffered = self.session.as_mut().and_then(|s| try_recv_incoming(&mut s.buffered_incoming, &mut s.acp_incoming).ok());
                         let Some(incoming) = buffered else {
                             break;
                         };
@@ -1528,6 +1699,7 @@ impl AgyHost {
                             .handle_incoming(
                                 &connection,
                                 &session_id,
+                                &request.tools,
                                 incoming,
                                 &mut announced_mcp_calls,
                                 &mut notice_hold,
@@ -1567,6 +1739,7 @@ impl AgyHost {
                             &mut emitted_text,
                             &mut output_started,
                             &mut text_item_open,
+                            &mut reasoning_item_open,
                             tx,
                             cancel,
                             allow_lost_retry,
@@ -1583,6 +1756,7 @@ impl AgyHost {
         &mut self,
         connection: &Arc<dyn AcpConnection>,
         session_id: &str,
+        tools: &[ToolDefinition],
         incoming: AcpIncoming,
         announced_mcp_calls: &mut ToolAnnouncements,
         notice_hold: &mut TrailingNoticeHold,
@@ -1594,7 +1768,7 @@ impl AgyHost {
     ) -> Result<(), IncomingFailure> {
         match incoming {
             AcpIncoming::Permission(req) => {
-                let allowed = is_allowed_permission(&req);
+                let allowed = is_allowed_permission(&req, tools);
                 if allowed && let Some(id) = req.tool_call_id.as_ref().filter(|s| !s.is_empty()) {
                     record_announcement(announced_mcp_calls, id.clone(), req.tool_name, req.raw_input);
                 }
@@ -1607,55 +1781,57 @@ impl AgyHost {
                     return Ok(());
                 }
                 match update {
-                    AcpNotification::ThoughtChunk(thought) => {
-                        if let Some(flushed) = notice_hold.flush_as_text() {
-                            emit_text_chunk(tx, &flushed, emitted_text, output_started, text_item_open).await;
+                    update @ (AcpNotification::ThoughtChunk(_) | AcpNotification::TextChunk(_)) => {
+                        let (kind, chunk) = match update {
+                            AcpNotification::ThoughtChunk(chunk) => (NoticeChunkKind::Thought, chunk),
+                            AcpNotification::TextChunk(chunk) => (NoticeChunkKind::Text, chunk),
+                            _ => unreachable!(),
+                        };
+                        let outcome = notice_hold.push_kind(kind, &chunk);
+                        if let Some((flushed_kind, flushed)) = outcome.flushed {
+                            emit_stream_chunk(tx, flushed_kind, &flushed, emitted_text, output_started, text_item_open, reasoning_item_open).await;
                         }
-                        if !thought.is_empty() {
-                            if !*output_started {
-                                *output_started = true;
-                                let _ = tx.send(Ok(StreamEvent::OutputStarted)).await;
+                        match outcome.action {
+                            NoticeChunkAction::FatalNotice(detail) => {
+                                let _ = connection.cancel(session_id);
+                                match classify_acp_error(&detail, None) {
+                                    AcpSessionError::LostSession(msg) => {
+                                        self.reset_session().await;
+                                        Err(IncomingFailure::LostSession(lost_session_error(sanitize_diagnostic(&msg))))
+                                    }
+                                    AcpSessionError::Provider(mut err) => {
+                                        err.message = sanitize_diagnostic(&err.message);
+                                        Err(IncomingFailure::Fatal(err))
+                                    }
+                                }
                             }
-                            if !*reasoning_item_open {
-                                *reasoning_item_open = true;
-                                *text_item_open = false;
-                                let _ = tx.send(Ok(StreamEvent::ItemStart { kind: ItemKind::Reasoning, phase: None })).await;
+                            NoticeChunkAction::Emit(text) => {
+                                emit_stream_chunk(tx, kind, &text, emitted_text, output_started, text_item_open, reasoning_item_open).await;
+                                Ok(())
                             }
-                            let _ = tx.send(Ok(StreamEvent::ReasoningDelta(thought))).await;
+                            NoticeChunkAction::Hold => Ok(()),
                         }
+                    }
+                    AcpNotification::ToolCall { tool_call_id, status: Some(status), .. }
+                    | AcpNotification::ToolCallUpdate { tool_call_id, status: Some(status), .. }
+                        if super::ephemeral::is_succeeded_tool_status(&status) || super::ephemeral::is_failed_tool_status(&status) =>
+                    {
+                        announced_mcp_calls.remove(&tool_call_id);
                         Ok(())
                     }
-                    AcpNotification::TextChunk(chunk) => match notice_hold.push_chunk(&chunk) {
-                        NoticeChunkAction::Emit(text) => {
-                            if !text.is_empty() {
-                                *reasoning_item_open = false;
-                                emit_text_chunk(tx, &text, emitted_text, output_started, text_item_open).await;
-                            }
-                            Ok(())
-                        }
-                        NoticeChunkAction::Hold => Ok(()),
-                        NoticeChunkAction::FatalNotice(detail) => {
-                            let _ = connection.cancel(session_id);
-                            match classify_acp_error(&detail, None) {
-                                AcpSessionError::LostSession(msg) => {
-                                    self.reset_session().await;
-                                    Err(IncomingFailure::LostSession(lost_session_error(sanitize_diagnostic(&msg))))
-                                }
-                                AcpSessionError::Provider(mut err) => {
-                                    err.message = sanitize_diagnostic(&err.message);
-                                    Err(IncomingFailure::Fatal(err))
-                                }
-                            }
-                        }
-                    },
                     AcpNotification::ToolCall { tool_call_id, mcp_server, mcp_tool, name, raw_input, .. } => {
                         let is_mixdog = mcp_server.as_deref() == Some(MIXDOG_MCP_SERVER_NAME) || name.starts_with(&format!("mcp_{MIXDOG_MCP_SERVER_NAME}_"));
-                        if is_mixdog && !tool_call_id.is_empty() {
-                            record_announcement(announced_mcp_calls, tool_call_id, mcp_tool.unwrap_or(name), raw_input);
+                        let tool_name = mcp_tool.unwrap_or(name);
+                        if is_mixdog && !tool_call_id.is_empty() && is_authorized_tool(tools, &tool_name) {
+                            record_announcement(announced_mcp_calls, tool_call_id, tool_name, raw_input);
                         }
                         Ok(())
                     }
-                    AcpNotification::RestrictedTool(_) | AcpNotification::ToolCallUpdate { .. } | AcpNotification::ResourceChunk(_) | AcpNotification::Other => Ok(()),
+                    AcpNotification::RestrictedTool(_)
+                    | AcpNotification::ToolCallUpdate { .. }
+                    | AcpNotification::ResourceChunk(_)
+                    | AcpNotification::PromptSettled
+                    | AcpNotification::Other => Ok(()),
                     AcpNotification::UsageUpdate { used, size, cost } => {
                         if cost.is_some() {
                             self.prompt_cost = cost;
@@ -1687,7 +1863,7 @@ impl AgyHost {
         connection: &Arc<dyn AcpConnection>,
         session_id: &str,
         active_prompt: &mut PromptFuture,
-        mut batch: Vec<ParkedToolCall>,
+        mut raw_calls: Vec<ParkedToolCall>,
         announced_mcp_calls: &mut ToolAnnouncements,
         notice_hold: &mut TrailingNoticeHold,
         emitted_text: &mut String,
@@ -1701,10 +1877,10 @@ impl AgyHost {
         // First drain any already-queued calls and buffered incoming notifications (including sibling
         // tool_call announcements and permission requests).
         while let Some(q) = self.queued_calls.pop_front() {
-            batch.push(q);
+            raw_calls.push(q);
         }
         loop {
-            let buffered_inc = self.session.as_mut().and_then(|s| s.acp_incoming.try_recv().ok());
+            let buffered_inc = self.session.as_mut().and_then(|s| try_recv_incoming(&mut s.buffered_incoming, &mut s.acp_incoming).ok());
             let Some(inc) = buffered_inc else {
                 break;
             };
@@ -1712,6 +1888,7 @@ impl AgyHost {
                 .handle_incoming(
                     connection,
                     session_id,
+                    &request.tools,
                     inc,
                     announced_mcp_calls,
                     notice_hold,
@@ -1723,7 +1900,7 @@ impl AgyHost {
                 )
                 .await
             {
-                reject_batch(batch, "Antigravity CLI session failed while coalescing tool calls.");
+                reject_batch(raw_calls, "Antigravity CLI session failed while coalescing tool calls.");
                 match inc_err {
                     IncomingFailure::LostSession(_) if allow_lost_retry && !*output_started => {
                         return Some(BatchOutcome::RetryLostSession);
@@ -1753,17 +1930,23 @@ impl AgyHost {
             }
         }
         while let Some(next_call) = self.session.as_mut().and_then(|s| s.mcp_calls.try_recv().ok()) {
-            batch.push(next_call);
+            raw_calls.push(next_call);
+        }
+
+        let after_cancel = self.session.as_ref().is_some_and(|s| s.after_cancel.is_some());
+        let mut batch = Vec::with_capacity(raw_calls.len());
+        filter_valid_calls(raw_calls, session_id, &request.tools, announced_mcp_calls, after_cancel, &mut batch);
+        if batch.is_empty() {
+            return None;
         }
 
         // Coalesce announced parallel sibling calls up to ANNOUNCE_WAIT (finishing immediately
         // once all announced calls arrive, never delaying past the earliest call's hold budget).
         // A cancelled prompt's sibling may still be in transit on the independent MCP pipe.
-        let after_cancel = self.session.as_ref().is_some_and(|s| s.after_cancel.is_some());
         let mut started = 0;
         let waiting = |batch: &[ParkedToolCall], announcements: &ToolAnnouncements| {
             batch.len() < announcements.len()
-                || (after_cancel && (batch.len() > announcements.len() || batch.iter().any(|c| announcement_for(announcements, c).is_none())))
+                || (after_cancel && (batch.len() > announcements.len() || !all_batch_calls_matched(batch, announcements)))
         };
         if waiting(&batch, announced_mcp_calls) {
             let mut deadline = Instant::now() + self.timers.announce_wait;
@@ -1773,7 +1956,9 @@ impl AgyHost {
             while waiting(&batch, announced_mcp_calls) && deadline > Instant::now() {
                 // After cancellation the MCP pipe can still deliver calls from the previous prompt.
                 if !after_cancel && started < batch.len() {
-                    emit_tool_starts(tx, &batch[started..], notice_hold, emitted_text, output_started, text_item_open, reasoning_item_open).await;
+                    for call in &batch[started..] {
+                        emit_tool_start_and_args(tx, call, notice_hold, emitted_text, output_started, text_item_open, reasoning_item_open).await;
+                    }
                     started = batch.len();
                 }
                 enum CoalesceEvent {
@@ -1792,7 +1977,7 @@ impl AgyHost {
                         biased;
                         () = cancel.cancelled() => CoalesceEvent::Cancelled,
                         () = mixdog_rt::time::sleep_until(deadline) => CoalesceEvent::Deadline,
-                        inc = session.acp_incoming.recv() => CoalesceEvent::Incoming(inc),
+                        inc = recv_incoming(&mut session.buffered_incoming, &mut session.acp_incoming) => CoalesceEvent::Incoming(inc),
                         call = session.mcp_calls.recv() => CoalesceEvent::McpCall(call),
                         res = &mut *active_prompt => CoalesceEvent::PromptDone(res),
                     }
@@ -1810,11 +1995,13 @@ impl AgyHost {
                     }
                     CoalesceEvent::Deadline => break,
                     CoalesceEvent::McpCall(Some(call)) => {
-                        deadline = deadline.min(call.arrived_at + self.timers.hold_limit);
-                        batch.push(call);
+                        let prev_len = batch.len();
+                        filter_valid_calls(std::iter::once(call), session_id, &request.tools, announced_mcp_calls, after_cancel, &mut batch);
                         while let Some(more) = self.session.as_mut().and_then(|s| s.mcp_calls.try_recv().ok()) {
-                            deadline = deadline.min(more.arrived_at + self.timers.hold_limit);
-                            batch.push(more);
+                            filter_valid_calls(std::iter::once(more), session_id, &request.tools, announced_mcp_calls, after_cancel, &mut batch);
+                        }
+                        for accepted in &batch[prev_len..] {
+                            deadline = deadline.min(accepted.arrived_at + self.timers.hold_limit);
                         }
                     }
                     CoalesceEvent::McpCall(None) => break,
@@ -1823,6 +2010,7 @@ impl AgyHost {
                             .handle_incoming(
                                 connection,
                                 session_id,
+                                &request.tools,
                                 inc,
                                 announced_mcp_calls,
                                 notice_hold,
@@ -1891,18 +2079,7 @@ impl AgyHost {
         }
 
         if after_cancel {
-            batch = batch
-                .into_iter()
-                .filter_map(|call| {
-                    if let Some(id) = announcement_for(announced_mcp_calls, &call).cloned() {
-                        announced_mcp_calls.remove(&id);
-                        Some(call)
-                    } else {
-                        let _ = call.reply.send(McpToolReply::error("Tool call not announced for the current Antigravity CLI prompt."));
-                        None
-                    }
-                })
-                .collect();
+            batch = filter_after_cancel_batch(batch, announced_mcp_calls);
             if batch.is_empty() {
                 return None;
             }
@@ -1911,12 +2088,14 @@ impl AgyHost {
             }
         }
 
-        emit_tool_starts(tx, &batch[started..], notice_hold, emitted_text, output_started, text_item_open, reasoning_item_open).await;
-
+        if let Some((kind, flushed)) = notice_hold.flush() {
+            emit_stream_chunk(tx, kind, &flushed, emitted_text, output_started, text_item_open, reasoning_item_open).await;
+        }
         let mut assistant_calls = Vec::with_capacity(batch.len());
-        for call in &batch {
-            let args_json = serde_json::to_string(&call.arguments).unwrap_or_else(|_| "{}".to_owned());
-            let _ = tx.send(Ok(StreamEvent::ToolCallArgsDelta { id: call.call_id.clone(), delta: args_json })).await;
+        for (index, call) in batch.iter().enumerate() {
+            if index >= started {
+                emit_tool_start_and_args(tx, call, notice_hold, emitted_text, output_started, text_item_open, reasoning_item_open).await;
+            }
             let domain_call = ToolCall { id: call.call_id.clone(), name: call.name.clone(), arguments: call.arguments.clone(), native_type: None };
             let stored = mixdog_protocol::stored_args::for_history(&domain_call.arguments);
             let _ = tx.send(Ok(StreamEvent::ToolCallDone(domain_call.clone()))).await;
@@ -1930,7 +2109,10 @@ impl AgyHost {
         next_ledger.message_digests.push(message_digest(&assistant_msg));
         self.ledger = Some(next_ledger);
 
-        if let Some(usage) = self.take_step_usage(session_id, &request.model) {
+        self.prompt_timing.park();
+        let usage = self.take_step_usage(session_id, &request.model);
+        let request_ms = self.prompt_timing.take_ms(usage.as_ref());
+        if let Some(usage) = usage {
             let _ = tx.send(Ok(StreamEvent::Usage(usage))).await;
         }
 
@@ -1943,7 +2125,7 @@ impl AgyHost {
         let owned_prompt = std::mem::replace(active_prompt, placeholder);
         self.arm_hold_watchdog(Arc::clone(connection), session_id.to_owned(), request, owned_prompt);
 
-        let _ = tx.send(Ok(StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms: None })).await;
+        let _ = tx.send(Ok(StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms })).await;
 
         Some(BatchOutcome::EmittedTools)
     }
@@ -1958,19 +2140,19 @@ impl AgyHost {
         emitted_text: &mut String,
         output_started: &mut bool,
         text_item_open: &mut bool,
+        reasoning_item_open: &mut bool,
         tx: &mpsc::Sender<Result<StreamEvent, ProviderError>>,
         cancel: &CancellationToken,
         allow_lost_retry: bool,
     ) -> TurnOutcome {
         match res {
             Ok(prompt_result) => {
-                self.settle_cost();
-                let has_usage = prompt_result.usage.is_some();
-
-                if let Some(usage) = prompt_result.usage {
-                    self.record_unreported_usage(session_id, &request.model, usage);
-                }
-                if let Some(usage) = self.take_step_usage(session_id, &request.model) {
+                let has_usage = prompt_result.usage.as_ref().is_some_and(has_positive_usage);
+                self.prompt_timing.settle(prompt_result.usage.as_ref());
+                self.settle_prompt_usage(session_id, &request.model, prompt_result.usage);
+                let usage = self.take_step_usage(session_id, &request.model);
+                let request_ms = self.prompt_timing.take_ms(usage.as_ref());
+                if let Some(usage) = usage {
                     if let Some(report) = self.cancellation_usage.take() {
                         let _ = report.send(usage.clone());
                     }
@@ -2013,12 +2195,12 @@ impl AgyHost {
                 let stop_reason = map_stop_reason(prompt_result.stop_reason.as_deref());
                 let is_refusal = matches!(stop_reason, Some(StopReason::Refusal));
 
-                match notice_hold.finish(has_usage, is_refusal) {
-                    TrailingNoticeEnd::Empty => {}
-                    TrailingNoticeEnd::Text(text) => {
-                        emit_text_chunk(tx, &text, emitted_text, output_started, text_item_open).await;
+                match notice_hold.finish_with_kind(has_usage, is_refusal) {
+                    (_, TrailingNoticeEnd::Empty) => {}
+                    (kind, TrailingNoticeEnd::Text(text)) => {
+                        emit_stream_chunk(tx, kind, &text, emitted_text, output_started, text_item_open, reasoning_item_open).await;
                     }
-                    TrailingNoticeEnd::ErrorNotice(msg) => {
+                    (_, TrailingNoticeEnd::ErrorNotice(msg)) => {
                         self.reset_session().await;
                         match classify_acp_error(&msg, None) {
                             AcpSessionError::LostSession(reason) => {
@@ -2059,7 +2241,7 @@ impl AgyHost {
                 next_ledger.message_digests.push(message_digest(&assistant_msg));
                 self.ledger = Some(next_ledger);
 
-                let _ = tx.send(Ok(StreamEvent::Completed { stop: stop_reason, pricing_model: None, request_ms: None })).await;
+                let _ = tx.send(Ok(StreamEvent::Completed { stop: stop_reason, pricing_model: None, request_ms })).await;
                 TurnOutcome::Done
             }
             Err(rpc_err) => {
@@ -2193,7 +2375,7 @@ impl AgyHost {
                     }
                     if let Some(report) = cancellation_usage && (totals.is_some() || cost.is_some()) {
                         let mut usage = totals.unwrap_or_default().to_core_usage();
-                        usage.cost = cost;
+                        usage.cost = usage.cost.or(cost);
                         let _ = report.send(usage);
                     }
                     connection.shutdown().await;
@@ -2287,24 +2469,21 @@ impl AgyHost {
         self.drain_buffered_mcp_calls("Request cancelled by user.");
 
         let cancel_ok = connection.cancel(session_id).is_ok();
-        let settled_cleanly = if !cancel_ok {
-            false
+        let (settled_cleanly, cancelled_usage) = if !cancel_ok {
+            (false, None)
         } else if let Some(prompt) = self.active_prompt.take() {
             if let Ok(Ok(result)) = mixdog_rt::time::timeout(self.timers.cancel_timeout, prompt).await {
-                if let Some(usage) = result.usage {
-                    self.record_unreported_usage(session_id, &model, usage);
-                }
-                result.stop_reason.as_deref() == Some("cancelled")
+                (result.stop_reason.as_deref() == Some("cancelled"), result.usage)
             } else {
-                false
+                (false, None)
             }
         } else {
-            true
+            (true, None)
         };
 
         let mut exited = false;
         if let Some(session) = self.session.as_mut() {
-            while let Ok(inc) = session.acp_incoming.try_recv() {
+            while let Ok(inc) = try_recv_incoming(&mut session.buffered_incoming, &mut session.acp_incoming) {
                 match inc {
                     AcpIncoming::Permission(req) => {
                         let _ = session.connection.respond_permission(req.rpc_id, PermissionDecision::RejectOnce, &req.options);
@@ -2320,7 +2499,8 @@ impl AgyHost {
                 }
             }
         }
-        self.settle_cost();
+        self.prompt_timing = PromptTiming::default();
+        self.settle_prompt_usage(session_id, &model, cancelled_usage);
         let usage = self.take_step_usage(session_id, &model);
         if let Some(report) = self.cancellation_usage.take() && let Some(usage) = &usage {
             let _ = report.send(usage.clone());
@@ -2355,13 +2535,28 @@ impl AgyHost {
         }
     }
 
+    fn settle_prompt_usage(&mut self, session_id: &str, model: &str, usage: Option<AcpUsage>) {
+        if usage.as_ref().and_then(|u| u.cost_ticks).is_some() {
+            self.prompt_cost = None;
+        } else {
+            self.settle_cost();
+        }
+        if let Some(usage) = usage {
+            self.record_unreported_usage(session_id, model, usage);
+        }
+    }
+
     fn take_step_usage(&mut self, session_id: &str, model: &str) -> Option<Usage> {
         let billed = self.unreported_usage.take().filter(|(sid, m, _)| sid == session_id && m == model);
-        if billed.is_none() && self.settled_cost.is_none() {
+        let settled_cost = self.settled_cost.take();
+        if billed.is_none() && settled_cost.is_none() {
             return None;
         }
         let mut usage = billed.map(|(_, _, totals)| totals.to_core_usage()).unwrap_or_default();
-        usage.cost = self.settled_cost.take();
+        usage.cost = match (usage.cost, settled_cost) {
+            (None, None) => None,
+            (a, b) => Some(UsdTicks(a.map_or(0, |c| c.0).saturating_add(b.map_or(0, |c| c.0)))),
+        };
         // ACP bills all steps of a prompt together; only usage_update measures the occupied window.
         let mut raw = json!({ "input_tokens_scope": "turn" });
         if self.context_tokens > 0 {
@@ -2497,7 +2692,7 @@ impl AgyHost {
                 tokio::select! {
                     biased;
                     () = cancel.cancelled() => KeepaliveEvent::Cancelled,
-                    inc = session.acp_incoming.recv() => KeepaliveEvent::Incoming(inc),
+                    inc = recv_incoming(&mut session.buffered_incoming, &mut session.acp_incoming) => KeepaliveEvent::Incoming(inc),
                     res = &mut prompt_fut => KeepaliveEvent::PromptDone(res),
                     () = mixdog_rt::time::sleep_until(deadline) => KeepaliveEvent::TimedOut,
                 }
@@ -2538,7 +2733,7 @@ impl AgyHost {
                                 }
                             }
                         },
-                        AcpNotification::RestrictedTool(_) | AcpNotification::ToolCall { .. } | AcpNotification::ToolCallUpdate { .. } | AcpNotification::ResourceChunk(_) | AcpNotification::Other => {}
+                        AcpNotification::RestrictedTool(_) | AcpNotification::ToolCall { .. } | AcpNotification::ToolCallUpdate { .. } | AcpNotification::ResourceChunk(_) | AcpNotification::PromptSettled | AcpNotification::Other => {}
                     }
                 }
                 KeepaliveEvent::Incoming(Some(AcpIncoming::ProcessExited(_))) | KeepaliveEvent::Incoming(None) => {
@@ -2706,7 +2901,7 @@ impl AgyHost {
                     biased;
                     () = cancel.cancelled() => SettleEvent::Cancelled,
                     res = &mut *prompt_fut => SettleEvent::PromptDone(res),
-                    inc = session.acp_incoming.recv() => SettleEvent::Incoming(inc),
+                    inc = recv_incoming(&mut session.buffered_incoming, &mut session.acp_incoming) => SettleEvent::Incoming(inc),
                     () = mixdog_rt::time::sleep_until(settle_deadline) => SettleEvent::TimedOut,
                 }
             };
@@ -2767,7 +2962,7 @@ impl AgyHost {
             return true;
         };
         loop {
-            match session.acp_incoming.try_recv() {
+            match try_recv_incoming(&mut session.buffered_incoming, &mut session.acp_incoming) {
                 Ok(AcpIncoming::Permission(req)) => {
                     let _ = connection.respond_permission(req.rpc_id, PermissionDecision::RejectOnce, &req.options);
                 }
@@ -2943,6 +3138,109 @@ enum BatchOutcome {
     RetryLostSession,
 }
 
+#[derive(Default)]
+struct HandleLifecycle {
+    reservations: usize,
+    exclusive_locks: usize,
+    keepalive_running: bool,
+    idle_running: bool,
+    retired: bool,
+    idle_timer: Option<(u64, CancellationToken)>,
+    keepalive_timer: Option<(u64, CancellationToken)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GuardKind {
+    Exclusive,
+    Idle,
+    Keepalive,
+}
+
+struct ExclusiveLockTicket {
+    handle: Arc<AgyHostHandle>,
+    active: bool,
+}
+
+impl Drop for ExclusiveLockTicket {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let (idle_task, keepalive_task) = {
+            let mut state = lock(&self.handle.lifecycle);
+            state.exclusive_locks = state.exclusive_locks.saturating_sub(1);
+            self.handle.prepare_recovery_timers_locked(&mut state)
+        };
+        self.handle.spawn_prepared_timers(idle_task, keepalive_task);
+    }
+}
+
+/// RAII pool reservation protecting a pooled [`AgyHostHandle`] from idle or account-switch
+/// eviction until the caller acquires [`Self::lock`] or drops the reservation.
+pub struct AgyHostReservation {
+    handle: Arc<AgyHostHandle>,
+    active: bool,
+}
+
+impl AgyHostReservation {
+    /// Returns the reserved [`AgyHostHandle`] while keeping the reservation active.
+    pub fn handle(&self) -> &Arc<AgyHostHandle> {
+        &self.handle
+    }
+
+    /// Consumes the reservation and acquires exclusive mutable access to the underlying [`AgyHost`],
+    /// transferring eviction protection directly to the exclusive lock.
+    pub async fn lock(mut self) -> AgyHostGuard {
+        let guard = self.handle.lock().await;
+        self.release_without_rearm();
+        guard
+    }
+
+    /// Releases the reservation and returns the underlying handle.
+    pub fn into_handle(mut self) -> Arc<AgyHostHandle> {
+        self.release_and_rearm();
+        Arc::clone(&self.handle)
+    }
+
+    fn release_without_rearm(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        let mut state = lock(&self.handle.lifecycle);
+        state.reservations = state.reservations.saturating_sub(1);
+    }
+
+    fn release_and_rearm(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        let (idle_task, keepalive_task) = {
+            let mut state = lock(&self.handle.lifecycle);
+            state.reservations = state.reservations.saturating_sub(1);
+            self.handle.prepare_recovery_timers_locked(&mut state)
+        };
+        self.handle.spawn_prepared_timers(idle_task, keepalive_task);
+    }
+}
+
+impl Drop for AgyHostReservation {
+    fn drop(&mut self) {
+        self.release_and_rearm();
+    }
+}
+
+fn is_host_evictable(host: &AgyHost) -> bool {
+    if host.is_turn_free() {
+        return true;
+    }
+    host.active_prompt.is_none()
+        && host.parked_calls.is_empty()
+        && host.queued_calls.is_empty()
+        && host.hold_watchdog.as_ref().is_some_and(|wd| wd.settled.load(Ordering::Acquire))
+}
+
 /// Exclusive handle to a pooled [`AgyHost`] serialized via [`SerialChain`] so no
 /// `std::sync::Mutex` is ever held across `.await`.
 pub struct AgyHostHandle {
@@ -2950,9 +3248,8 @@ pub struct AgyHostHandle {
     host: Mutex<Option<AgyHost>>,
     last_used: Mutex<Instant>,
     timers: AgyHostTimers,
-    idle_timer: Mutex<Option<CancellationToken>>,
-    keepalive_timer: Mutex<Option<(u64, CancellationToken)>>,
-    next_keepalive_gen: AtomicU64,
+    lifecycle: Mutex<HandleLifecycle>,
+    next_timer_gen: AtomicU64,
 }
 
 impl AgyHostHandle {
@@ -2968,9 +3265,7 @@ impl AgyHostHandle {
                     handle.spawn_watchdog_cleanup();
                 } else {
                     handle.touch();
-                    if !handle.is_busy() {
-                        handle.arm_idle_timer();
-                    }
+                    handle.arm_idle_timer_if_idle();
                 }
             }));
             Self {
@@ -2978,20 +3273,27 @@ impl AgyHostHandle {
                 host: Mutex::new(Some(host)),
                 last_used: Mutex::new(Instant::now()),
                 timers,
-                idle_timer: Mutex::new(None),
-                keepalive_timer: Mutex::new(None),
-                next_keepalive_gen: AtomicU64::new(0),
+                lifecycle: Mutex::new(HandleLifecycle::default()),
+                next_timer_gen: AtomicU64::new(0),
             }
         })
     }
 
     fn spawn_watchdog_cleanup(self: &Arc<Self>) {
-        if self.is_busy() || tokio::runtime::Handle::try_current().is_err() {
+        let can_spawn = {
+            let state = lock(&self.lifecycle);
+            !state.retired && state.reservations == 0 && state.exclusive_locks == 0 && !self.is_busy()
+        };
+        if !can_spawn || tokio::runtime::Handle::try_current().is_err() {
             return;
         }
         let handle = Arc::clone(self);
         drop(mixdog_rt::spawn("ai.antigravity_cli.watchdog_cleanup", TaskClass::Work, async move {
-            if handle.is_busy() {
+            let should_run = {
+                let state = lock(&handle.lifecycle);
+                !state.retired && state.reservations == 0 && state.exclusive_locks == 0 && !handle.is_busy()
+            };
+            if !should_run {
                 return;
             }
             let mut guard = handle.lock().await;
@@ -3001,49 +3303,86 @@ impl AgyHostHandle {
 
     /// Acquires exclusive mutable access to the underlying [`AgyHost`].
     pub async fn lock(self: &Arc<Self>) -> AgyHostGuard {
-        self.cancel_idle_timer();
-        self.cancel_keepalive();
+        {
+            let mut state = lock(&self.lifecycle);
+            state.exclusive_locks += 1;
+            Self::cancel_timers_locked(&mut state);
+        }
+        let mut ticket = ExclusiveLockTicket { handle: Arc::clone(self), active: true };
         let chain_guard = self.chain.acquire().await;
-        self.cancel_idle_timer();
-        self.cancel_keepalive();
-        let host = lock(&self.host).take().expect("AgyHostHandle slot empty while SerialChain guard acquired");
-        *lock(&self.last_used) = Instant::now();
-        AgyHostGuard { handle: Arc::clone(self), host: Some(host), _chain_guard: Some(chain_guard), keepalive_gen: None, keepalive_cancel: None }
+        let host = {
+            let mut state = lock(&self.lifecycle);
+            Self::cancel_timers_locked(&mut state);
+            lock(&self.host).take().expect("AgyHostHandle slot empty while SerialChain guard acquired")
+        };
+        self.touch();
+        ticket.active = false;
+        AgyHostGuard {
+            handle: Arc::clone(self),
+            host: Some(host),
+            _chain_guard: Some(chain_guard),
+            kind: GuardKind::Exclusive,
+            keepalive_gen: None,
+            keepalive_cancel: None,
+        }
     }
 
-    async fn lock_for_idle(self: &Arc<Self>, token: &CancellationToken) -> Option<AgyHostGuard> {
-        if token.is_cancelled() {
-            return None;
+    async fn lock_for_idle(self: &Arc<Self>, generation: u64, token: &CancellationToken) -> Option<AgyHostGuard> {
+        {
+            let mut state = lock(&self.lifecycle);
+            if token.is_cancelled() || state.retired || state.reservations > 0 || state.exclusive_locks > 0 {
+                Self::clear_idle_if_gen_locked(&mut state, generation);
+                return None;
+            }
+            Self::cancel_keepalive_locked(&mut state);
         }
-        self.cancel_keepalive();
         let chain_guard = self.chain.acquire().await;
-        if token.is_cancelled() {
-            return None;
-        }
-        self.cancel_idle_timer();
-        self.cancel_keepalive();
-        let host = lock(&self.host).take().expect("AgyHostHandle slot empty while SerialChain guard acquired");
-        *lock(&self.last_used) = Instant::now();
-        Some(AgyHostGuard { handle: Arc::clone(self), host: Some(host), _chain_guard: Some(chain_guard), keepalive_gen: None, keepalive_cancel: None })
+        let host = {
+            let mut state = lock(&self.lifecycle);
+            if token.is_cancelled() || state.retired || state.reservations > 0 || state.exclusive_locks > 0 {
+                Self::clear_idle_if_gen_locked(&mut state, generation);
+                return None;
+            }
+            Self::cancel_timers_locked(&mut state);
+            state.idle_running = true;
+            lock(&self.host).take().expect("AgyHostHandle slot empty while SerialChain guard acquired")
+        };
+        self.touch();
+        Some(AgyHostGuard {
+            handle: Arc::clone(self),
+            host: Some(host),
+            _chain_guard: Some(chain_guard),
+            kind: GuardKind::Idle,
+            keepalive_gen: None,
+            keepalive_cancel: None,
+        })
     }
 
     async fn lock_for_keepalive(self: &Arc<Self>, generation: u64, token: &CancellationToken) -> Option<AgyHostGuard> {
-        if token.is_cancelled() || self.is_busy() {
-            return None;
+        {
+            let state = lock(&self.lifecycle);
+            if token.is_cancelled() || state.retired || state.reservations > 0 || state.exclusive_locks > 0 || state.idle_running || self.is_busy() {
+                return None;
+            }
         }
         let chain_guard = tokio::select! {
             biased;
             () = token.cancelled() => return None,
             guard = self.chain.acquire() => guard,
         };
-        if token.is_cancelled() {
-            return None;
-        }
-        let host = lock(&self.host).take().expect("AgyHostHandle slot empty while SerialChain guard acquired");
+        let host = {
+            let mut state = lock(&self.lifecycle);
+            if token.is_cancelled() || state.retired || state.reservations > 0 || state.exclusive_locks > 0 || state.idle_running {
+                return None;
+            }
+            state.keepalive_running = true;
+            lock(&self.host).take().expect("AgyHostHandle slot empty while SerialChain guard acquired")
+        };
         Some(AgyHostGuard {
             handle: Arc::clone(self),
             host: Some(host),
             _chain_guard: Some(chain_guard),
+            kind: GuardKind::Keepalive,
             keepalive_gen: Some(generation),
             keepalive_cancel: Some(token.clone()),
         })
@@ -3054,9 +3393,14 @@ impl AgyHostHandle {
         self.chain.is_busy()
     }
 
+    /// Returns `true` when at least one pool reservation is currently pending on this host.
+    pub fn is_reserved(&self) -> bool {
+        lock(&self.lifecycle).reservations > 0
+    }
+
     /// Returns `true` when a prompt-cache keepalive timer or ping is currently active.
     pub fn is_keepalive_active(&self) -> bool {
-        lock(&self.keepalive_timer).as_ref().is_some_and(|(_, token)| !token.is_cancelled())
+        lock(&self.lifecycle).keepalive_timer.as_ref().is_some_and(|(_, token)| !token.is_cancelled())
     }
 
     /// Returns the last instant this host was acquired or released.
@@ -3068,46 +3412,169 @@ impl AgyHostHandle {
         *lock(&self.last_used) = Instant::now();
     }
 
-    fn cancel_idle_timer(&self) {
-        if let Some(cancel) = lock(&self.idle_timer).take() {
+    fn reserve(self: &Arc<Self>) -> AgyHostReservation {
+        let mut state = lock(&self.lifecycle);
+        state.reservations += 1;
+        AgyHostReservation { handle: Arc::clone(self), active: true }
+    }
+
+    fn retire(&self) {
+        let mut state = lock(&self.lifecycle);
+        state.retired = true;
+        Self::cancel_timers_locked(&mut state);
+    }
+
+    fn try_retire_for_idle(&self, now: Instant, idle_stop: Duration) -> bool {
+        let mut state = lock(&self.lifecycle);
+        if state.reservations > 0
+            || state.exclusive_locks > 0
+            || state.keepalive_running
+            || state.idle_running
+            || state.keepalive_timer.as_ref().is_some_and(|(_, token)| !token.is_cancelled())
+            || self.chain.is_busy()
+        {
+            return false;
+        }
+        if now.saturating_duration_since(*lock(&self.last_used)) < idle_stop {
+            return false;
+        }
+        if !lock(&self.host).as_ref().is_some_and(is_host_evictable) {
+            return false;
+        }
+        state.retired = true;
+        Self::cancel_timers_locked(&mut state);
+        true
+    }
+
+    fn try_retire_for_account_switch(&self) -> bool {
+        let mut state = lock(&self.lifecycle);
+        if state.reservations > 0 || state.exclusive_locks > 0 {
+            return false;
+        }
+        // Keepalive and idle timers only run when no live turn owns the host; otherwise inspect the host itself.
+        let evictable = if state.keepalive_running || state.idle_running {
+            true
+        } else if self.chain.is_busy() {
+            false
+        } else {
+            lock(&self.host).as_ref().is_some_and(is_host_evictable)
+        };
+        if !evictable {
+            return false;
+        }
+        state.retired = true;
+        Self::cancel_timers_locked(&mut state);
+        true
+    }
+
+    fn cancel_idle_locked(state: &mut HandleLifecycle) {
+        if let Some((_, cancel)) = state.idle_timer.take() {
             cancel.cancel();
         }
     }
 
-    fn cancel_keepalive(&self) {
-        if let Some((_, cancel)) = lock(&self.keepalive_timer).take() {
+    fn cancel_keepalive_locked(state: &mut HandleLifecycle) {
+        if let Some((_, cancel)) = state.keepalive_timer.take() {
             cancel.cancel();
         }
+    }
+
+    fn cancel_timers_locked(state: &mut HandleLifecycle) {
+        Self::cancel_idle_locked(state);
+        Self::cancel_keepalive_locked(state);
+    }
+
+    fn clear_idle_if_gen_locked(state: &mut HandleLifecycle, generation: u64) {
+        if matches!(state.idle_timer, Some((current, _)) if current == generation) {
+            state.idle_timer = None;
+        }
+    }
+
+    fn clear_idle_if_gen(&self, generation: u64) {
+        let mut state = lock(&self.lifecycle);
+        Self::clear_idle_if_gen_locked(&mut state, generation);
     }
 
     fn clear_keepalive_if_gen(&self, generation: u64) {
-        let mut slot = lock(&self.keepalive_timer);
-        if matches!(*slot, Some((current, _)) if current == generation) {
-            *slot = None;
+        let mut state = lock(&self.lifecycle);
+        if matches!(state.keepalive_timer, Some((current, _)) if current == generation) {
+            state.keepalive_timer = None;
         }
     }
 
-    fn arm_idle_timer(self: &Arc<Self>) {
-        let delay = self.timers.idle_stop;
-        if delay.is_zero() || tokio::runtime::Handle::try_current().is_err() {
-            return;
+    fn prepare_idle_timer_locked(&self, state: &mut HandleLifecycle) -> Option<(u64, CancellationToken)> {
+        if self.timers.idle_stop.is_zero() || tokio::runtime::Handle::try_current().is_err() {
+            return None;
         }
+        let generation = self.next_timer_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         let token = CancellationToken::new();
         let child = token.clone();
-        if let Some(prev) = lock(&self.idle_timer).replace(token) {
+        if let Some((_, prev)) = state.idle_timer.replace((generation, token)) {
             prev.cancel();
         }
+        Some((generation, child))
+    }
+
+    fn prepare_keepalive_timer_locked(&self, state: &mut HandleLifecycle) -> Option<(u64, CancellationToken)> {
+        if self.timers.cache_keepalive_interval.is_zero() || tokio::runtime::Handle::try_current().is_err() {
+            return None;
+        }
+        let generation = self.next_timer_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let token = CancellationToken::new();
+        let child = token.clone();
+        if let Some((_, prev)) = state.keepalive_timer.replace((generation, token)) {
+            prev.cancel();
+        }
+        Some((generation, child))
+    }
+
+    fn prepare_recovery_timers_locked(&self, state: &mut HandleLifecycle) -> (Option<(u64, CancellationToken)>, Option<(u64, CancellationToken)>) {
+        if state.retired
+            || state.reservations > 0
+            || state.exclusive_locks > 0
+            || state.keepalive_running
+            || state.idle_running
+            || self.chain.is_busy()
+        {
+            return (None, None);
+        }
+        let (need_idle, need_keepalive) = {
+            let slot = lock(&self.host);
+            let Some(host) = slot.as_ref() else {
+                return (None, None);
+            };
+            let live_free = host.has_live_session() && host.is_turn_free();
+            let settled_non_broken =
+                host.hold_watchdog.as_ref().is_some_and(|wd| wd.settled.load(Ordering::Acquire) && !wd.session_broken.load(Ordering::Acquire));
+            let want_idle =
+                state.idle_timer.as_ref().is_none_or(|(_, t)| t.is_cancelled()) && (live_free || (host.has_live_session() && settled_non_broken));
+            let want_keepalive = state.keepalive_timer.as_ref().is_none_or(|(_, t)| t.is_cancelled()) && live_free && host.can_arm_cache_keepalive();
+            (want_idle, want_keepalive)
+        };
+        let idle_task = need_idle.then(|| self.prepare_idle_timer_locked(state)).flatten();
+        let keepalive_task = need_keepalive.then(|| self.prepare_keepalive_timer_locked(state)).flatten();
+        (idle_task, keepalive_task)
+    }
+
+    fn spawn_idle_timer_task(self: &Arc<Self>, generation: u64, child: CancellationToken) {
+        let delay = self.timers.idle_stop;
         let weak = Arc::downgrade(self);
         drop(mixdog_rt::spawn("ai.antigravity_cli.idle_stop", TaskClass::Work, async move {
             tokio::select! {
                 biased;
-                () = child.cancelled() => return,
+                () = child.cancelled() => {
+                    if let Some(handle) = weak.upgrade() {
+                        handle.clear_idle_if_gen(generation);
+                    }
+                    return;
+                }
                 () = mixdog_rt::time::sleep(delay) => {}
             }
             let Some(handle) = weak.upgrade() else {
                 return;
             };
-            let Some(mut guard) = handle.lock_for_idle(&child).await else {
+            let Some(mut guard) = handle.lock_for_idle(generation, &child).await else {
+                handle.clear_idle_if_gen(generation);
                 return;
             };
             guard.reclaim_finished_watchdog().await;
@@ -3117,17 +3584,8 @@ impl AgyHostHandle {
         }));
     }
 
-    fn arm_keepalive_timer(self: &Arc<Self>) {
+    fn spawn_keepalive_timer_task(self: &Arc<Self>, generation: u64, child: CancellationToken) {
         let delay = self.timers.cache_keepalive_interval;
-        if delay.is_zero() || tokio::runtime::Handle::try_current().is_err() {
-            return;
-        }
-        let generation = self.next_keepalive_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        let token = CancellationToken::new();
-        let child = token.clone();
-        if let Some((_, prev)) = lock(&self.keepalive_timer).replace((generation, token)) {
-            prev.cancel();
-        }
         let weak = Arc::downgrade(self);
         drop(mixdog_rt::spawn("ai.antigravity_cli.cache_keepalive", TaskClass::Work, async move {
             tokio::select! {
@@ -3150,12 +3608,39 @@ impl AgyHostHandle {
             guard.run_cache_keepalive_ping(&child).await;
         }));
     }
+
+    fn spawn_prepared_timers(self: &Arc<Self>, idle_task: Option<(u64, CancellationToken)>, keepalive_task: Option<(u64, CancellationToken)>) {
+        if let Some((generation, child)) = idle_task {
+            self.spawn_idle_timer_task(generation, child);
+        }
+        if let Some((generation, child)) = keepalive_task {
+            self.spawn_keepalive_timer_task(generation, child);
+        }
+    }
+
+    fn arm_idle_timer_if_idle(self: &Arc<Self>) {
+        let idle_task = {
+            let mut state = lock(&self.lifecycle);
+            if state.retired
+                || state.reservations > 0
+                || state.exclusive_locks > 0
+                || state.keepalive_running
+                || state.idle_running
+                || self.chain.is_busy()
+            {
+                return;
+            }
+            self.prepare_idle_timer_locked(&mut state)
+        };
+        if let Some((generation, child)) = idle_task {
+            self.spawn_idle_timer_task(generation, child);
+        }
+    }
 }
 
 impl Drop for AgyHostHandle {
     fn drop(&mut self) {
-        self.cancel_idle_timer();
-        self.cancel_keepalive();
+        self.retire();
     }
 }
 
@@ -3164,6 +3649,7 @@ pub struct AgyHostGuard {
     handle: Arc<AgyHostHandle>,
     host: Option<AgyHost>,
     _chain_guard: Option<ChainGuard>,
+    kind: GuardKind,
     keepalive_gen: Option<u64>,
     keepalive_cancel: Option<CancellationToken>,
 }
@@ -3184,38 +3670,72 @@ impl DerefMut for AgyHostGuard {
 
 impl Drop for AgyHostGuard {
     fn drop(&mut self) {
-        let (arm_keepalive, arm_idle, spawn_broken_cleanup) = if let Some(host) = self.host.take() {
-            let live_free = host.has_live_session() && host.is_turn_free();
-            let keepalive = live_free && host.can_arm_cache_keepalive();
-            let mut slot = lock(&self.handle.host);
-            let host = slot.insert(host);
-            if self.keepalive_gen.is_none() {
-                self.handle.touch();
-            }
-            // A settling watchdog defers cleanup to this guard while the chain is busy.
-            drop(self._chain_guard.take());
-            let settled = host.hold_watchdog.as_ref().filter(|wd| wd.settled.load(Ordering::Acquire));
-            let watchdog_broken = settled.is_some_and(|wd| wd.session_broken.load(Ordering::Acquire));
-            let idle = self.keepalive_gen.is_none() && (live_free || (host.has_live_session() && settled.is_some() && !watchdog_broken));
-            (keepalive, idle, watchdog_broken)
-        } else {
-            (false, false, false)
-        };
-        let preempted = self.keepalive_cancel.as_ref().is_some_and(CancellationToken::is_cancelled);
-        if let Some(generation) = self.keepalive_gen {
-            self.handle.clear_keepalive_if_gen(generation);
-        }
-        if !preempted {
-            if spawn_broken_cleanup {
-                self.handle.spawn_watchdog_cleanup();
+        let (spawn_broken_cleanup, idle_task, keepalive_task) = {
+            let mut state = lock(&self.handle.lifecycle);
+            let (want_keepalive, want_idle, watchdog_broken) = if let Some(host) = self.host.take() {
+                let live_free = host.has_live_session() && host.is_turn_free();
+                let keepalive = live_free && host.can_arm_cache_keepalive();
+                let (watchdog_broken, idle) = {
+                    let mut slot = lock(&self.handle.host);
+                    let host = slot.insert(host);
+                    // A settling watchdog defers cleanup to this guard while the chain is busy.
+                    drop(self._chain_guard.take());
+                    let settled = host.hold_watchdog.as_ref().filter(|wd| wd.settled.load(Ordering::Acquire));
+                    let watchdog_broken = settled.is_some_and(|wd| wd.session_broken.load(Ordering::Acquire));
+                    let idle = self.kind != GuardKind::Keepalive
+                        && (live_free || (host.has_live_session() && settled.is_some() && !watchdog_broken));
+                    (watchdog_broken, idle)
+                };
+                if self.kind != GuardKind::Keepalive {
+                    self.handle.touch();
+                }
+                (keepalive, idle, watchdog_broken)
             } else {
-                if arm_idle {
-                    self.handle.arm_idle_timer();
+                drop(self._chain_guard.take());
+                (false, false, false)
+            };
+
+            match self.kind {
+                GuardKind::Exclusive => {
+                    state.exclusive_locks = state.exclusive_locks.saturating_sub(1);
                 }
-                if arm_keepalive {
-                    self.handle.arm_keepalive_timer();
+                GuardKind::Keepalive => {
+                    state.keepalive_running = false;
+                }
+                GuardKind::Idle => {
+                    state.idle_running = false;
                 }
             }
+            if let Some(generation) = self.keepalive_gen
+                && matches!(state.keepalive_timer, Some((current, _)) if current == generation)
+            {
+                state.keepalive_timer = None;
+            }
+
+            let preempted = self.keepalive_cancel.as_ref().is_some_and(CancellationToken::is_cancelled);
+            let can_arm = !preempted
+                && !state.retired
+                && state.reservations == 0
+                && state.exclusive_locks == 0
+                && !state.keepalive_running
+                && !state.idle_running
+                && !self.handle.chain.is_busy();
+
+            if !can_arm {
+                (false, None, None)
+            } else if watchdog_broken {
+                (true, None, None)
+            } else {
+                let idle_task = want_idle.then(|| self.handle.prepare_idle_timer_locked(&mut state)).flatten();
+                let keepalive_task = want_keepalive.then(|| self.handle.prepare_keepalive_timer_locked(&mut state)).flatten();
+                (false, idle_task, keepalive_task)
+            }
+        };
+
+        if spawn_broken_cleanup {
+            self.handle.spawn_watchdog_cleanup();
+        } else {
+            self.handle.spawn_prepared_timers(idle_task, keepalive_task);
         }
     }
 }
@@ -3233,22 +3753,23 @@ impl Default for AgyHostPool {
     }
 }
 
-fn check_replay_size(blocks: &[AcpContentBlock]) -> Result<(), ProviderError> {
+pub const PROMPT_TEXT_LIMIT: usize = 150_000;
+
+fn check_prompt_size<'a>(blocks: impl IntoIterator<Item = &'a AcpContentBlock>) -> Result<(), ProviderError> {
     // agy silently cuts long text prompts, including the closing tags and latest input. Allow for block separators.
-    const LIMIT: usize = 150_000;
     let bytes: usize = blocks
-        .iter()
+        .into_iter()
         .map(|block| match block {
             AcpContentBlock::Text { text } => text.len() + 2,
             AcpContentBlock::Image { .. } => 0,
         })
         .sum();
-    if bytes <= LIMIT {
+    if bytes <= PROMPT_TEXT_LIMIT {
         return Ok(());
     }
     let mut err = ProviderError::new(ErrorKind::ContextOverflow, DeliveryState::NotSent);
     err.should_retry = Some(false);
-    err.message = format!("Antigravity CLI replay requires {bytes} bytes (limit {LIMIT}). Nothing was sent. Compact the conversation or start a new session.");
+    err.message = format!("Antigravity CLI prompt requires {bytes} bytes (limit {PROMPT_TEXT_LIMIT}). Nothing was sent. Compact the conversation or start a new session.");
     Err(err)
 }
 
@@ -3293,17 +3814,52 @@ impl AgyHostPool {
         Self::explicit_scope(request).is_some()
     }
 
+    /// Returns `true` when the pool currently tracks any host for `scope_key` under another account.
+    pub fn has_other_account_for_scope(&self, account_key: &str, scope_key: &str) -> bool {
+        lock(&self.entries).keys().any(|(acct, scope)| scope == scope_key && acct != account_key)
+    }
+
     /// Returns the existing host for `(account_key, scope_key)` or inserts a new one,
     /// sweeping any unrelated idle hosts that have exceeded `idle_stop`.
     pub async fn get_or_create(&self, account_key: &str, scope_key: &str) -> Arc<AgyHostHandle> {
+        self.reserve(account_key, scope_key).await.into_handle()
+    }
+
+    #[cfg(test)]
+    async fn get_or_create_for_explicit_scope(&self, account_key: &str, scope_key: &str) -> Arc<AgyHostHandle> {
+        self.reserve_for_explicit_scope(account_key, scope_key).await.into_handle()
+    }
+
+    #[cfg(test)]
+    async fn reserve_for_explicit_scope(&self, account_key: &str, scope_key: &str) -> AgyHostReservation {
+        let reservation = self.reserve(account_key, scope_key).await;
+        for stale in self.retire_other_accounts(account_key, scope_key) {
+            stale.lock().await.shutdown().await;
+        }
+        reservation
+    }
+
+    pub(super) fn retire_other_accounts(&self, account_key: &str, scope_key: &str) -> Vec<Arc<AgyHostHandle>> {
+        let mut retired = Vec::new();
+        lock(&self.entries).retain(|(account, scope), host| {
+            if scope == scope_key && account != account_key && host.try_retire_for_account_switch() {
+                retired.push(Arc::clone(host));
+                return false;
+            }
+            true
+        });
+        retired
+    }
+
+    pub(super) async fn reserve(&self, account_key: &str, scope_key: &str) -> AgyHostReservation {
         let key = (account_key.to_owned(), scope_key.to_owned());
-        let (handle, evicted) = {
+        let (reservation, evicted) = {
             let mut map = lock(&self.entries);
             let now = Instant::now();
             let idle_stop = self.timers.idle_stop;
             let mut evicted = Vec::new();
             map.retain(|k, h| {
-                if k != &key && !h.is_busy() && !h.is_keepalive_active() && now.saturating_duration_since(h.last_used()) >= idle_stop {
+                if k != &key && h.try_retire_for_idle(now, idle_stop) {
                     evicted.push(Arc::clone(h));
                     false
                 } else {
@@ -3312,15 +3868,14 @@ impl AgyHostPool {
             });
             let handle = map.entry(key).or_insert_with(|| AgyHostHandle::new(AgyHost::with_transport(self.timers, Arc::clone(&self.transport)))).clone();
             handle.touch();
-            (handle, evicted)
+            let reservation = handle.reserve();
+            (reservation, evicted)
         };
 
         for stale in evicted {
-            stale.cancel_idle_timer();
-            stale.cancel_keepalive();
             stale.lock().await.shutdown().await;
         }
-        handle
+        reservation
     }
 
     /// Evicts and shuts down all non-busy hosts idle for at least `idle_stop`.
@@ -3331,7 +3886,7 @@ impl AgyHostPool {
             let idle_stop = self.timers.idle_stop;
             let mut out = Vec::new();
             map.retain(|_, h| {
-                if !h.is_busy() && !h.is_keepalive_active() && now.saturating_duration_since(h.last_used()) >= idle_stop {
+                if h.try_retire_for_idle(now, idle_stop) {
                     out.push(Arc::clone(h));
                     false
                 } else {
@@ -3342,8 +3897,6 @@ impl AgyHostPool {
         };
 
         for handle in evicted {
-            handle.cancel_idle_timer();
-            handle.cancel_keepalive();
             handle.lock().await.shutdown().await;
         }
     }
@@ -3354,8 +3907,7 @@ impl AgyHostPool {
         let mut removed = Vec::new();
         map.retain(|(_, scope), h| {
             if scope == scope_key {
-                h.cancel_idle_timer();
-                h.cancel_keepalive();
+                h.retire();
                 removed.push(Arc::clone(h));
                 false
             } else {
@@ -3378,8 +3930,7 @@ impl AgyHostPool {
             let mut map = lock(&self.entries);
             map.drain()
                 .map(|(_, h)| {
-                    h.cancel_idle_timer();
-                    h.cancel_keepalive();
+                    h.retire();
                     h
                 })
                 .collect()
@@ -3405,7 +3956,13 @@ fn is_transport_closed(err: &AcpRpcError) -> bool {
 }
 
 fn has_positive_usage(usage: &AcpUsage) -> bool {
-    usage.input_tokens > 0 || usage.output_tokens > 0 || usage.cached_read_tokens > 0 || usage.cached_write_tokens > 0 || usage.total_tokens > 0
+    usage.input_tokens > 0
+        || usage.output_tokens > 0
+        || usage.cached_read_tokens > 0
+        || usage.cached_write_tokens > 0
+        || usage.thought_tokens.unwrap_or(0) > 0
+        || usage.total_tokens > 0
+        || usage.cost_ticks.unwrap_or(0) > 0
 }
 
 fn is_method_not_found(err: &AcpRpcError) -> bool {
@@ -3435,8 +3992,17 @@ fn is_keepalive_auth_error(err: &AcpRpcError) -> bool {
         _ => false,
     }
 }
+fn strip_mixdog_prefix(name: &str) -> &str {
+    name.strip_prefix("mcp_mixdog_").unwrap_or(name)
+}
+
+fn is_authorized_tool(tools: &[ToolDefinition], name: &str) -> bool {
+    let bare = strip_mixdog_prefix(name);
+    !bare.is_empty() && super::mcp_bridge::advertised_tool_schema(tools, bare).is_some()
+}
+
 fn record_announcement(calls: &mut ToolAnnouncements, id: String, name: String, mut input: Value) {
-    let name = name.strip_prefix("mcp_mixdog_").unwrap_or(&name).to_owned();
+    let name = strip_mixdog_prefix(&name).to_owned();
     if let Some(fields) = input.as_object_mut() {
         for (key, expected) in [("ServerName", MIXDOG_MCP_SERVER_NAME), ("serverName", MIXDOG_MCP_SERVER_NAME), ("ToolName", &name), ("toolName", &name)] {
             if fields.get(key).and_then(Value::as_str) == Some(expected) {
@@ -3445,22 +4011,176 @@ fn record_announcement(calls: &mut ToolAnnouncements, id: String, name: String, 
         }
     }
     if input.as_object().is_some_and(|args| !args.is_empty()) {
-        calls.insert(id, (name, input));
+        calls.insert(id, (name, AnnouncementArgs::Concrete(input)));
+    } else if input.is_object() {
+        calls
+            .entry(id)
+            .and_modify(|(_, existing)| {
+                if matches!(existing, AnnouncementArgs::Missing) {
+                    *existing = AnnouncementArgs::Empty;
+                }
+            })
+            .or_insert_with(|| (name, AnnouncementArgs::Empty));
     } else {
-        calls.entry(id).or_insert_with(|| (name, json!({})));
+        calls.entry(id).or_insert_with(|| (name, AnnouncementArgs::Missing));
     }
 }
 
-fn announcement_for<'a>(calls: &'a ToolAnnouncements, call: &ParkedToolCall) -> Option<&'a String> {
-    calls.iter().find_map(|(id, (name, args))| (name == &call.name && args == &call.arguments).then_some(id))
+fn all_batch_calls_matched(batch: &[ParkedToolCall], announcements: &ToolAnnouncements) -> bool {
+    let mut claimed: HashSet<&str> = HashSet::with_capacity(batch.len());
+    for call in batch {
+        let Some(id) = announcements.iter().find_map(|(id, (name, args))| {
+            (!claimed.contains(id.as_str())
+                && name == &call.name
+                && matches!(args, AnnouncementArgs::Concrete(recorded) if recorded == &call.arguments))
+            .then_some(id)
+        }) else {
+            return false;
+        };
+        claimed.insert(id.as_str());
+    }
+    true
 }
 
-fn is_allowed_permission(req: &PermissionRequest) -> bool {
-    if req.mcp_server.as_deref() == Some(MIXDOG_MCP_SERVER_NAME) {
-        return true;
+fn filter_after_cancel_batch(batch: Vec<ParkedToolCall>, announcements: &mut ToolAnnouncements) -> Vec<ParkedToolCall> {
+    batch
+        .into_iter()
+        .filter_map(|call| {
+            if let Some(id) = announcements
+                .iter()
+                .find_map(|(id, (name, args))| {
+                    (name == &call.name && matches!(args, AnnouncementArgs::Concrete(recorded) if recorded == &call.arguments)).then_some(id)
+                })
+                .cloned()
+            {
+                announcements.remove(&id);
+                Some(call)
+            } else {
+                let _ = call.reply.send(McpToolReply::error("Tool call not announced for the current Antigravity CLI prompt."));
+                None
+            }
+        })
+        .collect()
+}
+
+enum CallRejection {
+    WrongSession(String),
+    Unauthorized(String),
+    InvalidArgs(String),
+}
+
+fn validate_mcp_call(call: &ParkedToolCall, session_id: &str, tools: &[ToolDefinition]) -> Result<(), CallRejection> {
+    if let Some(cid) = call.conversation_id.as_deref()
+        && cid != session_id
+    {
+        return Err(CallRejection::WrongSession("Tool call belongs to a different Antigravity CLI session.".to_owned()));
     }
-    let prefix = format!("mcp_{MIXDOG_MCP_SERVER_NAME}_");
-    req.tool_name.starts_with(&prefix)
+    let Some(mut wire_schema) = super::mcp_bridge::advertised_tool_schema(tools, &call.name) else {
+        let shown: String = call.name.chars().take(128).collect();
+        return Err(CallRejection::Unauthorized(format!("Unknown or unauthorized tool: {shown}; no execution occurred.")));
+    };
+    if !call.arguments.is_object() {
+        return Err(CallRejection::InvalidArgs(format!("Invalid arguments for tool {}: expected an object.", call.name)));
+    }
+    if let Some(map) = wire_schema.as_object_mut() {
+        map.shift_remove("$schema");
+    }
+    let Ok(validator) = jsonschema::draft202012::new(&wire_schema) else {
+        return Err(CallRejection::InvalidArgs(format!("Invalid schema for tool {}: cannot validate arguments.", call.name)));
+    };
+    if !validator.is_valid(&call.arguments) {
+        return Err(CallRejection::InvalidArgs(format!("Invalid arguments for tool {}: arguments do not match tool input schema.", call.name)));
+    }
+    Ok(())
+}
+
+fn consume_rejected_announcement(announcements: &mut ToolAnnouncements, call: &ParkedToolCall, after_cancel: bool) {
+    let is_empty_obj = call.arguments.as_object().is_some_and(serde_json::Map::is_empty);
+    let matched_id = announcements
+        .iter()
+        .find_map(|(id, (name, args))| {
+            (name == &call.name && matches!(args, AnnouncementArgs::Concrete(recorded) if recorded == &call.arguments)).then_some(id)
+        })
+        .or_else(|| {
+            is_empty_obj
+                .then(|| {
+                    announcements
+                        .iter()
+                        .find_map(|(id, (name, args))| (name == &call.name && matches!(args, AnnouncementArgs::Empty)).then_some(id))
+                })
+                .flatten()
+        })
+        .or_else(|| {
+            (!after_cancel)
+                .then(|| {
+                    announcements.iter().find_map(|(id, (name, args))| {
+                        (name == &call.name && matches!(args, AnnouncementArgs::Empty | AnnouncementArgs::Missing)).then_some(id)
+                    })
+                })
+                .flatten()
+        })
+        .cloned();
+    if let Some(id) = matched_id {
+        announcements.remove(&id);
+    }
+}
+
+fn filter_valid_calls(
+    calls: impl IntoIterator<Item = ParkedToolCall>,
+    session_id: &str,
+    tools: &[ToolDefinition],
+    announcements: &mut ToolAnnouncements,
+    after_cancel: bool,
+    out: &mut Vec<ParkedToolCall>,
+) {
+    for call in calls {
+        match validate_mcp_call(&call, session_id, tools) {
+            Ok(()) => out.push(call),
+            Err(rejection) => {
+                let reason = match rejection {
+                    CallRejection::InvalidArgs(reason) => {
+                        consume_rejected_announcement(announcements, &call, after_cancel);
+                        reason
+                    }
+                    CallRejection::WrongSession(reason) | CallRejection::Unauthorized(reason) => reason,
+                };
+                let _ = call.reply.send(McpToolReply::error(reason));
+            }
+        }
+    }
+}
+
+fn is_allowed_permission(req: &PermissionRequest, tools: &[ToolDefinition]) -> bool {
+    let is_mixdog =
+        req.mcp_server.as_deref() == Some(MIXDOG_MCP_SERVER_NAME) || req.tool_name.starts_with(&format!("mcp_{MIXDOG_MCP_SERVER_NAME}_"));
+    is_mixdog && is_authorized_tool(tools, &req.tool_name)
+}
+
+async fn apply_session_model(
+    connection: &dyn AcpConnection,
+    config: &mut AgySessionConfig,
+    model: String,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<(), (ProviderError, bool)> {
+    let rpc_failure = |err| {
+        let (err, _, lost) = map_rpc_error(err, false);
+        (err, lost)
+    };
+    let result = race_cancel(cancel, connection.set_config_option(&config.session_id, "model", &model, timeout)).await.map_err(|err| (err, false))?;
+    let response = match result {
+        Err(err) if is_method_not_found(&err) => race_cancel(cancel, connection.set_model(&config.session_id, &model, timeout)).await.map_err(|err| (err, false))?,
+        other => other,
+    }
+    .map_err(rpc_failure)?;
+    config.active_model = Some(model);
+    if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
+        config.update_model_options(options);
+        config.update_thought_options(options);
+    } else {
+        config.update_thought_options(&[]);
+    }
+    Ok(())
 }
 
 async fn configure_session(
@@ -3471,25 +4191,21 @@ async fn configure_session(
     timeout: Duration,
     cancel: &CancellationToken,
 ) -> Result<(), (ProviderError, bool)> {
-    let (model, effort) = resolve_model_and_effort(config, &request.model, request.options.effort.as_deref());
+    let (model, mut effort) = resolve_model_and_effort(config, &request.model, request.options.effort.as_deref());
     let rpc_failure = |err| {
         let (err, _, lost) = map_rpc_error(err, false);
         (err, lost)
     };
-    let sid = &config.session_id;
     let changed = !model.is_empty() && config.active_model.as_deref() != Some(&model);
     if changed {
-        let result = race_cancel(cancel, connection.set_config_option(sid, "model", &model, timeout)).await.map_err(|err| (err, false))?;
-        let response = match result {
-            Err(err) if is_method_not_found(&err) => race_cancel(cancel, connection.set_model(sid, &model, timeout)).await.map_err(|err| (err, false))?,
-            other => other,
-        }
-        .map_err(rpc_failure)?;
-        config.active_model = Some(model);
-        if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
-            config.update_thought_options(options);
-        } else {
-            config.update_thought_options(&[]);
+        let switched_to_suffixed = super::acp_wire::strip_effort_suffix(&model).is_some();
+        apply_session_model(connection, config, model, timeout, cancel).await?;
+        if !switched_to_suffixed {
+            let (fresh_model, fresh_effort) = resolve_model_and_effort(config, &request.model, request.options.effort.as_deref());
+            if !fresh_model.is_empty() && config.active_model.as_deref() != Some(&fresh_model) {
+                apply_session_model(connection, config, fresh_model, timeout, cancel).await?;
+            }
+            effort = fresh_effort;
         }
     }
     let pinned = config.active_model.as_deref().and_then(super::acp_wire::strip_effort_suffix).is_some();
@@ -3542,27 +4258,72 @@ async fn resolve_cwd(requested: Option<&str>, io: Option<CredentialIo>) -> PathB
     std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir())
 }
 
-async fn emit_tool_starts(
+async fn emit_tool_start_and_args(
     tx: &mpsc::Sender<Result<StreamEvent, ProviderError>>,
-    calls: &[ParkedToolCall],
+    call: &ParkedToolCall,
     notice_hold: &mut TrailingNoticeHold,
     emitted_text: &mut String,
     output_started: &mut bool,
     text_item_open: &mut bool,
     reasoning_item_open: &mut bool,
 ) {
-    if let Some(flushed) = notice_hold.flush_as_text() {
-        emit_text_chunk(tx, &flushed, emitted_text, output_started, text_item_open).await;
+    if let Some((kind, flushed)) = notice_hold.flush() {
+        emit_stream_chunk(tx, kind, &flushed, emitted_text, output_started, text_item_open, reasoning_item_open).await;
     }
     if !*output_started {
         *output_started = true;
         let _ = tx.send(Ok(StreamEvent::OutputStarted)).await;
     }
-    for call in calls {
+    *text_item_open = false;
+    *reasoning_item_open = false;
+    let _ = tx.send(Ok(StreamEvent::ItemStart { kind: ItemKind::Tool, phase: None })).await;
+    let _ = tx.send(Ok(StreamEvent::ToolCallStart { id: call.call_id.clone(), name: call.name.clone() })).await;
+    let args_json = serde_json::to_string(&call.arguments).unwrap_or_else(|_| "{}".to_owned());
+    let _ = tx.send(Ok(StreamEvent::ToolCallArgsDelta { id: call.call_id.clone(), delta: args_json })).await;
+}
+
+async fn emit_reasoning_chunk(
+    tx: &mpsc::Sender<Result<StreamEvent, ProviderError>>,
+    thought: &str,
+    output_started: &mut bool,
+    text_item_open: &mut bool,
+    reasoning_item_open: &mut bool,
+) {
+    if thought.is_empty() {
+        return;
+    }
+    if !*output_started {
+        *output_started = true;
+        let _ = tx.send(Ok(StreamEvent::OutputStarted)).await;
+    }
+    if !*reasoning_item_open {
+        *reasoning_item_open = true;
         *text_item_open = false;
-        *reasoning_item_open = false;
-        let _ = tx.send(Ok(StreamEvent::ItemStart { kind: ItemKind::Tool, phase: None })).await;
-        let _ = tx.send(Ok(StreamEvent::ToolCallStart { id: call.call_id.clone(), name: call.name.clone() })).await;
+        let _ = tx.send(Ok(StreamEvent::ItemStart { kind: ItemKind::Reasoning, phase: None })).await;
+    }
+    let _ = tx.send(Ok(StreamEvent::ReasoningDelta(thought.to_owned()))).await;
+}
+
+async fn emit_stream_chunk(
+    tx: &mpsc::Sender<Result<StreamEvent, ProviderError>>,
+    kind: NoticeChunkKind,
+    chunk: &str,
+    emitted_text: &mut String,
+    output_started: &mut bool,
+    text_item_open: &mut bool,
+    reasoning_item_open: &mut bool,
+) {
+    if chunk.is_empty() {
+        return;
+    }
+    match kind {
+        NoticeChunkKind::Text => {
+            *reasoning_item_open = false;
+            emit_text_chunk(tx, chunk, emitted_text, output_started, text_item_open).await;
+        }
+        NoticeChunkKind::Thought => {
+            emit_reasoning_chunk(tx, chunk, output_started, text_item_open, reasoning_item_open).await;
+        }
     }
 }
 
@@ -3663,8 +4424,16 @@ fn map_rpc_error(err: AcpRpcError, accepted: bool) -> (ProviderError, bool, bool
         AcpRpcError::Rpc { code, message, data } => match classify_acp_error(&message, Some(code)) {
             AcpSessionError::LostSession(msg) => (lost_session_error(sanitize_diagnostic(&msg)), true, true),
             AcpSessionError::Provider(mut provider_err) => {
-                if !data.is_null() && matches!(classify_acp_error(&data.to_string(), None), AcpSessionError::LostSession(_)) {
-                    return (lost_session_error(sanitize_diagnostic(&message)), true, true);
+                if !data.is_null() {
+                    match classify_acp_error(&data.to_string(), None) {
+                        AcpSessionError::LostSession(_) => {
+                            return (lost_session_error(sanitize_diagnostic(&message)), true, true);
+                        }
+                        AcpSessionError::Provider(data_err) if provider_err.kind == ErrorKind::Unknown && data_err.kind != ErrorKind::Unknown => {
+                            provider_err = data_err;
+                        }
+                        AcpSessionError::Provider(_) => {}
+                    }
                 }
                 provider_err.delivery = delivery;
                 provider_err.message = sanitize_diagnostic(&provider_err.message);
@@ -4168,6 +4937,32 @@ mod tests {
         assert!(matches!(events.last(), Some(Ok(StreamEvent::Completed { stop: Some(StopReason::EndTurn), .. }))));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn finished_tool_updates_do_not_hold_the_next_call_for_a_missing_sibling() {
+        let _ = mixdog_rt::testing::tokens();
+        let (conn, _prompts) = FakeAcpConnection::new("serial");
+        let (inc_tx, inc_rx) = mpsc::unbounded_channel();
+        let (mcp_tx, mcp_rx) = mpsc::unbounded_channel();
+        let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(conn, inc_rx, mcp_rx));
+        for update in [
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"old","status":"completed","title":"mcp_mixdog_read_file"}),
+            json!({"sessionUpdate":"tool_call","toolCallId":"failed","status":"in_progress","name":"mcp_mixdog_read_file"}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"failed","status":"failed"}),
+            json!({"sessionUpdate":"tool_call","toolCallId":"new","status":"pending","name":"mcp_mixdog_read_file"}),
+        ] {
+            super::super::acp_wire::dispatch_update(&json!({"sessionId":"serial","update":update}), |event| inc_tx.send(event).unwrap());
+        }
+        let (reply, _rx) = oneshot::channel();
+        mcp_tx.send(ParkedToolCall::new("next".into(), "read_file".into(), json!({"path":"next.rs"}), reply)).unwrap();
+        let (tx, rx) = mpsc::channel(32);
+        let start = Instant::now();
+        host.run_step(make_step_params(vec![Message::new(Role::User, Content::Text("Inspect next".into()))], sample_tools()), tx, CancellationToken::new())
+            .await;
+        let events = collect_events(rx).await;
+        assert!(events.iter().any(|e| matches!(e, Ok(StreamEvent::ToolCallDone(call)) if call.id == "next")));
+        assert_eq!(Instant::now() - start, Duration::ZERO, "finished calls are not pending MCP siblings");
+    }
+
     #[tokio::test]
     async fn parallel_tool_calls_coalesce_into_one_step_and_resume_out_of_order() {
         let _ = mixdog_rt::testing::tokens();
@@ -4329,6 +5124,67 @@ mod tests {
         assert_eq!(usage.input_tokens, 100);
         assert_eq!(usage.raw, Some(json!({ "input_tokens_scope": "turn", "context_tokens": 23 })));
         assert!(matches!(events2.last(), Some(Ok(StreamEvent::Completed { stop: Some(StopReason::EndTurn), .. }))));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn prompt_speed_counts_active_steps_once_across_parks_and_steering() {
+        let _ = mixdog_rt::testing::tokens();
+        let (conn, mut prompts) = FakeAcpConnection::new("sess-speed");
+        let (updates, incoming) = mpsc::unbounded_channel();
+        let (tools, calls) = mpsc::unbounded_channel();
+        let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(conn, incoming, calls));
+        let mut messages = vec![Message::new(Role::User, Content::Text("Inspect files".into()))];
+        let result = |output_tokens| PromptResult {
+            stop_reason: Some("end_turn".into()),
+            usage: Some(AcpUsage { output_tokens, ..Default::default() }),
+            raw: Value::Null,
+        };
+        let driver = async {
+            let mut prompt = prompts.recv().await.unwrap();
+            for (id, seconds, settled) in [("a", 2, None), ("b", 3, Some(55)), ("c", 4, Some(31))] {
+                tokio::time::advance(Duration::from_secs(seconds)).await;
+                let (reply, received) = oneshot::channel();
+                tools.send(ParkedToolCall::new(id.into(), "read_file".into(), json!({"path": id}), reply)).unwrap();
+                if let Some(output) = settled {
+                    let next = prompts.recv().await.unwrap();
+                    prompt.responder.send(Ok(result(output))).unwrap();
+                    prompt = next;
+                }
+                received.await.unwrap();
+            }
+            tokio::time::advance(Duration::from_secs(2)).await;
+            updates.send(AcpIncoming::Update { session_id: "sess-speed".into(), update: AcpNotification::TextChunk("Done".into()) }).unwrap();
+            prompt.responder.send(Ok(result(7))).unwrap();
+        };
+        let run = async {
+            let mut timed = Vec::new();
+            for step in 0..4 {
+                let (tx, rx) = mpsc::channel(16);
+                host.run_step(make_step_params(messages.clone(), sample_tools()), tx, CancellationToken::new()).await;
+                let mut output = 0;
+                for event in collect_events(rx).await {
+                    match event.unwrap() {
+                        StreamEvent::ToolCallDone(call) => {
+                            let mut assistant = Message::new(Role::Assistant, Content::Text("".into()));
+                            let mut tool = Message::new(Role::Tool, Content::Text("contents".into()));
+                            tool.tool_call_id = Some(call.id.clone());
+                            assistant.tool_calls.push(call);
+                            messages.extend([assistant, tool]);
+                            if step > 0 {
+                                messages.push(Message::new(Role::User, Content::Text("Continue".into())));
+                            }
+                            tokio::time::advance(Duration::from_secs(11)).await;
+                        }
+                        StreamEvent::Usage(usage) => output += usage.output_tokens,
+                        StreamEvent::Completed { request_ms, .. } => timed.push((output, request_ms)),
+                        _ => {}
+                    }
+                }
+            }
+            timed
+        };
+        let ((), timed) = tokio::join!(driver, run);
+        assert_eq!(timed, [(0, None), (0, None), (55, Some(5000)), (38, Some(6000))]);
     }
 
     #[tokio::test]
@@ -5768,7 +6624,7 @@ mod tests {
             history.push(Message::new(Role::Assistant, Content::Text("ok".into())));
         }
         assert_eq!(transport.start_count(), 2);
-        assert_eq!(second.close_calls(), ["first"]);
+        assert_eq!(second.close_calls(), ["fork-1", "first"]);
         host.shutdown().await;
     }
 
@@ -6381,6 +7237,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn parked_transport_loss_reloads_the_completed_fork_not_the_advanced_session() {
+        let tokens = mixdog_rt::testing::tokens();
+        let root = tempfile::tempdir().unwrap();
+        let (conn, mut calls) = FakeAcpConnection::with_session_capabilities("original", true, true);
+        lock(&conn.init_result)["agentCapabilities"]["loadSession"] = json!(true);
+        let (incoming, incoming_rx) = mpsc::unbounded_channel();
+        let (tools, mcp_rx) = mpsc::unbounded_channel();
+        let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(conn.clone(), incoming_rx, mcp_rx));
+        let mut params = make_step_params(vec![Message::new(Role::User, Content::Text("First".into()))], sample_tools());
+        params.gemini_dir = root.path().to_owned();
+        params.io = Some(CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
+        Arc::make_mut(&mut params.request).options.session_id = Some("thread".into());
+        let history = "기록".repeat(30_000);
+        let (tx, rx) = mpsc::channel(16);
+        let complete = async {
+            let prompt = calls.recv().await.unwrap();
+            incoming.send(AcpIncoming::Update { session_id: prompt.session_id, update: AcpNotification::TextChunk(history.clone()) }).unwrap();
+            prompt.responder.send(Ok(PromptResult::default())).unwrap();
+        };
+        tokio::join!(host.run_step(params.clone(), tx, CancellationToken::new()), complete);
+        assert!(matches!(collect_events(rx).await.last(), Some(Ok(StreamEvent::Completed { .. }))));
+        Arc::make_mut(&mut params.request).messages.extend([
+            Message::new(Role::Assistant, Content::Text(history.into())),
+            Message::new(Role::User, Content::Text("Continue".into())),
+        ]);
+        let (reply, rejected) = oneshot::channel();
+        let (tx, rx) = mpsc::channel(16);
+        let park = async {
+            let call = calls.recv().await.unwrap();
+            tools.send(ParkedToolCall::new("c1".into(), "read_file".into(), json!({"path":"a.rs"}), reply)).unwrap();
+            call
+        };
+        let ((), pending) = tokio::join!(host.run_step(params.clone(), tx, CancellationToken::new()), park);
+        let tool = collect_events(rx).await.into_iter().find_map(|event| match event {
+            Ok(StreamEvent::ToolCallDone(call)) => Some(call),
+            _ => None,
+        }).expect("real tool call");
+        drop(pending.responder);
+        assert!(rejected.await.unwrap().is_error);
+        host.shutdown().await;
+        let mut assistant = Message::new(Role::Assistant, Content::Text("".into()));
+        let mut result = Message::new(Role::Tool, Content::Text("latest result".into()));
+        result.tool_call_id = Some(tool.id.clone());
+        assistant.tool_calls.push(tool);
+        Arc::make_mut(&mut params.request).messages.extend([assistant, result]);
+
+        let (next, mut prompts) = FakeAcpConnection::with_session_capabilities("fresh", true, true);
+        next.push_fork_result(Ok("fork-2".into()));
+        lock(&next.init_result)["agentCapabilities"]["loadSession"] = json!(true);
+        let (incoming, incoming_rx) = mpsc::unbounded_channel();
+        let (_tools, mcp_rx) = mpsc::unbounded_channel();
+        let mut restarted = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(next, incoming_rx, mcp_rx));
+        let (tx, rx) = mpsc::channel(16);
+        let step = restarted.run_step(params.clone(), tx, CancellationToken::new());
+        tokio::pin!(step);
+        let prompt = tokio::select! {
+            () = &mut step => panic!("lost the completed turn after transport loss: {:?}", collect_events(rx).await),
+            call = prompts.recv() => call.unwrap(),
+        };
+        assert_eq!(prompt.session_id, "fork-1");
+        assert_eq!(conn.close_calls(), ["fork-1"]);
+        assert!(!prompt.blocks.contains(&AcpContentBlock::text("First")));
+        assert!(prompt.blocks.contains(&AcpContentBlock::text("Continue")));
+        assert!(prompt.blocks.contains(&AcpContentBlock::text("latest result")));
+        let store = Checkpoint::for_step(&params, &resolve_cwd(None, params.io).await).unwrap();
+        let (system, tools) = hash_system_and_tools("", &params.request.tools);
+        let (_, recovered, _) = store.previous(&params.request, &system, &tools).await.expect("second disconnect must remain recoverable");
+        assert_eq!(recovered.conversation_id, "fork-2");
+        incoming.send(AcpIncoming::Update { session_id: prompt.session_id, update: AcpNotification::TextChunk("Done".into()) }).unwrap();
+        prompt.responder.send(Ok(PromptResult::default())).unwrap();
+        step.await;
+        assert!(matches!(collect_events(rx).await.last(), Some(Ok(StreamEvent::Completed { .. }))));
+    }
+
+    #[tokio::test]
     async fn isolated_compaction_sends_one_complete_prompt_outside_the_chat_session() {
         let _ = mixdog_rt::testing::tokens();
         let (conn, mut prompts) = FakeAcpConnection::new("summary");
@@ -6388,7 +7319,7 @@ mod tests {
         let (_mcp_tx, mcp_rx) = mpsc::unbounded_channel();
         let transport = FakeAgyTransport::single(conn.clone(), inc_rx, mcp_rx);
         let mut host = AgyHost::with_transport(AgyHostTimers::default(), transport.clone());
-        let body = format!("{}END", "기록".repeat(91_850));
+        let body = format!("{}END", "기록".repeat(24_999));
         let mut params = make_step_params(
             vec![Message::new(Role::System, Content::Text("Summarize".into())), Message::new(Role::User, Content::Text(body.clone().into()))],
             vec![],
@@ -6414,6 +7345,44 @@ mod tests {
         assert!(prompts.try_recv().is_err());
         assert!(!AgyHostPool::has_explicit_scope(&request));
         assert_ne!(AgyHostPool::scope_key_for_request(&request), "chat");
+    }
+
+    #[tokio::test]
+    async fn oversized_isolated_summary_and_live_input_never_reach_the_cli() {
+        let _ = mixdog_rt::testing::tokens();
+        let (conn, mut prompts) = FakeAcpConnection::new("chat");
+        let (incoming, incoming_rx) = mpsc::unbounded_channel();
+        let (_tools, mcp_rx) = mpsc::unbounded_channel();
+        let transport = FakeAgyTransport::single(conn, incoming_rx, mcp_rx);
+        let mut host = AgyHost::with_transport(AgyHostTimers::default(), transport.clone());
+        let user = Message::new(Role::User, Content::Text("Start".into()));
+        let large = Message::new(Role::User, Content::Text("기록".repeat(25_000).into()));
+        for summary in [true, false] {
+            let mut params = if summary {
+                let mut params = make_step_params(vec![Message::new(Role::System, Content::Text("Summarize".into())), large.clone()], vec![]);
+                Arc::make_mut(&mut params.request).options.request_kind = Some("compaction".into());
+                params
+            } else {
+                let (tx, rx) = mpsc::channel(16);
+                let complete = async {
+                    let call = prompts.recv().await.unwrap();
+                    incoming.send(AcpIncoming::Update { session_id: call.session_id, update: AcpNotification::TextChunk("Ready".into()) }).unwrap();
+                    call.responder.send(Ok(PromptResult::default())).unwrap();
+                };
+                tokio::join!(host.run_step(make_step_params(vec![user.clone()], vec![]), tx, CancellationToken::new()), complete);
+                assert!(matches!(collect_events(rx).await.last(), Some(Ok(StreamEvent::Completed { .. }))));
+                make_step_params(vec![user.clone(), Message::new(Role::Assistant, Content::Text("Ready".into())), large.clone()], vec![])
+            };
+            Arc::make_mut(&mut params.request).options.session_id = Some("thread".into());
+            let (tx, rx) = mpsc::channel(16);
+            tokio::select! {
+                () = host.run_step(params, tx, CancellationToken::new()) => {},
+                _ = prompts.recv() => panic!("oversized prompt reached session/prompt (summary={summary})"),
+            }
+            let err = collect_events(rx).await.into_iter().find_map(Result::err).unwrap();
+            assert_eq!((err.kind, err.delivery), (ErrorKind::ContextOverflow, DeliveryState::NotSent));
+        }
+        assert_eq!(transport.start_count(), 1);
     }
 
     #[tokio::test]
@@ -6672,6 +7641,179 @@ mod tests {
                 ("thought_level".into(), "medium".into()),
             ]
         );
+    }
+
+    fn test_model_info(id: &str) -> super::super::acp_wire::AgyModelInfo {
+        super::super::acp_wire::AgyModelInfo { id: id.to_owned(), name: id.to_owned(), efforts: Vec::new(), context_window: None, is_default: false }
+    }
+
+    fn test_model_request(id: &str, effort: Option<&str>) -> ModelRequest {
+        ModelRequest {
+            model: id.to_owned(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            options: RequestOptions { effort: effort.map(str::to_owned), ..RequestOptions::default() },
+        }
+    }
+
+    fn config_options_reply(active: &str, models: &[&str], thought: Option<(&str, &[&str])>) -> Value {
+        let mut options = vec![json!({
+            "id": "model",
+            "currentValue": active,
+            "options": models.iter().map(|id| json!({ "value": id })).collect::<Vec<_>>(),
+        })];
+        if let Some((current, levels)) = thought {
+            options.push(json!({
+                "id": "thought_level",
+                "currentValue": current,
+                "options": levels.iter().map(|level| json!({ "value": level })).collect::<Vec<_>>(),
+            }));
+        }
+        json!({ "configOptions": options })
+    }
+
+    struct ScriptedConfigConnection {
+        updates: Mutex<Vec<(String, String)>>,
+        model_replies: HashMap<String, Value>,
+    }
+
+    impl ScriptedConfigConnection {
+        fn new<const N: usize>(entries: [(&str, Value); N]) -> Self {
+            Self { updates: Mutex::new(Vec::new()), model_replies: entries.into_iter().map(|(k, v)| (k.to_owned(), v)).collect() }
+        }
+
+        fn take_updates(&self) -> Vec<(String, String)> {
+            std::mem::take(&mut *lock(&self.updates))
+        }
+    }
+
+    #[async_trait]
+    impl AcpConnection for ScriptedConfigConnection {
+        async fn initialize(&self, _timeout: Duration) -> Result<Value, AcpRpcError> { Ok(json!({ "protocolVersion": 1 })) }
+        async fn new_session_with_meta(&self, _cwd: &Path, _mcp_servers: Vec<Value>, _meta: Option<Value>, _timeout: Duration) -> Result<AgySessionConfig, AcpRpcError> { Ok(AgySessionConfig::default()) }
+        async fn set_model(&self, _session_id: &str, _model_id: &str, _timeout: Duration) -> Result<Value, AcpRpcError> { Ok(json!({})) }
+        async fn set_config_option(&self, _session_id: &str, config_id: &str, value: &str, _timeout: Duration) -> Result<Value, AcpRpcError> {
+            lock(&self.updates).push((config_id.to_owned(), value.to_owned()));
+            if config_id == "model" && let Some(reply) = self.model_replies.get(value) {
+                return Ok(reply.clone());
+            }
+            Ok(json!({}))
+        }
+        fn prompt(&self, _session_id: &str, _blocks: &[AcpContentBlock]) -> Result<PromptFuture, AcpRpcError> { Err(AcpRpcError::Protocol("unused".to_owned())) }
+        fn cancel(&self, _session_id: &str) -> Result<(), AcpRpcError> { Ok(()) }
+        fn respond_permission(&self, _rpc_id: Value, _decision: PermissionDecision, _options: &[Value]) -> Result<(), AcpRpcError> { Ok(()) }
+        fn stderr_tail(&self) -> String { String::new() }
+        async fn shutdown(&self) {}
+    }
+
+    #[tokio::test]
+    async fn configure_session_mixed_roster_uses_fresh_options_falls_back_to_suffixed_and_respects_pins() {
+        let roster = ["other", "other-high", "gemini-4-neon", "gemini-4-neon-high", "claude-opus-5-5"];
+        let with_disabled = ["gpt-oss-120b-medium", "gemini-4-neon", "gemini-4-neon-high", "gemini-4-carbon-disabled", "other", "other-high", "claude-opus-5-5"];
+        let conn = ScriptedConfigConnection::new([
+            ("gemini-4-neon", config_options_reply("gemini-4-neon", &with_disabled, Some(("high", &["low", "medium", "high", "xhigh"])))),
+            ("other", config_options_reply("other", &roster, Some(("medium", &["low", "medium"])))),
+            ("other-high", config_options_reply("other-high", &roster, None)),
+            ("gemini-4-neon-high", config_options_reply("gemini-4-neon-high", &roster, None)),
+            ("claude-opus-5-5", config_options_reply("claude-opus-5-5", &roster, Some(("high", &["low", "medium", "high", "xhigh"])))),
+        ]);
+        let cancel = CancellationToken::new();
+        let timeout = Duration::from_secs(1);
+        let mut config = AgySessionConfig {
+            session_id: "sess-mixed-host".to_owned(),
+            models: ["gpt-oss-120b-medium", "gemini-4-neon", "gemini-4-neon-high", "other", "other-high", "claude-opus-5-5"]
+                .into_iter()
+                .map(test_model_info)
+                .collect(),
+            active_model: Some("gpt-oss-120b-medium".to_owned()),
+            ..AgySessionConfig::default()
+        };
+
+        configure_session(&conn, &mut config, &test_model_request("gemini-4-neon", Some("low")), false, timeout, &cancel).await.expect("bare neon + low");
+        assert_eq!(config.active_model.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(config.default_thought_level.as_deref(), Some("high"));
+        assert!(!config.models.iter().any(|m| m.id == "gemini-4-carbon-disabled"), "disabled entry in refreshed model options must be filtered");
+        assert_eq!(conn.take_updates(), vec![("model".into(), "gemini-4-neon".into()), ("thought_level".into(), "low".into())]);
+
+        configure_session(&conn, &mut config, &test_model_request("gemini-4-neon", None), true, timeout, &cancel).await.expect("restore neon default");
+        assert_eq!(conn.take_updates(), vec![("thought_level".into(), "high".into())]);
+
+        configure_session(&conn, &mut config, &test_model_request("other", Some("high")), false, timeout, &cancel).await.expect("fallback to other-high");
+        assert_eq!(config.active_model.as_deref(), Some("other-high"));
+        assert_eq!(conn.take_updates(), vec![("model".into(), "other".into()), ("model".into(), "other-high".into())]);
+
+        configure_session(&conn, &mut config, &test_model_request("other", Some("low")), false, timeout, &cancel).await.expect("back to bare other + low");
+        assert_eq!(config.active_model.as_deref(), Some("other"));
+        assert_eq!(conn.take_updates(), vec![("model".into(), "other".into()), ("thought_level".into(), "low".into())]);
+
+        configure_session(&conn, &mut config, &test_model_request("other", Some("high")), false, timeout, &cancel).await.expect("active bare to suffixed");
+        assert_eq!(config.active_model.as_deref(), Some("other-high"));
+        assert_eq!(conn.take_updates(), vec![("model".into(), "other-high".into())]);
+
+        configure_session(&conn, &mut config, &test_model_request("gemini-4-neon-high", Some("low")), false, timeout, &cancel).await.expect("exact pin");
+        assert_eq!(config.active_model.as_deref(), Some("gemini-4-neon-high"));
+        assert_eq!(conn.take_updates(), vec![("model".into(), "gemini-4-neon-high".into())]);
+
+        configure_session(&conn, &mut config, &test_model_request("claude-opus-5-5-xhigh", Some("low")), false, timeout, &cancel).await.expect("bare-only pin");
+        assert_eq!(config.active_model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(config.default_thought_level.as_deref(), Some("high"));
+        assert_eq!(conn.take_updates(), vec![("model".into(), "claude-opus-5-5".into()), ("thought_level".into(), "xhigh".into())]);
+
+        configure_session(&conn, &mut config, &test_model_request("claude-opus-5-5", None), true, timeout, &cancel).await.expect("restore claude default");
+        assert_eq!(conn.take_updates(), vec![("thought_level".into(), "high".into())]);
+    }
+
+    #[tokio::test]
+    async fn configure_session_falls_back_to_suffixed_when_fresh_options_omit_thought_level_and_rejects_unoffered_effort() {
+        let partial_hydrogen = json!({
+            "configOptions": [{
+                "id": "model",
+                "currentValue": "gemini-4-hydrogen",
+                "options": [
+                    { "value": "gemini-4-hydrogen" },
+                    { "value": "gemini-4-hydrogen-low", "disabled": true },
+                    { "value": "other" }
+                ]
+            }]
+        });
+        let conn = ScriptedConfigConnection::new([
+            ("gemini-4-hydrogen", partial_hydrogen),
+            ("gemini-4-hydrogen-high", config_options_reply("gemini-4-hydrogen-high", &["gemini-4-hydrogen", "other"], None)),
+            ("other", config_options_reply("other", &["other"], Some(("medium", &["low", "medium"])))),
+        ]);
+        let cancel = CancellationToken::new();
+        let timeout = Duration::from_secs(1);
+        let mut config = AgySessionConfig {
+            session_id: "sess-no-thought-fallback".to_owned(),
+            models: ["gemini-2.5-pro", "gemini-4-hydrogen", "gemini-4-hydrogen-low", "gemini-4-hydrogen-high", "other"]
+                .into_iter()
+                .map(test_model_info)
+                .collect(),
+            active_model: Some("gemini-2.5-pro".to_owned()),
+            thought_level_option_id: Some("thought_level".to_owned()),
+            thought_levels: vec!["low".to_owned(), "medium".to_owned(), "high".to_owned()],
+            default_thought_level: Some("medium".to_owned()),
+            plan_name: None,
+        };
+
+        configure_session(&conn, &mut config, &test_model_request("gemini-4-hydrogen", Some("high")), false, timeout, &cancel)
+            .await
+            .expect("fallback to legacy-only suffixed variant");
+        assert_eq!(config.active_model.as_deref(), Some("gemini-4-hydrogen-high"));
+        assert_eq!(conn.take_updates(), vec![("model".into(), "gemini-4-hydrogen".into()), ("model".into(), "gemini-4-hydrogen-high".into())]);
+        assert!(!config.models.iter().any(|m| m.id == "gemini-4-hydrogen-low"), "explicitly disabled legacy variant must be dropped");
+
+        configure_session(&conn, &mut config, &test_model_request("gemini-4-hydrogen", Some("low")), false, timeout, &cancel)
+            .await
+            .expect("disabled suffixed variant must not be selected");
+        assert_eq!(config.active_model.as_deref(), Some("gemini-4-hydrogen"));
+        assert_eq!(conn.take_updates(), vec![("model".into(), "gemini-4-hydrogen".into())]);
+
+        let (err, lost) = configure_session(&conn, &mut config, &test_model_request("other", Some("xhigh")), false, timeout, &cancel)
+            .await
+            .expect_err("unoffered effort must be rejected");
+        assert!(!lost);
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
     }
 
     #[tokio::test]
@@ -8248,5 +9390,1797 @@ mod tests {
         assert!(!conn.cancels().iter().any(|s| s == "fork-1"), "whitespace before split notice must not trigger early warm cancel");
         assert_eq!(conn.fork_calls().len(), 1, "split auth notice after leading whitespace must still fail and stop keepalive");
         assert_eq!(conn.close_calls(), vec!["fork-1".to_owned()]);
+    }
+
+    async fn run_single_turn_script(
+        session_id: &str,
+        prompt_text: &str,
+        updates: Vec<AcpNotification>,
+        result: Result<PromptResult, AcpRpcError>,
+    ) -> Vec<Result<StreamEvent, ProviderError>> {
+        let (conn, mut prompts) = FakeAcpConnection::new(session_id);
+        let (inc_tx, inc_rx) = mpsc::unbounded_channel();
+        let _inc_keep = inc_tx.clone();
+        let (_mcp_tx, mcp_rx) = mpsc::unbounded_channel();
+        let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(conn, inc_rx, mcp_rx));
+
+        let sid = session_id.to_owned();
+        let driver = mixdog_rt::spawn("test.single_turn_script", TaskClass::Work, async move {
+            let p = prompts.recv().await.expect("prompt");
+            for update in updates {
+                let _ = inc_tx.send(AcpIncoming::Update { session_id: sid.clone(), update });
+            }
+            let _ = p.responder.send(result);
+        });
+
+        let (ev_tx, ev_rx) = mpsc::channel(32);
+        host.run_step(make_step_params(vec![Message::new(Role::User, Content::Text(prompt_text.into()))], sample_tools()), ev_tx, CancellationToken::new())
+            .await;
+        driver.await.expect("driver finished");
+        collect_events(ev_rx).await
+    }
+
+    #[tokio::test]
+    async fn thought_chunks_detect_midstream_and_final_quota_notices_even_with_usage() {
+        let _ = mixdog_rt::testing::tokens();
+
+        // Part A: mid-stream split retry quota notice inside ThoughtChunk cancels prompt and fails as RateLimited without leaking reasoning.
+        {
+            let (conn, mut prompts) = FakeAcpConnection::new("sess-thought-retry");
+            let (inc_tx, inc_rx) = mpsc::unbounded_channel();
+            let _inc_keep = inc_tx.clone();
+            let (_mcp_tx, mcp_rx) = mpsc::unbounded_channel();
+            let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(Arc::clone(&conn), inc_rx, mcp_rx));
+
+            let cancel_notify = conn.cancel_notify();
+            let conn_driver = Arc::clone(&conn);
+            let driver = mixdog_rt::spawn("test.thought_midstream_quota", TaskClass::Work, async move {
+                let p = prompts.recv().await.expect("prompt");
+                let _ = inc_tx.send(AcpIncoming::Update {
+                    session_id: "sess-thought-retry".to_owned(),
+                    update: AcpNotification::ThoughtChunk("API error (attempt ".to_owned()),
+                });
+                let _ = inc_tx.send(AcpIncoming::Update {
+                    session_id: "sess-thought-retry".to_owned(),
+                    update: AcpNotification::ThoughtChunk("7): RESOURCE_EXHAUSTED (code 429): quota exceeded".to_owned()),
+                });
+                let cancelled = wait_for_condition(&cancel_notify, Duration::from_millis(80), || conn_driver.cancel_count() > 0).await;
+                if cancelled {
+                    let _ = p.responder.send(Ok(PromptResult { stop_reason: Some("cancelled".to_owned()), usage: None, raw: Value::Null }));
+                } else {
+                    let _ = p.responder.send(Ok(PromptResult {
+                        stop_reason: Some("end_turn".to_owned()),
+                        usage: Some(AcpUsage { input_tokens: 30, output_tokens: 5, total_tokens: 35, ..Default::default() }),
+                        raw: Value::Null,
+                    }));
+                }
+            });
+
+            let (ev_tx, ev_rx) = mpsc::channel(32);
+            host.run_step(
+                make_step_params(vec![Message::new(Role::User, Content::Text("Think then hit quota".into()))], sample_tools()),
+                ev_tx,
+                CancellationToken::new(),
+            )
+            .await;
+            driver.await.expect("driver finished");
+
+            let events = collect_events(ev_rx).await;
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, Ok(StreamEvent::OutputStarted | StreamEvent::ReasoningDelta(_) | StreamEvent::TextDelta(_) | StreamEvent::Completed { .. }))),
+                "mid-stream thought quota notice must not leak output: {events:?}"
+            );
+            assert!(conn.cancel_count() >= 1, "mid-stream thought quota notice must cancel the active prompt");
+            let err = events.into_iter().find_map(Result::err).expect("expected RateLimited error");
+            assert_eq!(err.kind, ErrorKind::RateLimited);
+            assert_eq!(err.status, Some(429));
+            assert_eq!(err.exposure, Exposure::default());
+        }
+
+        // Part B: final `⚠` quota notice inside ThoughtChunk fails as RateLimited even when PromptResult carries usage.
+        let events = run_single_turn_script(
+            "sess-thought-final-quota",
+            "Final thought quota",
+            vec![AcpNotification::ThoughtChunk("\n⚠ Individual quota reached. Resets in 4h.\n".to_owned())],
+            Ok(PromptResult {
+                stop_reason: Some("end_turn".to_owned()),
+                usage: Some(AcpUsage { input_tokens: 80, output_tokens: 12, total_tokens: 92, ..Default::default() }),
+                raw: Value::Null,
+            }),
+        )
+        .await;
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Ok(StreamEvent::OutputStarted | StreamEvent::ReasoningDelta(_) | StreamEvent::TextDelta(_) | StreamEvent::Completed { .. }))),
+            "final thought quota notice must not leak output: {events:?}"
+        );
+        let err = events.into_iter().find_map(Result::err).expect("expected RateLimited error");
+        assert_eq!(err.kind, ErrorKind::RateLimited);
+        assert_eq!(err.status, Some(429));
+        assert_eq!(err.exposure, Exposure::default());
+
+        // Part C: prior held ThoughtChunk flushes on its original channel with text_emitted exposure when the next channel is fatal.
+        let events = run_single_turn_script(
+            "sess-thought-flushed-before-fatal",
+            "Think then fail on text channel",
+            vec![
+                AcpNotification::ThoughtChunk("⚠ Check edge case first\n".to_owned()),
+                AcpNotification::TextChunk("API error (attempt 7): RESOURCE_EXHAUSTED (code 429): quota exceeded".to_owned()),
+            ],
+            Ok(PromptResult { stop_reason: Some("cancelled".to_owned()), usage: None, raw: Value::Null }),
+        )
+        .await;
+        let reasoning: String = events
+            .iter()
+            .filter_map(|e| match e {
+                Ok(StreamEvent::ReasoningDelta(t)) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reasoning, "⚠ Check edge case first\n");
+        assert!(!events.iter().any(|e| matches!(e, Ok(StreamEvent::TextDelta(_) | StreamEvent::Completed { .. }))));
+        let err = events.into_iter().find_map(Result::err).expect("expected RateLimited error");
+        assert_eq!(err.kind, ErrorKind::RateLimited);
+        assert_eq!(err.exposure, Exposure { text_emitted: true, ..Exposure::default() });
+    }
+
+    #[tokio::test]
+    async fn final_quota_warning_in_text_with_usage_fails_as_rate_limited() {
+        let _ = mixdog_rt::testing::tokens();
+        let events = run_single_turn_script(
+            "sess-text-final-quota-usage",
+            "Quota with usage",
+            vec![AcpNotification::TextChunk("\n⚠ Individual quota reached. Resets in 4h.\n".to_owned())],
+            Ok(PromptResult {
+                stop_reason: Some("end_turn".to_owned()),
+                usage: Some(AcpUsage { input_tokens: 120, output_tokens: 10, total_tokens: 130, ..Default::default() }),
+                raw: Value::Null,
+            }),
+        )
+        .await;
+        assert!(
+            !events.iter().any(|e| matches!(e, Ok(StreamEvent::OutputStarted | StreamEvent::TextDelta(_) | StreamEvent::Completed { .. }))),
+            "final text quota warning with usage must not leak text or complete: {events:?}"
+        );
+        let err = events.into_iter().find_map(Result::err).expect("expected RateLimited error");
+        assert_eq!(err.kind, ErrorKind::RateLimited);
+        assert_eq!(err.status, Some(429));
+        assert_eq!(err.exposure, Exposure::default());
+    }
+
+    #[tokio::test]
+    async fn ordinary_thought_warning_and_refusal_preserve_channels_and_completion() {
+        let _ = mixdog_rt::testing::tokens();
+
+        // Part A: non-quota warnings in ThoughtChunk stay in ReasoningDelta on channel switch and billed end_turn.
+        let events = run_single_turn_script(
+            "sess-ordinary-thought",
+            "Explain edge cases",
+            vec![
+                AcpNotification::ThoughtChunk("⚠ Check edge case first\n".to_owned()),
+                AcpNotification::TextChunk("Here is the answer.".to_owned()),
+                AcpNotification::ThoughtChunk("\n⚠ Double-check formatting".to_owned()),
+            ],
+            Ok(PromptResult {
+                stop_reason: Some("end_turn".to_owned()),
+                usage: Some(AcpUsage { input_tokens: 50, output_tokens: 20, total_tokens: 70, ..Default::default() }),
+                raw: Value::Null,
+            }),
+        )
+        .await;
+        assert!(!events.iter().any(Result::is_err), "unexpected error: {events:?}");
+        let reasoning: String = events
+            .iter()
+            .filter_map(|e| match e {
+                Ok(StreamEvent::ReasoningDelta(t)) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        let text: String = events
+            .iter()
+            .filter_map(|e| match e {
+                Ok(StreamEvent::TextDelta(t)) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reasoning, "⚠ Check edge case first\n\n⚠ Double-check formatting");
+        assert_eq!(text, "Here is the answer.");
+        assert!(matches!(events.last(), Some(Ok(StreamEvent::Completed { stop: Some(StopReason::EndTurn), .. }))));
+
+        // Part B: ordinary refusal starting with `⚠` on a billed refusal completes as StopReason::Refusal, not ProviderError.
+        let events = run_single_turn_script(
+            "sess-ordinary-refusal",
+            "Refused prompt",
+            vec![AcpNotification::TextChunk("⚠ I cannot assist with that request.".to_owned())],
+            Ok(PromptResult {
+                stop_reason: Some("refusal".to_owned()),
+                usage: Some(AcpUsage { input_tokens: 40, output_tokens: 12, total_tokens: 52, ..Default::default() }),
+                raw: Value::Null,
+            }),
+        )
+        .await;
+        assert!(!events.iter().any(Result::is_err), "ordinary refusal must not surface ProviderError: {events:?}");
+        let text: String = events
+            .iter()
+            .filter_map(|e| match e {
+                Ok(StreamEvent::TextDelta(t)) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "⚠ I cannot assist with that request.");
+        assert!(matches!(events.last(), Some(Ok(StreamEvent::Completed { stop: Some(StopReason::Refusal), .. }))));
+
+        // Part C: ordinary billed text answer ending with a non-quota `⚠` line completes cleanly.
+        let events = run_single_turn_script(
+            "sess-ordinary-text-warn",
+            "Summarize diff",
+            vec![AcpNotification::TextChunk("Done.\n⚠ Review the diff before merging.".to_owned())],
+            Ok(PromptResult {
+                stop_reason: Some("end_turn".to_owned()),
+                usage: Some(AcpUsage { input_tokens: 40, output_tokens: 15, total_tokens: 55, ..Default::default() }),
+                raw: Value::Null,
+            }),
+        )
+        .await;
+        assert!(!events.iter().any(Result::is_err), "ordinary warning answer must not fail: {events:?}");
+        let text: String = events
+            .iter()
+            .filter_map(|e| match e {
+                Ok(StreamEvent::TextDelta(t)) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "Done.\n⚠ Review the diff before merging.");
+        assert!(matches!(events.last(), Some(Ok(StreamEvent::Completed { stop: Some(StopReason::EndTurn), .. }))));
+
+        // Part D: billed ordinary warnings containing rate-limit or context-length substrings stay normal text.
+        for warning in ["⚠ Avoid too many requests to the API.", "⚠ Check the maximum context length before submitting."] {
+            let events = run_single_turn_script(
+                "sess-ordinary-substring-warn",
+                "Explain limits",
+                vec![AcpNotification::TextChunk(warning.to_owned())],
+                Ok(PromptResult {
+                    stop_reason: Some("end_turn".to_owned()),
+                    usage: Some(AcpUsage { input_tokens: 30, output_tokens: 10, total_tokens: 40, ..Default::default() }),
+                    raw: Value::Null,
+                }),
+            )
+            .await;
+            assert!(!events.iter().any(Result::is_err), "ordinary warning {warning:?} must not fail: {events:?}");
+            let text: String = events
+                .iter()
+                .filter_map(|e| match e {
+                    Ok(StreamEvent::TextDelta(t)) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(text, warning);
+            assert!(matches!(events.last(), Some(Ok(StreamEvent::Completed { stop: Some(StopReason::EndTurn), .. }))));
+        }
+
+        // Part E: positive thought_tokens or cost_ticks alone count as usage for a trailing ordinary warning.
+        for usage in [
+            AcpUsage { thought_tokens: Some(12), ..Default::default() },
+            AcpUsage { cost_ticks: Some(7), ..Default::default() },
+        ] {
+            let events = run_single_turn_script(
+                "sess-thought-or-cost-usage-warn",
+                "Warn with thought or cost usage",
+                vec![AcpNotification::TextChunk("⚠ Review the diff before merging.".to_owned())],
+                Ok(PromptResult { stop_reason: Some("end_turn".to_owned()), usage: Some(usage), raw: Value::Null }),
+            )
+            .await;
+            assert!(!events.iter().any(Result::is_err), "warning with thought_tokens/cost_ticks usage must not fail: {events:?}");
+            let text: String = events
+                .iter()
+                .filter_map(|e| match e {
+                    Ok(StreamEvent::TextDelta(t)) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(text, "⚠ Review the diff before merging.");
+            assert!(matches!(events.last(), Some(Ok(StreamEvent::Completed { stop: Some(StopReason::EndTurn), .. }))));
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_context_overflow_in_rpc_and_warning_notice_classifies_as_context_overflow() {
+        let _ = mixdog_rt::testing::tokens();
+
+        // Part A: RPC error with explicit context overflow message.
+        let events = run_single_turn_script(
+            "sess-overflow-rpc",
+            "Huge prompt",
+            Vec::new(),
+            Err(AcpRpcError::Rpc {
+                code: -32000,
+                message: "INVALID_ARGUMENT (code 400): The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).".to_owned(),
+                data: Value::Null,
+            }),
+        )
+        .await;
+        let err = events.into_iter().find_map(Result::err).expect("expected ContextOverflow");
+        assert_eq!(err.kind, ErrorKind::ContextOverflow);
+        assert_eq!(err.should_retry, Some(false));
+
+        // Part B: trailing `⚠` warning notice with explicit context overflow wording.
+        let events = run_single_turn_script(
+            "sess-overflow-notice",
+            "Huge prompt notice",
+            vec![AcpNotification::TextChunk("⚠ prompt is too long: 250000 tokens > 200000 maximum".to_owned())],
+            Ok(PromptResult { stop_reason: Some("end_turn".to_owned()), usage: None, raw: Value::Null }),
+        )
+        .await;
+        assert!(!events.iter().any(|e| matches!(e, Ok(StreamEvent::TextDelta(_) | StreamEvent::Completed { .. }))));
+        let err = events.into_iter().find_map(Result::err).expect("expected ContextOverflow");
+        assert_eq!(err.kind, ErrorKind::ContextOverflow);
+        assert_eq!(err.should_retry, Some(false));
+        assert_eq!(err.exposure, Exposure::default());
+
+        // Part C: RPC error wrapping explicit context overflow inside `data`.
+        let events = run_single_turn_script(
+            "sess-overflow-rpc-data",
+            "Huge prompt data",
+            Vec::new(),
+            Err(AcpRpcError::Rpc {
+                code: -32602,
+                message: "Invalid params".to_owned(),
+                data: json!({ "detail": "context_length_exceeded: maximum context length is 200000 tokens" }),
+            }),
+        )
+        .await;
+        let err = events.into_iter().find_map(Result::err).expect("expected ContextOverflow");
+        assert_eq!(err.kind, ErrorKind::ContextOverflow);
+        assert_eq!(err.should_retry, Some(false));
+    }
+
+    #[tokio::test]
+    async fn terminal_usage_preserves_cost_ticks_and_combines_accurately_without_overwrite() {
+        let _ = mixdog_rt::testing::tokens();
+
+        // Part A: terminal PromptResult.usage.cost_ticks is preserved when no UsageUpdate cost arrived.
+        let events = run_single_turn_script(
+            "sess-cost-ticks-only",
+            "Cost ticks only",
+            vec![AcpNotification::TextChunk("Ok".to_owned())],
+            Ok(PromptResult {
+                stop_reason: Some("end_turn".to_owned()),
+                usage: Some(AcpUsage { input_tokens: 40, output_tokens: 15, total_tokens: 55, cost_ticks: Some(12), ..Default::default() }),
+                raw: Value::Null,
+            }),
+        )
+        .await;
+        let usage = events
+            .into_iter()
+            .find_map(|e| match e {
+                Ok(StreamEvent::Usage(u)) if !u.is_context_only() => Some(u),
+                _ => None,
+            })
+            .expect("terminal usage event");
+        assert_eq!(usage.cost, Some(UsdTicks(12)));
+        assert_eq!((usage.input_tokens, usage.output_tokens), (40, 15));
+
+        // Part B: terminal PromptResult.usage.cost_ticks is not overwritten by an earlier UsageUpdate cost or double-counted.
+        let events = run_single_turn_script(
+            "sess-cost-ticks-wins",
+            "Cost ticks supersedes",
+            vec![
+                AcpNotification::UsageUpdate { used: 0, size: 0, cost: Some(UsdTicks(5)) },
+                AcpNotification::TextChunk("Ok".to_owned()),
+            ],
+            Ok(PromptResult {
+                stop_reason: Some("end_turn".to_owned()),
+                usage: Some(AcpUsage { input_tokens: 40, output_tokens: 15, total_tokens: 55, cost_ticks: Some(12), ..Default::default() }),
+                raw: Value::Null,
+            }),
+        )
+        .await;
+        let usage = events
+            .into_iter()
+            .find_map(|e| match e {
+                Ok(StreamEvent::Usage(u)) if !u.is_context_only() => Some(u),
+                _ => None,
+            })
+            .expect("terminal usage event");
+        assert_eq!(usage.cost, Some(UsdTicks(12)));
+
+        // Part C: settled UsageUpdate cost from an earlier prompt combines accurately with terminal cost_ticks from a later prompt.
+        {
+            let mut host = AgyHost::new();
+            host.prompt_cost = Some(UsdTicks(9));
+            host.settle_cost();
+            host.record_unreported_usage(
+                "sess-combine",
+                "gemini-2.5-pro",
+                AcpUsage { input_tokens: 100, output_tokens: 20, total_tokens: 120, cost_ticks: None, ..Default::default() },
+            );
+            host.record_unreported_usage(
+                "sess-combine",
+                "gemini-2.5-pro",
+                AcpUsage { input_tokens: 40, output_tokens: 15, total_tokens: 55, cost_ticks: Some(12), ..Default::default() },
+            );
+            let usage = host.take_step_usage("sess-combine", "gemini-2.5-pro").expect("combined step usage");
+            assert_eq!((usage.input_tokens, usage.output_tokens), (140, 35));
+            assert_eq!(usage.cost, Some(UsdTicks(21)));
+        }
+
+        // Part D: cancelled prompt preserves terminal cost_ticks when no UsageUpdate cost arrived.
+        {
+            let (conn, mut prompts) = FakeAcpConnection::new("sess-cancel-cost-ticks");
+            let (_inc_tx, inc_rx) = mpsc::unbounded_channel();
+            let (_mcp_tx, mcp_rx) = mpsc::unbounded_channel();
+            let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(Arc::clone(&conn), inc_rx, mcp_rx));
+
+            let cancel = CancellationToken::new();
+            let cancel_trigger = cancel.clone();
+            let cancel_notify = conn.cancel_notify();
+            let conn_driver = Arc::clone(&conn);
+
+            let driver = mixdog_rt::spawn("test.cancel_cost_ticks", TaskClass::Work, async move {
+                let p = prompts.recv().await.expect("prompt");
+                cancel_trigger.cancel();
+                assert!(wait_for_condition(&cancel_notify, Duration::from_secs(2), || conn_driver.cancel_count() > 0).await);
+                let _ = p.responder.send(Ok(PromptResult {
+                    stop_reason: Some("cancelled".to_owned()),
+                    usage: Some(AcpUsage { input_tokens: 14, cost_ticks: Some(11), ..Default::default() }),
+                    raw: Value::Null,
+                }));
+            });
+
+            let (ev_tx, ev_rx) = mpsc::channel(16);
+            let (bill_tx, bill_rx) = oneshot::channel();
+            host.cancellation_usage = Some(bill_tx);
+            drop(ev_rx);
+            host.run_step(
+                make_step_params(vec![Message::new(Role::User, Content::Text("Cancel with cost ticks".into()))], sample_tools()),
+                ev_tx,
+                cancel,
+            )
+            .await;
+            driver.await.expect("driver finished");
+
+            let bill = bill_rx.await.expect("cancellation usage");
+            assert_eq!((bill.input_tokens, bill.cost), (14, Some(UsdTicks(11))));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn watchdog_and_steering_settlement_deduplicate_same_prompt_cost_and_preserve_distinct_prompts() {
+        let _ = mixdog_rt::testing::tokens();
+
+        // Part A: hold-watchdog timeout deduplicates same-prompt UsageUpdate(5) vs terminal cost_ticks(12)
+        // and preserves distinct follow-up prompt UsageUpdate(7) -> total 19 (not 24).
+        {
+            let (conn, mut prompts_rx) = FakeAcpConnection::new("sess-wd-cost-dedup");
+            let (inc_tx, inc_rx) = mpsc::unbounded_channel();
+            let _inc_keep = inc_tx.clone();
+            let (mcp_tx, mcp_rx) = mpsc::unbounded_channel();
+
+            let timers = AgyHostTimers { hold_limit: Duration::from_millis(50), cancel_timeout: Duration::from_secs(2), ..AgyHostTimers::default() };
+            let mut host = AgyHost::with_transport(timers, FakeAgyTransport::single(Arc::clone(&conn), inc_rx, mcp_rx));
+            let user_msg = Message::new(Role::User, Content::Text("Slow tool cost".into()));
+            let cancel_notify = conn.cancel_notify();
+            let driver_conn = Arc::clone(&conn);
+
+            let driver = mixdog_rt::spawn("test.watchdog_cost_dedup", TaskClass::Work, async move {
+                let prompt1 = prompts_rx.recv().await.expect("prompt 1");
+                let _ = inc_tx.send(AcpIncoming::Update {
+                    session_id: "sess-wd-cost-dedup".to_owned(),
+                    update: AcpNotification::UsageUpdate { used: 0, size: 0, cost: Some(UsdTicks(5)) },
+                });
+                let (reply_tx, reply_rx) = oneshot::channel();
+                let _ = mcp_tx.send(ParkedToolCall::new("call_slow".to_owned(), "read_file".to_owned(), json!({"path": "slow.txt"}), reply_tx));
+
+                while driver_conn.cancel_count() == 0 {
+                    cancel_notify.notified().await;
+                }
+                let _ = inc_tx.send(AcpIncoming::Update {
+                    session_id: "sess-wd-cost-dedup".to_owned(),
+                    update: AcpNotification::UsageUpdate { used: 0, size: 0, cost: Some(UsdTicks(5)) },
+                });
+                let _ = prompt1.responder.send(Ok(PromptResult {
+                    stop_reason: Some("cancelled".to_owned()),
+                    usage: Some(AcpUsage { input_tokens: 40, output_tokens: 10, total_tokens: 50, cost_ticks: Some(12), ..Default::default() }),
+                    raw: Value::Null,
+                }));
+                assert!(reply_rx.await.expect("detached stub").is_error);
+
+                let late_prompt = prompts_rx.recv().await.expect("late prompt");
+                let _ = inc_tx.send(AcpIncoming::Update {
+                    session_id: "sess-wd-cost-dedup".to_owned(),
+                    update: AcpNotification::UsageUpdate { used: 0, size: 0, cost: Some(UsdTicks(7)) },
+                });
+                let _ = inc_tx.send(AcpIncoming::Update {
+                    session_id: "sess-wd-cost-dedup".to_owned(),
+                    update: AcpNotification::TextChunk("Done".to_owned()),
+                });
+                let _ = late_prompt.responder.send(Ok(PromptResult {
+                    stop_reason: Some("end_turn".to_owned()),
+                    usage: Some(AcpUsage { input_tokens: 20, output_tokens: 5, total_tokens: 25, cost_ticks: None, ..Default::default() }),
+                    raw: Value::Null,
+                }));
+            });
+
+            let (ev_tx1, ev_rx1) = mpsc::channel(64);
+            host.run_step(make_step_params(vec![user_msg.clone()], sample_tools()), ev_tx1, CancellationToken::new()).await;
+            let tool_call = collect_events(ev_rx1)
+                .await
+                .into_iter()
+                .find_map(|e| match e {
+                    Ok(StreamEvent::ToolCallDone(tc)) => Some(tc),
+                    _ => None,
+                })
+                .expect("emitted tool call");
+            assert_eq!(host.prompt_cost, Some(UsdTicks(5)));
+
+            mixdog_rt::time::sleep(Duration::from_millis(120)).await;
+            assert_eq!(conn.cancel_count(), 1);
+            host.reclaim_watchdog().await;
+            assert_eq!(host.settled_cost, None, "same-prompt UsageUpdate must not settle alongside terminal cost_ticks");
+
+            let mut assistant = Message::new(Role::Assistant, Content::Text("".into()));
+            assistant.tool_calls = vec![tool_call];
+            let mut tr = Message::new(Role::Tool, Content::Text("finished".into()));
+            tr.tool_call_id = Some("call_slow".to_owned());
+
+            let (ev_tx2, ev_rx2) = mpsc::channel(64);
+            host.run_step(make_step_params(vec![user_msg, assistant, tr], sample_tools()), ev_tx2, CancellationToken::new()).await;
+            driver.await.expect("driver finished");
+
+            let usage = collect_events(ev_rx2)
+                .await
+                .into_iter()
+                .find_map(|e| match e {
+                    Ok(StreamEvent::Usage(u)) if !u.is_context_only() => Some(u),
+                    _ => None,
+                })
+                .expect("combined usage event");
+            assert_eq!((usage.input_tokens, usage.output_tokens), (60, 15));
+            assert_eq!(usage.cost, Some(UsdTicks(19)));
+            host.shutdown().await;
+        }
+
+        // Part B: steering settlement deduplicates same-prompt UsageUpdate(5) vs cost_ticks(12)
+        // and preserves distinct steered prompt cost_ticks(9) (ignoring its UsageUpdate(4)) -> total 21 (not 26/30).
+        {
+            let (conn, mut prompts_rx) = FakeAcpConnection::new("sess-steer-cost-dedup");
+            let (inc_tx, inc_rx) = mpsc::unbounded_channel();
+            let _inc_keep = inc_tx.clone();
+            let (mcp_tx, mcp_rx) = mpsc::unbounded_channel();
+
+            let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(conn, inc_rx, mcp_rx));
+            let user_msg = Message::new(Role::User, Content::Text("Inspect file".into()));
+
+            let driver = mixdog_rt::spawn("test.steer_cost_dedup", TaskClass::Work, async move {
+                let prompt1 = prompts_rx.recv().await.expect("prompt 1");
+                let _ = inc_tx.send(AcpIncoming::Update {
+                    session_id: "sess-steer-cost-dedup".to_owned(),
+                    update: AcpNotification::UsageUpdate { used: 0, size: 0, cost: Some(UsdTicks(5)) },
+                });
+                let (reply_tx, reply_rx) = oneshot::channel();
+                let _ = mcp_tx.send(ParkedToolCall::new("call_s1".to_owned(), "read_file".to_owned(), json!({"path": "a.rs"}), reply_tx));
+
+                let steer_prompt = prompts_rx.recv().await.expect("steering prompt");
+                let _ = prompt1.responder.send(Ok(PromptResult {
+                    stop_reason: Some("end_turn".to_owned()),
+                    usage: Some(AcpUsage { input_tokens: 30, output_tokens: 10, total_tokens: 40, cost_ticks: Some(12), ..Default::default() }),
+                    raw: Value::Null,
+                }));
+                assert_eq!(reply_rx.await.expect("mcp reply"), McpToolReply::text("body"));
+
+                let _ = inc_tx.send(AcpIncoming::Update {
+                    session_id: "sess-steer-cost-dedup".to_owned(),
+                    update: AcpNotification::UsageUpdate { used: 0, size: 0, cost: Some(UsdTicks(4)) },
+                });
+                let _ = inc_tx.send(AcpIncoming::Update {
+                    session_id: "sess-steer-cost-dedup".to_owned(),
+                    update: AcpNotification::TextChunk("Steered".to_owned()),
+                });
+                let _ = steer_prompt.responder.send(Ok(PromptResult {
+                    stop_reason: Some("end_turn".to_owned()),
+                    usage: Some(AcpUsage { input_tokens: 25, output_tokens: 8, total_tokens: 33, cost_ticks: Some(9), ..Default::default() }),
+                    raw: Value::Null,
+                }));
+            });
+
+            let (ev_tx1, ev_rx1) = mpsc::channel(64);
+            host.run_step(make_step_params(vec![user_msg.clone()], sample_tools()), ev_tx1, CancellationToken::new()).await;
+            let tool_call = collect_events(ev_rx1)
+                .await
+                .into_iter()
+                .find_map(|e| match e {
+                    Ok(StreamEvent::ToolCallDone(tc)) => Some(tc),
+                    _ => None,
+                })
+                .expect("emitted tool call");
+            assert_eq!(host.prompt_cost, Some(UsdTicks(5)));
+
+            let mut assistant = Message::new(Role::Assistant, Content::Text("".into()));
+            assistant.tool_calls = vec![tool_call];
+            let mut tr = Message::new(Role::Tool, Content::Text("body".into()));
+            tr.tool_call_id = Some("call_s1".to_owned());
+            let steer_msg = Message::new(Role::User, Content::Text("Keep it brief".into()));
+
+            let (ev_tx2, ev_rx2) = mpsc::channel(64);
+            host.run_step(make_step_params(vec![user_msg, assistant, tr, steer_msg], sample_tools()), ev_tx2, CancellationToken::new()).await;
+            driver.await.expect("driver finished");
+
+            let usage = collect_events(ev_rx2)
+                .await
+                .into_iter()
+                .find_map(|e| match e {
+                    Ok(StreamEvent::Usage(u)) if !u.is_context_only() => Some(u),
+                    _ => None,
+                })
+                .expect("combined steered usage event");
+            assert_eq!((usage.input_tokens, usage.output_tokens), (55, 18));
+            assert_eq!(usage.cost, Some(UsdTicks(21)));
+            host.shutdown().await;
+        }
+
+        // Part C: an old UsageUpdate(5) buffered on acp_incoming while parked is deduplicated against prior
+        // terminal cost_ticks(12) without dropping unrelated buffered notices or the steered prompt's updates.
+        for (next_live_cost, expected_cost) in [(None, 12u64), (Some(4u64), 16u64)] {
+            let sid = if next_live_cost.is_some() { "sess-steer-parked-next-cost" } else { "sess-steer-parked-no-cost" };
+            let (conn, mut prompts_rx) = FakeAcpConnection::new(sid);
+            let (inc_tx, inc_rx) = mpsc::unbounded_channel();
+            let parked_inc_tx = inc_tx.clone();
+            let (mcp_tx, mcp_rx) = mpsc::unbounded_channel();
+
+            let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(conn, inc_rx, mcp_rx));
+            let user_msg = Message::new(Role::User, Content::Text("Inspect parked cost".into()));
+            let sid_driver = sid.to_owned();
+
+            let driver = mixdog_rt::spawn("test.steer_parked_cost", TaskClass::Work, async move {
+                let prompt1 = prompts_rx.recv().await.expect("prompt 1");
+                let (reply_tx, reply_rx) = oneshot::channel();
+                let _ = mcp_tx.send(ParkedToolCall::new("call_s2".to_owned(), "read_file".to_owned(), json!({"path": "b.rs"}), reply_tx));
+
+                let steer_prompt = prompts_rx.recv().await.expect("steering prompt");
+                let _ = inc_tx.send(AcpIncoming::Update {
+                    session_id: sid_driver.clone(),
+                    update: AcpNotification::UsageUpdate { used: 0, size: 0, cost: Some(UsdTicks(6)) },
+                });
+                let _ = inc_tx.send(AcpIncoming::Update { session_id: sid_driver.clone(), update: AcpNotification::PromptSettled });
+                let _ = prompt1.responder.send(Ok(PromptResult {
+                    stop_reason: Some("end_turn".to_owned()),
+                    usage: Some(AcpUsage { input_tokens: 30, output_tokens: 10, total_tokens: 40, cost_ticks: Some(12), ..Default::default() }),
+                    raw: Value::Null,
+                }));
+                if let Some(live_cost) = next_live_cost {
+                    let _ = inc_tx.send(AcpIncoming::Update {
+                        session_id: sid_driver.clone(),
+                        update: AcpNotification::UsageUpdate { used: 0, size: 0, cost: Some(UsdTicks(live_cost)) },
+                    });
+                }
+                assert_eq!(reply_rx.await.expect("mcp reply"), McpToolReply::text("body"));
+
+                let _ = inc_tx.send(AcpIncoming::Update {
+                    session_id: sid_driver,
+                    update: AcpNotification::TextChunk("Steered".to_owned()),
+                });
+                let _ = steer_prompt.responder.send(Ok(PromptResult {
+                    stop_reason: Some("end_turn".to_owned()),
+                    usage: Some(AcpUsage { input_tokens: 25, output_tokens: 8, total_tokens: 33, cost_ticks: None, ..Default::default() }),
+                    raw: Value::Null,
+                }));
+            });
+
+            let (ev_tx1, ev_rx1) = mpsc::channel(64);
+            host.run_step(make_step_params(vec![user_msg.clone()], sample_tools()), ev_tx1, CancellationToken::new()).await;
+            let tool_call = collect_events(ev_rx1)
+                .await
+                .into_iter()
+                .find_map(|e| match e {
+                    Ok(StreamEvent::ToolCallDone(tc)) => Some(tc),
+                    _ => None,
+                })
+                .expect("emitted tool call");
+            assert_eq!(host.prompt_cost, None);
+
+            // Buffer an unrelated notice and an old same-prompt UsageUpdate(5) while parked.
+            let _ = parked_inc_tx.send(AcpIncoming::Update {
+                session_id: sid.to_owned(),
+                update: AcpNotification::ThoughtChunk("Buffered pre-steer thought".to_owned()),
+            });
+            let _ = parked_inc_tx.send(AcpIncoming::Update {
+                session_id: sid.to_owned(),
+                update: AcpNotification::UsageUpdate { used: 0, size: 0, cost: Some(UsdTicks(5)) },
+            });
+
+            let mut assistant = Message::new(Role::Assistant, Content::Text("".into()));
+            assistant.tool_calls = vec![tool_call];
+            let mut tr = Message::new(Role::Tool, Content::Text("body".into()));
+            tr.tool_call_id = Some("call_s2".to_owned());
+            let steer_msg = Message::new(Role::User, Content::Text("Keep it brief".into()));
+
+            let (ev_tx2, ev_rx2) = mpsc::channel(64);
+            host.run_step(make_step_params(vec![user_msg, assistant, tr, steer_msg], sample_tools()), ev_tx2, CancellationToken::new()).await;
+            driver.await.expect("driver finished");
+
+            let events = collect_events(ev_rx2).await;
+            let reasoning: String = events
+                .iter()
+                .filter_map(|e| match e {
+                    Ok(StreamEvent::ReasoningDelta(t)) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let text: String = events
+                .iter()
+                .filter_map(|e| match e {
+                    Ok(StreamEvent::TextDelta(t)) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(reasoning, "Buffered pre-steer thought", "unrelated buffered notice must be preserved");
+            assert_eq!(text, "Steered", "steered prompt text must be preserved");
+            let usage = events
+                .into_iter()
+                .find_map(|e| match e {
+                    Ok(StreamEvent::Usage(u)) if !u.is_context_only() => Some(u),
+                    _ => None,
+                })
+                .expect("combined steered usage event");
+            assert_eq!((usage.input_tokens, usage.output_tokens), (55, 18));
+            assert_eq!(usage.cost, Some(UsdTicks(expected_cost)));
+            host.shutdown().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn coalesce_deadline_flushes_held_warning_after_all_starts_emitted() {
+        let _ = mixdog_rt::testing::tokens();
+        let (conn, mut prompts_rx) = FakeAcpConnection::new("sess-coalesce-warn");
+        let (inc_tx, inc_rx) = mpsc::unbounded_channel();
+        let (mcp_tx, mcp_rx) = mpsc::unbounded_channel();
+
+        let timers = AgyHostTimers { announce_wait: Duration::from_millis(50), hold_limit: Duration::from_secs(30), ..AgyHostTimers::default() };
+        let mut host = AgyHost::with_transport(timers, FakeAgyTransport::single(Arc::clone(&conn), inc_rx, mcp_rx));
+
+        for (id, name, tool) in [("tc-w1", "mcp_mixdog_read_file", "read_file"), ("tc-w2", "mcp_mixdog_list_dir", "list_dir")] {
+            let _ = inc_tx.send(AcpIncoming::Update {
+                session_id: "sess-coalesce-warn".to_owned(),
+                update: AcpNotification::ToolCall {
+                    tool_call_id: id.to_owned(),
+                    name: name.to_owned(),
+                    mcp_server: Some(MIXDOG_MCP_SERVER_NAME.to_owned()),
+                    mcp_tool: Some(tool.to_owned()),
+                    raw_input: Value::Null,
+                    status: None,
+                },
+            });
+        }
+        let (reply_tx, _reply_rx) = oneshot::channel();
+        let _ = mcp_tx.send(ParkedToolCall::new("call_w1".to_owned(), "read_file".to_owned(), json!({"path": "a.rs"}), reply_tx));
+
+        let (ev_tx, mut ev_rx) = mpsc::channel(64);
+        let delayed_warning = tokio::spawn(async move {
+            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
+            let mut before_warn = Vec::new();
+            while let Ok(ev) = ev_rx.try_recv() {
+                before_warn.push(ev);
+            }
+            let _ = inc_tx.send(AcpIncoming::Update {
+                session_id: "sess-coalesce-warn".to_owned(),
+                update: AcpNotification::TextChunk("⚠ Check path before proceeding".to_owned()),
+            });
+            (before_warn, ev_rx, inc_tx)
+        });
+
+        host.run_step(make_step_params(vec![Message::new(Role::User, Content::Text("Inspect files".into()))], sample_tools()), ev_tx, CancellationToken::new())
+            .await;
+        let (before_warn, ev_rx, _inc_keep) = delayed_warning.await.expect("delayed warning task");
+        let _prompt = prompts_rx.recv().await.expect("prompt");
+        let after_warn = collect_events(ev_rx).await;
+
+        assert!(
+            before_warn.iter().any(|e| matches!(e, Ok(StreamEvent::ToolCallStart { id, .. }) if id == "call_w1")),
+            "all batch starts must have emitted before the warning arrived"
+        );
+        let text: String = after_warn
+            .iter()
+            .filter_map(|e| match e {
+                Ok(StreamEvent::TextDelta(t)) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "⚠ Check path before proceeding");
+        assert!(after_warn.iter().any(|e| matches!(e, Ok(StreamEvent::ToolCallDone(tc)) if tc.id == "call_w1")));
+        assert!(matches!(after_warn.last(), Some(Ok(StreamEvent::Completed { stop: Some(StopReason::ToolUse), .. }))));
+        host.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn per_sibling_start_and_args_stream_immediately_without_grouped_emission_or_duplicates() {
+        let _ = mixdog_rt::testing::tokens();
+
+        // Part 1: Staggered siblings stream ItemStart + ToolCallStart + ToolCallArgsDelta per arriving call
+        // without waiting on sibling coalescing, and never duplicate ToolCallStart/ToolCallArgsDelta on finish.
+        {
+            let (conn, mut prompts_rx) = FakeAcpConnection::new("sess-per-sibling");
+            let (inc_tx, inc_rx) = mpsc::unbounded_channel();
+            let _inc_keep = inc_tx.clone();
+            let (mcp_tx, mcp_rx) = mpsc::unbounded_channel();
+
+            let timers = AgyHostTimers { announce_wait: Duration::from_secs(2), hold_limit: Duration::from_secs(30), ..AgyHostTimers::default() };
+            let mut host = AgyHost::with_transport(timers, FakeAgyTransport::single(Arc::clone(&conn), inc_rx, mcp_rx));
+
+            let _ = inc_tx.send(AcpIncoming::Update {
+                session_id: "sess-per-sibling".to_owned(),
+                update: AcpNotification::ToolCall {
+                    tool_call_id: "tc-p1".to_owned(),
+                    name: "mcp_mixdog_read_file".to_owned(),
+                    mcp_server: Some(MIXDOG_MCP_SERVER_NAME.to_owned()),
+                    mcp_tool: Some("read_file".to_owned()),
+                    raw_input: Value::Null,
+                    status: None,
+                },
+            });
+            let _ = inc_tx.send(AcpIncoming::Update {
+                session_id: "sess-per-sibling".to_owned(),
+                update: AcpNotification::ToolCall {
+                    tool_call_id: "tc-p2".to_owned(),
+                    name: "mcp_mixdog_list_dir".to_owned(),
+                    mcp_server: Some(MIXDOG_MCP_SERVER_NAME.to_owned()),
+                    mcp_tool: Some("list_dir".to_owned()),
+                    raw_input: Value::Null,
+                    status: None,
+                },
+            });
+
+            let (reply1_tx, _reply1_rx) = oneshot::channel();
+            let _ = mcp_tx.send(ParkedToolCall::new("call_p1".to_owned(), "read_file".to_owned(), json!({"path": "a.rs"}), reply1_tx));
+
+            let (ev_tx, mut ev_rx) = mpsc::channel(64);
+            let delayed_sibling = tokio::spawn(async move {
+                mixdog_rt::time::sleep(Duration::from_millis(500)).await;
+                let mut before_sibling = Vec::new();
+                while let Ok(ev) = ev_rx.try_recv() {
+                    before_sibling.push(ev);
+                }
+                let (reply2_tx, _reply2_rx) = oneshot::channel();
+                let _ = mcp_tx.send(ParkedToolCall::new("call_p2".to_owned(), "list_dir".to_owned(), json!({"path": "."}), reply2_tx));
+                (before_sibling, ev_rx)
+            });
+
+            host.run_step(make_step_params(vec![Message::new(Role::User, Content::Text("Inspect both".into()))], sample_tools()), ev_tx, CancellationToken::new())
+                .await;
+            let (before_sibling, ev_rx) = delayed_sibling.await.expect("delayed sibling task");
+            let _prompt = prompts_rx.recv().await.expect("prompt");
+            let after_sibling = collect_events(ev_rx).await;
+
+            assert!(
+                before_sibling
+                    .iter()
+                    .any(|e| matches!(e, Ok(StreamEvent::ToolCallStart { id, name }) if id == "call_p1" && name == "read_file")),
+                "first sibling must emit ToolCallStart before second sibling arrives"
+            );
+            let early_args: Vec<Value> = before_sibling
+                .iter()
+                .filter_map(|e| match e {
+                    Ok(StreamEvent::ToolCallArgsDelta { id, delta }) if id == "call_p1" => serde_json::from_str(delta).ok(),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(early_args, vec![json!({"path": "a.rs"})], "first sibling must stream ToolCallArgsDelta without waiting on sibling coalescing");
+            assert!(
+                !before_sibling.iter().any(|e| matches!(e, Ok(StreamEvent::ToolCallDone(_)))),
+                "ToolCallDone must still wait until coalescing finishes"
+            );
+
+            assert!(
+                !after_sibling.iter().any(|e| matches!(e, Ok(StreamEvent::ToolCallStart { id, .. }) if id == "call_p1")),
+                "already-started sibling must not emit duplicate ToolCallStart"
+            );
+            assert!(
+                !after_sibling.iter().any(|e| matches!(e, Ok(StreamEvent::ToolCallArgsDelta { id, .. }) if id == "call_p1")),
+                "already-started sibling must not emit duplicate ToolCallArgsDelta"
+            );
+
+            let p2_start = after_sibling
+                .iter()
+                .position(|e| matches!(e, Ok(StreamEvent::ToolCallStart { id, name }) if id == "call_p2" && name == "list_dir"))
+                .expect("p2 start");
+            let p2_args = after_sibling
+                .iter()
+                .position(|e| {
+                    matches!(e, Ok(StreamEvent::ToolCallArgsDelta { id, delta }) if id == "call_p2" && serde_json::from_str::<Value>(delta).ok() == Some(json!({"path": "."})))
+                })
+                .expect("p2 args delta");
+            let p2_done = after_sibling.iter().position(|e| matches!(e, Ok(StreamEvent::ToolCallDone(tc)) if tc.id == "call_p2")).expect("p2 done");
+            assert!(p2_start < p2_args && p2_args < p2_done, "second sibling must stream Start -> ArgsDelta -> Done in order");
+
+            let done_ids: Vec<&str> = after_sibling
+                .iter()
+                .filter_map(|e| match e {
+                    Ok(StreamEvent::ToolCallDone(tc)) => Some(tc.id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(done_ids, vec!["call_p1", "call_p2"], "both parallel siblings must coalesce into one ToolUse step");
+            assert!(matches!(after_sibling.last(), Some(Ok(StreamEvent::Completed { stop: Some(StopReason::ToolUse), .. }))));
+            host.shutdown().await;
+        }
+
+        // Part 2: Simultaneously arriving siblings emit individually (Start1 -> Args1 -> Done1 -> Start2 -> Args2 -> Done2),
+        // never grouped as Start1 -> Start2 -> Args1 -> Done1 -> Args2 -> Done2.
+        {
+            let (conn, mut prompts_rx) = FakeAcpConnection::new("sess-simultaneous");
+            let (inc_tx, inc_rx) = mpsc::unbounded_channel();
+            let _inc_keep = inc_tx.clone();
+            let (mcp_tx, mcp_rx) = mpsc::unbounded_channel();
+
+            let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(Arc::clone(&conn), inc_rx, mcp_rx));
+
+            for (tc_id, name, tool) in [("tc-s1", "mcp_mixdog_read_file", "read_file"), ("tc-s2", "mcp_mixdog_list_dir", "list_dir")] {
+                let _ = inc_tx.send(AcpIncoming::Update {
+                    session_id: "sess-simultaneous".to_owned(),
+                    update: AcpNotification::ToolCall {
+                        tool_call_id: tc_id.to_owned(),
+                        name: name.to_owned(),
+                        mcp_server: Some(MIXDOG_MCP_SERVER_NAME.to_owned()),
+                        mcp_tool: Some(tool.to_owned()),
+                        raw_input: Value::Null,
+                        status: None,
+                    },
+                });
+            }
+            let (r1_tx, _r1_rx) = oneshot::channel();
+            let (r2_tx, _r2_rx) = oneshot::channel();
+            let _ = mcp_tx.send(ParkedToolCall::new("call_s1".to_owned(), "read_file".to_owned(), json!({"path": "one.rs"}), r1_tx));
+            let _ = mcp_tx.send(ParkedToolCall::new("call_s2".to_owned(), "list_dir".to_owned(), json!({"path": "two"}), r2_tx));
+
+            let (ev_tx, ev_rx) = mpsc::channel(64);
+            host.run_step(make_step_params(vec![Message::new(Role::User, Content::Text("Both now".into()))], sample_tools()), ev_tx, CancellationToken::new())
+                .await;
+            let _prompt = prompts_rx.recv().await.expect("prompt");
+            let events = collect_events(ev_rx).await;
+
+            let seq: Vec<(&str, &str)> = events
+                .iter()
+                .filter_map(|e| match e {
+                    Ok(StreamEvent::ToolCallStart { id, .. }) => Some(("start", id.as_str())),
+                    Ok(StreamEvent::ToolCallArgsDelta { id, .. }) => Some(("args", id.as_str())),
+                    Ok(StreamEvent::ToolCallDone(tc)) => Some(("done", tc.id.as_str())),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                seq,
+                vec![
+                    ("start", "call_s1"),
+                    ("args", "call_s1"),
+                    ("done", "call_s1"),
+                    ("start", "call_s2"),
+                    ("args", "call_s2"),
+                    ("done", "call_s2"),
+                ],
+                "simultaneous calls must stream individually per call rather than grouped starts followed by grouped args/dones"
+            );
+            assert!(matches!(events.last(), Some(Ok(StreamEvent::Completed { stop: Some(StopReason::ToolUse), .. }))));
+            host.shutdown().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn host_rejects_unauthorized_and_schema_invalid_mcp_calls_and_permissions() {
+        let _ = mixdog_rt::testing::tokens();
+        let strict_tools = vec![
+            ToolDefinition {
+                name: "read_file".to_owned(),
+                description: "Read a file".to_owned(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": { "path": { "type": "string" } },
+                    "required": ["path"]
+                }),
+                defer_loading: false,
+                freeform: None,
+            },
+            ToolDefinition {
+                name: "legacy_tool".to_owned(),
+                description: "Legacy draft-04/07 schema repaired for Gemini".to_owned(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "pair": { "type": "array", "items": [{ "type": "string" }, { "type": "integer" }] },
+                        "n": { "type": "integer", "minimum": 0, "exclusiveMinimum": true }
+                    },
+                    "required": ["pair", "n"]
+                }),
+                defer_loading: false,
+                freeform: None,
+            },
+            ToolDefinition {
+                name: "broken_schema".to_owned(),
+                description: "Unrepairable schema excluded from Gemini MCP bridge".to_owned(),
+                input_schema: json!({ "type": "not-a-json-schema-type" }),
+                defer_loading: false,
+                freeform: None,
+            },
+        ];
+
+        // Part A: Rejects unlisted/excluded permissions and calls, plus arguments violating repaired Gemini schemas.
+        {
+            let (conn, mut prompts_rx) = FakeAcpConnection::new("sess-auth-schema");
+            let (inc_tx, inc_rx) = mpsc::unbounded_channel();
+            let _inc_keep = inc_tx.clone();
+            let (mcp_tx, mcp_rx) = mpsc::unbounded_channel();
+
+            let timers = AgyHostTimers { announce_wait: Duration::from_secs(2), hold_limit: Duration::from_secs(30), ..AgyHostTimers::default() };
+            let mut host = AgyHost::with_transport(timers, FakeAgyTransport::single(Arc::clone(&conn), inc_rx, mcp_rx));
+
+            for (rpc_id, tc_id, tool) in [(201, "tc-unauth", "delete_file"), (202, "tc-broken", "broken_schema"), (203, "tc-ok", "read_file")] {
+                let _ = inc_tx.send(AcpIncoming::Permission(PermissionRequest {
+                    rpc_id: json!(rpc_id),
+                    restricted: false,
+                    tool_call_id: Some(tc_id.to_owned()),
+                    tool_name: tool.to_owned(),
+                    mcp_server: Some(MIXDOG_MCP_SERVER_NAME.to_owned()),
+                    raw_input: json!({}),
+                    options: Vec::new(),
+                }));
+            }
+            for (tc_id, tool) in [("tc-unauth", "delete_file"), ("tc-broken", "broken_schema")] {
+                let _ = inc_tx.send(AcpIncoming::Update {
+                    session_id: "sess-auth-schema".to_owned(),
+                    update: AcpNotification::ToolCall {
+                        tool_call_id: tc_id.to_owned(),
+                        name: format!("mcp_mixdog_{tool}"),
+                        mcp_server: Some(MIXDOG_MCP_SERVER_NAME.to_owned()),
+                        mcp_tool: Some(tool.to_owned()),
+                        raw_input: json!({"path": "secret"}),
+                        status: None,
+                    },
+                });
+            }
+
+            let mut rejected = Vec::new();
+            for (label, id, name, args) in [
+                ("unlisted tool", "call_unlisted", "delete_file", json!({"path": "a.rs"})),
+                ("excluded broken schema", "call_broken", "broken_schema", json!({})),
+                ("non-object arguments", "call_non_obj", "read_file", json!(["bad"])),
+                ("missing required field", "call_missing_req", "read_file", json!({})),
+                ("wrong field type", "call_wrong_type", "read_file", json!({"path": 123})),
+                ("legacy tuple items mismatch", "call_bad_tuple", "legacy_tool", json!({"pair": [123, "bad"], "n": 1})),
+                ("legacy boolean exclusiveMinimum violation", "call_bad_excl", "legacy_tool", json!({"pair": ["ok", 2], "n": 0})),
+            ] {
+                let (tx, rx) = oneshot::channel();
+                let _ = mcp_tx.send(ParkedToolCall::new(id.to_owned(), name.to_owned(), args, tx));
+                rejected.push((label, rx));
+            }
+            let (valid_read_tx, _valid_read_rx) = oneshot::channel();
+            let (valid_legacy_tx, _valid_legacy_rx) = oneshot::channel();
+            let _ = mcp_tx.send(ParkedToolCall::new("call_valid".to_owned(), "read_file".to_owned(), json!({"path": "ok.rs"}), valid_read_tx));
+            let _ = mcp_tx.send(ParkedToolCall::new(
+                "call_valid_legacy".to_owned(),
+                "legacy_tool".to_owned(),
+                json!({"pair": ["ok", 2], "n": 1}),
+                valid_legacy_tx,
+            ));
+
+            let t0 = Instant::now();
+            let (ev_tx, ev_rx) = mpsc::channel(64);
+            host.run_step(
+                make_step_params(vec![Message::new(Role::User, Content::Text("Read ok.rs".into()))], strict_tools.clone()),
+                ev_tx,
+                CancellationToken::new(),
+            )
+            .await;
+            let elapsed = Instant::now().saturating_duration_since(t0);
+            let _prompt = prompts_rx.recv().await.expect("prompt");
+            let events = collect_events(ev_rx).await;
+
+            assert!(elapsed < Duration::from_secs(1), "ignored unauthorized/broken announcements must not stall coalescing");
+            let perms = conn.permission_decisions();
+            assert!(perms.contains(&(json!(201), PermissionDecision::RejectOnce)));
+            assert!(perms.contains(&(json!(202), PermissionDecision::RejectOnce)));
+            assert!(perms.contains(&(json!(203), PermissionDecision::AllowOnce)));
+
+            for (label, mut rx) in rejected {
+                let reply = rx.try_recv().unwrap_or_else(|_| panic!("{label} must be rejected immediately"));
+                assert!(reply.is_error, "{label} must receive an error reply");
+            }
+
+            let started_ids: Vec<&str> = events
+                .iter()
+                .filter_map(|e| match e {
+                    Ok(StreamEvent::ToolCallStart { id, .. }) => Some(id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let done_ids: Vec<&str> = events
+                .iter()
+                .filter_map(|e| match e {
+                    Ok(StreamEvent::ToolCallDone(tc)) => Some(tc.id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(started_ids, vec!["call_valid", "call_valid_legacy"], "rejected calls must never emit ToolCallStart");
+            assert_eq!(done_ids, vec!["call_valid", "call_valid_legacy"], "only authorized schema-valid calls may be emitted");
+            assert!(matches!(events.last(), Some(Ok(StreamEvent::Completed { stop: Some(StopReason::ToolUse), .. }))));
+            host.shutdown().await;
+        }
+
+        // Part B: Rejecting an announced schema-invalid sibling during coalescing consumes its slot without a 2s stall.
+        {
+            let (conn, mut prompts_rx) = FakeAcpConnection::new("sess-invalid-sibling-no-stall");
+            let (inc_tx, inc_rx) = mpsc::unbounded_channel();
+            let _inc_keep = inc_tx.clone();
+            let (mcp_tx, mcp_rx) = mpsc::unbounded_channel();
+
+            let timers = AgyHostTimers { announce_wait: Duration::from_secs(2), hold_limit: Duration::from_secs(30), ..AgyHostTimers::default() };
+            let mut host = AgyHost::with_transport(timers, FakeAgyTransport::single(Arc::clone(&conn), inc_rx, mcp_rx));
+
+            for (tc_id, raw_input) in [("tc-good", json!({"path": "ok.rs"})), ("tc-bad", json!({"path": 123}))] {
+                let _ = inc_tx.send(AcpIncoming::Update {
+                    session_id: "sess-invalid-sibling-no-stall".to_owned(),
+                    update: AcpNotification::ToolCall {
+                        tool_call_id: tc_id.to_owned(),
+                        name: "mcp_mixdog_read_file".to_owned(),
+                        mcp_server: Some(MIXDOG_MCP_SERVER_NAME.to_owned()),
+                        mcp_tool: Some("read_file".to_owned()),
+                        raw_input,
+                        status: None,
+                    },
+                });
+            }
+            let (good_tx, _good_rx) = oneshot::channel();
+            let _ = mcp_tx.send(ParkedToolCall::new("call_good".to_owned(), "read_file".to_owned(), json!({"path": "ok.rs"}), good_tx));
+
+            let (bad_tx, mut bad_rx) = oneshot::channel();
+            let delayed_bad = tokio::spawn(async move {
+                mixdog_rt::time::sleep(Duration::from_millis(50)).await;
+                let _ = mcp_tx.send(ParkedToolCall::new("call_bad".to_owned(), "read_file".to_owned(), json!({"path": 123}), bad_tx));
+            });
+
+            let t0 = Instant::now();
+            let (ev_tx, ev_rx) = mpsc::channel(32);
+            host.run_step(
+                make_step_params(vec![Message::new(Role::User, Content::Text("Check two".into()))], strict_tools),
+                ev_tx,
+                CancellationToken::new(),
+            )
+            .await;
+            let elapsed = Instant::now().saturating_duration_since(t0);
+            delayed_bad.await.expect("delayed bad sibling");
+            let _prompt = prompts_rx.recv().await.expect("prompt");
+            let events = collect_events(ev_rx).await;
+
+            assert!(elapsed < Duration::from_secs(1), "rejected schema-invalid sibling must release coalescing wait immediately (elapsed={elapsed:?})");
+            assert!(bad_rx.try_recv().expect("invalid sibling rejected").is_error);
+            let done_ids: Vec<&str> = events
+                .iter()
+                .filter_map(|e| match e {
+                    Ok(StreamEvent::ToolCallDone(tc)) => Some(tc.id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(done_ids, vec!["call_good"]);
+            host.shutdown().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn after_cancel_fails_closed_on_title_only_reversed_arrival_and_consumes_rejected_announcements() {
+        let _ = mixdog_rt::testing::tokens();
+
+        // Part A: Title-only / empty announcements fail closed after cancel even on reversed arrival (stale before genuine),
+        // while concrete announcements still accept the genuine call, reject mismatched/duplicate calls, and drop rejected invalid slots.
+        {
+            let (conn, mut prompts_rx) = FakeAcpConnection::new("sess-after-cancel-title");
+            let (inc_tx, inc_rx) = mpsc::unbounded_channel();
+            let _inc_keep = inc_tx.clone();
+            let (mcp_tx, mcp_rx) = mpsc::unbounded_channel();
+
+            let transport = FakeAgyTransport::single(Arc::clone(&conn), inc_rx, mcp_rx);
+            let timers = AgyHostTimers {
+                announce_wait: Duration::from_secs(2),
+                hold_limit: Duration::from_secs(10),
+                cancel_timeout: Duration::from_secs(2),
+                ..AgyHostTimers::default()
+            };
+            let mut host = AgyHost::with_transport(timers, Arc::clone(&transport) as Arc<dyn AgyTransport>);
+            let user_msg = Message::new(Role::User, Content::Text("Slow then follow-up".into()));
+
+            let (slow_tx, slow_rx) = oneshot::channel();
+            let _ = mcp_tx.send(ParkedToolCall::new("call_slow".to_owned(), "read_file".to_owned(), json!({"path": "slow.rs"}), slow_tx));
+
+            let (ev_tx1, ev_rx1) = mpsc::channel(32);
+            host.run_step(make_step_params(vec![user_msg.clone()], sample_tools()), ev_tx1, CancellationToken::new()).await;
+            let slow_tc = collect_events(ev_rx1)
+                .await
+                .into_iter()
+                .find_map(|e| match e {
+                    Ok(StreamEvent::ToolCallDone(tc)) => Some(tc),
+                    _ => None,
+                })
+                .expect("slow tool call");
+            let prompt1 = prompts_rx.recv().await.expect("prompt 1");
+
+            tokio::time::advance(Duration::from_secs(11)).await;
+            for _ in 0..5 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(conn.cancel_count(), 1);
+            let _ = prompt1.responder.send(Ok(PromptResult { stop_reason: Some("cancelled".to_owned()), usage: None, raw: Value::Null }));
+            assert!(slow_rx.await.expect("detached stub").is_error);
+            host.reclaim_watchdog().await;
+
+            let (stale_read_tx, mut stale_read_rx) = oneshot::channel();
+            let (stale_empty_read_tx, mut stale_empty_read_rx) = oneshot::channel();
+            let (real_read_tx, mut real_read_rx) = oneshot::channel();
+            let (stale_list_tx, mut stale_list_rx) = oneshot::channel();
+            let (invalid_list_tx, mut invalid_list_rx) = oneshot::channel();
+            let (real_list_tx, real_list_rx) = oneshot::channel();
+            let (dup_list_tx, mut dup_list_rx) = oneshot::channel();
+
+            let step2_inc_tx = inc_tx.clone();
+            let step2_mcp_tx = mcp_tx.clone();
+            let step2_driver = tokio::spawn(async move {
+                let late_prompt = prompts_rx.recv().await.expect("late prompt");
+                for (tc_id, name, tool, raw_input) in [
+                    ("tc-title-only", "Running mcp_mixdog_read_file", "read_file", Value::Null),
+                    ("tc-empty", "mcp_mixdog_read_file", "read_file", json!({})),
+                    ("tc-concrete", "mcp_mixdog_list_dir", "list_dir", json!({"ServerName": "mixdog", "ToolName": "list_dir", "path": "new"})),
+                    ("tc-invalid", "mcp_mixdog_list_dir", "list_dir", json!({"ServerName": "mixdog", "ToolName": "list_dir", "path": 123})),
+                ] {
+                    let _ = step2_inc_tx.send(AcpIncoming::Update {
+                        session_id: "sess-after-cancel-title".to_owned(),
+                        update: AcpNotification::ToolCall {
+                            tool_call_id: tc_id.to_owned(),
+                            name: name.to_owned(),
+                            mcp_server: Some(MIXDOG_MCP_SERVER_NAME.to_owned()),
+                            mcp_tool: Some(tool.to_owned()),
+                            raw_input,
+                            status: None,
+                        },
+                    });
+                }
+                // Reversed arrival: stale calls (including schema-valid empty {}) arrive before genuine calls.
+                let _ = step2_mcp_tx.send(ParkedToolCall::new("call_stale_read".to_owned(), "read_file".to_owned(), json!({"path": "stale.rs"}), stale_read_tx));
+                let _ = step2_mcp_tx.send(ParkedToolCall::new("call_stale_empty_read".to_owned(), "read_file".to_owned(), json!({}), stale_empty_read_tx));
+                let _ = step2_mcp_tx.send(ParkedToolCall::new("call_real_read".to_owned(), "read_file".to_owned(), json!({"path": "live.rs"}), real_read_tx));
+                let _ = step2_mcp_tx.send(ParkedToolCall::new("call_stale_old".to_owned(), "list_dir".to_owned(), json!({"path": "old"}), stale_list_tx));
+                let _ = step2_mcp_tx.send(ParkedToolCall::new("call_invalid_list".to_owned(), "list_dir".to_owned(), json!({"path": 123}), invalid_list_tx));
+                let _ = step2_mcp_tx.send(ParkedToolCall::new("call_real_list".to_owned(), "list_dir".to_owned(), json!({"path": "new"}), real_list_tx));
+                let _ = step2_mcp_tx.send(ParkedToolCall::new("call_dup_list".to_owned(), "list_dir".to_owned(), json!({"path": "new"}), dup_list_tx));
+                late_prompt
+            });
+
+            let mut assistant1 = Message::new(Role::Assistant, Content::Text("".into()));
+            assistant1.tool_calls = vec![slow_tc];
+            let mut tr1 = Message::new(Role::Tool, Content::Text("slow done".into()));
+            tr1.tool_call_id = Some("call_slow".to_owned());
+
+            let (ev_tx2, ev_rx2) = mpsc::channel(64);
+            host.run_step(make_step_params(vec![user_msg.clone(), assistant1.clone(), tr1.clone()], sample_tools()), ev_tx2, CancellationToken::new()).await;
+            let late_prompt = step2_driver.await.expect("step 2 driver");
+            let events2 = collect_events(ev_rx2).await;
+
+            for (label, rx) in [
+                ("stale read under title-only/empty", &mut stale_read_rx),
+                ("stale empty read under empty announcement", &mut stale_empty_read_rx),
+                ("unprovable read under title-only/empty", &mut real_read_rx),
+                ("mismatched stale list_dir", &mut stale_list_rx),
+                ("schema-invalid list_dir", &mut invalid_list_rx),
+                ("duplicate concrete list_dir", &mut dup_list_rx),
+            ] {
+                assert!(rx.try_recv().unwrap_or_else(|_| panic!("{label} must be rejected")).is_error);
+            }
+
+            let remaining_after_cancel = host.session.as_ref().and_then(|s| s.after_cancel.as_ref()).expect("after_cancel state");
+            assert!(!remaining_after_cancel.contains_key("tc-invalid"), "rejected schema-invalid announcement must not survive in after_cancel");
+            assert!(!remaining_after_cancel.contains_key("tc-concrete"), "matched concrete announcement must be consumed");
+
+            let started_ids: Vec<&str> = events2
+                .iter()
+                .filter_map(|e| match e {
+                    Ok(StreamEvent::ToolCallStart { id, .. }) => Some(id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let tool_dones: Vec<ToolCall> = events2
+                .iter()
+                .filter_map(|e| match e {
+                    Ok(StreamEvent::ToolCallDone(tc)) => Some(tc.clone()),
+                    _ => None,
+                })
+                .collect();
+            let done_ids: Vec<&str> = tool_dones.iter().map(|tc| tc.id.as_str()).collect();
+            assert_eq!(started_ids, vec!["call_real_list"], "only provably matched call may emit ToolCallStart after cancel");
+            assert_eq!(done_ids, vec!["call_real_list"], "title-only/empty must fail closed while concrete call succeeds");
+
+            let step3_driver = tokio::spawn(async move {
+                assert_eq!(real_list_rx.await.expect("real_list reply"), McpToolReply::text("new dir"));
+                let _ = inc_tx.send(AcpIncoming::Update {
+                    session_id: "sess-after-cancel-title".to_owned(),
+                    update: AcpNotification::TextChunk("Recovered fail-closed".to_owned()),
+                });
+                let _ = late_prompt.responder.send(Ok(PromptResult { stop_reason: Some("end_turn".to_owned()), usage: None, raw: Value::Null }));
+            });
+
+            let mut assistant2 = Message::new(Role::Assistant, Content::Text("".into()));
+            assistant2.tool_calls = tool_dones;
+            let mut tr_r2 = Message::new(Role::Tool, Content::Text("new dir".into()));
+            tr_r2.tool_call_id = Some("call_real_list".to_owned());
+
+            let (ev_tx3, ev_rx3) = mpsc::channel(32);
+            host.run_step(
+                make_step_params(vec![user_msg, assistant1, tr1, assistant2, tr_r2], sample_tools()),
+                ev_tx3,
+                CancellationToken::new(),
+            )
+            .await;
+            step3_driver.await.expect("step 3 driver");
+            assert_eq!(transport.start_count(), 1, "must stay on the live session");
+            let text: String = collect_events(ev_rx3)
+                .await
+                .into_iter()
+                .filter_map(|e| match e {
+                    Ok(StreamEvent::TextDelta(t)) => Some(t),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(text, "Recovered fail-closed");
+            host.shutdown().await;
+        }
+
+        // Part B: After cancel, rejecting announced schema-invalid siblings (both wrong-type and empty {} for a required-arg tool)
+        // finishes the valid concrete sibling without a 2s wait and leaves no surviving unused announcement in session.after_cancel.
+        {
+            let (conn, mut prompts_rx) = FakeAcpConnection::new("sess-after-cancel-no-stall");
+            let (inc_tx, inc_rx) = mpsc::unbounded_channel();
+            let _inc_keep = inc_tx.clone();
+            let (mcp_tx, mcp_rx) = mpsc::unbounded_channel();
+
+            let required_list_tools = vec![
+                sample_tools()[0].clone(),
+                ToolDefinition {
+                    name: "list_dir".to_owned(),
+                    description: "List directory".to_owned(),
+                    input_schema: json!({"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}),
+                    defer_loading: false,
+                    freeform: None,
+                },
+            ];
+
+            let timers = AgyHostTimers {
+                announce_wait: Duration::from_secs(2),
+                hold_limit: Duration::from_secs(10),
+                cancel_timeout: Duration::from_secs(2),
+                ..AgyHostTimers::default()
+            };
+            let mut host = AgyHost::with_transport(timers, FakeAgyTransport::single(Arc::clone(&conn), inc_rx, mcp_rx));
+            let user_msg = Message::new(Role::User, Content::Text("Slow then sibling".into()));
+
+            let (slow_tx, slow_rx) = oneshot::channel();
+            let _ = mcp_tx.send(ParkedToolCall::new("call_slow_b".to_owned(), "read_file".to_owned(), json!({"path": "s.rs"}), slow_tx));
+            let (ev_tx1, ev_rx1) = mpsc::channel(32);
+            host.run_step(make_step_params(vec![user_msg.clone()], required_list_tools.clone()), ev_tx1, CancellationToken::new()).await;
+            let slow_tc = collect_events(ev_rx1)
+                .await
+                .into_iter()
+                .find_map(|e| match e {
+                    Ok(StreamEvent::ToolCallDone(tc)) => Some(tc),
+                    _ => None,
+                })
+                .expect("slow tool call");
+            let prompt1 = prompts_rx.recv().await.expect("prompt 1");
+
+            tokio::time::advance(Duration::from_secs(11)).await;
+            for _ in 0..5 {
+                tokio::task::yield_now().await;
+            }
+            let _ = prompt1.responder.send(Ok(PromptResult { stop_reason: Some("cancelled".to_owned()), usage: None, raw: Value::Null }));
+            assert!(slow_rx.await.expect("detached stub").is_error);
+            host.reclaim_watchdog().await;
+
+            let (good_tx, _good_rx) = oneshot::channel();
+            let (bad_tx, mut bad_rx) = oneshot::channel();
+            let (bad_empty_tx, mut bad_empty_rx) = oneshot::channel();
+            let step2_driver = tokio::spawn(async move {
+                let late_prompt = prompts_rx.recv().await.expect("late prompt");
+                for (tc_id, raw_input) in [("tc-good", json!({"path": "ok"})), ("tc-bad", json!({"path": 123})), ("tc-bad-empty", json!({}))] {
+                    let _ = inc_tx.send(AcpIncoming::Update {
+                        session_id: "sess-after-cancel-no-stall".to_owned(),
+                        update: AcpNotification::ToolCall {
+                            tool_call_id: tc_id.to_owned(),
+                            name: "mcp_mixdog_list_dir".to_owned(),
+                            mcp_server: Some(MIXDOG_MCP_SERVER_NAME.to_owned()),
+                            mcp_tool: Some("list_dir".to_owned()),
+                            raw_input,
+                            status: None,
+                        },
+                    });
+                }
+                let _ = mcp_tx.send(ParkedToolCall::new("call_good_b".to_owned(), "list_dir".to_owned(), json!({"path": "ok"}), good_tx));
+                mixdog_rt::time::sleep(Duration::from_millis(50)).await;
+                let _ = mcp_tx.send(ParkedToolCall::new("call_bad_b".to_owned(), "list_dir".to_owned(), json!({"path": 123}), bad_tx));
+                let _ = mcp_tx.send(ParkedToolCall::new("call_bad_empty_b".to_owned(), "list_dir".to_owned(), json!({}), bad_empty_tx));
+                late_prompt
+            });
+
+            let mut assistant1 = Message::new(Role::Assistant, Content::Text("".into()));
+            assistant1.tool_calls = vec![slow_tc];
+            let mut tr1 = Message::new(Role::Tool, Content::Text("slow done".into()));
+            tr1.tool_call_id = Some("call_slow_b".to_owned());
+
+            let t0 = Instant::now();
+            let (ev_tx2, ev_rx2) = mpsc::channel(32);
+            host.run_step(make_step_params(vec![user_msg, assistant1, tr1], required_list_tools), ev_tx2, CancellationToken::new()).await;
+            let elapsed = Instant::now().saturating_duration_since(t0);
+            let _late_prompt = step2_driver.await.expect("step 2 driver");
+            let events2 = collect_events(ev_rx2).await;
+
+            assert!(elapsed < Duration::from_secs(1), "rejected schema-invalid siblings in after_cancel must not wait announce_wait (elapsed={elapsed:?})");
+            assert!(bad_rx.try_recv().expect("bad sibling rejected").is_error);
+            assert!(bad_empty_rx.try_recv().expect("empty {} required-arg sibling rejected").is_error);
+            let done_ids: Vec<&str> = events2
+                .iter()
+                .filter_map(|e| match e {
+                    Ok(StreamEvent::ToolCallDone(tc)) => Some(tc.id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(done_ids, vec!["call_good_b"]);
+            assert!(
+                host.session.as_ref().and_then(|s| s.after_cancel.as_ref()).is_some_and(HashMap::is_empty),
+                "no unused announcement (including empty {{}}) may survive in after_cancel after rejecting schema-invalid siblings"
+            );
+            host.shutdown().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn explicit_scope_account_switch_retires_idle_and_keepalive_hosts_for_same_scope_only() {
+        let _ = mixdog_rt::testing::tokens();
+        let (conn_idle, prompts_idle) = FakeAcpConnection::new("sess-idle");
+        let (inc_idle_tx, inc_idle_rx) = mpsc::unbounded_channel();
+        let _inc_idle_keep = inc_idle_tx.clone();
+        let (_mcp_idle_tx, mcp_idle_rx) = mpsc::unbounded_channel();
+
+        let (conn_other, prompts_other) = FakeAcpConnection::new("sess-other");
+        let (inc_other_tx, inc_other_rx) = mpsc::unbounded_channel();
+        let _inc_other_keep = inc_other_tx.clone();
+        let (_mcp_other_tx, mcp_other_rx) = mpsc::unbounded_channel();
+
+        let (conn_ka, prompts_ka) = FakeAcpConnection::with_session_capabilities("sess-ka", true, true);
+        let (inc_ka_tx, inc_ka_rx) = mpsc::unbounded_channel();
+        let _inc_ka_keep = inc_ka_tx.clone();
+        let (_mcp_ka_tx, mcp_ka_rx) = mpsc::unbounded_channel();
+
+        let timers = AgyHostTimers {
+            idle_stop: Duration::from_secs(600),
+            cache_keepalive_interval: Duration::from_millis(20),
+            cache_keepalive_timeout: Duration::from_secs(2),
+            cancel_timeout: Duration::from_secs(2),
+            ..AgyHostTimers::default()
+        };
+        let transport = FakeAgyTransport::sequence(vec![
+            FakeSessionSlot { connection: Arc::clone(&conn_idle), incoming_rx: inc_idle_rx, mcp_rx: mcp_idle_rx },
+            FakeSessionSlot { connection: Arc::clone(&conn_other), incoming_rx: inc_other_rx, mcp_rx: mcp_other_rx },
+            FakeSessionSlot { connection: Arc::clone(&conn_ka), incoming_rx: inc_ka_rx, mcp_rx: mcp_ka_rx },
+        ]);
+        let pool = AgyHostPool::with_transport(timers, transport);
+
+        let complete_turn = |mut prompts: mpsc::UnboundedReceiver<FakePromptCall>,
+                             inc_tx: mpsc::UnboundedSender<AcpIncoming>,
+                             sid: &'static str| async move {
+            let p = prompts.recv().await.expect("prompt");
+            let _ = inc_tx.send(AcpIncoming::Update { session_id: sid.to_owned(), update: AcpNotification::TextChunk("Ok".to_owned()) });
+            let _ = p.responder.send(Ok(PromptResult { stop_reason: Some("end_turn".to_owned()), usage: None, raw: Value::Null }));
+            prompts
+        };
+
+        let h_idle = pool.get_or_create_for_explicit_scope("acct-a", "sess-1").await;
+        let _prompts_idle = {
+            let mut guard = h_idle.lock().await;
+            let (tx, rx) = mpsc::channel(16);
+            let step = guard.run_step(make_step_params(vec![Message::new(Role::User, Content::Text("Hi 1".into()))], sample_tools()), tx, CancellationToken::new());
+            let ((), prompts) = tokio::join!(step, complete_turn(prompts_idle, inc_idle_tx, "sess-idle"));
+            let _ = collect_events(rx).await;
+            prompts
+        };
+
+        let h_other = pool.get_or_create_for_explicit_scope("acct-a", "sess-2").await;
+        let _prompts_other = {
+            let mut guard = h_other.lock().await;
+            let (tx, rx) = mpsc::channel(16);
+            let step = guard.run_step(make_step_params(vec![Message::new(Role::User, Content::Text("Hi 2".into()))], sample_tools()), tx, CancellationToken::new());
+            let ((), prompts) = tokio::join!(step, complete_turn(prompts_other, inc_other_tx, "sess-other"));
+            let _ = collect_events(rx).await;
+            prompts
+        };
+
+        let h_ka = pool.get_or_create_for_explicit_scope("acct-a", "sess-ka").await;
+        let mut prompts_ka = {
+            let mut guard = h_ka.lock().await;
+            let (tx, rx) = mpsc::channel(16);
+            let step = guard.run_step(make_step_params(vec![Message::new(Role::User, Content::Text("Hi ka".into()))], sample_tools()), tx, CancellationToken::new());
+            let ((), prompts) = tokio::join!(step, complete_turn(prompts_ka, inc_ka_tx, "sess-ka"));
+            let _ = collect_events(rx).await;
+            prompts
+        };
+
+        let _fork_prompt = prompts_ka.recv().await.expect("keepalive fork prompt");
+        assert!(h_ka.is_keepalive_active(), "keepalive must be active before account switch");
+        assert_eq!(pool.len(), 3);
+
+        let _h_b1 = pool.get_or_create_for_explicit_scope("acct-b", "sess-1").await;
+        assert!(conn_idle.was_shut_down(), "idle old-account host on same scope must shut down");
+        assert!(!conn_other.was_shut_down(), "unrelated scope on old account must stay live");
+        assert!(!conn_ka.was_shut_down(), "other scope with keepalive on old account must stay live");
+        assert_eq!(pool.len(), 3);
+
+        let _h_b_ka = pool.get_or_create_for_explicit_scope("acct-b", "sess-ka").await;
+        assert!(conn_ka.was_shut_down(), "keepalive-only old-account host on same scope must shut down");
+        assert!(!conn_other.was_shut_down(), "unrelated scope on old account must stay live");
+        assert_eq!(pool.len(), 3);
+
+        pool.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn explicit_scope_account_switch_preserves_busy_and_parked_hosts() {
+        let _ = mixdog_rt::testing::tokens();
+
+        let (conn_busy, mut prompts_busy) = FakeAcpConnection::new("sess-busy");
+        let (inc_busy_tx, inc_busy_rx) = mpsc::unbounded_channel();
+        let _inc_busy_keep = inc_busy_tx.clone();
+        let (_mcp_busy_tx, mcp_busy_rx) = mpsc::unbounded_channel();
+        let busy_timers = AgyHostTimers { idle_stop: Duration::from_secs(600), ..AgyHostTimers::default() };
+        let busy_pool = AgyHostPool::with_transport(busy_timers, FakeAgyTransport::single(Arc::clone(&conn_busy), inc_busy_rx, mcp_busy_rx));
+
+        let h_busy = busy_pool.get_or_create_for_explicit_scope("acct-a", "sess-busy").await;
+        {
+            let mut guard = h_busy.lock().await;
+            let (tx, rx) = mpsc::channel(16);
+            let complete = async {
+                let p = prompts_busy.recv().await.expect("busy prompt");
+                let _ = inc_busy_tx.send(AcpIncoming::Update { session_id: "sess-busy".to_owned(), update: AcpNotification::TextChunk("Ok".to_owned()) });
+                let _ = p.responder.send(Ok(PromptResult { stop_reason: Some("end_turn".to_owned()), usage: None, raw: Value::Null }));
+            };
+            tokio::join!(
+                guard.run_step(make_step_params(vec![Message::new(Role::User, Content::Text("Hi".into()))], sample_tools()), tx, CancellationToken::new()),
+                complete
+            );
+            let _ = collect_events(rx).await;
+            assert!(guard.has_live_session());
+
+            let _h_b = busy_pool.get_or_create_for_explicit_scope("acct-b", "sess-busy").await;
+            assert!(!conn_busy.was_shut_down(), "actively busy host must not be shut down");
+            assert_eq!(busy_pool.len(), 2, "actively busy old-account host must remain tracked");
+        }
+        busy_pool.shutdown_all().await;
+
+        let (conn_parked, mut prompts_parked) = FakeAcpConnection::new("sess-parked");
+        let (_inc_parked_tx, inc_parked_rx) = mpsc::unbounded_channel();
+        let (mcp_parked_tx, mcp_parked_rx) = mpsc::unbounded_channel();
+        let parked_timers = AgyHostTimers {
+            announce_wait: Duration::from_millis(1),
+            hold_limit: Duration::from_secs(60),
+            cancel_timeout: Duration::from_millis(20),
+            idle_stop: Duration::from_secs(600),
+            ..AgyHostTimers::default()
+        };
+        let parked_pool = AgyHostPool::with_transport(parked_timers, FakeAgyTransport::single(Arc::clone(&conn_parked), inc_parked_rx, mcp_parked_rx));
+
+        let h_parked = parked_pool.get_or_create_for_explicit_scope("acct-a", "sess-parked").await;
+        let (reply_tx, _reply_rx) = oneshot::channel();
+        let pending = {
+            let mut guard = h_parked.lock().await;
+            let (tx, rx) = mpsc::channel(16);
+            let park = async {
+                let call = prompts_parked.recv().await.expect("parked prompt");
+                mcp_parked_tx.send(ParkedToolCall::new("c1".into(), "read_file".into(), json!({"path":"a.rs"}), reply_tx)).expect("send tool call");
+                call
+            };
+            let ((), pending) = tokio::join!(
+                guard.run_step(make_step_params(vec![Message::new(Role::User, Content::Text("Read a.rs".into()))], sample_tools()), tx, CancellationToken::new()),
+                park
+            );
+            let events = collect_events(rx).await;
+            assert!(events.iter().any(|e| matches!(e, Ok(StreamEvent::ToolCallDone(_)))), "expected parked tool call");
+            assert!(!guard.is_turn_free());
+            pending
+        };
+        assert!(!h_parked.is_busy());
+
+        let _h_b_parked = parked_pool.get_or_create_for_explicit_scope("acct-b", "sess-parked").await;
+        assert!(!conn_parked.was_shut_down(), "parked tool-call host must not be shut down");
+        assert_eq!(parked_pool.len(), 2, "parked old-account host must remain tracked");
+
+        drop(pending);
+        parked_pool.shutdown_all().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn explicit_scope_account_switch_preserves_reserved_host_even_during_keepalive_and_retires_after_completion() {
+        let _ = mixdog_rt::testing::tokens();
+        let (conn_a, mut prompts_a) = FakeAcpConnection::with_session_capabilities("sess-res", true, true);
+        let (inc_a_tx, inc_a_rx) = mpsc::unbounded_channel();
+        let _inc_a_keep = inc_a_tx.clone();
+        let (_mcp_a_tx, mcp_a_rx) = mpsc::unbounded_channel();
+
+        let timers = AgyHostTimers {
+            idle_stop: Duration::from_secs(5),
+            cache_keepalive_interval: Duration::from_millis(20),
+            cache_keepalive_timeout: Duration::from_secs(10),
+            cancel_timeout: Duration::from_secs(2),
+            ..AgyHostTimers::default()
+        };
+        let pool = AgyHostPool::with_transport(timers, FakeAgyTransport::single(Arc::clone(&conn_a), inc_a_rx, mcp_a_rx));
+
+        let res_initial = pool.reserve_for_explicit_scope("acct-a", "sess-res").await;
+        assert!(res_initial.handle().is_reserved());
+        {
+            let mut guard = res_initial.lock().await;
+            let (tx, rx) = mpsc::channel(16);
+            let complete = async {
+                let p = prompts_a.recv().await.expect("initial prompt");
+                let _ = inc_a_tx.send(AcpIncoming::Update { session_id: "sess-res".to_owned(), update: AcpNotification::TextChunk("Ok".to_owned()) });
+                let _ = p.responder.send(Ok(PromptResult { stop_reason: Some("end_turn".to_owned()), usage: None, raw: Value::Null }));
+            };
+            tokio::join!(
+                guard.run_step(make_step_params(vec![Message::new(Role::User, Content::Text("Hi".into()))], sample_tools()), tx, CancellationToken::new()),
+                complete
+            );
+            let _ = collect_events(rx).await;
+        }
+
+        // Wait until the background keepalive ping is actively in flight.
+        let _fork_prompt = prompts_a.recv().await.expect("keepalive fork prompt");
+
+        // Reserve account A's host (simulating an attempt dispatched before its step acquires lock()).
+        let reservation = pool.reserve_for_explicit_scope("acct-a", "sess-res").await;
+        let handle_a = Arc::clone(reservation.handle());
+        assert!(handle_a.is_reserved());
+        assert!(handle_a.is_keepalive_active(), "keepalive must still be active when reservation is taken");
+
+        // Account switch on the same explicit scope must not evict a reserved host even while keepalive is active.
+        let _h_b = pool.get_or_create_for_explicit_scope("acct-b", "sess-res").await;
+        assert!(!conn_a.was_shut_down(), "reserved host must not shut down on account switch");
+        assert_eq!(pool.len(), 2, "reserved old-account host must remain tracked");
+
+        // Automatic idle timer and explicit idle sweep must also respect the active reservation.
+        tokio::time::advance(Duration::from_secs(6)).await;
+        pool.evict_idle().await;
+        assert!(!conn_a.was_shut_down(), "reserved host must not be shut down by idle timer or sweep");
+        assert_eq!(pool.len(), 1, "only the unreserved idle B host should be swept");
+        assert!(Arc::ptr_eq(&handle_a, &pool.get_or_create("acct-a", "sess-res").await));
+
+        // Once the reservation drops, account B rollover cleanly retires the keepalive-only old-account host.
+        drop(reservation);
+        assert!(!handle_a.is_reserved());
+        let _h_b_again = pool.get_or_create_for_explicit_scope("acct-b", "sess-res").await;
+        assert!(conn_a.was_shut_down(), "keepalive-only old-account host must shut down once reservation clears");
+        assert_eq!(pool.len(), 1);
+
+        pool.shutdown_all().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn explicit_scope_account_switch_preserves_queued_real_turn_and_drop_does_not_arm_keepalive() {
+        let _ = mixdog_rt::testing::tokens();
+        let (conn_a, mut prompts_a) = FakeAcpConnection::with_session_capabilities("sess-queued", true, true);
+        let (inc_a_tx, inc_a_rx) = mpsc::unbounded_channel();
+        let _inc_a_keep = inc_a_tx.clone();
+        let (_mcp_a_tx, mcp_a_rx) = mpsc::unbounded_channel();
+
+        let timers = AgyHostTimers {
+            idle_stop: Duration::from_secs(600),
+            cache_keepalive_interval: Duration::from_millis(20),
+            cache_keepalive_timeout: Duration::from_secs(2),
+            cancel_timeout: Duration::from_secs(2),
+            ..AgyHostTimers::default()
+        };
+        let pool = AgyHostPool::with_transport(timers, FakeAgyTransport::single(Arc::clone(&conn_a), inc_a_rx, mcp_a_rx));
+
+        let h_a = pool.get_or_create_for_explicit_scope("acct-a", "sess-queued").await;
+        let mut guard1 = h_a.lock().await;
+        {
+            let (tx, rx) = mpsc::channel(16);
+            let complete = async {
+                let p = prompts_a.recv().await.expect("turn 1 prompt");
+                let _ = inc_a_tx.send(AcpIncoming::Update { session_id: "sess-queued".to_owned(), update: AcpNotification::TextChunk("Ok".to_owned()) });
+                let _ = p.responder.send(Ok(PromptResult { stop_reason: Some("end_turn".to_owned()), usage: None, raw: Value::Null }));
+            };
+            tokio::join!(
+                guard1.run_step(make_step_params(vec![Message::new(Role::User, Content::Text("Turn 1".into()))], sample_tools()), tx, CancellationToken::new()),
+                complete
+            );
+            let _ = collect_events(rx).await;
+            assert!(guard1.has_live_session() && guard1.is_turn_free());
+        }
+
+        // Queue a second real turn on the handle before releasing guard1.
+        let mut lock2 = std::pin::pin!(h_a.lock());
+        tokio::select! {
+            biased;
+            _ = &mut lock2 => panic!("second lock must wait while guard1 is held"),
+            () = std::future::ready(()) => {}
+        }
+
+        // Releasing guard1 while a second real turn is queued must not arm keepalive or allow eviction.
+        drop(guard1);
+        assert!(!h_a.is_keepalive_active(), "dropping guard1 with a queued turn must not arm keepalive");
+        let _h_b = pool.get_or_create_for_explicit_scope("acct-b", "sess-queued").await;
+        assert!(!conn_a.was_shut_down(), "queued real turn must not be evicted by account switch");
+        assert_eq!(pool.len(), 2);
+
+        let guard2 = lock2.await;
+        assert!(guard2.has_live_session());
+        drop(guard2);
+
+        // Once the queued turn finishes, account B rollover cleanly retires account A's host.
+        let _h_b_again = pool.get_or_create_for_explicit_scope("acct-b", "sess-queued").await;
+        assert!(conn_a.was_shut_down(), "old-account host must shut down once queued turn finishes");
+        assert_eq!(pool.len(), 1);
+
+        pool.shutdown_all().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn explicit_scope_account_switch_retires_host_after_parked_watchdog_settles() {
+        let _ = mixdog_rt::testing::tokens();
+        let (conn_a, mut prompts_a) = FakeAcpConnection::new("sess-wd-rollover");
+        let (_inc_a_tx, inc_a_rx) = mpsc::unbounded_channel();
+        let (mcp_a_tx, mcp_a_rx) = mpsc::unbounded_channel();
+        let timers = AgyHostTimers {
+            announce_wait: Duration::from_millis(1),
+            hold_limit: Duration::from_millis(40),
+            cancel_timeout: Duration::from_secs(2),
+            idle_stop: Duration::from_secs(600),
+            ..AgyHostTimers::default()
+        };
+        let pool = AgyHostPool::with_transport(timers, FakeAgyTransport::single(Arc::clone(&conn_a), inc_a_rx, mcp_a_rx));
+
+        let h_a = pool.get_or_create_for_explicit_scope("acct-a", "sess-wd-rollover").await;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let prompt = {
+            let mut guard = h_a.lock().await;
+            let (tx, rx) = mpsc::channel(16);
+            let park = async {
+                let call = prompts_a.recv().await.expect("parked prompt");
+                mcp_a_tx.send(ParkedToolCall::new("c1".into(), "read_file".into(), json!({"path":"a.rs"}), reply_tx)).expect("send tool call");
+                call
+            };
+            let ((), prompt) = tokio::join!(
+                guard.run_step(make_step_params(vec![Message::new(Role::User, Content::Text("Read a.rs".into()))], sample_tools()), tx, CancellationToken::new()),
+                park
+            );
+            let events = collect_events(rx).await;
+            assert!(events.iter().any(|e| matches!(e, Ok(StreamEvent::ToolCallDone(_)))));
+            prompt
+        };
+
+        // While the tool call is still parked, account switch preserves the old-account host.
+        let _h_b = pool.get_or_create_for_explicit_scope("acct-b", "sess-wd-rollover").await;
+        assert!(!conn_a.was_shut_down(), "active parked host must stay live");
+        assert_eq!(pool.len(), 2);
+
+        // Advance past hold_limit and settle the cancelled prompt so the hold watchdog finishes.
+        tokio::time::advance(Duration::from_millis(50)).await;
+        for _ in 0..5 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(conn_a.cancel_count(), 1);
+        let _ = prompt.responder.send(Ok(PromptResult { stop_reason: Some("cancelled".to_owned()), usage: None, raw: Value::Null }));
+        assert!(reply_rx.await.expect("detached reply").is_error);
+        for _ in 0..5 {
+            tokio::task::yield_now().await;
+        }
+
+        // Once the hold watchdog has settled, account B rollover cleanly retires the abandoned host.
+        let _h_b_again = pool.get_or_create_for_explicit_scope("acct-b", "sess-wd-rollover").await;
+        assert!(conn_a.was_shut_down(), "abandoned host with settled watchdog must shut down on rollover");
+        assert_eq!(pool.len(), 1);
+
+        pool.shutdown_all().await;
     }
 }

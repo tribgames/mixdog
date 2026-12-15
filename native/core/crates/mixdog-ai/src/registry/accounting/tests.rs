@@ -389,6 +389,10 @@ mod through_the_registry {
 
     /// The registry path with `scripts` (one per attempt) and a clock that reads 1.5 s later at the end of a send.
     async fn inline_adapter(scripts: Vec<Script>) -> (Arc<dyn ProviderAdapter>, Arc<Collect>) {
+        inline_adapter_for("anthropic", scripts).await
+    }
+
+    async fn inline_adapter_for(provider: &str, scripts: Vec<Script>) -> (Arc<dyn ProviderAdapter>, Arc<Collect>) {
         let sink = Arc::new(Collect::default());
         let ledger: Arc<dyn UsageSink> = sink.clone();
         let calls = Arc::new(AtomicI64::new(0));
@@ -397,8 +401,8 @@ mod through_the_registry {
         deps.new_id = Arc::new(|| "<req>".into());
         deps.account = Arc::new(Roster(Mutex::new("default".into())));
         let registry = ProviderRegistry::new(Arc::new(Builder(Mutex::new(scripts)))).with_accounting(deps);
-        registry.init_providers(&crate::service::admin_route::ensure_provider_enabled(&Map::new(), "anthropic")).await.unwrap();
-        (registry.get("anthropic").await.unwrap(), sink)
+        registry.init_providers(&crate::service::admin_route::ensure_provider_enabled(&Map::new(), provider)).await.unwrap();
+        (registry.get(provider).await.unwrap(), sink)
     }
 
     fn inline_request(group: Option<&str>) -> Arc<ModelRequest> {
@@ -452,6 +456,23 @@ mod through_the_registry {
         assert_eq!(released, Some(Some(1500)));
         let row = sink.0.lock().unwrap()[0].clone();
         assert_eq!((row.status.as_str(), row.input, row.output, row.duration_ms), ("completed", 100.0, 20.0, 1500.0));
+    }
+
+    #[tokio::test]
+    async fn only_native_antigravity_keeps_prompt_timing_without_retiming_the_ledger_row() {
+        for (provider, expected) in [("acp-antigravity", 5000), ("anthropic", 1500)] {
+            let script = vec![
+                Ok(StreamEvent::Usage(usage_of(&json!({ "inputTokens": 100, "outputTokens": 20 })))),
+                Ok(StreamEvent::Completed { stop: None, pricing_model: None, request_ms: Some(5000) }),
+            ];
+            let (adapter, sink) = inline_adapter_for(provider, vec![script]).await;
+            let mut stream = adapter.attempt(inline_request(None)).await.unwrap();
+            assert!(matches!(stream.next().await, Some(Ok(StreamEvent::Usage(_)))));
+            assert!(matches!(stream.next().await, Some(Ok(StreamEvent::Completed { request_ms: Some(ms), .. })) if ms == expected));
+            let rows = sink.0.lock().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!((rows[0].duration_ms, rows[0].output), (1500.0, 20.0));
+        }
     }
 
     /// Attempts of one send group land in one set of rows: each retried attempt as its own row, the send's own row with

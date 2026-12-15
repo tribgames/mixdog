@@ -384,10 +384,18 @@ pub async fn stage_agy_credentials_on_lane(grant: &AntigravityCliGrant, gemini_d
 /// or account switch cannot leave freshly staged credentials behind after removal.
 pub async fn stage_agy_credentials_for_file(grant: &AntigravityCliGrant, gemini_dir: &Path, file: &CredentialFile) -> Result<(), String> {
     let expected_key = account_namespace_key(grant)?;
-    let pinned = file.pinned().await;
-    let cred_path = pinned.path().to_path_buf();
     let grant = grant.clone();
     let gemini_dir = gemini_dir.to_path_buf();
+    with_current_account(file, expected_key, move |lane| stage_agy_credentials_with_proof(lane, &grant, &gemini_dir).map_err(std::io::Error::other)).await
+}
+
+pub(super) async fn with_current_account<T: Send + 'static>(
+    file: &CredentialFile,
+    expected_key: String,
+    action: impl FnOnce(&mixdog_rt::InLane<mixdog_rt::DurabilityIo>) -> std::io::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    let pinned = file.pinned().await;
+    let cred_path = pinned.path().to_path_buf();
     file.io()
         .write_required(move |lane| {
             mixdog_statefile::with_lock(lane, &cred_path, &mixdog_statefile::LockOpts::default(), || {
@@ -409,7 +417,7 @@ pub async fn stage_agy_credentials_for_file(grant: &AntigravityCliGrant, gemini_
                 if stored_key != expected_key {
                     return Err(std::io::Error::other("Antigravity CLI account changed before credentials could be staged"));
                 }
-                stage_agy_credentials_with_proof(lane, &grant, &gemini_dir).map_err(std::io::Error::other)
+                action(lane)
             })
             .map_err(|err| std::io::Error::other(err.to_string()))?
         })

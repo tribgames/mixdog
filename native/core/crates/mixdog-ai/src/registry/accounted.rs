@@ -4,8 +4,8 @@
 //! it and each send writes its ledger row.
 //!
 //! The terminal `StreamEvent::Completed` is held until the completed row is recorded, then
-//! released with `request_ms` stamped (Node's `usageDurationMs`): a consumer never sees a
-//! `Completed` without the duration the ledger measured. A stream that fails, or ends without its
+//! released with `request_ms` stamped (Node's `usageDurationMs`). Native Antigravity's multi-send
+//! prompt time belongs to its output, not the last ledger row. A stream that fails, or ends without its
 //! terminal event, records a failed row; one dropped before its end records a cancelled row with
 //! the last usage it showed.
 //!
@@ -358,7 +358,14 @@ impl AccountedAdapter {
         let opened =
             ATTEMPT_USAGE.scope(journal, async { if reissue { self.inner.recover_spent(request).await } else { self.inner.attempt(request).await } }).await;
         match opened {
-            Ok(stream) => Ok(Box::new(AccountedStream { inner: stream, pending, terminal: None, now: Arc::clone(&self.deps.now), wire_left: None })),
+            Ok(stream) => Ok(Box::new(AccountedStream {
+                inner: stream,
+                pending,
+                terminal: None,
+                now: Arc::clone(&self.deps.now),
+                wire_left: None,
+                prompt_timing: self.name == crate::providers::antigravity_cli::PROVIDER_ID,
+            })),
             Err(mut error) => {
                 let (accounting, report) = pending.close();
                 report.fill_failure(&mut error);
@@ -645,6 +652,7 @@ impl PendingOpen {
 
 struct AccountedStream {
     inner: Box<dyn ModelStream>,
+    prompt_timing: bool,
     pending: PendingOpen,
     /// Dropping the waiter cannot cancel the write. Polling again returns the terminal event
     /// without polling the provider a second time.
@@ -660,7 +668,7 @@ impl AccountedStream {
         let recorded = write.await;
         let (_, mut event) = self.terminal.take()?;
         if let Some(Ok(StreamEvent::Completed { request_ms, .. })) = &mut event {
-            *request_ms = recorded.request_ms.or(*request_ms);
+            *request_ms = if self.prompt_timing { request_ms.or(recorded.request_ms) } else { recorded.request_ms.or(*request_ms) };
         }
         event
     }

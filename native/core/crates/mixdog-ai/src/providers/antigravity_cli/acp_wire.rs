@@ -41,6 +41,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::catalog::guess_context_window;
 use crate::oauth::CredentialIo;
+use crate::retry::classify::wording_kind;
 
 use super::credentials::PROVIDER_ID;
 use super::credentials::redact_secrets;
@@ -74,7 +75,40 @@ static RE_TRAILING_WARNING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^
 static RE_TRAILING_RETRY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|\n)[^\S\n]*(?:⚠\u{fe0f}?[^\S\n]*)?API error \(attempt \d+\):[^\n]*\s*\z").expect("valid regex"));
 static RE_RETRY_ATTEMPT_TAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d*$|^\d+\)(?::[^\n]*)?$").expect("valid regex"));
-
+static RE_INBAND_QUOTA_DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)^(?:(?:(?:(?:http|api|provider|upstream)\s+)?error|request failed)(?:\s*\([^)\n]*\))?\s*:\s*)?",
+        r"(?:",
+        r"(?:resource_exhausted|quota_exhausted)(?:\s*\((?:code|status)\s*429\))?",
+        r"|(?:http|code|status)\s+429(?:\s+(?:too many requests|\(too many requests\)))?",
+        r"|429\s+too many requests",
+        r"|(?:(?:http|api|provider|upstream)\s+)?(?:error|request failed)\s*\((?:code|status)\s*429\)(?: from upstream)?",
+        r"|(?:(?:(?:individual|model)\s+)?quota\s+(?:reached|exhausted)|usage limit reached)(?:\.\s+resets (?:in|at) [^\n]+)?",
+        r")(?:\.|\s*:\s*[^\n]+)?$",
+    ))
+    .expect("valid regex")
+});
+static RE_INBAND_CONTEXT_OVERFLOW_DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)^(?:(?:(?:(?:http|api|provider|upstream)\s+)?error|invalid_argument|invalid_request_error|bad_request|failed_precondition|request failed)(?:\s*\([^)\n]*\))?\s*:\s*)*",
+        r"(?:",
+        r"(?:context_length_exceeded|context_window_exceeded|model_context_window_exceeded)",
+        r"|(?:the\s+)?input token count(?:\s*\(\d+\))?\s+exceeds the maximum(?: number of tokens allowed)?(?:\s*\(\d+\))?",
+        r"|(?:this model'?s maximum context length|maximum prompt length) is \d+(?: tokens)?",
+        r"|(?:(?:your|the)\s+)?(?:input(?:\s+(?:length|tokens?))?|prompt|request|messages?)\s+exceeds?\s+the\s+(?:maximum\s+)?context\s+(?:window|length)(?: of this model)?",
+        r"|(?:(?:your|the)\s+)?(?:input|prompt|request)\s+exceeds\s+(?:the\s+)?maximum allowed input length\b",
+        r"|(?:(?:your|the)\s+)?(?:input|prompt|request)\s+is longer than the model'?s context length\b",
+        r"|(?:(?:your|the)\s+)?(?:input|prompt|request)\s+exceeds the available context size\b",
+        r"|prompt exceeds max length\b",
+        r"|input is too long for requested model\b",
+        r"|(?:(?:your|the)\s+)?(?:input|prompt|request)\s+is too large for model with \d+ maximum context length\b",
+        r"|context window exceeds limit\b",
+        r"|exceeded model token limit\b",
+        r"|prompt (?:is )?too long",
+        r")(?:\.|\s*:\s*[^\n]+)?$",
+    ))
+    .expect("valid regex")
+});
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -194,12 +228,81 @@ pub struct AgySessionConfig {
     pub plan_name: Option<String>,
 }
 
+/// Detailed `session/new` parse output preserving explicit context windows and confirmed disabled IDs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct ParsedSessionConfig {
+    pub(super) config: AgySessionConfig,
+    pub(super) explicit_windows: HashSet<String>,
+    pub(super) disabled_models: HashSet<String>,
+}
+
 impl AgySessionConfig {
     pub(super) fn update_thought_options(&mut self, options: &[Value]) {
         let thought = find_config_option(options, "thought_level");
         self.thought_level_option_id = thought.and_then(|opt| opt.get("id")?.as_str()).map(str::to_owned);
         self.default_thought_level = thought.and_then(|opt| opt.get("currentValue")?.as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
         self.thought_levels = thought.map(|opt| extract_option_choices(opt).into_iter().map(|(val, _)| val).collect()).unwrap_or_default();
+    }
+
+    pub(super) fn update_model_options(&mut self, options: &[Value]) {
+        let Some(model_opt) = find_config_option(options, "model") else {
+            return;
+        };
+        let choices = extract_model_option_choices(model_opt);
+        if choices.is_empty() {
+            return;
+        }
+        let previous = std::mem::take(&mut self.models);
+        let mut existing: HashMap<String, AgyModelInfo> = HashMap::with_capacity(previous.len());
+        let mut previous_order: Vec<String> = Vec::with_capacity(previous.len());
+        for model in previous {
+            if !existing.contains_key(&model.id) {
+                previous_order.push(model.id.clone());
+                existing.insert(model.id.clone(), model);
+            }
+        }
+        let mut disabled_ids: HashSet<String> = HashSet::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut refreshed = Vec::new();
+        for (id, reported_name, reported_ctx, disabled) in choices {
+            if disabled || is_excluded_model_id(&id) || disabled_ids.contains(&id) {
+                disabled_ids.insert(id);
+                continue;
+            }
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let mut info = existing.remove(&id).unwrap_or_else(|| AgyModelInfo {
+                id: id.clone(),
+                name: id.clone(),
+                efforts: Vec::new(),
+                context_window: None,
+                is_default: false,
+            });
+            if let Some(fresh_name) = reported_name {
+                info.name = fresh_name;
+            }
+            if let Some(ctx) = reported_ctx {
+                info.context_window = Some(ctx);
+            }
+            info.context_window = apply_context_window_cap(&info.id, info.context_window);
+            refreshed.push(info);
+        }
+        for id in previous_order {
+            if disabled_ids.contains(&id) || is_excluded_model_id(&id) {
+                continue;
+            }
+            if let Some(model) = existing.remove(&id) {
+                refreshed.push(model);
+            }
+        }
+        if !disabled_ids.is_empty() {
+            refreshed.retain(|model| !disabled_ids.contains(&model.id));
+        }
+        if self.active_model.as_deref().is_some_and(|id| disabled_ids.contains(id) || is_excluded_model_id(id)) {
+            self.active_model = None;
+        }
+        self.models = refreshed;
     }
 }
 
@@ -219,14 +322,41 @@ pub fn is_own_orchestration_model(model_id: &str) -> bool {
     model_id.trim().to_ascii_lowercase().starts_with("gemini-pro-orchestrator")
 }
 
+/// Returns `true` for model IDs confirmed disabled by Antigravity CLI (e.g. `gemini-4-carbon-disabled`).
+pub fn is_disabled_model_id(model_id: &str) -> bool {
+    model_id.trim().to_ascii_lowercase().strip_suffix("-disabled").is_some_and(|base| !base.is_empty())
+}
+
+/// Returns `true` when an ACP model or cached row JSON object is explicitly marked disabled/unavailable.
+pub fn is_disabled_model_entry(item: &Value) -> bool {
+    let flagged = |obj: &Value| {
+        obj.get("disabled") == Some(&Value::Bool(true))
+            || obj.get("enabled") == Some(&Value::Bool(false))
+            || obj.get("selectable") == Some(&Value::Bool(false))
+            || obj.get("available") == Some(&Value::Bool(false))
+    };
+    flagged(item) || item.get("_meta").is_some_and(flagged)
+}
+
+pub(super) fn is_excluded_model_id(model_id: &str) -> bool {
+    is_own_orchestration_model(model_id) || is_disabled_model_id(model_id)
+}
+
 /// Parses a `session/new` JSON-RPC result into [`AgySessionConfig`].
 pub fn parse_session_config(response: &Value) -> Result<AgySessionConfig, String> {
-    parse_session_config_with_explicit_windows(response).map(|(config, _)| config)
+    parse_session_config_detailed(response).map(|parsed| parsed.config)
 }
 
 /// Parses a `session/new` JSON-RPC result into [`AgySessionConfig`] alongside the set of model
 /// IDs whose positive context window was explicitly advertised by ACP rather than filled by fallback.
+#[cfg(test)]
 pub(super) fn parse_session_config_with_explicit_windows(response: &Value) -> Result<(AgySessionConfig, HashSet<String>), String> {
+    parse_session_config_detailed(response).map(|parsed| (parsed.config, parsed.explicit_windows))
+}
+
+/// Parses a `session/new` JSON-RPC result into [`ParsedSessionConfig`], preserving explicit
+/// provider-reported context windows and confirmed disabled model IDs.
+pub(super) fn parse_session_config_detailed(response: &Value) -> Result<ParsedSessionConfig, String> {
     let session_id = response
         .get("sessionId")
         .and_then(Value::as_str)
@@ -240,11 +370,14 @@ pub(super) fn parse_session_config_with_explicit_windows(response: &Value) -> Re
     config.update_thought_options(options);
 
     let model_opt = find_config_option(options, "model");
-    let active_model = model_opt
+    let raw_active = model_opt
         .and_then(|opt| opt.get("currentValue").and_then(Value::as_str))
-        .or_else(|| response.pointer("/models/currentModelId").and_then(Value::as_str))
-        .filter(|id| !is_own_orchestration_model(id))
-        .map(str::to_owned);
+        .or_else(|| response.pointer("/models/currentModelId").and_then(Value::as_str));
+    let mut disabled_ids: HashSet<String> = HashSet::new();
+    if let Some(id) = raw_active.filter(|id| is_disabled_model_id(id)) {
+        disabled_ids.insert(id.to_owned());
+    }
+    let mut active_model = raw_active.filter(|id| !is_excluded_model_id(id)).map(str::to_owned);
 
     let plan_name =
         response.pointer("/_meta/antigravity/tier/name").or_else(|| response.pointer("/antigravity/tier/name")).and_then(Value::as_str).map(str::to_owned);
@@ -258,6 +391,10 @@ pub(super) fn parse_session_config_with_explicit_windows(response: &Value) -> Re
                 continue;
             };
             if is_own_orchestration_model(id) {
+                continue;
+            }
+            if is_disabled_model_id(id) || is_disabled_model_entry(item) || disabled_ids.contains(id) {
+                disabled_ids.insert(id.to_owned());
                 continue;
             }
             let reported_ctx = extract_reported_context_window(item);
@@ -277,8 +414,12 @@ pub(super) fn parse_session_config_with_explicit_windows(response: &Value) -> Re
     }
 
     if let Some(opt) = model_opt {
-        for (id, name, reported_ctx) in extract_model_option_choices(opt) {
+        for (id, reported_name, reported_ctx, disabled) in extract_model_option_choices(opt) {
             if is_own_orchestration_model(&id) {
+                continue;
+            }
+            if disabled || is_disabled_model_id(&id) || disabled_ids.contains(&id) {
+                disabled_ids.insert(id);
                 continue;
             }
             if let Some(&idx) = seen_indices.get(&id) {
@@ -287,11 +428,19 @@ pub(super) fn parse_session_config_with_explicit_windows(response: &Value) -> Re
                 }
                 continue;
             }
+            let name = reported_name.unwrap_or_else(|| id.clone());
             let is_default = active_model.as_deref() == Some(id.as_str());
             let efforts = Vec::new();
             let idx = models.len();
             seen_indices.insert(id.clone(), idx);
             models.push(AgyModelInfo { id, name, efforts, context_window: reported_ctx, is_default });
+        }
+    }
+
+    if !disabled_ids.is_empty() {
+        models.retain(|model| !disabled_ids.contains(&model.id));
+        if active_model.as_deref().is_some_and(|id| disabled_ids.contains(id)) {
+            active_model = None;
         }
     }
 
@@ -304,7 +453,11 @@ pub(super) fn parse_session_config_with_explicit_windows(response: &Value) -> Re
         }
     }
 
-    Ok((AgySessionConfig { models, active_model, plan_name, ..config }, explicit_windows))
+    Ok(ParsedSessionConfig {
+        config: AgySessionConfig { models, active_model, plan_name, ..config },
+        explicit_windows,
+        disabled_models: disabled_ids,
+    })
 }
 
 fn initialize_supports_session_capability(init_result: &Value, capability: &str) -> bool {
@@ -348,7 +501,11 @@ pub fn resolve_model_and_effort(catalog: &AgySessionConfig, requested_model: &st
         }
         if let Some(effort) = normalized_effort {
             let suffixed = format!("{trimmed_model}-{effort}");
-            if catalog.thought_level_option_id.is_none() && catalog.thought_levels.is_empty() && has_model(&suffixed) {
+            let is_active = catalog.active_model.as_deref() == Some(trimmed_model);
+            let active_lacks_effort = is_active
+                && ((catalog.thought_level_option_id.is_none() && catalog.thought_levels.is_empty())
+                    || (!catalog.thought_levels.is_empty() && !catalog.thought_levels.iter().any(|level| level == effort)));
+            if active_lacks_effort && has_model(&suffixed) {
                 return (suffixed, None);
             }
             return (trimmed_model.to_owned(), Some(effort.to_owned()));
@@ -368,8 +525,7 @@ pub fn resolve_model_and_effort(catalog: &AgySessionConfig, requested_model: &st
     if let Some((base, suffix)) = strip_effort_suffix(trimmed_model)
         && has_model(base)
     {
-        let effort = normalized_effort.unwrap_or(suffix);
-        return (base.to_owned(), Some(effort.to_owned()));
+        return (base.to_owned(), Some(suffix.to_owned()));
     }
 
     if let Some(model) = catalog.models.iter().find(|model| model.is_default && strip_effort_suffix(&model.id).is_some_and(|(base, _)| base == trimmed_model)) {
@@ -389,7 +545,7 @@ pub(super) fn effort_preference(model: &str) -> [&'static str; 4] {
     if model == "gemini-4-neon" { ["high", "medium", "low", "xhigh"] } else { ["medium", "high", "low", "xhigh"] }
 }
 
-pub(super) fn strip_effort_suffix(model_id: &str) -> Option<(&str, &str)> {
+pub fn strip_effort_suffix(model_id: &str) -> Option<(&str, &str)> {
     for tier in EFFORT_TIERS {
         if let Some(prefix) = model_id.strip_suffix(&format!("-{tier}"))
             && !prefix.is_empty()
@@ -485,22 +641,24 @@ fn extract_reported_context_window(item: &Value) -> Option<u64> {
     best
 }
 
-fn extract_model_option_choices(option: &Value) -> Vec<(String, String, Option<u64>)> {
+fn extract_model_option_choices(option: &Value) -> Vec<(String, Option<String>, Option<u64>, bool)> {
     let Some(entries) = option.get("options").and_then(Value::as_array) else {
         return Vec::new();
     };
     let mut out = Vec::new();
+    let mut push_item = |item: &Value| {
+        if let Some(val) = item.get("value").and_then(Value::as_str) {
+            let name = item.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+            out.push((val.to_owned(), name, extract_reported_context_window(item), is_disabled_model_entry(item)));
+        }
+    };
     for entry in entries {
         if let Some(grouped) = entry.get("options").and_then(Value::as_array) {
             for item in grouped {
-                if let Some(val) = item.get("value").and_then(Value::as_str) {
-                    let name = item.get("name").and_then(Value::as_str).unwrap_or(val).to_owned();
-                    out.push((val.to_owned(), name, extract_reported_context_window(item)));
-                }
+                push_item(item);
             }
-        } else if let Some(val) = entry.get("value").and_then(Value::as_str) {
-            let name = entry.get("name").and_then(Value::as_str).unwrap_or(val).to_owned();
-            out.push((val.to_owned(), name, extract_reported_context_window(entry)));
+        } else {
+            push_item(entry);
         }
     }
     out
@@ -579,6 +737,7 @@ pub enum AcpNotification {
     ToolCall { tool_call_id: String, name: String, mcp_server: Option<String>, mcp_tool: Option<String>, raw_input: Value, status: Option<String> },
     ToolCallUpdate { tool_call_id: String, status: Option<String>, content: Vec<Value>, raw_output: Option<Value> },
     UsageUpdate { used: u64, size: u64, cost: Option<mixdog_core_api::domain::provider::UsdTicks> },
+    PromptSettled,
     Other,
 }
 
@@ -906,7 +1065,7 @@ impl Future for PromptHandle {
 const MAX_ABANDONED_FORK_IDS: usize = 64;
 const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 
-type PendingMap = HashMap<u64, (oneshot::Sender<Result<Value, AcpRpcError>>, bool)>;
+type PendingMap = HashMap<u64, (oneshot::Sender<Result<Value, AcpRpcError>>, bool, Option<String>)>;
 
 #[derive(Default)]
 struct PendingState {
@@ -920,7 +1079,7 @@ impl PendingState {
     fn fail(pending: &Mutex<Self>, error: AcpRpcError) {
         let mut state = lock(pending);
         state.failure.get_or_insert(error.clone());
-        for (_, (tx, _)) in state.requests.drain() {
+        for (_, (tx, _, _)) in state.requests.drain() {
             let _ = tx.send(Err(error.clone()));
         }
     }
@@ -1234,19 +1393,19 @@ impl AcpClient {
         meta: Option<Value>,
         timeout: Duration,
     ) -> Result<AgySessionConfig, AcpRpcError> {
-        self.new_session_with_explicit_windows(cwd, mcp_servers, meta, timeout).await.map(|(config, _)| config)
+        self.new_session_parsed(cwd, mcp_servers, meta, timeout).await.map(|parsed| parsed.config)
     }
 
-    pub(super) async fn new_session_with_explicit_windows(
+    pub(super) async fn new_session_parsed(
         &self,
         cwd: &Path,
         mcp_servers: Vec<Value>,
         meta: Option<Value>,
         timeout: Duration,
-    ) -> Result<(AgySessionConfig, HashSet<String>), AcpRpcError> {
+    ) -> Result<ParsedSessionConfig, AcpRpcError> {
         let params = build_new_session_params(cwd, mcp_servers, meta);
         let response = self.request("session/new", params, timeout).await?;
-        parse_session_config_with_explicit_windows(&response).map_err(|err| AcpRpcError::Protocol(sanitize_diagnostic(&err)))
+        parse_session_config_detailed(&response).map_err(|err| AcpRpcError::Protocol(sanitize_diagnostic(&err)))
     }
 
     pub(super) async fn load_session(
@@ -1353,7 +1512,8 @@ impl AcpClient {
             if let Some(err) = &state.failure {
                 return Err(err.clone());
             }
-            state.requests.insert(id, (tx, is_fork));
+            let prompt_session = if method == "session/prompt" { params.get("sessionId").and_then(Value::as_str).map(str::to_owned) } else { None };
+            state.requests.insert(id, (tx, is_fork, prompt_session));
         }
         let payload = json!({
             "jsonrpc": "2.0",
@@ -1514,7 +1674,11 @@ fn dispatch_stdout_message(
 
                 let action = {
                     let mut state = lock(pending);
-                    if let Some((tx, is_fork)) = state.requests.remove(&id) {
+                    if let Some((tx, is_fork, prompt_session)) = state.requests.remove(&id) {
+                        // The response and notifications use separate channels; preserve their wire order for steering.
+                        if let Some(session_id) = prompt_session {
+                            let _ = incoming_tx.send(AcpIncoming::Update { session_id, update: AcpNotification::PromptSettled });
+                        }
                         DispatchAction::Deliver { tx, is_fork }
                     } else if let Some(pos) = state.abandoned_forks.iter().position(|&queued| queued == id) {
                         state.abandoned_forks.remove(pos);
@@ -1662,6 +1826,14 @@ fn yaml_scalar(value: &str) -> String {
     if simple { value.to_owned() } else { serde_json::to_string(value).unwrap_or_else(|_| format!("\"{value}\"")) }
 }
 
+/// Channel a streamed ACP chunk arrived on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NoticeChunkKind {
+    #[default]
+    Text,
+    Thought,
+}
+
 /// Action returned by [`TrailingNoticeHold::push_chunk`] for an incoming text chunk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoticeChunkAction {
@@ -1671,6 +1843,14 @@ pub enum NoticeChunkAction {
     Hold,
     /// Mid-stream retry quota notice detected immediately.
     FatalNotice(String),
+}
+
+/// Result of [`TrailingNoticeHold::push_kind`]: any prior held chunk released on a kind switch,
+/// followed by the action for the incoming chunk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoticePushOutcome {
+    pub flushed: Option<(NoticeChunkKind, String)>,
+    pub action: NoticeChunkAction,
 }
 
 /// Resolution of withheld text when a prompt ends.
@@ -1683,9 +1863,10 @@ pub enum TrailingNoticeEnd {
 
 /// Buffers potential trailing in-band `agy` error/quota notices (`⚠ ...`,
 /// `API error (attempt N): ...`, and `Usage Limit Reached\n\nYou have reached your current quota...`)
-/// until subsequent normal text flushes them or the prompt closes without usage / as a refusal.
+/// across text and thought chunks until subsequent normal content flushes them or the prompt closes.
 #[derive(Clone, Debug, Default)]
 pub struct TrailingNoticeHold {
+    kind: NoticeChunkKind,
     held: String,
 }
 
@@ -1696,9 +1877,21 @@ impl TrailingNoticeHold {
 
     /// Processes the next text chunk from `agent_message_chunk`.
     pub fn push_chunk(&mut self, chunk: &str) -> NoticeChunkAction {
+        self.push_kind(NoticeChunkKind::Text, chunk).action
+    }
+
+    /// Processes the next chunk from `agent_message_chunk` or `agent_thought_chunk`.
+    pub fn push_kind(&mut self, kind: NoticeChunkKind, chunk: &str) -> NoticePushOutcome {
         if chunk.is_empty() {
-            return if self.held.is_empty() { NoticeChunkAction::Emit(String::new()) } else { NoticeChunkAction::Hold };
+            let action = if self.held.is_empty() { NoticeChunkAction::Emit(String::new()) } else { NoticeChunkAction::Hold };
+            return NoticePushOutcome { flushed: None, action };
         }
+
+        let flushed = if !self.held.is_empty() && self.kind != kind {
+            Some((self.kind, std::mem::take(&mut self.held)))
+        } else {
+            None
+        };
 
         let text = if self.held.is_empty() {
             chunk.to_owned()
@@ -1709,11 +1902,8 @@ impl TrailingNoticeHold {
         };
 
         // Immediate mid-stream quota retry detection (e.g. `API error (attempt 7): RESOURCE_EXHAUSTED (code 429): ...`).
-        if let Some(caps) = RE_RETRY_NOTICE.captures(&text)
-            && let Some(detail) = caps.get(1).map(|m| m.as_str().trim())
-            && is_rate_limit_text(detail)
-        {
-            return NoticeChunkAction::FatalNotice(detail.to_owned());
+        if let Some(detail) = quota_notice(&RE_RETRY_NOTICE, &text) {
+            return NoticePushOutcome { flushed, action: NoticeChunkAction::FatalNotice(detail.to_owned()) };
         }
 
         let mut cut = text.len();
@@ -1737,17 +1927,30 @@ impl TrailingNoticeHold {
             cut = cut.min(line_start);
         }
 
-        if cut < text.len() {
+        let action = if cut < text.len() {
+            self.kind = kind;
             self.held = text[cut..].to_owned();
             if cut == 0 { NoticeChunkAction::Hold } else { NoticeChunkAction::Emit(text[..cut].to_owned()) }
         } else {
             NoticeChunkAction::Emit(text)
-        }
+        };
+        NoticePushOutcome { flushed, action }
+    }
+
+    /// Releases any withheld chunk alongside the channel it arrived on.
+    pub fn flush(&mut self) -> Option<(NoticeChunkKind, String)> {
+        if self.held.is_empty() { None } else { Some((self.kind, std::mem::take(&mut self.held))) }
     }
 
     /// Releases any withheld text as normal reply text (e.g. when a tool call or thought follows).
     pub fn flush_as_text(&mut self) -> Option<String> {
-        if self.held.is_empty() { None } else { Some(std::mem::take(&mut self.held)) }
+        self.flush().map(|(_, text)| text)
+    }
+
+    /// Settles withheld trailing content when `session/prompt` completes, returning the held channel.
+    pub fn finish_with_kind(&mut self, has_usage: bool, is_refusal: bool) -> (NoticeChunkKind, TrailingNoticeEnd) {
+        let kind = self.kind;
+        (kind, self.finish(has_usage, is_refusal))
     }
 
     /// Settles withheld trailing text when `session/prompt` completes.
@@ -1756,6 +1959,14 @@ impl TrailingNoticeHold {
             return TrailingNoticeEnd::Empty;
         }
         let held = std::mem::take(&mut self.held);
+
+        if let Some(detail) = quota_notice(&RE_FINAL_WARNING, &held)
+            .or_else(|| quota_notice(&RE_RETRY_NOTICE, &held))
+            .or_else(|| context_overflow_notice(&RE_FINAL_WARNING, &held))
+            .or_else(|| context_overflow_notice(&RE_RETRY_NOTICE, &held))
+        {
+            return TrailingNoticeEnd::ErrorNotice(detail.to_owned());
+        }
 
         if is_disabled_reply(&held) && (!has_usage || is_refusal) {
             return TrailingNoticeEnd::ErrorNotice(held.trim().to_owned());
@@ -1774,7 +1985,7 @@ impl TrailingNoticeHold {
         if let Some(caps) = RE_FINAL_WARNING.captures(&held)
             && let Some(detail) = caps.get(1).map(|m| m.as_str().trim())
             && !detail.is_empty()
-            && (!has_usage || is_refusal)
+            && (!has_usage || (is_refusal && is_classified_provider_error(detail)))
         {
             if detail.to_ascii_lowercase().contains(ACCOUNT_DISABLED) && !is_disabled_reply(detail) {
                 return TrailingNoticeEnd::Text(held);
@@ -1784,6 +1995,37 @@ impl TrailingNoticeHold {
 
         TrailingNoticeEnd::Text(held)
     }
+}
+
+fn quota_notice<'a>(pattern: &Regex, text: &'a str) -> Option<&'a str> {
+    let detail = pattern.captures(text)?.get(1)?.as_str().trim();
+    (!detail.is_empty() && is_inband_quota_diagnostic(detail)).then_some(detail)
+}
+
+fn context_overflow_notice<'a>(pattern: &Regex, text: &'a str) -> Option<&'a str> {
+    let detail = pattern.captures(text)?.get(1)?.as_str().trim();
+    (!detail.is_empty() && is_inband_context_overflow_diagnostic(detail)).then_some(detail)
+}
+
+fn is_inband_quota_diagnostic(text: &str) -> bool {
+    RE_INBAND_QUOTA_DIAGNOSTIC.is_match(text)
+}
+
+fn is_inband_context_overflow_diagnostic(text: &str) -> bool {
+    RE_INBAND_CONTEXT_OVERFLOW_DIAGNOSTIC.is_match(text)
+}
+
+fn is_classified_provider_error(detail: &str) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    is_inband_quota_diagnostic(detail)
+        || is_inband_context_overflow_diagnostic(detail)
+        || is_disabled_reply(&lower)
+        || is_auth_error_text(detail)
+        || lower.contains("session not found")
+        || lower.contains("failed to rebuild agent")
+        || lower.contains("session is unknown")
+        || lower.contains("code 503")
+        || lower.contains("code 529")
 }
 
 fn is_disabled_reply(text: &str) -> bool {
@@ -1893,6 +2135,15 @@ pub fn classify_acp_error(message: &str, rpc_code: Option<i64>) -> AcpSessionErr
         return AcpSessionError::Provider(err);
     }
 
+    if is_context_overflow_text(message) {
+        let mut err = ProviderError::new(ErrorKind::ContextOverflow, DeliveryState::Accepted);
+        err.status = Some(400);
+        err.code = Some("context_length_exceeded".to_owned());
+        err.should_retry = Some(false);
+        err.message = safe_message;
+        return AcpSessionError::Provider(err);
+    }
+
     if lower.contains("overloaded") || lower.contains("code 503") || lower.contains("code 529") || lower.contains("unavailable") {
         let mut err = ProviderError::new(ErrorKind::Overloaded, DeliveryState::Accepted);
         err.status = Some(503);
@@ -1906,9 +2157,15 @@ pub fn classify_acp_error(message: &str, rpc_code: Option<i64>) -> AcpSessionErr
     AcpSessionError::Provider(err)
 }
 
+fn is_context_overflow_text(text: &str) -> bool {
+    wording_kind(ErrorKind::Unknown, text) == ErrorKind::ContextOverflow
+        || text.to_ascii_lowercase().contains("context_window_exceeded")
+}
+
 fn is_rate_limit_text(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    lower.contains("resource_exhausted")
+    is_inband_quota_diagnostic(text)
+        || lower.contains("resource_exhausted")
         || lower.contains("code 429")
         || lower.contains("too many requests")
         || lower.contains("quota reached")
@@ -2043,7 +2300,7 @@ mod tests {
     async fn uncorrelated_rpc_error_settles_pending_prompts() {
         let pending = Mutex::new(PendingState::default());
         let (reply, result) = oneshot::channel();
-        lock(&pending).requests.insert(1, (reply, false));
+        lock(&pending).requests.insert(1, (reply, false, None));
         dispatch_stdout_message(
             json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}),
             &pending,
@@ -2062,7 +2319,7 @@ mod tests {
         let (tx, rx) = mpsc::unbounded_channel();
         let pending = Arc::new(Mutex::new(PendingState::default()));
         let (reply, result) = oneshot::channel();
-        lock(&pending).requests.insert(1, (reply, false));
+        lock(&pending).requests.insert(1, (reply, false, None));
         tx.send("request\n".into()).unwrap();
         run_stdin_writer(writer, rx, CancellationToken::new(), pending).await;
         assert!(matches!(result.await.unwrap(), Err(AcpRpcError::Write(_))));
@@ -2285,6 +2542,199 @@ mod tests {
     }
 
     #[test]
+    fn parse_session_config_filters_confirmed_disabled_models_without_heuristic_removals() {
+        let response = json!({
+            "sessionId": "sess-disabled",
+            "models": {
+                "currentModelId": "gemini-4-carbon-disabled",
+                "availableModels": [
+                    { "modelId": "gemini-4-carbon-disabled", "name": "Gemini 4 Carbon", "contextWindow": 1_048_576 },
+                    { "modelId": "gemini-4-flag-disabled", "name": "Flagged Disabled", "disabled": true, "contextWindow": 1_048_576 },
+                    { "modelId": "gemini-4-unselectable", "name": "Unselectable", "selectable": false, "contextWindow": 1_048_576 },
+                    { "modelId": "gemini-4-meta-disabled", "name": "Meta Disabled", "_meta": { "enabled": false }, "contextWindow": 1_048_576 },
+                    { "modelId": "gemini-4-cross-disabled", "name": "Cross Disabled", "contextWindow": 1_048_576 },
+                    { "modelId": "gemini-4-neon", "name": "Gemini 4 Neon", "contextWindow": 1_048_576 },
+                    { "modelId": "gpt-oss-120b-medium", "name": "GPT-OSS 120B (Medium)", "contextWindow": 131_072 },
+                    { "modelId": "custom-tiered-v1", "name": "Custom Tiered", "contextWindow": 200_000 }
+                ]
+            },
+            "configOptions": [
+                {
+                    "id": "model",
+                    "category": "model",
+                    "currentValue": "gemini-4-carbon-disabled",
+                    "options": [
+                        { "value": "gemini-4-carbon-disabled", "name": "Gemini 4 Carbon" },
+                        { "value": "gemini-4-flag-disabled", "name": "Flagged Disabled" },
+                        { "value": "gemini-4-cross-disabled", "name": "Cross Disabled", "disabled": true },
+                        { "value": "gemini-4-opt-unavailable", "name": "Unavailable", "available": false, "contextWindow": 500_000 },
+                        {
+                            "group": "More",
+                            "options": [
+                                { "value": "gemini-4-grouped-disabled", "name": "Grouped Disabled", "disabled": true },
+                                { "value": "claude-opus-5-5", "name": "Claude Opus 5.5", "contextWindow": 1_000_000 }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        });
+
+        let (cfg, explicit) = parse_session_config_with_explicit_windows(&response).expect("parse session config");
+        let ids: Vec<&str> = cfg.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(cfg.active_model, None, "confirmed disabled active model must be cleared");
+        assert_eq!(ids, vec!["gemini-4-neon", "gpt-oss-120b-medium", "custom-tiered-v1", "claude-opus-5-5"]);
+        for dropped in [
+            "gemini-4-carbon-disabled",
+            "gemini-4-flag-disabled",
+            "gemini-4-unselectable",
+            "gemini-4-meta-disabled",
+            "gemini-4-cross-disabled",
+            "gemini-4-opt-unavailable",
+            "gemini-4-grouped-disabled",
+        ] {
+            assert!(!explicit.contains(dropped), "disabled model {dropped} must not remain in explicit windows");
+        }
+    }
+
+    #[test]
+    fn update_model_options_retains_legacy_entries_drops_explicitly_disabled_and_prefers_fresh_metadata() {
+        let initial = json!({
+            "sessionId": "sess-partial-refresh",
+            "models": {
+                "currentModelId": "gemini-4-neon",
+                "availableModels": [
+                    { "modelId": "gemini-4-hydrogen", "name": "Old Hydrogen", "contextWindow": 1_048_576 },
+                    { "modelId": "gemini-4-hydrogen-high", "name": "Hydrogen (High)", "contextWindow": 1_048_576 },
+                    { "modelId": "gemini-4-hydrogen-low", "name": "Hydrogen (Low)", "contextWindow": 1_048_576 },
+                    { "modelId": "gemini-4-neon", "name": "Gemini 4 Neon", "contextWindow": 1_048_576 }
+                ]
+            },
+            "configOptions": [{
+                "id": "model",
+                "currentValue": "gemini-4-neon",
+                "options": [{ "value": "gemini-4-neon" }]
+            }]
+        });
+        let mut cfg = parse_session_config(&initial).expect("parse initial");
+        cfg.update_model_options(&[json!({
+            "id": "model",
+            "currentValue": "gemini-4-hydrogen",
+            "options": [
+                { "value": "gemini-4-hydrogen", "name": "Fresh Hydrogen", "contextWindow": 524_288 },
+                { "value": "gemini-4-neon" },
+                { "value": "gemini-4-hydrogen-low", "disabled": true },
+                { "value": "gemini-4-carbon-disabled", "name": "Carbon Disabled" }
+            ]
+        })]);
+
+        let ids: Vec<&str> = cfg.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-hydrogen-high"]);
+        let hydrogen = cfg.models.iter().find(|m| m.id == "gemini-4-hydrogen").expect("hydrogen");
+        assert_eq!(hydrogen.name, "Fresh Hydrogen");
+        assert_eq!(hydrogen.context_window, Some(524_288));
+        let neon = cfg.models.iter().find(|m| m.id == "gemini-4-neon").expect("neon");
+        assert_eq!(neon.name, "Gemini 4 Neon");
+        assert_eq!(neon.context_window, Some(1_048_576));
+        let legacy_high = cfg.models.iter().find(|m| m.id == "gemini-4-hydrogen-high").expect("legacy high retained");
+        assert_eq!(legacy_high.name, "Hydrogen (High)");
+        assert_eq!(legacy_high.context_window, Some(1_048_576));
+
+        let all_disabled = parse_session_config_detailed(&json!({
+            "sessionId": "sess-all-disabled",
+            "models": {
+                "currentModelId": "gemini-4-neon",
+                "availableModels": [
+                    { "modelId": "gemini-4-neon", "disabled": true },
+                    { "modelId": "gemini-4-carbon-disabled" }
+                ]
+            }
+        }))
+        .expect("parse all-disabled");
+        assert!(all_disabled.config.models.is_empty());
+        assert_eq!(all_disabled.config.active_model, None);
+        assert!(all_disabled.disabled_models.contains("gemini-4-neon"));
+        assert!(all_disabled.disabled_models.contains("gemini-4-carbon-disabled"));
+
+        let omitted = parse_session_config_detailed(&json!({ "sessionId": "sess-empty" })).expect("parse empty");
+        assert!(omitted.config.models.is_empty());
+        assert!(omitted.disabled_models.is_empty());
+    }
+
+    #[test]
+    fn resolve_model_and_effort_defers_mixed_roster_until_active_and_respects_exact_pins() {
+        let model = |id: &str| AgyModelInfo {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            efforts: Vec::new(),
+            context_window: None,
+            is_default: false,
+        };
+        let models = vec![
+            model("gpt-oss-120b-medium"),
+            model("gemini-4-neon"),
+            model("gemini-4-neon-low"),
+            model("gemini-4-neon-medium"),
+            model("gemini-4-neon-high"),
+            model("gemini-4-neon-xhigh"),
+            model("other"),
+            model("other-low"),
+            model("other-high"),
+            model("claude-opus-5-5"),
+        ];
+
+        // Switching from a no-thought model on a mixed roster must target the bare model first
+        // rather than jumping to a suffixed variant based on stale options of another model.
+        let cfg_other_active = AgySessionConfig {
+            session_id: "sess-mixed".to_owned(),
+            models: models.clone(),
+            active_model: Some("gpt-oss-120b-medium".to_owned()),
+            thought_level_option_id: None,
+            thought_levels: Vec::new(),
+            default_thought_level: None,
+            plan_name: None,
+        };
+        assert_eq!(
+            resolve_model_and_effort(&cfg_other_active, "gemini-4-neon", Some("high")),
+            ("gemini-4-neon".to_owned(), Some("high".to_owned()))
+        );
+        // Exact advertised suffixed pin stays pinned even with a conflicting requested effort.
+        assert_eq!(
+            resolve_model_and_effort(&cfg_other_active, "gemini-4-neon-high", Some("low")),
+            ("gemini-4-neon-high".to_owned(), None)
+        );
+        // Suffixed pin on a bare-only family keeps the pin's own tier rather than a conflicting effort.
+        assert_eq!(
+            resolve_model_and_effort(&cfg_other_active, "claude-opus-5-5-xhigh", Some("low")),
+            ("claude-opus-5-5".to_owned(), Some("xhigh".to_owned()))
+        );
+
+        // Once the bare model itself is active and confirmed to expose no thought_level,
+        // mixed roster resolution may fall back to the matching suffixed variant.
+        let cfg_bare_active_no_thought = AgySessionConfig {
+            active_model: Some("gemini-4-neon".to_owned()),
+            ..cfg_other_active.clone()
+        };
+        assert_eq!(
+            resolve_model_and_effort(&cfg_bare_active_no_thought, "gemini-4-neon", Some("high")),
+            ("gemini-4-neon-high".to_owned(), None)
+        );
+
+        // When the active bare model's fresh thought_levels omit an effort that exists as a suffixed
+        // model in the catalog, select that suffixed model; unoffered tiers stay on bare for rejection.
+        let cfg_other_partial = AgySessionConfig {
+            active_model: Some("other".to_owned()),
+            thought_level_option_id: Some("thought_level".to_owned()),
+            thought_levels: vec!["low".to_owned(), "medium".to_owned()],
+            default_thought_level: Some("medium".to_owned()),
+            ..cfg_other_active
+        };
+        assert_eq!(resolve_model_and_effort(&cfg_other_partial, "other", Some("low")), ("other".to_owned(), Some("low".to_owned())));
+        assert_eq!(resolve_model_and_effort(&cfg_other_partial, "other", Some("high")), ("other-high".to_owned(), None));
+        assert_eq!(resolve_model_and_effort(&cfg_other_partial, "other", Some("xhigh")), ("other".to_owned(), Some("xhigh".to_owned())));
+    }
+
+    #[test]
     fn self_contained_tool_events_deliver_both_identity_and_result() {
         for kind in ["tool_call", "tool_call_update"] {
             let mut events = Vec::new();
@@ -2458,7 +2908,7 @@ mod tests {
         let (reply_tx, _reply_rx) = mpsc::unbounded_channel();
 
         let (tx, mut rx) = oneshot::channel();
-        lock(&pending).requests.insert(42, (tx, false));
+        lock(&pending).requests.insert(42, (tx, false, None));
 
         let padding = "x".repeat(480);
         let raw_msg = format!("prefix {padding} Authorization: Bearer ya29.long-secret-token HTTP 429 RESOURCE_EXHAUSTED");
@@ -2642,7 +3092,7 @@ mod tests {
         let pending: Arc<Mutex<PendingState>> = Arc::new(Mutex::new(PendingState::default()));
         let close_unsupported = Arc::new(AtomicBool::new(false));
         let next_id = Arc::new(AtomicU64::new(1));
-        let (inc_tx, _inc_rx) = mpsc::unbounded_channel::<AcpIncoming>();
+        let (inc_tx, mut inc_rx) = mpsc::unbounded_channel::<AcpIncoming>();
         let (_exit_tx, exit_rx) = watch::channel::<Option<Option<i32>>>(None);
 
         let client = Arc::new(AcpClient {
@@ -2683,6 +3133,20 @@ mod tests {
         assert!(lock(&pending).requests.contains_key(&prompt_id));
         drop(prompt_handle);
         assert!(!lock(&pending).requests.contains_key(&prompt_id), "dropping PromptHandle must remove pending entry");
+
+        let first = client.prompt("s1", &[]).unwrap();
+        let second = client.prompt("s1", &[]).unwrap();
+        stdin_rx.recv().await.unwrap();
+        stdin_rx.recv().await.unwrap();
+        let update = |used| json!({"method": "session/update", "params": {"sessionId": "s1", "update": {"sessionUpdate": "usage_update", "used": used}}});
+        for msg in [update(12), json!({"id": first.rpc_id(), "result": {}}), update(16)] {
+            dispatch_stdout_message(msg, &pending, &close_unsupported, &next_id, &inc_tx, &stdin_tx);
+        }
+        first.await.unwrap();
+        assert!(matches!(inc_rx.try_recv(), Ok(AcpIncoming::Update { update: AcpNotification::UsageUpdate { used: 12, .. }, .. })));
+        assert!(matches!(inc_rx.try_recv(), Ok(AcpIncoming::Update { update: AcpNotification::PromptSettled, .. })));
+        assert!(matches!(inc_rx.try_recv(), Ok(AcpIncoming::Update { update: AcpNotification::UsageUpdate { used: 16, .. }, .. })));
+        drop(second);
 
         // 4. Timing out fork_session atomically moves the rpc id to abandoned_forks, auto-closes late
         //    responses, and propagates -32601 on the auto-close reply to `is_close_unsupported`.
@@ -2750,7 +3214,7 @@ mod tests {
         // 6. Dispatcher-first race (Case 2): rx closes between pending removal and tx.send(outcome).
         {
             let (tx, rx) = oneshot::channel();
-            lock(&pending).requests.insert(999, (tx, true));
+            lock(&pending).requests.insert(999, (tx, true, None));
             drop(rx);
             dispatch_stdout_message(
                 json!({ "jsonrpc": "2.0", "id": 999, "result": { "sessionId": "fork-dropped-before-send" } }),
@@ -2764,6 +3228,121 @@ mod tests {
             let parsed_close: Value = serde_json::from_str(raw_close.trim()).expect("valid close json");
             assert_eq!(parsed_close["method"], "session/close");
             assert_eq!(parsed_close["params"], json!({ "sessionId": "fork-dropped-before-send" }));
+        }
+    }
+
+    #[test]
+    fn trailing_notice_hold_surfaces_final_quota_warning_even_with_usage_while_keeping_ordinary_notices() {
+        for (chunks, expected_detail) in [
+            (vec!["\n⚠ Individual quota reached. Resets in 4h.\n"], "Individual quota reached. Resets in 4h."),
+            (vec!["⚠ ", "RESOURCE_EXHAUSTED (code 429): quota exceeded"], "RESOURCE_EXHAUSTED (code 429): quota exceeded"),
+            (vec!["⚠ HTTP 429 Too Many Requests: quota exhausted"], "HTTP 429 Too Many Requests: quota exhausted"),
+            (vec!["⚠ HTTP error (code 429) from upstream"], "HTTP error (code 429) from upstream"),
+        ] {
+            let mut hold = TrailingNoticeHold::new();
+            for chunk in chunks {
+                assert_eq!(hold.push_chunk(chunk), NoticeChunkAction::Hold);
+            }
+            assert_eq!(
+                hold.finish(true, false),
+                TrailingNoticeEnd::ErrorNotice(expected_detail.to_owned()),
+                "clear final quota warning must not leak as text when usage is present"
+            );
+            assert!(
+                matches!(classify_acp_error(expected_detail, None), AcpSessionError::Provider(err) if err.kind == ErrorKind::RateLimited),
+                "expected RateLimited for {expected_detail}"
+            );
+        }
+
+        for ordinary in [
+            "\n⚠ Check your config before deploying.\n",
+            "⚠ Avoid too many requests to the API.",
+            "⚠ Check the maximum context length before submitting.",
+            "⚠ Retry with backoff on HTTP 429.",
+            "⚠ Split the input if it exceeds the context window.",
+            "⚠ HTTP 429 responses should be retried with backoff.",
+            "⚠ HTTP 429 (Too Many Requests) responses should be retried with backoff.",
+            "⚠ This model's maximum context length is 8192 tokens, so split longer documents.",
+            "⚠ Handle RESOURCE_EXHAUSTED by switching accounts.",
+        ] {
+            for kind in [NoticeChunkKind::Text, NoticeChunkKind::Thought] {
+                for is_refusal in [false, true] {
+                    let mut hold = TrailingNoticeHold::new();
+                    let outcome = hold.push_kind(kind, ordinary);
+                    assert_eq!(outcome, NoticePushOutcome { flushed: None, action: NoticeChunkAction::Hold });
+                    assert_eq!(
+                        hold.finish_with_kind(true, is_refusal),
+                        (kind, TrailingNoticeEnd::Text(ordinary.to_owned())),
+                        "ordinary billed warning {ordinary:?} on {kind:?} (is_refusal={is_refusal}) must stay text"
+                    );
+                }
+            }
+        }
+
+        for (overflow_line, expected_detail) in [
+            (
+                "⚠ INVALID_ARGUMENT (code 400): The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).",
+                "INVALID_ARGUMENT (code 400): The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).",
+            ),
+            (
+                "⚠ context_length_exceeded: This model's maximum context length is 200000 tokens.",
+                "context_length_exceeded: This model's maximum context length is 200000 tokens.",
+            ),
+            ("⚠ prompt is too long: 250000 tokens > 200000 maximum", "prompt is too long: 250000 tokens > 200000 maximum"),
+            ("⚠ Your input exceeds the context window of this model.", "Your input exceeds the context window of this model."),
+        ] {
+            let mut overflow_hold = TrailingNoticeHold::new();
+            assert_eq!(overflow_hold.push_chunk(overflow_line), NoticeChunkAction::Hold);
+            assert_eq!(overflow_hold.finish(true, false), TrailingNoticeEnd::ErrorNotice(expected_detail.to_owned()));
+            assert!(
+                matches!(classify_acp_error(expected_detail, None), AcpSessionError::Provider(err) if err.kind == ErrorKind::ContextOverflow),
+                "expected ContextOverflow for {expected_detail}"
+            );
+        }
+
+        let mut ordinary_refusal = TrailingNoticeHold::new();
+        assert_eq!(ordinary_refusal.push_chunk("⚠ I cannot assist with that request."), NoticeChunkAction::Hold);
+        assert_eq!(ordinary_refusal.finish(true, true), TrailingNoticeEnd::Text("⚠ I cannot assist with that request.".to_owned()));
+
+        let mut classified_refusal = TrailingNoticeHold::new();
+        assert_eq!(classified_refusal.push_chunk("⚠ Authentication required"), NoticeChunkAction::Hold);
+        assert_eq!(classified_refusal.finish(true, true), TrailingNoticeEnd::ErrorNotice("Authentication required".to_owned()));
+
+        let mut prose = TrailingNoticeHold::new();
+        let sentence = "The message Individual quota reached means retry later.";
+        assert_eq!(prose.push_chunk(sentence), NoticeChunkAction::Emit(sentence.to_owned()));
+        assert_eq!(prose.finish(true, false), TrailingNoticeEnd::Empty);
+    }
+
+    #[test]
+    fn classify_acp_error_maps_explicit_context_overflow_without_matching_rate_limits() {
+        for msg in [
+            "INVALID_ARGUMENT (code 400): The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).",
+            "prompt is too long: 250000 tokens > 200000 maximum",
+            "context_length_exceeded: This model's maximum context length is 200000 tokens.",
+            "Exceeded model token limit: 1048576",
+            "model_context_window_exceeded",
+            "context_window_exceeded",
+        ] {
+            match classify_acp_error(msg, None) {
+                AcpSessionError::Provider(err) => {
+                    assert_eq!(err.kind, ErrorKind::ContextOverflow, "msg={msg}");
+                    assert_eq!(err.should_retry, Some(false), "msg={msg}");
+                }
+                other => panic!("expected ContextOverflow for {msg}, got {other:?}"),
+            }
+        }
+
+        match classify_acp_error("RESOURCE_EXHAUSTED (code 429): tokens per minute limit exceeded", None) {
+            AcpSessionError::Provider(err) => assert_eq!(err.kind, ErrorKind::RateLimited),
+            other => panic!("expected RateLimited, got {other:?}"),
+        }
+
+        for msg in ["tokens per minute limit", "Invalid argument: missing required field"] {
+            match classify_acp_error(msg, None) {
+                AcpSessionError::Provider(err) => assert_eq!(err.kind, ErrorKind::Unknown, "msg={msg}"),
+                other => panic!("expected Unknown for {msg}, got {other:?}"),
+            }
         }
     }
 }

@@ -935,7 +935,7 @@ async fn handle_image_event(
                 AcpNotification::UsageUpdate { .. } => {
                     state.saw_usage_update = true;
                 }
-                AcpNotification::ResourceChunk(_) | AcpNotification::Other => {}
+                AcpNotification::ResourceChunk(_) | AcpNotification::PromptSettled | AcpNotification::Other => {}
             }
             false
         }
@@ -1412,7 +1412,7 @@ fn handle_search_update(state: &mut SearchStreamState, update: AcpNotification) 
                 state.cost_ticks = Some(cost.0);
             }
         }
-        AcpNotification::Other => {}
+        AcpNotification::PromptSettled | AcpNotification::Other => {}
     }
     false
 }
@@ -1829,11 +1829,11 @@ fn mime_extension(mime: &str) -> &'static str {
     }
 }
 
-fn is_failed_tool_status(status: &str) -> bool {
+pub(super) fn is_failed_tool_status(status: &str) -> bool {
     matches!(status.trim().to_ascii_lowercase().as_str(), "failed" | "error" | "denied" | "refused" | "cancelled" | "canceled")
 }
 
-fn is_succeeded_tool_status(status: &str) -> bool {
+pub(super) fn is_succeeded_tool_status(status: &str) -> bool {
     matches!(status.trim().to_ascii_lowercase().as_str(), "completed" | "complete" | "succeeded" | "success" | "ok" | "done")
 }
 

@@ -1,6 +1,7 @@
 //! Zero-`nc` stdio MCP bridge helper and loopback HTTP MCP server with
 //! concurrent parallel tool-call parking for the native Antigravity CLI provider.
 
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::io::BufRead;
 use std::io::Read;
@@ -170,13 +171,19 @@ pub struct ParkedToolCall {
     pub call_id: String,
     pub name: String,
     pub arguments: Value,
+    pub conversation_id: Option<String>,
     pub reply: oneshot::Sender<McpToolReply>,
     pub arrived_at: Instant,
 }
 
 impl ParkedToolCall {
     pub fn new(call_id: String, name: String, arguments: Value, reply: oneshot::Sender<McpToolReply>) -> Self {
-        Self { call_id, name, arguments, reply, arrived_at: Instant::now() }
+        Self { call_id, name, arguments, conversation_id: None, reply, arrived_at: Instant::now() }
+    }
+
+    pub fn with_conversation_id(mut self, conversation_id: Option<String>) -> Self {
+        self.conversation_id = conversation_id;
+        self
     }
 }
 
@@ -186,6 +193,7 @@ impl std::fmt::Debug for ParkedToolCall {
             .field("call_id", &self.call_id)
             .field("name", &self.name)
             .field("arguments", &self.arguments)
+            .field("conversation_id", &self.conversation_id)
             .field("arrived_at", &self.arrived_at)
             .finish_non_exhaustive()
     }
@@ -208,10 +216,48 @@ impl Drop for McpBridgeServer {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum RpcRequestId {
+    Str(String),
+    Int(i64),
+    Uint(u64),
+    Raw(String),
+}
+
+impl RpcRequestId {
+    fn from_value(id: &Value) -> Option<Self> {
+        match id {
+            Value::String(s) => Some(Self::Str(s.clone())),
+            Value::Number(n) => {
+                if let Some(u) = n.as_u64() {
+                    Some(Self::Uint(u))
+                } else if let Some(i) = n.as_i64() {
+                    Some(Self::Int(i))
+                } else {
+                    Some(Self::Raw(n.to_string()))
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+struct InFlightIdGuard<'a> {
+    set: &'a Mutex<HashSet<RpcRequestId>>,
+    key: RpcRequestId,
+}
+
+impl Drop for InFlightIdGuard<'_> {
+    fn drop(&mut self) {
+        self.set.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.key);
+    }
+}
+
 struct ServerState {
     token: String,
     tools: Arc<RwLock<Vec<ToolDefinition>>>,
     calls_tx: mpsc::UnboundedSender<ParkedToolCall>,
+    in_flight_ids: Mutex<HashSet<RpcRequestId>>,
     stop: CancellationToken,
 }
 
@@ -281,6 +327,22 @@ fn build_mcp_tools(definitions: &[ToolDefinition]) -> Vec<Value> {
     listed
 }
 
+pub(super) fn advertised_tool_schema(definitions: &[ToolDefinition], name: &str) -> Option<Value> {
+    definitions.iter().find(|tool| tool.name == name).and_then(|tool| wire_input_schema(&tool.input_schema, Rule::Gemini).ok())
+}
+
+fn is_advertised_tool(definitions: &[ToolDefinition], name: &str) -> bool {
+    advertised_tool_schema(definitions, name).is_some()
+}
+
+fn rpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": code, "message": message.into() },
+    })
+}
+
 impl McpBridgeServer {
     /// Starts the loopback MCP server on an ephemeral `127.0.0.1:0` port with an empty tool list.
     pub async fn start() -> std::io::Result<Self> {
@@ -296,7 +358,8 @@ impl McpBridgeServer {
         let (calls_tx, calls_rx) = mpsc::unbounded_channel();
         let stop = CancellationToken::new();
 
-        let state = Arc::new(ServerState { token: token.clone(), tools: tools.clone(), calls_tx, stop: stop.clone() });
+        let state =
+            Arc::new(ServerState { token: token.clone(), tools: tools.clone(), calls_tx, in_flight_ids: Mutex::new(HashSet::new()), stop: stop.clone() });
 
         let accept_stop = stop.clone();
         let accept_task = tokio::spawn(async move {
@@ -451,13 +514,39 @@ impl ServerState {
                 json!({ "tools": tools })
             }
             "tools/call" => {
-                let raw_name = params.get("name").and_then(Value::as_str).unwrap_or_default();
                 let prefix = format!("mcp_{SERVER_NAME}_");
-                let name = raw_name.strip_prefix(&prefix).unwrap_or(raw_name).to_owned();
-                let arguments = params.get("arguments").cloned().filter(|v| !v.is_null()).unwrap_or_else(|| json!({}));
+                let name = params.get("name").and_then(Value::as_str).map(|raw| raw.strip_prefix(&prefix).unwrap_or(raw)).filter(|n| !n.is_empty());
+                let Some(name) = name else {
+                    return Some(rpc_error(id, -32602, "Unknown tool"));
+                };
+                let allowed = {
+                    let guard = self.tools.read().unwrap_or_else(PoisonError::into_inner);
+                    is_advertised_tool(&guard, name)
+                };
+                if !allowed {
+                    let shown: String = name.chars().take(128).collect();
+                    return Some(rpc_error(id, -32602, format!("Unknown tool: {shown}")));
+                }
+                let arguments = match params.get("arguments") {
+                    None | Some(Value::Null) => json!({}),
+                    Some(obj @ Value::Object(_)) => obj.clone(),
+                    Some(_) => return Some(rpc_error(id, -32602, "Invalid arguments: expected object")),
+                };
+                let conversation_id = match params.get("_meta").and_then(Value::as_object).and_then(|meta| meta.get("antigravity.google/conversation_id")) {
+                    None => None,
+                    Some(Value::String(cid)) => Some(cid.clone()),
+                    Some(_) => return Some(rpc_error(id, -32602, "Invalid conversation id")),
+                };
+                let Some(req_id_key) = RpcRequestId::from_value(&id) else {
+                    return Some(rpc_error(id, -32600, "Invalid request id"));
+                };
+                if !self.in_flight_ids.lock().unwrap_or_else(PoisonError::into_inner).insert(req_id_key.clone()) {
+                    return Some(rpc_error(id, -32600, "Duplicate request id"));
+                }
+                let _in_flight_guard = InFlightIdGuard { set: &self.in_flight_ids, key: req_id_key };
                 let call_id = format!("mcp-call-{}", NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed) + 1);
                 let (reply_tx, reply_rx) = oneshot::channel::<McpToolReply>();
-                let parked = ParkedToolCall::new(call_id, name, arguments, reply_tx);
+                let parked = ParkedToolCall::new(call_id, name.to_owned(), arguments, reply_tx).with_conversation_id(conversation_id);
 
                 if self.calls_tx.send(parked).is_err() {
                     json!({
@@ -483,11 +572,7 @@ impl ServerState {
                 }
             }
             other => {
-                return Some(json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "error": { "code": -32601, "message": format!("Method not found: {other}") },
-                }));
+                return Some(rpc_error(id, -32601, format!("Method not found: {other}")));
             }
         };
 
@@ -592,7 +677,7 @@ mod tests {
 
     #[tokio::test]
     async fn parallel_tool_calls_park_concurrently_and_complete_out_of_order() {
-        let server = McpBridgeServer::start().await.expect("start server");
+        let server = McpBridgeServer::start_with_tools((1..=3).map(|idx| sample_tool(&format!("tool_{idx}"))).collect()).await.expect("start server");
         let mut calls_rx = server.take_calls_rx().expect("calls_rx");
         assert!(server.take_calls_rx().is_none(), "calls_rx is taken once");
 
@@ -679,7 +764,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropped_reply_sender_returns_cancelled_tool_error() {
-        let server = McpBridgeServer::start().await.expect("start server");
+        let server = McpBridgeServer::start_with_tools(vec![sample_tool("read")]).await.expect("start server");
         let mut calls_rx = server.take_calls_rx().expect("calls_rx");
         let client = test_http_client();
         let port = server.port();
@@ -717,7 +802,7 @@ mod tests {
 
     #[tokio::test]
     async fn parked_tool_call_records_arrival_time_when_received() {
-        let server = McpBridgeServer::start().await.expect("start server");
+        let server = McpBridgeServer::start_with_tools(vec![sample_tool("read")]).await.expect("start server");
         let mut calls_rx = server.take_calls_rx().expect("calls_rx");
         let client = test_http_client();
         let port = server.port();
@@ -774,5 +859,276 @@ mod tests {
         let input = std::io::Cursor::new(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{}}\n".to_vec());
         let err = run_with(input, Arc::new(Mutex::new(FailingWriter)), port, "tok").expect_err("bridge must return stdout write error");
         assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+
+    #[tokio::test]
+    async fn tools_call_rejects_unlisted_tools_invalid_arguments_and_invalid_conversation_id() {
+        let ping_tool = ToolDefinition {
+            name: "ping_tool".to_owned(),
+            description: "No-arg tool".to_owned(),
+            input_schema: json!({ "type": "object", "properties": {} }),
+            defer_loading: false,
+            freeform: None,
+        };
+        let excluded_tool = ToolDefinition {
+            name: "broken_schema".to_owned(),
+            description: "Excluded from Gemini tools/list".to_owned(),
+            input_schema: json!({ "type": "not-a-json-schema-type" }),
+            defer_loading: false,
+            freeform: None,
+        };
+        let server = McpBridgeServer::start_with_tools(vec![sample_tool("read"), ping_tool, excluded_tool]).await.expect("start server");
+        let mut calls_rx = server.take_calls_rx().expect("calls_rx");
+        let empty_server = McpBridgeServer::start_with_tools(Vec::new()).await.expect("start empty server");
+        let mut empty_rx = empty_server.take_calls_rx().expect("empty calls_rx");
+
+        let client = test_http_client();
+        let list_resp = rpc_post(&client, server.port(), server.token(), json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
+        let list_json: Value = serde_json::from_str(&list_resp.text().await.unwrap()).unwrap();
+        let listed_names: Vec<&str> =
+            list_json["result"]["tools"].as_array().expect("tools array").iter().filter_map(|t| t.get("name").and_then(Value::as_str)).collect();
+        assert_eq!(listed_names, vec!["read", "ping_tool"]);
+
+        async fn assert_rejected(
+            client: &reqwest::Client,
+            port: u16,
+            token: &str,
+            rx: &mut mpsc::UnboundedReceiver<ParkedToolCall>,
+            payload: Value,
+            label: &str,
+        ) {
+            mixdog_rt::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::select! {
+                    resp = rpc_post(client, port, token, payload) => {
+                        assert_eq!(resp.status(), 200, "{label}: expected HTTP 200");
+                        let body: Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
+                        assert_eq!(body["error"]["code"], -32602, "{label}: expected JSON-RPC -32602, got {body}");
+                    }
+                    parked = rx.recv() => {
+                        if let Some(call) = parked {
+                            let _ = call.reply.send(McpToolReply::error("unexpectedly parked"));
+                        }
+                        panic!("{label}: rejected tools/call must not park");
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{label}: timed out waiting for rejection"));
+            assert!(rx.try_recv().is_err(), "{label}: rejected call must not enqueue");
+        }
+
+        assert_rejected(
+            &client,
+            server.port(),
+            server.token(),
+            &mut calls_rx,
+            json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": { "name": "evil", "arguments": {} } }),
+            "unlisted tool",
+        )
+        .await;
+        assert_rejected(
+            &client,
+            server.port(),
+            server.token(),
+            &mut calls_rx,
+            json!({ "jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": { "name": "", "arguments": {} } }),
+            "empty tool name",
+        )
+        .await;
+        assert_rejected(
+            &client,
+            server.port(),
+            server.token(),
+            &mut calls_rx,
+            json!({ "jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": { "name": "broken_schema", "arguments": {} } }),
+            "schema-excluded tool",
+        )
+        .await;
+        assert_rejected(
+            &client,
+            empty_server.port(),
+            empty_server.token(),
+            &mut empty_rx,
+            json!({ "jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": { "name": "read", "arguments": { "q": "a" } } }),
+            "empty tool allowlist",
+        )
+        .await;
+        assert_rejected(
+            &client,
+            server.port(),
+            server.token(),
+            &mut calls_rx,
+            json!({ "jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": { "name": "read", "arguments": ["not-an-object"] } }),
+            "array arguments",
+        )
+        .await;
+        assert_rejected(
+            &client,
+            server.port(),
+            server.token(),
+            &mut calls_rx,
+            json!({ "jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": { "name": "read", "arguments": "not-an-object" } }),
+            "string arguments",
+        )
+        .await;
+        assert_rejected(
+            &client,
+            server.port(),
+            server.token(),
+            &mut calls_rx,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 16,
+                "method": "tools/call",
+                "params": {
+                    "name": "read",
+                    "arguments": { "q": "ok" },
+                    "_meta": { "antigravity.google/conversation_id": 123 }
+                }
+            }),
+            "non-string conversation_id",
+        )
+        .await;
+
+        // Valid call without _meta (omitted conversation_id) must still park and complete.
+        let c1 = client.clone();
+        let port = server.port();
+        let tok = server.token().to_owned();
+        let plain_req = tokio::spawn(async move {
+            let resp = rpc_post(
+                &c1,
+                port,
+                &tok,
+                json!({ "jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": { "name": "read", "arguments": { "q": "ok" } } }),
+            )
+            .await;
+            assert_eq!(resp.status(), 200);
+            serde_json::from_str::<Value>(&resp.text().await.unwrap()).unwrap()
+        });
+        let parked_plain = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), calls_rx.recv()).await.expect("plain call parked").expect("plain call");
+        assert_eq!(parked_plain.name, "read");
+        assert_eq!(parked_plain.arguments, json!({ "q": "ok" }));
+        let _ = parked_plain.reply.send(McpToolReply::text("ok-plain"));
+        let plain_body = plain_req.await.expect("plain task");
+        assert_eq!(plain_body["result"]["isError"], false);
+        assert_eq!(plain_body["result"]["content"][0]["text"], "ok-plain");
+
+        // Prefixed tool name with null arguments and valid string conversation_id must still park and normalize args to {}.
+        let c2 = client.clone();
+        let tok2 = server.token().to_owned();
+        let prefixed_req = tokio::spawn(async move {
+            let resp = rpc_post(
+                &c2,
+                port,
+                &tok2,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 21,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "mcp_mixdog_ping_tool",
+                        "arguments": null,
+                        "_meta": { "antigravity.google/conversation_id": "conv-1" }
+                    }
+                }),
+            )
+            .await;
+            assert_eq!(resp.status(), 200);
+            serde_json::from_str::<Value>(&resp.text().await.unwrap()).unwrap()
+        });
+        let parked_prefixed =
+            mixdog_rt::time::timeout(std::time::Duration::from_secs(5), calls_rx.recv()).await.expect("prefixed call parked").expect("prefixed call");
+        assert_eq!(parked_prefixed.name, "ping_tool");
+        assert_eq!(parked_prefixed.arguments, json!({}));
+        let _ = parked_prefixed.reply.send(McpToolReply::text("ok-prefixed"));
+        let prefixed_body = prefixed_req.await.expect("prefixed task");
+        assert_eq!(prefixed_body["result"]["isError"], false);
+        assert_eq!(prefixed_body["result"]["content"][0]["text"], "ok-prefixed");
+
+        empty_server.shutdown();
+        server.shutdown();
+    }
+
+    #[tokio::test]
+    async fn tools_call_rejects_duplicate_in_flight_request_id_and_allows_reuse_after_completion() {
+        let server = McpBridgeServer::start_with_tools(vec![sample_tool("read")]).await.expect("start server");
+        let mut calls_rx = server.take_calls_rx().expect("calls_rx");
+        let client = test_http_client();
+        let port = server.port();
+        let token = server.token().to_owned();
+
+        let first_req = {
+            let client = client.clone();
+            let token = token.clone();
+            tokio::spawn(async move {
+                let resp = rpc_post(
+                    &client,
+                    port,
+                    &token,
+                    json!({ "jsonrpc": "2.0", "id": 42, "method": "tools/call", "params": { "name": "read", "arguments": { "q": "first" } } }),
+                )
+                .await;
+                assert_eq!(resp.status(), 200);
+                serde_json::from_str::<Value>(&resp.text().await.unwrap()).unwrap()
+            })
+        };
+
+        let first_call = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), calls_rx.recv()).await.expect("first call parked").expect("first call");
+        assert_eq!(first_call.arguments, json!({ "q": "first" }));
+
+        mixdog_rt::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::select! {
+                resp = rpc_post(
+                    &client,
+                    port,
+                    &token,
+                    json!({ "jsonrpc": "2.0", "id": 42, "method": "tools/call", "params": { "name": "read", "arguments": { "q": "dup" } } }),
+                ) => {
+                    assert_eq!(resp.status(), 200);
+                    let body: Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
+                    assert_eq!(body["id"], 42);
+                    assert_eq!(body["error"]["code"], -32600, "duplicate in-flight id must return -32600, got {body}");
+                }
+                parked = calls_rx.recv() => {
+                    if let Some(call) = parked {
+                        let _ = call.reply.send(McpToolReply::error("unexpected duplicate"));
+                    }
+                    panic!("duplicate in-flight request id must not park a second call");
+                }
+            }
+        })
+        .await
+        .expect("duplicate rejection timed out");
+        assert!(calls_rx.try_recv().is_err(), "duplicate in-flight id must not enqueue");
+
+        let _ = first_call.reply.send(McpToolReply::text("first-ok"));
+        let first_body = first_req.await.expect("first request");
+        assert_eq!(first_body["result"]["isError"], false);
+        assert_eq!(first_body["result"]["content"][0]["text"], "first-ok");
+
+        // Reusing request id 42 after completion must succeed.
+        let reused_req = {
+            let client = client.clone();
+            let token = token.clone();
+            tokio::spawn(async move {
+                let resp = rpc_post(
+                    &client,
+                    port,
+                    &token,
+                    json!({ "jsonrpc": "2.0", "id": 42, "method": "tools/call", "params": { "name": "read", "arguments": { "q": "reused" } } }),
+                )
+                .await;
+                assert_eq!(resp.status(), 200);
+                serde_json::from_str::<Value>(&resp.text().await.unwrap()).unwrap()
+            })
+        };
+        let reused_call =
+            mixdog_rt::time::timeout(std::time::Duration::from_secs(5), calls_rx.recv()).await.expect("reused id call parked").expect("reused call");
+        let _ = reused_call.reply.send(McpToolReply::text("reused-ok"));
+        let reused_body = reused_req.await.expect("reused request");
+        assert_eq!(reused_body["result"]["isError"], false);
+        assert_eq!(reused_body["result"]["content"][0]["text"], "reused-ok");
+
+        server.shutdown();
     }
 }
