@@ -1,18 +1,25 @@
 import type { ReactNode } from 'react';
+import type { FlowWindow } from './transcript-flow-virtualizer';
 import type { TranscriptRowModel } from './transcript-rows';
 
 type RenderRow = (row: TranscriptRowModel, index: number, rows: readonly TranscriptRowModel[]) => ReactNode;
+type RetainedWindow = Pick<FlowWindow, 'start' | 'end' | 'pinnedOutside'>;
 
 export const paintsNothing = (node: ReactNode) => node === null || node === undefined || node === false;
 
-/** Each row's node and its nearest painted neighbours, computed lazily once
- *  per (`rows`, `renderRow`) identity. */
+/** Each row's node and its nearest painted neighbours, computed lazily per
+ *  (`rows`, `renderRow`) identity; `retain` bounds cached nodes to the
+ *  committed window while keeping blank-neighbour facts. */
 export interface TranscriptRowNodes {
   nodeAt(index: number): ReactNode;
+  /** Whether the row at `index` paints anything. */
+  paints(index: number): boolean;
   /** The nearest row above `index` that paints, or -1. */
   paintedAbove(index: number): number;
   /** The nearest row below `index` that paints, or `rows.length`. */
   paintedBelow(index: number): number;
+  /** Keep cached nodes only for the committed `[start, end]` slice and `pinnedOutside`. */
+  retain(window: RetainedWindow): void;
 }
 
 export function createTranscriptRowNodes(
@@ -20,18 +27,29 @@ export function createTranscriptRowNodes(
   renderRow: RenderRow
 ): TranscriptRowNodes {
   const nodes = new Map<number, ReactNode>();
+  const painted = new Map<number, boolean>();
   const above = new Map<number, number>();
   const below = new Map<number, number>();
   const nodeAt = (index: number): ReactNode => {
-    if (!nodes.has(index)) nodes.set(index, renderRow(rows[index] as TranscriptRowModel, index, rows));
+    if (!nodes.has(index)) {
+      const node = renderRow(rows[index] as TranscriptRowModel, index, rows);
+      nodes.set(index, node);
+      painted.set(index, !paintsNothing(node));
+    }
     return nodes.get(index);
+  };
+  const paints = (index: number): boolean => {
+    if (index < 0 || index >= rows.length) return false;
+    const known = painted.get(index);
+    if (known !== undefined) return known;
+    return !paintsNothing(nodeAt(index));
   };
   const paintedFrom = (cache: Map<number, number>, index: number, step: 1 | -1): number => {
     const known = cache.get(index);
     if (known !== undefined) return known;
     let at = index + step;
     const run: number[] = [];
-    while (at >= 0 && at < rows.length && paintsNothing(nodeAt(at))) {
+    while (at >= 0 && at < rows.length && !paints(at)) {
       const cached = cache.get(at);
       if (cached !== undefined) {
         at = cached;
@@ -46,5 +64,20 @@ export function createTranscriptRowNodes(
   };
   const paintedAbove = (index: number): number => paintedFrom(above, index, -1);
   const paintedBelow = (index: number): number => paintedFrom(below, index, 1);
-  return { nodeAt, paintedAbove, paintedBelow };
+  const retain = ({ start, end, pinnedOutside }: RetainedWindow): void => {
+    if (nodes.size === 0) return;
+    const clampedEnd = start >= 0 ? Math.min(end, rows.length - 1) : -1;
+    const hasRange = start >= 0 && clampedEnd >= start;
+    if (!hasRange && pinnedOutside.length === 0) {
+      nodes.clear();
+      return;
+    }
+    const pinned = pinnedOutside.length > 0 ? new Set(pinnedOutside) : null;
+    for (const index of nodes.keys()) {
+      if (hasRange && index >= start && index <= clampedEnd) continue;
+      if (pinned?.has(index) && index >= 0 && index < rows.length) continue;
+      nodes.delete(index);
+    }
+  };
+  return { nodeAt, paints, paintedAbove, paintedBelow, retain };
 }

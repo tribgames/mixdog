@@ -40,7 +40,7 @@ import {
 import { registerTranscriptWidthSync } from './transcript-list-resize-patch';
 import { useLiveArrivals } from './transcript-list-arrivals';
 import { renderFlowRow } from './transcript-list-flow-row';
-import { createTranscriptRowNodes, paintsNothing } from './transcript-list-row-nodes';
+import { createTranscriptRowNodes } from './transcript-list-row-nodes';
 import { useSelectionDrag, useSelectionPin } from './transcript-list-selection-pin';
 import { useStreamingFloors } from './transcript-list-streaming-floors';
 import { useTouchScrollDeviation } from './transcript-list-touch-deviation';
@@ -906,7 +906,7 @@ export function TranscriptList({
   // The rows that paint, for the reader's place as for the gaps between rows (`rowSteps`).
   const paintedRef = useRef<PaintedRows | null>(null);
   paintedRef.current = {
-    paints: (index) => !paintsNothing(rowNodes.nodeAt(index)),
+    paints: (index) => rowNodes.paints(index),
     below: (index) => rowNodes.paintedBelow(index),
   };
   const { pendingIndex, pendingPlace, landPendingPlace, settleOwedPlace } = useFlowReaderPlace({
@@ -1049,17 +1049,19 @@ export function TranscriptList({
   }, []);
 
   const commitWindowIfChanged = useCallback(
-    (anchorIndex = -1, useHysteresis = false) => {
+    (anchorIndex = -1, useHysteresis = false, fromScroll = false) => {
       const prev = requestedWindowRef.current;
       const next = computeNextWindow(anchorIndex, useHysteresis, prev);
-      const mountedChanged = !flowMountedWindowsEqual(prev, next);
+      // A queued window may cover the reader while the DOM still shows the top spacer.
+      const exposedTop = fromScroll && next.visibleStart >= 0 && next.visibleStart < windowRef.current.start;
       const visChanged =
         visibleRangeRef.current.start !== next.visibleStart || visibleRangeRef.current.end !== next.visibleEnd;
-      if (mountedChanged) {
+      if (exposedTop || !flowMountedWindowsEqual(prev, next)) {
         markFlowLayoutPending();
         requestedWindowRef.current = next;
         visibleRangeRef.current = { start: next.visibleStart, end: next.visibleEnd };
-        setWindowState(next);
+        if (exposedTop) flushSync(() => setWindowState(next));
+        else setWindowState(next);
       } else if (visChanged) {
         visibleRangeRef.current = { start: next.visibleStart, end: next.visibleEnd };
         syncOffscreenAttributes(windowRef.current, next.visibleStart, next.visibleEnd);
@@ -1407,6 +1409,11 @@ export function TranscriptList({
       scrollInsetMeasuredRef.current = false;
       viewportBindingRef.current?.drainMutations();
     }
+  });
+
+  // Commit-only eviction keeps interrupted renders and StrictMode mount replays intact.
+  useLayoutEffect(() => {
+    rowNodes.retain(renderWindow);
   });
 
   settleExpiredStreamingShrinksRef.current = () => {
@@ -1770,7 +1777,7 @@ export function TranscriptList({
       if (!followingRef.current && !h.pendingPlace) {
         h.captureLiveAnchor();
       }
-      h.commitWindowIfChanged(-1, true);
+      h.commitWindowIfChanged(-1, true, true);
     };
     root.addEventListener('scroll', onScroll, { passive: true });
 

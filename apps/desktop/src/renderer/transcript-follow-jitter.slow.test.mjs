@@ -1379,6 +1379,29 @@ test('a record opened in old history is centered in the part of the view the com
   );
 });
 
+test('a fast wheel up past the mounted rows shows older messages in the first paint, not a blank strip', async (t) => {
+  const p = await quietPane(t);
+  await p.act(() => {
+    window.rig.core.seed('A', 30, { tools: 1 });
+    window.rig.ws.open(window.rig.ws.session('A'));
+  });
+  const { top, gap } = await p.run(async () => {
+    const view = document.querySelector('.persistent-pane-surface:not([data-retained]) .transcript');
+    const firstTop = () =>
+      view.querySelector('.transcript-virtual-row:not([data-pinned-outside])').getBoundingClientRect().top -
+      view.getBoundingClientRect().top;
+    const deltaY = Math.floor(firstTop() - view.clientHeight / 2);
+    const paint = new Promise((resolve) => {
+      view.addEventListener('scroll', () => requestAnimationFrame(() => resolve(firstTop())), { once: true });
+    });
+    view.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true }));
+    view.scrollTop += deltaY;
+    return { top: view.scrollTop, gap: await paint };
+  });
+  assert.ok(top > 0, 'there are still older messages above the reader');
+  assert.ok(gap <= 1, `the first paint exposed ${gap}px of blank space above the messages`);
+});
+
 test('Space and Shift+Space on the focused transcript never page past what the dock covers', async (t) => {
   const p = await quietPane(t);
   await p.act(() => {
