@@ -396,7 +396,9 @@ test('the full gate (a call, a manual full run) selects every crate on the three
     mixdogdWindows: true,
     ownMachines: ['mixdog-pc', 'mixdog-pc2', 'mixdog-pc-linux', 'mixdog-pc-linux2', 'mixdog-m4-build', 'mixdog-m4-build2', 'mixdog-m4-gate'],
   });
-  assert.deepEqual(JSON.parse(releaseLinuxOwn.build_matrix_linux).include, [{ os: 'linux', runner: 'mixdog-pc-linux' }]);
+  assert.deepEqual(JSON.parse(releaseLinuxOwn.build_matrix_linux).include, [
+    { os: 'linux', runner: 'mixdog-pc-linux' },
+  ]);
   const releaseArchive = (gate, ownMachines) =>
     JSON.parse(select([], { all: true, release: true, gate, ownMachines }).build_matrix_linux).include[0].runner;
   assert.equal(releaseArchive('release', ['mixdog-pc-linux2']), 'ubuntu-22.04');
