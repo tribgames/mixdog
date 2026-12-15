@@ -26,6 +26,9 @@ use crate::durable;
 use crate::error::Blocked;
 use crate::error::Result;
 
+// Earlier empty markers still owe one check for displaced files left by older importers.
+const SETTLED: &[u8] = b"displacements-settled-v1\n";
+
 /// Gives every 1.4.5 blob of `data` its name in the core's store, unless the marker says that was done, calling
 /// `on_converting` once before importing legacy blob shards. The shards are taken on `workers` threads: every blob is its
 /// own name, installed no-clobber, so the shards share nothing until the store is synced and the marker published.
@@ -50,11 +53,17 @@ fn import_within(
 ) -> Result<()> {
     let marker = data.join(LEGACY_BLOBS_IMPORTED);
     let core = data.join(BLOB_DIR);
-    let complete = durable::exists(&marker)?;
-    let needs_replacement = recover_displacements(&core, !complete)?;
-    if complete {
+    if let Some(receipt) = durable::read_optional(&marker)? {
+        if receipt != SETTLED {
+            recover_displacements(&core, false)?;
+            if receipt.is_empty() {
+                // A failed upgrade only costs another recovery scan on the next start.
+                let _ = durable::publish_file(&marker, SETTLED);
+            }
+        }
         return Ok(());
     }
+    let needs_replacement = recover_displacements(&core, true)?;
     sweep_stages(&core)?;
     let legacy = data.join(LEGACY_BLOB_DIR);
     let names: Vec<String> = durable::list_dir(&legacy)?.into_iter().filter(|(_, is_dir)| *is_dir).map(|(shard, _)| shard).collect();
@@ -67,7 +76,7 @@ fn import_within(
     }
     sync_core_store(&core, fault)?;
     fault("legacy-blobs:marker")?;
-    durable::publish_file(&marker, b"")
+    durable::publish_file(&marker, SETTLED)
 }
 
 /// An install's staged link or copy beside its target is `<STAGE_PREFIX><STAGE_RANDOM alphanumerics>`, a name no other
@@ -302,4 +311,29 @@ fn link_or_copy(source: &Path, stage: &Path, link: &dyn Fn(&Path, &Path) -> io::
 
 fn require_finished(aside: &Path, target: &Path, digest: &str, observed: &str) -> Result<()> {
     if finish_displacement(aside, target, digest, Some(observed))? { Ok(()) } else { Err(replacement_required(aside)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_completed_import_must_finish_recovery_before_it_can_be_skipped() {
+        let data = tempfile::tempdir().unwrap();
+        let digest = durable::sha256_hex(b"original");
+        let dir = data.path().join(BLOB_DIR).join(&digest[..2]);
+        fs::create_dir_all(&dir).unwrap();
+        let marker = data.path().join(LEGACY_BLOBS_IMPORTED);
+        fs::write(&marker, b"").unwrap();
+        let displaced = dir.join(format!("{digest}.mixdog-migrated"));
+        fs::write(&displaced, b"changed").unwrap();
+        let resume = || import_on_with(data.path(), &|_| Ok(()), &|| panic!("already imported"), 1);
+        assert!(resume().is_err());
+        assert_eq!(fs::read(&displaced).unwrap(), b"changed");
+        fs::write(&displaced, b"original").unwrap();
+        resume().unwrap();
+        assert_eq!(fs::read(dir.join(digest)).unwrap(), b"original");
+        assert!(!displaced.exists());
+        resume().unwrap();
+    }
 }

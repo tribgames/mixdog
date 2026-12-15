@@ -637,16 +637,9 @@ impl Migrator {
             return self.begin(self.roots.clone(), Pass::First, on_converting);
         };
         let complete: Complete = serde_json::from_slice(&bytes).map_err(|e| Blocked::journal(format!("complete.json: {e}")))?;
-        match self.late_profile(&complete)? {
-            Some(profile) => {
-                self.supplement(Some(profile.clone()), on_converting)?;
-                self.begin(MigrationRoots { profile: Some(profile), ..self.roots.clone() }, Pass::Late(complete.kinds.data), on_converting)
-            }
+        match self.prepare_profile(&complete, on_converting)? {
+            Some(profile) => self.begin(MigrationRoots { profile: Some(profile), ..self.roots.clone() }, Pass::Late(complete.kinds.data), on_converting),
             None => {
-                // Generation 2: the profile files the first pass did not list, for the profile the migration completed with.
-                if self.roots.profile.is_some() {
-                    self.supplement(self.completed_profile()?, on_converting)?;
-                }
                 durable::remove_dir_all(&data.join(STAGE_DIR))?;
                 Ok(Front::Complete(complete))
             }
@@ -658,17 +651,6 @@ impl Migrator {
         let Some(profile) = profile else { return Ok(()) };
         let roots = MigrationRoots { profile: Some(profile), ..self.roots.clone() };
         supplement::run_with_progress(&roots, &|point| self.fault(point), on_converting).map(drop)
-    }
-
-    /// The profile a completed migration moved: the late manifest's when a late pass ran, else the first manifest's.
-    fn completed_profile(&self) -> Result<Option<PathBuf>> {
-        let data = &self.roots.data;
-        let bytes = match durable::read_optional(&data.join(LATE_MANIFEST_PATH))? {
-            Some(bytes) => bytes,
-            None => durable::read(&data.join(MANIFEST_PATH))?,
-        };
-        let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|e| Blocked::journal(format!("manifest: {e}")))?;
-        Ok(manifest.roots.profile.map(PathBuf::from))
     }
 
     fn begin(&self, roots: MigrationRoots, pass: Pass, on_converting: &dyn Fn()) -> Result<Front> {
@@ -716,31 +698,35 @@ impl Migrator {
         Ok(Front::Pending(back))
     }
 
-    fn late_profile(&self, complete: &Complete) -> Result<Option<PathBuf>> {
+    fn prepare_profile(&self, complete: &Complete, on_converting: &dyn Fn()) -> Result<Option<PathBuf>> {
         let data = &self.roots.data;
         let late = durable::read_optional(&data.join(LATE_MANIFEST_PATH))?;
         if late.is_none() && self.roots.profile.is_none() {
             return Ok(None);
         }
-        let completed = |bytes: &[u8]| durable::sha256_hex(bytes) == complete.manifest_sha256;
-        // A published late manifest is the commitment, even before the journal holds its plan.
-        if let Some(bytes) = &late {
-            if completed(bytes) {
-                return Ok(None);
-            }
-            let manifest: Manifest = serde_json::from_slice(bytes).map_err(|e| Blocked::journal(format!("late-manifest.json: {e}")))?;
-            let profile = manifest.roots.profile.as_deref().ok_or_else(|| Blocked::journal("late-manifest.json names no profile"))?;
-            return Ok(Some(PathBuf::from(profile)));
-        }
-        let base = durable::read(&data.join(MANIFEST_PATH))?;
-        if !completed(&base) {
+        let is_late = late.is_some();
+        let bytes = match late {
+            Some(bytes) => bytes,
+            None => durable::read(&data.join(MANIFEST_PATH))?,
+        };
+        let completed = durable::sha256_hex(&bytes) == complete.manifest_sha256;
+        if !is_late && !completed {
             return Err(Blocked::journal("complete.json names no manifest"));
         }
-        let base: Manifest = serde_json::from_slice(&base).map_err(|e| Blocked::journal(format!("manifest.json: {e}")))?;
-        if base.roots.profile.is_some() {
+        if completed && self.roots.profile.is_none() {
             return Ok(None);
         }
-        Ok(self.roots.profile.clone())
+        let name = if is_late { "late-manifest.json" } else { "manifest.json" };
+        let roots = serde_json::from_slice::<Manifest>(&bytes).map_err(|e| Blocked::journal(format!("{name}: {e}")))?.roots;
+        drop(bytes);
+        // A published late manifest commits the run to its profile, even before the journal holds its plan.
+        if !completed && roots.profile.is_none() {
+            return Err(Blocked::journal("late-manifest.json names no profile"));
+        }
+        let start_late = !is_late && roots.profile.is_none();
+        let profile = if start_late { self.roots.profile.clone() } else { roots.profile.map(PathBuf::from) };
+        self.supplement(profile.clone(), on_converting)?;
+        Ok(if start_late || !completed { profile } else { None })
     }
 
     /// The waves a core does not wait for, then verification of the whole, disposal and the completion marker.

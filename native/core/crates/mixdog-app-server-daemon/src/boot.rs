@@ -19,14 +19,17 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 
+use mixdog_core_api::domain::ext::DocumentText;
+use mixdog_core_api::domain::ext::ExtError;
+use mixdog_core_api::domain::ext::LegacyPackage;
+use mixdog_core_api::domain::ext::PdfIntake;
 use mixdog_core_api::state::StatePublisher;
 use mixdog_core_base::state::change_of;
 use mixdog_core_config::config::Config;
 use mixdog_core_config::config::ConfigLanes;
 use mixdog_exthost::ExtDocumentText;
-use mixdog_exthost::ExtHostPool;
-
 use mixdog_exthost::ExtHostConfig;
+use mixdog_exthost::ExtHostPool;
 use mixdog_migrate::framework::MigrationRoots;
 use mixdog_migrate::index::IndexProjector;
 use mixdog_migrate::index::ServingIndex;
@@ -38,6 +41,7 @@ use mixdog_migrate::run::Waiting;
 use mixdog_migrate::run::cli::MigrateArgs;
 use mixdog_migrate::session::context_blobs::OfficeExtractor;
 use mixdog_protocol::SectionName;
+use mixdog_protocol::ThreadId;
 use mixdog_rt::LaneToken;
 use mixdog_rt::LaneTokens;
 use serde_json::json;
@@ -206,13 +210,110 @@ fn finish(back: Back, completed: impl FnOnce()) -> Result<mixdog_store::schema::
     outcome
 }
 
+enum MigrationPoolState {
+    Idle(ExtHostConfig),
+    Started(Arc<ExtHostPool>, Arc<dyn DocumentText>),
+    Closed,
+}
+
+/// Demand-driven owner of the migration's own extension host: nothing is started until a session
+/// asks for document extraction, and closing an unstarted pool is a no-op.
+struct MigrationPool {
+    state: Mutex<MigrationPoolState>,
+    runtime: tokio::runtime::Handle,
+    #[cfg(test)]
+    started_pool: OnceLock<Arc<ExtHostPool>>,
+    #[cfg(test)]
+    test_docs: Option<Arc<dyn DocumentText>>,
+}
+
+impl MigrationPool {
+    fn new(host: ExtHostConfig, runtime: tokio::runtime::Handle) -> Self {
+        Self {
+            state: Mutex::new(MigrationPoolState::Idle(host)),
+            runtime,
+            #[cfg(test)]
+            started_pool: OnceLock::new(),
+            #[cfg(test)]
+            test_docs: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_test_docs(host: ExtHostConfig, runtime: tokio::runtime::Handle, docs: Arc<dyn DocumentText>) -> Self {
+        Self { state: Mutex::new(MigrationPoolState::Idle(host)), runtime, started_pool: OnceLock::new(), test_docs: Some(docs) }
+    }
+
+    fn docs(&self) -> Result<Arc<dyn DocumentText>, ExtError> {
+        let mut state = locked(&self.state);
+        let config = match &*state {
+            MigrationPoolState::Started(_, docs) => return Ok(docs.clone()),
+            MigrationPoolState::Closed => return Err(ExtError::Unavailable { reason: "extension host stopped".to_owned() }),
+            MigrationPoolState::Idle(config) => config.clone(),
+        };
+        let _entered = self.runtime.enter();
+        let pool = Arc::new(ExtHostPool::new(config).map_err(|error| ExtError::Unavailable { reason: format!("starting the extension host: {error}") })?);
+        #[cfg(test)]
+        assert!(self.started_pool.set(pool.clone()).is_ok(), "migration extension host started more than once");
+        #[cfg(test)]
+        let docs: Arc<dyn DocumentText> = self.test_docs.clone().unwrap_or_else(|| Arc::new(ExtDocumentText::new(pool.clone())));
+        #[cfg(not(test))]
+        let docs: Arc<dyn DocumentText> = Arc::new(ExtDocumentText::new(pool.clone()));
+        *state = MigrationPoolState::Started(pool, docs.clone());
+        Ok(docs)
+    }
+
+    fn take_for_close(&self) -> Option<Arc<ExtHostPool>> {
+        let mut state = locked(&self.state);
+        match std::mem::replace(&mut *state, MigrationPoolState::Closed) {
+            MigrationPoolState::Started(pool, _) => Some(pool),
+            MigrationPoolState::Idle(_) | MigrationPoolState::Closed => None,
+        }
+    }
+
+    fn close_sync(&self, runtime: &tokio::runtime::Handle) {
+        if let Some(pool) = self.take_for_close() {
+            runtime.block_on(pool.close());
+        }
+    }
+
+    async fn close(&self) {
+        if let Some(pool) = self.take_for_close() {
+            pool.close().await;
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl DocumentText for MigrationPool {
+    async fn office_text(&self, thread: &ThreadId, filename: &str, data_base64: &str) -> Result<Option<String>, ExtError> {
+        let docs = self.docs()?;
+        docs.office_text(thread, filename, data_base64).await
+    }
+
+    async fn pdf_text(&self, thread: &ThreadId, data_base64: &str) -> Result<String, ExtError> {
+        let docs = self.docs()?;
+        docs.pdf_text(thread, data_base64).await
+    }
+
+    async fn pdf_counts(&self, thread: &ThreadId, data_base64: &str) -> Result<PdfIntake, ExtError> {
+        let docs = self.docs()?;
+        docs.pdf_counts(thread, data_base64).await
+    }
+
+    async fn legacy_office(&self, thread: &ThreadId, filename: &str, kind: &str, data_base64: &str) -> Result<LegacyPackage, ExtError> {
+        let docs = self.docs()?;
+        docs.legacy_office(thread, filename, kind, data_base64).await
+    }
+}
+
 /// What the migration left for after the core serves ([`mixdog_migrate::run::Back`]): the sessions of the earlier version, converted one by one behind the serving core, each
 /// listed as soon as it is verified. Nobody waits for it: a person's first start after the update opens on the settings, the projects and the stores alone.
 pub struct Behind {
     back: Back,
     pub(crate) legacy_homes: Arc<crate::compose::LegacyHomes>,
-    /// The migration's own extension host (its office extractor reads through it), closed when the conversion ends.
-    pool: Arc<ExtHostPool>,
+    /// The migration's own extension host (started only if a session requests office extraction), closed when the conversion ends.
+    pool: Arc<MigrationPool>,
     runtime: tokio::runtime::Handle,
     projector: Arc<ServingProjector>,
     retention: Arc<ProductRetention>,
@@ -266,24 +367,10 @@ fn join_rel(base: &Path, rel: &str) -> String {
     rel.split('/').fold(base.to_path_buf(), |path, seg| path.join(seg)).display().to_string()
 }
 
-fn resolve_quarantined_path(
-    data: &Path,
-    manifest: Option<&mixdog_store::schema::migration::Manifest>,
-    root: mixdog_store::schema::migration::Root,
-    rel: &str,
-) -> String {
-    use mixdog_store::schema::migration::Root;
-    match root {
-        Root::Data => join_rel(data, rel),
-        Root::Home => manifest.map_or_else(|| rel.to_owned(), |m| join_rel(Path::new(&m.roots.home), rel)),
-        Root::Profile => manifest.and_then(|m| m.roots.profile.as_deref()).map_or_else(|| rel.to_owned(), |p| join_rel(Path::new(p), rel)),
-    }
-}
-
 impl QuarantineSummary {
     /// Counts the quarantined item in `item_dir` by its reason file; an item without a readable one, or a ledger import left
     /// to finish, is not counted.
-    fn add_item(&mut self, data: &Path, manifest: Option<&mixdog_store::schema::migration::Manifest>, item_dir: &Path) {
+    fn add_item(&mut self, item_dir: &Path, resolve: &impl Fn(mixdog_store::schema::migration::Root, &str) -> String) {
         use mixdog_store::schema::migration::QuarantineCode;
         use mixdog_store::schema::migration::QuarantineReason;
         use mixdog_store::schema::migration::REASON_FILE;
@@ -307,34 +394,49 @@ impl QuarantineSummary {
             self.in_place_files.push(named.to_owned());
         } else {
             for source in non_bak {
-                self.in_place_files.push(resolve_quarantined_path(data, manifest, source.root, &source.path));
+                self.in_place_files.push(resolve(source.root, &source.path));
             }
         }
     }
 }
 
-pub(crate) fn quarantine_summary(data: &Path) -> QuarantineSummary {
+fn read_manifest(data: &Path) -> Option<mixdog_store::schema::migration::Manifest> {
     use mixdog_store::schema::migration::MANIFEST_PATH;
     use mixdog_store::schema::migration::Manifest;
-    use mixdog_store::schema::migration::QUARANTINE_DIR;
 
-    let manifest = mixdog_statefile::read_content(&data.join(MANIFEST_PATH)).ok().flatten().and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok());
+    mixdog_statefile::read_content(&data.join(MANIFEST_PATH)).ok().flatten().and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok())
+}
+
+fn quarantine_summary_with(data: &Path, load_manifest: impl FnOnce(&Path) -> Option<mixdog_store::schema::migration::Manifest>) -> QuarantineSummary {
+    use mixdog_store::schema::migration::QUARANTINE_DIR;
+    use mixdog_store::schema::migration::Root;
+
     let root = data.join(QUARANTINE_DIR);
     let mut summary = QuarantineSummary { total_reasons: 0, in_place_items: 0, in_place_files: Vec::new() };
     let Ok(code_dirs) = mixdog_migrate::durable::list_dir(&root) else {
         return summary;
+    };
+    let manifest = std::cell::LazyCell::new(|| load_manifest(data));
+    let resolve = |root, rel: &str| match root {
+        Root::Data => join_rel(data, rel),
+        Root::Home => manifest.as_ref().map_or_else(|| rel.to_owned(), |m| join_rel(Path::new(&m.roots.home), rel)),
+        Root::Profile => manifest.as_ref().and_then(|m| m.roots.profile.as_deref()).map_or_else(|| rel.to_owned(), |p| join_rel(Path::new(p), rel)),
     };
     for (code_dir, _) in code_dirs.into_iter().filter(|(_, is_dir)| *is_dir) {
         let Ok(item_dirs) = mixdog_migrate::durable::list_dir(&root.join(&code_dir)) else {
             continue;
         };
         for (item_name, _) in item_dirs.into_iter().filter(|(_, is_dir)| *is_dir) {
-            summary.add_item(data, manifest.as_ref(), &root.join(&code_dir).join(&item_name));
+            summary.add_item(&root.join(&code_dir).join(&item_name), &resolve);
         }
     }
     summary.in_place_files.sort();
     summary.in_place_files.dedup();
     summary
+}
+
+pub(crate) fn quarantine_summary(data: &Path) -> QuarantineSummary {
+    quarantine_summary_with(data, read_manifest)
 }
 
 /// What the migration set aside (quarantined, expected or not) by `<data>/migration/complete.json`: how many items, where they are
@@ -530,39 +632,55 @@ impl Behind {
             stop.cancelled().await;
             stopped.store(true, Ordering::SeqCst);
         }));
-        let sessions = back.sessions();
         std::thread::Builder::new().name("mixdog-migrate".to_owned()).spawn(move || {
-            let _entered = runtime.enter();
-            let began = std::time::Instant::now();
-            report(&format!("migration: converting {sessions} sessions of the earlier version behind the serving core"));
-            let outcome = finish(back, completed);
-            runtime.block_on(pool.close());
-            let seconds = began.elapsed().as_secs();
-            match outcome {
-                Ok(_) => {
-                    let unlisted = runtime.block_on(withdraw_pending(&index, &data));
-                    // The steps that run after the migration (what the running database carries over), with what each recorded.
-                    let after = match mixdog_migrate::post_upgrade::read_report(&data) {
-                        Ok(read) => read.steps_line(),
-                        Err(error) => format!("unreadable ({error})"),
-                    };
-                    report(&format!(
-                        "migration: complete, {sessions} sessions in {seconds}s (pending rows withdrawn: {unlisted:?}; post-upgrade steps: {after})"
-                    ));
-                    publish_migration_settled(publisher.as_ref(), &data);
-                }
-                Err(blocked) => {
-                    report(&format!("migration: ended early after {seconds}s, the next start resumes it: {blocked}"));
-                    // Nothing converts until the next start: the clients are not told it still does.
-                    publish_migration_settled(publisher.as_ref(), &data);
-                }
-            }
+            let _ = run_behind(back, pool, runtime, index, publisher, data, report, completed);
         })?;
         Ok(())
     }
 }
+
+/// Runs the background conversion to completion (or early stop), closes the migration's extension
+/// host if it started, withdraws stale pending rows on completion, and publishes the settled state.
+#[allow(clippy::too_many_arguments, reason = "the migration thread's owned inputs")]
+fn run_behind(
+    back: Back,
+    pool: Arc<MigrationPool>,
+    runtime: tokio::runtime::Handle,
+    index: Arc<mixdog_store::sqlite::SqliteStore>,
+    publisher: Arc<dyn StatePublisher>,
+    data: std::path::PathBuf,
+    report: impl Fn(&str),
+    completed: impl FnOnce(),
+) -> Result<mixdog_store::schema::migration::Complete, mixdog_migrate::error::Blocked> {
+    let _entered = runtime.enter();
+    let sessions = back.sessions();
+    let began = std::time::Instant::now();
+    report(&format!("migration: converting {sessions} sessions of the earlier version behind the serving core"));
+    let outcome = finish(back, completed);
+    pool.close_sync(&runtime);
+    let seconds = began.elapsed().as_secs();
+    match &outcome {
+        Ok(_) => {
+            let unlisted = runtime.block_on(withdraw_pending(&index, &data));
+            // The steps that run after the migration (what the running database carries over), with what each recorded.
+            let after = match mixdog_migrate::post_upgrade::read_report(&data) {
+                Ok(read) => read.steps_line(),
+                Err(error) => format!("unreadable ({error})"),
+            };
+            report(&format!("migration: complete, {sessions} sessions in {seconds}s (pending rows withdrawn: {unlisted:?}; post-upgrade steps: {after})"));
+            publish_migration_settled(publisher.as_ref(), &data);
+        }
+        Err(blocked) => {
+            report(&format!("migration: ended early after {seconds}s, the next start resumes it: {blocked}"));
+            // Nothing converts until the next start: the clients are not told it still does.
+            publish_migration_settled(publisher.as_ref(), &data);
+        }
+    }
+    outcome
+}
+
 /// The migration's front on its own thread: its office extractor drives the extension host with the runtime's handle (`block_on`), which a lane job running on a worker may not do.
-/// The host it uses is its own, closed when the migration ends; the core's starts later. `None`: the migration is complete.
+/// The host it uses is its own, started only if a session requests office extraction and closed when the migration ends; the core's starts later. `None`: the migration is complete.
 fn migrate_data(
     data_dir: &Path,
     host: ExtHostConfig,
@@ -570,14 +688,29 @@ fn migrate_data(
     runtime: &tokio::runtime::Handle,
     on_migrating: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<Option<Behind>, String> {
+    migrate_with_roots(
+        || migration_roots(data_dir, &|name| std::env::var_os(name), std::env::home_dir()),
+        Arc::new(MigrationPool::new(host, runtime.clone())),
+        tokens,
+        runtime,
+        on_migrating,
+    )
+}
+
+fn migrate_with_roots(
+    resolve_roots: impl FnOnce() -> Result<MigrationRoots, String> + Send,
+    pool: Arc<MigrationPool>,
+    tokens: LaneTokens,
+    runtime: &tokio::runtime::Handle,
+    on_migrating: Arc<dyn Fn() + Send + Sync>,
+) -> Result<Option<Behind>, String> {
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
-                let roots = migration_roots(data_dir, &|name| std::env::var_os(name), std::env::home_dir())?;
+                let roots = resolve_roots()?;
                 let _entered = runtime.enter();
                 recover_malformed_config(&roots.data, &tokens, runtime)?;
-                let pool = Arc::new(ExtHostPool::new(host).map_err(|error| format!("starting the extension host: {error}"))?);
-                let office = OfficeExtractor { docs: Arc::new(ExtDocumentText::new(pool.clone())), runtime: runtime.clone() };
+                let office = OfficeExtractor { docs: pool.clone(), runtime: runtime.clone() };
                 let projector = Arc::new(ServingProjector::default());
                 let stopped = Arc::new(AtomicBool::new(false));
                 let data = roots.data.clone();
@@ -608,7 +741,7 @@ fn migrate_data(
                         let legacy_homes = match homes {
                             Ok(homes) => Arc::new(homes),
                             Err(error) => {
-                                runtime.block_on(pool.close());
+                                pool.close_sync(runtime);
                                 return Err(error.to_string());
                             }
                         };
@@ -616,11 +749,11 @@ fn migrate_data(
                         Ok(Some(Behind { back, legacy_homes, pool, runtime: runtime.clone(), projector, retention, stopped, listed, data }))
                     }
                     Ok(Front::Complete(_)) => {
-                        runtime.block_on(pool.close());
+                        pool.close_sync(runtime);
                         Ok(None)
                     }
                     Err(blocked) => {
-                        runtime.block_on(pool.close());
+                        pool.close_sync(runtime);
                         Err(blocked.to_string())
                     }
                 }
@@ -694,7 +827,6 @@ pub async fn boot(tokens: &LaneTokens, data_dir: &Path, host: ExtHostConfig, giv
             return Err(error);
         }
     };
-    crate::stale_temps::sweep_summary_temps_of_start(tokens, data_dir).await;
     let booting = booting.expect("startup ran init before it returned");
     Ok(Begun { started, booting, watch, behind })
 }
@@ -753,8 +885,50 @@ mod set_aside_tests {
 
     #[test]
     fn set_aside_names_damaged_files_left_in_place_and_counts_resumed_restores() {
+        use mixdog_store::schema::migration as mig;
+
         let root = tempfile::tempdir().unwrap();
+        let (home, profile) = (root.path().join("home"), root.path().join("profile"));
+        let manifest_path = root.path().join(mig::MANIFEST_PATH);
+        let manifest = |profile: Option<&Path>| mig::Manifest {
+            format: mig::MANIFEST_FORMAT,
+            roots: mig::Roots { data: root.path().display().to_string(), home: home.display().to_string(), profile: profile.map(|p| p.display().to_string()) },
+            items: Vec::new(),
+            shared: Vec::new(),
+        };
+        let summary_with_reads = || {
+            let mut reads = 0;
+            let summary = quarantine_summary_with(root.path(), |data| {
+                reads += 1;
+                read_manifest(data)
+            });
+            (summary, reads)
+        };
+        let write_reason = |rel_dir: &str, code: mig::QuarantineCode, detail: &str, sources: &[(mig::Root, &str)], copied: Option<&str>| {
+            let dir = root.path().join(mig::QUARANTINE_DIR).join(rel_dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            if let Some(file) = copied {
+                std::fs::write(dir.join(file), b"{broken").unwrap();
+            }
+            let reason = mig::QuarantineReason {
+                format: mig::REASON_FORMAT,
+                key: rel_dir.to_owned(),
+                code,
+                expected: code.expected(),
+                detail: detail.to_owned(),
+                sources: sources.iter().map(|&(root, path)| mig::QuarantinedSource { root, path: path.to_owned(), sha256: "00".to_owned() }).collect(),
+            };
+            std::fs::write(dir.join(mig::REASON_FILE), serde_json::to_vec(&reason).unwrap()).unwrap();
+        };
+        let sorted = |mut items: Vec<String>| {
+            items.sort();
+            items
+        };
         complete(root.path(), (0, 1), (0, 0));
+        std::fs::write(&manifest_path, serde_json::to_vec(&manifest(Some(profile.as_path()))).unwrap()).unwrap();
+        let (absent, reads) = summary_with_reads();
+        assert_eq!((absent.total_reasons, absent.in_place_items, reads), (0, 0, 0), "absent quarantine must not read manifest");
+
         let reason_dir = root.path().join("quarantine/parse_error/store%2FprojectConnectors");
         std::fs::create_dir_all(&reason_dir).unwrap();
         let reason = json!({
@@ -770,10 +944,12 @@ mod set_aside_tests {
         });
         std::fs::write(reason_dir.join("reason.json"), reason.to_string()).unwrap();
 
+        let data_file = root.path().join("project-connectors.json").display().to_string();
         let only_in_place = set_aside_of(root.path()).expect("kept-in-place item is reported");
         assert_eq!(only_in_place["count"], 1);
         assert_eq!(only_in_place["moved"], 0);
-        assert_eq!(only_in_place["inPlace"], json!([root.path().join("project-connectors.json").display().to_string()]));
+        assert_eq!(only_in_place["inPlace"], json!([&data_file]));
+        assert_eq!(summary_with_reads().1, 0, "Data-root in-place item must not read manifest");
 
         // Add a moved item and a resumed-manifest `.bak` restore (reason + aside copy) with zero counts in complete.json.
         let aside_dir = root.path().join("quarantine/carried_set_aside/retain%2Fdata%2Fplugins%2Fregistry.json");
@@ -793,7 +969,59 @@ mod set_aside_tests {
         let mixed = set_aside_of(root.path()).expect("mixed items are reported");
         assert_eq!(mixed["count"], 2);
         assert_eq!(mixed["moved"], 1);
-        assert_eq!(mixed["inPlace"], json!([root.path().join("project-connectors.json").display().to_string()]));
+        assert_eq!(mixed["inPlace"], json!([&data_file]));
+
+        // Ignored, moved-aside, and detail-named multi-source reasons also skip manifest reads, including late zero-count recovery.
+        write_reason("ledger_import_incomplete/ledger", mig::QuarantineCode::LedgerImportIncomplete, "incomplete", &[(mig::Root::Home, "ledger.json")], None);
+        write_reason("session_damage/late_session", mig::QuarantineCode::SessionDamage, "damaged frame", &[(mig::Root::Home, "s1.log")], Some("s1.log"));
+        write_reason(
+            "parse_error/named_multi",
+            mig::QuarantineCode::ParseError,
+            "named.json is damaged and was left in place (parse error)",
+            &[(mig::Root::Home, "a.json"), (mig::Root::Profile, "b.json")],
+            None,
+        );
+        complete(root.path(), (0, 0), (0, 0));
+        let (no_roots, reads) = summary_with_reads();
+        assert_eq!((no_roots.total_reasons, no_roots.in_place_items, reads), (4, 2, 0), "non-root paths must not read manifest");
+        let late = set_aside_of(root.path()).expect("late reasons are reported with zero complete.json counts");
+        assert_eq!((late["count"].as_u64(), late["moved"].as_u64()), (Some(4), Some(2)));
+
+        // Home and Profile in-place sources load and validate the manifest once at most and preserve fallbacks.
+        write_reason(
+            "parse_error/home_item",
+            mig::QuarantineCode::ParseError,
+            "parse error",
+            &[(mig::Root::Home, "projects.json"), (mig::Root::Home, "projects.json.bak")],
+            None,
+        );
+        write_reason("parse_error/profile_item", mig::QuarantineCode::ParseError, "parse error", &[(mig::Root::Profile, "nested/profile.json")], None);
+        let (home_file, profile_file) = (home.join("projects.json").display().to_string(), profile.join("nested").join("profile.json").display().to_string());
+        let expected_resolved = sorted(vec![data_file.clone(), "named.json".to_owned(), home_file.clone(), profile_file]);
+        let (resolved, reads) = summary_with_reads();
+        assert_eq!((resolved.total_reasons, resolved.in_place_items, reads), (6, 4, 1), "Home/Profile roots load manifest once");
+        assert_eq!(resolved.in_place_files, expected_resolved);
+        let late_resolved = set_aside_of(root.path()).expect("late Home/Profile reasons are reported");
+        assert_eq!((late_resolved["count"].as_u64(), late_resolved["moved"].as_u64()), (Some(6), Some(2)));
+        assert_eq!(late_resolved["inPlace"], json!(&expected_resolved));
+
+        std::fs::write(&manifest_path, serde_json::to_vec(&manifest(None)).unwrap()).unwrap();
+        let (no_profile, reads) = summary_with_reads();
+        assert_eq!((no_profile.total_reasons, no_profile.in_place_items, reads), (6, 4, 1));
+        assert_eq!(no_profile.in_place_files, sorted(vec![data_file.clone(), "named.json".to_owned(), home_file, "nested/profile.json".to_owned()]));
+
+        let mut invalid = serde_json::to_value(manifest(Some(profile.as_path()))).unwrap();
+        assert!(invalid.as_object_mut().unwrap().shift_remove("items").is_some());
+        let fallback = sorted(vec![data_file, "named.json".to_owned(), "projects.json".to_owned(), "nested/profile.json".to_owned()]);
+        for body in [Some(invalid.to_string().into_bytes()), Some(b"{broken".to_vec()), None] {
+            match body {
+                Some(bytes) => std::fs::write(&manifest_path, bytes).unwrap(),
+                None => std::fs::remove_file(&manifest_path).unwrap(),
+            }
+            let (failed, reads) = summary_with_reads();
+            assert_eq!((failed.total_reasons, failed.in_place_items, reads), (6, 4, 1), "invalid/malformed/missing manifest is attempted once");
+            assert_eq!(failed.in_place_files, fallback);
+        }
     }
 
     struct Told(Mutex<Vec<serde_json::Value>>);
@@ -875,11 +1103,7 @@ mod abandon_tests {
 mod tests {
     use std::ffi::OsString;
 
-    use mixdog_core_api::domain::ext::DocumentText;
-    use mixdog_core_api::domain::ext::ExtError;
-    use mixdog_core_api::domain::ext::PdfIntake;
     use mixdog_migrate::durable;
-    use mixdog_protocol::ThreadId;
     use tempfile::TempDir;
 
     use super::*;
@@ -923,6 +1147,19 @@ mod tests {
         run.migrate(&[("MIXDOG_DESKTOP_USER_DATA", run.app_data_profile())]);
         assert_eq!(durable::read_optional(&run.data().join("remote").join("device.json")).unwrap().as_deref(), Some(DEVICE));
         assert_eq!(durable::read_optional(&run.app_data_profile().join("relay-device.json")).unwrap(), None, "the source is moved");
+    }
+
+    #[test]
+    fn a_completed_migration_adopts_a_late_profile_once() {
+        let run = Isolated::new();
+        run.migrate(&[]);
+        let profile = [("MIXDOG_DESKTOP_USER_DATA", run.app_data_profile())];
+        run.migrate(&profile);
+        let complete = run.data().join(mixdog_store::schema::migration::COMPLETE_PATH);
+        let receipt = durable::read(&complete).unwrap();
+        run.migrate(&profile);
+        assert_eq!(durable::read(&complete).unwrap(), receipt);
+        assert_eq!(durable::read(&run.data().join("remote").join("device.json")).unwrap(), DEVICE);
     }
 
     impl Isolated {
@@ -1147,5 +1384,244 @@ mod tests {
         finish(back, start()).unwrap();
         assert!(run.data().join("sessions/sess_child").is_dir());
         assert_eq!(started.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "tests over files of their own temporary directory")]
+mod migration_pool_tests {
+    use mixdog_migrate::durable;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    const COMPLETE_PATH: &str = mixdog_store::schema::migration::COMPLETE_PATH;
+    const STAGE_DIR: &str = mixdog_store::schema::migration::STAGE_DIR;
+    const OFFICE_MIME: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    const OFFICE_DATA: &str = "UEsDBAo=";
+
+    struct SettledPublisher(Mutex<Vec<serde_json::Value>>);
+
+    impl StatePublisher for SettledPublisher {
+        fn publish(&self, _section: SectionName, _key: Option<String>, change: mixdog_core_api::state::SectionChange) {
+            let mixdog_core_api::state::SectionChange::Set(bytes) = change else { panic!("the migration section is inline") };
+            self.0.lock().unwrap().push(serde_json::from_slice(&bytes).unwrap());
+        }
+    }
+
+    struct RecordingDocs(Mutex<Vec<(String, String, String)>>);
+
+    #[async_trait::async_trait]
+    impl DocumentText for RecordingDocs {
+        async fn office_text(&self, thread: &ThreadId, filename: &str, data_base64: &str) -> Result<Option<String>, ExtError> {
+            self.0.lock().unwrap().push((thread.as_str().to_owned(), filename.to_owned(), data_base64.to_owned()));
+            Ok(Some("extracted office text".to_owned()))
+        }
+
+        async fn pdf_text(&self, _: &ThreadId, _: &str) -> Result<String, ExtError> {
+            unreachable!("the migration extracts no PDF text")
+        }
+
+        async fn pdf_counts(&self, _: &ThreadId, _: &str) -> Result<PdfIntake, ExtError> {
+            unreachable!("the migration counts no PDF")
+        }
+    }
+
+    fn roots_of(dir: &TempDir) -> MigrationRoots {
+        MigrationRoots { data: dir.path().join("data"), home: dir.path().join("home"), profile: None }
+    }
+
+    fn test_host_config(root: &TempDir, tokens: &LaneTokens) -> ExtHostConfig {
+        ExtHostConfig {
+            program: "mixdog-no-such-worker".into(),
+            args: Vec::new(),
+            workers: 1,
+            pending_cap: mixdog_exthost::DEFAULT_PENDING_CAP,
+            spawn_io: tokens.spawn_io,
+            render_browser: mixdog_exthost::RenderBrowserConfig { command: None, profile_root: root.path().join("render-browser"), no_sandbox: false },
+        }
+    }
+
+    fn seed_office_session(data: &Path, id: &str, filename: &str) {
+        let session = json!({
+            "id": id,
+            "messages": [{
+                "role": "user",
+                "content": [{
+                    "type": "file",
+                    "filename": filename,
+                    "mimeType": OFFICE_MIME,
+                    "data": OFFICE_DATA,
+                }]
+            }]
+        });
+        let checkpoint = json!({
+            "version": 1,
+            "sessionId": id,
+            "turnToken": format!("turn_{id}"),
+            "turnMessages": [],
+            "contextState": {
+                "committedPrefixCount": 1,
+                "committedPrefixSignature": "mismatch",
+            }
+        });
+        durable::publish_file(&data.join("sessions").join(format!("{id}.json")), session.to_string().as_bytes()).unwrap();
+        durable::publish_file(&data.join("turn-checkpoints").join(format!("{id}.json")), checkpoint.to_string().as_bytes()).unwrap();
+    }
+
+    fn open_index(runtime: &tokio::runtime::Runtime, tokens: &LaneTokens, data: &Path) -> Arc<mixdog_store::sqlite::SqliteStore> {
+        let root = data.to_path_buf();
+        let (maintenance, writer, read) = (tokens.maintenance_io, tokens.sqlite_writer_thread, tokens.interactive_io);
+        let index = runtime.block_on(async move {
+            maintenance
+                .submit(&mixdog_rt::CancellationToken::new(), move |lane| mixdog_store::sqlite::SqliteStore::open(lane, writer, read, &root))
+                .unwrap()
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        Arc::new(index)
+    }
+
+    fn assert_ext_pool_stopped(runtime: &tokio::runtime::Runtime, pool: &ExtHostPool) {
+        use mixdog_core_api::domain::ext::ExtCall;
+        use mixdog_core_api::domain::ext::ExtFrame;
+        use mixdog_core_api::domain::ext::ExtPool as _;
+        let call = ExtCall { thread: ThreadId::from("probe"), method: "media.officeText".into(), params: json!({}), paths: Vec::new() };
+        match pool.call(call) {
+            Err(ExtError::Unavailable { reason }) => assert_eq!(reason, "extension host stopped"),
+            Ok(mut stream) => {
+                assert_eq!(
+                    runtime.block_on(stream.next()),
+                    Some(ExtFrame::Done(Err(ExtError::Unavailable { reason: "extension host stopped".to_owned() }))),
+                    "closed pool must report the stopped host rather than dispatching"
+                );
+                assert_eq!(runtime.block_on(stream.next()), None);
+            }
+            Err(other) => panic!("expected stopped pool, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn current_profile_does_not_start_pool_and_runs_complete_path() {
+        let root = TempDir::new().unwrap();
+        let roots = roots_of(&root);
+        let data = roots.data.clone();
+        let counts = || json!({ "verified": 0, "quarantined_expected": 0, "quarantined_unexpected": 0, "retired": 0, "retained": 0, "dangling": 0 });
+        let complete = json!({
+            "format": 1,
+            "manifest_sha256": "abc",
+            "journal_end_ordinal": 1,
+            "kinds": { "data": counts(), "desktopProfile": counts() },
+        });
+        durable::publish_file(&data.join(COMPLETE_PATH), complete.to_string().as_bytes()).unwrap();
+        durable::publish_file(&data.join(STAGE_DIR).join("leftover.tmp"), b"stale").unwrap();
+        durable::publish_file(&data.join(mixdog_core_config::user_data::CONFIG_FILE), b"{broken").unwrap();
+
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let tokens = {
+            let _entered = runtime.enter();
+            mixdog_rt::testing::tokens()
+        };
+        let pool = Arc::new(MigrationPool::new(test_host_config(&root, &tokens), runtime.handle().clone()));
+        let migrating = Arc::new(AtomicBool::new(false));
+        let on_migrating: Arc<dyn Fn() + Send + Sync> = {
+            let migrating = migrating.clone();
+            Arc::new(move || migrating.store(true, Ordering::SeqCst))
+        };
+
+        let behind = migrate_with_roots(|| Ok(roots), pool.clone(), tokens, runtime.handle(), on_migrating).unwrap();
+        assert!(behind.is_none());
+        assert!(!migrating.load(Ordering::SeqCst));
+        assert!(pool.started_pool.get().is_none(), "current profile must not start the migration ExtHostPool");
+        assert!(matches!(&*locked(&pool.state), MigrationPoolState::Closed));
+        assert!(!data.join(STAGE_DIR).exists(), "Front::Complete still cleans leftover stage dir");
+        assert!(!data.join(mixdog_core_config::user_data::CONFIG_FILE).exists(), "malformed config recovery still runs");
+
+        let late = runtime.block_on(pool.office_text(&ThreadId::from("t"), "a.docx", OFFICE_DATA)).unwrap_err();
+        assert!(matches!(late, ExtError::Unavailable { ref reason } if reason.contains("stopped")));
+        assert!(pool.started_pool.get().is_none());
+    }
+
+    #[test]
+    fn shared_behind_completion_starts_reuses_and_closes_pool_on_office_extraction() {
+        let root = TempDir::new().unwrap();
+        let roots = roots_of(&root);
+        let data = roots.data.clone();
+        seed_office_session(&data, "sess_office_1", "notes1.docx");
+        seed_office_session(&data, "sess_office_2", "notes2.docx");
+
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let tokens = {
+            let _entered = runtime.enter();
+            mixdog_rt::testing::tokens()
+        };
+        let docs = Arc::new(RecordingDocs(Mutex::default()));
+        let pool = Arc::new(MigrationPool::with_test_docs(test_host_config(&root, &tokens), runtime.handle().clone(), docs.clone()));
+        let Some(behind) = migrate_with_roots(|| Ok(roots), pool.clone(), tokens, runtime.handle(), Arc::new(|| {})).unwrap() else {
+            panic!("expected pending migration for office sessions");
+        };
+        assert!(pool.started_pool.get().is_none(), "front must not start the migration ExtHostPool");
+
+        let index = open_index(&runtime, &tokens, &data);
+        let _ = behind.projector.index.set(index.clone());
+        let Behind { back, pool, runtime: handle, data, .. } = behind;
+        let publisher = Arc::new(SettledPublisher(Mutex::default()));
+        let completed = AtomicBool::new(false);
+        run_behind(back, pool.clone(), handle, index, publisher.clone(), data.clone(), |_| {}, || completed.store(true, Ordering::SeqCst)).unwrap();
+
+        assert!(completed.load(Ordering::SeqCst));
+        assert!(data.join(COMPLETE_PATH).is_file());
+        let mut extracted = docs.0.lock().unwrap().clone();
+        extracted.sort();
+        assert_eq!(
+            extracted,
+            vec![
+                ("sess_office_1".to_owned(), "notes1.docx".to_owned(), OFFICE_DATA.to_owned()),
+                ("sess_office_2".to_owned(), "notes2.docx".to_owned(), OFFICE_DATA.to_owned()),
+            ]
+        );
+        let real_pool = pool.started_pool.get().expect("real ExtHostPool must start on demand");
+        assert!(matches!(&*locked(&pool.state), MigrationPoolState::Closed));
+        assert_ext_pool_stopped(&runtime, real_pool);
+        assert!(publisher.0.lock().unwrap().last().is_some_and(|v| v["converting"] == false));
+    }
+
+    #[test]
+    fn shared_behind_completion_closes_live_pool_when_extraction_fails() {
+        let root = TempDir::new().unwrap();
+        let roots = roots_of(&root);
+        let data = roots.data.clone();
+        seed_office_session(&data, "sess_office_fail", "notes.docx");
+
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let tokens = {
+            let _entered = runtime.enter();
+            mixdog_rt::testing::tokens()
+        };
+        let pool = Arc::new(MigrationPool::new(test_host_config(&root, &tokens), runtime.handle().clone()));
+        let Some(behind) = migrate_with_roots(|| Ok(roots), pool.clone(), tokens, runtime.handle(), Arc::new(|| {})).unwrap() else {
+            panic!("expected pending migration for failing extraction");
+        };
+        assert!(pool.started_pool.get().is_none(), "front must not start the migration ExtHostPool");
+
+        let index = open_index(&runtime, &tokens, &data);
+        let _ = behind.projector.index.set(index.clone());
+        let Behind { back, pool, runtime: handle, data, .. } = behind;
+        let publisher = Arc::new(SettledPublisher(Mutex::default()));
+        let completed = AtomicBool::new(false);
+        let err = match run_behind(back, pool.clone(), handle, index, publisher.clone(), data.clone(), |_| {}, || completed.store(true, Ordering::SeqCst)) {
+            Ok(_) => panic!("expected live extraction failure to block migration"),
+            Err(err) => err,
+        };
+
+        assert!(!completed.load(Ordering::SeqCst));
+        assert!(matches!(err, mixdog_migrate::error::Blocked::Extractor { .. }), "unexpected error: {err:?}");
+        assert!(!data.join(COMPLETE_PATH).exists());
+        assert!(data.join("sessions/sess_office_fail.json").is_file(), "source session remains intact for retry");
+        let real_pool = pool.started_pool.get().expect("real ExtHostPool must start before extraction fails");
+        assert!(matches!(&*locked(&pool.state), MigrationPoolState::Closed));
+        assert_ext_pool_stopped(&runtime, real_pool);
+        assert!(publisher.0.lock().unwrap().last().is_some_and(|v| v["converting"] == false));
     }
 }
