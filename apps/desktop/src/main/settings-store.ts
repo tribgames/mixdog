@@ -21,16 +21,20 @@ export interface DesktopSettingsPort {
   call(method: string, params: unknown): Promise<unknown>;
   /** Called after every change of the `config` section; returns the removal. */
   watchConfig(listener: () => void): () => void;
+  /** Resolves once the initial config snapshot is held so watching does not re-trigger on that snapshot. */
+  whenReady?(): Promise<unknown>;
 }
 
 export function desktopSettingsPort(connection: {
   client: { invokeDesktopOperation(name: string, args: unknown[]): Promise<unknown> };
-  protocol: Pick<ProtocolConnection, 'call' | 'watchSection'>;
+  protocol: Pick<ProtocolConnection, 'call' | 'watchSection'> & Partial<Pick<ProtocolConnection, 'whenAppSnapshot'>>;
 }): DesktopSettingsPort {
+  const { whenAppSnapshot } = connection.protocol;
   return {
     invoke: (name, args) => connection.client.invokeDesktopOperation(name, args),
     call: (method, params) => connection.protocol.call(method, params),
     watchConfig: (listener) => connection.protocol.watchSection('config', () => listener()),
+    whenReady: whenAppSnapshot ? () => whenAppSnapshot.call(connection.protocol) : undefined,
   };
 }
 
@@ -82,20 +86,61 @@ export class DesktopSettingsStore {
   }
 
   /** Call `listener` with the desktop settings whenever a persisted change (any writer: the core, another window, a
-   *  hand edit) alters them. Resolves to the unsubscribe. */
+   *  hand edit) alters them; pass `emitInitial` to also deliver the initial read. Resolves to the unsubscribe. */
   async watch(
     listener: (settings: DesktopSettings) => void,
-    onError: (error: unknown) => void = () => undefined
+    onError: (error: unknown) => void = () => undefined,
+    options?: { emitInitial?: boolean }
   ): Promise<() => void> {
-    let known = JSON.stringify(await this.read());
-    return this.port.watchConfig(() => {
-      this.read().then((next) => {
-        const serialized = JSON.stringify(next);
-        if (serialized === known) return;
-        known = serialized;
-        listener(next);
-      }, onError);
+    if (this.port.whenReady) await this.port.whenReady();
+    let known = '';
+    let dirty = false;
+    let reading = true;
+    let stopped = false;
+    const refresh = async (): Promise<void> => {
+      if (stopped || reading) return;
+      reading = true;
+      try {
+        while (dirty && !stopped) {
+          dirty = false;
+          try {
+            const next = await this.read();
+            if (stopped) return;
+            const serialized = JSON.stringify(next);
+            if (serialized !== known) {
+              known = serialized;
+              listener(next);
+            }
+          } catch (error) {
+            if (!stopped) onError(error);
+          }
+        }
+      } finally {
+        reading = false;
+      }
+    };
+    const unwatch = this.port.watchConfig(() => {
+      if (stopped) return;
+      dirty = true;
+      void refresh();
     });
+    const stop = (): void => {
+      if (stopped) return;
+      stopped = true;
+      dirty = false;
+      unwatch();
+    };
+    try {
+      const initial = await this.read();
+      known = JSON.stringify(initial);
+      if (options?.emitInitial) listener(initial);
+    } catch (error) {
+      stop();
+      throw error;
+    }
+    reading = false;
+    if (dirty) void refresh();
+    return stop;
   }
 
   async readActivityRailPins(): Promise<ActivityRailPinsState | null> {

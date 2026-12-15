@@ -4,20 +4,15 @@ import { join } from 'node:path';
 
 import { writeJsonAtomicAsync } from '../../../../src/runtime/shared/atomic-file.mjs';
 import type { DesktopUpdaterState } from '../shared/contract';
-import {
-  createUpdaterController,
-  startUnattendedInstall,
-  type AutoUpdatePreference,
-  type UpdaterReadyRecord,
-} from './updater-controller';
 import { flushEditorBackups } from './editor-backup-flush';
 import { relaunchWithoutSessionLink } from './session-link-scheme';
+import type { AutoUpdatePreference, UpdaterReadyRecord } from './updater-controller';
 import { createCoreUpdateGate, ctlWaitExit } from './updater-core';
-import { normalizeUpdaterDevFeed } from './updater-feed';
 
 const UPDATE_CHECK_INTERVAL_MS = 10 * 60 * 1000;
 
-let controller: ReturnType<typeof createUpdaterController> | undefined;
+type UpdaterController = ReturnType<typeof import('./updater-controller').createUpdaterController>;
+let controller: UpdaterController | undefined;
 let checkInterval: NodeJS.Timeout | undefined;
 let startPromise: Promise<void> | undefined;
 let state: DesktopUpdaterState = { status: 'disabled' };
@@ -101,9 +96,14 @@ export function startAutoUpdater(
     }
   };
   startPromise = (async () => {
-    // Keep the import off the critical Electron bootstrap module evaluation,
-    // while starting the updater immediately after app.whenReady().
-    const electronUpdater = (await import('electron-updater')).default;
+    // Keep the updater modules off the critical Electron bootstrap graph while
+    // starting packaged updates after deferred services become ready.
+    const [
+      electronUpdaterModule,
+      { createUpdaterController, startUnattendedInstall },
+      { normalizeUpdaterDevFeed },
+    ] = await Promise.all([import('electron-updater'), import('./updater-controller'), import('./updater-feed')]);
+    const electronUpdater = electronUpdaterModule.default;
     const { autoUpdater } = electronUpdater;
     autoUpdater.channel = 'latest';
     autoUpdater.allowPrerelease = false;

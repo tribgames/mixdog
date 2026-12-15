@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import { WindowRouteRegistry } from './connections/window-routes.ts';
-import { sampleProcessMemory, shellRendererWorkingSet, tagRendererSurface } from './process-memory-diagnostics.ts';
+import {
+  sampleProcessMemory,
+  sampleStartupProcessMemory,
+  shellRendererWorkingSet,
+  tagRendererSurface,
+} from './process-memory-diagnostics.ts';
 
 function contents(id, pid, { destroyed = false, crashed = false } = {}) {
   const readContent = () => assert.fail('diagnostics attempted to read renderer content');
@@ -94,6 +99,7 @@ test('memory diagnostics identify live surfaces without inferring roles from con
     localConnectionId: 'local',
   };
   const sample = JSON.parse(JSON.stringify(sampleProcessMemory(sources)));
+  assert.deepEqual(Object.keys(sample).sort(), ['processes', 'rendererAttribution']);
   assert.deepEqual(sample.rendererAttribution, [
     { rendererOsPid: 710, webContentsId: 1, windowId: 101, role: 'local-shell' },
     { rendererOsPid: 720, webContentsId: 2, windowId: 102, role: 'server-shell' },
@@ -114,4 +120,185 @@ test('memory diagnostics identify live surfaces without inferring roles from con
     }
   );
   assert.equal(sample.processes.at(-1).pid, 770, 'processes without live contents still have their own metrics');
+});
+
+test('startup summary covers all unique Electron PIDs past the 32-row list cap, keeps roles disjoint, and never sums peaks', () => {
+  const routes = new WindowRouteRegistry();
+  const localShell = contents(1, 2001);
+  const sharedPageA = contents(2, 2010);
+  const sharedPageB = contents(3, 2010);
+  const mixedPage = contents(4, 2011);
+  const mixedLogin = contents(5, 2011);
+  routes.register(localShell, 'local');
+  tagRendererSurface({ id: 40, webContents: mixedLogin }, 'browser-login-site');
+
+  const rawMetrics = [];
+  for (let i = 1; i <= 36; i += 1) {
+    const pid = 2000 + i;
+    const type = i === 1 || i === 10 || i === 11 || i === 35 ? 'Tab' : i === 2 ? 'Browser' : i === 3 ? 'GPU' : 'Utility';
+    rawMetrics.push({
+      pid,
+      type,
+      memory: { workingSetSize: 100 * i, peakWorkingSetSize: 150 * i, privateBytes: 60 * i },
+    });
+  }
+  rawMetrics.push({
+    pid: 2002,
+    type: 'Browser',
+    memory: { workingSetSize: 999_999, peakWorkingSetSize: 999_999, privateBytes: 999_999 },
+  });
+
+  const sample = sampleStartupProcessMemory({
+    getAppMetrics: () => rawMetrics,
+    getAllWebContents: () => [localShell, sharedPageA, sharedPageB, mixedPage, mixedLogin],
+    browserPageWindow: (entry) => (entry === sharedPageA || entry === sharedPageB || entry === mixedPage ? { id: 30 } : null),
+    ownerWindow: (entry) => ({ id: entry.id }),
+    connectionIdFor: (id) => routes.connectionIdFor(id),
+    localConnectionId: 'local',
+  });
+
+  const sum1To36 = (36 * 37) / 2;
+  assert.equal(sample.scope, 'electron-only');
+  assert.equal(sample.processes.length, 32);
+  assert.equal(sample.processes[0].peakWorkingSetKb, 150);
+  assert.deepEqual(sample.processList, { total: 36, listed: 32, truncated: true });
+  assert.equal(sample.collection.duplicatePidRows, 1);
+  assert.equal('peakWorkingSet' in sample.electronTotals, false);
+  assert.deepEqual(sample.electronTotals, {
+    processCount: 36,
+    webContentsCount: 5,
+    workingSet: { totalKb: 100 * sum1To36, reportedProcesses: 36, missingProcesses: 0, complete: true },
+    privateMemory: { totalKb: 60 * sum1To36, reportedProcesses: 36, missingProcesses: 0, complete: true },
+  });
+  assert.deepEqual(sample.byRole['browser-page'], {
+    processCount: 1,
+    webContentsCount: 2,
+    workingSet: { totalKb: 1000, reportedProcesses: 1, missingProcesses: 0, complete: true },
+    privateMemory: { totalKb: 600, reportedProcesses: 1, missingProcesses: 0, complete: true },
+  });
+  assert.deepEqual(sample.sharedRendererPids, [
+    { pid: 2011, roles: ['browser-login-site', 'browser-page'], webContentsCount: 2 },
+  ]);
+  assert.equal(sample.byRole['shared-renderer'].processCount, 1);
+  assert.equal(sample.byRole['unattributed-renderer'].processCount, 1);
+  const buckets = Object.values(sample.byRole);
+  assert.equal(
+    buckets.reduce((acc, b) => acc + b.processCount, 0),
+    sample.electronTotals.processCount
+  );
+  assert.equal(
+    buckets.reduce((acc, b) => acc + (b.workingSet.totalKb ?? 0), 0),
+    sample.electronTotals.workingSet.totalKb
+  );
+  assert.equal(
+    buckets.reduce((acc, b) => acc + (b.privateMemory.totalKb ?? 0), 0),
+    sample.electronTotals.privateMemory.totalKb
+  );
+});
+
+test('startup summary keeps private memory separate from working set when absent or partial', () => {
+  const routes = new WindowRouteRegistry();
+  const local = contents(1, 3001);
+  routes.register(local, 'local');
+  const common = {
+    getAllWebContents: () => [local],
+    browserPageWindow: () => null,
+    ownerWindow: () => ({ id: 1 }),
+    connectionIdFor: (id) => routes.connectionIdFor(id),
+    localConnectionId: 'local',
+  };
+
+  const noPrivate = sampleStartupProcessMemory({
+    ...common,
+    getAppMetrics: () => [
+      { pid: 3000, type: 'Browser', memory: { workingSetSize: 500, peakWorkingSetSize: 600 } },
+      { pid: 3001, type: 'Tab', memory: { workingSetSize: 900, peakWorkingSetSize: 950 } },
+    ],
+  });
+  assert.equal(noPrivate.collection.appMetrics, 'ok');
+  assert.deepEqual(noPrivate.electronTotals.workingSet, {
+    totalKb: 1400,
+    reportedProcesses: 2,
+    missingProcesses: 0,
+    complete: true,
+  });
+  assert.deepEqual(noPrivate.electronTotals.privateMemory, {
+    totalKb: null,
+    reportedProcesses: 0,
+    missingProcesses: 2,
+    complete: false,
+  });
+
+  const partialPrivate = sampleStartupProcessMemory({
+    ...common,
+    getAppMetrics: () => [
+      { pid: 3000, type: 'Browser', memory: { workingSetSize: 500, peakWorkingSetSize: 600, privateBytes: 320 } },
+      { pid: 3001, type: 'Tab', memory: { workingSetSize: 900, peakWorkingSetSize: 950 } },
+    ],
+  });
+  assert.equal(partialPrivate.collection.appMetrics, 'partial');
+  assert.deepEqual(partialPrivate.electronTotals.privateMemory, {
+    totalKb: 320,
+    reportedProcesses: 1,
+    missingProcesses: 1,
+    complete: false,
+  });
+  assert.equal(partialPrivate.byRole['local-shell'].privateMemory.totalKb, null);
+});
+
+test('startup summary preserves partial data on collection failures without leaking error messages', () => {
+  const routes = new WindowRouteRegistry();
+  const local = contents(1, 4001);
+  routes.register(local, 'local');
+
+  const metricsFailed = sampleStartupProcessMemory({
+    getAppMetrics: () => {
+      throw new TypeError('secret C:\\Users\\alice\\token');
+    },
+    getAllWebContents: () => [local],
+    browserPageWindow: () => null,
+    ownerWindow: () => ({ id: 1 }),
+    connectionIdFor: (id) => routes.connectionIdFor(id),
+    localConnectionId: 'local',
+  });
+  assert.equal(metricsFailed.collection.appMetrics, 'failed');
+  assert.equal(metricsFailed.collection.appMetricsErrorName, 'TypeError');
+  assert.equal(metricsFailed.rendererAttribution.length, 1);
+  assert.equal(metricsFailed.collection.unmatchedWebContentsCount, 1);
+  assert.equal(JSON.stringify(metricsFailed).includes('alice'), false);
+
+  const flaky = Object.assign(new EventEmitter(), {
+    id: 2,
+    isDestroyed: () => {
+      throw new Error('gone');
+    },
+    isCrashed: () => false,
+    getOSProcessId: () => 4002,
+  });
+  const partialContents = sampleStartupProcessMemory({
+    getAppMetrics: () => [{ pid: 4001, type: 'Tab', memory: { workingSetSize: 500, peakWorkingSetSize: 550, privateBytes: 300 } }],
+    getAllWebContents: () => [local, flaky],
+    browserPageWindow: () => null,
+    ownerWindow: () => ({ id: 1 }),
+    connectionIdFor: (id) => routes.connectionIdFor(id),
+    localConnectionId: 'local',
+  });
+  assert.equal(partialContents.collection.webContents, 'partial');
+  assert.equal(partialContents.collection.failedWebContentsCount, 1);
+  assert.equal(partialContents.rendererAttribution.length, 1);
+
+  const contentsFailed = sampleStartupProcessMemory({
+    getAppMetrics: () => [{ pid: 4001, type: 'Tab', memory: { workingSetSize: 500, peakWorkingSetSize: 550, privateBytes: 300 } }],
+    getAllWebContents: () => {
+      throw new RangeError('internal secret');
+    },
+    browserPageWindow: () => null,
+    ownerWindow: () => ({ id: 1 }),
+    connectionIdFor: (id) => routes.connectionIdFor(id),
+    localConnectionId: 'local',
+  });
+  assert.equal(contentsFailed.collection.webContents, 'failed');
+  assert.equal(contentsFailed.collection.webContentsErrorName, 'RangeError');
+  assert.equal(contentsFailed.byRole['unattributed-renderer'].processCount, 1);
+  assert.equal(JSON.stringify(contentsFailed).includes('secret'), false);
 });

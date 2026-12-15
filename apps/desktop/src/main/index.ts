@@ -73,7 +73,6 @@ import { micaLibraryPath } from './window-mica';
 import { onProtocolAttached, publishScreenSessions } from './protocol/screen-sessions-publish';
 import { adoptProfileIfBehind } from './protocol/profile-adopt';
 import { desktopIdentity } from './desktop-identity';
-import { notificationSoundPath, playWindowsNotificationSound, scaledNotificationSound } from './notification-sound';
 import {
   activateDesktopWindow,
   createPrimaryWindowActivation,
@@ -90,15 +89,19 @@ import {
 } from './session-link-scheme';
 import { createDesktopPet, type DesktopPet, type PetWindow } from './desktop-pet-window';
 import { hostDeviceName } from './session-device';
-import { endSessionRuntime } from './session-runtime-end';
 import { releaseDeletedSession } from './session-release';
 import { createTranscriptTap } from './host/browser-engine/transcript';
 import { boundedNotification } from './connections/server-notifier';
 import type { RemoteHostWindows } from './remote-host-windows';
 import { createWindowIdleReclaims, purgeRendererMemory } from './idle-reclaim';
-import { watchCrashHandler } from './crash-handler-watch';
 import { createDesktopDiagnostics, type DesktopDiagnostics } from './desktop-diagnostics';
-import { sampleProcessMemory, shellRendererWorkingSet, tagRendererSurface } from './process-memory-diagnostics';
+import {
+  sampleProcessMemory,
+  sampleStartupProcessMemory,
+  shellRendererWorkingSet,
+  tagRendererSurface,
+} from './process-memory-diagnostics';
+import { createStartupMemoryDiagnostics } from './startup-memory-diagnostics';
 import { scheduleDeferredDesktopServices as scheduleAfterServiceQuiet } from './deferred-desktop-services';
 import { installViewportGuard } from './viewport-guard';
 import { computerUseOperates, createUserInputReporter, type UserInputReporter } from './user-input-report';
@@ -164,7 +167,7 @@ import { MEDIA_SCHEME, registerMediaProtocol, registerMediaScheme } from './medi
 import { desktopPermissionAllowed } from './permission-policy';
 import { installNativeMenu } from './menu';
 import { installDefaultContextMenu } from './context-menu';
-import { nativeT, refreshNativeUiLanguage } from './native-i18n';
+import { nativeT, nativeUiLanguage, refreshNativeUiLanguage } from './native-i18n';
 import { readHostWindowDisplayPreferences } from './host-display-preferences';
 import { DesktopSettingsStore, desktopSettingsPort } from './settings-store';
 import { desktopUpdater, startAutoUpdater } from './updater';
@@ -363,21 +366,32 @@ if (holdsSingleInstanceLock && process.platform === 'win32') {
 // A second crashReporter.start() is a silent no-op and children inherit CHROME_CRASHPAD_PIPE_NAME, so after the Crashpad
 // handler dies the watcher drops the dead pipe and later children fall back to Windows' own handler.
 let stopCrashHandlerWatch: (() => void) | null = null;
+let crashHandlerWatchStarting: Promise<void> | null = null;
 function startCrashHandlerWatch(): void {
-  if (crashReporterStatus !== 'local' || stopCrashHandlerWatch || appClosing()) return;
-  stopCrashHandlerWatch = watchCrashHandler({
-    mainPid: process.pid,
-    onEvent: (event) => {
-      if (event.state === 'lost') {
-        crashReporterStatus = 'lost';
-        console.error('Mixdog desktop crash handler is gone:', event);
-      }
-      diagnostics?.write(`crash-handler-${event.state}`, {
-        ...event,
-        ...(event.state === 'lost' ? { systemMemory: currentSystemMemory() } : {}),
+  if (crashReporterStatus !== 'local' || stopCrashHandlerWatch || crashHandlerWatchStarting || appClosing()) return;
+  crashHandlerWatchStarting = import('./crash-handler-watch')
+    .then(({ watchCrashHandler }) => {
+      if (crashReporterStatus !== 'local' || stopCrashHandlerWatch || appClosing()) return;
+      stopCrashHandlerWatch = watchCrashHandler({
+        mainPid: process.pid,
+        onEvent: (event) => {
+          if (event.state === 'lost') {
+            crashReporterStatus = 'lost';
+            console.error('Mixdog desktop crash handler is gone:', event);
+          }
+          diagnostics?.write(`crash-handler-${event.state}`, {
+            ...event,
+            ...(event.state === 'lost' ? { systemMemory: currentSystemMemory() } : {}),
+          });
+        },
       });
-    },
-  });
+    })
+    .catch((error: unknown) => {
+      console.warn('Mixdog desktop crash handler watcher failed to load:', error);
+    })
+    .finally(() => {
+      crashHandlerWatchStarting = null;
+    });
 }
 
 const executableSuffix = process.platform === 'win32' ? '.exe' : '';
@@ -721,13 +735,15 @@ function startDaemonService(): void {
       () => {
         hostRole.claimNow();
         refreshCorePageOrigin();
-        diagnostics?.write('daemon-service-ready', {
-          totalMs: Date.now() - desktopProcessStartedAt,
+        const readyAt = Date.now();
+        writeBootDiagnostic('daemon-service-ready', {
+          totalMs: readyAt - desktopProcessStartedAt,
         });
+        startupMemory.record('daemon-service-ready', readyAt);
       },
       (error: unknown) => {
         daemonServiceStarting = null;
-        diagnostics?.write('daemon-service-start-failed', {
+        writeBootDiagnostic('daemon-service-start-failed', {
           totalMs: Date.now() - desktopProcessStartedAt,
           errorName: error instanceof Error ? error.name : typeof error,
         });
@@ -983,6 +999,8 @@ const pcNotificationView = createPcNotificationView({ snapshot: () => localProto
 let notificationVolume = NOTIFICATION_VOLUME_DEFAULT;
 const playNotificationSound = async (): Promise<string> => {
   if (notificationVolume === 0) return 'suppressed:volume-muted';
+  const { notificationSoundPath, playWindowsNotificationSound, scaledNotificationSound } =
+    await import('./notification-sound');
   return playWindowsNotificationSound(
     scaledNotificationSound(
       notificationSoundPath({
@@ -1481,7 +1499,7 @@ localProtocol.onEvent((event) => {
       visualizeStarted() || hasVisualizeVersions()
         ? ensureVisualize().then((ready) => ready.releaseSession(threadId))
         : undefined,
-    () => endSessionRuntime(threadId),
+    () => import('./session-runtime-end').then((mod) => mod.endSessionRuntime(threadId)),
   ]);
 });
 // Visualize holds the panel for each Lead turn while it is working (releasing on user wait or turn end): a row's own
@@ -1635,15 +1653,19 @@ let gpuCrashTimes: number[] = [];
 let gpuFallbackScheduled = softwareRenderingThisLaunch;
 let gpuFallbackPromptOpen = false;
 
-function currentProcessMemory() {
-  return sampleProcessMemory({
+function processMemorySources() {
+  return {
     getAppMetrics: () => app.getAppMetrics(),
     getAllWebContents: () => webContents.getAllWebContents(),
-    browserPageWindow: (guest) => loadedBrowserSubsystem?.browserPageWindow(guest) ?? null,
-    ownerWindow: (contents) => BrowserWindow.fromWebContents(contents),
-    connectionIdFor: (id) => windowRoutes.connectionIdFor(id),
+    browserPageWindow: (guest: Electron.WebContents) => loadedBrowserSubsystem?.browserPageWindow(guest) ?? null,
+    ownerWindow: (contents: Electron.WebContents) => BrowserWindow.fromWebContents(contents),
+    connectionIdFor: (id: number) => windowRoutes.connectionIdFor(id),
     localConnectionId: LOCAL_CONNECTION_ID,
-  });
+  };
+}
+
+function currentProcessMemory() {
+  return sampleProcessMemory(processMemorySources());
 }
 
 /** Working set of the app's own shell renderers, for the idle-reclaim record. */
@@ -1664,6 +1686,25 @@ function currentSystemMemory() {
     pressurePercent: totalBytes > 0 ? Math.round((1 - freeBytes / totalBytes) * 1_000) / 10 : 0,
   };
 }
+
+function liveOwnedCorePid(): number | null {
+  const core = localCoreProcess;
+  if (!core || typeof core.pid !== 'number' || core.pid <= 0) return null;
+  if (core.exitCode !== null || core.signalCode !== null) return null;
+  if (core.identityProven && !core.identityProven()) return null;
+  return core.pid;
+}
+
+const startupMemory = createStartupMemoryDiagnostics({
+  processStartedAt: desktopProcessStartedAt,
+  isAppReady: () => app.isReady(),
+  whenAppReady: () => app.whenReady(),
+  shouldSkip: () => appClosing(),
+  sampleStartupMemory: () => sampleStartupProcessMemory(processMemorySources()),
+  readSystemMemory: currentSystemMemory,
+  readOwnedCorePid: liveOwnedCorePid,
+  writeDiagnostic: writeBootDiagnostic,
+});
 
 // Dropped caches shrink the renderer only once V8 collects them: read at once,
 // afterKb always equalled beforeKb (8 of 8 records), so the record waits.
@@ -1687,7 +1728,11 @@ function startDiagnosticsEventLoopMonitor(): void {
   diagnosticsEventLoopTimer.unref();
 }
 
+let installedMenuLanguage: string | null = null;
 function installDesktopMenu(): void {
+  const language = nativeUiLanguage();
+  if (installedMenuLanguage === language) return;
+  installedMenuLanguage = language;
   installNativeMenu(Boolean(process.env.ELECTRON_RENDERER_URL), {
     // The OS window stays in Electron; the daemon owns both remote transports.
     showRemoteAccess: () => {
@@ -1866,6 +1911,7 @@ function disposeDesktopResources(): Promise<void> {
   stopCrashHandlerWatch = null;
   // Toasts this app still shows go with it.
   hostRole.host.closeNotifications();
+  startupMemory.dispose();
   if (diagnosticsMemoryTimer) {
     clearInterval(diagnosticsMemoryTimer);
     diagnosticsMemoryTimer = null;
@@ -2519,7 +2565,7 @@ function createWindowPresentation(
   startupStartedAt: number,
   afterRendererReady: () => void,
   afterWindowShown?: () => void,
-  afterVisibleFrame?: () => void
+  afterVisibleFrame?: (acknowledgedAt: number) => void
 ) {
   let readyToShow = false;
   let rendererCommitted = false;
@@ -2539,10 +2585,11 @@ function createWindowPresentation(
       }));
     })`)
       .then(() => {
+        const acknowledgedAt = Date.now();
         diagnostics?.write('window-visible-frame', {
-          totalMs: Date.now() - startupStartedAt,
+          totalMs: acknowledgedAt - startupStartedAt,
         });
-        afterVisibleFrame?.();
+        afterVisibleFrame?.(acknowledgedAt);
       })
       .catch(() => {});
   };
@@ -3143,11 +3190,6 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
     resolveRendererTarget();
 
   const statePath = connectionWindowStatePath(connection);
-  const savedState = await readWindowState(statePath, screen.getAllDisplays());
-  diagnostics?.write('window-state-ready', {
-    totalMs: Date.now() - startupStartedAt,
-  });
-  configureTitleBarThemePersistence(join(app.getPath('userData'), 'desktop-titlebar-theme'));
   // Once per process: a later window must still know this launch was an update.
   launchFollowsUpdate ??= recordLaunchVersion(
     launchVersionPath(),
@@ -3155,9 +3197,17 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
     launchOptions,
     launchRecordWriteFailure
   );
+  const [savedState, followsUpdate] = await Promise.all([
+    readWindowState(statePath, screen.getAllDisplays()).then((state) => {
+      diagnostics?.write('window-state-ready', { totalMs: Date.now() - startupStartedAt });
+      return state;
+    }),
+    launchFollowsUpdate,
+  ]);
+  configureTitleBarThemePersistence(join(app.getPath('userData'), 'desktop-titlebar-theme'));
   const partition = connectionPartition(connection);
   if (partition) installRendererSessionPolicy(session.fromPartition(partition));
-  const window = createMainBrowserWindow(savedState, brandIconPath, await launchFollowsUpdate, connection, partition);
+  const window = createMainBrowserWindow(savedState, brandIconPath, followsUpdate, connection, partition);
   // Routed before anything can load: every IPC call from this window is
   // answered by this connection, and nothing else.
   windowRoutes.register(window.webContents, connection.id);
@@ -3288,7 +3338,12 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
           });
         }
       : undefined,
-    local ? startPostFirstPaintServices : undefined
+    local
+      ? (acknowledgedAt) => {
+          startPostFirstPaintServices();
+          startupMemory.record('window-visible-frame', acknowledgedAt);
+        }
+      : undefined
   );
   installWindowCloseCleanup(window, connection, windowState, presentation, onRendererDiagnostic);
 
@@ -3392,9 +3447,9 @@ function installRendererLoadDiagnostics(
     });
   });
   window.webContents.on('dom-ready', () => {
-    void refreshNativeUiLanguage(window).then(() => {
+    void refreshNativeUiLanguage(window).then((changed) => {
       if (!window.isDestroyed()) installDesktopMenu();
-      desktopTray?.relabel();
+      if (changed) desktopTray?.relabel();
       // A language change reloads this window: paired browsers re-read the host's display choice.
       if (local) void localService.invokeDesktopOperation('notifySettingsChanged', ['desktop']).catch(() => {});
     });
@@ -3594,12 +3649,6 @@ if (holdsSingleInstanceLock) {
       );
       startDesktopDiagnostics(appReadyAt);
       subscribeSessionLanes();
-      void settingsStore
-        .read()
-        .then(applyDesktopSettings)
-        .catch(() => {
-          /* default stays enabled */
-        });
       // A desktop flag changed by any other writer (a hand edit of the config
       // file included) applies here without a restart.
       const settingsWatchFailed = (error: unknown): void => {
@@ -3607,7 +3656,9 @@ if (holdsSingleInstanceLock) {
           message: error instanceof Error ? error.message : String(error),
         });
       };
-      void settingsStore.watch(applyDesktopSettings, settingsWatchFailed).catch(settingsWatchFailed);
+      void settingsStore
+        .watch(applyDesktopSettings, settingsWatchFailed, { emitInitial: true })
+        .catch(settingsWatchFailed);
       watchPowerAndNetwork();
       app.on('child-process-gone', (_event, details) => {
         diagnostics?.write('child-process-gone', {
