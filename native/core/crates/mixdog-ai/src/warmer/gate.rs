@@ -19,7 +19,7 @@ use crate::accounts::{Account, Usage, Window};
 use crate::admission::{Admission, Block, LaneKey, LaneSettings};
 use crate::service::oauth_usage::{OAuthUsage, RouteInfo};
 
-pub use mixdog_core_api::domain::cache_warm::{GateTarget, WarmGate};
+pub use mixdog_core_api::domain::cache_warm::{GateTarget, QuotaResumes, WarmGate};
 
 /// `isOAuthProviderAvailable(name)` behind `providerAvailable`.
 pub trait ProviderSwitch: Send + Sync {
@@ -35,12 +35,6 @@ impl ProviderSwitch for GatedOff {
     fn available(&self, provider: &str) -> bool {
         !(self.0)(provider)
     }
-}
-
-/// `quotaResumeEntry(sessionId)`: implemented by the quota-resume store itself
-/// (`mixdog_core_base::quota_resume::QuotaResumeStore`).
-pub trait QuotaResumes: Send + Sync {
-    fn paused(&self, session_id: &str) -> bool;
 }
 
 /// `readCachedOAuthUsageSnapshot({ provider, model: '' })`: the stored reading of a provider

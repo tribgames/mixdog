@@ -15,11 +15,9 @@ async-trait = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true, features = ["std", "async-await"] }
 libc = { workspace = true }
-mixdog-ai = { workspace = true }
 mixdog-app-protocol = { workspace = true }
 mixdog-core-api = { workspace = true }
 mixdog-js = { workspace = true }
-mixdog-ledger = { workspace = true }
 mixdog-protocol = { workspace = true }
 mixdog-remote = { workspace = true }
 mixdog-rt = { workspace = true }
@@ -43,11 +41,9 @@ mixdog-rt = { workspace = true, features = ["test-support", "virtual-clock"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
 # Every workspace crate this crate's tests build, with its test-only features, so a test build has one feature set
 # whatever packages are selected (<build-tools>\unify-test-features.py).
-mixdog-ai = { workspace = true, features = ["count-work", "replay-bytes", "test-support", "virtual-clock"] }
 mixdog-app-protocol = { workspace = true }
 mixdog-core-base = { path = ".", features = ["test-support"] }
 mixdog-js = { workspace = true, features = ["prefilter-probe"] }
-mixdog-secrets = { workspace = true, features = ["count-work", "test-support"] }
 mixdog-store = { workspace = true, features = ["crash-hook", "test-support"] }
 # Every workspace crate this crate's tests build, with its test-only features, so a test build has one feature set
 # whatever packages are selected (<build-tools>\unify-test-features.py).
@@ -56,5 +52,3 @@ mixdog-protocol = { workspace = true }
 # whatever packages are selected (<build-tools>\unify-test-features.py).
 mixdog-fsio = { workspace = true, features = ["elide-syncs"] }
 mixdog-image-egress = { workspace = true, features = ["test-support"] }
-mixdog-imaging = { workspace = true, features = ["test-support"] }
-fancy-regex = { workspace = true, features = ["probe"] }

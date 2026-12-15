@@ -2018,7 +2018,7 @@ mod tests {
             let path = dir.path().join("ledger.sqlite");
             let writer = mixdog_ledger::writer::UsageWriter::open(tokens.sqlite_writer_thread, tokens.maintenance_io, &path).expect("the ledger");
             let reader = mixdog_ledger::reader::UsageReader::new(&path, tokens.interactive_io, tokens.maintenance_io);
-            let pricer = mixdog_core_base::pricing::ledger_pricer::CatalogPricer::new(&catalog).expect("a warm catalog");
+            let pricer = mixdog_core_domains::pricing::ledger_pricer::CatalogPricer::new(&catalog).expect("a warm catalog");
             let refresher = mixdog_ledger::refresh::UsageRefresher::new(Arc::new(pricer), tokens.cpu_bulk);
             Self { _dir: dir, catalog, path, writer, reader, refresher }
         }

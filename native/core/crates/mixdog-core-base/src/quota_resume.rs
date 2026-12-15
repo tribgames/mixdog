@@ -508,7 +508,7 @@ impl QuotaResumeStore {
 
 /// The cache-warm gate's pause check (`quotaResumeEntry(sessionId)` is truthy): a session with a
 /// queued quota resume is not warmed. The store's own `entry`, no second reader.
-impl mixdog_ai::warmer::gate::QuotaResumes for QuotaResumeStore {
+impl mixdog_core_api::domain::cache_warm::QuotaResumes for QuotaResumeStore {
     fn paused(&self, session_id: &str) -> bool {
         self.entry(session_id).is_some()
     }

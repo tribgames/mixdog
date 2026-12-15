@@ -4,7 +4,6 @@ pub mod maintenance;
 #[cfg(test)]
 mod maintenance_feature_tests;
 pub mod ops;
-pub mod pricing;
 pub mod quota_resume;
 #[cfg(test)]
 mod quota_resume_feature_tests;

@@ -54,6 +54,12 @@ pub struct GateTarget {
     pub session_id: String,
 }
 
+/// `quotaResumeEntry(sessionId)`: implemented by the quota-resume store itself
+/// (`mixdog_core_base::quota_resume::QuotaResumeStore`).
+pub trait QuotaResumes: Send + Sync {
+    fn paused(&self, session_id: &str) -> bool;
+}
+
 #[async_trait]
 pub trait WarmGate: Send + Sync {
     /// `cacheWarmAccountBlock`: why a warm may not be sent now, or `None`.

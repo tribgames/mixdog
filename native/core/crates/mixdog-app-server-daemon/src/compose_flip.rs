@@ -2181,7 +2181,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         Arc::new(mixdog_ai::registry::keys::ProcessEnv),
         b.data_dir.clone(),
         b.tokens,
-        Arc::new(mixdog_core_base::pricing::ledger_pricer::CatalogPricer::ungated(&b.catalog)),
+        Arc::new(mixdog_core_domains::pricing::ledger_pricer::CatalogPricer::ungated(&b.catalog)),
         usage_push.clone(),
     );
     let usage_sink: Arc<dyn mixdog_ai::registry::accounting::UsageSink> = Arc::new(crate::compose_mcp::SourcedSink(ledger_source.sink()));
