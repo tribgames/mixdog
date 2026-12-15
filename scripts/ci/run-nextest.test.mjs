@@ -340,6 +340,7 @@ test('planPartitionThreads and buildParallelPlan cap total threads to machine co
   for (const [totalCores, parallelPartitions] of [
     [10, 2],
     [20, 3],
+    [20, 6],
   ]) {
     const { parallelPasses, groupPass } = buildParallelPlan({
       scope: ['--profile', 'ci', '-E', 'all()'],
