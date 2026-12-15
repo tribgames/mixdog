@@ -27,11 +27,15 @@ function onVisibility(): void {
   if (layer?.video) playWhileVisible(layer.video);
 }
 
+/** Stops playback and resets the media pipeline so Chromium drops the decoder immediately. */
+export function releaseSkinVideo(video: HTMLVideoElement): void {
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+}
+
 function release(current: Layer): void {
-  if (current.video) {
-    current.video.pause();
-    current.video.removeAttribute('src');
-  }
+  if (current.video) releaseSkinVideo(current.video);
   current.element.remove();
   if (current.url) URL.revokeObjectURL(current.url);
 }

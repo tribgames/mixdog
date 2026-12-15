@@ -33,7 +33,7 @@ import { subscribeUserTheme, userThemeAccent } from './appearance/user-theme';
 import { syncNativeMobileTheme } from './desktop-theme';
 import { syncSkinBootSnapshot } from './skin-boot-snapshot';
 import { deleteCustomSkinMedia, putCustomSkinMedia, readCustomSkinMedia } from './skin-media-store';
-import { type SkinMotion, syncSkinMotion } from './skin-motion';
+import { type SkinMotion, releaseSkinVideo, syncSkinMotion } from './skin-motion';
 import { isRemoteBrowserRenderer } from './remote-ui-projection';
 import { safeLocalStorage } from './local-storage';
 
@@ -608,10 +608,22 @@ async function loadVideo(src: string): Promise<HTMLVideoElement> {
   video.muted = true;
   video.preload = 'auto';
   await new Promise<void>((resolve, reject) => {
-    video.addEventListener('loadeddata', () => resolve(), { once: true });
-    video.addEventListener('error', () => reject(video.error ?? new Error('The video could not be read.')), {
-      once: true,
-    });
+    const cleanup = () => {
+      video.removeEventListener('loadeddata', onLoaded);
+      video.removeEventListener('error', onError);
+    };
+    const onLoaded = () => {
+      cleanup();
+      resolve();
+    };
+    const onError = () => {
+      cleanup();
+      const reason = video.error ?? new Error('The video could not be read.');
+      releaseSkinVideo(video);
+      reject(reason);
+    };
+    video.addEventListener('loadeddata', onLoaded);
+    video.addEventListener('error', onError);
     video.src = src;
   });
   return video;
@@ -625,10 +637,11 @@ export async function prepareCustomSkin(file: File): Promise<PreparedSkinImage> 
   const refused = customMediaProblem(file);
   if (refused || !kind) throw new CustomSkinMediaError(refused ?? 'type');
   const url = URL.createObjectURL(file);
+  let video: HTMLVideoElement | null = null;
   try {
     let frame: { source: CanvasImageSource; width: number; height: number };
     if (kind === 'video') {
-      const video = await loadVideo(url);
+      video = await loadVideo(url);
       const tooLong = customMediaProblem(file, video.duration);
       if (tooLong) throw new CustomSkinMediaError(tooLong);
       frame = { source: video, width: video.videoWidth, height: video.videoHeight };
@@ -645,6 +658,7 @@ export async function prepareCustomSkin(file: File): Promise<PreparedSkinImage> 
     const colors = extractColors(await loadImage(dataUrl));
     return kind === 'image' ? { dataUrl, ...colors } : { dataUrl, ...colors, media: { blob: file, kind } };
   } finally {
+    if (video) releaseSkinVideo(video);
     URL.revokeObjectURL(url);
   }
 }

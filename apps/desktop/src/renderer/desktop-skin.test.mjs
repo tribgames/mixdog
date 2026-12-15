@@ -178,12 +178,16 @@ function motionDom(t, { reduced = false, hidden = false, userAgent = 'Mozilla/5.
     removeEventListener() {},
   });
   const calls = [];
+  const loads = [];
   window.HTMLMediaElement.prototype.play = function play() {
     calls.push('play');
     return Promise.resolve();
   };
   window.HTMLMediaElement.prototype.pause = function pause() {
     calls.push('pause');
+  };
+  window.HTMLMediaElement.prototype.load = function load() {
+    loads.push({ element: this, hasSrc: this.hasAttribute('src') });
   };
   let hiddenNow = hidden;
   Object.defineProperty(window.document, 'hidden', { configurable: true, get: () => hiddenNow });
@@ -192,7 +196,7 @@ function motionDom(t, { reduced = false, hidden = false, userAgent = 'Mozilla/5.
     window.document.dispatchEvent(new window.Event('visibilitychange'));
   };
   const video = () => window.document.querySelector('video.skin-motion');
-  return { ...dom, root: window.document.documentElement, calls, setHidden, video };
+  return { ...dom, root: window.document.documentElement, calls, loads, setHidden, video };
 }
 
 test('a built-in skin plays its loop behind the shell with the picture as poster until the first frame', async (t) => {
@@ -328,4 +332,137 @@ test('a custom picture saved before the custom-meta record keeps its colours acr
   );
   skin.setSkin('custom');
   assert.deepEqual(painted(), before);
+});
+
+test('releasing a motion skin video pauses, clears src, and calls load() without disturbing active or hidden-paused playback', async (t) => {
+  const { calls, loads, setHidden, video } = motionDom(t);
+  const skin = await import('./desktop-skin');
+  skin.setSkin('glass-flow');
+  const first = video();
+  assert.ok(first);
+  assert.equal(loads.length, 0, 'active video is not reset');
+
+  // Hidden pause/resume and transparency repaint keep the active video decoder intact.
+  setHidden(true);
+  setHidden(false);
+  skin.setSkinTransparency(35);
+  assert.equal(video(), first);
+  assert.equal(loads.length, 0);
+
+  // Switching skins, turning photo off, and resetting release each discarded video with src cleared before load().
+  skin.setSkin('night-city');
+  const second = video();
+  assert.ok(second && second !== first);
+  skin.setSkinPhoto(false);
+  assert.equal(video(), null);
+  skin.setSkinPhoto(true);
+  const third = video();
+  assert.ok(third);
+  skin.resetSkin();
+  assert.equal(video(), null);
+
+  assert.deepEqual(
+    loads.map((entry) => [entry.element, entry.hasSrc]),
+    [
+      [first, false],
+      [second, false],
+      [third, false],
+    ],
+    'every released motion video clears src before load() (0 unreleased decoders left)'
+  );
+  assert.ok(calls.includes('pause'));
+});
+
+test('prepareCustomSkin releases its temporary video decoder on capture success, duration rejection, and decode error', async (t) => {
+  const { window } = skinDom(t);
+  const createdVideos = [];
+  const revokedUrls = [];
+  let blobSeq = 0;
+  const origCreateElement = window.document.createElement.bind(window.document);
+  const origCreateObjectURL = URL.createObjectURL;
+  const origRevokeObjectURL = URL.revokeObjectURL;
+  const origImage = window.Image;
+  const origGlobalImage = globalThis.Image;
+  let videoBehavior = 'ok';
+
+  URL.createObjectURL = () => `blob:skin-test/${++blobSeq}`;
+  URL.revokeObjectURL = (url) => revokedUrls.push(url);
+  const FakeImage = class {
+    naturalWidth = 64;
+    naturalHeight = 64;
+    decode() {
+      return Promise.resolve();
+    }
+  };
+  window.Image = FakeImage;
+  globalThis.Image = FakeImage;
+  window.document.createElement = (tag, options) => {
+    const element = origCreateElement(tag, options);
+    if (String(tag).toLowerCase() === 'canvas') {
+      element.getContext = () => ({
+        drawImage() {},
+        getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4).fill(128) }),
+      });
+      element.toDataURL = () => 'data:image/jpeg;base64,/9j/';
+      return element;
+    }
+    if (String(tag).toLowerCase() === 'video') {
+      const record = { element, paused: false, loadedWithoutSrc: false, loads: 0 };
+      createdVideos.push(record);
+      Object.defineProperty(element, 'videoWidth', { configurable: true, get: () => 1280 });
+      Object.defineProperty(element, 'videoHeight', { configurable: true, get: () => 720 });
+      Object.defineProperty(element, 'duration', {
+        configurable: true,
+        get: () => (videoBehavior === 'too-long' ? 25 : 5),
+      });
+      element.pause = () => {
+        record.paused = true;
+      };
+      element.load = () => {
+        record.loads += 1;
+        record.loadedWithoutSrc = !element.hasAttribute('src');
+      };
+      const origSetAttribute = element.setAttribute.bind(element);
+      Object.defineProperty(element, 'src', {
+        configurable: true,
+        get: () => element.getAttribute('src') ?? '',
+        set: (value) => {
+          origSetAttribute('src', value);
+          queueMicrotask(() => {
+            element.dispatchEvent(new window.Event(videoBehavior === 'error' ? 'error' : 'loadeddata'));
+          });
+        },
+      });
+    }
+    return element;
+  };
+  t.after(() => {
+    URL.createObjectURL = origCreateObjectURL;
+    URL.revokeObjectURL = origRevokeObjectURL;
+    window.Image = origImage;
+    globalThis.Image = origGlobalImage;
+  });
+
+  const skin = await import('./desktop-skin');
+  const videoFile = { type: 'video/mp4', name: 'loop.mp4', size: 1024 };
+
+  videoBehavior = 'ok';
+  const prepared = await skin.prepareCustomSkin(videoFile);
+  assert.equal(prepared.media?.kind, 'video');
+
+  videoBehavior = 'too-long';
+  await assert.rejects(
+    skin.prepareCustomSkin(videoFile),
+    (error) => error instanceof skin.CustomSkinMediaError && error.problem === 'duration'
+  );
+
+  videoBehavior = 'error';
+  await assert.rejects(skin.prepareCustomSkin(videoFile));
+
+  assert.equal(createdVideos.length, 3);
+  const unreleased = createdVideos.filter(
+    (entry) => !entry.paused || entry.loads !== 1 || !entry.loadedWithoutSrc || entry.element.hasAttribute('src')
+  );
+  assert.equal(unreleased.length, 0, 'all three temporary custom-skin video decoders are paused, cleared, and load()-reset');
+  assert.deepEqual(revokedUrls, ['blob:skin-test/1', 'blob:skin-test/2', 'blob:skin-test/3']);
 });
