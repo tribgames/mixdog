@@ -370,6 +370,9 @@ impl SendTurn {
                     let follow = this.follow.lock().expect("send follow").clone();
                     if let Some(follow) = follow {
                         follow.check().await;
+                        if this.subscription.lock().expect("send subscription").is_none() {
+                            return;
+                        }
                     }
                     if this.notify {
                         this.approval_wait().await;
@@ -417,10 +420,15 @@ impl SendTurn {
         self.report_with("blocked", "", &approval, "").await;
     }
 
-    fn unwatch(&self) {
+    /// A check on the watcher itself must return to its receive loop instead of cancelling its own delivery.
+    fn unwatch(&self) -> bool {
         if let Some(subscription) = self.subscription.lock().expect("send subscription").take() {
+            if tokio::task::try_id() == Some(subscription.id()) {
+                return true;
+            }
             subscription.abort();
         }
+        false
     }
 
     async fn abandon(&self, notify: bool) {
@@ -543,14 +551,21 @@ impl SendTurn {
         let finish: FinishFn = Arc::new(move |status, text, answer_id| {
             let this = Arc::clone(&finished);
             Box::pin(async move {
-                this.unwatch();
-                this.disown(std::slice::from_ref(&this.id)).await;
-                if this.notify {
-                    this.report(&status, &text, &answer_id).await;
-                }
                 // The follow's callbacks hold this send: taken here, the two do not keep each other, and the session's runtime, alive.
-                let _follow = this.follow.lock().expect("send follow").take();
-                this.runtime.lock().expect("send runtime").take();
+                this.follow.lock().expect("send follow").take();
+                let on_watcher = this.unwatch();
+                let deliver = async move {
+                    this.disown(std::slice::from_ref(&this.id)).await;
+                    if this.notify {
+                        this.report(&status, &text, &answer_id).await;
+                    }
+                    this.runtime.lock().expect("send runtime").take();
+                };
+                if on_watcher {
+                    drop(spawn_work("task-send-finish", deliver));
+                } else {
+                    deliver.await;
+                }
                 Ok(())
             })
         });

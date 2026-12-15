@@ -4,14 +4,16 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::chain::{AgentTask, Owed};
-use super::follow::{FollowHost, RuntimeView};
+use super::follow::{FINAL_POLL, FollowHost, RuntimeView};
 use super::host::{AgentRegistry, BotWork, HomeQueue, InFlight, SessionStore, TaskReportHost, TurnArtifacts};
 use super::rearm::RearmHost;
+use super::send::{Origin, Submission, TaskSends, TurnEnd, TurnSubmit};
 use crate::bots::delivery::env::SleepRetry;
 use crate::bots::delivery::home::TaskReport;
 
@@ -19,6 +21,8 @@ use crate::bots::delivery::home::TaskReport;
 struct Home {
     reports: Mutex<Vec<(String, TaskReport)>>,
     fail: bool,
+    fail_count: Mutex<usize>,
+    delivered: tokio::sync::Notify,
     disowned: Mutex<Vec<String>>,
 }
 
@@ -28,7 +32,15 @@ impl HomeQueue for Home {
         if self.fail {
             return Err("home unavailable".into());
         }
+        {
+            let mut failures = self.fail_count.lock().unwrap();
+            if *failures > 0 {
+                *failures -= 1;
+                return Err("home unavailable".into());
+            }
+        }
         self.reports.lock().unwrap().push((agent_id.to_owned(), report.clone()));
+        self.delivered.notify_one();
         Ok(())
     }
     async fn disown(&self, run_id: &str) -> Result<(), String> {
@@ -61,6 +73,7 @@ impl HomeQueue for Home {
 #[derive(Default)]
 struct Sessions {
     artifacts: Mutex<Option<Result<TurnArtifacts, String>>>,
+    runtime: Mutex<Option<Arc<dyn RuntimeView>>>,
     taken: bool,
 }
 
@@ -70,7 +83,7 @@ impl SessionStore for Sessions {
         (session_id == "known").then(|| vec![json!({"role": "user"})])
     }
     async fn materialize(&self, _session_id: &str) -> Result<Option<Arc<dyn RuntimeView>>, String> {
-        Err("can never load".into())
+        self.runtime.lock().unwrap().clone().map(Some).ok_or_else(|| "can never load".into())
     }
     async fn queued_submission_ids(&self, _session_id: &str) -> Vec<String> {
         vec!["s1".into()]
@@ -229,4 +242,110 @@ fn bot_work_announces_only_the_first_and_last_work_of_a_bot_in_a_session() {
     work.end("missing");
     assert_eq!(changes.lock().unwrap().len(), 3);
     assert_eq!(work.by_session(), vec![("s1".to_owned(), vec!["a2".to_owned()])]);
+}
+
+struct SignalRuntime {
+    busy: Mutex<bool>,
+    tx: Mutex<Option<tokio::sync::mpsc::UnboundedSender<()>>>,
+}
+
+impl SignalRuntime {
+    fn notify(&self) {
+        let _ = self.tx.lock().unwrap().as_ref().unwrap().send(());
+    }
+    fn is_closed(&self) -> bool {
+        self.tx.lock().unwrap().as_ref().is_some_and(tokio::sync::mpsc::UnboundedSender::is_closed)
+    }
+}
+
+impl RuntimeView for SignalRuntime {
+    fn busy(&self) -> bool {
+        *self.busy.lock().unwrap()
+    }
+    fn queued_ids(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn subscribe(&self) -> tokio::sync::mpsc::UnboundedReceiver<()> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        *self.tx.lock().unwrap() = Some(tx);
+        rx
+    }
+}
+
+struct OneTurn(Mutex<Option<tokio::sync::oneshot::Receiver<TurnEnd>>>);
+
+#[async_trait]
+impl TurnSubmit for OneTurn {
+    async fn submit(&self, _: &str, _: Value, _: &str, _: Submission) -> Result<Option<tokio::sync::oneshot::Receiver<TurnEnd>>, String> {
+        Ok(self.0.lock().unwrap().take())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runtime_notification_that_finishes_a_send_delivers_with_retries_and_releases_the_runtime() {
+    mixdog_rt::testing::tokens();
+    let runtime = Arc::new(SignalRuntime { busy: Mutex::new(true), tx: Mutex::default() });
+    let home = Arc::new(Home { fail_count: Mutex::new(1), ..Home::default() });
+    let sessions = Sessions { runtime: Mutex::new(Some(runtime.clone() as Arc<dyn RuntimeView>)), ..Sessions::default() };
+    let (report_host, bot_work, _) = host(Arc::clone(&home), sessions, Arc::default());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let submit: Arc<dyn TurnSubmit> = Arc::new(OneTurn(Mutex::new(Some(rx))));
+    let sends = TaskSends::with_timing(report_host, submit, "proc".into(), Arc::new(|| 1), Duration::ZERO, FINAL_POLL, vec![Duration::from_millis(50)]);
+    let origin = Origin {
+        agent_id: "mixy".into(),
+        session_id: "sess_home_mixy".into(),
+        title: "Fix it".into(),
+        notify: true,
+        target_session: false,
+        text_only: false,
+        envelope_name: None,
+        hop: 0,
+        bot_chain: Vec::new(),
+    };
+    sends.send_as("known", &json!("do it"), &origin, "r1", None).await.unwrap();
+    tx.send(TurnEnd { status: "completed".into(), text: "all done".into() }).unwrap();
+    mixdog_rt::time::sleep(Duration::from_millis(1)).await;
+    assert!(home.reports.lock().unwrap().is_empty(), "held while busy");
+    assert!(!runtime.is_closed(), "still subscribed while waiting");
+
+    *runtime.busy.lock().unwrap() = false;
+    runtime.notify();
+    mixdog_rt::time::sleep(Duration::from_millis(1)).await;
+    assert!(runtime.is_closed(), "unwatched on completion before retry finishes");
+    assert!(bot_work.by_session().is_empty(), "disown runs before report retries finish");
+    assert!(home.reports.lock().unwrap().is_empty(), "first try failed and awaits retry delay");
+
+    mixdog_rt::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if !home.reports.lock().unwrap().is_empty() {
+                break;
+            }
+            home.delivered.notified().await;
+        }
+    })
+    .await
+    .expect("retried report is delivered");
+    {
+        let reports = home.reports.lock().unwrap();
+        assert_eq!(reports.len(), 1);
+        let (agent, report) = &reports[0];
+        assert_eq!(
+            (
+                agent.as_str(),
+                report.run_id.as_str(),
+                report.task_session_id.as_str(),
+                report.status.as_str(),
+                report.text.as_str(),
+                report.watch_id.as_str(),
+                report.progress_run_id.as_str(),
+            ),
+            ("mixy", "known_r1_end", "known", "completed", "all done", "r1", "known_progress_r1")
+        );
+    }
+    runtime.notify();
+    mixdog_rt::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(home.reports.lock().unwrap().len(), 1, "no duplicate delivery");
+
+    drop(sends);
+    assert_eq!(Arc::strong_count(&runtime), 1, "completed send releases the session runtime");
 }
