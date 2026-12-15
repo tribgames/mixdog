@@ -56,7 +56,7 @@ const ACP_PROTOCOL_VERSION: u64 = 1;
 const STDERR_TAIL_BYTES: usize = 8 * 1024;
 const MAX_STDOUT_LINE_BYTES: usize = 32 * 1024 * 1024;
 const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_millis(500);
-const EFFORT_TIERS: [&str; 4] = ["low", "medium", "high", "xhigh"];
+pub(super) const EFFORT_TIERS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 const USAGE_LIMIT_PREFIX: &str = "Usage Limit Reached\n\nYou have reached your current quota";
 const RETRY_NOTICE_HEAD: &str = "API error (attempt ";
 const ACCOUNT_DISABLED: &str = "has been disabled in this account";
@@ -237,6 +237,14 @@ pub(super) struct ParsedSessionConfig {
 }
 
 impl AgySessionConfig {
+    pub(super) fn supports_thought_levels(&self) -> bool {
+        self.thought_level_option_id.is_some() || !self.thought_levels.is_empty()
+    }
+
+    pub(super) fn offers_thought_level(&self, level: &str) -> bool {
+        if self.thought_levels.is_empty() { self.thought_level_option_id.is_some() } else { self.thought_levels.iter().any(|option| option == level) }
+    }
+
     pub(super) fn update_thought_options(&mut self, options: &[Value]) {
         let thought = find_config_option(options, "thought_level");
         self.thought_level_option_id = thought.and_then(|opt| opt.get("id")?.as_str()).map(str::to_owned);
@@ -453,11 +461,7 @@ pub(super) fn parse_session_config_detailed(response: &Value) -> Result<ParsedSe
         }
     }
 
-    Ok(ParsedSessionConfig {
-        config: AgySessionConfig { models, active_model, plan_name, ..config },
-        explicit_windows,
-        disabled_models: disabled_ids,
-    })
+    Ok(ParsedSessionConfig { config: AgySessionConfig { models, active_model, plan_name, ..config }, explicit_windows, disabled_models: disabled_ids })
 }
 
 fn initialize_supports_session_capability(init_result: &Value, capability: &str) -> bool {
@@ -489,9 +493,8 @@ pub fn resolve_model_and_effort(catalog: &AgySessionConfig, requested_model: &st
 
     if trimmed_model.is_empty() || trimmed_model.eq_ignore_ascii_case("default") {
         let active = catalog.active_model.clone().unwrap_or_default();
-        let supports_thought_levels = catalog.thought_level_option_id.is_some() || !catalog.thought_levels.is_empty();
         let resolved_effort =
-            if supports_thought_levels && (active.is_empty() || strip_effort_suffix(&active).is_none()) { normalized_effort.map(str::to_owned) } else { None };
+            if catalog.supports_thought_levels() && strip_effort_suffix(&active).is_none() { normalized_effort.map(str::to_owned) } else { None };
         return (active, resolved_effort);
     }
 
@@ -499,18 +502,16 @@ pub fn resolve_model_and_effort(catalog: &AgySessionConfig, requested_model: &st
         if strip_effort_suffix(trimmed_model).is_some() {
             return (trimmed_model.to_owned(), None);
         }
-        if let Some(effort) = normalized_effort {
+        if let Some(effort) = normalized_effort
+            && catalog.active_model.as_deref() == Some(trimmed_model)
+            && !catalog.offers_thought_level(effort)
+        {
             let suffixed = format!("{trimmed_model}-{effort}");
-            let is_active = catalog.active_model.as_deref() == Some(trimmed_model);
-            let active_lacks_effort = is_active
-                && ((catalog.thought_level_option_id.is_none() && catalog.thought_levels.is_empty())
-                    || (!catalog.thought_levels.is_empty() && !catalog.thought_levels.iter().any(|level| level == effort)));
-            if active_lacks_effort && has_model(&suffixed) {
+            if has_model(&suffixed) {
                 return (suffixed, None);
             }
-            return (trimmed_model.to_owned(), Some(effort.to_owned()));
         }
-        return (trimmed_model.to_owned(), None);
+        return (trimmed_model.to_owned(), normalized_effort.map(str::to_owned));
     }
 
     // Requested bare model, catalog may only advertise effort-suffixed variants.
@@ -546,14 +547,8 @@ pub(super) fn effort_preference(model: &str) -> [&'static str; 4] {
 }
 
 pub fn strip_effort_suffix(model_id: &str) -> Option<(&str, &str)> {
-    for tier in EFFORT_TIERS {
-        if let Some(prefix) = model_id.strip_suffix(&format!("-{tier}"))
-            && !prefix.is_empty()
-        {
-            return Some((prefix, tier));
-        }
-    }
-    None
+    let (base, tier) = model_id.rsplit_once('-')?;
+    (!base.is_empty() && EFFORT_TIERS.contains(&tier)).then_some((base, tier))
 }
 
 fn find_config_option<'a>(options: &'a [Value], id_or_category: &str) -> Option<&'a Value> {
@@ -593,16 +588,8 @@ fn positive_context_window(value: Option<&Value>) -> Option<u64> {
 }
 
 fn extract_reported_context_window(item: &Value) -> Option<u64> {
-    const KEYS: [&str; 8] = [
-        "contextWindow",
-        "context_window",
-        "maxInputTokens",
-        "max_input_tokens",
-        "maxContextWindow",
-        "max_context_window",
-        "contextLength",
-        "context_length",
-    ];
+    const KEYS: [&str; 8] =
+        ["contextWindow", "context_window", "maxInputTokens", "max_input_tokens", "maxContextWindow", "max_context_window", "contextLength", "context_length"];
     const LIMIT_KEYS: [&str; 9] = [
         "context",
         "contextWindow",
@@ -812,7 +799,8 @@ pub fn parse_session_update(params: &Value) -> Option<(String, AcpNotification)>
         "usage_update" => {
             let used = update.get("used").and_then(Value::as_u64).unwrap_or(0);
             let size = update.get("size").and_then(Value::as_u64).unwrap_or(0);
-            let cost = update.get("cost")
+            let cost = update
+                .get("cost")
                 .filter(|c| c.get("currency").and_then(Value::as_str).is_none_or(|currency| currency.eq_ignore_ascii_case("USD")))
                 .and_then(|c| c.get("amount")?.as_f64())
                 .and_then(mixdog_core_api::domain::provider::UsdTicks::from_usd);
@@ -832,9 +820,12 @@ fn restricted_tool(tool: &Value) -> bool {
     let locations = tool.get("locations").is_some_and(|v| !v.is_null() && !v.as_array().is_some_and(Vec::is_empty));
     let title = tool.get("title").and_then(Value::as_str).unwrap_or_default().trim().to_ascii_lowercase();
     let named = tool.get("name").or_else(|| tool.get("tool")).and_then(Value::as_str).is_some_and(|name| !name.trim().is_empty());
-    locations || (!named && super::ephemeral::is_search_web_tool_name(&title)
-        && (!matches!(title.as_str(), "run search_web?" | "running search_web")
-            || kind != "search" || !tool.pointer("/rawInput/query").and_then(Value::as_str).is_some_and(|q| !q.trim().is_empty())))
+    locations
+        || (!named
+            && super::ephemeral::is_search_web_tool_name(&title)
+            && (!matches!(title.as_str(), "run search_web?" | "running search_web")
+                || kind != "search"
+                || !tool.pointer("/rawInput/query").and_then(Value::as_str).is_some_and(|q| !q.trim().is_empty())))
 }
 
 fn tool_id(update: &Value) -> String {
@@ -848,11 +839,10 @@ fn tool_header(update: &Value) -> AcpNotification {
         return AcpNotification::RestrictedTool(tool_call_id);
     }
     let title = update.get("title").filter(|title| {
-        update.get("sessionUpdate").and_then(Value::as_str) != Some("tool_call_update")
-            || title.as_str().is_some_and(super::ephemeral::is_search_web_tool_name)
+        update.get("sessionUpdate").and_then(Value::as_str) != Some("tool_call_update") || title.as_str().is_some_and(super::ephemeral::is_search_web_tool_name)
     });
-    let name = update.get("name").or_else(|| update.get("tool")).or(title)
-        .and_then(Value::as_str).map(str::to_owned).or_else(|| mcp_tool.clone()).unwrap_or_default();
+    let name =
+        update.get("name").or_else(|| update.get("tool")).or(title).and_then(Value::as_str).map(str::to_owned).or_else(|| mcp_tool.clone()).unwrap_or_default();
     let raw_input = update.get("rawInput").cloned().unwrap_or(Value::Null);
     let status = update.get("status").and_then(Value::as_str).map(str::to_owned);
     AcpNotification::ToolCall { tool_call_id, name, mcp_server, mcp_tool, raw_input, status }
@@ -1887,11 +1877,7 @@ impl TrailingNoticeHold {
             return NoticePushOutcome { flushed: None, action };
         }
 
-        let flushed = if !self.held.is_empty() && self.kind != kind {
-            Some((self.kind, std::mem::take(&mut self.held)))
-        } else {
-            None
-        };
+        let flushed = if !self.held.is_empty() && self.kind != kind { Some((self.kind, std::mem::take(&mut self.held))) } else { None };
 
         let text = if self.held.is_empty() {
             chunk.to_owned()
@@ -2158,8 +2144,7 @@ pub fn classify_acp_error(message: &str, rpc_code: Option<i64>) -> AcpSessionErr
 }
 
 fn is_context_overflow_text(text: &str) -> bool {
-    wording_kind(ErrorKind::Unknown, text) == ErrorKind::ContextOverflow
-        || text.to_ascii_lowercase().contains("context_window_exceeded")
+    wording_kind(ErrorKind::Unknown, text) == ErrorKind::ContextOverflow || text.to_ascii_lowercase().contains("context_window_exceeded")
 }
 
 fn is_rate_limit_text(text: &str) -> bool {
@@ -2663,13 +2648,7 @@ mod tests {
 
     #[test]
     fn resolve_model_and_effort_defers_mixed_roster_until_active_and_respects_exact_pins() {
-        let model = |id: &str| AgyModelInfo {
-            id: id.to_owned(),
-            name: id.to_owned(),
-            efforts: Vec::new(),
-            context_window: None,
-            is_default: false,
-        };
+        let model = |id: &str| AgyModelInfo { id: id.to_owned(), name: id.to_owned(), efforts: Vec::new(), context_window: None, is_default: false };
         let models = vec![
             model("gpt-oss-120b-medium"),
             model("gemini-4-neon"),
@@ -2694,31 +2673,16 @@ mod tests {
             default_thought_level: None,
             plan_name: None,
         };
-        assert_eq!(
-            resolve_model_and_effort(&cfg_other_active, "gemini-4-neon", Some("high")),
-            ("gemini-4-neon".to_owned(), Some("high".to_owned()))
-        );
+        assert_eq!(resolve_model_and_effort(&cfg_other_active, "gemini-4-neon", Some("high")), ("gemini-4-neon".to_owned(), Some("high".to_owned())));
         // Exact advertised suffixed pin stays pinned even with a conflicting requested effort.
-        assert_eq!(
-            resolve_model_and_effort(&cfg_other_active, "gemini-4-neon-high", Some("low")),
-            ("gemini-4-neon-high".to_owned(), None)
-        );
+        assert_eq!(resolve_model_and_effort(&cfg_other_active, "gemini-4-neon-high", Some("low")), ("gemini-4-neon-high".to_owned(), None));
         // Suffixed pin on a bare-only family keeps the pin's own tier rather than a conflicting effort.
-        assert_eq!(
-            resolve_model_and_effort(&cfg_other_active, "claude-opus-5-5-xhigh", Some("low")),
-            ("claude-opus-5-5".to_owned(), Some("xhigh".to_owned()))
-        );
+        assert_eq!(resolve_model_and_effort(&cfg_other_active, "claude-opus-5-5-xhigh", Some("low")), ("claude-opus-5-5".to_owned(), Some("xhigh".to_owned())));
 
         // Once the bare model itself is active and confirmed to expose no thought_level,
         // mixed roster resolution may fall back to the matching suffixed variant.
-        let cfg_bare_active_no_thought = AgySessionConfig {
-            active_model: Some("gemini-4-neon".to_owned()),
-            ..cfg_other_active.clone()
-        };
-        assert_eq!(
-            resolve_model_and_effort(&cfg_bare_active_no_thought, "gemini-4-neon", Some("high")),
-            ("gemini-4-neon-high".to_owned(), None)
-        );
+        let cfg_bare_active_no_thought = AgySessionConfig { active_model: Some("gemini-4-neon".to_owned()), ..cfg_other_active.clone() };
+        assert_eq!(resolve_model_and_effort(&cfg_bare_active_no_thought, "gemini-4-neon", Some("high")), ("gemini-4-neon-high".to_owned(), None));
 
         // When the active bare model's fresh thought_levels omit an effort that exists as a suffixed
         // model in the catalog, select that suffixed model; unoffered tiers stay on bare for rejection.
@@ -2738,9 +2702,12 @@ mod tests {
     fn self_contained_tool_events_deliver_both_identity_and_result() {
         for kind in ["tool_call", "tool_call_update"] {
             let mut events = Vec::new();
-            dispatch_update(&json!({"sessionId":"s","update":{
-                "sessionUpdate":kind, "toolCallId":"q", "name":"search_web", "status":"complete", "rawOutput":{"url":"https://example.org"}
-            }}), |event| events.push(event));
+            dispatch_update(
+                &json!({"sessionId":"s","update":{
+                    "sessionUpdate":kind, "toolCallId":"q", "name":"search_web", "status":"complete", "rawOutput":{"url":"https://example.org"}
+                }}),
+                |event| events.push(event),
+            );
             assert!(matches!(events.as_slice(), [
                 AcpIncoming::Update { update: AcpNotification::ToolCall { name, .. }, .. },
                 AcpIncoming::Update { update: AcpNotification::ToolCallUpdate { raw_output: Some(output), .. }, .. },
@@ -2890,8 +2857,24 @@ mod tests {
 
     #[test]
     fn add_usage_preserves_none_thought_tokens_until_reported() {
-        let a = AcpUsage { input_tokens: 100, output_tokens: 50, cached_read_tokens: 20, cached_write_tokens: 10, thought_tokens: None, total_tokens: 150, cost_ticks: None };
-        let b = AcpUsage { input_tokens: 40, output_tokens: 30, cached_read_tokens: 5, cached_write_tokens: 0, thought_tokens: None, total_tokens: 70, cost_ticks: None };
+        let a = AcpUsage {
+            input_tokens: 100,
+            output_tokens: 50,
+            cached_read_tokens: 20,
+            cached_write_tokens: 10,
+            thought_tokens: None,
+            total_tokens: 150,
+            cost_ticks: None,
+        };
+        let b = AcpUsage {
+            input_tokens: 40,
+            output_tokens: 30,
+            cached_read_tokens: 5,
+            cached_write_tokens: 0,
+            thought_tokens: None,
+            total_tokens: 70,
+            cost_ticks: None,
+        };
         let sum1 = add_usage(&a, &b);
         assert_eq!(sum1.thought_tokens, None);
         assert_eq!((sum1.input_tokens, sum1.output_tokens, sum1.total_tokens), (140, 80, 220));

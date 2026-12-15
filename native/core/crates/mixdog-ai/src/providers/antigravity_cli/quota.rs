@@ -70,7 +70,7 @@ pub fn parse_usage_payload(raw: &str) -> Result<Value, String> {
     if trimmed.is_empty() {
         return Err("Antigravity CLI /usage returned empty output".to_owned());
     }
-    let parsed: Value = serde_json::from_str(trimmed).or_else(|_| {
+    let mut parsed: Value = serde_json::from_str(trimmed).or_else(|_| {
         trimmed
             .lines()
             .rev()
@@ -79,25 +79,21 @@ pub fn parse_usage_payload(raw: &str) -> Result<Value, String> {
             .find_map(|line| serde_json::from_str::<Value>(line).ok())
             .ok_or_else(|| "Antigravity CLI /usage output was not valid JSON".to_owned())
     })?;
-    let data = parsed.get("command").and_then(|command| command.get("data")).filter(|data| data.is_object()).unwrap_or(&parsed);
+    let data = match parsed.pointer_mut("/command/data") {
+        Some(data) if data.is_object() => data.take(),
+        _ => parsed,
+    };
     if data.get("groups").and_then(Value::as_array).is_none() {
         return Err("Antigravity CLI /usage JSON did not contain quota groups".to_owned());
     }
-    Ok(data.clone())
+    Ok(data)
 }
 
 /// Parses `agy usage --json` stdout into a Mixdog usage snapshot.
 pub fn parse_usage_snapshot(raw: &str) -> Result<Value, String> {
     let data = parse_usage_payload(raw)?;
     let windows = report_windows(&data);
-    let plan = data
-        .get("plan")
-        .or_else(|| data.get("plan_name"))
-        .or_else(|| data.get("tier"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+    let plan = data.get("plan").or_else(|| data.get("plan_name")).or_else(|| data.get("tier")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
     let mut out = Map::new();
     out.insert("provider".into(), credentials::PROVIDER_ID.into());
     out.insert("model".into(), Value::Null);
@@ -123,7 +119,7 @@ pub async fn fetch_agy_usage(
     let mut cmd = usage_command(&agy_bin, data_dir, credential_file, &grant).await?;
     let output = mixdog_rt::time::timeout(USAGE_COMMAND_TIMEOUT, cmd.output())
         .await
-        .map_err(|_| "Antigravity CLI /usage timed out after 30s".to_owned())?
+        .map_err(|_| format!("Antigravity CLI /usage timed out after {}s", USAGE_COMMAND_TIMEOUT.as_secs()))?
         .map_err(|err| credentials::sanitize_diagnostic(&format!("failed to run Antigravity CLI /usage: {err}")))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);

@@ -2,7 +2,6 @@
 //! and pure-Rust `.tar.gz` extraction.
 
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::io::Cursor;
 use std::io::Read;
 use std::io::Write;
@@ -17,6 +16,7 @@ use flate2::read::GzDecoder;
 use mixdog_fsio::ReadProof;
 use mixdog_fsio::Unlaned;
 use mixdog_fsio::WriteProof;
+use mixdog_js::hex_encode as encode_hex;
 use rand::RngCore;
 use serde::Deserialize;
 use serde::Serialize;
@@ -103,13 +103,8 @@ pub fn agy_platform_key_for(os: &str, arch: &str, musl: bool) -> Result<String, 
     match os {
         "windows" | "win32" => Ok(format!("windows_{cpu}")),
         "macos" | "darwin" => Ok(format!("darwin_{cpu}")),
-        "linux" => {
-            if musl {
-                Ok(format!("linux_{cpu}_musl"))
-            } else {
-                Ok(format!("linux_{cpu}"))
-            }
-        }
+        "linux" if musl => Ok(format!("linux_{cpu}_musl")),
+        "linux" => Ok(format!("linux_{cpu}")),
         _ => Err(format!("Antigravity CLI has no release for {os}/{arch}")),
     }
 }
@@ -145,6 +140,10 @@ pub fn is_valid_version(version: &str) -> bool {
 
 /// Parses and validates a release manifest JSON document.
 pub fn validate_manifest(raw: &str) -> Result<ReleaseManifest, String> {
+    parse_manifest(raw).map(|(manifest, _)| manifest)
+}
+
+fn parse_manifest(raw: &str) -> Result<(ReleaseManifest, url::Url), String> {
     if raw.len() > MAX_MANIFEST_BYTES {
         return Err("Antigravity CLI manifest payload exceeds size limit".to_owned());
     }
@@ -164,7 +163,7 @@ pub fn validate_manifest(raw: &str) -> Result<ReleaseManifest, String> {
     if manifest.sha512.len() != 128 || !manifest.sha512.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Antigravity CLI manifest sha512 must be 128 hexadecimal characters".to_owned());
     }
-    Ok(manifest)
+    Ok((manifest, parsed_url))
 }
 
 /// Non-blocking disk check returning `(version, binary_path)` when a valid managed
@@ -212,16 +211,11 @@ async fn resolve_agy_binary_with_version_inner(data_dir: &Path, http: &reqwest::
             return Ok((PathBuf::from(trimmed), None));
         }
     }
-    let (path, version) = resolve_managed_binary(&agy_bin_dir(data_dir), http, MANIFEST_BASE_URL, io).await?;
+    let (path, version) = resolve_managed_binary(&agy_bin_dir(data_dir), http, io).await?;
     Ok((path, Some(version)))
 }
 
-async fn resolve_managed_binary(
-    bin_dir: &Path,
-    http: &reqwest::Client,
-    manifest_base_url: &str,
-    io: Option<CredentialIo>,
-) -> Result<(PathBuf, String), String> {
+async fn resolve_managed_binary(bin_dir: &Path, http: &reqwest::Client, io: Option<CredentialIo>) -> InFlightResult {
     let installed = match io {
         Some(io) => {
             let dir = bin_dir.to_path_buf();
@@ -235,23 +229,19 @@ async fn resolve_managed_binary(
     if let Some((record, binary)) = installed {
         let now = mixdog_rt::time::now_ms_u64();
         if now.saturating_sub(record.checked_at) >= UPDATE_INTERVAL_MS {
-            spawn_background_update(bin_dir.to_path_buf(), http.clone(), manifest_base_url.to_owned(), io);
+            spawn_background_update(bin_dir.to_path_buf(), http.clone(), io);
         }
         return Ok((binary, record.version));
     }
-    coalesced_install(bin_dir.to_path_buf(), http.clone(), manifest_base_url.to_owned(), io).await
+    coalesced_install(bin_dir, http, io).await
 }
 
-fn spawn_background_update(bin_dir: PathBuf, http: reqwest::Client, manifest_base_url: String, io: Option<CredentialIo>) {
-    let already_running = {
-        let map = IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner);
-        map.contains_key(&bin_dir)
-    };
-    if already_running {
+fn spawn_background_update(bin_dir: PathBuf, http: reqwest::Client, io: Option<CredentialIo>) {
+    if IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner).contains_key(&bin_dir) {
         return;
     }
     drop(tokio::spawn(async move {
-        if let Err(err) = coalesced_install(bin_dir, http, manifest_base_url, io).await {
+        if let Err(err) = coalesced_install(&bin_dir, &http, io).await {
             tracing::warn!(error = %err, "Antigravity CLI background update failed; retaining installed version");
         }
     }));
@@ -302,10 +292,10 @@ fn claim_in_flight(bin_dir: &Path) -> CoalesceRole {
     }
 }
 
-async fn coalesced_install(bin_dir: PathBuf, http: reqwest::Client, manifest_base_url: String, io: Option<CredentialIo>) -> InFlightResult {
-    match claim_in_flight(&bin_dir) {
+async fn coalesced_install(bin_dir: &Path, http: &reqwest::Client, io: Option<CredentialIo>) -> InFlightResult {
+    match claim_in_flight(bin_dir) {
         CoalesceRole::Leader(guard) => {
-            let result = install_from_manifest(&bin_dir, &http, &manifest_base_url, io).await;
+            let result = install_from_manifest(bin_dir, http, io).await;
             guard.finish(result)
         }
         CoalesceRole::Follower(mut rx) => match rx.wait_for(Option::is_some).await {
@@ -315,17 +305,16 @@ async fn coalesced_install(bin_dir: PathBuf, http: reqwest::Client, manifest_bas
     }
 }
 
-async fn install_from_manifest(bin_dir: &Path, http: &reqwest::Client, manifest_base_url: &str, io: Option<CredentialIo>) -> InFlightResult {
+async fn install_from_manifest(bin_dir: &Path, http: &reqwest::Client, io: Option<CredentialIo>) -> InFlightResult {
     let platform = match io {
         Some(io) => {
             io.read_job(|lane| agy_platform_key_with_proof(lane).map_err(std::io::Error::other)).await.map_err(|e| sanitize_diagnostic(&e.to_string()))?
         }
         None => agy_platform_key()?,
     };
-    let manifest_url = format!("{}/{platform}.json", manifest_base_url.trim_end_matches('/'));
+    let manifest_url = format!("{MANIFEST_BASE_URL}/{platform}.json");
     let manifest_raw = fetch_manifest_text(http, &manifest_url).await?;
-    let manifest = validate_manifest(&manifest_raw)?;
-    let download_url = url::Url::parse(&manifest.url).map_err(|e| format!("invalid Antigravity CLI release URL: {e}"))?;
+    let (manifest, download_url) = parse_manifest(&manifest_raw)?;
 
     let target_binary = release_binary_path(bin_dir, &manifest.version);
     let already_present = match io {
@@ -366,7 +355,7 @@ fn finalize_install_with_proof<P: WriteProof>(
 
     if let Some(payload) = payload {
         let binary_bytes = if is_tar_gz { extract_tar_gz_entry(&payload, "antigravity")? } else { payload };
-        write_binary_atomic_with_proof(proof, target_binary, &binary_bytes)?;
+        write_install_file(proof, target_binary, &binary_bytes, InstallFile::Binary)?;
     }
 
     let record = InstallRecord { version: version.to_owned(), checked_at: mixdog_rt::time::now_ms_u64() };
@@ -626,62 +615,53 @@ fn parse_ustar_name(header: &[u8; TAR_BLOCK_SIZE]) -> String {
 }
 
 fn tar_entry_matches(raw_name: &str, target_name: &str) -> bool {
-    let mut normalized = raw_name.replace('\\', "/");
-    while let Some(stripped) = normalized.strip_prefix("./") {
-        normalized = stripped.to_owned();
-    }
-    let normalized = normalized.trim_start_matches('/');
+    let normalized = raw_name.replace('\\', "/");
+    let normalized = normalized.trim_start_matches("./").trim_start_matches('/');
     if normalized.split('/').any(|seg| seg == "..") {
         return false;
     }
     normalized == target_name || (cfg!(windows) && normalized == format!("{target_name}.exe"))
 }
 
-fn write_binary_atomic_with_proof<P: WriteProof>(proof: &P, target: &Path, bytes: &[u8]) -> Result<(), String> {
-    let Some(parent) = target.parent() else {
-        return Err("invalid Antigravity CLI binary destination".to_owned());
+enum InstallFile {
+    Binary,
+    Record,
+}
+
+fn write_install_file<P: WriteProof>(proof: &P, target: &Path, bytes: &[u8], kind: InstallFile) -> Result<(), String> {
+    let (stem, label) = match kind {
+        InstallFile::Binary => {
+            let parent = target.parent().ok_or("invalid Antigravity CLI binary destination")?;
+            mixdog_fsio::create_dir_all(proof, parent).map_err(|e| format!("failed to create version directory: {e}"))?;
+            (binary_filename(), "binary")
+        }
+        InstallFile::Record => ("install", "install.json"),
     };
-    mixdog_fsio::create_dir_all(proof, parent).map_err(|e| format!("failed to create version directory: {e}"))?;
-    let staging = parent.join(format!("{}.{}.tmp", binary_filename(), random_hex(8)));
-    let write_res = (|| -> std::io::Result<()> {
+    let mut suffix = [0u8; 8];
+    rand::rng().fill_bytes(&mut suffix);
+    let staging = target.with_file_name(format!("{stem}.{}.tmp", encode_hex(&suffix)));
+    let publish = || {
         let mut file = mixdog_fsio::OpenOptions::new().write(true).create_new(true).open(proof, &staging)?;
         file.write_all(bytes)?;
         file.flush()?;
         file.sync_all(proof)?;
         drop(file);
         #[cfg(unix)]
-        {
+        if matches!(kind, InstallFile::Binary) {
             use std::os::unix::fs::PermissionsExt;
             mixdog_fsio::set_permissions(proof, &staging, std::fs::Permissions::from_mode(0o755))?;
         }
-        mixdog_fsio::rename(proof, &staging, target)?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
+        mixdog_fsio::rename(proof, &staging, target)
+    };
+    publish().map_err(|err| {
         let _ = mixdog_fsio::remove_file(proof, &staging);
-        return Err(format!("failed to write Antigravity CLI binary: {err}"));
-    }
-    Ok(())
+        format!("failed to write Antigravity CLI {label}: {err}")
+    })
 }
 
 fn write_install_record_atomic_with_proof<P: WriteProof>(proof: &P, bin_dir: &Path, record: &InstallRecord) -> Result<(), String> {
     let payload = serde_json::to_vec(record).map_err(|e| format!("failed to serialize install record: {e}"))?;
-    let staging = bin_dir.join(format!("install.{}.tmp", random_hex(8)));
-    let target = bin_dir.join("install.json");
-    let write_res = (|| -> std::io::Result<()> {
-        let mut file = mixdog_fsio::OpenOptions::new().write(true).create_new(true).open(proof, &staging)?;
-        file.write_all(&payload)?;
-        file.flush()?;
-        file.sync_all(proof)?;
-        drop(file);
-        mixdog_fsio::rename(proof, &staging, &target)?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        let _ = mixdog_fsio::remove_file(proof, &staging);
-        return Err(format!("failed to write Antigravity CLI install.json: {err}"));
-    }
-    Ok(())
+    write_install_file(proof, &bin_dir.join("install.json"), &payload, InstallFile::Record)
 }
 
 /// Parses a recognized managed-version directory name (`<major>.<minor>[.<patch>...][-<pre>]`)
@@ -731,10 +711,7 @@ fn cleanup_old_versions_with_proof<P: WriteProof>(proof: &P, bin_dir: &Path, pre
         Err(e) => return Err(format!("failed to read Antigravity CLI bin directory: {e}")),
     };
 
-    let active_version = read_install_record_with_proof(proof, bin_dir).and_then(|record| {
-        let binary = release_binary_path(bin_dir, &record.version);
-        mixdog_fsio::is_file(proof, &binary).then_some(record.version)
-    });
+    let active_version = read_installed_record_with_proof(proof, bin_dir).map(|(record, _)| record.version);
 
     let mut removed = 0usize;
     let mut managed_dirs = Vec::new();
@@ -761,26 +738,12 @@ fn cleanup_old_versions_with_proof<P: WriteProof>(proof: &P, bin_dir: &Path, pre
         }
     }
 
-    // Sort managed versions newest first so we always keep at least the 2 newest versions.
     managed_dirs.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.0.cmp(&a.0)));
-
-    let retained: Option<HashSet<String>> = active_version.map(|active| {
-        let mut keep = HashSet::new();
-        keep.insert(active);
-        if let Some(prev) = previous_active
-            && is_managed_version_dir_name(prev)
-        {
-            keep.insert(prev.to_owned());
-        }
-        for (name, _, _) in managed_dirs.iter().take(2) {
-            keep.insert(name.clone());
-        }
-        keep
-    });
-
-    for (name, path, _) in managed_dirs {
-        if let Some(ref keep) = retained
-            && !keep.contains(&name)
+    for (index, (name, path, _)) in managed_dirs.into_iter().enumerate() {
+        if index >= 2
+            && let Some(active) = active_version.as_deref()
+            && name != active
+            && Some(name.as_str()) != previous_active
         {
             if mixdog_fsio::remove_dir_all(proof, &path).is_ok() {
                 removed += 1;
@@ -803,22 +766,6 @@ fn cleanup_old_versions_with_proof<P: WriteProof>(proof: &P, bin_dir: &Path, pre
     }
 
     Ok(removed)
-}
-
-fn random_hex(num_bytes: usize) -> String {
-    let mut buf = vec![0u8; num_bytes];
-    rand::rng().fill_bytes(&mut buf);
-    encode_hex(&buf)
-}
-
-fn encode_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
 }
 
 #[cfg(test)]

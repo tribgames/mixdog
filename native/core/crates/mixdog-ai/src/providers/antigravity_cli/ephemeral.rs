@@ -203,64 +203,88 @@ pub struct AgySearchReply {
 /// artifacts under `<gemini_dir>/antigravity-cli/brain/<session_id>` on explicit
 /// [`Self::cleanup`] or [`Drop`].
 pub struct TempDirGuard {
-    sandbox_dir: Option<PathBuf>,
-    gemini_dir: Option<PathBuf>,
-    session_id: Option<String>,
-    brain_dir: Option<PathBuf>,
+    files: EphemeralFiles,
     io: Option<CredentialIo>,
+}
+
+#[derive(Clone, Default)]
+struct EphemeralFiles {
+    sandbox_dir: Option<PathBuf>,
+    session: Option<SessionFiles>,
+}
+
+#[derive(Clone)]
+struct SessionFiles {
+    gemini_dir: PathBuf,
+    session_id: String,
+    brain_dir: PathBuf,
+}
+
+impl EphemeralFiles {
+    fn is_empty(&self) -> bool {
+        self.sandbox_dir.is_none() && self.session.is_none()
+    }
+
+    fn remove(self, proof: &impl WriteProof) {
+        if let Some(dir) = self.sandbox_dir {
+            let _ = mixdog_fsio::remove_dir_all(proof, &dir);
+        }
+        if let Some(session) = self.session {
+            remove_safe_brain_dir_with_proof(proof, &session.gemini_dir, &session.brain_dir);
+            remove_ephemeral_conversation_files_with_proof(proof, &session.gemini_dir, &session.session_id);
+        }
+    }
+
+    async fn remove_on_lane(self, io: CredentialIo) {
+        let _ = io
+            .write_required(move |lane| {
+                self.remove(lane);
+                Ok(())
+            })
+            .await;
+    }
 }
 
 impl TempDirGuard {
     pub fn new(sandbox_dir: PathBuf) -> Self {
-        Self { sandbox_dir: Some(sandbox_dir), gemini_dir: None, session_id: None, brain_dir: None, io: None }
+        Self { files: EphemeralFiles { sandbox_dir: Some(sandbox_dir), session: None }, io: None }
     }
 
     pub(crate) fn new_on_lane(sandbox_dir: PathBuf, io: CredentialIo) -> Self {
-        Self { sandbox_dir: Some(sandbox_dir), gemini_dir: None, session_id: None, brain_dir: None, io: Some(io) }
+        let mut guard = Self::new(sandbox_dir);
+        guard.io = Some(io);
+        guard
     }
+
     pub fn path(&self) -> Option<&Path> {
-        self.sandbox_dir.as_deref()
+        self.files.sandbox_dir.as_deref()
     }
 
     pub fn brain_dir(&self) -> Option<&Path> {
-        self.brain_dir.as_deref()
+        Some(&self.files.session.as_ref()?.brain_dir)
     }
 
     pub fn session_id(&self) -> Option<&str> {
-        self.session_id.as_deref()
+        Some(&self.files.session.as_ref()?.session_id)
     }
 
     /// Registers the ephemeral ACP session so its brain directory (and conversation store
     /// files, if present) will be deleted on cleanup/drop. Ignores unsafe session IDs.
     pub fn set_session(&mut self, gemini_dir: &Path, session_id: &str) {
-        if let Some(brain) = session_brain_dir(gemini_dir, session_id) {
-            self.gemini_dir = Some(gemini_dir.to_path_buf());
-            self.session_id = Some(session_id.trim().to_owned());
-            self.brain_dir = Some(brain);
+        if let Some(brain_dir) = session_brain_dir(gemini_dir, session_id) {
+            self.files.session = Some(SessionFiles { gemini_dir: gemini_dir.to_path_buf(), session_id: session_id.trim().to_owned(), brain_dir });
         }
     }
 
     /// Deletes the sandbox directory and ephemeral session artifacts on the durability I/O lane.
     /// Clears tracked paths once done so [`Drop`] becomes a no-op; if the future is dropped before
-    /// completion, [`Drop`] still performs best-effort synchronous cleanup.
+    /// completion, [`Drop`] still performs best-effort cleanup.
     pub(crate) async fn cleanup_on_lane(&mut self, io: CredentialIo) {
-        if self.sandbox_dir.is_none() && self.brain_dir.is_none() && self.session_id.is_none() {
+        if self.files.is_empty() {
             return;
         }
-        let sandbox_dir = self.sandbox_dir.clone();
-        let brain_dir = self.brain_dir.clone();
-        let gemini_dir = self.gemini_dir.clone();
-        let session_id = self.session_id.clone();
-        let _ = io
-            .write_required(move |lane| {
-                cleanup_with_proof(lane, sandbox_dir, gemini_dir, session_id, brain_dir);
-                Ok(())
-            })
-            .await;
-        self.sandbox_dir = None;
-        self.brain_dir = None;
-        self.gemini_dir = None;
-        self.session_id = None;
+        self.files.clone().remove_on_lane(io).await;
+        self.files = EphemeralFiles::default();
     }
 
     /// Deletes the sandbox directory and ephemeral session artifacts immediately.
@@ -268,38 +292,22 @@ impl TempDirGuard {
     /// instead of performing blocking filesystem I/O on the calling thread.
     /// Safe to call multiple times; subsequent calls and [`Drop`] become no-ops.
     pub fn cleanup(&mut self) {
-        let sandbox_dir = self.sandbox_dir.take();
-        let brain_dir = self.brain_dir.take();
-        let gemini_dir = self.gemini_dir.take();
-        let session_id = self.session_id.take();
-        if sandbox_dir.is_none() && brain_dir.is_none() && session_id.is_none() {
+        let files = std::mem::take(&mut self.files);
+        if files.is_empty() {
             return;
         }
-        if let Some(io) = self.io {
-            if tokio::runtime::Handle::try_current().is_ok() {
-                drop(mixdog_rt::spawn("ai.antigravity_cli.ephemeral_cleanup", mixdog_rt::TaskClass::Work, async move {
-                    let _ = io
-                        .write_required(move |lane| {
-                            cleanup_with_proof(lane, sandbox_dir, gemini_dir, session_id, brain_dir);
-                            Ok(())
-                        })
-                        .await;
-                }));
-            } else {
-                let fallback = (sandbox_dir.clone(), gemini_dir.clone(), session_id.clone(), brain_dir.clone());
-                if io
-                    .write
-                    .submit(&CancellationToken::new(), move |lane| {
-                        cleanup_with_proof(lane, sandbox_dir, gemini_dir, session_id, brain_dir);
-                    })
-                    .is_err()
-                {
-                    cleanup_with_proof(&Unlaned, fallback.0, fallback.1, fallback.2, fallback.3);
-                }
+        let Some(io) = self.io else {
+            files.remove(&Unlaned);
+            return;
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            drop(mixdog_rt::spawn("ai.antigravity_cli.ephemeral_cleanup", mixdog_rt::TaskClass::Work, files.remove_on_lane(io)));
+        } else {
+            let fallback = files.clone();
+            if io.write.submit(&CancellationToken::new(), move |lane| files.remove(lane)).is_err() {
+                fallback.remove(&Unlaned);
             }
-            return;
         }
-        cleanup_with_proof(&Unlaned, sandbox_dir, gemini_dir, session_id, brain_dir);
     }
 }
 
@@ -534,6 +542,120 @@ async fn apply_model_selection(
     Ok(active)
 }
 
+struct EphemeralAgent<'a> {
+    client: AcpClient,
+    incoming: tokio::sync::mpsc::UnboundedReceiver<AcpIncoming>,
+    launch: AcpLaunchConfig,
+    cancel: &'a CancellationToken,
+}
+
+enum PromptStream<'a> {
+    Image { state: &'a mut ImageStreamState, staged_paths: &'a HashSet<PathBuf>, io: CredentialIo },
+    Search(&'a mut SearchStreamState),
+}
+
+impl PromptStream<'_> {
+    async fn handle(&mut self, client: &AcpClient, session_id: &str, event: AcpIncoming, draining: bool) -> PromptAction {
+        match self {
+            Self::Image { state, staged_paths, io } => handle_image_event(client, session_id, event, staged_paths, *io, state, draining).await,
+            Self::Search(state) => handle_search_event(client, session_id, event, state, draining),
+        }
+    }
+}
+
+enum PromptAction {
+    Continue,
+    Exited,
+    FatalNotice,
+}
+
+#[derive(Default)]
+struct PromptCompletion {
+    result: Option<Result<PromptResult, AcpRpcError>>,
+    cancelled: bool,
+}
+
+impl<'a> EphemeralAgent<'a> {
+    async fn spawn(
+        runtime: &PreparedRuntime,
+        sandbox_dir: &Path,
+        agent_cfg: AgentDefConfig,
+        io: CredentialIo,
+        cancel: &'a CancellationToken,
+    ) -> Result<Self, AgyEphemeralError> {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(AgyEphemeralError::Cancelled("operation cancelled".to_owned())),
+            res = write_agent_definition_on_lane(&runtime.gemini_dir, &agent_cfg, io) => res,
+        }
+        .map_err(|err| AgyEphemeralError::Failed(credentials::sanitize_diagnostic(&err)))?;
+
+        let launch = AcpLaunchConfig {
+            binary: runtime.binary_path.clone(),
+            agent_name: agent_cfg.name,
+            gemini_dir: runtime.gemini_dir.clone(),
+            cwd: sandbox_dir.to_path_buf(),
+            env: agy_env_pairs(),
+            extra_args: Vec::new(),
+        };
+        let (client, incoming) = AcpClient::spawn(&launch).map_err(map_rpc_error)?;
+        Ok(Self { client, incoming, launch, cancel })
+    }
+
+    async fn initialize(&self, guard: &mut TempDirGuard) -> Result<AgySessionConfig, AgyEphemeralError> {
+        tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => return Err(AgyEphemeralError::Cancelled("operation cancelled".to_owned())),
+            res = self.client.initialize(INIT_TIMEOUT) => res.map_err(map_rpc_error)?,
+        };
+        let session_cfg = tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => return Err(AgyEphemeralError::Cancelled("operation cancelled".to_owned())),
+            res = self.client.new_session(&self.launch.cwd, Vec::new(), SESSION_TIMEOUT) => res.map_err(map_rpc_error)?,
+        };
+        guard.set_session(&self.launch.gemini_dir, &session_cfg.session_id);
+        Ok(session_cfg)
+    }
+
+    async fn prompt(&mut self, session_id: &str, prompt_text: String, mut stream: PromptStream<'_>) -> Result<PromptCompletion, AgyEphemeralError> {
+        let prompt_handle = self.client.prompt(session_id, &[AcpContentBlock::text(prompt_text)]).map_err(map_rpc_error)?;
+        tokio::pin!(prompt_handle);
+        let mut completion = PromptCompletion::default();
+        loop {
+            tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => {
+                    let _ = self.client.cancel(session_id);
+                    completion.cancelled = true;
+                    break;
+                }
+                incoming = self.incoming.recv() => {
+                    if let Some(event) = incoming {
+                        match stream.handle(&self.client, session_id, event, false).await {
+                            PromptAction::Continue => continue,
+                            PromptAction::FatalNotice => {
+                                let _ = self.client.cancel(session_id);
+                                break;
+                            }
+                            PromptAction::Exited => {}
+                        }
+                    }
+                    completion.result = mixdog_rt::time::timeout(EXIT_SETTLE_TIMEOUT, &mut prompt_handle).await.ok();
+                    break;
+                }
+                res = &mut prompt_handle => {
+                    completion.result = Some(res);
+                    while let Ok(event) = self.incoming.try_recv() {
+                        let _ = stream.handle(&self.client, session_id, event, true).await;
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(completion)
+    }
+}
+
 /// Runs an isolated ephemeral `agy acp` image-generation session using only built-in `generate_image`.
 pub async fn generate_image(ctx: &AgyEphemeralCtx, request: AgyImageRequest, cancel: &CancellationToken) -> Result<AgyImageReply, AgyEphemeralError> {
     let io = ctx.credential_file.io();
@@ -563,67 +685,48 @@ async fn run_image_with_sandbox(
         mcp_server: None,
         body: IMAGE_AGENT_BODY.to_owned(),
     };
-    tokio::select! {
-        biased;
-        () = cancel.cancelled() => return Err(AgyEphemeralError::Cancelled("operation cancelled".to_owned())),
-        res = write_agent_definition_on_lane(&runtime.gemini_dir, &agent_cfg, io) => res,
+    let mut agent = EphemeralAgent::spawn(runtime, sandbox_dir, agent_cfg, io, cancel).await?;
+    let session_outcome = run_image_session(&mut agent, &request, &staged_paths, &staged_prompt_paths, guard, io).await;
+    agent.client.shutdown().await;
+
+    let mut outcome = session_outcome?;
+    if outcome.cancelled {
+        return finalize_image_outcome(outcome, Vec::new());
     }
-    .map_err(|err| AgyEphemeralError::Failed(credentials::sanitize_diagnostic(&err)))?;
-
-    let launch = AcpLaunchConfig {
-        binary: runtime.binary_path.clone(),
-        agent_name: IMAGE_AGENT_NAME.to_owned(),
-        gemini_dir: runtime.gemini_dir.clone(),
-        cwd: sandbox_dir.to_path_buf(),
-        env: agy_env_pairs(),
-        extra_args: Vec::new(),
-    };
-    let (client, mut incoming_rx) = AcpClient::spawn(&launch).map_err(map_rpc_error)?;
-
-    let session_outcome =
-        run_image_session(&client, &mut incoming_rx, &runtime.gemini_dir, sandbox_dir, &request, &staged_paths, &staged_prompt_paths, guard, io, cancel).await;
-
-    client.shutdown().await;
-
-    match session_outcome {
-        Ok(mut outcome) => {
-            if outcome.cancelled {
-                return finalize_image_outcome(outcome, Vec::new());
+    let mut captured = ImageBatch::new(request.count);
+    let calls = std::mem::take(&mut outcome.calls);
+    let sandbox = sandbox_dir.to_path_buf();
+    let gemini = runtime.gemini_dir.clone();
+    let session_id = guard.session_id().map(str::to_owned);
+    let scan_brain = outcome.scan_brain;
+    let (captured, revision) = io
+        .read_job(move |lane| {
+            let mut revision = None;
+            let only_call = calls.len() == 1;
+            for call in calls {
+                let previous = captured.images.len();
+                for image in call.inline.images {
+                    captured.add(image);
+                }
+                if !captured.full() {
+                    collect_generated_images(lane, &mut captured, &call.paths, &sandbox, &gemini, session_id.as_deref(), &staged_paths, false);
+                }
+                if revision.is_none() && (captured.images.len() > previous || only_call) {
+                    revision = call.prompt.filter(|text| text != request.prompt.trim());
+                }
+                if captured.full() {
+                    break;
+                }
             }
-            let mut captured = ImageBatch::new(request.count);
-            let calls = std::mem::take(&mut outcome.calls);
-            let sandbox = sandbox_dir.to_path_buf();
-            let gemini = runtime.gemini_dir.clone();
-            let session_id = guard.session_id().map(str::to_owned);
-            let scan_brain = outcome.scan_brain;
-            let (captured, revision) = io.read_job(move |lane| {
-                let mut revision = None;
-                let only_call = calls.len() == 1;
-                for call in calls {
-                    let previous = captured.images.len();
-                    for image in call.inline.images {
-                        captured.add(image);
-                    }
-                    if !captured.full() {
-                        collect_generated_images(lane, &mut captured, &call.paths, &sandbox, &gemini, session_id.as_deref(), &staged_paths, false);
-                    }
-                    if revision.is_none() && (captured.images.len() > previous || only_call) {
-                        revision = call.prompt.filter(|text| text != request.prompt.trim());
-                    }
-                    if captured.full() {
-                        break;
-                    }
-                }
-                if scan_brain && !captured.full() {
-                    collect_generated_images(lane, &mut captured, &[], &sandbox, &gemini, session_id.as_deref(), &staged_paths, true);
-                }
-                Ok((captured, revision))
-            }).await.map_err(|error| AgyEphemeralError::Failed(credentials::sanitize_diagnostic(&error.to_string())))?;
-            outcome.revised_prompt = revision;
-            finalize_image_outcome(outcome, captured.images)
-        }
-        Err(err) => Err(err),
-    }
+            if scan_brain && !captured.full() {
+                collect_generated_images(lane, &mut captured, &[], &sandbox, &gemini, session_id.as_deref(), &staged_paths, true);
+            }
+            Ok((captured, revision))
+        })
+        .await
+        .map_err(|error| AgyEphemeralError::Failed(credentials::sanitize_diagnostic(&error.to_string())))?;
+    outcome.revised_prompt = revision;
+    finalize_image_outcome(outcome, captured.images)
 }
 
 #[derive(Default)]
@@ -682,92 +785,33 @@ struct ImageSessionOutcome {
     cancelled: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_image_session(
-    client: &AcpClient,
-    incoming_rx: &mut tokio::sync::mpsc::UnboundedReceiver<AcpIncoming>,
-    gemini_dir: &Path,
-    sandbox_dir: &Path,
+    agent: &mut EphemeralAgent<'_>,
     request: &AgyImageRequest,
     staged_paths: &HashSet<PathBuf>,
     staged_prompt_paths: &[PathBuf],
     guard: &mut TempDirGuard,
     io: CredentialIo,
-    cancel: &CancellationToken,
 ) -> Result<ImageSessionOutcome, AgyEphemeralError> {
-    tokio::select! {
-        biased;
-        () = cancel.cancelled() => return Err(AgyEphemeralError::Cancelled("operation cancelled".to_owned())),
-        res = client.initialize(INIT_TIMEOUT) => res.map_err(map_rpc_error)?,
-    };
-
-    let session_cfg = tokio::select! {
-        biased;
-        () = cancel.cancelled() => return Err(AgyEphemeralError::Cancelled("operation cancelled".to_owned())),
-        res = client.new_session(sandbox_dir, Vec::new(), SESSION_TIMEOUT) => res.map_err(map_rpc_error)?,
-    };
-    guard.set_session(gemini_dir, &session_cfg.session_id);
-
-    let served_model =
-        apply_model_selection(client, &session_cfg, Some(PREFERRED_IMAGE_ORCHESTRATOR), Some(PREFERRED_IMAGE_EFFORT), ModelSelectionMode::Optional, cancel)
-            .await?;
+    let session_cfg = agent.initialize(guard).await?;
+    let served_model = apply_model_selection(
+        &agent.client,
+        &session_cfg,
+        Some(PREFERRED_IMAGE_ORCHESTRATOR),
+        Some(PREFERRED_IMAGE_EFFORT),
+        ModelSelectionMode::Optional,
+        agent.cancel,
+    )
+    .await?;
 
     let prompt_text = image_batch_prompt(&request.prompt, request.aspect_ratio.as_deref(), staged_prompt_paths, request.count);
-    let prompt_handle = client.prompt(&session_cfg.session_id, &[AcpContentBlock::text(prompt_text)]).map_err(map_rpc_error)?;
-    tokio::pin!(prompt_handle);
-
     let mut state = ImageStreamState { count: request.count, ..Default::default() };
-    let mut prompt_result: Option<Result<PromptResult, AcpRpcError>> = None;
-    let mut cancelled = false;
-
-    loop {
-        tokio::select! {
-            biased;
-            () = cancel.cancelled() => {
-                let _ = client.cancel(&session_cfg.session_id);
-                cancelled = true;
-                break;
-            }
-            incoming = incoming_rx.recv() => {
-                match incoming {
-                    Some(event) => {
-                        let should_stop = handle_image_event(
-                            client,
-                            &session_cfg.session_id,
-                            event,
-                            staged_paths,
-                            io,
-                            &mut state,
-                            false,
-                        ).await;
-                        if should_stop {
-                            if state.fatal_notice.is_some() {
-                                let _ = client.cancel(&session_cfg.session_id);
-                            } else {
-                                prompt_result = mixdog_rt::time::timeout(EXIT_SETTLE_TIMEOUT, &mut prompt_handle).await.ok();
-                            }
-                            break;
-                        }
-                    }
-                    None => {
-                        prompt_result = mixdog_rt::time::timeout(EXIT_SETTLE_TIMEOUT, &mut prompt_handle).await.ok();
-                        break;
-                    }
-                }
-            }
-            res = &mut prompt_handle => {
-                prompt_result = Some(res);
-                while let Ok(event) = incoming_rx.try_recv() {
-                    let _ = handle_image_event(client, &session_cfg.session_id, event, staged_paths, io, &mut state, true).await;
-                }
-                break;
-            }
-        }
-    }
+    let stream = PromptStream::Image { state: &mut state, staged_paths, io };
+    let completion = agent.prompt(&session_cfg.session_id, prompt_text, stream).await?;
 
     let (calls, scan_brain) = state.take_valid_calls();
     Ok(ImageSessionOutcome {
-        prompt_result,
+        prompt_result: completion.result,
         reply_text: state.reply_text,
         notice_hold: state.notice_hold,
         fatal_notice: state.fatal_notice,
@@ -778,7 +822,7 @@ async fn run_image_session(
         tool_failure: state.tool_failure,
         refused_tools: state.refused_tools,
         served_model,
-        cancelled,
+        cancelled: completion.cancelled,
     })
 }
 
@@ -823,7 +867,9 @@ impl ImageStreamState {
         io.read_job(move |lane| {
             let valid = |value| validate_generate_image_permission_with_proof(lane, &name, None, value, &staged);
             Ok(valid(&input) && previous.as_ref().is_none_or(valid))
-        }).await.unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false)
     }
 }
 
@@ -835,7 +881,7 @@ async fn handle_image_event(
     io: CredentialIo,
     state: &mut ImageStreamState,
     draining: bool,
-) -> bool {
+) -> PromptAction {
     match event {
         AcpIncoming::Permission(req) => {
             let allowed = !draining && state.permissions < state.count && state.allow(&req, staged_paths, io).await;
@@ -854,11 +900,11 @@ async fn handle_image_event(
                 PermissionDecision::RejectOnce
             };
             let _ = client.respond_permission(req.rpc_id, decision, &req.options);
-            false
+            PromptAction::Continue
         }
         AcpIncoming::Update { session_id: sid, update } => {
             if sid != session_id {
-                return false;
+                return PromptAction::Continue;
             }
             match update {
                 AcpNotification::ThoughtChunk(_) => {
@@ -871,7 +917,7 @@ async fn handle_image_event(
                     NoticeChunkAction::Hold => {}
                     NoticeChunkAction::FatalNotice(detail) => {
                         state.fatal_notice = Some(detail);
-                        return true;
+                        return PromptAction::FatalNotice;
                     }
                 },
                 AcpNotification::RestrictedTool(id) => {
@@ -885,7 +931,7 @@ async fn handle_image_event(
                         if !tool_call_id.is_empty() {
                             state.mcp_call_ids.insert(tool_call_id);
                         }
-                        return false;
+                        return PromptAction::Continue;
                     }
                     if !is_generate_image_tool_name(&name) && !name.is_empty() {
                         state.refused_call_ids.insert(tool_call_id);
@@ -904,11 +950,11 @@ async fn handle_image_event(
                 }
                 AcpNotification::ToolCallUpdate { tool_call_id, status, content, raw_output } => {
                     if state.mcp_call_ids.contains(&tool_call_id) || state.refused_call_ids.contains(&tool_call_id) {
-                        return false;
+                        return PromptAction::Continue;
                     }
                     let looks_like_image_output = raw_output.as_ref().is_some_and(output_looks_like_generate_image);
                     if !state.calls.iter().any(|call| call.id == tool_call_id && call.is_image) && !looks_like_image_output {
-                        return false;
+                        return PromptAction::Continue;
                     }
                     if status.as_deref().is_some_and(is_failed_tool_status) || raw_output.as_ref().is_some_and(raw_output_indicates_error) {
                         state.refused_call_ids.insert(tool_call_id);
@@ -916,12 +962,14 @@ async fn handle_image_event(
                         if !reason.is_empty() {
                             state.tool_failure = Some(reason);
                         }
-                        return false;
+                        return PromptAction::Continue;
                     }
                     let call = state.call(&tool_call_id);
                     call.is_image = true;
                     for block in &content {
-                        if !call.inline.full() && let Some(img) = extract_inline_image_from_block(block) {
+                        if !call.inline.full()
+                            && let Some(img) = extract_inline_image_from_block(block)
+                        {
                             call.inline.add(img);
                         }
                         call.paths.extend(extract_local_paths_from_block(block));
@@ -937,9 +985,9 @@ async fn handle_image_event(
                 }
                 AcpNotification::ResourceChunk(_) | AcpNotification::PromptSettled | AcpNotification::Other => {}
             }
-            false
+            PromptAction::Continue
         }
-        AcpIncoming::ProcessExited(_) => true,
+        AcpIncoming::ProcessExited(_) => PromptAction::Exited,
     }
 }
 
@@ -947,7 +995,9 @@ fn finalize_image_outcome(mut outcome: ImageSessionOutcome, images: Vec<(Vec<u8>
     if outcome.cancelled {
         return Err(AgyEphemeralError::Cancelled("operation cancelled".to_owned()));
     }
-    if let Some(detail) = outcome.fatal_notice && images.is_empty() {
+    if let Some(detail) = outcome.fatal_notice
+        && images.is_empty()
+    {
         return Err(map_classified_error(&detail, None));
     }
 
@@ -1008,7 +1058,9 @@ fn finalize_image_outcome(mut outcome: ImageSessionOutcome, images: Vec<(Vec<u8>
     }
 
     if !outcome.refused_tools.is_empty() {
-        return Err(AgyEphemeralError::Refused("Antigravity tried to run a disallowed tool instead of generating an image".to_owned()).with_usage(prompt_res.usage));
+        return Err(
+            AgyEphemeralError::Refused("Antigravity tried to run a disallowed tool instead of generating an image".to_owned()).with_usage(prompt_res.usage)
+        );
     }
 
     Err(AgyEphemeralError::Refused("Antigravity did not return a generated image".to_owned()).with_usage(prompt_res.usage))
@@ -1041,27 +1093,9 @@ async fn run_search_with_sandbox(
         mcp_server: None,
         body: SEARCH_AGENT_BODY.to_owned(),
     };
-    tokio::select! {
-        biased;
-        () = cancel.cancelled() => return Err(AgyEphemeralError::Cancelled("operation cancelled".to_owned())),
-        res = write_agent_definition_on_lane(&runtime.gemini_dir, &agent_cfg, io) => res,
-    }
-    .map_err(|err| AgyEphemeralError::Failed(credentials::sanitize_diagnostic(&err)))?;
-
-    let launch = AcpLaunchConfig {
-        binary: runtime.binary_path.clone(),
-        agent_name: SEARCH_AGENT_NAME.to_owned(),
-        gemini_dir: runtime.gemini_dir.clone(),
-        cwd: sandbox_dir.to_path_buf(),
-        env: agy_env_pairs(),
-        extra_args: Vec::new(),
-    };
-    let (client, mut incoming_rx) = AcpClient::spawn(&launch).map_err(map_rpc_error)?;
-
-    let session_outcome = run_search_session(&client, &mut incoming_rx, &runtime.gemini_dir, sandbox_dir, &request, guard, cancel).await;
-
-    client.shutdown().await;
-
+    let mut agent = EphemeralAgent::spawn(runtime, sandbox_dir, agent_cfg, io, cancel).await?;
+    let session_outcome = run_search_session(&mut agent, &request, guard).await;
+    agent.client.shutdown().await;
     session_outcome.and_then(finalize_search_outcome)
 }
 
@@ -1090,76 +1124,20 @@ struct SearchSessionOutcome {
 }
 
 async fn run_search_session(
-    client: &AcpClient,
-    incoming_rx: &mut tokio::sync::mpsc::UnboundedReceiver<AcpIncoming>,
-    gemini_dir: &Path,
-    sandbox_dir: &Path,
+    agent: &mut EphemeralAgent<'_>,
     request: &AgySearchRequest,
     guard: &mut TempDirGuard,
-    cancel: &CancellationToken,
 ) -> Result<SearchSessionOutcome, AgyEphemeralError> {
-    tokio::select! {
-        biased;
-        () = cancel.cancelled() => return Err(AgyEphemeralError::Cancelled("operation cancelled".to_owned())),
-        res = client.initialize(INIT_TIMEOUT) => res.map_err(map_rpc_error)?,
-    };
-
-    let session_cfg = tokio::select! {
-        biased;
-        () = cancel.cancelled() => return Err(AgyEphemeralError::Cancelled("operation cancelled".to_owned())),
-        res = client.new_session(sandbox_dir, Vec::new(), SESSION_TIMEOUT) => res.map_err(map_rpc_error)?,
-    };
-    guard.set_session(gemini_dir, &session_cfg.session_id);
-
+    let session_cfg = agent.initialize(guard).await?;
     let served_model =
-        apply_model_selection(client, &session_cfg, request.model.as_deref(), request.effort.as_deref(), ModelSelectionMode::Explicit, cancel).await?;
+        apply_model_selection(&agent.client, &session_cfg, request.model.as_deref(), request.effort.as_deref(), ModelSelectionMode::Explicit, agent.cancel)
+            .await?;
 
     let prompt_text = build_search_prompt(request);
-    let prompt_handle = client.prompt(&session_cfg.session_id, &[AcpContentBlock::text(prompt_text)]).map_err(map_rpc_error)?;
-    tokio::pin!(prompt_handle);
-
     let mut state = SearchStreamState::new(request.query.trim().to_owned());
-    let mut prompt_result: Option<Result<PromptResult, AcpRpcError>> = None;
-    let mut cancelled = false;
+    let completion = agent.prompt(&session_cfg.session_id, prompt_text, PromptStream::Search(&mut state)).await?;
 
-    loop {
-        tokio::select! {
-            biased;
-            () = cancel.cancelled() => {
-                let _ = client.cancel(&session_cfg.session_id);
-                cancelled = true;
-                break;
-            }
-            incoming = incoming_rx.recv() => {
-                match incoming {
-                    Some(event) => {
-                        let should_stop = handle_search_event(client, &session_cfg.session_id, event, &mut state, false);
-                        if should_stop {
-                            if state.fatal_notice.is_some() {
-                                let _ = client.cancel(&session_cfg.session_id);
-                            } else {
-                                prompt_result = mixdog_rt::time::timeout(EXIT_SETTLE_TIMEOUT, &mut prompt_handle).await.ok();
-                            }
-                            break;
-                        }
-                    }
-                    None => {
-                        prompt_result = mixdog_rt::time::timeout(EXIT_SETTLE_TIMEOUT, &mut prompt_handle).await.ok();
-                        break;
-                    }
-                }
-            }
-            res = &mut prompt_handle => {
-                prompt_result = Some(res);
-                while let Ok(event) = incoming_rx.try_recv() {
-                    let _ = handle_search_event(client, &session_cfg.session_id, event, &mut state, true);
-                }
-                break;
-            }
-        }
-    }
-
-    Ok(state.into_outcome(prompt_result, served_model, cancelled))
+    Ok(state.into_outcome(completion.result, served_model, completion.cancelled))
 }
 
 struct SearchStreamState {
@@ -1284,18 +1262,15 @@ impl SearchStreamState {
     }
 }
 
-fn eligible_call<'a>(
-    req: &'a super::acp_wire::PermissionRequest,
-    refused: &HashSet<String>,
-    mcp: &HashSet<String>,
-) -> Option<&'a str> {
-    req.tool_call_id.as_deref().filter(|id| {
-        !id.trim().is_empty() && !req.restricted && req.mcp_server.is_none() && !refused.contains(*id) && !mcp.contains(*id)
-    })
+fn eligible_call<'a>(req: &'a super::acp_wire::PermissionRequest, refused: &HashSet<String>, mcp: &HashSet<String>) -> Option<&'a str> {
+    req.tool_call_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty() && !req.restricted && req.mcp_server.is_none() && !refused.contains(*id) && !mcp.contains(*id))
 }
 
 fn search_permission(state: &mut SearchStreamState, req: &super::acp_wire::PermissionRequest, draining: bool) -> PermissionDecision {
-    if !draining && let Some(id) = eligible_call(req, &state.refused_call_ids, &state.mcp_call_ids)
+    if !draining
+        && let Some(id) = eligible_call(req, &state.refused_call_ids, &state.mcp_call_ids)
         && validate_search_web_permission(&req.tool_name, req.mcp_server.as_deref(), &req.raw_input)
     {
         state.ensure_call(id, true, extract_search_query(&req.raw_input, &req.tool_name), None);
@@ -1307,20 +1282,21 @@ fn search_permission(state: &mut SearchStreamState, req: &super::acp_wire::Permi
     PermissionDecision::RejectOnce
 }
 
-fn handle_search_event(client: &AcpClient, session_id: &str, event: AcpIncoming, state: &mut SearchStreamState, draining: bool) -> bool {
+fn handle_search_event(client: &AcpClient, session_id: &str, event: AcpIncoming, state: &mut SearchStreamState, draining: bool) -> PromptAction {
     match event {
         AcpIncoming::Permission(req) => {
             let decision = search_permission(state, &req, draining);
             let _ = client.respond_permission(req.rpc_id, decision, &req.options);
-            false
+            PromptAction::Continue
         }
         AcpIncoming::Update { session_id: sid, update } => {
-            if sid != session_id {
-                return false;
+            if sid == session_id && handle_search_update(state, update) {
+                PromptAction::FatalNotice
+            } else {
+                PromptAction::Continue
             }
-            handle_search_update(state, update)
         }
-        AcpIncoming::ProcessExited(_) => true,
+        AcpIncoming::ProcessExited(_) => PromptAction::Exited,
     }
 }
 
@@ -1530,7 +1506,9 @@ fn image_batch_prompt(prompt: &str, aspect_ratio: Option<&str>, reference_paths:
     }
 
     out.push_str(&format!("\n\nPrompt:\n{}", prompt.trim()));
-    out.push_str(&format!("\n\nCall `generate_image` exactly {count} time(s), one image per call with a distinct ImageName. Do not retry or call other tools."));
+    out.push_str(&format!(
+        "\n\nCall `generate_image` exactly {count} time(s), one image per call with a distinct ImageName. Do not retry or call other tools."
+    ));
     out
 }
 
@@ -1954,24 +1932,6 @@ fn session_brain_dir(gemini_dir: &Path, session_id: &str) -> Option<PathBuf> {
     Some(gemini_dir.join("antigravity-cli").join("brain").join(trimmed))
 }
 
-fn cleanup_with_proof(
-    proof: &impl WriteProof,
-    sandbox_dir: Option<PathBuf>,
-    gemini_dir: Option<PathBuf>,
-    session_id: Option<String>,
-    brain_dir: Option<PathBuf>,
-) {
-    if let Some(dir) = sandbox_dir {
-        let _ = mixdog_fsio::remove_dir_all(proof, &dir);
-    }
-    if let (Some(gemini_dir), Some(brain_dir)) = (gemini_dir.as_deref(), brain_dir.as_deref()) {
-        remove_safe_brain_dir_with_proof(proof, gemini_dir, brain_dir);
-    }
-    if let (Some(gemini_dir), Some(id)) = (gemini_dir.as_deref(), session_id.as_deref()) {
-        remove_ephemeral_conversation_files_with_proof(proof, gemini_dir, id);
-    }
-}
-
 fn remove_safe_brain_dir_with_proof(proof: &impl WriteProof, gemini_dir: &Path, brain_dir: &Path) {
     let Ok(resolved_gemini) = mixdog_fsio::canonicalize(proof, gemini_dir) else {
         return;
@@ -2293,9 +2253,7 @@ fn collect_sources_from_value(value: &Value, out: &mut Vec<AgySearchSource>) {
             if let Some(raw_url) = direct_url
                 && let Some(url) = normalize_http_url(raw_url)
             {
-                let field = |keys: &[&str]| {
-                    keys.iter().filter_map(|key| map.get(*key)?.as_str()).map(str::trim).find(|s| !s.is_empty()).map(str::to_owned)
-                };
+                let field = |keys: &[&str]| keys.iter().filter_map(|key| map.get(*key)?.as_str()).map(str::trim).find(|s| !s.is_empty()).map(str::to_owned);
                 out.push(AgySearchSource {
                     url,
                     title: field(&["title", "name"]).unwrap_or_default(),
@@ -2752,10 +2710,7 @@ Also bare http://example.org/news?a=1 and [Example News](http://example.org/news
         let prompt_result = Some(Ok(PromptResult { stop_reason: Some("safety".into()), usage: Some(usage.clone()), raw: Value::Null }));
         let image = ImageSessionOutcome { prompt_result: prompt_result.clone(), ..Default::default() };
         let search = SearchStreamState::new("query".into()).into_outcome(prompt_result, None, false);
-        for failure in [
-            finalize_image_outcome(image, vec![(vec![1], "image/png".into())]).unwrap_err(),
-            finalize_search_outcome(search).unwrap_err(),
-        ] {
+        for failure in [finalize_image_outcome(image, vec![(vec![1], "image/png".into())]).unwrap_err(), finalize_search_outcome(search).unwrap_err()] {
             let AgyEphemeralError::WithUsage { error, usage: reported } = failure else { panic!("lost reported usage") };
             assert_eq!(reported, usage);
             assert!(matches!(*error, AgyEphemeralError::Refused(_)));
@@ -2778,10 +2733,8 @@ Also bare http://example.org/news?a=1 and [Example News](http://example.org/news
         assert_eq!(calls.len(), 1);
         let call = calls.pop().unwrap();
         assert_eq!(call.prompt.as_deref(), Some("actual"));
-        let outcome = ImageSessionOutcome {
-            prompt_result: Some(Err(AcpRpcError::Rpc { code: 429, message: "quota".into(), data: Value::Null })),
-            ..Default::default()
-        };
+        let outcome =
+            ImageSessionOutcome { prompt_result: Some(Err(AcpRpcError::Rpc { code: 429, message: "quota".into(), data: Value::Null })), ..Default::default() };
         assert_eq!(finalize_image_outcome(outcome, call.inline.images).unwrap().images[0].0, [2]);
     }
 
@@ -2802,18 +2755,21 @@ Also bare http://example.org/news?a=1 and [Example News](http://example.org/news
     fn answer_citations_precede_search_results_and_inherit_source_details() {
         let mut state = SearchStreamState::new("query".into());
         state.ensure_call("q", true, None, None);
-        super::super::acp_wire::dispatch_update(&json!({"sessionId":"s","update":{
-            "sessionUpdate":"tool_call_update", "toolCallId":"q", "status":"completed",
-            "title":"Searched the web", "kind":"search", "rawInput":{"query":"query"},
-            "rawOutput":[
-                {"url":"https://example.org/other"},
-                {"url":"https://example.org/cited","snippet":"details","publishedDate":"2026-01-01"}
-            ]
-        }}), |event| {
-            if let AcpIncoming::Update { update, .. } = event {
-                handle_search_update(&mut state, update);
-            }
-        });
+        super::super::acp_wire::dispatch_update(
+            &json!({"sessionId":"s","update":{
+                "sessionUpdate":"tool_call_update", "toolCallId":"q", "status":"completed",
+                "title":"Searched the web", "kind":"search", "rawInput":{"query":"query"},
+                "rawOutput":[
+                    {"url":"https://example.org/other"},
+                    {"url":"https://example.org/cited","snippet":"details","publishedDate":"2026-01-01"}
+                ]
+            }}),
+            |event| {
+                if let AcpIncoming::Update { update, .. } = event {
+                    handle_search_update(&mut state, update);
+                }
+            },
+        );
         let (_, chunk) = super::super::acp_wire::parse_session_update(&json!({
             "sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"resource_link","uri":"https://example.org/cited","name":"chosen"}}
         })).unwrap();
@@ -3196,9 +3152,10 @@ Also bare http://example.org/news?a=1 and [Example News](http://example.org/news
     fn search_cost_survives_an_rpc_failure_without_occupancy_becoming_tokens() {
         let mut state = SearchStreamState::new("q".into());
         for cost in [4, 8] {
-            handle_search_update(&mut state, AcpNotification::UsageUpdate {
-                used: 1024, size: 16384, cost: Some(mixdog_core_api::domain::provider::UsdTicks(cost)),
-            });
+            handle_search_update(
+                &mut state,
+                AcpNotification::UsageUpdate { used: 1024, size: 16384, cost: Some(mixdog_core_api::domain::provider::UsdTicks(cost)) },
+            );
         }
         let error = AcpRpcError::Rpc { code: 429, message: "quota".into(), data: Value::Null };
         let failure = finalize_search_outcome(state.into_outcome(Some(Err(error)), None, false)).unwrap_err();
@@ -3212,9 +3169,15 @@ Also bare http://example.org/news?a=1 and [Example News](http://example.org/news
         // Simulates a permission request creating a pending call with no completion update before prompt end.
         state.ensure_call("call-pending", true, Some("rust edition 2024".to_owned()), None);
         state.ensure_call("call-pending", true, None, Some("pending"));
-        handle_search_update(&mut state, AcpNotification::ToolCallUpdate {
-            tool_call_id: "call-pending".into(), status: None, content: Vec::new(), raw_output: Some(json!({"url":"https://example.org"})),
-        });
+        handle_search_update(
+            &mut state,
+            AcpNotification::ToolCallUpdate {
+                tool_call_id: "call-pending".into(),
+                status: None,
+                content: Vec::new(),
+                raw_output: Some(json!({"url":"https://example.org"})),
+            },
+        );
 
         let outcome = state.into_outcome(
             Some(Ok(PromptResult { stop_reason: Some("end_turn".to_owned()), usage: None, raw: Value::Null })),

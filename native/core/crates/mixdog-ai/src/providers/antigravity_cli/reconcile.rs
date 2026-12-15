@@ -91,11 +91,7 @@ impl Ledger {
             Some((last, rest)) if last.source == Some(MessageSource::TailReminder) => rest,
             _ => &request.messages,
         };
-        Self {
-            conversation_id: conversation_id.into(),
-            signature: SessionSignature::from_request(request),
-            message_digests: non_system_digests(history),
-        }
+        Self { conversation_id: conversation_id.into(), signature: SessionSignature::from_request(request), message_digests: non_system_digests(history) }
     }
 
     pub(super) fn restore_prompt(&self, request: &ModelRequest, system_hash: &str, tools_hash: &str) -> Option<Vec<AcpContentBlock>> {
@@ -246,9 +242,12 @@ pub fn plan_turn(ledger: Option<&Ledger>, request: &ModelRequest) -> TurnPlan {
         let can_resume = tail.iter().all(|m| matches!(m.role, Role::User | Role::Developer) || (m.role == Role::Tool && same_config));
         let pending = non_system[..ledger.message_digests.len()].last().map_or(&[][..], |m| m.tool_calls.as_slice());
         let mut answered = std::collections::HashSet::new();
-        if can_resume && tail.iter().filter(|m| m.role == Role::Tool).all(|m| {
-            m.tool_call_id.as_deref().is_some_and(|id| pending.iter().any(|c| c.id == id) && answered.insert(id))
-        }) {
+        if can_resume
+            && tail
+                .iter()
+                .filter(|m| m.role == Role::Tool)
+                .all(|m| m.tool_call_id.as_deref().is_some_and(|id| pending.iter().any(|c| c.id == id) && answered.insert(id)))
+        {
             let has_tool_results = tail.iter().any(|m| m.role == Role::Tool);
             let mut delta = MessageDelta::default();
             for message in tail {
@@ -887,12 +886,7 @@ mod tests {
     fn build_replay_checkpoint_preserves_historical_images_tool_outputs_order_and_bytes() {
         let large_b64 = "A".repeat(160_000);
         let mut first_call = msg(Role::Assistant, "Inspecting screenshot");
-        first_call.tool_calls.push(ToolCall {
-            id: "tc_1".to_owned(),
-            name: "browser".to_owned(),
-            arguments: json!({ "b": 2, "a": 1 }),
-            native_type: None,
-        });
+        first_call.tool_calls.push(ToolCall { id: "tc_1".to_owned(), name: "browser".to_owned(), arguments: json!({ "b": 2, "a": 1 }), native_type: None });
         let mut first_result = Message::new(
             Role::Tool,
             Content::Parts(vec![
@@ -904,12 +898,7 @@ mod tests {
         first_result.tool_call_id = Some("tc_1".to_owned());
 
         let mut second_call = msg(Role::Assistant, "");
-        second_call.tool_calls.push(ToolCall {
-            id: "tc_2".to_owned(),
-            name: "shell".to_owned(),
-            arguments: json!({ "cmd": "test" }),
-            native_type: None,
-        });
+        second_call.tool_calls.push(ToolCall { id: "tc_2".to_owned(), name: "shell".to_owned(), arguments: json!({ "cmd": "test" }), native_type: None });
         let mut second_result = msg(Role::Tool, "exit 1\nstderr detail");
         second_result.tool_call_id = Some("tc_2".to_owned());
         second_result.is_error = true;
@@ -920,12 +909,7 @@ mod tests {
                 Role::User,
                 Content::Parts(vec![
                     ContentPart::Text("before-1\r\n".to_owned(), None),
-                    ContentPart::Image(ImageSource::Base64 {
-                        data: large_b64.clone(),
-                        mime_type: "image/png".to_owned(),
-                        width: Some(640),
-                        height: Some(480),
-                    }),
+                    ContentPart::Image(ImageSource::Base64 { data: large_b64.clone(), mime_type: "image/png".to_owned(), width: Some(640), height: Some(480) }),
                     ContentPart::Text("  after-1  ".to_owned(), None),
                 ]),
             ),

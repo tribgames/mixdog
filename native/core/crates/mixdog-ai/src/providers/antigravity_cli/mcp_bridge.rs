@@ -74,9 +74,8 @@ pub fn post(port: u16, token: &str, message: &str) -> std::io::Result<Option<Str
     let split = answer.windows(4).position(|window| window == b"\r\n\r\n").ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
     let head = String::from_utf8_lossy(&answer[..split]);
     let status = head.split(' ').nth(1).and_then(|code| code.parse::<u16>().ok()).unwrap_or(0);
-    let body = String::from_utf8_lossy(&answer[split + 4..]).into_owned();
     match status {
-        200 => Ok(Some(body)),
+        200 => Ok(Some(String::from_utf8_lossy(&answer[split + 4..]).into_owned())),
         202 => Ok(None),
         other => Err(std::io::Error::other(format!("the session's tool server answered {other}"))),
     }
@@ -86,8 +85,8 @@ fn answer_for(port: u16, token: &str, line: &str) -> Option<String> {
     match post(port, token, line) {
         Ok(answer) => answer,
         Err(error) => serde_json::from_str::<Value>(line).ok().and_then(|message| {
-            let id = message.get("id").filter(|id| !id.is_null())?.clone();
-            Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": error.to_string() } }).to_string())
+            let id = message.get("id").filter(|id| !id.is_null())?;
+            Some(rpc_error(id, -32603, error.to_string()).to_string())
         }),
     }
 }
@@ -162,7 +161,7 @@ impl McpToolReply {
     }
 
     pub fn error(text: impl Into<String>) -> Self {
-        Self { content: vec![json!({ "type": "text", "text": text.into() })], is_error: true }
+        Self { is_error: true, ..Self::text(text) }
     }
 }
 
@@ -247,6 +246,16 @@ struct InFlightIdGuard<'a> {
     key: RpcRequestId,
 }
 
+impl<'a> InFlightIdGuard<'a> {
+    fn claim(set: &'a Mutex<HashSet<RpcRequestId>>, id: &Value) -> Result<Self, &'static str> {
+        let key = RpcRequestId::from_value(id).ok_or("Invalid request id")?;
+        if !set.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone()) {
+            return Err("Duplicate request id");
+        }
+        Ok(Self { set, key })
+    }
+}
+
 impl Drop for InFlightIdGuard<'_> {
     fn drop(&mut self) {
         self.set.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.key);
@@ -292,15 +301,9 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 fn random_token_hex() -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut bytes = [0u8; 32];
     rand::rng().fill_bytes(&mut bytes);
-    let mut out = String::with_capacity(64);
-    for b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
+    mixdog_js::hex_encode(&bytes)
 }
 
 fn build_mcp_tools(definitions: &[ToolDefinition]) -> Vec<Value> {
@@ -331,11 +334,7 @@ pub(super) fn advertised_tool_schema(definitions: &[ToolDefinition], name: &str)
     definitions.iter().find(|tool| tool.name == name).and_then(|tool| wire_input_schema(&tool.input_schema, Rule::Gemini).ok())
 }
 
-fn is_advertised_tool(definitions: &[ToolDefinition], name: &str) -> bool {
-    advertised_tool_schema(definitions, name).is_some()
-}
-
-fn rpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
+fn rpc_error(id: &Value, code: i64, message: impl Into<String>) -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -460,11 +459,7 @@ impl ServerState {
             return empty_response(StatusCode::BAD_REQUEST);
         };
         let Ok(payload) = serde_json::from_slice::<Value>(&collected.to_bytes()) else {
-            return json_response(json!({
-                "jsonrpc": "2.0",
-                "id": null,
-                "error": { "code": -32700, "message": "Invalid JSON" },
-            }));
+            return json_response(rpc_error(&Value::Null, -32700, "Invalid JSON"));
         };
 
         match payload {
@@ -495,9 +490,8 @@ impl ServerState {
     }
 
     async fn handle_rpc(&self, message: &Value) -> Option<Value> {
-        let id = message.get("id").filter(|id| !id.is_null())?.clone();
+        let id = message.get("id").filter(|id| !id.is_null())?;
         let method = message.get("method").and_then(Value::as_str)?;
-        let params = message.get("params").unwrap_or(&Value::Null);
 
         let result = match method {
             "initialize" => json!({
@@ -514,16 +508,13 @@ impl ServerState {
                 json!({ "tools": tools })
             }
             "tools/call" => {
+                let params = message.get("params").unwrap_or(&Value::Null);
                 let prefix = format!("mcp_{SERVER_NAME}_");
                 let name = params.get("name").and_then(Value::as_str).map(|raw| raw.strip_prefix(&prefix).unwrap_or(raw)).filter(|n| !n.is_empty());
                 let Some(name) = name else {
                     return Some(rpc_error(id, -32602, "Unknown tool"));
                 };
-                let allowed = {
-                    let guard = self.tools.read().unwrap_or_else(PoisonError::into_inner);
-                    is_advertised_tool(&guard, name)
-                };
-                if !allowed {
+                if advertised_tool_schema(&self.tools.read().unwrap_or_else(PoisonError::into_inner), name).is_none() {
                     let shown: String = name.chars().take(128).collect();
                     return Some(rpc_error(id, -32602, format!("Unknown tool: {shown}")));
                 }
@@ -537,50 +528,33 @@ impl ServerState {
                     Some(Value::String(cid)) => Some(cid.clone()),
                     Some(_) => return Some(rpc_error(id, -32602, "Invalid conversation id")),
                 };
-                let Some(req_id_key) = RpcRequestId::from_value(&id) else {
-                    return Some(rpc_error(id, -32600, "Invalid request id"));
+                let _in_flight = match InFlightIdGuard::claim(&self.in_flight_ids, id) {
+                    Ok(guard) => guard,
+                    Err(reason) => return Some(rpc_error(id, -32600, reason)),
                 };
-                if !self.in_flight_ids.lock().unwrap_or_else(PoisonError::into_inner).insert(req_id_key.clone()) {
-                    return Some(rpc_error(id, -32600, "Duplicate request id"));
-                }
-                let _in_flight_guard = InFlightIdGuard { set: &self.in_flight_ids, key: req_id_key };
-                let call_id = format!("mcp-call-{}", NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed) + 1);
-                let (reply_tx, reply_rx) = oneshot::channel::<McpToolReply>();
-                let parked = ParkedToolCall::new(call_id, name.to_owned(), arguments, reply_tx).with_conversation_id(conversation_id);
-
-                if self.calls_tx.send(parked).is_err() {
-                    json!({
-                        "content": [{ "type": "text", "text": "Tool call cancelled" }],
-                        "isError": true,
-                    })
-                } else {
-                    let reply = tokio::select! {
-                        biased;
-                        () = self.stop.cancelled() => None,
-                        res = reply_rx => res.ok(),
-                    };
-                    match reply {
-                        Some(reply) => json!({
-                            "content": reply.content,
-                            "isError": reply.is_error,
-                        }),
-                        None => json!({
-                            "content": [{ "type": "text", "text": "Tool call cancelled" }],
-                            "isError": true,
-                        }),
-                    }
-                }
+                let reply = self.park_tool_call(name, arguments, conversation_id).await;
+                json!({ "content": reply.content, "isError": reply.is_error })
             }
-            other => {
-                return Some(rpc_error(id, -32601, format!("Method not found: {other}")));
-            }
+            other => return Some(rpc_error(id, -32601, format!("Method not found: {other}"))),
         };
 
-        Some(json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": result,
-        }))
+        Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+    }
+
+    async fn park_tool_call(&self, name: &str, arguments: Value, conversation_id: Option<String>) -> McpToolReply {
+        let call_id = format!("mcp-call-{}", NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed) + 1);
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let parked = ParkedToolCall::new(call_id, name.to_owned(), arguments, reply_tx).with_conversation_id(conversation_id);
+        let reply = if self.calls_tx.send(parked).is_err() {
+            None
+        } else {
+            tokio::select! {
+                biased;
+                () = self.stop.cancelled() => None,
+                res = reply_rx => res.ok(),
+            }
+        };
+        reply.unwrap_or_else(|| McpToolReply::error("Tool call cancelled"))
     }
 }
 

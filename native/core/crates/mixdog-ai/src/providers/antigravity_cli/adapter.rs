@@ -58,6 +58,7 @@ use super::acp_wire::AcpSessionError;
 use super::acp_wire::AgentDefConfig;
 use super::acp_wire::AgyModelInfo;
 use super::acp_wire::AgySessionConfig;
+use super::acp_wire::EFFORT_TIERS;
 use super::acp_wire::ParsedSessionConfig;
 use super::acp_wire::apply_context_window_cap;
 use super::acp_wire::classify_acp_error;
@@ -96,7 +97,6 @@ pub const MODEL_CACHE_FILENAME: &str = "acp-antigravity-models.json";
 
 const MODEL_CACHE_VERSION: u64 = 2;
 const PROBE_AGENT_NAME: &str = "mixdog-probe";
-const EFFORT_SUFFIXES: [&str; 4] = ["-low", "-medium", "-high", "-xhigh"];
 
 fn read_lock<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
     lock.read().unwrap_or_else(PoisonError::into_inner)
@@ -343,8 +343,7 @@ fn record_runtime_window_in_memory(
     if window == 0 || model_id.is_empty() || model_id.eq_ignore_ascii_case("default") || is_excluded_model_id(model_id) {
         return None;
     }
-    let default_hint =
-        report.default_model_hint.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default") && !is_excluded_model_id(s));
+    let default_hint = report.default_model_hint.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default") && !is_excluded_model_id(s));
 
     {
         let mut guard = write_lock(cache);
@@ -482,11 +481,6 @@ fn adapter_retry_policy() -> RetryPolicy {
     policy
 }
 
-fn has_effort_suffix(model_id: &str) -> bool {
-    let trimmed = model_id.trim();
-    EFFORT_SUFFIXES.iter().any(|suffix| trimmed.strip_suffix(suffix).is_some_and(|base| !base.is_empty()))
-}
-
 fn default_effort_level(model: &str, efforts: &[String]) -> Option<String> {
     for preferred in effort_preference(model) {
         if let Some(found) = efforts.iter().find(|level| level.eq_ignore_ascii_case(preferred)) {
@@ -511,23 +505,15 @@ pub fn agy_model_info_to_spec(info: &AgyModelInfo, thought_levels: &[String]) ->
     record.context_window = apply_context_window_cap(&info.id, info.context_window);
     record.supports_images = Some(default_supports_images(&info.id));
 
-    let suffixed = has_effort_suffix(&info.id);
-    let efforts: Vec<String> = if !info.efforts.is_empty() {
-        info.efforts.clone()
-    } else if suffixed {
-        Vec::new()
-    } else {
-        thought_levels.to_vec()
-    };
+    let suffixed = strip_effort_suffix(info.id.trim()).is_some();
+    let efforts = if info.efforts.is_empty() && !suffixed { thought_levels } else { &info.efforts };
 
     record.efforts_stated = true;
+    record.supports_reasoning = Some(suffixed || !efforts.is_empty());
     if !efforts.is_empty() {
-        record.supports_reasoning = Some(true);
-        record.default_reasoning_level = default_effort_level(&info.id, &efforts);
-        record.reasoning_levels = efforts.clone();
-        record.picker.reasoning_options = vec![ReasoningOption { kind: "effort".to_owned(), values: efforts }];
-    } else {
-        record.supports_reasoning = Some(suffixed);
+        record.default_reasoning_level = default_effort_level(&info.id, efforts);
+        record.reasoning_levels = efforts.to_vec();
+        record.picker.reasoning_options = vec![ReasoningOption { kind: "effort".to_owned(), values: efforts.to_vec() }];
     }
 
     record
@@ -541,9 +527,10 @@ pub fn agy_session_models_to_records(config: &AgySessionConfig) -> Vec<ModelReco
         .iter()
         .filter(|info| !is_excluded_model_id(&info.id))
         .map(|info| {
-            let levels = if config.active_model.as_ref() == Some(&info.id) { config.thought_levels.as_slice() } else { &[] };
+            let active = config.active_model.as_ref() == Some(&info.id);
+            let levels = if active { config.thought_levels.as_slice() } else { &[] };
             let mut record = agy_model_info_to_spec(info, levels);
-            if config.active_model.as_deref() == Some(info.id.as_str())
+            if active
                 && let Some(level) = &config.default_thought_level
                 && record.reasoning_levels.contains(level)
             {
@@ -571,11 +558,8 @@ fn group_effort_variants(config: &AgySessionConfig, rows: Vec<ModelRecord>, list
         if !grouped.insert(base) {
             continue;
         }
-        let efforts: Vec<String> = ["low", "medium", "high", "xhigh"]
-            .into_iter()
-            .filter(|level| rows.iter().any(|item| strip_effort_suffix(&item.id) == Some((base, *level))))
-            .map(str::to_owned)
-            .collect();
+        let efforts: Vec<String> =
+            EFFORT_TIERS.into_iter().filter(|level| rows.iter().any(|item| strip_effort_suffix(&item.id) == Some((base, *level)))).map(str::to_owned).collect();
         if efforts.len() == 1 {
             result.push(row.clone());
             continue;
@@ -605,13 +589,9 @@ fn group_effort_variants(config: &AgySessionConfig, rows: Vec<ModelRecord>, list
     result
 }
 
-/// Computes a non-secret SHA-256 fingerprint of a grant so token refreshes trigger clean session reloads.
+/// The native CLI renews access in-process. Only a different refresh grant requires a new process.
 fn credential_fingerprint(grant: &AntigravityCliGrant) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(grant.access_token.as_bytes());
-    hasher.update(b":");
-    hasher.update(grant.expires_at_ms.to_le_bytes());
-    hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    super::reconcile::sha256_hex(grant.refresh_token.as_bytes())
 }
 
 fn transient_error(message: impl Into<String>, delivery: DeliveryState) -> ProviderError {
@@ -789,11 +769,7 @@ impl AccountModelCache {
     }
 
     fn disk_snapshot(&self) -> CacheDiskSnapshot {
-        CacheDiskSnapshot {
-            rows: self.rows.clone(),
-            active_model: self.default_model.clone(),
-            default_models: self.default_variants.clone(),
-        }
+        CacheDiskSnapshot { rows: self.rows.clone(), active_model: self.default_model.clone(), default_models: self.default_variants.clone() }
     }
 }
 
@@ -816,10 +792,8 @@ fn resolve_cached_row(cache: &AccountModelCache, model: &str) -> Option<Arc<Valu
     if let Some((base, _)) = strip_effort_suffix(trimmed) {
         return find_cached_row(&cache.rows, base).cloned();
     }
-    if let Some(default_variant) = cache
-        .default_variants
-        .iter()
-        .find_map(|id| strip_effort_suffix(id).filter(|(base, _)| *base == trimmed).and_then(|_| find_cached_row(&cache.rows, id)))
+    if let Some(default_variant) =
+        cache.default_variants.iter().find_map(|id| strip_effort_suffix(id).filter(|(base, _)| *base == trimmed).and_then(|_| find_cached_row(&cache.rows, id)))
     {
         return Some(Arc::clone(default_variant));
     }
@@ -846,14 +820,8 @@ trait CatalogBackend: Send + Sync {
     async fn probe_parsed(&self, binary: PathBuf, gemini_dir: PathBuf) -> Result<ParsedSessionConfig, ProviderError> {
         let config = self.probe(binary, gemini_dir).await?;
         let explicit_windows = explicit_window_ids(&config);
-        let disabled_models = config
-            .models
-            .iter()
-            .map(|info| &info.id)
-            .chain(config.active_model.iter())
-            .filter(|id| is_disabled_model_id(id))
-            .cloned()
-            .collect();
+        let disabled_models =
+            config.models.iter().map(|info| &info.id).chain(config.active_model.iter()).filter(|id| is_disabled_model_id(id)).cloned().collect();
         Ok(ParsedSessionConfig { config, explicit_windows, disabled_models })
     }
 }
@@ -1067,9 +1035,7 @@ impl AntigravityCliAdapter {
                 restate_row(record, "supportsVision", Some(Value::Bool(false)));
             }
             let explicit_window = explicit_windows.contains(&record.id).then(|| raw.context_window.filter(|&n| n > 0)).flatten();
-            let resolved = explicit_window
-                .or_else(|| record.context_window.filter(|&n| n > 0))
-                .or_else(|| apply_context_window_cap(&record.id, None));
+            let resolved = explicit_window.or_else(|| record.context_window.filter(|&n| n > 0)).or_else(|| apply_context_window_cap(&record.id, None));
             if resolved != record.context_window {
                 record.context_window = resolved;
                 restate_row(record, "contextWindow", resolved.map(Value::from));
@@ -1167,11 +1133,8 @@ impl AntigravityCliAdapter {
             } else {
                 apply_runtime_windows_to_cache_items(&mut guard.runtime_windows, explicit_windows, &mut models, &mut stored);
                 if let Some(cfg) = parsed.map(|p| &p.config) {
-                    guard.default_model = cfg
-                        .active_model
-                        .as_deref()
-                        .filter(|id| !is_excluded_model_id(id) && !disabled_models.contains(*id))
-                        .map(str::to_owned);
+                    guard.default_model =
+                        cfg.active_model.as_deref().filter(|id| !is_excluded_model_id(id) && !disabled_models.contains(*id)).map(str::to_owned);
                     guard.default_variants = cfg
                         .models
                         .iter()
@@ -1188,9 +1151,16 @@ impl AntigravityCliAdapter {
         };
         if persist_disk
             && (!snapshot.rows.is_empty() || allow_empty_persist)
-            && let Err(err) =
-                persist_model_cache_if_current(&self.cache, &self.cache_write_lock, &self.data_dir, &self.credential_file.io(), account_key, write_seq, &snapshot)
-                    .await
+            && let Err(err) = persist_model_cache_if_current(
+                &self.cache,
+                &self.cache_write_lock,
+                &self.data_dir,
+                &self.credential_file.io(),
+                account_key,
+                write_seq,
+                &snapshot,
+            )
+            .await
         {
             tracing::warn!(
                 target: "mixdog_ai::antigravity_cli",
@@ -1299,7 +1269,6 @@ impl ModelListing for AntigravityCliAdapter {
         let client_version = self.installed_version_on_lane().await;
         RosterIdentity { account, endpoint: None, client_version }
     }
-
 }
 
 impl CachedModelInfo for AntigravityCliAdapter {
@@ -1309,8 +1278,8 @@ impl CachedModelInfo for AntigravityCliAdapter {
         let Some((base, level)) = concrete.get("id").and_then(Value::as_str).and_then(strip_effort_suffix).filter(|(base, _)| *base == model.trim()) else {
             return Some(concrete);
         };
-        let levels: Vec<_> = ["low", "medium", "high", "xhigh"].into_iter()
-            .filter(|tier| find_cached_row(&guard.rows, &format!("{base}-{tier}")).is_some()).collect();
+        let levels: Vec<_> =
+            ["low", "medium", "high", "xhigh"].into_iter().filter(|tier| find_cached_row(&guard.rows, &format!("{base}-{tier}")).is_some()).collect();
         if levels.len() < 2 {
             return Some(concrete);
         }
@@ -1704,23 +1673,18 @@ mod tests {
     }
 
     #[test]
-    fn credential_fingerprint_is_deterministic_and_does_not_leak_token() {
-        let grant = AntigravityCliGrant {
-            access_token: "ya29.super-secret-token-value".to_owned(),
-            refresh_token: "1//refresh".to_owned(),
-            expires_at_ms: 1_800_000_000_000,
-            email: Some("user@example.com".to_owned()),
-            account_id: None,
-        };
-        let fp1 = credential_fingerprint(&grant);
-        let fp2 = credential_fingerprint(&grant);
-        assert_eq!(fp1, fp2);
-        assert_eq!(fp1.len(), 64);
-        assert!(!fp1.contains("super-secret"));
+    fn credential_fingerprint_survives_access_renewal_but_not_a_new_refresh_grant() {
+        let mut grant = test_grant("user@example.com");
+        let version = credential_fingerprint(&grant);
+        assert_eq!(version.len(), 64);
+        assert!(!version.contains(&grant.access_token));
+        assert!(!version.contains(&grant.refresh_token));
 
-        let mut rotated = grant;
-        rotated.access_token = "ya29.rotated-token-value".to_owned();
-        assert_ne!(fp1, credential_fingerprint(&rotated));
+        grant.access_token.push('2');
+        grant.expires_at_ms += 3_600_000;
+        assert_eq!(version, credential_fingerprint(&grant), "renewal must not restart a native ACP turn");
+        grant.refresh_token.push('2');
+        assert_ne!(version, credential_fingerprint(&grant));
     }
 
     struct FakeCatalogBackend {
@@ -1986,9 +1950,7 @@ mod tests {
                 session_id: session_id.to_owned(),
                 update: super::super::acp_wire::AcpNotification::TextChunk("ok".to_owned()),
             });
-            Ok(Box::pin(async {
-                Ok(super::super::acp_wire::PromptResult { stop_reason: Some("end_turn".to_owned()), usage: None, raw: Value::Null })
-            }))
+            Ok(Box::pin(async { Ok(super::super::acp_wire::PromptResult { stop_reason: Some("end_turn".to_owned()), usage: None, raw: Value::Null }) }))
         }
 
         fn cancel(&self, _session_id: &str) -> Result<(), AcpRpcError> {
@@ -2119,10 +2081,7 @@ mod tests {
             version: Arc::new(std::sync::Mutex::new("1.6.0".to_owned())),
             models,
         });
-        let transport = Arc::new(ScriptedUsageTransport {
-            session_config,
-            sizes: std::sync::Mutex::new(std::collections::VecDeque::from([524_288, 0])),
-        });
+        let transport = Arc::new(ScriptedUsageTransport { session_config, sizes: std::sync::Mutex::new(std::collections::VecDeque::from([524_288, 0])) });
         let pool = Arc::new(AgyHostPool::with_transport(AgyHostTimers::default(), transport));
         let adapter = base_adapter.with_catalog_backend(backend).with_pool(pool);
 
@@ -2464,10 +2423,7 @@ mod tests {
             version: Arc::new(std::sync::Mutex::new("1.6.0".to_owned())),
             models,
         });
-        let transport = Arc::new(ScriptedUsageTransport {
-            session_config,
-            sizes: std::sync::Mutex::new(std::collections::VecDeque::from([524_288, 786_432])),
-        });
+        let transport = Arc::new(ScriptedUsageTransport { session_config, sizes: std::sync::Mutex::new(std::collections::VecDeque::from([524_288, 786_432])) });
         let pool = Arc::new(AgyHostPool::with_transport(AgyHostTimers::default(), transport));
         let adapter = base_adapter.with_catalog_backend(backend).with_pool(pool);
         let listed = adapter.list_models().await.expect("initial model list");
@@ -2647,7 +2603,8 @@ mod tests {
         assert!(read_account_cache_json(&adapter, &key_a).await.is_none(), "stale delayed probe must not persist A's disk cache");
 
         // Direct store_rows_for_account for inactive A must also refuse to clobber active B.
-        let cfg_a = AgySessionConfig { session_id: "sess-a".to_owned(), models: models_a, active_model: Some("claude-acct-a".to_owned()), ..Default::default() };
+        let cfg_a =
+            AgySessionConfig { session_id: "sess-a".to_owned(), models: models_a, active_model: Some("claude-acct-a".to_owned()), ..Default::default() };
         let enriched_a = adapter.enrich_session_config(&cfg_a);
         adapter.store_rows_for_account(&key_a, &enriched_a, true).await;
         assert_eq!(read_lock(&adapter.cache).account_key.as_deref(), Some(key_b.as_str()));
@@ -2720,10 +2677,8 @@ mod tests {
             account_key: account_key.clone(),
             models: Arc::clone(&models_handle),
         });
-        let transport = Arc::new(ScriptedUsageTransport {
-            session_config,
-            sizes: std::sync::Mutex::new(std::collections::VecDeque::from([524_288, 300_000, 320_000])),
-        });
+        let transport =
+            Arc::new(ScriptedUsageTransport { session_config, sizes: std::sync::Mutex::new(std::collections::VecDeque::from([524_288, 300_000, 320_000])) });
         let pool = Arc::new(AgyHostPool::with_transport(AgyHostTimers::default(), transport));
         let adapter = base_adapter.with_catalog_backend(Arc::clone(&backend) as Arc<dyn CatalogBackend>).with_pool(pool);
 
@@ -3134,9 +3089,7 @@ mod tests {
                 session_id: session_id.to_owned(),
                 update: super::super::acp_wire::AcpNotification::TextChunk("ok".to_owned()),
             });
-            Ok(Box::pin(async {
-                Ok(super::super::acp_wire::PromptResult { stop_reason: Some("end_turn".to_owned()), usage: None, raw: Value::Null })
-            }))
+            Ok(Box::pin(async { Ok(super::super::acp_wire::PromptResult { stop_reason: Some("end_turn".to_owned()), usage: None, raw: Value::Null }) }))
         }
 
         fn cancel(&self, _session_id: &str) -> Result<(), AcpRpcError> {
@@ -3261,11 +3214,8 @@ mod tests {
         });
         drain_stream_expect_completed(adapter.attempt(compaction_req).await.expect("compaction")).await;
         for _ in 0..80 {
-            let compacted = started
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(2)
-                .is_some_and(|(_, flag)| flag.load(std::sync::atomic::Ordering::Acquire));
+            let compacted =
+                started.lock().unwrap_or_else(PoisonError::into_inner).get(2).is_some_and(|(_, flag)| flag.load(std::sync::atomic::Ordering::Acquire));
             if adapter.pool().len() == 2 && compacted {
                 break;
             }
@@ -3475,11 +3425,7 @@ mod tests {
         });
         let started = Arc::new(std::sync::Mutex::new(Vec::new()));
         let prompt_gates = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
-        let transport = Arc::new(GatedRolloverTransport {
-            session_config,
-            started: Arc::clone(&started),
-            prompt_gates: Arc::clone(&prompt_gates),
-        });
+        let transport = Arc::new(GatedRolloverTransport { session_config, started: Arc::clone(&started), prompt_gates: Arc::clone(&prompt_gates) });
         let timers = AgyHostTimers { idle_stop: std::time::Duration::from_secs(600), ..AgyHostTimers::default() };
         let pool = Arc::new(AgyHostPool::with_transport(timers, transport));
         let adapter = base_adapter.with_catalog_backend(backend).with_pool(pool);

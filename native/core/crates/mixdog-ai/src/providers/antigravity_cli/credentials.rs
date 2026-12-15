@@ -344,12 +344,17 @@ pub(super) async fn record_plan(file: &CredentialFile, grant: &AntigravityCliGra
     let value = Value::String(plan.to_owned());
     let mut update = Map::new();
     update.insert("plan".into(), value.clone());
-    let _ = file.replace_if(move |doc| {
-        doc.get("plan") != Some(&value)
-            && doc.get("reauth_required") != Some(&Value::Bool(true))
-            && account_namespace_key_from_doc(doc).as_ref() == Ok(&key)
-            && non_empty_str(doc.get("account_id")) == account_id
-    }, update).await;
+    let _ = file
+        .replace_if(
+            move |doc| {
+                doc.get("plan") != Some(&value)
+                    && doc.get("reauth_required") != Some(&Value::Bool(true))
+                    && account_namespace_key_from_doc(doc).as_ref() == Ok(&key)
+                    && non_empty_str(doc.get("account_id")) == account_id
+            },
+            update,
+        )
+        .await;
 }
 
 /// Returns the isolated runtime `--gemini-dir` path for an account namespace key.
@@ -1708,7 +1713,8 @@ mod tests {
         save_grant(&cred_file, &email_only).await.unwrap();
         let replacement = serde_json::json!({
             "access_token": "different", "expires_in": 3600, "id_token": make_jwt(&serde_json::json!({"email":"other@example.com"}))
-        }).to_string();
+        })
+        .to_string();
         let changed: Arc<dyn HttpSend> = Scripted::new(&[(200, &replacement)]);
         assert!(ensure_fresh_grant(&cred_file, &changed, 1_700_003_590_000).await.is_err());
         assert_eq!(load_grant(&cred_file).await.unwrap().unwrap().email, email_only.email);
