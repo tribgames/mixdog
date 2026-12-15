@@ -112,7 +112,19 @@ fn unheld(shared: &mut Vec<Arc<McpServer>>, registry: &Registry, scope: &str, gi
     closing
 }
 
-pub struct McpHub {
+// Check the server registry's Send + Sync bounds once, not in every future holding the hub.
+pub struct McpHub(Box<dyn std::borrow::Borrow<HubState> + Send + Sync>);
+
+impl std::ops::Deref for McpHub {
+    type Target = HubState;
+
+    fn deref(&self) -> &HubState {
+        std::borrow::Borrow::borrow(&*self.0)
+    }
+}
+
+#[doc(hidden)]
+pub struct HubState {
     /// Each scope's servers in insertion order, as Node's server registry lists them: a server
     /// kept across `apply` holds its place; a new or changed one goes after, in configuration
     /// order. A scope with no server has no entry.
@@ -167,7 +179,7 @@ pub struct ToolTarget {
 impl McpHub {
     /// `artifact_dir` receives the full text of over-cap results (a directory of the data dir).
     pub fn new(io: McpIo, artifact_dir: PathBuf, policy: OutputPolicy) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new(Self(Box::new(HubState {
             servers: ArcSwap::from_pointee(Registry::new()),
             io,
             spiller: Spiller::new(artifact_dir, io.durability),
@@ -184,7 +196,7 @@ impl McpHub {
             scope_roots: Mutex::new(HashMap::new()),
             shared: Mutex::new(Vec::new()),
             tools_cache: Mutex::new(HashMap::new()),
-        })
+        })))
     }
 
     /// The id of the runtime scope. Reads with no session behind them (hooks without a session id,
