@@ -3495,7 +3495,7 @@ jobs:
         run: |
           target_dir="${CARGO_TARGET_DIR:-native/core/target}"
           parallel=()
-          if [[ "$RUNNER_ENV" == "self-hosted" ]]; then parallel=(--parallel-partitions 4); fi
+          if [[ "$RUNNER_ENV" == "self-hosted" ]]; then parallel=(--parallel-partitions 3); fi
           # Nextest writes JUnit under workspace_root/target/nextest/<profile>/junit.xml regardless of CARGO_TARGET_DIR.
           node scripts/ci/run-nextest.mjs --junit native/core/target/nextest/ci/junit.xml "${parallel[@]}" -- \
             --binaries-metadata "$target_dir/nextest/binaries-metadata.json" --cargo-metadata "$target_dir/nextest/cargo-metadata.json" \

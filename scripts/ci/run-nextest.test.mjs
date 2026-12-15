@@ -337,6 +337,25 @@ test('planPartitionThreads and buildParallelPlan cap total threads to machine co
   for (const pass of concurrent) {
     assert.equal(pass.extra[pass.extra.indexOf('--test-threads') + 1], String(pass.testThreads), pass.label);
   }
+  for (const [totalCores, parallelPartitions] of [
+    [10, 2],
+    [20, 3],
+  ]) {
+    const { parallelPasses, groupPass } = buildParallelPlan({
+      scope: ['--profile', 'ci', '-E', 'all()'],
+      extra: [],
+      junitPath: 'junit.xml',
+      configText: NEXTEST_TOML,
+      totalCores,
+      parallelPartitions,
+    });
+    assert.ok(groupPass.concurrent && groupPass.testThreads < parallelPasses[0].testThreads);
+    assert.equal(new Set(parallelPasses.map((pass) => pass.testThreads)).size, 1);
+    assert.equal(
+      parallelPasses.reduce((sum, pass) => sum + pass.testThreads, groupPass.testThreads),
+      totalCores
+    );
+  }
   // One core has no second share: the test-group pass runs after the partition instead of beside it.
   const oneCore = buildParallelPlan({
     scope: ['--profile', 'ci', '-E', 'all()'],
