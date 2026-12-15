@@ -117,7 +117,7 @@ impl Fixture {
             Some(roots) => Some(roots.as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect()),
         };
         let complete = query.args.get("complete").and_then(Value::as_bool).unwrap_or(true);
-        Answer { text, dependency_roots, complete, timings: Timings::default() }
+        Answer { text, sources: Vec::new(), dependency_roots, complete, timings: Timings::default() }
     }
 }
 

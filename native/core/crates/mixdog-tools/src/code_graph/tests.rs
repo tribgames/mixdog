@@ -1689,6 +1689,37 @@ fn callers_of_a_declaration_include_other_languages_and_never_call_a_passed_name
 }
 
 #[test]
+fn callers_with_unresolved_imports_stay_in_the_targets_language_family() {
+    let (_tmp, root) = project_with_sentinel();
+    fs::write(root.join("src/lib.rs"), "pub fn expand() {}\npub fn search() { expand(); }\n").unwrap();
+    fs::write(root.join("src/tool.mjs"), "import { globSync } from 'node:fs';\nexport function check(expand = globSync) { expand(); }\n").unwrap();
+    fs::write(root.join("src/lib.mjs"), "export function expand() {}\n").unwrap();
+    fs::write(root.join("src/alias.ts"), "import { expand } from '@generated/lib';\nexport function useAlias() { expand(); }\n").unwrap();
+    let callers = |file: &str| run_with(serde_json::json!({ "mode": "callers", "files": file, "symbols": "expand" }), &root).text;
+    let rust = callers("src/lib.rs");
+    assert!(rust.contains("src/lib.rs:2:") && !rust.contains("src/tool.mjs") && !rust.contains("src/alias.ts"), "{rust}");
+    let script = callers("src/lib.mjs");
+    assert!(script.contains("src/alias.ts:2:"), "{script}");
+}
+
+#[test]
+fn transitive_callers_expand_each_named_caller_in_its_own_file() {
+    let (_tmp, root) = reader_project();
+    for side in ["left", "right"] {
+        fs::write(root.join(format!("src/{side}.mjs")), "import { target } from './lib.mjs';\nexport function step() { target(); target(); }\n").unwrap();
+        fs::write(root.join(format!("src/{side}-entry.mjs")), format!("import {{ step }} from './{side}.mjs';\nexport function {side}() {{ step(); }}\n"))
+            .unwrap();
+    }
+    fs::write(root.join("src/unrelated.mjs"), "function step() {}\nexport function stray() { step(); }\n").unwrap();
+    let text = run_with(serde_json::json!({ "mode": "callers", "files": "src/lib.mjs", "symbols": "target", "depth": 2 }), &root).text;
+    assert_eq!(text.matches("  step\t").count(), 2, "{text}");
+    for side in ["left", "right"] {
+        assert!(text.contains(&format!("  step\tsrc/{side}.mjs:2\n    {side}\tsrc/{side}-entry.mjs:2")), "{text}");
+    }
+    assert!(!text.contains("stray"), "{text}");
+}
+
+#[test]
 fn impact_scans_every_symbol_and_transitive_output_ends_without_a_completeness_claim() {
     let (_tmp, root) = reader_project();
     let mut lib = String::new();
@@ -2026,6 +2057,112 @@ fn tool_context(root: &Path) -> mixdog_core_api::domain::tool::ToolContext {
         options: Default::default(),
         review: None,
     }
+}
+
+#[tokio::test]
+async fn graph_source_rows_edit_their_own_files_only_after_delivery() {
+    use mixdog_core_api::domain::tool::{Tool, ToolPart};
+    use serde_json::json;
+
+    let (_tmp, root) = project_with_sentinel();
+    let files = ["a.mjs", "b.mjs", "c.mjs"];
+    for (i, name) in files.iter().enumerate() {
+        fs::write(root.join("src").join(name), format!("export function target() {{\n  return {i};\n}}\n")).unwrap();
+    }
+    let state = std::sync::Arc::new(crate::fs::ReadState::new(None));
+    state.set_line_edits(true);
+    let cache = tempfile::tempdir().unwrap();
+    let graph = tool_over(&cache, NoTrust).with_state(state.clone());
+    let edit = crate::fs::EditTool::new().with_state(state.clone());
+    let mut ctx = tool_context(&root.join("src"));
+    ctx.options.response = Some(1);
+    let found = graph.call(&ctx, json!({ "mode": "definition", "files": files, "symbols": ["missing", "target", "TARGET"] })).await.unwrap();
+    let [ToolPart::Text(text)] = found.parts.as_slice() else { panic!("{found:?}") };
+    let misses = text.split_once("# definition target").unwrap().0;
+    assert_eq!(misses.matches("no symbol matches").count(), 1, "{text}");
+    assert_eq!(text.matches("different casing: target").count(), 1, "{text}");
+    assert!(files.iter().all(|file| misses.contains(file)), "{text}");
+    for i in 0..files.len() {
+        assert!(text.contains(&format!("\n2\t  return {i};")), "{text}");
+    }
+    let change = |name: &str| json!({ "file_path": name, "edits": [{ "lines": [2, 2], "text": "  return 42;" }] });
+    ctx.call_id = "edit".into();
+    assert!(edit.call(&ctx, change("a.mjs")).await.is_err());
+    ctx.options.response = Some(2);
+    edit.call(&ctx, change("b.mjs")).await.unwrap();
+    assert_eq!(fs::read_to_string(root.join("src/b.mjs")).unwrap(), "export function target() {\n  return 42;\n}\n");
+    fs::write(root.join("src/c.mjs"), "export function target() {\n  return 9;\n}\n").unwrap();
+    assert!(edit.call(&ctx, change("c.mjs")).await.is_err());
+    assert!(fs::read_to_string(root.join("src/c.mjs")).unwrap().contains("return 9;"));
+    ctx.options.response = Some(3);
+    ctx.call_id = "cut".into();
+    graph.call(&ctx, json!({ "mode": "definition", "files": "c.mjs", "symbols": "target" })).await.unwrap();
+    state.withhold_results("t", 3, &["cut".to_owned()]);
+    ctx.options.response = Some(4);
+    assert!(edit.call(&ctx, change("c.mjs")).await.is_err());
+}
+
+#[tokio::test]
+async fn an_outside_agent_edits_only_graph_body_rows_under_the_returned_file_tag() {
+    use mixdog_core_api::domain::tool::{Tool, ToolPart};
+    use serde_json::json;
+
+    let (_tmp, root) = reader_project();
+    let cache = tempfile::tempdir().unwrap();
+    let state = std::sync::Arc::new(crate::fs::ReadState::new(None));
+    state.set_line_edits(true);
+    let graph = tool_over(&cache, NoTrust).with_state(state.clone());
+    let edit = crate::fs::EditTool::new().with_state(state);
+    let mut ctx = tool_context(&root);
+    ctx.options.outside_context = true;
+    let file = "src/lib.mjs";
+    let args = json!({ "mode": "definition", "files": file, "symbols": "target" });
+    let result = graph.call(&ctx, args).await.unwrap();
+    let [ToolPart::Text(text)] = result.parts.as_slice() else { panic!("{result:?}") };
+    let tag = text.lines().find(|line| crate::fs::is_view_header(line)).unwrap_or_else(|| panic!("{text}"));
+    assert!(tag.starts_with("[src/lib.mjs#") && text.split_once(tag).unwrap().0.contains("\n1\texport function target() {}"), "{text}");
+    let change = |n: u64| json!({ "file_path": file, "view": tag, "edits": [{ "lines": [n, n], "text": "export function changed() {}" }] });
+    let mut unnamed = change(1);
+    unnamed.as_object_mut().unwrap().remove("view");
+    assert!(edit.call(&ctx, unnamed).await.is_err());
+    assert!(edit.call(&ctx, change(2)).await.is_err());
+    edit.call(&ctx, change(1)).await.unwrap();
+    assert!(fs::read_to_string(root.join(file)).unwrap().starts_with("export function changed() {}\nexport function x() {}\n"));
+    let mut stale = change(1);
+    stale["edits"][0]["text"] = json!("export function stale() {}");
+    assert!(edit.call(&ctx, stale).await.is_err());
+}
+
+#[tokio::test]
+async fn graph_line_edits_exclude_summaries_and_the_tail_cut_from_a_body() {
+    use mixdog_core_api::domain::tool::{Tool, ToolPart};
+    use serde_json::json;
+
+    let (_tmp, root) = project_with_sentinel();
+    let file = "src/a.mjs";
+    fs::write(root.join(file), format!("export function target() {{\n  const start = 1;\n{}  return start;\n}}\n", "  // padding\n".repeat(80))).unwrap();
+    let state = std::sync::Arc::new(crate::fs::ReadState::new(None));
+    state.set_line_edits(true);
+    let cache = tempfile::tempdir().unwrap();
+    let graph = tool_budgeted(&cache, 512).with_state(state.clone());
+    let edit = crate::fs::EditTool::new().with_state(state);
+    let mut ctx = tool_context(&root);
+    ctx.options.response = Some(1);
+    let mut args = json!({ "mode": "references", "files": file, "symbols": "target" });
+    graph.call(&ctx, args.clone()).await.unwrap();
+    let change = |n: u64| json!({ "file_path": file, "edits": [{ "lines": [n, n], "text": "  const start = 2;" }] });
+    ctx.options.response = Some(2);
+    assert!(edit.call(&ctx, change(1)).await.is_err());
+    args["body"] = json!(true);
+    ctx.options.response = Some(3);
+    let result = graph.call(&ctx, args).await.unwrap();
+    let [ToolPart::Text(text)] = result.parts.as_slice() else { panic!("{result:?}") };
+    assert!(text.contains("\n2\t  const start = 1;") && !text.contains("\n83\t  return start;"), "{text}");
+    ctx.options.response = Some(4);
+    assert!(edit.call(&ctx, change(83)).await.is_err());
+    edit.call(&ctx, change(2)).await.unwrap();
+    let after = fs::read_to_string(root.join(file)).unwrap();
+    assert!(after.contains("const start = 2;") && after.contains("return start;"));
 }
 
 #[tokio::test]

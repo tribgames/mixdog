@@ -71,6 +71,7 @@ fn needle(root: &AbsPath) -> SearchRequest {
         binary_as_text: false,
         limit: None,
         first_per_file: false,
+        only_matching: false,
         deadline: None,
         class: SearchClass::Interactive,
     }

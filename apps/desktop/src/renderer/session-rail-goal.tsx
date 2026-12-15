@@ -6,6 +6,7 @@ import { ComposerGoalDialog } from './ComposerGoalDialog';
 import { ErrorNotice } from './ErrorNotice';
 import type { GoalSnapshot } from './desktop-types';
 import { t } from './i18n';
+import { todoStateKind } from './session-goal-presentation';
 import type { useSessionRailFolds } from './session-rail-folds';
 import { RailFold, RailSection } from './session-rail-parts';
 import { useSurfaceActive } from './surface-activity';
@@ -33,7 +34,7 @@ function GoalState({ model }: { model: GoalModel }) {
       {model.elapsedLabel && (
         <span className="session-rail-goal-elapsed">
           <span aria-hidden="true">·</span>
-          {model.elapsedLabel}
+          {t('{{time}} elapsed', { time: model.elapsedLabel })}
         </span>
       )}
     </>
@@ -188,7 +189,8 @@ export function GoalSection({ model, open, onToggle }: { model: GoalModel; open:
       onToggle={onToggle}
       summary={<GoalState model={model} />}
       action={
-        open && goalControls && (
+        open &&
+        goalControls && (
           <div className="session-rail-goal-actions" ref={actions}>
             {goalControls}
           </div>
@@ -311,6 +313,7 @@ export function TodoSection({
 }) {
   const { todo, progress } = model;
   if (!todo) return null;
+  const kind = todoStateKind(progress);
   const taskKeys = todoTaskKeys(todo);
   const { remaining, done, headings } = todoTaskGroups(todo);
   const { shown, rest } = todoRemainingSplit(remaining);
@@ -335,10 +338,9 @@ export function TodoSection({
     <RailSection
       category="todo"
       title={t('To-do')}
-      // The island's own figure: the progress ring in the state's tint, then n/m.
       count={
-        <span className="session-rail-todo-figure" data-state={model.kind}>
-          <GoalRing kind={model.kind} progress={progress} />
+        <span className="session-rail-todo-figure" data-state={kind}>
+          <GoalRing kind={kind} progress={progress} />
           {`${progress.completed}/${progress.total}`}
         </span>
       }

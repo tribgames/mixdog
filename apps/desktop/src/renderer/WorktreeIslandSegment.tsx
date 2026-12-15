@@ -357,7 +357,7 @@ export function BranchIslandSegment({
 
   // Nothing read or cached for the session yet: the segment keeps its room.
   if (!shown || !workspace) {
-    return emptyTrigger ?? (sessionId && loading ? <IslandSegmentPending kind="branch" /> : null);
+    return emptyTrigger ?? (!hosted && sessionId && loading ? <IslandSegmentPending kind="branch" /> : null);
   }
   const branch = workspace.branch || (worktree ? t('Worktree') : commit || 'HEAD');
   const slash = worktree ? branch.lastIndexOf('/') : -1;

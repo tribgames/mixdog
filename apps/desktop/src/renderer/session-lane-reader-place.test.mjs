@@ -245,6 +245,22 @@ test('a read of a shown session (its newest rows, no window) never takes the pla
   assert.equal(store.get('s').items.length, 10);
 });
 
+test('returning during tool work can resume the held window without reloading prior pages', (t) => {
+  const store = createSessionLaneStore();
+  t.after(() => store.clear());
+  const tools = Array.from({ length: 120 }, (_, i) => ({ kind: 'tool', name: 'read', id: `read-${i}` }));
+  store.setShownSessionIds(['work']);
+  store.apply(positioned('work', tools, { busy: true }));
+  store.setShownSessionIds(['other']);
+  const held = store.replayOwner('work');
+  assert.ok(held, 'the tool session can offer its window for replay');
+  store.setShownSessionIds(['work']);
+  assert.equal(store.replayOwner('work'), held, 'the same window survives the return');
+  assert.equal(store.liveSessionIds().has('work'), false, 'the core must still confirm the window');
+  store.apply(positioned('work', tools, { busy: true, streamingTail: { kind: 'assistant', text: 'partial' } }));
+  assert.equal(store.replayOwner('work'), undefined, 'a partial reply still needs a fresh snapshot');
+});
+
 test('rows of sessions no pane shows are kept for an entry at their end: none without a tab, the tail within the budget, none beyond it, wherever a reader was', () => {
   const store = createSessionLaneStore();
   keepReaderPlaces(tabs({ one: ['end', 'read'] }));

@@ -358,6 +358,7 @@ export function WorkspaceTabStrip({
               <WorkspaceTabCell
                 key={tab.key}
                 tab={tab}
+                paneId={paneId}
                 active={active}
                 working={working}
                 attention={attention}

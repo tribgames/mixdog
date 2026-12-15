@@ -1277,6 +1277,7 @@ pub async fn check_file_service(fs: &dyn FileService, lanes: FsLanes, root: AbsP
         binary_as_text: false,
         limit: None,
         first_per_file: false,
+        only_matching: false,
         deadline: None,
         class: SearchClass::Interactive,
     };

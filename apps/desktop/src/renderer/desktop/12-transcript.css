@@ -340,7 +340,7 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
   width: 100%;
   pointer-events: none;
 }
-.transcript-virtual-row:has([data-transcript-pending]) {
+.transcript-virtual-row:not([data-disclosure-animating]):has([data-transcript-pending]) {
   min-height: var(--transcript-measured-height, 0px);
 }
 /* A card's height seat (transcript-height-motion.tsx): the box its owner's changes ease, over its content, a formatting
@@ -352,6 +352,15 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
 [data-height-seat][data-disclosure-animating] {
   overflow-x: visible;
   overflow-y: clip;
+}
+/* The lead grows above an existing status line, not across its text. */
+.transcript-virtual-row[data-disclosure-animating]:has(> [data-tag="Thinking"]) {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+.transcript-virtual-row-content[data-tag="Thinking"] {
+  flex: none;
 }
 .transcript-virtual-row:has(.live-activity-reasoning) {
   overflow: visible;

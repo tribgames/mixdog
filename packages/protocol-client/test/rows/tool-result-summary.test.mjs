@@ -71,12 +71,17 @@ test('git summaries accept raw status, mutations, batches, failures and stored J
   assert.equal(summarizeToolResult('git', {}, '{"ok":true,"clean":true}'), 'Ok');
   assert.equal(summarizeToolResult('worktree', { action: 'enter' }, '{"ok":true,"clean":true}'), 'Ok');
   assert.equal(summarizeToolResult('worktree', { action: 'enter' }, 'error: not the Lead'), 'error: not the Lead');
-  const unmerged = '{"ok":false,"code":"WORKTREE_UNMERGED","error":"The worktree branch has commits that are not merged."}';
+  const unmerged =
+    '{"ok":false,"code":"WORKTREE_UNMERGED","error":"The worktree branch has commits that are not merged."}';
   assert.equal(
     summarizeToolResult('worktree', { action: 'remove' }, unmerged),
     'The worktree branch has commits that are not merged.'
   );
-  assert.equal(summarizeToolResult('git', { action: 'worktree' }, unmerged), 'Failed', 'as the old git worktree row read');
+  assert.equal(
+    summarizeToolResult('git', { action: 'worktree' }, unmerged),
+    'Failed',
+    'as the old git worktree row read'
+  );
 });
 
 test('tagged completion summaries show result content or failure, not wire fields', () => {
@@ -169,7 +174,14 @@ test("an edit's delete and move read as their outcome line and fold into the fil
   assert.equal(moved, 'Moved b.txt → c/b.txt');
   assert.equal(formatAggregateDetail([moved]), 'Moved b.txt → c/b.txt');
   assert.equal(formatAggregateDetail([deleted, moved]), 'Updated 2 files');
-  assert.equal(summarizeToolResult('edit', { file_path: 'a.txt', old_string: 'x', new_string: 'y' }, 'Updated a.txt (1 replacement)'), null);
+  assert.equal(
+    summarizeToolResult(
+      'edit',
+      { file_path: 'a.txt', old_string: 'x', new_string: 'y' },
+      'Updated a.txt (1 replacement)'
+    ),
+    null
+  );
 });
 
 test('aggregate detail keeps a dry-run check delta out of the real edit delta', () => {
@@ -324,6 +336,8 @@ test('translate callback never sees raw content as keys', () => {
 
 test("a read's view line is not counted as a line of the file", () => {
   assert.equal(summarizeToolResult('read', {}, '[a.txt#AB12CD34]\n1\ta\n2\tb'), '2 lines');
+  const tagged = 'read 2\n\n[a.txt#AB12CD34]\n1\ta\n\n[b.txt#1234ABCD]\n1\tb';
+  assert.equal(summarizeToolResult('read', {}, tagged), '7 lines');
 });
 
 test('default translate preserves English output', () => {

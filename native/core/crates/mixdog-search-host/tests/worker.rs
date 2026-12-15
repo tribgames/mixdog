@@ -84,6 +84,7 @@ fn search(root: &AbsPath, pattern: &str, deadline: Option<Instant>) -> SearchReq
         binary_as_text: false,
         limit: None,
         first_per_file: false,
+        only_matching: false,
         deadline,
         class: SearchClass::Interactive,
     }

@@ -19,6 +19,7 @@ import {
   rememberedSlotHeight,
 } from './ComposerIsland';
 import { ComposerQuotaCard, type ComposerQuotaCardModel } from './ComposerQuotaCard';
+import { ComposerTray } from './ComposerTray';
 import type { DesktopSessionWorkspace } from '../shared/contract';
 import type { TranscriptItem } from './desktop-types';
 import { BranchIslandSegment } from './WorktreeIslandSegment';
@@ -314,7 +315,9 @@ export function ComposerDock({
           style={{ '--island-slot-height': `${awaitingSlotHeight}px` } as CSSProperties}
         />
       )}
-      {!showProjectSelector && quotaCard ? <ComposerQuotaCard card={quotaCard} /> : null}
+      {!showProjectSelector && (
+        <ComposerTray scope={reviewSessionId}>{quotaCard ? <ComposerQuotaCard card={quotaCard} /> : null}</ComposerTray>
+      )}
       {children}
     </div>
   );

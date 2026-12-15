@@ -98,7 +98,7 @@
   height: 44px;
 }
 /* A read-only pane has no prompt card under the tray: it stands whole. */
-.composer-queue:last-child {
+.composer-region > .composer-queue:last-child {
   margin-bottom: 0;
   padding-bottom: 0;
   border-radius: var(--mx-radius-lg);

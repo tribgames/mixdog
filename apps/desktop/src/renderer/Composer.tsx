@@ -25,11 +25,7 @@ import { hasSendablePromptContent, shouldStopComposerGeneration } from './render
 import type { CommandSurface as CommandSurfaceName, SettingsSection } from './slash-commands';
 import { touchPrimaryPointer } from './surface-input-focus';
 
-import {
-  ATTACHMENT_ACCEPT,
-  COMPOSER_PLACEHOLDERS,
-  attachmentUnread,
-} from './composer-support';
+import { ATTACHMENT_ACCEPT, COMPOSER_PLACEHOLDERS, attachmentUnread } from './composer-support';
 import { ComposerPastedTextDialog } from './ComposerPastedTextDialog';
 import type { PendingPromptItem } from './conversation-prompt-items';
 import type { RouteSessionChoice } from './route-editor-panes';
@@ -91,6 +87,7 @@ import {
 } from './ComposerFooter';
 import { useMobileRemoteSurface } from './mobile-surface';
 import { useOneLineOverflow } from './composer-card-layout';
+import { ComposerTray } from './ComposerTray';
 import { useSurfaceActive } from './surface-activity';
 import { useNativeImagePaste } from './native-image-paste';
 import { CapabilityIcon } from './CapabilityIcon';
@@ -1002,12 +999,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   ]);
   const phone = useMobileRemoteSurface() && !roomMembers;
   const layoutKey = `${surfaceActive ? 1 : 0}:${bare ? 1 : 0}:${usageReadout ? 1 : 0}:${contextBar ? 1 : 0}:${identityScope}`;
-  const oneLineOverflows = useOneLineOverflow(
-    paletteAnchor,
-    !phone && !roomMembers && !bare,
-    layoutKey,
-    surfaceActive
-  );
+  const oneLineOverflows = useOneLineOverflow(paletteAnchor, !phone && !roomMembers && !bare, layoutKey, surfaceActive);
   const card = !roomMembers && (phone || oneLineOverflows);
   const dockChromeKey = `${attachments.length}:${heldItems?.length ?? 0}:${btw.card ? 1 : 0}:${card ? 1 : 0}:${feedbackPending ? 1 : 0}`;
   const lastDockChromeKey = useRef(dockChromeKey);
@@ -1050,12 +1042,16 @@ export const Composer = memo(function Composer(props: ComposerProps) {
         route={{ provider, model, effort, effortAuto, draft: Boolean(onDraftModelSelection) }}
         held={routeEffort}
       />
-      {btw.card && <BtwCard card={btw.card} onClose={btw.close} onRetry={btw.retry} onFollowUp={btw.followUp} />}
+      <ComposerTray scope={identityScope}>
+        {btw.card && <BtwCard card={btw.card} onClose={btw.close} onRetry={btw.retry} onFollowUp={btw.followUp} />}
+      </ComposerTray>
       {/* The phone's pickers line keeps its height after the first message,
           so the card below it never moves when the chat starts. */}
       {phone && !agentMode && <div className="composer-context-line">{contextBar}</div>}
-      {heldItems && heldItems.length > 0 && <ComposerQueueTray items={heldItems} />}
-      <MessageUndoBand />
+      <ComposerTray scope={identityScope}>
+        {heldItems && heldItems.length > 0 && <ComposerQueueTray items={heldItems} />}
+        <MessageUndoBand />
+      </ComposerTray>
       <form
         ref={paletteAnchor}
         className="composer"
@@ -1128,17 +1124,19 @@ export const Composer = memo(function Composer(props: ComposerProps) {
             onOpenSkillSettings={() => onOpenSettings('skills')}
           />
         )}
-        {attachments.length > 0 && (
-          <AttachmentChips
-            attachments={attachments}
-            onRemove={removeAttachment}
-            onEdit={(attachment) => setEditingPasteId(attachment.id)}
-            onError={setAttachmentError}
-            onOpenFile={onOpenFile}
-          />
-        )}
-        <ReplyQuoteBlocks sessionId={draftMode ? undefined : sessionId} />
-        <VisualizeFeedbackCards sessionId={sessionId} />
+        <ComposerTray scope={identityScope}>
+          {attachments.length > 0 && (
+            <AttachmentChips
+              attachments={attachments}
+              onRemove={removeAttachment}
+              onEdit={(attachment) => setEditingPasteId(attachment.id)}
+              onError={setAttachmentError}
+              onOpenFile={onOpenFile}
+            />
+          )}
+          <ReplyQuoteBlocks sessionId={draftMode ? undefined : sessionId} />
+          <VisualizeFeedbackCards sessionId={sessionId} />
+        </ComposerTray>
         {editingPaste && !attachmentUnread(editingPaste) && (
           <ComposerPastedTextDialog
             anchor={textarea}
@@ -1168,6 +1166,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
             {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the textarea drives the slash/mention popup and reports whether it is open */}
             <textarea
               ref={textarea}
+              spellCheck={false}
               className={skillHighlight.active ? 'has-skill-mentions' : undefined}
               value={draft}
               onChange={onTextareaChange}
@@ -1249,12 +1248,16 @@ export const Composer = memo(function Composer(props: ComposerProps) {
           card={card}
         />
       )}
-      {offSkills.length > 0 && !agentMode && (
-        <p className="composer-skill-status" role="status">
-          {t('{{name}} skill is off, so it is sent as plain text. Turn it on in Settings → Skills.', {
-            name: offSkills.join(', '),
-          })}
-        </p>
+      {!agentMode && (
+        <ComposerTray scope={identityScope}>
+          {offSkills.length > 0 && (
+            <p className="composer-skill-status" role="status">
+              {t('{{name}} skill is off, so it is sent as plain text. Turn it on in Settings → Skills.', {
+                name: offSkills.join(', '),
+              })}
+            </p>
+          )}
+        </ComposerTray>
       )}
     </>
   );

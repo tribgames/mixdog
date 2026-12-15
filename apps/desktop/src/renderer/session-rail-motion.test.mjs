@@ -14,6 +14,7 @@ async function mountPanel(t, globals) {
   view.window.HTMLElement.prototype.animate = function animate(frames) {
     const animation = {
       card: this.dataset.category,
+      target: this,
       frames,
       cancelled: false,
       onfinish: null,
@@ -102,8 +103,7 @@ test('a retained section eases from its previous size as rows arrive and leave, 
   });
   await panel.render('s1', ['info', 'context']);
   const target = panel.card('info');
-  const resize = (blockSize) =>
-    watched.get(target)?.([{ target, borderBoxSize: [{ blockSize, inlineSize: 300 }] }]);
+  const resize = (blockSize) => watched.get(target)?.([{ target, borderBoxSize: [{ blockSize, inlineSize: 300 }] }]);
   resize(152);
   assert.deepEqual(panel.running(), []);
   resize(184);
@@ -120,6 +120,46 @@ test('a retained section eases from its previous size as rows arrive and leave, 
   await panel.render('s2', ['info', 'context']);
   resize(120);
   assert.deepEqual(panel.running(), []);
+});
+
+test('a Branch row entering or leaving moves the following rows without clipping the Info section', async (t) => {
+  const watched = new Map();
+  const panel = await mountPanel(t, {
+    ResizeObserver: class {
+      constructor(callback) {
+        this.callback = callback;
+      }
+      observe(target) {
+        watched.set(target, this.callback);
+      }
+      unobserve(target) {
+        watched.delete(target);
+      }
+      disconnect() {
+        watched.clear();
+      }
+    },
+  });
+  await panel.render('s1', ['info']);
+  const info = panel.card('info');
+  const slot = info.ownerDocument.createElement('div');
+  slot.className = 'session-rail-branch';
+  info.append(slot);
+  const resize = (height) => {
+    Object.defineProperty(slot, 'offsetHeight', { configurable: true, value: height });
+    watched.get(info)?.([{ target: info, borderBoxSize: [{ blockSize: 184 + height, inlineSize: 300 }] }]);
+  };
+  resize(0);
+  resize(32);
+  assert.ok(panel.running()[0]?.target === slot, 'the row itself opens');
+  assert.equal(info.style.overflow, '');
+  panel.running()[0].end();
+  resize(0);
+  assert.ok(panel.running()[0]?.target === slot, 'the row itself closes');
+  assert.deepEqual(
+    panel.running()[0].frames.map((frame) => frame.height),
+    ['32px', '0px']
+  );
 });
 
 test('a card that leaves closes in its place and is gone once closed', async (t) => {

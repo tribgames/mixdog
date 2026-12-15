@@ -67,13 +67,13 @@ export const TRANSCRIPT_ENTRY_WAITS = [
   'refs',
   'reader',
   // The rows in view not yet at their final boxes: a body still to parse, sizes to relearn, the dock's current height not
-  // yet the list's inset, a font the rows in view use still loading.
+  // yet the list's inset, visible list geometry/window not yet committed, a font the rows in view use still loading.
   'parse',
   'relearn',
   'dock-inset',
+  'layout',
   'font',
 ] as const;
-
 export type TranscriptEntryWait = (typeof TRANSCRIPT_ENTRY_WAITS)[number];
 
 export interface TranscriptReadDiagnostic {

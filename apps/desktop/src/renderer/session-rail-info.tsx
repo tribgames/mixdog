@@ -121,6 +121,7 @@ function ProjectRow({
   projectPath,
   projectLabel,
   projects,
+  groups,
   onMoveSessionToProject,
   onAddProject,
 }: {
@@ -129,11 +130,18 @@ function ProjectRow({
   projectPath: string;
   projectLabel: string;
   projects: DesktopProjectSummary[];
+  groups: ReturnType<typeof groupProjectSessions>;
   onMoveSessionToProject?: (sessionId: string, projectPath: string) => Promise<void>;
   onAddProject?: (onAdded?: (projectPath: string) => void) => void;
 }) {
-  const groups = useMemo(() => groupProjectSessions(projects, []), [projects]);
-  const { pending, failed } = sessionProjectMove(workspace);
+  const [moving, setMoving] = useState<{ sessionId: string; path: string } | null>(null);
+  const moveState = sessionProjectMove(workspace);
+  const { failed } = moveState;
+  // An idle move also publishes a pending target, but finishes before its call answers.
+  const pending =
+    moving?.sessionId === sessionId && moving.path === (moveState.pending?.projectPath ?? '')
+      ? null
+      : moveState.pending;
   if (!onMoveSessionToProject) {
     return (
       <div className="session-rail-row" title={t('Project')}>
@@ -146,7 +154,11 @@ function ProjectRow({
   const nameOf = (path: string | null) =>
     path ? (groups.find((group) => group.key === projectIdentity(path))?.name ?? path) : t('No project');
   const move = (path: string) => {
-    void onMoveSessionToProject(sessionId, path).catch((reason: unknown) => showLocalizedErrorToast(reason));
+    const request = { sessionId, path };
+    setMoving(request);
+    void onMoveSessionToProject(sessionId, path)
+      .catch((reason: unknown) => showLocalizedErrorToast(reason))
+      .finally(() => setMoving((current) => (current === request ? null : current)));
   };
   return (
     <>
@@ -320,26 +332,29 @@ export function DraftInfoSection({
             onSelect={draft.onSelectProject}
             onAddProject={onAddProject}
           />
-          <BranchChip
-            sessionId=""
-            draftId={draft.draftId}
-            projectPath={projectPath}
-            disabled={draft.routeDisabled}
-            renderTrigger={(button, view) => (
-              <button
-                {...button}
-                type="button"
-                className="session-rail-row session-rail-pick"
-                title={t('Branch and worktree')}
-                onKeyDown={(event) => openOnArrow(event, button['aria-expanded'], view.open)}
-              >
-                <GitBranch size={14} className="session-rail-ic" aria-hidden="true" />
-                <span className="sr-only">{t('Branch')}</span>
-                <span className="session-rail-cut">{view.label}</span>
-                <RailPickMark />
-              </button>
-            )}
-          />
+          <div className="session-rail-branch">
+            <BranchChip
+              sessionId=""
+              draftId={draft.draftId}
+              projectPath={projectPath}
+              disabled={draft.routeDisabled}
+              emptyTrigger={projectPath ? <EmptyBranchRow /> : undefined}
+              renderTrigger={(button, view) => (
+                <button
+                  {...button}
+                  type="button"
+                  className="session-rail-row session-rail-pick"
+                  title={t('Branch and worktree')}
+                  onKeyDown={(event) => openOnArrow(event, button['aria-expanded'], view.open)}
+                >
+                  <GitBranch size={14} className="session-rail-ic" aria-hidden="true" />
+                  <span className="sr-only">{t('Branch')}</span>
+                  <span className="session-rail-cut">{view.label}</span>
+                  <RailPickMark />
+                </button>
+              )}
+            />
+          </div>
         </>
       )}
       <RailModelRow model={model} agentMode={false} answersModelPickerRequests={answersModelPickerRequests} />
@@ -364,8 +379,9 @@ export function InfoSection({
   snapshot,
   sessionId,
   workspace,
-  projectPath,
-  projectLabel,
+  projectPath: listedPath,
+  projectLabel: listedLabel,
+  routeProject,
   projects,
   locked,
   agentMode,
@@ -386,6 +402,7 @@ export function InfoSection({
   workspace: DesktopSessionWorkspace | null;
   projectPath: string;
   projectLabel: string;
+  routeProject?: string;
   projects: DesktopProjectSummary[];
   locked: boolean;
   agentMode: boolean;
@@ -404,6 +421,12 @@ export function InfoSection({
   // a room's members each run their own model (no model, no context).
   const routines = Boolean(agentIdOfHomeSession(sessionId) || roomIdOfSession(sessionId));
   const room = Boolean(roomIdOfSession(sessionId));
+  const groups = useMemo(() => groupProjectSessions(projects, []), [projects]);
+  const livePath = workspace?.projectPath ?? routeProject;
+  const liveKey = projectIdentity(livePath);
+  const live = groups.find((group) => group.key === liveKey);
+  const projectPath = livePath == null ? listedPath : (live?.path ?? '');
+  const projectLabel = livePath == null ? listedLabel : (live?.name ?? '');
   return (
     <RailSection
       category="info"
@@ -418,32 +441,35 @@ export function InfoSection({
         projectPath={projectPath}
         projectLabel={projectLabel}
         projects={projects}
+        groups={groups}
         onMoveSessionToProject={onMoveSessionToProject}
         onAddProject={onAddProject}
       />
       {!agentMode && (
-        <BranchIslandSegment
-          sessionId={sessionId}
-          workspace={workspace}
-          projectPath={projectPath}
-          locked={locked}
-          onViewChanges={onViewChanges}
-          onFlash={onFlash}
-          emptyTrigger={sessionId && projectPath && !routines ? <EmptyBranchRow /> : undefined}
-          renderTrigger={(button, view) => (
-            <button
-              {...button}
-              type="button"
-              className="session-rail-row session-rail-pick"
-              onKeyDown={(event) => openOnArrow(event, button['aria-expanded'], button.onClick)}
-            >
-              <GitBranch size={14} className="session-rail-ic" aria-hidden="true" />
-              <span className="sr-only">{t('Branch')}</span>
-              <span className="session-rail-cut">{view.branch}</span>
-              <RailPickMark />
-            </button>
-          )}
-        />
+        <div className="session-rail-branch">
+          <BranchIslandSegment
+            sessionId={sessionId}
+            workspace={workspace}
+            projectPath={projectPath}
+            locked={locked}
+            onViewChanges={onViewChanges}
+            onFlash={onFlash}
+            emptyTrigger={sessionId && projectPath && !routines ? <EmptyBranchRow /> : undefined}
+            renderTrigger={(button, view) => (
+              <button
+                {...button}
+                type="button"
+                className="session-rail-row session-rail-pick"
+                onKeyDown={(event) => openOnArrow(event, button['aria-expanded'], button.onClick)}
+              >
+                <GitBranch size={14} className="session-rail-ic" aria-hidden="true" />
+                <span className="sr-only">{t('Branch')}</span>
+                <span className="session-rail-cut">{view.branch}</span>
+                <RailPickMark />
+              </button>
+            )}
+          />
+        </div>
       )}
       {!room && (
         <RailModelRow model={model} agentMode={agentMode} answersModelPickerRequests={answersModelPickerRequests} />
@@ -1165,7 +1191,13 @@ function findMatchingPrefetched(
       if (!best || entry.gen > best.gen) best = entry;
     }
   }
-  if (best && claimUntargeted && best.dispatchedReading === undefined && best.adoptedTarget === null && target !== null) {
+  if (
+    best &&
+    claimUntargeted &&
+    best.dispatchedReading === undefined &&
+    best.adoptedTarget === null &&
+    target !== null
+  ) {
     best.adoptedTarget = target;
   }
   return best;
@@ -1387,16 +1419,23 @@ function rememberContextPartCount(sessionId: string, count: number): void {
   }
 }
 
-/** Warms `sessionId`'s context breakdown ahead of pane mount without holding a lease. */
+const NOOP_CONTEXT_WARMUP_CLEANUP = (): void => {};
+
+/** Warms `sessionId`'s context breakdown ahead of pane mount without holding a lease.
+ *  Returns a cleanup that cancels the newly created warmup if it is still unowned and unadopted. */
 export function warmSessionContextStatus(
   sessionId: string,
   options?: { leafId?: string; preMount?: boolean; dockOpen?: SessionDockOpen }
-): void {
-  if (!sessionId || roomIdOfSession(sessionId)) return;
-  if (isMobileDeviceSurface() || isMobileRemoteSurface() || !getSessionPanelShown()) return;
+): () => void {
+  if (!sessionId || roomIdOfSession(sessionId)) return NOOP_CONTEXT_WARMUP_CLEANUP;
+  if (isMobileDeviceSurface() || isMobileRemoteSurface() || !getSessionPanelShown()) {
+    return NOOP_CONTEXT_WARMUP_CLEANUP;
+  }
   if (!options?.preMount) {
     const leafId = options?.leafId ?? '';
-    if (!isSessionRailOpen(leafId) || storedRightDockCoversSession(leafId, sessionId, options?.dockOpen)) return;
+    if (!isSessionRailOpen(leafId) || storedRightDockCoversSession(leafId, sessionId, options?.dockOpen)) {
+      return NOOP_CONTEXT_WARMUP_CLEANUP;
+    }
   }
   const lane = defaultSessionLaneStore.get(sessionId);
   if (lane) {
@@ -1405,17 +1444,16 @@ export function warmSessionContextStatus(
     if (laneReading !== undefined) {
       const laneRouteKey = contextRouteKey(lane.sessionProvider ?? lane.provider, lane.sessionModel ?? lane.model);
       const laneCompactEpoch = effectiveSessionCompactEpoch(sessionId, sessionCompactEpoch(sessionId));
-      prefetchContextStatus(sessionId, laneReading, {
+      return prefetchContextStatus(sessionId, laneReading, {
         source: laneContext.source,
         updatedAt: laneContext.updatedAt ?? null,
         routeKey: laneRouteKey,
         compactEpoch: laneCompactEpoch,
         unleased: true,
       });
-      return;
     }
   }
-  prefetchContextStatus(sessionId, undefined, { unleased: true });
+  return prefetchContextStatus(sessionId, undefined, { unleased: true });
 }
 
 /** Warms the session's context breakdown in parallel with session read.
@@ -1630,7 +1668,11 @@ export function prefetchContextStatus(
       drainPrefetchWaiters(entry, !entry.cancelled && entry.eligible ? 'settled' : 'cancelled');
     });
   addPrefetchEntry(contextStatusInFlight, entry);
-  return options?.unleased ? () => {} : leasePrefetchEntry(entry, options?.owner);
+  return options?.unleased
+    ? () => {
+        if (!entry.adopted && entry.ownerRefs.size === 0) cancelPrefetchEntry(entry);
+      }
+    : leasePrefetchEntry(entry, options?.owner);
 }
 
 /** While mounted, the session counts as shown: its compaction fence stays pinned (`isSessionFencePinned`). */
@@ -1701,8 +1743,7 @@ function useContextStatus(
       prev?.updatedAt === updatedAt &&
       prev?.routeKey === routeKey &&
       prev?.compactEpoch !== compactEpoch;
-    const crossedNumericToNull =
-      reading === null && prev !== null && !initialForSession && prev.reading !== null;
+    const crossedNumericToNull = reading === null && prev !== null && !initialForSession && prev.reading !== null;
     lastEffectRef.current = { sessionId, open, shown, reading, source, updatedAt, routeKey, compactEpoch };
     if (!open) {
       cancelUnadoptedInFlight(sessionId);
@@ -1970,7 +2011,10 @@ function useContextStatus(
               const prefetchedBest = findBestPrefetchedFallback(sessionId, checkTarget, prefetchOwner);
               const prefetchedBestUpdatedAt = prefetchedBest?.settled?.updatedAt ?? -1;
               const existingCachedUpdatedAt = existingCachedValid?.updatedAt ?? -1;
-              if (existingCachedUpdatedAt > (replyUpdatedAt ?? -1) && existingCachedUpdatedAt >= prefetchedBestUpdatedAt) {
+              if (
+                existingCachedUpdatedAt > (replyUpdatedAt ?? -1) &&
+                existingCachedUpdatedAt >= prefetchedBestUpdatedAt
+              ) {
                 // Keep existing newer cached fallback.
               } else if (prefetchedBest?.settled && prefetchedBestUpdatedAt > (replyUpdatedAt ?? -1)) {
                 contextStatuses.set(sessionId, {
@@ -2236,7 +2280,10 @@ function useContextStatus(
     return { status: matchedPrefetched.settled.value ?? null, loading: false };
   }
   const cachedRaw = sessionId ? contextStatuses.peek(sessionId) : undefined;
-  const cached = cachedRaw !== undefined && !(renderOwnerFloorGen > 0 && cachedRaw.gen <= renderOwnerFloorGen) ? cachedRaw : undefined;
+  const cached =
+    cachedRaw !== undefined && !(renderOwnerFloorGen > 0 && cachedRaw.gen <= renderOwnerFloorGen)
+      ? cachedRaw
+      : undefined;
   if (cached !== undefined && cachedMatchesExact(cached, target)) {
     return { status: cached.value ?? null, loading: false };
   }
@@ -2294,7 +2341,10 @@ export function ContextSection({
   const usage = useContextUsage(snapshot);
   const sessionId = String(snapshot.sessionId || '');
   const shown = usage.limit > 0;
-  const routeKey = contextRouteKey(snapshot.sessionProvider ?? snapshot.provider, snapshot.sessionModel ?? snapshot.model);
+  const routeKey = contextRouteKey(
+    snapshot.sessionProvider ?? snapshot.provider,
+    snapshot.sessionModel ?? snapshot.model
+  );
   const { status, loading: statusLoading } = useContextStatus(
     sessionId,
     open || usage.used === null,

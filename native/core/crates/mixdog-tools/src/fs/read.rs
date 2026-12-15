@@ -1716,6 +1716,9 @@ impl ReadTool {
                 *text = text.split('\n').filter(|line| !dropped.contains(line)).collect::<Vec<_>>().join("\n");
             }
         }
+        if !kept.is_empty() {
+            compact_batch_views(&mut out.parts, &kept);
+        }
     }
 
     /// `body` of the file at `path`, under its view line when it shows one.

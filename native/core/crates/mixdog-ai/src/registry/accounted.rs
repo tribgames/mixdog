@@ -57,17 +57,77 @@ pub(crate) fn carry<F: std::future::Future>(work: F) -> impl std::future::Future
     mixdog_rt::within_local(&ATTEMPT_USAGE, ATTEMPT_USAGE.try_with(Arc::clone).ok(), work)
 }
 
+/// Wall-clock interval of settled upstream prompt(s) for multi-send transports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettledWall {
+    #[cfg(test)]
+    Epoch {
+        start_ms: i64,
+        end_ms: i64,
+    },
+    Monotonic {
+        start: mixdog_rt::time::Instant,
+        end: mixdog_rt::time::Instant,
+    },
+}
+
+impl SettledWall {
+    fn resolve(self, now_ms: i64, now_inst: mixdog_rt::time::Instant) -> (i64, i64) {
+        match self {
+            #[cfg(test)]
+            Self::Epoch { start_ms, end_ms } => (start_ms, end_ms),
+            Self::Monotonic { start, end } => {
+                let ago = now_inst.saturating_duration_since(end).as_millis() as i64;
+                let span = end.saturating_duration_since(start).as_millis() as i64;
+                let wall_end = now_ms.saturating_sub(ago).max(1);
+                let wall_start = wall_end.saturating_sub(span);
+                (wall_start, wall_end)
+            }
+        }
+    }
+}
+
+/// Explicit per-step accounting disposition published by transports whose single upstream
+/// prompt can park across multiple sends before settling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StepDisposition {
+    /// This send only parked tool calls on an open upstream prompt; no prompt settled.
+    ParkedOnly,
+    /// One or more upstream prompts settled on this send (`wall` is `Some` when settlement
+    /// spanned multiple sends or combined prompts; `None` keeps ordinary single-send timing).
+    Settled { wall: Option<SettledWall> },
+}
+
+/// Handle passed into a spawned provider task to publish its step disposition without relying on task-local propagation.
+#[derive(Clone)]
+pub(crate) struct StepDispositionSlot(Arc<Mutex<Journal>>);
+
+impl StepDispositionSlot {
+    pub(crate) fn set(&self, disposition: StepDisposition) {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).current.disposition = Some(disposition);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        Self(Arc::new(Mutex::new(Journal::default())))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take(&self) -> Option<StepDisposition> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).current.disposition.take()
+    }
+}
 #[derive(Default)]
 struct Report {
     observed: Option<(Usage, Option<String>)>,
     cancellation: Option<tokio::sync::oneshot::Receiver<Usage>>,
+    disposition: Option<StepDisposition>,
     usage: Option<Usage>,
     served: Option<String>,
     fallback: bool,
     response_id: Option<String>,
     output_at: Option<i64>,
 }
-
 impl Report {
     fn note_billing_event(&mut self, event: &StreamEvent) {
         match event {
@@ -106,6 +166,10 @@ pub(crate) fn cancellation_usage() -> Option<tokio::sync::oneshot::Sender<Usage>
         .ok()
 }
 
+/// Handle for a transport to declare whether a send only parked tool calls or settled an upstream prompt.
+pub(crate) fn step_disposition() -> Option<StepDispositionSlot> {
+    ATTEMPT_USAGE.try_with(|journal| StepDispositionSlot(Arc::clone(journal))).ok()
+}
 /// A cumulative provider observation that the stream has not necessarily emitted yet.
 pub(crate) fn observe_attempt_usage(usage: Usage, model: Option<String>) {
     let _ = ATTEMPT_USAGE.try_with(|journal| {
@@ -695,8 +759,16 @@ impl ModelStream for AccountedStream {
                 let (accounting, report) = self.pending.close();
                 let ended = (self.now)();
                 let (partial, model) = report.partial();
+                let facts = report.usage.as_ref().or(partial).map(Facts::from);
+                let parked_only = report.disposition == Some(StepDisposition::ParkedOnly)
+                    && matches!(stop, Some(mixdog_core_api::domain::provider::StopReason::ToolUse))
+                    && facts.is_none();
+                let settled_wall = match report.disposition {
+                    Some(StepDisposition::Settled { wall: Some(wall) }) if !parked_only => Some(wall.resolve(ended, mixdog_rt::time::Instant::now())),
+                    _ => None,
+                };
                 let done = Completed {
-                    facts: report.usage.as_ref().or(partial).map(Facts::from),
+                    facts,
                     model: report.served.clone().or_else(|| model.map(str::to_owned)),
                     fallback: report.fallback,
                     response_id: report.response_id,
@@ -705,12 +777,14 @@ impl ModelStream for AccountedStream {
                     // generation-window.mjs:9).
                     generation_ms: report.output_at.map(|at| (ended - at) as f64),
                     stream_ended_at: ended,
+                    settled_wall,
                     ..Completed::default()
                 };
                 self.leave_wire();
                 let parked = matches!(stop, Some(mixdog_core_api::domain::provider::StopReason::ToolUse)).then_some(report.cancellation).flatten();
+                let outcome = if parked_only { Outcome::Deferred(done) } else { Outcome::Completed(done) };
                 let write = self.pending.write(async move {
-                    let recorded = accounting.finish(Outcome::Completed(done)).await;
+                    let recorded = accounting.finish(outcome).await;
                     if let Some(rx) = parked {
                         // The tool must run before this prompt can settle. A normal continuation drops the sender.
                         tokio::spawn(async move {

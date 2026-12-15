@@ -164,7 +164,7 @@ const HARNESS = `
       t: performance.now(),
       // A hidden frame paints nothing the user sees.
       hidden: view.style.visibility === 'hidden',
-      unsettled: transcriptUnsettled(view, pane.content.current),
+      unsettled: view.querySelector('[data-disclosure-animating="true"]') ? 'a row is moving' : transcriptUnsettled(view, pane.content.current),
       streams: streams(),
       gap: view.scrollHeight - view.clientHeight - view.scrollTop,
       viewTop: box.top,
@@ -176,6 +176,8 @@ const HARNESS = `
         const r = node.getBoundingClientRect();
         if (r.bottom <= box.top || r.top >= box.bottom) return [];
         return [{ key: node.getAttribute('data-timeline-key'), top: r.top, height: r.height,
+          natural: node.firstElementChild.getBoundingClientRect().height,
+          easing: node.dataset.disclosureAnimating === 'true',
           tag: node.firstElementChild?.getAttribute('data-tag') || 'TurnGap',
           // A turn's end drawn as the footer of a reply.
           footer: Boolean(node.querySelector('.response-footer .turn-status, .response-footer-trailing .turn-status')),
@@ -459,9 +461,7 @@ function moves(before, after) {
   const was = new Map(before.rows.map((row) => [row.key, row]));
   return after.rows.map((row) => {
     const old = was.get(row.key);
-    return old
-      ? { key: row.key, dy: row.top - old.top, grew: Math.abs(row.height - old.height) > 1 }
-      : { key: row.key };
+    return old ? { key: row.key, dy: row.top - old.top, grew: row.height !== old.height } : { key: row.key };
   });
 }
 
@@ -577,7 +577,7 @@ function assertOneBand(samples, label) {
   const keys = [...new Set(bands.map((band) => band.row.key))];
   assert.deepEqual(keys, [keys[0]], `${label}: the working band changes identity`);
   const seated = bands.filter((band) => band.above === 'AssistantPart' || band.above === 'ToolActivity');
-  const heights = [...new Set(seated.map((band) => Math.round(band.row.height)))];
+  const heights = [...new Set(seated.map(({ row }) => Math.round(row.easing ? row.natural : row.height)))];
   assert.deepEqual(heights, heights.slice(0, 1), `${label}: the working band changes height under the turn's output`);
 }
 
@@ -669,7 +669,10 @@ async function playCase(
                 `${label}: shown again, ${row.key}'s text is measured as it was left and as it is shown`
               );
               revealed = now.textHeight - row.textHeight;
-              assert.ok(revealed >= -1, `${label}: shown again, ${row.key} shows all it received ${-revealed}px shorter`);
+              assert.ok(
+                revealed >= -1,
+                `${label}: shown again, ${row.key} shows all it received ${-revealed}px shorter`
+              );
             }
             assert.ok(
               now &&
@@ -1237,6 +1240,7 @@ for (const [surface, options] of SURFACES)
 /** The frames a compaction's divider arrives in: it has the box the working band had, and no band still says compacting. */
 function assertDividerSeated({ samples, label, pinned, before }, { goesOn }) {
   const was = bandOf(before);
+  let shown = 0;
   for (const [at, sample] of samples.entries()) {
     const index = sample.rows.findIndex((row) => row.tag !== 'TurnGap' && row.key.includes('divider:k1'));
     if (pinned) assert.ok(index >= 0, `${label} frame ${at}: the divider is drawn: ${placed(sample)}`);
@@ -1245,8 +1249,13 @@ function assertDividerSeated({ samples, label, pinned, before }, { goesOn }) {
     if (goesOn && pinned) assert.equal(sample.rows.at(-1).tag, 'Thinking', `${label} frame ${at}: the band goes on`);
     if (index < 0 || !was) continue;
     const row = sample.rows[index];
+    const growing = row.easing && index < sample.rows.length - 1;
+    if (growing) {
+      assert.ok(row.height >= shown && row.height <= was.height, `${label} frame ${at}: the added space only grows`);
+    }
+    shown = row.height;
     assert.ok(
-      Math.abs(row.height - was.height) <= 1,
+      Math.abs((growing ? row.natural : row.height) - was.height) <= 1,
       `${label} frame ${at}: the divider is ${(row.height - was.height).toFixed(1)}px taller than the band it follows; before: ${placed(before)}; after: ${placed(sample)}`
     );
     if (band) {

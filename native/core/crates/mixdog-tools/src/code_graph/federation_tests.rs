@@ -71,10 +71,14 @@ fn a_folder_that_holds_several_projects_answers_one_section_per_project() {
 #[test]
 fn a_definition_over_several_projects_says_which_project_has_no_match() {
     let (_tmp, root) = tree();
-    let text = ask(&root.join("multi"), json!({ "mode": "definition", "symbol": "onlyBeta" })).unwrap().text;
+    let answer = ask(&root.join("multi"), json!({ "mode": "definition", "symbol": "onlyBeta" })).unwrap();
+    let text = answer.text;
     let (alpha, beta) = text.split_once("# project beta [").expect("a section for beta");
     assert!(alpha.starts_with("# project alpha [") && alpha.contains("(no symbol matches in cwd="), "{text}");
     assert!(beta.contains("lib/b.mjs:5-7") && beta.contains("export function onlyBeta() {"), "{text}");
+    let [body] = answer.sources.as_slice() else { panic!("{:?}", answer.sources) };
+    assert_eq!(body.path, root.join("multi/beta/lib/b.mjs"));
+    assert_eq!(text.lines().collect::<Vec<_>>()[body.rows.clone()], ["5\texport function onlyBeta() {", "6\t  return 3;", "7\t}"]);
 }
 
 #[test]

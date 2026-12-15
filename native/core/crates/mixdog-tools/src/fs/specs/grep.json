@@ -75,7 +75,23 @@
         "type": "integer",
         "minimum": 0,
         "maximum": 200,
-        "description": "Omit for auto; 0 matches only."
+        "description": "Auto: one hit -8/+12, several ±2, broad one sample/file plus line numbers. 0 for all matching rows; positive for both sides."
+      },
+      "-B": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 200,
+        "description": "Lines before. Overrides this side of context; unspecified side defaults to 0."
+      },
+      "-A": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 200,
+        "description": "Lines after. Same rules as -B."
+      },
+      "-o": {
+        "type": "boolean",
+        "description": "Content: only matched parts, tab-separated per line. No context or edit evidence."
       },
       "-i": {
         "type": "boolean",

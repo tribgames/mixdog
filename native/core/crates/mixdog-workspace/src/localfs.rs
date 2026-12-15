@@ -1121,16 +1121,67 @@ impl Write for Printed {
     }
 }
 
-/// The text of each line the printer wrote for a match (`N:` and the line), read as Node's server reads its printer's
-/// output (`output_lines`, matching.rs:180-186: decoded lossily, split with `str::lines`) and its client reads a line
-/// (the text after the line number's `:`).
-fn printed_lines(bytes: &[u8]) -> Vec<String> {
-    String::from_utf8_lossy(bytes).lines().map(|line| line.split_once(':').map_or(line, |(_, text)| text).to_owned()).collect()
+/// Match before the printer clips long lines. A source line remains one paging unit even with several matches.
+fn matched_parts<M: Matcher>(searcher: &Searcher, matcher: &M, found: &SinkMatch<'_>) -> io::Result<Vec<(u64, u64, String)>> {
+    let range = found.bytes_range_in_buffer();
+    let buffer = found.buffer();
+    let end = if searcher.multi_line_with_matcher(matcher) { buffer.len() } else { range.end - usize::from(found.bytes().ends_with(b"\n")) };
+    let mut rows = Vec::<(u64, u64, String)>::new();
+    let mut line = found.line_number().unwrap_or(0);
+    let mut start = range.start;
+    let mut cursor = start;
+    matcher
+        .find_iter_at(&buffer[..end], range.start, |m| {
+            if m.start() >= range.end {
+                return false;
+            }
+            if m.is_empty() {
+                return true;
+            }
+            for gap in buffer[cursor..m.start()].split_inclusive(|byte| *byte == b'\n') {
+                cursor += gap.len();
+                if gap.ends_with(b"\n") {
+                    line += 1;
+                    start = cursor;
+                }
+            }
+            for part in buffer[cursor..m.end().min(range.end)].split_inclusive(|byte| *byte == b'\n') {
+                let text = part.strip_suffix(b"\n").unwrap_or(part);
+                if !text.is_empty() {
+                    if rows.last().is_none_or(|row| row.0 != line) {
+                        rows.push((line, (cursor - start) as u64 + 1, String::new()));
+                    }
+                    let row = &mut rows.last_mut().expect("the current row").2;
+                    if row.len() <= MAX_COLUMNS as usize {
+                        if !row.is_empty() {
+                            row.push('\t');
+                        }
+                        let room = (MAX_COLUMNS as usize).saturating_sub(row.len());
+                        let clipped = &text[..text.len().min(room)];
+                        let complete = match std::str::from_utf8(clipped) {
+                            Err(error) if text.len() > room && error.error_len().is_none() => &clipped[..error.valid_up_to()],
+                            _ => clipped,
+                        };
+                        row.push_str(&String::from_utf8_lossy(complete));
+                        if text.len() > room {
+                            row.push_str(" [... omitted end of long line]");
+                        }
+                    }
+                }
+                cursor += part.len();
+                if part.ends_with(b"\n") {
+                    line += 1;
+                    start = cursor;
+                }
+            }
+            true
+        })
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(rows)
 }
 
-/// What a match adds to its file's count, as grep-printer's summary printer counts it for Node's server's `--count`
-/// (`Summary::matched`): 1 for a line searched line by line; in a multi-line search each match its lines hold, the regex
-/// seeing at most 128 bytes past them (`find_iter_at_in_context`, `MAX_LOOK_AHEAD`).
+/// Count a line once in line mode. Multiline lookarounds need the searcher's full input, but only matches
+/// starting inside the reported block belong to this count.
 fn match_count<M: Matcher>(searcher: &Searcher, matcher: &M, found: &SinkMatch<'_>, check: impl Fn() -> io::Result<()>) -> io::Result<u64> {
     check()?;
     if !searcher.multi_line_with_matcher(matcher) {
@@ -1141,7 +1192,7 @@ fn match_count<M: Matcher>(searcher: &Searcher, matcher: &M, found: &SinkMatch<'
     let mut count = 0;
     let mut cancelled = Ok(());
     matcher
-        .find_iter_at(&buffer[..buffer.len().min(range.end + 128)], range.start, |m| {
+        .find_iter_at(buffer, range.start, |m| {
             if m.start() >= range.end {
                 return false;
             }
@@ -1170,8 +1221,7 @@ struct Collect<'a, P, M> {
     path: &'a AbsPath,
     /// Where its items go, with the request's budget ([`Turn`]).
     turn: &'a mut dyn Turn,
-    /// [`SearchRequest::first_per_file`].
-    first_per_file: bool,
+    how: How,
     /// Matches queued from this file.
     sent: usize,
     /// The stream was closed under the sink.
@@ -1202,16 +1252,24 @@ impl<P: Sink<Error = io::Error>, M: Matcher> Sink for Collect<'_, P, M> {
         if *self.turn.left() == Some(0) {
             return Ok(false);
         }
-        self.printer.matched(searcher, found)?;
-        let printed = printed_lines(&self.printed.0.take());
-        let mut column = self.matcher.find(found.bytes()).ok().flatten().map_or(0, |m| m.start()) as u64 + 1;
+        let printed = if self.how.only_matching {
+            matched_parts(searcher, self.matcher, found)?
+        } else {
+            self.printer.matched(searcher, found)?;
+            let column = self.matcher.find(found.bytes()).ok().flatten().map_or(0, |m| m.start()) as u64 + 1;
+            let first = found.line_number().unwrap_or(0);
+            (first..)
+                .zip(String::from_utf8_lossy(&self.printed.0.take()).lines())
+                .map(|(line, row)| (line, if line == first { column } else { 1 }, row.split_once(':').map_or(row, |(_, text)| text).to_owned()))
+                .collect()
+        };
         let mut count = match_count(searcher, self.matcher, found, || Ok(()))?;
-        for (line, text) in (found.line_number().unwrap_or(0)..).zip(printed) {
+        for (line, column, text) in printed {
             if !self.turn.emit(SearchMatch { path: self.path.clone(), line, column, text, count }) {
                 self.closed = true;
                 return Ok(false);
             }
-            (column, count) = (1, 0);
+            count = 0;
             self.sent += 1;
             let left = self.turn.left();
             if let Some(left) = left.as_mut() {
@@ -1221,7 +1279,7 @@ impl<P: Sink<Error = io::Error>, M: Matcher> Sink for Collect<'_, P, M> {
                 break;
             }
         }
-        Ok(*self.turn.left() != Some(0) && !self.first_per_file)
+        Ok(*self.turn.left() != Some(0) && !self.how.first_per_file)
     }
 }
 
@@ -1763,8 +1821,7 @@ struct Linked<'a> {
 struct Scan {
     searcher: Searcher,
     left: Option<usize>,
-    first_per_file: bool,
-    summary: bool,
+    how: How,
     link: Arc<IoLink>,
     /// How it reads on several threads once the tree proves large; `None`: never.
     parallel: Option<Parallel>,
@@ -2516,6 +2573,7 @@ mod tests {
             binary_as_text: false,
             limit: None,
             first_per_file: false,
+            only_matching: false,
             deadline,
             class: SearchClass::Interactive,
         }
@@ -3256,6 +3314,7 @@ mod tests {
             binary_as_text: false,
             limit: None,
             first_per_file: false,
+            only_matching: false,
             deadline: None,
             class: SearchClass::Interactive,
         };
@@ -3317,6 +3376,7 @@ mod tests {
                 binary_as_text: false,
                 limit: None,
                 first_per_file: false,
+                only_matching: false,
                 deadline: None,
                 class: SearchClass::Interactive,
             };
@@ -3351,6 +3411,7 @@ mod tests {
             binary_as_text: false,
             limit: None,
             first_per_file: false,
+            only_matching: false,
             deadline: None,
             class: SearchClass::Interactive,
         };
@@ -3414,6 +3475,7 @@ mod tests {
             binary_as_text: false,
             limit: None,
             first_per_file: false,
+            only_matching: false,
             deadline: None,
             class: SearchClass::Interactive,
         };
@@ -3461,6 +3523,20 @@ mod tests {
         let lookahead = SearchRequest { pattern: "needle(?= in)".into(), pcre2: true, ..base };
         assert_eq!(run(SearchRequest { binary_as_text: true, ..lookahead.clone() }).await, vec![("bin.dat".into(), 1, "\u{0}\u{1} needle in".into(), 1)]);
         assert_eq!(run(lookahead).await, vec![("bin.dat".into(), 0, String::new(), 0)]);
+    }
+
+    #[tokio::test]
+    async fn a_long_multiline_lookahead_keeps_the_match_and_its_count() {
+        let (_dir, root) = root();
+        let fs = LocalFileService::new();
+        let l = lanes();
+        std::fs::write(root.join("a.txt").as_path(), format!("tag tag\n{}end\n", "x".repeat(200))).unwrap();
+        let request = SearchRequest { pattern: r"tag(?=[\s\S]*end)".into(), regex: true, multiline: true, pcre2: true, ..needle_request(&root, None) };
+        let mut parts = fs.search_text(l.maintenance, SearchRequest { only_matching: true, ..request.clone() });
+        let mut summary = fs.search_summary(l.maintenance, request);
+        let row = parts.next().await.transpose().unwrap();
+        let count = summary.next().await.transpose().unwrap().map(|row| row.count);
+        assert_eq!((row.as_ref().map(|row| row.text.as_str()), count), (Some("tag\ttag"), Some(2)));
     }
 
     #[tokio::test]
@@ -6208,8 +6284,7 @@ fn search_with_output(
         open,
         parallel,
         left: request.limit,
-        first_per_file: request.first_per_file,
-        summary,
+        how: How { first_per_file: request.first_per_file, only_matching: request.only_matching, summary },
         volumes,
         #[cfg(feature = "count-jobs")]
         root: request.root.as_path().to_path_buf(),
@@ -7177,9 +7252,7 @@ struct Searching {
     /// Opens files on the threads it reads on besides its own once the tree proves large ([`Parallel`]).
     parallel: Option<SharedOpener>,
     left: Option<usize>,
-    /// [`SearchRequest::first_per_file`].
-    first_per_file: bool,
-    summary: bool,
+    how: How,
     /// The volumes its producer reads on, shared with its walk ([`Volumes`]).
     volumes: SharedVolumes,
     #[cfg(feature = "count-jobs")]
@@ -7196,8 +7269,7 @@ impl Produce<SearchMatch> for Searching {
             open,
             parallel,
             left,
-            first_per_file,
-            summary,
+            how,
             volumes,
             #[cfg(feature = "count-jobs")]
             root,
@@ -7218,8 +7290,7 @@ impl Produce<SearchMatch> for Searching {
         let scan = Scan {
             searcher,
             left,
-            first_per_file,
-            summary,
+            how,
             link: link.clone(),
             parallel: parallel.map(|open| Parallel { open, ticket: hold.ticket.clone(), found }),
             #[cfg(feature = "count-jobs")]
@@ -7258,8 +7329,8 @@ impl Scan {
             #[cfg(feature = "count-jobs")]
             probe::found(&root);
         };
-        let Scan { searcher, left, first_per_file, summary, link, parallel, .. } = self;
-        let how = How { first_per_file: *first_per_file, summary: *summary };
+        let Scan { searcher, left, how, link, parallel, .. } = self;
+        let how = *how;
         let link = &**link;
         let mut files = 0;
         while *left != Some(0) {
@@ -7327,6 +7398,7 @@ impl Scan {
 #[derive(Clone, Copy)]
 struct How {
     first_per_file: bool,
+    only_matching: bool,
     summary: bool,
 }
 
@@ -7372,8 +7444,7 @@ fn search_file<M: Matcher, R: Read>(
     let printed = Printed::default();
     let mut printer =
         StandardBuilder::new().heading(false).path(false).max_columns(Some(MAX_COLUMNS)).max_columns_preview(true).build_no_color(printed.clone());
-    let mut sink =
-        Collect { printer: printer.sink(matcher), printed, matcher, path, turn, first_per_file: how.first_per_file, sent: 0, closed: false, binary: false };
+    let mut sink = Collect { printer: printer.sink(matcher), printed, matcher, path, turn, how, sent: 0, closed: false, binary: false };
     let searched = searcher.search_reader(matcher, reader, &mut sink);
     *sent = sink.sent;
     if searched.is_ok() && sink.binary && !sink.closed {

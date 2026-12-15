@@ -464,33 +464,37 @@ export const PaneConversation = memo(function PaneConversation({
   const coverIdRef = useRef(sessionId || 'draft');
   const originSessionRef = useRef(sessionId || '');
   // Armed by this draft's own submit; only that submit promotes the draft.
-  const draftSubmittedRef = useRef(false);
+  const submittedDraftId = useRef('');
   const draftSubmit = props.submit;
   const submit = useCallback<typeof draftSubmit>(
     async (content, options) => {
       if (!sessionId) {
-        draftSubmittedRef.current = true;
+        submittedDraftId.current = props.draftId || 'default';
         presentation.keep();
       }
       try {
         return await draftSubmit(content, options);
       } catch (error) {
-        if (!sessionId) draftSubmittedRef.current = false;
+        if (!sessionId) submittedDraftId.current = '';
         throw error;
       }
     },
-    [draftSubmit, presentation, sessionId]
+    [draftSubmit, presentation, sessionId, props.draftId]
   );
-  const draftPromotion = conversationDraftPromotion(draftSubmittedRef.current, originSessionRef.current, sessionId);
+  const draftPromotion = conversationDraftPromotion(
+    Boolean(submittedDraftId.current),
+    originSessionRef.current,
+    sessionId
+  );
   const coverBasis = conversationCoverBasis(coverIdRef.current, sessionId, draftPromotion);
   const laneReady = hidden || !sessionId || lane !== null;
   const { coverKey, promotingFromDraft } = conversationCoverIdentity(coverBasis, sessionId, laneReady);
   useLayoutEffect(() => {
-    if (!sessionId) draftSubmittedRef.current = false;
+    if (!sessionId) submittedDraftId.current = '';
   }, [sessionId]);
   useLayoutEffect(() => {
     originSessionRef.current = nextConversationOriginSessionId(originSessionRef.current, sessionId);
-    if (sessionId && originSessionRef.current !== sessionId) draftSubmittedRef.current = false;
+    if (sessionId && originSessionRef.current !== sessionId) submittedDraftId.current = '';
     coverIdRef.current = nextConversationCoverId(coverIdRef.current, sessionId, laneReady, draftPromotion);
   }, [draftPromotion, laneReady, sessionId]);
   // A first-prompt promotion already painted this conversation as New Task.
@@ -570,8 +574,7 @@ export const PaneConversation = memo(function PaneConversation({
     !hidden && Boolean(sessionId) && !promotingFromDraft && !enteredSessions.has(`${sessionId}\n${visit}`);
   const [transcriptHidden] = useState(createSurfaceHoldSignal);
   const revealHidden = useSyncExternalStore(transcriptHidden.subscribe, transcriptHidden.get, transcriptHidden.get);
-  const entryStalled =
-    (entryPending || revealHidden) && stalledEntry === `${sessionId}\n${visit}\n${entryAttempt}`;
+  const entryStalled = (entryPending || revealHidden) && stalledEntry === `${sessionId}\n${visit}\n${entryAttempt}`;
   const surfaceReady = paintGate.reveal && !entryPending && !listHeld;
   const showingIncoming = presentedSessionId === sessionId;
   const timelinePending = showingIncoming && !promotingFromDraft && Boolean(sessionId && !hidden && lane === null);
@@ -688,6 +691,7 @@ export const PaneConversation = memo(function PaneConversation({
         onTranscriptHiddenChange={transcriptHidden.set}
         renderAssistantRow={renderAssistantRow}
         {...props}
+        promotedDraftId={draftPromotion && sessionId === presentedSessionId ? submittedDraftId.current : ''}
         onInheritSession={onInheritSession}
         submit={submit}
         goalIsland={goalIsland}

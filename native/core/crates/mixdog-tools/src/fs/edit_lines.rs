@@ -19,7 +19,7 @@ use super::view::is_view_header;
 use super::view::locate;
 
 /// What `edit`'s description adds while the line-edit setting is on.
-const EDIT_NOTE: &str = " By lines: edits=[{lines:[first,last]|before:n|after:n, text}], line numbers of rows a read, search or edit showed whole, inclusive; text is the whole new content of those lines (\"\" deletes).";
+const EDIT_NOTE: &str = " By lines: edits=[{lines:[first,last]|before:n|after:n, text}], inclusive numbers of whole rows shown by read, grep, code_graph bodies or edit in an earlier response; pass view for [path#TAG]. Text replaces those lines (\"\" deletes).";
 /// What `read`'s description adds while the line-edit setting is on.
 const READ_NOTE: &str = " `[path#TAG]` names the view edit takes line numbers from.";
 

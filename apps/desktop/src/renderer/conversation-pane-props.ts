@@ -22,6 +22,7 @@ export type ConversationProps = {
   selectedSessionId?: string;
   /** The selected session's lane cannot be read (it ended, or its read failed): what waits for it is dropped. */
   selectedUnavailable?: boolean;
+  promotedDraftId?: string;
   invokeResult: <T>(action: () => T | Promise<T>) => Promise<T | undefined>;
   errors: string[];
   submit: (content: DesktopPromptContent, options?: DesktopSubmitOptions) => Promise<unknown>;

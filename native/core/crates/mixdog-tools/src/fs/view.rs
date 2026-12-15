@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+use mixdog_core_api::domain::tool::ToolContext;
 use sha2::Digest as _;
 
 use super::read::clip_line;
@@ -234,10 +235,15 @@ pub(super) fn tag_below(above: &str, header: &str, below: &str) -> String {
 
 /// Whether `line` is a `[path#TAG]` line naming a view, which is no file text.
 pub fn is_view_header(line: &str) -> bool {
+    view_header_path(line).is_some()
+}
+
+pub fn view_header_path(line: &str) -> Option<&str> {
     line.strip_prefix('[')
         .and_then(|l| l.strip_suffix(']'))
         .and_then(|l| l.rsplit_once('#'))
-        .is_some_and(|(path, tag)| !path.is_empty() && !path.contains('\n') && is_tag(tag))
+        .filter(|(path, tag)| !path.is_empty() && !path.contains('\n') && is_tag(tag))
+        .map(|(path, _)| path)
 }
 
 /// Sorted line numbers as inclusive runs.
@@ -640,13 +646,12 @@ fn trace(steps: &[Step], from: &Hash, to: &Hash, len: usize) -> Option<Vec<Optio
     Some((0..len).map(|line| steps[first..].iter().try_fold(line, |line, step| step.at(line))).collect())
 }
 
-/// What the store keeps of a view it evicted: whose it was, the hashes of its tag, its text and the bytes it was taken
-/// from, and the rows it showed, without the text.
+/// A view without its text. A graph body arrives with the hash of the indexed bytes but not the normalized file.
 struct Retired {
     scope: String,
     path: String,
     key: Hash,
-    digest: Hash,
+    digest: Option<Hash>,
     raw: Hash,
     shown: Shown,
     read: bool,
@@ -663,11 +668,11 @@ impl Retired {
     }
 
     /// The view it was, its text `lines` again.
-    fn view(&self, lines: &Arc<Lines>) -> View {
+    fn view(&self, lines: &Arc<Lines>, digest: Hash) -> View {
         View {
             tag: tag_of(&self.key),
             key: self.key,
-            digest: self.digest,
+            digest,
             raw: self.raw,
             lines: Arc::clone(lines),
             shown: self.shown.clone(),
@@ -875,7 +880,7 @@ impl ViewStore {
         let key = (scope.to_owned(), path.to_owned());
         let mut inner = self.lock();
         let held = inner.files.get(&key).into_iter().flat_map(|file| &file.views).filter(|view| view.digest == digest && view.tag != tag);
-        let evicted = inner.retired.iter().filter(|r| r.of(scope, path) && r.digest == digest);
+        let evicted = inner.retired.iter().filter(|r| r.of(scope, path) && r.digest == Some(digest));
         let sources: Vec<(String, Shown)> =
             held.map(|view| (view.tag.clone(), view.delivered.before(now))).chain(evicted.map(|r| (tag_of(&r.key), r.delivered.before(now)))).collect();
         let earlier = sources.iter().map(|(_, shown)| shown.clone()).fold(Shown::default(), Shown::union).carried(map);
@@ -915,8 +920,8 @@ impl ViewStore {
         if named.peek().is_none() {
             return Found::Unknown;
         }
-        match named.find(|r| r.raw == raw && r.digest == digest) {
-            Some(r) => Found::Held(Box::new(r.view(cur))),
+        match named.find(|r| r.raw == raw && r.digest.is_none_or(|d| d == digest)) {
+            Some(r) => Found::Held(Box::new(r.view(cur, digest))),
             None => Found::Changed,
         }
     }
@@ -939,13 +944,53 @@ impl ViewStore {
         }
         let inner = self.lock();
         let r = inner.retired.iter().rev().find(|r| r.of(scope, path) && r.read)?;
-        Some(if r.raw == raw { Ok(r.view(cur)) } else { Err(tag_of(&r.key)) })
+        Some(if r.raw == raw { Ok(r.view(cur, r.digest.expect("read views have a normalized digest"))) } else { Err(tag_of(&r.key)) })
+    }
+
+    /// Outside agents have no response numbers. Only a tag printed after the body can name the rows, and only
+    /// against the exact file the graph verified.
+    pub(crate) fn tag_graph_bodies<'a>(&self, ctx: &ToolContext, answer: &mut String, files: impl Iterator<Item = (&'a str, Hash, Vec<u64>)>, cap: usize) {
+        let scope = ctx.thread_id.as_str();
+        let mut headers = Vec::new();
+        let mut pending = Vec::new();
+        let mut inner = self.lock();
+        for (path, raw, rows) in files {
+            let Ok(abs) = super::common::resolve_path(&ctx.cwd, path) else { continue };
+            let path = super::read_state::canonical_key(&super::common::fwd(abs.as_path()));
+            inner.results += 1;
+            let key = salted(&raw, inner.results);
+            let tag = tag_of(&key);
+            if inner.files.get(&(scope.to_owned(), path.clone())).is_some_and(|f| f.views.iter().any(|v| v.tag == tag))
+                || inner.retired.iter().any(|r| r.of(scope, &path) && tag_of(&r.key) == tag)
+            {
+                continue;
+            }
+            let shown = Shown::of(rows.clone(), rows);
+            headers.push(header(&super::common::display_path(abs.as_path(), &ctx.cwd), &tag));
+            pending.push(Retired { scope: scope.to_owned(), path, key, raw, digest: None, shown, read: false, delivered: Delivered::default() });
+        }
+        if !headers.is_empty() {
+            let tagged = tag_below(answer, &headers.join("\n"), "");
+            if tagged.len() <= cap {
+                for entry in pending {
+                    keep_retired(&mut inner, entry);
+                }
+                *answer = tagged;
+            }
+        }
+    }
+
+    pub(crate) async fn note_search_rows(&self, ctx: &ToolContext, path: &str, rows: Vec<(u64, String)>, response: u64) {
+        let Ok(abs) = super::common::resolve_path(&ctx.cwd, path) else { return };
+        let key = super::read_state::canonical_key(&super::common::fwd(abs.as_path()));
+        let version = ctx.files.stat(ctx.io.interactive, abs).await.ok().and_then(|stat| FileVersion::of(&stat));
+        self.note_searched(ctx.thread_id.as_str(), &key, rows, version, response, ctx.call_id.as_str());
     }
 
     /// Notes that a search answering `call` of model response `response` showed `rows` (number, text as shown) of `path`,
     /// whose identity on disk was `version`, to `scope`. Past [`MAX_SEARCHED_BYTES`] the file searched longest ago loses
     /// its rows.
-    pub(super) fn note_searched(&self, scope: &str, path: &str, rows: Vec<(u64, String)>, version: Option<FileVersion>, response: u64, call: &str) {
+    fn note_searched(&self, scope: &str, path: &str, rows: Vec<(u64, String)>, version: Option<FileVersion>, response: u64, call: &str) {
         let key = (scope.to_owned(), path.to_owned());
         let mut inner = self.lock();
         inner.clock += 1;
@@ -1215,7 +1260,12 @@ fn retire(inner: &mut Inner, (scope, path): &(String, String), view: View) {
     }
     shown.shrink();
     delivered.shrink();
-    let entry = Retired { scope: scope.clone(), path: path.clone(), key: view.key, digest: view.digest, raw: view.raw, shown, read: view.read, delivered };
+    let entry =
+        Retired { scope: scope.clone(), path: path.clone(), key: view.key, digest: Some(view.digest), raw: view.raw, shown, read: view.read, delivered };
+    keep_retired(inner, entry);
+}
+
+fn keep_retired(inner: &mut Inner, entry: Retired) {
     let bytes = entry.bytes();
     if bytes > MAX_RETIRED_BYTES {
         return;
@@ -1573,7 +1623,7 @@ mod tests {
         }
         let inner = store.lock();
         assert!(inner.retired_bytes <= MAX_RETIRED_BYTES && inner.retired.len() < 200 - VIEWS_PER_FILE, "{}", inner.retired.len());
-        assert_eq!(inner.retired.back().map(|r| r.digest), Some(digest_of(&lines("text 195\n"))), "the newest evicted is kept");
+        assert_eq!(inner.retired.back().and_then(|r| r.digest), Some(digest_of(&lines("text 195\n"))), "the newest evicted is kept");
     }
 
     #[test]

@@ -32,6 +32,7 @@ function sameTabCell(previous: WorkspaceTabCellProps, next: WorkspaceTabCellProp
     Boolean(a.pinned) === Boolean(b.pinned) &&
     Boolean(a.dirty) === Boolean(b.dirty) &&
     previous.active === next.active &&
+    previous.paneId === next.paneId &&
     previous.working === next.working &&
     previous.attention === next.attention &&
     previous.dragging === next.dragging &&
@@ -57,7 +58,10 @@ function sameTabCell(previous: WorkspaceTabCellProps, next: WorkspaceTabCellProp
  *  itself renders on every App commit (a session switch is several). */
 export const WorkspaceTabCell = memo(function WorkspaceTabCell(props: WorkspaceTabCellProps) {
   const { tab } = props;
-  const intent = useSessionOpenIntent(tab.selection.kind === 'session' ? tab.selection.id : '', prepareSessionOpen);
+  const intent = useSessionOpenIntent(tab.selection.kind === 'session' ? tab.selection.id : '', prepareSessionOpen, {
+    leafId: props.paneId,
+    warmContext: !props.active && !props.closing && props.rename?.draft == null,
+  });
   return workspaceTabNode(props, intent);
 }, sameTabCell);
 
@@ -67,6 +71,7 @@ export const WorkspaceTabCell = memo(function WorkspaceTabCell(props: WorkspaceT
 function workspaceTabNode(
   {
     tab,
+    paneId: _paneId,
     active,
     working,
     attention,
@@ -86,6 +91,7 @@ function workspaceTabNode(
     rename,
   }: {
     tab: WorkspaceTab;
+    paneId?: string;
     active: boolean;
     working: boolean;
     attention: SessionAttention | '';
@@ -134,10 +140,10 @@ function workspaceTabNode(
           : undefined
       }
       onPointerEnter={() => prefetchTabSurface(tab, true)}
-      onFocusCapture={() => {
+      onFocusCapture={(event) => {
         if (closing) return;
         prefetchTabSurface(tab, true);
-        intent.handlers.onFocusCapture();
+        intent.handlers.onFocusCapture(event);
       }}
       onBlur={intent.handlers.onBlur}
       onDragStart={(event) => {

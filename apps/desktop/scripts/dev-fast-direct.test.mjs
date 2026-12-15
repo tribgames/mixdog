@@ -320,24 +320,17 @@ const kindPlan = (overrides = {}) => ({
   targets: ['renderer'],
   core: false,
   runtime: false,
-  installed: { coreExe: 'core-installed' },
-  groups: { core: { hash: 'artifact-1' } },
   ...overrides,
 });
 
-test('a deploy is renderer-only when only the shell changes and the running core is the installed one', () => {
-  assert.equal(deployKind(kindPlan(), { runningCore: 'core-installed' }), 'renderer-only');
-  // No core running: the new app starts the installed one.
-  assert.equal(deployKind(kindPlan()), 'renderer-only');
+test('a shell update starts the installed core under the new app without rebuilding it', () => {
+  assert.equal(deployKind(kindPlan()), 'core');
 });
 
-test('a deploy restarts the core when its bytes, its package root or its relay change, or the running core is not the installed one', () => {
-  assert.equal(deployKind(kindPlan({ core: true })), 'core');
-  assert.equal(deployKind(kindPlan({ runtime: true })), 'core');
-  assert.equal(deployKind(kindPlan(), { relayEnvChanged: true }), 'core');
-  assert.equal(deployKind(kindPlan(), { runningCore: 'core-older' }), 'core');
-  // An app older than the release request ends its core with it.
-  assert.equal(deployKind(kindPlan(), { appReleasesCore: false }), 'core');
+test('a deploy restarts the core when only its bytes, its package root or its relay change', () => {
+  assert.equal(deployKind(kindPlan({ targets: [], core: true })), 'core');
+  assert.equal(deployKind(kindPlan({ targets: [], runtime: true })), 'core');
+  assert.equal(deployKind(kindPlan({ targets: [] }), { relayEnvChanged: true }), 'core');
   assert.equal(deployKind(kindPlan({ full: true })), 'full');
   assert.equal(deployKind(kindPlan({ targets: [] })), 'noop');
 });

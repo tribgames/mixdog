@@ -515,10 +515,6 @@ html[data-mixdog-skin] .live-activity-persistent {
   margin-inline: -2px;
   padding-inline: 2px;
 }
-html[data-mixdog-skin] .persistent-label > .persistent-glyph,
-html[data-mixdog-skin] .persistent-option .persistent-label {
-  color: var(--mx-persistent-chip-ink);
-}
 /* The effort row's value clips at its edges: it lends the chip the gaps beside it. */
 html[data-mixdog-skin] .route-sheet-value:has(> .persistent-label) {
   margin-inline: -4px;

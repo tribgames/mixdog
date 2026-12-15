@@ -178,12 +178,15 @@ export const MarkdownResponse = memo(function MarkdownResponse({
         className={`markdown ${streaming ? 'streaming' : ''}${workerPipeline.current ? ' streamed' : ''}`}
       >
         {pages ? (
-          <MarkdownDocumentView
-            root={pages}
-            fadeTimeline={fadeTimeline}
-            copyControl={CopyControl}
-            replaced={replaced.current}
-          />
+          <>
+            <MarkdownDocumentView
+              root={pages}
+              fadeTimeline={fadeTimeline}
+              copyControl={CopyControl}
+              replaced={replaced.current}
+            />
+            {awaitingWhole && <span hidden data-transcript-pending />}
+          </>
         ) : (
           <span hidden data-transcript-pending />
         )}

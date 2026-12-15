@@ -218,7 +218,6 @@ export function routeEffortPane({
   onChangeAutoEffort?(enabled: boolean): void;
   onOptionKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>): void;
 }): ReactNode {
-  // Persistent is a level like the others, listed last behind a separator with its ∞.
   const levels = effortOptions.filter((option) => !isPersistentEffort(option.value));
   const persistent = effortOptions.find((option) => isPersistentEffort(option.value));
   const levelButton = (option: { value: string; label: string }) => {

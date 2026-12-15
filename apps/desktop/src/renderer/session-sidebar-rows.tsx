@@ -409,7 +409,9 @@ const SessionRow = React.memo(function SessionRow({
   // Pressing a row (mouse, touch, pen) or focusing it is the commitment to
   // open it: request the lane then, so it is usually held by the click's
   // commit. The sidebar dedupes per session and the read joins the open's.
-  const openIntent = useSessionOpenIntent(session.id, onPrefetchSession);
+  const openIntent = useSessionOpenIntent(session.id, onPrefetchSession, {
+    warmContext: !active && !editing && !confirmingDelete && !deleting,
+  });
   const { handlers: openHandlers, finalize: finalizeOpen } = openIntent;
   const activateFromClick = useCallback(() => {
     try {

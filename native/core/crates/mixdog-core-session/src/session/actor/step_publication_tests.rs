@@ -224,6 +224,121 @@ async fn an_unmetered_antigravity_tool_handoff_keeps_the_last_measured_occupancy
 }
 
 #[tokio::test(start_paused = true)]
+async fn antigravity_billed_steering_preserves_same_turn_occupancy_across_subsequent_handoffs() {
+    let mut turn = Turn::start(|port, mut barrier| async move {
+        antigravity_occupancy(&port).await;
+        let mut steer = usage();
+        steer.iteration = 2;
+        steer.delta_tool_calls = 2;
+        steer.usage.raw = Some(json!({ "input_tokens_scope": "turn", "context_tokens": 208_873 }));
+        port.usage(steer).await.expect("billed steering");
+        port.usage(unmetered_handoff()).await.expect("handoff 1");
+        port.usage(unmetered_handoff()).await.expect("handoff 2");
+        port.draft(json!({ "tools": true })).await.expect("draft");
+        barrier.wait().await;
+        let mut steer_updated = usage();
+        steer_updated.iteration = 5;
+        steer_updated.delta_tool_calls = 1;
+        steer_updated.usage.raw = Some(json!({ "input_tokens_scope": "turn", "context_tokens": 215_000 }));
+        port.usage(steer_updated).await.expect("billed steering updated");
+        port.usage(unmetered_handoff()).await.expect("handoff 3");
+    })
+    .await;
+    turn.reached().await;
+    let stats = || turn.handle.cell.view.load_full().state.context.clone().and_then(|context| context.stats).expect("stats");
+    assert_eq!(stats()["currentContextTokens"], json!(208_873));
+    assert_eq!(stats()["currentContextSource"], json!("last_api_request"));
+    let live = turn.handle.live_header();
+    assert_eq!(live.header()["lastContextTokens"], json!(208_873));
+    assert_eq!(live.header()["lastContextTokensStaleAfterCompact"], json!(false));
+    assert_eq!(live.header()["totalToolCalls"], json!(6));
+    assert_eq!(live.header()["tokensCumulative"], json!(12));
+    let files = turn.rig.store.draft_files(&turn.handle.id);
+    let reading = files.iter().flat_map(|(_, bodies)| bodies).rev().find_map(|body| body.get("contextTokens"));
+    assert_eq!(reading, Some(&json!(208_873)));
+
+    turn.release();
+    crate::eventually_on!(&[&turn.handle.cell.stepped], || crate::session::tests::idle(&turn.handle).then_some(())).await;
+    assert_eq!(stats()["currentContextTokens"], json!(215_000));
+    assert_eq!(stats()["currentContextSource"], json!("last_api_request"));
+    let live = turn.handle.live_header();
+    assert_eq!(live.header()["lastContextTokens"], json!(215_000));
+    assert_eq!(live.header()["lastContextTokensStaleAfterCompact"], json!(false));
+    assert_eq!(live.header()["totalToolCalls"], json!(9));
+    assert_eq!(live.header()["tokensCumulative"], json!(24));
+}
+
+#[tokio::test(start_paused = true)]
+async fn antigravity_billed_steering_does_not_promote_prior_run_stale_or_missing_occupancy() {
+    // 1. Prior run occupancy repeated in a new turn's billed report must not grant live occupancy to a following handoff.
+    let mut first = Turn::start(|port, mut barrier| async move {
+        antigravity_occupancy(&port).await;
+        barrier.wait().await;
+    })
+    .await;
+    first.reached().await;
+    first.release();
+    let handle = &first.handle;
+    crate::eventually_on!(&[&handle.cell.stepped], || crate::session::tests::settled_idle(handle).then_some(())).await;
+    first.rig.set_script(Arc::new(|run| {
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let mut billed = usage();
+            billed.delta_tool_calls = 1;
+            billed.usage.raw = Some(json!({ "input_tokens_scope": "turn", "context_tokens": 208_873 }));
+            run.port.usage(billed).await.expect("prior occupancy repeated in billed report");
+            run.port.usage(unmetered_handoff()).await.expect("subsequent handoff");
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    turn(handle, "next turn", "op-2").await;
+    crate::eventually_on!(&[&handle.cell.stepped], || crate::session::tests::settled_idle(handle).then_some(())).await;
+    let stats = || handle.cell.view.load_full().state.context.clone().and_then(|context| context.stats).expect("stats");
+    assert_eq!(stats()["currentContextTokens"], Value::Null);
+    assert_eq!(stats()["currentContextSource"], json!("pending"));
+    assert_eq!(handle.live_header().header()["lastContextTokens"], Value::Null);
+
+    // 2. Same-turn billed steering with missing context_tokens clears occupancy instead of preserving stale tokens.
+    first.rig.set_script(Arc::new(|run| {
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            antigravity_occupancy(&run.port).await;
+            let mut no_ctx = usage();
+            no_ctx.delta_tool_calls = 1;
+            no_ctx.usage.raw = Some(json!({ "input_tokens_scope": "turn" }));
+            run.port.usage(no_ctx).await.expect("billed without context_tokens");
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    turn(handle, "missing ctx", "op-3").await;
+    crate::eventually_on!(&[&handle.cell.stepped], || crate::session::tests::settled_idle(handle).then_some(())).await;
+    assert_eq!(stats()["currentContextTokens"], Value::Null);
+    assert_eq!(stats()["currentContextSource"], json!("pending"));
+    assert_eq!(handle.live_header().header()["lastContextTokens"], Value::Null);
+
+    // 3. Same-turn compaction invalidates occupancy even if a subsequent billed report carries context_tokens.
+    first.rig.set_script(Arc::new(|run| {
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            antigravity_occupancy(&run.port).await;
+            let set = [("lastContextTokensStaleAfterCompact".into(), json!(true))].into_iter().collect();
+            run.port.save_header(mixdog_store::schema::record::HeaderChange { set, ..Default::default() }).await.expect("stale");
+            let mut billed = usage();
+            billed.delta_tool_calls = 1;
+            billed.usage.raw = Some(json!({ "input_tokens_scope": "turn", "context_tokens": 208_873 }));
+            run.port.usage(billed).await.expect("billed after stale");
+            run.port.usage(unmetered_handoff()).await.expect("handoff after stale");
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    turn(handle, "stale ctx", "op-4").await;
+    crate::eventually_on!(&[&handle.cell.stepped], || crate::session::tests::settled_idle(handle).then_some(())).await;
+    assert_eq!(stats()["currentContextTokens"], Value::Null);
+    assert_eq!(stats()["currentContextSource"], json!("pending"));
+    assert_eq!(handle.live_header().header()["lastContextTokens"], Value::Null);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_step_with_a_call_still_blocked_is_published_as_it_happens() {
     let mut turn = Turn::start(|port, mut barrier| async move {
         port.model_request(1, ModelRequestPhase::Completed, Some(vec![json!({ "id": "synthetic-1" })])).await.expect("shown");

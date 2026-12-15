@@ -201,28 +201,20 @@ export function useConversationTimeline({
   if (!showTimeline) listMounted.current = '';
   else if (placedRows) listMounted.current = identity;
   const transcriptListShown = showTimeline && !listHeld && listMounted.current === identity;
-  // A list that follows its end while older rows are still to come sits at the pane's foot for the visit: a page that
-  // lands above rows that do not fill the pane grows the list upward, and its last row stays where it is. Kept for the
-  // visit, so the rows never move back to the top when the history turns out short.
-  const footVisit = `${identity}\n${presentation.visit}`;
-  const foot = useRef({ visit: '', at: false });
-  if (foot.current.visit !== footVisit) foot.current = { visit: footVisit, at: false };
-  if (
-    !foot.current.at &&
-    transcriptListShown &&
-    following &&
-    (source.transcriptHasOlder === true || Boolean(source.transcriptOlderReading))
-  )
-    foot.current.at = true;
-  const rowsAtFoot = foot.current.at;
+  // Keep the end in place while older pages fill the pane. A complete short history starts at the top on every visit.
+  const rowsAtFoot = transcriptListShown && following && source.transcriptHasOlder === true;
+  const timelineVisit = `${identity}\n${presentation.visit}`;
   // A visit that opens its reader on a record the kept rows hold no row of (a search hit in a kept session) puts it
   // nowhere they show: the timeline is covered for that visit until the record is read and its reader placed on it. The
   // jump that brings the visit is taken in its first commit's layout (`useTranscriptJump`), so it is read here as well.
   const placeEntry = useRef({ visit: '', away: false });
-  if (placeEntry.current.visit !== footVisit) {
+  if (placeEntry.current.visit !== timelineVisit) {
     const jumpAt = draft ? undefined : waitingTranscriptJump(sessionKey);
     const entryPlace = opening ?? (jumpAt ? { position: jumpAt, top: 'center' as const } : null);
-    placeEntry.current = { visit: footVisit, away: entryPlace !== null && rowOfPlace(transcriptRows, entryPlace) < 0 };
+    placeEntry.current = {
+      visit: timelineVisit,
+      away: entryPlace !== null && rowOfPlace(transcriptRows, entryPlace) < 0,
+    };
   }
   const authoritative = snapshot.transcriptPreview !== true;
   const populated = transcriptListShown && transcriptRows.length > 0;
@@ -273,7 +265,7 @@ export function useConversationTimeline({
     pinned: following,
     placed: readerPlaced,
     waits: revealWaits,
-    reentry: placeEntry.current.away ? footVisit : null,
+    reentry: placeEntry.current.away ? timelineVisit : null,
     // The rows that fill the view come in pages above the ones in hand: the entry is shown with them.
     growing: Boolean(source.transcriptOlderReading),
     asking: fillAsking,
@@ -455,7 +447,7 @@ export function useConversationTimeline({
     transcriptEntering,
     /** The list is mounted: its rows hold the place its reader is put at. */
     transcriptListShown,
-    /** The rows sit at the pane's foot while they do not fill it (`.thread[data-rows-at-foot]`). */
+    /** Underfilled rows sit at the pane's foot while older history is available. */
     rowsAtFoot,
     jumpToLatest,
     loadOlderHistory,

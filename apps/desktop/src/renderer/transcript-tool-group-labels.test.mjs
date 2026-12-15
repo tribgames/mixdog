@@ -174,8 +174,8 @@ const CASES = [
       'Edit 1 file failed, Find files for 6 patterns failed, Run Git command failed, Search code failed',
     ],
     [
-      '파일 1개 편집, 패턴 6개로 파일 찾기, Git 커맨드 실행, 코드 검색',
-      '파일 1개 편집 실패, 패턴 6개로 파일 찾기 실패, Git 커맨드 실행 실패, 코드 검색 실패',
+      '파일 1개 편집, 패턴 6개로 파일 찾기, Git 커맨드 1회 실행, 패턴 1개 검색',
+      '파일 1개 편집 실패, 패턴 6개로 파일 찾기 실패, Git 커맨드 1회 실행 실패, 패턴 1개 검색 실패',
     ],
   ],
   [
@@ -187,7 +187,7 @@ const CASES = [
       finished('read', { file_path: 'a.css' }, 'r'),
     ],
     ['Edit 2 files, Read file', 'Edited 1 file, Read file, 1 failed'],
-    ['파일 2개 편집, 파일 읽기', '파일 1개 편집, 파일 읽기, 1회 실패'],
+    ['파일 2개 편집, 파일 1개 읽기', '파일 1개 편집, 파일 1개 읽기, 1회 실패'],
   ],
   [
     'a stopped change did not happen',
@@ -199,7 +199,7 @@ const CASES = [
     'glob counts its patterns, not files',
     [finished('glob', { pattern: ['*.ts', '*.tsx', '*.css', '*.md', '*.json', '*.rs', '*.mjs', '*.toml', '*.yml'] })],
     ['Find files for 9 patterns', 'Found files for 9 patterns'],
-    ['패턴 9개로 파일 찾기', '패턴 9개로 파일 찾음'],
+    ['패턴 9개로 파일 찾기', '패턴 9개로 파일 찾기'],
   ],
   [
     'one todo call is one plan update, whatever steps it carries',
@@ -249,13 +249,13 @@ const CASES = [
     'a failed read is not counted as read',
     [finished('read', { file_path: 'a.ts' }, 'r1'), failed('read', { file_path: 'b.ts' }, 'r2')],
     ['Read 2 files', 'Read file, 1 failed'],
-    ['파일 2개 읽기', '파일 읽기, 1회 실패'],
+    ['파일 2개 읽기', '파일 1개 읽기, 1회 실패'],
   ],
   [
     'a stopped read is not counted as read',
     [finished('read', { file_path: 'a.ts' }, 'r1'), halted('read', { file_path: 'b.ts' }, 'r2')],
     ['Read 2 files', 'Read file, 1 stopped'],
-    ['파일 2개 읽기', '파일 읽기, 1회 중지됨'],
+    ['파일 2개 읽기', '파일 1개 읽기, 1회 중지됨'],
   ],
   [
     'a stopped fetch fetched no page',
@@ -264,7 +264,7 @@ const CASES = [
       halted('web_fetch', { url: 'https://b.example' }, 'f2'),
     ],
     ['Fetch 2 pages', 'Fetched page, 1 stopped'],
-    ['웹페이지 2개 가져오기', '웹페이지 가져오기, 1회 중지됨'],
+    ['웹페이지 2개 가져오기', '웹페이지 1개 가져오기, 1회 중지됨'],
   ],
   [
     'an empty lookup and a stopped one found no file between them',
@@ -298,7 +298,7 @@ const CASES = [
     'a file whose name opens like an empty-result message is a file found',
     [answered('glob', { pattern: '*.md' }, 'No files.md')],
     ['Find files', 'Found files'],
-    ['파일 찾기', '파일 찾기'],
+    ['패턴 1개로 파일 찾기', '패턴 1개로 파일 찾기'],
   ],
   [
     'a path lookup and a symbol search that matched nothing found none',
@@ -311,7 +311,7 @@ const CASES = [
       ),
     ],
     ['Find path, Find symbol', 'Found no paths, Found no symbols'],
-    ['경로 찾기, 심볼 찾기', '찾은 경로 없음, 찾은 심볼 없음'],
+    ['경로 1개 찾기, 심볼 1개 찾기', '찾은 경로 없음, 찾은 심볼 없음'],
   ],
   [
     'a patch counts each file it names, a path with spaces included',
@@ -389,10 +389,18 @@ test('a call that fails or stops keeps the line it ran under, with only the stat
       for (const [name, args] of ONE_LINE_CALLS) {
         const line = desktopToolActivitySummary([running(name, args)]);
         const where = `${lng} ${name}`;
-        assert.equal(desktopToolActivitySummary([failed(name, args)], true), i18n.t('{{label}} failed', { label: line }), where);
-        assert.equal(desktopToolActivitySummary([stopped(name, args)], true), i18n.t('{{label}} stopped', { label: line }), where);
-        const rows = [running(name, args), finished(name, args), failed(name, args), stopped(name, args)].map(
-          (item) => desktopToolActivityItemPresentation(item)
+        assert.equal(
+          desktopToolActivitySummary([failed(name, args)], true),
+          i18n.t('{{label}} failed', { label: line }),
+          where
+        );
+        assert.equal(
+          desktopToolActivitySummary([stopped(name, args)], true),
+          i18n.t('{{label}} stopped', { label: line }),
+          where
+        );
+        const rows = [running(name, args), finished(name, args), failed(name, args), stopped(name, args)].map((item) =>
+          desktopToolActivityItemPresentation(item)
         );
         assert.equal(new Set(rows.map((row) => row.title)).size, 1, `${where}: one row title`);
         assert.equal(new Set(rows.map((row) => row.verb)).size, 1, `${where}: one row verb`);
@@ -435,79 +443,195 @@ const SETTLED_CALLS = {
 // on and, where a translation once swapped it, its verb's stem.
 const KEPT_WORDS = {
   en: {
-    read: ['read file'], grep: ['code'], list2: ['2 directories'], edit: ['1 file'], websearch: ['web'],
-    fetch: ['page'], message2: ['2 messages'], shell: ['1 command'], git: ['git command'], office: ['office action'],
-    memsearch: ['memory lookup'], questions: ['questions'], worktree: ['worktree management'],
+    read: ['read file'],
+    grep: ['code'],
+    list2: ['2 directories'],
+    edit: ['1 file'],
+    websearch: ['web'],
+    fetch: ['page'],
+    message2: ['2 messages'],
+    shell: ['1 command'],
+    git: ['git command'],
+    office: ['office action'],
+    memsearch: ['memory lookup'],
+    questions: ['questions'],
+    worktree: ['worktree management'],
     sessions2: ['session creation ×2'],
   },
   de: {
-    read: ['datei', 'les'], grep: ['code', 'durchsuch'], list2: ['2 verzeichnisse', 'list'],
-    edit: ['1 datei', 'bearbeit'], websearch: ['web', 'durchsuch'], fetch: ['seite', 'rufen'],
-    message2: ['2 nachrichten', 'rufen'], shell: ['1 befehl', 'führ'], git: ['git-befehl', 'führ'],
-    office: ['dokument-aktion'], memsearch: ['erinnerungen', 'durchsuch'], questions: ['fragen'],
-    worktree: ['worktree', 'verwalt'], sessions2: ['sitzungserstellung ×2'],
+    read: ['datei', 'les'],
+    grep: ['code', 'durchsuch'],
+    list2: ['2 verzeichnisse', 'list'],
+    edit: ['1 datei', 'bearbeit'],
+    websearch: ['web', 'durchsuch'],
+    fetch: ['seite', 'rufen'],
+    message2: ['2 nachrichten', 'rufen'],
+    shell: ['1 befehl', 'führ'],
+    git: ['git-befehl', 'führ'],
+    office: ['dokument-aktion'],
+    memsearch: ['erinnerungen', 'durchsuch'],
+    questions: ['fragen'],
+    worktree: ['worktree', 'verwalt'],
+    sessions2: ['sitzungserstellung ×2'],
   },
   es: {
-    read: ['archivo'], grep: ['código', 'busc'], list2: ['directorios', 'list'], edit: ['1 archivo', 'edit'],
-    websearch: ['web'], fetch: ['página', 'obten'], message2: ['mensajes', 'obten'], shell: ['comando', 'ejecut'],
-    git: ['comando git', 'ejecut'], office: ['acción de documento'], memsearch: ['búsqueda en memoria'],
-    questions: ['preguntas'], worktree: ['worktrees', 'gesti'], sessions2: ['creación de sesión ×2'],
+    read: ['archivo'],
+    grep: ['código', 'busc'],
+    list2: ['directorios', 'list'],
+    edit: ['1 archivo', 'edit'],
+    websearch: ['web'],
+    fetch: ['página', 'obten'],
+    message2: ['mensajes', 'obten'],
+    shell: ['comando', 'ejecut'],
+    git: ['comando git', 'ejecut'],
+    office: ['acción de documento'],
+    memsearch: ['búsqueda en memoria'],
+    questions: ['preguntas'],
+    worktree: ['worktrees', 'gesti'],
+    sessions2: ['creación de sesión ×2'],
   },
   fr: {
-    read: ['fichier'], grep: ['code', 'recherch'], list2: ['répertoires', 'list'], edit: ['1 fichier', 'modifi'],
-    websearch: ['web', 'recherch'], fetch: ['page', 'récupér'], message2: ['messages', 'récupér'],
-    shell: ['commande', 'exécut'], git: ['commande git', 'exécut'], office: ['action de document'],
-    memsearch: ['recherche en mémoire'], questions: ['questions'], worktree: ['worktrees'],
+    read: ['fichier'],
+    grep: ['code', 'recherch'],
+    list2: ['répertoires', 'list'],
+    edit: ['1 fichier', 'modifi'],
+    websearch: ['web', 'recherch'],
+    fetch: ['page', 'récupér'],
+    message2: ['messages', 'récupér'],
+    shell: ['commande', 'exécut'],
+    git: ['commande git', 'exécut'],
+    office: ['action de document'],
+    memsearch: ['recherche en mémoire'],
+    questions: ['questions'],
+    worktree: ['worktrees'],
     sessions2: ['création de session ×2'],
   },
   it: {
-    read: ['file'], grep: ['codice', 'cerca'], list2: ['directory', 'elenc'], edit: ['1 file', 'modific'],
-    websearch: ['web'], fetch: ['pagina', 'recuper'], message2: ['messaggi', 'recuper'], shell: ['comando', 'esegu'],
-    git: ['comando git', 'esegu'], office: ['azione documento'], memsearch: ['ricerca in memoria'],
-    questions: ['domande'], worktree: ['worktree', 'gest'], sessions2: ['creazione sessione ×2'],
+    read: ['file'],
+    grep: ['codice', 'cerca'],
+    list2: ['directory', 'elenc'],
+    edit: ['1 file', 'modific'],
+    websearch: ['web'],
+    fetch: ['pagina', 'recuper'],
+    message2: ['messaggi', 'recuper'],
+    shell: ['comando', 'esegu'],
+    git: ['comando git', 'esegu'],
+    office: ['azione documento'],
+    memsearch: ['ricerca in memoria'],
+    questions: ['domande'],
+    worktree: ['worktree', 'gest'],
+    sessions2: ['creazione sessione ×2'],
   },
   ja: {
-    read: ['ファイル', '読み込み'], grep: ['コード', '検索'], list2: ['ディレクトリ一覧を 2 回表示'],
-    edit: ['1 件のファイルを編集'], websearch: ['web', '検索'], fetch: ['ページ', '取得'],
-    message2: ['2 件のメッセージを取得'], shell: ['コマンドを 1 回実行'], git: ['git コマンド', '実行'],
-    office: ['ドキュメント', '操作'], memsearch: ['メモリ', '検索'], questions: ['質問'],
-    worktree: ['ワークツリー', '管理'], sessions2: ['セッション作成 2回'],
+    read: ['ファイル', '読み込み'],
+    grep: ['コード', '検索'],
+    list2: ['ディレクトリ一覧を 2 回表示'],
+    edit: ['1 件のファイルを編集'],
+    websearch: ['web', '検索'],
+    fetch: ['ページ', '取得'],
+    message2: ['2 件のメッセージを取得'],
+    shell: ['コマンドを 1 回実行'],
+    git: ['git コマンド', '実行'],
+    office: ['ドキュメント', '操作'],
+    memsearch: ['メモリ', '検索'],
+    questions: ['質問'],
+    worktree: ['ワークツリー', '管理'],
+    sessions2: ['セッション作成 2回'],
   },
   ko: {
-    read: ['파일 읽기'], grep: ['코드 검색'], list2: ['폴더 목록 2회 조회'], edit: ['파일 1개 편집'], websearch: ['웹 검색'],
-    fetch: ['웹페이지 가져오기'], message2: ['메시지 2개 가져오기'], shell: ['커맨드 1회 실행'], git: ['git 커맨드 실행'],
-    office: ['문서 작업'], memsearch: ['메모리 조회'], questions: ['질문'], worktree: ['워크트리 관리'],
+    read: ['파일 1개 읽기'],
+    grep: ['패턴 1개 검색'],
+    list2: ['폴더 목록 2회 조회'],
+    edit: ['파일 1개 편집'],
+    websearch: ['웹 검색 1회'],
+    fetch: ['웹페이지 1개 가져오기'],
+    message2: ['메시지 2개 가져오기'],
+    shell: ['커맨드 1회 실행'],
+    git: ['git 커맨드 1회 실행'],
+    office: ['문서 작업'],
+    memsearch: ['메모리 조회'],
+    questions: ['질문'],
+    worktree: ['워크트리 관리'],
     sessions2: ['세션 생성 2회'],
   },
   'pt-BR': {
-    read: ['arquivo'], grep: ['código', 'pesquis'], list2: ['diretórios', 'list'], edit: ['1 arquivo', 'edit'],
-    websearch: ['web', 'pesquis'], fetch: ['página', 'busc'], message2: ['mensagens', 'busc'],
-    shell: ['comando', 'execut'], git: ['comando git', 'execut'], office: ['ação de documento'],
-    memsearch: ['busca na memória'], questions: ['perguntas'], worktree: ['worktrees', 'gerenc'],
+    read: ['arquivo'],
+    grep: ['código', 'pesquis'],
+    list2: ['diretórios', 'list'],
+    edit: ['1 arquivo', 'edit'],
+    websearch: ['web', 'pesquis'],
+    fetch: ['página', 'busc'],
+    message2: ['mensagens', 'busc'],
+    shell: ['comando', 'execut'],
+    git: ['comando git', 'execut'],
+    office: ['ação de documento'],
+    memsearch: ['busca na memória'],
+    questions: ['perguntas'],
+    worktree: ['worktrees', 'gerenc'],
     sessions2: ['criação de sessão ×2'],
   },
   ru: {
-    read: ['файл'], grep: ['поиск в коде'], list2: ['каталог', 'просмотр'], edit: ['файл', 'измен'],
-    websearch: ['интернет'], fetch: ['страниц', 'получ'], message2: ['сообщени', 'получ'], shell: ['команд', 'выполн'],
-    git: ['команд', 'git', 'выполн'], office: ['действие с документом'], memsearch: ['поиск в памяти'],
-    questions: ['вопросы'], worktree: ['управление worktree'], sessions2: ['создание сессии ×2'],
+    read: ['файл'],
+    grep: ['поиск в коде'],
+    list2: ['каталог', 'просмотр'],
+    edit: ['файл', 'измен'],
+    websearch: ['интернет'],
+    fetch: ['страниц', 'получ'],
+    message2: ['сообщени', 'получ'],
+    shell: ['команд', 'выполн'],
+    git: ['команд', 'git', 'выполн'],
+    office: ['действие с документом'],
+    memsearch: ['поиск в памяти'],
+    questions: ['вопросы'],
+    worktree: ['управление worktree'],
+    sessions2: ['создание сессии ×2'],
   },
   vi: {
-    read: ['đọc tệp'], grep: ['tìm mã nguồn'], list2: ['liệt kê 2 thư mục'], edit: ['chỉnh sửa 1 tệp'],
-    websearch: ['tìm kiếm web'], fetch: ['lấy trang'], message2: ['lấy 2 tin nhắn'], shell: ['chạy 1 lệnh'],
-    git: ['chạy lệnh git'], office: ['thao tác tài liệu'], memsearch: ['tìm trong bộ nhớ'], questions: ['câu hỏi'],
-    worktree: ['quản lý worktree'], sessions2: ['tạo phiên ×2'],
+    read: ['đọc tệp'],
+    grep: ['tìm mã nguồn'],
+    list2: ['liệt kê 2 thư mục'],
+    edit: ['chỉnh sửa 1 tệp'],
+    websearch: ['tìm kiếm web'],
+    fetch: ['lấy trang'],
+    message2: ['lấy 2 tin nhắn'],
+    shell: ['chạy 1 lệnh'],
+    git: ['chạy lệnh git'],
+    office: ['thao tác tài liệu'],
+    memsearch: ['tìm trong bộ nhớ'],
+    questions: ['câu hỏi'],
+    worktree: ['quản lý worktree'],
+    sessions2: ['tạo phiên ×2'],
   },
   'zh-CN': {
-    read: ['读取', '文件'], grep: ['搜索代码'], list2: ['列出 2 个目录'], edit: ['编辑 1 个文件'], websearch: ['网页', '搜索'],
-    fetch: ['获取网页'], message2: ['获取 2 条消息'], shell: ['运行 1 条命令'], git: ['运行 git 命令'],
-    office: ['文档操作'], memsearch: ['查找记忆'], questions: ['问题'], worktree: ['工作树', '管理'],
+    read: ['读取', '文件'],
+    grep: ['搜索代码'],
+    list2: ['列出 2 个目录'],
+    edit: ['编辑 1 个文件'],
+    websearch: ['网页', '搜索'],
+    fetch: ['获取网页'],
+    message2: ['获取 2 条消息'],
+    shell: ['运行 1 条命令'],
+    git: ['运行 git 命令'],
+    office: ['文档操作'],
+    memsearch: ['查找记忆'],
+    questions: ['问题'],
+    worktree: ['工作树', '管理'],
     sessions2: ['创建会话 2 次'],
   },
   'zh-TW': {
-    read: ['讀取檔案'], grep: ['搜尋程式碼'], list2: ['列出 2 個目錄'], edit: ['編輯 1 個檔案'], websearch: ['網路搜尋'],
-    fetch: ['擷取頁面'], message2: ['擷取 2 則訊息'], shell: ['執行 1 個命令'], git: ['執行 git 命令'],
-    office: ['文件操作'], memsearch: ['尋找記憶'], questions: ['問題'], worktree: ['工作樹', '管理'],
+    read: ['讀取檔案'],
+    grep: ['搜尋程式碼'],
+    list2: ['列出 2 個目錄'],
+    edit: ['編輯 1 個檔案'],
+    websearch: ['網路搜尋'],
+    fetch: ['擷取頁面'],
+    message2: ['擷取 2 則訊息'],
+    shell: ['執行 1 個命令'],
+    git: ['執行 git 命令'],
+    office: ['文件操作'],
+    memsearch: ['尋找記憶'],
+    questions: ['問題'],
+    worktree: ['工作樹', '管理'],
     sessions2: ['建立工作階段 2 次'],
   },
 };
@@ -527,7 +651,8 @@ test('a call that finishes keeps its line’s object and verb, only its tense ch
           ),
         ];
         for (const word of KEPT_WORDS[lng][key]) {
-          for (const line of lines) assert.ok(line.toLocaleLowerCase().includes(word), `${lng} ${key}: "${word}" in ${lines.join(' → ')}`);
+          for (const line of lines)
+            assert.ok(line.toLocaleLowerCase().includes(word), `${lng} ${key}: "${word}" in ${lines.join(' → ')}`);
         }
       }
     }
@@ -568,6 +693,32 @@ function installDom() {
   });
   return { window, root, close: restore };
 }
+
+test('a provisional lookup leaves known counts in place until its own patterns arrive', async () => {
+  const dom = installDom();
+  const show = async (items) => {
+    await act(async () => dom.root.render(React.createElement(ToolActivityGroup, { items, running: true })));
+    return document.querySelector('.tool-activity-title').title;
+  };
+  try {
+    await i18n.changeLanguage('ko');
+    const preview = ['a', 'b'].map((id) => ({ ...running('glob', { path: 'src' }, id), provisional: true }));
+    const full = preview.map(({ id }) => running('glob', { pattern: ['a', 'b', 'c', 'd', 'e'] }, id));
+    const shell = running('shell', { command: 'pwd' });
+    assert.equal(await show([...preview, shell]), '파일 찾기, 커맨드 1회 실행');
+    assert.equal(await show([full[0], preview[1], shell]), '패턴 5개로 파일 찾기, 커맨드 1회 실행');
+    assert.equal(await show([...full, shell]), '패턴 10개로 파일 찾기, 커맨드 1회 실행');
+    const pending = { ...running('glob', {}, 'c'), provisional: true };
+    assert.equal(await show([...full, shell, pending]), '패턴 10개로 파일 찾기, 커맨드 1회 실행');
+    assert.equal(
+      await show([...full, shell, running('glob', { pattern: 'src/**' }, 'c')]),
+      '패턴 11개로 파일 찾기, 커맨드 1회 실행'
+    );
+  } finally {
+    await i18n.changeLanguage('en');
+    dom.close();
+  }
+});
 
 test('a running explore group copies as its one summary line', async () => {
   const dom = installDom();

@@ -86,13 +86,12 @@ test('desktop tool activity summary translates to natural verb phrases in Korean
     { kind: 'tool', id: 'edit-1', name: 'edit', args: { file_path: 'src/a.ts', old_string: 'a', new_string: 'b' } },
   ];
   try {
-    // File changes lead; the rest keep call order, as one list.
     await i18n.changeLanguage('en');
-    // File changes and commands always carry their count.
-    assert.equal(desktopToolActivitySummary(items), 'Edit 1 file, Read file, Search 2 patterns, Run 1 command');
+    assert.equal(desktopToolActivitySummary(items), 'Read file, Search 2 patterns, Run 1 command, Edit 1 file');
 
     await i18n.changeLanguage('ko');
-    assert.equal(desktopToolActivitySummary(items), '파일 1개 편집, 파일 읽기, 패턴 2개 검색, 커맨드 1회 실행');
+    assert.equal(desktopToolActivitySummary(items.slice(0, 2)), '파일 1개 읽기, 패턴 1개 검색');
+    assert.equal(desktopToolActivitySummary(items), '파일 1개 읽기, 패턴 2개 검색, 커맨드 1회 실행, 파일 1개 편집');
   } finally {
     await i18n.changeLanguage('en');
   }
@@ -107,9 +106,9 @@ test('imported tool use reads as one native activity line with per-kind counts',
   ];
   try {
     await i18n.changeLanguage('en');
-    assert.equal(desktopToolActivitySummary(calls, true), 'Edited 1 file, Ran 2 commands, Read file');
+    assert.equal(desktopToolActivitySummary(calls, true), 'Ran 2 commands, Read file, Edited 1 file');
     await i18n.changeLanguage('ko');
-    assert.equal(desktopToolActivitySummary(calls, true), '파일 1개 편집, 커맨드 2회 실행, 파일 읽기');
+    assert.equal(desktopToolActivitySummary(calls, true), '커맨드 2회 실행, 파일 1개 읽기, 파일 1개 편집');
     const row = desktopToolActivityItemPresentation(calls[0]);
     assert.equal(row.outputNote, t('Results were not imported'));
     assert.equal(row.headerSubject, '×2');
@@ -167,7 +166,10 @@ test('an open background shell row reads verb, background, short id', async () =
       'auto-backgrounded after 15s; still running. Completion arrives automatically; call task wait (not task read polling) when the result is due.',
     ].join('\n');
     const presentation = desktopToolActivityItemPresentation(toolItem('shell', { command: 'sleep 100' }, started));
-    assert.equal([presentation.verb, toolActivityMetaLine(presentation)].join(' · '), '커맨드 실행 · 백그라운드 · 971b88');
+    assert.equal(
+      [presentation.verb, toolActivityMetaLine(presentation)].join(' · '),
+      '커맨드 실행 · 백그라운드 · 971b88'
+    );
     assert.equal(presentation.resultLabel, '');
     assert.equal(presentation.outputText, '');
     assert.equal(presentation.outputNote, '백그라운드에서 실행 · 완료되면 알림을 표시합니다');

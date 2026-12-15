@@ -589,11 +589,11 @@ enum WatchdogOutcome {
         delayed_ids: Vec<String>,
         incoming: mpsc::UnboundedReceiver<AcpIncoming>,
         usage: Option<AcpUsage>,
+        settled_at: Instant,
         session_broken: bool,
         mcp_calls: Option<mpsc::UnboundedReceiver<ParkedToolCall>>,
     },
 }
-
 struct ActiveWatchdog {
     session_id: String,
     model: String,
@@ -611,11 +611,16 @@ impl Drop for ActiveWatchdog {
 
 /// One ACP prompt may span several sends. A steering prompt can be running while
 /// the preceding prompt's output still awaits publication.
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct PromptTiming {
     running_since: Option<Instant>,
     parked: Duration,
     settled: Duration,
+    active_wall_start: Option<Instant>,
+    active_parked: bool,
+    settled_wall: Option<(Instant, Instant)>,
+    settled_any: bool,
+    settled_spans_sends: bool,
 }
 
 struct DetachedUsage {
@@ -625,19 +630,46 @@ struct DetachedUsage {
 }
 
 impl PromptTiming {
+    fn start_prompt(&mut self, at: Instant) {
+        self.active_wall_start = Some(at);
+        self.active_parked = false;
+    }
+
     fn park(&mut self) {
         if let Some(start) = self.running_since.take() {
             self.parked += start.elapsed();
         }
+        if self.active_wall_start.is_some() {
+            self.active_parked = true;
+        }
     }
 
     fn settle(&mut self, usage: Option<&AcpUsage>) {
+        self.settle_at(usage, Instant::now());
+    }
+
+    fn settle_at(&mut self, usage: Option<&AcpUsage>, end: Instant) {
         // Single-send output already has the registry's request duration.
         let spans_sends = !self.parked.is_zero() || !self.settled.is_zero();
-        self.park();
+        if let Some(start) = self.running_since.take() {
+            self.parked += start.elapsed();
+        }
         let elapsed = std::mem::take(&mut self.parked);
         if spans_sends && usage.is_some_and(|u| u.output_tokens > 0) {
             self.settled += elapsed;
+        }
+        let wall_spans = self.active_parked || self.settled_any;
+        self.active_parked = false;
+        self.settled_any = true;
+        if wall_spans {
+            self.settled_spans_sends = true;
+        }
+        if let Some(start) = self.active_wall_start.take() {
+            let end = end.max(start);
+            self.settled_wall = Some(match self.settled_wall {
+                Some((prev_start, prev_end)) => (prev_start.min(start), prev_end.max(end)),
+                None => (start, end),
+            });
         }
     }
 
@@ -645,8 +677,30 @@ impl PromptTiming {
         let elapsed = std::mem::take(&mut self.settled);
         (!elapsed.is_zero() && usage.is_some_and(|u| u.output_tokens > 0)).then(|| elapsed.as_millis() as u64)
     }
-}
 
+    fn take_disposition(&mut self, parked_open_prompt: bool) -> crate::registry::accounted::StepDisposition {
+        let settled_any = std::mem::take(&mut self.settled_any);
+        let settled_spans_sends = std::mem::take(&mut self.settled_spans_sends);
+        let settled_wall = self.settled_wall.take();
+        if parked_open_prompt && !settled_any {
+            return crate::registry::accounted::StepDisposition::ParkedOnly;
+        }
+        let wall = settled_spans_sends.then_some(settled_wall).flatten().map(|(start, end)| crate::registry::accounted::SettledWall::Monotonic { start, end });
+        crate::registry::accounted::StepDisposition::Settled { wall }
+    }
+
+    fn restore_settled(&mut self, prior: Self) {
+        self.settled += prior.settled;
+        self.settled_any |= prior.settled_any;
+        self.settled_spans_sends |= prior.settled_spans_sends;
+        if let Some((start, end)) = prior.settled_wall {
+            self.settled_wall = Some(match self.settled_wall {
+                Some((cur_start, cur_end)) => (cur_start.min(start), cur_end.max(end)),
+                None => (start, end),
+            });
+        }
+    }
+}
 /// Stateful host owning one live `agy acp` process, its MCP bridge, its conversation ledger,
 /// parked parallel tool calls, and the 165-second hold watchdog.
 pub struct AgyHost {
@@ -655,6 +709,7 @@ pub struct AgyHost {
     unreported_usage: Option<(String, String, AcpUsage)>,
     prompt_timing: PromptTiming,
     pub(super) cancellation_usage: Option<tokio::sync::oneshot::Sender<Usage>>,
+    pub(super) step_disposition: Option<crate::registry::accounted::StepDispositionSlot>,
     prompt_cost: Option<UsdTicks>,
     settled_cost: Option<UsdTicks>,
     context_tokens: u64,
@@ -693,6 +748,7 @@ impl AgyHost {
             unreported_usage: None,
             prompt_timing: PromptTiming::default(),
             cancellation_usage: None,
+            step_disposition: None,
             prompt_cost: None,
             settled_cost: None,
             context_tokens: 0,
@@ -823,7 +879,7 @@ impl AgyHost {
                     let id = self.unreported_usage.as_ref().map(|(id, _, _)| id.clone()).unwrap_or_default();
                     err.partial_usage = self.take_step_usage(&id, &request.model).map(Box::new);
                 } else {
-                    self.prompt_timing = usage.timing;
+                    self.prompt_timing.restore_settled(usage.timing);
                     if let (Some((id, _, _)), Some(session)) = (&mut self.unreported_usage, &self.session) {
                         id.clone_from(&session.session_config.session_id);
                     }
@@ -988,7 +1044,7 @@ impl AgyHost {
                 }
                 self.reset_session().await;
             }
-            Ok(WatchdogOutcome::TimedOut { delayed_ids, usage, session_broken, mcp_calls, incoming }) => {
+            Ok(WatchdogOutcome::TimedOut { delayed_ids, usage, settled_at, session_broken, mcp_calls, incoming }) => {
                 if let (Some(session), Some(rx)) = (self.session.as_mut(), mcp_calls) {
                     session.mcp_calls = rx;
                     session.acp_incoming = incoming;
@@ -997,7 +1053,7 @@ impl AgyHost {
                     self.reset_session().await;
                 } else {
                     self.delayed_call_ids.extend(delayed_ids);
-                    self.prompt_timing.settle(usage.as_ref());
+                    self.prompt_timing.settle_at(usage.as_ref(), settled_at);
                     reject_parked_calls(&mut self.parked_calls, "Tool call cancelled because the previous turn hit the hold deadline.");
                     reject_queued_calls(&mut self.queued_calls, "Tool call cancelled because the previous turn hit the hold deadline.");
                     let mut exited = false;
@@ -1276,6 +1332,7 @@ impl AgyHost {
                 let _ = stale.reply.send(McpToolReply::error("Stale tool call cancelled before launching a new prompt."));
             }
         }
+        let prompt_start = Instant::now();
         let prompt_future = match connection.prompt(&session_config.session_id, blocks) {
             Ok(fut) => fut,
             Err(rpc_err) => {
@@ -1303,9 +1360,9 @@ impl AgyHost {
             credential_version: params.credential_version.clone(),
         });
         self.active_prompt = Some(prompt_future);
+        self.prompt_timing.start_prompt(prompt_start);
         Ok(())
     }
-
     async fn resume_turn(
         &mut self,
         request: &ModelRequest,
@@ -1411,6 +1468,7 @@ impl AgyHost {
                     return Err((err, false));
                 }
                 let previous = self.active_prompt.take();
+                let steer_start = Instant::now();
                 let next_prompt = match connection.prompt(&session_id, &steer_blocks) {
                     Ok(fut) => fut,
                     Err(rpc_err) => {
@@ -1428,8 +1486,9 @@ impl AgyHost {
                     let settle_res = race_cancel(cancel, mixdog_rt::time::timeout(self.timers.steer_settle_timeout, prev)).await;
                     match settle_res {
                         Ok(Ok(Ok(prev_result))) => {
+                            let settled_at = Instant::now();
                             self.drain_settled_prompt_cost(&session_id);
-                            self.prompt_timing.settle(prev_result.usage.as_ref());
+                            self.prompt_timing.settle_at(prev_result.usage.as_ref(), settled_at);
                             self.settle_prompt_usage(&session_id, &request.model, prev_result.usage);
                         }
                         Ok(Ok(Err(rpc_err))) => {
@@ -1458,6 +1517,7 @@ impl AgyHost {
                         }
                     }
                 }
+                self.prompt_timing.start_prompt(steer_start);
                 self.reset_if_active_prompt_settled().await;
                 if self.active_prompt.is_none() {
                     for (parked, _) in parked_replies {
@@ -1492,6 +1552,7 @@ impl AgyHost {
             let prompt_blocks =
                 detached_prompt(MessageDelta { tool_results: delayed, steering_messages: vec![steer_blocks], prompt_messages: delta.prompt_messages });
             check_prompt_size(&prompt_blocks).map_err(|err| (err, false))?;
+            let prompt_start = Instant::now();
             let prompt_fut = match connection.prompt(&session_id, &prompt_blocks) {
                 Ok(fut) => fut,
                 Err(rpc_err) => {
@@ -1503,6 +1564,7 @@ impl AgyHost {
                 }
             };
             self.active_prompt = Some(prompt_fut);
+            self.prompt_timing.start_prompt(prompt_start);
             if let Some(session) = &mut self.session {
                 session.after_cancel = Some(HashMap::new());
             }
@@ -1520,6 +1582,7 @@ impl AgyHost {
             reject_parked_calls(&mut self.parked_calls, "Stale tool call cancelled before launching a new prompt.");
             reject_queued_calls(&mut self.queued_calls, "Stale tool call cancelled before launching a new prompt.");
             self.drain_buffered_mcp_calls("Stale tool call cancelled before launching a new prompt.");
+            let prompt_start = Instant::now();
             let prompt_fut = match connection.prompt(&session_id, &prompt_blocks) {
                 Ok(fut) => fut,
                 Err(rpc_err) => {
@@ -1531,8 +1594,8 @@ impl AgyHost {
                 }
             };
             self.active_prompt = Some(prompt_fut);
+            self.prompt_timing.start_prompt(prompt_start);
         }
-
         Ok(())
     }
 
@@ -1948,6 +2011,7 @@ impl AgyHost {
         self.prompt_timing.park();
         let usage = self.take_step_usage(session_id, &request.model);
         let request_ms = self.prompt_timing.take_ms(usage.as_ref());
+        let disposition = self.prompt_timing.take_disposition(true);
         if let Some(usage) = usage {
             let _ = tx.send(Ok(StreamEvent::Usage(usage))).await;
         }
@@ -1961,6 +2025,7 @@ impl AgyHost {
         let owned_prompt = std::mem::replace(active_prompt, placeholder);
         self.arm_hold_watchdog(Arc::clone(connection), session_id.to_owned(), request, owned_prompt);
 
+        self.publish_disposition(disposition);
         let _ = tx.send(Ok(StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms })).await;
 
         Some(TurnOutcome::Done)
@@ -1986,8 +2051,6 @@ impl AgyHost {
         match res {
             Ok(prompt_result) => {
                 let has_usage = prompt_result.usage.as_ref().is_some_and(has_positive_usage);
-                self.prompt_timing.settle(prompt_result.usage.as_ref());
-                self.settle_prompt_usage(session_id, &request.model, prompt_result.usage);
                 let cancelled = prompt_result.stop_reason.as_deref() == Some("cancelled");
                 let stop_reason = map_stop_reason(prompt_result.stop_reason.as_deref());
                 let (kind, notice) = output.notices.finish_with_kind(has_usage, matches!(stop_reason, Some(StopReason::Refusal)));
@@ -1998,8 +2061,14 @@ impl AgyHost {
                 };
                 // A retry must carry the old bill, not publish a snapshot the next prompt replaces.
                 if matches!(trailing, Err(AcpSessionError::LostSession(_))) && output.can_retry_lost() && !cancel.is_cancelled() {
+                    if has_usage || self.prompt_cost.is_some() {
+                        self.prompt_timing.settle(prompt_result.usage.as_ref());
+                        self.settle_prompt_usage(session_id, &request.model, prompt_result.usage);
+                    }
                     return TurnOutcome::RetryLostSession;
                 }
+                self.prompt_timing.settle(prompt_result.usage.as_ref());
+                self.settle_prompt_usage(session_id, &request.model, prompt_result.usage);
                 let usage = self.take_step_usage(session_id, &request.model);
                 let request_ms = self.prompt_timing.take_ms(usage.as_ref());
                 if let Some(usage) = usage {
@@ -2042,6 +2111,8 @@ impl AgyHost {
 
                 self.record_assistant_message(session_id, request, output, Vec::new());
 
+                let disposition = self.prompt_timing.take_disposition(false);
+                self.publish_disposition(disposition);
                 let _ = tx.send(Ok(StreamEvent::Completed { stop: stop_reason, pricing_model: None, request_ms })).await;
                 TurnOutcome::Done
             }
@@ -2212,6 +2283,7 @@ impl AgyHost {
                         Some(result) if result.stop_reason.as_deref() == Some("cancelled") => (result.usage, false),
                         _ => (None, true),
                     };
+                    let settled_at = Instant::now();
 
                     if let Some(rx) = mcp_calls.as_mut() {
                         while let Ok(call) = rx.try_recv() {
@@ -2243,8 +2315,7 @@ impl AgyHost {
                     if let Some(callback) = on_timeout {
                         callback(session_broken);
                     }
-
-                    WatchdogOutcome::TimedOut { delayed_ids, usage, session_broken, mcp_calls, incoming }
+                    WatchdogOutcome::TimedOut { delayed_ids, usage, settled_at, session_broken, mcp_calls, incoming }
                 }
             }
         });
@@ -2338,13 +2409,18 @@ impl AgyHost {
         }
     }
 
+    fn publish_disposition(&mut self, disposition: crate::registry::accounted::StepDisposition) {
+        if let Some(slot) = self.step_disposition.take() {
+            slot.set(disposition);
+        }
+    }
+
     fn take_detached_usage(&mut self) -> Option<DetachedUsage> {
-        if self.unreported_usage.is_none() && self.settled_cost.is_none() {
+        if self.unreported_usage.is_none() && self.settled_cost.is_none() && !self.prompt_timing.settled_any {
             return None;
         }
         Some(DetachedUsage { billed: self.unreported_usage.take(), cost: self.settled_cost.take(), timing: std::mem::take(&mut self.prompt_timing) })
     }
-
     fn take_step_usage(&mut self, session_id: &str, model: &str) -> Option<Usage> {
         let billed = self.unreported_usage.take().filter(|(sid, m, _)| sid == session_id && m == model);
         let settled_cost = self.settled_cost.take();
@@ -10989,5 +11065,300 @@ mod tests {
         assert_eq!(pool.len(), 1);
 
         pool.shutdown_all().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn step_dispositions_and_wall_spans_track_parks_steering_unmeasured_and_watchdog() {
+        use crate::registry::accounted::{SettledWall, StepDisposition, StepDispositionSlot};
+
+        let _ = mixdog_rt::testing::tokens();
+        let (conn, mut prompts) = FakeAcpConnection::new("sess-disp");
+        let (updates, incoming) = mpsc::unbounded_channel();
+        let (tools, calls) = mpsc::unbounded_channel();
+        let timers = AgyHostTimers { hold_limit: Duration::from_secs(30), ..AgyHostTimers::default() };
+        let mut host = AgyHost::with_transport(timers, FakeAgyTransport::single(conn, incoming, calls));
+        let mut messages = vec![Message::new(Role::User, Content::Text("Inspect".into()))];
+        let result = |output_tokens: Option<u64>| PromptResult {
+            stop_reason: Some("end_turn".into()),
+            usage: output_tokens.map(|out| AcpUsage { input_tokens: 10, output_tokens: out, ..Default::default() }),
+            raw: Value::Null,
+        };
+
+        // Part 1: Multi-tool park (t0..t2), inline resume + park (t13..t16), steering settles A with usage (t27) while B parks (t27..t31),
+        // steering settles B WITHOUT usage (t42) while C parks (t42..t45), then steering settles C (t56) and D ends on same step (t58).
+        let t0 = Instant::now();
+        let driver = async {
+            let mut prompt = prompts.recv().await.unwrap();
+            // Step 1: parks call "a" at t0+2s
+            tokio::time::advance(Duration::from_secs(2)).await;
+            let (reply_a, rx_a) = oneshot::channel();
+            tools.send(ParkedToolCall::new("a".into(), "read_file".into(), json!({"path": "a"}), reply_a)).unwrap();
+            rx_a.await.unwrap();
+
+            // Step 2: inline reply, parks call "b" after 3s (t=16s)
+            tokio::time::advance(Duration::from_secs(3)).await;
+            let (reply_b, rx_b) = oneshot::channel();
+            tools.send(ParkedToolCall::new("b".into(), "read_file".into(), json!({"path": "b"}), reply_b)).unwrap();
+            // Steering prompt B arrives at t=27s; settle A with output=55
+            let prompt_b = prompts.recv().await.unwrap();
+            prompt.responder.send(Ok(result(Some(55)))).unwrap();
+            prompt = prompt_b;
+            rx_b.await.unwrap();
+
+            // Step 3: prompt B parks call "c" after 4s (t=31s)
+            tokio::time::advance(Duration::from_secs(4)).await;
+            let (reply_c, rx_c) = oneshot::channel();
+            tools.send(ParkedToolCall::new("c".into(), "read_file".into(), json!({"path": "c"}), reply_c)).unwrap();
+            // Steering prompt C arrives at t=42s; settle B WITHOUT usage (None)
+            let prompt_c = prompts.recv().await.unwrap();
+            prompt.responder.send(Ok(result(None))).unwrap();
+            prompt = prompt_c;
+            rx_c.await.unwrap();
+
+            // Step 4: prompt C parks call "d" after 3s (t=45s)
+            tokio::time::advance(Duration::from_secs(3)).await;
+            let (reply_d, rx_d) = oneshot::channel();
+            tools.send(ParkedToolCall::new("d".into(), "read_file".into(), json!({"path": "d"}), reply_d)).unwrap();
+            // Steering prompt D arrives at t=56s; settle C with output=31 after 1s overlap
+            let prompt_d = prompts.recv().await.unwrap();
+            tokio::time::advance(Duration::from_secs(1)).await;
+            prompt.responder.send(Ok(result(Some(31)))).unwrap();
+            prompt = prompt_d;
+            rx_d.await.unwrap();
+
+            // Step 5: prompt D finishes EndTurn at t=59s (2s later) with output=7
+            tokio::time::advance(Duration::from_secs(2)).await;
+            updates.send(AcpIncoming::Update { session_id: "sess-disp".into(), update: AcpNotification::TextChunk("Done".into()) }).unwrap();
+            prompt.responder.send(Ok(result(Some(7)))).unwrap();
+
+            // Step 6: Single-send prompt (no parking) -> Settled { wall: None }
+            let prompt_e = prompts.recv().await.unwrap();
+            tokio::time::advance(Duration::from_secs(5)).await;
+            updates.send(AcpIncoming::Update { session_id: "sess-disp".into(), update: AcpNotification::TextChunk("Single".into()) }).unwrap();
+            prompt_e.responder.send(Ok(result(Some(9)))).unwrap();
+        };
+
+        let run = async {
+            let mut records = Vec::new();
+            for step in 0..6 {
+                if step == 5 {
+                    messages.push(Message::new(Role::Assistant, Content::Text("Done".into())));
+                    messages.push(Message::new(Role::User, Content::Text("Follow up".into())));
+                }
+                let slot = StepDispositionSlot::for_test();
+                host.step_disposition = Some(slot.clone());
+                let (tx, rx) = mpsc::channel(16);
+                host.run_step(make_step_params(messages.clone(), sample_tools()), tx, CancellationToken::new()).await;
+                host.step_disposition = None;
+                let mut output = 0u64;
+                let mut req_ms = None;
+                for event in collect_events(rx).await {
+                    match event.unwrap() {
+                        StreamEvent::ToolCallDone(call) => {
+                            let mut assistant = Message::new(Role::Assistant, Content::Text("".into()));
+                            let mut tool = Message::new(Role::Tool, Content::Text("ok".into()));
+                            tool.tool_call_id = Some(call.id.clone());
+                            assistant.tool_calls.push(call);
+                            messages.extend([assistant, tool]);
+                            if step >= 1 {
+                                messages.push(Message::new(Role::User, Content::Text("Steer".into())));
+                            }
+                            tokio::time::advance(Duration::from_secs(11)).await;
+                        }
+                        StreamEvent::Usage(u) => output += u.output_tokens,
+                        StreamEvent::Completed { request_ms, .. } => req_ms = request_ms,
+                        _ => {}
+                    }
+                }
+                records.push((output, req_ms, slot.take()));
+            }
+            records
+        };
+
+        let ((), records) = tokio::join!(driver, run);
+        // Step 0 & 1: pure parks -> ParkedOnly
+        assert_eq!(records[0], (0, None, Some(StepDisposition::ParkedOnly)));
+        assert_eq!(records[1], (0, None, Some(StepDisposition::ParkedOnly)));
+        // Step 2: settles A (t0..t0+27s wall, 5s active) while parking B (t0+27s..t0+31s)
+        assert_eq!((records[2].0, records[2].1), (55, Some(5000)));
+        match records[2].2 {
+            Some(StepDisposition::Settled { wall: Some(SettledWall::Monotonic { start, end }) }) => {
+                assert_eq!(start.duration_since(t0), Duration::from_secs(0));
+                assert_eq!(end.duration_since(t0), Duration::from_secs(27));
+            }
+            other => panic!("expected Settled with wall for A, got {other:?}"),
+        }
+        // Step 3: settles B WITHOUT usage (t0+27s..t0+42s wall) -> Settled (NOT ParkedOnly!)
+        assert_eq!((records[3].0, records[3].1), (0, None));
+        match records[3].2 {
+            Some(StepDisposition::Settled { wall: Some(SettledWall::Monotonic { start, end }) }) => {
+                assert_eq!(start.duration_since(t0), Duration::from_secs(27));
+                assert_eq!(end.duration_since(t0), Duration::from_secs(42));
+            }
+            other => panic!("expected Settled (unmeasured) with wall for B, got {other:?}"),
+        }
+        // Step 4: combined C (t0+42s..t0+57s) + D (t0+56s..t0+59s) -> union envelope [42s, 59s] (17s, no 1s overlap double-count)
+        assert_eq!((records[4].0, records[4].1), (38, Some(5000)));
+        match records[4].2 {
+            Some(StepDisposition::Settled { wall: Some(SettledWall::Monotonic { start, end }) }) => {
+                assert_eq!(start.duration_since(t0), Duration::from_secs(42));
+                assert_eq!(end.duration_since(t0), Duration::from_secs(59));
+            }
+            other => panic!("expected union Settled wall for C+D, got {other:?}"),
+        }
+        // Step 5: single-send prompt -> Settled { wall: None }
+        assert_eq!(records[5], (9, None, Some(StepDisposition::Settled { wall: None })));
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn watchdog_expiry_captures_cancel_settlement_time_for_delayed_continuation() {
+        use crate::registry::accounted::{SettledWall, StepDisposition, StepDispositionSlot};
+
+        let _ = mixdog_rt::testing::tokens();
+        let (conn, mut prompts) = FakeAcpConnection::new("sess-wd-wall");
+        let cancel_notify = conn.cancel_notify();
+        let driver_conn = Arc::clone(&conn);
+        let (updates, incoming) = mpsc::unbounded_channel();
+        let (tools, calls) = mpsc::unbounded_channel();
+        let timers = AgyHostTimers { hold_limit: Duration::from_secs(20), ..AgyHostTimers::default() };
+        let mut host = AgyHost::with_transport(timers, FakeAgyTransport::single(conn, incoming, calls));
+        let mut messages = vec![Message::new(Role::User, Content::Text("Long tool".into()))];
+        let (cancelled_tx, cancelled_rx) = oneshot::channel();
+        let t0 = Instant::now();
+
+        let driver = async {
+            let p1 = prompts.recv().await.unwrap();
+            tokio::time::advance(Duration::from_secs(2)).await;
+            let (reply1, rx1) = oneshot::channel();
+            tools.send(ParkedToolCall::new("w1".into(), "read_file".into(), json!({"path": "w"}), reply1)).unwrap();
+
+            // Wait for watchdog session/cancel (clock driven by `run` at t=22s) and confirm settlement at t=22s.
+            while driver_conn.cancel_count() == 0 {
+                cancel_notify.notified().await;
+            }
+            p1.responder
+                .send(Ok(PromptResult {
+                    stop_reason: Some("cancelled".into()),
+                    usage: Some(AcpUsage { input_tokens: 100, output_tokens: 40, ..Default::default() }),
+                    raw: Value::Null,
+                }))
+                .unwrap();
+            assert!(rx1.await.unwrap().is_error);
+            let _ = cancelled_tx.send(());
+
+            // Delayed continuation at t=52s parks w2 at t=55s -> A's settled wall must stop at t=22s, not t=55s.
+            let p2 = prompts.recv().await.unwrap();
+            tokio::time::advance(Duration::from_secs(3)).await;
+            updates
+                .send(AcpIncoming::Update {
+                    session_id: "sess-wd-wall".into(),
+                    update: AcpNotification::ToolCall {
+                        tool_call_id: "w2-ann".into(),
+                        name: "mcp_mixdog_read_file".into(),
+                        mcp_server: Some("mixdog".into()),
+                        mcp_tool: Some("read_file".into()),
+                        raw_input: json!({"ServerName": "mixdog", "ToolName": "read_file", "path": "w2"}),
+                        status: None,
+                    },
+                })
+                .unwrap();
+            let (reply2, rx2) = oneshot::channel();
+            tools.send(ParkedToolCall::new("w2".into(), "read_file".into(), json!({"path": "w2"}), reply2)).unwrap();
+            assert!(!rx2.await.unwrap().is_error);
+
+            tokio::time::advance(Duration::from_secs(2)).await;
+            updates.send(AcpIncoming::Update { session_id: "sess-wd-wall".into(), update: AcpNotification::TextChunk("Done".into()) }).unwrap();
+            p2.responder
+                .send(Ok(PromptResult {
+                    stop_reason: Some("end_turn".into()),
+                    usage: Some(AcpUsage { input_tokens: 50, output_tokens: 20, ..Default::default() }),
+                    raw: Value::Null,
+                }))
+                .unwrap();
+        };
+
+        let run = async {
+            let slot1 = StepDispositionSlot::for_test();
+            host.step_disposition = Some(slot1.clone());
+            let (tx1, rx1) = mpsc::channel(16);
+            host.run_step(make_step_params(messages.clone(), sample_tools()), tx1, CancellationToken::new()).await;
+            host.step_disposition = None;
+            for ev in collect_events(rx1).await {
+                if let Ok(StreamEvent::ToolCallDone(call)) = ev {
+                    let mut assistant = Message::new(Role::Assistant, Content::Text("".into()));
+                    let mut tool = Message::new(Role::Tool, Content::Text("late output".into()));
+                    tool.tool_call_id = Some(call.id.clone());
+                    assistant.tool_calls.push(call);
+                    messages.extend([assistant, tool]);
+                }
+            }
+            assert_eq!(slot1.take(), Some(StepDisposition::ParkedOnly));
+            assert_eq!(Instant::now().duration_since(t0), Duration::from_secs(2));
+
+            // Advance 20s to hit the hold watchdog at t=22s, wait for cancel settlement, then run 30s more to t=52s.
+            tokio::time::advance(Duration::from_secs(20)).await;
+            cancelled_rx.await.unwrap();
+            assert_eq!(Instant::now().duration_since(t0), Duration::from_secs(22));
+            tokio::time::advance(Duration::from_secs(30)).await;
+            assert_eq!(Instant::now().duration_since(t0), Duration::from_secs(52));
+
+            let slot2 = StepDispositionSlot::for_test();
+            host.step_disposition = Some(slot2.clone());
+            let (tx2, rx2) = mpsc::channel(16);
+            host.run_step(make_step_params(messages.clone(), sample_tools()), tx2, CancellationToken::new()).await;
+            host.step_disposition = None;
+            let mut out2 = 0;
+            let mut ms2 = None;
+            for ev in collect_events(rx2).await {
+                match ev.unwrap() {
+                    StreamEvent::ToolCallDone(call) => {
+                        let mut assistant = Message::new(Role::Assistant, Content::Text("".into()));
+                        let mut tool = Message::new(Role::Tool, Content::Text("ok2".into()));
+                        tool.tool_call_id = Some(call.id.clone());
+                        assistant.tool_calls.push(call);
+                        messages.extend([assistant, tool]);
+                    }
+                    StreamEvent::Usage(u) => out2 += u.output_tokens,
+                    StreamEvent::Completed { request_ms, .. } => ms2 = request_ms,
+                    _ => {}
+                }
+            }
+            assert_eq!((out2, ms2), (40, Some(2000)));
+            match slot2.take() {
+                Some(StepDisposition::Settled { wall: Some(SettledWall::Monotonic { start, end }) }) => {
+                    assert_eq!(start.duration_since(t0), Duration::from_secs(0));
+                    assert_eq!(end.duration_since(t0), Duration::from_secs(22));
+                }
+                other => panic!("expected watchdog settled wall [0s, 22s], got {other:?}"),
+            }
+
+            let slot3 = StepDispositionSlot::for_test();
+            host.step_disposition = Some(slot3.clone());
+            let (tx3, rx3) = mpsc::channel(16);
+            host.run_step(make_step_params(messages.clone(), sample_tools()), tx3, CancellationToken::new()).await;
+            host.step_disposition = None;
+            let mut out3 = 0;
+            let mut ms3 = None;
+            for ev in collect_events(rx3).await {
+                match ev.unwrap() {
+                    StreamEvent::Usage(u) => out3 += u.output_tokens,
+                    StreamEvent::Completed { request_ms, .. } => ms3 = request_ms,
+                    _ => {}
+                }
+            }
+            assert_eq!((out3, ms3), (20, Some(5000)));
+            match slot3.take() {
+                Some(StepDisposition::Settled { wall: Some(SettledWall::Monotonic { start, end }) }) => {
+                    assert_eq!(start.duration_since(t0), Duration::from_secs(52));
+                    assert_eq!(end.duration_since(t0), Duration::from_secs(57));
+                }
+                other => panic!("expected delayed prompt wall [52s, 57s], got {other:?}"),
+            }
+        };
+
+        tokio::join!(driver, run);
+        host.shutdown().await;
     }
 }

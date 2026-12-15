@@ -6,7 +6,12 @@
   code: `grep`; source ranges: `read`; path fragments: `find`; listings:
   `glob`; entries: `list`. Tool names are not shell commands.
 <!-- tools: explore -->
-  Locations needing several independent searches: `explore`.
+- Do quick, targeted lookups directly. Prefer `explore` when locating an
+  implementation takes several searches across files or directories, or
+  when many searches or file reads would crowd the main context, even
+  if the paths are known. It keeps broad investigations and large results
+  in a separate context. Don't repeat a delegated search; verify the cited
+  locations and fill only gaps.
 - When the evidence is enough to answer or do what was asked, do so: no
   surveys, nothing re-derived, nothing past what was asked.
 - When blocked, first look for a workaround you can carry out yourself with

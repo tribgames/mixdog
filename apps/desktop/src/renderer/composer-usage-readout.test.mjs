@@ -181,7 +181,7 @@ const totals = {
   speedMs: 15000,
 };
 
-// A turn starting swaps the session's "48 tok/s" for the live "~413 tok/s" and
+// A turn starting swaps the session's "48 tok/s" for the live "413 tok/s" and
 // back: at no width may that flip the line between the worded and icon form.
 test('the usage line keeps its form when a call starts streaming and when it ends', async (t) => {
   const { createRoot } = await import('react-dom/client');
@@ -340,9 +340,9 @@ test('the streaming call shows its own live rate, past the floors, in place of t
   assert.equal(liveTokensPerSecond(null), null);
 
   const usage = sessionUsageTotals({ usageReadout: totals });
-  assert.equal(usageReadoutText(usage, 75), '42.1k ~75/s 92.0%');
+  assert.equal(usageReadoutText(usage, 75), '42.1k 75/s 92.0%');
   // The live rate stands even before the session has any timed call.
-  assert.equal(usageReadoutText(null, 75), '~75/s');
+  assert.equal(usageReadoutText(null, 75), '75/s');
   // Each new sample re-renders: the figure follows the call's latest sample.
   const render = (spinner) =>
     renderToStaticMarkup(
@@ -354,9 +354,9 @@ test('the streaming call shows its own live rate, past the floors, in place of t
   const sep = '<span class="composer-readout-sep" aria-hidden="true">·</span>';
   assert.match(
     render(live(300, 14_000)),
-    new RegExp(`42\\.1k tokens${sep}</span>.*~75 tok/s${sep}</span>.*Cache hit 92\\.0%</span>`)
+    new RegExp(`42\\.1k tokens${sep}</span>.*>75 tok/s${sep}</span>.*Cache hit 92\\.0%</span>`)
   );
-  assert.match(render(live(500, 15_000)), new RegExp(`~100 tok/s${sep}</span>`));
+  assert.match(render(live(500, 15_000)), new RegExp(`>100 tok/s${sep}</span>`));
   // When the call ends the spinner drops its live call and the session figure returns.
   assert.match(render({ active: true, liveCall: null }), new RegExp(`>48 tok/s${sep}</span>`));
 });
@@ -441,7 +441,7 @@ test("the session panel's usage row: its worded line always carries the cache hi
 test('each coding item carries its full words as tooltip and accessible name', () => {
   const parts = usageReadoutParts(sessionUsageTotals({ usageReadout: totals }), 75);
   assert.equal(parts.total.label, 'Total tokens 42.1k');
-  assert.equal(parts.speed.label, 'Output speed ~75 tok/s');
+  assert.equal(parts.speed.label, 'Output speed 75 tok/s');
   assert.equal(parts.hit.label, 'Cache hit 92.0%');
   const html = renderToStaticMarkup(
     React.createElement(ComposerUsageReadout, {

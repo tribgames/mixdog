@@ -710,6 +710,41 @@ pub(super) fn text_incomplete(text: &str) -> bool {
         })
 }
 
+/// Only a delivered view can stand in for its batch header. Until settlement the tag can still be withdrawn.
+pub(super) fn compact_batch_views(parts: &mut Vec<ToolPart>, kept: &std::collections::HashSet<&str>) {
+    let Some(ToolPart::Text(first)) = parts.first_mut() else { return };
+    if !first.starts_with("read ") {
+        return;
+    }
+    let redundant = |header: &str, body: &str| {
+        let Some(path) = header.strip_suffix(" [ok]") else { return false };
+        let Some(view) = body.lines().next().filter(|line| kept.contains(line)) else { return false };
+        super::view::view_header_path(view).is_some_and(|shown| shown == path || shown.strip_prefix("./") == Some(path))
+    };
+    if first.contains("\n\n") {
+        let mut ranges = Vec::new();
+        for (at, _) in first.match_indices("\n\n") {
+            let start = at + 2;
+            if let Some((header, body)) = first[start..].split_once('\n')
+                && redundant(header, body)
+            {
+                ranges.push(start..start + header.len() + 1);
+            }
+        }
+        for range in ranges.into_iter().rev() {
+            first.replace_range(range, "");
+        }
+    } else {
+        for i in (1..parts.len()).rev() {
+            if let [ToolPart::Text(header), ToolPart::Text(body)] = &parts[i - 1..=i]
+                && redundant(header, body)
+            {
+                parts.remove(i - 1);
+            }
+        }
+    }
+}
+
 /// `renderBatchResults` when no entry is structured: one string, numbered rows still in it.
 pub(super) fn render_text(results: &[Resolved]) -> String {
     let mut seen: Vec<(usize, String, String, String)> = Vec::new();

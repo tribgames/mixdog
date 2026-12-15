@@ -173,14 +173,11 @@ export function cacheHitReadoutItem(percent: string): ReadoutItem {
  *  replaces the session speed while a call streams. */
 export function usageReadoutParts(usage: SessionUsageTotals | null, liveSpeed: number | null = null): ReadoutParts {
   const total = totalTokens(usage);
-  const speed = outputTokensPerSecond(usage);
+  const speed = liveSpeed ?? outputTokensPerSecond(usage);
   const hit = cacheHitShare(usage);
-  let speedValue = '';
-  if (liveSpeed !== null) speedValue = `~${Math.round(liveSpeed)}`;
-  else if (speed !== null) speedValue = String(Math.round(speed));
-  // The session average and a streaming call's `~` rate share one widest
-  // value, so the line keeps its form when a turn starts and ends.
-  const widestSpeed = `~${'0'.repeat(Math.max(3, speedValue.replace('~', '').length))}`;
+  const speedValue = speed === null ? '' : String(Math.round(speed));
+  // Reserve three digits so switching between live and average rates keeps the line's form.
+  const widestSpeed = '0'.repeat(Math.max(3, speedValue.length));
   return {
     total: total === null ? null : tokensReadoutItem(formatCompactTokens(total)),
     speed: speedValue
@@ -440,10 +437,7 @@ export function FittedReadout({
       for (const child of siblings) others += child.getBoundingClientRect().width;
       if (squeezedSibling) button.hidden = false;
       const available =
-        lineWidth -
-        Number.parseFloat(lineStyle.paddingLeft) -
-        Number.parseFloat(lineStyle.paddingRight) -
-        others;
+        lineWidth - Number.parseFloat(lineStyle.paddingLeft) - Number.parseFloat(lineStyle.paddingRight) - others;
       const widths = computeWidths();
       // The room kept between the line and what stands beside it: 8px, or the row's own gap where it is wider (the
       // island panels' foot), so the fitted line and its neighbours share the row.

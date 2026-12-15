@@ -282,3 +282,37 @@ test('a draft is revealed at once', (t) => {
   const entry = mount(t, { draft: true, pinned: true, scrollHeight: 300 });
   assert.equal(entry.revealed(), true);
 });
+
+test('a pending visible entry layout holds reveal through microtask and frames until TranscriptList commits ready', async (t) => {
+  const entry = mount(t, { pinned: true, scrollHeight: 100 });
+  const space = entry.document.getElementById('content');
+  space.setAttribute('data-entry-layout', 'pending');
+  entry.visit('uncommitted-window');
+  await entry.settleCommit();
+  assert.equal(entry.revealed(), false, 'held while visible list geometry is pending');
+  assert.deepEqual(entry.waits.current, ['layout']);
+  entry.tick(16);
+  assert.equal(entry.revealed(), false, 'still held across rAF while pending');
+  space.setAttribute('data-entry-layout', 'ready');
+  entry.tick(32);
+  assert.equal(entry.revealed(), true, 'revealed immediately once entry layout commits ready');
+});
+
+test('clearing relearn before a requested window commits stays held via data-entry-layout', async (t) => {
+  const entry = mount(t, { pinned: true, scrollHeight: 100 });
+  const view = entry.document.getElementById('viewport');
+  const space = entry.document.getElementById('content');
+  view.setAttribute('data-transcript-relearn', '');
+  space.setAttribute('data-entry-layout', 'pending');
+  entry.visit('relearn-window');
+  await entry.settleCommit();
+  assert.equal(entry.revealed(), false);
+  assert.deepEqual(entry.waits.current, ['relearn']);
+  view.removeAttribute('data-transcript-relearn');
+  entry.tick(16);
+  assert.equal(entry.revealed(), false, 'removing relearn marker cannot reveal before the new window commits');
+  assert.deepEqual(entry.waits.current, ['layout']);
+  space.setAttribute('data-entry-layout', 'ready');
+  entry.tick(32);
+  assert.equal(entry.revealed(), true);
+});

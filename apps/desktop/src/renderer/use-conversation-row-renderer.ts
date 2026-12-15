@@ -272,7 +272,7 @@ function toolRoundAside(
   const { asked, waiting } = splitAskUser(items, cardKey !== undefined, cardKey);
   if (asked.length || waiting) return undefined;
   const withLines = (node: ReactNode): ReactNode => withHandoffLines(handoffLines, node);
-  const terminalRuns = desktopToolActivityTerminalRuns(items).length > 0;
+  const terminalRuns = desktopToolActivityTerminalRuns(items).length;
   if (connectorCards) {
     // A round that connected an account and ran a command keeps both; the command's line, there before the card, is
     // not part of what arrives.
@@ -281,22 +281,25 @@ function toolRoundAside(
         Fragment,
         null,
         arrivingAside(connectorCards, connectorCards.length),
-        terminalRuns ? asideRow(createElement(TerminalPeekLines, { items, sessionId: disclosureScope })) : null
+        terminalRuns
+          ? arrivingAside(createElement(TerminalPeekLines, { items, sessionId: disclosureScope }), terminalRuns)
+          : null
       )
     );
   }
   const peek = lastBrowserRoundOfTurn(rows, index) ? browserOpenedPage(items) : null;
-  const signedIn = savedSignInSites(items).length > 0;
+  const signedIn = savedSignInSites(items).length;
   if (!peek && !signedIn && !terminalRuns) return handoffLines;
   return withLines(
-    asideRow(
+    arrivingAside(
       createElement(
         Fragment,
         null,
         signedIn ? createElement(SavedSignInLines, { items }) : null,
         peek ? createElement(BrowserPeekLine, { sessionId: disclosureScope, page: peek }) : null,
         terminalRuns ? createElement(TerminalPeekLines, { items, sessionId: disclosureScope }) : null
-      )
+      ),
+      `${signedIn}:${Boolean(peek)}:${terminalRuns}`
     )
   );
 }
@@ -678,7 +681,11 @@ export function useConversationRowRenderer({
         (row.item.routine as { kind?: unknown; status?: unknown }).status === 'blocked';
       const node =
         renderedNode != null && isTaskWaitRow && (waitEnded !== undefined || !waitPrompt)
-          ? createElement(TaskWaitStateContext.Provider, { value: { ended: waitEnded, prompt: waitPrompt } }, renderedNode)
+          ? createElement(
+              TaskWaitStateContext.Provider,
+              { value: { ended: waitEnded, prompt: waitPrompt } },
+              renderedNode
+            )
           : renderedNode;
       const carded = cards && !seat.placed ? createElement(Fragment, null, node, cards) : node;
       // A room member's handed-off questions, under its newest words.
@@ -698,7 +705,10 @@ export function useConversationRowRenderer({
       const peeks = childSurfacePeeksAt(rows, index, childPeeks);
       if (!peeks.length) return shown;
       const lines = createElement(ChildSurfacePeekLines, { sessionId: disclosureScope, peeks });
-      return createElement(Fragment, null, shown, agentMode ? asideRow(lines) : lines);
+      const seatLines = agentMode
+        ? arrivingAside(lines, peeks.length)
+        : createElement(HeightSeat, { motionKey: peeks.length, arrives: true }, lines);
+      return createElement(Fragment, null, shown, seatLines);
     },
     [
       agentMode,

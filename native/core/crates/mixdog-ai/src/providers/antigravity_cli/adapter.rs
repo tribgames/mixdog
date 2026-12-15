@@ -1426,12 +1426,15 @@ impl ProviderAdapter for AntigravityCliAdapter {
 
         request.options.send_identity.raise_transport();
         let cancellation_usage = crate::registry::accounted::cancellation_usage();
+        let step_disposition = crate::registry::accounted::step_disposition();
         drop(mixdog_rt::spawn("ai.antigravity_cli.step", TaskClass::Work, async move {
             let persist_target = {
                 let mut host = host_reservation.lock().await;
                 host.cancellation_usage = cancellation_usage;
+                host.step_disposition = step_disposition;
                 host.run_step(params, tx, step_cancel).await;
                 host.cancellation_usage = None;
+                host.step_disposition = None;
                 let reported = host.reported_context_window().filter(|&n| n > 0);
                 let active_model = host
                     .session_config()

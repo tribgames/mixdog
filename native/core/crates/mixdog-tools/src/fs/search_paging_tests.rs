@@ -475,6 +475,60 @@ mod grep_audit_tests {
         assert_eq!(seen, (0..100).collect::<Vec<_>>());
     }
 
+    #[tokio::test]
+    async fn broad_auto_search_shows_one_source_row_per_file_and_every_other_match_number() {
+        let files = (0..9).map(|i| (format!("file{i}.txt"), format!("before\n  common {i}\nother\n  common again {i}\nafter\n").into_bytes())).collect();
+        let (_dir, ctx) = tree(files).await;
+        let pages = follow(&ctx, json!({ "pattern": "common", "limit": 8 })).await;
+        assert_eq!(pages.len(), 3, "{pages:?}");
+        for (i, page) in pages.iter().enumerate() {
+            assert!(!page.contains("before") && !page.contains("again") && !page.contains("after"), "{page}");
+            for file in i * 4..(i * 4 + 4).min(9) {
+                assert!(page.contains(&format!("file{file}.txt\n2\t  common {file}\n[also lines: 4]")), "{page}");
+            }
+        }
+        let narrow = grep(&ctx, json!({ "pattern": "common", "path": "file0.txt" })).await;
+        assert!(narrow.contains("1\tbefore") && narrow.contains("5\tafter"), "{narrow}");
+        let explicit = grep(&ctx, json!({ "pattern": "common", "context": 1 })).await;
+        assert_eq!(explicit.matches("1\tbefore").count(), 9, "{explicit}");
+        let bare = grep(&ctx, json!({ "pattern": "common", "context": 0 })).await;
+        assert_eq!(bare.matches("4\t  common again").count(), 9, "{bare}");
+    }
+
+    #[tokio::test]
+    async fn automatic_context_narrows_multiple_hits_and_respects_each_explicit_side() {
+        let body: String = (1..=60).map(|i| format!("row {i} {}\n", if matches!(i, 12 | 42) { "needle" } else { "plain" })).collect();
+        let (_dir, ctx) = tree(vec![("file.txt".to_owned(), body.into_bytes())]).await;
+        let one = grep(&ctx, json!({ "pattern": "12 needle" })).await;
+        let many = grep(&ctx, json!({ "pattern": "needle" })).await;
+        assert!(one.contains("[lines 4-24]"), "{one}");
+        assert!(many.contains("[lines 10-14]") && many.contains("[lines 40-44]"), "{many}");
+        assert_eq!(many.matches("file.txt").count(), 1, "{many}");
+        let before = grep(&ctx, json!({ "pattern": "needle", "-B": 3 })).await;
+        assert!(before.contains("[lines 9-12]") && before.contains("[lines 39-42]"), "{before}");
+        let after = grep(&ctx, json!({ "pattern": "needle", "context": 1, "-A": 3 })).await;
+        assert!(after.contains("[lines 11-15]") && after.contains("[lines 41-45]"), "{after}");
+        let sections = grep(&ctx, json!({ "pattern": ["12 needle", "needle"], "-A": 1 })).await;
+        assert_eq!(sections.matches("12 needle\n").count(), 1, "{sections}");
+        assert!(sections.contains("file.txt:42 [lines 42-43]"), "{sections}");
+    }
+
+    #[tokio::test]
+    async fn only_matching_keeps_all_occurrences_on_each_paged_line_before_clipping() {
+        let body = format!("{} tag12 and TAG34\nskip\ntag56!\n", "p".repeat(650));
+        let (_dir, ctx) = tree(vec![("a.txt".to_owned(), body.into_bytes())]).await;
+        let pages = follow(&ctx, json!({ "path": "a.txt", "pattern": "tag[0-9]+", "-i": true, "-o": true, "limit": 1 })).await;
+        assert_eq!(pages.len(), 2, "{pages:?}");
+        assert_eq!(pages[0].lines().next(), Some("1\ttag12\tTAG34"));
+        assert_eq!(pages[1], "3\ttag56");
+        let by_pattern = grep(&ctx, json!({ "pattern": ["tag12", "TAG34"], "-o": true })).await;
+        assert!(by_pattern.contains("a.txt:1:tag12") && by_pattern.contains("a.txt:1:TAG34"), "{by_pattern}");
+        let lookahead = grep(&ctx, json!({ "path": "a.txt", "pattern": "tag(?=56)", "-o": true })).await;
+        assert_eq!(lookahead, "3\ttag");
+        let spanning = grep(&ctx, json!({ "path": "a.txt", "pattern": "34\\nsk", "multiline": true, "-o": true })).await;
+        assert_eq!(spanning, "1\t34\n2\tsk");
+    }
+
     /// An explicit `context` window is honored when it fits, even with 3+ separated blocks.
     #[tokio::test]
     async fn explicit_context_honored_for_three_or_more_blocks() {

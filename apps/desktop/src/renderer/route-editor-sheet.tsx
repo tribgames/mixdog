@@ -5,6 +5,7 @@ import { t } from './i18n';
 import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
 import { usePhoneSurfaceMarked } from './mobile-surface';
 import type { RouteSpeed } from './model-route-utils';
+import { PersistentLabel } from './persistent-effort';
 import { PhoneSheetHead } from './phone-sheet';
 import { DAYBREAK_PARAMETER_ID, ModelRouteLabel } from './provider-display';
 import { RouteDaybreakToggle } from './route-editor-auto-effort';
@@ -264,12 +265,7 @@ export function RouteSheetRows({
         row(
           'effort',
           t('Reasoning effort'),
-          // The row's value column has no room for the ∞ beside the name at the sheet's narrowest width.
-          persistentEffort ? (
-            <span className="persistent-label">{effortLabel}</span>
-          ) : (
-            effortLabel || t('Reasoning effort')
-          ),
+          persistentEffort ? <PersistentLabel label={effortLabel} /> : effortLabel || t('Reasoning effort'),
           tuningDisabled
         )}
       {rows.includes('context') && row('context', t('Context'), contextWindowSize(contextTokens), tuningDisabled)}

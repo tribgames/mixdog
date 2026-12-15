@@ -1068,7 +1068,7 @@ export function createSessionLaneStore({
     replayOwner(sessionId) {
       const entry = snapshots.get(sessionId);
       const view = entry?.snapshot;
-      if (!view || view.transcriptPreview || view.busy || isStreamingSnapshot(view)) return undefined;
+      if (!view || view.transcriptPreview || isStreamingSnapshot(view)) return undefined;
       if ((view.items?.length ?? 0) > HIDDEN_SESSION_ROW_BUDGET) return undefined;
       return entry;
     },

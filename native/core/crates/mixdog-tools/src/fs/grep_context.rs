@@ -1,8 +1,5 @@
-//! Node's adaptive grep context (`lib/grep-context-expander.mjs` `expandGrepAnchorContextOutput`): the match anchors
-//! ranked by how rare their pattern branch is, windowed by limit and offset (head and tail kept), and rendered as source
-//! blocks within a character budget: one or two clusters that fit stay at the full radius; past that the radius narrows
-//! to the focused window, three or more clusters stay raw while they fit and the rest become `path:line` anchors, the
-//! radius shrinks, then the lowest-priority anchors drop until the text fits.
+//! Adaptive grep context. Page in file order, then prioritize rare pattern branches within the page.
+//! Broad automatic pages use match rows instead of opening every file for surrounding source.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
@@ -69,10 +66,10 @@ impl Anchor<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Span {
-    before: u64,
-    after: u64,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Span {
+    pub before: u64,
+    pub after: u64,
 }
 
 /// The lines of a window, borrowed from the anchors and the sources read once for the call.
@@ -111,8 +108,8 @@ impl<'a> Block<'a> {
     }
 
     /// `# path:line [lines a-b]` and the lines under it, each as `n\ttext`.
-    fn write(&self, out: &mut impl std::fmt::Write) {
-        let _ = write!(out, "# {}:{} [lines {}-{}]", self.path, self.match_line, self.start, self.end);
+    fn write(&self, out: &mut impl std::fmt::Write, path: &str) {
+        let _ = write!(out, "# {path}:{} [lines {}-{}]", self.match_line, self.start, self.end);
         let mut n = self.start;
         self.each(|line| {
             let _ = write!(out, "\n{n}\t{line}");
@@ -163,7 +160,7 @@ pub(super) struct Expanded {
 }
 
 /// `expandGrepAnchorContextOutput`: the rendered text, empty when there is no anchor. `limit` `usize::MAX` is no limit;
-/// `requested` 0 is the automatic window.
+/// `requested` is absent for the automatic window.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
 pub(super) async fn expand(
@@ -174,9 +171,10 @@ pub(super) async fn expand(
     offset: usize,
     limit: usize,
     known: bool,
-    requested: u64,
+    requested: Option<Span>,
     char_budget: usize,
     prefix: bool,
+    fanout: bool,
 ) -> Result<Expanded, ToolError> {
     let mut anchors = distinct_anchors(matches);
     rank_anchors(&mut anchors, pattern, case_insensitive);
@@ -187,6 +185,7 @@ pub(super) async fn expand(
     if offset >= total {
         return Ok(Expanded { text: paging_notice(0, total, known, 0, offset, offset), trimmed_to: None });
     }
+    let overview = requested.is_none() && anchors.chunk_by(|a, b| a.abs == b.abs).nth(FOCUSED_RAW_BLOCKS).is_some();
     anchors.drain(..offset);
     let page = select_page(anchors, offset, limit);
     let selected = page.anchors;
@@ -194,13 +193,26 @@ pub(super) async fn expand(
     if selected.is_empty() {
         return Ok(Expanded { text: notice, trimmed_to: None });
     }
-    // `contextSpan`: an explicit radius is honoured symmetrically; the automatic one leans downward.
-    let explicit = requested > 0;
-    let span = if explicit { Span { before: requested, after: requested } } else { Span { before: AUTO_BEFORE.min(AUTO_AFTER), after: AUTO_AFTER } };
     let budget = char_budget.max(512);
+    if overview {
+        let mut notice = notice;
+        let mut shown = selected.len();
+        if !prefix {
+            shown = fit_prefix(shown, total, known, offset, &mut notice, |n, notice| {
+                let mut length = Utf16Length(utf16_len(notice));
+                write_overview(&mut length, &selected[..n], fanout);
+                length.0 <= budget
+            });
+        }
+        let mut text = String::new();
+        write_overview(&mut text, &selected[..shown], fanout);
+        text.push_str(&notice);
+        return Ok(Expanded { text, trimmed_to: (shown < selected.len()).then_some(shown) });
+    }
+    let span = requested.unwrap_or(if total == 1 { Span { before: AUTO_BEFORE, after: AUTO_AFTER } } else { Span { before: 2, after: 2 } });
     let (ctx, sources) = io;
     sources.load(ctx, &selected, span).await?;
-    Ok(fit(selected, sources, span, explicit, budget, notice, total, known, offset, prefix))
+    Ok(fit(selected, sources, span, requested.is_some(), budget, notice, total, known, offset, prefix))
 }
 
 fn distinct_anchors(matches: Vec<Match<'_>>) -> Vec<Anchor<'_>> {
@@ -525,13 +537,37 @@ fn merge_blocks(blocks: &mut Vec<Block<'_>>, ranked: bool) {
     blocks.sort_unstable_by(|a, b| a.priority.cmp(&b.priority).then(a.order.cmp(&b.order)));
 }
 
-/// The blocks, one under the other.
-fn write_blocks<'b>(out: &mut impl std::fmt::Write, blocks: impl Iterator<Item = &'b Block<'b>>) {
-    for (nth, block) in blocks.enumerate() {
-        if nth > 0 {
+/// Group the chosen blocks by file, in the order of each file's highest-ranked block.
+fn write_blocks(out: &mut impl std::fmt::Write, blocks: &[Block<'_>]) {
+    let mut started = false;
+    let mut emit = |block: &Block<'_>, first: bool| {
+        if started {
             let _ = out.write_char('\n');
         }
-        block.write(out);
+        block.write(out, if first { block.path } else { "" });
+        started = true;
+    };
+    if blocks.is_sorted_by_key(|b| b.order) || blocks.windows(2).all(|pair| pair[0].path == pair[1].path) {
+        for group in blocks.chunk_by(|a, b| a.path == b.path) {
+            for (i, block) in group.iter().enumerate() {
+                emit(block, i == 0);
+            }
+        }
+        return;
+    }
+    let mut groups = Vec::<Vec<&Block<'_>>>::new();
+    let mut positions = HashMap::new();
+    for block in blocks {
+        let index = *positions.entry(block.path).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[index].push(block);
+    }
+    for group in groups {
+        for (i, block) in group.into_iter().enumerate() {
+            emit(block, i == 0);
+        }
     }
 }
 
@@ -544,6 +580,40 @@ fn blocks_for<'a>(blocks: &mut Vec<Block<'a>>, selected: &[&'a Anchor<'a>], sour
 
 fn anchor_priority(a: &Anchor<'_>, b: &Anchor<'_>) -> Ordering {
     a.priority.cmp(&b.priority).then(a.order.cmp(&b.order))
+}
+
+fn write_overview(out: &mut impl std::fmt::Write, selected: &[Anchor<'_>], fanout: bool) {
+    // Pattern sections deduplicate by path and line, so each of their matches needs its own key.
+    if fanout {
+        let mut ranked = Vec::new();
+        rank_prefix(&mut ranked, selected);
+        for (i, a) in ranked.iter().enumerate() {
+            if i > 0 {
+                let _ = out.write_char('\n');
+            }
+            let _ = write!(out, "{}:{}:{}", a.path, a.line, a.content);
+        }
+        return;
+    }
+    let mut files: Vec<_> =
+        selected.chunk_by(|a, b| a.abs == b.abs).map(|hits| (hits.iter().min_by(|a, b| anchor_priority(a, b)).expect("nonempty file group"), hits)).collect();
+    files.sort_unstable_by(|a, b| anchor_priority(a.0, b.0));
+    for (i, (best, hits)) in files.into_iter().enumerate() {
+        if i > 0 {
+            let _ = out.write_char('\n');
+        }
+        let _ = write!(out, "{}\n{}\t{}", best.path, best.line, best.content);
+        if hits.len() > 1 {
+            let _ = out.write_str("\n[also lines: ");
+            for (j, hit) in hits.iter().filter(|a| a.line != best.line).enumerate() {
+                if j > 0 {
+                    let _ = out.write_char(',');
+                }
+                let _ = write!(out, "{}", hit.line);
+            }
+            let _ = out.write_char(']');
+        }
+    }
 }
 
 fn rank_prefix<'a>(ranked: &mut Vec<&'a Anchor<'a>>, prefix: &'a [Anchor<'a>]) {
@@ -604,7 +674,7 @@ fn write_focused<'a>(
     }
     let raw = &blocks[..raw];
     let covered = |a: &Anchor<'_>| raw.iter().any(|b| a.path == b.path && a.line >= b.start && a.line <= b.end);
-    write_blocks(out, raw.iter());
+    write_blocks(out, raw);
     let mut compact = ordered.iter().copied().filter(|a| !covered(a)).peekable();
     if compact.peek().is_none() {
         let _ = out.write_str(notice);
@@ -657,10 +727,10 @@ fn fit(
     blocks_for(&mut blocks, &ranked, sources, span, false);
     if explicit || blocks.len() <= 2 {
         let mut length = Utf16Length(utf16_len(&notice));
-        write_blocks(&mut length, blocks.iter());
+        write_blocks(&mut length, &blocks);
         if length.0 <= budget {
             let mut text = String::new();
-            write_blocks(&mut text, blocks.iter());
+            write_blocks(&mut text, &blocks);
             text.push_str(&notice);
             return Expanded { text, trimmed_to: None };
         }
@@ -678,28 +748,38 @@ fn fit(
         length = focused_length(&mut blocks, &ranked, sources, focused, budget, &notice);
     }
     // A prefix page keeps every anchor it was given: the caller shrinks the page instead of dropping anchors here.
-    if !prefix && length > budget && shown > 1 {
-        let (mut lo, mut hi, mut best) = (1usize, shown - 1, 1usize);
-        while lo <= hi {
-            let mid = lo + (hi - lo) / 2;
-            let omitted = total.saturating_sub(offset + mid);
-            notice.clear();
-            write_paging_notice(&mut notice, mid, total, known, omitted, offset, offset + mid);
-            rank_prefix(&mut ranked, &selected[..mid]);
-            if focused_length(&mut blocks, &ranked, sources, focused, budget, &notice) <= budget {
-                best = mid;
-                lo = mid + 1;
-            } else if mid == 1 {
-                break;
-            } else {
-                hi = mid - 1;
+    if !prefix && length > budget {
+        shown = fit_prefix(shown, total, known, offset, &mut notice, |n, notice| {
+            if n == selected_len {
+                return false;
             }
-        }
-        shown = best;
-        let omitted = total.saturating_sub(offset + shown);
-        notice.clear();
-        write_paging_notice(&mut notice, shown, total, known, omitted, offset, offset + shown);
+            rank_prefix(&mut ranked, &selected[..n]);
+            focused_length(&mut blocks, &ranked, sources, focused, budget, notice) <= budget
+        });
         rank_prefix(&mut ranked, &selected[..shown]);
     }
     Expanded { text: render_focused(&mut blocks, &ranked, sources, focused, budget, &notice), trimmed_to: (shown < selected_len).then_some(shown) }
+}
+
+fn fit_prefix(count: usize, total: usize, known: bool, offset: usize, notice: &mut String, mut fits: impl FnMut(usize, &str) -> bool) -> usize {
+    if count <= 1 || fits(count, notice) {
+        return count;
+    }
+    let mut update = |n| {
+        notice.clear();
+        write_paging_notice(notice, n, total, known, total.saturating_sub(offset + n), offset, offset + n);
+        fits(n, notice)
+    };
+    let (mut lo, mut hi) = (1, count);
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if update(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    notice.clear();
+    write_paging_notice(notice, lo, total, known, total.saturating_sub(offset + lo), offset, offset + lo);
+    lo
 }

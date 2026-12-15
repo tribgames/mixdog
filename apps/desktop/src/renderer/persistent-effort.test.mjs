@@ -90,7 +90,7 @@ const pointerClick = (target) =>
     target.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
   });
 
-test('where the route offers Persistent it is a separate ∞ stop after the levels; elsewhere nothing changes', async (t) => {
+test('where the route offers Persistent its label is set apart after the levels', async (t) => {
   await mountEditor(t, { model: 'gpt-offered', effort: 'low', effortOptions: [...LEVELS, PERSISTENT] });
   assert.deepEqual(
     options().map((button) => button.textContent),
@@ -98,7 +98,7 @@ test('where the route offers Persistent it is a separate ∞ stop after the leve
   );
   const row = persistentRow();
   assert.equal(row.previousElementSibling.tagName, 'HR', 'set apart by a separator');
-  assert.ok(row.querySelector('.persistent-glyph'), 'drawn with the ∞');
+  assert.equal(row.querySelector('.persistent-label').firstChild.nodeValue, 'Persistent');
   assert.equal(row.getAttribute('aria-checked'), 'false');
 });
 
@@ -124,7 +124,6 @@ test('one ordinary click selects Persistent, and the picker button names it in i
   assert.equal(option('Low').getAttribute('aria-checked'), 'false');
   const trigger = host.querySelector('.model-trigger .persistent-label');
   assert.ok(trigger, 'the picker button shows the Persistent state');
-  assert.ok(trigger.querySelector('.persistent-glyph'));
   assert.equal(trigger.textContent, 'Persistent');
   // Like any selected level, clicking it again changes nothing.
   await pointerClick(persistentRow());
@@ -605,10 +604,6 @@ test('under every shipped skin, on the desktop and the phone, every Persistent m
     'running mark': activity.host.querySelector('.live-activity-persistent'),
   };
   for (const [name, mark] of Object.entries(marks)) assert.ok(mark, name);
-  assert.ok(
-    marks['picker button'].querySelector('.persistent-glyph') &&
-      marks['effort option'].querySelector('.persistent-glyph')
-  );
   const root = document.documentElement;
   t.after(() => {
     root.removeAttribute('data-mixdog-skin');

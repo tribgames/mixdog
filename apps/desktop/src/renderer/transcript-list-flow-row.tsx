@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { MarkdownParseOffscreenContext, type MarkdownParseOffscreenMode } from './markdown-parse-offscreen';
+import { HeightSeat } from './transcript-height-motion';
 import { transcriptRowVariant } from './transcript-list-estimates';
 import { paintsNothing, type TranscriptRowNodes } from './transcript-list-row-nodes';
 import { BandDividerContext, isCompactionDivider, isThreadDivider } from './transcript-primitives';
@@ -90,7 +91,8 @@ export function renderFlowRow(
   offscreen: boolean,
   parseMode: MarkdownParseOffscreenMode,
   pinnedOutside: boolean,
-  waiting: ReadonlySet<string>
+  waiting: ReadonlySet<string>,
+  initialHeight?: number
 ) {
   const row = rows[index];
   if (!row) return null;
@@ -98,39 +100,49 @@ export function renderFlowRow(
   const { blank, bandSeat, bandLead, stepBefore, turnEnd, afterChanges, dividerAbove, dividerStep, dividerGap } =
     rowSteps(row, index, rows, node, rowNodes);
   const variant = transcriptRowVariant(rows, index, waiting);
+  const content = (
+    <div
+      className="transcript-virtual-row-content"
+      data-slot="session-turn-message-container"
+      data-index={index}
+      data-tag={row._tag}
+      data-turn-end={turnEnd ? 'true' : undefined}
+      data-band-seat={bandSeat ? 'true' : undefined}
+      data-band-lead={bandLead ? 'true' : undefined}
+      data-step-before={stepBefore ? 'true' : undefined}
+      data-after-changes={afterChanges ? 'true' : undefined}
+      data-divider-step={dividerStep ? 'true' : undefined}
+      data-divider-gap={dividerGap ? 'true' : undefined}
+      data-blank={blank ? 'true' : undefined}
+      data-variant={variant || undefined}
+    >
+      <MarkdownParseOffscreenContext.Provider value={parseMode}>
+        {row._tag === 'Thinking' ? (
+          <BandDividerContext.Provider value={dividerAbove}>{node}</BandDividerContext.Provider>
+        ) : (
+          node
+        )}
+      </MarkdownParseOffscreenContext.Provider>
+    </div>
+  );
+  const moves = row._tag !== 'UserMessage';
+  const room = row._tag === 'AssistantPart' ? row.item.room?.kind : '';
+  const shape =
+    row._tag === 'TurnGap'
+      ? dividerGap
+      : `${blank}:${dividerStep}:${bandLead}:${afterChanges}:${stepBefore}:${variant}:${room ?? ''}`;
   return (
     <div
       className="transcript-virtual-row"
       key={row.key}
+      data-height-seat={moves ? '' : undefined}
       data-index={index}
       data-timeline-key={String(row.key)}
       data-offscreen={offscreen ? 'true' : undefined}
       data-pinned-outside={pinnedOutside ? 'true' : undefined}
       ref={bindRowElement(row.key)}
     >
-      <div
-        className="transcript-virtual-row-content"
-        data-slot="session-turn-message-container"
-        data-index={index}
-        data-tag={row._tag}
-        data-turn-end={turnEnd ? 'true' : undefined}
-        data-band-seat={bandSeat ? 'true' : undefined}
-        data-band-lead={bandLead ? 'true' : undefined}
-        data-step-before={stepBefore ? 'true' : undefined}
-        data-after-changes={afterChanges ? 'true' : undefined}
-        data-divider-step={dividerStep ? 'true' : undefined}
-        data-divider-gap={dividerGap ? 'true' : undefined}
-        data-blank={blank ? 'true' : undefined}
-        data-variant={variant || undefined}
-      >
-        <MarkdownParseOffscreenContext.Provider value={parseMode}>
-          {row._tag === 'Thinking' ? (
-            <BandDividerContext.Provider value={dividerAbove}>{node}</BandDividerContext.Provider>
-          ) : (
-            node
-          )}
-        </MarkdownParseOffscreenContext.Provider>
-      </div>
+      {moves ? <HeightSeat motionKey={shape} initialHeight={initialHeight} rowContent={content} /> : content}
     </div>
   );
 }

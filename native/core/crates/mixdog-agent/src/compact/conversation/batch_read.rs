@@ -59,6 +59,9 @@ fn is_valid_batch_entry_suffix(suffix: &str) -> bool {
 }
 
 fn parse_batch_entry_header(line: &str) -> Option<BatchEntryStatus> {
+    if mixdog_tools::fs::is_view_header(line) {
+        return Some(BatchEntryStatus::Ok);
+    }
     if line.is_empty() || line.starts_with(char::is_whitespace) || line.starts_with('[') || line.starts_with("//") {
         return None;
     }

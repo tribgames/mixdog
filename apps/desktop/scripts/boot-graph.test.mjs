@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, extname, relative, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -109,12 +110,11 @@ test('the main process registers IPC without importing the handler families, pos
 
 const LOCALES = ['de', 'es', 'fr', 'it', 'ja', 'ko', 'pt-BR', 'ru', 'vi', 'zh-CN', 'zh-TW'];
 
-async function loadInjectFirstScreenHints() {
+async function loadDesktopConfig() {
   const previous = globalThis.__dirname;
   globalThis.__dirname = app;
   try {
-    const config = await import('../electron.vite.config.ts');
-    return config.injectFirstScreenHints;
+    return await import('../electron.vite.config.ts');
   } finally {
     if (previous === undefined) delete globalThis.__dirname;
     else globalThis.__dirname = previous;
@@ -307,8 +307,20 @@ function evalBootDom(html, { url, userAgent, languages = ['en-US'], standalone =
   }
 }
 
+test('the renderer keeps typed text visible while another Hangul subset loads', async () => {
+  const { default: config } = await loadDesktopConfig();
+  const fonts = config.renderer.plugins.find((plugin) => plugin?.name === 'mixdog-local-font-display-fallback');
+  const path = createRequire(import.meta.url).resolve(
+    'pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css'
+  );
+  const original = readFileSync(path, 'utf8');
+  const css = fonts.transform(original, path)?.code ?? original;
+  const displays = new Set(Array.from(css.matchAll(/font-display:\s*(\w+)/g), (match) => match[1]));
+  assert.deepEqual(displays, new Set(['swap']));
+});
+
 test('first-screen hints emit overlapping desktop bootstrap, locale, style and critical font preloads without altering phone hints', async () => {
-  const injectFirstScreenHints = await loadInjectFirstScreenHints();
+  const { injectFirstScreenHints } = await loadDesktopConfig();
   const warnings = [];
   const inputHtml = `<!doctype html><html><head>
     <meta name="viewport" content="width=device-width">
@@ -356,14 +368,28 @@ test('first-screen hints emit overlapping desktop bootstrap, locale, style and c
     'react-vendor-core.js',
     'MarkdownBody-core.js',
   ]);
-  assert.ok(desktopModules.every((link) => link.href.startsWith('file:///app/out/renderer/assets/') && link.crossorigin));
-  for (const high of ['ko-locale.js', 'i18n-core.js', 'install-core.js', 'boot-session-read-core.js', 'bootstrap-core.js', 'react-vendor-core.js', 'ui-vendor-core.js']) {
+  assert.ok(
+    desktopModules.every((link) => link.href.startsWith('file:///app/out/renderer/assets/') && link.crossorigin)
+  );
+  for (const high of [
+    'ko-locale.js',
+    'i18n-core.js',
+    'install-core.js',
+    'boot-session-read-core.js',
+    'bootstrap-core.js',
+    'react-vendor-core.js',
+    'ui-vendor-core.js',
+  ]) {
     const match = desktopModules.find((link) => link.href.endsWith(`/${high}`));
     assert.equal(match?.fetchpriority, 'high', `${high} has high fetchpriority`);
   }
   assert.equal(desktopModuleFiles.includes('remote-shim-web.js'), false, 'desktop skips remote-shim');
   assert.equal(desktopModuleFiles.includes('remote-transport-peer-1111.js'), false, 'desktop skips peer host entry');
-  assert.equal(desktopModuleFiles.includes('entry-static.js'), false, 'desktop skips entry static imports already in head');
+  assert.equal(
+    desktopModuleFiles.includes('entry-static.js'),
+    false,
+    'desktop skips entry static imports already in head'
+  );
   assert.equal(desktopModuleFiles.includes('ja-locale.js'), false, 'desktop skips non-chosen locales');
 
   const desktopFonts = desktopKo.links.filter((link) => link.rel === 'preload' && link.as === 'font');

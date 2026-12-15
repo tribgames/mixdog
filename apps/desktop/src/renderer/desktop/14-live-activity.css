@@ -529,6 +529,7 @@ html[data-pet-over-transcript] .live-activity-tokens {
   color: var(--mx-persistent);
 }
 .live-activity-persistent .persistent-glyph {
+  flex: 0 0 auto;
   width: 16px;
   height: 16px;
 }

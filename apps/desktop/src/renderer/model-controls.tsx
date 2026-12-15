@@ -653,7 +653,14 @@ export const ModelSelector = memo(function ModelSelector({
   // The catalog starts empty on a cold start, so a perfectly valid route — a
   // schedule/webhook session opened right after it ran — could not be named
   // from it. The RAW catalog answers those cases.
-  const routeEffortInput = { provider, model, effort, effortAuto, draft: Boolean(onDraftModelSelection) };
+  const routeEffortInput = {
+    provider,
+    model,
+    effort,
+    effortAuto,
+    draft: Boolean(onDraftModelSelection),
+    preview: provider !== sourceProvider || model !== sourceModel,
+  };
   const { known, agentTier } = routeCatalogRow(models, provider, model);
   // Native Antigravity pins a suffixed id on the wire, so an effort choice must address the base model.
   const pickerModel = routePickerModel(model, agentTier);
@@ -825,9 +832,7 @@ export const ModelSelector = memo(function ModelSelector({
   };
   const changeEffort = async (effort: string) => {
     if (tuningDisabled) return;
-    const nextFast = fastCapable
-      ? modelFastAvailable(known, effort, selectedModelParameters) && fast
-      : undefined;
+    const nextFast = fastCapable ? modelFastAvailable(known, effort, selectedModelParameters) && fast : undefined;
     // A picked level is explicit: it turns the route's Auto effort off (the
     // runtime's setEffort does the same), or Auto would replace it next turn.
     const pickedEffortAuto = hostRouteAutoEffort() ? { effortAuto: false } : {};
@@ -890,9 +895,7 @@ export const ModelSelector = memo(function ModelSelector({
   const changeModelParameter = async (id: string, value: string) => {
     if (!known || tuningDisabled) return;
     const nextModelParameters = { ...selectedModelParameters, [id]: value };
-    const nextFast = fastControlVisible
-      ? modelFastAvailable(known, effort, nextModelParameters) && fast
-      : undefined;
+    const nextFast = fastControlVisible ? modelFastAvailable(known, effort, nextModelParameters) && fast : undefined;
     await route({
       provider,
       model,

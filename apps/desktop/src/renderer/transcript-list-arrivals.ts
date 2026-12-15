@@ -1,10 +1,11 @@
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import type { TranscriptFlowModel } from './transcript-flow-virtualizer';
+import { isThreadDivider } from './transcript-primitives';
 import type { TranscriptRowModel } from './transcript-rows';
 
 const NO_ARRIVALS: ReadonlySet<unknown> = new Set();
 
-/** The keys of `rows` that `committed` did not have, drawn after the first of its rows that `rows` keeps: rows arriving
+/** The keys eligible to ease in that `committed` did not have, drawn after the first of its rows that `rows` keeps: rows arriving
  *  live (history drawn in comes before it). None when the transcript shows another session, showed nothing, or keeps
  *  none of what it showed. */
 function liveArrivals(
@@ -23,8 +24,20 @@ function liveArrivals(
   const known = new Set(committed.rows.map((row) => row.key));
   const arrived = new Set<unknown>();
   for (let at = first + 1; at < rows.length; at += 1) {
-    const key = rows[at]?.key;
-    if (!known.has(key)) arrived.add(key);
+    const row = rows[at];
+    if (known.has(row.key)) continue;
+    if (row._tag === 'TurnGap') {
+      const next = rows[at + 1];
+      if (next?._tag !== 'AssistantPart' || !isThreadDivider(next.item)) continue;
+      // A divider replacing the working line inherits its gap as well as its height.
+      if (
+        at === rows.length - 2 &&
+        committed.rows.at(-1)?._tag === 'Thinking' &&
+        committed.rows.at(-2)?._tag === 'TurnGap'
+      )
+        continue;
+    }
+    arrived.add(row.key);
   }
   return arrived.size > 0 ? arrived : NO_ARRIVALS;
 }
@@ -52,5 +65,11 @@ export function useLiveArrivals(
     committedRowsRef.current = { rows, sessionKey, history };
     arrivalsRef.current = NO_ARRIVALS;
   });
-  return arrivalsRef;
+  const previous = committedRowsRef.current.rows.at(-1);
+  const last = rows.at(-1);
+  const replacedBand =
+    previous?._tag === 'Thinking' && last && last._tag !== 'Thinking' && arrivalsRef.current.has(last.key)
+      ? previous.key
+      : undefined;
+  return { arrivalsRef, replacedBand };
 }

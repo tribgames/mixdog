@@ -96,7 +96,7 @@ export default function RichMarkdownEditor(props: RichMarkdownEditorProps) {
     immediatelyRender: true,
     shouldRerenderOnTransaction: false,
     editorProps: {
-      attributes: { class: 'rich-markdown-content', 'aria-label': t('Rich Markdown editor'), spellcheck: 'true' },
+      attributes: { class: 'rich-markdown-content', 'aria-label': t('Rich Markdown editor'), spellcheck: 'false' },
       handleKeyDown: (_view, event) => live.current.keyDown(event),
       handleClick: (view, pos, event) => live.current.click(view, pos, event),
       handlePaste: (_view, event) => live.current.paste(event),

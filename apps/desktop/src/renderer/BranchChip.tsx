@@ -33,6 +33,7 @@ export function BranchChip({
   projectPath,
   disabled = false,
   refreshKey = '',
+  emptyTrigger,
   renderTrigger,
 }: {
   /** The pane's session; '' for a New Task draft. */
@@ -42,6 +43,7 @@ export function BranchChip({
   disabled?: boolean;
   /** Changes whenever the session may have moved (turn start/end): re-reads the menu. */
   refreshKey?: string;
+  emptyTrigger?: ReactNode;
   /** Another host's trigger (the session panel's Branch row): `button` carries
    *  the chip's wiring, and the menu is that row's popup. */
   renderTrigger?: (button: BranchChipTriggerProps, view: { label: string; open(): void }) => ReactNode;
@@ -49,7 +51,7 @@ export function BranchChip({
   const draft = !sessionId;
   const intentKey = draftId || 'default';
   const draftIntent = useWorktreeIntent(intentKey);
-  const { menu, recovery, notice, setNotice, load } = useBranchMenuData({
+  const { menu, recovery, loading, notice, setNotice, load } = useBranchMenuData({
     draft,
     projectPath,
     sessionId,
@@ -98,7 +100,7 @@ export function BranchChip({
     void load();
   };
 
-  if (!menu) return null;
+  if (!menu) return loading ? (emptyTrigger ?? null) : null;
   const workspace = menu.workspace;
   const state = branchChipState(workspace, intent);
   const rows = branchRows(menu, sessionId, query);

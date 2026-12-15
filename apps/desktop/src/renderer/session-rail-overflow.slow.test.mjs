@@ -86,6 +86,7 @@ const HARNESS = `
       }
       // What the window holds: MCP tools load nothing.
       if (capability === 'contextStatus') {
+        if (window.contextGate) await window.contextGate.promise;
         return { value: {
           messages: { semantic: { system: { tokens: 20000 }, chat: { tokens: 150000 } } },
           request: { toolSchemaBreakdown: { code: { tokens: 4000 } } },
@@ -225,7 +226,7 @@ const HARNESS = `
       </div>
     </aside>;
   }
-  // A quiet session: its usage as wide as the worded line gets ("123.4M tokens · ~000 tok/s · Cache hit 100.0%", no
+  // A quiet session: its usage as wide as the worded line gets ("123.4M tokens · 000 tok/s · Cache hit 100.0%", no
   // cost), and a window 40% full, a gauge with no tone.
   const quietSession = {
     sessionId: 'quiet-session',
@@ -681,7 +682,8 @@ const HARNESS = `
       headLeft: box(document.querySelector('[data-category="info"] .session-rail-tt')).left,
       ink: {
         info: inkLeft(info.querySelector('.session-rail-ic')),
-        goal: goalLines.mark ? inkLeft(lead.firstElementChild) : null,
+        flagCentre: goalLines.mark ? (inkLeft(lead.firstElementChild) + inkRight(lead.firstElementChild)) / 2 : null,
+        todoCentre: (todo.glyph + inkRight(todoRows[0].querySelector(':scope > svg'))) / 2,
         files: [...document.querySelectorAll('[data-category="changes"] .session-rail-row > svg.session-rail-ic')].map(inkLeft),
         git: [...document.querySelectorAll('[data-category="git"] .composer-island-git-label > svg')].map(inkLeft),
       },
@@ -1047,8 +1049,8 @@ test('the panel at 400px and at its 300px minimum with a busy session: nothing o
     assert.ok(lines.goal.mark, `${width}px: the goal's mark leads its text`);
     near(lines.goal.mark.right - lines.goal.mark.left, 16, "the goal's mark column width");
     near(lines.goal.mark.bottom - lines.goal.mark.top, 14, "the goal's glyph");
-    // Every mark's ink starts on the heads' left line (a section's name), within a pixel: Info's, the Goal's flag,
-    // a changed file's and Git's.
+    near(lines.ink.flagCentre, lines.ink.todoCentre, "the Goal's flag centred over the To-do marks");
+    // Info, changed files and Git start on the heads' left line, within a pixel.
     // Every miss is listed together, after the rows' own checks.
     const inkOff = [];
     const onLine = (left, what) => {
@@ -1056,7 +1058,6 @@ test('the panel at 400px and at its 300px minimum with a busy session: nothing o
         inkOff.push(`${width}px, ${what}: ink at ${left.toFixed(2)} ≠ ${lines.headLeft}`);
     };
     onLine(lines.ink.info, "Info's mark");
-    onLine(lines.ink.goal, "the Goal's flag");
     const { agents } = lines;
     assert.ok(lines.ink.files.length > 0 && lines.ink.git.length > 0 && agents.folds.length > 0);
     for (const left of lines.ink.files) onLine(left, 'a file mark');
@@ -1217,7 +1218,10 @@ test('on first entry the model and context stay in place as branch and usage arr
     await page.evaluate(() => window.branchGate.resolve());
     await page.waitForSelector('[data-category="info"] button.session-rail-row:has(> svg.lucide-git-branch)');
     const branch = await positions();
-    await page.evaluate((width) => window.mountQuiet(width, { input: 1200, output: 300 }, true), SESSION_RAIL_MIN_WIDTH);
+    await page.evaluate(
+      (width) => window.mountQuiet(width, { input: 1200, output: 300 }, true),
+      SESSION_RAIL_MIN_WIDTH
+    );
     await page.waitForSelector('.session-rail-usage .composer-usage-readout');
     const usage = await positions();
     assert.deepEqual({ branch, usage }, { branch: first, usage: first });
@@ -1228,6 +1232,38 @@ test('on first entry the model and context stay in place as branch and usage arr
       delete window.branchGate;
     });
   }
+});
+
+test('a cold session shows its context meter and actions together with its breakdown', async () => {
+  const { page, errors } = await openFixture();
+  const visible = () =>
+    page.evaluate(() => {
+      const section = document.querySelector('[data-category="context"]');
+      const shown = (selector) =>
+        section.querySelector(selector)?.checkVisibility({ visibilityProperty: true }) ?? false;
+      return {
+        percent: shown('.session-rail-context-percent'),
+        meter: shown('.session-rail-meter'),
+        rows: shown('.session-rail-part'),
+        actions: shown('.session-rail-ft button'),
+      };
+    });
+  await page.evaluate((width) => {
+    window.contextGate = Promise.withResolvers();
+    window.mountQuiet(width);
+  }, SESSION_RAIL_MIN_WIDTH);
+  try {
+    await page.waitForSelector('.session-rail-context[aria-busy="true"]');
+    assert.deepEqual(await visible(), { percent: true, meter: false, rows: false, actions: false });
+  } finally {
+    await page.evaluate(() => {
+      window.contextGate.resolve();
+      delete window.contextGate;
+    });
+  }
+  await page.waitForSelector('.session-rail-meter-held');
+  assert.deepEqual(await visible(), { percent: true, meter: true, rows: true, actions: true });
+  assert.deepEqual(errors, []);
 });
 
 test("Info's usage line stands worded on one line at the panel's default (least) width, in icons only where the row is too narrow for its worded form; Context's figures", async () => {
@@ -1547,7 +1583,7 @@ test('a shell whose stop was not confirmed shows that state, its tooltip and its
   assert.deepEqual(errors, []);
 });
 
-test('a responding goal at 300px keeps its Korean state and elapsed time on one line with icon actions in the head', async () => {
+test('a paused goal in a busy session at 300px keeps its Korean state and elapsed time on one line with icon actions in the head', async () => {
   const { page, errors } = await openFixture();
   try {
     await page.evaluate(async (width) => {
@@ -1555,10 +1591,10 @@ test('a responding goal at 300px keeps its Korean state and elapsed time on one 
       window.mountFixture(width, [], undefined, {
         sessionId: 'busy-session',
         busy: true,
-        goal: { id: 'responding', status: 'paused', objective: '빌드 성능 최적화', timeUsedMs: 3_335_000 },
+        goal: { id: 'paused', status: 'paused', objective: '빌드 성능 최적화', timeUsedMs: 3_335_000 },
       });
     }, SESSION_RAIL_MIN_WIDTH);
-    await page.waitForFunction(() => document.querySelector('.session-rail-goal-state')?.textContent === '답변 작성 중');
+    await page.waitForSelector('.session-rail-goal-line');
     const { rows, actions, elapsed } = await page.evaluate(() => {
       const section = document.querySelector('[data-category="goal"]');
       const line = section.querySelector('.session-rail-goal-line');
@@ -1576,9 +1612,12 @@ test('a responding goal at 300px keeps its Korean state and elapsed time on one 
       ]);
       return { rows: rows.size, actions, elapsed: line.textContent };
     });
-    assert.match(elapsed, /55분\s*35초/);
+    assert.match(elapsed, /^일시 중지됨\s*·\s*55분\s*35초 소요$/);
     assert.equal(rows, 1, 'the state and elapsed time share a single line');
-    assert.deepEqual(actions, ['재개', '목표 수정', '중단', '목표 닫기'].map((label) => [label, '', true]));
+    assert.deepEqual(
+      actions,
+      ['재개', '목표 수정', '중단', '목표 닫기'].map((label) => [label, '', true])
+    );
     assert.deepEqual(errors, []);
   } finally {
     await page.evaluate(() => window.setLanguage('en'));

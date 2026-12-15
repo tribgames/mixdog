@@ -29,7 +29,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 /// The version a helper announces in [`Ready`]; the core refuses any other.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// A stream's id, unique within one host.
 pub type StreamId = u64;
@@ -225,6 +225,7 @@ pub struct Search {
     pub binary_as_text: bool,
     pub limit: Option<usize>,
     pub first_per_file: bool,
+    pub only_matching: bool,
     /// The time left to [`SearchRequest::deadline`] at `now` of [`Search::of`], in nanoseconds.
     pub deadline_in_ns: Option<u64>,
     pub class: Class,
@@ -247,6 +248,7 @@ impl Search {
             binary_as_text: request.binary_as_text,
             limit: request.limit,
             first_per_file: request.first_per_file,
+            only_matching: request.only_matching,
             deadline_in_ns: request.deadline.map(|at| u64::try_from(at.saturating_duration_since(now).as_nanos()).unwrap_or(u64::MAX)),
             class: request.class.into(),
         }
@@ -268,6 +270,7 @@ impl Search {
             binary_as_text: self.binary_as_text,
             limit: self.limit,
             first_per_file: self.first_per_file,
+            only_matching: self.only_matching,
             deadline: self.deadline_in_ns.and_then(|ns| now.checked_add(Duration::from_nanos(ns))),
             class: self.class.into(),
         })
@@ -554,6 +557,7 @@ mod tests {
             binary_as_text: true,
             limit: Some(7),
             first_per_file: true,
+            only_matching: true,
             deadline: Some(written + Duration::from_millis(1500)),
             class: SearchClass::Bulk,
         };

@@ -818,6 +818,15 @@ fn owner_type_files(graph: &Graph, target_rels: &[String], query: &str) -> HashS
     files
 }
 
+fn import_family(lang: &str) -> &str {
+    match lang {
+        "typescript" => "javascript",
+        "cpp" => "c",
+        "kotlin" => "java",
+        _ => lang,
+    }
+}
+
 fn caller_entries(graph: &Graph, query: &str, target_rels: &[String], language: Option<&str>, scope: Scope<'_>) -> Vec<Entry> {
     // Call sites name the callee alone, so an owner-qualified name matches them by its last segment.
     let symbol = leaf_of(query);
@@ -856,6 +865,7 @@ fn caller_entries(graph: &Graph, query: &str, target_rels: &[String], language: 
         merged.dedup();
     }
 
+    let target_families: HashSet<_> = target_rels.iter().filter_map(|rel| graph.node(rel)).map(|node| import_family(node.lang)).collect();
     let mut entries: Vec<Entry> = Vec::new();
     let mut matched_names: Vec<&str> = Vec::new();
     for idx in merged.into_iter().chain(callers) {
@@ -884,7 +894,11 @@ fn caller_entries(graph: &Graph, query: &str, target_rels: &[String], language: 
             imports_target = true;
             matched_names.push(symbol);
         }
-        if !graph.has_resolved_imports(idx as usize) && !node.raw_imports.is_empty() {
+        if matched_names.is_empty()
+            && !node.raw_imports.is_empty()
+            && !graph.has_resolved_imports(idx as usize)
+            && target_families.contains(import_family(node.lang))
+        {
             matched_names.push(symbol);
         }
         if matched_names.is_empty() {
@@ -910,7 +924,7 @@ fn caller_entries(graph: &Graph, query: &str, target_rels: &[String], language: 
                     line: call.line,
                     col: call.col + 1,
                     kind: "call",
-                    owner: caller.clone(),
+                    owner: String::new(),
                     caller,
                     line_text: String::new(),
                 });
@@ -957,31 +971,33 @@ struct Level {
     label: String,
 }
 
-fn caller_names(graph: &Graph, symbol: &str, language: Option<&str>, scope: Scope<'_>) -> (Vec<(String, String, bool)>, usize) {
+struct Caller {
+    label: String,
+    target: Option<(String, String)>,
+}
+
+fn caller_names(graph: &Graph, symbol: &str, targets: &[String], language: Option<&str>, scope: Scope<'_>) -> (Vec<Caller>, usize) {
     const ANON_LEAF_MAX: usize = 6;
-    let targets = caller_target_rels(graph, symbol, language, scope);
-    let entries = caller_entries(graph, symbol, &targets, language, scope.for_callers());
-    let mut named: Vec<(String, String, bool)> = Vec::new();
-    let mut anon_leaves: Vec<(&str, u32, String)> = Vec::new();
-    for e in &entries {
-        let loc = format!("{}:{}", e.file, e.line);
-        if !e.caller.is_empty() && e.caller != symbol {
-            if !named.iter().any(|(n, _, _)| *n == e.caller) {
-                named.push((e.caller.clone(), loc, false));
-            }
-        } else if e.caller.is_empty() && !anon_leaves.iter().any(|(_, _, l)| *l == loc) {
-            anon_leaves.push((e.file.as_str(), e.line, loc));
+    let mut entries = caller_entries(graph, symbol, targets, language, scope.for_callers());
+    entries.dedup_by(|a, b| a.file == b.file && a.caller == b.caller && (!a.caller.is_empty() || a.line == b.line));
+    let mut named = Vec::new();
+    let mut anon_leaves = Vec::new();
+    for e in entries {
+        if e.caller.is_empty() {
+            anon_leaves.push(e);
+        } else if e.caller != symbol || !targets.contains(&e.file) {
+            named.push(Caller { label: format!("{}\t{}:{}", e.caller, e.file, e.line), target: Some((e.file, e.caller)) });
         }
     }
     // Anonymous call sites past the bound are counted, never silently dropped.
     let omitted = if anon_leaves.len() <= ANON_LEAF_MAX { 0 } else { anon_leaves.len() };
     if omitted == 0 && !anon_leaves.is_empty() {
         let mut sources: HashMap<&str, std::sync::Arc<Source>> = HashMap::new();
-        for (file, line, loc) in anon_leaves {
-            let line_text = source_line(graph, &mut sources, file, line);
+        for e in &anon_leaves {
+            let line_text = source_line(graph, &mut sources, &e.file, e.line);
             let snippet: String = line_text.split_whitespace().collect::<Vec<_>>().join(" ");
             let snippet = if snippet.is_empty() { "call".to_string() } else { snippet };
-            named.push((format!("«{}»", head_chars(&snippet, 48)), loc, true));
+            named.push(Caller { label: format!("«{}»\t{}:{}", head_chars(&snippet, 48), e.file, e.line), target: None });
         }
     }
     (named, omitted)
@@ -999,24 +1015,22 @@ pub(super) fn format_transitive_callers(graph: &Graph, root: &str, opts: Transit
     struct Walk<'g, 'o> {
         graph: &'g Graph,
         opts: &'o TransitiveOptions<'o>,
-        expanded: HashSet<String>,
+        expanded: HashSet<(String, String)>,
         collected: Vec<Level>,
     }
     impl Walk<'_, '_> {
-        fn walk(&mut self, symbol: &str, level: usize) {
-            if level >= self.opts.depth {
-                return;
-            }
-            if self.expanded.contains(symbol) {
-                self.collected.push(Level { indent: level + 1, label: format!("{symbol} … (callers expanded above)") });
-                return;
-            }
-            self.expanded.insert(symbol.to_string());
-            let (names, omitted) = caller_names(self.graph, symbol, self.opts.language, self.opts.scope);
-            for (name, loc, leaf) in names {
-                self.collected.push(Level { indent: level + 1, label: format!("{name}\t{loc}") });
-                if !leaf {
-                    self.walk(&name, level + 1);
+        fn walk(&mut self, symbol: &str, targets: &[String], level: usize) {
+            let (names, omitted) = caller_names(self.graph, symbol, targets, self.opts.language, self.opts.scope);
+            for Caller { label, target } in names {
+                self.collected.push(Level { indent: level + 1, label });
+                if level + 1 < self.opts.depth
+                    && let Some((file, name)) = target
+                {
+                    if self.expanded.insert((file.clone(), name.clone())) {
+                        self.walk(&name, std::slice::from_ref(&file), level + 1);
+                    } else {
+                        self.collected.push(Level { indent: level + 2, label: format!("{name} … (callers expanded above)") });
+                    }
                 }
             }
             if omitted > 0 {
@@ -1027,8 +1041,10 @@ pub(super) fn format_transitive_callers(graph: &Graph, root: &str, opts: Transit
             }
         }
     }
-    let mut walk = Walk { graph, opts: &opts, expanded: HashSet::new(), collected: Vec::new() };
-    walk.walk(root, 0);
+    let targets = caller_target_rels(graph, root, opts.language, opts.scope);
+    let expanded = targets.iter().map(|file| (file.clone(), root.to_owned())).collect();
+    let mut walk = Walk { graph, opts: &opts, expanded, collected: Vec::new() };
+    walk.walk(root, &targets, 0);
     let collected = walk.collected;
     if collected.is_empty() {
         return "(no callers)".to_string();

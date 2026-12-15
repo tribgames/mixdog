@@ -42,32 +42,16 @@
 .model-route-label-ultra {
   color: var(--mx-route-ultra-ink, color-mix(in srgb, var(--mx-danger) 50%, var(--mx-warning)));
 }
-/* Persistent reasoning (persistent-effort.tsx): the ∞ and its name in the tone kept for it alone (over a
-   skin, on its own chip: 33-skin.css). */
 .persistent-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
+  display: inline-block;
   vertical-align: bottom;
   color: var(--mx-persistent);
 }
-.persistent-glyph {
-  flex: 0 0 auto;
-  width: 14px;
-  height: 14px;
-}
-.persistent-label > .persistent-glyph {
-  color: var(--mx-persistent);
-}
-/* The effort pane's row: its name takes the tone once chosen, the check keeps to the row's end. */
 .route-sheet-option > .persistent-label {
   flex: 0 1 auto;
 }
 .persistent-option > .route-selection-check {
   margin-left: auto;
-}
-.persistent-option[aria-checked="false"] .persistent-label {
-  color: inherit;
 }
 /* The effort row naming Persistent keeps the whole name at the sheet's narrowest (224px): the tighter gap leaves
    its title whole there too, and the title gives way first when a longer translation needs it. */

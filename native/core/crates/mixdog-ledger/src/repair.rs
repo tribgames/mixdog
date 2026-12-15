@@ -309,7 +309,8 @@ pub fn plan_repair(
             Some(rates) => Some(serde_json::from_str(rates)?),
             None => None,
         };
-        if moved || rekinded || text_at(&signature, 4) == "unpriced" {
+        let no_usage = text_at(&signature, 4) == crate::measure::NO_USAGE_COST_SOURCE;
+        if !no_usage && (moved || rekinded || text_at(&signature, 4) == "unpriced") {
             cost = reprice_signature(&row, &mut signature, &provider, &kind, &model, old_rates.as_ref(), price)?;
             if row.cost_usd.is_none() && cost.is_some() {
                 report.repriced += 1;
@@ -320,7 +321,7 @@ pub fn plan_repair(
         if moved {
             report.reattributed += 1;
         }
-        if cost.is_none() {
+        if cost.is_none() && !no_usage {
             report.still_unpriced += 1;
         }
         let encoded = mixdog_js::json_stringify(&Value::Array(signature));

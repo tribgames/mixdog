@@ -1,3 +1,4 @@
+import { useCallback } from 'react';
 import type React from 'react';
 import { useRootFlag } from '../expanded-surface-flag';
 import { DESKTOP_WORKSPACE_MIN_WIDTH } from '../../shared/window-layout';
@@ -5,6 +6,8 @@ import { DesktopTitlebar } from '../navigation';
 import { DesktopBootGate } from '../PaneSurfaceGate';
 import { RemoteConnectionBanner } from '../RemoteConnectionBanner';
 import { SessionBrowserParkingHost } from '../session-browser-surfaces';
+import { SessionContextWarmupContext } from '../session-open-intent';
+import { warmSessionContextStatus } from '../session-rail-info';
 import { SessionTerminalParkingHost } from '../session-terminal-surfaces';
 import { SideFileEditorPortals } from '../side-file-editor-portals';
 import { PanelBackdrop, SidebarBackdrop } from './app-backdrops';
@@ -45,7 +48,23 @@ export function AppShellLayout({
   surfaces,
   views,
 }: AppShellLayoutProps) {
-  const { shellPanels, sideDocks, paneWorkspace, sessionPaneSurfaces, projectCatalog, applySnapshot } = shell;
+  const {
+    shellPanels,
+    sideDocks,
+    paneWorkspace,
+    sessionPaneSurfaces,
+    projectCatalog,
+    applySnapshot,
+    focusedLeafIdRef,
+  } = shell;
+  const warmSessionContext = useCallback(
+    (sessionId: string, leafId?: string) =>
+      warmSessionContextStatus(sessionId, {
+        leafId: leafId || focusedLeafIdRef.current,
+        dockOpen: sideDocks.sessionDockOpen,
+      }),
+    [focusedLeafIdRef, sideDocks.sessionDockOpen]
+  );
   const { sidebarOpen, applySidebarOpen, mainPanelRef, bottomPanel, openSidebar, openConversationCommandSurface } =
     shellPanels;
   const { workbenchSideLayout, activeSideViews, sidebarDiff, closeSidebarDiff } = sideDocks;
@@ -85,85 +104,87 @@ export function AppShellLayout({
   const { renderWorkbenchSideView, leftViewInputs, renderPaneSideDock, renderPaneProblems, dockSessionIds } = views;
 
   return (
-    <DesktopBootGate ready={desktopBootReady}>
-      <div
-        className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}
-        style={
-          {
-            '--desktop-workspace-min-width': `${DESKTOP_WORKSPACE_MIN_WIDTH}px`,
-          } as React.CSSProperties
-        }
-      >
-        <RemoteConnectionBanner />
-        <DesktopTitlebar />
-        <div className="desktop-body">
-          <AppSidebarDrawer
-            {...shellPanels}
-            onboardingActive={onboardingOpen || !onboardingReady}
-            closeSidebarForNavigation={closeSidebarForNavigation}
-            openSettings={openSettings}
-            updaterState={updaterState}
-            openDesktopUpdate={openDesktopUpdate}
-            workbenchSideLayout={workbenchSideLayout}
-            sideViewDescriptors={sideViewDescriptors}
-            activeSideViews={activeSideViews}
-            selectWorkbenchSideView={selectWorkbenchSideView}
-            moveWorkbenchSideGroup={moveWorkbenchSideGroup}
-            moveWorkbenchSideView={moveWorkbenchSideView}
-            renderWorkbenchSideView={renderWorkbenchSideView}
-            leftViewInputs={leftViewInputs}
-            sidebarDiff={sidebarDiff}
-            closeSidebarDiff={closeSidebarDiff}
-            openFileTab={openFileTab}
-          />
-          <SidebarBackdrop open={sidebarOpen} onClose={() => applySidebarOpen(false)} />
-          <main className="main-panel" ref={mainPanelRef}>
-            <AppWorkspaceMain
-              {...taskLifecycle}
-              {...sessionTitle}
-              navigationSelection={navigationSelection}
-              activeProjectLabel={activeProjectLabel}
-              invokeResult={invokeResult}
-              errors={errors}
-              submit={submit}
-              applySnapshot={applySnapshot}
-              composerFocusRequest={composerFocusRequest}
-              openSidebar={openSidebar}
+    <SessionContextWarmupContext.Provider value={warmSessionContext}>
+      <DesktopBootGate ready={desktopBootReady}>
+        <div
+          className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}
+          style={
+            {
+              '--desktop-workspace-min-width': `${DESKTOP_WORKSPACE_MIN_WIDTH}px`,
+            } as React.CSSProperties
+          }
+        >
+          <RemoteConnectionBanner />
+          <DesktopTitlebar />
+          <div className="desktop-body">
+            <AppSidebarDrawer
+              {...shellPanels}
+              onboardingActive={onboardingOpen || !onboardingReady}
+              closeSidebarForNavigation={closeSidebarForNavigation}
               openSettings={openSettings}
-              projects={projectCatalog.projects}
-              newTaskModelSelection={newTaskModelSelection}
-              newTaskWorkflow={newTaskWorkflow}
-              newTaskOrchestrationMode={newTaskOrchestrationMode}
-              stageNewTaskModelSelection={stageNewTaskModelSelection}
-              rememberSessionRouteForNextTask={rememberSessionRouteForNextTask}
-              stageNewTaskWorkflow={stageNewTaskWorkflow}
-              stageNewTaskOrchestrationMode={stageNewTaskOrchestrationMode}
-              activeProjectPath={activeProjectPath}
+              updaterState={updaterState}
+              openDesktopUpdate={openDesktopUpdate}
+              workbenchSideLayout={workbenchSideLayout}
+              sideViewDescriptors={sideViewDescriptors}
+              activeSideViews={activeSideViews}
+              selectWorkbenchSideView={selectWorkbenchSideView}
+              moveWorkbenchSideGroup={moveWorkbenchSideGroup}
+              moveWorkbenchSideView={moveWorkbenchSideView}
+              renderWorkbenchSideView={renderWorkbenchSideView}
+              leftViewInputs={leftViewInputs}
+              sidebarDiff={sidebarDiff}
+              closeSidebarDiff={closeSidebarDiff}
               openFileTab={openFileTab}
-              openConversationCommandSurface={openConversationCommandSurface}
-              paneWorkspace={paneWorkspace}
-              dockSessionIds={dockSessionIds}
-              paneStripFor={paneStripFor}
-              paneConversationSurface={paneConversationSurface}
-              paneFileEditors={paneFileEditors}
-              paneUtilityTabs={paneUtilityTabs}
-              renderPaneSideDock={renderPaneSideDock}
-              renderPaneProblems={renderPaneProblems}
-              activatePaneSurface={activatePaneSurface}
-              openDroppedPaths={openDroppedPaths}
             />
-          </main>
-          <SessionBrowserParkingHost controller={sessionPaneSurfaces.browserSurfaces} />
-          <SessionTerminalParkingHost controller={sessionPaneSurfaces.terminalSurfaces} />
-          <PanelBackdrop open={bottomPanel.open} onClose={() => bottomPanel.setOpen(false)} />
+            <SidebarBackdrop open={sidebarOpen} onClose={() => applySidebarOpen(false)} />
+            <main className="main-panel" ref={mainPanelRef}>
+              <AppWorkspaceMain
+                {...taskLifecycle}
+                {...sessionTitle}
+                navigationSelection={navigationSelection}
+                activeProjectLabel={activeProjectLabel}
+                invokeResult={invokeResult}
+                errors={errors}
+                submit={submit}
+                applySnapshot={applySnapshot}
+                composerFocusRequest={composerFocusRequest}
+                openSidebar={openSidebar}
+                openSettings={openSettings}
+                projects={projectCatalog.projects}
+                newTaskModelSelection={newTaskModelSelection}
+                newTaskWorkflow={newTaskWorkflow}
+                newTaskOrchestrationMode={newTaskOrchestrationMode}
+                stageNewTaskModelSelection={stageNewTaskModelSelection}
+                rememberSessionRouteForNextTask={rememberSessionRouteForNextTask}
+                stageNewTaskWorkflow={stageNewTaskWorkflow}
+                stageNewTaskOrchestrationMode={stageNewTaskOrchestrationMode}
+                activeProjectPath={activeProjectPath}
+                openFileTab={openFileTab}
+                openConversationCommandSurface={openConversationCommandSurface}
+                paneWorkspace={paneWorkspace}
+                dockSessionIds={dockSessionIds}
+                paneStripFor={paneStripFor}
+                paneConversationSurface={paneConversationSurface}
+                paneFileEditors={paneFileEditors}
+                paneUtilityTabs={paneUtilityTabs}
+                renderPaneSideDock={renderPaneSideDock}
+                renderPaneProblems={renderPaneProblems}
+                activatePaneSurface={activatePaneSurface}
+                openDroppedPaths={openDroppedPaths}
+              />
+            </main>
+            <SessionBrowserParkingHost controller={sessionPaneSurfaces.browserSurfaces} />
+            <SessionTerminalParkingHost controller={sessionPaneSurfaces.terminalSurfaces} />
+            <PanelBackdrop open={bottomPanel.open} onClose={() => bottomPanel.setOpen(false)} />
+          </div>
+          {paneUtilitySurfacePortals}
+          <SideFileEditorPortals kept={views.sideFileEditorKept} />
+          {renderAppShellOverlays({ shell, nav, lifecycle, commands, tabWorkflow, hubs })}
+          {projectEditorHost}
+          {projectAddHost}
         </div>
-        {paneUtilitySurfacePortals}
-        <SideFileEditorPortals kept={views.sideFileEditorKept} />
-        {renderAppShellOverlays({ shell, nav, lifecycle, commands, tabWorkflow, hubs })}
-        {projectEditorHost}
-        {projectAddHost}
-      </div>
-    </DesktopBootGate>
+      </DesktopBootGate>
+    </SessionContextWarmupContext.Provider>
   );
 }
 

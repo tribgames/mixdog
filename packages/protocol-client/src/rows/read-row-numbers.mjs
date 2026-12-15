@@ -19,6 +19,10 @@ export function isViewHeader(line) {
   return VIEW_HEADER_RE.test(line);
 }
 
+export function replacesBatchHeader(lines, index) {
+  return lines[0].startsWith('read ') && !lines[index - 1]?.includes(' [ok]');
+}
+
 /** Model-facing rows: bare content under one `[lines a-b]` marker per run. */
 export function readRowsForModel(text) {
   if (typeof text !== 'string' || !text.includes(READ_LINE_NO_SEP)) return text;
@@ -60,7 +64,11 @@ export function readRowsForDisplay(text) {
     const start = m ? Number(m[1]) : 0;
     const count = m ? Number(m[2]) - start + 1 : 0;
     if (!m || count < 1 || i + count >= lines.length) {
-      if (!isViewHeader(lines[i])) out.push(lines[i].replace(TAB_ROW_RE, `$1${READ_LINE_NO_SEP}`));
+      const line = lines[i];
+      if (isViewHeader(line)) {
+        if (replacesBatchHeader(lines, i))
+          out.push(`${line.slice(1, line.lastIndexOf('#')).replace(/^\.\//, '')} [ok]`);
+      } else out.push(line.replace(TAB_ROW_RE, `$1${READ_LINE_NO_SEP}`));
       continue;
     }
     for (let k = 0; k < count; k++) out.push(`${start + k}${READ_LINE_NO_SEP}${lines[i + 1 + k]}`);

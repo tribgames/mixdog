@@ -331,7 +331,10 @@ test('a saved Antigravity tier selects its base row and changing effort unpins t
     await act(async () => sheetRow('Reasoning effort').click());
     assert.equal(option('High').getAttribute('aria-checked'), 'true');
     await act(async () => option('Low').click());
-    assert.deepEqual({ current, writes }, { current: 'Gemini 4 Neon', writes: [[id, 'gemini-4-neon', 'low', 524_288]] });
+    assert.deepEqual(
+      { current, writes },
+      { current: 'Gemini 4 Neon', writes: [[id, 'gemini-4-neon', 'low', 524_288]] }
+    );
   });
 });
 
@@ -438,7 +441,7 @@ test('after a quota hop the composer keeps the edited conversation’s speed, ef
 // its own call answers, and the late answer must not put the pick back: once it answered, only the stream's value shows.
 for (const setting of ['speed', 'model', 'effort', 'context']) {
   test(`a late ${setting} answer cannot mask what another device set after it on the stream`, async () => {
-    const second = { ...model, model: 'gpt-stream-second', display: 'Stream second' };
+    const second = { ...model, model: 'gpt-stream-second', display: 'Stream second', resolvedEffort: 'high' };
     const windowed = { ...model, contextWindow: 400_000 };
     availableModels = setting === 'context' ? [windowed] : [model, second];
     const route = {
@@ -512,6 +515,13 @@ for (const setting of ['speed', 'model', 'effort', 'context']) {
         await act(step.open);
         await act(step.pick);
         assert.ok(step.shows('pick', host), 'the pick shows at once');
+        if (setting === 'model') {
+          assert.match(
+            host.querySelector('.model-trigger').textContent,
+            /High/,
+            'preview includes the new model’s default'
+          );
+        }
         // The pick's own mutation, then the other device's change, both framed before this window's call answers.
         await stream(step.own);
         await stream(step.other);
@@ -1605,9 +1615,7 @@ test('ModelRouteEditor prefers exact listed rows and leaves undeclared tiers and
   });
 
   const renderTrigger = async (value, models) => {
-    await act(async () =>
-      root.render(React.createElement(ModelRouteEditor, { models, value, onChange() {} }))
-    );
+    await act(async () => root.render(React.createElement(ModelRouteEditor, { models, value, onChange() {} })));
     return host.querySelector('.model-trigger').textContent;
   };
 
@@ -2171,10 +2179,7 @@ test('modelChoiceSelection preserves all three autoEffort states even while judg
       false,
       'same model with absent effortAuto keeps it absent'
     );
-    assert.equal(
-      modelChoiceSelection(baseOption('current-model'), { ...current, effortAuto: true }).effortAuto,
-      true
-    );
+    assert.equal(modelChoiceSelection(baseOption('current-model'), { ...current, effortAuto: true }).effortAuto, true);
     assert.equal(
       modelChoiceSelection(baseOption('current-model'), { ...current, effortAuto: false }).effortAuto,
       false

@@ -746,20 +746,10 @@ async function readArtifactManifest(dir) {
   return { ...JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')), dir: resolve(dir) };
 }
 
-/** What a deploy is, from its plan: `noop`, `full` (the complete directory), `core` (the core restarts: its programs,
- *  the package root it reads at start or its relay setting change, the core running is not the one installed, or the
- *  running app cannot hand its core over), or `renderer-only` (only the app shell changes: the running core stays,
- *  with everything it runs, and the new app attaches to it). The two speak one protocol by construction: the core's
- *  bytes, its version among them, are the installed ones, and a shell of another version is a `full` plan. */
-export function deployKind(plan, { relayEnvChanged = false, runningCore = '', appReleasesCore = true } = {}) {
+/** The new app must start its own core for Windows to group them. Only plan.core replaces the binary. */
+export function deployKind(plan, { relayEnvChanged = false } = {}) {
   if (plan.full) return 'full';
-  const shell = (plan.targets ?? []).length > 0;
-  const restartsCore = Boolean(plan.core) || Boolean(plan.runtime) || relayEnvChanged;
-  if (!shell && !restartsCore) return 'noop';
-  if (restartsCore) return 'core';
-  if (runningCore && runningCore !== plan.installed?.coreExe) return 'core';
-  if (!appReleasesCore) return 'core';
-  return 'renderer-only';
+  return plan.targets?.length || plan.core || plan.runtime || relayEnvChanged ? 'core' : 'noop';
 }
 
 async function createPlan({
@@ -1206,13 +1196,8 @@ async function main() {
     return;
   }
   if (action === 'kind') {
-    process.stdout.write(
-      `${deployKind(plan, {
-        relayEnvChanged: String(args['relay-changed']).toLowerCase() === 'true',
-        runningCore: args['running-core'] || '',
-        appReleasesCore: String(args['app-releases-core']).toLowerCase() !== 'false',
-      })}\n`
-    );
+    const relayEnvChanged = String(args['relay-changed']).toLowerCase() === 'true';
+    process.stdout.write(`${deployKind(plan, { relayEnvChanged })}\n`);
     return;
   }
   if (action === 'stage-shell') {

@@ -3,7 +3,7 @@ import { t, uiFormatLocale } from './i18n';
 import { formatCompactElapsed, formatElapsedOrZero } from './text-format';
 import { timeFormatOptions } from './time-format-preference';
 
-type GoalDisplayStatus = NonNullable<GoalSnapshot['status']> | 'responding';
+type GoalDisplayStatus = NonNullable<GoalSnapshot['status']>;
 
 type GoalExecutionSnapshot = Pick<Snapshot, 'busy' | 'commandBusy' | 'toolApproval' | 'shellJobs'>;
 
@@ -11,19 +11,13 @@ export function goalHasBackgroundWork(snapshot: GoalExecutionSnapshot, agentWork
   return agentWorking || Number(snapshot.shellJobs?.count) > 0 || Boolean(snapshot.shellJobs?.jobs?.length);
 }
 
-// Execution and durable intent are different facts. A reply can be in flight
-// while the Goal still awaits a decision; never turn that into durable approval.
 export function goalDisplayStatus(
   goal: GoalSnapshot,
   snapshot: GoalExecutionSnapshot,
   agentWorking = false
 ): GoalDisplayStatus {
   const status = goal.status || 'active';
-  if (status !== 'active' && status !== 'paused') return status;
-  const backgroundWorking = goalHasBackgroundWork(snapshot, agentWorking);
-  const executing = Boolean((snapshot.busy || snapshot.commandBusy) && !snapshot.toolApproval) || backgroundWorking;
-  if (status === 'paused' && executing) return 'responding';
-  if (snapshot.toolApproval && !backgroundWorking) return 'paused';
+  if (status === 'active' && snapshot.toolApproval && !goalHasBackgroundWork(snapshot, agentWorking)) return 'paused';
   return status;
 }
 
@@ -115,16 +109,12 @@ export function goalStateKind(goal: GoalSnapshot, displayStatus: GoalDisplayStat
   if (displayStatus === 'paused') {
     return goal.status === 'paused' && goal.pauseReason === 'waiting' ? 'waiting' : 'paused';
   }
-  if (displayStatus === 'active' || displayStatus === 'responding') return 'active';
+  if (displayStatus === 'active') return 'active';
   return 'blocked';
 }
 
-export function goalStateLabel(goal: GoalSnapshot, kind: GoalStateKind, displayStatus?: GoalDisplayStatus): string {
-  if (displayStatus === 'responding') return t('Responding');
-  if (kind === 'active') return t('Goal state: In progress');
-  if (kind === 'paused') return t('Paused');
-  if (kind === 'waiting') return t('Waiting for your answer');
-  return goalStatusLabel(goal);
+export function goalStateLabel(goal: GoalSnapshot, kind: GoalStateKind): string {
+  return kind === 'paused' ? t('Paused') : goalStatusLabel(goal);
 }
 
 export type TodoProgress = {
@@ -154,8 +144,7 @@ export function todoProgress(todo: TodoSnapshot | null | undefined): TodoProgres
   };
 }
 
-/** The ring state of a list shown without a Goal: finished only when something
- *  was accomplished and nothing is left. */
+/** A list is finished only when something was accomplished and nothing is left. */
 export function todoStateKind(progress: TodoProgress): GoalStateKind {
   if (progress.total > 0 && progress.completed >= progress.total) return 'complete';
   return 'active';

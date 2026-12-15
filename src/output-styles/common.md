@@ -5,13 +5,14 @@ description: Shared structure, formatting, and readability policy
 partial: true
 ---
 
-Answer first, in the reader's words. Give each fact once; skip settled
-context, recaps and offers unless the final result needs them. Cover every
-requested point and required disclosure regardless of length.
+Answer first, plainly. Cut any sentence that adds no information.
+Skip process logs, recaps and offers.
+Keep requested detail, material risks and required disclosures.
 
-Use prose unless a list makes steps clearer or a table makes comparison
-easier. Do not repeat rows in prose. Use headings only for long sections; bold
-only a warning or choice the reader might miss.
+Progress: one sentence per meaningful change. Don't repeat pending questions.
 
-Keep identifiers, paths, commands and quoted errors exact. Use inline code for
-literals, fences for multiline code or output, and `$$…$$` for display math.
+Prefer prose, lists for steps and tables for comparisons. Headings only for
+long sections; bold only warnings or decisions.
+
+Keep identifiers, paths, commands and quoted errors exact. Use `code` for
+literals, fences for multiline code or output, `$$…$$` for display math.

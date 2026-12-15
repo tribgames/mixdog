@@ -22,7 +22,7 @@ installTestDom(null, {
   expose: ['Node'],
 });
 
-test('a paused Goal shows reply activity without inventing approval or elapsed work', async () => {
+test('a paused Goal keeps its state and elapsed time during a reply until resumed', async () => {
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
@@ -46,7 +46,7 @@ test('a paused Goal shows reply activity without inventing approval or elapsed w
     await render(false);
     assert.equal(activity(), t('Paused'));
     await render(true);
-    assert.equal(activity(), t('Responding'));
+    assert.equal(activity(), t('Paused'));
     assert.equal(host.querySelector('.session-goal-progress'), null, 'no list, no count');
     assert.match(host.textContent, /12s elapsed/);
     assert.equal(goalElapsedLabel(goal, 200_000), '0:12');
@@ -56,7 +56,7 @@ test('a paused Goal shows reply activity without inventing approval or elapsed w
     assert.equal(activity(), t('Paused'), 'a question-only turn returns to its original wait');
     assert.equal(goal.status, 'paused');
     await render(true, null, { ...goal, status: 'active' });
-    assert.equal(activity(), t('Goal state: In progress'), 'a durable resume replaces the reply-only state');
+    assert.equal(activity(), t('Goal state: In progress'), 'a durable resume changes the state');
     await render(false, null, goal);
     assert.equal(activity(), t('Paused'), 'settled cancellation restores the pause affordance');
   } finally {
@@ -65,7 +65,7 @@ test('a paused Goal shows reply activity without inventing approval or elapsed w
   }
 });
 
-test('background shell execution stays visible without resuming a paused Goal', async () => {
+test('a background shell does not change a paused Goal or stall an active one on another approval', async () => {
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
@@ -86,10 +86,10 @@ test('background shell execution stays visible without resuming a paused Goal', 
   const activity = () => host.querySelector('[role="img"]').getAttribute('aria-label');
   try {
     await render({ count: 1 });
-    assert.equal(activity(), t('Responding'));
+    assert.equal(activity(), t('Paused'));
     assert.match(host.textContent, /12s elapsed/);
     await render({ jobs: [{ taskId: 'running-shell' }] }, { id: 'other-approval' });
-    assert.equal(activity(), t('Responding'));
+    assert.equal(activity(), t('Paused'));
     await render({ count: 1 }, { id: 'other-approval' }, { ...goal, status: 'active' });
     assert.equal(activity(), t('Goal state: In progress'));
     await render({ count: 0, jobs: [] });
@@ -364,8 +364,8 @@ test('closing the drawer drops an armed Stop confirmation', async () => {
   }
 });
 
-test('active child work remains visible while a separate approval is waiting', () => {
-  assert.equal(goalDisplayStatus({ status: 'paused' }, { busy: false }, true), 'responding');
+test('active child work keeps only an active Goal running while a separate approval is waiting', () => {
+  assert.equal(goalDisplayStatus({ status: 'paused' }, { busy: false }, true), 'paused');
   assert.equal(goalDisplayStatus({ status: 'active' }, { busy: true, toolApproval: { id: 'approval' } }), 'paused');
   assert.equal(
     goalDisplayStatus({ status: 'active' }, { busy: true, toolApproval: { id: 'approval' } }, true),
@@ -373,11 +373,11 @@ test('active child work remains visible while a separate approval is waiting', (
   );
   assert.equal(
     goalDisplayStatus({ status: 'paused' }, { busy: true, toolApproval: { id: 'approval' } }, true),
-    'responding'
+    'paused'
   );
 });
 
-test('Goal icon follows approval release and command execution through the live session lane', async () => {
+test('the live Goal icon follows Goal changes, not approval release or command execution', async () => {
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
@@ -386,7 +386,14 @@ test('Goal icon follows approval release and command execution through the live 
   const base = { sessionId, goal, busy: true, commandBusy: false };
   const publish = (execution) =>
     act(async () => {
-      defaultSessionLaneStore.apply({ sessionId, snapshot: { ...base, ...execution } });
+      const { promise, resolve } = Promise.withResolvers();
+      const unsubscribe = defaultSessionLaneStore.subscribe(sessionId, resolve);
+      try {
+        defaultSessionLaneStore.apply({ sessionId, snapshot: { ...base, ...execution } });
+        await promise;
+      } finally {
+        unsubscribe();
+      }
     });
   const activity = () => host.querySelector('[role="img"]').getAttribute('aria-label');
   try {
@@ -396,11 +403,13 @@ test('Goal icon follows approval release and command execution through the live 
     });
     assert.equal(activity(), t('Paused'));
     await publish({ toolApproval: null });
-    assert.equal(activity(), t('Responding'), 'approval release alone refreshes the icon');
+    assert.equal(activity(), t('Paused'), 'approval release alone does not resume the Goal');
     await publish({ busy: false, commandBusy: true, toolApproval: null });
-    assert.equal(activity(), t('Responding'), 'command execution keeps the icon running');
-    await publish({ busy: false, commandBusy: false, toolApproval: null });
-    assert.equal(activity(), t('Paused'), 'settled execution restores the paused icon');
+    assert.equal(activity(), t('Paused'), 'a command is not a Goal resume');
+    await publish({ goal: { ...goal, status: 'active' } });
+    assert.equal(activity(), t('Goal state: In progress'));
+    await publish({ goal: { ...goal, status: 'complete' } });
+    assert.equal(activity(), t('Complete'));
   } finally {
     await act(async () => root.unmount());
     defaultSessionLaneStore.clear();

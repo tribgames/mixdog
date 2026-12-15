@@ -3,6 +3,7 @@
 
 use std::{cmp::Ordering, collections::HashMap, path::Path, sync::LazyLock};
 
+use mixdog_graph_host::wire::SourceSpan;
 use regex::Regex;
 
 use super::args::Args;
@@ -690,7 +691,7 @@ fn search_keyword(ctx: &Ctx<'_>, keyword: &str, limit: usize) -> String {
     lines.join("\n")
 }
 
-pub(super) fn definition(ctx: &Ctx<'_>) -> Result<String, String> {
+pub(super) fn definition(ctx: &Ctx<'_>, sources: &mut Vec<SourceSpan>) -> Result<String, String> {
     if ctx.rel.is_some() && ctx.node.is_none() {
         return Ok(file_not_found("definition", ctx.norm_file, ctx.graph));
     }
@@ -710,7 +711,7 @@ pub(super) fn definition(ctx: &Ctx<'_>) -> Result<String, String> {
             limit,
             fixed_limit: false,
             file_rel,
-            body: ctx.args.body != Some(false),
+            body: (ctx.args.body != Some(false)).then_some(sources),
             check_outside: file_rel.is_some(),
             needs_full_graph: ctx.needs_full_graph,
             scope_note: (ctx.cwd != ctx.default_cwd).then(|| ctx.cwd_text()),
@@ -734,7 +735,7 @@ fn unknown_qualified(ctx: &Ctx<'_>, symbol: &str) -> Option<String> {
             limit: 1,
             fixed_limit: true,
             file_rel: None,
-            body: false,
+            body: None,
             check_outside: false,
             needs_full_graph: None,
             scope_note: None,
@@ -742,7 +743,7 @@ fn unknown_qualified(ctx: &Ctx<'_>, symbol: &str) -> Option<String> {
     ))
 }
 
-pub(super) fn references(ctx: &Ctx<'_>) -> Result<String, String> {
+pub(super) fn references(ctx: &Ctx<'_>, sources: &mut Vec<SourceSpan>) -> Result<String, String> {
     let symbol = required_symbol("references", ctx.args)?;
     let name = leaf_of(&symbol);
     let language = ctx.language();
@@ -783,7 +784,7 @@ pub(super) fn references(ctx: &Ctx<'_>) -> Result<String, String> {
             limit: 1,
             fixed_limit: true,
             file_rel: ctx.rel.as_deref(),
-            body: ctx.args.body == Some(true),
+            body: (ctx.args.body == Some(true)).then_some(sources),
             check_outside: false,
             needs_full_graph: None,
             // Node's references mode passes no `defaultCwd`, so its declaration never notes a scope.
@@ -791,6 +792,7 @@ pub(super) fn references(ctx: &Ctx<'_>) -> Result<String, String> {
         },
     );
     let matched_by = if name == symbol { String::new() } else { format!("# usages of the name '{name}'; the owner is not binding-resolved\n") };
+    super::output::shift_sources(sources, 1);
     Ok(format!("# declaration\n{declaration}\n\n# references\n{matched_by}{list}"))
 }
 

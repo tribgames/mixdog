@@ -464,9 +464,8 @@ export function useSessionGoal(snapshot: Snapshot) {
   const backgroundWorking = goalHasBackgroundWork(snapshot, agentWorking);
   const displayStatus = goal ? goalDisplayStatus(goal, snapshot, agentWorking) : 'active';
   const waiting =
-    displayStatus === 'responding' ||
-    (displayStatus === 'active' &&
-      (backgroundWorking || Boolean((snapshot.busy || snapshot.commandBusy) && !snapshot.toolApproval)));
+    displayStatus === 'active' &&
+    (backgroundWorking || Boolean((snapshot.busy || snapshot.commandBusy) && !snapshot.toolApproval));
   // biome-ignore lint/correctness/useExhaustiveDependencies: sessionId and goal id are the reset triggers
   useEffect(() => {
     setError('');
@@ -492,9 +491,7 @@ export function useSessionGoal(snapshot: Snapshot) {
   };
   const progress = todoProgress(todo);
   const kind = goal ? goalStateKind(goal, displayStatus) : todoStateKind(progress);
-  const stateLabel = goal
-    ? goalStateLabel(goal, kind, displayStatus)
-    : t(kind === 'complete' ? 'Complete' : 'In progress');
+  const stateLabel = goal ? goalStateLabel(goal, kind) : t(kind === 'complete' ? 'Complete' : 'In progress');
   const objective = String(goal?.objective || '');
   const shortTitle = String(goal?.title || '');
   return {

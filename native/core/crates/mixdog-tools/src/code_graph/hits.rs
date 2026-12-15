@@ -5,6 +5,7 @@
 use std::cmp::Ordering;
 
 use mixdog_graph::outline::identifier_hits;
+use mixdog_graph_host::wire::SourceSpan;
 use rayon::prelude::*;
 
 use super::graph::{Graph, Node, Source};
@@ -548,7 +549,7 @@ pub(super) struct FindOptions<'a> {
     /// True when the caller fixed `limit` internally (e.g. `references` declaration header), so raising `limit` has no effect.
     pub fixed_limit: bool,
     pub file_rel: Option<&'a str>,
-    pub body: bool,
+    pub body: Option<&'a mut Vec<SourceSpan>>,
     pub check_outside: bool,
     /// Set when the answer needs project-wide graph state (outside-scope declarations, full node count, or casing hints).
     pub needs_full_graph: Option<&'a std::cell::Cell<bool>>,
@@ -610,7 +611,7 @@ fn owner_candidates(graph: &Graph, symbol: &str, language: Option<&str>) -> Opti
     Some(lines.join("\n"))
 }
 
-fn best_declaration_lines(graph: &Graph, primary: &Hit, with_body: bool, lines: &mut Vec<String>) {
+fn best_declaration_lines(graph: &Graph, primary: &Hit, body: Option<&mut Vec<SourceSpan>>, lines: &mut Vec<String>) {
     lines.push("# best declaration candidate".to_string());
     let name_path = primary.name_path.as_ref().map(|p| format!(", path={p}")).unwrap_or_default();
     let facts = primary.facts();
@@ -621,16 +622,20 @@ fn best_declaration_lines(graph: &Graph, primary: &Hit, with_body: bool, lines: 
         if facts.is_empty() { String::new() } else { format!(", {facts}") },
         primary.match_count
     ));
-    let mut body_emitted = false;
-    if with_body && let Some(source) = graph.node(&primary.rel).map(|n| n.read()).filter(|s| !s.text().is_empty()) {
+    if let Some(spans) = body
+        && let Some((node, source)) = graph.node(&primary.rel).map(|node| (node, node.read())).filter(|(_, s)| !s.text().is_empty())
+    {
         let all_lines: Vec<&str> = source.text().split('\n').collect();
         let start = primary.line.max(1);
         let end = primary.end_line.filter(|e| *e >= start).or_else(|| infer_span_end(&all_lines, start)).unwrap_or(start);
-        lines.push(format_body(source.text(), start, end));
-        body_emitted = true;
+        let text = format_body(source.text(), start, end);
+        let first = lines.iter().map(|line| line.split('\n').count()).sum::<usize>();
+        spans.push(SourceSpan { path: graph.root().join(&primary.rel), raw: node.digest, rows: first..first + text.lines().count() });
+        lines.push(text);
+        return;
     }
     let text = summary_for(graph, primary);
-    if !body_emitted && !text.is_empty() {
+    if !text.is_empty() {
         lines.push(format!("{}{text}", if primary.sig.is_some() { "signature: " } else { "" }));
     }
 }

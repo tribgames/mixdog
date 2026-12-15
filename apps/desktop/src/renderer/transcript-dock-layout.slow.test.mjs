@@ -10,6 +10,7 @@ const HARNESS = `
   import { flushSync } from 'react-dom';
   import { BtwCard } from './BtwCard';
   import { ComposerDock } from './ComposerDock';
+  import { ComposerTray } from './ComposerTray';
   import { SessionGoalIsland } from './SessionGoalIsland';
   import { TranscriptList } from './TranscriptList';
   import { useTranscriptFollow } from './use-transcript-follow';
@@ -119,7 +120,9 @@ const HARNESS = `
         quotaCard={state.quota ? quotaCard : null}
         reviewItems={empty} reviewActive reviewBusy={false}
         reviewSessionId={session} reviewCwd="C:/fixture">
-        {state.btw && <BtwCard card={btwCard} onClose={() => {}} onRetry={() => {}} />}
+        <ComposerTray scope={session}>
+          {state.btw && <BtwCard card={btwCard} onClose={() => {}} onRetry={() => {}} />}
+        </ComposerTray>
         <form className="composer">
           <textarea aria-label="Composer" defaultValue="Fixture input" />
         </form>
@@ -312,10 +315,10 @@ function dockChanges(page) {
       },
       ISLAND_GRACE,
     ],
-    ['quota card opens', change({ quota: true })],
-    ['quota card closes', change({ quota: false })],
-    ['/btw card opens', change({ btw: true })],
-    ['/btw card closes', change({ btw: false })],
+    ['quota card opens', change({ quota: true }), ISLAND_MOTION],
+    ['quota card closes', change({ quota: false }), ISLAND_MOTION],
+    ['/btw card opens', change({ btw: true }), ISLAND_MOTION],
+    ['/btw card closes', change({ btw: false }), ISLAND_MOTION],
     ['textarea grows', () => page.evaluate(() => window.fixture.type('one\ntwo\nthree\nfour\nfive\nsix'))],
     ['textarea clears', () => page.evaluate(() => window.fixture.type(''))],
   ];

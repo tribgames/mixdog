@@ -802,7 +802,7 @@ mod tests {
             .enumerate()
             .map(|(i, row)| format!("{}\t{row}", i + 10))
             .collect();
-        let entry2 = format!("src/middle.rs [ok]\n{}\n[lines 10-300 of 600; offset:301 for more]", middle_rows.join("\n"));
+        let entry2 = format!("[src/middle.rs#ABCDEF12]\n{}\n[lines 10-300 of 600; offset:301 for more]", middle_rows.join("\n"));
         let entry3 = "src/missing.rs [error]\nError: cannot read src/missing.rs (ENOENT: no such file)";
         let entry4 = format!("src/last.rs [ok]\n[lines 1-250]\nLAST_START\n{}\nLAST_END", "last_row_payload_value\n".repeat(600));
         let batch = format!("read 4 (1 failed)\n\n{entry1}\n\n{entry2}\n\n{entry3}\n\n{entry4}");
@@ -815,7 +815,7 @@ mod tests {
             "FIRST_START",
             "FIRST_END",
             "[lines 1-400 of 800; offset:401 for more]",
-            "src/middle.rs [ok]",
+            "[src/middle.rs#ABCDEF12]",
             "10\tMIDDLE_START",
             "300\tMIDDLE_END",
             "[lines 10-300 of 600; offset:301 for more]",

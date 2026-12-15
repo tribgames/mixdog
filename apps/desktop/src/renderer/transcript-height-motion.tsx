@@ -1,4 +1,13 @@
-import { Component, type ContextType, createContext, createRef, type ReactNode } from 'react';
+import {
+  cloneElement,
+  Component,
+  type ContextType,
+  createContext,
+  createRef,
+  type ReactElement,
+  type ReactNode,
+  type Ref,
+} from 'react';
 import { announceDisclosureToggle } from './transcript-disclosure-toggle';
 
 /** One box's step in a frame, as the list holding it is told. */
@@ -24,10 +33,7 @@ export interface HeightMotionHost {
   /** The row a seat mounted now in `box` comes into: one already shown, one that has just arrived live, or neither (a
    *  row drawn from history, a virtualized row mounted again, a transcript opened again). */
   rowOf(box: HTMLElement): 'shown' | 'arrived' | null;
-  /** Whether the list follows its end. */
-  follows(): boolean;
-  /** Whether a change of `box` lands at once for where its row stands (beside the follow rule, `landsAtOnce`): asked
-   *  as it starts and on every frame it runs. */
+  /** Whether a change of `box` lands at once for where its row stands, at the start and on every frame. */
   landsAtOnce(box: HTMLElement): boolean;
 }
 
@@ -73,17 +79,6 @@ function setOffByReader(box: HTMLElement): boolean {
   if (!input) return false;
   const row = box.closest('.transcript-virtual-row') ?? box.ownerDocument.documentElement;
   return row.contains(input);
-}
-
-/** Whether `box`'s change lands at once instead of easing: at a followed end a turn's end cards (a seat marked
- *  `turnEnd`, or one inside it) land at once, so the line the reader follows moves once per arrival, not with a motion
- *  under it; a change the reader set off in its row (opening a list) eases as anywhere. Otherwise as the list says for
- *  where its row stands. */
-function landsAtOnce(host: HeightMotionHost | null, box: HTMLElement): boolean {
-  if (!host) return false;
-  if (setOffByReader(box)) readerMoved.add(box);
-  const turnEnd = box.closest(`[${TURN_END_MARK}]`) !== null;
-  return (turnEnd && host.follows() && !readerMoved.has(box)) || host.landsAtOnce(box);
 }
 
 /** The approved row-height motion (design/mockups/smooth-row-height, "height only"): the shell's slow clock on its
@@ -178,8 +173,7 @@ function step(now: number): void {
   const due = [...motions.values()].map((motion) => ({
     motion,
     target: motion.to ?? motion.content.getBoundingClientRect().height,
-    // Its place can change while it runs (a scroll, a resize, the list starting to follow).
-    atOnce: motion.box.isConnected && landsAtOnce(motion.host, motion.box),
+    atOnce: motion.box.isConnected && motion.host?.landsAtOnce(motion.box) === true,
   }));
   // By the list's own frame call: a host derived for a turn's end is the same list.
   const moved = new Map<HeightMotionHost['frame'], HeightMotionStep[]>();
@@ -265,7 +259,6 @@ export function easeHeight(
   motions.set(box, { box, content, from, to, shown: from, start: view.performance.now(), host, hold, onLand });
   schedule(view);
 }
-
 /** Drops `box`'s motion (its seat is leaving, or its change is only being measured), leaving no frame queued once
  *  nothing moves. */
 export function stopHeight(box: HTMLElement): void {
@@ -279,6 +272,38 @@ export function stopHeight(box: HTMLElement): void {
   scheduled = null;
 }
 
+/** Immediately settles any running motions belonging to `host` whose row now lands at once
+ *  (e.g. a retained transcript being re-entered behind the reveal cover). */
+export function landHostMotions(host: HeightMotionHost): void {
+  const due: { motion: Motion; target: number }[] = [];
+  for (const motion of motions.values()) {
+    if (motion.host !== host) continue;
+    if (!motion.box.isConnected) {
+      motions.delete(motion.box);
+      readerMoved.delete(motion.box);
+      host.drop(motion.box);
+      continue;
+    }
+    if (!host.landsAtOnce(motion.box)) continue;
+    due.push({ motion, target: motion.to ?? motion.content.getBoundingClientRect().height });
+  }
+  if (due.length === 0) return;
+  const steps: HeightMotionStep[] = [];
+  for (const { motion, target } of due) {
+    const before = motion.shown;
+    motions.delete(motion.box);
+    readerMoved.delete(motion.box);
+    release(motion.box, motion.hold ? target : null);
+    motion.shown = target;
+    steps.push({ box: motion.box, height: target, before, target, fixed: motion.to !== null, landed: true });
+  }
+  host.frame(steps);
+  for (const { motion } of due) motion.onLand?.();
+  if (motions.size === 0 && scheduled) {
+    scheduled.view.cancelAnimationFrame(scheduled.id);
+    scheduled = null;
+  }
+}
 export interface HeightSeatProps {
   /** The owner's state the content shows: a change eases the seat from the height it painted to the content's. */
   motionKey: unknown;
@@ -288,13 +313,17 @@ export interface HeightSeatProps {
    *  in a row that has just arrived live does so without being told. One inside another seat that is new or moving
    *  comes with that one instead. */
   appear?: boolean;
+  /** A live row replacing the working band inherits the space already on screen. */
+  initialHeight?: number;
+  /** A virtual row already has a measuring box and a direct content child. */
+  rowContent?: ReactElement<{ ref?: Ref<HTMLDivElement> }>;
   /** Content added under a transcript row's own: mounted into a row already shown it grows from nothing; mounted with
    *  its row it is drawn as it is. */
   arrives?: boolean;
   /** The content is laid out only to be measured, before any paint: the box takes its height at once and no motion
    *  starts. The state kept after it eases from the height painted before the trial. */
   trial?: boolean;
-  /** Holds a turn's end cards: at a followed end its changes, and those of seats inside it, land at once. */
+  /** Holds a turn's end cards: a disclosure the reader opens here keeps its reading point. */
   turnEnd?: boolean;
   /** Called once a change has landed (at once under reduced motion). */
   onLanded?: () => void;
@@ -313,6 +342,10 @@ export class HeightSeat extends Component<HeightSeatProps> {
   declare context: ContextType<typeof HeightMotionHostContext>;
   private readonly box = createRef<HTMLDivElement>();
   private readonly content = createRef<HTMLDivElement>();
+  private readonly bindRow = (content: HTMLDivElement | null) => {
+    this.content.current = content;
+    this.box.current = content?.parentElement as HTMLDivElement | null;
+  };
   private releaseDisclosure?: () => void;
   private readonly landed = () => {
     this.releaseDisclosure?.();
@@ -334,7 +367,7 @@ export class HeightSeat extends Component<HeightSeatProps> {
     if (!appears) return;
     // Mounted by a trial: once kept, it grows from nothing.
     if (this.props.trial) this.beforeTrial = 0;
-    else this.ease(0);
+    else this.ease(this.props.initialHeight ?? 0);
   }
 
   /** Whether this seat, mounting now, grows from nothing: told so, come into a transcript row that arrived live, or
@@ -344,8 +377,8 @@ export class HeightSeat extends Component<HeightSeatProps> {
     const row = this.context?.rowOf(box) ?? null;
     if (!this.props.appear && row !== 'arrived' && !(this.props.arrives && row === 'shown')) return false;
     for (let node = box.parentElement; node; node = node.parentElement) {
-      if (node.classList.contains('transcript-virtual-row')) break;
       if (node.hasAttribute(SEAT_MARK) && (!placedSeats.has(node) || node.style.height)) return false;
+      if (node.classList.contains('transcript-virtual-row')) break;
     }
     return true;
   }
@@ -396,8 +429,8 @@ export class HeightSeat extends Component<HeightSeatProps> {
     const content = this.content.current;
     if (!box || !content) return;
     const collapsed = Boolean(this.props.collapsed);
-    const instant = landsAtOnce(this.context, box);
-    if (readerMoved.has(box) && box.closest(`[${TURN_END_MARK}]`)) {
+    const instant = this.context?.landsAtOnce(box);
+    if (this.context && (readerMoved.has(box) || setOffByReader(box)) && box.closest(`[${TURN_END_MARK}]`)) {
       const previous = this.releaseDisclosure;
       this.releaseDisclosure = announceDisclosureToggle(box, content.getBoundingClientRect().height > from);
       previous?.();
@@ -413,6 +446,7 @@ export class HeightSeat extends Component<HeightSeatProps> {
   }
 
   override render(): ReactNode {
+    if (this.props.rowContent) return cloneElement(this.props.rowContent, { ref: this.bindRow });
     const { className = 'height-seat', contentClassName = 'height-seat-content', id, turnEnd, children } = this.props;
     return (
       <div

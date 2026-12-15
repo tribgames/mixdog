@@ -389,7 +389,7 @@
   --mx-tone-light-success: #077528;
   --mx-tone-light-success-border: #a9e5b8;
   --mx-tone-light-merged: #6d3fc4;
-  /* The Persistent reasoning ink (route label, ∞ stop, running mark), used for nothing else:
+  /* The Persistent reasoning ink (route label, effort option, running mark), used for nothing else:
      4.9:1 on dark layer-3 and 5.3:1 on light layer-3, the lowest-contrast plates. Over a skin's
      picture the mark sits on its own chip instead: fill and ink a fixed pair (33-skin.css). */
   --mx-tone-dark-persistent: #b9a0ff;

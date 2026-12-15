@@ -203,6 +203,8 @@ pub struct SearchRequest {
     /// (`--files-with-matches`: grep-printer's summary printer, `PathWithMatch`, quits a file at its first match), so
     /// the rest of the file is not read.
     pub first_per_file: bool,
+    /// Return only nonempty matched text, tab-separated within each source line.
+    pub only_matching: bool,
     /// The search server's soft deadline (Node's request `deadlineMs`): once it passes the stream ends with a
     /// [`FsErrorKind::TimedOut`] item after what was found; `None` has no deadline.
     pub deadline: Option<std::time::Instant>,
@@ -217,7 +219,7 @@ pub struct SearchMatch {
     pub line: u64,
     /// 1-based byte column.
     pub column: u64,
-    /// The line as Node's search server prints it: without its terminator, a long line clipped and marked.
+    /// A source line or its matched parts (`only_matching`), without its terminator, a long row clipped and marked.
     pub text: String,
     /// What the line adds to its file's count (Node's `--count`, grep-printer's summary printer): 1 in a line-by-line
     /// search; in a [`SearchRequest::multiline`] one, the first line of a match counts every match its lines hold and

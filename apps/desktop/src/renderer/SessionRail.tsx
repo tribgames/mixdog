@@ -1,7 +1,7 @@
 // The session panel's body: the session's state and actions as categories,
 // each a section of its own in the order the user arranged, drawn into the
 // pane's panel (SessionRailCard) from the conversation.
-import { Fragment, memo, type ReactNode, useRef } from 'react';
+import { Fragment, memo, type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 import type { DesktopProjectSummary, DesktopSessionWorkspace } from '../shared/contract';
 import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
 import type { ComposerIslandFlash } from './ComposerIsland';
@@ -61,6 +61,7 @@ export type SessionRailProps = {
   onOpenCommandSurface(surface: 'context' | 'stats'): void;
   /** A New Task draft (no session yet): the panel holds its Info alone. */
   draft?: DraftRailInfo;
+  draftPromotion?: boolean;
 };
 
 const flashToast = (flash: ComposerIslandFlash) => showDesktopToast(flash.text, 'info');
@@ -68,14 +69,16 @@ const flashToast = (flash: ComposerIslandFlash) => showDesktopToast(flash.text, 
 function SessionRailContent({
   session,
   settling,
+  promotion,
   children,
 }: {
   session: string;
   settling: boolean;
+  promotion: boolean;
   children: ReactNode;
 }) {
   const content = useRef<HTMLDivElement>(null);
-  useSessionRailMotion(content, session, settling);
+  useSessionRailMotion(content, session, settling, promotion);
   return (
     // A section let go between two sections is still a drop: the order it was dragged to stays.
     // biome-ignore lint/a11y/noStaticElementInteractions: drag-and-drop drop target for rail section reordering
@@ -94,7 +97,7 @@ function SessionRailContent({
   );
 }
 
-function SessionRailCategories(props: SessionRailProps) {
+function SessionRailCategories(props: SessionRailProps & { onReady(session: string): void }) {
   const { sessionId, reviewSessionId, workspace, routeProject, agentMode } = props;
   const activeSessionId = reviewSessionId || sessionId;
   const jobs = useSessionJobs(activeSessionId);
@@ -111,6 +114,10 @@ function SessionRailCategories(props: SessionRailProps) {
   const changesSettled = useSessionChangesSettled(gitCwd, activeSessionId, changesEnabled);
   const laneSettled = !activeSessionId || Boolean(snapshot.sessionId);
   const settling = !laneSettled || (changesEnabled && (!TurnReviewBar || !changesSettled));
+  const { onReady } = props;
+  useLayoutEffect(() => {
+    if (!settling) onReady(activeSessionId);
+  }, [activeSessionId, settling, onReady]);
   const fold = (category: Parameters<typeof folds.toggle>[0]) => ({
     open: folds.isOpen(category),
     onToggle: () => folds.toggle(category),
@@ -131,6 +138,7 @@ function SessionRailCategories(props: SessionRailProps) {
         workspace={workspace}
         projectPath={props.projectPath}
         projectLabel={props.projectLabel}
+        routeProject={routeProject || undefined}
         projects={props.projects}
         locked={locked}
         agentMode={agentMode}
@@ -190,13 +198,7 @@ function SessionRailCategories(props: SessionRailProps) {
     ),
     git: !agentMode && <GitSection {...fold('git')} sessionId={activeSessionId} cwd={gitCwd} />,
   };
-  return (
-    <SessionRailContent session={activeSessionId} settling={settling}>
-      {order.map((category) => (
-        <Fragment key={category}>{sections[category]}</Fragment>
-      ))}
-    </SessionRailContent>
-  );
+  return order.map((category) => <Fragment key={category}>{sections[category]}</Fragment>);
 }
 
 /** A draft's panel: its Info, folded and asking for the model picker as a session's does. */
@@ -204,28 +206,36 @@ function DraftRailCategories({ draft, ...props }: SessionRailProps & { draft: Dr
   const folds = useSessionRailFolds(SESSION_RAIL_DRAFT_FOLDS);
   useFoldedModelPickerRequest(props.reviewActive, folds.isOpen('info'), () => folds.toggle('info'));
   return (
-    <SessionRailContent session={`new:${draft.draftId}`} settling={false}>
-      <DraftInfoSection
-        open={folds.isOpen('info')}
-        onToggle={() => folds.toggle('info')}
-        draft={draft}
-        projectPath={props.projectPath}
-        projectLabel={props.projectLabel}
-        projects={props.projects}
-        answersModelPickerRequests={props.reviewActive}
-        model={props.model}
-        onAddProject={props.onAddProject}
-      />
-    </SessionRailContent>
+    <DraftInfoSection
+      open={folds.isOpen('info')}
+      onToggle={() => folds.toggle('info')}
+      draft={draft}
+      projectPath={props.projectPath}
+      projectLabel={props.projectLabel}
+      projects={props.projects}
+      answersModelPickerRequests={props.reviewActive}
+      model={props.model}
+      onAddProject={props.onAddProject}
+    />
   );
 }
 
 /** The panel's categories, in order, each absent when it has nothing. */
 export default memo(function SessionRail(props: SessionRailProps) {
   const { draft } = props;
+  const session = draft ? `new:${draft.draftId}` : props.reviewSessionId || props.sessionId;
+  const [ready, setReady] = useState('');
+  if (ready && ready !== session) setReady('');
+  const promotion = !draft && Boolean(props.draftPromotion);
   return (
     <SessionGoalHost submissionId={props.goalSubmissionId}>
-      {draft ? <DraftRailCategories {...props} draft={draft} /> : <SessionRailCategories {...props} />}
+      <SessionRailContent session={session} settling={!draft && !promotion && session !== ready} promotion={promotion}>
+        {draft ? (
+          <DraftRailCategories {...props} draft={draft} />
+        ) : (
+          <SessionRailCategories {...props} onReady={setReady} />
+        )}
+      </SessionRailContent>
     </SessionGoalHost>
   );
 });

@@ -218,13 +218,18 @@ impl SessionActor {
         );
         let mut change = super::super::usage_books::with_tail_book(change, report.tail_book.as_ref());
         // A native Antigravity tool handoff ends a send, not the prompt whose occupancy was reported separately.
+        // A billed whole-turn steering report on the same turn keeps turn-owned occupancy so subsequent parked handoffs do not clear it.
         let header = &self.projected.header;
-        let handoff = report.delta_tool_calls > 0
-            && report.delta_prompt == 0
-            && report.usage == Default::default()
-            && header.get("provider").and_then(Value::as_str) == Some(mixdog_ai::providers::antigravity_cli::PROVIDER_ID)
+        let antigravity = header.get("provider").and_then(Value::as_str) == Some(mixdog_ai::providers::antigravity_cli::PROVIDER_ID);
+        let live_occupancy = antigravity
             && header.get("lastContextTokensStaleAfterCompact") != Some(&Value::Bool(true))
             && header.get("lastContextTokens").and_then(Value::as_u64).is_some_and(|tokens| self.stats.has_live_occupancy(&turn, tokens));
+        let handoff = live_occupancy && report.delta_tool_calls > 0 && report.delta_prompt == 0 && report.usage == Default::default();
+        let turn_occupancy =
+            (live_occupancy && usage.get("promptKnown") != Some(&Value::Bool(false)) && mixdog_agent::compact::pressure::counts_a_turn(&report.usage))
+                .then(|| mixdog_agent::compact::pressure::measured_context_tokens(&report.usage))
+                .flatten()
+                .filter(|&tokens| tokens > 0);
         if handoff {
             self.stats.fold_counts(&usage);
             if let Some(change) = &mut change {
@@ -232,6 +237,9 @@ impl SessionActor {
                     change.set.shift_remove(key);
                 }
             }
+        } else if let Some(tokens) = turn_occupancy {
+            let _ = self.stats.fold_counts(&usage);
+            self.stats.measured(turn, tokens, now);
         } else {
             self.stats.fold(&usage);
         }

@@ -462,6 +462,9 @@ async fn every_file_of_a_batch_shows_its_own_view() {
     let s = session(&[("a.txt", numbered(5).as_str()), ("b.txt", "b1\nb2\nb3\n")], true);
     let (failed, out) = s.read_with(json!({ "file_path": ["a.txt", { "file_path": "b.txt", "offset": 2, "limit": 1 }] })).await;
     assert!(!failed, "{out}");
+    assert_eq!(out.matches("a.txt").count(), 1, "{out}");
+    assert_eq!(out.matches("b.txt").count(), 1, "{out}");
+    assert!(out.contains("2\tb2") && !out.contains("1\tb1"), "{out}");
     s.edit_first_row_of("a.txt", &out).await;
     s.edit_first_row_of("b.txt", &out).await;
     let (failed, out) = s.read_with(json!({ "path": ["a.txt", "b.txt"] })).await;
@@ -938,6 +941,30 @@ async fn a_search_of_several_paths_shows_each_files_rows_as_that_files() {
     let (failed, out) = s.edit(json!({ "file_path": "b.txt", "edits": [{ "lines": [20, 20], "text": "twenty" }] })).await;
     assert!(!failed, "{out}");
     assert_eq!(s.disk("b.txt").lines().nth(19), Some("twenty"));
+}
+
+#[tokio::test]
+async fn a_broad_search_shows_the_sample_for_editing_but_not_the_other_match_numbers() {
+    let body = "  common first\n  common second\n";
+    let s = session(&[("a.txt", body), ("b.txt", body), ("c.txt", body), ("d.txt", body)], true);
+    let (failed, found) = s.grep(json!({ "pattern": "common" })).await;
+    assert!(!failed && found.contains("1\t  common first") && !found.contains("common second"), "{found}");
+    let change = |file: &str, n: u64| json!({ "file_path": file, "edits": [{ "lines": [n, n], "text": "changed" }] });
+    assert!(s.edit(change("a.txt", 2)).await.0);
+    assert_eq!(s.disk("a.txt"), body);
+    let (failed, out) = s.edit(change("b.txt", 1)).await;
+    assert!(!failed, "{out}");
+    assert_eq!(s.disk("b.txt"), "changed\n  common second\n");
+}
+
+#[tokio::test]
+async fn only_matching_is_not_a_source_view_even_when_a_match_covers_the_line() {
+    let s = session(&[("a.txt", "needle\n")], true);
+    let (failed, found) = s.grep(json!({ "pattern": "needle", "path": "a.txt", "-o": true })).await;
+    assert!(!failed && found.contains("needle"), "{found}");
+    let (failed, out) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [1, 1], "text": "x" }] })).await;
+    assert!(failed, "{out}");
+    assert_eq!(s.disk("a.txt"), "needle\n");
 }
 
 #[tokio::test]

@@ -71,7 +71,11 @@ const ROWS = [
     verb: '커맨드 실행',
     detail: '완료 · NT9Jhm~329',
   },
-  { item: { kind: 'tool', id: 'grep-running', name: 'grep', args: GREP }, verb: '코드 검색', detail: `"${GREP.pattern}"` },
+  {
+    item: { kind: 'tool', id: 'grep-running', name: 'grep', args: GREP },
+    verb: '코드 검색',
+    detail: `"${GREP.pattern}"`,
+  },
   {
     item: {
       kind: 'tool',
@@ -100,6 +104,7 @@ const ROWS = [
 
 const PAGE = `
   import React from 'react';
+  import { flushSync } from 'react-dom';
   import { createRoot } from 'react-dom/client';
   import i18n from './i18n.ts';
   import ko from './locales/ko.json';
@@ -108,9 +113,11 @@ const PAGE = `
   for (const item of items) if (!item.completedAt) item.at = Date.now();
   i18n.addResourceBundle('ko', 'translation', ko, true, false);
   i18n.changeLanguage('ko').then(() => {
-    createRoot(document.getElementById('root')).render(
-      React.createElement(ToolActivityGroup, { items, disclosureScope: 'sess-row-layout' })
-    );
+    const root = createRoot(document.getElementById('root'));
+    window.showTools = (calls) => flushSync(() => root.render(
+      React.createElement(ToolActivityGroup, { items: calls, disclosureScope: 'sess-row-layout' })
+    ));
+    window.showTools(items);
   });
   window.__rows = () =>
     [...document.querySelectorAll('.tool-activity-item-header')].map((header) => {
@@ -161,6 +168,12 @@ async function page(t) {
     body { margin: 0; font-family: sans-serif; }
     ${STYLES}
   </style></head><body><div id="root" style="width:720px"></div></body></html>`);
+  await tab.evaluate(
+    (now) => {
+      Date.now = () => now;
+    },
+    Date.UTC(2026, 0, 1, 12)
+  );
   await tab.addScriptTag({ content: script });
   await tab.waitForSelector('.tool-activity-header');
   await tab.click('.tool-activity-header');
@@ -186,4 +199,116 @@ test('every tool row keeps its verb whole and shows its detail, wide and narrow'
       `${width}px: ${JSON.stringify(rows.map((row) => row.detail))}`
     );
   }
+});
+
+test('the elapsed time updates immediately and keeps its width for two-digit seconds', async (t) => {
+  const tab = await page(t);
+  const ticks = await tab.evaluate(() => {
+    const header = document.querySelector('.tool-activity-header');
+    return [15, 16, 19, 20].map((seconds) => {
+      window.showTools([
+        { kind: 'tool', name: 'shell', id: 'sh', args: { command: 'npm test' }, at: Date.now() - seconds * 1000 },
+      ]);
+      const time = header.querySelector('.tool-working-elapsed');
+      return {
+        text: time.textContent,
+        motion: time.getAnimations({ subtree: true }).length,
+        width: time.getBoundingClientRect().width,
+      };
+    });
+  });
+  assert.deepEqual(
+    ticks.map((tick) => tick.text),
+    ['15초', '16초', '19초', '20초']
+  );
+  assert.deepEqual(
+    ticks.map((tick) => tick.motion),
+    [0, 0, 0, 0]
+  );
+  assert.equal(new Set(ticks.map((tick) => tick.width)).size, 1);
+});
+
+test('the summary eases new tools and rolls just the counts, including a second edit', async (t) => {
+  const tab = await page(t);
+  const result = await tab.evaluate(() => {
+    const header = document.querySelector('.tool-activity-header');
+    const arrow = () => header.querySelector('.tool-chevron').getBoundingClientRect().left;
+    const number = () => {
+      const box = header.querySelector('.tool-activity-title .tool-number');
+      const text = document.createRange();
+      text.selectNodeContents(box.lastElementChild);
+      return { width: text.getBoundingClientRect().width, reserved: box.getBoundingClientRect().width };
+    };
+    const animations = () => header.getAnimations({ subtree: true });
+    const finish = () => {
+      for (const animation of animations()) animation.finish();
+    };
+    const read = (count) => ({ kind: 'tool', name: 'read', id: 'r', count, result: 'ok', completedAt: 1 });
+    const edit = (id) => ({
+      kind: 'tool',
+      name: 'edit',
+      id,
+      result: 'ok',
+      completedAt: 1,
+      args: { file_path: id, old_string: 'a', new_string: 'b' },
+      uiDiff: `diff --git a/${id} b/${id}\n--- a/${id}\n+++ b/${id}\n@@ -1 +1 @@\n-a\n+b`,
+    });
+    window.showTools([read(9)]);
+    finish();
+    const start = arrow();
+    const single = number();
+    window.showTools([read(10)]);
+    finish();
+    const ten = arrow();
+    const double = number();
+    window.showTools([read(10), edit('a.ts')]);
+    for (const a of animations()) {
+      a.pause();
+      a.currentTime = a.effect.getTiming().duration / 4;
+    }
+    const between = arrow();
+    finish();
+    const end = arrow();
+    window.showTools([read(10), edit('a.ts'), edit('b.ts')]);
+    const moving = (selector) => header.querySelector(selector).getAnimations({ subtree: true }).length > 0;
+    const result = {
+      start,
+      ten,
+      between,
+      end,
+      single,
+      double,
+      label: header.querySelector('.tool-activity-title').textContent,
+      lines: header.querySelector('.tool-diff-counts').textContent,
+      rolls: ['.tool-activity-title', '.tool-diff-counts i', '.tool-diff-counts em'].map(moving),
+    };
+    window.showTools([
+      { ...edit('new.ts'), uiDiff: `diff --git a/new.ts b/new.ts\n@@ -0,0 +1,50 @@\n${'+a\n'.repeat(50)}` },
+    ]);
+    finish();
+    const halves = [...header.querySelectorAll('.tool-diff-counts > *')].map((half) => {
+      const text = document.createRange();
+      text.selectNodeContents(half);
+      const style = getComputedStyle(half);
+      const width = half.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      return { label: half.textContent, width, text: text.getBoundingClientRect().width };
+    });
+    return { ...result, halves };
+  });
+  assert.equal(result.single.reserved, result.single.width, 'one digit takes only its own width');
+  assert.equal(result.double.reserved, result.double.width, 'two digits fit without clipping');
+  assert.equal(
+    result.ten - result.start,
+    result.double.width - result.single.width,
+    '9 → 10 moves the chevron by the added digit'
+  );
+  assert.ok(result.ten < result.between && result.between < result.end, JSON.stringify(result));
+  assert.equal(result.label, '파일 10개 읽기, 파일 2개 편집');
+  assert.equal(result.lines, '+2−2');
+  assert.deepEqual(result.rolls, [true, true, true]);
+  assert.deepEqual(
+    result.halves.map((half) => half.label),
+    ['+50', '−0']
+  );
+  for (const half of result.halves) assert.equal(half.width, half.text, `${half.label} takes only its content width`);
 });

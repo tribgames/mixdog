@@ -47,6 +47,7 @@ export type ConversationComposerDockProps = Pick<
   | 'sessionAddress'
   | 'selectedSessionId'
   | 'selectedUnavailable'
+  | 'promotedDraftId'
   | 'transitioning'
   | 'composerFocusRequest'
   | 'projects'
@@ -370,14 +371,15 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
   const onScreen = useSurfaceActive();
   const handOver = useContext(PaneHandOverContext);
   const SessionRail = useDeferredModule(sessionRailModule, { load: Boolean(railSlot.element) })?.default;
-  const railDraftId = draftMode ? draftId : '';
+  // The slot publishes the new session in a layout effect, one commit after the draft submits.
+  const promotingSlot = !draftMode && props.promotedDraftId && railSlot.draftId === props.promotedDraftId;
   // Commit island ownership immediately when the rail slot opens so the tall
   // composer island never flashes while rail space is reserved; gate composer
   // controls (`bare` / `contextBar`) on SessionRail so no frame paints without
   // controls in either surface.
   const railPlace = sessionRailPlace(railSlot, {
-    sessionId: railSessionId,
-    draftId: railDraftId,
+    sessionId: promotingSlot ? '' : railSessionId,
+    draftId: draftMode ? draftId : props.promotedDraftId,
     onScreen,
     handOver,
   });
@@ -415,6 +417,7 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
             <SurfaceActiveContext.Provider value={panelShown}>
               <SessionRail
                 sessionId={railSessionId}
+                draftPromotion={Boolean(props.promotedDraftId)}
                 reviewSessionId={railSessionId}
                 workspace={routeSnapshot.workspace ?? null}
                 projectPath={activeProjectPath}

@@ -412,6 +412,7 @@ test('an end written while the session still winds down: its footer waits for it
 
 /** The turn end's boxes in px: a changes card is 40px a file, the preview card 100px. */
 const endLayout = (element) => {
+  if (element.dataset.rowKey === 's1:u1') return 60;
   if (element.classList.contains('turn-changes-card')) return 40 * Number(element.dataset.fileCount);
   if (element.classList.contains('transcript-visualize-turn')) return 100;
   return undefined;
@@ -449,7 +450,7 @@ test('the band gives way to the turn’s end line, and its reply row eases open 
   assert.equal(motion.queued(), 0, 'nothing is left moving');
 });
 
-test('a reply arriving with its turn’s end in a followed list is drawn open to the turn’s cards at once, as is the same row opened from history', async (t) => {
+test('a followed reply grows once for its two end cards, but opens whole from history', async (t) => {
   const view = await mountTranscriptPane(t, { list: true });
   resetVisualizeCardMemory();
   resetVisualizePanelMemory();
@@ -468,15 +469,17 @@ test('a reply arriving with its turn’s end in a followed list is drawn open to
   );
   const running = [prompt, openOf(), edit('e1', 'src/a.ts', 1_300)];
   await view.render({ items: running, busy: true, activityAt: 1_000 });
-  const cards = () => motion.heightOf(view.document.querySelector('[data-row-key="s1:a1"] .height-seat'));
+  const cards = () =>
+    motion.heightOf(view.document.querySelector('[data-row-key="s1:a1"]').closest('.transcript-virtual-row'));
   // The core ends the turn: its reply and its end come together, in a row the transcript has not shown before.
   view.renderSync({ items: [...running, reply, end], busy: false });
   await view.settleReads();
   assert.deepEqual(seen(view), { band: false, footer: true, changes: '1', tiles: 1, tileStates: ['open'] });
-  // The reader follows the end: the reply moves once, not with a motion of the cards under it.
-  assert.equal(cards(), 140, 'the cards are drawn whole under the reply');
+  assert.equal(cards(), 0, 'the reply starts at the previous height');
   await act(async () => motion.frame(90));
-  assert.equal(cards(), 140, 'and nothing moves them');
+  near(cards(), easedAt(0, 140, 90), 'one motion for both cards');
+  await act(async () => motion.frame(90));
+  assert.equal(cards(), 140, 'both cards have landed');
 
   // The conversation opened again: the same row comes from history, whole.
   await act(async () => view.root.render(null));
@@ -486,7 +489,7 @@ test('a reply arriving with its turn’s end in a followed list is drawn open to
   assert.equal(cards(), 140, 'and nothing moves it');
 });
 
-test('a chat’s preview card coming under its reply at the turn’s end in a followed chat is drawn whole at once', async (t) => {
+test('a followed chat eases open to its preview when the turn ends', async (t) => {
   const view = await mountTranscriptPane(t, { list: true, agentMode: true });
   resetVisualizeCardMemory();
   resetVisualizePanelMemory();
@@ -510,18 +513,20 @@ test('a chat’s preview card coming under its reply at the turn’s end in a fo
   const card = view.document.querySelector('.transcript-visualize-turn');
   assert.ok(card, 'the card is drawn at once');
   const seat = () => motion.heightOf(card.closest('[data-height-seat]'));
-  // The reader follows the end: the reply moves once, not with the card growing under it.
-  assert.equal(seat(), 100, 'at the card’s height');
+  assert.equal(seat(), 0, 'the seat starts closed');
   await act(async () => motion.frame(90));
-  assert.equal(seat(), 100, 'and nothing moves it');
+  near(seat(), easedAt(0, 100, 90), 'the preview is growing');
+  await act(async () => motion.frame(90));
+  assert.equal(seat(), 100, 'at the card’s height');
 });
 
 test('at the followed end, the changes card’s file list the reader opens and shuts with its toggle eases as it does anywhere', async (t) => {
   const view = await mountPane(t, { list: true });
   // A listed file is 40px; the card is its rows stacked.
-  const motion = installHeightMotion(view.dom.window, (element) =>
-    element.classList.contains('turn-changes-file') ? 40 : undefined
-  );
+  const motion = installHeightMotion(view.dom.window, (element) => {
+    if (element.dataset.rowKey === 's1:u1') return 60;
+    if (element.classList.contains('turn-changes-file')) return 40;
+  });
   t.after(() => motion.restore());
   const paths = ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts', 'src/e.ts'];
   view.files = paths.map(file);
@@ -531,7 +536,8 @@ test('at the followed end, the changes card’s file list the reader opens and s
   await view.settleReads();
   const rows = () => motion.heightOf(view.document.querySelector('.turn-changes-files [data-height-seat]'));
   const toggle = () => view.document.querySelector('.turn-changes-more');
-  assert.equal(rows(), 120, 'three files listed, drawn at once with the turn’s end');
+  await act(async () => motion.frame(180));
+  assert.equal(rows(), 120, 'three files listed when the turn’s end has landed');
   act(() => toggle().click());
   assert.equal(rows(), 120, 'opening starts from the height shown');
   await act(async () => motion.frame(90));

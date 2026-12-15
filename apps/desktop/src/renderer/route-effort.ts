@@ -16,6 +16,7 @@ type ConversationRoute = {
   effortAuto?: boolean;
   /** A New Task draft: a route with no level of its own shows the model's preferred one. */
   draft: boolean;
+  preview?: boolean;
 };
 
 /** The catalog row naming a route (a model listed twice by its later row, as /model lists it), else the ACP
@@ -50,7 +51,8 @@ export function routeEffortState({
   if (notApplicable.has('effort')) return { values: [], effort: '', autoOn };
   return {
     values: (known?.effortOptions || []).map((option) => option.value),
-    effort: route.effort || agentTier?.effort || (route.draft ? preferredModelEffort(known) || '' : ''),
+    effort:
+      route.effort || agentTier?.effort || (route.draft || route.preview ? preferredModelEffort(known) || '' : ''),
     autoOn,
   };
 }
@@ -96,6 +98,7 @@ export function ConversationRouteEffort({
     effort: selection.effort,
     effortAuto: selection.effortAuto,
     draft: route.draft,
+    preview: selection.provider !== route.provider || selection.model !== route.model,
   });
   useEffect(() => {
     held.current = state;

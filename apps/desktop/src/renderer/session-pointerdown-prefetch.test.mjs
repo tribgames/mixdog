@@ -12,7 +12,9 @@ test.after(restore);
 const { createRoot } = await import('react-dom/client');
 const { SessionSidebarRow } = await import('./session-sidebar-rows.tsx');
 const { requestSessionRead } = await import('./session-read-request.ts');
-const { prepareSessionOpen, confirmSessionOpen } = await import('./session-open-intent.ts');
+const { prepareSessionOpen, confirmSessionOpen, SessionContextWarmupContext } = await import(
+  './session-open-intent.ts'
+);
 const { defaultSessionLaneStore } = await import('./session-lane-store.ts');
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -248,4 +250,420 @@ test('a drag that ends without navigating ends the intent', async (t) => {
   assert.deepEqual(open, ['pd-drag']);
   await fire('dragend');
   assert.deepEqual(open, []);
+});
+
+test('pressing a sidebar row warms Context at once, click joins the same IPC, and a cancelled press drops its unowned warmup without leaking into another session', async (t) => {
+  const { ContextSection, contextRouteKey, hasDrawableContextStatus, prefetchContextStatus, warmSessionContextStatus } =
+    await import('./session-rail-info.tsx');
+  const { publishSessionRailSlot } = await import('./session-rail-layout.ts');
+  const { setSessionPanelShown } = await import('./side-panel-preferences.ts');
+
+  const leafId = 'pd-context-leaf';
+  const railHost = document.createElement('div');
+  const asked = [];
+  const resolvers = new Map();
+  let dockCoveredFor = '';
+
+  window.mixdogDesktop = {
+    prefetchSession: async () => true,
+    invokeCapability: (request) => {
+      if (request?.capability !== 'contextStatus') return Promise.resolve({ value: null });
+      asked.push(request.sessionId);
+      return new Promise((resolve) => {
+        const list = resolvers.get(request.sessionId) ?? [];
+        list.push(resolve);
+        resolvers.set(request.sessionId, list);
+      });
+    },
+  };
+  publishSessionRailSlot(leafId, { element: railHost, sessionId: 'current', draftId: '', covered: false });
+  setSessionPanelShown(true);
+
+  const host = document.createElement('div');
+  document.querySelector('main').append(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    publishSessionRailSlot(leafId, null);
+    defaultSessionLaneStore.clear();
+    setSessionPanelShown(true);
+    delete window.mixdogDesktop;
+  });
+
+  const warm = (sessionId, targetLeafId) =>
+    warmSessionContextStatus(sessionId, {
+      leafId: targetLeafId || leafId,
+      dockOpen: (leaf, sid) => leaf === leafId && sid === dockCoveredFor,
+    });
+
+  const open = (id) => {
+    confirmSessionOpen(id);
+    warm(id);
+  };
+  const row = (id, { archived, ...props } = {}) =>
+    React.createElement(
+      SessionSidebarRow,
+      rowProps({
+        session: { ...session, id, archived },
+        rowKey: `recent:${id}`,
+        onPrefetchSession: prepareSessionOpen,
+        ...props,
+      })
+    );
+  const renderRows = (...children) =>
+    act(async () =>
+      root.render(React.createElement(SessionContextWarmupContext.Provider, { value: warm }, ...children))
+    );
+  const mountRow = async (id, props) => {
+    await renderRows(row(id, props));
+    return host.querySelector('.session-row');
+  };
+
+  const coldRow = await mountRow('pd-ctx-cold', { onResumeSession: open });
+  await act(async () => {
+    coldRow.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    coldRow.dispatchEvent(new window.Event('focusin', { bubbles: true }));
+  });
+  assert.deepEqual(
+    asked,
+    ['pd-ctx-cold'],
+    'press warms Context immediately and focus on the same press does not duplicate'
+  );
+  await act(async () => {
+    coldRow.dispatchEvent(new window.MouseEvent('pointerup', { bubbles: true, button: 0 }));
+    coldRow.dispatchEvent(new window.MouseEvent('click', { bubbles: true, button: 0 }));
+  });
+  assert.deepEqual(asked, ['pd-ctx-cold'], 'click joins the press-started contextStatus IPC');
+
+  const routeKey = contextRouteKey('openai', 'gpt-5');
+  const ownerCold = {};
+  const releaseCold = prefetchContextStatus('pd-ctx-cold', 42000, {
+    source: 'last_api_request',
+    updatedAt: 9001,
+    routeKey,
+    owner: ownerCold,
+  });
+  t.after(releaseCold);
+  assert.deepEqual(
+    asked,
+    ['pd-ctx-cold'],
+    'pane targeted prefetch promotes the press-started IPC without a duplicate call'
+  );
+
+  await act(async () => {
+    resolvers.get('pd-ctx-cold').shift()({
+      value: {
+        sessionId: 'pd-ctx-cold',
+        provider: 'openai',
+        model: 'gpt-5',
+        measurement: { tokens: 42000, source: 'last_api_request', updatedAt: 9001 },
+        messages: { semantic: { system: { tokens: 2000 }, chat: { tokens: 10000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(
+    hasDrawableContextStatus('pd-ctx-cold', 42000, {
+      source: 'last_api_request',
+      updatedAt: 9001,
+      routeKey,
+      owner: ownerCold,
+    }),
+    true,
+    'settled press-started IPC becomes immediately drawable for the opened session'
+  );
+
+  defaultSessionLaneStore.apply({
+    sessionId: 'pd-ctx-warm',
+    snapshot: {
+      sessionId: 'pd-ctx-warm',
+      provider: 'openai',
+      model: 'gpt-5',
+      contextTokens: 200000,
+      stats: { currentContextTokens: 31000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 9002 },
+      items: [],
+    },
+  });
+  const warmRow = await mountRow('pd-ctx-warm', { onResumeSession: open });
+  await act(async () => {
+    warmRow.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    warmRow.dispatchEvent(new window.MouseEvent('pointerup', { bubbles: true, button: 0 }));
+    warmRow.dispatchEvent(new window.MouseEvent('click', { bubbles: true, button: 0 }));
+  });
+  assert.equal(asked.filter((id) => id === 'pd-ctx-warm').length, 1, 'warm lane click keeps its press-started IPC');
+  await act(async () => {
+    resolvers.get('pd-ctx-warm').shift()({
+      value: {
+        sessionId: 'pd-ctx-warm',
+        provider: 'openai',
+        model: 'gpt-5',
+        measurement: { tokens: 31000, source: 'last_api_request', updatedAt: 9002 },
+        messages: { semantic: { system: { tokens: 1500 }, chat: { tokens: 8000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(
+    hasDrawableContextStatus('pd-ctx-warm', 31000, {
+      source: 'last_api_request',
+      updatedAt: 9002,
+      routeKey,
+    }),
+    true,
+    'warm lane confirmation did not cancel its press-started warmup on finalize'
+  );
+
+  const cancelRow = await mountRow('pd-ctx-cancel');
+  await act(async () => {
+    cancelRow.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+  });
+  assert.equal(asked.filter((id) => id === 'pd-ctx-cancel').length, 1);
+  await act(async () => {
+    cancelRow.dispatchEvent(new window.MouseEvent('pointercancel', { bubbles: true, button: 0 }));
+  });
+  await act(async () => {
+    resolvers.get('pd-ctx-cancel').shift()({
+      value: {
+        sessionId: 'pd-ctx-cancel',
+        provider: 'openai',
+        model: 'gpt-5',
+        measurement: { tokens: 77000, source: 'last_api_request', updatedAt: 9003 },
+        messages: { semantic: { system: { tokens: 9000 }, chat: { tokens: 50000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(
+    hasDrawableContextStatus('pd-ctx-cancel', 77000, {
+      source: 'last_api_request',
+      updatedAt: 9003,
+      routeKey,
+    }),
+    false,
+    'cancelled press drops its unowned warmup instead of caching its late reply'
+  );
+  await act(async () =>
+    root.render(
+      React.createElement(ContextSection, {
+        open: true,
+        onToggle() {},
+        snapshot: {
+          sessionId: 'pd-ctx-other',
+          provider: 'openai',
+          model: 'gpt-5',
+          contextTokens: 200000,
+          stats: {
+            currentContextTokens: 12000,
+            currentContextSource: 'last_api_request',
+            currentContextUpdatedAt: 9004,
+          },
+        },
+        onViewDetails() {},
+      })
+    )
+  );
+  assert.equal(
+    document.querySelectorAll('[data-category="context"] .session-rail-part').length,
+    0,
+    'another session never displays the cancelled session breakdown'
+  );
+
+  const askedBeforeGuards = asked.length;
+  dockCoveredFor = 'pd-ctx-dock-covered';
+  await renderRows(
+    row('pd-ctx-active', { active: true }),
+    row(dockCoveredFor),
+    row('sess_room_12345678'),
+    row('pd-ctx-action', { archived: true })
+  );
+  const rows = [...host.querySelectorAll('.session-row')];
+  await act(async () => {
+    rows[0].dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    rows[1].dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    rows[2].dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    rows[3]
+      .querySelector('.session-row-delete')
+      .dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+  });
+  assert.equal(
+    asked.length,
+    askedBeforeGuards,
+    'active row, dock-covered session, room, and delete control skip warmup'
+  );
+
+  setSessionPanelShown(false);
+  await act(async () => {
+    rows[3].dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+  });
+  assert.equal(asked.length, askedBeforeGuards, 'hidden rail skips press warmup');
+
+  setSessionPanelShown(true);
+  const kbdRow = await mountRow('pd-ctx-kbd', { onResumeSession: open });
+  await act(async () => {
+    kbdRow.dispatchEvent(new window.Event('focusin', { bubbles: true }));
+  });
+  assert.equal(asked.filter((id) => id === 'pd-ctx-kbd').length, 1, 'keyboard focus warms Context');
+  await act(async () => {
+    kbdRow.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, relatedTarget: null }));
+  });
+  await act(async () => {
+    resolvers.get('pd-ctx-kbd').shift()({
+      value: {
+        sessionId: 'pd-ctx-kbd',
+        provider: 'openai',
+        model: 'gpt-5',
+        measurement: { tokens: 22000, source: 'last_api_request', updatedAt: 9005 },
+        messages: { semantic: { system: { tokens: 1000 }, chat: { tokens: 5000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(
+    hasDrawableContextStatus('pd-ctx-kbd', 22000, {
+      source: 'last_api_request',
+      updatedAt: 9005,
+      routeKey,
+    }),
+    false,
+    'blurring without opening cancels the focus-started warmup'
+  );
+  await act(async () => {
+    kbdRow.dispatchEvent(new window.Event('focusin', { bubbles: true }));
+    kbdRow.dispatchEvent(new window.MouseEvent('click', { bubbles: true, button: 0 }));
+  });
+  assert.equal(asked.filter((id) => id === 'pd-ctx-kbd').length, 2, 'refocus starts a fresh warmup and click joins it');
+  await act(async () => {
+    resolvers.get('pd-ctx-kbd').shift()({
+      value: {
+        sessionId: 'pd-ctx-kbd',
+        provider: 'openai',
+        model: 'gpt-5',
+        measurement: { tokens: 22000, source: 'last_api_request', updatedAt: 9005 },
+        messages: { semantic: { system: { tokens: 1000 }, chat: { tokens: 5000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(
+    hasDrawableContextStatus('pd-ctx-kbd', 22000, {
+      source: 'last_api_request',
+      updatedAt: 9005,
+      routeKey,
+    }),
+    true,
+    'focus -> click confirms and keeps the focus-started warmup'
+  );
+});
+
+test('pressing a workspace session tab warms Context for its own pane, joins click without duplicate IPC, and skips active or close-button presses', async (t) => {
+  const { warmSessionContextStatus } = await import('./session-rail-info.tsx');
+  const { publishSessionRailSlot } = await import('./session-rail-layout.ts');
+  const { setSessionPanelShown } = await import('./side-panel-preferences.ts');
+  const { WorkspaceTabCell } = await import('./workspace-tab-cell.tsx');
+
+  const focusedLeaf = 'tab-leaf-covered';
+  const targetLeaf = 'tab-leaf-open';
+  const hostA = document.createElement('div');
+  const hostB = document.createElement('div');
+  const asked = [];
+  window.mixdogDesktop = {
+    prefetchSession: async () => true,
+    invokeCapability: (request) => {
+      if (request?.capability === 'contextStatus') asked.push(request.sessionId);
+      return new Promise(() => {});
+    },
+  };
+  publishSessionRailSlot(focusedLeaf, { element: hostA, sessionId: 'other-a', draftId: '', covered: true });
+  publishSessionRailSlot(targetLeaf, { element: hostB, sessionId: 'other-b', draftId: '', covered: false });
+  setSessionPanelShown(true);
+
+  const host = document.createElement('div');
+  document.querySelector('main').append(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    publishSessionRailSlot(focusedLeaf, null);
+    publishSessionRailSlot(targetLeaf, null);
+    defaultSessionLaneStore.clear();
+    setSessionPanelShown(true);
+    delete window.mixdogDesktop;
+  });
+
+  const warm = (sessionId, leafId) => warmSessionContextStatus(sessionId, { leafId: leafId || focusedLeaf });
+  const noop = () => {};
+  const tab = {
+    key: 'session:tab-ctx-1',
+    title: 'Tab session',
+    selection: { kind: 'session', id: 'tab-ctx-1' },
+  };
+  const activeTab = {
+    key: 'session:tab-ctx-active',
+    title: 'Active tab',
+    selection: { kind: 'session', id: 'tab-ctx-active' },
+  };
+  const cellProps = (entry, active) => ({
+    tab: entry,
+    paneId: targetLeaf,
+    active,
+    working: false,
+    attention: '',
+    dragging: false,
+    entering: false,
+    closing: false,
+    dropLeft: false,
+    dropRight: false,
+    pinnedTabWidth: undefined,
+    suppressTabClick: { current: '' },
+    setTabNode: noop,
+    selectTab: (selected) => {
+      confirmSessionOpen(selected.selection.id);
+      warm(selected.selection.id, targetLeaf);
+    },
+    startNativeDrag: noop,
+    setTabMenu: noop,
+    onCloseTab: noop,
+    rename: null,
+  });
+
+  await act(async () =>
+    root.render(
+      React.createElement(
+        SessionContextWarmupContext.Provider,
+        { value: warm },
+        React.createElement(
+          React.Fragment,
+          null,
+          React.createElement(WorkspaceTabCell, cellProps(tab, false)),
+          React.createElement(WorkspaceTabCell, cellProps(activeTab, true))
+        )
+      )
+    )
+  );
+  const [inactiveCell, activeCell] = [...document.querySelectorAll('.workspace-tab')];
+  await act(async () => {
+    activeCell.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    inactiveCell
+      .querySelector('.workspace-tab-close')
+      .dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+  });
+  assert.deepEqual(asked, [], 'active tab and close button skip press warmup');
+
+  await act(async () => {
+    inactiveCell
+      .querySelector('.workspace-tab-main')
+      .dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+  });
+  assert.deepEqual(asked, ['tab-ctx-1'], 'inactive session tab warms Context against its own pane leafId');
+
+  await act(async () => {
+    inactiveCell
+      .querySelector('.workspace-tab-main')
+      .dispatchEvent(new window.MouseEvent('pointerup', { bubbles: true, button: 0 }));
+    inactiveCell
+      .querySelector('.workspace-tab-main')
+      .dispatchEvent(new window.MouseEvent('click', { bubbles: true, button: 0 }));
+  });
+  assert.deepEqual(asked, ['tab-ctx-1'], 'clicking the tab joins the press-started contextStatus IPC');
 });

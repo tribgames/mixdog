@@ -126,6 +126,8 @@ export function useStreamingFloors({
   const syncStreamingShrinkHold = useCallback(
     (key: unknown, el: HTMLDivElement, content?: number, settleLater = false): boolean => {
       if (!followingRef.current || heldEndRef.current || !el.isConnected) return releaseStreamingFloor(key, el);
+      // The arriving row still clips its first line. Its natural height is not a floor until it lands.
+      if (el.dataset.disclosureAnimating === 'true') return false;
       const pending = Boolean(el.querySelector('[data-transcript-pending]'));
       const streaming = Boolean(el.querySelector('.message.streaming'));
       if (!streaming && !(streamingPeaksRef.current.has(key) && pending)) return releaseStreamingFloor(key, el);
@@ -154,7 +156,8 @@ export function useStreamingFloors({
       const existing = streamingShrinkHoldsRef.current.get(key);
       if (existing) {
         if (pending) existing.sawPending = true;
-        const stillOpen = pending || (streaming && !existing.sawPending && now - existing.heldAt < HELD_SHRINK_WINDOW_MS);
+        const stillOpen =
+          pending || (streaming && !existing.sawPending && now - existing.heldAt < HELD_SHRINK_WINDOW_MS);
         if (!stillOpen) {
           if (settleLater) {
             scheduleStreamingShrinkSettle();

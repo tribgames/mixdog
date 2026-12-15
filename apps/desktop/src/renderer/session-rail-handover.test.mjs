@@ -119,9 +119,11 @@ async function setup(t) {
     holdSlashCommand: noop,
     actions,
   };
-  /** The pane's conversation as the app draws it below the transcript: its composer dock. `label` names its project. */
+  /** Each conversation has a distinct project name so the panel identifies which conversation it shows. */
   const conversation = (selection, leafId, overrides = {}) => {
     const draft = selection.kind === 'new';
+    const projectPath = draft ? PROJECTS[0].path : `C:/work/${selection.id}`;
+    const projectLabel = draft ? `draft ${selection.draftId}` : `session ${selection.id}`;
     const snapshot = draft
       ? {}
       : { sessionId: selection.id, provider: MODEL.provider, model: MODEL.model, effort: 'high' };
@@ -131,10 +133,10 @@ async function setup(t) {
       sessionAddress: draft ? '' : selection.id,
       transitioning: false,
       composerFocusRequest: 0,
-      projects: PROJECTS,
+      projects: draft ? PROJECTS : [{ path: projectPath, name: projectLabel }],
       showProjectSelector: draft,
-      activeProjectPath: 'C:/work/app',
-      activeProjectLabel: draft ? `draft ${selection.draftId}` : `session ${selection.id}`,
+      activeProjectPath: projectPath,
+      activeProjectLabel: projectLabel,
       onClearProject: noop,
       onSelectProject: noop,
       draftWorkflow: null,
@@ -153,7 +155,7 @@ async function setup(t) {
       agentMode: false,
       reviewActive: true,
       dropTargetRef: { current: null },
-      routeProject: 'C:/work/app',
+      routeProject: projectPath,
       island,
       submission,
       settledItems: [],
@@ -274,11 +276,7 @@ test('the first panel: the composer keeps its controls until the panel draws its
     true,
     'resolving the cold rail module mid-handover must not strip controls from the visible outgoing composer'
   );
-  assert.equal(
-    body('cold-outgoing').inert,
-    true,
-    'outgoing session rail host is inert while handover holds'
-  );
+  assert.equal(body('cold-outgoing').inert, true, 'outgoing session rail host is inert while handover holds');
   check('after the panel loads');
   assert.deepEqual(lapses, [], 'no frame without the controls in either the composer or the panel');
   await act(async () => view.root.render(null));

@@ -7,7 +7,7 @@ import { roundToDevicePixel } from './transcript-list-geometry';
 export const TRANSCRIPT_DOCK_INSET = '--transcript-dock-inset';
 /** The viewports 12-transcript.css runs on under a dock; any other has nothing covering it. */
 const DOCKED_VIEWPORT = '.conversation > .transcript-shell > .transcript';
-const DOCK_SIBLING = ':scope > .composer-region, :scope > .conversation-deleted-notice';
+const DOCK_SIBLING = ':scope > .composer-region, :scope > .composer-tray, :scope > .conversation-deleted-notice';
 
 function quantizeDockPx(value: number): number {
   if (!Number.isFinite(value) || value <= 0) return 0;

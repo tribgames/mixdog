@@ -26,6 +26,7 @@ import { useConversationTranscriptSource } from './use-conversation-transcript-s
 import { useConversationViewport } from './use-conversation-viewport';
 import { useSteerActions } from './steer-actions';
 import { ComposerQueueTray } from './composer-queue-tray';
+import { ComposerTray } from './ComposerTray';
 import { MessageUndoProvider, useUndoLocked } from './message-undo';
 import { useSessionEntry } from './transcript-list-reader-place';
 import { ConversationFindBar, isConversationFindChord, useConversationFind } from './ConversationFindBar';
@@ -291,10 +292,14 @@ export function Conversation(props: ConversationProps) {
           />
         )}
         {/* A read-only view mounts no composer: its held messages keep their tray, with no actions (no steering context). */}
-        {readOnly && steer.heldItems.length > 0 && (
-          <div className="composer-region">
-            <ComposerQueueTray items={steer.heldItems} />
-          </div>
+        {readOnly && (!botDeleted || steer.heldItems.length > 0) && (
+          <ComposerTray scope={routeSessionId}>
+            {steer.heldItems.length > 0 && (
+              <div className="composer-region">
+                <ComposerQueueTray items={steer.heldItems} />
+              </div>
+            )}
+          </ComposerTray>
         )}
         {botDeleted && (
           <p className="conversation-deleted-notice" role="status">

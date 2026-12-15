@@ -479,7 +479,8 @@ test('a tool row the reader opens in a group that runs past the top of the view 
 test('a tool group the reader closes at the followed end while a reply streams keeps follow and the end in view', async (t) => {
   const { page, errors } = await openPage(t);
   const done = [...history, prompt, reply('r0', 90, 2_000), ...tools('t0-', 5, 2_010)];
-  const streaming = (count) => running(history, done.slice(history.length + 1), { liveItem: reply('r1', count, 3_000, true) });
+  const streaming = (count) =>
+    running(history, done.slice(history.length + 1), { liveItem: reply('r1', count, 3_000, true) });
   assert.ok((await page.evaluate((s) => window.fixture.mount(s), streaming(10))).at(-1).following, 'mounted following');
   // Opened by the reader, then back at the end.
   await page.evaluate(() => window.fixture.toggle('.tool-activity-header'));
@@ -494,7 +495,8 @@ test('a tool group the reader closes at the followed end while a reply streams k
 test('a tool group opened over the end and closed again while a reply streams gives follow back', async (t) => {
   const { page, errors } = await openPage(t);
   const done = [...history, prompt, reply('r0', 90, 2_000), ...tools('t0-', 5, 2_010)];
-  const streaming = (count) => running(history, done.slice(history.length + 1), { liveItem: reply('r1', count, 3_000, true) });
+  const streaming = (count) =>
+    running(history, done.slice(history.length + 1), { liveItem: reply('r1', count, 3_000, true) });
   assert.ok((await page.evaluate((s) => window.fixture.mount(s), streaming(10))).at(-1).following, 'mounted following');
   const opened = await page.evaluate(() => window.fixture.toggle('.tool-activity-header'));
   assert.equal(opened.frames.at(-1).following, false, 'the opened group took the end out of view');
@@ -725,7 +727,8 @@ async function textInView(page, below) {
     const view = document.querySelector('.transcript').getBoundingClientRect();
     for (const row of document.querySelectorAll('.transcript-virtual-row-content[data-tag="AssistantPart"]')) {
       const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT, {
-        acceptNode: (node) => (/Reply paragraph/.test(node.textContent) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP),
+        acceptNode: (node) =>
+          /Reply paragraph/.test(node.textContent) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
       });
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         const range = document.createRange();
@@ -742,7 +745,9 @@ async function textInView(page, below) {
 test('a press on a held selection keeps the view where it is until the press resolves: a click leaves it there, a drag stays held throughout', async (t) => {
   const { page, errors } = await mountedAtEnd(t);
   const streaming = (count) =>
-    running(history, [{ kind: 'assistant', id: 'r', text: `${body(1)}\n\n${words(count)}`, at: 1_100, streaming: true }]);
+    running(history, [
+      { kind: 'assistant', id: 'r', text: `${body(1)}\n\n${words(count)}`, at: 1_100, streaming: true },
+    ]);
   await page.evaluate((s) => window.fixture.step(s), streaming(20));
   const select = async () => {
     const text = await textInView(page, 80);
@@ -773,7 +778,11 @@ test('a press on a held selection keeps the view where it is until the press res
   assert.ok(before.gap > 1, 'the reply grew below the held view');
   await page.mouse.move(text.x + 320, text.y);
   await page.mouse.down();
-  assert.equal((await page.evaluate(() => window.fixture.sample())).selected, null, 'the press collapsed the selection');
+  assert.equal(
+    (await page.evaluate(() => window.fixture.sample())).selected,
+    null,
+    'the press collapsed the selection'
+  );
   heldStill(await page.evaluate((s) => window.fixture.step(s), streaming(90)), before, 'pressed');
   await page.mouse.up();
   const clicked = await page.evaluate((s) => window.fixture.step(s), streaming(100));
@@ -993,7 +1002,12 @@ test('holding the scrollbar thumb at the end while a turn streams keeps visible 
   const afterRelease = running(history, [reply('r0', 90, 2_000), ...tools('t0-', 5, 2_010), reply('r1', 90, 2_050)], {
     liveItem: reply('r2', 40, 2_100, true),
   });
-  assertHeld(await page.evaluate((s) => window.fixture.step(s), afterRelease), 'after releasing scrollbar at end');
+  const resumed = await page.evaluate((s) => window.fixture.step(s), afterRelease);
+  assertHeld(resumed, 'after releasing scrollbar at end');
+  assert.ok(
+    resumed.every((sample) => Math.abs(sample.gap) <= 1),
+    'the end stays pinned from release'
+  );
   assert.deepEqual(errors, []);
 });
 
@@ -1055,7 +1069,10 @@ test('a long paste folded off the end by more than the room left below the view 
   assertKept(await clickPaste(page, 'Show more'), 'opened');
   const near = await page.evaluate(() => window.fixture.placePaste({ gap: 120 }));
   const folded = await clickPaste(page, 'Show less');
-  assert.ok(-folded.change > near.gap, `the fold (${-folded.change}px) takes more than the ${near.gap}px below the view`);
+  assert.ok(
+    -folded.change > near.gap,
+    `the fold (${-folded.change}px) takes more than the ${near.gap}px below the view`
+  );
   assertKept(folded, 'folded');
   assertKept(await clickPaste(page, 'Show more'), 'opened again');
   assert.deepEqual(errors, []);
@@ -1141,7 +1158,10 @@ test('a paste folded under a wheel still scrolling up, to a few pixels short of 
       }, fold + 30);
     },
     (fold, above) =>
-      assert.ok(above > fold && above - fold < 40, `the fold (${fold}px) leaves the view ${above - fold}px short of the top`),
+      assert.ok(
+        above > fold && above - fold < 40,
+        `the fold (${fold}px) leaves the view ${above - fold}px short of the top`
+      ),
     // One pixel of travel: the wheel holds corrections, and the view is short of the top however far it has gone.
     -1
   );

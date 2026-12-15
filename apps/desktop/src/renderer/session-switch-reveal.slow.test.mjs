@@ -320,3 +320,87 @@ test('a cold session: the pane shows what it showed while the lane is read, and 
     assert.ok(view.indicator > 0, `the indicator shows once the wait is long (${label})`);
   });
 });
+
+test('a saved tool summary split across history pages opens at full width without rolling its counts', async (t) => {
+  const p = await rig(t);
+  const result = await p.run(async () => {
+    const { core, ws, settle } = window.rig;
+    core.seed('A', 6);
+    core.prompt('B');
+    core.tool('B', 'skill', { name: 'Skill', input: { name: 'mixdog-tests' } });
+    for (let i = 0; i < 40; i++) core.tool('B', `read-${i}`);
+    core.reply('B');
+    core.end('B');
+    ws.open(ws.session('A'));
+    await settle();
+    const selector = '.transcript[data-session-key="B"] .tool-activity-title';
+    const animations = [];
+    document.addEventListener('animationstart', (event) => {
+      if (event.target.closest(selector)) animations.push(event.animationName);
+    });
+    ws.open(ws.session('B'));
+    await settle();
+    const title = document.querySelector(selector);
+    return {
+      label: title.textContent,
+      animations,
+      visible: title.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+    };
+  });
+  assert.ok(result.visible);
+  assert.match(result.label, /mixdog-tests.*40/);
+  assert.deepEqual(result.animations, [], 'restored tools must not push the summary to the right');
+});
+
+test('a short conversation starts at the top on both first open and return, even when its tools span pages', async (t) => {
+  const p = await rig(t);
+  const { ordinary, first, back } = await p.run(async () => {
+    const { core, ws, settle } = window.rig;
+    core.turn('short', { tools: 1 });
+    core.turn('paged', { tools: 40 });
+    async function top(id) {
+      ws.open(ws.session(id));
+      await settle();
+      const port = document.querySelector(`.transcript[data-session-key="${id}"]`);
+      const prompt = port.querySelector('.message.user');
+      return prompt.getBoundingClientRect().top - port.getBoundingClientRect().top;
+    }
+    const ordinary = await top('short');
+    const first = await top('paged');
+    await top('short');
+    return { ordinary, first, back: await top('paged') };
+  });
+  assert.equal(first, ordinary, 'loading older tools must not push a short conversation to the bottom');
+  assert.equal(back, ordinary, 'returning keeps the same top inset');
+});
+
+test('with the session panel on: cold and retained switches into a tool-heavy session keep every row still from reveal', async (t) => {
+  const p = await docked(t);
+  await p.act(() => {
+    window.rig.panelShown(true);
+    window.rig.core.seed('P', 30, { tools: 4, rich: true });
+    window.rig.core.sessionChanges('P', 180);
+    window.rig.ws.open(window.rig.ws.session('A'));
+  });
+  assertStillAfterReveal(t, await switchFrames(p, open('P')), 'P', 'panel-on cold P');
+  await p.act(() => window.rig.ws.open(window.rig.ws.session('B')));
+  const warm = assertStillAfterReveal(t, await switchFrames(p, open('P')), 'P', 'panel-on warm P');
+  assert.equal(warm.revealed, 1, 'warm panel-on session still reveals in frame 1');
+});
+
+for (const [how, before, after] of [
+  ['shown', false, true],
+  ['hidden', true, false],
+]) {
+  test(`a session whose rows were measured before the session panel was ${how}: from the frame it is shown, no row of it moves`, async (t) => {
+    const p = await docked(t);
+    await p.act((panelOn) => {
+      window.rig.panelShown(panelOn);
+      window.rig.core.seed('W', 30, { tools: 3, rich: true });
+      window.rig.ws.open(window.rig.ws.session('W'));
+    }, before);
+    await p.act(() => window.rig.ws.open(window.rig.ws.session('B')));
+    await p.act((panelOn) => window.rig.panelShown(panelOn), after);
+    assertStillAfterReveal(t, await switchFrames(p, open('W')), 'W', `W after panel ${how}`);
+  });
+}

@@ -47,7 +47,11 @@ import {
   terminalRunsVersion,
   type TerminalRunState,
 } from './terminal-run-status';
-import { desktopToolActivityTerminalRuns, type ToolActivityTerminalRun } from './transcript-tool-core';
+import {
+  desktopToolActivityTerminalRuns,
+  toolActivitySummaryParts,
+  type ToolActivityTerminalRun,
+} from './transcript-tool-core';
 import { t } from './i18n';
 import { localizeToolHeaderFailure } from './transcript-tool-result';
 import { preloadMarkdownBody } from './markdown-body-loader';
@@ -102,7 +106,6 @@ import {
 import {
   desktopToolActivityBrowserPage,
   desktopToolActivityCategory,
-  desktopToolActivitySummary,
   desktopToolActivityItemPresentation,
   diffTargetPath,
   flattenedToolActivityItems,
@@ -220,15 +223,18 @@ function useToolActivityDisclosure(
     landed?.();
   }, []);
 
-  const announce = useCallback((opening = !panelOpenRef.current) => {
-    // Announced before a previous toggle lands, so the transcript holds the row throughout.
-    const previous = toggleLanded.current;
-    toggleLanded.current = announceDisclosureToggle(rowRef.current, opening);
-    previous?.();
-    // Lifting a preview grows an already open body; its open flag won't change.
-    if (opening && panelOpenRef.current) setLandedOpen(null);
-    setAnnounced((count) => count + 1);
-  }, [rowRef]);
+  const announce = useCallback(
+    (opening = !panelOpenRef.current) => {
+      // Announced before a previous toggle lands, so the transcript holds the row throughout.
+      const previous = toggleLanded.current;
+      toggleLanded.current = announceDisclosureToggle(rowRef.current, opening);
+      previous?.();
+      // Lifting a preview grows an already open body; its open flag won't change.
+      if (opening && panelOpenRef.current) setLandedOpen(null);
+      setAnnounced((count) => count + 1);
+    },
+    [rowRef]
+  );
 
   // A toggle lands in the commit that leaves its body as it stays: opened in full, or closed and gone (at once when
   // the toggle changed nothing drawn).
@@ -301,17 +307,108 @@ function toolItemStartedAt(item: TranscriptItem): number {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-/** Elapsed (from 5s) while the work is pending, so the one-second tick stops
- *  with it. */
-function ToolWorkingStatus({ startedAt }: { startedAt: number }) {
-  const now = useClock(startedAt > 0);
-  const elapsedMs = startedAt ? now - startedAt : 0;
-  if (elapsedMs < 5_000) return null;
+function ToolNumber({ value }: { value: string }) {
+  const previous = useRef(value);
+  const outgoing = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (previous.current !== value && outgoing.current) outgoing.current.dataset.previous = previous.current;
+    previous.current = value;
+  }, [value]);
   return (
-    <span className="tool-working">
-      <span className="tool-working-elapsed">{formatElapsed(elapsedMs)}</span>
+    <span className="tool-number" key={value}>
+      <span ref={outgoing} aria-hidden="true" />
+      <span>{value}</span>
     </span>
   );
+}
+
+function rollingToolText(text: string, name = ''): ReactNode {
+  const nameAt = name ? text.indexOf(name) : -1;
+  const parts: ReactNode[] = [];
+  let start = 0;
+  for (const match of text.matchAll(/\d+/g)) {
+    if (nameAt >= 0 && match.index >= nameAt && match.index < nameAt + name.length) continue;
+    parts.push(text.slice(start, match.index), <ToolNumber key={match.index} value={match[0]} />);
+    start = match.index + match[0].length;
+  }
+  return start ? [...parts, text.slice(start)] : text;
+}
+
+function ToolSummaryTitle({ summary }: { summary: ReturnType<typeof toolActivitySummaryParts> }) {
+  const title = useRef<HTMLElement>(null);
+  const previous = useRef<Set<string> | null>(null);
+  useLayoutEffect(() => {
+    if (previous.current) {
+      for (const [index, { key }] of summary.phrases.entries()) {
+        if (!previous.current.has(key)) title.current?.children[index]?.classList.add('tool-summary-arrival');
+      }
+    }
+    previous.current = new Set(summary.phrases.map(({ key }) => key));
+  }, [summary.phrases]);
+  const label = summary.label || t('Tool use');
+  return (
+    <span className="tool-title tool-activity-title" title={label}>
+      <b ref={title}>
+        {summary.phrases.length
+          ? summary.phrases.map(({ key, text, name }) => <span key={key}>{rollingToolText(text, name)}</span>)
+          : label}
+      </b>
+    </span>
+  );
+}
+
+/** Elapsed (from 5s) while the work is pending, so the one-second tick stops
+ *  with it. */
+function ToolWorkingStatus({ startedAt, counts }: { startedAt: number; counts?: LineCounts }) {
+  const now = useClock(startedAt > 0);
+  const elapsedMs = startedAt ? now - startedAt : 0;
+  const elapsed = elapsedMs >= 5_000 ? formatElapsed(elapsedMs) : '';
+  const timer = elapsed ? (
+    <span className="tool-working">
+      <span className="tool-working-elapsed">{elapsed}</span>
+    </span>
+  ) : null;
+  if (!counts) return timer;
+  return (
+    <ToolSummaryTail hasDiff={Boolean(counts.additions || counts.deletions)} hasTime={Boolean(elapsed)}>
+      <ToolDiffCounts counts={counts} />
+      {timer}
+    </ToolSummaryTail>
+  );
+}
+
+type ToolSummaryTailProps = { hasDiff: boolean; hasTime: boolean; children: ReactNode };
+
+/** The timer can leave in the same commit that the diff arrives. Ease their combined width once. */
+class ToolSummaryTail extends React.Component<ToolSummaryTailProps> {
+  private readonly box = React.createRef<HTMLSpanElement>();
+  private motion?: Animation;
+
+  override getSnapshotBeforeUpdate(before: ToolSummaryTailProps) {
+    if (before.hasDiff === this.props.hasDiff && before.hasTime === this.props.hasTime) return null;
+    return this.box.current?.getBoundingClientRect().width ?? null;
+  }
+
+  override componentDidUpdate(_before: ToolSummaryTailProps, _state: unknown, width: number | null) {
+    const box = this.box.current;
+    if (width === null || !box) return;
+    this.motion?.cancel();
+    const end = box.getBoundingClientRect().width;
+    if (width === end || box.ownerDocument.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+      return;
+    this.motion = box.animate([{ width: `${width}px` }, { width: `${end}px` }], {
+      duration: 180,
+      easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
+    });
+  }
+
+  override render() {
+    return (
+      <span ref={this.box} className="tool-summary-tail">
+        {this.props.children}
+      </span>
+    );
+  }
 }
 
 /** Live elapsed text since `startedAt` (from `minMs`), ticking on its own so
@@ -347,8 +444,12 @@ function ToolDiffCounts({ counts }: { counts: LineCounts | null }) {
       role="img"
       aria-label={t('Lines changed: +{{additions}} −{{deletions}}', counts)}
     >
-      <i aria-hidden="true">+{counts.additions}</i>
-      <em aria-hidden="true">−{counts.deletions}</em>
+      <i aria-hidden="true">
+        +<ToolNumber value={String(counts.additions)} />
+      </i>
+      <em aria-hidden="true">
+        −<ToolNumber value={String(counts.deletions)} />
+      </em>
     </span>
   );
 }
@@ -412,14 +513,13 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
             toolActivityBackgroundTask(String(item.result ?? item.rawResult ?? ''))?.running
           )
       );
-    return desktopToolActivitySummary(items, settled);
+    return toolActivitySummaryParts(items, settled);
   }, [running, items, calls]);
   // Settled changes count as soon as they land; a call still running (or
   // failed) has no counts yet, and the running readout stays its own.
   const lineCounts = useMemo(() => groupLineCounts(calls), [calls]);
   const browserPage = useMemo(() => desktopToolActivityBrowserPage(items), [items]);
   const openedPage = useMemo(() => browserOpenedPage(items), [items]);
-  const label = summary || t('Tool use');
   // An older group on a phone holds cut outputs: read them while the reader
   // rests nearby, so opening a call shows its whole output at once.
   useToolOutputPrefetch(groupRef, disclosureScope, calls);
@@ -443,16 +543,16 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
         aria-expanded={open}
         aria-controls={contentId}
       >
-        <span className="tool-title tool-activity-title" title={label}>
-          <b>{label}</b>
-        </span>
-        <ToolDiffCounts counts={lineCounts} />
-        {pending && (
-          <span className="sr-only" role="status">
-            {t('Running')}
-          </span>
-        )}
-        {pending && <ToolWorkingStatus startedAt={startedAt} />}
+        {/* History can prepend calls without changing the row key. Only additions after the same first call animate. */}
+        <React.Fragment key={calls[0] && activityItemKey(calls[0], 0)}>
+          <ToolSummaryTitle summary={summary} />
+          {pending && (
+            <span className="sr-only" role="status">
+              {t('Running')}
+            </span>
+          )}
+          <ToolWorkingStatus startedAt={startedAt} counts={lineCounts} />
+        </React.Fragment>
         <FoldedFindHint folded={!open} text={() => toolItemsFindText(items)} />
         <span className="tool-chevron" aria-hidden="true">
           <ChevronRight size={16} />
@@ -673,7 +773,11 @@ function structuredKindLabel(kind: string): string {
 }
 
 export function ToolActivityRichBody({ text, fallbackClassName }: { text: string; fallbackClassName: string }) {
-  const fallback = <pre className={fallbackClassName}>{text}</pre>;
+  const fallback = (
+    <pre className={fallbackClassName} data-transcript-pending="">
+      {text}
+    </pre>
+  );
   return (
     <div className="markdown tool-activity-markdown">
       <StreamingMarkdownFallbackContext.Provider value={fallback}>
@@ -814,10 +918,7 @@ function TerminalRunHeader({
     [sessionId, run.terminalId, run.id, startedAt]
   );
   if (!sessionId || sessionId === 'new-task' || !available) return renderToolActivityHeader(header);
-  const state = terminalRunState(
-    activity.get(run.terminalId),
-    isLatestTerminalRun(sessionId, run.terminalId, run.id)
-  );
+  const state = terminalRunState(activity.get(run.terminalId), isLatestTerminalRun(sessionId, run.terminalId, run.id));
   return renderToolActivityHeader({
     ...header,
     run: {
@@ -1129,10 +1230,7 @@ function renderToolActivityDetails(
   const output = mode === 'lines' ? previewOutputLines(full.outputText) : { text: presentation.outputText, hidden: 0 };
   const rawMetaLine = toolActivityMetaLine(full);
   const headerAlreadyShowsMeta =
-    !full.headerSubject &&
-    full.tone === 'neutral' &&
-    Boolean(full.metaText) &&
-    rawMetaLine === verbMetaLine(full);
+    !full.headerSubject && full.tone === 'neutral' && Boolean(full.metaText) && rawMetaLine === verbMetaLine(full);
   const metaLine = headerAlreadyShowsMeta ? '' : rawMetaLine;
   return (
     <HeightSeat

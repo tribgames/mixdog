@@ -114,10 +114,10 @@ test('a group keeps its in-progress wording between calls and reads finished onl
       ['A finishes; the model is choosing the next call', 'Run 1 command'],
       ['call B starts', 'Run 1 command, Read file'],
       ['B finishes; the model is choosing again', 'Run 1 command, Read file'],
-      ['C and D run in parallel', 'Edit 1 file, Run 1 command, Read file, Search code'],
-      ['D finishes before C', 'Edit 1 file, Run 1 command, Read file, Search code'],
-      ['C finishes; nothing else started yet', 'Edit 1 file, Run 1 command, Read file, Search code'],
-      ['the turn ends', 'Edited 1 file, Ran 1 command, Read file, Searched code'],
+      ['C and D run in parallel', 'Run 1 command, Read file, Search code, Edit 1 file'],
+      ['D finishes before C', 'Run 1 command, Read file, Search code, Edit 1 file'],
+      ['C finishes; nothing else started yet', 'Run 1 command, Read file, Search code, Edit 1 file'],
+      ['the turn ends', 'Ran 1 command, Read file, Searched code, Edited 1 file'],
     ]);
   } finally {
     await act(async () => dom.root.unmount());

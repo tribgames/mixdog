@@ -14,20 +14,32 @@ const squashed = (text) => text.replace(/\s+/g, ' ').trim().length;
 function paintedFrames(p, act, key, { until = 0, cap = 600 } = {}) {
   return p.run(
     async (source, key, until, cap) => {
-      const surface = () => document.querySelector('.persistent-pane-surface:not([data-retained]):not([data-preparing])');
+      const surface = () =>
+        document.querySelector('.persistent-pane-surface:not([data-retained]):not([data-preparing])');
       const painted = () => {
         const shown = surface();
         if (!shown || shown.querySelector('.conversation[data-transcript-entering]')) return null;
-        const row = [...shown.querySelectorAll('.transcript-virtual-row')].find((node) => node.dataset.timelineKey === key);
+        const row = [...shown.querySelectorAll('.transcript-virtual-row')].find(
+          (node) => node.dataset.timelineKey === key
+        );
         const text = row?.querySelector('.message.assistant .markdown')?.textContent;
         return text === undefined ? null : text.replace(/\s+/g, ' ').trim().length;
       };
+      // Switch inside a frame and read after layout, before the next frame can advance the reveal.
+      await new Promise((resolve) => requestAnimationFrame(resolve));
       new Function('rig', `return (${source})(rig)`)(window.rig);
       const out = [];
-      for (let frame = 0; frame < cap; frame += 1) {
+      const firstPaint = await new Promise((resolve) => {
+        const observer = new ResizeObserver(() => {
+          observer.disconnect();
+          resolve(painted());
+        });
+        observer.observe(document.documentElement);
+      });
+      out.push(firstPaint);
+      while (out.length < cap && !(until > 0 && out.at(-1) >= until)) {
         await new Promise((resolve) => requestAnimationFrame(resolve));
         out.push(painted());
-        if (until > 0 && out.at(-1) >= until) break;
       }
       return out;
     },
@@ -150,7 +162,10 @@ test('back to a kept session the reader left with its reply still revealing: it 
   const { left, frames } = await leaveRevealing(p, ['B'], { back: 6 });
   t.diagnostic(JSON.stringify({ left, frames }));
   const whole = squashed(first + more);
-  assert.ok(left > squashed(first) && left < whole - squashed(more) / 2, `left with most of it still to show (${left})`);
+  assert.ok(
+    left > squashed(first) && left < whole - squashed(more) / 2,
+    `left with most of it still to show (${left})`
+  );
   const shown = frames.findIndex((painted) => painted !== null);
   assert.ok(shown >= 0, 'A is shown again');
   assert.ok(frames[shown] >= left, 'nothing that showed goes');
@@ -166,7 +181,10 @@ test('back to a session the pane let go while its reply was still revealing: sho
   const p = await rig(t);
   const { left } = await leaveRevealing(p, ['B', 'C', 'D']);
   const whole = squashed(first + more);
-  assert.ok(left > squashed(first) && left < whole - squashed(more) / 2, `left with most of it still to show (${left})`);
+  assert.ok(
+    left > squashed(first) && left < whole - squashed(more) / 2,
+    `left with most of it still to show (${left})`
+  );
   for (const id of ['C', 'D']) await p.act((session) => window.rig.ws.open(window.rig.ws.session(session)), id);
   const back = await paintedFrames(p, open('A'), KEY, { until: whole });
   t.diagnostic(JSON.stringify(back));
@@ -175,5 +193,8 @@ test('back to a session the pane let go while its reply was still revealing: sho
   // Its list mounts anew and enters (use-transcript-text-reveal.ts TranscriptEnteringContext): what it received shows
   // whole, as the rest of the pane does, with nothing revealing on under the reader.
   assert.equal(back[revealed], whole, 'what it had received shows whole when it is revealed');
-  assert.ok(back.slice(revealed).every((painted) => painted === whole), 'and stays');
+  assert.ok(
+    back.slice(revealed).every((painted) => painted === whole),
+    'and stays'
+  );
 });

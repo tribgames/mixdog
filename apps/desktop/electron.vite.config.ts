@@ -171,7 +171,8 @@ const localFontDisplayFallback: Plugin = {
   name: 'mixdog-local-font-display-fallback',
   enforce: 'pre',
   transform(code, id) {
-    if (!/[\\/]node_modules[\\/](?:@fontsource-variable|pretendard)[\\/].*\.css(?:\?|$)/.test(id)) {
+    // Pretendard needs swap: blocking a new Hangul subset blanks the whole input run in Chromium.
+    if (!/[\\/]node_modules[\\/]@fontsource-variable[\\/].*\.css(?:\?|$)/.test(id)) {
       return null;
     }
     if (!code.includes('font-display')) return null;

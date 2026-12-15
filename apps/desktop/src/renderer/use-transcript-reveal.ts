@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import type { TranscriptEntryWait } from '../shared/transcript-read-diagnostics';
 import { syncScrollProgress } from './scroll-progress';
 import { dockInsetMatches, onDockInsetLaidOut, transcriptDockInset } from './transcript-list-dock-inset';
-import { TRANSCRIPT_RELEARN_ATTRIBUTE } from './transcript-virtual-cache';
+import { TRANSCRIPT_ENTRY_LAYOUT_ATTRIBUTE, TRANSCRIPT_RELEARN_ATTRIBUTE } from './transcript-virtual-cache';
 import { transcriptScrollPosition } from './use-transcript-follow';
 
 const readerPlaced = () => true;
@@ -51,7 +51,8 @@ function fontLoadingInView(root: HTMLElement, space: HTMLElement): boolean {
       if (!text) continue;
       const style = getComputedStyle(element);
       try {
-        if (!fonts.check(`${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`, text)) return true;
+        if (!fonts.check(`${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`, text))
+          return true;
       } catch {
         // A face the check cannot parse is no font it can say is loading.
       }
@@ -166,6 +167,7 @@ export function useTranscriptReveal({
       if (root.hasAttribute(TRANSCRIPT_RELEARN_ATTRIBUTE)) return 'relearn';
       if (!dockInsetMatches(root)) return 'dock-inset';
       if (bodyPendingInView(root, space)) return 'parse';
+      if (space.getAttribute(TRANSCRIPT_ENTRY_LAYOUT_ATTRIBUTE) === 'pending') return 'layout';
       if (fontLoadingInView(root, space)) return 'font';
       return null;
     };

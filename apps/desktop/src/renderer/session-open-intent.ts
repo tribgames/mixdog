@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import { defaultSessionLaneStore } from './session-lane-store';
 import { requestSessionRead, usesVisibleSessionActivation } from './session-read-request';
 import { transcriptTurnKeys } from './renderer-logic.mjs';
@@ -137,10 +137,37 @@ export function currentOpenToken(sessionId: string): number {
   return intent?.sessionId === sessionId && !intent.ended ? intent.token : 0;
 }
 
+export type SessionContextWarmup = (sessionId: string, leafId?: string) => (() => void) | undefined;
+
+/** Shell-provided warmer for a session's Context breakdown on press or focus. */
+export const SessionContextWarmupContext = createContext<SessionContextWarmup | null>(null);
+
+const NON_OPEN_CONTROL_SELECTOR =
+  '.workspace-tab-close, .workspace-tab-title-input, .session-row-actions, .session-row-fork-toggle, .session-title-input';
+
+function isNonOpenControlTarget(target: EventTarget | null | undefined): boolean {
+  const element = target && typeof target === 'object' && 'closest' in target ? (target as Element) : null;
+  return Boolean(element?.closest?.(NON_OPEN_CONTROL_SELECTOR));
+}
+
+let confirmSeq = 0;
+const confirmedAt = new Map<string, number>();
+
+function recordSessionConfirm(sessionId: string): void {
+  if (!sessionId) return;
+  confirmedAt.delete(sessionId);
+  confirmedAt.set(sessionId, ++confirmSeq);
+  if (confirmedAt.size > 128) {
+    const oldest = confirmedAt.keys().next().value;
+    if (oldest !== undefined) confirmedAt.delete(oldest);
+  }
+}
+
 /** The navigation to a session went ahead, synchronously in its handler: the
  *  intent that led to it keeps its wait until the lane is delivered or the
  *  session leaves the visible set. */
 export function confirmSessionOpen(sessionId: string): void {
+  recordSessionConfirm(sessionId);
   const active = intent;
   if (!active || active.sessionId !== sessionId || active.ended) return;
   active.confirmed = true;
@@ -165,32 +192,70 @@ export function finalizeSessionOpen(token: number): void {
  *  focus starts the intent; a cancelled press, a pointer leaving while
  *  pressed, focus leaving the element, a context menu, a drag ending and the
  *  element going away finalize it. */
-export function useSessionOpenIntent(sessionId: string, start: (sessionId: string) => unknown) {
+export function useSessionOpenIntent(
+  sessionId: string,
+  start: (sessionId: string) => unknown,
+  options?: { leafId?: string; warmContext?: boolean }
+) {
+  const warmContext = useContext(SessionContextWarmupContext);
   const token = useRef(0);
   const pressed = useRef(false);
   const startRef = useRef(start);
   startRef.current = start;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the cleanup reads the token this element's own intent holds when it goes away
-  useEffect(() => () => finalizeSessionOpen(token.current), [sessionId]);
+  const warmRef = useRef(warmContext);
+  warmRef.current = warmContext;
+  const leafIdRef = useRef(options?.leafId);
+  leafIdRef.current = options?.leafId;
+  const warmEnabledRef = useRef(options?.warmContext !== false);
+  warmEnabledRef.current = options?.warmContext !== false;
+  const cancelContext = useRef<(() => void) | null>(null);
+  const contextArmed = useRef(false);
+  const contextConfirmMark = useRef(0);
+  useEffect(() => {
+    return () => {
+      pressed.current = false;
+      finalizeSessionOpen(token.current);
+      if (contextArmed.current && (confirmedAt.get(sessionId) ?? 0) <= contextConfirmMark.current) {
+        cancelContext.current?.();
+      }
+      cancelContext.current = null;
+      contextArmed.current = false;
+    };
+  }, [sessionId]);
   return useMemo(() => {
-    const begin = () => {
+    const begin = (allowContextWarm: boolean) => {
       if (!sessionId) return;
       startRef.current(sessionId);
       token.current = currentOpenToken(sessionId);
+      if (allowContextWarm && !contextArmed.current && warmEnabledRef.current && warmRef.current) {
+        contextArmed.current = true;
+        contextConfirmMark.current = confirmedAt.get(sessionId) ?? 0;
+        const cancel = warmRef.current(sessionId, leafIdRef.current);
+        cancelContext.current = typeof cancel === 'function' ? cancel : null;
+      }
     };
     const finalize = () => {
       pressed.current = false;
       finalizeSessionOpen(token.current);
+      if (contextArmed.current) {
+        const confirmed = (confirmedAt.get(sessionId) ?? 0) > contextConfirmMark.current;
+        const cancel = cancelContext.current;
+        cancelContext.current = null;
+        contextArmed.current = false;
+        if (!confirmed) cancel?.();
+      }
     };
     return {
       finalize,
       handlers: {
-        onPointerDownCapture: (event: { button: number }) => {
+        onPointerDownCapture: (event: { button: number; target?: EventTarget | null }) => {
           if (event.button !== 0) return;
           pressed.current = true;
-          begin();
+          begin(!isNonOpenControlTarget(event.target));
         },
-        onFocusCapture: begin,
+        onFocusCapture: (event?: { target?: EventTarget | null }) => {
+          begin(!isNonOpenControlTarget(event?.target));
+        },
         onBlur: (event: { currentTarget: Element; relatedTarget: EventTarget | null }) => {
           // Pressing the row moves focus within it, and away from where it was.
           if (pressed.current || event.currentTarget.contains(event.relatedTarget as Node | null)) return;

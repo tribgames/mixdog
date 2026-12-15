@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ISLAND_COLLAPSE_GRACE_MS } from './composer-island-layout.ts';
+import { easedAt } from './test-support/height-motion.mjs';
 import { launchSwitchBrowser, openSwitchPage } from './test-support/session-switch-rig.mjs';
 
 let browser;
@@ -33,7 +34,11 @@ function installProbe() {
     if (!band || !row || Number(band.dataset.index) !== Number(row.dataset.index) + 1) return null;
     // The reply's last block as drawn: a paragraph's last line, or a code block's box around its last line.
     const block = reply.querySelector('.markdown')?.lastElementChild;
-    return block ? tenth(band.getBoundingClientRect().top - block.getBoundingClientRect().bottom) : null;
+    if (!block) return null;
+    const bottom = block.getBoundingClientRect().bottom;
+    const visible =
+      getComputedStyle(row).overflowY === 'clip' ? Math.min(bottom, row.getBoundingClientRect().bottom) : bottom;
+    return tenth(band.getBoundingClientRect().top - visible);
   };
   const sample = () => {
     const { view, dock } = parts();
@@ -214,7 +219,8 @@ test('a reader just above the end stays on the same lines when the band behind t
       top: reply.top,
       bottom: reply.bottom,
       fills: reply.top < view.getBoundingClientRect().top,
-      covered: band.top >= view.closest('.conversation').querySelector('.composer-region').getBoundingClientRect().top &&
+      covered:
+        band.top >= view.closest('.conversation').querySelector('.composer-region').getBoundingClientRect().top &&
         band.top < view.getBoundingClientRect().bottom,
     };
   };
@@ -241,11 +247,17 @@ test('opening a long changes list keeps its heading in view, and closing it retu
   });
   const heading = () => document.querySelector('.turn-changes-card').getBoundingClientRect().top;
   const before = await p.run(heading);
-  assert.ok(await p.run(() => {
-    const card = document.querySelector('.turn-changes-card');
-    const top = card.closest('.transcript').getBoundingClientRect().top;
-    return card.closest('.transcript-virtual-row').getBoundingClientRect().top < top && card.getBoundingClientRect().top > top;
-  }), 'the card is visible under a reply starting above the viewport');
+  assert.ok(
+    await p.run(() => {
+      const card = document.querySelector('.turn-changes-card');
+      const top = card.closest('.transcript').getBoundingClientRect().top;
+      return (
+        card.closest('.transcript-virtual-row').getBoundingClientRect().top < top &&
+        card.getBoundingClientRect().top > top
+      );
+    }),
+    'the card is visible under a reply starting above the viewport'
+  );
   await p.act(() => document.querySelector('.turn-changes-more').click());
   assert.equal(await p.run(heading), before, 'the reader keeps the top of the card');
   await p.act(() => document.querySelector('.turn-changes-more').click());
@@ -319,7 +331,9 @@ test('the live status stays where it sits above the dock in every frame of a fol
     let last = still;
     for (const [label, step] of steps) {
       const frames = await step();
-      t.diagnostic(`${label}: ${JSON.stringify(frames.map((frame) => [frame.statuses, frame.status, frame.textGap, frame.top]))}`);
+      t.diagnostic(
+        `${label}: ${JSON.stringify(frames.map((frame) => [frame.statuses, frame.status, frame.textGap, frame.top]))}`
+      );
       problems.push(...statusProblems(label, frames, rest.status, rest.textGap));
       last = frames.at(-1);
     }
@@ -363,7 +377,10 @@ test('the live status stays where it sits above the dock in every frame of a fol
   await judge(tooled, [
     [
       'a tool row arrives',
-      () => tooled.run(() => window.__jitter.paint(40, (rig) => rig.core.tool('A', 'A-status', { done: false, name: 'grep' }))),
+      () =>
+        tooled.run(() =>
+          window.__jitter.paint(40, (rig) => rig.core.tool('A', 'A-status', { done: false, name: 'grep' }))
+        ),
     ],
     [
       'the tool row completes and eases',
@@ -530,16 +547,19 @@ test("a tool-heavy turn that settles while followed: its changes card is drawn a
   assert.ok(rest.line !== null && rest.line > 0, 'the line is on screen');
   await p.run(installFrameClock);
   const frames = await settleFrames(p, { answerAt: 6 });
-  // The turn's end adds its footer and the card its records draw, once; nothing takes them back.
-  const steps = frames.filter((frame, at) => frame.line !== (at > 0 ? frames[at - 1].line : rest.line));
-  t.diagnostic(`settle: ${JSON.stringify({ rest: rest.line, steps })}`);
-  assert.ok(steps.length <= 1, `the line moved once at most (${steps.length} times)`);
-  assert.ok(
-    steps.every((step) => step.line < rest.line),
-    'and only up, as the end arrived below it'
-  );
   const arrived = frames.findIndex((frame) => frame.cards > 0);
   assert.ok(arrived >= 0 && arrived < 5, `the card is drawn as the turn ends (frame ${arrived + 1})`);
+  const end = frames.at(-1);
+  assert.ok(end.line !== null && rest.line - end.line >= end.heights.files, 'the card took its room');
+  for (const [at, frame] of frames.entries()) {
+    const elapsed = Math.max(0, frame.frame - frames[arrived].frame) * (1000 / 60);
+    const expected = easedAt(rest.line, end.line, elapsed);
+    assert.ok(
+      frame.line !== null && Math.abs(frame.line - expected) <= 1,
+      `frame ${at}: line ${frame.line}, curve ${expected}`
+    );
+    assert.ok(frame.line <= (frames[at - 1]?.line ?? rest.line), `frame ${at}: the line never drops back`);
+  }
   assert.ok(
     frames.slice(arrived).every((frame) => frame.cards === 1),
     'and stays after the read answers'
@@ -771,8 +791,7 @@ test("a followed turn's end cards: drawn at the end from its records, kept at th
     }
     const last = frames.at(-1).drawn.replace(/:\d+/g, '');
     if (last !== end) problems.push(`${label}: the turn ended with ${last || 'no card'}, not ${end}`);
-    if (frames.at(-1).pill !== pill)
-      problems.push(`${label}: footer pill was ${frames.at(-1).pill}, expected ${pill}`);
+    if (frames.at(-1).pill !== pill) problems.push(`${label}: footer pill was ${frames.at(-1).pill}, expected ${pill}`);
     if (frames.at(-1).update !== update)
       problems.push(`${label}: inline update control was ${frames.at(-1).update}, expected ${update}`);
     if (down.length) problems.push(`${label}: the reply moved down ${JSON.stringify(down.map((step) => step.line))}`);
@@ -788,7 +807,9 @@ test("a followed turn's end cards: drawn at the end from its records, kept at th
       await p.act(() => document.querySelector('.turn-changes-update')?.click());
       const revealed = await p.run(lineProbe, 'Zanzibar');
       if (!revealed.drawn.includes('files 2') || revealed.update !== null) {
-        problems.push(`${label}: clicking inline update control did not reveal extra files (${JSON.stringify(revealed)})`);
+        problems.push(
+          `${label}: clicking inline update control did not reveal extra files (${JSON.stringify(revealed)})`
+        );
       }
     }
   }
@@ -812,11 +833,7 @@ test('a followed turn carrying turnEnd.changes with shell-made files draws compl
     {
       label: 'mixed preview + file edit + shell-made file (shell-made does not block turn Undo)',
       writes: ['src/page.html', 'src/app.ts'],
-      read: [
-        { path: 'build/out.js', status: 'A', outsideTools: true },
-        'src/app.ts',
-        'src/page.html',
-      ],
+      read: [{ path: 'build/out.js', status: 'A', outsideTools: true }, 'src/app.ts', 'src/page.html'],
       reply: 'Zanzibar: updated [the page](src/page.html) and ran codegen. The last words.',
       end: 'previews 1 files 2',
       wantUndoDisabled: false,
@@ -825,11 +842,7 @@ test('a followed turn carrying turnEnd.changes with shell-made files draws compl
     {
       label: 'mixed sealed turn with reader scrolled up before read answers',
       writes: ['src/page.html', 'src/app.ts'],
-      read: [
-        { path: 'build/out.js', status: 'A', outsideTools: true },
-        'src/app.ts',
-        'src/page.html',
-      ],
+      read: [{ path: 'build/out.js', status: 'A', outsideTools: true }, 'src/app.ts', 'src/page.html'],
       reply: 'Zanzibar: updated [the page](src/page.html) and ran codegen. The last words.',
       scrollAt: 4,
       end: 'previews 1 files 2',

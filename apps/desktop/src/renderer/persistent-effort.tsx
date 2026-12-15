@@ -21,7 +21,7 @@ export function persistentInEffect(state: RouteEffortState | null): boolean {
   return Boolean(state) && !state?.autoOn && isPersistentEffort(state?.effort);
 }
 
-export function PersistentGlyph({ trace = false }: { trace?: boolean }) {
+export function PersistentGlyph() {
   const path = 'M8 8C9.6 5.4 14.5 5.2 14.5 8S9.6 10.6 8 8C6.4 10.6 1.5 10.8 1.5 8S6.4 5.4 8 8Z';
   return (
     <svg
@@ -35,18 +35,12 @@ export function PersistentGlyph({ trace = false }: { trace?: boolean }) {
       strokeLinejoin="round"
       aria-hidden="true"
     >
-      <path d={path} opacity={trace ? 0.35 : undefined} />
-      {trace && <path className="persistent-glyph-trace" d={path} pathLength={48} strokeLinecap="round" />}
+      <path d={path} opacity={0.35} />
+      <path className="persistent-glyph-trace" d={path} pathLength={48} strokeLinecap="round" />
     </svg>
   );
 }
 
-/** The Persistent effort as the route names it: the ∞ and its label in the Persistent tone. */
 export function PersistentLabel({ label }: { label: string }) {
-  return (
-    <span className="persistent-label">
-      <PersistentGlyph />
-      {label}
-    </span>
-  );
+  return <span className="persistent-label">{label}</span>;
 }

@@ -32,6 +32,10 @@ pub fn is_view_header(line: &str) -> bool {
     VIEW_HEADER.is_match(line)
 }
 
+pub(super) fn replaces_batch_header(batch: bool, previous: &str) -> bool {
+    batch && !previous.contains(" [ok]")
+}
+
 /// The row number a line opens with and the length of its `<n>→` prefix in bytes.
 fn row_prefix(line: &str) -> Option<(f64, usize)> {
     let caps = ROW.captures(line)?;
@@ -103,7 +107,12 @@ pub fn read_rows_for_display(text: &str) -> String {
                 }
                 i += count;
             }
-            _ if is_view_header(lines[i]) => {}
+            _ if is_view_header(lines[i]) => {
+                if i > 0 && replaces_batch_header(text.starts_with("read "), lines[i - 1]) {
+                    let (path, _) = lines[i][1..].rsplit_once('#').expect("view header");
+                    out.push(format!("{} [ok]", path.strip_prefix("./").unwrap_or(path)));
+                }
+            }
             _ => out.push(numbered_row_for_display(lines[i])),
         }
         i += 1;
@@ -245,6 +254,8 @@ mod tests {
         let bracketed = "[app/[id]/page.tsx#0A1B2C3D]\n3\tx";
         assert_eq!(read_rows_for_display(bracketed), "3→x", "a path with brackets and a lengthened tag");
         assert_eq!(read_source_window(bracketed).expect("window").content, "x");
+        let mixed = "read 2\n\na.js [ok]\n[a.js#FF00FF00]\n1\tx\n\n[app/[id]/page.tsx#0A1B2C3D]\n3\ty";
+        assert_eq!(read_rows_for_display(mixed), "read 2\n\na.js [ok]\n1→x\n\napp/[id]/page.tsx [ok]\n3→y");
     }
 
     #[test]

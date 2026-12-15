@@ -31,8 +31,9 @@ use crate::catalog::PricingCatalog;
 use crate::catalog::UsageArgs;
 use crate::service::admin_route::jnum;
 
-/// The cost source of a failure that reported no usage: the request log lists
-/// it, but statistics and quota totals add no turn for it.
+/// The cost source of a request-log-only row (a failure that reported no usage, or a send
+/// that only parked work on an open upstream prompt): the request log lists it, but statistics
+/// and quota totals add no turn for it.
 pub const NO_USAGE_COST_SOURCE: &str = "none";
 
 /// Providers whose answering stream's generation window starts when generation
@@ -152,7 +153,18 @@ impl Facts {
         cost_usd: Some(0.0),
         raw_service_tier: None,
     };
-
+    /// A completed send that only parked work on an open upstream prompt: zero placeholders, no cost.
+    pub const DEFERRED: Facts = Facts {
+        input_tokens: Some(0.0),
+        input_tokens_known: None,
+        output_tokens_known: false,
+        output_tokens: 0.0,
+        cached_tokens: 0.0,
+        cache_write_tokens: 0.0,
+        cache_write_1h_tokens: 0.0,
+        cost_usd: None,
+        raw_service_tier: None,
+    };
     /// Tokens, or a provider-reported cost (a cost-only report is still a billed request).
     pub fn recordable(&self) -> bool {
         let tokens = [self.input_tokens.unwrap_or(0.0), self.output_tokens, self.cached_tokens, self.cache_write_tokens];
@@ -230,11 +242,16 @@ pub struct Completed {
     pub generation_ms: Option<f64>,
     /// When the stream returned.
     pub stream_ended_at: i64,
+    /// Explicit wall-clock interval `(start_ms, end_ms)` of a multi-send upstream prompt settled on this send.
+    pub settled_wall: Option<(i64, i64)>,
 }
 
 /// How a send ended.
 pub enum Outcome<'a> {
     Completed(Completed),
+    /// A completed send that only parked work on an open upstream prompt: written as a request-log-only
+    /// `cost_source = "none"` row, excluded from statistics and quota totals.
+    Deferred(Completed),
     /// The user cancelled; `reported` is the last observed usage and `model` is its serving model when known.
     Cancelled {
         reported: Option<Facts>,
@@ -358,6 +375,16 @@ pub fn make_usage_record(args: &RecordArgs, pricing: &dyn UsagePricing, new_id: 
 /// speed tiers (`priority`, `fast`, `ultrafast`) are written beside the price snapshot as `sentSpeedTier` so `flex`
 /// still groups as Standard speed; pricing reads `args.request_service_tier`.
 pub fn make_usage_record_with(args: &RecordArgs, speed_tier: &str, pricing: &dyn UsagePricing, new_id: &dyn Fn() -> String) -> Result<UsageRow, String> {
+    make_usage_record_inner(args, speed_tier, false, pricing, new_id)
+}
+
+fn make_usage_record_inner(
+    args: &RecordArgs,
+    speed_tier: &str,
+    deferred: bool,
+    pricing: &dyn UsagePricing,
+    new_id: &dyn Fn() -> String,
+) -> Result<UsageRow, String> {
     let provider = text(&args.provider);
     let model = text(&args.model);
     let requested_model = text(&args.requested_model);
@@ -396,7 +423,9 @@ pub fn make_usage_record_with(args: &RecordArgs, speed_tier: &str, pricing: &dyn
     let no_tokens = priced.input == 0.0 && pos(facts.output_tokens) == 0.0 && pos(facts.cached_tokens) == 0.0 && pos(facts.cache_write_tokens) == 0.0;
     let failed_empty = args.status == "failed" && facts.input_tokens_known != Some(false) && no_tokens;
     let mut cost_usd = priced.cost_usd;
-    if kind == "local" {
+    if deferred {
+        cost_usd = None;
+    } else if kind == "local" {
         cost_usd = Some(0.0);
     } else if reported {
         cost_usd = supplied;
@@ -404,8 +433,8 @@ pub fn make_usage_record_with(args: &RecordArgs, speed_tier: &str, pricing: &dyn
         // A request that measured no tokens at all cost nothing, priced model or not.
         cost_usd = Some(0.0);
     }
-    let no_usage = failed_empty && !cost_usd.is_some_and(|cost| cost != 0.0 && !cost.is_nan());
-    let mut rates_obj = if reported || kind == "local" { own_rates(&priced.rates, &provider, kind) } else { priced.rates.clone() };
+    let no_usage = deferred || (failed_empty && !cost_usd.is_some_and(|cost| cost != 0.0 && !cost.is_nan()));
+    let mut rates_obj = if !deferred && (reported || kind == "local") { own_rates(&priced.rates, &provider, kind) } else { priced.rates.clone() };
     // The request projection needs evidence, not a different numeric accounting value.
     if !facts.output_tokens_known && !no_usage {
         rates_obj.insert("outputTokensKnown".into(), Value::Bool(false));
@@ -565,6 +594,7 @@ enum RowOutcome {
     Cancelled { attempts: u32 },
     Failed { attempts: u32 },
     Completed { attempts: u32 },
+    Deferred { attempts: u32 },
 }
 
 /// `Date.now()`; a replay's frozen clock once one is set (mixdog_rt::virtual_clock), so the row's times follow the replay.
@@ -642,10 +672,13 @@ impl SendAccounting {
         let identity = &self.identity;
         let completed = row.completed;
         let now = (self.now)();
-        let facts = row.facts.unwrap_or(Facts::UNMEASURED);
+        let deferred = matches!(row.outcome, Some(RowOutcome::Deferred { .. }));
+        let facts = if deferred { Facts::DEFERRED } else { row.facts.unwrap_or(Facts::UNMEASURED) };
         let served_model = row.model.filter(|m| !m.is_empty()).unwrap_or_else(|| identity.model.clone());
         let attempts = match row.outcome {
-            Some(RowOutcome::Cancelled { attempts } | RowOutcome::Failed { attempts } | RowOutcome::Completed { attempts }) => attempts,
+            Some(
+                RowOutcome::Cancelled { attempts } | RowOutcome::Failed { attempts } | RowOutcome::Completed { attempts } | RowOutcome::Deferred { attempts },
+            ) => attempts,
             None => 1,
         };
         let status = match row.outcome {
@@ -658,9 +691,17 @@ impl SendAccounting {
                 usage_request_status(failed, substituted, attempts).to_owned()
             }
         };
-        let duration_ms = if row.timed { (now - identity.started_at) as f64 } else { 0.0 };
-        if row.timed {
-            recorded.request_ms = Some(duration_ms.max(0.0) as u64);
+        let send_ms = (now - identity.started_at) as f64;
+        let settled_wall = (!deferred && row.timed).then(|| completed.and_then(|c| c.settled_wall)).flatten();
+        let (ts, duration_ms) = match settled_wall {
+            Some((start, end)) => {
+                let end = if end > 0 { end } else { now };
+                (end, (end - start).max(0) as f64)
+            }
+            None => (now, if row.timed && !deferred { send_ms } else { 0.0 }),
+        };
+        if row.timed || deferred {
+            recorded.request_ms = Some(send_ms.max(0.0) as u64);
         }
         let stream_ms = completed.map_or(0.0, |c| (c.stream_ended_at - identity.started_at) as f64);
         let account = match self.row_account(pinned).await {
@@ -672,15 +713,19 @@ impl SendAccounting {
             }
         };
         let args = RecordArgs {
-            ts: now,
+            ts,
             provider: identity.provider.clone(),
             model: served_model,
             requested_model: if row.outcome.is_some() { identity.requested_model.clone() } else { identity.model.clone() },
             requested_provider: if row.outcome.is_some() { identity.requested_provider.clone() } else { identity.provider.clone() },
             status,
             attempts: f64::from(attempts),
-            ttft_ms: if row.timed { first_output_ms(&identity.provider, completed.and_then(|c| c.generation_ms), stream_ms) } else { None },
-            elapsed_ms: if matches!(row.outcome, Some(RowOutcome::Failed { .. })) { (now - identity.started_at) as f64 } else { 0.0 },
+            ttft_ms: if row.timed && !deferred && settled_wall.is_none() {
+                first_output_ms(&identity.provider, completed.and_then(|c| c.generation_ms), stream_ms)
+            } else {
+                None
+            },
+            elapsed_ms: if deferred || matches!(row.outcome, Some(RowOutcome::Failed { .. })) { send_ms } else { 0.0 },
             pricing_model: completed.and_then(|c| c.pricing_model.clone()),
             session_id: identity.session_id.clone(),
             owner_session_id: identity.owner_session_id.clone(),
@@ -700,7 +745,7 @@ impl SendAccounting {
             id: completed.and_then(|c| c.response_id.as_ref()).filter(|id| !id.is_empty()).map(|_| None).unwrap_or(Some(row.id.clone())),
             facts,
         };
-        let outcome = match make_usage_record_with(&args, speed_tier, self.pricing.as_ref(), self.new_id.as_ref()) {
+        let outcome = match make_usage_record_inner(&args, speed_tier, deferred, self.pricing.as_ref(), self.new_id.as_ref()) {
             Ok(built) => sink.record_queued(built).await,
             Err(error) => Err(error),
         };
@@ -791,6 +836,17 @@ impl SendAccounting {
                     completed: Some(&done),
                     timed: true,
                     outcome: Some(RowOutcome::Completed { attempts: abandoned + 1 }),
+                };
+                self.save(row, &self.speed_tier, self.pinned_account.as_deref(), &mut recorded).await;
+            }
+            Outcome::Deferred(done) => {
+                let row = Row {
+                    id: request_id,
+                    facts: Some(Facts::DEFERRED),
+                    model: done.model.clone(),
+                    completed: Some(&done),
+                    timed: false,
+                    outcome: Some(RowOutcome::Deferred { attempts: abandoned + 1 }),
                 };
                 self.save(row, &self.speed_tier, self.pinned_account.as_deref(), &mut recorded).await;
             }

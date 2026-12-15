@@ -12,17 +12,18 @@ import { appStyles } from './test-support/app-styles.mjs';
 import { freshPage } from './test-support/shared-chrome.mjs';
 
 /** Every place the mark is drawn, with the classes its components give it (persistent-effort.test.mjs renders them). */
-const GLYPH = '<span class="persistent-glyph">∞</span>';
 const MARKS = `
-  <button class="model-trigger" data-mark="picker button"><span class="persistent-label">${GLYPH}Persistent</span></button>
-  <div class="route-sheet-row" data-mark="effort row"><span class="route-sheet-value"><span class="persistent-label">${GLYPH}Persistent</span></span></div>
-  <div class="persistent-option" role="menuitemradio" aria-checked="true" data-mark="effort option"><span class="persistent-label">${GLYPH}Persistent</span></div>
-  <div class="live-activity" data-mark="running mark"><span class="live-activity-persistent">${GLYPH}</span></div>`;
+  <button class="model-trigger" data-mark="picker button"><span class="persistent-label">Persistent</span></button>
+  <div class="route-sheet-row" data-mark="effort row"><span class="route-sheet-value"><span class="persistent-label">Persistent</span></span></div>
+  <div class="route-sheet-option persistent-option" role="menuitemradio" aria-checked="false" data-mark="effort option"><span class="persistent-label">Persistent</span></div>
+  <div class="live-activity" data-mark="running mark"><span class="live-activity-persistent"><span class="persistent-glyph">∞</span></span></div>`;
 
 /** The app's sheets in Chrome with the marks drawn; `paint` sets the appearance, the skin and the phone. */
 async function marksPage(t) {
   const page = await freshPage(t);
-  await page.setContent(`<!doctype html><html><head><style>${await appStyles()}</style></head><body>${MARKS}</body></html>`);
+  await page.setContent(
+    `<!doctype html><html><head><style>${await appStyles()}</style></head><body>${MARKS}</body></html>`
+  );
   return {
     paint: ({ mode, skin = null, phone = false }) =>
       page.evaluate(
@@ -45,12 +46,14 @@ async function marksPage(t) {
             const rect = node.getBoundingClientRect();
             return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
           };
+          const content = document.createRange();
+          content.selectNodeContents(mark);
           return {
             name: holder.dataset.mark,
             ink: style.color,
             plate: style.backgroundColor,
             mark: box(mark),
-            glyph: box(mark.querySelector('.persistent-glyph')),
+            content: box(content),
             holder: box(holder),
           };
         })
@@ -88,7 +91,10 @@ test('under any skin the chip is an opaque plate that takes no room: no height, 
     for (const phone of [false, true]) {
       await page.paint({ mode, phone });
       const plain = await page.read();
-      for (const { name, plate } of plain) assert.equal(plate, 'rgba(0, 0, 0, 0)', `${mode}: no chip without a skin (${name})`);
+      for (const { name, ink, plate } of plain) {
+        assert.equal(plate, 'rgba(0, 0, 0, 0)', `${mode}: no chip without a skin (${name})`);
+        assert.equal(hex(ink), PERSISTENT_TONES[mode], `${mode}: Persistent tone (${name})`);
+      }
       // The same chip under every shipped skin: no plate, picture, phone or surface rule repaints the mark.
       let chip = null;
       for (const skin of SKIN_MANIFEST) {
@@ -99,7 +105,7 @@ test('under any skin the chip is an opaque plate that takes no room: no height, 
           assert.deepEqual({ ink: marked.ink, plate: marked.plate }, chip, where);
           const before = plain[index];
           // No room taken: the name stays where it was, and neither the mark nor its holder grows taller.
-          assert.equal(marked.glyph.left, before.glyph.left, `${where}: its padding taken back`);
+          assert.equal(marked.content.left, before.content.left, `${where}: its padding taken back`);
           assert.equal(marked.mark.height, before.mark.height, `${where}: no height`);
           assert.equal(marked.holder.height, before.holder.height, `${where}: its row keeps its height`);
         }

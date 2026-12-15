@@ -93,6 +93,8 @@ pub struct Query {
 #[serde(rename_all = "camelCase")]
 pub struct Answer {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<SourceSpan>,
     /// The absolute paths the answer depends on, for the tool-result cache; `None` when the call recorded none (such an
     /// answer is never cached), which is not the same as an empty list.
     #[serde(with = "opt_paths")]
@@ -101,6 +103,15 @@ pub struct Answer {
     /// capped): the result must not be reused.
     pub complete: bool,
     pub timings: Timings,
+}
+
+/// A declaration's numbered source rows in the rendered answer, as zero-based, half-open line indices.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SourceSpan {
+    #[serde(with = "path")]
+    pub path: PathBuf,
+    pub raw: [u8; 32],
+    pub rows: std::ops::Range<usize>,
 }
 
 /// Where one call's time went in the helper, for its trace row.
@@ -314,7 +325,8 @@ mod tests {
     }
 
     fn answer(dependency_roots: Option<Vec<PathBuf>>) -> FromWorker {
-        let answer = Answer { text: "t".into(), dependency_roots, complete: false, timings: Timings::default() };
+        let sources = vec![SourceSpan { path: PathBuf::from("a.rs"), raw: [1; 32], rows: 0..1 }];
+        let answer = Answer { text: "1\tt".into(), sources, dependency_roots, complete: false, timings: Timings::default() };
         FromWorker::Reply { id: 7, reply: Reply::Answer { answer } }
     }
 

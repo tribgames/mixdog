@@ -318,7 +318,7 @@ const ISLAND_UNDECIDED = '[data-island-pending], [data-entry-pending]';
 
 type SlotPresence = 'open' | 'grace' | 'closing' | 'closed';
 /** The slot's height motion: one continuous change of the dock's height, which the transcript's tail rides. */
-const SLOT_MOTION: KeyframeAnimationOptions = { duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' };
+export const SLOT_MOTION: KeyframeAnimationOptions = { duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' };
 
 const RESTING_SLOT_HEIGHTS_KEY = 'mixdog:composer-island-resting-heights';
 const RESTING_SLOT_HEIGHTS_MAX = 200;
@@ -426,7 +426,7 @@ function rememberSlotHeight(sessionId: string, height: number): void {
   }
 }
 /** The slot's eased height; the stylesheet rounds it to whole pixels. */
-const SLOT_HEIGHT = '--island-slot-height';
+export const SLOT_HEIGHT = '--island-slot-height';
 /** Pane height above an open panel's floor; the stylesheet caps the panel to it. */
 const PANEL_ROOM = '--island-panel-room';
 /** The pane's height above the dock's floor: a docked approval may take all of

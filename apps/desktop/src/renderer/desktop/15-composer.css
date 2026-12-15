@@ -30,8 +30,19 @@
   flex-direction: column;
 }
 .conversation > .composer-region > :not(.composer-island-slot),
+.conversation > .composer-tray,
 .studio-shell > .studio-dock > * {
   flex: none;
+}
+.composer-tray {
+  min-width: 0;
+}
+.composer-tray[data-motion] {
+  overflow-y: clip;
+}
+.composer-tray-body {
+  display: flex;
+  flex-direction: column;
 }
 /* The strip fades the last --transcript-fade of the viewport into the sheet at
    the transcript/dock boundary. Keep it outside the scrolling layer: masking
@@ -2475,7 +2486,9 @@ html[data-mixdog-mobile-tabs] .composer-island-flash {
 /* A card with no line under it (the session panel holds the line's controls,
    or the "simple" style shows none) closes its region on the panels' 12px,
    not flush on the pane's edge. */
-html:not([data-mixdog-mobile-tabs]) .composer-region > form.composer:last-child {
+html:not([data-mixdog-mobile-tabs])
+  .composer-region
+  > form.composer:is(:last-child, :has(+ .composer-tray:last-child > .composer-tray-body:empty)) {
   margin-bottom: 12px;
 }
 /* The slim line under the card: the usage readout at the left end, the model
@@ -2699,7 +2712,9 @@ html form.composer.composer[data-card] > .composer-footer > .composer-dictation-
 /* The one-line bar has no free run: a slot beside the mic would narrow the
    draft and rewrap it. The take's discard takes the + slot instead (same
    size and margins), so the draft and its lines stay put. */
-form.composer:not([data-card]) > .composer-footer:has(> .composer-dictation-discard) > .composer-tool:not(.composer-dictation-discard) {
+form.composer:not([data-card])
+  > .composer-footer:has(> .composer-dictation-discard)
+  > .composer-tool:not(.composer-dictation-discard) {
   display: none;
 }
 /* The model pill keeps its natural width (the line's own rule above does the
@@ -3959,18 +3974,6 @@ button.attachment-card-file {
   background: var(--mx-bg-base);
   border-radius: var(--mx-radius-sheet) var(--mx-radius-sheet) 0 0;
   box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border);
-  animation: btw-tray-rise 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-@keyframes btw-tray-rise {
-  from {
-    transform: translateY(8px);
-    opacity: 0.4;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .btw-card {
-    animation: none;
-  }
 }
 .composer-region:has(.btw-card) .composer {
   position: relative;

@@ -5,11 +5,41 @@
 
 use std::path::{Path, PathBuf};
 
+use mixdog_graph_host::wire::SourceSpan;
 use serde_json::Value;
 
 use super::args::Args;
 use super::graph::{Graph, Node};
 use crate::fs::common::{cap_marker, format_cap_size};
+
+pub(super) fn shift_sources(sources: &mut [SourceSpan], lines: usize) {
+    for span in sources {
+        span.rows.start += lines;
+        span.rows.end += lines;
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Sections {
+    pub text: String,
+    pub sources: Vec<SourceSpan>,
+    newlines: usize,
+}
+
+impl Sections {
+    pub fn push(&mut self, header: &str, body: &str, mut sources: Vec<SourceSpan>) {
+        if !self.text.is_empty() {
+            self.text.push_str("\n\n");
+            self.newlines += 2;
+        }
+        self.text.push_str(header);
+        self.newlines += header.matches('\n').count();
+        shift_sources(&mut sources, self.newlines);
+        self.sources.extend(sources);
+        self.text.push_str(body);
+        self.newlines += body.matches('\n').count();
+    }
+}
 
 /// The files a call's graphs held unindexed (`options._parseWarnings`), keyed by absolute path
 /// in the order first seen, plus any unverified-input disclosures.
@@ -88,18 +118,27 @@ impl Warnings {
 /// `executeCodeGraphTool`'s result for the dispatcher's `raw` text.
 #[cfg(test)]
 pub(super) fn wrap(raw: String, warnings: &Warnings, args: &Args) -> String {
-    wrap_with_status(raw, warnings, args, max_bytes()).0
+    wrap_with_status(raw, warnings, args, max_bytes(), &mut Vec::new()).0
 }
 
-pub(super) fn wrap_with_status(raw: String, warnings: &Warnings, args: &Args, cap: usize) -> (String, bool) {
+pub(super) fn wrap_with_status(raw: String, warnings: &Warnings, args: &Args, cap: usize, sources: &mut Vec<SourceSpan>) -> (String, bool) {
     if let Some(offset) = args.node_offset
         && let Some(row) = raw.lines().skip_while(|line| caller_range(line).is_none()).nth(2).filter(|row| row.starts_with("  "))
     {
+        sources.clear();
         return caller_chunk(row, offset, cap);
     }
+    let raw_len = raw.len();
     let answer = warnings.prefix(raw);
-    let complete = answer.len() <= cap;
-    (cap_to(answer, cap, args), complete)
+    shift_sources(sources, answer[..answer.len() - raw_len].matches('\n').count());
+    let (text, kept) = cap_to(answer, cap, args);
+    if let Some(kept) = kept {
+        sources.retain_mut(|span| {
+            span.rows.end = span.rows.end.min(kept);
+            !span.rows.is_empty()
+        });
+    }
+    (text, kept.is_none())
 }
 
 fn caller_chunk(row: &str, offset: usize, cap: usize) -> (String, bool) {
@@ -126,10 +165,10 @@ pub(super) fn max_bytes() -> usize {
     std::env::var(MAX_BYTES_ENV).ok().and_then(|raw| super::util::positive_leading_int(&raw)).unwrap_or(DEFAULT_MAX_BYTES)
 }
 
-/// Keep whole lines and replace the omitted tail with a footer naming what to re-query.
-fn cap_to(answer: String, cap: usize, args: &Args) -> String {
+/// On a cut, return the number of whole lines kept, excluding the footer.
+fn cap_to(answer: String, cap: usize, args: &Args) -> (String, Option<usize>) {
     if answer.len() <= cap {
-        return answer;
+        return (answer, None);
     }
     // `split(/\r?\n/)`
     let mut lines: Vec<&str> = answer.split('\n').collect();
@@ -139,6 +178,7 @@ fn cap_to(answer: String, cap: usize, args: &Args) -> String {
     }
     let (mut lo, mut hi) = (0usize, lines.len());
     let mut best = String::new();
+    let mut kept_lines = 0;
     while lo <= hi {
         let mid = (lo + hi) / 2;
         let kept = &lines[..mid];
@@ -146,6 +186,7 @@ fn cap_to(answer: String, cap: usize, args: &Args) -> String {
         let candidate = if kept.is_empty() { footer } else { format!("{}\n{footer}", kept.join("\n")) };
         if candidate.len() <= cap {
             best = candidate;
+            kept_lines = mid;
             lo = mid + 1;
         } else if mid == 0 {
             break;
@@ -154,10 +195,10 @@ fn cap_to(answer: String, cap: usize, args: &Args) -> String {
         }
     }
     if !best.is_empty() {
-        return best;
+        return (best, Some(kept_lines));
     }
     let footer = page_footer(args, &[], &lines, cap).unwrap_or_else(|| footer(args, &[], cap));
-    footer[..footer.floor_char_boundary(cap)].to_owned()
+    (footer[..footer.floor_char_boundary(cap)].to_owned(), Some(0))
 }
 
 fn caller_range(line: &str) -> Option<(&str, usize, usize, usize)> {
@@ -290,7 +331,7 @@ mod tests {
     fn an_answer_within_the_budget_is_returned_unchanged() {
         let answer = numbered_lines(3);
         let args = Args::parse(&json!({ "mode": "outline", "files": "src/a.mjs" }));
-        assert_eq!(cap_to(answer.clone(), answer.len(), &args), answer);
+        assert_eq!(cap_to(answer.clone(), answer.len(), &args).0, answer);
     }
 
     #[test]
@@ -300,7 +341,7 @@ mod tests {
         let first = "  one\tsrc/a.mjs:12";
         let second = format!("  {}\tsrc/a.mjs:13", "long".repeat(30));
         let answer = format!("{header}\n{first}\n{second}\n  three\tsrc/a.mjs:14\n# NEXT — keep the same callers arguments and set page:3");
-        let shown = cap_to(answer, 200, &args);
+        let shown = cap_to(answer, 200, &args).0;
         assert!(shown.contains(first), "{shown}");
         assert!(shown.ends_with("[Continue callers: limit:1 page:5; keep other args]"), "{shown}");
     }
@@ -312,7 +353,7 @@ mod tests {
         let answer = format!(
             "# callers f\n# transitive callers of f (depth=2) — page 2, nodes 2-2 of 4; details\nf\n{row}\n# NEXT\n\n# callers g\n# transitive callers of g (depth=2) — page 2, nodes 2-2 of 3; details\ng\n  other\tsrc/b.mjs:4\n# NEXT"
         );
-        let (shown, complete) = wrap_with_status(answer.clone(), &Warnings::default(), &args, 175);
+        let (shown, complete) = wrap_with_status(answer.clone(), &Warnings::default(), &args, 175, &mut Vec::new());
         assert!(!complete);
         assert!(shown.contains("page:2 symbols:[\"f\"] node_offset:0; then page:3"), "{shown}");
         assert!(shown.contains("page:2 symbols:[\"g\"]"), "{shown}");
@@ -321,7 +362,7 @@ mod tests {
         let mut recovered = String::new();
         while offset < row.len() {
             let args = Args::parse(&json!({ "mode": "callers", "symbols": ["f"], "depth": 2, "limit": 1, "page": 2, "node_offset": offset }));
-            let (chunk, complete) = wrap_with_status(raw.to_owned(), &Warnings::default(), &args, 175);
+            let (chunk, complete) = wrap_with_status(raw.to_owned(), &Warnings::default(), &args, 175, &mut Vec::new());
             assert!(!complete);
             if let Some((text, next)) = chunk.rsplit_once("\n[node_offset:") {
                 recovered.push_str(text);
@@ -340,7 +381,7 @@ mod tests {
     fn an_answer_over_the_budget_keeps_whole_lines_and_names_what_was_left_out() {
         let answer = numbered_lines(20);
         let args = Args::parse(&json!({ "mode": "outline", "files": "src/a.mjs" }));
-        let capped = cap_to(answer.clone(), 400, &args);
+        let capped = cap_to(answer.clone(), 400, &args).0;
         let footer = "[output capped at 400 bytes; remainder for file=\"src/a.mjs\" omitted; narrow: scope with files, or use page with a smaller limit]";
         let kept = capped.strip_suffix(footer).and_then(|body| body.strip_suffix('\n')).expect("the footer closes the answer");
         assert!(capped.len() <= 400);
@@ -359,7 +400,7 @@ mod tests {
         // The whole first item, the second item's header line and a 117-byte footer (the one a three-digit cap gives here):
         // the budget the cut falls in the second item with.
         let cap = section("fn1").len() + 1 + section("fn2").lines().next().unwrap().len() + 1 + 117;
-        let capped = cap_to(answer, cap, &args);
+        let capped = cap_to(answer, cap, &args).0;
         assert!(capped.contains("# definition fn2"), "{capped}");
         assert!(!capped.contains("# definition fn3"), "{capped}");
         assert!(
@@ -373,7 +414,7 @@ mod tests {
     #[test]
     fn a_budget_too_small_for_the_footer_cuts_the_footer_itself() {
         let args = Args::parse(&json!({ "mode": "outline", "files": "src/a.mjs" }));
-        let capped = cap_to(numbered_lines(5), 40, &args);
+        let capped = cap_to(numbered_lines(5), 40, &args).0;
         assert_eq!(capped, "[output capped at 40 bytes; remainder fo");
     }
 }

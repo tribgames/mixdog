@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 use super::*;
 
-use super::super::grep_context::SourceCache;
+use super::super::grep_context::{SourceCache, Span};
 
 mod retain;
 use retain::{BareFit, BareRetainer, Label, RetainedMeta, decimal_len, decimal_len_u64};
@@ -20,8 +20,7 @@ const GREP_CONTEXT_LIMIT_MAX: usize = 40;
 const CONTENT_MATCH_CAP: usize = 200_000;
 /// `PUBLIC_PATH_BATCH_LIMIT`: the scopes one grep `path` array may name.
 const GREP_PATH_BATCH_LIMIT: usize = 10;
-/// Marks a request that named `output_mode:"content"` with no context flag (set by [`promote_output_mode`]).
-const BARE_CONTENT: &str = "_bareContent";
+const BARE: Option<Span> = Some(Span { before: 0, after: 0 });
 
 /// grep-request.mjs `resolveGrepWindow`: an explicit `output_mode` is the grep's mode (`content` is the bare listing,
 /// `content_with_context` and no mode the one with the automatic window, which is this surface's `content`).
@@ -47,10 +46,8 @@ fn promote_output_mode(mut args: JsonValue) -> Result<JsonValue, ToolError> {
     };
     map.shift_remove("output_mode");
     map.insert("mode".to_owned(), mode.into());
-    if bare && map.get("context").is_none_or(JsonValue::is_null) {
+    if bare && ["context", "-B", "-A"].iter().all(|key| map.get(*key).is_none_or(JsonValue::is_null)) {
         map.insert("context".to_owned(), 0.into());
-        // `clampGrepContextHeadLimit` leaves a bare `content` request without context flags unclamped.
-        map.insert(BARE_CONTENT.to_owned(), true.into());
     }
     Ok(args)
 }
@@ -245,7 +242,7 @@ fn partial_warning(timed_out: bool, scan_errors: usize, streamed: bool) -> Strin
 }
 
 static CONTEXT_HEADER: std::sync::LazyLock<regex::Regex> =
-    std::sync::LazyLock::new(|| regex::Regex::new(r"^# ([^\n\r\u{2028}\u{2029}]+):([0-9]+) \[lines ([0-9]+)-([0-9]+)\]$").expect("a fixed pattern"));
+    std::sync::LazyLock::new(|| regex::Regex::new(r"^# ([^\n\r\u{2028}\u{2029}]*):([0-9]+) \[lines ([0-9]+)-([0-9]+)\]$").expect("a fixed pattern"));
 static MATCH_PREFIX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r":([0-9]+):|-([0-9]+)-").expect("a fixed pattern"));
 
 /// Node `splitGrepLinePrefix` of a match line: its path and line number when the first
@@ -278,11 +275,18 @@ fn dedupe_fanout_match_lines(body: &str, seen: &mut std::collections::HashSet<St
         out.push_str(line);
     };
     let mut lines = body.split('\n');
+    let mut file = "";
+    let mut file_shown = false;
     while let Some(line) = lines.next() {
         let header = CONTEXT_HEADER.captures(line).and_then(|c| {
             let n = |k: usize| c.get(k)?.as_str().parse::<u64>().ok();
             let (at, start, end) = (n(2)?, n(3)?, n(4)?);
-            (start >= 1 && end >= start && (start..=end).contains(&at)).then(|| (format!("{}\0{at}", &c[1]), end - start + 1))
+            let path = c.get(1)?.as_str();
+            if !path.is_empty() {
+                file = path;
+                file_shown = false;
+            }
+            (!file.is_empty() && start >= 1 && end >= start && (start..=end).contains(&at)).then(|| (format!("{file}\0{at}"), end - start + 1))
         });
         if let Some((key, rows)) = header {
             let duplicate = !seen.insert(key);
@@ -290,7 +294,12 @@ fn dedupe_fanout_match_lines(body: &str, seen: &mut std::collections::HashSet<St
                 dropped += 1;
             } else {
                 kept += 1;
-                push_line(&mut out, line, &mut first);
+                if !file_shown && let Some(rest) = line.strip_prefix("# :") {
+                    push_line(&mut out, &format!("# {file}:{rest}"), &mut first);
+                } else {
+                    push_line(&mut out, line, &mut first);
+                }
+                file_shown = true;
             }
             for _ in 0..rows {
                 let Some(next_line) = lines.next() else { break };
@@ -533,12 +542,12 @@ pub(in crate::fs) fn oversize_notice(cap: usize, offset: usize, first: &str, at:
 }
 
 /// One call's page: `limit` (`usize::MAX` for none) and `offset` count matches, files or count rows; `context` is the
-/// explicit radius (none is the automatic window, 0 bare match lines).
+/// explicit window (none is automatic, both sides zero for bare match lines).
 #[derive(Clone, Copy)]
 struct Window {
     limit: usize,
     offset: usize,
-    context: Option<u64>,
+    context: Option<Span>,
     /// `-i`: the anchors' branch ranking matches case-insensitively, as the scan did.
     case_insensitive: bool,
     /// Explicit positive limit that was clamped to `GREP_CONTEXT_LIMIT_MAX` in context mode.
@@ -548,9 +557,15 @@ struct Window {
 impl Window {
     fn of(args: &JsonValue, mode: Mode) -> Self {
         let offset = arg_u64(args, "offset").unwrap_or(0) as usize;
-        // `GREP_CONTEXT_MAX`.
-        let context = arg_u64(args, "context").map(|c| c.min(200));
-        let with_context = mode == Mode::Content && context != Some(0) && args.get(BARE_CONTENT).is_none();
+        let radius = arg_u64(args, "context");
+        let before = arg_u64(args, "-B").or(radius);
+        let after = arg_u64(args, "-A").or(radius);
+        let context = if arg_bool(args, "-o") {
+            BARE
+        } else {
+            before.or(after).map(|_| Span { before: before.unwrap_or(0).min(200), after: after.unwrap_or(0).min(200) })
+        };
+        let with_context = mode == Mode::Content && context != BARE;
         let (limit, clamped_from) = match arg_u64(args, "limit") {
             Some(0) => (usize::MAX, None),
             Some(n) if with_context && (n as usize) > GREP_CONTEXT_LIMIT_MAX => (GREP_CONTEXT_LIMIT_MAX, Some(n as usize)),
@@ -574,7 +589,7 @@ impl Window {
     /// counts read every hit (`runRg`).
     fn stream_bound(&self, mode: Mode) -> Option<usize> {
         match mode {
-            Mode::Content if self.context != Some(0) => Some(self.anchor_cap() + 1),
+            Mode::Content if self.context != BARE => Some(self.anchor_cap() + 1),
             Mode::Content if self.limit != usize::MAX => Some(self.offset.saturating_add(self.limit).saturating_add(1)),
             _ => None,
         }
@@ -795,7 +810,7 @@ impl PageRender<'_> {
             let text = self.compose_non_adaptive(window, 0);
             if let Some(cap) = fit.filter(|cap| text.len() > *cap) {
                 let first = text.lines().next().unwrap_or_default();
-                let at = if self.shape.mode == Mode::Content && window.context == Some(0) {
+                let at = if self.shape.mode == Mode::Content && window.context == BARE {
                     self.after_hits.first().map(|(label, hit)| (label.as_str().to_owned(), hit.line))
                 } else {
                     unit_location(first)
@@ -828,7 +843,7 @@ impl PageRender<'_> {
             None => {
                 let one = self.compose_non_adaptive(Window { limit: 1, ..window }, 0);
                 let first = one.lines().next().unwrap_or_default();
-                let at = if self.shape.mode == Mode::Content && window.context == Some(0) {
+                let at = if self.shape.mode == Mode::Content && window.context == BARE {
                     self.after_hits.first().map(|(label, hit)| (label.as_str().to_owned(), hit.line))
                 } else {
                     unit_location(first)
@@ -898,9 +913,10 @@ async fn adaptive_body_from<'a>(
         window.offset,
         window.limit,
         known,
-        window.context.unwrap_or(0),
+        window.context,
         budget.saturating_sub(suffix.len()),
         prefix,
+        shape.fanout,
     )
     .await?;
     let mut out = if expanded.text.is_empty() { no_matches(known) } else { expanded.text };
@@ -1330,7 +1346,7 @@ mod count_rows {
         }
         // Verify PageRender::measure_non_adaptive matches exact rendered byte length across bare/files/count.
         for complete in [true, false] {
-            let window = Window { limit: usize::MAX, offset: 0, context: Some(0), case_insensitive: false, clamped_from: None };
+            let window = Window { limit: usize::MAX, offset: 0, context: BARE, case_insensitive: false, clamped_from: None };
             let shape = Shape { mode: Mode::Content, single: false, fanout: false, complete, totals: Totals::Streamed };
             let pr = PageRender {
                 all: &hits,
@@ -1394,7 +1410,7 @@ mod count_rows {
             files: None,
             counts: None,
         };
-        let window = Window { limit: usize::MAX, offset: 0, context: Some(0), case_insensitive: false, clamped_from: None };
+        let window = Window { limit: usize::MAX, offset: 0, context: BARE, case_insensitive: false, clamped_from: None };
         let paged = pr.fit_non_adaptive(window, Some(cap));
         let allocs = crate::fs::grep_context::thread_alloc_count() - before;
 
@@ -1481,7 +1497,6 @@ impl GrepTool {
     /// Notes the numbered rows `text`, the answer to a call of model response `response`, shows of each file.
     async fn note_rows(&self, ctx: &ToolContext, args: &JsonValue, text: &str, response: u64) {
         let Some(views) = self.state.as_deref().map(super::super::read_state::ReadState::views).filter(|views| views.enabled()) else { return };
-        let scope = ctx.thread_id.to_string();
         let scopes = arg_strings(args, "path");
         let only = if let [one] = scopes.as_slice() { Some(one.as_str()) } else { None };
         // A listing row `path:line:text` whose text holds `:digits:` reads as a row of a longer path too: where a file
@@ -1498,10 +1513,7 @@ impl GrepTool {
             }
         }
         for (label, rows) in shown_rows(text, only, &others) {
-            if let Ok(abs) = resolve_path(&ctx.cwd, &label) {
-                let version = ctx.files.stat(ctx.io.interactive, abs.clone()).await.ok().and_then(|stat| super::super::read_state::FileVersion::of(&stat));
-                views.note_searched(&scope, &super::super::read_state::canonical_key(&fwd(abs.as_path())), rows, version, response, ctx.call_id.as_str());
-            }
+            views.note_search_rows(ctx, &label, rows, response).await;
         }
     }
 }
@@ -1596,6 +1608,10 @@ mod shown_row_labels {
         assert_eq!(shown("a.txt (1 hits)\n3\tx"), [("a.txt (1 hits)".to_owned(), vec![rows(3)])]);
         assert_eq!(shown("a.txt (3 hits)\n3\tx\n9\tx"), []);
         assert_eq!(shown("a.txt\n3\tx\nb.txt (2 hits)\n1\tx\n2\tx"), [("a.txt".to_owned(), vec![rows(3)]), ("b.txt".to_owned(), vec![rows(1), rows(2)])]);
+        assert_eq!(
+            shown("# a.txt:3 [lines 3-3]\n3\tx\n# :9 [lines 9-9]\n9\tx\n# b.txt:2 [lines 2-2]\n2\tx"),
+            [("a.txt".to_owned(), vec![rows(3), rows(9)]), ("b.txt".to_owned(), vec![rows(2)])]
+        );
     }
 
     /// A listing row whose text holds `:digits:` is a row of the shorter path only while no file bears the longer name.
@@ -1754,6 +1770,7 @@ fn scan_request(
         },
         // A file list reads each file to its first match (`--files-with-matches`).
         first_per_file: mode == Mode::Files,
+        only_matching: mode == Mode::Content && arg_bool(args, "-o"),
         deadline: Some(deadlines.soft.into_std()),
         class,
     };
@@ -1957,6 +1974,7 @@ impl Tool for GrepTool {
             && text.encode_utf16().count() <= super::super::view::GREP_INLINE_MAX
             && let Ok(args) = promote_output_mode(promote_legacy_args(args, true))
             && mode_of(&args) == Mode::Content
+            && !arg_bool(&args, "-o")
         {
             self.note_rows(ctx, &args, text, response).await;
         }
@@ -1981,7 +1999,7 @@ impl GrepTool {
     async fn respond(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
         let mut args = promote_output_mode(promote_legacy_args(args, true))?;
         let mode = mode_of(&args);
-        let is_context = mode == Mode::Content && arg_u64(&args, "context") != Some(0) && args.get(BARE_CONTENT).is_none();
+        let is_context = mode == Mode::Content && Window::of(&args, mode).context != BARE;
         let cap = if is_context { super::super::grep_context::context_max_bytes() } else { grep_max_bytes() };
         let mut complete = true;
         let mut sources = SourceCache::default();
@@ -2167,8 +2185,8 @@ impl GrepTool {
                     let eff_pattern = if pats.len() == 1 { pats[0].clone() } else { combined_regex(&pats) };
                     let window = Window::of(&args, mode);
                     let bound = window.stream_bound(mode);
-                    let is_context = mode == Mode::Content && window.context != Some(0);
-                    let bare_fit = (mode == Mode::Content && window.context == Some(0)).then_some(BareFit {
+                    let is_context = mode == Mode::Content && window.context != BARE;
+                    let bare_fit = (mode == Mode::Content && window.context == BARE).then_some(BareFit {
                         offset: window.offset,
                         limit: window.limit,
                         cap: per_path,
@@ -2318,7 +2336,8 @@ impl GrepTool {
         if patterns.len() > 1 && mode == Mode::Content {
             // Each pattern's section has the call's budget (a departure from `perPatternCharBudget`, which divides it).
             let per_pattern = budget;
-            let is_context = arg_u64(&args, "context") != Some(0) && args.get(BARE_CONTENT).is_none();
+            let window = Window::of(&args, mode);
+            let is_context = window.context != BARE;
             match self.combined_patterns((ctx, sources), &args, &patterns, per_pattern).await? {
                 CombinedPatterns::Overflow => return Ok(AnswerOutcome::Overflow(PreCollected::Rescan)),
                 CombinedPatterns::Answered((raw_bodies, residual, partial)) => {
@@ -2353,13 +2372,12 @@ impl GrepTool {
                     if !skip_prefilter && self.no_candidate_files(ctx, &args, &patterns).await? {
                         return Ok(AnswerOutcome::Fit(format!("{note}{}", no_matches(true))));
                     }
-                    let window = Window::of(&args, mode);
                     let bound = window.stream_bound(mode);
                     let collected = futures::future::try_join_all(patterns.iter().enumerate().map(|(j, pattern)| {
                         let args = &args;
                         // Earlier patterns `0..j` each fit within `per_pattern` bytes, so deduping against them
                         // can remove at most `j * per_pattern` bytes from pattern `j`.
-                        let bare_fit = (window.context == Some(0)).then_some(BareFit {
+                        let bare_fit = (window.context == BARE).then_some(BareFit {
                             offset: window.offset,
                             limit: window.limit,
                             cap: (j + 1).saturating_mul(per_pattern),
@@ -2412,7 +2430,7 @@ impl GrepTool {
                                 e.message_for_model.clone()
                             }
                         };
-                        let deduped = dedupe_fanout_match_lines(&raw_body, &mut seen);
+                        let deduped = if arg_bool(&args, "-o") { raw_body } else { dedupe_fanout_match_lines(&raw_body, &mut seen) };
                         if section_over(&deduped, per_pattern) || deduped.contains(OVERSIZE_MARK) || (is_context && deduped.contains(PAGED_MARK)) {
                             return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected)));
                         }
@@ -2486,7 +2504,7 @@ impl GrepTool {
         complete: &mut bool,
     ) -> Result<Paged, ToolError> {
         let window = Window::of(args, mode);
-        let bare_fit = (mode == Mode::Content && window.context == Some(0))
+        let bare_fit = (mode == Mode::Content && window.context == BARE)
             .then(|| fit.map(|cap| BareFit { offset: window.offset, limit: window.limit, cap, fanout }))
             .flatten();
         // The native search window (serve_search/search.rs `collect_until`): the scan stops one hit past what the call
@@ -2553,7 +2571,7 @@ impl GrepTool {
             files,
             counts,
         };
-        if mode == Mode::Content && window.context != Some(0) {
+        if mode == Mode::Content && window.context != BARE {
             let (text, trimmed_to) = render.compose_adaptive((ctx, sources), window, section).await?;
             if trimmed_to.is_some() || section_over(&text, cap) || text.contains(OVERSIZE_MARK) || text.contains(PAGED_MARK) {
                 return Ok(None);
@@ -2621,7 +2639,7 @@ impl GrepTool {
             files,
             counts,
         };
-        if mode != Mode::Content || window.context == Some(0) {
+        if mode != Mode::Content || window.context == BARE {
             return Ok(render.fit_non_adaptive(window, fit));
         }
         // A section of a compound answer is always the first `limit` results after its offset, none dropped out of order by
@@ -2848,6 +2866,10 @@ impl GrepTool {
     /// path or a pattern the scan refuses, it declines. Its sections know their totals.
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
     async fn combined_patterns(&self, (ctx, sources): GrepIo<'_>, args: &JsonValue, patterns: &[String], budget: usize) -> Result<CombinedPatterns, ToolError> {
+        // A combined match drops other patterns' overlapping substrings on the same line.
+        if arg_bool(args, "-o") {
+            return Ok(CombinedPatterns::Declined { skip_prefilter: true });
+        }
         // `new RegExp(p, request.caseInsensitive ? 'i' : '')`, `caseInsensitive` being `args['-i'] === true`.
         let flags = if args.get("-i") == Some(&JsonValue::Bool(true)) { "i" } else { "" };
         let Ok(regexes) = patterns.iter().map(|p| mixdog_js::JsRegex::new(p, flags)).collect::<Result<Vec<_>, _>>() else {
@@ -2890,7 +2912,7 @@ impl GrepTool {
                 continue;
             }
             let shape = Shape { mode: Mode::Content, single: false, fanout: true, complete: !partial, totals: Totals::Combined };
-            if window.context == Some(0) {
+            if window.context == BARE {
                 let after = indices.get(window.offset..).unwrap_or(&[]);
                 let shown = after.len().min(window.limit);
                 let max_before_dedup = (j + 1).saturating_mul(budget);
@@ -3041,7 +3063,7 @@ impl GrepTool {
         let Some((pattern, sections)) = self.combined_collect(ctx, args, list, patterns).await? else { return Ok(None) };
         let mode = mode_of(args);
         let window = Window::of(args, mode);
-        let is_context = mode == Mode::Content && window.context != Some(0);
+        let is_context = mode == Mode::Content && window.context != BARE;
         let mut bodies = Vec::with_capacity(sections.len());
         for (hits, is_file) in &sections {
             if hits.is_empty() {
@@ -3049,7 +3071,7 @@ impl GrepTool {
                 continue;
             }
             let shape = Shape { mode, single: *is_file, fanout: false, complete: true, totals: Totals::Combined };
-            if mode == Mode::Content && window.context == Some(0) {
+            if mode == Mode::Content && window.context == BARE {
                 let after_hits = hits.get(window.offset..).unwrap_or(&[]);
                 let render = PageRender {
                     all: hits,

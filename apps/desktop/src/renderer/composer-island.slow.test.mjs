@@ -152,8 +152,9 @@ test('a draft keeps its context bar; a session mounts the island slot even when 
   const slot = document.querySelector('.composer-island-slot');
   assert.ok(slot);
   assert.equal(document.querySelectorAll('.composer-island-seg').length, 0, 'nothing to carry, no segment');
-  // Order: the slot sits right above the input; no tray between them.
-  const children = [...document.querySelector('.composer-region').children].map((node) => node.className);
+  const children = [...document.querySelector('.composer-region').children]
+    .filter((node) => !node.querySelector('.composer-tray-body:empty'))
+    .map((node) => node.className);
   assert.deepEqual(children, ['composer-island-slot', 'composer']);
 });
 

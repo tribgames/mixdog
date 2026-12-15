@@ -34,9 +34,7 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .pane-cell {
 }
 /* The tab strip, its end buttons with it, ends at the panel's edge
    (--session-rail-band, the panel's whole width). */
-:root:not([data-mixdog-mobile-tabs])
-  .pane-cell:has(> .session-rail:not([hidden]))
-  > .workspace-tabs-shell {
+:root:not([data-mixdog-mobile-tabs]) .pane-cell:has(> .session-rail:not([hidden])) > .workspace-tabs-shell {
   margin-right: var(--session-rail-band);
   border-top-right-radius: 0;
 }
@@ -366,6 +364,9 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .pane-cell {
   opacity: var(--mx-op-disabled);
   cursor: default;
 }
+.session-rail-branch {
+  overflow-y: clip;
+}
 /* A row: one line, content from the name's line, the left rail's row wash. */
 .session-rail-row {
   position: relative;
@@ -466,12 +467,9 @@ button.session-rail-row:focus-visible {
 }
 /* A changed file: the file mark in the rows' mark column, the island's path
    (the folder gives way before the name) and its line counts at the row's end. */
-/* Marks stand with their ink on the heads' left line (the section name's
-   edge). An icon keeps about 2px of margin inside its own box, the Goal's
-   narrow flag more, so each is drawn that far left of its 16px column; the
-   text line after the column does not move. A swatch and a shell's dot stand
-   on the line by their own edge. */
+/* Centre the marks over the To-do circles without moving the text column. */
 .session-rail-row > .session-rail-ic,
+.session-rail-goal-marked > .session-rail-ic,
 .session-rail-group > .session-rail-row > svg,
 .session-rail-select .mx-select-leading,
 .session-rail .composer-island-agents .sidebar-resource-icon,
@@ -480,9 +478,6 @@ button.session-rail-row:focus-visible {
 }
 .session-rail-row > .session-rail-ic-file {
   transform: translateX(-3px);
-}
-.session-rail-goal :is(.session-rail-goal-title, .session-rail-goal-marked) > .session-rail-ic {
-  transform: translateX(-4px);
 }
 .session-rail-row > .diff-stats {
   flex: none;
@@ -754,6 +749,11 @@ button.session-rail-row:focus-visible {
 }
 .session-rail-context-percent[data-tone="danger"] {
   color: var(--mx-danger);
+}
+/* Keep this session's reserved space but don't show a temporary meter or move visible actions. */
+.session-rail-sec[data-category="context"]:has(.session-rail-context[aria-busy="true"]:not([data-refreshing]))
+  > :is(.session-rail-bd, .session-rail-ft) {
+  visibility: hidden;
 }
 .session-rail-meter {
   height: 6px;

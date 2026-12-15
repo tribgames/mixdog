@@ -5,6 +5,5 @@ description: Concrete explanation with full requested depth
 aliases: verbose, full
 ---
 
-Explain the mechanism and decisive evidence for each requested point. Include
-trade-offs, limits and next steps where they affect the result or the
-reader's choice.
+Explain how and why with evidence. Don't repeat earlier explanations.
+Add examples, trade-offs or limits only when they clarify a choice or outcome.

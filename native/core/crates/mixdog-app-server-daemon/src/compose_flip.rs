@@ -3750,13 +3750,16 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     }));
     // The `code_graph` tool: built here (the pool's `Services` does not carry it) so the composition keeps the Arc the prewarm timer and the
     // workspace adapter share.
-    let code_graph = Arc::new(mixdog_tools::code_graph::CodeGraphTool::new(
-        Arc::new(crate::code_graph_trust::UserTrustedRoots {
-            registry: project_registry.clone(),
-            user_cwd: mixdog_core_session::session::UserCwd::new(b.data_dir.clone(), b.tokens.interactive_io),
-        }),
-        code_graph_host.clone(),
-    ));
+    let code_graph = Arc::new(
+        mixdog_tools::code_graph::CodeGraphTool::new(
+            Arc::new(crate::code_graph_trust::UserTrustedRoots {
+                registry: project_registry.clone(),
+                user_cwd: mixdog_core_session::session::UserCwd::new(b.data_dir.clone(), b.tokens.interactive_io),
+            }),
+            code_graph_host.clone(),
+        )
+        .with_state(read_state.clone()),
+    );
     tool_pool.push(code_graph.clone());
     // The built-in file, process, git and web tools, the explorer's bind and the ready rows follow the worktrees (below): the `git` tool needs them, and the ready rows and the explorer keep a snapshot of the finished pool.
 

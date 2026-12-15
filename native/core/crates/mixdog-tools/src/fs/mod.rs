@@ -57,6 +57,7 @@ pub use view::PREVIEW_HEAD;
 pub use view::PREVIEW_TAIL;
 pub use view::RESULT_INLINE_MAX;
 pub use view::is_view_header;
+pub use view::view_header_path;
 
 /// `err.message` of a failed atomic write of `target` (the step that failed, as Node words it).
 pub fn write_failure_message(error: &mixdog_core_api::domain::fs::FsError, target: &std::path::Path) -> String {

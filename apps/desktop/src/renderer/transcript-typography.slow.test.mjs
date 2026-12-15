@@ -1,4 +1,4 @@
-// The transcript's default type (design/mockups/transcript-default-theme), read from the real stylesheets: reply
+// The transcript's default type, read from the real stylesheets: reply
 // headings, code blocks and the user bubble take the shipped values, reply code follows the Code size setting at every
 // value, and Markdown outside a message (release notes in Settings) keeps the previous heading ladder.
 import assert from 'node:assert/strict';
@@ -83,9 +83,9 @@ test('transcript type: reply ladder, code blocks, bubbles and the composers; rel
 
   const dark = await read();
   assert.deepEqual(dark.reply, {
-    h1: ['22.5px', '600', '28px'],
-    h2: ['18.75px', '600', '24px'],
-    h3: ['16.875px', '600', '24px'],
+    h1: ['18px', '600', '28px'],
+    h2: ['17px', '600', '24px'],
+    h3: ['16px', '600', '24px'],
     h4: ['15px', '600', '24px'],
   });
   assert.deepEqual(

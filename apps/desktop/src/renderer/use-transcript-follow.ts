@@ -204,8 +204,13 @@ export function useTranscriptFollow({
   const gestureAt = useRef(0);
   const readerMotionAt = useRef(0);
   const { lastTop, lastNativeTop, lastExtent, keptTop, reseedBaselines } = useScrollBaselines();
-  const { markProgrammaticScroll: markWrite, attributeScroll, settleWrites, lastWriteAt, forgetWrites } =
-    useProgrammaticWrites();
+  const {
+    markProgrammaticScroll: markWrite,
+    attributeScroll,
+    settleWrites,
+    lastWriteAt,
+    forgetWrites,
+  } = useProgrammaticWrites();
   // A write while following is where follow holds the view from now on: what the reader moves before the write's
   // own scroll event is judged from there, its direction too.
   const markProgrammaticScroll = useCallback(
@@ -293,7 +298,11 @@ export function useTranscriptFollow({
   }, [cancelJumpPin]);
 
   const hasGesture = useCallback(() => Date.now() - gestureAt.current < GESTURE_WINDOW_MS, []);
-  const { wheelAt, wheelMotionAt, wheelScrolling, handleWheel } = useFollowWheel({ markGesture, signals, followingRef });
+  const { wheelAt, wheelMotionAt, wheelScrolling, handleWheel } = useFollowWheel({
+    markGesture,
+    signals,
+    followingRef,
+  });
   // A scroll key or the scrollbar moves the viewport natively too: a scrollTop write under it fights a key's smooth
   // scroll and a dragged thumb, so corrections are held through it as through a wheel ramp, until its scrolls go quiet.
   const nativeAt = useRef(0);
@@ -364,6 +373,7 @@ export function useTranscriptFollow({
       // A thumb let go near the end is the reader coming back: judge release without the press in flight.
       judgeRef.current();
       if (wasArmed && followingRef.current && heldBefore && !endHeld()) {
+        nativeAt.current = 0;
         setAnchorBottomRef?.current?.(true);
         setFollowing(true);
         restore();

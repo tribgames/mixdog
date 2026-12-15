@@ -1048,18 +1048,14 @@ export function LiveActivity({
   if (!anchorRef.current || (startedAt > 0 && Math.abs(startedAt - anchorRef.current) > 5_000)) {
     anchorRef.current = startedAt || nowMs;
   }
+  const retryInMs = activity?.retryInMs ?? activity?.waitMs;
   const verb = activityVerb({
     mode,
     runtimeVerb: String(activity?.verb || ''),
     // The band repaints once a second (useClock); the reconnect wait is
     // anchored to this clock on first sight and recounted on each repaint.
     retryKey: Number(activity?.retryAt) > 0 ? String(activity?.retryAt) : '',
-    retryInMs:
-      activity?.retryInMs != null
-        ? Number(activity.retryInMs)
-        : activity?.waitMs != null
-          ? Number(activity.waitMs)
-          : undefined,
+    retryInMs: retryInMs == null ? undefined : Number(retryInMs),
     // The retry stage's structured fields (`reasonClass`, `attempt`, `max`); an older core sends only its line.
     retry:
       activity?.attempt == null
@@ -1100,7 +1096,7 @@ export function LiveActivity({
       >
         {persistentTurn ? (
           <span className="live-activity-icon live-activity-persistent" aria-hidden="true" ref={lockDecorativeLoops}>
-            <PersistentGlyph trace />
+            <PersistentGlyph />
           </span>
         ) : (
           <LiveActivityIcon gradientId={logoGradientId} />

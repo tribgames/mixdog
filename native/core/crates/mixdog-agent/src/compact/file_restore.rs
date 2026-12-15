@@ -532,6 +532,9 @@ async fn is_glob_read(
 
 /// Parses `{path}{tag} [{status}]{suffix}` emitted by `read_batch::render_text` / `render_rich`.
 fn parse_batch_entry_header(header: &str) -> Option<(&str, bool)> {
+    if let Some(path) = mixdog_tools::fs::view_header_path(header) {
+        return Some((path, true));
+    }
     for (marker, is_ok) in [(" [ok]", true), (" [error]", false), (" [absent]", false)] {
         if let Some((before, after)) = header.rsplit_once(marker) {
             let valid_suffix =
@@ -945,6 +948,8 @@ impl FileRestoreState {
                 if matched_files.len() < MAX_GREP_FILES_PER_CALL && !matched_files.iter().any(|p| p == &path) {
                     matched_files.push(path);
                 }
+            } else if line.starts_with("# :") && line.contains(" [lines ") && line.ends_with(']') {
+                match_headers += 1;
             } else if mode == "files" {
                 let trimmed = line.trim();
                 if !trimmed.is_empty() && !trimmed.starts_with('[') && !trimmed.starts_with('#') && !trimmed.starts_with("No matches") {
@@ -1472,6 +1477,13 @@ fn parse_grep_header_path(line: &str) -> Option<String> {
 
 #[cfg(test)]
 mod view_header_tests {
+    #[test]
+    fn tagged_batch_success_survives_a_failed_sibling() {
+        let headers = super::parse_batch_read_headers("read 2 (1 failed)\n\n[app/[id]/a.rs#0A1B2C3D]\n1\tbody\n\nb.rs [error]\nError: missing", None).unwrap();
+        assert!(headers.ok_keys.contains(&super::canonical_path_key("app/[id]/a.rs", None)));
+        assert!(super::batch_entry_failed(Some(&headers), &super::canonical_path_key("b.rs", None)));
+    }
+
     #[test]
     fn rows_under_the_view_line_of_a_bracketed_path_still_name_the_window() {
         let window = super::parse_delivered_lines_header("[app/[id]/page.tsx#0A1B2C3D]\n7\tx\n8\ty").expect("window");

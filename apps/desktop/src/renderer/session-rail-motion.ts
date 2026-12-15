@@ -17,7 +17,7 @@ const isSection = (node: Node | null): node is HTMLElement =>
 
 interface RailMotion {
   /** Everything stands as it is now: no section opens or closes for the changes made so far. */
-  stand(): void;
+  stand(promotion?: boolean): void;
   /** While settling (initial async hydration after a switch), arrivals/departures stand without animating. */
   setSettling(next: boolean): void;
   end(): void;
@@ -39,6 +39,7 @@ function railMotion(root: HTMLElement, initialSettling: boolean): RailMotion {
   let isSettling = initialSettling;
   const still = () => !folds || reduced?.matches === true || isSettling;
   const present = new Map<HTMLElement, ResizeObserverSize | undefined>();
+  const branchHeights = new WeakMap<HTMLElement, number>();
   const moving = new Map<HTMLElement, Animation>();
   const leaving = new Set<HTMLElement>();
 
@@ -70,7 +71,21 @@ function railMotion(root: HTMLElement, initialSettling: boolean): RailMotion {
           const previous = present.get(section);
           const size = entry.borderBoxSize[0];
           present.set(section, size);
-          if (!previous || previous.inlineSize !== size.inlineSize || previous.blockSize === size.blockSize || still()) {
+          const branch =
+            section.dataset.category === 'info' ? section.querySelector<HTMLElement>('.session-rail-branch') : null;
+          const before = branch && branchHeights.get(branch);
+          const height = branch?.offsetHeight;
+          if (branch && height !== undefined) branchHeights.set(branch, height);
+          if (
+            !previous ||
+            previous.inlineSize !== size.inlineSize ||
+            previous.blockSize === size.blockSize ||
+            still()
+          ) {
+            continue;
+          }
+          if (branch && before != null && before !== height) {
+            fold(section, { height: `${before}px` }, { height: `${height}px` }, branch);
             continue;
           }
           // Another row may arrive during the fold. Land at this size, then ease from it to the next.
@@ -96,14 +111,16 @@ function railMotion(root: HTMLElement, initialSettling: boolean): RailMotion {
   };
 
   /** Every fold starts where the section stands, so one that turns round or takes over another goes on from there. */
-  const fold = (section: HTMLElement, from: Keyframe, to: Keyframe) => {
+  const fold = (section: HTMLElement, from: Keyframe, to: Keyframe, target = section) => {
     moving.get(section)?.cancel();
     // The fold changes the observed height itself. Resume at the new natural size.
     resize?.unobserve(section);
     // Hidden, not clipped: a column's item is no shorter than its content unless it scrolls.
-    section.style.overflow = 'hidden';
-    section.style.setProperty('interpolate-size', 'allow-keywords');
-    const animation = section.animate([from, to], { duration: DURATION, easing: EASING, fill: 'both' });
+    if (target === section) {
+      section.style.overflow = 'hidden';
+      section.style.setProperty('interpolate-size', 'allow-keywords');
+    }
+    const animation = target.animate([from, to], { duration: DURATION, easing: EASING, fill: 'both' });
     animation.onfinish = () => settle(section);
     moving.set(section, animation);
   };
@@ -161,13 +178,17 @@ function railMotion(root: HTMLElement, initialSettling: boolean): RailMotion {
       }
     }
   });
-  const stand = () => {
+  const stand = (promotion = false) => {
     observer.takeRecords();
     for (const section of [...moving.keys()]) settle(section);
     observer.takeRecords();
     resize?.disconnect();
     present.clear();
-    for (const node of root.children) if (isSection(node)) watch(node);
+    for (const node of root.children) {
+      if (!isSection(node)) continue;
+      if (promotion && node.dataset.category !== 'info') arrive(node);
+      else watch(node);
+    }
   };
   const setSettling = (next: boolean) => {
     if (isSettling === next) {
@@ -196,7 +217,12 @@ function railMotion(root: HTMLElement, initialSettling: boolean): RailMotion {
   };
 }
 
-export function useSessionRailMotion(content: RefObject<HTMLElement | null>, session: string, settling = false): void {
+export function useSessionRailMotion(
+  content: RefObject<HTMLElement | null>,
+  session: string,
+  settling = false,
+  promotion = false
+): void {
   const motion = useRef<RailMotion | null>(null);
   const settlingRef = useRef(settling);
   settlingRef.current = settling;
@@ -211,7 +237,10 @@ export function useSessionRailMotion(content: RefObject<HTMLElement | null>, ses
     };
   }, [content]);
   useLayoutEffect(() => motion.current?.setSettling(settling), [settling]);
-  // Another session's sections are drawn in the commit this follows: they stand at once.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the session is the trigger, not a value read
-  useLayoutEffect(() => motion.current?.stand(), [session]);
+  const previousSession = useRef(session);
+  useLayoutEffect(() => {
+    const previous = previousSession.current;
+    previousSession.current = session;
+    if (session !== previous) motion.current?.stand(promotion && previous.startsWith('new:'));
+  }, [session, promotion]);
 }

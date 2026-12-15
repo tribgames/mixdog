@@ -21,6 +21,7 @@ use super::{args, dispatch, federation, output, roots};
 #[derive(Debug)]
 pub struct Rendered {
     pub text: String,
+    pub sources: Vec<wire::SourceSpan>,
     /// The paths the answer depends on (the tool's `dependencyRoots`). `None`: the call recorded none (a missing-file answer)
     /// and is never cached, which no list, however short, means.
     pub dependency_roots: Option<Vec<PathBuf>>,
@@ -115,11 +116,11 @@ impl GraphEngine {
         self.cache.prune_after_call();
         let prune_ms = cache::elapsed_ms(pruning);
         self.schedule_flush();
-        let answer = answer?;
+        let mut answer = answer?;
         let wrapping = Instant::now();
-        let (text, uncapped) = output::wrap_with_status(answer.text, &answer.warnings, &parsed, self.output_budget());
+        let (text, uncapped) = output::wrap_with_status(answer.text, &answer.warnings, &parsed, self.output_budget(), &mut answer.sources);
         let timings = QueryTimings { run_ms, prune_ms, wrap_ms: cache::elapsed_ms(wrapping), graph };
-        Ok(Rendered { text, dependency_roots: answer.dependency_roots, complete: answer.complete && uncapped, timings })
+        Ok(Rendered { text, sources: answer.sources, dependency_roots: answer.dependency_roots, complete: answer.complete && uncapped, timings })
     }
 
     fn output_budget(&self) -> usize {
@@ -236,7 +237,7 @@ impl Worker {
             retained: graph.retained,
             generation: graph.generation,
         };
-        Ok(wire::Answer { text: rendered.text, dependency_roots: rendered.dependency_roots, complete: rendered.complete, timings })
+        Ok(wire::Answer { text: rendered.text, sources: rendered.sources, dependency_roots: rendered.dependency_roots, complete: rendered.complete, timings })
     }
 }
 

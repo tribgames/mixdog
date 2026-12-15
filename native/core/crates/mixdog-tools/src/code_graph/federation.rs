@@ -11,11 +11,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use mixdog_graph_host::wire::SourceSpan;
 use rayon::prelude::*;
 
 use super::args::Args;
 use super::dispatch::{Answer, Env, run_scoped};
-use super::output::{Warnings, max_bytes, wrap_with_status};
+use super::output::{Sections, Warnings, max_bytes, wrap_with_status};
 use super::roots::{abs_from, child_project_roots, find_dir_project_root, is_filesystem_root, is_wildcard, path_key};
 
 /// Where a federated call finds the roots a user has told Mixdog about. The composition root
@@ -215,42 +216,44 @@ pub(super) fn plan_federation(args: &Args, base: &Path, base_project_root: Optio
 
 struct Child {
     text: String,
+    sources: Vec<SourceSpan>,
     roots: Vec<PathBuf>,
     complete: bool,
 }
 
 fn run_child(args: &Args, root: &Path, excluded: &[PathBuf], env: &Env<'_>) -> Child {
     if super::cache::is_cancelled(env.cancel) {
-        return Child { text: format!("Error: {}", super::cache::CANCELLED_ERR), roots: Vec::new(), complete: false };
+        return Child { text: format!("Error: {}", super::cache::CANCELLED_ERR), sources: Vec::new(), roots: Vec::new(), complete: false };
     }
     match run_scoped(args, root, env, excluded) {
-        Ok(answer) => {
+        Ok(mut answer) => {
             if args.mode == "callers" && args.depth.unwrap_or(1.0) >= 2.0 {
                 // Keep raw rows for the outer cap so an early child cap cannot discard continuations.
                 return Child {
                     complete: answer.complete && !answer.error,
                     roots: answer.dependency_roots.unwrap_or_default(),
                     text: answer.warnings.prefix(answer.text),
+                    sources: Vec::new(),
                 };
             }
             // A section is its own `executeCodeGraphTool` call: its own warning and budget.
-            let (text, uncapped) = wrap_with_status(answer.text, &answer.warnings, args, max_bytes());
-            Child { complete: answer.complete && !answer.error && uncapped, roots: answer.dependency_roots.unwrap_or_default(), text }
+            let (text, uncapped) = wrap_with_status(answer.text, &answer.warnings, args, max_bytes(), &mut answer.sources);
+            Child { complete: answer.complete && !answer.error && uncapped, roots: answer.dependency_roots.unwrap_or_default(), text, sources: answer.sources }
         }
-        Err(message) => Child { text: format!("Error: {message}"), roots: Vec::new(), complete: false },
+        Err(message) => Child { text: format!("Error: {message}"), sources: Vec::new(), roots: Vec::new(), complete: false },
     }
 }
 
 fn merge(sections: Vec<(String, Child)>, base_roots: Vec<PathBuf>) -> Answer {
     let mut roots = base_roots;
     let mut complete = true;
-    let mut texts = Vec::new();
+    let mut joined = Sections::default();
     for (header, child) in sections {
         complete &= child.complete;
         roots.extend(child.roots);
-        texts.push(format!("{header}{}", child.text));
+        joined.push(&header, &child.text, child.sources);
     }
-    Answer { text: texts.join("\n\n"), dependency_roots: Some(roots), complete, error: false, warnings: Warnings::default() }
+    Answer { text: joined.text, sources: joined.sources, dependency_roots: Some(roots), complete, error: false, warnings: Warnings::default() }
 }
 
 /// The federated answer, or `None` when the plan cannot route the call and the single-project
@@ -266,7 +269,7 @@ pub(super) fn run_federation(plan: &Plan, args: &Args, base: &Path, env: &Env<'_
 }
 
 fn refusal(text: String, base_roots: Vec<PathBuf>) -> Answer {
-    Answer { text, dependency_roots: Some(base_roots), complete: true, error: true, warnings: Warnings::default() }
+    Answer { text, sources: Vec::new(), dependency_roots: Some(base_roots), complete: true, error: true, warnings: Warnings::default() }
 }
 
 fn federate_file_anchors(plan: &Plan, args: &Args, base: &Path, env: &Env<'_>, base_roots: Vec<PathBuf>) -> Answer {
@@ -333,7 +336,7 @@ mod tests {
     use super::*;
 
     fn child(text: &str, complete: bool) -> Child {
-        Child { text: text.to_owned(), roots: vec![PathBuf::from("/r")], complete }
+        Child { text: text.to_owned(), sources: Vec::new(), roots: vec![PathBuf::from("/r")], complete }
     }
 
     #[test]

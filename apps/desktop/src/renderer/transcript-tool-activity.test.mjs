@@ -1087,12 +1087,15 @@ test('desktop activity keeps a final empty tab row of a grep result as a numbere
     result: '# grep src/a.ts\n8\tx\n9\t\n',
     completedAt: 1,
   });
-  assert.deepEqual(grep.sections.map(({ rows }) => rows), [
+  assert.deepEqual(
+    grep.sections.map(({ rows }) => rows),
     [
-      { line: 8, text: 'x' },
-      { line: 9, text: '' },
-    ],
-  ]);
+      [
+        { line: 8, text: 'x' },
+        { line: 9, text: '' },
+      ],
+    ]
+  );
 });
 
 test('desktop activity numbers code_graph body rows in the tab and colon forms alike', () => {
@@ -1213,7 +1216,8 @@ test('desktop activity renders a shell git run that printed a whole patch as the
   assert.equal(gitTool.diffPatch, '');
 
   // A binary file's section is part of a patch, before or after the text hunks.
-  const binary = 'diff --git a/logo.png b/logo.png\nindex 1111111..2222222 100644\nBinary files a/logo.png and b/logo.png differ';
+  const binary =
+    'diff --git a/logo.png b/logo.png\nindex 1111111..2222222 100644\nBinary files a/logo.png and b/logo.png differ';
   for (const [id, whole] of [
     ['binary-first', `${binary}\n${patch}`],
     ['binary-last', `${patch}\n${binary}`],
@@ -1260,7 +1264,12 @@ test('desktop activity finds the git run of a cd chain and the patch after git s
   ]) {
     assert.equal(shell(`chain-${command}`, command, patch('a.ts')).diffPatch, patch('a.ts'), command);
   }
-  for (const command of ['echo hi && git diff', 'git diff && echo done', 'git diff | head -40', 'git diff > out.patch']) {
+  for (const command of [
+    'echo hi && git diff',
+    'git diff && echo done',
+    'git diff | head -40',
+    'git diff > out.patch',
+  ]) {
     assert.equal(shell(`mixed-${command}`, command, patch('a.ts')).diffPatch, '', command);
   }
 
@@ -1280,9 +1289,17 @@ test('desktop activity finds the git run of a cd chain and the patch after git s
 
   const stat = shell('stat', 'git show --stat HEAD', `${commit('abc1234def', 'x')}\n a.ts | 2 +-\n\n${patch('a.ts')}`);
   assert.equal(stat.diffPatch, '', 'a stat block is neither header nor patch');
-  const cutLog = shell('cut-log', 'git log -p', `${commit('abc1234def', 'x')}\n${patch('a.ts').replace(/\n\+new$/, '')}`);
+  const cutLog = shell(
+    'cut-log',
+    'git log -p',
+    `${commit('abc1234def', 'x')}\n${patch('a.ts').replace(/\n\+new$/, '')}`
+  );
   assert.equal(cutLog.diffPatch, '');
-  assert.equal(shell('diff-meta', 'git diff', `${commit('abc1234def', 'x')}\n${patch('a.ts')}`).diffPatch, '', 'only show and log print headers');
+  assert.equal(
+    shell('diff-meta', 'git diff', `${commit('abc1234def', 'x')}\n${patch('a.ts')}`).diffPatch,
+    '',
+    'only show and log print headers'
+  );
 
   for (const command of [
     'git -C "C:\\My Repo" show HEAD',
@@ -1296,7 +1313,8 @@ test('desktop activity finds the git run of a cd chain and the patch after git s
 });
 
 test('desktop activity draws a lone git diff --no-index patch under the shell differs status line, with no exit note', () => {
-  const patch = 'diff --git a/x.txt b/y.txt\nindex 1111111..2222222 100644\n--- a/x.txt\n+++ b/y.txt\n@@ -1 +1 @@\n-x\n+y';
+  const patch =
+    'diff --git a/x.txt b/y.txt\nindex 1111111..2222222 100644\n--- a/x.txt\n+++ b/y.txt\n@@ -1 +1 @@\n-x\n+y';
   const row = (id, result) =>
     desktopToolActivityItemPresentation({
       kind: 'tool',
@@ -1329,9 +1347,18 @@ test('desktop activity keeps a hunk that ends in a blank context line whole, for
   assert.equal(shellRow.diffPatch, patch);
   assert.deepEqual(shellRow.diffCounts, { additions: 1, deletions: 1 });
   const short = patch.replace(/\n $/, '\n');
-  assert.equal(row('sh-short', 'shell', 'git diff', `[exit code: 0]\n\n${short}`).diffPatch, '', 'a missing context line is a cut');
   assert.equal(
-    row('sh-blank-marked', 'shell', 'git diff', `[exit code: 0]\n\n${patch}\n[… 9 lines, 1.0 KB omitted — read with offset/limit or grep, full log: /l]\n`).diffPatch,
+    row('sh-short', 'shell', 'git diff', `[exit code: 0]\n\n${short}`).diffPatch,
+    '',
+    'a missing context line is a cut'
+  );
+  assert.equal(
+    row(
+      'sh-blank-marked',
+      'shell',
+      'git diff',
+      `[exit code: 0]\n\n${patch}\n[… 9 lines, 1.0 KB omitted — read with offset/limit or grep, full log: /l]\n`
+    ).diffPatch,
     '',
     'nor does the blank line let an omission marker through'
   );
@@ -1339,7 +1366,14 @@ test('desktop activity keeps a hunk that ends in a blank context line whole, for
 
 test('desktop activity gives a worktree tool row the old git worktree identity', () => {
   const row = (name, args) =>
-    desktopToolActivityItemPresentation({ kind: 'tool', id: `${name}-row`, name, args, result: '{"ok":true}', completedAt: 1 });
+    desktopToolActivityItemPresentation({
+      kind: 'tool',
+      id: `${name}-row`,
+      name,
+      args,
+      result: '{"ok":true}',
+      completedAt: 1,
+    });
   const snapshot = row('worktree', { action: 'snapshot' });
   const old = row('git', { action: 'worktree', worktree_action: 'enter' });
   assert.equal(snapshot.category, 'Git');
@@ -1348,15 +1382,35 @@ test('desktop activity gives a worktree tool row the old git worktree identity',
   assert.equal(snapshot.subject, 'Create read-only snapshot');
   assert.equal(old.subject, 'Enter worktree');
   const failed = row('worktree', { action: 'enter', name: 'x' });
-  assert.equal(failed.fields.some((field) => field.key === 'action'), false, 'the operation is the subject');
-  assert.equal(failed.fields.some((field) => field.key === 'name'), true);
+  assert.equal(
+    failed.fields.some((field) => field.key === 'action'),
+    false,
+    'the operation is the subject'
+  );
+  assert.equal(
+    failed.fields.some((field) => field.key === 'name'),
+    true
+  );
 
   const answered = (id, result) =>
-    desktopToolActivityItemPresentation({ kind: 'tool', id, name: 'worktree', args: { action: 'remove' }, result, completedAt: 1 });
-  const refused = answered('wt-refused', '{"ok":false,"code":"WORKTREE_UNMERGED","error":"The worktree branch has commits that are not merged."}');
+    desktopToolActivityItemPresentation({
+      kind: 'tool',
+      id,
+      name: 'worktree',
+      args: { action: 'remove' },
+      result,
+      completedAt: 1,
+    });
+  const refused = answered(
+    'wt-refused',
+    '{"ok":false,"code":"WORKTREE_UNMERGED","error":"The worktree branch has commits that are not merged."}'
+  );
   assert.equal(refused.tone, 'error');
   assert.match(refused.resultLabel, /not merged/);
-  const asked = answered('wt-asked', '{"ok":false,"code":"WORKTREE_LARGE_REPO_CONFIRM","error":"The repository is large; confirm before creating a worktree."}');
+  const asked = answered(
+    'wt-asked',
+    '{"ok":false,"code":"WORKTREE_LARGE_REPO_CONFIRM","error":"The repository is large; confirm before creating a worktree."}'
+  );
   assert.equal(asked.tone, 'neutral', 'a question for the user is no failure');
   assert.equal(asked.resultLabel, 'The repository is large; confirm before creating a worktree.');
 });
@@ -2304,8 +2358,8 @@ test('a group header keeps the present form while any call runs and reads past t
     call('s2', 'shell', { command: 'b' }, done),
     call('e', 'edit', { file_path: 'a.ts', old_string: 'a', new_string: 'b' }, done),
   ];
-  assert.equal(desktopToolActivitySummary(calls), 'Edit 1 file, Read file, Search code, Run 2 commands');
-  assert.equal(desktopToolActivitySummary(calls, true), 'Edited 1 file, Read file, Searched code, Ran 2 commands');
+  assert.equal(desktopToolActivitySummary(calls), 'Read file, Search code, Run 2 commands, Edit 1 file');
+  assert.equal(desktopToolActivitySummary(calls, true), 'Read file, Searched code, Ran 2 commands, Edited 1 file');
 
   const dom = installToolActivityDom('Mozilla/5.0 Electron/41.0.0');
   try {
@@ -2858,7 +2912,11 @@ test('five parallel started calls are five tool rows before any commits, and eac
   const ids = ['c1', 'c2', 'c3', 'c4', 'c5'];
   let started;
   for (const id of ids) started = tell('item/started', call(id, 'read', {}));
-  assert.deepEqual(shownCalls(started), ids.map((id) => `${id}*`), 'every started call shows at once, in order');
+  assert.deepEqual(
+    shownCalls(started),
+    ids.map((id) => `${id}*`),
+    'every started call shows at once, in order'
+  );
   for (const id of ids) started = tell('item/started', call(id, 'read', { file_path: `src/${id}.ts` }));
   const keys = rowKeys(started);
   let committed = started;
@@ -2934,20 +2992,23 @@ test('the live heading counts arrivals while each row tracks its own input, star
     assert.match(document.querySelector('.tool-activity-item-title').textContent, /plan\.ts/);
     assert.equal(await show(second), 'Read 2 files');
     assert.equal(await show(finish(second)), 'Read 2 files');
-    assert.equal(await show(edit), 'Edit 1 file, Read 2 files');
+    assert.equal(await show(edit), 'Read 2 files, Edit 1 file');
     const patch = document.querySelector('.tool-activity-item:last-child');
     assert.equal(patch.querySelector('.tool-activity-item-title b').textContent, 'Preparing edits');
     assert.equal(patch.querySelector('.tool-working-elapsed').textContent, '12s');
     assert.equal(header.querySelector('.tool-working-elapsed').textContent, '40s');
     const ready = { ...edit, meta: { ...edit.meta, ext: { provisional: true, inputReadyAt: now } } };
-    assert.equal(await show(ready), 'Edit 1 file, Read 2 files');
+    assert.equal(await show(ready), 'Read 2 files, Edit 1 file');
     assert.equal(patch.querySelector('.tool-activity-item-title b').textContent, 'Editing');
     assert.equal(patch.querySelector('.tool-working-elapsed'), null);
     assert.equal(header.querySelector('.tool-working-elapsed').textContent, '40s');
-    assert.equal(await show(finish(ready)), 'Edit 1 file, Read 2 files');
-    assert.equal(await show(finish(read)), 'Edit 1 file, Read 2 files');
+    assert.equal(await show(finish(ready)), 'Read 2 files, Edit 1 file');
+    assert.equal(await show(finish(read)), 'Read 2 files, Edit 1 file');
     assert.equal(header.querySelector('.tool-working-elapsed'), null);
-    assert.equal(await show(call('g', 'grep', { pattern: 'private search literal' }, {})), 'Edit 1 file, Read 2 files, Search code');
+    assert.equal(
+      await show(call('g', 'grep', { pattern: 'private search literal' }, {})),
+      'Read 2 files, Edit 1 file, Search code'
+    );
     assert.equal(document.querySelector('.tool-activity-header'), header);
   } finally {
     await act(async () => dom.root.unmount());
