@@ -6,6 +6,12 @@ import { pathToFileURL } from 'node:url';
 import { getSystemErrorMap } from 'node:util';
 import { FAILURE_RECORDS_ENV, spawnLedgerPath } from './test-failure-records.mjs';
 
+const forcedChild = process.env.NODE_TEST_CONTEXT === 'child-v8' && process.execArgv.includes('--test-force-exit');
+if (forcedChild) {
+  // Node waits for a reporter destination's close callback, but stdout has none. Queue it behind the serialized results.
+  process.stdout.close ??= (done) => process.stdout.write('', done);
+}
+
 // --test-force-exit ends a file's process once every registered test finished, so tests registered after a
 // still-pending top-level await never run and the file exits 0. Re-importing the entry only observes it:
 // exiting before its top-level evaluation completed fails the file.
@@ -22,11 +28,7 @@ const isEsmEntry = (file) => {
     if (dirname(dir) === dir) return false;
   }
 };
-if (
-  process.env.NODE_TEST_CONTEXT === 'child-v8' &&
-  process.execArgv.includes('--test-force-exit') &&
-  isEsmEntry(process.argv[1])
-) {
+if (forcedChild && isEsmEntry(process.argv[1])) {
   let settled = false;
   const settle = () => {
     settled = true;

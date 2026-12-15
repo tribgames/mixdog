@@ -1256,6 +1256,24 @@ function viaNodeTest(cwd, file) {
   return result;
 }
 
+test('force-exit delivers buffered results through the last skip', async (t) => {
+  const cwd = await fixture(t, {
+    'buffered.test.mjs': `
+      import test from 'node:test';
+      test('first case', () => {
+        process.stdout.cork();
+        process.stdout.once('unpipe', () => setImmediate(() => process.stdout.uncork()));
+      });
+      test('last case', { skip: 'Windows only' }, () => {});
+    `,
+  });
+  const run = viaNodeTest(cwd, 'buffered.test.mjs');
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.match(run.stdout, /tests 2\b/);
+  assert.match(run.stdout, /last case.*Windows only/);
+  assert.match(run.stdout, /skipped 1\b/);
+});
+
 test('the force-exit guard leaves CommonJS entries unobserved', async (t) => {
   const cwd = await fixture(t, {
     'package.json': '{"type":"commonjs"}',
