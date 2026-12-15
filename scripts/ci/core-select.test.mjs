@@ -514,14 +514,21 @@ test('mixdog-pc2 never takes both the Windows dev daemon and core-lint: a stored
   assert.deepEqual(routed(new Set([`${WINDOWS_DEV_STORE}${build.key}`])).runners, ['windows-2022', 'mixdog-pc2']);
   // an entry of other inputs is no hit
   assert.deepEqual(routed(new Set([`${WINDOWS_DEV_STORE}${'0'.repeat(40)}`])).runners, ['mixdog-pc2', 'windows-2022']);
+  for (const prefix of ['mixdogd-dev-windows-X64-gzip-dev-controls-', 'mixdogd-dev-windows-X64-dev-controls-']) {
+    assert.deepEqual(routed(new Set([`${prefix}${build.key}`])).runners, ['mixdog-pc2', 'windows-2022']);
+  }
 });
 
 test('the stored key core-select looks for is the one mixdogd-windows keeps', () => {
   const gate = parse(readFileSync(new URL('../../.github/workflows/release-gate.yml', import.meta.url), 'utf8'));
-  const store = gate.jobs['mixdogd-windows'].steps.find((step) => step.id === 'store');
+  const steps = gate.jobs['mixdogd-windows'].steps;
+  const compression = steps.find((step) => step.id === 'store-compression');
+  const store = steps.find((step) => step.id === 'store');
+  assert.ok(compression && steps.indexOf(compression) < steps.indexOf(store));
   const key = store.with.key
     .replace('${{ matrix.os }}', 'windows')
     .replace('${{ runner.arch }}', 'X64')
+    .replace('${{ steps.store-compression.outputs.flavor }}', 'zstd')
     .replace('${{ needs.changes.outputs.store_key_mixdogd_dev }}', '');
   assert.equal(key, WINDOWS_DEV_STORE);
   assert.match(

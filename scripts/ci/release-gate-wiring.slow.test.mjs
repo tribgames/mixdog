@@ -233,9 +233,22 @@ test('release-gate.yml: the Rust core is built once per system and its tests run
   const archiveCmd = stepsOf(build).find((step) => /cargo nextest archive /.test(step.run ?? ''))?.run ?? '';
   assert.match(
     archiveCmd,
-    /cargo nextest archive --manifest-path Cargo\.toml --locked --timings --tests \$ARCHIVE_ARGS "\$\{features\[@\]\}" --zstd-long --archive-file \.\.\/\.\.\/core-tests\.tar\.zst/
+    /cargo nextest archive --manifest-path Cargo\.toml --locked --timings --tests \$ARCHIVE_ARGS "\$\{features\[@\]\}" --zstd-long --archive-file "\$RUNNER_TEMP\/core-tests-\$\{GATE_KEY\}-linux\.tar\.zst"/
   );
   assert.doesNotMatch(archiveCmd, /--lib\b|--bins\b/, '--tests alone must be used so test = false targets stay excluded');
+  const archive = stepsOf(build).find((step) => step.with?.archive === false);
+  assert.equal(archive?.with.name, 'core-tests-${{ env.GATE_KEY }}-linux.tar.zst');
+  assert.equal(posix.basename(archive.with.path), archive.with.name);
+  for (const consumer of ['core-tests-linux', 'core-list-linux', 'core-pg', 'core-entry']) {
+    const steps = stepsOf(gate.jobs[consumer]);
+    const download = steps.find((step) => step.with?.name === archive.with.name);
+    assert.ok(download?.uses?.startsWith('actions/download-artifact@'), consumer);
+    assert.equal(download.with['skip-decompress'], true, consumer);
+    assert.equal(download.with['digest-mismatch'], 'error', consumer);
+    const rename = steps[steps.indexOf(download) + 1];
+    assert.equal(rename.if, download.if, consumer);
+    assert.equal(rename.run, 'mv "core-tests-${GATE_KEY}-linux.tar.zst" core-tests.tar.zst', consumer);
+  }
   // the dev daemon builds beside the archive, so no consumer of either waits for both builds of the slowest system; the
   // partitions take no daemon, only the entry scenarios do
   // a job per system: each consumer waits for the daemon of its own system, never for the other's build
@@ -307,6 +320,48 @@ test('release-gate.yml: the Rust core is built once per system and its tests run
     );
     assert.ok(nextest.indexOf(builds[0]) === 0 && nextest.length === expectedNextestSteps, `${os}: ${description}`);
     assert.doesNotMatch(JSON.stringify(job), /core-tests\.tar\.zst|download-artifact/, os);
+  }
+});
+
+test('a kept Linux archive belongs to just the gate and build attempt that uploaded it', () => {
+  const build = stepsOf(gate.jobs['core-build-linux']);
+  const keep = build[build.findIndex((step) => step.with?.archive === false) + 1];
+  const lookup = stepsOf(gate.jobs['core-tests-linux']).find((step) => step.id === 'built-here');
+  assert.equal(keep.if, "runner.environment == 'self-hosted'");
+  assert.equal(lookup.if, keep.if);
+  const dir = mkdtempSync(join(tmpdir(), 'gate-kept-'));
+  try {
+    const check = execFileSync(bashPath(), ['-eu'], {
+      cwd: dir,
+      encoding: 'utf8',
+      input: `
+        RUNNER_TEMP=.
+        GITHUB_OUTPUT=answer
+        GITHUB_RUN_ID=1
+        GITHUB_RUN_ATTEMPT=1
+        GATE_KEY=release-abc
+        keep() {
+          echo archive > core-tests-release-abc-linux.tar.zst
+          ${keep.run}
+        }
+        lookup() {
+          : > answer
+          ${lookup.run}
+          if [[ -s answer ]]; then cat answer; else echo miss; fi
+        }
+        keep
+        lookup
+        GATE_KEY=native-abc lookup
+        lookup
+        keep
+        GITHUB_RUN_ID=2 lookup
+        keep
+        GITHUB_RUN_ATTEMPT=2 lookup
+      `,
+    });
+    assert.deepEqual(check.trim().split(/\r?\n/), ['found=true', 'miss', 'miss', 'miss', 'miss']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -1640,11 +1695,12 @@ test('release-gate.yml: every system lists its archive unfiltered for the reconc
   const fetched = entry.filter((step) => step.uses?.startsWith('actions/download-artifact@'));
   assert.deepEqual(
     fetched.map((step) => step.with.name),
-    ['core-tests-${{ env.GATE_KEY }}-linux', 'mixdogd-dev-${{ env.GATE_KEY }}']
+    ['core-tests-${{ env.GATE_KEY }}-linux.tar.zst', 'mixdogd-dev-${{ env.GATE_KEY }}']
   );
   assert.ok(fetched.every((step) => entry.indexOf(step) < entry.indexOf(run)));
   assert.equal(gate.jobs['core-entry'].env.MIXDOG_LEG, 'linux/core-entry/1of1');
   assert.equal(run.env.MIXDOG_SLOT, 'entry');
+  assert.match(run.run, /mkdir -p core-extract\b[\s\S]*--archive-file core-tests\.tar\.zst --extract-to core-extract --workspace-remap native\/core/);
   assert.equal(gate.jobs['core-entry'].if, "needs.changes.outputs.core_entry == 'true'");
   for (const text of [rust.run, run.run])
     assert.match(text, /package\(mixdog-entry\) & binary\(node_free\) & not test\(\/\^exec_\/\)'/);
@@ -1654,12 +1710,12 @@ test('release-gate.yml: every system lists its archive unfiltered for the reconc
   const plan = JSON.parse(read('scripts/ci/coverage/plan.json'));
   const handoffSet = String.raw`package\(mixdog-entry\) & \(binary\(handoff\) \| \(binary\(node_free\) & test\(\/\^exec_\/\)\)\)`;
   const handoffFilter = new RegExp(`-E '${handoffSet}' -- --run-ignored only --no-tests=fail`);
-  // Linux runs from its archive; macOS and Windows run from the build their one job made, named by its two metadata files
-  const archived = /--archive-file core-tests\.tar\.zst --workspace-remap native\/core/;
+  const extracted =
+    /--binaries-metadata core-extract\/target\/nextest\/binaries-metadata\.json --cargo-metadata core-extract\/target\/nextest\/cargo-metadata\.json\s*\\\s*--target-dir-remap core-extract\/target --workspace-remap native\/core/;
   const builtHere =
     /--binaries-metadata "\$target_dir\/nextest\/binaries-metadata\.json" --cargo-metadata "\$target_dir\/nextest\/cargo-metadata\.json"/;
   for (const [os, job, leg, source] of [
-    ['linux', 'core-entry', 'linux/core-entry/1of1', archived],
+    ['linux', 'core-entry', 'linux/core-entry/1of1', extracted],
     ['macos', 'core-tests-macos', 'macos/core-tests/1of1', builtHere],
     ['windows', 'core-tests-windows', 'windows/core-tests/1of1', builtHere],
   ]) {
@@ -2986,6 +3042,7 @@ test('cache pruning runs only in isolated cache-prune.yml with actions: write, c
       .replaceAll('${{ env.CARGO_AUDIT_VERSION }}', '0.23.0')
       .replaceAll("${{ env.SHIPPING == 'true' && 'shipping' || 'nolto' }}", 'shipping')
       .replaceAll('${{ steps.signing-module.outputs.month }}', '2026-12')
+      .replaceAll('${{ steps.store-compression.outputs.flavor }}', 'zstd')
       .replace(/\$\{\{\s*steps\.apt-key\.outputs\.key\s*\}\}/g, `office-debs-v1-ARM64-${h.slice(0, 32)}`)
       .replace(/\$\{\{\s*[^}]*signer_pin[^}]*\}\}/g, '0123456789abcdef')
       .replace(/\$\{\{[^}]+\}\}/g, h);

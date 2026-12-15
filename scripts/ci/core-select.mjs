@@ -399,9 +399,8 @@ export const STORES = {
   mixdogd: ['mixdog-cli'],
   relay: ['mixdog-relay'],
 };
-// The key mixdogd-windows keeps the Windows dev programs under, before store_key_mixdogd_dev (release-gate.yml
-// `mixdogd-dev-${{ matrix.os }}-${{ runner.arch }}-dev-controls-`, on an X64 runner either way).
-export const WINDOWS_DEV_STORE = 'mixdogd-dev-windows-X64-dev-controls-';
+// Only a hosted-compatible entry can turn the Windows daemon build into a hand-off.
+export const WINDOWS_DEV_STORE = 'mixdogd-dev-windows-X64-zstd-dev-controls-';
 
 /**
  * The inputs of a program built from `packages`, as indexes into `stage`: every tracked file of the crates its build compiles, the
