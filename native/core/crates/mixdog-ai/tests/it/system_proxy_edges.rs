@@ -366,3 +366,47 @@ async fn the_npm_spawn_gets_the_proxy_of_its_registry_except_for_a_local_one() {
     let undecided = SystemProxy::new(Arc::new(|_: &str| {}));
     assert!(undecided.npm_env("https://registry.npmjs.org/").await.is_empty());
 }
+
+struct CountingRegistry {
+    reads: AtomicUsize,
+}
+
+#[async_trait]
+impl RegistryReader for CountingRegistry {
+    async fn read(&self) -> Option<RegistryValues> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Some(values("1", "registry.example:8080", ""))
+    }
+}
+
+#[tokio::test]
+async fn env_precedence_handoff_and_non_windows_bypass_windows_registry_reader() {
+    let counting = CountingRegistry { reads: AtomicUsize::new(0) };
+
+    let system = SystemProxy::new(Arc::new(|_: &str| {}));
+    assert!(!system.adopt(&Env(HashMap::from([("HTTPS_PROXY", "http://env.proxy:8080")])), None, true, &counting).await);
+    assert_eq!(system.route("https://api.example").await.proxy, None);
+
+    let system = SystemProxy::new(Arc::new(|_: &str| {}));
+    assert!(!system.adopt(&Env(HashMap::from([("MIXDOG_SYSTEM_PROXY", "0")])), None, true, &counting).await);
+    assert_eq!(system.route("https://api.example").await.proxy, None);
+
+    let system = SystemProxy::new(Arc::new(|_: &str| {}));
+    assert!(system.adopt(&no_env(), Some(HANDOFF), true, &counting).await);
+    assert_eq!(system.route("https://api.example").await.proxy.as_deref(), Some("http://hand.off:3128"));
+
+    let system = SystemProxy::new(Arc::new(|_: &str| {}));
+    assert!(!system.adopt(&no_env(), Some("not-json"), true, &counting).await);
+    assert_eq!(system.route("https://api.example").await.proxy, None);
+
+    let system = SystemProxy::new(Arc::new(|_: &str| {}));
+    assert!(!system.adopt(&no_env(), None, false, &counting).await);
+    assert!(system.handoff_env().is_none());
+
+    assert_eq!(counting.reads.load(Ordering::SeqCst), 0, "env vars, opt-out, handoff and non-Windows must never query the registry");
+
+    let system = SystemProxy::new(Arc::new(|_: &str| {}));
+    assert!(system.adopt(&no_env(), None, true, &counting).await);
+    assert_eq!(counting.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(system.route("https://api.example").await.proxy.as_deref(), Some("http://registry.example:8080"));
+}

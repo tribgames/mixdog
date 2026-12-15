@@ -4429,6 +4429,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "url",
+ "windows-registry",
  "x25519-dalek",
  "zstd",
 ]

@@ -15,8 +15,6 @@
 //! entries and exceptions that have no exact rule leave routing untouched. Any
 //! read failure means no system proxy.
 
-#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "the registry read is a bounded child process run on a blocking thread")]
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -47,12 +45,16 @@ use super::route::EnvLookup;
 /// the receiver at startup.
 pub const HANDOFF_VAR: &str = "MIXDOG_SYSTEM_PROXY_HANDOFF";
 
-const INTERNET_SETTINGS_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+#[cfg(windows)]
+const INTERNET_SETTINGS_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+#[cfg(windows)]
+const HRESULT_FILE_NOT_FOUND: i32 = 0x8007_0002u32 as i32;
 const USER_PROXY_VARS: [&str; 7] = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NODE_USE_ENV_PROXY"];
 const RESOLVE_TIMEOUT: Duration = Duration::from_millis(3_000);
 const ROUTE_TTL: Duration = Duration::from_millis(5 * 60_000);
 /// A failed lookup is asked again sooner, but not on every request of a burst.
 const FAILED_ROUTE_TTL: Duration = Duration::from_millis(30_000);
+#[cfg(any(windows, test))]
 const REG_QUERY_TIMEOUT: Duration = Duration::from_millis(2_000);
 
 /// `{ proxy }`: a proxy URL, or `None` for DIRECT.
@@ -68,7 +70,7 @@ pub trait SystemProxyResolver: Send + Sync {
     async fn resolve(&self, origin: &str) -> Result<String, String>;
 }
 
-/// Raw registry values as `reg query` prints them; `None` when absent.
+/// Internet Settings registry values normalized to text (`0x...` for integers); `None` when absent.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct RegistryValues {
     pub proxy_enable: Option<String>,
@@ -623,44 +625,331 @@ impl Drop for ResolverHandle {
     }
 }
 
-/// Reads `reg query` for the Internet Settings key (Windows).
+/// Reads the Internet Settings registry key (Windows).
 pub struct WindowsRegistry;
 
-fn reg_exe() -> std::path::PathBuf {
-    let root = std::env::var("SystemRoot").ok().filter(|root| !root.is_empty()).unwrap_or_else(|| r"C:\Windows".into());
-    std::path::Path::new(&root).join("System32").join("reg.exe")
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RegistryValueKind {
+    U32,
+    U64,
+    String,
+    ExpandString,
+    MultiString,
+    Bytes,
+    Other(u32),
 }
 
-fn query_registry_key(key: &str) -> Option<HashMap<String, String>> {
-    use std::io::Read;
-    let mut command = std::process::Command::new(reg_exe());
-    command.args(["query", key]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
-    let mut child = command.spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stdout.read_to_end(&mut bytes);
-        let _ = tx.send(bytes);
-    });
-    let output = match rx.recv_timeout(REG_QUERY_TIMEOUT) {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
+#[cfg(any(windows, test))]
+fn hex_upper(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+#[cfg(any(windows, test))]
+fn utf16_le_units(bytes: &[u8]) -> Vec<u16> {
+    bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect()
+}
+
+#[cfg(any(windows, test))]
+fn decode_registry_value(kind: RegistryValueKind, bytes: &[u8]) -> String {
+    const REG_DWORD_BIG_ENDIAN: u32 = 5;
+    match kind {
+        RegistryValueKind::U32 => match <[u8; 4]>::try_from(bytes) {
+            Ok(raw) => format!("0x{:x}", u32::from_le_bytes(raw)),
+            Err(_) => hex_upper(bytes),
+        },
+        RegistryValueKind::U64 => match <[u8; 8]>::try_from(bytes) {
+            Ok(raw) => format!("0x{:x}", u64::from_le_bytes(raw)),
+            Err(_) => hex_upper(bytes),
+        },
+        RegistryValueKind::String | RegistryValueKind::ExpandString => {
+            let units = utf16_le_units(bytes);
+            let end = units.iter().position(|&unit| unit == 0).unwrap_or(units.len());
+            js_trim(&String::from_utf16_lossy(&units[..end])).to_owned()
         }
-    };
-    let status = child.wait().ok()?;
-    status.success().then(|| parse_registry_output(&String::from_utf8_lossy(&output)))
+        RegistryValueKind::MultiString => {
+            let units = utf16_le_units(bytes);
+            let mut trimmed = units.as_slice();
+            while trimmed.last() == Some(&0) {
+                trimmed = &trimmed[..trimmed.len() - 1];
+            }
+            if trimmed.is_empty() {
+                return String::new();
+            }
+            let joined = trimmed.split(|&unit| unit == 0).map(String::from_utf16_lossy).collect::<Vec<_>>().join(r"\0");
+            js_trim(&joined).to_owned()
+        }
+        RegistryValueKind::Other(REG_DWORD_BIG_ENDIAN) => match <[u8; 4]>::try_from(bytes) {
+            Ok(raw) => format!("0x{:x}", u32::from_be_bytes(raw)),
+            Err(_) => hex_upper(bytes),
+        },
+        RegistryValueKind::Bytes | RegistryValueKind::Other(_) => hex_upper(bytes),
+    }
+}
+
+#[cfg(windows)]
+fn value_kind(ty: windows_registry::Type) -> RegistryValueKind {
+    match ty {
+        windows_registry::Type::U32 => RegistryValueKind::U32,
+        windows_registry::Type::U64 => RegistryValueKind::U64,
+        windows_registry::Type::String => RegistryValueKind::String,
+        windows_registry::Type::ExpandString => RegistryValueKind::ExpandString,
+        windows_registry::Type::MultiString => RegistryValueKind::MultiString,
+        windows_registry::Type::Bytes => RegistryValueKind::Bytes,
+        windows_registry::Type::Other(code) => RegistryValueKind::Other(code),
+    }
+}
+
+#[cfg(windows)]
+fn decode_windows_value(value: &windows_registry::Value) -> String {
+    decode_registry_value(value_kind(value.ty()), value)
+}
+
+#[cfg(windows)]
+fn is_value_not_found(hresult: i32) -> bool {
+    hresult == HRESULT_FILE_NOT_FOUND
+}
+
+#[cfg(windows)]
+fn read_registry_value(key: &windows_registry::Key, name: &str) -> windows_registry::Result<Option<String>> {
+    match key.get_value(name) {
+        Ok(value) => Ok(Some(decode_windows_value(&value))),
+        Err(error) if is_value_not_found(error.code().0) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(windows)]
+fn read_internet_settings_key(key: &windows_registry::Key) -> Option<RegistryValues> {
+    Some(RegistryValues {
+        proxy_enable: read_registry_value(key, "ProxyEnable").ok()?,
+        proxy_server: read_registry_value(key, "ProxyServer").ok()?,
+        proxy_override: read_registry_value(key, "ProxyOverride").ok()?,
+        auto_config_url: read_registry_value(key, "AutoConfigURL").ok()?,
+    })
+}
+
+#[cfg(windows)]
+fn read_subkey(root: &windows_registry::Key, subkey: &str) -> Option<RegistryValues> {
+    let key = root.open(subkey).ok()?;
+    read_internet_settings_key(&key)
+}
+
+#[cfg(windows)]
+fn read_internet_settings() -> Option<RegistryValues> {
+    read_subkey(windows_registry::CURRENT_USER, INTERNET_SETTINGS_SUBKEY)
+}
+
+#[cfg(any(windows, test))]
+async fn read_registry_bounded<F>(read: F) -> Option<RegistryValues>
+where
+    F: FnOnce() -> Option<RegistryValues> + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("mixdog-win-reg".into())
+        .spawn(move || {
+            let _ = tx.send(read());
+        })
+        .ok()?;
+    mixdog_rt::time::timeout(REG_QUERY_TIMEOUT, rx).await.ok()?.ok()?
 }
 
 #[async_trait]
 impl RegistryReader for WindowsRegistry {
     async fn read(&self) -> Option<RegistryValues> {
-        let settings = tokio::task::spawn_blocking(|| query_registry_key(INTERNET_SETTINGS_KEY)).await.ok()??;
-        Some(registry_values(&settings))
+        #[cfg(windows)]
+        {
+            read_registry_bounded(read_internet_settings).await
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn utf16_bytes(units: &[u16]) -> Vec<u8> {
+        units.iter().flat_map(|unit| unit.to_le_bytes()).collect()
+    }
+
+    fn utf16_str(text: &str) -> Vec<u8> {
+        let mut units: Vec<u16> = text.encode_utf16().collect();
+        units.push(0);
+        utf16_bytes(&units)
+    }
+
+    #[test]
+    fn native_registry_values_decode_each_type_to_reg_query_text() {
+        assert_eq!(decode_registry_value(RegistryValueKind::U32, &0u32.to_le_bytes()), "0x0");
+        assert_eq!(decode_registry_value(RegistryValueKind::U32, &1u32.to_le_bytes()), "0x1");
+        assert_eq!(decode_registry_value(RegistryValueKind::U32, &2u32.to_le_bytes()), "0x2");
+        assert_eq!(decode_registry_value(RegistryValueKind::U32, &[]), "");
+        assert_eq!(decode_registry_value(RegistryValueKind::U32, &[0x01, 0x02]), "0102");
+
+        assert_eq!(decode_registry_value(RegistryValueKind::U64, &1u64.to_le_bytes()), "0x1");
+        assert_eq!(decode_registry_value(RegistryValueKind::U64, &0u64.to_le_bytes()), "0x0");
+        assert_eq!(decode_registry_value(RegistryValueKind::U64, &[0xab]), "AB");
+
+        assert_eq!(decode_registry_value(RegistryValueKind::String, &utf16_str("  http=a:1;https=b:2 \u{00a0}")), "http=a:1;https=b:2");
+        assert_eq!(decode_registry_value(RegistryValueKind::String, &utf16_str("   ")), "");
+        assert_eq!(decode_registry_value(RegistryValueKind::String, &utf16_str("")), "");
+        assert_eq!(decode_registry_value(RegistryValueKind::String, &[]), "");
+        assert_eq!(decode_registry_value(RegistryValueKind::String, &utf16_bytes(&['p' as u16, ':' as u16, '1' as u16])), "p:1");
+        assert_eq!(decode_registry_value(RegistryValueKind::String, &utf16_str("p:1\0trailing")), "p:1");
+        assert_eq!(decode_registry_value(RegistryValueKind::String, &utf16_bytes(&[0xd800, 0])), "\u{fffd}");
+        assert_eq!(decode_registry_value(RegistryValueKind::String, &[b'a', 0, b'b']), "a");
+
+        assert_eq!(decode_registry_value(RegistryValueKind::ExpandString, &utf16_str(" %SystemRoot% ")), "%SystemRoot%");
+
+        assert_eq!(decode_registry_value(RegistryValueKind::MultiString, &utf16_str("a\0b\0")), r"a\0b");
+        assert_eq!(decode_registry_value(RegistryValueKind::MultiString, &utf16_str(" http://wpad/x.pac \0")), "http://wpad/x.pac");
+        assert_eq!(decode_registry_value(RegistryValueKind::MultiString, &utf16_bytes(&[0, 0])), "");
+        assert_eq!(decode_registry_value(RegistryValueKind::MultiString, &[]), "");
+
+        assert_eq!(decode_registry_value(RegistryValueKind::Other(5), &1u32.to_be_bytes()), "0x1");
+        assert_eq!(decode_registry_value(RegistryValueKind::Bytes, &[0x01, 0x00, 0x00, 0x00]), "01000000");
+        assert_eq!(decode_registry_value(RegistryValueKind::Bytes, &[]), "");
+        assert_eq!(decode_registry_value(RegistryValueKind::Other(0), &[0x0a, 0xff]), "0AFF");
+    }
+
+    #[test]
+    fn decoded_native_values_preserve_system_proxy_semantics() {
+        let enabled = RegistryValues {
+            proxy_enable: Some(decode_registry_value(RegistryValueKind::U32, &1u32.to_le_bytes())),
+            proxy_server: Some(decode_registry_value(RegistryValueKind::String, &utf16_str(" proxy.corp:8080 "))),
+            proxy_override: Some(decode_registry_value(RegistryValueKind::String, &utf16_str("<local>;*.corp.example  "))),
+            auto_config_url: Some(decode_registry_value(RegistryValueKind::String, &utf16_str("   "))),
+        };
+        let decision = system_proxy_from_registry(Some(&enabled)).expect("whitespace-only AutoConfigURL does not disable static proxy");
+        assert_eq!(decision.proxy, Some(ProxyPair { https: "http://proxy.corp:8080".into(), http: Some("http://proxy.corp:8080".into()) }));
+        assert_eq!(decision.bypass.suffixes, ["corp.example"]);
+
+        let blank_server = RegistryValues {
+            proxy_enable: Some(decode_registry_value(RegistryValueKind::U32, &1u32.to_le_bytes())),
+            proxy_server: Some(decode_registry_value(RegistryValueKind::String, &utf16_str("   "))),
+            proxy_override: None,
+            auto_config_url: None,
+        };
+        assert_eq!(system_proxy_from_registry(Some(&blank_server)).unwrap_err(), NotUsed { reason: "disabled".into(), silent: true });
+
+        let string_enable = RegistryValues {
+            proxy_enable: Some(decode_registry_value(RegistryValueKind::String, &utf16_str(" 1 "))),
+            proxy_server: Some(decode_registry_value(RegistryValueKind::ExpandString, &utf16_str("p:8080"))),
+            proxy_override: None,
+            auto_config_url: None,
+        };
+        assert!(system_proxy_from_registry(Some(&string_enable)).is_ok());
+
+        let pac_multi = RegistryValues {
+            proxy_enable: Some(decode_registry_value(RegistryValueKind::U64, &1u64.to_le_bytes())),
+            proxy_server: Some(decode_registry_value(RegistryValueKind::String, &utf16_str("p:8080"))),
+            proxy_override: None,
+            auto_config_url: Some(decode_registry_value(RegistryValueKind::MultiString, &utf16_str("http://wpad/wpad.dat\0"))),
+        };
+        assert_eq!(system_proxy_from_registry(Some(&pac_multi)).unwrap_err(), NotUsed { reason: "a PAC script is configured".into(), silent: false });
+    }
+
+    #[tokio::test]
+    async fn bounded_registry_read_runs_off_the_async_worker_thread() {
+        let caller = std::thread::current().id();
+        let worker = Arc::new(Mutex::new(None));
+        let recorded = Arc::clone(&worker);
+        let values = read_registry_bounded(move || {
+            *recorded.lock().unwrap() = Some(std::thread::current().id());
+            Some(RegistryValues {
+                proxy_enable: Some("0x1".into()),
+                proxy_server: Some("proxy.example:8080".into()),
+                proxy_override: None,
+                auto_config_url: None,
+            })
+        })
+        .await
+        .expect("fast registry read completes within the timeout");
+        assert_ne!(*worker.lock().unwrap(), Some(caller), "registry I/O must not block the async worker thread");
+        assert_eq!(values.proxy_enable.as_deref(), Some("0x1"));
+        assert_eq!(values.proxy_server.as_deref(), Some("proxy.example:8080"));
+        assert_eq!(read_registry_bounded(|| None).await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bounded_registry_read_times_out_at_two_seconds_without_blocking_the_runtime() {
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let started = tokio::time::Instant::now();
+        let read = read_registry_bounded(move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+            Some(RegistryValues::default())
+        });
+        let concurrent = async {
+            started_rx.await.unwrap();
+            true
+        };
+        let (result, progressed) = tokio::join!(read, concurrent);
+        let elapsed = started.elapsed();
+        let _ = release_tx.send(());
+        assert!(progressed, "other async tasks still run while a registry read is blocked");
+        assert_eq!(result, None, "a stalled registry read ends as unreadable at the timeout");
+        assert_eq!(elapsed, REG_QUERY_TIMEOUT);
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn windows_registry_reader_returns_none_on_non_windows() {
+        assert_eq!(WindowsRegistry.read().await, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_registry_values_decode_native_types_and_missing_key_returns_none() {
+        assert_eq!(decode_windows_value(&windows_registry::Value::from(1u32)), "0x1");
+        assert_eq!(decode_windows_value(&windows_registry::Value::from(0u32)), "0x0");
+        assert_eq!(decode_windows_value(&windows_registry::Value::from(1u64)), "0x1");
+        assert_eq!(decode_windows_value(&windows_registry::Value::from(" http=a:1;https=b:2 ")), "http=a:1;https=b:2");
+
+        let mut expand = windows_registry::Value::from(utf16_str(" http://p:8080 ").as_slice());
+        expand.set_ty(windows_registry::Type::ExpandString);
+        assert_eq!(decode_windows_value(&expand), "http://p:8080");
+
+        let mut multi = windows_registry::Value::from(utf16_str("http://wpad/a.pac\0").as_slice());
+        multi.set_ty(windows_registry::Type::MultiString);
+        assert_eq!(decode_windows_value(&multi), "http://wpad/a.pac");
+
+        let binary = windows_registry::Value::from([0x01u8, 0x00, 0x00, 0x00]);
+        assert_eq!(decode_windows_value(&binary), "01000000");
+
+        let mut big_endian = windows_registry::Value::from(1u32.to_be_bytes());
+        big_endian.set_ty(windows_registry::Type::Other(5));
+        assert_eq!(decode_windows_value(&big_endian), "0x1");
+
+        fn win32_error_code(win32: i32) -> i32 {
+            fn to_result(error: std::io::Error) -> windows_registry::Result<()> {
+                Err(error.into())
+            }
+            match to_result(std::io::Error::from_raw_os_error(win32)) {
+                Ok(()) => unreachable!(),
+                Err(error) => error.code().0,
+            }
+        }
+        assert!(is_value_not_found(win32_error_code(2)));
+        assert!(!is_value_not_found(win32_error_code(5)));
+        assert!(!is_value_not_found(win32_error_code(234)));
+        assert!(!is_value_not_found(win32_error_code(1018)));
+
+        let missing = r"Software\__mixdog_nonexistent_proxy_test_key__";
+        assert_eq!(read_subkey(windows_registry::CURRENT_USER, missing), None);
+        let open_err = windows_registry::CURRENT_USER.open(missing).expect_err("nonexistent test subkey must not open");
+        assert!(is_value_not_found(open_err.code().0));
     }
 }
