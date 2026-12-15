@@ -1707,6 +1707,7 @@ test('release-gate.yml: every system lists its archive unfiltered for the reconc
   assert.ok(fetched.every((step) => entry.indexOf(step) < entry.indexOf(run)));
   assert.equal(gate.jobs['core-entry'].env.MIXDOG_LEG, 'linux/core-entry/1of1');
   assert.equal(run.env.MIXDOG_SLOT, 'entry');
+  assert.match(run.run, /mkdir -p core-extract\b[\s\S]*--archive-file core-tests\.tar\.zst --extract-to core-extract --workspace-remap native\/core/);
   assert.equal(gate.jobs['core-entry'].if, "needs.changes.outputs.core_entry == 'true'");
   for (const text of [rust.run, run.run])
     assert.match(text, /package\(mixdog-entry\) & binary\(node_free\) & not test\(\/\^exec_\/\)'/);
@@ -1716,12 +1717,13 @@ test('release-gate.yml: every system lists its archive unfiltered for the reconc
   const plan = JSON.parse(read('scripts/ci/coverage/plan.json'));
   const handoffSet = String.raw`package\(mixdog-entry\) & \(binary\(handoff\) \| \(binary\(node_free\) & test\(\/\^exec_\/\)\)\)`;
   const handoffFilter = new RegExp(`-E '${handoffSet}' -- --run-ignored only --no-tests=fail`);
-  // Linux runs from its archive; macOS and Windows run from the build their one job made, named by its two metadata files
-  const archived = /--archive-file core-tests\.tar\.zst --workspace-remap native\/core/;
+  // Linux uses the tree extracted by entry; macOS and Windows use the build their one job made.
+  const extracted =
+    /--binaries-metadata core-extract\/target\/nextest\/binaries-metadata\.json --cargo-metadata core-extract\/target\/nextest\/cargo-metadata\.json\s*\\\s*--target-dir-remap core-extract\/target --workspace-remap native\/core/;
   const builtHere =
     /--binaries-metadata "\$target_dir\/nextest\/binaries-metadata\.json" --cargo-metadata "\$target_dir\/nextest\/cargo-metadata\.json"/;
   for (const [os, job, leg, source] of [
-    ['linux', 'core-entry', 'linux/core-entry/1of1', archived],
+    ['linux', 'core-entry', 'linux/core-entry/1of1', extracted],
     ['macos', 'core-tests-macos', 'macos/core-tests/1of1', builtHere],
     ['windows', 'core-tests-windows', 'windows/core-tests/1of1', builtHere],
   ]) {

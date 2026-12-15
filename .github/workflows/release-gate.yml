@@ -3759,9 +3759,10 @@ jobs:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/entry.json
         run: |
           chmod +x native-dev/mixdogd
+          mkdir -p core-extract
           MIXDOGD_BIN="$PWD/native-dev/mixdogd" \
             node scripts/ci/run-nextest.mjs --junit native/core/target/nextest/ci-ignored/junit.xml -- \
-            --archive-file core-tests.tar.zst --workspace-remap native/core --config-file native/core/.config/nextest.toml --profile ci-ignored \
+            --archive-file core-tests.tar.zst --extract-to core-extract --workspace-remap native/core --config-file native/core/.config/nextest.toml --profile ci-ignored \
             -E 'package(mixdog-entry) & binary(node_free) & not test(/^exec_/)' -- --run-ignored only --no-tests=fail
       # After the entry scenarios whatever they ended, never after a failed setup.
       - name: Run the hand-off scenarios (against the development mixdogd)
@@ -3773,7 +3774,8 @@ jobs:
         run: |
           MIXDOGD_BIN="$PWD/native-dev/mixdogd" \
             node scripts/ci/run-nextest.mjs --junit native/core/target/nextest/ci-ignored/junit.xml -- \
-            --archive-file core-tests.tar.zst --workspace-remap native/core --config-file native/core/.config/nextest.toml --profile ci-ignored \
+            --binaries-metadata core-extract/target/nextest/binaries-metadata.json --cargo-metadata core-extract/target/nextest/cargo-metadata.json \
+            --target-dir-remap core-extract/target --workspace-remap native/core --config-file native/core/.config/nextest.toml --profile ci-ignored \
             -E 'package(mixdog-entry) & (binary(handoff) | (binary(node_free) & test(/^exec_/)))' -- --run-ignored only --no-tests=fail
       - name: Upload the evidence of this leg
         if: ${{ !cancelled() && (steps.entry.outcome == 'success' || steps.entry.outcome == 'failure' || steps.handoff.outcome == 'success' || steps.handoff.outcome == 'failure') }}
