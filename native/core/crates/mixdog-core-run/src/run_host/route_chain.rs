@@ -71,11 +71,12 @@ fn clean_or_empty(v: Option<&Value>) -> String {
 use mixdog_js::json_number as number_value;
 use mixdog_js::to_number_of as js_number;
 
-fn model_of(route: Option<&Value>) -> Value {
+fn model_of(route: &Value) -> Obj {
     let mut out = Obj::new();
-    out.insert("provider".into(), or_empty(route.and_then(|r| r.get("provider"))));
-    out.insert("model".into(), or_empty(route.and_then(|r| r.get("model"))));
-    Value::Object(out)
+    for key in ["provider", "model"] {
+        out.insert(key.into(), or_empty(route.get(key)));
+    }
+    out
 }
 
 /// `sameRouteModel`: whether two routes name the same model, provider aliases folded.
@@ -91,15 +92,12 @@ pub fn same_route_model(a: Option<&Value>, b: Option<&Value>) -> bool {
 
 /// `routeLeaf`: the switchable fields of a route or session record (no chain).
 pub fn route_leaf(route: Option<&Value>) -> Obj {
-    let mut leaf = Obj::new();
-    leaf.insert("provider".into(), or_empty(route.and_then(|r| r.get("provider"))));
-    leaf.insert("model".into(), or_empty(route.and_then(|r| r.get("model"))));
+    let route = route.unwrap_or(&Value::Null);
+    let mut leaf = model_of(route);
     for key in LEAF_FIELDS {
         if key == "effortAuto" {
-            if let Some(route) = route {
-                mixdog_ai::effort::EffortAuto::carry_field(route, &mut leaf);
-            }
-        } else if let Some(v) = route.and_then(|r| r.get(key)).filter(|v| !v.is_null()) {
+            mixdog_ai::effort::EffortAuto::carry_field(route, &mut leaf);
+        } else if let Some(v) = route.get(key).filter(|v| !v.is_null()) {
             leaf.insert(key.to_owned(), v.clone());
         }
     }
@@ -260,7 +258,7 @@ async fn session_chain_source_kind(session: &Value, config: &Obj, bots: &dyn Bot
     }
     if let Some(agent) = truthy(source.and_then(|s| s.get("agent"))) {
         // As the spawn resolved it: the agent's own route, else Main's.
-        let own = route_candidates(config, &value_to_string(agent), bots).await?.iter().map(normalized_or_null).find(Option::is_some).flatten();
+        let own = route_candidates(config, &value_to_string(agent), bots).await?.iter().find_map(normalized_or_null);
         return Ok(own.or_else(|| find_preset(config, config.get("default")).and_then(normalized_or_null)).map(ChainSource::Bound));
     }
     if let Some(preset) = truthy(source.and_then(|s| s.get("preset"))) {
@@ -305,20 +303,11 @@ pub async fn live_route_fallbacks_info(session: &Value, config: &Obj, bots: &dyn
     };
     let primary = session_route_primary(session);
     let (chain, primary_changed) = match source {
-        ChainSource::Owner(source) => {
-            if same_route_model(Some(&source), Some(&primary)) {
-                (execution_fallbacks(&source).unwrap_or_default(), false)
-            } else {
-                (Vec::new(), false)
-            }
+        ChainSource::Owner(route) | ChainSource::Bound(route) if same_route_model(Some(&route), Some(&primary)) => {
+            (execution_fallbacks(&route).unwrap_or_default(), false)
         }
-        ChainSource::Bound(source) => {
-            if same_route_model(Some(&source), Some(&primary)) {
-                (execution_fallbacks(&source).unwrap_or_default(), false)
-            } else {
-                (bound_fallback_chain(&source, &primary), true)
-            }
-        }
+        ChainSource::Owner(_) => (Vec::new(), false),
+        ChainSource::Bound(route) => (bound_fallback_chain(&route, &primary), true),
     };
     Ok((chain, true, primary_changed))
 }
@@ -333,13 +322,11 @@ pub async fn live_route_fallbacks(session: &Value, config: &Obj, bots: &dyn BotR
 /// primary moved ahead of the session's current fallback route so untried routes before it are not
 /// skipped.
 pub fn next_route_fallback_index_from_start(session: &Value, chain: &[Value], from_start: bool) -> usize {
-    let mut tried = vec![session_route_primary(session)];
-    if let Some(failures) = session.get("routeFallbackFailures").and_then(Value::as_array) {
-        tried.extend(failures.iter().cloned());
-    }
-    tried.push(session.clone());
+    let primary = session_route_primary(session);
+    let failures = session.get("routeFallbackFailures").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     let start = if from_start { 0 } else { chain.iter().position(|entry| same_route_model(Some(entry), Some(session))).map_or(0, |at| at + 1) };
-    (start..chain.len()).find(|&i| !tried.iter().any(|route| same_route_model(chain.get(i), Some(route)))).unwrap_or(chain.len())
+    let tried = |entry: &Value| std::iter::once(&primary).chain(failures).chain([session]).any(|route| same_route_model(Some(entry), Some(route)));
+    (start..chain.len()).find(|&i| !tried(&chain[i])).unwrap_or(chain.len())
 }
 
 /// `nextRouteFallbackIndex`: the index in `chain` of the next route to try — the first after the
@@ -384,13 +371,13 @@ pub async fn route_fallback_position(session: &Value, config: &Obj, bots: &dyn B
         "sessionId": session.get("id").cloned().unwrap_or(Value::Null),
         "kind": kind,
         "agent": agent.unwrap_or(Value::Null),
-        "current": model_of(Some(session)),
-        "primary": model_of(Some(&primary)),
+        "current": model_of(session),
+        "primary": model_of(&primary),
         "onPrimary": same_route_model(Some(&primary), Some(session)),
         "fallbackIndex": number_value(if index.is_nan() { 0.0 } else { index }),
-        "fallbacks": chain.iter().map(|r| model_of(Some(r))).collect::<Vec<_>>(),
+        "fallbacks": chain.iter().map(model_of).collect::<Vec<_>>(),
         "chainFrom": if from_settings { "settings" } else { "session" },
-        "next": next.map_or(Value::Null, |r| model_of(Some(r))),
+        "next": next.map(model_of),
         "failures": failures,
     }))
 }

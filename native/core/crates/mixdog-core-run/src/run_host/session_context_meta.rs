@@ -92,29 +92,19 @@ fn first_stated<'a>(candidates: &[Option<&'a Value>]) -> Option<&'a Value> {
     candidates.iter().copied().flatten().find(|v| !v.is_null())
 }
 
-/// `boundedPercent(value, fallback)`.
-fn bounded_percent(value: Option<&Value>, fallback: Option<f64>) -> Option<f64> {
+fn bounded_percent(value: Option<&Value>) -> Option<f64> {
     let n = to_number_of(value);
-    if n.is_finite() && n > 0.0 && n <= 100.0 { Some(n) } else { fallback }
+    (n > 0.0 && n <= 100.0).then_some(n)
 }
 
-/// `providerRawContextWindow(info, catalogInfo)`: live API fields outrank the catalog, which
-/// outranks a stale cached snapshot.
-fn provider_raw_window(provider: &str, info: Option<&Obj>, catalog: Option<&Obj>) -> Option<f64> {
-    let info = info?;
+fn provider_raw_window(info: Option<&Obj>, catalog: Option<&Obj>, seed: Option<&Obj>, acp_antigravity: bool) -> Option<f64> {
     let first = |row: Option<&Obj>, keys: &[&str]| keys.iter().find_map(|k| positive_int(field(row, k)));
-    if let Some(api) = first(Some(info), &["context_window", "max_context_window"]) {
+    if let Some(api) = first(info, &["context_window", "max_context_window"]) {
         return Some(api);
     }
-    let cached = first(Some(info), &["contextWindow", "maxContextWindow"]);
-    if is_acp_antigravity(provider) {
-        return cached;
-    }
-    let catalog_window = first(catalog, &["contextWindow", "maxContextWindow", "context_window", "max_context_window"]);
-    match catalog_window {
-        Some(window) if cached != Some(window) => Some(window),
-        _ => cached,
-    }
+    let cached = || first(info, &["contextWindow", "maxContextWindow"]);
+    let catalog_window = || first(catalog, &["contextWindow", "maxContextWindow", "context_window", "max_context_window"]);
+    if acp_antigravity { cached().or_else(|| positive_int(field(seed, "acpContextWindow"))).or_else(catalog_window) } else { catalog_window().or_else(cached) }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -134,11 +124,11 @@ impl AcpWindow {
             return Self::Tokens(tokens as u64);
         }
         let selected = positive_int(seed.get("selectedContextWindow"));
-        if let Some(percent) = bounded_percent(seed.get("contextPercent"), None) {
+        if let Some(percent) = bounded_percent(seed.get("contextPercent")) {
             let requested = (!acp_context_is_default(seed)).then_some(percent);
             // Null is an unresolved fallback stop. Older seated routes had a selection but no default marker.
             let original_default = match seed.get("contextDefaultPercent") {
-                Some(value) => bounded_percent(Some(value), None),
+                Some(value) => bounded_percent(Some(value)),
                 None => selected.map(|_| 100.0),
             };
             return Self::Share { requested, original_default };
@@ -179,12 +169,7 @@ fn previous_derived_boundary(seed: Option<&Obj>, fallback_percent: f64) -> Optio
     let comp_field = |key: &str| compaction.and_then(|c| c.get(key));
     let explicit = positive_int(first_stated(&[seed_field("compactBoundaryTokens"), seed_field("compact_boundary_tokens"), comp_field("boundaryTokens")]));
     let window = positive_int(first_stated(&[seed_field("contextWindow"), comp_field("contextWindow")]));
-    if let Some(prev) = match (explicit, window) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
-    } {
+    if let Some(prev) = explicit.into_iter().chain(window).reduce(f64::min) {
         return Some(prev);
     }
     let prev_raw = positive_int(first_stated(&[
@@ -193,7 +178,12 @@ fn previous_derived_boundary(seed: Option<&Obj>, fallback_percent: f64) -> Optio
         comp_field("rawContextWindow"),
         seed_field("selectedContextWindow"),
     ]))?;
-    let prev_percent = bounded_percent(first_stated(&[seed_field("effectiveContextWindowPercent"), seed_field("effective_context_window_percent"), comp_field("effectiveContextWindowPercent")]), Some(fallback_percent)).unwrap_or(fallback_percent);
+    let prev_percent = bounded_percent(first_stated(&[
+        seed_field("effectiveContextWindowPercent"),
+        seed_field("effective_context_window_percent"),
+        comp_field("effectiveContextWindowPercent"),
+    ]))
+    .unwrap_or(fallback_percent);
     Some((prev_raw * prev_percent / 100.0).floor().max(1.0))
 }
 
@@ -203,31 +193,14 @@ pub fn resolve_context_meta(info: Option<&Obj>, catalog: Option<&Obj>, provider:
     let seed_field = |key: &str| seed.and_then(|s| s.get(key));
     let provider = provider.to_lowercase();
     let acp_antigravity = is_acp_antigravity(&provider);
-    let catalog_window = || ["contextWindow", "maxContextWindow", "context_window", "max_context_window"].iter().find_map(|k| positive_int(field(catalog, k)));
-    let seed_window = || {
-        positive_int(seed_field("rawContextWindow"))
-            .or_else(|| positive_int(seed_field("raw_context_window")))
-            .or_else(|| positive_int(seed_field("contextWindow")))
-    };
-    let acp_fallback = || mixdog_ai::catalog::guess_context_window(model, &provider).map(|window| window as f64);
-    let served = if acp_antigravity {
-        provider_raw_window(&provider, info, catalog)
-            .or_else(|| positive_int(seed_field("acpContextWindow")))
-            .or_else(catalog_window)
-            .or_else(acp_fallback)
-            .or_else(seed_window)
-            .unwrap_or_else(|| guess_context_window(model, &provider))
-    } else {
-        provider_raw_window(&provider, info, catalog)
-            .or_else(catalog_window)
-            .or_else(seed_window)
-            .unwrap_or_else(|| guess_context_window(model, &provider))
-    };
+    let served = provider_raw_window(info, catalog, seed, acp_antigravity)
+        .or_else(|| if acp_antigravity { mixdog_ai::catalog::guess_context_window(model, &provider).map(|window| window as f64) } else { None })
+        .or_else(|| positive_int(seed_field("rawContextWindow")))
+        .or_else(|| positive_int(seed_field("raw_context_window")))
+        .or_else(|| positive_int(seed_field("contextWindow")))
+        .unwrap_or_else(|| guess_context_window(model, &provider));
     let max_served = if acp_antigravity {
-        ["max_context_window", "maxContextWindow"]
-            .iter()
-            .find_map(|k| positive_int(field(info, k)))
-            .map_or(served, |max_window| served.max(max_window))
+        ["max_context_window", "maxContextWindow"].iter().find_map(|k| positive_int(field(info, k))).map_or(served, |max_window| served.max(max_window))
     } else {
         served
     };
@@ -236,7 +209,7 @@ pub fn resolve_context_meta(info: Option<&Obj>, catalog: Option<&Obj>, provider:
     } else {
         // A session that records no selection starts from the model's default window, the one the
         // picker shows; a recorded percentage keeps the served window.
-        let records_selection = whole_window || bounded_percent(seed_field("contextPercent"), None).is_some();
+        let records_selection = whole_window || bounded_percent(seed_field("contextPercent")).is_some();
         let selected_tokens = positive_int(seed_field("contextTokens"));
         let requested = positive_int(seed_field("selectedContextWindow"))
             .or_else(|| selected_tokens.map(|tokens| tokens.min(max_served)))
@@ -255,32 +228,23 @@ pub fn resolve_context_meta(info: Option<&Obj>, catalog: Option<&Obj>, provider:
         field(catalog, "effectiveContextWindowPercent"),
         field(catalog, "effective_context_window_percent"),
     ]);
-    let percent = bounded_percent(percent_value, Some(DEFAULT_EFFECTIVE_CONTEXT_WINDOW_PERCENT)).unwrap_or(DEFAULT_EFFECTIVE_CONTEXT_WINDOW_PERCENT);
+    let percent = bounded_percent(percent_value).unwrap_or(DEFAULT_EFFECTIVE_CONTEXT_WINDOW_PERCENT);
     let boundary = (raw * percent / 100.0).floor().max(1.0);
+    let seed_limit = first_stated(&[seed_field("autoCompactTokenLimit"), seed_field("auto_compact_token_limit")]);
+    let provider_limit = first_stated(&[
+        field(info, "autoCompactTokenLimit"),
+        field(info, "auto_compact_token_limit"),
+        field(catalog, "autoCompactTokenLimit"),
+        field(catalog, "auto_compact_token_limit"),
+    ]);
     let limit = if acp_antigravity {
         let prev_boundary = previous_derived_boundary(seed, percent);
-        let seed_limit = positive_int(first_stated(&[seed_field("autoCompactTokenLimit"), seed_field("auto_compact_token_limit")]))
-            .filter(|limit| prev_boundary.is_none_or(|prev| *limit < prev));
-        let provider_limit = positive_int(first_stated(&[
-            field(info, "autoCompactTokenLimit"),
-            field(info, "auto_compact_token_limit"),
-            field(catalog, "autoCompactTokenLimit"),
-            field(catalog, "auto_compact_token_limit"),
-        ]));
-        seed_limit.or(provider_limit).filter(|limit| *limit < boundary)
+        positive_int(seed_limit).filter(|limit| prev_boundary.is_none_or(|prev| *limit < prev)).or_else(|| positive_int(provider_limit))
     } else {
-        let limit_value = first_stated(&[
-            seed_field("autoCompactTokenLimit"),
-            seed_field("auto_compact_token_limit"),
-            field(info, "autoCompactTokenLimit"),
-            field(info, "auto_compact_token_limit"),
-            field(catalog, "autoCompactTokenLimit"),
-            field(catalog, "auto_compact_token_limit"),
-        ]);
-        // A limit at or above the boundary is a derived full-window artifact of older sessions; only
-        // an explicit one strictly below it is kept.
-        positive_int(limit_value).filter(|limit| *limit < boundary)
-    };
+        positive_int(seed_limit.or(provider_limit))
+    }
+    // Older sessions recorded the derived full-window boundary as a limit.
+    .filter(|limit| *limit < boundary);
     ContextMeta {
         context_window: json_number(boundary),
         raw_context_window: json_number(raw),
@@ -429,7 +393,8 @@ mod tests {
         let catalog = row(json!({ "contextWindow": 1_048_576 }));
 
         // Live camelCase adapter row outranks catalog fallback whether smaller or larger.
-        let smaller = resolve_context_meta(row(json!({ "contextWindow": 512_000 })).as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &json!({}), false);
+        let smaller =
+            resolve_context_meta(row(json!({ "contextWindow": 512_000 })).as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &json!({}), false);
         assert_eq!((smaller.raw_context_window, smaller.context_window, smaller.compact_boundary_tokens), (json!(512_000), json!(512_000), json!(512_000)));
 
         let larger = resolve_context_meta(
@@ -525,7 +490,11 @@ mod tests {
             json!({ "selectedContextWindow": 1_048_576 }),
         ] {
             let shrunk = resolve_context_meta(report_512k.as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &seed, false);
-            assert_eq!((shrunk.raw_context_window, shrunk.context_window, shrunk.compact_boundary_tokens), (json!(524_288), json!(524_288), json!(524_288)), "{seed}");
+            assert_eq!(
+                (shrunk.raw_context_window, shrunk.context_window, shrunk.compact_boundary_tokens),
+                (json!(524_288), json!(524_288), json!(524_288)),
+                "{seed}"
+            );
         }
 
         // A derived 256k automatic default follows larger provider reports across route and header shapes.
@@ -555,9 +524,18 @@ mod tests {
             "contextTokens": 400_000,
             "contextPercent": 40
         });
-        assert_eq!(resolve_context_meta(report_1m.as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &explicit_tokens, false).raw_context_window, json!(400_000));
-        assert_eq!(resolve_context_meta(report_512k.as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &explicit_tokens, false).raw_context_window, json!(400_000));
-        assert_eq!(resolve_context_meta(report_256k.as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &explicit_tokens, false).raw_context_window, json!(256_000));
+        assert_eq!(
+            resolve_context_meta(report_1m.as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &explicit_tokens, false).raw_context_window,
+            json!(400_000)
+        );
+        assert_eq!(
+            resolve_context_meta(report_512k.as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &explicit_tokens, false).raw_context_window,
+            json!(400_000)
+        );
+        assert_eq!(
+            resolve_context_meta(report_256k.as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &explicit_tokens, false).raw_context_window,
+            json!(256_000)
+        );
 
         let explicit_percent = json!({
             "rawContextWindow": 524_288,
@@ -566,12 +544,24 @@ mod tests {
             "contextPercent": 50,
             "contextTokens": null
         });
-        assert_eq!(resolve_context_meta(report_1m.as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &explicit_percent, false).raw_context_window, json!(524_288));
-        assert_eq!(resolve_context_meta(report_512k.as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &explicit_percent, false).raw_context_window, json!(262_144));
+        assert_eq!(
+            resolve_context_meta(report_1m.as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &explicit_percent, false).raw_context_window,
+            json!(524_288)
+        );
+        assert_eq!(
+            resolve_context_meta(report_512k.as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &explicit_percent, false).raw_context_window,
+            json!(262_144)
+        );
 
         let explicit_selected = json!({ "rawContextWindow": 1_048_576, "selectedContextWindow": 400_000 });
-        assert_eq!(resolve_context_meta(report_1m.as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &explicit_selected, false).raw_context_window, json!(400_000));
-        assert_eq!(resolve_context_meta(report_256k.as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &explicit_selected, false).raw_context_window, json!(256_000));
+        assert_eq!(
+            resolve_context_meta(report_1m.as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &explicit_selected, false).raw_context_window,
+            json!(400_000)
+        );
+        assert_eq!(
+            resolve_context_meta(report_256k.as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &explicit_selected, false).raw_context_window,
+            json!(256_000)
+        );
     }
 
     #[test]
@@ -639,7 +629,12 @@ mod tests {
         let live_512k = row(json!({ "contextWindow": 524_288 }));
         let grown_to_report = resolve_context_meta(live_512k.as_ref(), catalog.as_ref(), "acp-antigravity", "gemini-4-neon", &legacy_header, false);
         assert_eq!(
-            (grown_to_report.raw_context_window, grown_to_report.context_window, grown_to_report.compact_boundary_tokens, grown_to_report.auto_compact_token_limit),
+            (
+                grown_to_report.raw_context_window,
+                grown_to_report.context_window,
+                grown_to_report.compact_boundary_tokens,
+                grown_to_report.auto_compact_token_limit
+            ),
             (json!(524_288), json!(524_288), json!(524_288), Value::Null)
         );
     }
@@ -730,7 +725,12 @@ mod tests {
         let refreshed = session_context_meta(&cold_catalog, "acp-antigravity", "gemini-4-neon", &legacy_header).expect("cold refresh meta");
         assert_eq!((refreshed.raw_context_window, refreshed.context_window, refreshed.auto_compact_token_limit), (json!(500_000), json!(500_000), Value::Null));
         *cold_live.lock().unwrap() = Some(json!({ "id": "gemini-4-neon", "contextWindow": 524_288, "maxContextWindow": 524_288 }));
-        let after_report = session_context_meta(&cold_catalog, "acp-antigravity", "gemini-4-neon", &json!({ "selectedContextWindow": 1_048_576, "contextPercent": 100 })).expect("shrunk meta");
-        assert_eq!((after_report.raw_context_window, after_report.context_window, after_report.compact_boundary_tokens), (json!(524_288), json!(524_288), json!(524_288)));
+        let after_report =
+            session_context_meta(&cold_catalog, "acp-antigravity", "gemini-4-neon", &json!({ "selectedContextWindow": 1_048_576, "contextPercent": 100 }))
+                .expect("shrunk meta");
+        assert_eq!(
+            (after_report.raw_context_window, after_report.context_window, after_report.compact_boundary_tokens),
+            (json!(524_288), json!(524_288), json!(524_288))
+        );
     }
 }

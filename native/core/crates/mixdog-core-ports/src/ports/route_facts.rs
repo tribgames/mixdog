@@ -118,31 +118,24 @@ pub fn clamp_chain_entry(facts: &dyn RouteFacts, config: &Obj, selected: Obj) ->
         Some(&meta),
         window.as_ref(),
         |route| {
-            let route_provider = mixdog_ai::service::admin_route::clean(route.get("provider"));
-            let route_model = mixdog_ai::service::admin_route::clean(route.get("model"));
-            let params = route.get("modelParameters").cloned().unwrap_or(Value::Null);
-            let provider_effort = mixdog_ai::effort::configured_provider_effort(config, &route_provider).or_else(|| facts.provider_effort(&route_provider));
-            let rejected = facts.effort_rejection(&route_provider, &route_model);
-            let effort_meta = facts.effort_meta(&route_provider, &route_model);
+            let params = route.get("modelParameters").unwrap_or(&Value::Null);
+            let provider_effort = mixdog_ai::effort::configured_provider_effort(config, &provider).or_else(|| facts.provider_effort(&provider));
+            let rejected = facts.effort_rejection(&provider, &model);
+            let effort_meta = facts.effort_meta(&provider, &model);
             let effort = mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
-                provider: &route_provider,
-                model: &route_model,
+                provider: &provider,
+                model: &model,
                 route_effort: route.get("effort").and_then(Value::as_str),
                 provider_effort: provider_effort.as_deref(),
                 model_meta: Some(effort_meta.as_ref().unwrap_or(&meta)),
                 rejected: rejected.as_ref(),
                 fast: route.get("fast") == Some(&Value::Bool(true)),
-                model_parameters: Some(&params),
+                model_parameters: Some(params),
                 ..mixdog_ai::effort::EffortResolveInput::default()
             });
-            facts.fast_capable(&route_provider, &meta, effort.as_deref(), &params)
+            facts.fast_capable(&provider, &meta, effort.as_deref(), params)
         },
-        |route| {
-            let route_provider = mixdog_ai::service::admin_route::clean(route.get("provider"));
-            let route_model = mixdog_ai::service::admin_route::clean(route.get("model"));
-            let params = route.get("modelParameters").cloned().unwrap_or(Value::Null);
-            facts.auto_effort_capable(&route_provider, &route_model, &meta, &params)
-        },
+        |route| facts.auto_effort_capable(&provider, &model, &meta, route.get("modelParameters").unwrap_or(&Value::Null)),
     )
 }
 

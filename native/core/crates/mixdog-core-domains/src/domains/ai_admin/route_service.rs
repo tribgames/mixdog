@@ -122,6 +122,12 @@ fn names_context(route: &Obj) -> bool {
     CONTEXT_KEYS.iter().any(|key| route.contains_key(*key))
 }
 
+fn clear_missing_context(route: &mut Obj) {
+    if !names_context(route) {
+        route.insert("contextTokens".into(), Value::Null);
+    }
+}
+
 /// A request that names no Context window keeps `live`'s, and a live route without one stays without one
 /// (`contextTokens: null`) rather than taking the model's saved window.
 fn keep_context(live: &Obj, requested: &mut Obj) {
@@ -133,9 +139,7 @@ fn keep_context(live: &Obj, requested: &mut Obj) {
             requested.insert(key.into(), value.clone());
         }
     }
-    if !names_context(requested) {
-        requested.insert("contextTokens".into(), Value::Null);
-    }
+    clear_missing_context(requested);
 }
 
 /// The route whose model settings a write saves: one that did not name a Context window leaves the saved one.
@@ -273,34 +277,31 @@ impl RouteService {
         if !provider_explicit && !truthy(selected.get("preset")) && !model_meta_looks_resolved(Some(&meta)) && !self.facts.catalog_knows(&model, &provider) {
             return Err(format!("unknown model: {provider}/{model}"));
         }
+        let params = selected.get("modelParameters").unwrap_or(&Value::Null);
         let fast_capable = selection_fast_capable(Some(&meta), || {
-            let params = selected.get("modelParameters").cloned().unwrap_or(Value::Null);
             let effort_meta = self.facts.effort_meta(&provider, &model);
             let fast = selected.get("fast") == Some(&Value::Bool(true));
             let effort =
-                self.resolved_effort(&provider, &model, selected.get("effort").and_then(Value::as_str), effort_meta.as_ref().unwrap_or(&meta), fast, &params);
-            self.facts.fast_capable(&provider, &meta, effort.as_deref(), &params)
+                self.resolved_effort(&provider, &model, selected.get("effort").and_then(Value::as_str), effort_meta.as_ref().unwrap_or(&meta), fast, params);
+            self.facts.fast_capable(&provider, &meta, effort.as_deref(), params)
         });
-        let auto_capable = selection_auto_effort_capable(|| {
-            let params = selected.get("modelParameters").cloned().unwrap_or(Value::Null);
-            self.facts.auto_effort_capable(&provider, &model, &meta, &params)
-        });
+        let auto_capable = selection_auto_effort_capable(|| self.facts.auto_effort_capable(&provider, &model, &meta, params));
         let window = self.facts.window_meta(&provider, &model, &meta);
         let state = resolve_route_context_state(&selected, window.as_ref());
+        let mut fields = selected;
+        let requested_tokens = fields.shift_remove("contextTokens");
+        let explicit_clear_tokens = requested_tokens.as_ref().is_some_and(Value::is_null);
         // An exact selection is saved clamped, and not at all when it is the default window; an
         // unknown window keeps it as requested.
-        let tokens: Option<Value> =
-            if state.context_default_percent.is_none() { selected.get("contextTokens").cloned() } else { state.context_tokens.map(jnum) };
-        let requested_tokens = selected.get("contextTokens").cloned();
-        let explicit_clear_tokens = requested_tokens.as_ref().is_some_and(Value::is_null);
-        let mut fields = selected;
-        fields.shift_remove("contextTokens");
-        // Tokens that land on the default window select the default, whatever percent travelled
-        // with them.
-        let at_default = truthy(requested_tokens.as_ref()) && !truthy(tokens.as_ref()) && state.context_default_percent.is_some();
-        if at_default {
-            fields.insert("contextPercent".into(), state.context_default_percent.map(jnum).unwrap_or(Value::Null));
-        }
+        let tokens = if let Some(default) = state.context_default_percent {
+            let tokens = state.context_tokens.map(jnum);
+            if truthy(requested_tokens.as_ref()) && !truthy(tokens.as_ref()) {
+                fields.insert("contextPercent".into(), jnum(default));
+            }
+            tokens
+        } else {
+            requested_tokens
+        };
         let fast = fast_capable && fields.get("fast") == Some(&Value::Bool(true));
         fields.insert("fast".into(), Value::Bool(fast));
         if !auto_capable {
@@ -312,12 +313,10 @@ impl RouteService {
         }
         if let Some(tokens) = tokens.filter(|t| truthy(Some(t))) {
             fields.insert("contextTokens".into(), tokens);
-        } else if explicit_clear_tokens && !at_default && !fields.contains_key("contextPercent") {
-            fields.insert("contextTokens".into(), Value::Null);
         }
         // A request that names a window resolving to none holds none, not the saved one, when it is resolved again.
-        if names_context(&requested) && !names_context(&fields) {
-            fields.insert("contextTokens".into(), Value::Null);
+        if explicit_clear_tokens || names_context(&requested) {
+            clear_missing_context(&mut fields);
         }
         Ok((fields, fast_capable, meta))
     }
@@ -674,25 +673,27 @@ impl RouteService {
         if ultra && !self.facts.ultrafast_capable(&provider, &meta) {
             return Err(format!("ultrafast is not available for {provider}/{model}"));
         }
-        let mut other = route.get("modelParameters").filter(|p| truthy(Some(p))).and_then(Value::as_object).cloned().unwrap_or_default();
-        let previous_tier = other.shift_remove("serviceTier");
-        let mut parameters = route.get("modelParameters").cloned().unwrap_or(Value::Null);
-        if ultra {
-            other.insert("serviceTier".into(), Value::from("ultrafast"));
-            parameters = Value::Object(other);
-        } else if previous_tier.as_ref().and_then(Value::as_str) == Some("ultrafast") {
-            parameters = Value::Object(other);
-        }
-        let current_params = route.get("modelParameters").cloned().unwrap_or(Value::Null);
-        let effort = self.resolved_effort(&provider, &model, route.get("effort").and_then(Value::as_str), &meta, enabled, &current_params);
-        let fast_capable = selection_fast_capable(Some(&meta), || self.facts.fast_capable(&provider, &meta, effort.as_deref(), &current_params));
+        let params = route.get("modelParameters").unwrap_or(&Value::Null);
+        let effort = self.resolved_effort(&provider, &model, route.get("effort").and_then(Value::as_str), &meta, enabled, params);
+        let fast_capable = selection_fast_capable(Some(&meta), || self.facts.fast_capable(&provider, &meta, effort.as_deref(), params));
         if enabled && !fast_capable {
             return Err(format!("fast mode is not available for {provider}/{model}"));
         }
-        let mut request = route.clone();
-        keep_context(&route, &mut request);
+        let mut request = route;
+        clear_missing_context(&mut request);
         request.insert("fast".into(), Value::Bool(fast_capable && enabled));
-        request.insert("modelParameters".into(), parameters);
+        let params = request.entry("modelParameters").or_insert(Value::Null);
+        if ultra || params.get("serviceTier").and_then(Value::as_str) == Some("ultrafast") {
+            let mut other = match params.take() {
+                Value::Object(other) => other,
+                _ => Obj::new(),
+            };
+            other.shift_remove("serviceTier");
+            if ultra {
+                other.insert("serviceTier".into(), Value::from("ultrafast"));
+            }
+            *params = Value::Object(other);
+        }
         let resolved = self.resolve(&self.config.agent(), &request)?;
         self.writer.set_route_state(thread, resolved);
         self.commit_route_tuning(thread, fast_capable, meta, false).await?;

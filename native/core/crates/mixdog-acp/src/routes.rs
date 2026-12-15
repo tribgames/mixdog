@@ -74,84 +74,49 @@ fn pick_acp_search_model(agents: &Agents, preset: &AgentPreset, models: &crate::
     None
 }
 
-fn sibling_failure_reason(preset: &AgentPreset, enabled: bool, state: &crate::agents::ObservedState) -> String {
+const CHOOSE_SEARCH_ROUTE: &str = "open /websearch to choose another provider/model";
+
+fn sibling_failure_reason(preset: &AgentPreset, state: &crate::agents::ObservedState) -> String {
     use crate::agents::Readiness;
     use crate::upkeep::Step;
     let name = format!("{} ({})", preset.label, preset.provider);
-    if !enabled {
-        return format!(
-            "ACP agents are turned off in Settings; enable ACP agents and sign in to {name} in Settings, or open /websearch to choose another provider/model"
-        );
-    }
-    match (state.readiness.as_ref(), state.running) {
-        (_, Some(Step::Installing)) => {
-            return format!("{name} is installing; wait for installation to finish, or open /websearch to choose another provider/model");
+    match (state.running, state.refused.as_deref(), state.readiness.as_ref()) {
+        (Some(Step::Installing), _, _) => format!("{name} is installing; wait for installation to finish, or {CHOOSE_SEARCH_ROUTE}"),
+        (Some(Step::Updating), _, Some(Readiness::VersionTooOld { version })) => {
+            format!("{name} {version} is updating; wait for the update to finish, or {CHOOSE_SEARCH_ROUTE}")
         }
-        (Some(Readiness::VersionTooOld { version }), Some(Step::Updating)) => {
-            return format!("{name} {version} is updating; wait for the update to finish, or open /websearch to choose another provider/model");
+        (Some(Step::Updating), _, _) => format!("{name} is updating; wait for the update to finish, or {CHOOSE_SEARCH_ROUTE}"),
+        (_, Some(message), _) => format!("{name} refused the signed-in account: {message}; sign in to another account in Settings, or {CHOOSE_SEARCH_ROUTE}"),
+        (_, _, Some(Readiness::Ready { .. })) => format!("{name} is ready, but offers no web-search-capable model; {CHOOSE_SEARCH_ROUTE}"),
+        (_, _, Some(Readiness::SignedOut { .. })) => format!("{name} is signed out; sign in to {name} in Settings, or {CHOOSE_SEARCH_ROUTE}"),
+        (_, _, Some(Readiness::NotInstalled)) => format!("{name} is not installed; install and sign in to {name} in Settings, or {CHOOSE_SEARCH_ROUTE}"),
+        (_, _, Some(Readiness::VersionTooOld { version })) => {
+            format!("{name} {version} is too old ({} or later is needed); update it in Settings, or {CHOOSE_SEARCH_ROUTE}", preset.minimum_version)
         }
-        (_, Some(Step::Updating)) => {
-            return format!("{name} is updating; wait for the update to finish, or open /websearch to choose another provider/model");
-        }
-        _ => {}
-    }
-    if let Some(message) = state.refused.as_deref() {
-        return format!(
-            "{name} refused the signed-in account: {message}; sign in to another account in Settings, or open /websearch to choose another provider/model"
-        );
-    }
-    match (state.readiness.as_ref(), state.running) {
-        (Some(Readiness::Ready { .. }), _) => {
-            format!("{name} is ready, but offers no web-search-capable model; open /websearch to choose another provider/model")
-        }
-        (Some(Readiness::SignedOut { .. }), _) => {
-            format!("{name} is signed out; sign in to {name} in Settings, or open /websearch to choose another provider/model")
-        }
-        (Some(Readiness::NotInstalled), _) => {
-            format!("{name} is not installed; install and sign in to {name} in Settings, or open /websearch to choose another provider/model")
-        }
-        (Some(Readiness::VersionTooOld { version }), _) => {
-            format!(
-                "{name} {version} is too old ({} or later is needed); update it in Settings, or open /websearch to choose another provider/model",
-                preset.minimum_version
-            )
-        }
-        (Some(Readiness::VersionUnknown), _) => {
-            format!("{name}'s version could not be read; check it in Settings, or open /websearch to choose another provider/model")
-        }
-        (Some(Readiness::Unsupported), _) => {
-            format!("{name} does not run on this computer; open /websearch to choose another provider/model")
-        }
-        (Some(Readiness::Failed { message, .. }), _) => {
-            format!("{name} did not start: {message}; open /websearch to choose another provider/model")
-        }
-        (Some(Readiness::Waiting { message }), _) => format!("{message}; open /websearch to choose another provider/model"),
-        (Some(Readiness::Checking) | None, Some(Step::Checking)) => {
-            format!("{name} is still being checked; try again shortly, or open /websearch to choose another provider/model")
-        }
-        (Some(Readiness::Checking) | None, None) => {
-            format!("{name} has not finished checking yet; check it in Settings, or open /websearch to choose another provider/model")
-        }
-        (_, Some(Step::Installing | Step::Updating)) => unreachable!(),
+        (_, _, Some(Readiness::VersionUnknown)) => format!("{name}'s version could not be read; check it in Settings, or {CHOOSE_SEARCH_ROUTE}"),
+        (_, _, Some(Readiness::Unsupported)) => format!("{name} does not run on this computer; {CHOOSE_SEARCH_ROUTE}"),
+        (_, _, Some(Readiness::Failed { message, .. })) => format!("{name} did not start: {message}; {CHOOSE_SEARCH_ROUTE}"),
+        (_, _, Some(Readiness::Waiting { message })) => format!("{message}; {CHOOSE_SEARCH_ROUTE}"),
+        (Some(Step::Checking), _, Some(Readiness::Checking) | None) => format!("{name} is still being checked; try again shortly, or {CHOOSE_SEARCH_ROUTE}"),
+        (None, _, Some(Readiness::Checking) | None) => format!("{name} has not finished checking yet; check it in Settings, or {CHOOSE_SEARCH_ROUTE}"),
     }
 }
 
 fn apply_model_settings(rows: &mut [Value], settings: &Map<String, Value>, agents: &Agents, include_saved_effort: bool) {
     for row in rows {
-        let provider = row["provider"].as_str().unwrap_or_default().to_owned();
-        let id = row["id"].as_str().unwrap_or_default().to_owned();
-        let key = format!("{provider}/{id}");
-        let saved = settings.get(&key);
-        let has_effort = row.get("effortOptions").is_some();
-        let resolved_effort = has_effort.then(|| {
-            let provider_effort = agents.provider_effort(&provider);
+        let provider = row["provider"].as_str().unwrap_or_default();
+        let id = row["id"].as_str().unwrap_or_default();
+        let saved = settings.get(&format!("{provider}/{id}"));
+        let resolved_effort = row.get("effortOptions").map(|_| {
+            let provider_effort = agents.provider_effort(provider);
             mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
-                provider: &provider,
-                model: &id,
+                provider,
+                model: id,
                 provider_effort: provider_effort.as_deref(),
                 model_meta: Some(row),
                 ..mixdog_ai::effort::EffortResolveInput::default()
             })
+            .map_or(Value::Null, Value::String)
         });
         let Some(row) = row.as_object_mut() else { continue };
         if let Some(saved) = saved {
@@ -162,26 +127,16 @@ fn apply_model_settings(rows: &mut [Value], settings: &Map<String, Value>, agent
                 row.insert("favorite".to_owned(), Value::Bool(true));
             }
         }
-        if has_effort {
-            row.insert(
-                "savedEffort".to_owned(),
-                if include_saved_effort { saved.and_then(|s| s.get("effort")).cloned().unwrap_or(Value::Null) } else { Value::Null },
-            );
-            row.insert("resolvedEffort".to_owned(), resolved_effort.flatten().map_or(Value::Null, Value::String));
+        if let Some(resolved) = resolved_effort {
+            let saved_effort = saved.filter(|_| include_saved_effort).and_then(|s| s.get("effort"));
+            row.insert("savedEffort".to_owned(), saved_effort.cloned().unwrap_or(Value::Null));
+            row.insert("resolvedEffort".to_owned(), resolved);
         }
     }
 }
 
-fn is_acp_route(provider: &str) -> bool {
-    provider.starts_with("acp-")
-}
-
-fn is_native_antigravity_provider(provider: &str) -> bool {
-    matches!(mixdog_js::js_trim(provider), "acp-antigravity" | "acp-antigravity-cli")
-}
-
 fn is_unknown_acp_route(provider: &str) -> bool {
-    is_acp_route(provider) && !is_native_antigravity_provider(provider)
+    provider.starts_with("acp-") && !matches!(mixdog_js::js_trim(provider), "acp-antigravity" | "acp-antigravity-cli")
 }
 
 fn inner_provider(provider: &str) -> &str {
@@ -190,11 +145,6 @@ fn inner_provider(provider: &str) -> &str {
 
 fn norm_provider(value: &str) -> String {
     value.to_lowercase().chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).collect()
-}
-
-fn matches_acp_preset(preset: &AgentPreset, provider: &str) -> bool {
-    let wanted = norm_provider(provider);
-    !wanted.is_empty() && (norm_provider(&preset.provider) == wanted || norm_provider(&preset.id) == wanted)
 }
 
 fn unknown_acp_route_error(provider: &str) -> String {
@@ -333,15 +283,13 @@ impl RouteFacts for AgentRouteFacts {
         let Some(main_preset) = self.agents.preset_of_route(main_provider) else {
             return self.inner.default_search_fallback(config, inner_provider(main_provider), main_model);
         };
-        let siblings: Vec<&AgentPreset> =
-            self.agents.presets().iter().filter(|p| p.tool_prefix == main_preset.tool_prefix && preset_search_capable(p)).collect();
-        let enabled = self.agents.enabled();
-        if !enabled {
-            let empty = crate::agents::ObservedState { readiness: None, running: None, refused: None };
-            let reason = if let Some(sibling) = siblings.first() {
-                Some(sibling_failure_reason(sibling, false, &empty))
+        let mut siblings = self.agents.presets().iter().filter(|p| p.tool_prefix == main_preset.tool_prefix && preset_search_capable(p));
+        if !self.agents.enabled() {
+            let reason = if let Some(sibling) = siblings.next() {
+                let name = format!("{} ({})", sibling.label, sibling.provider);
+                Some(format!("ACP agents are turned off in Settings; enable ACP agents and sign in to {name} in Settings, or {CHOOSE_SEARCH_ROUTE}"))
             } else if is_web_search_capable_provider(&main_preset.provider) {
-                Some("ACP agents are turned off in Settings; open /websearch to choose another provider/model".to_owned())
+                Some(format!("ACP agents are turned off in Settings; {CHOOSE_SEARCH_ROUTE}"))
             } else {
                 None
             };
@@ -359,11 +307,11 @@ impl RouteFacts for AgentRouteFacts {
                 }
             }
             if reason.is_none() {
-                reason = Some(sibling_failure_reason(preset, true, &state));
+                reason = Some(sibling_failure_reason(preset, &state));
             }
         }
         if reason.is_none() && is_web_search_capable_provider(&main_preset.provider) {
-            reason = Some(format!("no search-capable {} preset is available; open /websearch to choose another provider/model", main_preset.label));
+            reason = Some(format!("no search-capable {} preset is available; {CHOOSE_SEARCH_ROUTE}", main_preset.label));
         }
         DefaultSearchFallback { route: None, reason }
     }
@@ -516,8 +464,12 @@ pub struct AgentModelCatalog {
 }
 
 impl AgentModelCatalog {
-    fn matching_presets(&self, provider: &str) -> Vec<&AgentPreset> {
-        self.agents.presets().iter().filter(|preset| matches_acp_preset(preset, provider)).collect()
+    fn matching_presets(&self, provider: &str) -> impl Iterator<Item = &AgentPreset> {
+        let wanted = norm_provider(provider);
+        self.agents
+            .presets()
+            .iter()
+            .filter(move |preset| !wanted.is_empty() && (norm_provider(&preset.provider) == wanted || norm_provider(&preset.id) == wanted))
     }
 
     fn rows(&self, catalog_complete: bool) -> Vec<ModelRow> {
@@ -553,7 +505,7 @@ impl ModelCatalog for AgentModelCatalog {
     }
 
     async fn provider_state(&self, provider: &str) -> Option<String> {
-        if let Some(preset) = self.agents.presets().iter().find(|preset| matches_acp_preset(preset, provider)) {
+        if let Some(preset) = self.matching_presets(provider).next() {
             return self.agents.selectable(preset).err().map(|refusal| refusal.message(preset));
         }
         self.inner.provider_state(inner_provider(provider)).await
