@@ -65,6 +65,13 @@ pub(super) fn truncate_wal(conn: &Connection) -> Result<(), String> {
     }
 }
 
+/// Installs the sidecar tables and triggers every opened or staged index carries without bumping `user_version`.
+fn install_sidecars(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(withheld::WITHHELD_DDL)?;
+    conn.execute_batch(acp_sessions::ACP_SESSIONS_DDL)?;
+    Ok(())
+}
+
 /// The writer overwrites what it deletes (`secure_delete`): a row a sensitive rewrite replaces leaves no readable page.
 /// Measured on a turn's index writes (one transaction: session row, 8 message rows, the search row replaced), its cost
 /// was within the run-to-run noise (median 0.163-0.175 ms per turn either way).
@@ -88,8 +95,7 @@ pub(super) fn open_writer(path: &Path, ddl: Option<&str>) -> Result<Connection, 
     conn.busy_timeout(LOCK_WAIT)?;
     // Every index a writer opens holds these sidecar tables, a projection's included, so a rebuilt index and a fresh
     // projection have the same tables without bumping `user_version`.
-    conn.execute_batch(withheld::WITHHELD_DDL)?;
-    conn.execute_batch(acp_sessions::ACP_SESSIONS_DDL)?;
+    install_sidecars(&conn)?;
     Ok(conn)
 }
 
@@ -290,21 +296,32 @@ pub(super) fn fresh_index(
     crate::fsio::sweep_tmp_unlaned(dir).map_err(|e| failed(e.to_string()))?;
     let staged = crate::fsio::tmp_path(path);
     {
-        let mut conn = open_writer(&staged, Some(&runtime_ddl())).map_err(|e| failed(e.to_string()))?;
-        let tx = conn.transaction().map_err(|e| failed(e.to_string()))?;
-        {
-            let mut owe = tx.prepare("INSERT INTO meta (key, value) VALUES (?1, ?2)").map_err(|e| failed(e.to_string()))?;
-            for session in sessions {
-                let mut written = last_written_ms(&data.join("sessions").join(session));
-                if first.is_none_or(|first| first.contains(session)) {
-                    written += REBUILD_FIRST;
+        // Unpublished staged file synced whole below before `durable_rename`: build without WAL or per-DDL
+        // flushes (keeping `INDEX_DDL` outside a transaction), then stamp WAL mode on the single file so
+        // `Writer::start` needs no mode-switch rewrite.
+        let mut conn = Connection::open(&staged).map_err(|e| failed(e.to_string()))?;
+        conn.pragma_update(None, "journal_mode", "OFF").map_err(|e| failed(e.to_string()))?;
+        conn.pragma_update(None, "synchronous", "OFF").map_err(|e| failed(e.to_string()))?;
+        conn.pragma_update(None, "foreign_keys", "OFF").map_err(|e| failed(e.to_string()))?;
+        conn.execute_batch(&runtime_ddl()).map_err(|e| failed(e.to_string()))?;
+        conn = check_schema(conn, INDEX_APPLICATION_ID, INDEX_USER_VERSION).map_err(|e| failed(e.to_string()))?;
+        install_sidecars(&conn).map_err(|e| failed(e.to_string()))?;
+        if !sessions.is_empty() {
+            let tx = conn.transaction().map_err(|e| failed(e.to_string()))?;
+            {
+                let mut owe = tx.prepare("INSERT INTO meta (key, value) VALUES (?1, ?2)").map_err(|e| failed(e.to_string()))?;
+                for session in sessions {
+                    let mut written = last_written_ms(&data.join("sessions").join(session));
+                    if first.is_none_or(|first| first.contains(session)) {
+                        written += REBUILD_FIRST;
+                    }
+                    owe.execute(params![rebuild_key(session), written.to_string()]).map_err(|e| failed(e.to_string()))?;
                 }
-                owe.execute(params![rebuild_key(session), written.to_string()]).map_err(|e| failed(e.to_string()))?;
             }
+            tx.commit().map_err(|e| failed(e.to_string()))?;
         }
-        tx.commit().map_err(|e| failed(e.to_string()))?;
-        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).map_err(|e| failed(e.to_string()))?;
-        conn.pragma_update(None, "journal_mode", "DELETE").map_err(|e| failed(e.to_string()))?;
+        conn.pragma_update(None, "journal_mode", "WAL").map_err(|e| failed(e.to_string()))?;
+        conn.close().map_err(|(_, e)| failed(e.to_string()))?;
     }
     let whole = std::fs::OpenOptions::new().read(true).write(true).open(&staged).map_err(|e| failed(e.to_string()))?;
     crate::fsio::sync_file(&whole, &staged).map_err(|e| failed(e.to_string()))?;
@@ -397,4 +414,106 @@ pub(super) fn last_written_ms(dir: &Path) -> u64 {
         .map(|at| at.as_millis() as u64)
         .max()
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test fixture inspects published SQLite files and directories")]
+mod tests {
+    use super::*;
+
+    fn schema_objects(conn: &Connection) -> Vec<(String, String, String, Option<String>)> {
+        let mut stmt = conn.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name").unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().collect::<Result<_, _>>().unwrap()
+    }
+
+    fn dir_entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    }
+
+    async fn run_fresh_index(data: PathBuf, path: PathBuf, sessions: Vec<String>, first: Option<HashSet<String>>) -> Result<(), DbError> {
+        let tokens = mixdog_rt::testing::tokens();
+        tokens
+            .maintenance_io
+            .submit(&CancellationToken::new(), move |lane| fresh_index(lane, &data, &path, &sessions, first.as_ref()))
+            .expect("lane")
+            .await
+            .expect("job ran")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fresh_index_publishes_a_complete_wal_index_without_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(INDEX_FILE);
+        run_fresh_index(dir.path().to_path_buf(), path.clone(), Vec::new(), None).await.unwrap();
+
+        assert_eq!(dir_entries(path.parent().unwrap()), ["store.sqlite"]);
+        let header = std::fs::read(&path).unwrap();
+        assert_eq!(header.get(18..20), Some([2u8, 2].as_slice()), "published index carries the WAL file header");
+
+        let (ro_app_id, ro_objects) = read_only_identity(&path).expect("read-only open succeeds");
+        assert_eq!(ro_app_id.unwrap(), i64::from(INDEX_APPLICATION_ID));
+        assert!(ro_objects.unwrap() > 0);
+
+        {
+            let reference_path = dir.path().join("reference.sqlite");
+            let reference = open_writer(&reference_path, Some(&runtime_ddl())).unwrap();
+            let published = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            assert_eq!(schema_objects(&published), schema_objects(&reference));
+            assert_eq!(
+                published.pragma_query_value(None, "auto_vacuum", |r| r.get::<_, i64>(0)).unwrap(),
+                reference.pragma_query_value(None, "auto_vacuum", |r| r.get::<_, i64>(0)).unwrap()
+            );
+            assert_eq!(published.pragma_query_value(None, "application_id", |r| r.get::<_, i32>(0)).unwrap(), INDEX_APPLICATION_ID);
+            assert_eq!(published.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0)).unwrap(), INDEX_USER_VERSION);
+            assert_eq!(published.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0)).unwrap().to_ascii_lowercase(), "wal");
+            assert_eq!(published.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+            let generation: i64 = published.query_row("SELECT gen FROM worker_revision", [], |r| r.get(0)).unwrap();
+            assert_eq!(generation & 1, 1);
+        }
+
+        let writer = Writer::start(&path).unwrap();
+        assert_eq!(writer.conn.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0)).unwrap().to_ascii_lowercase(), "wal");
+        assert_eq!(writer.conn.pragma_query_value(None, "secure_delete", |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert!(owed_repairs(&writer.conn).unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fresh_index_replaces_old_or_corrupt_index_and_records_rebuild_debts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(INDEX_FILE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        {
+            let old = open_writer(&path, Some(&runtime_ddl())).unwrap();
+            old.pragma_update(None, "user_version", 1).unwrap();
+        }
+        std::fs::write(path.parent().unwrap().join(".store.sqlite.tmp-0123456789abcdef"), b"leftover").unwrap();
+
+        let sessions = vec!["s_a".to_owned(), "s_b".to_owned()];
+        let first = Some(HashSet::from(["s_b".to_owned()]));
+        run_fresh_index(dir.path().to_path_buf(), path.clone(), sessions, first).await.unwrap();
+
+        assert_eq!(dir_entries(path.parent().unwrap()), ["store.sqlite"]);
+        {
+            let writer = Writer::start(&path).unwrap();
+            assert_eq!(writer.conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+            assert_eq!(owed_repairs(&writer.conn).unwrap(), ["s_a", "s_b"]);
+            assert_eq!(rebuild_order(&writer.conn).unwrap(), ["s_b", "s_a"]);
+            assert_eq!(worker_order(&writer.conn).unwrap(), ["s_b"]);
+        }
+
+        // Also verify corrupt file + stale sidecars are cleanly replaced.
+        std::fs::write(&path, b"not-a-sqlite-db").unwrap();
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut side = path.as_os_str().to_owned();
+            side.push(suffix);
+            std::fs::write(&side, b"stale").unwrap();
+        }
+        run_fresh_index(dir.path().to_path_buf(), path.clone(), Vec::new(), None).await.unwrap();
+        assert_eq!(dir_entries(path.parent().unwrap()), ["store.sqlite"]);
+        let writer = Writer::start(&path).unwrap();
+        assert_eq!(writer.conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+        assert!(owed_repairs(&writer.conn).unwrap().is_empty());
+    }
 }
