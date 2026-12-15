@@ -97,6 +97,27 @@ impl Ledger {
             message_digests: non_system_digests(history),
         }
     }
+
+    pub(super) fn restore_prompt(&self, request: &ModelRequest, system_hash: &str, tools_hash: &str) -> Option<Vec<AcpContentBlock>> {
+        let held = self.message_digests.len();
+        if held == 0
+            || self.conversation_id.is_empty()
+            || self.signature.model != request.model
+            || self.signature.effort != request.options.effort
+            || self.signature.system_hash != system_hash
+            || self.signature.tools_hash != tools_hash
+        {
+            return None;
+        }
+        let history: Vec<_> = request.messages.iter().filter(|m| m.role != Role::System).collect();
+        let last = history.get(held - 1)?;
+        // Loading cannot revive an outstanding MCP reply. Only resume from a completed assistant turn.
+        if last.role != Role::Assistant || !last.tool_calls.is_empty() || !is_input_role(history.get(held)?.role) || !matches_prefix(self, &history) {
+            return None;
+        }
+        let blocks = replay_blocks(&history[held..]);
+        (!blocks.is_empty()).then_some(blocks)
+    }
 }
 
 /// One tool result message prepared for delivery to an active ACP turn.
@@ -270,7 +291,10 @@ pub fn plan_turn(ledger: Option<&Ledger>, request: &ModelRequest) -> TurnPlan {
 /// mid-turn on an assistant or tool message, a resume instruction follows the checkpoint.
 pub fn build_replay_checkpoint(messages: &[Message]) -> Vec<AcpContentBlock> {
     let non_system: Vec<&Message> = messages.iter().filter(|m| m.role != Role::System).collect();
+    replay_blocks(&non_system)
+}
 
+fn replay_blocks(non_system: &[&Message]) -> Vec<AcpContentBlock> {
     let mut split = non_system.len();
     while split > 0 && is_input_role(non_system[split - 1].role) {
         split -= 1;
@@ -278,7 +302,7 @@ pub fn build_replay_checkpoint(messages: &[Message]) -> Vec<AcpContentBlock> {
 
     let mut blocks = Vec::new();
     if split > 0 {
-        let tool_names = collect_tool_names(&non_system);
+        let tool_names = collect_tool_names(non_system);
         blocks.push(AcpContentBlock::text(CHECKPOINT_HEADER));
         for &message in &non_system[..split] {
             push_history_message_blocks(&mut blocks, message, &tool_names);

@@ -656,6 +656,8 @@ impl AgyHost {
 
         for attempt in 0..2 {
             let allow_lost_retry = attempt == 0;
+            // A lost transport can leave the native session ahead of the claimed checkpoint.
+            let claimed = saved.take();
             let plan = if let Some(prompt) = isolated_summary_prompt(&request) {
                 TurnPlan::Fresh { system_prompt: system_prompt.clone(), replay_blocks: content_to_acp_blocks(prompt) }
             } else {
@@ -669,20 +671,20 @@ impl AgyHost {
 
             let setup_res = match plan {
                 TurnPlan::Fresh { system_prompt, replay_blocks } => {
-                    let restore = saved.take().and_then(|record| {
-                        if record.conversation_id.is_empty() || record.message_digests.is_empty()
-                            || record.signature.model != request.model || record.signature.effort != request.options.effort
-                        {
-                            return None;
-                        }
-                        match plan_turn(Some(&record), &request) {
-                            TurnPlan::Resume(delta) if delta.tool_results.is_empty() && !delta.prompt_messages.is_empty() => {
-                                Some((record.conversation_id, delta.prompt_messages.into_iter().flatten().collect::<Vec<_>>()))
-                            }
-                            _ => None,
-                        }
+                    let restore = claimed.as_ref().and_then(|record| {
+                        let blocks = record.restore_prompt(&request, &system_hash, &tools_hash)?;
+                        Some((record.conversation_id.as_str(), blocks))
                     });
-                    self.start_fresh_turn(&params, &system_prompt, &system_hash, &tools_hash, &cwd, &replay_blocks, restore, &cancel).await
+                    let result = self.start_fresh_turn(&params, &system_prompt, &system_hash, &tools_hash, &cwd, &replay_blocks, restore, &cancel).await;
+                    if let Err((err, _)) = &result
+                        && err.kind == ErrorKind::ContextOverflow
+                        && err.delivery == DeliveryState::NotSent
+                        && let (Some(store), Some(record)) = (&checkpoint, &claimed)
+                        && let Err(err) = store.save(record).await
+                    {
+                        tracing::warn!(kind = ?err.kind(), "Antigravity session checkpoint unavailable");
+                    }
+                    result
                 }
                 TurnPlan::Resume(delta) => self.resume_turn(&request, delta, &cancel).await,
             };
@@ -933,9 +935,13 @@ impl AgyHost {
         tools_hash: &str,
         cwd: &Path,
         replay_blocks: &[AcpContentBlock],
-        restore: Option<(String, Vec<AcpContentBlock>)>,
+        restore: Option<(&str, Vec<AcpContentBlock>)>,
         cancel: &CancellationToken,
     ) -> Result<(), (ProviderError, bool)> {
+        if isolated_summary_prompt(&params.request).is_none() {
+            let candidate = restore.as_ref().map_or(replay_blocks, |(_, blocks)| blocks.as_slice());
+            check_replay_size(candidate).map_err(|err| (err, false))?;
+        }
         let reuse = !replay_blocks.is_empty() && self.is_turn_free() && self.session.as_ref().is_some_and(|s| {
             s.system_hash != system_hash && s.tools_hash == tools_hash && s.cwd == cwd && s.credential_version == params.credential_version
                 && s.supports_close.load(Ordering::Acquire) && !s.connection.is_transport_closed()
@@ -1012,6 +1018,13 @@ impl AgyHost {
                     let _ = connection.respond_permission(req.rpc_id, PermissionDecision::RejectOnce, &req.options);
                 }
             }
+        }
+        if loaded.is_none()
+            && restore.is_some()
+            && let Err(err) = check_replay_size(replay_blocks)
+        {
+            shutdown_started(&connection, started.mcp_bridge).await;
+            return Err((err, false));
         }
         let config = match loaded {
             Some(cfg) => Ok(Ok(cfg)),
@@ -3218,6 +3231,25 @@ impl Default for AgyHostPool {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn check_replay_size(blocks: &[AcpContentBlock]) -> Result<(), ProviderError> {
+    // agy silently cuts long text prompts, including the closing tags and latest input. Allow for block separators.
+    const LIMIT: usize = 150_000;
+    let bytes: usize = blocks
+        .iter()
+        .map(|block| match block {
+            AcpContentBlock::Text { text } => text.len() + 2,
+            AcpContentBlock::Image { .. } => 0,
+        })
+        .sum();
+    if bytes <= LIMIT {
+        return Ok(());
+    }
+    let mut err = ProviderError::new(ErrorKind::ContextOverflow, DeliveryState::NotSent);
+    err.should_retry = Some(false);
+    err.message = format!("Antigravity CLI replay requires {bytes} bytes (limit {LIMIT}). Nothing was sent. Compact the conversation or start a new session.");
+    Err(err)
 }
 
 fn isolated_summary_prompt(request: &ModelRequest) -> Option<&Content> {
@@ -6385,13 +6417,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fresh_turn_sends_large_history_and_latest_input_together() {
+    async fn fresh_turn_sends_fitting_history_and_latest_input_together() {
         let _ = mixdog_rt::testing::tokens();
         let (conn, mut prompts) = FakeAcpConnection::new("sess-large");
         let (inc_tx, inc_rx) = mpsc::unbounded_channel();
         let (_mcp_tx, mcp_rx) = mpsc::unbounded_channel();
         let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(conn, inc_rx, mcp_rx));
-        let history = "이전 기록".repeat(43_000);
+        let history = "이전 기록".repeat(10_000);
         let messages = vec![
             Message::new(Role::User, Content::Text("First".into())),
             Message::new(Role::Assistant, Content::Text(history.clone().into())),
@@ -6410,6 +6442,65 @@ mod tests {
         prompt.responder.send(Ok(PromptResult { stop_reason: Some("end_turn".into()), usage: None, raw: Value::Null })).unwrap();
         step.await;
         assert!(matches!(collect_events(rx).await.last(), Some(Ok(StreamEvent::Completed { .. }))));
+    }
+
+    #[tokio::test]
+    async fn oversized_replay_restores_only_the_missing_tool_exchange_or_stops_before_send() {
+        let tokens = mixdog_rt::testing::tokens();
+        let root = tempfile::tempdir().unwrap();
+        for (load, oversized_tail) in [(true, true), (false, false), (true, false)] {
+            let (conn, mut prompts) = FakeAcpConnection::new("new");
+            lock(&conn.init_result)["agentCapabilities"]["loadSession"] = json!(load);
+            let (incoming, rx) = mpsc::unbounded_channel();
+            let (_tools, mcp) = mpsc::unbounded_channel();
+            let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(conn.clone(), rx, mcp));
+            let mut params = make_step_params(
+                vec![Message::new(Role::User, Content::Text("First".into())), Message::new(Role::Assistant, Content::Text("기록".repeat(30_000).into()))],
+                sample_tools(),
+            );
+            Arc::make_mut(&mut params.request).options.session_id = Some("thread".into());
+            params.io = Some(CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
+            params.gemini_dir = root.path().to_owned();
+            if oversized_tail {
+                let store = Checkpoint::for_step(&params, &resolve_cwd(None, params.io).await).unwrap();
+                store.save(&Ledger::from_request("saved", &params.request)).await.unwrap();
+            }
+            let mut assistant = Message::new(Role::Assistant, Content::Text("Checking".into()));
+            assistant.tool_calls.push(ToolCall { id: "c1".into(), name: "read_file".into(), arguments: json!({}), native_type: None });
+            let body = if oversized_tail { "결과".repeat(25_000) } else { "Latest result".to_owned() };
+            let mut result = Message::new(Role::Tool, Content::Text(body.into()));
+            result.tool_call_id = Some("c1".into());
+            Arc::make_mut(&mut params.request).messages.extend([Message::new(Role::User, Content::Text("Continue".into())), assistant, result]);
+            let (tx, events) = mpsc::channel(16);
+            let step = host.run_step(params, tx, CancellationToken::new());
+            tokio::pin!(step);
+            tokio::select! {
+                () = &mut step => {
+                    assert!(!load || oversized_tail, "the retry lost its matching checkpoint");
+                    let err = collect_events(events).await.into_iter().find_map(Result::err).expect("unsent overflow");
+                    assert_eq!(err.kind, ErrorKind::ContextOverflow);
+                    assert_eq!(err.delivery, DeliveryState::NotSent);
+                    assert_eq!(err.should_retry, Some(false));
+                    assert!(prompts.try_recv().is_err());
+                }
+                call = prompts.recv() => {
+                    assert!(load && !oversized_tail, "sent an oversized replay");
+                    let prompt = call.unwrap();
+                    assert_eq!(prompt.session_id, "saved");
+                    assert!(!prompt.blocks.contains(&AcpContentBlock::text("First")));
+                    assert!(prompt.blocks.contains(&AcpContentBlock::text("Continue")));
+                    assert!(prompt.blocks.contains(&AcpContentBlock::text("Latest result")));
+                    assert!(matches!(&prompt.blocks[..],
+                        [.., AcpContentBlock::Text { text: result }, AcpContentBlock::Text { text: end }, AcpContentBlock::Text { text: resume }]
+                        if result == "</tool_result>" && end == "</conversation-checkpoint>" && resume.contains("Continue working")
+                    ));
+                    incoming.send(AcpIncoming::Update { session_id: prompt.session_id, update: AcpNotification::TextChunk("Done".into()) }).unwrap();
+                    prompt.responder.send(Ok(PromptResult { stop_reason: Some("end_turn".into()), ..Default::default() })).unwrap();
+                    step.await;
+                    assert!(matches!(collect_events(events).await.last(), Some(Ok(StreamEvent::Completed { .. }))));
+                }
+            }
+        }
     }
 
     #[tokio::test]
