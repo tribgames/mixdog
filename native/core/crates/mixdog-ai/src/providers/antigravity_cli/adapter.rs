@@ -526,10 +526,16 @@ fn group_effort_variants(config: &AgySessionConfig, rows: Vec<ModelRecord>, list
     let mut result = Vec::new();
     let mut grouped = HashSet::new();
     for row in &rows {
-        let Some((base, _)) = strip_effort_suffix(&row.id).filter(|(base, _)| !rows.iter().any(|item| item.id == *base)) else {
+        let Some((base, tier)) = strip_effort_suffix(&row.id) else {
             result.push(row.clone());
             continue;
         };
+        if let Some(model) = rows.iter().find(|item| item.id == base) {
+            if !model.reasoning_levels.iter().any(|level| level == tier) {
+                result.push(row.clone());
+            }
+            continue;
+        }
         if !grouped.insert(base) {
             continue;
         }
@@ -1661,6 +1667,45 @@ mod tests {
                 plan_name: None,
             })
         }
+    }
+
+    #[tokio::test]
+    async fn roster_groups_only_the_efforts_offered_by_the_base_model_and_keeps_pinned_ids() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let adapter = test_adapter(tmp.path().to_path_buf());
+        let grant = test_grant("roster@example.com");
+        save_grant(&adapter.credential_file, &grant).await.expect("save grant");
+        let model = |id: &str, name: &str, levels: &[&str]| AgyModelInfo {
+            id: id.into(),
+            name: name.into(),
+            efforts: levels.iter().map(|level| (*level).to_owned()).collect(),
+            context_window: Some(1_048_576),
+            is_default: false,
+        };
+        let backend = FakeCatalogBackend {
+            data_dir: tmp.path().to_path_buf(),
+            io: adapter.credential_file.io(),
+            account_key: account_namespace_key(&grant).expect("account key"),
+            grant,
+            version: Arc::new(std::sync::Mutex::new("1.6.0".to_owned())),
+            models: vec![
+                model("gemini-4-neon-high", "Gemini 4 Neon (High)", &[]),
+                model("gemini-4-neon", "Gemini 4 Neon", &["low", "medium", "high", "xhigh"]),
+                model("gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)", &[]),
+                model("other", "Other", &["low", "medium"]),
+                model("other-low", "Other (Low)", &[]),
+                model("other-high", "Other High", &[]),
+            ],
+        };
+        let adapter = adapter.with_catalog_backend(Arc::new(backend));
+        let listed = adapter.list_roster().await.expect("model list");
+        assert_eq!(listed.rows.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["gemini-4-neon", "other", "other-high"]);
+        let neon = &listed.rows[0];
+        assert_eq!(neon.display_name.as_deref(), Some("Gemini 4 Neon"));
+        assert_eq!(neon.reasoning_levels, ["low", "medium", "high", "xhigh"]);
+        assert_eq!(neon.default_reasoning_level.as_deref(), Some("high"));
+        assert_eq!(neon.context_window, Some(1_048_576));
+        assert_eq!(adapter.cached_row("gemini-4-neon-xhigh").unwrap()["id"], "gemini-4-neon-xhigh");
     }
 
     #[tokio::test]

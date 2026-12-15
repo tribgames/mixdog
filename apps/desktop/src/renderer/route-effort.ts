@@ -18,18 +18,18 @@ type ConversationRoute = {
   draft: boolean;
 };
 
-/** The catalog row naming a route (a model listed twice by its later row, as /model lists it), else the external
- *  agent tier the route names, else the cached catalog's row while no read has brought the catalog. */
+/** The catalog row naming a route (a model listed twice by its later row, as /model lists it), else the ACP
+ *  tier the route names, else the cached catalog's row while no read has brought the catalog. */
 export function routeCatalogRow(
   models: readonly DesktopModelOption[],
   provider: string,
   model: string
 ): { known: DesktopModelOption | undefined; agentTier: AgentTierRoute } {
+  const known = models.findLast((option) => option.provider === provider && option.model === model);
+  if (known) return { known, agentTier: undefined };
   const agentTier = cachedAgentTierRoute(provider, model);
-  let known: DesktopModelOption | undefined;
-  for (const option of models) if (option.provider === provider && option.model === model) known = option;
   const cached = models.length === 0 ? cachedModelRow(provider, model) : undefined;
-  return { known: known || agentTier?.row || cached, agentTier };
+  return { known: agentTier?.row || cached, agentTier };
 }
 
 /** The efforts a route offers, the level it runs with and whether Auto replaces it: what its picker shows and what

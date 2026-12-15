@@ -297,6 +297,44 @@ async function mountedStreamPicker(id, state, body) {
 const sheetRow = (label) =>
   [...document.querySelectorAll('.route-sheet-row')].find((row) => row.textContent.includes(label));
 
+test('a saved Antigravity tier selects its base row and changing effort unpins the old tier', async (t) => {
+  const provider = 'acp-antigravity';
+  const id = 'neon-tier';
+  availableModels = [
+    { ...model, provider, model: 'gemini-4-carbon', display: 'Gemini 4 Carbon', fastCapable: false },
+    {
+      ...model,
+      provider,
+      model: 'gemini-4-neon',
+      display: 'Gemini 4 Neon',
+      fastCapable: false,
+      contextWindow: 500_000,
+      maxContextWindow: 1_048_576,
+    },
+  ];
+  providerSetup = { oauth: [{ id: provider, authenticated: true, usable: true }] };
+  const writes = [];
+  const previous = window.mixdogDesktop.setModelRoute;
+  window.mixdogDesktop.setModelRoute = async (selection, session) => {
+    writes.push([session, selection.model, selection.effort, selection.contextTokens]);
+    return null;
+  };
+  t.after(() => {
+    window.mixdogDesktop.setModelRoute = previous;
+  });
+  const route = { provider, model: 'gemini-4-neon-high' };
+  await mountedStreamPicker(id, { route, context: { contextTokens: 524_288 } }, async ({ host }) => {
+    await act(async () => sheetRow('Model').click());
+    const current = document.querySelector('.model-group--provider [aria-selected="true"]')?.textContent;
+    await act(async () => host.querySelector('.model-trigger').click());
+    await act(async () => host.querySelector('.model-trigger').click());
+    await act(async () => sheetRow('Reasoning effort').click());
+    assert.equal(option('High').getAttribute('aria-checked'), 'true');
+    await act(async () => option('Low').click());
+    assert.deepEqual({ current, writes }, { current: 'Gemini 4 Neon', writes: [[id, 'gemini-4-neon', 'low', 524_288]] });
+  });
+});
+
 test('after a quota hop the composer keeps the edited conversation’s speed, effort and model when reopened', async () => {
   const primary = {
     ...model,

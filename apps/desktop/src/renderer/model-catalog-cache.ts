@@ -8,8 +8,9 @@ import { readResolvedEffort } from './model-route-utils';
 import { readEffortAuto } from './route-auto-effort';
 import { invokeOrHeld } from './section-capabilities';
 
-const MODEL_CATALOG_STORAGE_KEY = 'mixdog.desktop-model-catalog.v3';
+const MODEL_CATALOG_STORAGE_KEY = 'mixdog.desktop-model-catalog.v4';
 const MODEL_CATALOG_LIMIT = 1_000;
+const NATIVE_ANTIGRAVITY_PROVIDER = 'acp-antigravity';
 
 interface CachedModelCatalog {
   models: DesktopModelOption[];
@@ -174,6 +175,10 @@ const storedRouteKey = (row: unknown): string => {
   return `${String(option.provider || '').trim()}:${String(option.model || '').trim()}`;
 };
 
+function supportsTierRoute(option: { provider?: unknown; runner?: unknown }): boolean {
+  return option.runner === 'acp' || String(option.provider || '').trim().toLowerCase() === NATIVE_ANTIGRAVITY_PROVIDER;
+}
+
 function cachedRowMaps(): NonNullable<typeof cachedRows> {
   const scope = catalogStorageScope();
   if (cachedRows?.revision !== cachedCatalogRevision || cachedRows.scope !== scope) {
@@ -183,14 +188,14 @@ function cachedRowMaps(): NonNullable<typeof cachedRows> {
       if (row && typeof row === 'object') stored.set(storedRouteKey(row), row);
     }
     const rows = new Map<string, DesktopModelOption | null>();
-    // An external agent runs one model at several tiers under ids of its own ("<model>-<tier>"); the core lists
-    // the model once with the tiers as its efforts.
+    // External ACP agents and native Antigravity may have saved routes under tier ids ("<model>-<tier>") while the
+    // core lists the base model once with those tiers as its efforts.
     const tiers = new Map<string, AgentTierRoute>();
     for (const [key, raw] of stored) {
-      if (record(raw).runner !== 'acp') continue;
+      if (!supportsTierRoute(record(raw))) continue;
       const row = modelOption(raw);
       rows.set(key, row);
-      if (row?.runner !== 'acp') continue;
+      if (!row || !supportsTierRoute(row)) continue;
       for (const option of row.effortOptions ?? []) {
         const tierKey = `${row.provider}:${row.model}-${option.value}`;
         if (!stored.has(tierKey)) tiers.set(tierKey, { row, effort: option.value });
@@ -206,8 +211,8 @@ function cachedRow(maps: NonNullable<typeof cachedRows>, key: string): DesktopMo
   return maps.rows.get(key) ?? undefined;
 }
 
-/** A route saved under an external agent's own id of one tier of a model: the model's row and that tier as the
- *  route's effort. Undefined for any other route. */
+/** A route saved under an external ACP agent's or native Antigravity's tier id for a model: the cached base row
+ *  and that declared effort. Undefined for exact listed rows and any other provider. */
 export function cachedAgentTierRoute(provider: string, model: string): AgentTierRoute | undefined {
   return cachedRowMaps().tiers.get(`${provider}:${model}`);
 }

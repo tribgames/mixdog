@@ -652,9 +652,10 @@ export const ModelSelector = memo(function ModelSelector({
   // The catalog starts empty on a cold start, so a perfectly valid route — a
   // schedule/webhook session opened right after it ran — could not be named
   // from it. The RAW catalog answers those cases.
-  // A route saved under an external agent's own id of one tier is that model with the tier as its effort.
   const routeEffortInput = { provider, model, effort, effortAuto, draft: Boolean(onDraftModelSelection) };
   const { known, agentTier } = routeCatalogRow(models, provider, model);
+  // Native Antigravity pins a suffixed id on the wire, so an effort choice must address the base model.
+  const pickerModel = agentTier && agentTier.row.runner !== 'acp' ? agentTier.row.model : model;
   // A route on an external agent is the agent's whatever the catalog holds now; the controls it has no use for
   // are left out, not disabled.
   const agentRoute = useAgentRoute(provider, model, known);
@@ -777,15 +778,15 @@ export const ModelSelector = memo(function ModelSelector({
     route(
       modelChoiceSelection(option, {
         provider,
-        model,
-        effort,
+        model: pickerModel,
+        effort: pickerModel === model ? effort : displayEffort,
         fast,
         effortAuto,
         modelParameters: selectedModelParameters,
         contextPercent: ownContextPercent,
         exactContextField,
       }),
-      !(option.provider === provider && option.model === model)
+      !(option.provider === provider && option.model === pickerModel)
     );
   // The /model row menu saves through Model management's own capability; the
   // list updates at once and the re-read that follows confirms it.
@@ -832,7 +833,7 @@ export const ModelSelector = memo(function ModelSelector({
     await route(
       {
         provider,
-        model,
+        model: pickerModel,
         effort,
         ...(nextFast === undefined ? {} : { fast: nextFast }),
         ...pickedEffortAuto,
@@ -840,7 +841,7 @@ export const ModelSelector = memo(function ModelSelector({
         ...ownContextFields,
       },
       false,
-      nextFast === false && fast
+      pickerModel !== model || (nextFast === false && fast)
         ? undefined
         : async () => {
             const result = await window.mixdogDesktop.invokeCapability<string | false>({
@@ -914,7 +915,7 @@ export const ModelSelector = memo(function ModelSelector({
         models={selectableModels}
         providerNames={providerNames}
         provider={provider}
-        model={model}
+        model={pickerModel}
         triggerModel={triggerModel}
         effort={displayEffort}
         turnEffort={notApplicable.has('effort') ? '' : turnEffort}

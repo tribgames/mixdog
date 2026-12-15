@@ -15,6 +15,8 @@ globalThis.window = {
 };
 
 const {
+  cachedAgentTierRoute,
+  cachedModelRow,
   fetchProviderModels,
   invalidateSharedModelCatalogRequest,
   readCachedModelCatalog,
@@ -70,6 +72,38 @@ test('a catalog saved with the old full-window ACP default cannot override the n
   const [restored] = readCachedModelCatalog().models;
   assert.equal(restored.contextWindow, 500_000);
   assert.equal(restored.maxContextWindow, 1_048_576);
+});
+
+test('an obsolete mixed v3 catalog cannot seed the picker after upgrade', () => {
+  const base = { provider: 'acp-antigravity', model: 'gemini-4-neon' };
+  storage.set(
+    'mixdog.desktop-model-catalog.v3',
+    JSON.stringify({ updatedAt: 1, models: [base, { ...base, model: 'gemini-4-neon-high' }] })
+  );
+  assert.deepEqual(readCachedModelCatalog(), { models: [], updatedAt: 0 });
+});
+
+test('native Antigravity resolves only declared tiers without an exact row', () => {
+  const base = {
+    provider: 'acp-antigravity',
+    model: 'gemini-4-neon',
+    effortOptions: [
+      { value: 'low', label: 'Low' },
+      { value: 'high', label: 'High' },
+    ],
+  };
+  writeCachedModelCatalog([
+    base,
+    { provider: 'acp-antigravity', model: 'gemini-4-neon-low', display: 'Gemini 4 Neon (Low)' },
+    { ...base, provider: 'antigravity-oauth' },
+  ]);
+  const neonHigh = cachedAgentTierRoute('acp-antigravity', 'gemini-4-neon-high');
+  assert.deepEqual([neonHigh?.row.model, neonHigh?.effort], ['gemini-4-neon', 'high']);
+  assert.equal(cachedModelRow('acp-antigravity', 'gemini-4-neon-high')?.model, 'gemini-4-neon');
+  assert.equal(cachedAgentTierRoute('acp-antigravity', 'gemini-4-neon-low'), undefined);
+  assert.equal(cachedModelRow('acp-antigravity', 'gemini-4-neon-low')?.display, 'Gemini 4 Neon (Low)');
+  assert.equal(cachedModelRow('acp-antigravity', 'gemini-4-neon-xhigh'), undefined);
+  assert.equal(cachedModelRow('antigravity-oauth', 'gemini-4-neon-high'), undefined);
 });
 
 test('a successful catalog request is shared instead of refetched', async () => {
