@@ -14,17 +14,39 @@ function provisionalBootFrame(sessionIds: readonly string[]): boolean {
 }
 
 let shownSessionIds: readonly string[] = [];
+let shownSessionSet: ReadonlySet<string> = new Set();
+const visibleSessionListeners = new Set<(sessionIds: ReadonlySet<string>) => void>();
 
 /** The lane store learns the registration too: a shown session's lane is its
  *  current state once a frame arrives (session-attention-index). */
 function setShownSessionIds(sessionIds: readonly string[]): void {
   shownSessionIds = sessionIds;
+  shownSessionSet = new Set(sessionIds);
   defaultSessionLaneStore.setShownSessionIds(sessionIds);
+  for (const listener of [...visibleSessionListeners]) listener(shownSessionSet);
 }
 
 /** The sessions this window currently shows (last registration). */
 export function currentVisibleSessionIds(): readonly string[] {
   return shownSessionIds;
+}
+
+/** Whether a mounted surface currently owns the window's visible session registration. */
+export function hasVisibleSessionRegistration(): boolean {
+  return visibleRegistration.active();
+}
+
+/** Whether `sessionId` is in the window's current visible session registration. */
+export function isVisibleSession(sessionId: string): boolean {
+  return shownSessionSet.has(sessionId);
+}
+
+/** Hears every visible-session registration update with the newly active session set. */
+export function subscribeVisibleSessionIds(listener: (sessionIds: ReadonlySet<string>) => void): () => void {
+  visibleSessionListeners.add(listener);
+  return () => {
+    visibleSessionListeners.delete(listener);
+  };
 }
 
 interface RegistrationHolder {
@@ -37,6 +59,9 @@ function createSharedRegistration(apply: (ids: readonly string[]) => void) {
   // Mounted holders in registration order, the newest last.
   const holders: RegistrationHolder[] = [];
   return {
+    active(): boolean {
+      return holders.length > 0;
+    },
     hold(holder: RegistrationHolder, ids: readonly string[]): void {
       const index = holders.indexOf(holder);
       if (index >= 0) holders.splice(index, 1);

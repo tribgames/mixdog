@@ -93,7 +93,8 @@ export function reportPaneEntry(
   const panes = entries.get(sessionId);
   const entry = panes?.get(pane);
   if (!panes || !entry || entry.visit !== visit) {
-    if (stage === 'entry-waiting') reportTranscriptRead(sessionId, `entry-${visit}`, stage, details, emitReadDiagnostic);
+    if (stage === 'entry-waiting')
+      reportTranscriptRead(sessionId, `entry-${visit}`, stage, details, emitReadDiagnostic);
     return;
   }
   if (stage === 'entry-retry') {

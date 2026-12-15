@@ -13,7 +13,15 @@ export function useEntryOnScreen(): boolean {
 }
 
 // A new portal mounts its conversation only after attaching its host. Registration can publish synchronously before then.
-export function SessionEntryRegistration({ sessionId, pane, visit }: { sessionId: string; pane: string; visit: number }) {
+export function SessionEntryRegistration({
+  sessionId,
+  pane,
+  visit,
+}: {
+  sessionId: string;
+  pane: string;
+  visit: number;
+}) {
   useLayoutEffect(() => {
     if (window.mixdogDesktop?.rendererDiagnostic) return beginSessionEntry(sessionId, pane, visit);
   }, [sessionId, pane, visit]);

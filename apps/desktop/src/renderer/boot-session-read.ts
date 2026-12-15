@@ -10,11 +10,7 @@ import {
   type PaneNode,
 } from './pane-layout';
 import { safeLocalStorage } from './local-storage';
-import {
-  normalizePaneSideDocks,
-  PANE_SIDE_DOCK_KEY,
-  readStoredWidth,
-} from './pane-side-dock-model';
+import { normalizePaneSideDocks, PANE_SIDE_DOCK_KEY, readStoredWidth } from './pane-side-dock-model';
 import { paneLayoutFileStorage, readStoredPaneLayout } from './pane-workspace-storage';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { readRoutinesTilePreference, withRoutinesPanelDefault } from './routines-tile';
@@ -67,51 +63,47 @@ function readStoredSessionSurfaces(storage: Storage | null): Map<string, Session
 
 const DEFAULT_RIGHT_VIEW_GROUPS = normalizeWorkbenchSideViewLayout(null).right;
 
-function dockCoversLeafInStore(
-  storedDocks: Record<string, unknown>,
-  storedSurfaces: ReadonlyMap<string, SessionSideSurface>,
-  leafId: string,
-  sessionId: string,
-  bottom: boolean,
-  defaultDockOpen: boolean
-): boolean {
-  if (bottom) return false;
-  const entry = normalizePaneSideDocks(storedDocks, [leafId], DEFAULT_RIGHT_VIEW_GROUPS, defaultDockOpen)[leafId];
-  if (!entry) return defaultDockOpen;
-  const rememberedSurface = storedSurfaces.get(sessionId) ?? null;
-  const panel = withRoutinesPanelDefault(new Map(), readRoutinesTilePreference(), new Set()).get(sessionId);
-  return sessionSideDockEntryForSession(entry, sessionId, rememberedSurface, null, panel).open;
+function sessionViewport() {
+  const windowWidth = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 0;
+  const windowHeight = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) ? window.innerHeight : 0;
+  return { windowWidth, windowHeight, narrowShell: windowWidth > 0 && windowWidth <= NARROW_SHELL_MAX_WIDTH };
 }
 
 export type SessionDockOpen = (leafId: string, sessionId: string) => boolean;
 
+function restoredDockOpen(storage: Storage | null, defaultDockOpen: boolean): SessionDockOpen {
+  const docks = readStoredPaneDocks(storage);
+  const surfaces = readStoredSessionSurfaces(storage);
+  return (leafId, sessionId) => {
+    const entry = normalizePaneSideDocks(docks, [leafId], DEFAULT_RIGHT_VIEW_GROUPS, defaultDockOpen)[leafId];
+    if (!entry) return defaultDockOpen;
+    const panel = withRoutinesPanelDefault(new Map(), readRoutinesTilePreference(), new Set()).get(sessionId);
+    return sessionSideDockEntryForSession(entry, sessionId, surfaces.get(sessionId) ?? null, null, panel).open;
+  };
+}
+
 /** Whether opening `sessionId` inside `leafId` will restore an open right-side dock covering the session rail. */
 export function storedRightDockCoversSession(leafId: string, sessionId: string, dockOpen?: SessionDockOpen): boolean {
   if (!leafId || !sessionId) return false;
-  const windowWidth = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 0;
-  const windowHeight = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) ? window.innerHeight : 0;
+  const { windowWidth, windowHeight, narrowShell } = sessionViewport();
   const bottom =
     windowWidth > 0 && resolveSidePanelPlacement(getSidePanelPosition(), windowWidth, windowHeight) === 'bottom';
   if (bottom) return false;
   if (dockOpen) return dockOpen(leafId, sessionId);
-  const narrowShell = windowWidth > 0 && windowWidth <= NARROW_SHELL_MAX_WIDTH;
   const modeLayout = sidePanelLayout(narrowShell ? 'close-both' : getSidePanelMode());
-  const storage = safeLocalStorage();
-  return dockCoversLeafInStore(
-    readStoredPaneDocks(storage),
-    readStoredSessionSurfaces(storage),
-    leafId,
-    sessionId,
-    false,
-    modeLayout.dockOpen
-  );
+  const isOpen = restoredDockOpen(safeLocalStorage(), modeLayout.dockOpen);
+  return isOpen(leafId, sessionId);
+}
+
+function restoredPaneLayout(storage: Storage | null) {
+  return readStoredPaneLayout(storage) ?? readStoredPaneLayout(paneLayoutFileStorage());
 }
 
 /** The sessions the stored pane layout will paint (focused pane first), read
  *  exactly as `usePaneWorkspace` restores them. Whether they still exist is
  *  that hook's catalog authorization; here a stale id only fails its read. */
 export function restoredSessionIds(): string[] {
-  const stored = readStoredPaneLayout(safeLocalStorage()) ?? readStoredPaneLayout(paneLayoutFileStorage());
+  const stored = restoredPaneLayout(safeLocalStorage());
   return stored ? paneActiveSessionIds(paneLeaves(stored.layout), stored.focusedLeafId) : [];
 }
 
@@ -120,16 +112,13 @@ export function restoredSessionIds(): string[] {
  *  and no right-side dock covers it). */
 export function restoredUncoveredRailSessionIds(): string[] {
   if (!getSessionPanelShown() || isMobileDeviceSurface() || isMobileRemoteSurface()) return [];
-  const windowWidth = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 0;
-  const windowHeight = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) ? window.innerHeight : 0;
+  const { windowWidth, windowHeight, narrowShell } = sessionViewport();
   if (windowWidth <= 0) return [];
   const storage = safeLocalStorage();
-  const stored = readStoredPaneLayout(storage) ?? readStoredPaneLayout(paneLayoutFileStorage());
+  const stored = restoredPaneLayout(storage);
   if (!stored) return [];
 
-  const narrowShell = windowWidth <= NARROW_SHELL_MAX_WIDTH;
-  const mode = narrowShell ? 'close-both' : getSidePanelMode();
-  const modeLayout = sidePanelLayout(mode);
+  const modeLayout = sidePanelLayout(narrowShell ? 'close-both' : getSidePanelMode());
   const sidebarOpen = !narrowShell && (modeLayout.sidebarLockedOpen || readSidebarOpen());
   const sidebarWidth = sidebarOpen
     ? readStoredWidth(SIDEBAR_WIDTH_KEY, DESKTOP_SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH, DESKTOP_SIDEBAR_DEFAULT_WIDTH)
@@ -142,8 +131,7 @@ export function restoredUncoveredRailSessionIds(): string[] {
   const treeMin = stored.layout.type === 'split' ? paneNodeMinimumSize(stored.layout) : null;
   const singlePane =
     narrowShell ||
-    (treeMin !== null &&
-      (workspaceWidth < treeMin.width || (windowHeight > 0 && windowHeight < treeMin.height)));
+    (treeMin !== null && (workspaceWidth < treeMin.width || (windowHeight > 0 && windowHeight < treeMin.height)));
   if (singlePane) {
     const focused = leaves.find((leaf) => leaf.id === stored.focusedLeafId) ?? leaves[0];
     if (focused) leafWidths.set(focused.id, workspaceWidth);
@@ -169,25 +157,24 @@ export function restoredUncoveredRailSessionIds(): string[] {
     measure(stored.layout, workspaceWidth);
   }
 
-  const storedDocks = readStoredPaneDocks(storage);
-  const storedSurfaces = readStoredSessionSurfaces(storage);
-
+  const isOpen = restoredDockOpen(storage, modeLayout.dockOpen);
   const orderedLeaves = stored.focusedLeafId
-    ? [...leaves.filter((leaf) => leaf.id === stored.focusedLeafId), ...leaves.filter((leaf) => leaf.id !== stored.focusedLeafId)]
+    ? [
+        ...leaves.filter((leaf) => leaf.id === stored.focusedLeafId),
+        ...leaves.filter((leaf) => leaf.id !== stored.focusedLeafId),
+      ]
     : leaves;
-  const ids: string[] = [];
-  const seen = new Set<string>();
+  const ids = new Set<string>();
   for (const leaf of orderedLeaves) {
     const cellWidth = leafWidths.get(leaf.id);
     if (cellWidth === undefined) continue;
     const selection = paneActiveSelection(leaf);
-    if (selection?.kind !== 'session' || seen.has(selection.id)) continue;
+    if (selection?.kind !== 'session' || ids.has(selection.id)) continue;
     if (sessionRailFit({ cellWidth, railPref: SESSION_RAIL_MIN_WIDTH }).width === 0) continue;
-    if (dockCoversLeafInStore(storedDocks, storedSurfaces, leaf.id, selection.id, bottom, modeLayout.dockOpen)) continue;
-    seen.add(selection.id);
-    ids.push(selection.id);
+    if (!bottom && isOpen(leaf.id, selection.id)) continue;
+    ids.add(selection.id);
   }
-  return ids;
+  return [...ids];
 }
 
 /** Starts the transcript read of every restored session before React mounts. The reads are

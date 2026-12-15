@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import React, { act } from 'react';
 import {
   restoredUncoveredRailSessionIds,
   startRestoredSessionReads,
@@ -16,6 +17,8 @@ import {
   PANE_SIDE_DOCK_KEY,
 } from './pane-side-dock-model.ts';
 import { SESSION_DOCK_SURFACES_KEY } from './session-side-surface-policy.ts';
+import { installTestDom } from './test-support/test-dom.mjs';
+import { useVisibleSessions } from './use-visible-sessions.ts';
 
 const PANE_LAYOUT_KEY = 'mixdog.desktop.pane-layout.v1';
 
@@ -231,6 +234,88 @@ test('an in-flight preview returns false and does not recreate a lane deleted an
   resolvePreview({ sessionId: 'gone-preview', items: [{ id: 'u1', kind: 'user', text: 'late' }] });
   assert.equal(await pending, false, 'rejected preview reports false');
   assert.equal(defaultSessionLaneStore.get('gone-preview'), null, 'deleted lane stays absent');
+});
+
+test('a delayed restored preview after shown then closed is discarded and leaves no pinned seed', async (t) => {
+  const { window: win, root } = installTestDom(t, { rootId: 'root' });
+  defaultSessionLaneStore.clear();
+  t.after(() => defaultSessionLaneStore.clear());
+  const pending = Promise.withResolvers();
+  let calls = 0;
+  win.mixdogDesktop = {
+    previewSession: () => {
+      calls += 1;
+      return pending.promise;
+    },
+    setVisibleSessions: async () => true,
+  };
+  function Visible({ ids }) {
+    useVisibleSessions(ids);
+    return null;
+  }
+
+  const restoring = previewSessionTranscript('restored-closed');
+  const joined = previewSessionTranscript('restored-closed');
+  assert.equal(joined, restoring, 'joined preview shares one in-flight request');
+  await Promise.resolve();
+  assert.equal(calls, 1, 'joined preview shares one IPC read');
+  await act(async () => root.render(React.createElement(Visible, { ids: ['restored-closed'] })));
+  await act(async () => root.render(React.createElement(Visible, { ids: [] })));
+
+  pending.resolve({
+    sessionId: 'restored-closed',
+    items: [{ id: 'stale', kind: 'user', text: 'x'.repeat(20_000) }],
+  });
+  assert.equal(await restoring, false, 'late preview after close resolves false');
+  assert.equal(await joined, false, 'joined preview after close resolves false');
+  assert.equal(defaultSessionLaneStore.get('restored-closed'), null, 'closed session is not seeded late');
+  defaultSessionLaneStore.sweepHidden();
+  enforceRendererCacheBudget(1_000);
+  assert.equal(defaultSessionLaneStore.get('restored-closed'), null, 'no stale seed survives sweep or budget');
+});
+
+test('a boot preview that resolves after registration while still shown seeds normally and releases on close', async (t) => {
+  const { window: win, root } = installTestDom(t, { rootId: 'root' });
+  defaultSessionLaneStore.clear();
+  t.after(() => defaultSessionLaneStore.clear());
+  const pending = Promise.withResolvers();
+  let calls = 0;
+  win.mixdogDesktop = {
+    previewSession: () => {
+      calls += 1;
+      return pending.promise;
+    },
+    setVisibleSessions: async () => true,
+  };
+  function Visible({ ids }) {
+    useVisibleSessions(ids);
+    return null;
+  }
+
+  const restoring = previewSessionTranscript('restored-shown');
+  const joined = previewSessionTranscript('restored-shown');
+  assert.equal(joined, restoring);
+  await Promise.resolve();
+  assert.equal(calls, 1);
+  await act(async () => root.render(React.createElement(Visible, { ids: ['restored-shown'] })));
+  pending.resolve({
+    sessionId: 'restored-shown',
+    items: [{ id: 'late-valid', kind: 'user', text: 'x'.repeat(20_000) }],
+  });
+  assert.equal(await restoring, true, 'late valid preview still seeds a shown session');
+  assert.equal(await joined, true, 'joined caller shares the valid preview result');
+  assert.equal(defaultSessionLaneStore.get('restored-shown')?.items?.[0]?.id, 'late-valid');
+  assert.equal(
+    await previewSessionTranscript('unshown-session'),
+    false,
+    'unshown session does not preview while visibility is registered'
+  );
+  assert.equal(calls, 1, 'unshown session issues no preview IPC');
+
+  await act(async () => root.render(React.createElement(Visible, { ids: [] })));
+  defaultSessionLaneStore.sweepHidden();
+  enforceRendererCacheBudget(1_000);
+  assert.equal(defaultSessionLaneStore.get('restored-shown'), null, 'closing releases the seed to sweep and budget');
 });
 
 test('restoredUncoveredRailSessionIds skips narrow panes and panes covered by an open right-side dock', (t) => {

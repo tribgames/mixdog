@@ -7,6 +7,7 @@ import { projectSettledTranscriptRows, type TranscriptRowModel } from './transcr
 import { readTranscriptVirtualSnapshot, TRANSCRIPT_VIRTUAL_OVERSCAN } from './transcript-virtual-cache';
 import { prefetchTurnChanges } from './turn-changes-model';
 import { prefetchTurnReview } from './turn-review-prefetch';
+import { subscribeVisibleSessionIds } from './use-visible-sessions';
 
 /** The rows a session's first paint mounts when it follows its end: from the
  *  last row back until the viewport is covered, plus the list's overscan.
@@ -56,6 +57,7 @@ interface OpenIntent {
   confirmed: boolean;
   stopWaiting: (() => void) | null;
   attachWait: (() => void) | null;
+  stopWatchingVisibility: (() => void) | null;
 }
 let intent: OpenIntent | null = null;
 let lastToken = 0;
@@ -65,6 +67,8 @@ function endIntent(ended: OpenIntent): void {
   ended.attachWait = null;
   ended.stopWaiting?.();
   ended.stopWaiting = null;
+  ended.stopWatchingVisibility?.();
+  ended.stopWatchingVisibility = null;
   if (intent === ended) intent = null;
 }
 
@@ -96,9 +100,14 @@ export function prepareSessionOpen(sessionId: string): Promise<boolean> {
     confirmed: false,
     stopWaiting: null,
     attachWait: null,
+    stopWatchingVisibility: null,
   };
   intent = current;
   const deliver = () => {
+    if (defaultSessionLaneStore.sessionEnded(sessionId)) {
+      endIntent(current);
+      return true;
+    }
     if (!defaultSessionLaneStore.get(sessionId)) return false;
     endIntent(current);
     prepareSessionRows(sessionId);
@@ -129,11 +138,17 @@ export function currentOpenToken(sessionId: string): number {
 }
 
 /** The navigation to a session went ahead, synchronously in its handler: the
- *  intent that led to it keeps its wait until the lane is delivered. */
+ *  intent that led to it keeps its wait until the lane is delivered or the
+ *  session leaves the visible set. */
 export function confirmSessionOpen(sessionId: string): void {
-  if (intent?.sessionId === sessionId && !intent.ended) {
-    intent.confirmed = true;
-    intent.attachWait?.();
+  const active = intent;
+  if (!active || active.sessionId !== sessionId || active.ended) return;
+  active.confirmed = true;
+  active.attachWait?.();
+  if (!active.ended && !active.stopWatchingVisibility) {
+    active.stopWatchingVisibility = subscribeVisibleSessionIds((visible) => {
+      if (!visible.has(sessionId)) endIntent(active);
+    });
   }
 }
 
