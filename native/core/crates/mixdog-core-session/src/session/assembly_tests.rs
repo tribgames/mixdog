@@ -137,5 +137,50 @@ async fn a_closing_session_is_ingested_by_the_memory_module() {
     ingest.ingest(&ThreadId::from("sess_2"), "/ws", Vec::new()).await;
     ingest.ingest(&ThreadId::from("sess_4"), "/ws", messages.clone()).await;
     super::MemoryCloseIngest::new(None, sensitive).ingest(&ThreadId::from("sess_3"), "/ws", messages.clone()).await;
-    assert_eq!(*lock(&memory.0), [json!({ "action": "ingest_session", "sessionId": "sess_1", "cwd": "/ws", "messages": messages })]);
+    if std::env::var("MIXDOG_DISABLE_MEMORY_INGEST").as_deref() == Ok("1") {
+        assert!(lock(&memory.0).is_empty());
+    } else {
+        assert_eq!(*lock(&memory.0), [json!({ "action": "ingest_session", "sessionId": "sess_1", "cwd": "/ws", "messages": messages })]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn discarded_close_ingest_skips_model_context_reads() {
+    use mixdog_core_api::ThreadHandle;
+    use mixdog_core_api::call::{CallContext, CoreRequest};
+    use mixdog_core_api::ids::Method;
+
+    for (enabled, used) in [(false, false), (true, false), (true, true)] {
+        let rig = Rig::new();
+        let memory = Arc::new(Memory::default());
+        let store = super::testing::CallCounted::new(rig.store.clone());
+        let mut deps = rig.deps_parts(store.clone());
+        let module = enabled.then(|| memory.clone() as Arc<dyn MemoryModule>);
+        deps.memory = Arc::new(super::MemoryCloseIngest::new(module, rig.sensitive.clone()));
+        let directory = super::SessionDirectory::new(Arc::new(deps));
+        let handle = start_thread(&directory).await;
+        let id = handle.id.clone();
+        handle
+            .request(CoreRequest {
+                method: Method("thread/inheritedRows/append"),
+                params: json!({ "messages": [{ "role": "user", "content": "hi" }] }),
+                op: None,
+                ctx: CallContext::internal("test"),
+            })
+            .await
+            .expect("append");
+        if used {
+            memory.note_session_use(id.as_str());
+        }
+        let before = store.calls().len();
+        directory.release(&id).await;
+        directory.unload_settled(&id).await;
+        assert!(directory.handle(&id).is_none());
+        let calls = store.calls();
+        let read = calls[before..].iter().any(|call| matches!(*call, "context_io" | "context_from_io" | "context_cpu"));
+        let expected = used && std::env::var("MIXDOG_DISABLE_MEMORY_INGEST").as_deref() != Ok("1");
+        assert_eq!(read, expected, "enabled={enabled}, used={used}: {:?}", &calls[before..]);
+        assert_eq!(lock(&memory.0).len(), usize::from(expected));
+        assert!(!memory.take_session_use(id.as_str()));
+    }
 }

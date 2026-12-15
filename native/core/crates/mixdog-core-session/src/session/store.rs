@@ -4832,26 +4832,35 @@ impl MemoryCloseIngest {
     }
 }
 impl super::seams::CloseIngest for MemoryCloseIngest {
-    fn ingest(&self, id: &ThreadId, cwd: &str, messages: Vec<Value>) -> futures::future::BoxFuture<'static, ()> {
-        let Some(memory) = self.memory.clone() else {
-            return Box::pin(async {});
-        };
+    fn prepare<'a>(&'a self, id: &'a ThreadId, cwd: &'a str) -> Option<Box<super::seams::CloseSubmit<'a>>> {
+        let memory = self.memory.as_ref()?;
         // Taken at every close, as the runtime that held the module ends with it.
-        let loaded = memory.take_session_use(id.as_str());
-        if !loaded || std::env::var("MIXDOG_DISABLE_MEMORY_INGEST").as_deref() == Ok("1") || messages.is_empty() {
-            return Box::pin(async {});
+        if !memory.take_session_use(id.as_str()) || std::env::var("MIXDOG_DISABLE_MEMORY_INGEST").as_deref() == Ok("1") {
+            return None;
         }
-        // `session.cwd || getCurrentCwd()`.
-        let cwd = if cwd.is_empty() { std::env::current_dir().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default() } else { cwd.to_owned() };
-        let args = serde_json::json!({
-            "action": "ingest_session",
-            "sessionId": id.as_str(),
-            "cwd": cwd,
-            "messages": self.sensitive.redact_messages(id.as_str(), &messages),
-        });
-        Box::pin(async move {
-            memory.memory(args).await;
-        })
+        Some(Box::new(move |messages| {
+            if messages.is_empty() {
+                return Box::pin(async {});
+            }
+            let cwd = if cwd.is_empty() { std::env::current_dir().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default() } else { cwd.to_owned() };
+            let args = serde_json::json!({
+                "action": "ingest_session",
+                "sessionId": id.as_str(),
+                "cwd": cwd,
+                "messages": self.sensitive.redact_messages(id.as_str(), &messages),
+            });
+            let memory = memory.clone();
+            Box::pin(async move {
+                memory.memory(args).await;
+            })
+        }))
+    }
+
+    fn ingest(&self, id: &ThreadId, cwd: &str, messages: Vec<Value>) -> futures::future::BoxFuture<'static, ()> {
+        match self.prepare(id, cwd) {
+            Some(submit) => submit(messages),
+            None => Box::pin(async {}),
+        }
     }
 }
 

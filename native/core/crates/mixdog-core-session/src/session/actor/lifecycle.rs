@@ -607,12 +607,15 @@ impl SessionActor {
             return Box::pin(async {});
         }
         Box::pin(async move {
+            let Some(submit) = memory.prepare(&context.thread, &cwd) else {
+                return;
+            };
             let Ok(rows) = context.read().await else {
                 return;
             };
             let messages: Vec<Value> = rows.into_iter().map(|(_, body)| body).collect();
             let messages = context.sensitive.redacted(&context.thread, &messages);
-            memory.ingest(&context.thread, &cwd, messages).await;
+            submit(messages).await;
         })
     }
 }

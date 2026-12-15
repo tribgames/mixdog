@@ -255,8 +255,15 @@ pub trait SensitiveMarks: Send + Sync + 'static {
     }
 }
 
+pub type CloseSubmit<'a> = dyn FnOnce(Vec<Value>) -> futures::future::BoxFuture<'static, ()> + Send + 'a;
+
 /// Today's `ingestSessionIntoMemory` (`memory-ingest.mjs:15`) when a session closes.
 pub trait CloseIngest: Send + Sync + 'static {
+    /// Called only after a close is accepted. `None` avoids reading the model context.
+    fn prepare<'a>(&'a self, id: &'a ThreadId, cwd: &'a str) -> Option<Box<CloseSubmit<'a>>> {
+        Some(Box::new(move |messages| self.ingest(id, cwd, messages)))
+    }
+
     /// Best effort: never fails. `cwd` is the session's; `messages` its model context.
     fn ingest(&self, id: &ThreadId, cwd: &str, messages: Vec<Value>) -> futures::future::BoxFuture<'static, ()>;
 }
