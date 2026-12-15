@@ -2948,6 +2948,125 @@
     {
       "id": [
         "node",
+        "apps/desktop/scripts/dev-isolated-lifecycle.slow.test.mjs",
+        "createProcessGroup terminates child and grandchild together, supports release(pid), and watchProcessExit fires on exit"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "Windows Job Objects and process handle waits",
+      "owner": "release-engineering",
+      "reason": "Process containment requires Windows Job Objects",
+      "replacement": {
+        "kind": "runs",
+        "in": ["windows/desktop-computer/1of1#windows-only-slow"]
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/scripts/dev-isolated-lifecycle.slow.test.mjs",
+        "real supervisor proxies CDP, pauses idle while any CDP client is attached, and starts idle on disconnect"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "Windows Job Objects and process handle waits",
+      "owner": "release-engineering",
+      "reason": "The isolated supervisor requires Windows Job Objects",
+      "replacement": {
+        "kind": "runs",
+        "in": ["windows/desktop-computer/1of1#windows-only-slow"]
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/scripts/dev-isolated-lifecycle.slow.test.mjs",
+        "real supervisor persists lastUsedAt on /touch and shuts down cleanly on /stop"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "Windows Job Objects and process handle waits",
+      "owner": "release-engineering",
+      "reason": "The isolated supervisor requires Windows Job Objects",
+      "replacement": {
+        "kind": "runs",
+        "in": ["windows/desktop-computer/1of1#windows-only-slow"]
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/scripts/dev-isolated-lifecycle.slow.test.mjs",
+        "real supervisor shuts down unit and cleans files on idle timeout"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "Windows Job Objects and process handle waits",
+      "owner": "release-engineering",
+      "reason": "The isolated supervisor requires Windows Job Objects",
+      "replacement": {
+        "kind": "runs",
+        "in": ["windows/desktop-computer/1of1#windows-only-slow"]
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/scripts/dev-isolated-lifecycle.slow.test.mjs",
+        "real supervisor shuts down unit and cleans files when owner process exits"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "Windows Job Objects and process handle waits",
+      "owner": "release-engineering",
+      "reason": "Owner exit uses a Win32 process handle wait",
+      "replacement": {
+        "kind": "runs",
+        "in": ["windows/desktop-computer/1of1#windows-only-slow"]
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/scripts/dev-isolated-lifecycle.slow.test.mjs",
+        "real supervisor shuts down unit and cleans files when session scratch dir is removed"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "Windows Job Objects and process handle waits",
+      "owner": "release-engineering",
+      "reason": "The isolated supervisor requires Windows Job Objects",
+      "replacement": {
+        "kind": "runs",
+        "in": ["windows/desktop-computer/1of1#windows-only-slow"]
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/scripts/dev-isolated-lifecycle.slow.test.mjs",
+        "real supervisor starts the phone browser once, keeps it for later probes without holding off idle, and ends it with the instance"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "Windows Job Objects and process handle waits",
+      "owner": "release-engineering",
+      "reason": "The isolated supervisor requires Windows Job Objects",
+      "replacement": {
+        "kind": "runs",
+        "in": ["windows/desktop-computer/1of1#windows-only-slow"]
+      }
+    },
+    {
+      "id": [
+        "node",
         "apps/desktop/scripts/dev-fast-snapshot.slow.test.mjs",
         "powershell.exe: the cleanup sweeps snapshots outside this TEMP, unlinking live and dangling junctions first"
       ],

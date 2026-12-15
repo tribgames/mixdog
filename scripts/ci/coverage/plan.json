@@ -1138,7 +1138,8 @@
       "include": [
         "apps/desktop/src/main/crash-handler-watch.slow.test.mjs",
         "apps/desktop/src/main/browser/profile-import-saved-key.slow.test.mjs",
-        "apps/desktop/scripts/dev-fast-snapshot.slow.test.mjs"
+        "apps/desktop/scripts/dev-fast-snapshot.slow.test.mjs",
+        "apps/desktop/scripts/dev-isolated-lifecycle.slow.test.mjs"
       ],
       "requires": [
         {
