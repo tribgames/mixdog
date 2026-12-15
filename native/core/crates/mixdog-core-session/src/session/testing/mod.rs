@@ -3253,11 +3253,17 @@ pub async fn eventually_on_until_awaiting<T, E: std::fmt::Debug>(
     }
 }
 
+// Compile the wait loop and its deadline once per result type, not once per probe.
+#[doc(hidden)]
+pub async fn eventually_on_named<T>(what: &'static str, wakes: &[&tokio::sync::Notify], probe: Box<dyn FnMut() -> Option<T> + Send + '_>) -> T {
+    eventually_on_awaiting(|| what.to_owned(), wakes, probe).await
+}
+
 /// Waits until `probe` holds (see `eventually_on_awaiting`); the failure names the probe's own text.
 #[macro_export]
 macro_rules! eventually_on {
     ($wakes:expr, $probe:expr $(,)?) => {
-        $crate::session::testing::eventually_on_awaiting(|| ::std::format!("until {}", ::core::stringify!($probe)), $wakes, $probe)
+        $crate::session::testing::eventually_on_named(::core::concat!("until ", ::core::stringify!($probe)), $wakes, ::std::boxed::Box::new($probe))
     };
 }
 

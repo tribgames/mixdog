@@ -3968,7 +3968,7 @@ struct StageTurn {
     turn_id: TurnId,
 }
 
-async fn spinner_where(rig: &Rig, run: &StageTurn, _what: &str, ok: impl Fn(&Value) -> bool) -> Value {
+async fn spinner_where(rig: &Rig, run: &StageTurn, _what: &str, ok: impl Fn(&Value) -> bool + Sync) -> Value {
     eventually_on!(&[&rig.feeds.published, &run.handle.cell.stepped], || spinner_of(&run.handle).filter(|spinner| ok(spinner))).await
 }
 
