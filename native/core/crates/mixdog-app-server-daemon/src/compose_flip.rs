@@ -1869,10 +1869,7 @@ async fn start_acp_agents(b: &Built, config: &Config) -> Arc<mixdog_acp::agents:
 
 /// The one catalog index (`<data>/index/store.sqlite`), which `StoreThreads` and `DirectoryImportSessions` hold, and the session archive
 /// authority bound to it. The index's open (a boot purge, a rebuild from the logs when needed) blocks, so it is a maintenance lane job.
-async fn open_catalog_index(
-    b: &Built,
-    state: &StateRuntime,
-) -> Result<(mixdog_store::sqlite::SqliteStore, Arc<mixdog_store::archive_state::ArchiveStates>), ComposeError> {
+async fn open_catalog_index(b: &Built) -> Result<(mixdog_store::sqlite::SqliteStore, Arc<mixdog_store::archive_state::ArchiveStates>), ComposeError> {
     b.log.boot_mark("before-catalog-index-open");
     let index_job_began = Arc::new(std::sync::OnceLock::new());
     let open_index = async {
@@ -1899,7 +1896,6 @@ async fn open_catalog_index(
     for (step, ended) in catalog_index.boot_steps() {
         b.log.boot_mark_at(&format!("catalog-index-{step}"), ended);
     }
-    crate::catalog_index_section::spawn(catalog_index.clone(), state.publisher.clone(), b.cancel.child_token());
     let archive_states = archive_states.map_err(|e| ComposeError::CatalogIndex(format!("the session archive authority: {e}")))?;
     b.log.boot_mark("before-archive-states-bind");
     // The projection waits behind the catalog writer (seconds at start) and the first screen reads archive state through the bound
@@ -3342,12 +3338,15 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // The agent job board: finished jobs are delivered through the (late-bound) session directory. FINDING: `on_change(owner)` is Node's session
     // activity signal and no Rust consumer of it exists yet (SessionDirectory has no activity-touch API), so it stays `None` until wp-session adds one.
     // The one agent-status listener over the late directory (flip-ce-6): the job board, `StoreWorkers` and `SessionDeps.agent_signals` (flip-ce-10) share it.
-    let work_provenance = mixdog_store::work_provenance::WorkProvenanceStore::open(b.data_dir.join("work-provenance.json"), b.tokens.durability_io)
-        .await
-        .unwrap_or_else(|error| {
-            b.log.log(&format!("work provenance open failed, using in-memory store: {error}"));
-            mixdog_store::work_provenance::WorkProvenanceStore::in_memory()
-        });
+    // Provenance recovery uses its own file and durability lane; the index still withholds repairs until sensitive marks settle.
+    let (work_provenance, opened_catalog) = tokio::join!(
+        mixdog_store::work_provenance::WorkProvenanceStore::open(b.data_dir.join("work-provenance.json"), b.tokens.durability_io),
+        open_catalog_index(&b),
+    );
+    let work_provenance = work_provenance.unwrap_or_else(|error| {
+        b.log.log(&format!("work provenance open failed, using in-memory store: {error}"));
+        mixdog_store::work_provenance::WorkProvenanceStore::in_memory()
+    });
     b.exec.set_provenance(work_provenance.clone());
     let activity = mixdog_core::run_host::agent_activity::AgentActivity::new(late.clone());
     let job_board = mixdog_agent::agent_tool::board::JobBoard::new(
@@ -3795,7 +3794,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // The built-in file, process, git and web tools, the explorer's bind and the ready rows follow the worktrees (below): the `git` tool needs them, and the ready rows and the explorer keep a snapshot of the finished pool.
 
     // ---- 9. the catalog index, memory, the thread store and worktrees, the built-in tools -------
-    let (catalog_index, archive_states) = open_catalog_index(&b, &state).await?;
+    let (catalog_index, archive_states) = opened_catalog?;
+    crate::catalog_index_section::spawn(catalog_index.clone(), state.publisher.clone(), b.cancel.child_token());
     let _ = engine_catalog.set(Arc::new(catalog_index.clone())); // the browser card's requester reads the asking session's listed row
     // A 1.4.5 desktop run on this data afterwards reads the archive state from its profile's `desktop-session-metadata.json`: every
     // commit is mirrored there by the mirror's own task, after the commit answered. A failed write is owed and carried by the next
