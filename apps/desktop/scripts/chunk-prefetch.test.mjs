@@ -42,8 +42,15 @@ test('a lazy module lists its chunk, its static imports and their stylesheets', 
   assert.deepEqual(chunkFilesFor(bundle(), resolve('/app/src/renderer/Missing.tsx')), []);
 });
 
-test('the build writes the lists into the module the renderer reads them from', () => {
+test('the built prefetch module lists only files its own imports have not already loaded', () => {
   const output = bundle();
+  output['assets/react.js'].imports = ['assets/shared.js'];
+  output['assets/shared.js'] = {
+    type: 'chunk',
+    fileName: 'assets/shared.js',
+    viteMetadata: { importedCss: new Set(['assets/shared.css']) },
+  };
+  output['assets/monaco.js'].imports.push('assets/shared.js');
   const plugin = chunkPrefetchPlugin({ editor });
   // It lists files only after Vite pruned the JS of CSS-only chunks (their
   // 404 made the phone reload itself mid-session).
@@ -63,5 +70,10 @@ test('the build writes the lists into the module the renderer reads them from', 
   const chunkFiles = new Function(
     `${code.replace('import"./react.js";', '').replace('export const', 'const')}; return chunkFiles;`
   )();
-  assert.deepEqual(chunkFiles.editor, chunkFilesFor(bundle(), editor));
+  assert.deepEqual(chunkFiles.editor, [
+    'assets/EditorPane.js',
+    'assets/monaco.js',
+    'assets/EditorPane.css',
+    'assets/monaco.css',
+  ]);
 });

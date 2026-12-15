@@ -1,11 +1,11 @@
 // electron-vite configuration for the desktop app.
 // Third-party derivation notices: NOTICE.md at the repository root.
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 
 import react from '@vitejs/plugin-react-swc';
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite';
-import type { OutputChunk } from 'rollup';
+import type { OutputAsset, OutputChunk } from 'rollup';
 import { isFileLoadingAllowed, type Plugin, searchForWorkspaceRoot } from 'vite';
 import { stampRendererShell } from './scripts/renderer-shell';
 import { chunkPrefetchPlugin } from './scripts/chunk-prefetch';
@@ -228,6 +228,233 @@ const FIRST_SCREEN_LOCALE_CHUNKS = {
   'zh-CN': 'zh-CN',
   'zh-TW': 'zh-TW',
 } as const;
+const DESKTOP_FIRST_SCREEN_ROOTS = [
+  { name: 'i18n', file: 'src/renderer/i18n.ts' },
+  { name: 'install', file: 'src/renderer/core-direct/install.ts' },
+  { name: 'boot-session-read', file: 'src/renderer/boot-session-read.ts' },
+  { name: 'bootstrap', file: 'src/renderer/bootstrap.tsx' },
+] as const;
+const DESKTOP_FIRST_SCREEN_HIGH_PRIORITY_CHUNKS = new Set([
+  'i18n',
+  'install',
+  'boot-session-read',
+  'bootstrap',
+  'react-vendor',
+  'ui-vendor',
+]);
+// Launch faces always consumed on the packaged desktop first frame:
+// Pretendard 89/90 ('글'/'한') + JetBrains Mono Latin (bootstrap.tsx),
+// Pretendard 91 (Latin + top Hangul when using the built-in UI stack),
+// and codicon (always-visible chrome icons, font-display: block).
+const DESKTOP_CRITICAL_FONT_SPECS = [
+  { pattern: /(?:^|\/)jetbrains-mono-latin-wght-normal(?:-[^/?#]+)?\.woff2$/i, type: 'font/woff2' },
+  { pattern: /(?:^|\/)PretendardVariable\.subset\.89(?:-[^/?#]+)?\.woff2$/i, type: 'font/woff2' },
+  { pattern: /(?:^|\/)PretendardVariable\.subset\.90(?:-[^/?#]+)?\.woff2$/i, type: 'font/woff2' },
+  { pattern: /(?:^|\/)PretendardVariable\.subset\.91(?:-[^/?#]+)?\.woff2$/i, type: 'font/woff2', role: 'ui' },
+  { pattern: /(?:^|\/)codicon(?:-[^/?#]+)?\.ttf$/i, type: 'font/ttf' },
+] as const;
+
+type FirstScreenBundle = Record<string, OutputChunk | OutputAsset>;
+
+function normalizeModulePath(value: string): string {
+  return resolve(value).replace(/\\/g, '/').toLowerCase();
+}
+
+export function injectFirstScreenHints(
+  rawHtml: string,
+  bundle: FirstScreenBundle | undefined,
+  options: { desktopDir?: string; publicDir?: string; warn?: (message: string) => void } = {},
+): string {
+  const placeholder = '<!--mixdog-first-screen-->';
+  if (!rawHtml.includes(placeholder)) return rawHtml;
+  // The dev server has no bundle: the entry is served unhashed and the
+  // hints would name files that do not exist yet.
+  if (!bundle) return rawHtml.replace(placeholder, '');
+  const desktopDir = options.desktopDir ?? __dirname;
+  const warn = options.warn ?? ((message: string) => console.warn(message));
+  const desktopHints: string[] = [];
+  const html = rawHtml.replace(/[ \t]*<link\b[^>]*\bdata-mixdog-surface="desktop"[^>]*>\r?\n?/g, (tag) => {
+    desktopHints.push(tag.trim().replace(/\s*\/>$/, '>'));
+    return '';
+  });
+  const chunks = Object.values(bundle).filter((output): output is OutputChunk => output.type === 'chunk');
+  const chunkByName = new Map(chunks.map((chunk) => [chunk.name, chunk]));
+  // The app's entry, not the desktop pet window's (desktop-pet.html), the
+  // live-view sender's (remote-webrtc-sender.html) or the direct-transport
+  // peer host's (remote-transport-peer.html).
+  const entry =
+    chunks.find((chunk) => chunk.isEntry && /[\\/]index\.html$/i.test(chunk.facadeModuleId ?? ''))
+    ?? chunks.find(
+      (chunk) =>
+        chunk.isEntry
+        && !/desktop-pet|remote-webrtc-sender|remote-transport-peer/.test(chunk.facadeModuleId ?? ''),
+    );
+  const roots = FIRST_SCREEN_ROOT_CHUNKS.flatMap((name) => chunkByName.get(name) ?? []);
+  // Pre-order walk of the static graph: each chunk precedes its imports,
+  // and every chunk carries the stylesheets Vite would otherwise attach
+  // only when its dynamic import runs.
+  const modules: OutputChunk[] = [];
+  const styles = new Set<string>();
+  const visit = (chunk: OutputChunk): void => {
+    if (modules.includes(chunk)) return;
+    modules.push(chunk);
+    chunk.viteMetadata?.importedCss.forEach((fileName) => styles.add(fileName));
+    for (const fileName of chunk.imports) {
+      const imported = bundle[fileName];
+      if (imported?.type === 'chunk') visit(imported);
+    }
+  };
+  if (entry) visit(entry);
+  const entryStaticChunks = new Set(modules);
+  const transport = chunkByName.get(FIRST_SCREEN_TRANSPORT_CHUNK);
+  if (transport) visit(transport);
+  // Everything walked so far is what must evaluate before the socket opens.
+  const transportPath = new Set(modules);
+  roots.forEach(visit);
+  const styleHints = [...styles].map(
+    (fileName) => `<link rel="stylesheet" fetchpriority="high" href="./${fileName}">`,
+  );
+  const moduleHints = modules.map(
+    (chunk) => `<link rel="modulepreload" crossorigin`
+      + `${FIRST_SCREEN_HIGH_PRIORITY_CHUNKS.has(chunk.name) || transportPath.has(chunk)
+        ? ' fetchpriority="high"'
+        : ''}`
+      + ` href="./${chunk.fileName}">`,
+  );
+  const localeChunkFor = (name: string): OutputChunk | undefined =>
+    chunks.find((chunk) => chunk.name === name
+      && /[\\/]src[\\/]renderer[\\/]locales[\\/][^\\/]+\.json$/.test(chunk.facadeModuleId ?? ''));
+  const localeHints = Object.entries(FIRST_SCREEN_LOCALE_CHUNKS).flatMap(([language, name]) => {
+    const fileName = localeChunkFor(name)?.fileName;
+    return fileName
+      ? [`<link rel="modulepreload" crossorigin data-mixdog-locale="${language}"`
+        + ` href="./${fileName}">`]
+      : [];
+  });
+
+  // Desktop-only preloads overlap required Electron bootstrap chunks, chosen
+  // locale, stylesheets (preloaded as style so Vite keeps exact cascade order
+  // and load awaiting) and critical launch fonts without touching phones.
+  const desktopRootFor = (root: (typeof DESKTOP_FIRST_SCREEN_ROOTS)[number]): OutputChunk | undefined => {
+    const target = normalizeModulePath(resolve(desktopDir, root.file));
+    return (
+      chunks.find((chunk) => chunk.facadeModuleId && normalizeModulePath(chunk.facadeModuleId) === target)
+      ?? chunks.find((chunk) => chunk.moduleIds?.some((id) => normalizeModulePath(id) === target))
+      ?? chunkByName.get(root.name)
+    );
+  };
+  const desktopRoots = DESKTOP_FIRST_SCREEN_ROOTS.flatMap((root) => desktopRootFor(root) ?? []);
+  const desktopModules: OutputChunk[] = [];
+  const desktopSeen = new Set<OutputChunk>();
+  const desktopStyles = new Set<string>();
+  const visitDesktop = (chunk: OutputChunk): void => {
+    if (desktopSeen.has(chunk)) return;
+    desktopSeen.add(chunk);
+    // Vite already emits <script type="module"> and <link rel="modulepreload">
+    // for the entry and its static imports right after boot.js.
+    if (!entryStaticChunks.has(chunk)) desktopModules.push(chunk);
+    chunk.viteMetadata?.importedCss.forEach((fileName) => desktopStyles.add(fileName));
+    for (const fileName of chunk.imports) {
+      const imported = bundle[fileName];
+      if (imported?.type === 'chunk') visitDesktop(imported);
+    }
+  };
+  desktopRoots.forEach(visitDesktop);
+  const orderedDesktopStyles = [...desktopStyles].sort((a, b) => {
+    const aFont = /(?:^|\/)font-faces(?:-[^/]+)?\.css$/i.test(a) ? 0 : 1;
+    const bFont = /(?:^|\/)font-faces(?:-[^/]+)?\.css$/i.test(b) ? 0 : 1;
+    return aFont - bFont;
+  });
+  const desktopStyleHints = orderedDesktopStyles.map(
+    (fileName) => `<link rel="preload" as="style" crossorigin fetchpriority="high"`
+      + ` data-mixdog-surface="desktop" href="./${fileName}">`,
+  );
+  const desktopModuleHints = desktopModules.map(
+    (chunk) => `<link rel="modulepreload" crossorigin`
+      + `${DESKTOP_FIRST_SCREEN_HIGH_PRIORITY_CHUNKS.has(chunk.name) ? ' fetchpriority="high"' : ''}`
+      + ` data-mixdog-surface="desktop" href="./${chunk.fileName}">`,
+  );
+  const desktopLocaleHints = Object.entries(FIRST_SCREEN_LOCALE_CHUNKS).flatMap(([language, name]) => {
+    const fileName = localeChunkFor(name)?.fileName;
+    return fileName
+      ? [`<link rel="modulepreload" crossorigin fetchpriority="high" data-mixdog-surface="desktop"`
+        + ` data-mixdog-locale="${language}" href="./${fileName}">`]
+      : [];
+  });
+  const seenDesktopFonts = new Set<string>(
+    desktopHints.flatMap((tag) => {
+      const hrefMatch = /\bhref="([^"]+)"/.exec(tag);
+      return hrefMatch ? [hrefMatch[1]] : [];
+    }),
+  );
+  const desktopFontHints: string[] = [];
+  for (const cssFileName of orderedDesktopStyles) {
+    if (!/(?:^|\/)font-faces(?:-[^/]+)?\.css$/i.test(cssFileName)) continue;
+    const asset = bundle[cssFileName];
+    if (asset?.type !== 'asset') continue;
+    const cssText = typeof asset.source === 'string'
+      ? asset.source
+      : Buffer.from(asset.source).toString('utf8');
+    const cssDir = posix.dirname(cssFileName.replace(/\\/g, '/'));
+    const urlPattern = /url\(\s*(['"]?)([^'")]+)\1\s*\)/g;
+    let match: RegExpExecArray | null;
+    while ((match = urlPattern.exec(cssText)) !== null) {
+      const rawUrl = match[2].trim();
+      if (!rawUrl || /^(?:data:|https?:|\/)/i.test(rawUrl)) continue;
+      const queryIndex = rawUrl.search(/[?#]/);
+      const relPath = queryIndex >= 0 ? rawUrl.slice(0, queryIndex) : rawUrl;
+      const suffix = queryIndex >= 0 ? rawUrl.slice(queryIndex) : '';
+      const bundlePath = posix.normalize(cssDir === '.' ? relPath : posix.join(cssDir, relPath));
+      if (bundlePath.startsWith('../') || !(bundlePath in bundle)) continue;
+      const spec = DESKTOP_CRITICAL_FONT_SPECS.find((candidate) => candidate.pattern.test(bundlePath));
+      if (!spec) continue;
+      const href = `./${bundlePath}${suffix}`;
+      if (seenDesktopFonts.has(href)) continue;
+      seenDesktopFonts.add(href);
+      desktopFontHints.push(
+        `<link rel="preload" href="${href}" as="font" type="${spec.type}" crossorigin`
+          + `${'role' in spec ? ` data-mixdog-font-role="${spec.role}"` : ''}`
+          + ' data-mixdog-surface="desktop">',
+      );
+    }
+  }
+
+  // Renaming a first-screen root is not an error, but silently losing the
+  // hint would put the serial boot back without anyone noticing.
+  if (!entry
+    || roots.length !== FIRST_SCREEN_ROOT_CHUNKS.length
+    || styles.size === 0
+    || desktopHints.length === 0
+    || desktopRoots.length !== DESKTOP_FIRST_SCREEN_ROOTS.length
+    || desktopStyles.size === 0
+    || desktopFontHints.length !== DESKTOP_CRITICAL_FONT_SPECS.length
+    || localeHints.length !== Object.keys(FIRST_SCREEN_LOCALE_CHUNKS).length) {
+    warn(
+      `[mixdog] first-screen hints matched ${entry ? 1 : 0}/1 entry,`
+      + ` ${roots.length}/${FIRST_SCREEN_ROOT_CHUNKS.length} web roots, ${styles.size} web styles,`
+      + ` ${desktopRoots.length}/${DESKTOP_FIRST_SCREEN_ROOTS.length} desktop roots,`
+      + ` ${desktopStyles.size} desktop styles,`
+      + ` ${desktopHints.length} desktop hints,`
+      + ` ${desktopFontHints.length}/${DESKTOP_CRITICAL_FONT_SPECS.length} desktop fonts`
+      + ` and ${localeHints.length}/${Object.keys(FIRST_SCREEN_LOCALE_CHUNKS).length} locales;`
+      + ' the app boots the missing ones serially.',
+    );
+  }
+  const hints = [
+    ...styleHints,
+    ...moduleHints,
+    ...localeHints,
+    ...desktopStyleHints,
+    ...desktopLocaleHints,
+    ...desktopModuleHints,
+    ...desktopFontHints,
+    ...desktopHints,
+  ].join('');
+  return stampRendererShell(html.replace(
+    placeholder,
+    hints ? `<template id="mixdog-first-screen">${hints}</template>` : '',
+  ), bundle, options.publicDir);
+}
 
 const rendererPublicDir = resolve(__dirname, 'src/renderer/public');
 const firstScreenHints: Plugin = {
@@ -236,85 +463,10 @@ const firstScreenHints: Plugin = {
   transformIndexHtml: {
     order: 'post',
     handler(html, context) {
-      const placeholder = '<!--mixdog-first-screen-->';
-      if (!html.includes(placeholder)) return html;
-      // The dev server has no bundle: the entry is served unhashed and the
-      // hints would name files that do not exist yet.
-      if (!context.bundle) return html.replace(placeholder, '');
-      const bundle = context.bundle;
-      const desktopHints: string[] = [];
-      html = html.replace(/[ \t]*<link\b[^>]*\bdata-mixdog-surface="desktop"[^>]*>\r?\n?/g, (tag) => {
-        desktopHints.push(tag.trim().replace(/\s*\/>$/, '>'));
-        return '';
+      return injectFirstScreenHints(html, context.bundle as FirstScreenBundle | undefined, {
+        desktopDir: __dirname,
+        publicDir: rendererPublicDir,
       });
-      const chunks = Object.values(bundle).filter((output): output is OutputChunk => output.type === 'chunk');
-      const chunkByName = new Map(chunks.map((chunk) => [chunk.name, chunk]));
-      // The app's entry, not the desktop pet window's (desktop-pet.html) or
-      // the live-view sender's (remote-webrtc-sender.html).
-      const entry = chunks.find(
-        (chunk) => chunk.isEntry && !/desktop-pet|remote-webrtc-sender/.test(chunk.facadeModuleId ?? ''),
-      );
-      const roots = FIRST_SCREEN_ROOT_CHUNKS.flatMap((name) => chunkByName.get(name) ?? []);
-      // Pre-order walk of the static graph: each chunk precedes its imports,
-      // and every chunk carries the stylesheets Vite would otherwise attach
-      // only when its dynamic import runs.
-      const modules: OutputChunk[] = [];
-      const styles = new Set<string>();
-      const visit = (chunk: OutputChunk): void => {
-        if (modules.includes(chunk)) return;
-        modules.push(chunk);
-        chunk.viteMetadata?.importedCss.forEach((fileName) => styles.add(fileName));
-        for (const fileName of chunk.imports) {
-          const imported = bundle[fileName];
-          if (imported?.type === 'chunk') visit(imported);
-        }
-      };
-      if (entry) visit(entry);
-      const transport = chunkByName.get(FIRST_SCREEN_TRANSPORT_CHUNK);
-      if (transport) visit(transport);
-      // Everything walked so far is what must evaluate before the socket opens.
-      const transportPath = new Set(modules);
-      roots.forEach(visit);
-      const styleHints = [...styles].map(
-        (fileName) => `<link rel="stylesheet" fetchpriority="high" href="./${fileName}">`,
-      );
-      const moduleHints = modules.map(
-        (chunk) => `<link rel="modulepreload" crossorigin`
-          + `${FIRST_SCREEN_HIGH_PRIORITY_CHUNKS.has(chunk.name) || transportPath.has(chunk)
-            ? ' fetchpriority="high"'
-            : ''}`
-          + ` href="./${chunk.fileName}">`,
-      );
-      const localeChunkFor = (name: string): OutputChunk | undefined =>
-        chunks.find((chunk) => chunk.name === name
-          && /[\\/]src[\\/]renderer[\\/]locales[\\/][^\\/]+\.json$/.test(chunk.facadeModuleId ?? ''));
-      const localeHints = Object.entries(FIRST_SCREEN_LOCALE_CHUNKS).flatMap(([language, name]) => {
-        const fileName = localeChunkFor(name)?.fileName;
-        return fileName
-          ? [`<link rel="modulepreload" crossorigin data-mixdog-locale="${language}"`
-            + ` href="./${fileName}">`]
-          : [];
-      });
-      // Renaming a first-screen root is not an error, but silently losing the
-      // hint would put the serial boot back without anyone noticing.
-      if (!entry
-        || roots.length !== FIRST_SCREEN_ROOT_CHUNKS.length
-        || styles.size === 0
-        || desktopHints.length === 0
-        || localeHints.length !== Object.keys(FIRST_SCREEN_LOCALE_CHUNKS).length) {
-        console.warn(
-          `[mixdog] first-screen hints matched ${entry ? 1 : 0}/1 entry,`
-          + ` ${roots.length}/${FIRST_SCREEN_ROOT_CHUNKS.length} root chunks, ${styles.size} styles,`
-          + ` ${desktopHints.length} desktop hints`
-          + ` and ${localeHints.length}/${Object.keys(FIRST_SCREEN_LOCALE_CHUNKS).length} locales;`
-          + ' the web app boots the missing ones serially.',
-        );
-      }
-      const hints = [...styleHints, ...moduleHints, ...localeHints, ...desktopHints].join('');
-      return stampRendererShell(html.replace(
-        placeholder,
-        hints ? `<template id="mixdog-first-screen">${hints}</template>` : '',
-      ), context.bundle, rendererPublicDir);
     },
   },
 };

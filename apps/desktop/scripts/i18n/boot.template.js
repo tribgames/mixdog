@@ -180,17 +180,33 @@ try {
   /* a corrupt record paints nothing here; the bundle paints the skin later */
 }
 
-// Desktop-only hints (the Seti file-icon font) are kept out of the parsed head
-// so a phone never fetches them ahead of its relay transport; Electron
-// promotes them here, at the point in the parse where the markup used to.
+// Desktop-only hints (required desktop bootstrap chunks, chosen locale,
+// first-screen stylesheets and critical fonts) stay inert in the template so a
+// phone never fetches them ahead of its relay transport; Electron promotes
+// them here, overlapping their reads with the entry script and i18n setup.
 if (/Electron/i.test(navigator.userAgent)) {
+  let mixdogCustomUiFont = false;
+  try {
+    const mixdogFontsRaw = localStorage.getItem('mixdog.desktop.fonts.v1');
+    const mixdogFonts = mixdogFontsRaw ? JSON.parse(mixdogFontsRaw) : null;
+    mixdogCustomUiFont = Boolean(mixdogFonts && typeof mixdogFonts.ui === 'string' && mixdogFonts.ui.trim());
+  } catch (error) {
+    /* unreadable font settings resolve like the built-in stack */
+  }
   const mixdogDesktopHintHost = document.getElementById('mixdog-first-screen');
   const mixdogDesktopHints =
     mixdogDesktopHintHost && mixdogDesktopHintHost.content
       ? mixdogDesktopHintHost.content.querySelectorAll('link[data-mixdog-surface="desktop"]')
       : [];
   for (let mixdogDesktopIndex = 0; mixdogDesktopIndex < mixdogDesktopHints.length; mixdogDesktopIndex += 1) {
-    document.head.appendChild(document.importNode(mixdogDesktopHints[mixdogDesktopIndex], true));
+    const mixdogDesktopHint = mixdogDesktopHints[mixdogDesktopIndex];
+    const mixdogDesktopLocale = mixdogDesktopHint.getAttribute('data-mixdog-locale');
+    if (mixdogDesktopLocale && mixdogDesktopLocale !== mixdogUiLanguage) continue;
+    if (mixdogCustomUiFont && mixdogDesktopHint.getAttribute('data-mixdog-font-role') === 'ui') continue;
+    const mixdogDesktopLink = document.importNode(mixdogDesktopHint, true);
+    const mixdogDesktopHref = mixdogDesktopHint.getAttribute('href');
+    if (mixdogDesktopHref) mixdogDesktopLink.href = new URL(mixdogDesktopHref, document.baseURI).href;
+    document.head.appendChild(mixdogDesktopLink);
   }
 }
 

@@ -20,6 +20,7 @@ import './webview-zoom';
 import { isNativeDesktopWindow, isRemoteHostRenderer } from './remote-ui-projection';
 import { installShellViewport } from './shell-viewport';
 import { installFocusModality } from './focus-modality';
+import { installKeyboardFlick, installTouchGestures } from './touch-gestures';
 import { installMobileSurfaceMarker, isMobileDeviceSurface, isMobileRemoteSurface } from './mobile-surface';
 import { preloadTurnReview } from './ComposerDock';
 import { preloadSessionRail } from './conversation-pane-composer-dock';
@@ -52,6 +53,8 @@ window.addEventListener('beforeunload', removeShellViewport, { once: true });
 // while it did (user: 동작 끝났는데 선택 프레임이 남는다).
 const removeFocusModality = installFocusModality();
 window.addEventListener('beforeunload', removeFocusModality, { once: true });
+installTouchGestures();
+installKeyboardFlick(window);
 // Measured scrollbar reserve BEFORE the first paint: every gutter-paying
 // layout (session rail, transcript column, settings/studio padding, SCM dock)
 // reads --mx-scrollbar-gutter, which is 0 where scrollbars are overlays.

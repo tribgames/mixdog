@@ -2,8 +2,6 @@ import './remote-bundle-start';
 import './process-shim';
 import { nativeAppInfo } from '../shared/native-app';
 import { installShellUpdateState, recoverShellBootstrap } from './shell-update-state';
-import { preloadMarkdownBody } from './markdown-body-loader';
-import { installKeyboardFlick, installTouchGestures } from './touch-gestures';
 import { setClientFailureText } from '../../../../packages/protocol-client/src/failure-text.ts';
 import { clientFailureText } from '../main/protocol/client-failure-text';
 import { earlyUiT } from './early-ui-i18n';
@@ -40,12 +38,14 @@ if (remoteBrowser) {
 }
 
 if (launchApplication) {
-  installTouchGestures();
-  installKeyboardFlick(window);
   // Inside the phone apps a stray `<a download>` is dropped by the WebView:
   // route it to the native save bridge instead.
   if (nativeAppInfo()) void import('./native-download-hook').then((hook) => hook.installNativeDownloadHook(document));
-  if (remoteBrowser) void preloadMarkdownBody().catch(() => undefined);
+  if (remoteBrowser) {
+    void import('./markdown-body-loader')
+      .then((module) => module.preloadMarkdownBody())
+      .catch(() => undefined);
+  }
   const languageReady = import('./i18n').then((module) => module.initUiLanguage());
   // Web-only early CSS fetch: bootstrap still imports this module and remains
   // the readiness owner. The Electron path keeps its existing load order.

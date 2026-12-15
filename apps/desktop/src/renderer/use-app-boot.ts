@@ -21,6 +21,7 @@ import { connectionQuality } from './network-conditions';
 import { paneActiveSessionIds } from './pane-layout';
 import type { usePaneWorkspace } from './pane-workspace-state';
 import type { WorkspaceSelection } from './nav-types';
+import { isSshConnectionWindow } from './desktop-connection';
 import { isMobileDeviceSurface, isMobileRemoteSurface } from './mobile-surface';
 import { isElectronRenderer, isNativeDesktopWindow, isRemoteHostRenderer } from './remote-ui-projection';
 import { preloadTurnReview } from './ComposerDock';
@@ -41,6 +42,11 @@ setEditorChunkFetch(() => fetchChunkGraph('editor'));
 /** Background data stays cold on a metered/slow link (never on the native shell). */
 function backgroundWarmupThrottled(): boolean {
   return !isNativeDesktopWindow() && connectionQuality() !== 'normal';
+}
+
+/** Local native Electron window (excludes remote-shim and SSH server windows). */
+function isLocalNativeDesktopWindow(): boolean {
+  return isNativeDesktopWindow() && !isSshConnectionWindow();
 }
 
 type WarmupWorkspace = Pick<ReturnType<typeof usePaneWorkspace>, 'leaves' | 'focusedLeafId'>;
@@ -354,23 +360,33 @@ const SURFACE_CHUNKS: Partial<Record<WorkspaceSelection['kind'], ChunkPrefetchNa
   studio: 'studio',
 };
 
-/** A pane's shown tab evaluates its surface's chunk; the tabs behind it only download theirs. */
+/** A pane's shown tab evaluates its surface's chunk; tabs behind it download each unique surface chunk without
+ *  evaluating it. Non-surface tabs queue no task, and a shown tab supersedes hidden tabs of the same kind. */
 function useSurfaceChunkWarmup(ready: boolean, workspace: WarmupWorkspace) {
   useEffect(() => {
     if (!ready || backgroundWarmupThrottled()) return undefined;
-    const queue = workspace.leaves.flatMap((leaf) =>
-      leaf.tabs.map((selection) => ({ selection, shown: navigationKey(selection) === leaf.activeKey }))
-    );
-    if (queue.length === 0) return undefined;
-    const cancels = queue.map(({ selection, shown }, index) =>
+    const byKind = new Map<
+      WorkspaceSelection['kind'],
+      { selection: WorkspaceSelection; chunk: ChunkPrefetchName; shown: boolean }
+    >();
+    for (const leaf of workspace.leaves) {
+      for (const selection of leaf.tabs) {
+        const chunk = SURFACE_CHUNKS[selection.kind];
+        if (!chunk) continue;
+        const shown = navigationKey(selection) === leaf.activeKey;
+        const existing = byKind.get(selection.kind);
+        if (!existing || (!existing.shown && shown)) {
+          byKind.set(selection.kind, { selection, chunk, shown });
+        }
+      }
+    }
+    if (byKind.size === 0) return undefined;
+    const entries = [...byKind.values()].sort((left, right) => Number(right.shown) - Number(left.shown));
+    const cancels = entries.map(({ selection, chunk, shown }, index) =>
       scheduleBootWarmup({
-        id: `chunk:${navigationKey(selection)}`,
+        id: `chunk:${selection.kind}`,
         priority: BOOT_WARMUP.surfaceChunk + index,
-        run: () => {
-          if (shown) return prefetchSurfaceForSelection(selection);
-          const chunk = SURFACE_CHUNKS[selection.kind];
-          return chunk ? fetchChunkGraph(chunk) : undefined;
-        },
+        run: () => (shown ? prefetchSurfaceForSelection(selection) : fetchChunkGraph(chunk)),
       })
     );
     return () => {
@@ -407,11 +423,11 @@ function useBootWarmupArm(ready: boolean) {
   }, [ready]);
 }
 
-/** The utility dock, the usage flyout and the rail pages are downloaded at idle; each is evaluated and mounted on its
- *  first open. */
+/** Remote, SSH server, and browser surfaces download the utility dock, usage flyout and rail pages at idle; local
+ *  native Electron loads local assets on hover, focus or open intent instead of warming unseen surfaces at boot. */
 function useSidebarChunkWarmup(ready: boolean) {
   useEffect(() => {
-    if (!ready) return undefined;
+    if (!ready || isLocalNativeDesktopWindow()) return undefined;
     const download = (id: string, priority: number, chunk: ChunkPrefetchName) =>
       scheduleBootWarmup({ id, priority, run: () => fetchChunkGraph(chunk) });
     // The Bots page draws the dock chunk's Agents pane.
@@ -442,7 +458,7 @@ export function useAppDockWarmup(ready: boolean, projectPath: string) {
     });
   }, [ready, projectPath]);
   useEffect(() => {
-    if (!ready || !projectPath || backgroundWarmupThrottled()) return undefined;
+    if (!ready || !projectPath || backgroundWarmupThrottled() || isLocalNativeDesktopWindow()) return undefined;
     return scheduleBootWarmup({
       id: 'dock:explorer-root',
       priority: BOOT_WARMUP.dockExplorerRoot,
@@ -451,7 +467,7 @@ export function useAppDockWarmup(ready: boolean, projectPath: string) {
   }, [ready, projectPath]);
   const [dockBodyWarm, setDockBodyWarm] = useState(false);
   useEffect(() => {
-    if (!ready || dockBodyWarm || backgroundWarmupThrottled()) return undefined;
+    if (!ready || dockBodyWarm || backgroundWarmupThrottled() || isLocalNativeDesktopWindow()) return undefined;
     return scheduleBootWarmup({
       id: 'dock:body',
       priority: BOOT_WARMUP.dockBody,
