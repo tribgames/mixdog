@@ -179,7 +179,7 @@ pub trait RetentionHost: Send + Sync {
     /// of them may have been opened or have moved either (`treeChanged`, asked again inside the
     /// destructive step).
     async fn delete(&self, id: &str, activity: f64, peers: &[(String, f64)], cancel: &CancellationToken) -> Result<bool, CoreError>;
-    /// A pass ended (whatever its outcome): a host that keeps what it read may write it now.
+    /// A pass ended (whatever its outcome): a host may drop pass-scoped state and write what it kept.
     async fn pass_ended(&self) {}
 }
 
@@ -294,10 +294,14 @@ pub async fn apply_after(host: &dyn RetentionHost, members: &[Member], now: f64,
     applied
 }
 
-/// One pass: the members, then their retention.
+/// One pass: the members, then their retention. Ends the pass on `host` whatever its outcome.
 pub async fn sweep(host: &dyn RetentionHost, now: f64, cancel: &CancellationToken) -> Result<Applied, CoreError> {
-    let members = members_of(host).await?;
-    Ok(apply(host, &members, now, cancel).await)
+    let outcome = match members_of(host).await {
+        Ok(members) => Ok(apply(host, &members, now, cancel).await),
+        Err(error) => Err(error),
+    };
+    host.pass_ended().await;
+    outcome
 }
 
 /// The wall clock in epoch milliseconds (`Date.now()`).
@@ -331,7 +335,6 @@ pub fn start(
                 }
                 Err(error) => on_error(&format!("sub-agent retention error: {error}")),
             }
-            host.pass_ended().await;
         }
     })
 }
@@ -379,10 +382,10 @@ pub struct DirectoryRetention {
     /// whose stamp has not moved since is not opened again. Opening a stored record reads its log's head and tail (about 2 MB
     /// here), and a pass reads every agent-only session, a thousand of them every five minutes.
     read: std::sync::Mutex<HashMap<String, (String, Header)>>,
-    /// The index stamps of the current pass, taken with its id listing.
+    /// The index stamps of the current pass, taken with its id listing and dropped when the pass ends.
     current: std::sync::Mutex<HashMap<String, String>>,
-    /// The archive entry each session's state was judged from in the current pass ([RetentionHost::trusted] is asked as each
-    /// member is read): its delete is admitted against it.
+    /// The archive entry each trusted session's state was judged from in the current pass ([RetentionHost::trusted] is asked as
+    /// each member is read): its delete is admitted against it, and the map is dropped when the pass ends.
     judged: std::sync::Mutex<HashMap<String, Option<mixdog_store::archive_state::ArchiveEntry>>>,
     /// Where `read` is kept between starts ([`Self::persisted`]): without it the first pass after each start opened every
     /// stored agent-only record again (1,119 of them here, about 1.5 GB read five minutes after the start).
@@ -458,6 +461,35 @@ impl DirectoryRetention {
             self.dirty.store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
+
+    fn clear_pass_state(&self) {
+        let current = std::mem::take(&mut *self.current.lock().unwrap_or_else(|p| p.into_inner()));
+        let judged = std::mem::take(&mut *self.judged.lock().unwrap_or_else(|p| p.into_inner()));
+        drop((current, judged));
+    }
+
+    fn forget_deleted(&self, id: &str) {
+        let _ = self.judged.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
+        let removed_current = self.current.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
+        let removed_read = {
+            let mut read = self.read.lock().unwrap_or_else(|p| p.into_inner());
+            let removed = read.remove(id);
+            if removed.is_some() {
+                self.dirty.store(true, std::sync::atomic::Ordering::SeqCst);
+                shrink_read(&mut read);
+            }
+            removed
+        };
+        drop((removed_current, removed_read));
+    }
+}
+
+fn shrink_read(read: &mut HashMap<String, (String, Header)>) {
+    if read.is_empty() {
+        *read = HashMap::new();
+    } else if read.capacity() > read.len().saturating_mul(4) {
+        read.shrink_to_fit();
+    }
 }
 
 /// The header fields a pass reads ([`member`], [`activity_at`], the archive resolution): what [`DirectoryRetention`] keeps of a
@@ -496,12 +528,33 @@ fn record_stamp(row: &Header) -> String {
 impl RetentionHost for DirectoryRetention {
     async fn agent_only_ids(&self) -> Result<Vec<String>, CoreError> {
         self.load_kept().await;
+        self.clear_pass_state();
         let rows = self.index.agent_only_rows().await?;
-        let stamps: HashMap<String, String> = rows.iter().map(|(id, row)| (id.clone(), record_stamp(row))).collect();
+        let count = rows.len();
+        let mut stamps = HashMap::new();
+        let mut ids = Vec::with_capacity(count);
+        for (id, row) in rows {
+            let stamp = record_stamp(&row);
+            if !stamp.is_empty() {
+                if stamps.is_empty() {
+                    stamps.reserve(count);
+                }
+                stamps.insert(id.clone(), stamp);
+            }
+            ids.push(id);
+        }
         // A record no longer listed is not kept for a pass that will not ask for it.
-        self.read.lock().unwrap_or_else(|p| p.into_inner()).retain(|id, _| stamps.contains_key(id));
+        {
+            let mut read = self.read.lock().unwrap_or_else(|p| p.into_inner());
+            let before = read.len();
+            read.retain(|id, _| stamps.contains_key(id));
+            if read.len() != before {
+                self.dirty.store(true, std::sync::atomic::Ordering::SeqCst);
+                shrink_read(&mut read);
+            }
+        }
         *self.current.lock().unwrap_or_else(|p| p.into_inner()) = stamps;
-        Ok(rows.into_iter().map(|(id, _)| id).collect())
+        Ok(ids)
     }
 
     /// The header with its archive mark as the archive authority resolves it. A record that is not loaded and whose index
@@ -519,17 +572,29 @@ impl RetentionHost for DirectoryRetention {
         }
         // Only the fields a pass reads are answered (and kept), so a fresh read and a kept one answer alike.
         let header = self.directory.try_stored_header(&thread).await?.map(|header| kept(&header));
-        if let (false, Some(stamp), Some(header)) = (loaded, stamp, header.as_ref()) {
-            self.read.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_owned(), (stamp, header.clone()));
-            self.dirty.store(true, std::sync::atomic::Ordering::SeqCst);
+        match (loaded, stamp, header.as_ref()) {
+            (false, Some(stamp), Some(header)) => {
+                self.read.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_owned(), (stamp, header.clone()));
+                self.dirty.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            (_, _, None) => {
+                self.forget_deleted(id);
+            }
+            _ => {}
         }
         Ok(header.map(|header| self.directory.archive_resolved(id, &header)))
     }
 
     fn trusted(&self, id: &str, header: &Header) -> bool {
         let state = self.directory.archive_state(id, header);
-        self.judged.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_owned(), state.entry);
-        state.trusted()
+        let mut judged = self.judged.lock().unwrap_or_else(|p| p.into_inner());
+        if state.trusted() {
+            judged.insert(id.to_owned(), state.entry);
+            true
+        } else {
+            judged.remove(id);
+            false
+        }
     }
 
     fn is_live(&self, id: &str) -> bool {
@@ -545,10 +610,15 @@ impl RetentionHost for DirectoryRetention {
     async fn delete(&self, id: &str, activity: f64, peers: &[(String, f64)], cancel: &CancellationToken) -> Result<bool, CoreError> {
         // A session whose archive state this pass did not read is not deleted on it.
         let Some(judged) = self.judged.lock().unwrap_or_else(|p| p.into_inner()).get(id).copied() else { return Ok(false) };
-        self.directory.delete_stored_judged(id, activity, peers, cancel, judged).await
+        let deleted = self.directory.delete_stored_judged(id, activity, peers, cancel, judged).await?;
+        if deleted {
+            self.forget_deleted(id);
+        }
+        Ok(deleted)
     }
 
     async fn pass_ended(&self) {
+        self.clear_pass_state();
         self.write_kept().await;
     }
 }
@@ -733,5 +803,283 @@ mod unconverted_tests {
         // Six days and 23 hours idle is not seven.
         let almost: BTreeMap<String, Header> = [("sess_almost".to_owned(), worker("sess_lead", 6.96))].into();
         assert!(deleted_before_conversion(&almost, &BTreeSet::new(), &trusted, NOW).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod directory_retention_tests {
+    use std::collections::BTreeSet;
+    use std::sync::Mutex;
+    use std::sync::atomic::Ordering;
+
+    use super::*;
+    use crate::session::testing::CallCounted;
+    use crate::session::testing::Rig;
+
+    const NOW: f64 = 1_800_000_000_000.0;
+
+    struct FakeIndex {
+        rows: Mutex<Vec<(String, Header)>>,
+        fail: Mutex<Option<&'static str>>,
+    }
+
+    impl FakeIndex {
+        fn new(rows: Vec<(String, Header)>) -> Arc<Self> {
+            Arc::new(Self { rows: Mutex::new(rows), fail: Mutex::new(None) })
+        }
+
+        fn set_rows(&self, rows: Vec<(String, Header)>) {
+            *self.rows.lock().unwrap() = rows;
+        }
+
+        fn set_fail(&self, message: Option<&'static str>) {
+            *self.fail.lock().unwrap() = message;
+        }
+    }
+
+    #[async_trait]
+    impl AgentOnlyIndex for FakeIndex {
+        async fn agent_only_ids(&self) -> Result<Vec<String>, CoreError> {
+            Ok(self.agent_only_rows().await?.into_iter().map(|(id, _)| id).collect())
+        }
+
+        async fn agent_only_rows(&self) -> Result<Vec<(String, Header)>, CoreError> {
+            if let Some(message) = *self.fail.lock().unwrap() {
+                return Err(internal("test-index", &message));
+            }
+            Ok(self.rows.lock().unwrap().clone())
+        }
+    }
+
+    fn worker_header(idle_days: f64) -> Header {
+        json!({
+            "agent": "worker",
+            "visibility": "agent-only",
+            "owner": "agent",
+            "ownerSessionId": "sess_lead",
+            "parentSessionId": "sess_lead",
+            "lastUsedAt": NOW - idle_days * DAY_MS,
+            "updatedAt": NOW - idle_days * DAY_MS,
+        })
+        .as_object()
+        .cloned()
+        .expect("an object")
+    }
+
+    fn stamp_row(updated_at: u64, size: u64, mtime: u64) -> Header {
+        json!({ "updatedAt": updated_at, "storageSize": size, "storageMtimeMs": mtime }).as_object().cloned().expect("an object")
+    }
+
+    async fn seed_unloaded(directory: &SessionDirectory, id: &str, idle_days: f64) -> Header {
+        let header = worker_header(idle_days);
+        let tid = ThreadId::from(id);
+        directory.create_with_id(tid.clone(), header.clone(), json!({})).await.expect("create");
+        directory.release(&tid).await;
+        directory.unload_settled(&tid).await;
+        assert!(directory.handle(&tid).is_none(), "{id} should be unloaded");
+        header
+    }
+
+    async fn persisted_ids(state: &mixdog_store::state::CoreState) -> BTreeSet<String> {
+        let Some(text) = state.meta(KEPT_META_KEY).await.expect("read meta") else {
+            return BTreeSet::new();
+        };
+        let file: Value = serde_json::from_str(&text).expect("kept json");
+        file.get("entries").and_then(Value::as_object).map(|entries| entries.keys().cloned().collect()).unwrap_or_default()
+    }
+
+    fn read_ids(host: &DirectoryRetention) -> BTreeSet<String> {
+        host.read.lock().unwrap().keys().cloned().collect()
+    }
+
+    fn read_header_calls(counted: &CallCounted) -> usize {
+        counted.calls().into_iter().filter(|&name| name == "read_header").count()
+    }
+
+    fn assert_pass_indexes_empty(host: &DirectoryRetention) {
+        let current = host.current.lock().unwrap();
+        assert!(current.is_empty() && current.capacity() == 0, "current retained: len={}, cap={}", current.len(), current.capacity());
+        drop(current);
+        let judged = host.judged.lock().unwrap();
+        assert!(judged.is_empty() && judged.capacity() == 0, "judged retained: len={}, cap={}", judged.len(), judged.capacity());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_inactive_sweep_drops_pass_only_indexes_while_keeping_the_ongoing_cache() {
+        let rig = Rig::new();
+        rig.store.listed.store(true, Ordering::SeqCst);
+        let counted = CallCounted::new(rig.store.clone());
+        let directory = Arc::new(SessionDirectory::new(rig.deps_on(counted.clone())));
+
+        let header_a = seed_unloaded(&directory, "sess_keep_a", 1.0).await;
+        let _header_b = seed_unloaded(&directory, "sess_keep_b", 1.0).await;
+        let index = FakeIndex::new(vec![("sess_keep_a".to_owned(), stamp_row(10, 100, 1000)), ("sess_keep_b".to_owned(), stamp_row(20, 200, 2000))]);
+        let host = DirectoryRetention::new(directory, index, Arc::default()).persisted(rig.state.clone());
+
+        let before = read_header_calls(&counted);
+        let first = sweep(&host, NOW, &CancellationToken::new()).await.expect("first pass");
+        assert_eq!(first, Applied::default());
+        assert_pass_indexes_empty(&host);
+        let after_first = read_header_calls(&counted);
+        assert_eq!(after_first - before, 2, "cold pass reads each stored header once");
+        let expected = BTreeSet::from(["sess_keep_a".to_owned(), "sess_keep_b".to_owned()]);
+        assert_eq!(read_ids(&host), expected);
+        assert_eq!(persisted_ids(&rig.state).await, expected);
+
+        let second = sweep(&host, NOW, &CancellationToken::new()).await.expect("second pass");
+        assert_eq!(second, Applied::default());
+        assert_pass_indexes_empty(&host);
+        assert_eq!(read_header_calls(&counted), after_first, "unchanged stamps hit the ongoing read cache");
+        assert!(!host.delete("sess_keep_a", activity_at(&header_a), &[], &CancellationToken::new()).await.expect("delete"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deleting_and_pruning_sessions_drop_deleted_session_stamps_from_memory_and_state() {
+        let rig = Rig::new();
+        rig.store.listed.store(true, Ordering::SeqCst);
+        let directory = Arc::new(SessionDirectory::new(rig.deps()));
+
+        seed_unloaded(&directory, "sess_expired", 8.0).await;
+        seed_unloaded(&directory, "sess_external", 1.0).await;
+        seed_unloaded(&directory, "sess_kept", 1.0).await;
+        let index = FakeIndex::new(vec![
+            ("sess_expired".to_owned(), stamp_row(1, 10, 100)),
+            ("sess_external".to_owned(), stamp_row(2, 20, 200)),
+            ("sess_kept".to_owned(), stamp_row(3, 30, 300)),
+        ]);
+        let host = DirectoryRetention::new(directory.clone(), index.clone(), Arc::default()).persisted(rig.state.clone());
+
+        let applied = sweep(&host, NOW, &CancellationToken::new()).await.expect("first pass");
+        assert_eq!(applied.deleted, ["sess_expired"]);
+        assert_pass_indexes_empty(&host);
+        let remaining = BTreeSet::from(["sess_external".to_owned(), "sess_kept".to_owned()]);
+        assert_eq!(read_ids(&host), remaining);
+        assert_eq!(persisted_ids(&rig.state).await, remaining);
+
+        // Simulate an external deletion: sess_external is no longer listed while sess_kept is unchanged.
+        index.set_rows(vec![("sess_kept".to_owned(), stamp_row(3, 30, 300))]);
+        let second = sweep(&host, NOW, &CancellationToken::new()).await.expect("second pass");
+        assert_eq!(second, Applied::default());
+        assert_pass_indexes_empty(&host);
+        let only_kept = BTreeSet::from(["sess_kept".to_owned()]);
+        assert_eq!(read_ids(&host), only_kept);
+        assert_eq!(persisted_ids(&rig.state).await, only_kept);
+
+        // Fresh host reloading persisted state purges all remaining stamps once nothing is listed.
+        index.set_rows(Vec::new());
+        let reloaded = DirectoryRetention::new(directory, index, Arc::default()).persisted(rig.state.clone());
+        let third = sweep(&reloaded, NOW, &CancellationToken::new()).await.expect("third pass");
+        assert_eq!(third, Applied::default());
+        assert_pass_indexes_empty(&reloaded);
+        let read = reloaded.read.lock().unwrap();
+        assert!(read.is_empty() && read.capacity() == 0, "empty read cache frees its table");
+        drop(read);
+        assert!(persisted_ids(&rig.state).await.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_pass_drops_pass_only_indexes_and_preserves_retry_correctness() {
+        let rig = Rig::new();
+        rig.store.listed.store(true, Ordering::SeqCst);
+        let directory = Arc::new(SessionDirectory::new(rig.deps()));
+
+        seed_unloaded(&directory, "sess_retry_pass", 8.0).await;
+        let index = FakeIndex::new(vec![("sess_retry_pass".to_owned(), stamp_row(1, 10, 100))]);
+        let host = DirectoryRetention::new(directory, index.clone(), Arc::default()).persisted(rig.state.clone());
+
+        // Populate current, judged, and read without ending the pass.
+        let members = members_of(&host).await.expect("members");
+        assert_eq!(members.len(), 1);
+        assert_eq!(host.current.lock().unwrap().len(), 1);
+        assert_eq!(host.judged.lock().unwrap().len(), 1);
+
+        // A failing pass clears prior pass-only maps while keeping the ongoing read cache intact.
+        index.set_fail(Some("index unavailable"));
+        assert!(sweep(&host, NOW, &CancellationToken::new()).await.is_err());
+        assert_pass_indexes_empty(&host);
+        assert_eq!(read_ids(&host), BTreeSet::from(["sess_retry_pass".to_owned()]));
+
+        // When the index recovers, the next pass succeeds and deletes the expired session cleanly.
+        index.set_fail(None);
+        let applied = sweep(&host, NOW, &CancellationToken::new()).await.expect("recovered pass");
+        assert_eq!(applied.deleted, ["sess_retry_pass"]);
+        assert_pass_indexes_empty(&host);
+        assert!(read_ids(&host).is_empty());
+        assert!(persisted_ids(&rig.state).await.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn delete_admission_preserves_protected_checks_and_retry_without_leaking_prior_pass_entries() {
+        let rig = Rig::new();
+        rig.store.listed.store(true, Ordering::SeqCst);
+        let directory = Arc::new(SessionDirectory::new(rig.deps()));
+
+        let retry_header = seed_unloaded(&directory, "sess_retry", 8.0).await;
+        let restored_header = seed_unloaded(&directory, "sess_restored", 8.0).await;
+        let stale_header = seed_unloaded(&directory, "sess_stale", 8.0).await;
+        assert!(directory.mark_archived("sess_restored", &restored_header, Mark::Archive(Box::new(|| NOW))).await.expect("archive"));
+
+        let index = FakeIndex::new(vec![
+            ("sess_retry".to_owned(), stamp_row(1, 10, 100)),
+            ("sess_restored".to_owned(), stamp_row(2, 20, 200)),
+            ("sess_stale".to_owned(), stamp_row(3, 30, 300)),
+        ]);
+        let host = DirectoryRetention::new(directory.clone(), index.clone(), Arc::default()).persisted(rig.state.clone());
+
+        // Same-pass refusal keeps judged/current/read intact so a retry in the same pass succeeds.
+        let members = members_of(&host).await.expect("members");
+        assert_eq!(members.len(), 3);
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert!(!host.delete("sess_retry", activity_at(&retry_header), &[], &cancelled).await.expect("cancelled delete"));
+        assert!(host.judged.lock().unwrap().contains_key("sess_retry"));
+        assert!(host.current.lock().unwrap().contains_key("sess_retry"));
+        assert!(host.read.lock().unwrap().contains_key("sess_retry"));
+
+        assert!(host.delete("sess_retry", activity_at(&retry_header), &[], &CancellationToken::new()).await.expect("retry delete"));
+        assert!(!host.judged.lock().unwrap().contains_key("sess_retry"));
+        assert!(!host.current.lock().unwrap().contains_key("sess_retry"));
+        assert!(!host.read.lock().unwrap().contains_key("sess_retry"));
+        assert!(!host.delete("sess_retry", activity_at(&retry_header), &[], &CancellationToken::new()).await.expect("second delete"));
+
+        // Restoring after members_of refuses deletion against the judged archive entry.
+        assert!(directory.mark_archived("sess_restored", &restored_header, Mark::Restore).await.expect("restore"));
+        assert!(!host.delete("sess_restored", activity_at(&restored_header), &[], &CancellationToken::new()).await.expect("restored delete"));
+        assert!(host.read.lock().unwrap().contains_key("sess_restored"));
+
+        // Starting a new pass clears prior judged entries before trusted() runs again.
+        let _ = host.agent_only_ids().await.expect("next pass listing");
+        assert!(host.judged.lock().unwrap().is_empty());
+        assert!(!host.delete("sess_stale", activity_at(&stale_header), &[], &CancellationToken::new()).await.expect("unjudged delete"));
+
+        // Persist failure keeps dirty set for retry while still releasing pass-only indexes.
+        rig.state.fail_commits();
+        host.pass_ended().await;
+        assert_pass_indexes_empty(&host);
+        assert!(host.dirty.load(Ordering::SeqCst), "failed write_kept stays owed to the next pass");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_untrusted_archive_state_is_not_recorded_in_judged_and_refuses_delete() {
+        let rig = Rig::new();
+        rig.store.listed.store(true, Ordering::SeqCst);
+        mixdog_store::archive_state::ArchiveStates::mark_lost(&rig.state).await.expect("mark lost");
+        let lost = mixdog_store::archive_state::ArchiveStates::open(rig.state.clone()).await.expect("open lost");
+        let mut deps = rig.deps_parts(rig.store.clone());
+        deps.archive = lost;
+        let directory = Arc::new(SessionDirectory::new(Arc::new(deps)));
+
+        let header = seed_unloaded(&directory, "sess_untrusted", 8.0).await;
+        let index = FakeIndex::new(vec![("sess_untrusted".to_owned(), stamp_row(1, 10, 100))]);
+        let host = DirectoryRetention::new(directory, index, Arc::default());
+
+        let members = members_of(&host).await.expect("members");
+        assert_eq!(members.len(), 1);
+        assert!(members[0].last_active.is_nan());
+        assert!(!host.judged.lock().unwrap().contains_key("sess_untrusted"));
+        assert!(!host.delete("sess_untrusted", activity_at(&header), &[], &CancellationToken::new()).await.expect("untrusted delete"));
+
+        host.pass_ended().await;
+        assert_pass_indexes_empty(&host);
     }
 }

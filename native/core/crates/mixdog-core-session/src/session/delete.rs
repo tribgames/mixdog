@@ -486,6 +486,7 @@ async fn remove(directory: &super::directory::DirInner, thread: &ThreadId, mut c
 /// converting it) has none, and the migration removes its sources ([`PurgeHooks::unconverted_hooks`]).
 async fn removed(deps: &super::SessionDeps, thread: &ThreadId, cwds: &[String], closed: Closed, stored: bool) {
     deps.deletion.tombstoned(thread);
+    deps.side.forget(thread, super::turn_ops::SideEnd::Tombstone);
     deps.deletion.session_closed(thread.as_str(), closed.reason, &closed.header, closed.at_ms);
     deps.deletion.release_mcp_scope(thread.as_str());
     deps.session_grants.forget(thread.as_str());

@@ -255,7 +255,7 @@ pub struct ThreadListService {
     /// Set once a listing has been answered.
     loaded: std::sync::atomic::AtomicBool,
     /// The row last sent on the app feed per thread, so a row that did not change is not sent again.
-    announced: std::sync::Mutex<std::collections::HashMap<String, ThreadSummary>>,
+    announced: std::sync::Mutex<std::collections::HashMap<Box<str>, Box<ThreadSummary>>>,
 }
 
 /// The longest a list waits for the projections queued before it: the interactive lane's job lease (`mixdog-rt` `lane_lease`,
@@ -299,15 +299,23 @@ impl ThreadListService {
 
     fn announce_row(&self, app: &mixdog_core_base::state::SectionFeedState, thread: ThreadSummary, started: bool, restored: bool) {
         let mut announced = self.announced.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if announced.get(thread.id.as_str()) == Some(&thread) {
-            if !restored {
-                return;
+        let changed = if let Some(existing) = announced.get_mut(thread.id.as_str()) {
+            if **existing == thread {
+                false
+            } else {
+                **existing = thread.clone();
+                true
             }
         } else {
-            announced.insert(thread.id.as_str().to_owned(), thread.clone());
+            announced.insert(Box::from(thread.id.as_str()), Box::new(thread.clone()));
+            true
+        };
+        if changed {
             if let Some(hook) = self.on_row.get() {
                 hook(&thread);
             }
+        } else if !restored {
+            return;
         }
         if started {
             app.notify(STARTED, &mixdog_app_protocol::v2::thread::ThreadStartedParams { thread });
@@ -318,7 +326,10 @@ impl ThreadListService {
 
     /// A thread left the catalog: its next row is news again.
     pub fn forget(&self, thread: &ThreadId) {
-        self.announced.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(thread.as_str());
+        let mut announced = self.announced.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if announced.remove(thread.as_str()).is_some() && announced.is_empty() {
+            announced.shrink_to_fit();
+        }
     }
 
     /// Whether a listing has been answered, which decides how a room call publishes the catalog.
@@ -1941,5 +1952,81 @@ mod tests {
         for params in [json!({ "searchTerm": "x" }), json!({ "sortKey": "createdAt" }), json!({ "sortDirection": "asc" })] {
             assert!(matches!(refused(params).await, CoreError::InvalidParams { .. }));
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn announced_compact_table_preserves_lifecycle_reuses_slots_and_reclaims_when_empty() {
+        assert!(
+            std::mem::size_of::<(Box<str>, Box<ThreadSummary>)>() < std::mem::size_of::<(String, ThreadSummary)>(),
+            "compact announced entries must shrink hash table slots"
+        );
+
+        let data = crate::session::testing::DataDir::default();
+        let list = Arc::new(service(&data, &golden()).await);
+        let (_summaries, app, section) = room_rig_on(list.clone());
+        drop(app.drain_text());
+        let hook_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = hook_calls.clone();
+        list.on_row(Arc::new(move |_| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+        let frames = || -> Vec<String> {
+            app.drain_text()
+                .into_iter()
+                .filter_map(|text| text.find('{').map(|at| serde_json::from_str::<Value>(&text[at..]).expect("frame")))
+                .filter_map(|frame| frame["method"].as_str().map(str::to_owned))
+                .collect()
+        };
+
+        let mut row: ThreadSummary = serde_json::from_value(json!({
+            "id": "s_life",
+            "preview": "hello",
+            "title": "Before",
+            "updatedAt": 1000,
+            "messageCount": 2,
+            "cwd": "C:\\Repo",
+            "classification": "project",
+            "projectPath": "C:\\Repo",
+            "workspace": { "projectPath": "C:\\Repo", "cwd": "C:\\Repo", "branch": "main", "revision": 0, "transition": { "state": "idle", "txId": null } }
+        }))
+        .expect("summary");
+
+        // `started` emits once and suppresses exact repeats; `announce_restored` re-emits without `on_row`.
+        list.announce(&section, row.clone(), true);
+        assert_eq!(frames(), [STARTED]);
+        assert_eq!(hook_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        list.announce(&section, row.clone(), false);
+        assert!(frames().is_empty());
+        list.announce_restored(&section, row.clone());
+        assert_eq!(frames(), [SUMMARY_UPDATED]);
+        assert_eq!(hook_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let (key_ptr, val_ptr) = {
+            let announced = list.announced.lock().unwrap();
+            let (key, val) = announced.get_key_value("s_life").expect("announced entry");
+            (key.as_ptr(), std::ptr::from_ref(val.as_ref()))
+        };
+
+        // Updating a metadata field reuses the existing key and boxed summary slot in place.
+        row.workspace.as_mut().expect("workspace")["branch"] = json!("release");
+        list.announce(&section, row.clone(), false);
+        assert_eq!(frames(), [SUMMARY_UPDATED]);
+        assert_eq!(hook_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        {
+            let announced = list.announced.lock().unwrap();
+            let (key, val) = announced.get_key_value("s_life").expect("announced entry");
+            assert_eq!(key.as_ptr(), key_ptr, "update must reuse the existing key allocation");
+            assert_eq!(std::ptr::from_ref(val.as_ref()), val_ptr, "update must reuse the existing boxed slot");
+        }
+
+        // Forgetting the last entry reclaims the now-empty table and makes the row news again.
+        list.forget(&row.id);
+        {
+            let announced = list.announced.lock().unwrap();
+            assert_eq!((announced.len(), announced.capacity()), (0, 0), "empty announced table must reclaim capacity");
+        }
+        list.announce(&section, row, false);
+        assert_eq!(frames(), [SUMMARY_UPDATED]);
+        assert_eq!(hook_calls.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 }
