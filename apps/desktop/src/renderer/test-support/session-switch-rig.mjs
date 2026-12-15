@@ -178,7 +178,9 @@ export async function openSwitchPage(browser, { width = 1180, height = 820 } = {
     run(
       async (pngs, region, palette, against) => {
         const decode = async (png) => {
-          const bytes = Uint8Array.from(atob(png), (char) => char.charCodeAt(0));
+          const bytes = Uint8Array.fromBase64
+            ? Uint8Array.fromBase64(png)
+            : Uint8Array.from(atob(png), (char) => char.charCodeAt(0));
           const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
           const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
           const context = canvas.getContext('2d', { willReadFrequently: true });
@@ -194,17 +196,21 @@ export async function openSwitchPage(browser, { width = 1180, height = 820 } = {
           right: Math.round((box.left + box.width) * scale),
           bottom: Math.round((box.top + box.height) * scale),
         });
-        const near = (data, at, [r, g, b]) =>
-          Math.abs(data[at] - r) <= 60 && Math.abs(data[at + 1] - g) <= 60 && Math.abs(data[at + 2] - b) <= 60;
+        const box = span(region);
+        const colours = Object.entries(palette);
         return images.map((image) => {
           const { data, width } = image;
-          const counted = Object.fromEntries(Object.keys(palette).map((name) => [name, 0]));
-          const box = span(region);
-          for (let y = box.top; y < box.bottom; y += 1) {
-            for (let x = box.left; x < box.right; x += 1) {
-              const at = (y * width + x) * 4;
-              for (const [name, rgb] of Object.entries(palette)) if (near(data, at, rgb)) counted[name] += 1;
+          const counted = {};
+          for (const [name, [r, g, b]] of colours) {
+            let count = 0;
+            for (let y = box.top; y < box.bottom; y += 1) {
+              for (let x = box.left; x < box.right; x += 1) {
+                const at = (y * width + x) * 4;
+                if (Math.abs(data[at] - r) <= 60 && Math.abs(data[at + 1] - g) <= 60 && Math.abs(data[at + 2] - b) <= 60)
+                  count += 1;
+              }
             }
+            counted[name] = count;
           }
           const differs = {};
           for (const [name, { frame, box: where }] of Object.entries(against)) {

@@ -36,7 +36,8 @@ async function docked(t, { skin = false } = {}) {
  *  rate, so a count of them is no duration), then left to rest: what each composited frame shows, and what each rAF
  *  lays out. */
 async function paintedSwitch(p, { from, to, act, at = {}, count = 40, held = true, heldFor = 0 }) {
-  await p.run((colours) => window.rig.paintRows(colours), { [from]: rgb(FROM), [to]: rgb(TO) });
+  // The screencast can start on the last uncoloured frame if the stylesheet has only reached the DOM.
+  await p.act((colours) => window.rig.paintRows(colours), { [from]: rgb(FROM), [to]: rgb(TO) });
   const before = await p.run(() => window.rig.boxes());
   if (held) await p.run(() => window.rig.core.hold());
   const { result, shots } = await p.cast(async () => {
