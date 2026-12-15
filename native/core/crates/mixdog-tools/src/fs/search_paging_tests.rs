@@ -384,9 +384,9 @@ mod grep_audit_tests {
 
     use super::super::GrepTool;
     use super::super::common::grep_max_bytes;
-    use super::super::grep_context::context_max_bytes;
+    use super::super::grep_context::{context_max_bytes, thread_alloc_count};
     use super::super::tests::{context_seeded_local, text_of};
-    use super::{cursor, grep, rows, tree};
+    use super::{cursor, follow, follow_footers, grep, rows, tree};
 
     /// Context paging drops a file-order suffix so following the cursor over ranked alternatives never skips or
     /// duplicates any match.
@@ -817,5 +817,198 @@ mod grep_audit_tests {
             "{multi}"
         );
         assert_eq!(searches.load(Ordering::SeqCst), 1, "expected 1 combined scan");
+    }
+
+    /// Out-of-order walk vs display sort (`a/huge.txt` visited before `a-b/hit.txt` and `a.txt`):
+    /// bare `context:0 limit:0` pagination delivers every row once in exact sorted order.
+    #[tokio::test]
+    async fn broad_bare_limit_zero_out_of_order_dirs_preserves_order_and_has_no_skips_or_duplicates() {
+        let huge: String = (0..1_200).map(|i| format!("needle dir_{i:04} {}\n", "p".repeat(70))).collect();
+        let dash: String = (0..3).map(|i| format!("needle dash_{i:04} {}\n", "q".repeat(70))).collect();
+        let dot: String = (0..3).map(|i| format!("needle dot_{i:04} {}\n", "r".repeat(70))).collect();
+        let (_dir, ctx) =
+            tree(vec![("a/huge.txt".to_owned(), huge.into_bytes()), ("a-b/hit.txt".to_owned(), dash.into_bytes()), ("a.txt".to_owned(), dot.into_bytes())])
+                .await;
+        let pages = follow(&ctx, json!({ "pattern": "needle", "path": ".", "context": 0, "limit": 0 })).await;
+        assert!(pages.len() >= 2, "1206 rows must span multiple byte-capped pages");
+        let seen: Vec<String> = pages
+            .iter()
+            .flat_map(|p| {
+                p.lines().filter_map(|l| {
+                    let (_, rest) = l.split_once("needle ")?;
+                    let token = rest.split_whitespace().next()?;
+                    Some(token.to_owned())
+                })
+            })
+            .collect();
+        let mut expected = Vec::with_capacity(1_206);
+        for i in 0..3 {
+            expected.push(format!("dash_{i:04}"));
+        }
+        for i in 0..3 {
+            expected.push(format!("dot_{i:04}"));
+        }
+        for i in 0..1_200 {
+            expected.push(format!("dir_{i:04}"));
+        }
+        assert_eq!(seen, expected, "exact sorted order with zero skips and zero duplicates");
+    }
+
+    /// Broad compound `context:0 limit:0` calls (multi-path, multi-pattern, and path×pattern)
+    /// reuse per-section fallback scans on overflow and deliver every result once across cursors.
+    #[tokio::test]
+    async fn broad_bare_limit_zero_compound_sections_reuse_scans_and_deliver_every_hit_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = AbsPath::new(dir.path().join("ws")).unwrap();
+        let searches = Arc::new(AtomicUsize::new(0));
+        let service = Arc::new(CountingSearchService { inner: Arc::new(mixdog_workspace::localfs::LocalFileService::new()), searches: searches.clone() });
+        let make =
+            |tag: char, n: usize| -> Vec<u8> { (0..n).map(|i| format!("alpha beta id{tag}{i:04} {}\n", "p".repeat(60))).collect::<String>().into_bytes() };
+        let ctx = context_seeded_local(
+            &root,
+            service,
+            vec![("p0/x.txt".to_owned(), make('a', 1_500)), ("p1/x.txt".to_owned(), make('b', 1_500)), ("p2/x.txt".to_owned(), make('c', 1_500))],
+        );
+        let count_ids = |pages: &[String]| -> BTreeMap<String, usize> {
+            let mut counts = BTreeMap::new();
+            for page in pages {
+                for word in
+                    page.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() == 7 && w.starts_with("id") && w[3..].bytes().all(|d| d.is_ascii_digit()))
+                {
+                    *counts.entry(word.to_owned()).or_insert(0) += 1;
+                }
+            }
+            counts
+        };
+
+        // 1) Multi-path single pattern (4500 hits > 4000 combined cap): overflow reuses per-path fallback scans.
+        searches.store(0, Ordering::SeqCst);
+        let first_paths = grep(&ctx, json!({ "pattern": "alpha", "path": ["p0", "p1", "p2"], "context": 0, "limit": 0 })).await;
+        assert!(first_paths.contains("Continue with same grep call +"), "{first_paths}");
+        assert!(searches.load(Ordering::SeqCst) <= 6, "expected <=6 scans (3 combined decline + 3 reused fallback), got {}", searches.load(Ordering::SeqCst));
+        let pages = follow_footers(&ctx, json!({ "pattern": "alpha", "path": ["p0", "p1", "p2"], "context": 0, "limit": 0 })).await;
+        let counts = count_ids(&pages);
+        assert_eq!(counts.len(), 4_500);
+        assert!(counts.values().all(|&n| n == 1), "no row skipped or doubled in multi-path");
+
+        // 2) Single-path multi-pattern (1500 hits > 600 combined cap): overflow reuses per-pattern fallback scans.
+        searches.store(0, Ordering::SeqCst);
+        let first_pats = grep(&ctx, json!({ "pattern": ["alpha", "beta"], "path": "p0", "context": 0, "limit": 0 })).await;
+        assert!(first_pats.contains("Continue with same grep call +"), "{first_pats}");
+        assert_eq!(searches.load(Ordering::SeqCst), 3, "expected 1 combined decline + 2 reused per-pattern scans");
+        let pages = follow_footers(&ctx, json!({ "pattern": ["alpha", "beta"], "path": "p0", "context": 0, "limit": 0 })).await;
+        let counts = count_ids(&pages);
+        assert_eq!(counts.len(), 1_500);
+        assert!(counts.values().all(|&n| n == 2), "each line delivered once per pattern");
+
+        // 3) Multi-path + multi-pattern (`path` × `pattern`): every line delivered once per pattern per path.
+        let pages = follow_footers(&ctx, json!({ "pattern": ["alpha", "beta"], "path": ["p0", "p1"], "context": 0, "limit": 0 })).await;
+        let counts = count_ids(&pages);
+        assert_eq!(counts.len(), 3_000);
+        assert!(counts.values().all(|&n| n == 2), "each line delivered once per (path, pattern) section");
+    }
+
+    struct PrebuiltSearchSource {
+        iter: std::vec::IntoIter<SearchMatch>,
+    }
+
+    #[async_trait]
+    impl EventSource<Result<SearchMatch, FsError>> for PrebuiltSearchSource {
+        async fn next(&mut self) -> Option<Result<SearchMatch, FsError>> {
+            self.iter.next().map(Ok)
+        }
+        async fn close(&mut self) {}
+    }
+
+    struct PrebuiltSearchService {
+        inner: Arc<dyn FileService>,
+        matches: std::sync::Mutex<Option<Vec<SearchMatch>>>,
+    }
+
+    #[async_trait]
+    impl FileService for PrebuiltSearchService {
+        async fn stat(&self, lane: InteractiveIo, path: AbsPath) -> Result<FileStat, FsError> {
+            self.inner.stat(lane, path).await
+        }
+        async fn stat_for_locator(&self, lane: InteractiveIo, path: AbsPath) -> Result<LocatorStat, FsError> {
+            self.inner.stat_for_locator(lane, path).await
+        }
+        async fn lstat_for_locator(&self, lane: InteractiveIo, path: AbsPath) -> Result<LocatorStat, FsError> {
+            self.inner.lstat_for_locator(lane, path).await
+        }
+        async fn read(&self, lane: InteractiveIo, path: AbsPath, range: ReadRange) -> Result<FileBytes, FsError> {
+            self.inner.read(lane, path, range).await
+        }
+        async fn list_dir(&self, lane: InteractiveIo, path: AbsPath) -> Result<Vec<DirEntry>, FsError> {
+            self.inner.list_dir(lane, path).await
+        }
+        async fn write(&self, lane: DurabilityIo, request: WriteRequest) -> Result<FileStat, FsError> {
+            self.inner.write(lane, request).await
+        }
+        async fn write_batch(&self, lane: DurabilityIo, requests: Vec<WriteRequest>) -> Result<Vec<FileStat>, FsError> {
+            self.inner.write_batch(lane, requests).await
+        }
+        async fn create_dir(&self, lane: DurabilityIo, path: AbsPath, recursive: bool) -> Result<(), FsError> {
+            self.inner.create_dir(lane, path, recursive).await
+        }
+        async fn rename(&self, lane: DurabilityIo, from: AbsPath, to: AbsPath, overwrite: bool) -> Result<(), FsError> {
+            self.inner.rename(lane, from, to, overwrite).await
+        }
+        async fn copy(&self, lane: DurabilityIo, from: AbsPath, to: AbsPath, overwrite: bool) -> Result<(), FsError> {
+            self.inner.copy(lane, from, to, overwrite).await
+        }
+        async fn remove(&self, lane: DurabilityIo, path: AbsPath, recursive: bool) -> Result<(), FsError> {
+            self.inner.remove(lane, path, recursive).await
+        }
+        fn walk(&self, lane: MaintenanceIo, request: WalkRequest) -> Box<dyn EventSource<Result<DirEntry, FsError>>> {
+            self.inner.walk(lane, request)
+        }
+        fn search_text(&self, _lane: MaintenanceIo, _request: SearchRequest) -> Box<dyn EventSource<Result<SearchMatch, FsError>>> {
+            let items = self.matches.lock().unwrap().take().unwrap_or_default();
+            Box::new(PrebuiltSearchSource { iter: items.into_iter() })
+        }
+        fn search_summary(&self, lane: MaintenanceIo, request: SearchRequest) -> Box<dyn EventSource<Result<SearchMatch, FsError>>> {
+            self.inner.search_summary(lane, request)
+        }
+    }
+
+    /// Broad `context:0 limit:0` over 20,000 streamed matches must not allocate per dropped hit or
+    /// materialize oversized strings before fit is known.
+    #[tokio::test]
+    async fn broad_bare_limit_zero_avoids_materializing_unbounded_hits_or_strings() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = AbsPath::new(dir.path().join("ws")).unwrap();
+        let file_path = root.join("big.txt");
+        let build = |n: u64| -> Vec<SearchMatch> {
+            (1..=n)
+                .map(|line| SearchMatch { path: file_path.clone(), line, column: 1, text: format!("needle {line:05} {}", "x".repeat(80)), count: 1 })
+                .collect()
+        };
+        let service = Arc::new(PrebuiltSearchService {
+            inner: Arc::new(mixdog_workspace::localfs::LocalFileService::new()),
+            matches: std::sync::Mutex::new(Some(build(10))),
+        });
+        let ctx = context_seeded_local(&root, service.clone(), vec![("big.txt".to_owned(), b"needle\n".to_vec())]);
+        // Warm lazy statics.
+        let _ = grep(&ctx, json!({ "pattern": "needle", "path": "big.txt", "context": 0, "limit": 0 })).await;
+
+        *service.matches.lock().unwrap() = Some(build(20_000));
+        let before = thread_alloc_count();
+        let text = grep(&ctx, json!({ "pattern": "needle", "path": "big.txt", "context": 0, "limit": 0 })).await;
+        let allocs = thread_alloc_count() - before;
+
+        assert!(text.len() <= grep_max_bytes() + 400, "len={}", text.len());
+        assert!(text.contains("response limit") && text.contains("shown, more exist; offset:"), "{text}");
+        let next = cursor(&text).expect("must emit continuation offset");
+        assert!(next >= 400 && next <= 600, "unexpected page size {next}");
+        let shown: Vec<usize> = text.lines().filter_map(|l| l.split_once("needle ").map(|(_, rest)| rest[..5].parse::<usize>().unwrap())).collect();
+        assert_eq!(shown, (1..=next).collect::<Vec<_>>());
+        // `#[async_trait] EventSource::next` boxes one future per streamed item (20,000);
+        // `grep.rs` itself must not allocate per dropped hit or rebuild oversized strings.
+        let extra_allocs = allocs.saturating_sub(20_000);
+        assert!(
+            extra_allocs < 8_000,
+            "20,000 streamed matches must not allocate per dropped hit or rebuild giant strings (allocs={allocs}, extra={extra_allocs})"
+        );
     }
 }

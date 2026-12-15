@@ -1,8 +1,14 @@
 //! `grep`: content search over the file service's text-search stream, paged and budgeted.
 
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
 use super::*;
 
 use super::super::grep_context::SourceCache;
+
+mod retain;
+use retain::{BareFit, BareRetainer, Label, RetainedMeta, decimal_len, decimal_len_u64};
 
 type GrepIo<'a> = (&'a ToolContext, &'a mut SourceCache);
 
@@ -58,7 +64,7 @@ enum Mode {
 
 #[derive(Clone)]
 struct Hit {
-    path: AbsPath,
+    path: Arc<AbsPath>,
     line: u64,
     text: String,
     /// What the line adds to its file's count ([`SearchMatch::count`]).
@@ -82,14 +88,32 @@ fn candidate_match_texts(line: &str) -> Vec<&str> {
     out
 }
 
+fn write_platform_label(out: &mut String, label: &str) {
+    if std::path::MAIN_SEPARATOR == '/' {
+        out.push_str(label);
+    } else {
+        for (i, part) in label.split('/').enumerate() {
+            if i > 0 {
+                out.push(std::path::MAIN_SEPARATOR);
+            }
+            out.push_str(part);
+        }
+    }
+}
+
 /// grep-pattern-fanout.mjs `attributeCombinedLines`: each output line goes to every pattern whose JavaScript regex
 /// matches its text; a line none matches (the regex dialects differ, or the 500-column clip cut the match off) is
-/// residual. `None` when the line's possible splits disagree on a pattern (`ambiguous`).
-fn attribute_combined(lines: &[String], regexes: &[mixdog_js::JsRegex]) -> Option<(Vec<Vec<usize>>, Vec<usize>)> {
+/// residual (at most 40 kept). `None` when the line's possible splits disagree on a pattern (`ambiguous`).
+fn attribute_combined(hits: &[(Label, Hit)], regexes: &[mixdog_js::JsRegex]) -> Option<(Vec<Vec<usize>>, Vec<String>)> {
+    const RESIDUAL_CAP: usize = 40;
     let mut by_pattern = vec![Vec::new(); regexes.len()];
     let mut residual = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        let texts = candidate_match_texts(line);
+    let mut scratch = String::new();
+    for (index, (label, h)) in hits.iter().enumerate() {
+        scratch.clear();
+        write_platform_label(&mut scratch, label.as_str());
+        let _ = write!(scratch, ":{}:{}", h.line, h.text);
+        let texts = candidate_match_texts(&scratch);
         let mut hit_any = false;
         for (i, re) in regexes.iter().enumerate() {
             let matched = re.is_match(texts[0]);
@@ -101,8 +125,8 @@ fn attribute_combined(lines: &[String], regexes: &[mixdog_js::JsRegex]) -> Optio
                 hit_any = true;
             }
         }
-        if !hit_any {
-            residual.push(index);
+        if !hit_any && residual.len() < RESIDUAL_CAP {
+            residual.push(scratch.clone());
         }
     }
     Some((by_pattern, residual))
@@ -171,7 +195,9 @@ fn declined_on_failure<T>(outcome: Result<T, ToolError>) -> Result<Option<T>, To
 }
 
 struct Scanned {
-    hits: Vec<Hit>,
+    hits: Vec<(Label, Hit)>,
+    retained: Option<RetainedMeta>,
+    budget_exceeded: bool,
     complete: bool,
     timed_out: bool,
     scan_errors: usize,
@@ -187,6 +213,8 @@ impl Scanned {
     fn error(error: String) -> Self {
         Self {
             hits: Vec::new(),
+            retained: None,
+            budget_exceeded: false,
             complete: true,
             timed_out: false,
             scan_errors: 0,
@@ -238,12 +266,19 @@ fn dedupe_fanout_match_lines(body: &str, seen: &mut std::collections::HashSet<St
     if body.starts_with("Error:") {
         return body.to_owned();
     }
-    let lines: Vec<&str> = body.split('\n').collect();
-    let mut out = Vec::with_capacity(lines.len());
+    let mut out = String::new();
+    let mut bracketed: Vec<&str> = Vec::new();
     let (mut kept, mut dropped) = (0usize, 0usize);
-    let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
+    let mut first = true;
+    let push_line = |out: &mut String, line: &str, first: &mut bool| {
+        if !*first {
+            out.push('\n');
+        }
+        *first = false;
+        out.push_str(line);
+    };
+    let mut lines = body.split('\n');
+    while let Some(line) = lines.next() {
         let header = CONTEXT_HEADER.captures(line).and_then(|c| {
             let n = |k: usize| c.get(k)?.as_str().parse::<u64>().ok();
             let (at, start, end) = (n(2)?, n(3)?, n(4)?);
@@ -255,42 +290,36 @@ fn dedupe_fanout_match_lines(body: &str, seen: &mut std::collections::HashSet<St
                 dropped += 1;
             } else {
                 kept += 1;
-                out.push(line);
+                push_line(&mut out, line, &mut first);
             }
             for _ in 0..rows {
-                if i + 1 >= lines.len() {
-                    break;
-                }
-                i += 1;
+                let Some(next_line) = lines.next() else { break };
                 if !duplicate {
-                    out.push(lines[i]);
+                    push_line(&mut out, next_line, &mut first);
                 }
             }
-            i += 1;
             continue;
         }
         if let Some(key) = match_line_key(line) {
             if !seen.insert(key) {
                 dropped += 1;
-                i += 1;
                 continue;
             }
             kept += 1;
+        } else if line.starts_with('[') {
+            bracketed.push(line);
         }
-        out.push(line);
-        i += 1;
+        push_line(&mut out, line, &mut first);
     }
     if kept == 0 && dropped > 0 {
         let mut summary = format!("({dropped} match{}, shown above)", if dropped == 1 { "" } else { "es" });
-        for line in out {
-            if line.starts_with('[') {
-                summary.push('\n');
-                summary.push_str(line);
-            }
+        for line in bracketed {
+            summary.push('\n');
+            summary.push_str(line);
         }
         return summary;
     }
-    out.join("\n")
+    out
 }
 
 /// The axis of a grep fan-out (Node `formatGrepFanoutSections`' `dimension`).
@@ -348,16 +377,35 @@ fn fanout_sections(dimension: Fanout, patterns: &[String], bodies: &[String]) ->
     parts.join("\n\n")
 }
 
-fn paging_notice(shown: usize, total: usize, complete: bool, offset: usize, next: usize) -> String {
-    if shown == 0 {
-        return if complete {
-            format!("[0 of {total} shown; offset:{offset} past end]")
-        } else {
-            format!("[0 shown, results partial; offset:{offset} beyond streamed window; narrow path/glob/pattern]")
-        };
+struct ByteLen(usize);
+
+impl std::fmt::Write for ByteLen {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.0 += s.len();
+        Ok(())
     }
-    let count = if complete { format!("{shown} of {total} shown") } else { format!("{shown} shown, more exist") };
-    format!("\n[{count}; offset:{next} for the rest]")
+}
+
+fn write_paging_notice(out: &mut impl std::fmt::Write, shown: usize, total: usize, complete: bool, offset: usize, next: usize) {
+    if shown == 0 {
+        let _ = if complete {
+            write!(out, "[0 of {total} shown; offset:{offset} past end]")
+        } else {
+            write!(out, "[0 shown, results partial; offset:{offset} beyond streamed window; narrow path/glob/pattern]")
+        };
+        return;
+    }
+    let _ = if complete {
+        write!(out, "\n[{shown} of {total} shown; offset:{next} for the rest]")
+    } else {
+        write!(out, "\n[{shown} shown, more exist; offset:{next} for the rest]")
+    };
+}
+
+fn paging_notice_len(shown: usize, total: usize, complete: bool, offset: usize, next: usize) -> usize {
+    let mut len = ByteLen(0);
+    write_paging_notice(&mut len, shown, total, complete, offset, next);
+    len.0
 }
 
 fn no_matches(complete: bool) -> String {
@@ -387,24 +435,11 @@ fn has_regex_newline(pattern: &str) -> bool {
     bytes.contains(&b'\n') || bytes.iter().enumerate().any(|(at, &b)| b == b'n' && bytes[..at].iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 1)
 }
 
-/// A root's hits under the names grep shows: a file's path from the cwd, a folder's hits under the folder as given.
-#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-fn label_hits(ctx: &ToolContext, raw: &str, is_file: bool, hits: Vec<Hit>) -> Result<Vec<(String, Hit)>, ToolError> {
-    let abs = resolve_path(&ctx.cwd, raw)?;
-    let prefix = grep_display_root(raw, &abs, &ctx.cwd);
-    Ok(hits
-        .into_iter()
-        .map(|h| {
-            let label = if is_file { display_path(h.path.as_path(), &ctx.cwd) } else { format!("{prefix}/{}", display_under(h.path.as_path(), abs.as_path())) };
-            (label, h)
-        })
-        .collect())
-}
-
 /// One grep's hits over its roots: whether the scan finished, the roots' errors (`all_bad`: every one a refused
 /// pattern), and whether the one root is a file.
 struct Collected {
-    all: Vec<(String, Hit)>,
+    all: Vec<(Label, Hit)>,
+    retained: Option<RetainedMeta>,
     complete: bool,
     /// A root's scan reached its soft deadline.
     timed_out: bool,
@@ -417,7 +452,13 @@ struct Collected {
     all_bad: bool,
 }
 
-fn sort_hits(all: &mut Vec<(String, Hit)>, mode: Mode) {
+impl Collected {
+    fn had_any_hits(&self) -> bool {
+        !self.all.is_empty() || self.retained.is_some_and(|r| r.skipped > 0)
+    }
+}
+
+fn sort_hits(all: &mut Vec<(Label, Hit)>, mode: Mode) {
     if mode == Mode::Count {
         // Display paths can be lossy (including Unix backslashes). The absolute path still identifies the file.
         all.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.path.as_path().cmp(b.1.path.as_path())));
@@ -561,7 +602,10 @@ struct Shape {
 }
 
 struct PageRender<'a> {
-    all: &'a [(String, Hit)],
+    all: &'a [(Label, Hit)],
+    after_hits: &'a [(Label, Hit)],
+    available: usize,
+    had_any_hits: bool,
     errors: &'a [String],
     shape: Shape,
     pattern: &'a str,
@@ -571,48 +615,229 @@ struct PageRender<'a> {
     binary_note: &'a str,
     /// A file list's rows in the order it shows them ([`file_rows`]), ordered once for every rendering of the page.
     files: Option<FileRows<'a>>,
+    /// Count rows ordered once for every rendering of the page.
+    counts: Option<CountRows<'a>>,
 }
 
 impl PageRender<'_> {
-    async fn compose(&self, io: GrepIo<'_>, window: Window, prefix: bool) -> Result<(String, Option<usize>), ToolError> {
-        let (mut text, trimmed_to) = if self.all.is_empty() && !self.binary_matched.is_empty() {
-            (self.binary_matched.iter().map(|p| format!("{p}: binary file matches (text:true searches binary files)")).collect::<Vec<_>>().join("\n"), None)
-        } else {
-            let (mut rendered, trimmed_to) = match &self.files {
-                Some(rows) => (files_body(rows, &window, self.shape), None),
-                None => render(io, self.all, &window, self.shape, self.pattern, self.budget, prefix).await?,
-            };
-            for p in self.binary_matched {
-                rendered.push_str(&format!("\n{p}: binary file matches (text:true searches binary files)"));
+    fn write_tail(&self, out: &mut impl std::fmt::Write) {
+        for p in self.binary_matched {
+            let _ = write!(out, "\n{p}: binary file matches (text:true searches binary files)");
+        }
+        for e in self.errors {
+            let _ = out.write_char('\n');
+            let _ = out.write_str(e);
+        }
+        let _ = out.write_str(self.partial);
+        let _ = out.write_str(self.binary_note);
+    }
+
+    fn tail_len(&self) -> usize {
+        let mut len = ByteLen(0);
+        self.write_tail(&mut len);
+        len.0
+    }
+
+    fn compose_binary_only(&self) -> String {
+        let mut text = String::new();
+        for (i, p) in self.binary_matched.iter().enumerate() {
+            if i > 0 {
+                text.push('\n');
             }
-            (rendered, trimmed_to)
-        };
+            let _ = write!(text, "{p}: binary file matches (text:true searches binary files)");
+        }
         for e in self.errors {
             text.push('\n');
             text.push_str(e);
         }
         text.push_str(self.partial);
         text.push_str(self.binary_note);
+        text
+    }
+
+    fn compose_non_adaptive(&self, window: Window, exact_len: usize) -> String {
+        if !self.had_any_hits && !self.binary_matched.is_empty() {
+            return self.compose_binary_only();
+        }
+        let mut text = match (&self.files, &self.counts) {
+            (Some(rows), _) => files_body_with_cap(rows, &window, self.shape, exact_len),
+            (_, Some(rows)) => count_body_from_rows(rows, &window, self.shape.complete, exact_len),
+            _ => bare_body_from_after(self.after_hits, self.available, &window, self.shape, exact_len),
+        };
+        self.write_tail(&mut text);
+        text
+    }
+
+    #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+    async fn compose_adaptive(&self, io: GrepIo<'_>, window: Window, prefix: bool) -> Result<(String, Option<usize>), ToolError> {
+        if !self.had_any_hits && !self.binary_matched.is_empty() {
+            return Ok((self.compose_binary_only(), None));
+        }
+        let (mut text, trimmed_to) = adaptive_body(io, self.all, &window, self.shape, self.pattern, self.budget, prefix).await?;
+        self.write_tail(&mut text);
         Ok((text, trimmed_to))
     }
-}
 
-#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn render(
-    io: GrepIo<'_>,
-    all: &[(String, Hit)],
-    window: &Window,
-    shape: Shape,
-    pattern: &str,
-    budget: usize,
-    prefix: bool,
-) -> Result<(String, Option<usize>), ToolError> {
-    Ok(match shape.mode {
-        Mode::Files => (files_body(&file_rows(io.0, all, window, shape).await?, window, shape), None),
-        Mode::Count => (count_body(all, window, shape.complete), None),
-        Mode::Content if window.context != Some(0) => adaptive_body(io, all, window, shape, pattern, budget, prefix).await?,
-        Mode::Content => (bare_body(all, window, shape), None),
-    })
+    /// Zero-allocation exact length check for non-adaptive modes (`bare`, `files`, `count`).
+    /// Returns `(whole_window_fits, whole_window_len, best_cut_count_and_len)`.
+    fn measure_non_adaptive(&self, window: Window, upper: usize, cap: usize, tail_len: usize, fixed_extra: usize) -> (bool, usize, Option<(usize, usize)>) {
+        let mut best_cut: Option<(usize, usize)> = None;
+        match (&self.files, &self.counts) {
+            (Some(files), _) => {
+                let after = files.rows.get(window.offset..).unwrap_or(&[]);
+                let max_k = upper.min(after.len());
+                let total_after = files.total.saturating_sub(window.offset);
+                let mut body_len = 0usize;
+                for (idx, row) in after[..max_k].iter().enumerate() {
+                    let k = idx + 1;
+                    body_len += usize::from(idx > 0) + row.len();
+                    let remaining = total_after.saturating_sub(k);
+                    let notice_len = if remaining > 0 || !self.shape.complete {
+                        paging_notice_len(k, window.offset + total_after, self.shape.complete, window.offset, window.offset + k)
+                    } else {
+                        0
+                    };
+                    let total_len = body_len + notice_len + tail_len;
+                    if k == upper {
+                        if total_len <= cap {
+                            return (true, total_len, best_cut);
+                        }
+                    } else if total_len <= cap {
+                        best_cut = Some((k, total_len));
+                    }
+                    if body_len + tail_len > cap {
+                        break;
+                    }
+                }
+            }
+            (_, Some(counts)) => {
+                let after = counts.rows.get(window.offset..).unwrap_or(&[]);
+                let max_k = upper.min(after.len());
+                let total_after = counts.total_files.saturating_sub(window.offset);
+                let mut body_len = 0usize;
+                for (idx, (label, count)) in after[..max_k].iter().enumerate() {
+                    let k = idx + 1;
+                    body_len += usize::from(idx > 0) + label.len() + 1 + decimal_len_u64(*count);
+                    let remaining = total_after.saturating_sub(k);
+                    let notice_len = if remaining > 0 || !self.shape.complete {
+                        paging_notice_len(k, window.offset + total_after, self.shape.complete, window.offset, window.offset + k)
+                    } else {
+                        0
+                    };
+                    let total_len = body_len + notice_len + fixed_extra + tail_len;
+                    if k == upper {
+                        if total_len <= cap {
+                            return (true, total_len, best_cut);
+                        }
+                    } else if total_len <= cap {
+                        best_cut = Some((k, total_len));
+                    }
+                    if body_len + fixed_extra + tail_len > cap {
+                        break;
+                    }
+                }
+            }
+            _ => {
+                let max_k = upper.min(self.after_hits.len());
+                let mut state = BareLenState::new(self.shape);
+                for (idx, (label, hit)) in self.after_hits[..max_k].iter().enumerate() {
+                    let k = idx + 1;
+                    let body_len = state.push(label.as_str(), hit);
+                    if k == upper {
+                        let known =
+                            self.shape.complete && (self.shape.totals == Totals::Combined || window.limit == usize::MAX || self.available <= window.limit);
+                        let notice_len = if self.available > k || !known {
+                            paging_notice_len(k, window.offset + self.available, known, window.offset, window.offset + k)
+                        } else {
+                            0
+                        };
+                        let total_len = body_len + notice_len + tail_len;
+                        if total_len <= cap {
+                            return (true, total_len, best_cut);
+                        }
+                    } else {
+                        let known = self.shape.complete && self.shape.totals == Totals::Combined;
+                        let notice_len = paging_notice_len(k, window.offset + self.available, known, window.offset, window.offset + k);
+                        let total_len = body_len + notice_len + tail_len;
+                        if total_len <= cap {
+                            best_cut = Some((k, total_len));
+                        }
+                    }
+                    if body_len + tail_len > cap {
+                        break;
+                    }
+                }
+            }
+        }
+        (false, 0, best_cut)
+    }
+
+    /// Renders the full non-adaptive `window` only if its exact byte length fits within `cap`.
+    /// Returns `None` without allocating the body if it exceeds `cap`.
+    fn render_if_fits(&self, window: Window, cap: usize) -> Option<String> {
+        if (!self.had_any_hits && !self.binary_matched.is_empty()) || self.available == 0 {
+            let text = self.compose_non_adaptive(window, 0);
+            return (!section_over(&text, cap)).then_some(text);
+        }
+        let upper = if window.limit == usize::MAX { self.available } else { window.limit.min(self.available) };
+        let tail_len = self.tail_len();
+        let fixed_extra = match &self.counts {
+            Some(c) => count_summary_len(c.total_matches, c.total_files),
+            None => 0,
+        };
+        let (whole_fits, whole_len, _) = self.measure_non_adaptive(window, upper, cap, tail_len, fixed_extra);
+        whole_fits.then(|| self.compose_non_adaptive(window, whole_len))
+    }
+
+    fn fit_non_adaptive(&self, window: Window, fit: Option<usize>) -> Paged {
+        let tail_len = self.tail_len();
+        if (!self.had_any_hits && !self.binary_matched.is_empty()) || self.available == 0 {
+            let text = self.compose_non_adaptive(window, 0);
+            if let Some(cap) = fit.filter(|cap| text.len() > *cap) {
+                let first = text.lines().next().unwrap_or_default();
+                let at = if self.shape.mode == Mode::Content && window.context == Some(0) {
+                    self.after_hits.first().map(|(label, hit)| (label.as_str().to_owned(), hit.line))
+                } else {
+                    unit_location(first)
+                };
+                return Paged { text: oversize_notice(cap, window.offset, first, at), next: None, delivered: 0, oversize: true, by_cap: true };
+            }
+            return Paged::of(text, &window, self.available);
+        }
+        let upper = if window.limit == usize::MAX { self.available } else { window.limit.min(self.available) };
+        let Some(cap) = fit else {
+            let text = self.compose_non_adaptive(window, 0);
+            return Paged::of(text, &window, self.available);
+        };
+        let fixed_extra = match &self.counts {
+            Some(c) => count_summary_len(c.total_matches, c.total_files),
+            None => 0,
+        };
+        let (whole_fits, whole_len, best_cut) = self.measure_non_adaptive(window, upper, cap, tail_len, fixed_extra);
+        if whole_fits {
+            let text = self.compose_non_adaptive(window, whole_len);
+            return Paged::of(text, &window, self.available);
+        }
+        match best_cut {
+            Some((delivered, exact_len)) => {
+                let text = self.compose_non_adaptive(Window { limit: delivered, ..window }, exact_len);
+                let delivered = delivered.min(self.available);
+                let next = (delivered < self.available).then_some(window.offset + delivered);
+                Paged { text, next, delivered, oversize: false, by_cap: delivered < upper }
+            }
+            None => {
+                let one = self.compose_non_adaptive(Window { limit: 1, ..window }, 0);
+                let first = one.lines().next().unwrap_or_default();
+                let at = if self.shape.mode == Mode::Content && window.context == Some(0) {
+                    self.after_hits.first().map(|(label, hit)| (label.as_str().to_owned(), hit.line))
+                } else {
+                    unit_location(first)
+                };
+                let next = (self.available > 1).then_some(window.offset + 1);
+                Paged { text: oversize_notice(cap, window.offset, first, at), next, delivered: 0, oversize: true, by_cap: true }
+            }
+        }
+    }
 }
 
 /// `runAdaptiveContextGrep`: the anchors after the stream's cap, whose total is known only when the stream ended inside
@@ -620,7 +845,7 @@ async fn render(
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
 async fn adaptive_body(
     io: GrepIo<'_>,
-    all: &[(String, Hit)],
+    all: &[(Label, Hit)],
     window: &Window,
     shape: Shape,
     pattern: &str,
@@ -631,13 +856,34 @@ async fn adaptive_body(
         Totals::Streamed => window.anchor_cap(),
         Totals::Combined => usize::MAX,
     };
-    let known = shape.complete && all.len() <= cap;
     let anchors = &all[..all.len().min(cap)];
-    let matches = anchors.iter().map(|(label, h)| super::super::grep_context::Match { label, path: &h.path, line: h.line, text: h.text.clone() }).collect();
+    adaptive_body_from(io, all.len(), anchors.iter(), window, shape, pattern, budget, prefix).await
+}
+
+#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+#[allow(clippy::too_many_arguments)]
+async fn adaptive_body_from<'a>(
+    io: GrepIo<'_>,
+    all_len: usize,
+    anchors: impl Iterator<Item = &'a (Label, Hit)>,
+    window: &Window,
+    shape: Shape,
+    pattern: &str,
+    budget: usize,
+    prefix: bool,
+) -> Result<(String, Option<usize>), ToolError> {
+    let cap = match shape.totals {
+        Totals::Streamed => window.anchor_cap(),
+        Totals::Combined => usize::MAX,
+    };
+    let known = shape.complete && all_len <= cap;
+    let matches = anchors
+        .map(|(label, h)| super::super::grep_context::Match { label: label.as_str(), path: h.path.as_ref(), line: h.line, text: h.text.clone() })
+        .collect();
     let mut suffix = String::new();
     if let Some(requested) = window.clamped_from
         && window.limit == GREP_CONTEXT_LIMIT_MAX
-        && (!known || all.len() > window.offset.saturating_add(window.limit))
+        && (!known || all_len > window.offset.saturating_add(window.limit))
     {
         suffix.push_str(&format!("\n[limit clamped from {requested} to {GREP_CONTEXT_LIMIT_MAX} in context mode]"));
     }
@@ -662,38 +908,57 @@ async fn adaptive_body(
     Ok((out, expanded.trimmed_to))
 }
 
-fn page_rows_with_total<'a, T>(rows: &'a [T], total: usize, window: &Window, known: bool) -> (&'a [T], String) {
-    let after = rows.get(window.offset..).unwrap_or(&[]);
-    let page = &after[..after.len().min(window.limit)];
-    let total_after = total.saturating_sub(window.offset);
-    let remaining = total_after.saturating_sub(page.len());
-    let notice = if remaining > 0 || !known {
-        paging_notice(page.len(), window.offset + total_after, known, window.offset, window.offset + page.len())
-    } else {
-        String::new()
-    };
-    (page, notice)
+struct BareLenState<'a> {
+    single: bool,
+    fanout: bool,
+    count: usize,
+    body_len: usize,
+    group_label: Option<&'a str>,
+    group_count: usize,
 }
 
-/// `formatGrepOutput`'s page: the rows after `offset`, at most `limit`, with the paging line when rows remain or the
-/// total is unknown (`total` is `offset` plus the rows after it).
-fn page_rows<'a, T>(rows: &'a [T], window: &Window, known: bool) -> (&'a [T], String) {
-    page_rows_with_total(rows, rows.len(), window, known)
+impl<'a> BareLenState<'a> {
+    fn new(shape: Shape) -> Self {
+        Self { single: shape.single, fanout: shape.fanout, count: 0, body_len: 0, group_label: None, group_count: 0 }
+    }
+
+    fn push(&mut self, label: &'a str, hit: &Hit) -> usize {
+        let idx = self.count;
+        self.count += 1;
+        if self.fanout {
+            self.body_len += usize::from(idx > 0) + label.len() + 1 + decimal_len_u64(hit.line) + 1 + hit.text.len();
+        } else if self.single {
+            self.body_len += usize::from(idx > 0) + decimal_len_u64(hit.line) + 1 + hit.text.len();
+        } else {
+            let line_bytes = 1 + decimal_len_u64(hit.line) + 1 + hit.text.len();
+            if self.group_label == Some(label) {
+                let header_delta = if self.group_count == 1 { 9 } else { decimal_len(self.group_count + 1) - decimal_len(self.group_count) };
+                self.group_count += 1;
+                self.body_len += header_delta + line_bytes;
+            } else {
+                self.body_len += usize::from(idx > 0) + label.len() + line_bytes;
+                self.group_label = Some(label);
+                self.group_count = 1;
+            }
+        }
+        self.body_len
+    }
 }
 
 /// Bare match lines (`context: 0`): a streamed listing with a limit stopped one match past its page, so it knows its
 /// total only when it ended inside the page.
-fn bare_body(all: &[(String, Hit)], window: &Window, shape: Shape) -> String {
-    let after = all.get(window.offset..).unwrap_or(&[]);
-    let known = shape.complete && (shape.totals == Totals::Combined || window.limit == usize::MAX || after.len() <= window.limit);
-    let page = &after[..after.len().min(window.limit)];
-    let mut out = if shape.fanout {
-        page.iter().map(|(label, h)| format!("{label}:{}:{}", h.line, h.text)).collect::<Vec<_>>().join("\n")
+fn bare_body_from_after(after: &[(Label, Hit)], available: usize, window: &Window, shape: Shape, cap_hint: usize) -> String {
+    let known = shape.complete && (shape.totals == Totals::Combined || window.limit == usize::MAX || available <= window.limit);
+    let shown = after.len().min(window.limit);
+    let page = &after[..shown];
+    let mut out = String::with_capacity(cap_hint);
+    if shape.fanout {
+        write_bare_fanout(&mut out, page.iter());
     } else {
-        bare_content(page, shape.single)
-    };
-    if after.len() > page.len() || !known {
-        out.push_str(&paging_notice(page.len(), window.offset + after.len(), known, window.offset, window.offset + page.len()));
+        write_bare_content(&mut out, page, shape.single);
+    }
+    if available > page.len() || !known {
+        write_paging_notice(&mut out, page.len(), window.offset + available, known, window.offset, window.offset + page.len());
     }
     empty_page(out, known, shape.totals)
 }
@@ -733,19 +998,49 @@ impl PartialOrd for FileRowRank<'_> {
     }
 }
 
+/// Zero-I/O lower-bound check: returns true when even the shortest file names in `all` exceed `cap`
+/// for the requested page, regardless of mtime order.
+fn files_min_body_exceeds_cap(all: &[(Label, Hit)], window: &Window, cap: usize) -> bool {
+    let mut total = 0usize;
+    let mut min_len = usize::MAX;
+    let mut prev: Option<(&str, u64)> = None;
+    for (label, h) in all {
+        match &mut prev {
+            Some((l, count)) if *l == label.as_str() => *count += h.count,
+            _ => {
+                if let Some((l, count)) = prev
+                    && count > 0
+                {
+                    total += 1;
+                    min_len = min_len.min(l.len());
+                }
+                prev = Some((label.as_str(), h.count));
+            }
+        }
+    }
+    if let Some((l, count)) = prev
+        && count > 0
+    {
+        total += 1;
+        min_len = min_len.min(l.len());
+    }
+    let upper = total.saturating_sub(window.offset).min(window.limit);
+    upper > 0 && upper.saturating_mul(min_len.saturating_add(1)).saturating_sub(1) > cap
+}
+
 /// A file list's rows: one per file; on its own, newest first with the path breaking ties and files whose stat failed
 /// last in path order (`orderFileListLines`); in a combined scan, in scan order. A file whose count comes to 0 is not
 /// listed: grep-printer's summary printer (`PathWithMatch`) writes a path only when its first match counts (see
-/// [`count_body`]). Distinct parents are admitted once and files are stamped via non-following [`locator_mtime`];
+/// [`count_rows`]). Distinct parents are admitted once and files are stamped via non-following [`locator_mtime`];
 /// only the requested page prefix is ranked when bounded.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn file_rows<'a>(ctx: &ToolContext, all: &'a [(String, Hit)], window: &Window, shape: Shape) -> Result<FileRows<'a>, ToolError> {
+async fn file_rows<'a>(ctx: &ToolContext, all: &'a [(Label, Hit)], window: &Window, shape: Shape, fit: Option<usize>) -> Result<FileRows<'a>, ToolError> {
     use futures::StreamExt as _;
     let mut files: Vec<(&str, &AbsPath, u64)> = Vec::new();
     for (label, h) in all {
         match files.last_mut() {
             Some(f) if f.0 == label.as_str() => f.2 += h.count,
-            _ => files.push((label, &h.path, h.count)),
+            _ => files.push((label.as_str(), h.path.as_ref(), h.count)),
         }
     }
     files.retain(|f| f.2 > 0);
@@ -753,7 +1048,15 @@ async fn file_rows<'a>(ctx: &ToolContext, all: &'a [(String, Hit)], window: &Win
     if shape.totals != Totals::Streamed || total <= 1 {
         return Ok(FileRows { rows: files.into_iter().map(|(l, _, _)| l).collect(), total });
     }
-    let bound = window.offset.saturating_add(window.limit);
+    let effective_limit = match fit {
+        Some(cap) => {
+            let min_len = files.iter().map(|(l, _, _)| l.len()).min().unwrap_or(1);
+            let max_fit = cap.saturating_add(1) / min_len.saturating_add(1);
+            window.limit.min(max_fit.max(1))
+        }
+        None => window.limit,
+    };
+    let bound = window.offset.saturating_add(effective_limit);
     if bound == 0 {
         return Ok(FileRows { rows: Vec::new(), total });
     }
@@ -762,18 +1065,16 @@ async fn file_rows<'a>(ctx: &ToolContext, all: &'a [(String, Hit)], window: &Win
     let mut top = (bound < total).then(|| Top::new(bound));
     let mut all_ranked = (bound >= total).then(|| Vec::with_capacity(total));
     {
-        let stamps: Vec<_> = files
-            .into_iter()
-            .map(|(label, path, _)| {
-                let roots = &roots;
-                let allowed_parents = &allowed_parents;
-                async move {
-                    let stamp = locator_mtime(ctx, roots, allowed_parents, path, EntryKind::File, None).await.and_then(|(m, _)| m);
-                    FileRowRank { stamp, label }
-                }
-            })
-            .collect();
-        let mut stamped = futures::stream::iter(stamps).buffer_unordered(STATS_AHEAD);
+        let mut stamped = futures::stream::iter((0..total).map(|index| {
+            let (label, path, _) = files[index];
+            let roots = &roots;
+            let allowed_parents = &allowed_parents;
+            async move {
+                let stamp = locator_mtime(ctx, roots, allowed_parents, path, EntryKind::File, None).await.and_then(|(m, _)| m);
+                FileRowRank { stamp, label }
+            }
+        }))
+        .buffer_unordered(STATS_AHEAD);
         while let Some(rank) = stamped.next().await {
             if ctx.cancel.is_cancelled() {
                 return Err(cancelled());
@@ -797,48 +1098,179 @@ async fn file_rows<'a>(ctx: &ToolContext, all: &'a [(String, Hit)], window: &Win
 }
 
 /// A file list's page of `rows` ([`file_rows`]).
-fn files_body(files: &FileRows<'_>, window: &Window, shape: Shape) -> String {
-    let (page, notice) = page_rows_with_total(&files.rows, files.total, window, shape.complete);
-    empty_page(format!("{}{notice}", page.join("\n")), shape.complete, shape.totals)
+fn files_body_with_cap(files: &FileRows<'_>, window: &Window, shape: Shape, cap_hint: usize) -> String {
+    let after = files.rows.get(window.offset..).unwrap_or(&[]);
+    let page = &after[..after.len().min(window.limit)];
+    let total_after = files.total.saturating_sub(window.offset);
+    let remaining = total_after.saturating_sub(page.len());
+    let mut out = String::with_capacity(cap_hint);
+    for (i, row) in page.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(row);
+    }
+    if remaining > 0 || !shape.complete {
+        write_paging_notice(&mut out, page.len(), window.offset + total_after, shape.complete, window.offset, window.offset + page.len());
+    }
+    empty_page(out, shape.complete, shape.totals)
+}
+
+struct CountRows<'a> {
+    rows: Vec<(&'a str, u64)>,
+    total_files: usize,
+    total_matches: u64,
+}
+
+#[derive(Eq, PartialEq)]
+struct CountRowRank<'a> {
+    label: &'a str,
+    index: usize,
+    count: u64,
+}
+
+impl Ord for CountRowRank<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.label.encode_utf16().cmp(other.label.encode_utf16()).then(self.index.cmp(&other.index))
+    }
+}
+
+impl PartialOrd for CountRowRank<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn write_count_summary(out: &mut impl std::fmt::Write, total: u64, files: usize) {
+    let _ = write!(out, "\n[total {total} match{} across {files} file{}]", if total == 1 { "" } else { "es" }, if files == 1 { "" } else { "s" });
+}
+
+fn count_summary_len(total: u64, files: usize) -> usize {
+    let mut len = ByteLen(0);
+    write_count_summary(&mut len, total, files);
+    len.0
+}
+
+/// `path:count` rows in path order (UTF-16 code units), keeping only the prefix that can fit `fit`
+/// when bounded while computing exact totals over every matched file.
+fn count_rows<'a>(all: &'a [(Label, Hit)], window: &Window, fit: Option<usize>) -> CountRows<'a> {
+    let mut total_files = 0usize;
+    let mut total_matches = 0u64;
+    let mut min_row_len = usize::MAX;
+    for (label, h) in all {
+        if h.count == 0 {
+            continue;
+        }
+        total_files += 1;
+        total_matches += h.count;
+        if fit.is_some() {
+            min_row_len = min_row_len.min(label.len().saturating_add(1).saturating_add(decimal_len_u64(h.count)));
+        }
+    }
+    if total_files == 0 {
+        return CountRows { rows: Vec::new(), total_files: 0, total_matches: 0 };
+    }
+    let effective_limit = match fit {
+        Some(cap) => {
+            let max_fit = cap.saturating_add(1) / min_row_len.saturating_add(1);
+            window.limit.min(max_fit.max(1))
+        }
+        None => window.limit,
+    };
+    let bound = window.offset.saturating_add(effective_limit);
+    if bound == 0 {
+        return CountRows { rows: Vec::new(), total_files, total_matches };
+    }
+    let rows = if bound < total_files {
+        let mut top = Top::new(bound);
+        for (index, (label, h)) in all.iter().enumerate() {
+            if h.count > 0 {
+                top.push(CountRowRank { label: label.as_str(), index, count: h.count });
+            }
+        }
+        top.sorted().into_iter().map(|r| (r.label, r.count)).collect()
+    } else {
+        let mut rows: Vec<(&'a str, u64)> = Vec::with_capacity(total_files);
+        for (label, h) in all {
+            if h.count > 0 {
+                rows.push((label.as_str(), h.count));
+            }
+        }
+        rows.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
+        rows
+    };
+    CountRows { rows, total_files, total_matches }
 }
 
 /// `path:count` rows in path order (code units), each file's count its lines' ([`Hit::count`]), the summary counting
 /// all matched rows; with no row the summary alone. A file whose count comes to 0 has no row, as grep-printer's summary
 /// printer leaves it out (serve_search/matching.rs `exclude_zero(true)`): a multi-line match whose recount, at most
 /// 128 bytes past it, finds nothing.
-fn count_body(all: &[(String, Hit)], window: &Window, complete: bool) -> String {
-    let mut rows: Vec<(&str, u64)> = all.iter().filter(|(_, h)| h.count > 0).map(|(label, h)| (label.as_str(), h.count)).collect();
-    rows.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
-    let (page, notice) = page_rows(&rows, window, complete);
-    let total: u64 = rows.iter().map(|(_, n)| n).sum();
-    let files = rows.len();
-    format!(
-        "{}{notice}\n[total {total} match{} across {files} file{}]",
-        page.iter().map(|(p, n)| format!("{p}:{n}")).collect::<Vec<_>>().join("\n"),
-        if total == 1 { "" } else { "es" },
-        if files == 1 { "" } else { "s" }
-    )
+fn count_body_from_rows(counts: &CountRows<'_>, window: &Window, complete: bool, cap_hint: usize) -> String {
+    let after = counts.rows.get(window.offset..).unwrap_or(&[]);
+    let page = &after[..after.len().min(window.limit)];
+    let total_after = counts.total_files.saturating_sub(window.offset);
+    let remaining = total_after.saturating_sub(page.len());
+    let mut out = String::with_capacity(cap_hint);
+    for (i, (p, n)) in page.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let _ = write!(out, "{p}:{n}");
+    }
+    if remaining > 0 || !complete {
+        write_paging_notice(&mut out, page.len(), window.offset + total_after, complete, window.offset, window.offset + page.len());
+    }
+    write_count_summary(&mut out, counts.total_matches, counts.total_files);
+    out
 }
 
-fn bare_content(page: &[(String, Hit)], single: bool) -> String {
+#[cfg(test)]
+fn count_body(all: &[(Label, Hit)], window: &Window, complete: bool) -> String {
+    let rows = count_rows(all, window, None);
+    count_body_from_rows(&rows, window, complete, 0)
+}
+
+fn write_bare_fanout<'a>(out: &mut String, page: impl Iterator<Item = &'a (Label, Hit)>) {
+    for (i, (label, h)) in page.enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let _ = write!(out, "{}:{}:{}", label.as_str(), h.line, h.text);
+    }
+}
+
+fn write_bare_content(out: &mut String, page: &[(Label, Hit)], single: bool) {
     if single {
-        return page.iter().map(|(_, h)| format!("{}\t{}", h.line, h.text)).collect::<Vec<_>>().join("\n");
+        for (i, (_, h)) in page.iter().enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            let _ = write!(out, "{}\t{}", h.line, h.text);
+        }
+        return;
     }
-    let mut groups: Vec<(&str, Vec<&Hit>)> = Vec::new();
-    for (label, h) in page {
-        match groups.last_mut() {
-            Some((l, v)) if *l == label.as_str() => v.push(h),
-            _ => groups.push((label.as_str(), vec![h])),
+    let mut i = 0;
+    while i < page.len() {
+        let label = page[i].0.as_str();
+        let start = i;
+        i += 1;
+        while i < page.len() && page[i].0.as_str() == label {
+            i += 1;
+        }
+        let count = i - start;
+        if start > 0 {
+            out.push('\n');
+        }
+        if count == 1 {
+            out.push_str(label);
+        } else {
+            let _ = write!(out, "{label} ({count} hits)");
+        }
+        for (_, h) in &page[start..i] {
+            let _ = write!(out, "\n{}\t{}", h.line, h.text);
         }
     }
-    let mut out = Vec::new();
-    for (label, hits) in groups {
-        out.push(if hits.len() == 1 { label.to_owned() } else { format!("{label} ({} hits)", hits.len()) });
-        for h in hits {
-            out.push(format!("{}\t{}", h.line, h.text));
-        }
-    }
-    out.join("\n")
 }
 
 #[cfg(test)]
@@ -849,9 +1281,9 @@ mod count_rows {
     /// summary printer leaves it out (`exclude_zero(true)`); the summary counts the rows shown.
     #[test]
     fn a_file_counting_zero_has_no_row() {
-        let path = AbsPath::new(if cfg!(windows) { "C:\\a" } else { "/a" }).expect("an absolute path");
-        let hit = |count| Hit { path: path.clone(), line: 1, text: String::new(), count };
-        let all = vec![("./a.ts".to_owned(), hit(2)), ("./b.ts".to_owned(), hit(0))];
+        let path = Arc::new(AbsPath::new(if cfg!(windows) { "C:\\a" } else { "/a" }).expect("an absolute path"));
+        let hit = |count| Hit { path: Arc::clone(&path), line: 1, text: String::new(), count };
+        let all = vec![(Label::from("./a.ts"), hit(2)), (Label::from("./b.ts"), hit(0))];
         let window = Window { limit: usize::MAX, offset: 0, context: None, case_insensitive: false, clamped_from: None };
         assert_eq!(count_body(&all, &window, true), "./a.ts:2\n[total 2 matches across 1 file]");
     }
@@ -859,11 +1291,166 @@ mod count_rows {
     #[test]
     fn count_rows_keep_distinct_files_with_the_same_display_label() {
         let root = AbsPath::new(if cfg!(windows) { "C:\\a" } else { "/a" }).expect("an absolute path");
-        let row = |file, count| ("./same.ts".to_owned(), Hit { path: root.join(file), line: 0, text: String::new(), count });
+        let row = |file, count| (Label::from("./same.ts"), Hit { path: Arc::new(root.join(file)), line: 0, text: String::new(), count });
         let mut all = vec![row("b.ts", 3), row("a.ts", 2), row("a.ts", 2)];
         sort_hits(&mut all, Mode::Count);
         let window = Window { limit: usize::MAX, offset: 0, context: None, case_insensitive: false, clamped_from: None };
         assert_eq!(count_body(&all, &window, true), "./same.ts:2\n./same.ts:3\n[total 5 matches across 2 files]");
+    }
+
+    /// Incremental byte-length calculation must match the actual rendered byte length at every prefix
+    /// across single, grouped (including 1->2, 9->10, 99->100 hit counts), fanout, files, and count modes.
+    #[test]
+    fn non_adaptive_length_matches_rendered_bytes_exactly() {
+        let root = AbsPath::new(if cfg!(windows) { "C:\\ws" } else { "/ws" }).expect("an absolute path");
+        let mut hits = Vec::new();
+        let p_a = Arc::new(root.join("a.rs"));
+        let p_b = Arc::new(root.join("b.rs"));
+        let p_c = Arc::new(root.join("c.rs"));
+        for line in 1..=105u64 {
+            hits.push((Label::from("./a.rs"), Hit { path: Arc::clone(&p_a), line, text: format!("match {line}"), count: 1 }));
+        }
+        hits.push((Label::from("./b.rs"), Hit { path: Arc::clone(&p_b), line: 7, text: "solo".to_owned(), count: 1 }));
+        for line in 1..=12u64 {
+            hits.push((Label::from("./c.rs"), Hit { path: Arc::clone(&p_c), line, text: format!("tail {line}"), count: 1 }));
+        }
+        for (single, fanout) in [(true, false), (false, false), (false, true)] {
+            let shape = Shape { mode: Mode::Content, single, fanout, complete: true, totals: Totals::Streamed };
+            let mut state = BareLenState::new(shape);
+            for k in 1..=hits.len() {
+                let measured = state.push(hits[k - 1].0.as_str(), &hits[k - 1].1);
+                let mut rendered = String::new();
+                if fanout {
+                    write_bare_fanout(&mut rendered, hits[..k].iter());
+                } else {
+                    write_bare_content(&mut rendered, &hits[..k], single);
+                }
+                assert_eq!(measured, rendered.len(), "mismatch at k={k} single={single} fanout={fanout}");
+            }
+        }
+        // Verify PageRender::measure_non_adaptive matches exact rendered byte length across bare/files/count.
+        for complete in [true, false] {
+            let window = Window { limit: usize::MAX, offset: 0, context: Some(0), case_insensitive: false, clamped_from: None };
+            let shape = Shape { mode: Mode::Content, single: false, fanout: false, complete, totals: Totals::Streamed };
+            let pr = PageRender {
+                all: &hits,
+                after_hits: &hits,
+                available: hits.len(),
+                had_any_hits: true,
+                errors: &[],
+                shape,
+                pattern: "match",
+                budget: 512,
+                partial: if complete { "" } else { TIMEOUT_WARNING },
+                binary_matched: &[],
+                binary_note: "",
+                files: None,
+                counts: None,
+            };
+            let full = pr.compose_non_adaptive(window, 0);
+            let tail_len = pr.tail_len();
+            let (fits, len, _) = pr.measure_non_adaptive(window, hits.len(), full.len(), tail_len, 0);
+            assert!(fits && len == full.len(), "complete={complete}: fits={fits} len={len} full={}", full.len());
+            let (fits_under, _, best) = pr.measure_non_adaptive(window, hits.len(), full.len() - 1, tail_len, 0);
+            assert!(!fits_under);
+            let (delivered, exact_len) = best.expect("a prefix must fit");
+            let cut = pr.compose_non_adaptive(Window { limit: delivered, ..window }, exact_len);
+            assert_eq!(cut.len(), exact_len);
+            assert!(cut.len() <= full.len() - 1);
+            let next = pr.compose_non_adaptive(Window { limit: delivered + 1, ..window }, 0);
+            assert!(next.len() > full.len() - 1);
+        }
+    }
+
+    /// Streaming 20,000 bare hits into `BareRetainer` and fitting via `PageRender::fit_non_adaptive`
+    /// allocates strictly in proportion to the delivered page, not the 20,000 total hits.
+    #[test]
+    fn bare_retainer_and_fit_allocate_in_proportion_to_delivered_page() {
+        let path = Arc::new(AbsPath::new(if cfg!(windows) { "C:\\ws\\big.txt" } else { "/ws/big.txt" }).expect("an absolute path"));
+        let label = Label::from("big.txt");
+        let cap = grep_max_bytes();
+        let rows: Vec<(u64, String)> = (1..=20_000u64).map(|line| (line, format!("needle {line:05} {}", "x".repeat(80)))).collect();
+
+        let before = crate::fs::grep_context::thread_alloc_count();
+        let mut retainer = BareRetainer::new(BareFit { offset: 0, limit: usize::MAX, cap, fanout: false });
+        for (line, text) in rows {
+            retainer.push_match(Arc::clone(&path), label.clone(), line, text);
+        }
+        let retained = retainer.finish();
+        let available = retained.hits.len() + usize::from(retained.meta.has_more);
+        let shape = Shape { mode: Mode::Content, single: true, fanout: false, complete: true, totals: Totals::Streamed };
+        let pr = PageRender {
+            all: &retained.hits,
+            after_hits: &retained.hits,
+            available,
+            had_any_hits: true,
+            errors: &[],
+            shape,
+            pattern: "needle",
+            budget: cap,
+            partial: "",
+            binary_matched: &[],
+            binary_note: "",
+            files: None,
+            counts: None,
+        };
+        let window = Window { limit: usize::MAX, offset: 0, context: Some(0), case_insensitive: false, clamped_from: None };
+        let paged = pr.fit_non_adaptive(window, Some(cap));
+        let allocs = crate::fs::grep_context::thread_alloc_count() - before;
+
+        assert!(paged.by_cap && !paged.oversize);
+        assert!(paged.text.len() <= cap, "len={} > cap={cap}", paged.text.len());
+        assert!(paged.delivered >= 400 && paged.delivered <= 600, "delivered={}", paged.delivered);
+        assert_eq!(paged.next, Some(paged.delivered));
+        assert!(allocs < 2_500, "20,000 bare hits allocated {allocs} times (expected bounded by delivered page)");
+    }
+
+    /// Adaptive prefix paging delivers all 17 adjacent matches without a paging notice when 16 matches
+    /// plus a paging notice would exceed `cap` while all 17 fit without one.
+    #[tokio::test]
+    async fn adaptive_page_delivers_full_window_when_paging_notice_would_exceed_cap() {
+        let root = AbsPath::new(if cfg!(windows) { "C:\\ws" } else { "/ws" }).expect("an absolute path");
+        let path = Arc::new(root.join("a.txt"));
+        let long_row = format!("needle {}", "x".repeat(30));
+        let short_row = "needle".to_owned();
+        let mut content = String::new();
+        let mut all = Vec::with_capacity(17);
+        for line in 1..=17u64 {
+            let text = if line == 17 { short_row.clone() } else { long_row.clone() };
+            content.push_str(&text);
+            content.push('\n');
+            all.push((Label::from("./a.txt"), Hit { path: Arc::clone(&path), line, text, count: 1 }));
+        }
+        let ctx = crate::fs::tests::context_seeded(
+            &root,
+            Arc::new(mixdog_core_api::domain::mock::MockFileService::default()),
+            vec![("a.txt".to_owned(), content.into_bytes())],
+        )
+        .await;
+        let collected = Collected {
+            all,
+            retained: None,
+            complete: true,
+            timed_out: false,
+            scan_errors: 0,
+            binary_skipped: 0,
+            binary_matched: Vec::new(),
+            errors: Vec::new(),
+            single: false,
+            all_bad: false,
+        };
+        let window = Window { limit: usize::MAX, offset: 0, context: None, case_insensitive: false, clamped_from: None };
+        let cap = 681usize;
+        let mut sources = SourceCache::default();
+        let paged = GrepTool::page((&ctx, &mut sources), &collected, window, "needle", (Mode::Content, false, true), cap, Some(cap), Totals::Streamed)
+            .await
+            .expect("adaptive page");
+        assert_eq!(paged.delivered, 17);
+        assert_eq!(paged.next, None);
+        assert!(!paged.by_cap);
+        assert_eq!(paged.text.len(), cap);
+        assert!(paged.text.contains("17\tneedle"), "{}", paged.text);
+        assert!(!paged.text.contains("offset:"), "{}", paged.text);
     }
 }
 
@@ -1037,13 +1624,14 @@ impl Default for GrepTool {
 }
 impl GrepTool {
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+    #[allow(clippy::too_many_arguments)]
     async fn run_one_root(
         &self,
         ctx: &ToolContext,
         (raw, args, pattern, globs): (&str, &JsonValue, &str, &[String]),
-        mode: Mode,
-        bound: Option<usize>,
-        class: SearchClass,
+        (mode, bound, class): (Mode, Option<usize>, SearchClass),
+        bare_fit: Option<BareFit>,
+        shared_budget: Option<(&AtomicUsize, usize)>,
         budget_ms: u64,
     ) -> Result<Scanned, ToolError> {
         let abs = match super::super::read::guarded_target(ctx, raw).await? {
@@ -1059,20 +1647,30 @@ impl GrepTool {
             Err(e) => return Err(fs_failure(&e, raw)),
         };
         let single_file = stat.kind == EntryKind::File;
+        let prefix = grep_display_root(raw, &abs, &ctx.cwd);
         let (request, deadlines) = scan_request(&abs, single_file, (args, pattern, globs), (mode, bound, class), budget_ms, ctx);
         let mut stream = if mode == Mode::Content || (mode == Mode::Files && bound.is_some()) {
             ctx.files.search_text(ctx.io.maintenance, request.clone())
         } else {
             ctx.files.search_summary(ctx.io.maintenance, request.clone())
         };
-        let mut scanned = self.drain_scan(ctx, &mut *stream, (mode, bound), (pattern, request.multiline), deadlines, single_file).await?;
+        let mut scanned = self
+            .drain_scan(ctx, &mut *stream, (&abs, &prefix, single_file), (mode, bound, bare_fit, shared_budget), (pattern, request.multiline), deadlines)
+            .await?;
         if single_file && !arg_bool(args, "text") && scanned.binary_skipped > 0 {
             let probe_req = SearchRequest { binary_as_text: true, first_per_file: true, limit: None, ..request };
             let mut probe_stream = ctx.files.search_summary(ctx.io.maintenance, probe_req);
             if let Ok(probe) = self
-                .drain_scan(ctx, &mut *probe_stream, (Mode::Files, Some(1)), (pattern, request.multiline), SearchDeadlines::within(ctx, budget_ms), true)
+                .drain_scan(
+                    ctx,
+                    &mut *probe_stream,
+                    (&abs, &prefix, true),
+                    (Mode::Files, Some(1), None, None),
+                    (pattern, request.multiline),
+                    SearchDeadlines::within(ctx, budget_ms),
+                )
                 .await
-                && probe.hits.iter().any(|h| h.count > 0)
+                && probe.hits.iter().any(|(_, h)| h.count > 0)
             {
                 scanned.binary_matched = Some(display_path(abs.as_path(), &ctx.cwd));
                 scanned.binary_skipped = scanned.binary_skipped.saturating_sub(1);
@@ -1084,6 +1682,7 @@ impl GrepTool {
 
 enum CombinedPatterns {
     Answered((Vec<String>, Vec<String>, Option<String>)),
+    Overflow,
     Declined { skip_prefilter: bool },
 }
 
@@ -1163,22 +1762,41 @@ fn scan_request(
 
 impl GrepTool {
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+    #[allow(clippy::too_many_arguments)]
     async fn drain_scan(
         &self,
         ctx: &ToolContext,
         stream: &mut dyn mixdog_core_api::domain::common::EventSource<Result<SearchMatch, FsError>>,
-        (mode, bound): (Mode, Option<usize>),
+        (abs, prefix, single_file): (&AbsPath, &str, bool),
+        (mode, bound, bare_fit, shared_budget): (Mode, Option<usize>, Option<BareFit>, Option<(&AtomicUsize, usize)>),
         (pattern, multiline): (&str, bool),
         deadlines: SearchDeadlines,
-        single_file: bool,
     ) -> Result<Scanned, ToolError> {
-        let mut hits = Vec::new();
+        let mut hits: Vec<(Label, Hit)> = Vec::new();
+        let mut retainer = if mode == Mode::Content { bare_fit.map(BareRetainer::new) } else { None };
         let mut summaries = std::collections::HashMap::<AbsPath, u64>::new();
         let mut binary_skipped = std::collections::HashSet::<AbsPath>::new();
         let mut errors = 0usize;
         let mut bad_pattern = None;
         let mut timed_out = false;
         let mut refused = None;
+        let mut budget_exceeded = false;
+        let mut last_file: Option<(Arc<AbsPath>, Label)> = None;
+        let mut intern_file = |path: AbsPath| -> (Arc<AbsPath>, Label) {
+            if let Some((prev_path, prev_label)) = &last_file
+                && prev_path.as_ref() == &path
+            {
+                return (Arc::clone(prev_path), prev_label.clone());
+            }
+            let label = if single_file {
+                Label::from(display_path(path.as_path(), &ctx.cwd))
+            } else {
+                Label::from(format!("{prefix}/{}", display_under(path.as_path(), abs.as_path())))
+            };
+            let path = Arc::new(path);
+            last_file = Some((Arc::clone(&path), label.clone()));
+            (path, label)
+        };
         // The stream is read to its end, past the bound: the scan stops itself at its limit, and the deadline it may
         // report after its last match belongs to the answer (Node's server checks it once more after its scan).
         let end = pull_until(ctx, stream, (self.timer)(deadlines.hard.into_std()), |item| {
@@ -1188,15 +1806,41 @@ impl GrepTool {
                 }
                 Ok(SearchMatch { path, line, text, count, .. }) => {
                     if mode == Mode::Content {
-                        if hits.len() >= CONTENT_MATCH_CAP {
-                            return false;
-                        }
-                        if !bound.is_some_and(|n| hits.len() >= n.max(1)) {
-                            hits.push(Hit { path, line, text, count });
+                        if let Some(retainer) = &mut retainer {
+                            let seen = retainer.total_seen();
+                            if seen >= CONTENT_MATCH_CAP {
+                                return false;
+                            }
+                            if !bound.is_some_and(|n| seen >= n.max(1)) {
+                                let (path, label) = intern_file(path);
+                                retainer.push_match(path, label, line, text);
+                            }
+                        } else {
+                            if hits.len() >= CONTENT_MATCH_CAP {
+                                return false;
+                            }
+                            if !bound.is_some_and(|n| hits.len() >= n.max(1)) {
+                                if let Some((shared, max_total)) = shared_budget
+                                    && shared.fetch_add(1, AtomicOrdering::Relaxed) >= max_total
+                                {
+                                    budget_exceeded = true;
+                                    return false;
+                                }
+                                let (path, label) = intern_file(path);
+                                hits.push((label, Hit { path, line, text, count }));
+                            }
                         }
                     } else if mode == Mode::Count {
                         *summaries.entry(path).or_default() += count;
                     } else if !bound.is_some_and(|n| summaries.len() >= n.max(1)) {
+                        let inserted = !summaries.contains_key(&path);
+                        if inserted
+                            && let Some((shared, max_total)) = shared_budget
+                            && shared.fetch_add(1, AtomicOrdering::Relaxed) >= max_total
+                        {
+                            budget_exceeded = true;
+                            return false;
+                        }
                         summaries.entry(path).or_insert(count);
                     }
                 }
@@ -1204,7 +1848,11 @@ impl GrepTool {
                     timed_out = true;
                     // A file the deadline cut is not answered in part.
                     if let Some(cut) = path {
-                        hits.retain(|h| h.path != cut);
+                        if let Some(retainer) = &mut retainer {
+                            retainer.remove_path(&cut);
+                        } else {
+                            hits.retain(|(_, h)| h.path.as_ref() != &cut);
+                        }
                         summaries.remove(&cut);
                         binary_skipped.remove(&cut);
                     }
@@ -1216,7 +1864,11 @@ impl GrepTool {
                         errors += 1;
                         // A file whose search failed is not answered in part (Node's server drops its printed lines).
                         if let Some(failed) = e.path {
-                            hits.retain(|h| h.path != failed);
+                            if let Some(retainer) = &mut retainer {
+                                retainer.remove_path(&failed);
+                            } else {
+                                hits.retain(|(_, h)| h.path.as_ref() != &failed);
+                            }
                             summaries.remove(&failed);
                             binary_skipped.remove(&failed);
                         }
@@ -1259,12 +1911,27 @@ impl GrepTool {
                 if clean.starts_with("regex parse error") { format!("Error: {clean}{hint}") } else { format!("Error: regex parse error: {clean}{hint}") };
             return Ok(Scanned { single_file, bad_pattern: true, ..Scanned::error(error) });
         }
-        if mode != Mode::Content {
-            // Summaries have no line number; counts are identified by path rather than this sentinel.
-            hits = summaries.into_iter().map(|(path, count)| Hit { path, line: 0, text: String::new(), count }).collect();
-        }
+        let retained = if let Some(retainer) = retainer {
+            let out = retainer.finish();
+            hits = out.hits;
+            Some(out.meta)
+        } else {
+            if mode != Mode::Content {
+                // Summaries have no line number; counts are identified by path rather than this sentinel.
+                hits = summaries
+                    .into_iter()
+                    .map(|(path, count)| {
+                        let (path, label) = intern_file(path);
+                        (label, Hit { path, line: 0, text: String::new(), count })
+                    })
+                    .collect();
+            }
+            None
+        };
         Ok(Scanned {
             hits,
+            retained,
+            budget_exceeded,
             complete,
             timed_out,
             scan_errors: errors,
@@ -1296,6 +1963,17 @@ impl Tool for GrepTool {
         Ok(output)
     }
 }
+enum PreCollected {
+    CombinedPaths(String, Vec<(Vec<(Label, Hit)>, bool)>),
+    Sections(Vec<Result<Collected, ToolError>>),
+    Rescan,
+}
+
+enum AnswerOutcome {
+    Fit(String),
+    Overflow(PreCollected),
+}
+
 impl GrepTool {
     /// The answer within Node's context budget (`GREP_OUTPUT_MAX_BYTES` characters), then capped as
     /// executeBuiltinTool caps it (builtin.mjs `_budgetBuiltinOutput`: `capLineOrientedToolOutput` at
@@ -1329,7 +2007,7 @@ impl GrepTool {
         }
         // A resumed fan-out (`section`) goes straight to the sections it names.
         if args.get("section").is_some() {
-            return match self.fanout_paged((ctx, &mut sources), &args, cap, &mut complete).await? {
+            return match self.fanout_paged((ctx, &mut sources), &args, cap, None, &mut complete).await? {
                 Some(text) => Ok(output(text, complete)),
                 None => {
                     Err(invalid("section", "range", "Error: grep arg \"section\" continues a call over several paths or patterns; this call has one section."))
@@ -1338,17 +2016,26 @@ impl GrepTool {
         }
         // The call's cap is shared evenly by its sections.
         let cap = (cap / section_count(&args)).max(512);
-        let text = self.answer((ctx, &mut sources), args.clone(), cap, Some(cap), &mut complete).await?;
-        // One section is fitted to the cap where it is rendered. A call of several sections has the cap for each of them:
-        // with one past it, or a result too large for the cap named in place of being shown, or context blocks dropped to
-        // fit (each section stops where its own budget ends, so no one offset continues them all), each section is
-        // re-delivered as whole results with its own (section, offset) cursor ([`Self::fanout_paged`]).
-        if (section_over(&text, cap) || text.contains(OVERSIZE_MARK) || (is_context && text.contains(PAGED_MARK)))
-            && let Some(paged) = self.fanout_paged((ctx, &mut sources), &args, cap, &mut complete).await?
-        {
-            return Ok(output(paged, complete));
+        match self.answer((ctx, &mut sources), args.clone(), cap, Some(cap), &mut complete).await? {
+            AnswerOutcome::Fit(text) => {
+                // One section is fitted to the cap where it is rendered. A call of several sections has the cap for each of them:
+                // with one past it, or a result too large for the cap named in place of being shown, or context blocks dropped to
+                // fit (each section stops where its own budget ends, so no one offset continues them all), each section is
+                // re-delivered as whole results with its own (section, offset) cursor ([`Self::fanout_paged`]).
+                if (section_over(&text, cap) || text.contains(OVERSIZE_MARK) || (is_context && text.contains(PAGED_MARK)))
+                    && let Some(paged) = self.fanout_paged((ctx, &mut sources), &args, cap, None, &mut complete).await?
+                {
+                    return Ok(output(paged, complete));
+                }
+                Ok(output(text, complete))
+            }
+            AnswerOutcome::Overflow(pre) => {
+                if let Some(paged) = self.fanout_paged((ctx, &mut sources), &args, cap, Some(pre), &mut complete).await? {
+                    return Ok(output(paged, complete));
+                }
+                Ok(output(String::new(), complete))
+            }
         }
-        Ok(output(text, complete))
     }
 }
 
@@ -1446,7 +2133,14 @@ fn path_list(args: &JsonValue) -> Vec<String> {
 impl GrepTool {
     /// One grep call's text, its context renderings fitted to `budget` characters.
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-    async fn answer(&self, (ctx, sources): GrepIo<'_>, args: JsonValue, budget: usize, fit: Option<usize>, complete: &mut bool) -> Result<String, ToolError> {
+    async fn answer(
+        &self,
+        (ctx, sources): GrepIo<'_>,
+        args: JsonValue,
+        budget: usize,
+        fit: Option<usize>,
+        complete: &mut bool,
+    ) -> Result<AnswerOutcome, ToolError> {
         let patterns = arg_strings(&args, "pattern");
         if patterns.is_empty() || patterns.iter().all(|p| p.is_empty()) {
             return Err(invalid("pattern", "required", "Error: grep requires pattern."));
@@ -1462,10 +2156,98 @@ impl GrepTool {
             let mut list = path_list(&args);
             if list.len() > 1 {
                 let per_path = budget;
-                if let Some(bodies) = self.combined_paths((ctx, sources), &args, &list, &patterns, per_path).await? {
-                    return Ok(fanout_sections(Fanout::Path, &list, &bodies));
+                let mode = mode_of(&args);
+                let (pats, note) = pattern_list(&patterns);
+                let by_pattern = pats.len() > 1 && mode == Mode::Content;
+                if !by_pattern {
+                    if let Some(outcome) = self.combined_paths_outcome((ctx, sources), &args, &list, &patterns, per_path).await? {
+                        return Ok(outcome);
+                    }
+                    // `runGrepPathFanout`'s fallback: each path scanned concurrently with per-section retention bounds.
+                    let eff_pattern = if pats.len() == 1 { pats[0].clone() } else { combined_regex(&pats) };
+                    let window = Window::of(&args, mode);
+                    let bound = window.stream_bound(mode);
+                    let is_context = mode == Mode::Content && window.context != Some(0);
+                    let bare_fit = (mode == Mode::Content && window.context == Some(0)).then_some(BareFit {
+                        offset: window.offset,
+                        limit: window.limit,
+                        cap: per_path,
+                        fanout: false,
+                    });
+                    let collected = futures::future::try_join_all(list.iter().map(|p| {
+                        let mut one = args.clone();
+                        one["path"] = JsonValue::String(p.clone());
+                        let eff_pattern = &eff_pattern;
+                        async move {
+                            match self.collect_with(ctx, &one, eff_pattern, mode, bound, bare_fit, SearchClass::Interactive).await {
+                                Ok(found) => Ok(Ok(found)),
+                                Err(e) if matches!(e.code, ToolErrorCode::Cancelled) => Err(e),
+                                Err(e) => Ok(Err(e)),
+                            }
+                        }
+                    }))
+                    .await?;
+                    if collected.iter().any(|item| {
+                        item.as_ref().is_ok_and(|found| {
+                            found.retained.is_some_and(|r| r.byte_overflowed)
+                                || (mode == Mode::Files && files_min_body_exceeds_cap(&found.all, &window, per_path))
+                        })
+                    }) {
+                        return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected)));
+                    }
+                    let mut bodies = Vec::with_capacity(list.len());
+                    let mut local_complete = true;
+                    for item in &collected {
+                        match item {
+                            Ok(found) => {
+                                local_complete &= found.complete && found.errors.is_empty();
+                                match Self::page_if_fits(
+                                    (ctx, sources),
+                                    found,
+                                    window,
+                                    &eff_pattern,
+                                    (mode, false, false),
+                                    per_path,
+                                    per_path,
+                                    Totals::Streamed,
+                                )
+                                .await
+                                {
+                                    Ok(Some(body)) => {
+                                        let body = if note.is_empty() { body } else { format!("{note}{body}") };
+                                        if section_over(&body, per_path) || body.contains(OVERSIZE_MARK) || (is_context && body.contains(PAGED_MARK)) {
+                                            return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected)));
+                                        }
+                                        bodies.push(body);
+                                    }
+                                    Ok(None) => return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected))),
+                                    Err(e) if matches!(e.code, ToolErrorCode::Cancelled) => return Err(e),
+                                    Err(e) => {
+                                        local_complete = false;
+                                        if section_over(&e.message_for_model, per_path) {
+                                            return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected)));
+                                        }
+                                        bodies.push(e.message_for_model);
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                local_complete = false;
+                                if section_over(&e.message_for_model, per_path) {
+                                    return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected)));
+                                }
+                                bodies.push(e.message_for_model.clone());
+                            }
+                        }
+                    }
+                    let text = fanout_sections(Fanout::Path, &list, &bodies);
+                    if section_over(&text, per_path) || text.contains(OVERSIZE_MARK) || (is_context && text.contains(PAGED_MARK)) {
+                        return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected)));
+                    }
+                    *complete &= local_complete;
+                    return Ok(AnswerOutcome::Fit(text));
                 }
-                // `runGrepPathFanout`'s fallback: each path an independent grep, run concurrently.
+                // Multi-path + multi-pattern fallback: each path runs its pattern fan-out concurrently within `per_path`.
                 let results = futures::future::try_join_all(list.iter().map(|p| {
                     let mut one = args.clone();
                     one["path"] = JsonValue::String(p.clone());
@@ -1474,19 +2256,25 @@ impl GrepTool {
                         let mut local_sources = SourceCache::default();
                         let mut local_complete = true;
                         match self.answer_one((ctx, &mut local_sources), &one, patterns, per_path, None, &mut local_complete).await {
-                            Ok(text) => Ok((text, local_complete)),
+                            Ok(AnswerOutcome::Fit(text)) => Ok(Some((text, local_complete))),
+                            Ok(AnswerOutcome::Overflow(_)) => Ok(None),
                             Err(e) if matches!(e.code, ToolErrorCode::Cancelled) => Err(e),
-                            Err(e) => Ok((e.message_for_model, false)),
+                            Err(e) => Ok(Some((e.message_for_model, false))),
                         }
                     }
                 }))
                 .await?;
                 let mut bodies = Vec::with_capacity(results.len());
-                for (text, ok) in results {
-                    *complete &= ok;
+                let mut local_complete = true;
+                for item in results {
+                    let Some((text, ok)) = item else {
+                        return Ok(AnswerOutcome::Overflow(PreCollected::Rescan));
+                    };
+                    local_complete &= ok;
                     bodies.push(text);
                 }
-                return Ok(fanout_sections(Fanout::Path, &list, &bodies));
+                *complete &= local_complete;
+                return Ok(AnswerOutcome::Fit(fanout_sections(Fanout::Path, &list, &bodies)));
             }
             if let Some(one) = list.pop() {
                 args["path"] = JsonValue::String(one);
@@ -1503,10 +2291,10 @@ impl GrepTool {
         budget: usize,
         fit: Option<usize>,
         complete: &mut bool,
-    ) -> Result<String, ToolError> {
+    ) -> Result<AnswerOutcome, ToolError> {
         let (patterns, note) = pattern_list(patterns);
         let mode = mode_of(args);
-        Ok(format!("{note}{}", self.answer_patterns(io, args, &patterns, mode, budget, fit, complete).await?))
+        self.answer_patterns(io, args, &patterns, &note, mode, budget, fit, complete).await
     }
 
     /// One path's answer to its (distinct, capped) patterns.
@@ -1517,11 +2305,12 @@ impl GrepTool {
         (ctx, sources): GrepIo<'_>,
         args: &JsonValue,
         patterns: &[String],
+        note: &str,
         mode: Mode,
         budget: usize,
         fit: Option<usize>,
         complete: &mut bool,
-    ) -> Result<String, ToolError> {
+    ) -> Result<AnswerOutcome, ToolError> {
         let args = args.clone();
         let patterns = patterns.to_vec();
         // Node `runGrepPatternFanout`: several content patterns are independent greps, one section
@@ -1529,63 +2318,118 @@ impl GrepTool {
         if patterns.len() > 1 && mode == Mode::Content {
             // Each pattern's section has the call's budget (a departure from `perPatternCharBudget`, which divides it).
             let per_pattern = budget;
-            let (bodies, residual, partial) = match self.combined_patterns((ctx, sources), &args, &patterns, per_pattern).await? {
-                CombinedPatterns::Answered(answer) => answer,
+            let is_context = arg_u64(&args, "context") != Some(0) && args.get(BARE_CONTENT).is_none();
+            match self.combined_patterns((ctx, sources), &args, &patterns, per_pattern).await? {
+                CombinedPatterns::Overflow => return Ok(AnswerOutcome::Overflow(PreCollected::Rescan)),
+                CombinedPatterns::Answered((raw_bodies, residual, partial)) => {
+                    let mut seen = std::collections::HashSet::new();
+                    let mut bodies = Vec::with_capacity(raw_bodies.len());
+                    for body in &raw_bodies {
+                        let deduped = dedupe_fanout_match_lines(body, &mut seen);
+                        if section_over(&deduped, per_pattern) || deduped.contains(OVERSIZE_MARK) || (is_context && deduped.contains(PAGED_MARK)) {
+                            return Ok(AnswerOutcome::Overflow(PreCollected::Rescan));
+                        }
+                        bodies.push(deduped);
+                    }
+                    let mut text = format!("{note}{}", fanout_sections(Fanout::Pattern, &patterns, &bodies));
+                    if !residual.is_empty() {
+                        // `renderCombinedSections`: lines no pattern claimed are shown, at most 40, not dropped.
+                        text.push_str(&format!("\n\n# grep (unattributed matches)\n{}", residual[..residual.len().min(40)].join("\n")));
+                    }
+                    // The combined scan's one warning closes the answer.
+                    if let Some(warning) = &partial {
+                        text.push_str(warning);
+                    }
+                    if section_over(&text, per_pattern) || text.contains(OVERSIZE_MARK) || (is_context && text.contains(PAGED_MARK)) {
+                        return Ok(AnswerOutcome::Overflow(PreCollected::Rescan));
+                    }
+                    if partial.is_some() {
+                        *complete = false;
+                    }
+                    return Ok(AnswerOutcome::Fit(text));
+                }
                 // `runPerPatternFanout`: each pattern an independent grep, scanned concurrently.
                 CombinedPatterns::Declined { skip_prefilter } => {
                     if !skip_prefilter && self.no_candidate_files(ctx, &args, &patterns).await? {
-                        return Ok(no_matches(true));
+                        return Ok(AnswerOutcome::Fit(format!("{note}{}", no_matches(true))));
                     }
                     let window = Window::of(&args, mode);
                     let bound = window.stream_bound(mode);
-                    let collected = futures::future::try_join_all(patterns.iter().map(|pattern| async {
-                        match self.collect(ctx, &args, pattern, mode, bound, SearchClass::Interactive).await {
-                            Ok(found) => Ok(Ok(found)),
-                            Err(e) if matches!(e.code, ToolErrorCode::Cancelled) => Err(e),
-                            Err(e) => Ok(Err(e)),
+                    let collected = futures::future::try_join_all(patterns.iter().enumerate().map(|(j, pattern)| {
+                        let args = &args;
+                        // Earlier patterns `0..j` each fit within `per_pattern` bytes, so deduping against them
+                        // can remove at most `j * per_pattern` bytes from pattern `j`.
+                        let bare_fit = (window.context == Some(0)).then_some(BareFit {
+                            offset: window.offset,
+                            limit: window.limit,
+                            cap: (j + 1).saturating_mul(per_pattern),
+                            fanout: true,
+                        });
+                        async move {
+                            match self.collect_with(ctx, args, pattern, mode, bound, bare_fit, SearchClass::Interactive).await {
+                                Ok(found) => Ok(Ok(found)),
+                                Err(e) if matches!(e.code, ToolErrorCode::Cancelled) => Err(e),
+                                Err(e) => Ok(Err(e)),
+                            }
                         }
                     }))
                     .await?;
+                    if collected.iter().any(|item| item.as_ref().is_ok_and(|found| found.retained.is_some_and(|r| r.byte_overflowed))) {
+                        return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected)));
+                    }
+                    let mut seen = std::collections::HashSet::new();
                     let mut bodies = Vec::with_capacity(patterns.len());
+                    let mut local_complete = true;
                     // A pattern's failure is its section's text (`runPattern`'s catch, grep-pattern-fanout.mjs:336-339).
-                    for (pattern, found) in patterns.iter().zip(collected) {
-                        bodies.push(match found {
+                    for (j, (pattern, found)) in patterns.iter().zip(&collected).enumerate() {
+                        let raw_body = match found {
                             Ok(found) => {
-                                *complete &= found.complete && found.errors.is_empty();
-                                match Self::page((ctx, sources), found, window, pattern, (mode, true, false), per_pattern, None, Totals::Streamed).await {
-                                    Ok(paged) => paged.text,
+                                local_complete &= found.complete && found.errors.is_empty();
+                                let max_before_dedup = (j + 1).saturating_mul(per_pattern);
+                                match Self::page_if_fits(
+                                    (ctx, sources),
+                                    found,
+                                    window,
+                                    pattern,
+                                    (mode, true, false),
+                                    per_pattern,
+                                    max_before_dedup,
+                                    Totals::Streamed,
+                                )
+                                .await
+                                {
+                                    Ok(Some(body)) => body,
+                                    Ok(None) => return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected))),
                                     Err(e) if matches!(e.code, ToolErrorCode::Cancelled) => return Err(e),
                                     Err(e) => {
-                                        *complete = false;
+                                        local_complete = false;
                                         e.message_for_model
                                     }
                                 }
                             }
                             Err(e) => {
-                                *complete = false;
-                                e.message_for_model
+                                local_complete = false;
+                                e.message_for_model.clone()
                             }
-                        });
+                        };
+                        let deduped = dedupe_fanout_match_lines(&raw_body, &mut seen);
+                        if section_over(&deduped, per_pattern) || deduped.contains(OVERSIZE_MARK) || (is_context && deduped.contains(PAGED_MARK)) {
+                            return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected)));
+                        }
+                        bodies.push(deduped);
                     }
-                    (bodies, Vec::new(), None)
+                    let text = format!("{note}{}", fanout_sections(Fanout::Pattern, &patterns, &bodies));
+                    if section_over(&text, per_pattern) || text.contains(OVERSIZE_MARK) || (is_context && text.contains(PAGED_MARK)) {
+                        return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected)));
+                    }
+                    *complete &= local_complete;
+                    return Ok(AnswerOutcome::Fit(text));
                 }
-            };
-            let mut seen = std::collections::HashSet::new();
-            let bodies: Vec<String> = bodies.iter().map(|body| dedupe_fanout_match_lines(body, &mut seen)).collect();
-            let mut text = fanout_sections(Fanout::Pattern, &patterns, &bodies);
-            if !residual.is_empty() {
-                // `renderCombinedSections`: lines no pattern claimed are shown, at most 40, not dropped.
-                text.push_str(&format!("\n\n# grep (unattributed matches)\n{}", residual[..residual.len().min(40)].join("\n")));
             }
-            // The combined scan's one warning closes the answer.
-            if let Some(warning) = partial {
-                *complete = false;
-                text.push_str(&warning);
-            }
-            return Ok(text);
         }
         let pattern = if patterns.len() == 1 { patterns[0].clone() } else { combined_regex(&patterns) };
-        self.search((ctx, sources), &args, &pattern, mode, false, budget, fit, complete).await
+        let text = self.search((ctx, sources), &args, &pattern, mode, false, budget, fit, complete).await?;
+        Ok(AnswerOutcome::Fit(format!("{note}{text}")))
     }
 
     /// One grep of `pattern`, rendered. `fanout`: a section of a several-pattern answer, whose
@@ -1642,11 +2486,81 @@ impl GrepTool {
         complete: &mut bool,
     ) -> Result<Paged, ToolError> {
         let window = Window::of(args, mode);
+        let bare_fit = (mode == Mode::Content && window.context == Some(0))
+            .then(|| fit.map(|cap| BareFit { offset: window.offset, limit: window.limit, cap, fanout }))
+            .flatten();
         // The native search window (serve_search/search.rs `collect_until`): the scan stops one hit past what the call
         // can show, so the length of a cut stream is unknown.
-        let collected = self.collect(io.0, args, pattern, mode, window.stream_bound(mode), SearchClass::Interactive).await?;
+        let collected = self.collect_with(io.0, args, pattern, mode, window.stream_bound(mode), bare_fit, SearchClass::Interactive).await?;
         *complete &= collected.complete && collected.errors.is_empty();
-        Self::page(io, collected, window, pattern, (mode, fanout, section), budget, fit, Totals::Streamed).await
+        Self::page(io, &collected, window, pattern, (mode, fanout, section), budget, fit, Totals::Streamed).await
+    }
+
+    /// Renders `collected` only if the whole requested window fits within `cap` bytes (and in context mode,
+    /// without dropping anchors or overflowing); returns `Ok(None)` without building oversized text otherwise.
+    #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+    #[allow(clippy::too_many_arguments)]
+    async fn page_if_fits(
+        (ctx, sources): GrepIo<'_>,
+        collected: &Collected,
+        window: Window,
+        pattern: &str,
+        (mode, fanout, section): (Mode, bool, bool),
+        budget: usize,
+        cap: usize,
+        totals: Totals,
+    ) -> Result<Option<String>, ToolError> {
+        let had_any_hits = collected.had_any_hits();
+        if !had_any_hits && !collected.errors.is_empty() {
+            if collected.all_bad && !fanout {
+                let text = collected.errors.join("\n");
+                return Err(fail(ToolErrorCode::Failed { reason: text.clone() }, text));
+            }
+            let text = collected.errors.join("\n");
+            return Ok((!section_over(&text, cap)).then_some(text));
+        }
+        let shape = Shape { mode, single: collected.single && !fanout, fanout, complete: collected.complete, totals };
+        let streamed = window.stream_bound(mode).is_some();
+        let partial = if collected.complete { String::new() } else { partial_warning(collected.timed_out, collected.scan_errors, streamed) };
+        let binary_note = if collected.binary_skipped > 0 {
+            format!("\n[{} binary file(s) skipped; text:true searches them]", collected.binary_skipped)
+        } else {
+            String::new()
+        };
+        let files = if mode == Mode::Files { Some(file_rows(ctx, &collected.all, &window, shape, Some(cap)).await?) } else { None };
+        let counts = if mode == Mode::Count { Some(count_rows(&collected.all, &window, Some(cap))) } else { None };
+        let (after_hits, has_more) = match collected.retained {
+            Some(meta) => (collected.all.as_slice(), meta.has_more),
+            None => (collected.all.get(window.offset..).unwrap_or(&[]), false),
+        };
+        let available = match (&files, &counts) {
+            (Some(f), _) => f.total.saturating_sub(window.offset),
+            (_, Some(c)) => c.total_files.saturating_sub(window.offset),
+            _ => after_hits.len().saturating_add(usize::from(has_more)),
+        };
+        let render = PageRender {
+            all: &collected.all,
+            after_hits,
+            available,
+            had_any_hits,
+            errors: &collected.errors,
+            shape,
+            pattern,
+            budget,
+            partial: &partial,
+            binary_matched: &collected.binary_matched,
+            binary_note: &binary_note,
+            files,
+            counts,
+        };
+        if mode == Mode::Content && window.context != Some(0) {
+            let (text, trimmed_to) = render.compose_adaptive((ctx, sources), window, section).await?;
+            if trimmed_to.is_some() || section_over(&text, cap) || text.contains(OVERSIZE_MARK) || text.contains(PAGED_MARK) {
+                return Ok(None);
+            }
+            return Ok(Some(text));
+        }
+        Ok(render.render_if_fits(window, cap))
     }
 
     /// The page of hits already collected: rendered as `totals` says (a path's own scan is a stream cut at its window; a
@@ -1655,7 +2569,7 @@ impl GrepTool {
     #[allow(clippy::too_many_arguments)]
     async fn page(
         (ctx, sources): GrepIo<'_>,
-        collected: Collected,
+        collected: &Collected,
         window: Window,
         pattern: &str,
         (mode, fanout, section): (Mode, bool, bool),
@@ -1663,37 +2577,56 @@ impl GrepTool {
         fit: Option<usize>,
         totals: Totals,
     ) -> Result<Paged, ToolError> {
-        let Collected { all, complete, timed_out, scan_errors, binary_skipped, binary_matched, errors, single, all_bad } = collected;
-        if all.is_empty() && !errors.is_empty() {
+        let had_any_hits = collected.had_any_hits();
+        if !had_any_hits && !collected.errors.is_empty() {
             // A pattern the parser refused is a failed call, as Node's caller takes it; a missing path is a miss.
             // In a several-pattern answer it fails only its own section.
-            if all_bad && !fanout {
-                let text = errors.join("\n");
+            if collected.all_bad && !fanout {
+                let text = collected.errors.join("\n");
                 return Err(fail(ToolErrorCode::Failed { reason: text.clone() }, text));
             }
-            return Ok(Paged::whole(errors.join("\n")));
+            return Ok(Paged::whole(collected.errors.join("\n")));
         }
-        let shape = Shape { mode, single: single && !fanout, fanout, complete, totals };
+        let shape = Shape { mode, single: collected.single && !fanout, fanout, complete: collected.complete, totals };
         let streamed = window.stream_bound(mode).is_some();
-        let partial = if complete { String::new() } else { partial_warning(timed_out, scan_errors, streamed) };
-        let binary_note = if binary_skipped > 0 { format!("\n[{binary_skipped} binary file(s) skipped; text:true searches them]") } else { String::new() };
-        let files = if mode == Mode::Files { Some(file_rows(ctx, &all, &window, shape).await?) } else { None };
+        let partial = if collected.complete { String::new() } else { partial_warning(collected.timed_out, collected.scan_errors, streamed) };
+        let binary_note = if collected.binary_skipped > 0 {
+            format!("\n[{} binary file(s) skipped; text:true searches them]", collected.binary_skipped)
+        } else {
+            String::new()
+        };
+        let files = if mode == Mode::Files { Some(file_rows(ctx, &collected.all, &window, shape, fit).await?) } else { None };
+        let counts = if mode == Mode::Count { Some(count_rows(&collected.all, &window, fit)) } else { None };
+        let (after_hits, has_more) = match collected.retained {
+            Some(meta) => (collected.all.as_slice(), meta.has_more),
+            None => (collected.all.get(window.offset..).unwrap_or(&[]), false),
+        };
+        let available = match (&files, &counts) {
+            (Some(f), _) => f.total.saturating_sub(window.offset),
+            (_, Some(c)) => c.total_files.saturating_sub(window.offset),
+            _ => after_hits.len().saturating_add(usize::from(has_more)),
+        };
         let render = PageRender {
-            all: &all,
-            errors: &errors,
+            all: &collected.all,
+            after_hits,
+            available,
+            had_any_hits,
+            errors: &collected.errors,
             shape,
             pattern,
             budget,
             partial: &partial,
-            binary_matched: &binary_matched,
+            binary_matched: &collected.binary_matched,
             binary_note: &binary_note,
             files,
+            counts,
         };
-        let units = if mode == Mode::Content { all.len() } else { all.iter().filter(|(_, hit)| hit.count > 0).count() };
-        let available = units.saturating_sub(window.offset);
+        if mode != Mode::Content || window.context == Some(0) {
+            return Ok(render.fit_non_adaptive(window, fit));
+        }
         // A section of a compound answer is always the first `limit` results after its offset, none dropped out of order by
         // the context budget or skipped: what the renderer cannot fit is cut by the page below, and the cursor names it.
-        let (text, trimmed_to) = render.compose((ctx, sources), window, section).await?;
+        let (text, trimmed_to) = render.compose_adaptive((ctx, sources), window, section).await?;
         let Some(cap) = fit.filter(|cap| text.len() > *cap) else {
             return Ok(match trimmed_to {
                 Some(shown) => {
@@ -1704,16 +2637,16 @@ impl GrepTool {
                 None => Paged::of(text, &window, available),
             });
         };
-        // The most results after the offset whose rendering fits.
         let upper = if window.limit == usize::MAX { available } else { window.limit.min(available) }.max(1);
-        let (mut low, mut high, mut best) = (1usize, upper, None::<(usize, String)>);
+        let (mut low, mut high, mut best, mut failed_one) = (1usize, upper, None::<(usize, String)>, None::<String>);
         while low <= high {
             let mid = low + (high - low) / 2;
-            let (page, _) = render.compose((ctx, sources), Window { limit: mid, ..window }, true).await?;
+            let (page, _) = render.compose_adaptive((ctx, sources), Window { limit: mid, ..window }, true).await?;
             if page.len() <= cap {
                 best = Some((mid, page));
                 low = mid + 1;
             } else if mid == 1 {
+                failed_one = Some(page);
                 break;
             } else {
                 high = mid - 1;
@@ -1726,13 +2659,12 @@ impl GrepTool {
                 Ok(Paged { text, next, delivered, oversize: false, by_cap: delivered < upper })
             }
             None => {
-                let (one, _) = render.compose((ctx, sources), Window { limit: 1, ..window }, true).await?;
-                let first = one.lines().next().unwrap_or_default();
-                let at = if mode == Mode::Content && window.context == Some(0) {
-                    all.get(window.offset).map(|(label, hit)| (label.clone(), hit.line))
-                } else {
-                    unit_location(first)
+                let one = match failed_one {
+                    Some(one) => one,
+                    None => render.compose_adaptive((ctx, sources), Window { limit: 1, ..window }, true).await?.0,
                 };
+                let first = one.lines().next().unwrap_or_default();
+                let at = unit_location(first);
                 // It is named, not skipped; the page goes on after it.
                 let next = (available > 1).then_some(window.offset + 1);
                 Ok(Paged { text: oversize_notice(cap, window.offset, first, at), next, delivered: 0, oversize: true, by_cap: true })
@@ -1746,7 +2678,14 @@ impl GrepTool {
     /// that order) with `offset` (its first undelivered result), the exact call that continues it; a call given `section`
     /// delivers that section alone. `None` when the call has a single section.
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-    async fn fanout_paged(&self, (ctx, sources): GrepIo<'_>, args: &JsonValue, cap: usize, complete: &mut bool) -> Result<Option<String>, ToolError> {
+    async fn fanout_paged(
+        &self,
+        (ctx, sources): GrepIo<'_>,
+        args: &JsonValue,
+        cap: usize,
+        pre: Option<PreCollected>,
+        complete: &mut bool,
+    ) -> Result<Option<String>, ToolError> {
         let (patterns, note) = pattern_list(&arg_strings(args, "pattern"));
         let mode = mode_of(args);
         let by_pattern = patterns.len() > 1 && mode == Mode::Content;
@@ -1758,7 +2697,14 @@ impl GrepTool {
         let pats: Vec<String> = if by_pattern || patterns.len() == 1 { patterns } else { vec![combined_regex(&patterns)] };
         // The paths the combined scan takes keep its order and totals, as in the answer they continue (a file list is in scan
         // order there, not newest first); the others are searched one by one.
-        let combined = if by_path && !by_pattern { self.combined_collect(ctx, args, &list, &arg_strings(args, "pattern")).await? } else { None };
+        let (mut combined, mut pre_sections) = match pre {
+            Some(PreCollected::CombinedPaths(pattern, sections)) => (Some((pattern, sections)), None),
+            Some(PreCollected::Sections(sections)) => (None, Some(sections.into_iter())),
+            Some(PreCollected::Rescan) | None => {
+                let combined = if by_path && !by_pattern { self.combined_collect(ctx, args, &list, &arg_strings(args, "pattern")).await? } else { None };
+                (combined, None)
+            }
+        };
         let paths: Vec<Option<String>> = if by_path { list.into_iter().map(Some).collect() } else { vec![None] };
         let total = paths.len() * pats.len();
         let resumed = args.get("section").is_some();
@@ -1795,37 +2741,55 @@ impl GrepTool {
             let header = format!("# grep {label}\n");
             let reserve = 180 + label.len();
             let room = cap.saturating_sub(header.len() + reserve + 2);
-            let outcome = match &combined {
-                Some((pattern, sections)) => {
-                    let (hits, is_file) = &sections[i];
-                    if hits.is_empty() {
-                        Ok(Paged::whole(no_matches(true)))
-                    } else {
-                        let collected = Collected {
-                            all: hits.clone(),
-                            complete: true,
-                            timed_out: false,
-                            scan_errors: 0,
-                            binary_skipped: 0,
-                            binary_matched: Vec::new(),
-                            errors: Vec::new(),
-                            single: *is_file,
-                            all_bad: false,
-                        };
+            let outcome = if let Some((pattern, sections)) = &mut combined {
+                let (hits, is_file) = std::mem::take(&mut sections[i]);
+                if hits.is_empty() {
+                    Ok(Paged::whole(no_matches(true)))
+                } else {
+                    let collected = Collected {
+                        all: hits,
+                        retained: None,
+                        complete: true,
+                        timed_out: false,
+                        scan_errors: 0,
+                        binary_skipped: 0,
+                        binary_matched: Vec::new(),
+                        errors: Vec::new(),
+                        single: is_file,
+                        all_bad: false,
+                    };
+                    Self::page(
+                        (ctx, sources),
+                        &collected,
+                        Window::of(&one, mode),
+                        pattern,
+                        (mode, false, true),
+                        room.max(512),
+                        Some(room.max(1)),
+                        Totals::Combined,
+                    )
+                    .await
+                }
+            } else if let Some(found) = pre_sections.as_mut().and_then(Iterator::next) {
+                match found {
+                    Ok(collected) => {
+                        *complete &= collected.complete && collected.errors.is_empty();
                         Self::page(
                             (ctx, sources),
-                            collected,
+                            &collected,
                             Window::of(&one, mode),
-                            pattern,
-                            (mode, false, true),
+                            &pats[j],
+                            (mode, by_pattern, true),
                             room.max(512),
                             Some(room.max(1)),
-                            Totals::Combined,
+                            Totals::Streamed,
                         )
                         .await
                     }
+                    Err(e) => Err(e),
                 }
-                None => self.search_paged((ctx, sources), &one, &pats[j], mode, by_pattern, true, room.max(512), Some(room.max(1)), complete).await,
+            } else {
+                self.search_paged((ctx, sources), &one, &pats[j], mode, by_pattern, true, room.max(512), Some(room.max(1)), complete).await
             };
             let paged = match outcome {
                 Ok(paged) => paged,
@@ -1837,7 +2801,7 @@ impl GrepTool {
             };
             // Node drops from a later pattern's section the lines an earlier one showed; a cursor cannot know what an earlier
             // response showed, so here each section is its own complete result and a line two patterns match is in both.
-            let body = paged.text.clone();
+            let body = paged.text;
             if body == no_matches(true) || body == no_matches(false) {
                 missed.push(label_of(i, j));
                 continue;
@@ -1845,17 +2809,20 @@ impl GrepTool {
             if body.trim().is_empty() {
                 continue;
             }
-            let mut part = format!("{header}{body}");
+            let mut part = String::with_capacity(header.len() + body.len() + usize::from(paged.next.is_some()) * 160);
+            part.push_str(&header);
+            part.push_str(&body);
             // The section ends where its results do not: whatever cut it (the byte cap, the result limit, or a result
             // named instead of shown), its cursor is the first result after what was delivered or named.
             if let Some(next) = paged.next {
                 *complete &= !paged.by_cap;
                 let reached =
                     if paged.by_cap { format!("response limit {}", format_cap_size(cap)) } else { format!("result limit {}", Window::of(args, mode).limit) };
-                part.push_str(&format!(
+                let _ = write!(
+                    part,
                     "\n[{reached} reached after {} result(s); this section goes on at offset {next}. Continue with same grep call + {{\"section\":{section},\"offset\":{next}}}]",
                     paged.delivered,
-                ));
+                );
             }
             parts.push(part);
         }
@@ -1894,7 +2861,8 @@ impl GrepTool {
         let cap = per_window.saturating_mul(patterns.len()).clamp(400, 4000);
         // `combinedBulkHint`: sent as a bulk search unless a glob or a type narrows it (grep-pattern-fanout.mjs:249).
         let class = if arg_strings(args, "glob").is_empty() && arg_str(args, "type").is_none() { SearchClass::Bulk } else { SearchClass::Interactive };
-        let Some(mut found) = declined_on_failure(self.collect(ctx, args, &combined_regex(patterns), Mode::Content, Some(cap + 1), class).await)? else {
+        let Some(mut found) = declined_on_failure(self.collect_with(ctx, args, &combined_regex(patterns), Mode::Content, Some(cap + 1), None, class).await)?
+        else {
             return Ok(CombinedPatterns::Declined { skip_prefilter: false });
         };
         if !found.errors.is_empty() || found.single || found.binary_skipped > 0 || !found.binary_matched.is_empty() {
@@ -1912,24 +2880,55 @@ impl GrepTool {
         } else if !found.complete || found.all.len() > cap {
             return Ok(CombinedPatterns::Declined { skip_prefilter: !found.all.is_empty() });
         }
-        // The stream's lines as ripgrep printed them: `path:line:text`, the path with the platform's separator, the text
-        // clipped at 500 columns.
-        let lines: Vec<String> =
-            found.all.iter().map(|(label, h)| format!("{}:{}:{}", label.replace('/', std::path::MAIN_SEPARATOR_STR), h.line, h.text)).collect();
-        let Some((by_pattern, residual)) = attribute_combined(&lines, &regexes) else {
+        let Some((by_pattern, residual)) = attribute_combined(&found.all, &regexes) else {
             return Ok(CombinedPatterns::Declined { skip_prefilter: !found.all.is_empty() });
         };
         let mut bodies = Vec::with_capacity(patterns.len());
-        for (pattern, indices) in patterns.iter().zip(&by_pattern) {
-            bodies.push(if indices.is_empty() {
-                no_matches(!partial)
+        for (j, (pattern, indices)) in patterns.iter().zip(&by_pattern).enumerate() {
+            if indices.is_empty() {
+                bodies.push(no_matches(!partial));
+                continue;
+            }
+            let shape = Shape { mode: Mode::Content, single: false, fanout: true, complete: !partial, totals: Totals::Combined };
+            if window.context == Some(0) {
+                let after = indices.get(window.offset..).unwrap_or(&[]);
+                let shown = after.len().min(window.limit);
+                let max_before_dedup = (j + 1).saturating_mul(budget);
+                let mut state = BareLenState::new(shape);
+                let mut body_len = 0usize;
+                for &idx in &after[..shown] {
+                    let (label, hit) = &found.all[idx];
+                    body_len = state.push(label.as_str(), hit);
+                    if body_len > max_before_dedup {
+                        return Ok(CombinedPatterns::Overflow);
+                    }
+                }
+                let known = shape.complete;
+                let notice_len = if after.len() > shown || !known {
+                    paging_notice_len(shown, window.offset + after.len(), known, window.offset, window.offset + shown)
+                } else {
+                    0
+                };
+                let total_len = body_len + notice_len;
+                if total_len > max_before_dedup {
+                    return Ok(CombinedPatterns::Overflow);
+                }
+                let mut out = String::with_capacity(total_len);
+                write_bare_fanout(&mut out, after[..shown].iter().map(|&idx| &found.all[idx]));
+                if after.len() > shown || !known {
+                    write_paging_notice(&mut out, shown, window.offset + after.len(), known, window.offset, window.offset + shown);
+                }
+                bodies.push(empty_page(out, known, shape.totals));
             } else {
-                let all: Vec<(String, Hit)> = indices.iter().map(|&i| found.all[i].clone()).collect();
-                let shape = Shape { mode: Mode::Content, single: false, fanout: true, complete: !partial, totals: Totals::Combined };
-                render((ctx, sources), &all, &window, shape, pattern, budget, false).await?.0
-            });
+                let (body, trimmed_to) =
+                    adaptive_body_from((ctx, sources), indices.len(), indices.iter().map(|&idx| &found.all[idx]), &window, shape, pattern, budget, false)
+                        .await?;
+                if trimmed_to.is_some() || body.contains(OVERSIZE_MARK) || body.contains(PAGED_MARK) {
+                    return Ok(CombinedPatterns::Overflow);
+                }
+                bodies.push(body);
+            }
         }
-        let residual = residual.into_iter().map(|i| lines[i].clone()).collect();
         Ok(CombinedPatterns::Answered((bodies, residual, partial.then(|| partial_warning(found.timed_out, found.scan_errors, true)))))
     }
 
@@ -1939,7 +2938,8 @@ impl GrepTool {
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
     async fn no_candidate_files(&self, ctx: &ToolContext, args: &JsonValue, patterns: &[String]) -> Result<bool, ToolError> {
         // Sent as a bulk search (grep-pattern-fanout.mjs:76).
-        let Some(found) = declined_on_failure(self.collect(ctx, args, &combined_regex(patterns), Mode::Files, Some(1), SearchClass::Bulk).await)? else {
+        let Some(found) = declined_on_failure(self.collect_with(ctx, args, &combined_regex(patterns), Mode::Files, Some(1), None, SearchClass::Bulk).await)?
+        else {
             return Ok(false);
         };
         Ok(found.complete && found.errors.is_empty() && !found.single && found.all.is_empty() && found.binary_skipped == 0 && found.binary_matched.is_empty())
@@ -1953,13 +2953,15 @@ impl GrepTool {
 
     /// Every root's hits (at most `bound` in all, in scan order), labelled and sorted.
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-    async fn collect(
+    #[allow(clippy::too_many_arguments)]
+    async fn collect_with(
         &self,
         ctx: &ToolContext,
         args: &JsonValue,
         pattern: &str,
         mode: Mode,
         bound: Option<usize>,
+        bare_fit: Option<BareFit>,
         class: SearchClass,
     ) -> Result<Collected, ToolError> {
         let mut roots = arg_strings(args, "path");
@@ -1967,7 +2969,9 @@ impl GrepTool {
             roots.push(".".to_owned());
         }
         let globs = arg_strings(args, "glob");
-        let mut all: Vec<(String, Hit)> = Vec::new();
+        let root_fit = (roots.len() == 1).then_some(bare_fit).flatten();
+        let mut all: Vec<(Label, Hit)> = Vec::new();
+        let mut retained = None;
         let mut complete = true;
         let mut errors: Vec<String> = Vec::new();
         let mut single = false;
@@ -1988,9 +2992,10 @@ impl GrepTool {
                 continue;
             }
             let scanned = if class == SearchClass::Bulk {
-                broad_search(ctx, BROAD_REFUSALS[3], |budget| self.run_one_root(ctx, (raw, args, pattern, &globs), mode, left, class, budget)).await?
+                broad_search(ctx, BROAD_REFUSALS[3], |budget| self.run_one_root(ctx, (raw, args, pattern, &globs), (mode, left, class), root_fit, None, budget))
+                    .await?
             } else {
-                self.run_one_root(ctx, (raw, args, pattern, &globs), mode, left, class, u64::MAX).await?
+                self.run_one_root(ctx, (raw, args, pattern, &globs), (mode, left, class), root_fit, None, u64::MAX).await?
             };
             complete &= scanned.complete;
             timed_out |= scanned.timed_out;
@@ -2005,13 +3010,18 @@ impl GrepTool {
                 errors.push(scanned.error);
                 continue;
             }
-            all.extend(label_hits(ctx, raw, scanned.single_file, scanned.hits)?);
+            if scanned.retained.is_some() {
+                retained = scanned.retained;
+            }
+            all.extend(scanned.hits);
             if mode == Mode::Files && bound.is_some_and(|n| all.len() >= n.max(1)) {
                 break;
             }
         }
-        sort_hits(&mut all, mode);
-        Ok(Collected { all, complete, timed_out, scan_errors, binary_skipped, binary_matched, errors, single, all_bad })
+        if retained.is_none() {
+            sort_hits(&mut all, mode);
+        }
+        Ok(Collected { all, retained, complete, timed_out, scan_errors, binary_skipped, binary_matched, errors, single, all_bad })
     }
 
     /// grep-path-fanout.mjs `runCombinedPathFanout`: one scan over every path, attributed back to each path's section,
@@ -2020,29 +3030,84 @@ impl GrepTool {
     /// (300 per path when unlimited); past that, or when a path cannot be scanned, it declines (`None`) and every path is
     /// searched on its own. Its sections know their totals.
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-    async fn combined_paths(
+    async fn combined_paths_outcome(
         &self,
         (ctx, sources): GrepIo<'_>,
         args: &JsonValue,
         list: &[String],
         patterns: &[String],
         budget: usize,
-    ) -> Result<Option<Vec<String>>, ToolError> {
+    ) -> Result<Option<AnswerOutcome>, ToolError> {
         let Some((pattern, sections)) = self.combined_collect(ctx, args, list, patterns).await? else { return Ok(None) };
-        let window = Window::of(args, mode_of(args));
+        let mode = mode_of(args);
+        let window = Window::of(args, mode);
+        let is_context = mode == Mode::Content && window.context != Some(0);
         let mut bodies = Vec::with_capacity(sections.len());
         for (hits, is_file) in &sections {
-            bodies.push(if hits.is_empty() {
-                no_matches(true)
+            if hits.is_empty() {
+                bodies.push(no_matches(true));
+                continue;
+            }
+            let shape = Shape { mode, single: *is_file, fanout: false, complete: true, totals: Totals::Combined };
+            if mode == Mode::Content && window.context == Some(0) {
+                let after_hits = hits.get(window.offset..).unwrap_or(&[]);
+                let render = PageRender {
+                    all: hits,
+                    after_hits,
+                    available: after_hits.len(),
+                    had_any_hits: true,
+                    errors: &[],
+                    shape,
+                    pattern: &pattern,
+                    budget,
+                    partial: "",
+                    binary_matched: &[],
+                    binary_note: "",
+                    files: None,
+                    counts: None,
+                };
+                let Some(body) = render.render_if_fits(window, budget) else {
+                    return Ok(Some(AnswerOutcome::Overflow(PreCollected::CombinedPaths(pattern, sections))));
+                };
+                bodies.push(body);
+            } else if mode == Mode::Files {
+                let files = file_rows(ctx, hits, &window, shape, Some(budget)).await?;
+                let available = files.total.saturating_sub(window.offset);
+                let render = PageRender {
+                    all: hits,
+                    after_hits: &[],
+                    available,
+                    had_any_hits: true,
+                    errors: &[],
+                    shape,
+                    pattern: &pattern,
+                    budget,
+                    partial: "",
+                    binary_matched: &[],
+                    binary_note: "",
+                    files: Some(files),
+                    counts: None,
+                };
+                let Some(body) = render.render_if_fits(window, budget) else {
+                    return Ok(Some(AnswerOutcome::Overflow(PreCollected::CombinedPaths(pattern, sections))));
+                };
+                bodies.push(body);
             } else {
-                let shape = Shape { mode: mode_of(args), single: *is_file, fanout: false, complete: true, totals: Totals::Combined };
-                render((ctx, sources), hits, &window, shape, &pattern, budget, false).await?.0
-            });
+                let (body, trimmed_to) = adaptive_body((ctx, sources), hits, &window, shape, &pattern, budget, false).await?;
+                if trimmed_to.is_some() || section_over(&body, budget) || body.contains(OVERSIZE_MARK) || body.contains(PAGED_MARK) {
+                    return Ok(Some(AnswerOutcome::Overflow(PreCollected::CombinedPaths(pattern, sections))));
+                }
+                bodies.push(body);
+            }
         }
-        Ok(Some(bodies))
+        let text = fanout_sections(Fanout::Path, list, &bodies);
+        if section_over(&text, budget) || text.contains(OVERSIZE_MARK) || (is_context && text.contains(PAGED_MARK)) {
+            return Ok(Some(AnswerOutcome::Overflow(PreCollected::CombinedPaths(pattern, sections))));
+        }
+        Ok(Some(AnswerOutcome::Fit(text)))
     }
 
-    /// The scan of [`Self::combined_paths`]: the single pattern and each path's hits (in scan order, with whether the path is
+    /// The scan of [`Self::combined_paths_outcome`]: the single pattern and each path's hits (in scan order, with whether the path is
     /// a file), or `None` when the call is not one the combined scan takes.
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
     async fn combined_collect(
@@ -2051,7 +3116,7 @@ impl GrepTool {
         args: &JsonValue,
         list: &[String],
         patterns: &[String],
-    ) -> Result<Option<(String, Vec<(Vec<(String, Hit)>, bool)>)>, ToolError> {
+    ) -> Result<Option<(String, Vec<(Vec<(Label, Hit)>, bool)>)>, ToolError> {
         let mode = mode_of(args);
         let single: Vec<&String> = patterns.iter().filter(|p| !p.is_empty()).collect();
         // `combinedPathRequest`: no `multiline: true`, one pattern, nothing ripgrep's default engine
@@ -2107,30 +3172,50 @@ impl GrepTool {
             Decline,
             Error(ToolError),
         }
-        let scans = futures::future::try_join_all(roots.iter().map(|(raw, _, _, _)| async {
-            let scanned = self.run_one_root(ctx, (raw, args, pattern, &globs), mode, Some(cap + 1), SearchClass::Interactive, u64::MAX).await;
-            match declined_on_failure(scanned) {
-                Ok(Some(s)) if s.complete && s.error.is_empty() && s.hits.len() <= cap && s.binary_skipped == 0 && s.binary_matched.is_none() => Ok(s),
-                Ok(_) => Err(CombinedAbort::Decline),
-                Err(e) => Err(CombinedAbort::Error(e)),
+        let shared_seen = AtomicUsize::new(0);
+        let scans = futures::future::try_join_all(roots.iter().map(|(raw, _, _, _)| {
+            let globs = &globs;
+            let shared_seen = &shared_seen;
+            async move {
+                let scanned = self
+                    .run_one_root(ctx, (raw, args, pattern, globs), (mode, Some(cap + 1), SearchClass::Interactive), None, Some((shared_seen, cap)), u64::MAX)
+                    .await;
+                match declined_on_failure(scanned) {
+                    Ok(Some(s))
+                        if !s.budget_exceeded
+                            && s.complete
+                            && s.error.is_empty()
+                            && s.hits.len() <= cap
+                            && s.binary_skipped == 0
+                            && s.binary_matched.is_none() =>
+                    {
+                        Ok(s)
+                    }
+                    Ok(_) => Err(CombinedAbort::Decline),
+                    Err(e) => Err(CombinedAbort::Error(e)),
+                }
             }
         }))
         .await;
         let scans = match scans {
             Ok(scans) => scans,
-            Err(CombinedAbort::Decline) => return Ok(None),
+            Err(CombinedAbort::Decline) => {
+                if ctx.cancel.is_cancelled() {
+                    return Err(cancelled());
+                }
+                return Ok(None);
+            }
             Err(CombinedAbort::Error(e)) => return Err(e),
         };
         let mut sections = Vec::with_capacity(roots.len());
         let mut seen = 0usize;
-        for ((raw, _, _, _), Scanned { hits, single_file: is_file, .. }) in roots.iter().zip(scans) {
+        for Scanned { mut hits, single_file: is_file, .. } in scans {
             seen += hits.len();
             if seen > cap {
                 return Ok(None);
             }
-            let mut labelled = label_hits(ctx, raw, is_file, hits)?;
-            sort_hits(&mut labelled, mode);
-            sections.push((labelled, is_file));
+            sort_hits(&mut hits, mode);
+            sections.push((hits, is_file));
         }
         Ok(Some((pattern.to_string(), sections)))
     }

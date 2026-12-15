@@ -305,7 +305,7 @@ impl Needles {
 
     /// Whether `text` holds none of the strings (as [`Needles::fold`] reads it under `i`).
     fn rule_out(&self, text: &str) -> bool {
-        if !self.fold {
+        if !self.fold || text.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) {
             return !self.strings.iter().any(|s| text.contains(s.as_str()));
         }
         if text.is_ascii() {
@@ -786,11 +786,16 @@ mod tests {
         let filler = "a".repeat(NEEDLES_FROM);
         let texts = [
             filler.clone(),
+            format!("{filler} A Z"),
             format!("{filler} git x"),
+            format!("{filler} @git[ x"),
+            format!("{filler} GiT x"),
             format!("{filler} GIT x"),
             format!("{filler} 2>&1"),
             format!("{filler} digit"),
             format!("{filler} pwsh -c x"),
+            format!("{filler} PwSh -c x"),
+            format!("{filler} -e qujdra=="),
             format!("{filler} -E QUJDRA=="),
             // Non-ASCII characters an ASCII one may fold with: dotless i, long s, the Kelvin sign.
             format!("{filler} gıt x"),
