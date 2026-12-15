@@ -163,6 +163,34 @@ pub struct HeapUse {
     pub committed_bytes: u64,
 }
 
+/// Directory-scoped live-session residency counts and O(1) shallow published-buffer byte estimate.
+///
+/// `published_buffer_bytes` covers only contiguous published backing buffers on loaded session cells
+/// (`view.items`, `view.tail.units`, `queue`, `turn_messages`), never pointed-to payloads or OS reclaimed bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionResidencySummary {
+    pub loaded_sessions: u64,
+    pub live_actors: u64,
+    pub teardown_sessions: u64,
+    pub live_cells: u64,
+    pub published_buffer_bytes: u64,
+}
+
+/// Reader of the core's live-session residency and shallow published-buffer byte summary.
+pub type SessionResidency = Arc<dyn Fn() -> SessionResidencySummary + Send + Sync>;
+
+/// `line` with live-session residency counts and shallow published-buffer bytes at its end, when wired.
+fn with_session_residency(mut line: String, sessions: Option<SessionResidencySummary>) -> String {
+    if let Some(sessions) = sessions {
+        let _ = write!(
+            line,
+            " liveActors={} teardownSessions={} liveCells={} sessionPublishedBufBytes={}",
+            sessions.live_actors, sessions.teardown_sessions, sessions.live_cells, sessions.published_buffer_bytes,
+        );
+    }
+    line
+}
+
 /// `line` with the heap's fields at its end, when there is a reading.
 fn with_heap(mut line: String, heap: Option<HeapUse>) -> String {
     if let Some(heap) = heap {
@@ -341,6 +369,14 @@ fn is_profile_name(name: &str) -> bool {
 /// The state the wiring adds to a kept window (lane diagnostics, slow spans); `Null` for none.
 pub type Context = Arc<dyn Fn() -> Value + Send + Sync>;
 
+/// One window's coherent work and optional session-residency snapshot, captured once at window close
+/// so the log line and any kept lag-profile artifact carry the same reading.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct WindowSnapshot {
+    work: WorkCounts,
+    sessions: Option<SessionResidencySummary>,
+}
+
 struct Sampler {
     store: Arc<dyn ProfileStore>,
     lane: MaintenanceIo,
@@ -360,12 +396,19 @@ struct Sampler {
 }
 
 impl Sampler {
-    async fn window(self: &Arc<Self>, at_ms: i64, lag: LagWindow, work: WorkCounts, log: Arc<dyn Fn(&str) + Send + Sync>) -> SamplerOutcome {
+    async fn window(
+        self: &Arc<Self>,
+        at_ms: i64,
+        lag: LagWindow,
+        capture: impl FnOnce() -> Option<WindowSnapshot>,
+        log: Arc<dyn Fn(&str) + Send + Sync>,
+    ) -> SamplerOutcome {
         if self.pending.swap(true, Ordering::AcqRel) {
             return SamplerOutcome::Busy;
         }
+        let snapshot = capture();
         let this = Arc::clone(self);
-        let job = mixdog_core_base::support::on_lane(self.lane, &self.cancel, move |lane| this.pass(lane, at_ms, lag, work, log.as_ref())).await;
+        let job = mixdog_core_base::support::on_lane(self.lane, &self.cancel, move |lane| this.pass(lane, at_ms, lag, snapshot, log.as_ref())).await;
         self.pending.store(false, Ordering::Release);
         job.unwrap_or(SamplerOutcome::Failed)
     }
@@ -405,7 +448,14 @@ impl Sampler {
         flag_active_at(mtime, at_ms)
     }
 
-    fn pass(&self, lane: &InLane<MaintenanceIo>, at_ms: i64, lag: LagWindow, work: WorkCounts, log: &(dyn Fn(&str) + Send + Sync)) -> SamplerOutcome {
+    fn pass(
+        &self,
+        lane: &InLane<MaintenanceIo>,
+        at_ms: i64,
+        lag: LagWindow,
+        snapshot: Option<WindowSnapshot>,
+        log: &(dyn Fn(&str) + Send + Sync),
+    ) -> SamplerOutcome {
         self.refresh_heap_flag(lane, at_ms, log);
         let present = self.flag_active(lane, at_ms);
         {
@@ -425,8 +475,12 @@ impl Sampler {
         if !lag.is_bad() {
             return SamplerOutcome::Discarded;
         }
+        let Some(snapshot) = snapshot else {
+            return SamplerOutcome::Discarded;
+        };
+        let work = snapshot.work;
         let name = profile_file_name(at_ms);
-        let body = json!({
+        let mut body = json!({
             "at": iso_from_ms(at_ms),
             "windowMs": u64::try_from(INTERVAL.as_millis()).unwrap_or(u64::MAX),
             "lag": { "p95Ms": lag.p95_ms, "p99Ms": lag.p99_ms, "maxMs": lag.max_ms },
@@ -438,6 +492,15 @@ impl Sampler {
             },
             "state": (self.context)(),
         });
+        if let Some(sessions) = snapshot.sessions {
+            body["sessions"] = json!({
+                "loadedSessions": sessions.loaded_sessions,
+                "liveActors": sessions.live_actors,
+                "teardownSessions": sessions.teardown_sessions,
+                "liveCells": sessions.live_cells,
+                "publishedBufferBytes": sessions.published_buffer_bytes,
+            });
+        }
         let bytes = serde_json::to_vec(&body).unwrap_or_default();
         if let Err(error) = self.store.save(lane, &name, &bytes).and_then(|()| self.prune(lane)) {
             self.fail("save", &error, log);
@@ -473,6 +536,7 @@ pub struct Telemetry {
     seams: Seams,
     activity: AtomicBool,
     sampler: Arc<Sampler>,
+    session_residency: Option<SessionResidency>,
     heap: fn() -> Option<HeapUse>,
     /// The watch on the folder of the flag file, held for as long as the loop runs.
     watch: Mutex<Option<notify::RecommendedWatcher>>,
@@ -489,6 +553,20 @@ impl Telemetry {
         cancel: CancellationToken,
         context: Context,
     ) -> Arc<Self> {
+        Self::with_session_residency(seams, store, profile_dir, lane, cancel, context, None)
+    }
+
+    /// [`Self::new`] with an optional session residency reader appended to `daemon-telemetry` lines
+    /// and kept lag-profile windows.
+    pub fn with_session_residency(
+        seams: Seams,
+        store: Arc<dyn ProfileStore>,
+        profile_dir: PathBuf,
+        lane: MaintenanceIo,
+        cancel: CancellationToken,
+        context: Context,
+        session_residency: Option<SessionResidency>,
+    ) -> Arc<Self> {
         let sampler = Arc::new(Sampler {
             store,
             lane,
@@ -503,21 +581,33 @@ impl Telemetry {
             heap_enabled: AtomicBool::new(false),
             heap_flag_stale: AtomicBool::new(true),
         });
-        Arc::new(Self { seams, activity: AtomicBool::new(false), sampler, heap: process_heap, watch: Mutex::new(None) })
+        Arc::new(Self { seams, activity: AtomicBool::new(false), sampler, session_residency, heap: process_heap, watch: Mutex::new(None) })
     }
 
-    /// The memory and work line; the heap's reading follows the private bytes' while the heap flag is active.
-    fn memory_line(&self, reason: Reason, at_ms: i64, work: WorkCounts) -> String {
+    /// Captures one coherent work and optional session-residency snapshot for a window.
+    /// When a residency reader is wired, its `loaded_sessions` supplies `work.loaded_sessions` so
+    /// the log line and any kept lag profile share a single directory sweep.
+    fn capture_window(&self, mut work: WorkCounts) -> WindowSnapshot {
+        let sessions = self.session_residency.as_ref().map(|read| read());
+        if let Some(sessions) = sessions {
+            work.loaded_sessions = sessions.loaded_sessions;
+        }
+        WindowSnapshot { work, sessions }
+    }
+
+    /// The memory and work line; session residency counts and the heap's reading follow when active.
+    fn memory_line(&self, reason: Reason, at_ms: i64, snapshot: WindowSnapshot) -> String {
         let memory = (self.seams.memory)();
         let heap = if self.sampler.heap_active_at(at_ms) { (self.heap)() } else { None };
-        with_heap(format_line(reason, at_ms, self.seams.pid, memory, work), heap)
+        with_heap(with_session_residency(format_line(reason, at_ms, self.seams.pid, memory, snapshot.work), snapshot.sessions), heap)
     }
 
     /// `emit('boot')`: the line written once when the daemon is ready, with or without activity. It leaves the activity of
     /// the first window as it is.
     pub fn boot(&self) {
-        let work = (self.seams.work)();
-        (self.seams.log)(&self.memory_line(Reason::Boot, (self.seams.now_ms)(), work));
+        let at_ms = (self.seams.now_ms)();
+        let snapshot = self.capture_window((self.seams.work)());
+        (self.seams.log)(&self.memory_line(Reason::Boot, at_ms, snapshot));
     }
 
     /// The daemon did work: the next window writes its memory and work line.
@@ -528,16 +618,17 @@ impl Telemetry {
     /// One window's end: the memory and work line when there was activity, `event-loop lag` when the window was late, and the
     /// sampler's pass (spawned: the loop's timer keeps firing while it waits for the lane).
     pub fn tick(self: &Arc<Self>, lag: LagWindow) {
-        let work = (self.seams.work)();
         let at_ms = (self.seams.now_ms)();
-        if self.activity.swap(false, Ordering::AcqRel) {
-            (self.seams.log)(&self.memory_line(Reason::Periodic, at_ms, work));
+        let active = self.activity.swap(false, Ordering::AcqRel);
+        let snapshot = (active || lag.is_bad()).then(|| self.capture_window((self.seams.work)()));
+        if active && let Some(snapshot) = snapshot {
+            (self.seams.log)(&self.memory_line(Reason::Periodic, at_ms, snapshot));
         }
         if lag.p99_ms >= LAG_LOG_P99_MS {
             (self.seams.log)(&format!("event-loop lag p95={}ms p99={}ms max={}ms", lag.p95_ms, lag.p99_ms, lag.max_ms));
         }
         let this = Arc::clone(self);
-        tokio::spawn(async move { this.sample(at_ms, lag, work).await });
+        tokio::spawn(async move { this.sample_captured(at_ms, lag, snapshot).await });
     }
 
     /// A flag file may have been created or removed: the next pass reads both again.
@@ -565,8 +656,8 @@ impl Telemetry {
             }
             let Some(this) = weak.upgrade() else { return };
             this.flag_changed();
-            let (at_ms, work) = ((this.seams.now_ms)(), (this.seams.work)());
-            runtime.spawn(async move { this.sample(at_ms, LagWindow::default(), work).await });
+            let at_ms = (this.seams.now_ms)();
+            runtime.spawn(async move { this.sample_captured(at_ms, LagWindow::default(), None).await });
         });
         match watcher.and_then(|mut watcher| watcher.watch(&dir, notify::RecursiveMode::NonRecursive).map(|()| watcher)) {
             Ok(watcher) => *self.watch.lock().unwrap_or_else(PoisonError::into_inner) = Some(watcher),
@@ -574,9 +665,13 @@ impl Telemetry {
         }
     }
 
+    async fn sample_captured(&self, at_ms: i64, lag: LagWindow, snapshot: Option<WindowSnapshot>) -> SamplerOutcome {
+        self.sampler.window(at_ms, lag, || snapshot, Arc::clone(&self.seams.log)).await
+    }
+
     /// The sampler's pass for one window.
     pub async fn sample(&self, at_ms: i64, lag: LagWindow, work: WorkCounts) -> SamplerOutcome {
-        self.sampler.window(at_ms, lag, work, Arc::clone(&self.seams.log)).await
+        self.sampler.window(at_ms, lag, || lag.is_bad().then(|| self.capture_window(work)), Arc::clone(&self.seams.log)).await
     }
 
     /// The loop: a sampler pass at once (`onStart`: with the flag there, the sampler says it is on from the start), then every
@@ -585,9 +680,8 @@ impl Telemetry {
     pub async fn run(self: Arc<Self>, cancel: CancellationToken) {
         self.watch_flag();
         let this = Arc::clone(&self);
-        let work = (self.seams.work)();
         let at_ms = (self.seams.now_ms)();
-        tokio::spawn(async move { this.sample(at_ms, LagWindow::default(), work).await });
+        tokio::spawn(async move { this.sample_captured(at_ms, LagWindow::default(), None).await });
         let start = Instant::now();
         let mut probe = mixdog_rt::time::interval_at_unrefed(start + LAG_PROBE, LAG_PROBE);
         probe.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -619,7 +713,10 @@ mod tests {
     struct MemStore {
         flag_mtime: Mutex<Option<i64>>,
         heap_flag_mtime: Mutex<Option<i64>>,
+        pass_gate: Mutex<Option<(tokio::sync::oneshot::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+        on_save: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Value>>>,
         files: Mutex<BTreeSet<String>>,
+        saved: Mutex<Vec<Value>>,
         fail_save: AtomicBool,
         saves: AtomicUsize,
     }
@@ -640,6 +737,10 @@ mod tests {
         }
 
         fn heap_flag_modified_ms(&self, _: &InLane<MaintenanceIo>) -> Option<i64> {
+            if let Some((entered, release)) = self.pass_gate.lock().unwrap().take() {
+                let _ = entered.send(());
+                release.recv_timeout(Duration::from_secs(10)).expect("release sampler pass");
+            }
             *self.heap_flag_mtime.lock().unwrap()
         }
 
@@ -648,8 +749,12 @@ mod tests {
             if self.fail_save.load(Ordering::SeqCst) {
                 return Err(io::Error::other("disk full"));
             }
-            assert!(serde_json::from_slice::<Value>(bytes).is_ok());
+            let parsed: Value = serde_json::from_slice(bytes).expect("valid profile json");
+            self.saved.lock().unwrap().push(parsed.clone());
             self.files.lock().unwrap().insert(name.to_owned());
+            if let Some(tx) = self.on_save.lock().unwrap().as_ref() {
+                let _ = tx.send(parsed);
+            }
             Ok(())
         }
 
@@ -940,5 +1045,53 @@ mod tests {
         std::fs::write(dir.path().join(HEAP_SUMMARY_FLAG_FILE), b"").expect("flag");
         let mtime = mixdog_core_base::support::on_lane(lane, &cancel, move |in_lane| store.heap_flag_modified_ms(in_lane)).await.expect("lane");
         assert!(mtime.is_some_and(|ms| ms > 0));
+    }
+    #[tokio::test]
+    async fn with_session_residency_appends_counts_and_published_buffer_bytes() {
+        let store = Arc::new(MemStore::default());
+        let logged = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&logged);
+        let seams = Seams {
+            work: Arc::new(|| WorkCounts { active_calls: 2, queued_calls: 1, busy_sessions: 3, busy_memory_agents: 4, loaded_sessions: 5 }),
+            memory: Arc::new(|| MemoryUsage { rss_bytes: Some(1000), heap_bytes: None }),
+            log: Arc::new(move |line| sink.lock().unwrap().push(line.to_owned())),
+            now_ms: Arc::new(|| 1_793_925_139_716),
+            pid: 77,
+        };
+        let residency = SessionResidencySummary { loaded_sessions: 5, live_actors: 4, teardown_sessions: 2, live_cells: 6, published_buffer_bytes: 2048 };
+        let telemetry = Telemetry::with_session_residency(
+            seams,
+            store.clone(),
+            PathBuf::from("data/profiles"),
+            tokens().maintenance_io,
+            CancellationToken::new(),
+            Arc::new(|| json!({ "lanes": "ok" })),
+            Some(Arc::new(move || residency)),
+        );
+        let at = 1_793_925_139_716;
+        store.set_flag(Some(at));
+        telemetry.flag_changed();
+        let outcome = telemetry.sample(at, BAD, WorkCounts { loaded_sessions: 5, ..WorkCounts::default() }).await;
+        assert!(matches!(outcome, SamplerOutcome::Saved(_)));
+        let profile = store.saved.lock().unwrap().pop().expect("saved lag profile");
+        assert_eq!(
+            profile["sessions"],
+            json!({
+                "loadedSessions": 5,
+                "liveActors": 4,
+                "teardownSessions": 2,
+                "liveCells": 6,
+                "publishedBufferBytes": 2048,
+            })
+        );
+
+        telemetry.note_activity();
+        telemetry.tick(LagWindow::default());
+        assert_eq!(
+            logged.lock().unwrap().last().map(String::as_str),
+            Some(
+                "daemon-telemetry reason=periodic ts=2026-11-06T00:32:19.716Z pid=77 rssBytes=1000 privateBytes=-1 activeCalls=2 queuedCalls=1 busySessions=3 busyMemoryAgents=4 loadedSessions=5 liveActors=4 teardownSessions=2 liveCells=6 sessionPublishedBufBytes=2048"
+            )
+        );
     }
 }

@@ -244,6 +244,20 @@ fn work_counts(
     })
 }
 
+/// Reads directory-scoped live-session residency counts and shallow published-buffer bytes for daemon telemetry.
+fn session_residency_reader(directory: Arc<mixdog_core_session::session::SessionDirectory>) -> crate::telemetry::SessionResidency {
+    Arc::new(move || {
+        let snap = directory.residency_snapshot();
+        crate::telemetry::SessionResidencySummary {
+            loaded_sessions: snap.loaded_sessions,
+            live_actors: snap.live_actors,
+            teardown_sessions: snap.teardown_sessions,
+            live_cells: snap.live_cells,
+            published_buffer_bytes: snap.published_buffer_bytes,
+        }
+    })
+}
+
 /// The telemetry of a composed core: its log is the daemon's, kept lag windows go under `<data dir>/profiles`.
 fn build_telemetry(
     data_dir: &Path,
@@ -251,8 +265,9 @@ fn build_telemetry(
     log: &crate::daemon_log::DaemonLog,
     stop: &tokio_util::sync::CancellationToken,
     work: Arc<dyn Fn() -> crate::telemetry::WorkCounts + Send + Sync>,
+    session_residency: Option<crate::telemetry::SessionResidency>,
 ) -> Arc<crate::telemetry::Telemetry> {
-    crate::telemetry::Telemetry::new(
+    crate::telemetry::Telemetry::with_session_residency(
         crate::telemetry::Seams {
             work,
             memory: Arc::new(crate::telemetry::process_memory),
@@ -265,6 +280,7 @@ fn build_telemetry(
         tokens.maintenance_io,
         stop.clone(),
         Arc::new(|| serde_json::Value::Null),
+        session_residency,
     )
 }
 
@@ -667,6 +683,66 @@ mod telemetry_work_tests {
         assert_eq!(calls.load(Ordering::Acquire), 0);
         telemetry.tick(crate::telemetry::LagWindow::default());
         assert!(lines.lock().unwrap().last().unwrap().contains("activeCalls=0"), "the settle is activity of the next window");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn session_residency_reader_tracks_loaded_actor_and_cell_counts() {
+        let rig = mixdog_core_session::session::testing::Rig::new();
+        let directory = Arc::new(mixdog_core_session::session::SessionDirectory::new(rig.deps()));
+        let read = session_residency_reader(directory.clone());
+        assert_eq!(read(), crate::telemetry::SessionResidencySummary::default());
+
+        let handle = mixdog_core_session::session::tests::start_thread(&directory).await;
+        assert_eq!(directory.loaded_count(), 1);
+        let live = read();
+        assert_eq!((live.loaded_sessions, live.live_actors, live.teardown_sessions, live.live_cells), (1, 1, 0, 1));
+
+        drop(handle);
+        directory.shutdown().await;
+        assert_eq!(read(), crate::telemetry::SessionResidencySummary::default());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn composed_telemetry_populates_loaded_sessions_from_session_residency_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = mixdog_rt::testing::tokens();
+        let stop = tokio_util::sync::CancellationToken::new();
+        let late = Arc::new(crate::late_lifecycle::LateLifecycle::default());
+        let calls = Arc::new(AtomicU64::new(0));
+        let rig = mixdog_core_session::session::testing::Rig::new();
+        let directory = Arc::new(mixdog_core_session::session::SessionDirectory::new(rig.deps()));
+        let work = work_counts(late, calls, Arc::new(|| 0));
+        let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = lines.clone();
+        let telemetry = crate::telemetry::Telemetry::with_session_residency(
+            crate::telemetry::Seams {
+                work: work.clone(),
+                memory: Arc::new(|| crate::telemetry::MemoryUsage { rss_bytes: Some(1), heap_bytes: None }),
+                log: Arc::new(move |line| sink.lock().unwrap().push(line.to_owned())),
+                now_ms: Arc::new(|| 0),
+                pid: 1,
+            },
+            Arc::new(crate::telemetry::DiskProfileStore::new(dir.path().to_path_buf())),
+            dir.path().join("profiles"),
+            tokens.maintenance_io,
+            stop,
+            Arc::new(|| serde_json::Value::Null),
+            Some(session_residency_reader(directory.clone())),
+        );
+
+        let handle = mixdog_core_session::session::tests::start_thread(&directory).await;
+        assert_eq!(work().loaded_sessions, 0, "work_counts does not scan SessionDirectory");
+        telemetry.note_activity();
+        telemetry.tick(crate::telemetry::LagWindow::default());
+        let line = lines.lock().unwrap().last().cloned().expect("active telemetry line");
+        assert!(line.contains("loadedSessions=1 liveActors=1 teardownSessions=0 liveCells=1 sessionPublishedBufBytes="), "unexpected line: {line}");
+
+        drop(handle);
+        directory.shutdown().await;
+        telemetry.note_activity();
+        telemetry.tick(crate::telemetry::LagWindow::default());
+        let after = lines.lock().unwrap().last().cloned().expect("post-shutdown telemetry line");
+        assert!(after.contains("loadedSessions=0 liveActors=0 teardownSessions=0 liveCells=0 sessionPublishedBufBytes=0"), "unexpected line: {after}");
     }
 }
 
@@ -1167,16 +1243,14 @@ async fn compose_inner(
         stop.clone(),
     );
     let calls_in_flight = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let work = work_counts(real.late_lifecycle.clone(), calls_in_flight.clone(), {
-        let directory = real.directory.clone();
-        Arc::new(move || directory.loaded_ids().len())
-    });
-    let telemetry = build_telemetry(data_dir, tokens, &log, &stop, work);
+    // Telemetry derives loadedSessions from its single per-window session residency snapshot,
+    // and StallDescription never reports loaded_sessions: keep SessionDirectory shard locks out of work_counts.
+    let work = work_counts(real.late_lifecycle.clone(), calls_in_flight.clone(), Arc::new(|| 0));
+    let session_residency = session_residency_reader(real.directory.clone());
+    let telemetry = build_telemetry(data_dir, tokens, &log, &stop, work.clone(), Some(session_residency));
     mixdog_core_session::session::read_trace::log_to(log.line_log());
-    // StallDescription never reports loaded_sessions; keep SessionDirectory shard locks off the stall path.
-    let stall_work = work_counts(real.late_lifecycle.clone(), calls_in_flight.clone(), Arc::new(|| 0));
     let stall_description = crate::lifecycle::StallDescription {
-        work: stall_work,
+        work,
         spans: crate::lifecycle::SlowSpans::new(log.line_log()),
         reads: Arc::new(mixdog_core_session::session::read_trace::running),
     };
