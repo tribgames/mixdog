@@ -407,7 +407,7 @@ test('a settled coding reply does not shrink back to lastStreamingText or lose i
   _runIdleReclaimForTest();
   assert.equal(readCachedStreamingMarkdownAst(finalText), null, 'AST cache reclaimed');
   const sentBeforeRerender = worker.sent.length;
-  await renderRow({ id: 'r1', kind: 'assistant', text: finalText, streaming: false }, { animateComplete: true });
+  await renderRow({ id: 'r1', kind: 'assistant', text: finalText, streaming: false }, { showTime: false });
 
   assert.equal(
     (document.querySelector('.markdown')?.textContent ?? '').length,

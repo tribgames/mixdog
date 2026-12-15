@@ -39,7 +39,7 @@ const PAGE = `
       )}
       ${row(
         'Thinking',
-        `<div class="turn-status complete" role="status" id="done"><span class="turn-status-mark"><svg class="turn-status-icon" id="done-icon" width="16" height="16"><path d="M3 8l3 3 7-7" stroke="currentColor" fill="none"/></svg></span><span id="done-text">Finished in 1m 27s</span></div>`
+        `<div class="turn-status complete" role="status" id="done"><svg class="turn-status-icon" id="done-icon" width="16" height="16"><path d="M3 8l3 3 7-7" stroke="currentColor" fill="none"/></svg><span id="done-text">Finished in 1m 27s</span></div>`
       )}
       ${row(
         'Thinking',

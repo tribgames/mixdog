@@ -27,7 +27,7 @@ import { imageRefusalOf } from './image-refusal';
 import { TranscriptAssistantRow, type TranscriptAssistantRowProps } from './TranscriptAssistantRow';
 import { submissionIdentity, transcriptRowArchived, turnPromptText, type TranscriptRowModel } from './transcript-rows';
 import { showsResponseFooter, TranscriptResponseFooter, TranscriptRow } from './transcript-row';
-import { backgroundWorkCounts, completionActivityKey, hadLiveActivity, LiveActivity } from './transcript-status';
+import { backgroundWorkCounts, completionActivityKey, LiveActivity } from './transcript-status';
 import { dropTranscriptScrollDeviation } from './transcript-follow-rules';
 import { ToolActivityGroup } from './transcript-tool-ui';
 import { HeightSeat } from './transcript-height-motion';
@@ -767,7 +767,6 @@ function assistantRowNode(
     paced: !quietTools,
     completion: row.completion,
     backgroundWork: isLatestCompletion ? backgroundWorkCounts(snapshot) : undefined,
-    animateComplete: hadLiveActivity(sessionId, turnIdentity),
     completionActivityKey: completionActivityKey(sessionId, turnIdentity),
     disclosureScope,
     ...(row.copyText !== undefined ? { responseCopyText: row.copyText } : {}),
@@ -802,7 +801,6 @@ function assistantRowNode(
           revealKey={assistantProps.revealKey}
           item={row.item}
           completion={row.completion}
-          animateComplete={assistantProps.animateComplete}
           completionActivityKey={assistantProps.completionActivityKey}
           backgroundWork={assistantProps.backgroundWork}
           copyText={row.copyText}

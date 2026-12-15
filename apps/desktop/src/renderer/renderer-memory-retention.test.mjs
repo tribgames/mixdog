@@ -12,7 +12,7 @@ import {
 } from './snapshot-transcript-decoration.ts';
 import { createTranscriptIdentityReconciler } from './transcript-identity.ts';
 import { loadAttachmentThumbnail } from './transcript-row.tsx';
-import { CompletionStatus, completionActivityKey } from './transcript-status.tsx';
+import { hadLiveActivity, LiveActivity } from './transcript-status.tsx';
 import './i18n.ts';
 
 const BULK = 'y'.repeat(2_000);
@@ -55,6 +55,15 @@ test('identity stays stable across tail-window frames with the reduced baseline 
   ]);
   const again = reconciler.reconcile({ sessionId: 's', items: appended });
   assert.equal(again.items.length, 41);
+});
+
+test('a positioned window lends ids only for rows it still holds when an older page arrives', () => {
+  const reconciler = createTranscriptIdentityReconciler();
+  const display = (items) => ids(reconciler.reconcile({ sessionId: 's', transcriptPositioned: true, items }));
+  display(rows(0, 40, 'original'));
+  const tail = display(rows(20, 40, 'tail'));
+  assert.deepEqual(tail, rows(20, 40, 'original').map((item) => item.id));
+  assert.deepEqual(display(rows(0, 40, 'older')), [...rows(0, 20, 'older').map((item) => item.id), ...tail]);
 });
 
 test('long texts sharing the clipped prefix never align to each other', () => {
@@ -171,7 +180,7 @@ test('the lane store forgets a session on lane teardown and on an uncached unmou
   assert.deepEqual(forgotten, ['never-cached', 'kept']);
 });
 
-test('a deleted session drops its failed-thumbnail and completed-turn records', async () => {
+test('a deleted session drops its failed-thumbnail and live-turn records', async () => {
   globalThis.window ??= {};
   const calls = [];
   globalThis.window.mixdogDesktop = {
@@ -190,25 +199,19 @@ test('a deleted session drops its failed-thumbnail and completed-turn records', 
 
   const { restore } = installTestDom(null, { jsdom: { url: 'http://localhost/' }, expose: ['navigator'] });
   const root = createRoot(document.getElementById('root'));
-  const animates = async () => {
+  try {
     await act(async () => {
       root.render(
-        React.createElement(CompletionStatus, {
-          item: { kind: 'turndone', verb: 'Done' },
-          animateComplete: true,
-          completionActivityKey: completionActivityKey('sess-gone', 'turn:1'),
+        React.createElement(LiveActivity, {
+          snapshot: { sessionId: 'sess-gone', spinner: { active: true, startedAt: Date.now(), mode: 'requesting' } },
+          turnKey: 'turn:1',
         })
       );
     });
-    const value = document.querySelector('.turn-status.complete')?.getAttribute('data-animate');
     await act(async () => root.render(null));
-    return value;
-  };
-  try {
-    assert.equal(await animates(), 'true');
-    assert.equal(await animates(), null, 'a completed turn does not animate again');
+    assert.equal(hadLiveActivity('sess-gone', 'turn:1'), true);
     deleteSessionImagePreviews('sess-gone');
-    assert.equal(await animates(), 'true', 'the ended session was forgotten');
+    assert.equal(hadLiveActivity('sess-gone', 'turn:1'), false, 'the ended session was forgotten');
   } finally {
     await act(async () => root.unmount());
     restore();

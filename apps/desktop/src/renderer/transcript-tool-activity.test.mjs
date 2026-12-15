@@ -356,7 +356,7 @@ test('the thinking clock keeps the submit time when the spinner arrives', async 
   }
 });
 
-test('only the completion of a live activity turn in this view animates', async () => {
+test('a live turn and its history show the same steady completion mark and label', async () => {
   const dom = installToolActivityDom('Mozilla/5.0 Electron/41.0.0');
   const item = { kind: 'turndone', status: 'complete', elapsedMs: 20_000 };
   const animated = () => document.querySelector('.turn-status')?.getAttribute('data-animate') === 'true';
@@ -377,34 +377,30 @@ test('only the completion of a live activity turn in this view animates', async 
       dom.root.render(
         React.createElement(CompletionStatus, {
           item,
-          animateComplete: hadLiveActivity('live-s', 'live-t'),
           completionActivityKey: completionActivityKey('live-s', 'live-t'),
         })
       );
     });
-    assert.equal(animated(), true);
+    assert.equal(animated(), false, 'the check and text appear together without a fade');
+    const completed = document.querySelector('.turn-status.complete');
+    assert.ok(completed.querySelector('.turn-status-icon'));
+    assert.ok(completed.textContent.trim());
+    const settled = completed.innerHTML;
     assert.equal(hadLiveActivity('live-s', 'live-t'), false, 'completion consumes the live turn');
     await act(async () => {
       dom.root.render(
         React.createElement(CompletionStatus, {
           key: 'reentered',
           item,
-          animateComplete: true,
           completionActivityKey: completionActivityKey('live-s', 'live-t'),
         })
       );
     });
-    assert.equal(animated(), false, 'even a stale animation prop cannot replay a completed turn');
-    await act(async () => {
-      dom.root.render(
-        React.createElement(CompletionStatus, {
-          key: 'history',
-          item,
-          animateComplete: hadLiveActivity('live-s', 'old-t'),
-        })
-      );
-    });
     assert.equal(animated(), false);
+    await act(async () => {
+      dom.root.render(React.createElement(CompletionStatus, { key: 'history', item }));
+    });
+    assert.equal(document.querySelector('.turn-status.complete').innerHTML, settled);
   } finally {
     await act(async () => dom.root.unmount());
     dom.close();

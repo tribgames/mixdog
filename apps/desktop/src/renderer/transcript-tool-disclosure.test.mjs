@@ -203,6 +203,17 @@ test('the round’s call list eases open, and eases on as the round gains a call
   assert.equal(round.motion.queued(), 0);
 });
 
+test('opening a session partway through a tool round keeps its last call visible as earlier calls load', async (t) => {
+  const round = await mountRound(t, { expansion: 'commands' });
+  const last = shellCall('last');
+  await round.show([last]);
+  const tail = round.height('.tool-activity-reveal');
+  await round.show([shellCall('earlier'), last]);
+  const full = round.height('.tool-activity-reveal-clip');
+  assert.ok(full > tail, 'the older call joined the list');
+  assert.equal(round.height('.tool-activity-reveal'), full, 'the last call is not clipped while history loads');
+});
+
 test('with reduced motion a call opens and closes at once', async (t) => {
   const round = await mountRound(t, { reduced: true });
   await round.show([shellCall('c-still')]);

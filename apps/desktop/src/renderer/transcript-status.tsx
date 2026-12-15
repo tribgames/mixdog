@@ -985,7 +985,7 @@ export function LiveActivity({
       } else {
         const midTurn =
           (compactingClockRef.current.prevPhase !== '' && compactingClockRef.current.prevPhase !== 'compacting') ||
-          (Boolean(liveKey) && liveActivityTurns.has(liveKey));
+          hadLiveActivity(liveSessionId, turnKey);
         compactingClockRef.current.since = midTurn ? nowMs : startedAt || nowMs;
       }
       if (liveKey && compactingClockRef.current.since > 0) {
@@ -1168,8 +1168,6 @@ function translateStatusDetail(detail: unknown): string {
  *  turn whose band is mounted now. */
 const liveActivityTurns = new Set<string>();
 const mountedLiveTurns = new Map<string, number>();
-/** Turns whose completion was shown, oldest first; the ENTERED_ACTIVITY_TURN_LIMIT most recent are kept. */
-const completedActivityTurns = new Set<string>();
 /** Turns whose live band already played its entrance in this view, oldest
  *  first; the ENTERED_ACTIVITY_TURN_LIMIT most recently rendered are kept. */
 const enteredActivityTurns = new Set<string>();
@@ -1213,7 +1211,7 @@ const liveTurnKey = (sessionId: string, turnKey: string) => `${sessionId}\0${tur
 // A deleted session's turns never render again: drop its entries.
 onSessionPreviewsDeleted((sessionId) => {
   const prefix = `${sessionId}\0`;
-  for (const turns of [liveActivityTurns, completedActivityTurns, enteredActivityTurns]) {
+  for (const turns of [liveActivityTurns, enteredActivityTurns]) {
     for (const key of turns) if (key.startsWith(prefix)) turns.delete(key);
   }
   for (const key of compactingActivityStarts.keys()) if (key.startsWith(prefix)) compactingActivityStarts.delete(key);
@@ -1226,7 +1224,7 @@ export function completionActivityKey(sessionId: string, turnKey: string): strin
 /** Did this mounted view show a live activity for the session's turn? */
 export function hadLiveActivity(sessionId: string, turnKey: string): boolean {
   const key = completionActivityKey(sessionId, turnKey);
-  return Boolean(key) && liveActivityTurns.has(key) && !completedActivityTurns.has(key);
+  return Boolean(key) && liveActivityTurns.has(key);
 }
 
 export type BackgroundWorkCounts = { shell: number; agent: number };
@@ -1243,43 +1241,6 @@ function backgroundWaitingLabel({ shell, agent }: BackgroundWorkCounts): string 
   if (shell > 0 && agent > 0) return t('Waiting on {{shell}} shell jobs · {{agent}} agents', { shell, agent });
   if (shell > 0) return t('Waiting on {{shell}} shell jobs', { shell });
   return t('Waiting on {{agent}} agents', { agent });
-}
-
-function AnimatedCompletionMark() {
-  return (
-    <span className="turn-status-mark" aria-hidden="true">
-      {/* biome-ignore lint/a11y/noSvgWithoutTitle: decorative; the wrapping mark is aria-hidden. */}
-      <svg className="turn-status-logo" viewBox="0 0 24 24">
-        <g>
-          {[-120, 0, 120].map((rot) => (
-            <circle
-              key={rot}
-              className="arc"
-              cx="12"
-              cy="12"
-              r="8.5"
-              pathLength="360"
-              transform={`rotate(${rot} 12 12)`}
-            />
-          ))}
-        </g>
-        <path className="star" d="M12 8.4Q12.6 11.4 15.6 12 12.6 12.6 12 15.6 11.4 12.6 8.4 12 11.4 11.4 12 8.4Z" />
-      </svg>
-      {/* biome-ignore lint/a11y/noSvgWithoutTitle: decorative; the wrapping mark is aria-hidden. */}
-      <svg
-        className="turn-status-icon turn-status-check mx-icon lucide-check"
-        viewBox="0 0 24 24"
-        width="16"
-        height="16"
-        fill="none"
-        stroke="currentColor"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <path d="M20 6 9 17l-5-5" pathLength="1" />
-      </svg>
-    </span>
-  );
 }
 
 export function ModelSwitchDivider({ label, detail }: { label: string; detail?: string }) {
@@ -1399,19 +1360,15 @@ function completedLabel(item: TranscriptItem, label: string): string {
 
 export function CompletionStatus({
   item,
-  animateComplete: animate = false,
   completionActivityKey: activityKey = '',
   backgroundWork,
 }: {
   item: TranscriptItem;
-  animateComplete?: boolean;
   completionActivityKey?: string;
   backgroundWork?: BackgroundWorkCounts;
 }) {
-  const [animateComplete] = useState(() => animate && !completedActivityTurns.has(activityKey));
   useLayoutEffect(() => {
     if (!activityKey) return;
-    rememberActivityTurn(completedActivityTurns, activityKey);
     liveActivityTurns.delete(activityKey);
   }, [activityKey]);
   const loop = useTurnLoopEnd(item);
@@ -1449,8 +1406,8 @@ export function CompletionStatus({
   }
   const displayDetail = translateStatusDetail(item.detail);
   return (
-    <div className="turn-status complete" role="status" data-animate={animateComplete ? 'true' : undefined}>
-      {animateComplete ? <AnimatedCompletionMark /> : <MxIcon name="check" className="turn-status-icon" size={16} />}
+    <div className="turn-status complete" role="status">
+      <MxIcon name="check" className="turn-status-icon" size={16} />
       <span>{completionLabel}</span>
       {item.kind === 'statusdone' && displayDetail && <small>· {displayDetail}</small>}
     </div>

@@ -321,7 +321,6 @@ export function showsResponseFooter(item: TranscriptItem, completion?: Transcrip
 export function TranscriptResponseFooter({
   item,
   completion,
-  animateComplete,
   completionActivityKey,
   backgroundWork,
   trailing = false,
@@ -336,7 +335,6 @@ export function TranscriptResponseFooter({
   showTime?: boolean;
   /** What Copy response writes: the whole turn's replies (default: this item's text). */
   copyText?: string;
-  animateComplete?: boolean;
   completionActivityKey?: string;
   backgroundWork?: BackgroundWorkCounts;
   /** Rendered after the turn's cards rather than inside the message. */
@@ -369,12 +367,7 @@ export function TranscriptResponseFooter({
       role="group"
       aria-label={t('Response details')}
     >
-      <CompletionStatus
-        item={completion}
-        animateComplete={animateComplete}
-        completionActivityKey={completionActivityKey}
-        backgroundWork={backgroundWork}
-      />
+      <CompletionStatus item={completion} completionActivityKey={completionActivityKey} backgroundWork={backgroundWork} />
       {trailingAction}
       {endedAt ? <MessageTime at={endedAt} className="response-time" /> : null}
       {text && <CopyControl value={text} label="Copy response" className="message-actions response-copy" />}
@@ -591,7 +584,6 @@ export const TranscriptRow = memo(
   function TranscriptRow({
     item,
     completion,
-    animateComplete = false,
     completionActivityKey = '',
     backgroundWork,
     attachedUser = false,
@@ -622,7 +614,6 @@ export const TranscriptRow = memo(
     paced?: boolean;
     item: TranscriptItem;
     completion?: TranscriptItem;
-    animateComplete?: boolean;
     completionActivityKey?: string;
     attachedUser?: boolean;
     disclosureScope?: string;
@@ -782,7 +773,6 @@ export const TranscriptRow = memo(
             <TranscriptResponseFooter
               item={item}
               completion={completion}
-              animateComplete={animateComplete}
               completionActivityKey={completionActivityKey}
               backgroundWork={backgroundWork}
               copyText={responseCopyText}
@@ -801,7 +791,6 @@ export const TranscriptRow = memo(
   (previous, next) =>
     transcriptItemsEqual(previous.item, next.item) &&
     transcriptItemsEqual(previous.completion, next.completion) &&
-    previous.animateComplete === next.animateComplete &&
     previous.completionActivityKey === next.completionActivityKey &&
     previous.backgroundWork?.shell === next.backgroundWork?.shell &&
     previous.backgroundWork?.agent === next.backgroundWork?.agent &&

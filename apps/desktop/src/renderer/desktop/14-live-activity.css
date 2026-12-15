@@ -95,14 +95,6 @@
 .live-activity-logo stop:last-child {
   stop-color: var(--logo-b);
 }
-.turn-status-logo .arc {
-  fill: none;
-  stroke-width: 1.9;
-  stroke-linecap: round;
-  /* Static logo pose; the running animation overrides it. */
-  stroke-dasharray: 80 280;
-  stroke-dashoffset: -20;
-}
 /* Both loops of the running mark run on the compositor: no main-thread frame
    while a turn runs. Both also STEP at 24 fps on one shared 1/24 s grid: each
    duration is a whole number of 1/24 s frames and both start together. Chromium ticks the compositor at the shortest step interval of
@@ -155,71 +147,6 @@
   }
   to {
     rotate: 360deg;
-  }
-}
-/* Completion that happens in view: the muted logo pose fades out as the check
-   draws in and the label fades up. Settled rows never carry data-animate. */
-.turn-status-mark {
-  position: relative;
-  width: 16px;
-  height: 16px;
-  flex: 0 0 16px;
-  align-self: center;
-  display: block;
-  color: currentColor;
-}
-.turn-status-mark .turn-status-icon {
-  position: absolute;
-  inset: 0;
-}
-.turn-status-logo {
-  position: absolute;
-  inset: 1px;
-  width: 14px;
-  height: 14px;
-  overflow: visible;
-  color: var(--mx-text-muted);
-}
-.turn-status-logo .arc {
-  stroke: currentColor;
-}
-.turn-status-logo .star {
-  fill: currentColor;
-}
-.turn-status[data-animate="true"] .turn-status-logo {
-  animation: turn-status-logo-out 260ms cubic-bezier(0.4, 0, 1, 1) both;
-}
-.turn-status[data-animate="true"] .turn-status-check path {
-  stroke-dasharray: 1;
-  animation: turn-status-check-draw 300ms 80ms cubic-bezier(0.3, 0.7, 0.4, 1) both;
-}
-.turn-status[data-animate="true"] > span {
-  animation: turn-status-label-in 260ms 90ms ease both;
-}
-@keyframes turn-status-logo-out {
-  from {
-    opacity: 1;
-    transform: scale(1);
-  }
-  to {
-    opacity: 0;
-    transform: scale(0.82);
-  }
-}
-@keyframes turn-status-check-draw {
-  from {
-    stroke-dashoffset: 1;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
-}
-@keyframes turn-status-label-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
   }
 }
 /* The verb's sweep is the shared comet in 22-markdown.css. */
@@ -568,16 +495,8 @@ html[data-pet-over-transcript] .live-activity-tokens {
 @media (prefers-reduced-motion: reduce) {
   .live-activity-status[data-animate="true"],
   .live-activity-arc-strip,
-  .live-activity-arcs,
-  .turn-status[data-animate="true"] > span,
-  .turn-status[data-animate="true"] .turn-status-check path {
+  .live-activity-arcs {
     animation: none;
-  }
-  .turn-status[data-animate="true"] .turn-status-check path {
-    stroke-dasharray: none;
-  }
-  .turn-status[data-animate="true"] .turn-status-logo {
-    display: none;
   }
 }
 /* A paused UI freezes the mark in its static logo pose, not mid-frame. */

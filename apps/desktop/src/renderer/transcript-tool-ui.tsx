@@ -378,6 +378,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   void warmToolMarkdownBody();
   const disclosureKey = toolActivityDisclosureKey(items, disclosureScope, viewKey);
   const calls = useMemo(() => flattenedToolActivityItems(items), [items]);
+  const lastCall = calls.at(-1);
   // Before the rows render: they name a visualize tab by the title it opened with.
   useMemo(() => rememberVisualizeTabTitles(disclosureScope, items), [disclosureScope, items]);
   const [open, toggleOpen] = useRememberedDisclosure(
@@ -458,11 +459,11 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
         </span>
       </button>
       {rendered && (
-        // The call list eases open and shut, and as the round gains calls.
+        // Easing a page added above the same last call would clip that call until the list catches up.
         <HeightSeat
           className="tool-activity-reveal"
           contentClassName="tool-activity-reveal-clip"
-          motionKey={calls.length}
+          motionKey={lastCall && activityItemKey(lastCall, calls.length - 1)}
           collapsed={!open}
           appear={appear}
           onLanded={onLanded}
