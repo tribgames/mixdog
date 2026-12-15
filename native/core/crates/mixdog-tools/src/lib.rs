@@ -1,4 +1,5 @@
 pub mod code_graph;
+pub mod connector_instructions;
 pub mod desktop;
 pub mod env_int;
 pub mod exec;
