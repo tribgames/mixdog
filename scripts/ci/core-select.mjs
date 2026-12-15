@@ -321,14 +321,25 @@ const REAL = {
   macos: { runner: 'macos-15', ownRunner: 'mixdog-m4-gate', unix: true, target: 'aarch64-apple-darwin' },
   windows: { runner: 'windows-2022', unix: false, target: 'x86_64-pc-windows-msvc' },
 };
-function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, windowsDaemonStored, systems, ownMachines, release }) {
+function jobMatrices({
+  scope,
+  tests,
+  entry,
+  mixdogdDev,
+  mixdogdWindows,
+  windowsDaemonStored,
+  systems,
+  ownMachines,
+  release,
+  linuxShippingDone,
+}) {
   // One test job per system, each needing only its own system's archive.
   const test = {};
   const build = {};
   for (const { maxLegs, testsPerLeg = TESTS_PER_LEG, buildRunner, testRunner, daemonRunner, ...system } of SYSTEMS) {
     const on = scope !== 'none' && systems.includes(system.os);
-    // On release calls, keep `mixdog-pc-linux` free for `mixdogd-build.yml`'s x86_64 Linux shipping build.
-    const buildReserved = release && buildRunner === 'mixdog-pc-linux';
+    // release.yml waits for mixdogd-linux-x64 before calling this gate. An unnamed caller gives no such guarantee.
+    const buildReserved = release && !linuxShippingDone && buildRunner === 'mixdog-pc-linux';
     const buildOwn = Boolean(buildRunner) && !buildReserved && ownMachines.includes(buildRunner);
     // One build of the selection per system, on one runner.
     const runner = buildOwn ? buildRunner : system.runner;
@@ -355,8 +366,8 @@ function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, windowsD
   // (core-entry) drive it even when no Node lane needs it. The Windows hidden-window app boot (desktop-computer) starts the
   // app against this run's Windows dev daemon.
   // When core-build-<os> already takes the project's own machine, keep mixdogd-<os> on the hosted runner so the two jobs run
-  // in parallel instead of queueing behind each other on the one machine. On release calls, keep `mixdog-pc2` and
-  // `mixdog-pc-linux` free for `mixdogd-build.yml`'s Windows and Linux x64 shipping builds. A Windows daemon whose programs
+  // in parallel instead of queueing behind each other on the one machine. On release calls, keep the dev builds off
+  // the PC while it builds the Windows release and Linux test archive. A Windows daemon whose programs
   // the store already holds builds nothing: its hand-off is a download and an upload, 21 s on a hosted runner (149142370413)
   // against 249 s on the PC (48353916801), where core-lint (windows) queued behind it (12:47 in 48550744143).
   const daemonMatrixFor = (os, wanted) => {
@@ -605,6 +616,7 @@ export function selectCore({
     systems,
     ownMachines,
     release: reserveForMixdogd,
+    linuxShippingDone: gate === 'release',
   });
   const daemonOnPc2 = mixdogdWindowsMatrix.some((entry) => entry.runner === 'mixdog-pc2');
   // During a release/shipped call (`reserveForMixdogd`), keep `core-real (macos)` off `mixdog-m4-gate` (run on hosted

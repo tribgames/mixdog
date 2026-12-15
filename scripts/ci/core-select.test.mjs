@@ -375,8 +375,7 @@ test('the full gate (a call, a manual full run) selects every crate on the three
     ['linux:x86_64-unknown-linux-gnu', 'macos:aarch64-apple-darwin', 'windows:x86_64-pc-windows-msvc']
   );
   // core-real (linux) always runs on hosted ubuntu-22.04 so the PC avoids a 4th concurrent Rust build;
-  // core-lint (windows) routes to mixdog-pc2 on non-release runs, while release calls keep mixdog-pc-linux,
-  // mixdog-pc2, and mixdog-m4-gate free for mixdogd-build.yml and signing/packaging
+  // Release calls keep mixdog-pc2 and mixdog-m4-gate free for mixdogd-build.yml and signing/packaging.
   const realAndLint = (ownMachines, opts = {}) => {
     const run = select([], { all: true, ownMachines, ...opts });
     const of = (matrix, os) => JSON.parse(run[matrix]).include.find((entry) => entry.os === os).runner;
@@ -397,7 +396,11 @@ test('the full gate (a call, a manual full run) selects every crate on the three
     mixdogdWindows: true,
     ownMachines: ['mixdog-pc', 'mixdog-pc2', 'mixdog-pc-linux', 'mixdog-pc-linux2', 'mixdog-m4-build', 'mixdog-m4-build2', 'mixdog-m4-gate'],
   });
-  assert.deepEqual(JSON.parse(releaseLinuxOwn.build_matrix_linux).include, [{ os: 'linux', runner: 'ubuntu-22.04' }]);
+  assert.deepEqual(JSON.parse(releaseLinuxOwn.build_matrix_linux).include, [{ os: 'linux', runner: 'mixdog-pc-linux' }]);
+  const releaseArchive = (gate, ownMachines) =>
+    JSON.parse(select([], { all: true, release: true, gate, ownMachines }).build_matrix_linux).include[0].runner;
+  assert.equal(releaseArchive('release', ['mixdog-pc-linux2']), 'ubuntu-22.04');
+  assert.equal(releaseArchive('', ['mixdog-pc-linux']), 'ubuntu-22.04');
   assert.deepEqual(
     [...new Set(JSON.parse(releaseLinuxOwn.test_matrix_linux).include.map((leg) => leg.runner))],
     ['ubuntu-22.04']
