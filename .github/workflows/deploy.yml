@@ -689,7 +689,9 @@ jobs:
           set -euo pipefail
           gh api --paginate --slurp \
             "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
-            > /tmp/current-jobs.json
+            > /tmp/current-jobs.json &
+          current_jobs=$!
+          trap 'wait' EXIT
           WORKFLOW_ID=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .workflow_id)
           # The baseline is the last release: a rehearsal (run-name) builds and publishes a different job set. Rehearsals are
           # dropped before the newest run is taken, page after page, so any number of them in a row still finds the release. The
@@ -711,5 +713,6 @@ jobs:
           else
             printf '[]\n' > /tmp/previous-jobs.json
           fi
+          wait "$current_jobs"
           node scripts/release-timing-report.mjs \
             /tmp/current-jobs.json /tmp/previous-jobs.json

@@ -1040,6 +1040,12 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+          sparse-checkout: &release-asset-inputs |
+            .github/scripts
+            bin
+            scripts
+            apps/desktop/scripts
+            apps/desktop/src/main/ssh
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -1152,6 +1158,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+          sparse-checkout: *release-asset-inputs
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
