@@ -44,10 +44,9 @@ fn answer(result: &Value) -> Result<Value, String> {
 impl OfficeEngine for SkillOfficeEngine {
     fn call(&self, args: &Value, cwd: &Path) -> Result<Value, String> {
         let cancel = CancellationToken::new();
-        let result = self.runtime.block_on(async {
-            let office = office(&cancel).await.map_err(|error| error.message)?;
-            Ok::<_, String>(office.engine.execute(args.clone(), cwd.to_path_buf(), None, None, cancel.clone()).await.0)
-        })?;
+        let engine = async { office(&cancel).await.map(|office| std::sync::Arc::clone(&office.engine)).map_err(|error| error.message) };
+        let (result, _) =
+            self.runtime.block_on(mixdog_office::engine::Engine::execute_with(engine, args.clone(), cwd.to_path_buf(), None, None, cancel.clone()))?;
         answer(&result)
     }
 

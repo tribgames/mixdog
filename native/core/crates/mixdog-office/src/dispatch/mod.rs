@@ -36,6 +36,14 @@ const READ_ONLY_ACTIONS: [&str; 8] = ["snapshot", "get", "query", "issues", "val
 /// The message of a call that was cancelled before it began.
 const CANCELLED: &str = "Office Use operation was cancelled";
 
+pub(crate) fn failure(message: String, signal: Option<&CancellationToken>, on_cancel: impl FnOnce()) -> Value {
+    if signal.is_some_and(CancellationToken::is_cancelled) || js_to_lowercase(&message).contains("cancelled") {
+        on_cancel();
+        return tool_result(&json!({ "ok": false, "code": "cancelled", "message": CANCELLED, "detail": message }), true, &[]);
+    }
+    tool_result(&Value::String(format!("Error: {message}")), true, &[])
+}
+
 /// `value._images` taken off an answer: the page pixels the tool result carries as image blocks.
 pub(crate) fn take_images(value: &mut Value) -> Vec<ToolImage> {
     let Some(fields) = value.as_object_mut() else { return Vec::new() };
@@ -76,15 +84,13 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
             TransactionError::Conflict(conflict) => return tool_result(&conflict.details, true, &[]),
             TransactionError::Failed(message) => message,
         };
-        if signal.is_some_and(CancellationToken::is_cancelled) || js_to_lowercase(&message).contains("cancelled") {
+        failure(message, signal, || {
             if let Some(handle) = active
                 && lock(handle).is_microsoft_office()
             {
                 self.registry().release(self.environment(), handle);
             }
-            return tool_result(&json!({ "ok": false, "code": "cancelled", "message": CANCELLED, "detail": message }), true, &[]);
-        }
-        tool_result(&Value::String(format!("Error: {message}")), true, &[])
+        })
     }
 
     async fn run_tool(

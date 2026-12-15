@@ -187,6 +187,9 @@ async fn a_thread_that_owns_a_session_stays_on_its_worker_until_it_closes_it() {
     // its calls reach the worker with the session is what shows it. Another thread goes to the lowest idle worker, the first.
     let other_pid = pid_of(finish(&pool, plain("other", "pin", json!({"pin": false}))).await.1);
 
+    let (_, catalog) = finish(&pool, office("owner", &root, &data, json!({"action": "describe", "format": "docx"}))).await;
+    assert_eq!(answer(&catalog.expect("a catalog query preserves the owner's pin"))["format"], "docx");
+
     // The session is found on the next call of the same thread, which is on the same worker (the first worker never had it).
     let seen = finish(&pool, office("owner", &root, &data, json!({"action": "snapshot", "session": session}))).await.1.expect("the call succeeds");
     assert!(seen["result"]["isError"].is_null(), "the session is known to the worker: {seen}");

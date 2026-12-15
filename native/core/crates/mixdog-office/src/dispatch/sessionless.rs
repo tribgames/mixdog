@@ -29,6 +29,20 @@ use crate::session::open::SessionCloser;
 use crate::session::working_copy::{dirname, full_path};
 use crate::transactions::{TransactionError, pending_office_transactions, recover_office_transaction};
 
+pub(crate) fn catalog_query(args: &Value) -> bool {
+    js_to_lowercase(&text_arg(args, "action")) == "describe" && !args.get("session").is_some_and(truthy) && text_arg(args, "path").is_empty()
+}
+
+pub(crate) fn describe_catalog(args: &Value) -> Result<Value, String> {
+    let format = if args.get("format").is_some_and(truthy) { normalize_office_format(&text_arg(args, "format"))? } else { "" };
+    describe(args, format, &text_arg(args, "backend"))
+}
+
+fn describe(args: &Value, format: &str, backend: &str) -> Result<Value, String> {
+    let (target, operation) = (text_arg(args, "target"), text_arg(args, "operation"));
+    describe_office_capabilities(&DescribeRequest { format, backend, target: &target, operation: &operation })
+}
+
 /// A library that is off says so; its template index hash, check time, and blank warning are the runtime's own.
 fn detected_design_library(library: Value) -> Value {
     if library.get("enabled") != Some(&Value::Bool(false)) {
@@ -97,22 +111,13 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
     async fn describe_without_session(&self, args: &Value) -> Result<Value, TransactionError> {
         let cwd = self.author.env.cwd;
         let path = text_arg(args, "path");
-        let mut format = String::new();
-        if !path.is_empty() {
-            format = document_format(&path)?.to_owned();
-        } else if args.get("format").is_some_and(truthy) {
-            format = normalize_office_format(&text_arg(args, "format"))?.to_owned();
+        if path.is_empty() {
+            return Ok(describe_catalog(args)?);
         }
-        let mut backend = String::new();
-        if !format.is_empty() && !path.is_empty() {
-            let selected = select_mode(self.host(), args.get("mode"), &format, &full_path(&path, cwd)?).await?;
-            backend = selected.backend.as_str().to_owned();
-        }
-        if backend.is_empty() {
-            backend = text_arg(args, "backend");
-        }
-        let (target, operation) = (text_arg(args, "target"), text_arg(args, "operation"));
-        Ok(describe_office_capabilities(&DescribeRequest { format: &format, backend: &backend, target: &target, operation: &operation })?)
+        let format = document_format(&path)?;
+        let selected = select_mode(self.host(), args.get("mode"), format, &full_path(&path, cwd)?).await?;
+        let backend = selected.backend.as_str();
+        Ok(describe(args, format, backend)?)
     }
 
     /// `authorAction(args, cwd, dataDir, signal, startedAt)`.
@@ -156,6 +161,14 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_describe_without_a_session_or_path_is_a_catalog_query() {
+        assert!(catalog_query(&json!({"action":"Describe", "session":false, "path":""})));
+        assert!(!catalog_query(&json!({"action":"describe", "session":"office_1"})));
+        assert!(!catalog_query(&json!({"action":"describe", "path":"book.xlsx"})));
+        assert!(!catalog_query(&json!({"action":"create", "format":"xlsx"})));
+    }
 
     #[test]
     fn a_library_that_is_off_says_only_that_and_its_warning() {

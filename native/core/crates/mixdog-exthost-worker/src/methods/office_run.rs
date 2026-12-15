@@ -165,6 +165,41 @@ mod tests {
         Err(CodedError::new("path_not_approved", "no"))
     }
 
+    async fn call(root: &Path, thread: &str, args: Value) -> Outcome {
+        use crate::ctx::{CallLink, Output};
+
+        let (out, _frames) = tokio::sync::mpsc::unbounded_channel();
+        let link = CallLink::new(1, Output(out), CancellationToken::new(), 1 << 20);
+        let params = json!({"args": args, "cwd": root, "dataDir": root});
+        let paths = vec![root.to_string_lossy().into_owned()];
+        office_run(CallCtx::new(link, "office.run".to_owned(), params, paths, thread.to_owned(), String::new())).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn catalog_queries_do_not_start_the_document_engine() {
+        let root = tempfile::tempdir().unwrap();
+        let query = |args| call(root.path(), "catalog", args);
+        let reply = query(json!({"action": "Describe", "format": "xlsx", "backend": "mixdog-ooxml", "operation": "set_cell"})).await;
+        assert!(!reply.pin);
+        assert_eq!(reply.value["writes"], json!([]));
+        let body: Value = serde_json::from_str(reply.value["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["format"], "xlsx");
+        let bad = query(json!({"action": "describe", "format": "xlsx", "backend": "missing"})).await;
+        assert_eq!(bad.value["result"]["content"][0]["text"], "Error: Unsupported Office backend: missing");
+        assert!(OFFICE.get().is_none(), "a catalog lookup started the document engine and scanned system fonts");
+    }
+
+    #[tokio::test]
+    async fn catalog_query_unpins_an_owner_after_another_thread_closed_its_session() {
+        let root = tempfile::tempdir().unwrap();
+        let created = call(root.path(), "owner", json!({"action":"create", "mode":"portable", "format":"csv", "path":"a.csv"})).await;
+        assert!(created.pin);
+        let body: Value = serde_json::from_str(created.value["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let closed = call(root.path(), "other", json!({"action":"close", "session":body["session"]})).await;
+        assert!(closed.value["result"]["isError"].is_null());
+        assert!(!call(root.path(), "owner", json!({"action":"describe","format":"csv"})).await.pin);
+    }
+
     #[test]
     fn the_approved_path_replaces_the_given_text_of_path_and_output() {
         let mut args = json!({"action": "create", "path": " a.docx ", "output": "b.pdf", "format": "docx"});
@@ -292,7 +327,7 @@ pub(super) struct Office {
     browser: Arc<CallBrowser>,
 }
 static OFFICE: OnceCell<Office> = OnceCell::const_new();
-/// The engine of this process, made on the first call (the system's fonts are scanned once, and the Office transport keeps its
+/// The engine of this process, made on the first document call (the system's fonts are scanned once, and the Office transport keeps its
 /// scripts under the Office data folder), so a worker that is only asked about a PDF starts as fast as before.
 pub(super) async fn office(cancel: &CancellationToken) -> Result<&'static Office, CodedError> {
     OFFICE
@@ -337,13 +372,17 @@ async fn run_office_call(ctx: CallCtx) -> HandlerResult {
     let mut args = ctx.params.get("args").cloned().unwrap_or_else(|| json!({}));
     substitute_approved(&mut args, &cwd, |path, base| ctx.approved_path(path, base))?;
     let ledger = CallLedger::new(Path::new(&cwd), data_dir.as_deref().unwrap_or(Path::new(""))).map_err(|error| CodedError::failed(error.to_string()))?;
-    let office = office(&ctx.cancel).await?;
-    let known = office.engine.known_sessions();
+    let known = OFFICE.get().map(|office| office.engine.known_sessions()).unwrap_or_default();
     let (result, changes) = {
-        let _serving = office.browser.serve(Arc::clone(&ctx));
-        office.engine.execute(args, PathBuf::from(&cwd), data_dir, Some(Arc::new(ledger)), ctx.cancel.clone()).await
+        let mut serving = None;
+        let engine = async {
+            let office = office(&ctx.cancel).await?;
+            serving = Some(office.browser.serve(Arc::clone(&ctx)));
+            Ok::<_, CodedError>(Arc::clone(&office.engine))
+        };
+        Engine::execute_with(engine, args, PathBuf::from(&cwd), data_dir, Some(Arc::new(ledger)), ctx.cancel.clone()).await?
     };
-    let pinned = office.engine.finish_call(&ctx.thread, &known);
+    let pinned = OFFICE.get().is_some_and(|office| office.engine.finish_call(&ctx.thread, &known));
     // The files the call wrote go back to the core as receipts: before and after bytes follow as chunks in this order (before,
     // then after, per change), so the core's turn review can offer undo.
     let mut writes = Vec::with_capacity(changes.len());
