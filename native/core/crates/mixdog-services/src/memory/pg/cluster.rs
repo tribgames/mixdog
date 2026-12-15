@@ -1785,7 +1785,7 @@ pub(crate) static PID_READ: std::sync::Mutex<Option<futures::future::BoxFuture<'
 
 /// What `postmaster.pid` says of its writer: [`Writer::None`] only when there is no pid file (or it holds no line yet); any other failure is an
 /// error, never absence.
-async fn read_writer_checked(lane: DurabilityIo, data_dir: &Path) -> std::io::Result<Writer> {
+pub(crate) async fn read_writer_checked(lane: DurabilityIo, data_dir: &Path) -> std::io::Result<Writer> {
     #[cfg(test)]
     {
         let replaced = PID_READ.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();

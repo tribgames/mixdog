@@ -115,7 +115,7 @@ impl TestPg {
     }
 
     #[allow(clippy::disallowed_methods, reason = "test teardown: reads the stopped cluster's pid file")]
-    fn stop_immediate(&self) {
+    pub(super) fn stop_immediate(&self) {
         if let Home::Shared { port, database } = &self.home {
             super::shared_pg::drop_database(*port, database.clone());
             return;

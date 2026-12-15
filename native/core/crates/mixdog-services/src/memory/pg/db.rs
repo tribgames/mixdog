@@ -4,10 +4,10 @@
 //! qualifies the name.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, RecyclingMethod, Runtime};
+use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, PoolError, RecyclingMethod, Runtime, TimeoutType};
 use futures::future::BoxFuture;
 use mixdog_rt::DurabilityIo;
 use tokio_postgres::{Config, NoTls, Row, ToStatement, types::ToSql};
@@ -359,13 +359,15 @@ pub type PoolOpener = Arc<dyn Fn() -> BoxFuture<'static, Result<Pool>> + Send + 
 /// When the opening a deferred [`Db`]'s use waits on was launched and the step it has reached, while one runs.
 pub type OpeningProgress = Arc<dyn Fn() -> Option<(tokio::time::Instant, OpeningPhase)> + Send + Sync>;
 
+type RetirePool = Arc<dyn Fn(Pool) -> BoxFuture<'static, bool> + Send + Sync>;
+
 /// The pool of a [`Db`]: open from the start, or asked of its opener at every use. A deferred handle keeps no pool of its own: its opener (the memory
 /// stack's) shares one opening among the uses that arrive while it runs, forgets a failed one, and refuses every use once the stack stops, as Node's
 /// pool lookup goes through `ensurePgInstance` (`supervisor.mjs:647-665`).
 #[derive(Clone)]
 enum PoolSource {
-    Open(Pool),
-    Deferred(PoolOpener, OpeningProgress),
+    Open(Arc<Mutex<Pool>>),
+    Deferred(PoolOpener, OpeningProgress, Option<RetirePool>),
 }
 
 /// A bounded pool of connections with the schema's `search_path`, and the lifecycle owner every task working through it registers in
@@ -378,13 +380,17 @@ pub struct Db {
 }
 
 impl Db {
+    fn from_pool(pool: Pool, schema: Schema, scope: Scope) -> Self {
+        Self { pool: PoolSource::Open(Arc::new(Mutex::new(pool))), schema, scope }
+    }
+
     /// Opens the schema's pool, creating the database and extension first. The bootstrap connections and every pooled connection's driver are
     /// `scope`'s transport, and the handle's work is `scope`'s.
     pub async fn open(cluster: &PgCluster, schema: Schema, scope: Scope) -> Result<Self> {
         bootstrap(cluster, &scope).await?;
         let path = format!("{}, public", schema.name());
         let pool = build_pool(config(cluster.port(), DATABASE, Some(&path)), POOL_SIZE, &scope, &cluster.served())?;
-        Ok(Self { pool: PoolSource::Open(pool), schema, scope })
+        Ok(Self::from_pool(pool, schema, scope))
     }
 
     /// A deferred handle with its work owned by `scope` (an open handle's pool belongs to the scope it was opened with).
@@ -405,7 +411,7 @@ impl Db {
     pub(crate) fn open_in(served: &Served, database: &str, schema: Schema) -> Result<Self> {
         let path = format!("{}, public", schema.name());
         let scope = Scope::new();
-        Ok(Self { pool: PoolSource::Open(build_pool(config(served.port, database, Some(&path)), POOL_SIZE, &scope, served)?), schema, scope })
+        Ok(Self::from_pool(build_pool(config(served.port, database, Some(&path)), POOL_SIZE, &scope, served)?, schema, scope))
     }
 
     /// What `open` makes of a new cluster's `database`: the extension and the schemas.
@@ -417,33 +423,45 @@ impl Db {
     /// An open handle of `scope` whose pool has not connected (a pool connects at its first use).
     #[cfg(test)]
     pub(crate) fn unconnected(served: &Served, schema: Schema, scope: Scope) -> Self {
-        Self { pool: PoolSource::Open(build_pool(config(served.port, DATABASE, None), POOL_SIZE, &scope, served).expect("pool")), schema, scope }
+        Self::from_pool(build_pool(config(served.port, DATABASE, None), POOL_SIZE, &scope, served).expect("pool"), schema, scope)
     }
 
     /// A handle whose pool `opener` hands over at each use; `progress` tells how far the opening a use waits on has come.
     pub fn deferred(schema: Schema, opener: PoolOpener, progress: OpeningProgress) -> Self {
-        Self { pool: PoolSource::Deferred(opener, progress), schema, scope: Scope::new() }
+        Self { pool: PoolSource::Deferred(opener, progress, None), schema, scope: Scope::new() }
+    }
+
+    pub(crate) fn with_recovery(mut self, retire: RetirePool) -> Self {
+        let PoolSource::Deferred(_, _, recovery) = &mut self.pool else { unreachable!("only the stack can reopen a pool") };
+        *recovery = Some(retire);
+        self
+    }
+
+    /// The trace store and shutdown finalizers hold open handles across a postmaster restart, possibly on a different port.
+    pub(crate) fn replace_pool(&self, replacement: &Self) {
+        let PoolSource::Open(pool) = &self.pool else { unreachable!("only an open handle owns a pool") };
+        *pool.lock().expect("pool") = replacement.opened_pool();
     }
 
     /// The pool of a handle that is already open (what a deferred handle's opener hands over).
     pub(crate) fn opened_pool(&self) -> Pool {
         match &self.pool {
-            PoolSource::Open(pool) => pool.clone(),
+            PoolSource::Open(pool) => pool.lock().expect("pool").clone(),
             PoolSource::Deferred(..) => unreachable!("only an open handle is handed over"),
         }
     }
 
     async fn pool(&self) -> Result<Pool> {
         match &self.pool {
-            PoolSource::Open(pool) => Ok(pool.clone()),
-            PoolSource::Deferred(open, _) => open().await,
+            PoolSource::Open(_) => Ok(self.opened_pool()),
+            PoolSource::Deferred(open, ..) => open().await,
         }
     }
 
     /// Waits for the handle's pool until `limit` after this call (opening it when nobody has): `Err` when the opening failed, and
     /// [`MemoryError::Starting`] with its step and running time when it was still running then. The opening itself goes on; a later use finds it open.
     pub async fn ready_within(&self, limit: std::time::Duration) -> Result<()> {
-        let PoolSource::Deferred(open, progress) = &self.pool else { return Ok(()) };
+        let PoolSource::Deferred(open, progress, _) = &self.pool else { return Ok(()) };
         match mixdog_rt::time::timeout(limit, open()).await {
             Ok(outcome) => outcome.map(drop),
             Err(_) => Err(match progress() {
@@ -458,7 +476,19 @@ impl Db {
     }
 
     pub async fn client(&self) -> Result<Object> {
-        Ok(self.pool().await?.get().await?)
+        let pool = self.pool().await?;
+        let error = match pool.get().await {
+            Ok(client) => return Ok(client),
+            Err(error) => error,
+        };
+        // Only a checkout can be repeated: a statement may have committed before the connection broke.
+        if matches!(error, PoolError::Backend(_) | PoolError::PostCreateHook(_) | PoolError::Timeout(TimeoutType::Create) | PoolError::Closed)
+            && let PoolSource::Deferred(_, _, Some(retire)) = &self.pool
+            && retire(pool).await
+        {
+            return Ok(self.pool().await?.get().await?);
+        }
+        Err(error.into())
     }
 
     pub async fn query<T>(&self, statement: &T, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>>
@@ -497,7 +527,7 @@ impl Db {
     /// use opens a connection again. A connection checked out is not touched. How many it closed.
     pub(crate) fn close_idle(&self, idle: Duration) -> usize {
         match &self.pool {
-            PoolSource::Open(pool) => pool.retain(|_, metrics| metrics.last_used() < idle).removed.len(),
+            PoolSource::Open(_) => self.opened_pool().retain(|_, metrics| metrics.last_used() < idle).removed.len(),
             PoolSource::Deferred(..) => 0,
         }
     }
@@ -506,15 +536,15 @@ impl Db {
     #[cfg(test)]
     pub(crate) fn open_connections(&self) -> usize {
         match &self.pool {
-            PoolSource::Open(pool) => pool.status().size,
+            PoolSource::Open(_) => self.opened_pool().status().size,
             PoolSource::Deferred(..) => 0,
         }
     }
 
     /// Closes an open handle's pool; a deferred handle has none of its own (its opener's owner closes the pool it hands over).
     pub fn close(&self) {
-        if let PoolSource::Open(pool) = &self.pool {
-            pool.close();
+        if let PoolSource::Open(_) = &self.pool {
+            self.opened_pool().close();
         }
     }
 }

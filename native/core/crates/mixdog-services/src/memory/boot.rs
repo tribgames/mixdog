@@ -31,7 +31,7 @@ use crate::memory::ingest::embed_flush::{RawEmbedFlush, start_root_embed_sweep};
 use crate::memory::ingest::{SessionIngest, system_now};
 use crate::memory::lifecycle::{Owned, Scope};
 pub use crate::memory::pg::cluster::StopDispatch;
-use crate::memory::pg::cluster::{DEFAULT_PORT, PgCluster, PgRuntime, Start, StopRecord};
+use crate::memory::pg::cluster::{DEFAULT_PORT, PgCluster, PgRuntime, Start, StopRecord, Writer, read_writer_checked};
 use crate::memory::pg::db::{Db, POOL_IDLE, Schema};
 use crate::memory::recall::period::Clock;
 use crate::memory::recall::{QueryEmbedder, Recall, RecallDeps};
@@ -165,8 +165,6 @@ pub enum PgRuntimeSource {
 
 /// What an opening produced: the running cluster and the two schemas' open handles.
 pub(crate) struct Opened {
-    /// Held for the opening's life; the stop reaches the cluster through the stop-target record, never through this.
-    #[expect(dead_code, reason = "held for the opening's life; the stop reaches the cluster through its stop-target record")]
     cluster: PgCluster,
     memory_db: Db,
     search_db: Db,
@@ -501,6 +499,7 @@ impl MemoryStack {
             let deferred = |schema: Schema| {
                 let me = me.clone();
                 let opening = me.clone();
+                let recovery = me.clone();
                 let progress: crate::memory::pg::db::OpeningProgress = Arc::new(move || opening.upgrade().and_then(|stack| stack.progress()));
                 Db::deferred(
                     schema,
@@ -517,6 +516,13 @@ impl MemoryStack {
                     }),
                     progress,
                 )
+                .with_recovery(Arc::new(move |pool| {
+                    let stack = recovery.upgrade();
+                    Box::pin(async move {
+                        let Some(stack) = stack else { return false };
+                        stack.retire_if_exited(pool).await
+                    })
+                }))
                 .with_scope(scope.clone())
             };
             let (memory_db, search_db) = (deferred(Schema::Memory), deferred(Schema::SessionSearch));
@@ -619,6 +625,29 @@ impl MemoryStack {
         Ok(built)
     }
 
+    async fn retire_if_exited(&self, failed: deadpool_postgres::Pool) -> bool {
+        let Some(opened) = self.opened.get() else { return false };
+        if self.flags.secondary {
+            return false;
+        }
+        let data = opened.cluster.data_dir();
+        let gone = matches!(read_writer_checked(self.lane, data).await, Ok(Writer::None | Writer::Gone(_)));
+        let opening = self.opening.lock().expect("opening");
+        if opening.stopped {
+            return false;
+        }
+        // A concurrent checkout may already have retired both pools and published their replacements.
+        if failed.is_closed() {
+            return true;
+        }
+        if !gone {
+            return false;
+        }
+        opened.memory_db.close();
+        opened.search_db.close();
+        true
+    }
+
     /// The opened database, opening it first when nobody has: the first use pays for the runtime install, `initdb`
     /// and the postmaster. A failed opening is retried by the next use (Node's lazy singleton).
     pub(crate) async fn opened(&self) -> Result<&Opened> {
@@ -629,7 +658,9 @@ impl MemoryStack {
             if opening.stopped {
                 return Err(MemoryError::Rejected(refusal(&opening).to_owned()));
             }
-            if let Some(opened) = self.opened.get() {
+            if let Some(opened) = self.opened.get()
+                && !opened.memory_db.opened_pool().is_closed()
+            {
                 return Ok(opened);
             }
             // A path PostgreSQL cannot be handed stays so for this process's life: the use is told why, and no opening tries it again.
@@ -738,6 +769,11 @@ impl MemoryStack {
                 Err(refused)
             }
             Ok(opened) => {
+                if let Some(current) = self.opened.get() {
+                    current.memory_db.replace_pool(&opened.memory_db);
+                    current.search_db.replace_pool(&opened.search_db);
+                    return Ok(());
+                }
                 let _ = self.opened.set(opened);
                 // A child of the opening (admitted while the opening is polled), reserved under the lock a stop takes and installed after it.
                 let reservation = self.scope.reserve();
@@ -776,6 +812,11 @@ impl MemoryStack {
         // `memory-service-lifecycle.mjs:30`).
         if cancel.is_cancelled() {
             return Err(MemoryError::Rejected(self.refusal().to_owned()));
+        }
+        if let Some(previous) = self.opened.get()
+            && !fsio::exists_confirmed(self.lane, &previous.cluster.data_dir().join("PG_VERSION")).await?
+        {
+            return Err(MemoryError::Runtime("the memory database directory disappeared; refusing to initialize a replacement".to_owned()));
         }
         let runtime_dir = match &self.source {
             PgRuntimeSource::Dir(dir) => dir.clone(),
@@ -1102,7 +1143,7 @@ impl MemoryStack {
     /// `memory-service-lifecycle.mjs:99`).
     pub fn is_open(&self) -> bool {
         let opening = self.opening.lock().expect("opening");
-        self.opened.get().is_some() && (!opening.stopped || opening.stop_running)
+        self.opened.get().is_some_and(|opened| !opened.memory_db.opened_pool().is_closed()) && (!opening.stopped || opening.stop_running)
     }
 
     /// The host's stop at quit (and at a failed composition); a failed stop is written to the memory worker's stderr as Node's memory process

@@ -911,6 +911,28 @@ async fn a_started_stack_serves_the_close_ingest_and_the_turn_search_copy() {
     assert!(stack.search().db().session_ids().await.expect("ids").contains("boot-1"));
     stack.stop().await.expect("stops");
 }
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn memory_and_search_reopen_together_after_the_postmaster_exits() {
+    let pg = super::support::TestPg::start_own().await;
+    let runtime = PathBuf::from(std::env::var_os("MIXDOG_PG_RUNTIME").expect("MIXDOG_PG_RUNTIME"));
+    let stack = stack_over(pg.dir.path(), PgRuntimeSource::Dir(runtime)).await;
+    let db = stack.db();
+    let search = stack.search();
+    db.batch("CREATE TABLE recovery_probe (n int); INSERT INTO recovery_probe VALUES (42)").await.expect("first use");
+    db.batch("CHECKPOINT").await.expect("the probe is durable");
+    pg.stop_immediate();
+    assert!(postmaster_pid(pg.dir.path()).is_none());
+    let (memory, ids) = tokio::join!(db.query("SELECT n FROM recovery_probe", &[]), search.db().session_ids());
+    let restarted = postmaster_pid(pg.dir.path());
+    let stop = stack.stop().await;
+    assert_eq!(memory.expect("the next memory request recovers the same database")[0].get::<_, i32>(0), 42);
+    ids.expect("the search handle also recovers");
+    assert!(restarted.is_some());
+    stop.expect("the stack stops the replacement postmaster");
+    assert!(postmaster_pid(pg.dir.path()).is_none());
+}
+
 /// A core killed while its PostgreSQL runs (it never stops the stack), then a second core on the same profile: as Node's (`tryReusePgInstance`'s
 /// `postmaster.pid` attach, `supervisor.mjs:437-452`, then `stopPgForShutdown` of the attached `_live`, `:715-729`), the second attaches to the surviving
 /// postmaster instead of starting another, and its stop ends that postmaster. The server log is Node's `<profile>/pg.log`, outside the cluster.

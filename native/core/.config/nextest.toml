@@ -145,6 +145,7 @@ office-engine = { max-threads = 4 }
 [[profile.default.overrides]]
 filter = '''(package(mixdog-services) & (
     test(=memory::tests::boot::a_started_stack_serves_the_close_ingest_and_the_turn_search_copy)
+  | test(=memory::tests::boot::memory_and_search_reopen_together_after_the_postmaster_exits)
   | test(=memory::tests::boot::a_core_after_a_killed_one_attaches_to_its_postmaster_and_stops_it)
   | test(=memory::tests::boot::a_killed_core)
   | test(=memory::tests::boot::a_use_after_the_stop_of_an_open_stack_is_refused)
