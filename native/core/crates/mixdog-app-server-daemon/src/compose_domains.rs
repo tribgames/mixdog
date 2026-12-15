@@ -242,6 +242,7 @@ pub struct PluginSeams {
 
 pub struct DomainInputs {
     pub tokens: LaneTokens,
+    pub package_version: String,
     /// The stored-secret change marker the daemon's other parts share: the config watch follows it, so another process saving or
     /// forgetting a key reaches this one (`ensureConfigWatcher` watches the marker beside the file).
     pub secrets: Arc<mixdog_core_config::config::SecretChanges>,
@@ -461,7 +462,7 @@ pub async fn compose_domains_post(inputs: &DomainInputs, post: PostSeams, pre: P
         Arc::new(ServiceDoctor::new(late.clone(), post.doctor)),
         DoctorConfig {
             data_dir: inputs.paths.data_dir.clone(),
-            package_version: Some(rows.package_version.clone()),
+            package_version: Some(inputs.package_version.clone()),
             check_timeout: DoctorConfig::CHECK_TIMEOUT,
         },
         inputs.scopes.scopes("diagnostics")?,

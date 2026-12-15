@@ -3098,6 +3098,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // ---- 6. the config-side domains -----------------------------------------------------------
     let domain_inputs = DomainInputs {
         secrets: secret_changes.clone(),
+        package_version: build_version.clone(),
         voice_manifest,
         tokens: b.tokens,
         paths: DomainPaths {

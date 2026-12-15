@@ -66,7 +66,6 @@ pub(super) struct Rows {
     pub host: Arc<HostService>,
     /// The one update service: `setup` `set_auto_update` answers its `getUpdateSettings()`.
     pub update: Arc<UpdateService>,
-    pub package_version: String,
 }
 
 pub(super) async fn build(
@@ -124,7 +123,6 @@ pub(super) async fn build(
     crate::server::install_param_refs(blobs.clone(), tokens, &inputs.limits);
     transfer_sources.push(AttachmentSource::new(blobs, session_attachments, tokens));
 
-    let current_version = package_version(&inputs.paths.package_root, inputs.tokens.interactive_io).await;
     let dev = on_lane(tokens.interactive_io, &CancellationToken::new(), {
         let root = inputs.paths.package_root.clone();
         move |lane| StagedInstaller::probe_dev_install(lane, &root)
@@ -143,7 +141,7 @@ pub(super) async fn build(
     let auto = config.clone();
     let update = UpdateService::new(
         UpdateConfig {
-            current_version: current_version.clone(),
+            current_version: inputs.package_version.clone(),
             registry_url: REGISTRY_URL.to_owned(),
             registry: Arc::new(mixdog_core_domains::domains::update::ReqwestRegistry),
             // Node's `emitNotification('update ready', { kind: 'update-notice', version })` reaches the
@@ -171,7 +169,7 @@ pub(super) async fn build(
 
     let system = mixdog_spawn::service::SystemService::new(inputs.scoped_feeds.clone());
     services.push(system.clone());
-    Ok(Rows { services, transfer_sources, client, system, host, update, package_version: current_version })
+    Ok(Rows { services, transfer_sources, client, system, host, update })
 }
 
 #[cfg(test)]

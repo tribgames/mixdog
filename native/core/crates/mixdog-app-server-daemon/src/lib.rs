@@ -221,10 +221,10 @@ fn adopt_login_shell_environment(started_from_terminal: bool) {
 async fn serve(executors: &Arc<Executors>, tokens: LaneTokens, desktop_confirmation_pipe: bool, owner: bool) -> Result<(), ServeError> {
     let booted_at = daemon_log::boot_clock();
     // Every install ships the manifest: a missing or broken one is a startup error.
-    let js_runtime = js_runtime::resolve_current_on(tokens.interactive_io).await?;
+    let (js_runtime, ort_library) = js_runtime::resolve_install_on(tokens.interactive_io).await?;
     let runtime_resolved = std::time::Instant::now();
     // The install names its ONNX Runtime library in the same manifest; one that names none has no models.
-    let ort_library = match js_runtime::resolve_ort_library_current_on(tokens.interactive_io).await? {
+    let ort_library = match ort_library {
         Some(library) => mixdog_services::effort_judge::model::OrtRuntime::Library(library),
         None => mixdog_services::effort_judge::model::OrtRuntime::NoBinding,
     };
@@ -380,6 +380,9 @@ async fn serve(executors: &Arc<Executors>, tokens: LaneTokens, desktop_confirmat
         ready_log.log(&line);
     }
     start_after_ready_tasks(&core, &started, &stop, &sweep_dir, tokens.maintenance_io, behind, &ready_log);
+    mixdog_rt::spawn("sweep-summary-temps", TaskClass::Work, async move {
+        stale_temps::sweep_summary_temps_of_start(&tokens, &sweep_dir).await;
+    });
     // The report-only stall monitor (LR §5.4): the runtime probe and the lanes' wedge watch. It lives as long as the process serves.
     let _stall_monitor = serving.watch_stalls(executors.clone(), core.stall_description());
     // A stop that arrived on the way is handed over now: the watcher has been live since boot.

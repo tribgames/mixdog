@@ -90,20 +90,24 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-#[allow(clippy::disallowed_methods, reason = "runs in the lane job of `resolve_current_on`, or before any runtime exists in `resolve_current`")]
 pub fn resolve(exe: &Path, path: Option<&OsStr>) -> Result<JsRuntime, JsRuntimeError> {
     let (dir, manifest_path, manifest) = read_manifest(exe)?;
+    runtime_from_manifest(exe, path, &dir, &manifest_path, manifest)
+}
+
+#[allow(clippy::disallowed_methods, reason = "runs inside the resolver's lane job or before the runtime starts")]
+fn runtime_from_manifest(exe: &Path, path: Option<&OsStr>, dir: &Path, manifest_path: &Path, manifest: Manifest) -> Result<JsRuntime, JsRuntimeError> {
     let program = if manifest.program.contains(['/', '\\']) {
         dir.join(&manifest.program)
     } else {
         which(&manifest.program, path).unwrap_or_else(|| PathBuf::from(&manifest.program))
     };
     if !program.is_file() {
-        return Err(JsRuntimeError::MissingProgram { program, manifest: manifest_path });
+        return Err(JsRuntimeError::MissingProgram { program, manifest: manifest_path.to_owned() });
     }
     let package_root = dir.join(&manifest.package_root);
     if !package_present(&package_root) {
-        return Err(JsRuntimeError::MissingPackage { root: package_root, manifest: manifest_path });
+        return Err(JsRuntimeError::MissingPackage { root: package_root, manifest: manifest_path.to_owned() });
     }
     Ok(JsRuntime {
         program,
@@ -115,10 +119,14 @@ pub fn resolve(exe: &Path, path: Option<&OsStr>) -> Result<JsRuntime, JsRuntimeE
         ext_worker: None,
     })
 }
-#[allow(clippy::disallowed_methods, reason = "runs in the lane job of `resolve_ort_library_current_on`")]
 pub fn resolve_ort_library(exe: &Path) -> Result<Option<PathBuf>, JsRuntimeError> {
     let (dir, manifest_path, manifest) = read_manifest(exe)?;
-    let Some(library) = manifest.ort_library else {
+    ort_from_manifest(&dir, manifest_path, manifest.ort_library)
+}
+
+#[allow(clippy::disallowed_methods, reason = "runs inside the resolver's lane job or before the runtime starts")]
+fn ort_from_manifest(dir: &Path, manifest_path: PathBuf, library: Option<String>) -> Result<Option<PathBuf>, JsRuntimeError> {
+    let Some(library) = library else {
         return Ok(None);
     };
     let library = dir.join(library);
@@ -127,6 +135,18 @@ pub fn resolve_ort_library(exe: &Path) -> Result<Option<PathBuf>, JsRuntimeError
     }
     Ok(Some(library))
 }
+
+fn resolve_install(exe: &Path, path: Option<&OsStr>) -> Result<(JsRuntime, Option<PathBuf>), JsRuntimeError> {
+    let (dir, manifest_path, mut manifest) = read_manifest(exe)?;
+    let library = manifest.ort_library.take();
+    let js = runtime_from_manifest(exe, path, &dir, &manifest_path, manifest)?;
+    Ok((js, ort_from_manifest(&dir, manifest_path, library)?))
+}
+
+pub(crate) async fn resolve_install_on(lane: impl LaneToken) -> Result<(JsRuntime, Option<PathBuf>), JsRuntimeError> {
+    on_lane(lane, || resolve_install(&current_exe()?, std::env::var_os("PATH").as_deref())).await
+}
+
 fn current_exe() -> Result<PathBuf, JsRuntimeError> {
     std::env::current_exe().map_err(|source| JsRuntimeError::Read { path: PathBuf::from("<current exe>"), source })
 }
@@ -249,7 +269,8 @@ mod tests {
         // Inside an archive only the archive file can be checked.
         assert!(matches!(resolve(&exe, None), Err(JsRuntimeError::MissingPackage { .. })));
         std::fs::write(root.path().join("runtime.asar"), "").unwrap();
-        let js = resolve(&exe, None).unwrap();
+        let (js, ort) = resolve_install(&exe, None).unwrap();
+        assert_eq!(ort, None);
         assert!(js.electron);
         assert!(js.program.ends_with("app/Mixdog") || js.program.ends_with("app\\Mixdog"));
         assert!(js.package_root.ends_with("node_modules/mixdog") || js.package_root.ends_with("node_modules\\mixdog"));
@@ -281,6 +302,18 @@ mod tests {
         std::fs::create_dir_all(root.path().join("ort")).unwrap();
         std::fs::write(root.path().join("ort/onnxruntime.dll"), "").unwrap();
         assert_eq!(resolve_ort_library(&exe).unwrap(), Some(root.path().join("core").join("../ort/onnxruntime.dll")));
+    }
+    #[test]
+    fn the_daemon_checks_both_runtimes_from_one_install() {
+        let (root, exe) = install(r#"{"program":"./node","packageRoot":"../runtime.asar","ortLibrary":"./onnxruntime.dll"}"#);
+        assert!(matches!(resolve_install(&exe, None), Err(JsRuntimeError::MissingProgram { .. })));
+        std::fs::write(root.path().join("core/node"), "").unwrap();
+        std::fs::write(root.path().join("runtime.asar"), "").unwrap();
+        assert!(matches!(resolve_install(&exe, None), Err(JsRuntimeError::MissingOrtLibrary { .. })));
+        std::fs::write(root.path().join("core/onnxruntime.dll"), "").unwrap();
+        let (js, ort) = resolve_install(&exe, None).unwrap();
+        assert_eq!(js.core_program, exe);
+        assert_eq!(ort, resolve_ort_library(&exe).unwrap());
     }
     #[test]
     fn a_malformed_manifest_is_an_error() {
