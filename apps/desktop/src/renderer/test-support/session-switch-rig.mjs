@@ -1,11 +1,11 @@
 // Node side of the session-switch rig: bundles session-switch-harness.jsx and the app's stylesheets, and opens them in
 // a real Chrome. Each page is a fresh renderer (its own lane store, identity baseline and geometry cache).
 import { fileURLToPath } from 'node:url';
-import { gzipSync } from 'node:zlib';
 import { build } from './cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { testVirtualModules } from '../../../scripts/test-virtual-modules.mjs';
 import { appStyles } from './app-styles.mjs';
+import { pageAssets } from './page-assets.mjs';
 
 const entry = fileURLToPath(new URL('./session-switch-harness.jsx', import.meta.url));
 const assets = {
@@ -56,9 +56,7 @@ function bundle() {
       imported: result.outputFiles.find((file) => file.path.endsWith('.css'))?.text ?? '',
     })),
     appStyles(),
-  ]).then(([{ script, imported }, styles]) =>
-    [script, `${styles}\n${imported}`].map((text) => gzipSync(text, { level: 1 }).toString('base64'))
-  );
+  ]).then(([{ script, imported }, styles]) => pageAssets(script, `${styles}\n${imported}`));
   return built;
 }
 
@@ -82,7 +80,7 @@ export async function openSwitchPage(browser, { width = 1180, height = 820 } = {
   // A profile of its own: what the app keeps across windows (the chat text size a case set) is not what an earlier case
   // left.
   const profile = await browser.createBrowserContext();
-  const [page, packed] = await Promise.all([profile.newPage(), bundle()]);
+  const [page, installAssets] = await Promise.all([profile.newPage(), bundle()]);
   const errors = [];
   page.on('pageerror', (error) =>
     errors.push(
@@ -97,21 +95,7 @@ export async function openSwitchPage(browser, { width = 1180, height = 820 } = {
   await page.setRequestInterception(true);
   page.on('request', (request) => request.respond({ contentType: 'text/html', body: PAGE }));
   await page.goto('http://mixdog.test/');
-  // Each isolated page needs the same large sources. Send the compressed bytes over DevTools, not escaped JS and CSS.
-  await page.evaluate(async (sources) => {
-    const [script, styles] = await Promise.all(
-      sources.map((source) => {
-        const stream = new Blob([Uint8Array.fromBase64(source)]).stream().pipeThrough(new DecompressionStream('gzip'));
-        return new Response(stream).text();
-      })
-    );
-    const sheet = document.createElement('style');
-    sheet.textContent = styles;
-    document.head.append(sheet);
-    const entry = document.createElement('script');
-    entry.text = script;
-    document.head.append(entry);
-  }, packed);
+  await installAssets(page);
   await page.waitForSelector('.pane-cell', { timeout: 10_000 }).catch((error) => {
     throw new Error(`the workspace did not mount: ${errors.join('\n') || error.message}`);
   });

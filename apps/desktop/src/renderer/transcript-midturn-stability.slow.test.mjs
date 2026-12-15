@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
+import { pageAssets } from './test-support/page-assets.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 
@@ -352,20 +353,20 @@ async function buildAssets() {
   const css = [styles.outputFiles[0], ...bundle.outputFiles.filter((file) => file.path.endsWith('.css'))]
     .map((file) => file.text)
     .join('\n');
-  return { script, css };
+  return pageAssets(script, css);
 }
 
 let shared;
 async function openPage(t, { phone = false, touch = false } = {}) {
   shared ??= (async () => {
-    const assets = await buildAssets();
+    const installAssets = await buildAssets();
     const browser = await launchPuppeteerBrowser(puppeteer, {
       ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
       headless: true,
     });
-    return { assets, browser };
+    return { installAssets, browser };
   })();
-  const { assets, browser } = await shared;
+  const { installAssets, browser } = await shared;
   const page = await browser.newPage();
   t.after(() => page.close());
   const errors = [];
@@ -379,9 +380,7 @@ async function openPage(t, { phone = false, touch = false } = {}) {
   await page.setContent(
     `<!doctype html><html ${phone ? 'data-mixdog-mobile-tabs' : ''}><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>`
   );
-  await page.addStyleTag({ content: assets.css });
-  await page.addStyleTag({ content: '#root { position: fixed; inset: 0; display: flex; container-type: size; }' });
-  await page.addScriptTag({ content: assets.script });
+  await installAssets(page, '#root { position: fixed; inset: 0; display: flex; container-type: size; }');
   return { page, errors };
 }
 test.after(async () => {
