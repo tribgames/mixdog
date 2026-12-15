@@ -98,7 +98,7 @@ async function runRunnerChild(script, { cwd, tempDir }) {
   child.stderr.on('data', (chunk) => {
     stderr += chunk.toString();
   });
-  const code = await new Promise((resolve) => child.once('exit', (status, signal) => resolve(status ?? signal)));
+  const code = await new Promise((resolve) => child.once('close', (status, signal) => resolve(status ?? signal)));
   return { code, stdout, stderr };
 }
 
@@ -136,84 +136,34 @@ test('signal arriving during a rerun stops further rerun attempts and exits with
   await writeFile(
     failingFile,
     `import assert from 'node:assert/strict';
-import { appendFileSync, readFileSync, statSync, watch } from 'node:fs';
-import { connect } from 'node:net';
-import { basename, dirname } from 'node:path';
+import { appendFileSync } from 'node:fs';
 import test from 'node:test';
 
-appendFileSync(${JSON.stringify(runsLog)}, 'run\\n');
-const runCount = readFileSync(${JSON.stringify(runsLog)}, 'utf8').trim().split('\\n').length;
+appendFileSync(${JSON.stringify(runsLog)}, process.env.MIXDOG_TEST_FAILURE_RECORDS + '\\n');
 
 test('always fails', () => {
   assert.fail('intentional failure');
 });
-
-test('signal runner on first rerun after failure is recorded', async () => {
-  if (runCount !== 2) return;
-  const recordsPath = process.env.MIXDOG_TEST_FAILURE_RECORDS;
-  const hasRecord = () => {
-    try {
-      return statSync(recordsPath).size > 0;
-    } catch {
-      return false;
-    }
-  };
-  if (!hasRecord()) {
-    // On macOS kqueue, watching the parent directory misses in-place appendFileSync writes to an already-created empty file.
-    await new Promise((resolve) => {
-      let fileWatcher = null;
-      const done = () => {
-        dirWatcher.close();
-        fileWatcher?.close();
-        resolve();
-      };
-      const watchFileIfPresent = () => {
-        if (fileWatcher) return;
-        try {
-          fileWatcher = watch(recordsPath, () => {
-            if (hasRecord()) done();
-          });
-        } catch {
-          // Created lazily on first failure write; dirWatcher attaches fileWatcher once it appears.
-        }
-      };
-      const dirWatcher = watch(dirname(recordsPath), (_event, name) => {
-        if (name && name !== basename(recordsPath)) return;
-        if (hasRecord()) {
-          done();
-          return;
-        }
-        watchFileIfPresent();
-        if (hasRecord()) done();
-      });
-      watchFileIfPresent();
-      if (hasRecord()) done();
-    });
-  }
-  const socket = connect(Number(process.env.MIXDOG_TEST_SIGNAL_PORT), '127.0.0.1');
-  await new Promise((resolve) => socket.once('close', resolve));
-});
 `
   );
 
+  // Observe the batch before the runner's exit handler: the reporter has flushed, but the rerun has not settled.
   const script = `
-    import { createServer } from 'node:net';
-    import { once } from 'node:events';
+    import assert from 'node:assert/strict';
+    import { subscribe } from 'node:diagnostics_channel';
+    import { readFileSync } from 'node:fs';
     import { runNodeTests } from ${JSON.stringify(RUNNER_URL)};
 
-    const trigger = createServer((socket) => {
-      socket.end();
-      trigger.close();
-      process.emit('SIGINT', 'SIGINT');
+    subscribe('child_process', ({ process: child }) => {
+      child.once('exit', () => {
+        if (!child.spawnargs.includes('--test')) return;
+        const records = readFileSync(${JSON.stringify(runsLog)}, 'utf8').trim().split('\\n');
+        if (records.length !== 2) return;
+        assert.equal(JSON.parse(readFileSync(records[1], 'utf8')).name, 'always fails');
+        process.emit('SIGINT', 'SIGINT');
+      });
     });
-    trigger.listen(0, '127.0.0.1');
-    await once(trigger, 'listening');
-    process.env.MIXDOG_TEST_SIGNAL_PORT = String(trigger.address().port);
-    try {
-      await runNodeTests(['--test'], [${JSON.stringify(failingFile)}], { rerunFailed: 2 });
-    } finally {
-      trigger.close();
-    }
+    await runNodeTests(['--test'], [${JSON.stringify(failingFile)}], { rerunFailed: 2 });
   `;
 
   const result = await runRunnerChild(script, { cwd: dir, tempDir });

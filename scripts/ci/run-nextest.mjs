@@ -510,12 +510,11 @@ export function buildParallelPlan({ scope, extra, junitPath, configText, paralle
     };
   };
 
-  // The test-group pass runs beside the partitions, so it takes one of the shares of the cores; with a single core
-  // there is no second share, and it runs after them instead.
-  const groupBesidePartitions = groupRunFilter !== null && parallelFilter !== null;
-  const shares = planPartitionThreads(parallelPartitions + (groupBesidePartitions ? 1 : 0), totalCores);
-  const groupConcurrent = groupBesidePartitions && shares.length > 1;
-  const groupThreads = groupConcurrent ? shares.pop() : totalCores;
+  // The 17 grouped tests finish in under a minute while the slices run for 7–8 minutes. Leave the slices
+  // equal shares on the 10- and 20-core runners rather than reserving a whole slice for the groups.
+  const groupConcurrent = groupRunFilter !== null && parallelFilter !== null && totalCores > 1;
+  const groupThreads = groupConcurrent ? Math.min(2, Math.max(1, totalCores - parallelPartitions)) : totalCores;
+  const shares = planPartitionThreads(parallelPartitions, groupConcurrent ? totalCores - groupThreads : totalCores);
   const parallelPasses =
     parallelFilter === null
       ? []

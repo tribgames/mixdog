@@ -59,6 +59,31 @@ function runNode(cwd, args, overrides = {}) {
   return result;
 }
 
+test('a cold weighted slow shard gives its longest file a worker of its own', async (t) => {
+  const probe = `
+    import { writeFileSync } from 'node:fs';
+    import test from 'node:test';
+    test('record worker', () => writeFileSync(import.meta.filename + '.worker', String(process.ppid)));
+  `;
+  const cwd = await fixture(t, {
+    'a.slow.test.mjs': probe,
+    'b.slow.test.mjs': probe,
+    'z.slow.test.mjs': probe,
+    'weights.json': JSON.stringify({ lanes: { slow: { defaultMs: 10, weights: { 'z.slow.test.mjs': 100 } } } }),
+  });
+  const result = runNode(cwd, [
+    runnerPath,
+    '--lane=slow',
+    '--test-shard=1/1',
+    '--shard-weights=weights.json',
+    '--test-concurrency=2',
+  ]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const worker = (name) => readFile(join(cwd, `${name}.slow.test.mjs.worker`), 'utf8');
+  assert.equal(await worker('a'), await worker('b'));
+  assert.notEqual(await worker('a'), await worker('z'));
+});
+
 test('--changed selects the tests whose static imports reach a changed file', async (t) => {
   const cwd = await fixture(t, {
     'src/a.mjs': 'export const a = 1;\n',
@@ -1230,6 +1255,24 @@ function viaNodeTest(cwd, file) {
   assert.ifError(result.error);
   return result;
 }
+
+test('force-exit delivers buffered results through the last skip', async (t) => {
+  const cwd = await fixture(t, {
+    'buffered.test.mjs': `
+      import test from 'node:test';
+      test('first case', () => {
+        process.stdout.cork();
+        process.stdout.once('unpipe', () => setImmediate(() => process.stdout.uncork()));
+      });
+      test('last case', { skip: 'Windows only' }, () => {});
+    `,
+  });
+  const run = viaNodeTest(cwd, 'buffered.test.mjs');
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.match(run.stdout, /tests 2\b/);
+  assert.match(run.stdout, /last case.*Windows only/);
+  assert.match(run.stdout, /skipped 1\b/);
+});
 
 test('the force-exit guard leaves CommonJS entries unobserved', async (t) => {
   const cwd = await fixture(t, {

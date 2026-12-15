@@ -880,6 +880,9 @@ impl SessionActor {
     }
 
     pub(super) fn history_revision(&self, idle: bool) -> Result<HistoryRevision, CoreError> {
+        if idle && self.pending_undo_blocking() {
+            return Err(undo_pending());
+        }
         if idle && (self.run.is_some() || self.starting || self.carrying()) {
             return Err(CoreError::PreconditionFailed {
                 precondition: mixdog_core_api::error::Precondition::Revision { expected: "idle".into(), actual: "running".into() },

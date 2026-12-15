@@ -179,7 +179,9 @@ export async function openSwitchPage(browser, { width = 1180, height = 820 } = {
     run(
       async (pngs, region, palette, against) => {
         const decode = async (png) => {
-          const bytes = Uint8Array.fromBase64(png);
+          const bytes = Uint8Array.fromBase64
+            ? Uint8Array.fromBase64(png)
+            : Uint8Array.from(atob(png), (char) => char.charCodeAt(0));
           const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
           const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
           const context = canvas.getContext('2d', { willReadFrequently: true });

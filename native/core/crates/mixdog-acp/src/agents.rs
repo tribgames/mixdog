@@ -655,7 +655,7 @@ type Wake = dyn Fn(&ThreadId) + Send + Sync;
 /// Reads a provider's configured default reasoning effort (`providers.<id>.reasoningEffort`).
 pub type ProviderEffort = dyn Fn(&str) -> Option<String> + Send + Sync;
 
-// Prove Send + Sync at construction instead of walking the shared server → agents cycle in every caller.
+// Prove Send + Sync once, not through the agents → server → weak agents cycle for every future.
 pub struct Agents(Box<dyn std::borrow::Borrow<AgentsState> + Send + Sync>);
 
 impl std::ops::Deref for Agents {
@@ -832,14 +832,14 @@ pub(crate) struct Resuming {
 
 impl Agents {
     pub fn new(parts: AgentsParts) -> Arc<Self> {
-        Arc::new_cyclic(|me| Self(Box::new(AgentsState::new(me.clone(), parts))))
+        Arc::new_cyclic(|me| Self(Box::new(AgentsState::new(me, parts))))
     }
 }
 
 impl AgentsState {
-    fn new(me: std::sync::Weak<Agents>, parts: AgentsParts) -> Self {
+    fn new(me: &std::sync::Weak<Agents>, parts: AgentsParts) -> Self {
         Self {
-            me,
+            me: me.clone(),
             parts,
             slots: Mutex::default(),
             next_check: AtomicU64::new(0),

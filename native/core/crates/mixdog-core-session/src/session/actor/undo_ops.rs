@@ -362,9 +362,7 @@ impl SessionActor {
         let op = op_result.and_then(|(op_id, val)| undo_op_ref(&op_id, val));
         let note = self.pending_undo_note(durable.map(|d| d.public));
         let meta = Record::Meta(MetaRecord { op, change: Slot::Inline(change) });
-        let (ack_tx, ack_rx) = oneshot::channel();
-        self.accept_record(meta, Class::Control, Display::None, vec![note], vec![Effect::MarkAck(ack_tx)]);
-        map_ack(ack_rx, tx);
+        self.accept_record(meta, Class::Control, Display::None, vec![note], vec![Effect::AfterPublish(tx)]);
     }
 
     pub(super) fn undo_append_work_stop(&mut self, sid: String, body: Value, tx: oneshot::Sender<Result<(), CoreError>>) {

@@ -277,7 +277,7 @@ test('a process a test leaves running is killed, while one that only names the s
   const cwd = await fixture(t, {
     'leak.test.mjs': `
       import { spawn } from 'node:child_process';
-      import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+      import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
       import { join } from 'node:path';
       import test from 'node:test';
       import { waitForFile } from ${JSON.stringify(waitForFileUrl)};
@@ -291,7 +291,8 @@ test('a process a test leaves running is killed, while one that only names the s
           stdio: 'ignore',
         });
         child.unref();
-        writeFileSync('leak.json', JSON.stringify({ pid: child.pid, scratch: process.env.TEMP }));
+        writeFileSync('leak.tmp', JSON.stringify({ pid: child.pid, scratch: process.env.TEMP }));
+        renameSync('leak.tmp', 'leak.json');
         await waitForFile('bystander.ready');
       });
     `,

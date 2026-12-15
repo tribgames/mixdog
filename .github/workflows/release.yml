@@ -140,8 +140,14 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.ref }}
-          fetch-depth: 0
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /package.json
+            /apps/desktop/package.json
+            /apps/relay/package.json
+            /native/core/Cargo.toml
+            /scripts/check-release-version.mjs
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -516,7 +522,7 @@ jobs:
   # app's own core and the four server cores): the single producer of the
   # mixdogd-<target> artifacts in this run. The desktop packagers stage them
   # (stage-core.mjs) and linux-verify-full consumes them (mixdogd_prebuilt).
-  # Separate calls let the relay and gate start without waiting for builds they never download.
+  # Each consumer can start once the platforms it reads have uploaded their artifacts.
   mixdogd-linux-x64:
     needs: [identity]
     uses: ./.github/workflows/mixdogd-build.yml
@@ -647,6 +653,13 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+          sparse-checkout: |
+            bin
+            LICENSES
+            scripts
+            src
+            apps/desktop/scripts
+            native/core/crates/mixdog-office-design/assets/templates
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
@@ -723,6 +736,10 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+          sparse-checkout: |
+            bin
+            scripts
+            apps/desktop/scripts
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
@@ -974,7 +991,7 @@ jobs:
   # All full Linux package checks use the immutable artifacts of the two packagers.
   # Their byte records, not merely the shared source SHA, also gate publication.
   # The arm64 source tests run earlier in linux-verify-tests (skip_tests: true here).
-  # server-cores needs only the call of the four Unix mixdogd builds, so this never
+  # server-cores needs only the four Unix mixdogd builds, so this never
   # waits for the Windows mixdogd leg.
   linux-verify-full:
     needs: [identity, server-cores, desktop-linux-x64, desktop-linux-arm64]
@@ -1033,6 +1050,12 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+          sparse-checkout: &release-asset-inputs |
+            .github/scripts
+            bin
+            scripts
+            apps/desktop/scripts
+            apps/desktop/src/main/ssh
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -1145,6 +1168,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+          sparse-checkout: *release-asset-inputs
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:

@@ -357,7 +357,7 @@ test('a release builds server bundles once and verifies its actual Linux package
   assert.deepEqual(
     needsOf(release.jobs['server-cores']).filter((job) => job.startsWith('mixdogd')),
     ['mixdogd-linux-x64', 'mixdogd-macos-arm64', 'mixdogd-unix-extra'],
-    'server cores need all Unix legs only'
+    'server cores need all four Unix legs and no Windows programs'
   );
   assert.ok(needsOf(release.jobs['seal-release']).includes('server-cores'));
   for (const name of [

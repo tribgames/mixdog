@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { fork, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -334,9 +334,13 @@ test('a heap-OOM abort survives in the file after its detached launcher exited',
   writeFileSync(gate, 'go');
 
   const captured = await waitFor(() => {
-    if (!existsSync(handoff.capturePath)) return null;
-    const text = readFileSync(handoff.capturePath, 'utf8');
-    return FATAL_TEXT.test(text) ? text : null;
+    try {
+      const text = readFileSync(handoff.capturePath, 'utf8');
+      return FATAL_TEXT.test(text) ? text : null;
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
   });
   assert.ok(
     captured,

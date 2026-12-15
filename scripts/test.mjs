@@ -5,7 +5,7 @@ import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beginReceipt, childrenOf, finishReceipt } from './ci/receipt.mjs';
 import { DEFAULT_TEST_TIMEOUT_MS, LONG_TEST_TIMEOUT_MS, runNodeTests } from './lib/run-node-tests.mjs';
-import { extractShardOption, loadShardWeights, selectWeightedShard } from './lib/weighted-shard.mjs';
+import { extractShardOption, loadShardWeights, selectWeightedShard, weightForFile } from './lib/weighted-shard.mjs';
 
 const FILE_LANES = ['fast', 'slow', 'live', 'electron'];
 const LANES = [...FILE_LANES, 'all'];
@@ -441,11 +441,15 @@ async function run(options) {
     if (!files) return;
   }
   let nodeArgs = options.nodeArgs;
+  let durationHints;
   if (options.shardWeights) {
     const { shard, rest } = extractShardOption(nodeArgs);
     if (!shard) throw new Error('--shard-weights requires --test-shard=<index>/<count>');
     const laneWeights = loadShardWeights(options.shardWeights, options.lane);
     files = selectWeightedShard(files, { ...shard, ...laneWeights });
+    if (options.lane === 'slow') {
+      durationHints = Object.fromEntries(files.map((file) => [file, weightForFile(file, laneWeights)]));
+    }
     nodeArgs = rest;
   }
   if (options.list) {
@@ -475,6 +479,7 @@ async function run(options) {
       rerunFailed: options.rerunFailed ?? defaultRerunFailed(),
       testTimeoutMs: options.lane === 'fast' ? DEFAULT_TEST_TIMEOUT_MS : LONG_TEST_TIMEOUT_MS,
       orderByDuration: options.lane !== 'fast',
+      durationHints,
     }
   );
 }

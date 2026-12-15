@@ -51,11 +51,14 @@ test('no job of the release holds a runner to poll for another job’s artifacts
         assert.doesNotMatch(step.run ?? '', /wait-for-artifact\.sh/, `${name} ${job} polls for an artifact`);
 });
 
-test('release consumers wait only for the platforms they read and publication waits for all builds', () => {
+test('the relay and gate wait only for their programs, but publication waits for all platforms', () => {
   const calls = Object.entries(release.jobs).filter(([, job]) => job.uses === './.github/workflows/mixdogd-build.yml');
   const platformsBefore = (job) => {
     const before = ancestors(release.jobs, job);
-    return calls.filter(([name]) => before.has(name)).map(([, call]) => call.with.platforms).sort();
+    return calls
+      .filter(([name]) => before.has(name))
+      .map(([, call]) => call.with.platforms)
+      .sort();
   };
   const unix = ['linux-x64', 'macos-arm64', 'unix-extra'];
   const all = [...unix, 'windows'];

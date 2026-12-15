@@ -632,8 +632,9 @@ test('findCargoGateScript reads cargo config, resolveDevCoreBinary checks stalen
   assert.equal(existsSync(join(instanceDir, 'core', 'js-runtime.json')), true);
 });
 
-test('createProcessGroup terminates child and grandchild together, supports release(pid), and watchProcessExit fires on exit', async (t) => {
-  if (process.platform !== 'win32') return;
+const windows = { skip: process.platform !== 'win32' && 'Windows Job Objects and process handle waits' };
+
+test('createProcessGroup terminates child and grandchild together, supports release(pid), and watchProcessExit fires on exit', windows, async (t) => {
   const group = createProcessGroup();
   t.after(() => group.terminate());
   const parent = spawn(
@@ -995,8 +996,7 @@ server.listen({ host: '127.0.0.1', port });
   return { child, ready, exited, instanceDir, leaseFile, controlToken, startedAt, cdpPort };
 }
 
-test('real supervisor proxies CDP, pauses idle while any CDP client is attached, and starts idle on disconnect', async (t) => {
-  if (process.platform !== 'win32') return;
+test('real supervisor proxies CDP, pauses idle while any CDP client is attached, and starts idle on disconnect', windows, async (t) => {
   const root = await tempRoot(t);
   const { ready, exited, instanceDir, leaseFile, controlToken, cdpPort } = await spawnTestSupervisor(t, {
     root,
@@ -1055,8 +1055,7 @@ test('real supervisor proxies CDP, pauses idle while any CDP client is attached,
   assert.equal(existsSync(leaseFile), false);
 });
 
-test('real supervisor persists lastUsedAt on /touch and shuts down cleanly on /stop', async (t) => {
-  if (process.platform !== 'win32') return;
+test('real supervisor persists lastUsedAt on /touch and shuts down cleanly on /stop', windows, async (t) => {
   const root = await tempRoot(t);
   const { ready, exited, instanceDir, leaseFile, controlToken, startedAt } = await spawnTestSupervisor(t, {
     root,
@@ -1086,8 +1085,7 @@ test('real supervisor persists lastUsedAt on /touch and shuts down cleanly on /s
   assert.equal(existsSync(leaseFile), false);
 });
 
-test('real supervisor shuts down unit and cleans files on idle timeout', async (t) => {
-  if (process.platform !== 'win32') return;
+test('real supervisor shuts down unit and cleans files on idle timeout', windows, async (t) => {
   const root = await tempRoot(t);
   const { ready, exited, instanceDir, leaseFile } = await spawnTestSupervisor(t, {
     root,
@@ -1101,8 +1099,7 @@ test('real supervisor shuts down unit and cleans files on idle timeout', async (
   assert.equal(existsSync(leaseFile), false);
 });
 
-test('real supervisor shuts down unit and cleans files when owner process exits', async (t) => {
-  if (process.platform !== 'win32') return;
+test('real supervisor shuts down unit and cleans files when owner process exits', windows, async (t) => {
   const root = await tempRoot(t);
   const owner = spawn(process.execPath, ['-e', 'setInterval(()=>{}, 1000)'], { stdio: 'ignore' });
   t.after(() => {
@@ -1127,8 +1124,7 @@ test('real supervisor shuts down unit and cleans files when owner process exits'
   assert.equal(existsSync(leaseFile), false);
 });
 
-test('real supervisor shuts down unit and cleans files when session scratch dir is removed', async (t) => {
-  if (process.platform !== 'win32') return;
+test('real supervisor shuts down unit and cleans files when session scratch dir is removed', windows, async (t) => {
   const root = await tempRoot(t);
   const sessionDir = join(root, 'scratch', 's.deadbeef');
   await mkdir(sessionDir, { recursive: true });
@@ -1147,8 +1143,7 @@ test('real supervisor shuts down unit and cleans files when session scratch dir 
   assert.equal(existsSync(leaseFile), false);
 });
 
-test('real supervisor starts the phone browser once, keeps it for later probes without holding off idle, and ends it with the instance', async (t) => {
-  if (process.platform !== 'win32') return;
+test('real supervisor starts the phone browser once, keeps it for later probes without holding off idle, and ends it with the instance', windows, async (t) => {
   const root = await tempRoot(t);
   const { ready, exited, instanceDir, leaseFile, controlToken } = await spawnTestSupervisor(t, {
     root,

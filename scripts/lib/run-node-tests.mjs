@@ -457,7 +457,7 @@ async function readFailureRecords(path) {
 // `rerunFailed` (0 = off): re-runs the failed files up to n times to name the flaky tests (failed, then
 // passed); the run keeps the first attempt's exit status.
 // `testTimeoutMs`: the per-file --test-timeout default (see testTimeoutArg).
-// `orderByDuration`: records each file's time and, once known, balances queues by recorded time (see durationQueues).
+// `durationHints` fills gaps in `orderByDuration`'s local timings on a fresh runner.
 export async function runNodeTests(nodeArgs, fileArgs, options = {}) {
   pruneStaleTempDirs(RUNNER_TEMP_PREFIXES);
   const outputDir = await mkdtemp(join(tmpdir(), TEST_LOG_PREFIX));
@@ -719,13 +719,14 @@ async function executeRun(
     rerunFailed = 0,
     testTimeoutMs = DEFAULT_TEST_TIMEOUT_MS,
     orderByDuration = false,
+    durationHints,
   },
   { logPath, failureDir, scratchDir, batchAnchors, activePids, isInterrupted, poolEnv }
 ) {
   const exclusive = await exclusiveTestFiles(fileArgs);
   if (isInterrupted()) return 1;
   const shared = fileArgs.filter((file) => !exclusive.includes(file));
-  const durations = orderByDuration ? await readDurations() : null;
+  const durations = orderByDuration ? { ...durationHints, ...(await readDurations()) } : null;
   if (isInterrupted()) return 1;
   const { runArgs, batches, overlapped, batchRunArgs } = planBatches(
     nodeArgs,

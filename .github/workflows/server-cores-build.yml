@@ -91,13 +91,22 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
+      # Separate archives let the signing runner download the two architectures concurrently.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ inputs.sign_darwin }}
         with:
-          name: server-cores-darwin-unsigned
+          name: server-cores-darwin-unsigned-arm64
           path: |
             apps/desktop/.runtime/server-cores/servers.json
-            apps/desktop/.runtime/server-cores/mixdog-server-darwin-*.tgz
+            apps/desktop/.runtime/server-cores/mixdog-server-darwin-arm64.tgz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ inputs.sign_darwin }}
+        with:
+          name: server-cores-darwin-unsigned-x64
+          path: apps/desktop/.runtime/server-cores/mixdog-server-darwin-x64.tgz
           # Already gzip-compressed (.tgz).
           compression-level: 0
           if-no-files-found: error
@@ -140,8 +149,15 @@ jobs:
           node-version: "22"
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: server-cores-darwin-unsigned
+          pattern: server-cores-darwin-unsigned-{arm64,x64}
+          merge-multiple: true
+          digest-mismatch: error
           path: server-cores-in
+      - name: Require both macOS bundles and their manifest before signing
+        run: |
+          test -s server-cores-in/servers.json
+          test -s server-cores-in/mixdog-server-darwin-arm64.tgz
+          test -s server-cores-in/mixdog-server-darwin-x64.tgz
       # GNU tar unpacks and packs the bundles, as on the Linux producer: macOS tar would also archive the files'
       # extended attributes. Homebrew on Apple Silicon lives under /opt/homebrew/bin and needs no sudo.
       - name: Take GNU tar for the bundles
