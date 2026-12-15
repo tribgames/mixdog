@@ -1,13 +1,8 @@
-use std::sync::Arc;
-
 use mixdog_agent::AgentError;
-use mixdog_agent::one_shot::{CallShape, OneShot, OneShotCall, PromptCache};
-use mixdog_agent::tools::ToolEnv;
-use mixdog_ai::retry::StandardRetryDecider;
+use mixdog_agent::one_shot::{CallShape, OneShotCall, PromptCache};
 use mixdog_ai::service::admin_route::{find_preset, normalize_workflow_route, primary_route_fields, provider_switched_off, route_account};
 use mixdog_ai::service::routes::execution_fallbacks;
 use mixdog_core_api::domain::provider::RequestOptions;
-use mixdog_core_api::domain::tool::SurfaceKind;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_config::config::{agent_disabled, agent_routes::route_of};
 use mixdog_core_ports::ports::route_facts::{AgentAskError, RouteSender};
@@ -18,8 +13,7 @@ use mixdog_rt::CancellationToken;
 use mixdog_services::bots::beat::maintainer::MaintainerRoute;
 use serde_json::{Map, Value, json};
 
-use super::retry::{RandomJitter, TimerWait};
-use super::summary_host::{AcpUsageScope, MAINTAINER_ROLE, NoApprovals, SummaryDeps, trimmed};
+use super::summary_host::{AcpUsageScope, MAINTAINER_ROLE, SummaryDeps, trimmed};
 use super::summary_routes::maintainer_effort;
 use super::title_completion::{call_wire, title_options};
 
@@ -142,20 +136,6 @@ impl MaintenanceCall<'_> {
                     continue;
                 }
             };
-            let tool_env = ToolEnv {
-                thread_id: ThreadId::from(thread),
-                turn_id: TurnId::from(turn),
-                cwd: deps.data_dir.clone(),
-                surface: SurfaceKind::Lead,
-                io: deps.io,
-                approvals: Arc::new(NoApprovals(deps.clock.clone())),
-                files: deps.files.clone(),
-                processes: deps.processes.clone(),
-                progress: deps.progress.clone(),
-                deadline_of: None,
-                notify: None,
-                review: None,
-            };
             let (mut options, prompt_cache) = match self {
                 Self::Title { session_id } => {
                     let wire = call_wire(&*provider, &route.model).await;
@@ -170,16 +150,7 @@ impl MaintenanceCall<'_> {
                 }
                 options.model_parameters = Some(Value::Object(parameters));
             }
-            let one_shot = OneShot::standalone(
-                deps.clock.clone(),
-                Arc::new(RandomJitter),
-                Arc::new(TimerWait),
-                Arc::new(StandardRetryDecider),
-                tool_env,
-                provider,
-                cancel.clone(),
-            )
-            .with_options(options);
+            let one_shot = deps.one_shot(ThreadId::from(thread), TurnId::from(turn), provider, cancel.clone()).with_options(options);
             let call = OneShotCall {
                 model: route.model.clone(),
                 max_output_tokens: Some(max_output_tokens),

@@ -865,12 +865,7 @@ impl<'a> FoldPlanner<'a> {
     }
 
     fn min_bytes(&mut self, idx: usize) -> usize {
-        if let Some(cached) = self.msg_min_bytes[idx] {
-            return cached;
-        }
-        let computed = message_min_line_bytes(&self.active_head[idx]);
-        self.msg_min_bytes[idx] = Some(computed);
-        computed
+        *self.msg_min_bytes[idx].get_or_insert_with(|| message_min_line_bytes(&self.active_head[idx]))
     }
 
     fn release_oversized_before(&mut self, msg_idx: usize) {
@@ -928,75 +923,48 @@ impl<'a> FoldPlanner<'a> {
         if first_end == 0 || max_end < first_end {
             return None;
         }
-        let capped_msg = sliced_message(msg, &remaining[..max_end], continuation);
-        let (mut best_end, mut best_prompt, mut best_tokens, mut best_msg) =
-            if let Some((prompt, tokens)) = try_fit_fold_prompt(self.meter, std::slice::from_ref(&capped_msg), carried, active_request, limits) {
-                if max_end == remaining.len() {
-                    return Some(FoldWindow {
-                        prompt,
-                        prompt_tokens: tokens,
-                        scaffold: Some(scaffold),
-                        messages: Cow::Owned(vec![capped_msg]),
-                        next_msg_idx: cursor.msg_idx + 1,
-                        next_byte_offset: 0,
-                    });
-                }
-                (max_end, prompt, tokens, capped_msg)
-            } else {
-                let first_msg = sliced_message(msg, &remaining[..first_end], continuation);
-                let (mut best_prompt, mut best_tokens) = try_fit_fold_prompt(self.meter, std::slice::from_ref(&first_msg), carried, active_request, limits)?;
-                let mut best_end = first_end;
-                let mut best_msg = first_msg;
-                let mut lo = first_end + 1;
-                let mut hi = max_end - 1;
-                while lo <= hi {
-                    let mid = lo + (hi - lo) / 2;
-                    let end = floor_char_boundary(remaining, mid);
-                    if end <= best_end {
-                        lo = mid + 1;
-                        continue;
-                    }
-                    let candidate = sliced_message(msg, &remaining[..end], continuation);
-                    if let Some((prompt, tokens)) = try_fit_fold_prompt(self.meter, std::slice::from_ref(&candidate), carried, active_request, limits) {
-                        best_end = end;
-                        best_prompt = prompt;
-                        best_tokens = tokens;
-                        best_msg = candidate;
-                        lo = mid + 1;
-                    } else {
-                        hi = end - 1;
-                    }
-                }
-                (best_end, best_prompt, best_tokens, best_msg)
-            };
-        if best_end < remaining.len() {
-            let search_from = floor_char_boundary(remaining, best_end - best_end / 10);
-            if search_from < best_end {
-                let tail_zone = &remaining[search_from..best_end];
-                if let Some(rel) = tail_zone.rfind('\n').or_else(|| tail_zone.rfind(|c: char| c.is_ascii_whitespace())) {
-                    let snapped = search_from + rel + 1;
-                    if snapped > 0 && snapped < best_end {
-                        let candidate = sliced_message(msg, &remaining[..snapped], continuation);
-                        if let Some((prompt, tokens)) = try_fit_fold_prompt(self.meter, std::slice::from_ref(&candidate), carried, active_request, limits) {
-                            best_end = snapped;
-                            best_prompt = prompt;
-                            best_tokens = tokens;
-                            best_msg = candidate;
-                        }
-                    }
+        let fit_slice = |end: usize| {
+            let slice = sliced_message(msg, &remaining[..end], continuation);
+            let (prompt, tokens) = try_fit_fold_prompt(self.meter, std::slice::from_ref(&slice), carried, active_request, limits)?;
+            Some((prompt, tokens, slice))
+        };
+        let (mut best_end, mut best) = if let Some(slice) = fit_slice(max_end) {
+            (max_end, slice)
+        } else {
+            let mut best = fit_slice(first_end)?;
+            let mut best_end = first_end;
+            let mut lo = first_end + 1;
+            let mut hi = max_end - 1;
+            while lo <= hi {
+                let mid = lo + (hi - lo) / 2;
+                let end = floor_char_boundary(remaining, mid);
+                if end <= best_end {
+                    lo = mid + 1;
+                } else if let Some(slice) = fit_slice(end) {
+                    best_end = end;
+                    best = slice;
+                    lo = mid + 1;
+                } else {
+                    hi = end - 1;
                 }
             }
+            (best_end, best)
+        };
+        if best_end < remaining.len() {
+            let search_from = floor_char_boundary(remaining, best_end - best_end / 10);
+            let tail = &remaining[search_from..best_end];
+            if let Some(rel) = tail.rfind('\n').or_else(|| tail.rfind(|c: char| c.is_ascii_whitespace()))
+                && rel + 1 < tail.len()
+                && let Some(slice) = fit_slice(search_from + rel + 1)
+            {
+                best_end = search_from + rel + 1;
+                best = slice;
+            }
         }
+        let (prompt, prompt_tokens, slice) = best;
         let next_offset = cursor.byte_offset + best_end;
         let (next_msg_idx, next_byte_offset) = if next_offset >= full_text.len() { (cursor.msg_idx + 1, 0) } else { (cursor.msg_idx, next_offset) };
-        Some(FoldWindow {
-            prompt: best_prompt,
-            prompt_tokens: best_tokens,
-            scaffold: Some(scaffold),
-            messages: Cow::Owned(vec![best_msg]),
-            next_msg_idx,
-            next_byte_offset,
-        })
+        Some(FoldWindow { prompt, prompt_tokens, scaffold: Some(scaffold), messages: Cow::Owned(vec![slice]), next_msg_idx, next_byte_offset })
     }
 
     fn next_window(
@@ -1031,45 +999,32 @@ impl<'a> FoldPlanner<'a> {
         if max_end == cursor.msg_idx + 1 && sum_bytes > avail_bytes {
             return self.slice_oversized(cursor, carried, active_request, scaffold, limits);
         }
-        if let Some((prompt, prompt_tokens)) = try_fit_fold_prompt(self.meter, &self.active_head[cursor.msg_idx..max_end], carried, active_request, limits) {
-            return Some(FoldWindow {
-                prompt,
-                prompt_tokens,
-                scaffold: Some(scaffold),
-                messages: Cow::Borrowed(&self.active_head[cursor.msg_idx..max_end]),
-                next_msg_idx: max_end,
-                next_byte_offset: 0,
-            });
+        let fit_window = |end: usize| {
+            let messages = &self.active_head[cursor.msg_idx..end];
+            let (prompt, prompt_tokens) = try_fit_fold_prompt(self.meter, messages, carried, active_request, limits)?;
+            Some(FoldWindow { prompt, prompt_tokens, scaffold: Some(scaffold), messages: Cow::Borrowed(messages), next_msg_idx: end, next_byte_offset: 0 })
+        };
+        if let Some(window) = fit_window(max_end) {
+            return Some(window);
         }
         if max_end == cursor.msg_idx + 1 {
             return self.slice_oversized(cursor, carried, active_request, scaffold, limits);
         }
-        let first_slice = &self.active_head[cursor.msg_idx..cursor.msg_idx + 1];
-        let Some((mut best_prompt, mut best_tokens)) = try_fit_fold_prompt(self.meter, first_slice, carried, active_request, limits) else {
+        let Some(mut best) = fit_window(cursor.msg_idx + 1) else {
             return self.slice_oversized(cursor, carried, active_request, scaffold, limits);
         };
-        let mut best_end = cursor.msg_idx + 1;
         let mut lo = cursor.msg_idx + 2;
         let mut hi = max_end - 1;
         while lo <= hi {
             let mid = lo + (hi - lo) / 2;
-            if let Some((prompt, tokens)) = try_fit_fold_prompt(self.meter, &self.active_head[cursor.msg_idx..mid], carried, active_request, limits) {
-                best_end = mid;
-                best_prompt = prompt;
-                best_tokens = tokens;
+            if let Some(window) = fit_window(mid) {
+                best = window;
                 lo = mid + 1;
             } else {
                 hi = mid - 1;
             }
         }
-        Some(FoldWindow {
-            prompt: best_prompt,
-            prompt_tokens: best_tokens,
-            scaffold: Some(scaffold),
-            messages: Cow::Borrowed(&self.active_head[cursor.msg_idx..best_end]),
-            next_msg_idx: best_end,
-            next_byte_offset: 0,
-        })
+        Some(best)
     }
 }
 

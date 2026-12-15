@@ -13,7 +13,7 @@ use mixdog_core_api::domain::approval::{ApprovalAsk, ApprovalGate};
 use mixdog_core_api::domain::common::AbsPath;
 use mixdog_core_api::domain::fs::FileService;
 use mixdog_core_api::domain::process::ProcessManager;
-use mixdog_core_api::domain::provider::RequestOptions;
+use mixdog_core_api::domain::provider::{ProviderAdapter, RequestOptions};
 use mixdog_core_api::domain::tool::{ProgressSink, SurfaceKind, ToolIo, ToolProgress};
 use mixdog_core_api::ids::ThreadId;
 use mixdog_protocol::{ApprovalResolution, TurnId};
@@ -36,8 +36,7 @@ use mixdog_core_run::run_host::session_context_meta::session_context_meta_with;
 pub(super) const MAINTAINER_ROLE: &str = "maintainer";
 const DAY_MS: f64 = 24.0 * 60.0 * 60_000.0;
 
-/// The summary's `ProgressSink`: it drops what it is given. Node's summary requests (`forked-summary.mjs` `provider.send(..)`, the isolated request in `runner.mjs`) carry no
-/// progress callback and offer no tool, so nothing about a summary is ever shown on the thread being summarized; there is no per-thread sink to build.
+/// Keeps tool-free summary requests off the conversation's progress surface.
 pub struct DroppedProgress;
 
 impl ProgressSink for DroppedProgress {
@@ -77,6 +76,24 @@ pub struct SummaryDeps {
 }
 
 impl SummaryDeps {
+    pub(super) fn one_shot(&self, thread_id: ThreadId, turn_id: TurnId, provider: Arc<dyn ProviderAdapter>, cancel: CancellationToken) -> OneShot {
+        let tool_env = ToolEnv {
+            thread_id,
+            turn_id,
+            cwd: self.data_dir.clone(),
+            surface: SurfaceKind::Lead,
+            io: self.io,
+            approvals: Arc::new(NoApprovals(self.clock.clone())),
+            files: self.files.clone(),
+            processes: self.processes.clone(),
+            progress: self.progress.clone(),
+            deadline_of: None,
+            notify: None,
+            review: None,
+        };
+        OneShot::standalone(self.clock.clone(), Arc::new(RandomJitter), Arc::new(TimerWait), Arc::new(StandardRetryDecider), tool_env, provider, cancel)
+    }
+
     /// Records a completed one-off ACP request in the usage ledger, matching native accounted completions.
     pub(crate) async fn record_acp_completion(&self, scope: AcpUsageScope<'_>, answer: &AgentAnswer) {
         let Some(sink) = (self.ledger)() else { return };
@@ -355,21 +372,6 @@ impl SummarySender for RouteSummarySender {
             Err(error) if mixdog_core_session::session::failure_record::classify_notice_reason(&error) == "aborted" => return Err(SummaryFailure::Aborted),
             Ok(None) | Err(_) => return Err(SummaryFailure::NextRoute(format!("compact summary route unavailable: {}/{}", self.provider, call.model))),
         };
-        let tool_env = ToolEnv {
-            thread_id: self.thread.clone(),
-            turn_id: TurnId::from("compact"),
-            cwd: deps.data_dir.clone(),
-            surface: SurfaceKind::Lead,
-            io: deps.io,
-            approvals: Arc::new(NoApprovals(deps.clock.clone())),
-            files: deps.files.clone(),
-            processes: deps.processes.clone(),
-            progress: deps.progress.clone(),
-            deadline_of: None,
-            notify: None,
-            review: None,
-        };
-        // `runner.mjs` `sendOpts.usageSessionId = opts.sessionId`: the spend is the session's own.
         let options = RequestOptions {
             session_id: attributed_session(&self.thread, self.attributed),
             usage_session_id: self.attributed.then(|| self.thread.as_str().to_owned()),
@@ -377,16 +379,7 @@ impl SummarySender for RouteSummarySender {
             model_parameters: self.model_parameters.clone(),
             ..RequestOptions::default()
         };
-        let one_shot = OneShot::standalone(
-            deps.clock.clone(),
-            Arc::new(RandomJitter),
-            Arc::new(TimerWait),
-            Arc::new(StandardRetryDecider),
-            tool_env,
-            provider,
-            CancellationToken::new(),
-        )
-        .with_options(options);
+        let one_shot = deps.one_shot(self.thread.clone(), TurnId::from("compact"), provider, CancellationToken::new()).with_options(options);
         one_shot.send(system, prompt, call).await
     }
 }
