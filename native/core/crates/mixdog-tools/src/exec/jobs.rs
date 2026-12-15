@@ -579,38 +579,105 @@ pub fn quietest(silences: impl IntoIterator<Item = (String, u64)>, warn_ms: f64)
     worst
 }
 
-fn progress_digest(growth: &[Range], hung: Option<&str>, initial: bool) -> String {
-    let bytes: usize = growth.iter().map(|g| g.bytes).sum();
-    let lines: usize = growth.iter().map(|g| g.lines).sum();
-    let text = growth.iter().map(|g| g.text.as_str()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
-    let mut parts = Vec::new();
-    if bytes > 0 {
-        if initial {
-            parts.push(format!("{}, {lines} lines so far", format_kb(bytes as u64)));
-        } else {
-            parts.push(format!("+{}, +{lines} lines since you last saw it", format_kb(bytes as u64)));
+enum DigestText {
+    Body(usize, usize),
+    Owned(Box<str>),
+}
+
+impl DigestText {
+    fn from_slice(value: &str, body: Option<&str>) -> Self {
+        if let Some(body) = body
+            && let Some(start) = body.rfind(value)
+        {
+            return Self::Body(start, start + value.len());
         }
-    } else if hung.is_none() {
-        parts.push("no new output since you last saw it".to_owned());
+        Self::Owned(Box::<str>::from(value))
     }
-    if let Some(last) = text.split('\n').rev().find(|l| !mixdog_js::js_trim(l).is_empty()) {
-        let shown = mixdog_js::slice_utf16(mixdog_js::js_trim(last), 200);
-        parts.push(format!("last line: {}", serde_json::to_string(&shown).unwrap_or_default()));
+
+    fn from_string(value: String, body: Option<&str>) -> Self {
+        if let Some(body) = body
+            && let Some(start) = body.rfind(value.as_str())
+        {
+            return Self::Body(start, start + value.len());
+        }
+        Self::Owned(value.into_boxed_str())
     }
-    if let Some(m) = PERCENT.captures_iter(&text).last()
-        && m[1].parse::<f64>().is_ok_and(|n| n <= 100.0)
-    {
-        parts.push(format!("{}%", &m[1]));
+
+    fn as_str<'a>(&'a self, body: Option<&'a str>) -> &'a str {
+        match self {
+            Self::Body(start, end) => body.and_then(|b| b.get(*start..*end)).unwrap_or_default(),
+            Self::Owned(s) => s,
+        }
     }
-    if let Some(m) = ETA.captures_iter(&text).last() {
-        parts.push(format!("ETA {}", mixdog_js::js_trim(&m[1])));
+
+    #[cfg(test)]
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Body(_, _) => 0,
+            Self::Owned(s) => s.len(),
+        }
     }
-    // A job quiet past the threshold is no longer reassured as "not an error".
-    if let Some(hung) = hung {
-        parts.push(hung.to_owned());
-        return format!("[progress] {}", parts.join(" · "));
+}
+
+#[derive(Default)]
+pub(super) struct TailDigest {
+    bytes: usize,
+    lines: usize,
+    last_line: Option<DigestText>,
+    percent: Option<DigestText>,
+    eta: Option<DigestText>,
+}
+
+impl TailDigest {
+    fn from_growth(growth: &[Range], body: Option<&str>) -> Self {
+        let bytes: usize = growth.iter().map(|g| g.bytes).sum();
+        let lines: usize = growth.iter().map(|g| g.lines).sum();
+        let text = growth.iter().map(|g| g.text.as_str()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
+        let last_line = text
+            .split('\n')
+            .rev()
+            .find(|l| !mixdog_js::js_trim(l).is_empty())
+            .map(|last| DigestText::from_string(mixdog_js::slice_utf16(mixdog_js::js_trim(last), 200), body));
+        let percent =
+            PERCENT.captures_iter(&text).last().filter(|m| m[1].parse::<f64>().is_ok_and(|n| n <= 100.0)).map(|m| DigestText::from_slice(&m[1], body));
+        let eta = ETA.captures_iter(&text).last().map(|m| DigestText::from_slice(mixdog_js::js_trim(&m[1]), body));
+        Self { bytes, lines, last_line, percent, eta }
     }
-    format!("[progress] {} — still running, not an error", parts.join(" · "))
+
+    pub(super) fn render(&self, body: Option<&str>, hung: Option<&str>, initial: bool) -> String {
+        let mut parts = Vec::new();
+        if self.bytes > 0 {
+            if initial {
+                parts.push(format!("{}, {} lines so far", format_kb(self.bytes as u64), self.lines));
+            } else {
+                parts.push(format!("+{}, +{} lines since you last saw it", format_kb(self.bytes as u64), self.lines));
+            }
+        } else if hung.is_none() {
+            parts.push("no new output since you last saw it".to_owned());
+        }
+        if let Some(last) = &self.last_line {
+            parts.push(format!("last line: {}", serde_json::to_string(last.as_str(body)).unwrap_or_default()));
+        }
+        if let Some(percent) = &self.percent {
+            parts.push(format!("{}%", percent.as_str(body)));
+        }
+        if let Some(eta) = &self.eta {
+            parts.push(format!("ETA {}", eta.as_str(body)));
+        }
+        // A job quiet past the threshold is no longer reassured as "not an error".
+        if let Some(hung) = hung {
+            parts.push(hung.to_owned());
+            return format!("[progress] {}", parts.join(" · "));
+        }
+        format!("[progress] {} — still running, not an error", parts.join(" · "))
+    }
+
+    #[cfg(test)]
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.last_line.as_ref().map_or(0, DigestText::retained_bytes)
+            + self.percent.as_ref().map_or(0, DigestText::retained_bytes)
+            + self.eta.as_ref().map_or(0, DigestText::retained_bytes)
+    }
 }
 
 impl ExecConfig {
@@ -1055,7 +1122,7 @@ mod tests {
     #[test]
     fn a_silent_job_is_reported_as_possibly_hung_in_the_digest() {
         assert_eq!(
-            progress_digest(&[], Some("no output for 10m — may be hung; inspect or cancel"), false),
+            TailDigest::from_growth(&[], None).render(None, Some("no output for 10m — may be hung; inspect or cancel"), false),
             "[progress] no output for 10m — may be hung; inspect or cancel"
         );
         assert_eq!(most_significant_duration(999), "");
@@ -2145,6 +2212,434 @@ mod tests {
         assert!(Arc::ptr_eq(&live2, &tracked2));
 
         gone_tx.send_replace(true);
+    }
+
+    #[tokio::test]
+    async fn finished_detached_job_releases_duplicate_streams_preserves_interleaving_viewer_and_failed_logs() {
+        struct CaptureNotifier(Mutex<Vec<(String, String)>>);
+        #[async_trait::async_trait]
+        impl TaskNotifier for CaptureNotifier {
+            async fn finished(&self, _: &ThreadId, _: &str, task_id: &str, _: &str, notification: String) -> bool {
+                self.0.lock().unwrap().push((task_id.to_owned(), notification));
+                true
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let notices = Arc::new(CaptureNotifier(Mutex::new(Vec::new())));
+        let tasks = Arc::new(SpawnTasks::new(Arc::new(NoopPublisher), || 25_000));
+        let runtime = ExecRuntime::new(ExecConfig { notifier: Some(notices.clone()), ..test_config(dir.path(), tasks, Arc::new(|| 25_000)) });
+
+        let id = "task-det-big";
+        let [stdout_log, stderr_log] = spill::log_paths(dir.path(), id);
+        let writer = spill::LogWriter::new(runtime.config.lanes.pty, &stdout_log, &stderr_log);
+        {
+            let _refused = mixdog_rt::testing::refuse_jobs_on_this_thread();
+            writer.push(0, b"lost-stdout\n".to_vec()).await;
+            writer.push(1, b"lost-stderr\n".to_vec()).await;
+        }
+        assert_eq!(writer.gaps(), [Some(0), Some(0)], "setup must simulate failed log writes");
+
+        let mut state = JobState::new(None);
+        state.detached = true;
+        state.promoted_ms = Some(12_500);
+        let mut reference_state = JobState::new(None);
+
+        let mut push_both = |stream_idx: usize, chunk: &[u8]| {
+            assert!(!state.take_output(stream_idx, chunk, 20_000, OUTPUT_DISK_CAP));
+            assert!(!reference_state.take_output(stream_idx, chunk, 20_000, OUTPUT_DISK_CAP));
+            state.viewer.end()
+        };
+
+        let out_line = "out-0123456789abcdef0123456789abcdef0123456789abcdef0123456789a\n";
+        let err_line = "err-0123456789abcdef0123456789abcdef0123456789abcdef0123456789a\n";
+        for _ in 0..(2 * FINISHED_KEEP / out_line.len() + 8) {
+            push_both(0, out_line.as_bytes());
+            push_both(1, err_line.as_bytes());
+        }
+        let before_rewrite = push_both(0, b"\x1b[32mprogress 10%\x1b[0m");
+        let after_rewrite = push_both(0, b"\rprogress 100%\n");
+        push_both(0, b"interleave-out-a\n");
+        push_both(1, b"interleave-err-b\n");
+        push_both(0, b"interleave-out-c\n");
+
+        reference_state.stdout.trim_finished();
+        reference_state.stderr.trim_finished();
+        reference_state.viewer.finish();
+        reference_state.finished = true;
+        let reference = Job { stdout_log: stdout_log.clone(), stderr_log: stderr_log.clone(), ..test_job(&runtime, id, dir.path(), reference_state, true) };
+        let expected_completion = reference.read_output(ReadOptions { terminal: true, ..ReadOptions::default() });
+        let expected_tail = reference.read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() });
+        let expected_tail_digest = reference.read_output(ReadOptions { tail: true, terminal: true, digest: true, ..ReadOptions::default() });
+        let expected_captured_bytes = reference.captured_bytes();
+        let expected_spilled = reference.spilled();
+
+        let incarnation = runtime.config.tasks.start_tracked(test_task(id, dir.path(), 12_500)).ok();
+        let job = Arc::new(Job { stdout_log, stderr_log, logs: Some(writer.clone()), incarnation, ..test_job(&runtime, id, dir.path(), state, false) });
+        lock(&runtime.jobs).insert(job.id.clone(), job.clone());
+
+        finish_job(&job, Some(ProcessExit { status: ExitStatus::Code(0), killed: None }), &runtime, writer).await;
+
+        {
+            let st = job.state();
+            assert_eq!(st.stdout.retained_bytes(), 0, "finished detached stdout must release raw buffers");
+            assert_eq!(st.stderr.retained_bytes(), 0, "finished detached stderr must release raw buffers");
+            assert_eq!(st.finished_tail.as_ref().unwrap().digest.retained_bytes(), 0);
+            assert!(st.viewer.retained_bytes() <= VIEWER_MEMORY_CAP);
+            assert!(
+                st.retained_output_bytes() < st.viewer.retained_bytes() + FINISHED_KEEP,
+                "finished detached job must not retain duplicate stream buffers alongside viewer (total={}, viewer={})",
+                st.retained_output_bytes(),
+                st.viewer.retained_bytes()
+            );
+        }
+
+        assert_eq!(job.captured_bytes(), expected_captured_bytes);
+        assert_eq!(job.spilled(), expected_spilled);
+        assert!(job.spilled());
+        let log_note = job.log_note().expect("failed log gaps must stay reported");
+        assert!(log_note.contains("[log incomplete] the stdout log lacks"), "{log_note}");
+        assert!(log_note.contains("[log incomplete] the stderr log lacks"), "{log_note}");
+
+        let sent = notices.0.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].1.contains("duration: 12.5s"), "{}", sent[0].1);
+        assert!(sent[0].1.contains("[log incomplete]"), "{}", sent[0].1);
+        drop(sent);
+
+        // Viewer preserves interleaving, tails, and offset semantics despite failed logs.
+        let full_view = job.read_viewer_output(0);
+        assert!(full_view.found && !full_view.running && full_view.truncated);
+        assert!(full_view.text.ends_with("progress 100%\ninterleave-out-a\ninterleave-err-b\ninterleave-out-c\n"));
+        assert_eq!(job.viewer_tail_lines(3, 4096), "interleave-out-a\ninterleave-err-b\ninterleave-out-c");
+        let inc_view = job.read_viewer_output(after_rewrite);
+        assert!(!inc_view.truncated);
+        assert_eq!(inc_view.offset, after_rewrite);
+        assert_eq!(inc_view.text, "interleave-out-a\ninterleave-err-b\ninterleave-out-c\n");
+        let reset_view = job.read_viewer_output(before_rewrite);
+        assert!(reset_view.truncated);
+        assert_eq!(reset_view.text, full_view.text);
+        let at_end = job.read_viewer_output(full_view.next_offset);
+        assert!(!at_end.truncated && at_end.text.is_empty() && at_end.offset == full_view.next_offset);
+
+        // Completion and tail reads match the un-released reference byte for byte.
+        assert_eq!(job.pending_completion_output().as_deref(), Some(expected_completion.as_str()));
+        assert_eq!(job.read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() }), expected_tail);
+        assert_eq!(job.read_output(ReadOptions { tail: true, terminal: true, digest: true, ..ReadOptions::default() }), expected_tail_digest);
+
+        let before_ack_bytes = job.state().retained_output_bytes();
+        job.acknowledge();
+        assert!(job.state().completion_output.is_none(), "acknowledge must release completion_output");
+        assert!(job.state().retained_output_bytes() < before_ack_bytes, "acknowledge must free distinct completion_output");
+        assert!(job.pending_completion_output().is_none());
+        assert_eq!(job.read_output(ReadOptions { terminal: true, ..ReadOptions::default() }), "(no new output)");
+        assert_eq!(job.read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() }), expected_tail);
+        assert_eq!(job.read_viewer_output(0), full_view);
+    }
+
+    #[tokio::test]
+    async fn finished_detached_job_shares_small_completion_and_tail_and_preserves_retryable_notices() {
+        struct RefusingNotifier;
+        #[async_trait::async_trait]
+        impl TaskNotifier for RefusingNotifier {
+            async fn finished(&self, _: &ThreadId, _: &str, _: &str, _: &str, _: String) -> bool {
+                false
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = Arc::new(SpawnTasks::new(Arc::new(NoopPublisher), || 20_000));
+        let runtime = ExecRuntime::new(ExecConfig { notifier: Some(Arc::new(RefusingNotifier)), ..test_config(dir.path(), tasks, Arc::new(|| 20_000)) });
+
+        // 1. Small unread job: completion_output and finished_tail share one Arc<str>, and retryable
+        // / in-flight / delivered notices all preserve pending_completion_output until acknowledge().
+        let id = "task-small-share";
+        let [stdout_log, stderr_log] = spill::log_paths(dir.path(), id);
+        let writer = spill::LogWriter::new(runtime.config.lanes.pty, &stdout_log, &stderr_log);
+        let mut state = JobState::new(None);
+        state.detached = true;
+        assert!(!state.take_output(0, b"small-out\n", 15_000, OUTPUT_DISK_CAP));
+        assert!(!state.take_output(1, b"small-err\n", 15_000, OUTPUT_DISK_CAP));
+        let inc = runtime.config.tasks.start_tracked(test_task(id, dir.path(), 10_000)).unwrap();
+        let job =
+            Arc::new(Job { stdout_log, stderr_log, logs: Some(writer.clone()), incarnation: Some(inc), ..test_job(&runtime, id, dir.path(), state, false) });
+        lock(&runtime.jobs).insert(job.id.clone(), job.clone());
+
+        finish_job(&job, Some(ProcessExit { status: ExitStatus::Code(0), killed: None }), &runtime, writer).await;
+        {
+            let st = job.state();
+            assert_eq!(st.stdout.retained_bytes(), 0);
+            assert_eq!(st.stderr.retained_bytes(), 0);
+            let comp_ptr = st.completion_output.as_ref().and_then(SharedText::shared_ptr);
+            let tail_ptr = st.finished_tail.as_ref().and_then(|t| t.body.shared_ptr());
+            assert!(comp_ptr.is_some() && comp_ptr == tail_ptr, "small unread completion and tail must share one allocation");
+        }
+        let expected = "[stdout]\nsmall-out\n\n\n[stderr]\nsmall-err\n";
+        assert!(!runtime.is_delivered(id) && !runtime.is_undeliverable(id));
+        assert_eq!(job.pending_completion_output().as_deref(), Some(expected));
+
+        // Async delivery confirmed via mark_notice_sent still preserves pending_completion_output until acknowledge().
+        assert!(runtime.mark_notice_sent(id, inc));
+        assert!(runtime.is_delivered(id));
+        assert_eq!(job.pending_completion_output().as_deref(), Some(expected));
+
+        job.acknowledge();
+        assert!(job.state().completion_output.is_none());
+        assert!(job.pending_completion_output().is_none());
+        assert_eq!(job.read_output(ReadOptions { terminal: true, ..ReadOptions::default() }), "(no new output)");
+        assert_eq!(job.read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() }), expected);
+
+        // 2. Undeliverable job preserves pending_completion_output until acknowledged.
+        let id2 = "task-undeliv";
+        let [out2, err2] = spill::log_paths(dir.path(), id2);
+        let writer2 = spill::LogWriter::new(runtime.config.lanes.pty, &out2, &err2);
+        let mut state2 = JobState::new(None);
+        state2.detached = true;
+        assert!(!state2.take_output(0, b"only-pull\n", 15_000, OUTPUT_DISK_CAP));
+        let inc2 = runtime.config.tasks.start_tracked(test_task(id2, dir.path(), 10_000)).unwrap();
+        let job2 = Arc::new(Job {
+            stdout_log: out2,
+            stderr_log: err2,
+            logs: Some(writer2.clone()),
+            incarnation: Some(inc2),
+            ..test_job(&runtime, id2, dir.path(), state2, false)
+        });
+        lock(&runtime.jobs).insert(job2.id.clone(), job2.clone());
+        finish_job(&job2, Some(ProcessExit { status: ExitStatus::Code(0), killed: None }), &runtime, writer2).await;
+        runtime.mark_undeliverable(id2, inc2);
+        assert!(runtime.is_undeliverable(id2));
+        assert_eq!(job2.pending_completion_output().as_deref(), Some("[stdout]\nonly-pull\n"));
+        job2.acknowledge();
+        assert!(job2.state().completion_output.is_none());
+        assert!(runtime.is_delivered(id2) && !runtime.is_undeliverable(id2));
+
+        // 3. Incremental read before finish: completion carries only unseen suffix, tail carries full output.
+        let id3 = "task-inc-read";
+        let [out3, err3] = spill::log_paths(dir.path(), id3);
+        let writer3 = spill::LogWriter::new(runtime.config.lanes.pty, &out3, &err3);
+        let mut state3 = JobState::new(None);
+        state3.detached = true;
+        assert!(!state3.take_output(0, b"part-1\n", 15_000, OUTPUT_DISK_CAP));
+        let job3 = Arc::new(Job { stdout_log: out3, stderr_log: err3, logs: Some(writer3.clone()), ..test_job(&runtime, id3, dir.path(), state3, false) });
+        assert_eq!(job3.read_output(ReadOptions::default()), "[stdout]\npart-1\n");
+        assert!(!job3.state().take_output(0, b"part-2\n", 16_000, OUTPUT_DISK_CAP));
+        finish_job(&job3, Some(ProcessExit { status: ExitStatus::Code(0), killed: None }), &runtime, writer3).await;
+        assert_eq!(job3.state().stdout.retained_bytes(), 0);
+        assert_eq!(job3.pending_completion_output().as_deref(), Some("[stdout]\npart-2\n"));
+        assert_eq!(job3.read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() }), "[stdout]\npart-1\npart-2\n");
+        let before_ack3 = job3.state().retained_output_bytes();
+        job3.acknowledge();
+        assert!(job3.state().retained_output_bytes() < before_ack3);
+        assert_eq!(job3.read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() }), "[stdout]\npart-1\npart-2\n");
+
+        // 4. Empty detached job and queued-unstarted job retain zero output bytes on the heap.
+        let id4 = "task-empty-det";
+        let [out4, err4] = spill::log_paths(dir.path(), id4);
+        let writer4 = spill::LogWriter::new(runtime.config.lanes.pty, &out4, &err4);
+        let mut state4 = JobState::new(None);
+        state4.detached = true;
+        let job4 = Arc::new(Job { stdout_log: out4, stderr_log: err4, logs: Some(writer4.clone()), ..test_job(&runtime, id4, dir.path(), state4, false) });
+        finish_job(&job4, Some(ProcessExit { status: ExitStatus::Code(0), killed: None }), &runtime, writer4).await;
+        assert_eq!(job4.state().retained_output_bytes(), 0);
+        assert_eq!(job4.pending_completion_output().as_deref(), Some("(no new output)"));
+        assert_eq!(job4.read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() }), "(no output)");
+
+        let (queued_job, _cancel, _qlogs) =
+            runtime.start_queued("task-queued-empty".into(), "sleep 1".into(), dir.path().to_string_lossy().into_owned(), ThreadId::from("t1"), 0, None, None);
+        runtime.finish_queued_unstarted(&queued_job, ExitFacts::cancelled()).await;
+        assert_eq!(queued_job.state().retained_output_bytes(), 0);
+        assert_eq!(queued_job.pending_completion_output().as_deref(), Some("(no output)"));
+        assert_eq!(queued_job.read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() }), "(no output)");
+        queued_job.acknowledge();
+        assert_eq!(queued_job.read_output(ReadOptions { terminal: true, ..ReadOptions::default() }), "(no new output)");
+
+        // 5. Already-consumed short detached job (single 200-byte ASCII line) keeps only the
+        // rendered tail without a duplicate 200-byte digest copy.
+        let id5 = "task-short-consumed";
+        let [out5, err5] = spill::log_paths(dir.path(), id5);
+        let writer5 = spill::LogWriter::new(runtime.config.lanes.pty, &out5, &err5);
+        let line = format!("step 50% ETA 10s {}\n", "x".repeat(182));
+        assert_eq!(line.len(), 200);
+        let mut state5 = JobState::new(None);
+        state5.detached = true;
+        let mut ref5_state = JobState::new(None);
+        assert!(!state5.take_output(0, line.as_bytes(), 15_000, OUTPUT_DISK_CAP));
+        assert!(!ref5_state.take_output(0, line.as_bytes(), 15_000, OUTPUT_DISK_CAP));
+        ref5_state.stdout.trim_finished();
+        ref5_state.finished = true;
+        let ref5 = Job { stdout_log: out5.clone(), stderr_log: err5.clone(), ..test_job(&runtime, id5, dir.path(), ref5_state, true) };
+        let expected_tail5 = ref5.read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() });
+        let expected_digest5 = ref5.read_output(ReadOptions { tail: true, terminal: true, digest: true, ..ReadOptions::default() });
+        let job5 = Arc::new(Job { stdout_log: out5, stderr_log: err5, logs: Some(writer5.clone()), ..test_job(&runtime, id5, dir.path(), state5, false) });
+        assert_eq!(job5.read_output(ReadOptions::default()), expected_tail5);
+        finish_job(&job5, Some(ProcessExit { status: ExitStatus::Code(0), killed: None }), &runtime, writer5).await;
+        {
+            let st = job5.state();
+            assert_eq!(st.stdout.retained_bytes(), 0);
+            assert_eq!(st.stderr.retained_bytes(), 0);
+            assert_eq!(st.completion_output.as_ref().map_or(0, SharedText::retained_bytes), 0);
+            let tail = st.finished_tail.as_ref().unwrap();
+            assert_eq!(tail.digest.retained_bytes(), 0, "digest must reference rendered tail instead of duplicating 200-byte line");
+            assert_eq!(tail.retained_bytes(None), expected_tail5.len());
+        }
+        assert_eq!(job5.pending_completion_output().as_deref(), Some("(no new output)"));
+        assert_eq!(job5.read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() }), expected_tail5);
+        assert_eq!(job5.read_output(ReadOptions { tail: true, terminal: true, digest: true, ..ReadOptions::default() }), expected_digest5);
+    }
+
+    #[tokio::test]
+    async fn finished_detached_job_preserves_oem_tail_and_retention_duration() {
+        use std::sync::atomic::AtomicU64;
+        use std::sync::atomic::Ordering;
+
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(AtomicU64::new(50_000));
+        let task_clock = clock.clone();
+        let tasks = Arc::new(SpawnTasks::new(Arc::new(NoopPublisher), move || task_clock.load(Ordering::SeqCst)));
+        let rt_clock = clock.clone();
+        let runtime = ExecRuntime::new(ExecConfig { oem: Some("euc-kr"), ..test_config(dir.path(), tasks, Arc::new(move || rt_clock.load(Ordering::SeqCst))) });
+
+        let id = "task-oem-det";
+        let [stdout_log, stderr_log] = spill::log_paths(dir.path(), id);
+        let writer = spill::LogWriter::new(runtime.config.lanes.pty, &stdout_log, &stderr_log);
+        let mut state = JobState::new(Some("euc-kr"));
+        state.detached = true;
+        state.promoted_ms = Some(40_000);
+        // "한글\n" in CP949 repeated past FINISHED_KEEP so DBCS realignment and encoding window run.
+        let cp949_line: [u8; 5] = [0xC7, 0xD1, 0xB1, 0xDB, b'\n'];
+        let mut payload = Vec::with_capacity(2 * FINISHED_KEEP);
+        while payload.len() < 2 * FINISHED_KEEP {
+            payload.extend_from_slice(&cp949_line);
+        }
+        assert!(!state.take_output(0, &payload, 45_000, OUTPUT_DISK_CAP));
+        let inc = runtime.config.tasks.start_tracked(test_task(id, dir.path(), 40_000)).unwrap();
+        let job =
+            Arc::new(Job { stdout_log, stderr_log, logs: Some(writer.clone()), incarnation: Some(inc), ..test_job(&runtime, id, dir.path(), state, false) });
+        lock(&runtime.jobs).insert(job.id.clone(), job.clone());
+
+        finish_job(&job, Some(ProcessExit { status: ExitStatus::Code(0), killed: None }), &runtime, writer).await;
+        {
+            let st = job.state();
+            assert_eq!(st.stdout.retained_bytes(), 0);
+            assert!(st.stdout.window.is_none());
+        }
+        let comp = job.pending_completion_output().expect("completion output present");
+        assert!(comp.contains("한글"), "{comp}");
+        assert!(comp.contains("omitted"), "{comp}");
+        let tail = job.read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() });
+        assert!(tail.contains("한글"), "{tail}");
+        assert!(tail.contains("omitted"), "{tail}");
+        assert_eq!(job.read_output(ReadOptions { tail: false, terminal: false, ..ReadOptions::default() }), "(no new output)");
+
+        // Retention duration stays intact: readable before RETENTION_MS, evicted after.
+        let owner = ThreadId::from("t1");
+        clock.store(50_000 + RETENTION_MS - 1, Ordering::SeqCst);
+        assert!(runtime.get(&owner, id).is_some(), "finished detached job must stay readable before RETENTION_MS");
+        clock.store(50_000 + RETENTION_MS + 1, Ordering::SeqCst);
+        assert!(runtime.get(&owner, id).is_none(), "finished detached job must expire after RETENTION_MS");
+    }
+
+    #[tokio::test]
+    async fn survivors_handoff_moves_finished_viewer_without_duplicating_buffer() {
+        let dir = tempfile::tempdir().unwrap();
+        let (gone_tx, _) = watch::channel(false);
+        let survivors = Arc::new(ControlledSurvivors { gone: gone_tx.clone(), kill_confirms: true });
+        let tasks = Arc::new(SpawnTasks::new(Arc::new(NoopPublisher), || 20_000));
+        let runtime = ExecRuntime::new(ExecConfig { survivors: Some(survivors), ..test_config(dir.path(), tasks, Arc::new(|| 20_000)) });
+
+        let id = "task-surv-move";
+        let inc = runtime.config.tasks.start_tracked(test_task(id, dir.path(), 10_000)).unwrap();
+        let mut state = JobState::new(None);
+        state.detached = true;
+        let line = "survivor-output-0123456789abcdef0123456789abcdef0123456789abcde\n";
+        for _ in 0..(VIEWER_MEMORY_CAP / (2 * line.len())) {
+            assert!(!state.take_output(0, line.as_bytes(), 15_000, OUTPUT_DISK_CAP));
+        }
+        assert!(!state.take_output(0, b"step 1\rstep 2\n", 15_000, OUTPUT_DISK_CAP));
+        let after_rewrite = state.viewer.end();
+        assert!(!state.take_output(0, b"tail-a\ntail-b\ntail-c\n", 15_000, OUTPUT_DISK_CAP));
+        state.viewer.finish();
+        state.finished = true;
+        let orig_ptr = state.viewer.buf.as_ptr();
+        let orig_bytes = state.viewer.retained_bytes();
+        assert!(orig_bytes > 0 && orig_bytes <= VIEWER_MEMORY_CAP);
+
+        let orig = Arc::new(Job { incarnation: Some(inc), ..test_job(&runtime, id, dir.path(), state, true) });
+        let expected_full = orig.read_viewer_output(0);
+        let expected_inc = orig.read_viewer_output(after_rewrite);
+        let expected_tail = orig.viewer_tail_lines(3, 4096);
+        lock(&runtime.jobs).insert(orig.id.clone(), orig.clone());
+        runtime.finish_row(&orig, TaskOutcome { status: SpawnStatus::Completed, exit_code: Some(0) });
+
+        let (tracked, _) = runtime.track_survivors(&orig).expect("survivors tracked");
+        assert_eq!(orig.state().viewer.retained_bytes(), 0, "original job must not keep a duplicate viewer buffer");
+        assert_eq!(tracked.state().viewer.buf.as_ptr(), orig_ptr, "survivor successor must take ownership without copying");
+        assert_eq!(tracked.state().viewer.retained_bytes(), orig_bytes);
+
+        assert_eq!(orig.read_viewer_output(0).text, expected_full.text);
+        assert_eq!(tracked.read_viewer_output(0).text, expected_full.text);
+        assert_eq!(orig.read_viewer_output(after_rewrite).text, expected_inc.text);
+        assert!(!orig.read_viewer_output(after_rewrite).truncated);
+        assert_eq!(tracked.read_viewer_output(after_rewrite).text, expected_inc.text);
+        assert!(!tracked.read_viewer_output(after_rewrite).truncated);
+        assert_eq!(orig.viewer_tail_lines(3, 4096), expected_tail);
+        assert_eq!(tracked.viewer_tail_lines(3, 4096), expected_tail);
+
+        runtime.finish_survivors(&tracked).await;
+        let final_view = tracked.read_viewer_output(0);
+        assert!(final_view.found && !final_view.running && final_view.status == "completed");
+        assert_eq!(final_view.text, expected_full.text);
+        gone_tx.send_replace(true);
+    }
+
+    #[tokio::test]
+    async fn recovered_viewer_reuses_stderr_buffer_when_stdout_room_is_exhausted() {
+        use mixdog_rt::LaneToken;
+
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = mixdog_rt::testing::tokens();
+        let cancel = CancellationToken::new();
+        let runtime =
+            ExecRuntime::new(test_config(dir.path(), Arc::new(SpawnTasks::new(Arc::new(NoopPublisher), || 1_700_000_000_000)), Arc::new(|| 1_700_000_000_000)));
+
+        let id = "task-stderr-full-rec";
+        let [stdout_log, stderr_log] = spill::log_paths(dir.path(), id);
+        let stdout_bytes = "stdout-dropped-line\n".repeat(4096).into_bytes();
+        let err_line = "stderr-full-0123456789abcdef0123456789abcdef0123456789abcdef012\n";
+        let mut stderr_bytes = err_line.repeat(2 * VIEWER_MEMORY_CAP / err_line.len()).into_bytes();
+        stderr_bytes.extend_from_slice(b"cr-frame-1\rcr-frame-2\nstderr-tail-end\n");
+        tokens
+            .durability_io
+            .submit(&cancel, {
+                let p1 = stdout_log.clone();
+                let p2 = stderr_log.clone();
+                let b1 = stdout_bytes.clone();
+                let b2 = stderr_bytes.clone();
+                move |lane| {
+                    mixdog_fsio::write(lane, &p1, &b1).unwrap();
+                    mixdog_fsio::write(lane, &p2, &b2).unwrap();
+                }
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        let mut record = serde_json::Map::new();
+        record.insert("ownerSessionId".into(), serde_json::json!("t-errfull"));
+        record.insert("background".into(), serde_json::json!(true));
+        record.insert("command".into(), serde_json::json!("noisy-stderr"));
+        record.insert("cwd".into(), serde_json::json!("/work"));
+        record.insert("state".into(), serde_json::json!("finished"));
+        record.insert("status".into(), serde_json::json!("completed"));
+        record.insert("exitCode".into(), serde_json::json!(0));
+        record.insert("startedAtMs".into(), serde_json::json!(1_699_999_990_000u64));
+        record.insert("finishedAtMs".into(), serde_json::json!(1_700_000_000_000u64));
+        assert!(spill::write_record(tokens.durability_io, &cancel, dir.path(), id, record).await);
+
+        let chunk = runtime.output(&ThreadId::from("t-errfull"), id, 0, 0, &cancel).await;
+        assert!(chunk.found && !chunk.running && chunk.truncated);
+        assert!(chunk.text.len() <= VIEWER_MEMORY_CAP);
+        assert!(chunk.text.ends_with("cr-frame-2\nstderr-tail-end\n"));
+        assert!(chunk.offset > 0 && chunk.next_offset - chunk.offset == chunk.text.len() as u64);
     }
 }
 

@@ -114,11 +114,16 @@ pub(super) fn recover_viewer_from_logs(
         if stdout_room > 0 && stdout_len > 0 { read_log_tail(lane, &paths[0], stdout_room, oem, cancel)? } else { (Vec::new(), stdout_len, 0) };
     bytes_read += stdout_read;
 
-    let mut viewer = ViewerLog::new_recovered(oem);
-    if !stdout_raw.is_empty() {
-        viewer.push(0, &stdout_raw);
-        viewer.end_stream(0);
+    if stdout_raw.is_empty() {
+        let skipped = stdout_skipped.saturating_add(stderr_skipped);
+        stderr_viewer.stream_base = stderr_viewer.stream_base.saturating_add(skipped);
+        stderr_viewer.stream_end = stderr_viewer.stream_base.saturating_add(stderr_viewer.live().len() as u64);
+        return Some(RecoveredViewerLog { viewer: stderr_viewer, bytes_read });
     }
+
+    let mut viewer = ViewerLog::new_recovered(oem);
+    viewer.push(0, &stdout_raw);
+    viewer.end_stream(0);
     if !stderr_viewer.live().is_empty() {
         viewer.append_folded_str(stderr_viewer.live());
     }
@@ -294,6 +299,9 @@ impl ViewerLog {
     }
 
     pub(super) fn finish(&mut self) {
+        if self.finished {
+            return;
+        }
         for index in 0..2 {
             self.end_stream(index);
         }
@@ -306,25 +314,11 @@ impl ViewerLog {
         self.finished = true;
     }
 
-    pub(super) fn clone_finished(&self, oem: Option<Label>) -> Self {
-        let live = self.live();
-        let mut buf = String::with_capacity(live.len());
-        buf.push_str(live);
-        let mut copy = Self {
-            buf,
-            nl_scanned: self.nl_scanned - self.dead,
-            folded_base: self.folded_base,
-            stream_base: self.stream_base,
-            stream_end: self.stream_end,
-            last_rewrite_end: self.last_rewrite_end,
-            delta_base: self.stream_end,
-            finished: true,
-            recovered: self.recovered,
-            ..Self::new(oem)
-        };
-        copy.trim_head(VIEWER_MEMORY_CAP, 0);
-        copy.buf.shrink_to_fit();
-        copy
+    /// Finishes this viewer if needed and moves its retained buffer out in O(1), leaving an empty
+    /// placeholder behind so a survivor handoff never duplicates up to `VIEWER_MEMORY_CAP`.
+    pub(super) fn take_finished(&mut self, oem: Option<Label>) -> Self {
+        self.finish();
+        std::mem::replace(self, Self::new(oem))
     }
 
     pub(super) fn trim_head(&mut self, keep: usize, slack: usize) {

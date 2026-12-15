@@ -2983,6 +2983,119 @@ async fn a_stalled_turns_reap_stops_and_splits_the_shells_of_the_turn() {
 }
 
 #[tokio::test]
+async fn reaped_metadata_releases_on_owner_end_and_expiry() {
+    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let empty: (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    let wait = std::time::Duration::from_secs(5);
+
+    let base = rig();
+    let now = Arc::new(AtomicU64::new(golden_ms()));
+    let mut config = base.runtime.config.clone_for_test();
+    let task_clock = now.clone();
+    config.tasks = Arc::new(mixdog_spawn::tasks::TaskRegistry::new(
+        Arc::new(Strips(tokio::sync::watch::channel(0u64).0)),
+        move || task_clock.load(SeqCst),
+    ));
+    let rt_clock = now.clone();
+    config.now_ms = Arc::new(move || rt_clock.load(SeqCst));
+    let runtime = ExecRuntime::new(config);
+    let shell = ShellTool::new(runtime.clone());
+    let control = ShellControl::new(runtime.clone(), base.manager.clone());
+
+    let closed_owner = ThreadId::from("sess_reaped_closed");
+    let active_worker = ThreadId::from("sess_reaped_worker");
+    let idle_owner = ThreadId::from("sess_reaped_idle");
+    let held_owner = ThreadId::from("sess_reaped_held");
+    let race_close = ThreadId::from("sess_reaped_race_close");
+    let race_exp = ThreadId::from("sess_reaped_race_exp");
+    let ask_ms = golden_ms();
+
+    for (call_id, owner) in [
+        ("rc", &closed_owner),
+        ("rw", &active_worker),
+        ("ri", &idle_owner),
+        ("rh", &held_owner),
+        ("rclose", &race_close),
+        ("rexp", &race_exp),
+    ] {
+        let mut call = ctx(&base, call_id);
+        call.thread_id = owner.clone();
+        shell.call(&call, serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+    }
+
+    control.reap_since(&closed_owner, ask_ms);
+    control.reap_since(&active_worker, ask_ms);
+    control.reap_since(&idle_owner, ask_ms);
+    for (owner, id) in [(&closed_owner, "task-rc"), (&active_worker, "task-rw"), (&idle_owner, "task-ri")] {
+        let job = runtime.get(owner, id).unwrap();
+        mixdog_rt::time::timeout(wait, job.settled()).await.expect("reaped job settles");
+    }
+
+    base.processes.refuse_kill.store(true, SeqCst);
+    control.reap_since(&held_owner, ask_ms);
+    control.reap_since(&held_owner, ask_ms);
+    base.processes.refuse_kill.store(false, SeqCst);
+    assert!(control.hold("task-rh").is_some(), "unconfirmed reap holds the job");
+
+    // 1. Owner close clears stale reaped metadata while preserving another owner's handoff.
+    control.cancel_owned(&closed_owner);
+    assert!(control.tasks().get("task-rc").unwrap().owner_closed);
+    assert_eq!(control.take_reaped(&closed_owner), empty, "closing an owner must release stale reaped metadata");
+    assert_eq!(control.take_reaped(&active_worker), (vec!["task-rw".to_owned()], Vec::<String>::new()));
+    assert_eq!(control.take_reaped(&active_worker), empty);
+
+    // 2. Concurrent close during an in-flight reap cannot strand a newly noted ID.
+    let inflight_close = runtime.begin_reap(&race_close);
+    let race_close_job = runtime.get(&race_close, "task-rclose").unwrap();
+    control.cancel_owned(&race_close);
+    mixdog_rt::time::timeout(wait, race_close_job.settled()).await.expect("closed race job settles");
+    inflight_close.finish(vec!["task-rclose".to_owned()]);
+    assert_eq!(control.take_reaped(&race_close), empty, "in-flight reap finishing after owner close must not strand ID");
+
+    // 3. Retention expiry prunes unclosed-owner stale IDs and refuses late notes for expired jobs,
+    //    while keeping unconfirmed holds reportable.
+    let inflight_exp = runtime.begin_reap(&race_exp);
+    let race_exp_job = runtime.get(&race_exp, "task-rexp").unwrap();
+    assert_eq!(control.stop_job(&race_exp, "task-rexp").await, serde_json::json!({ "stopped": true }));
+    mixdog_rt::time::timeout(wait, race_exp_job.settled()).await.expect("stopped race job settles");
+
+    let finished = control
+        .tasks()
+        .get("task-ri")
+        .unwrap()
+        .finished_at_ms
+        .unwrap()
+        .max(control.tasks().get("task-rexp").unwrap().finished_at_ms.unwrap());
+    now.store(finished + mixdog_spawn::tasks::FINISHED_RETENTION_MS + 1, SeqCst);
+    assert!(runtime.get(&idle_owner, "task-ri").is_none());
+    assert!(runtime.get(&race_exp, "task-rexp").is_none());
+    assert_eq!(control.take_reaped(&idle_owner), empty, "expiring an unclosed owner's reaped job must prune stale metadata");
+    inflight_exp.finish(vec!["task-rexp".to_owned()]);
+    assert_eq!(control.take_reaped(&race_exp), empty, "in-flight reap finishing after expiry must not strand ID");
+
+    assert!(control.hold("task-rh").is_some(), "unconfirmed hold outlives retention");
+    assert_eq!(control.take_reaped(&held_owner), (Vec::<String>::new(), vec!["task-rh".to_owned(), "task-rh".to_owned()]));
+
+    // 4. Closing an owner with an unconfirmed hold releases stale reaped metadata and blocks late re-noting,
+    //    while keeping the orphaned hold intact until terminated.
+    base.processes.refuse_kill.store(true, SeqCst);
+    control.reap_since(&held_owner, ask_ms);
+    control.cancel_owned(&held_owner);
+    assert_eq!(control.take_reaped(&held_owner), empty, "closing an owner with an unconfirmed hold releases stale reaped metadata");
+    assert!(control.hold("task-rh").is_some(), "unconfirmed hold survives owner close");
+    assert!(control.tasks().get("task-rh").unwrap().owner_closed);
+    control.reap_since(&held_owner, ask_ms);
+    assert_eq!(control.take_reaped(&held_owner), empty, "late reap after owner close must not re-note closed-owner job");
+
+    base.processes.refuse_kill.store(false, SeqCst);
+    let held_job = runtime.get(&held_owner, "task-rh").unwrap();
+    control.cancel_owned(&held_owner);
+    mixdog_rt::time::timeout(wait, held_job.settled()).await.expect("held job settles on retry close");
+}
+
+#[tokio::test]
 async fn covered_shell_commands_run_and_return_output_with_advisory_note() {
     let rig = rig();
     std::fs::write(rig.dir.path().join("notes.txt"), "alpha\nfoo bar\nomega\n").unwrap();

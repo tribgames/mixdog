@@ -2,6 +2,81 @@
 
 use super::*;
 
+#[derive(Clone)]
+pub(super) enum SharedText {
+    Static(&'static str),
+    Shared(Arc<str>),
+}
+
+impl SharedText {
+    pub(super) fn from_string(text: String) -> Self {
+        Self::Shared(Arc::<str>::from(text))
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        match self {
+            Self::Static(s) => s,
+            Self::Shared(s) => s,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn shared_ptr(&self) -> Option<*const u8> {
+        match self {
+            Self::Static(_) => None,
+            Self::Shared(s) => Some(s.as_ptr()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Static(_) => 0,
+            Self::Shared(s) => s.len(),
+        }
+    }
+}
+
+pub(super) struct FinishedTail {
+    pub(super) body: SharedText,
+    pub(super) empty: bool,
+    pub(super) digest: TailDigest,
+}
+
+impl FinishedTail {
+    pub(super) fn empty() -> Self {
+        Self { body: SharedText::Static("(no output)"), empty: true, digest: TailDigest::default() }
+    }
+
+    pub(super) fn render(&self, options: &ReadOptions) -> String {
+        if options.initial && self.empty {
+            return String::new();
+        }
+        if options.digest {
+            let header = escape_harness_tags(&self.digest.render(Some(self.body.as_str()), options.hung.as_deref(), options.initial));
+            return format!("{header}\n\n{}", self.body.as_str());
+        }
+        self.body.as_str().to_owned()
+    }
+
+    pub(super) fn render_empty_delta(options: &ReadOptions) -> String {
+        if options.initial {
+            return String::new();
+        }
+        if options.digest {
+            let header = escape_harness_tags(&TailDigest::default().render(None, options.hung.as_deref(), options.initial));
+            return format!("{header}\n\n(no new output)");
+        }
+        "(no new output)".to_owned()
+    }
+
+    #[cfg(test)]
+    pub(super) fn retained_bytes(&self, exclude_ptr: Option<*const u8>) -> usize {
+        let body = if exclude_ptr.is_some() && self.body.shared_ptr() == exclude_ptr { 0 } else { self.body.retained_bytes() };
+        body + self.digest.retained_bytes()
+    }
+}
+
 pub(super) struct JobState {
     pub(super) stdout: Stream,
     pub(super) stderr: Stream,
@@ -12,8 +87,10 @@ pub(super) struct JobState {
     pub(super) finished_at: Option<tokio::time::Instant>,
     /// The tool call returned while the process kept running.
     pub(super) detached: bool,
-    /// The unseen output at completion, returned once by the next read.
-    pub(super) completion_output: Option<String>,
+    /// The unseen output at completion, returned once by the next read until acknowledged.
+    pub(super) completion_output: Option<SharedText>,
+    /// Pre-rendered tail replay for a finished detached job whose raw stream buffers were released.
+    pub(super) finished_tail: Option<FinishedTail>,
     pub(super) acknowledged: bool,
     notice_sent: bool,
     /// No completion notice is pending and none will ever be sent.
@@ -64,6 +141,7 @@ impl JobState {
             finished_at: None,
             detached: false,
             completion_output: None,
+            finished_tail: None,
             acknowledged: false,
             notice_sent: false,
             undeliverable: false,
@@ -95,6 +173,14 @@ impl JobState {
         let over = !self.output_capped && self.stdout.end() + self.stderr.end() > cap;
         self.output_capped |= over;
         over
+    }
+
+    #[cfg(test)]
+    pub(super) fn retained_output_bytes(&self) -> usize {
+        let completion_ptr = self.completion_output.as_ref().and_then(SharedText::shared_ptr);
+        let completion = self.completion_output.as_ref().map_or(0, SharedText::retained_bytes);
+        let tail = self.finished_tail.as_ref().map_or(0, |tail| tail.retained_bytes(completion_ptr));
+        self.stdout.retained_bytes() + self.stderr.retained_bytes() + self.viewer.retained_bytes() + completion + tail
     }
 }
 
@@ -413,7 +499,14 @@ impl Job {
     }
 
     pub fn viewer_tail_lines(&self, max_lines: usize, max_bytes: usize) -> String {
-        self.state().viewer.tail_lines(max_lines, max_bytes)
+        let next = {
+            let state = self.state();
+            match &state.survivor_successor {
+                Some(next) => next.clone(),
+                None => return state.viewer.tail_lines(max_lines, max_bytes),
+            }
+        };
+        next.viewer_tail_lines(max_lines, max_bytes)
     }
 
     pub(super) fn viewer_pace_remaining(&self) -> Duration {
@@ -472,7 +565,7 @@ impl Job {
     /// whole.
     pub fn spilled(&self) -> bool {
         let state = self.state();
-        state.stdout.base > 0 || state.stderr.base > 0
+        state.stdout.spilled || state.stderr.spilled
     }
 
     /// The bytes both streams produced, those memory dropped included.
@@ -502,26 +595,74 @@ impl Job {
     }
 
     pub(super) fn read_output_locked(&self, state: &mut JobState, options: ReadOptions) -> String {
+        if let Some(tail) = &state.finished_tail {
+            return if options.tail { tail.render(&options) } else { FinishedTail::render_empty_delta(&options) };
+        }
+        self.read_streams_locked(state, &options, false).0
+    }
+
+    /// Captures the terminal unread completion output and immutable tail replay for a finished
+    /// detached job, sharing one allocation when both are identical, then releases raw stream buffers.
+    pub(super) fn capture_detached_completion_locked(&self, state: &mut JobState) -> SharedText {
+        let same_as_tail = state.stdout.cursor.offset == 0
+            && state.stderr.cursor.offset == 0
+            && state.stdout.end() <= FULL_READ_BYTES as u64
+            && state.stderr.end() <= FULL_READ_BYTES as u64;
+        let (completion_body, completion_empty, completion_digest) =
+            self.read_streams_locked(state, &ReadOptions { terminal: true, ..ReadOptions::default() }, same_as_tail);
+        let completion = if completion_empty { SharedText::Static("(no new output)") } else { SharedText::from_string(completion_body) };
+        let finished_tail = if same_as_tail {
+            let body = if completion_empty { SharedText::Static("(no output)") } else { completion.clone() };
+            FinishedTail { body, empty: completion_empty, digest: completion_digest }
+        } else {
+            let (tail_body, tail_empty, tail_digest) =
+                self.read_streams_locked(state, &ReadOptions { tail: true, terminal: true, ..ReadOptions::default() }, true);
+            let body = if tail_empty {
+                SharedText::Static("(no output)")
+            } else if !completion_empty && tail_body == completion.as_str() {
+                completion.clone()
+            } else {
+                SharedText::from_string(tail_body)
+            };
+            FinishedTail { body, empty: tail_empty, digest: tail_digest }
+        };
+        state.completion_output = Some(completion.clone());
+        state.finished_tail = Some(finished_tail);
+        state.stdout.release_detached_finished();
+        state.stderr.release_detached_finished();
+        completion
+    }
+
+    fn read_streams_locked(&self, state: &mut JobState, options: &ReadOptions, need_digest: bool) -> (String, bool, TailDigest) {
         let replay = options.tail;
         let mut growth = Vec::new();
         let mut sections: Vec<(String, Piece<'static>)> = Vec::new();
         for (name, stream, log) in [("stdout", &mut state.stdout, &self.stdout_log), ("stderr", &mut state.stderr, &self.stderr_log)] {
-            let (section, range) = read_stream(name, stream, log, &options);
+            let (section, range) = read_stream(name, stream, log, options);
             sections.extend(section);
             growth.push(range);
         }
         let fixed: usize = sections.iter().map(|(p, _)| mixdog_js::utf16_len(p)).sum::<usize>() + 2 * sections.len().saturating_sub(1);
         let (prefixes, pieces): (Vec<String>, Vec<Piece>) = sections.into_iter().unzip();
         let bodies = fit_pieces(&pieces, delivery_full_chars() - fixed as f64);
-        if options.initial && prefixes.is_empty() {
-            return String::new();
+        let empty = prefixes.is_empty();
+        if options.initial && empty {
+            return (String::new(), true, TailDigest::default());
         }
-        let body = if prefixes.is_empty() {
+        let body = if empty {
             if replay { "(no output)" } else { "(no new output)" }.to_owned()
         } else {
             prefixes.iter().zip(bodies).map(|(prefix, body)| format!("{prefix}{body}")).collect::<Vec<_>>().join("\n\n")
         };
-        escape_harness_tags(&if options.digest { format!("{}\n\n{body}", progress_digest(&growth, options.hung.as_deref(), options.initial)) } else { body })
+        if options.digest {
+            let body_ref = (!empty).then_some(body.as_str());
+            let digest = TailDigest::from_growth(&growth, body_ref);
+            let text = escape_harness_tags(&format!("{}\n\n{body}", digest.render(body_ref, options.hung.as_deref(), options.initial)));
+            return (text, empty, TailDigest::default());
+        }
+        let text = escape_harness_tags(&body);
+        let digest = if need_digest { TailDigest::from_growth(&growth, (!empty).then_some(text.as_str())) } else { TailDigest::default() };
+        (text, empty, digest)
     }
 
     fn notify_delivered_changed(&self) {
@@ -552,6 +693,7 @@ impl Job {
             let was_delivered = state.acknowledged || state.notice_sent;
             state.acknowledged = true;
             state.undeliverable = false;
+            state.completion_output = None;
             !was_delivered
         };
         if changed {
@@ -590,7 +732,7 @@ impl Job {
     /// The remainder a finished job's completion notice carries, once.
     pub fn pending_completion_output(&self) -> Option<String> {
         let state = self.state();
-        if state.finished && !state.acknowledged { state.completion_output.clone() } else { None }
+        if state.finished && !state.acknowledged { state.completion_output.as_ref().map(|output| output.as_str().to_owned()) } else { None }
     }
 
     /// How long a running job has been silent, as a warning once past the threshold:

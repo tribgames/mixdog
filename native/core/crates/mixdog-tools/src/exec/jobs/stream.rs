@@ -71,6 +71,8 @@ pub(super) struct Stream {
     pub(super) dead: usize,
     /// Absolute offset of `bytes()[0]`.
     pub(super) base: u64,
+    /// Whether live trimming ever dropped bytes before `base` (preserved after post-finish release).
+    pub(super) spilled: bool,
     pub(super) cursor: Cursor,
     /// Newlines in the bytes before `base`.
     pub(super) dropped_lines: usize,
@@ -92,6 +94,7 @@ impl Stream {
             buf: Vec::new(),
             dead: 0,
             base: 0,
+            spilled: false,
             cursor: Cursor::new(oem),
             dropped_lines: 0,
             first: Vec::new(),
@@ -173,6 +176,7 @@ impl Stream {
             self.keep_dropped(drop);
             self.dead += drop;
             self.base += drop as u64;
+            self.spilled = true;
         }
         if self.dead > slack {
             self.buf.drain(..self.dead);
@@ -186,6 +190,33 @@ impl Stream {
         self.keep_last(FINISHED_KEEP, 0);
         self.buf.shrink_to_fit();
         self.first.shrink_to_fit();
+        if let Some((_, window)) = &mut self.window {
+            window.shrink_to_fit();
+        }
+    }
+
+    /// Releases raw stream buffers for a finished detached job once its terminal completion and
+    /// tail replay views have been captured; total length, spill status, whitespace flag, and
+    /// terminal cursor offset remain intact.
+    pub(super) fn release_detached_finished(&mut self) {
+        self.finish_ws();
+        let end = self.end();
+        self.dropped_lines += count_newlines(self.bytes());
+        self.base = end;
+        self.buf = Vec::new();
+        self.dead = 0;
+        self.first = Vec::new();
+        self.window = None;
+        self.cursor = Cursor { offset: end, ..Cursor::new(self.oem) };
+    }
+
+    #[cfg(test)]
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.buf.capacity()
+            + self.first.capacity()
+            + self.window.as_ref().map_or(0, |(_, w)| w.capacity())
+            + self.cursor.ansi.capacity()
+            + self.cursor.dropped.as_ref().map_or(0, |d| d.head.capacity())
     }
 }
 

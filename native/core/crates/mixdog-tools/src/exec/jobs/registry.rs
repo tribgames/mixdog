@@ -111,6 +111,65 @@ fn recovered_finished_at(finished_ms: Option<u64>, now_wall: u64, now_mono: toki
     finished_ms.map(|f| now_mono.checked_sub(Duration::from_millis(now_wall.saturating_sub(f))).unwrap_or(now_mono))
 }
 
+#[derive(Default)]
+struct ReapedState {
+    by_owner: HashMap<String, Vec<String>>,
+    /// Active `reap_since` calls (`(token, owner, invalidated)`), dropped as soon as `ReapGuard` ends.
+    in_flight: Vec<(u64, String, bool)>,
+    next_token: u64,
+}
+
+impl ReapedState {
+    fn clear_owner(&mut self, owner: &str) {
+        for (_, inflight_owner, invalidated) in &mut self.in_flight {
+            if inflight_owner == owner {
+                *invalidated = true;
+            }
+        }
+        self.by_owner.remove(owner);
+    }
+
+    fn take_owner(&mut self, owner: &str) -> Vec<String> {
+        self.by_owner.remove(owner).unwrap_or_default()
+    }
+
+    fn prune_id(&mut self, task_id: &str) {
+        self.by_owner.retain(|_, ids| {
+            ids.retain(|id| id != task_id);
+            !ids.is_empty()
+        });
+    }
+
+    fn retain_tracked(&mut self, table: &JobTable) {
+        self.by_owner.retain(|_, ids| {
+            ids.retain(|id| table.contains_key(id));
+            !ids.is_empty()
+        });
+    }
+}
+
+pub(crate) struct ReapGuard<'a> {
+    runtime: &'a ExecRuntime,
+    owner: ThreadId,
+    token: u64,
+    finished: bool,
+}
+
+impl ReapGuard<'_> {
+    pub(crate) fn finish(mut self, ids: Vec<String>) {
+        self.finished = true;
+        self.runtime.finish_reap(&self.owner, self.token, ids);
+    }
+}
+
+impl Drop for ReapGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            lock(&self.runtime.reaped).in_flight.retain(|(token, _, _)| *token != self.token);
+        }
+    }
+}
+
 /// The jobs of one runtime.
 pub struct ExecRuntime {
     pub(crate) config: ExecConfig,
@@ -122,9 +181,9 @@ pub struct ExecRuntime {
     recovered_viewers: Mutex<HashMap<String, RecoveredViewer>>,
     #[cfg(test)]
     pub(super) recovered_log_bytes_read: std::sync::atomic::AtomicU64,
-    /// Owner thread -> the shells a timeout reap stopped, until the owner's handoff reports them
-    /// or its next turn starts (`stoppedJobs`, `turn-reap.mjs`).
-    reaped: Mutex<HashMap<String, Vec<String>>>,
+    /// Owner thread -> the shells a timeout reap stopped, until the owner's handoff reports them,
+    /// its next turn starts, the owner ends, or the tracked jobs expire (`stoppedJobs`, `turn-reap.mjs`).
+    reaped: Mutex<ReapedState>,
     /// Whether the expired logs of the spill directory were swept.
     swept: std::sync::atomic::AtomicBool,
     kill_verify_ms: std::sync::atomic::AtomicU64,
@@ -185,7 +244,7 @@ async fn collect(
 }
 
 /// Closes the logs, records how the job ended, and delivers the completion of a detached job.
-async fn finish_job(job: &Arc<Job>, exit: Option<ProcessExit>, runtime: &Arc<ExecRuntime>, logs: spill::LogWriter) {
+pub(super) async fn finish_job(job: &Arc<Job>, exit: Option<ProcessExit>, runtime: &Arc<ExecRuntime>, logs: spill::LogWriter) {
     let _closed = logs.close(spill::LOG_STALL).await;
     let end = exit.as_ref().map_or_else(|| ExitFacts::failed(None), |e| job.facts_of(&job.state(), e));
     let now = runtime.now_ms();
@@ -211,12 +270,7 @@ async fn finish_job(job: &Arc<Job>, exit: Option<ProcessExit>, runtime: &Arc<Exe
             if outcome.status != SpawnStatus::Cancelled && has_live_survivors {
                 state.continuing_survivors = true;
             }
-            let output = job.read_output_locked(&mut state, ReadOptions { terminal: true, ..ReadOptions::default() });
-            state.completion_output = Some(output.clone());
-            // The job stays readable for `RETENTION_MS`, its whole output in its logs: memory keeps only the tail a read
-            // of it can need.
-            state.stdout.trim_finished();
-            state.stderr.trim_finished();
+            let output = job.capture_detached_completion_locked(&mut state);
             Some((job.status_locked(&state).as_str(), output))
         } else {
             None
@@ -235,7 +289,9 @@ async fn finish_job(job: &Arc<Job>, exit: Option<ProcessExit>, runtime: &Arc<Exe
         // A background task's end is a boundary for the review of its folder (`completeBackgroundTask`).
         super::super::settle::note_command_settled(job.review.as_ref(), &job.cwd);
         let prov = runtime.provenance();
-        job.report_finished(runtime.config.notifier.as_deref(), prov.as_deref(), status, job.notification(&output)).await;
+        let notice = job.notification(output.as_str());
+        drop(output);
+        job.report_finished(runtime.config.notifier.as_deref(), prov.as_deref(), status, notice).await;
         if outcome.status != SpawnStatus::Cancelled && has_live_survivors {
             // Write the terminal record with `processTreeGone: false` BEFORE spawning the
             // survivor watcher so `finish_survivors` patching `processTreeGone: true` is strictly ordered after it.
@@ -293,7 +349,7 @@ impl ExecRuntime {
             recovered_log_bytes_read: std::sync::atomic::AtomicU64::new(0),
             snapshots: super::super::snapshot::Snapshots::default(),
             launchers: spill::KeptLaunchers::default(),
-            reaped: Mutex::new(HashMap::new()),
+            reaped: Mutex::new(ReapedState::default()),
             swept: std::sync::atomic::AtomicBool::new(false),
             kill_verify_ms: std::sync::atomic::AtomicU64::new(super::super::KILL_VERIFY.as_millis() as u64),
             reconciled: tokio::sync::watch::Sender::new(None),
@@ -439,16 +495,47 @@ impl ExecRuntime {
         }
     }
 
-    /// Remembers the shells a timeout reap of `owner` stopped.
-    pub(crate) fn note_reaped(&self, owner: &ThreadId, ids: Vec<String>) {
-        if !ids.is_empty() {
-            lock(&self.reaped).entry(owner.as_str().to_owned()).or_default().extend(ids);
+    /// Begins tracking an in-flight timeout reap of `owner` so a concurrent owner close or turn reset invalidates it.
+    pub(crate) fn begin_reap(&self, owner: &ThreadId) -> ReapGuard<'_> {
+        let mut reaped = lock(&self.reaped);
+        reaped.next_token = reaped.next_token.wrapping_add(1);
+        let token = reaped.next_token;
+        reaped.in_flight.push((token, owner.as_str().to_owned(), false));
+        ReapGuard { runtime: self, owner: owner.clone(), token, finished: false }
+    }
+
+    fn finish_reap(&self, owner: &ThreadId, token: u64, ids: Vec<String>) {
+        if ids.is_empty() {
+            lock(&self.reaped).in_flight.retain(|(t, _, _)| *t != token);
+            return;
         }
+        let table = lock(&self.jobs);
+        let mut reaped = lock(&self.reaped);
+        let invalidated = reaped
+            .in_flight
+            .iter()
+            .position(|(t, _, _)| *t == token)
+            .is_some_and(|idx| reaped.in_flight.swap_remove(idx).2);
+        if invalidated {
+            return;
+        }
+        let keep: Vec<String> = ids
+            .into_iter()
+            .filter(|id| table.get(id).is_some_and(|job| &job.owner == owner) && self.config.tasks.get(id).is_none_or(|row| !row.owner_closed))
+            .collect();
+        if !keep.is_empty() {
+            reaped.by_owner.entry(owner.as_str().to_owned()).or_default().extend(keep);
+        }
+    }
+
+    /// Forgets the reaped shells of `owner` and invalidates any in-flight reap for `owner`.
+    pub(crate) fn clear_reaped(&self, owner: &ThreadId) {
+        lock(&self.reaped).clear_owner(owner.as_str());
     }
 
     /// Hands out and forgets the shells a reap of `owner` stopped.
     pub(crate) fn take_reaped(&self, owner: &ThreadId) -> Vec<String> {
-        lock(&self.reaped).remove(owner.as_str()).unwrap_or_default()
+        lock(&self.reaped).take_owner(owner.as_str())
     }
 
     /// `hasActiveBackgroundTasks({ callerSessionId: owner, surface: 'shell', awaitedOnly })`.
@@ -713,7 +800,10 @@ impl ExecRuntime {
             state.finished = true;
             state.finished_ms = Some(now);
             state.finished_at = Some(tokio::time::Instant::now());
-            state.completion_output = Some("(no output)".to_owned());
+            state.completion_output = Some(SharedText::Static("(no output)"));
+            state.finished_tail = Some(FinishedTail::empty());
+            state.stdout.release_detached_finished();
+            state.stderr.release_detached_finished();
         }
         let outcome = TaskOutcome { status: facts.status.task_status(), exit_code: facts.exit_code };
         self.finish_row(job, outcome);
@@ -816,10 +906,15 @@ impl ExecRuntime {
             .collect();
         if !gone.is_empty() {
             let mut table = lock(&self.jobs);
+            let mut removed = false;
             for job in &gone {
                 if table.get(&job.id).is_some_and(|current| Arc::ptr_eq(current, job)) {
                     table.remove(&job.id);
+                    removed = true;
                 }
+            }
+            if removed {
+                lock(&self.reaped).retain_tracked(&table);
             }
         }
         lock(&self.recovered_viewers).retain(|_, entry| !retention_elapsed(entry.finished_at, entry.finished_ms, now_wall, now_mono));
@@ -949,12 +1044,7 @@ impl ExecRuntime {
         let watch = self.config.survivors.clone()?;
         let survivors = watch.survivors(&job.handle)?;
         let incarnation = self.config.tasks.reserve_incarnation();
-        let tracked = self.survivors_job(job, Some(incarnation));
-        {
-            let mut state = job.state();
-            state.survivor_successor = Some(tracked.clone());
-            state.continuing_survivors = false;
-        }
+        let tracked = self.install_survivors_successor(job, Some(incarnation));
         // The successor is findable before its running row is published: a stop that follows the row reaches it.
         lock(&self.jobs).insert(tracked.id.clone(), tracked.clone());
         after_install();
@@ -994,12 +1084,7 @@ impl ExecRuntime {
         });
     }
 
-    fn survivors_job(&self, job: &Job, incarnation: Option<TaskIncarnation>) -> Arc<Job> {
-        // The survivors run on the job's lease: its holds go on with them, with no moment between.
-        let (viewer, provenance, lease) = {
-            let mut state = job.state();
-            (state.viewer.clone_finished(self.config.oem), state.provenance.clone(), state.lease.take())
-        };
+    fn install_survivors_successor(&self, job: &Job, incarnation: Option<TaskIncarnation>) -> Arc<Job> {
         let (settled, _) = watch::channel(false);
         let tracked = Arc::new(Job {
             id: job.id.clone(),
@@ -1024,6 +1109,12 @@ impl ExecRuntime {
             output_changed: watch::channel(0).0,
             delivered_changed: Some(self.delivered_changed.clone()),
         });
+        // The survivors run on the job's lease and finished viewer: move both under `job`'s state
+        // lock while linking `survivor_successor`, avoiding a duplicate `VIEWER_MEMORY_CAP` copy.
+        let mut orig = job.state();
+        let viewer = orig.viewer.take_finished(self.config.oem);
+        let provenance = orig.provenance.clone();
+        let lease = orig.lease.take();
         {
             let mut state = tracked.state();
             state.detached = true;
@@ -1037,6 +1128,8 @@ impl ExecRuntime {
                 state.provenance = Some(prov);
             }
         }
+        orig.survivor_successor = Some(tracked.clone());
+        orig.continuing_survivors = false;
         tracked
     }
 
@@ -1163,6 +1256,7 @@ impl ExecRuntime {
             let mut table = lock(&self.jobs);
             if table.get(task_id).is_some_and(|current| current.incarnation == Some(incarnation)) {
                 table.remove(task_id);
+                lock(&self.reaped).prune_id(task_id);
                 true
             } else {
                 false
@@ -1180,6 +1274,7 @@ impl ExecRuntime {
             let mut table = lock(&self.jobs);
             if table.get(&job.id).is_some_and(|current| Arc::ptr_eq(current, job)) {
                 table.remove(&job.id);
+                lock(&self.reaped).prune_id(&job.id);
                 true
             } else {
                 false

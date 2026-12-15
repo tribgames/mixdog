@@ -280,6 +280,7 @@ impl ShellControl {
             }
         }
         self.tasks().owner_closed(owner.as_str());
+        self.runtime.clear_reaped(owner);
     }
 
     /// The kill of one running job that does not wait for a confirmation.
@@ -313,6 +314,7 @@ impl ShellControl {
     /// The stopped jobs are remembered for [`Self::take_reaped`]. A second call (after the turn
     /// has unwound) sweeps what the turn registered while stopping.
     pub fn reap_since(&self, owner: &ThreadId, since_ms: u64) {
+        let reap = self.runtime.begin_reap(owner);
         let started: std::collections::HashSet<String> =
             self.owned_background(owner).into_iter().filter(|row| row.started_at_ms >= since_ms).map(|row| row.task_id).collect();
         let mut stopped = Vec::new();
@@ -322,12 +324,12 @@ impl ShellControl {
                 self.kill_without_waiting(job);
             }
         }
-        self.runtime.note_reaped(owner, stopped);
+        reap.finish(stopped);
     }
 
     /// `resetTurnShellReap`: a new turn owns the session; nothing earlier is reported for it.
     pub fn reset_reaped(&self, owner: &ThreadId) {
-        self.runtime.take_reaped(owner);
+        self.runtime.clear_reaped(owner);
     }
 
     /// `takeStoppedShellJobs`: the jobs the reap stopped, split by what is known now. `stopped`
