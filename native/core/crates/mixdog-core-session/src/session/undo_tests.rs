@@ -1508,6 +1508,8 @@ async fn undo_claim_rejects_turn_starting_since_preview_and_aborts_previewed_sta
             .is_some_and(|p| p.op_id.as_str() == "op-abort-starting" && p.phase == PendingUndoPhase::Stopping)
     })
     .await;
+    let blocked = handle.request(request("thread/rewind", json!({ "threadId": handle.id, "opId": "op-rew", "itemId": sub2 }), "op-rew")).await;
+    assert!(matches!(blocked, Err(CoreError::DomainError { ref code, .. }) if code.as_deref() == Some(UNDO_PENDING_CODE)), "got {blocked:?}");
     release.notify_one();
 
     let start_res = mixdog_rt::time::timeout(Duration::from_secs(5), start_task).await.expect("start finishes").unwrap();

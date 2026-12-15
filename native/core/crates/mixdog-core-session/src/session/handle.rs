@@ -1216,14 +1216,17 @@ impl SessionHandle {
             let source = self.fork_source(true).await?;
             let copy = self.keep_cleared_copy(&source).await?;
             let result = self.commit_history(req, source.revision).await;
-            if matches!(
-                result,
-                Err(CoreError::PreconditionFailed { .. }
-                    | CoreError::BarrierFailed { .. }
-                    | CoreError::WindowFull { .. }
-                    | CoreError::OpIdConflict { .. }
-                    | CoreError::OpFenced { .. })
-            ) && let (Some(copy), Some(directory)) = (copy, self.directory.upgrade())
+            let undo_blocked = matches!(&result, Err(CoreError::DomainError { code: Some(code), .. }) if code.as_ref() == mixdog_protocol::UndoErrorCode::UndoPending.as_str());
+            if (undo_blocked
+                || matches!(
+                    result,
+                    Err(CoreError::PreconditionFailed { .. }
+                        | CoreError::BarrierFailed { .. }
+                        | CoreError::WindowFull { .. }
+                        | CoreError::OpIdConflict { .. }
+                        | CoreError::OpFenced { .. })
+                ))
+                && let (Some(copy), Some(directory)) = (copy, self.directory.upgrade())
             {
                 super::SessionDirectory::over(directory).discard(&copy).await;
             }
