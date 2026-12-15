@@ -170,7 +170,7 @@ struct State {
     initialized: bool,
     /// True once the host was asked to close (session ended, open cancelled/failed, or account left).
     close_requested: bool,
-    /// True once graceful stop has been spawned and tracked in `Agents::stops`.
+    /// True once graceful stop has been spawned and tracked in `AgentsState::stops`.
     stopping: bool,
     /// Standby delivery payload while unclaimed or still initializing.
     standby: StandbyState,
@@ -230,7 +230,7 @@ impl OwnServer {
         self.closing.is_cancelled() || self.connection.exited().is_cancelled()
     }
 
-    /// Requests graceful EOF closure of this server process tree, tracked in [`Agents::stops`].
+    /// Requests graceful EOF closure of this server process tree, tracked in [`crate::agents::AgentsState::stops`].
     /// Idempotent: only the first caller spawns the stop task. If a [`HostHold`] is active (e.g., `sign_out` sending
     /// `logout`), closure is deferred until the last hold drops.
     pub(crate) fn close(self: &Arc<Self>) {
@@ -332,7 +332,7 @@ impl Drop for HostHold {
 
 /// RAII guard owning a freshly spawned [`OwnServer`] until transferred into an [`AgentSession`].
 /// Dropping an undisarmed guard (open cancelled, failed, or late answer after cancellation) closes the tree via EOF
-/// and tracks its exit + temp folder cleanup in [`Agents::stops`].
+/// and tracks its exit + temp folder cleanup in [`crate::agents::AgentsState::stops`].
 pub(crate) struct OpeningHost {
     server: Option<Arc<OwnServer>>,
     capabilities: Value,

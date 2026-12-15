@@ -1067,12 +1067,12 @@ impl Reply<'_> {
             }
             self.seen_context = Some((count, context));
             let effective = self.context.selected_window.effective(context.size);
-            let auto_config = (!self.replying)
-                .then(|| self.context.mid_turn_compaction.as_ref().and_then(|cfg| (cfg.trigger)(effective).map(|trigger| (trigger, cfg.after_rollover))))
-                .flatten();
-            if let Some((trigger, after_rollover)) = auto_config {
+            if !self.replying
+                && let Some(cfg) = &self.context.mid_turn_compaction
+                && let Some(trigger) = (cfg.trigger)(effective)
+            {
                 let projected = context.used.saturating_add(self.pending_appended()).saturating_add(self.withheld_tokens());
-                if first_live && after_rollover && context.used >= trigger {
+                if first_live && cfg.after_rollover && context.used >= trigger {
                     self.mid_turn_disabled = true;
                     if matches!(
                         self.mid_turn_compact,
@@ -1083,25 +1083,18 @@ impl Reply<'_> {
                         self.mid_turn_compact = None;
                     }
                 }
-                if is_live && !self.mid_turn_disabled && context.used >= trigger {
-                    let due = crate::runs::Due { used: context.used, trigger };
+                if is_live && !self.mid_turn_disabled && projected >= trigger {
+                    let projected_only = context.used < trigger;
+                    let due = crate::runs::Due { used: if projected_only { projected } else { context.used }, trigger };
                     self.mid_turn_compact = Some(match self.mid_turn_compact {
                         Some(MidTurnCompact::Withdrawn) => MidTurnCompact::Withdrawn,
                         Some(MidTurnCompact::Cancelling { .. }) => MidTurnCompact::Cancelling { due, effective_window: effective },
                         Some(MidTurnCompact::Trigger { .. }) => MidTurnCompact::Trigger { due, effective_window: effective },
-                        _ if self.has_agent_work_open() => MidTurnCompact::Trigger { due, effective_window: effective },
+                        _ if projected_only || !self.is_quiet() => MidTurnCompact::Trigger { due, effective_window: effective },
                         Some(MidTurnCompact::Observing { .. } | MidTurnCompact::Confirmed { .. }) => {
                             MidTurnCompact::Confirmed { due, effective_window: effective }
                         }
                         _ => MidTurnCompact::Armed { due, effective_window: effective },
-                    });
-                } else if is_live && !self.mid_turn_disabled && projected >= trigger {
-                    let due = crate::runs::Due { used: projected, trigger };
-                    self.mid_turn_compact = Some(match self.mid_turn_compact {
-                        Some(MidTurnCompact::Withdrawn) => MidTurnCompact::Withdrawn,
-                        Some(MidTurnCompact::Cancelling { .. }) => MidTurnCompact::Cancelling { due, effective_window: effective },
-                        Some(MidTurnCompact::Trigger { .. }) => MidTurnCompact::Trigger { due, effective_window: effective },
-                        _ => MidTurnCompact::Trigger { due, effective_window: effective },
                     });
                 } else if is_live && context.used > 0 && projected < trigger {
                     match self.mid_turn_compact {
@@ -1984,12 +1977,8 @@ impl Reply<'_> {
         self.session.tell("session/cancel", json!({ "sessionId": self.session.session_id }));
     }
 
-    fn has_agent_work_open(&self) -> bool {
-        self.calls_open() || self.session.has_open_background_calls()
-    }
-
     fn is_quiet(&self) -> bool {
-        !self.has_agent_work_open()
+        !self.calls_open() && !self.session.has_open_background_calls()
     }
 
     async fn join_launches(&mut self) {
@@ -2767,7 +2756,6 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
     let mut queued: VecDeque<Incoming> = waiting.into();
     let (launched, mut launched_rows) = tokio::sync::mpsc::unbounded_channel();
     let stop = CancellationToken::new();
-    let release = CancellationToken::new();
     let mut progress_rx = context.progress.as_ref().map(watch::Sender::subscribe);
     context.mark(|progress, now| progress.ask_start(now));
     let replying = matches!(ask, Ask::Reply);
@@ -2796,7 +2784,7 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
         launches: Vec::new(),
         launched,
         stop: stop.clone(),
-        release: release.clone(),
+        release: CancellationToken::new(),
         shown: HashSet::new(),
         reports: HashSet::new(),
         listed: None,
@@ -3322,10 +3310,12 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
     // The agent's time ends as its answer to the prompt arrives, or the turn stops: what the turn settles after it is not
     // the agent's.
     let answered_at = (context.now_ms)();
-    let refuse_reason = if matches!(ended, Ended::Compact(..) | Ended::CompactionWithdrawn(..)) { COMPACTED } else { "Cancelled" };
-    let left_behind = matches!(reply.mid_turn_compact, Some(MidTurnCompact::Cancelling { .. } | MidTurnCompact::Withdrawn))
-        && !matches!(ended, Ended::Compact(..) | Ended::CompactionWithdrawn(..));
-    if left_behind && let Some(compaction) = &context.mid_turn_compaction {
+    let rollover = matches!(ended, Ended::Compact(..) | Ended::CompactionWithdrawn(..));
+    let refuse_reason = if rollover { COMPACTED } else { "Cancelled" };
+    if !rollover
+        && matches!(reply.mid_turn_compact, Some(MidTurnCompact::Cancelling { .. } | MidTurnCompact::Withdrawn))
+        && let Some(compaction) = &context.mid_turn_compaction
+    {
         compaction.left_behind.store(true, std::sync::atomic::Ordering::SeqCst);
     }
     for leftover in queued.drain(..) {
@@ -3339,67 +3329,35 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
             _ => {}
         }
     }
-    let tool_calls = reply.order.len() as u64 + reply.late + reply.handed;
-    // Report only context updates actually observed and surfaced by this turn (including late updates from between turns).
-    let reported = reply.seen_context.map(|(_, context)| context);
     reply.acknowledge();
-    let end = Box::pin(finish_turn(
-        &mut reply,
-        session,
-        &surface,
-        &context,
-        ended,
-        prompt,
-        stream,
-        &stop,
-        &release,
-        &mut launched_rows,
-        started_at_ms,
-        answered_at,
-        reported,
-        tool_calls,
-    ))
-    .await;
+    let end = Box::pin(finish_turn(&mut reply, ended, prompt, stream, &mut launched_rows, started_at_ms, answered_at)).await;
     if !matches!(end, TurnEnd::CompactNeeded { .. } | TurnEnd::CompactionWithdrawn { .. } | TurnEnd::ContextOverflow { .. }) {
         context.settle_progress(&end);
     }
     end
 }
 
-/// Reports the turn's usage on `on`: what the agent's `answer` and the reading the turn told say, over the turn's timing
-/// from `started_at_ms`, the agent's time ending `answered_at`.
-async fn report_usage(
-    on: &dyn TurnSurface,
-    reply: &Reply<'_>,
-    context: &TurnContext,
-    answer: &Value,
-    reported: Option<ContextUse>,
-    (started_at_ms, answered_at): (i64, i64),
-    tool_calls: u64,
-) {
-    let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
-    if let Some(usage) = usage_of(answer, reported, reply.cost, context, timing, tool_calls) {
-        let _ = on.usage(usage).await;
-    }
-}
-
-#[allow(clippy::too_many_arguments, reason = "turn teardown extracted from run_inner to keep its poll frame small")]
 async fn finish_turn(
     reply: &mut Reply<'_>,
-    session: &Arc<AgentSession>,
-    surface: &Arc<dyn TurnSurface>,
-    context: &TurnContext,
     ended: Ended,
     prompt: Option<u64>,
     stream: tokio::sync::mpsc::UnboundedReceiver<Incoming>,
-    stop: &CancellationToken,
-    release: &CancellationToken,
     launched_rows: &mut tokio::sync::mpsc::UnboundedReceiver<LaunchedResult>,
     started_at_ms: i64,
     answered_at: i64,
-    reported: Option<ContextUse>,
-    tool_calls: u64,
 ) -> TurnEnd {
+    let session = reply.session;
+    let context = reply.context;
+    let surface = reply.surface.clone();
+    let stop = &reply.stop.clone();
+    let tool_calls = reply.order.len() as u64 + reply.late + reply.handed;
+    let reported = reply.seen_context.map(|(_, context)| context);
+    let report_usage = async |reply: &Reply<'_>, answer: &Value| {
+        let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
+        if let Some(usage) = usage_of(answer, reported, reply.cost, context, timing, tool_calls) {
+            let _ = reply.surface.usage(usage).await;
+        }
+    };
     let cancelled_by_agent = matches!(&ended, Ended::Agent(Some(Ok(answer))) if answer.get("stopReason").and_then(Value::as_str) == Some("cancelled"));
     match ended {
         Ended::Agent(Some(Err(error))) => {
@@ -3408,7 +3366,7 @@ async fn finish_turn(
             let _ = reply.show_held().await;
             let saved = reply.close(surface.as_ref(), (INTERRUPTED_CALL, true), TextClose::Plain).await.is_ok();
             session.detach(stream, Vec::new()).await;
-            report_usage(surface.as_ref(), reply, context, &Value::Null, reported, (started_at_ms, answered_at), tool_calls).await;
+            report_usage(reply, &Value::Null).await;
             let detail = error.data_text();
             // The handoff is written from the stored rows: one that could not be stored is not rolled over.
             if saved && !reply.replying && is_context_overflow_error(&error.message, Some(&error.data), detail.as_deref()) {
@@ -3463,7 +3421,7 @@ async fn finish_turn(
                 let close_err = reply.close(surface.as_ref(), (&text, true), mode).await.err();
                 (Vec::new(), close_err)
             } else {
-                reply.launches_ended(surface.as_ref(), release, launched_rows).await;
+                reply.launches_ended(surface.as_ref(), &reply.release.clone(), launched_rows).await;
                 let mode = if refused_by_text { TextClose::Refusal } else { TextClose::FinalOrDefer };
                 match reply.close(surface.as_ref(), ("Still running in the agent's background.", false), mode).await {
                     Ok(background) => (background, None),
@@ -3472,7 +3430,7 @@ async fn finish_turn(
             };
             session.detach(stream, background).await;
             let answer = answer.unwrap_or(Value::Null);
-            report_usage(surface.as_ref(), reply, context, &answer, reported, (started_at_ms, answered_at), tool_calls).await;
+            report_usage(reply, &answer).await;
             // A reply, or a notice, that is the agent's word that the account may not use it is no answer to the
             // prompt: the turn is refused, in the agent's own words. A notice of another failure fails the turn.
             match (notice, close_err) {
@@ -3508,7 +3466,7 @@ async fn finish_turn(
             let _ = reply.show_held().await;
             let close_err = reply.close(surface.as_ref(), ("Cancelled", true), TextClose::FinalOrDefer).await.err();
             session.detach(stream, Vec::new()).await;
-            report_usage(surface.as_ref(), reply, context, &answer, reported, (started_at_ms, answered_at), tool_calls).await;
+            report_usage(reply, &answer).await;
             match close_err {
                 Some(RunError::Cancelled) => TurnEnd::Interrupted,
                 Some(err) => crate::runs::save_failed_end("The turn's reply", &err),
@@ -3533,7 +3491,7 @@ async fn finish_turn(
             close_err = close_err.or(reply.show_held().await.err());
             close_err = close_err.or(reply.close(surface.as_ref(), ("Cancelled", true), TextClose::Plain).await.err());
             session.detach(stream, Vec::new()).await;
-            report_usage(surface.as_ref(), reply, context, answer, reported, (started_at_ms, answered_at), tool_calls).await;
+            report_usage(reply, answer).await;
             if context.cancel.is_cancelled() {
                 close_err.get_or_insert(RunError::Cancelled);
             }
@@ -3566,30 +3524,22 @@ async fn finish_turn(
                 notice: Some(mixdog_agent::env::NoticePayload::new("acp-session-closed").param("agent", session.preset.label.as_str()).detail(closed)),
             }
         }
-        // The agent cancelled the prompt itself: keep any usage it reported with the cancel answer.
-        Ended::Agent(answer) => {
-            let answer = answer.and_then(Result::ok).unwrap_or(Value::Null);
+        ended @ (Ended::Agent(_) | Ended::Stopped | Ended::Surface(_)) => {
+            // An agent-initiated cancellation may carry usage and needs no second cancel.
+            let answer = match &ended {
+                Ended::Agent(Some(Ok(answer))) => answer,
+                _ => {
+                    session.cancel(prompt);
+                    &Value::Null
+                }
+            };
             let closing = surface.closing();
             reply.launches_ended(closing.as_ref(), stop, launched_rows).await;
             reply.surface = closing.clone();
             let _ = reply.show_held().await;
             let _ = reply.close(closing.as_ref(), ("Cancelled", true), TextClose::Plain).await;
             session.detach(stream, Vec::new()).await;
-            report_usage(closing.as_ref(), reply, context, &answer, reported, (started_at_ms, answered_at), tool_calls).await;
-            TurnEnd::Interrupted
-        }
-        // The user stopped the turn, or the surface failed mid-stream: the agent is told to stop, and what the turn showed
-        // is closed on a surface whose waits outlive the turn's token. A stopped or cancelled turn stays Interrupted,
-        // while a storage or session failure surfaces `acp-save-failed` instead of ending silently as Interrupted.
-        ended @ (Ended::Stopped | Ended::Surface(_)) => {
-            session.cancel(prompt);
-            let closing = surface.closing();
-            reply.launches_ended(closing.as_ref(), stop, launched_rows).await;
-            reply.surface = closing.clone();
-            let _ = reply.show_held().await;
-            let _ = reply.close(closing.as_ref(), ("Cancelled", true), TextClose::Plain).await;
-            session.detach(stream, Vec::new()).await;
-            report_usage(closing.as_ref(), reply, context, &Value::Null, reported, (started_at_ms, answered_at), tool_calls).await;
+            report_usage(reply, answer).await;
             match ended {
                 Ended::Surface(err) if !matches!(err, RunError::Cancelled) => crate::runs::save_failed_end("The turn's reply", &err),
                 _ => TurnEnd::Interrupted,
@@ -8210,8 +8160,7 @@ mod tests {
                 Ended::Compact(crate::runs::Due { used: 260_687, trigger: 250_000 }, 1_048_576, Value::Null)
             };
             let (_, stream) = gated.session.attach(false);
-            let (stop, release) = (reply.stop.clone(), reply.release.clone());
-            let end = finish_turn(&mut reply, &gated.session, &surface, &ctx, ended, None, stream, &stop, &release, &mut rx, 0, 0, None, 0).await;
+            let end = finish_turn(&mut reply, ended, None, stream, &mut rx, 0, 0).await;
             if stopped {
                 assert!(matches!(end, TurnEnd::Interrupted), "{end:?}");
                 assert_eq!(probe.events(), ["closing_commit:saved"]);

@@ -515,7 +515,7 @@ impl Agents {
 
     /// Keeps `stop` as the last one `preset_id`'s agent reported for `model`, with the spent `limits` holding `model`
     /// (each with its own reset), numbered after every quota read begun so far, where the account it was met by, as it
-    /// stood at `taken` (from [`Self::next_check`], before the stop was read or told), is still the one signed in.
+    /// stood at `taken` (from [`AgentsState::next_check`], before the stop was read or told), is still the one signed in.
     /// Whether it was kept.
     pub(crate) fn record_quota_stop(
         &self,
@@ -551,7 +551,7 @@ impl Agents {
     }
 
     /// `report` is the quota of the account `source` runs under now, as the read numbered `taken` (from
-    /// [`Self::next_check`], before it asked) found it: a stop it shows room for was met by an account the agent was
+    /// [`AgentsState::next_check`], before it asked) found it: a stop it shows room for was met by an account the agent was
     /// signed out of since (a sign-in made outside Mixdog raises no account event) or one whose limit was lifted, and is
     /// over for each preset that reads this quota. A stop recorded after the read began may be newer than what it found,
     /// and stays. A stop of the agent's default model names no model the report could show room for. The report is kept
@@ -588,7 +588,7 @@ pub(crate) struct QuotaStops {
 }
 
 /// A stop an agent reported, with the spent limits holding its model (each with its own reset) and the
-/// [`Agents::next_check`] number it was recorded at, which orders it against the quota reads.
+/// [`AgentsState::next_check`] number it was recorded at, which orders it against the quota reads.
 struct KeptStop {
     stop: mixdog_core_ports::ports::route_facts::AgentQuotaStop,
     limits: Vec<SpentLimit>,
@@ -655,7 +655,19 @@ type Wake = dyn Fn(&ThreadId) + Send + Sync;
 /// Reads a provider's configured default reasoning effort (`providers.<id>.reasoningEffort`).
 pub type ProviderEffort = dyn Fn(&str) -> Option<String> + Send + Sync;
 
-pub struct Agents {
+// Prove Send + Sync at construction instead of walking the shared server → agents cycle in every caller.
+pub struct Agents(Box<dyn std::borrow::Borrow<AgentsState> + Send + Sync>);
+
+impl std::ops::Deref for Agents {
+    type Target = AgentsState;
+
+    fn deref(&self) -> &AgentsState {
+        std::borrow::Borrow::borrow(&*self.0)
+    }
+}
+
+#[doc(hidden)]
+pub struct AgentsState {
     /// Itself, for what runs once a session let go of while busy is idle.
     me: std::sync::Weak<Agents>,
     pub(crate) parts: AgentsParts,
@@ -764,7 +776,7 @@ pub(crate) enum ExistingSession {
     Open { stored: Option<crate::runs::Stored>, abandoned: bool },
 }
 
-/// A thread's start of its agent as [`Agents::opening`] holds it: its number, and what fires once it leaves the map (the
+/// A thread's start of its agent as [`AgentsState::opening`] holds it: its number, and what fires once it leaves the map (the
 /// thread's close, a newer start, the end of a reopen), which ends the start where it stands.
 pub(crate) struct Start {
     id: u64,
@@ -820,8 +832,14 @@ pub(crate) struct Resuming {
 
 impl Agents {
     pub fn new(parts: AgentsParts) -> Arc<Self> {
-        Arc::new_cyclic(|me| Self {
-            me: me.clone(),
+        Arc::new_cyclic(|me| Self(Box::new(AgentsState::new(me.clone(), parts))))
+    }
+}
+
+impl AgentsState {
+    fn new(me: std::sync::Weak<Agents>, parts: AgentsParts) -> Self {
+        Self {
+            me,
             parts,
             slots: Mutex::default(),
             next_check: AtomicU64::new(0),
@@ -866,9 +884,11 @@ impl Agents {
             exiting_own: Mutex::default(),
             #[cfg(any(test, feature = "test-support"))]
             exiting_own_awaited: Mutex::default(),
-        })
+        }
     }
+}
 
+impl Agents {
     pub(crate) fn note_session_open_start(&self) {
         self.session_open_seq.fetch_add(1, Ordering::SeqCst);
     }
@@ -1534,7 +1554,7 @@ pub(crate) async fn goes_on_in(running: &AgentSession, preset: &AgentPreset, cwd
 }
 
 impl Agents {
-    /// Tracks `thread` in `Agents::opening` for the duration of a session spawn until registration or drop.
+    /// Tracks `thread` in `AgentsState::opening` for the duration of a session spawn until registration or drop.
     /// Replacing a prior opening synchronously closes any dedicated server that superseded opening already started
     /// so the new opening's `await_thread_stops` waits for the old tree to exit before spawning another.
     pub(crate) fn begin_opening(&self, thread: ThreadId) -> Opening<'_> {
