@@ -73,8 +73,8 @@ env:
 #   changes (includes rustfmt) ---> core-build-linux ---> core-tests-linux (N legs), core-list-linux, core-pg (a leg per profile), core-entry
 #      +--------------------------> core-tests-macos (one job: build, listing, tests, pg, hand-off)
 #      +--------------------------> core-tests-windows (one job: build, listing, tests, hand-off)
-#      +--------------------------> mixdogd-linux ---> core-entry, runtime-slow;  mixdogd-windows ---> desktop-computer
-#      +--> core-lint (clippy + plain stable compile in one pass)   core-doctests   core-real ---> (with mixdogd-linux) core-real-dev
+#      +--------------------------> mixdogd-linux ---> core-entry, runtime-slow, core-real-dev;  mixdogd-windows ---> desktop-computer
+#      +--> core-lint (clippy + plain stable compile in one pass)   core-doctests   core-real
 #      +--> runtime, runtime-macos, desktop*, relay*, spawn, packages, patch, graph, ... (independent)
 #
 # A pull request builds and tests on Linux only the crates the change can affect and the
@@ -4127,11 +4127,13 @@ jobs:
       - uses: ./.github/actions/setup-node-ci
         with:
           cache-dependency-path: package-lock.json
-      - name: Read the repository Rust toolchain
+      - &smoke-rust-pin
+        name: Read the repository Rust toolchain
         id: rust-pin
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - &smoke-rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       # Keep the release target folder outside the checkout on the project's own machine: other jobs on mixdog-m4-gate
@@ -4158,9 +4160,9 @@ jobs:
       - name: Cap parallel compile jobs on self-hosted runners
         if: runner.environment == 'self-hosted'
         run: |
-          if [[ "${{ matrix.os }}" == macos ]]; then
+          if [[ "${{ matrix.os }}" == macos && "${{ env.SHIPPING }}" != true ]]; then
             echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
-            if [[ "${{ env.SHIPPING }}" != true ]]; then echo "MIXDOG_RUSTC_THREADS=2" >> "$GITHUB_ENV"; fi
+            echo "MIXDOG_RUSTC_THREADS=2" >> "$GITHUB_ENV"
           else
             echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
             if [[ "${{ env.SHIPPING }}" != true ]]; then echo "MIXDOG_RUSTC_THREADS=3" >> "$GITHUB_ENV"; fi
@@ -4323,7 +4325,8 @@ jobs:
             echo "$dir" >> "$GITHUB_PATH"
           fi
       - *own-home
-      - name: Build the process-tree helper
+      - &smoke-tree-helper
+        name: Build the process-tree helper
         run: |
           cargo build --release --locked --manifest-path scripts/rust-core/tree-helper/Cargo.toml
           if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
@@ -4338,16 +4341,6 @@ jobs:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/tree-helper-unit.json
           MIXDOG_SLOT: tree-helper-unit
         run: node scripts/ci/run-nextest.mjs --junit scripts/rust-core/tree-helper/target/nextest/ci/junit.xml --list -- --manifest-path scripts/rust-core/tree-helper/Cargo.toml --locked --config-file native/.config/nextest-standalone.toml --profile ci --cargo-profile release -- --no-tests=fail
-      # Shared with core-real-dev (passed via MIXDOG_TREE_HELPER) so the dev-daemon smoke needs no second Rust install or build.
-      - name: Upload the process-tree helper (Linux)
-        if: matrix.os == 'linux' && github.event_name != 'pull_request'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: tree-helper-${{ env.GATE_KEY }}
-          overwrite: true
-          path: scripts/rust-core/tree-helper/target/release/treerun
-          retention-days: 1
-          if-no-files-found: error
       - name: Process-tree helper (the POSIX process-group and mark sweep, or the Windows job object)
         env:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/process-tree.json
@@ -4412,21 +4405,16 @@ jobs:
         with:
           name: ${{ matrix.os }}-core-real-1of1
 
-  # Smokes the development mixdogd built by `mixdogd-linux` using the Linux process-tree helper built by `core-real`
-  # (boot + first call + deadline stop + smoke verdicts). Split out of `core-real` so only this dev-daemon boot waits on
-  # `mixdogd-linux` via `needs:` (no runner sits idle polling), while `core-real` starts immediately on every run
-  # (overlapping its setup and suites with `mixdogd-linux` on pushes, and never waiting on `mixdogd-linux` on full gates,
-  # release calls, or pull requests).
+  # Building the small helper here lets the dev smoke overlap the shipping builds instead of waiting for all three systems.
   core-real-dev:
     name: core-real-dev (linux)
-    needs: [changes, mixdogd-linux, core-real]
+    needs: [changes, mixdogd-linux]
     if: github.event_name != 'pull_request' && needs.changes.outputs.mixdogd_linux == 'true' && (needs.changes.outputs.core == 'true' || needs.changes.outputs.core_scripts == 'true')
     timeout-minutes: 30
     runs-on: ubuntu-22.04
     defaults:
       run:
         shell: bash
-    # The receipt is the `core-session` slot of core-real's Linux leg, which this job runs in its place.
     env:
       MIXDOG_LEG: linux/core-real/1of1
       MIXDOG_LEG_OS: linux
@@ -4434,6 +4422,14 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.ref || github.sha }}
+          sparse-checkout: |
+            .github/actions/setup-node-ci
+            packages
+            scripts
+            src
+      - *smoke-rust-pin
+      - *smoke-rust
+      - *smoke-tree-helper
       - uses: ./.github/actions/setup-node-ci
         with:
           cache-dependency-path: package-lock.json
@@ -4455,15 +4451,10 @@ jobs:
         with:
           name: mixdogd-dev-${{ env.GATE_KEY }}
           path: native/core/target/release
-      - name: Take the process-tree helper of this run
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: tree-helper-${{ env.GATE_KEY }}
-          path: treerun-in
       - name: Name the development mixdogd and process-tree helper executables
         run: |
-          chmod +x native/core/target/release/mixdogd treerun-in/treerun
-          helper="$PWD/treerun-in/treerun"
+          chmod +x native/core/target/release/mixdogd
+          helper="$PWD/scripts/rust-core/tree-helper/target/release/treerun"
           if command -v cygpath > /dev/null; then helper=$(cygpath -m "$helper"); fi
           echo "MIXDOG_TREE_HELPER=$helper" >> "$GITHUB_ENV"
       - name: Boot mixdogd and answer a first call

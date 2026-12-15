@@ -130,10 +130,9 @@ for (const label of ['release-gate.yml', 'rust-core-unix.yml']) {
           );
           continue;
         }
-        // the development mixdogd smoke runs in `core-real-dev`, which waits for `mixdogd-linux` and `core-real` via `needs:`
-        // (no idle polling), while `core-real` itself never waits on `mixdogd-linux` or polls for `mixdogd-dev-`
+        // Neither smoke waits for the other profile or the other systems.
         if (name === 'core-real-dev' && stem(step.with.name) === 'mixdogd-dev-') {
-          assert.deepEqual(needsOf(job), ['changes', 'mixdogd-linux', 'core-real']);
+          assert.deepEqual(needsOf(job), ['changes', 'mixdogd-linux']);
           assert.ok(
             !stepsOf(job).some((other) => /wait-for-artifact\.sh mixdogd-dev-/.test(other.run ?? '')),
             'core-real-dev must not poll for mixdogd-dev on a runner'
@@ -2401,6 +2400,11 @@ test('release-gate.yml: core-real-dev steps provide every program its smoke reso
   const bootIndex = steps.findIndex((step) => /smoke-mixdogd\.mjs/.test(step.run ?? ''));
   const sessionStep = steps.find((step) => /core-session\.test\.mjs/.test(step.run ?? ''));
   assert.ok(bootIndex > 0 && sessionStep, 'core-real-dev runs smoke-mixdogd.mjs and core-session.test.mjs');
+  const helper = stepsOf(gate.jobs['core-real']).find((step) => step.name === 'Build the process-tree helper');
+  assert.ok(
+    steps.slice(0, bootIndex).some((step) => step.run === helper.run),
+    'build the same helper before the dev smoke'
+  );
 
   // Index artifacts uploaded by ancestor jobs so download steps materialize the exact file basenames the workflow uploads.
   const ancestorsOf = ancestors(gate.jobs, 'core-real-dev');
@@ -2422,6 +2426,16 @@ test('release-gate.yml: core-real-dev steps provide every program its smoke reso
   writeFileSync(envFile, '');
   const slash = (p) => p.replaceAll('\\', '/');
   try {
+    writeFileSync(join(dir, 'rust-toolchain.toml'), read('rust-toolchain.toml'));
+    writeFileSync(
+      join(dir, 'cargo'),
+      `#!/bin/sh
+test "$*" = "build --release --locked --manifest-path scripts/rust-core/tree-helper/Cargo.toml" || exit 1
+mkdir -p scripts/rust-core/tree-helper/target/release
+touch scripts/rust-core/tree-helper/target/release/treerun
+`,
+      { mode: 0o755 }
+    );
     // Replay every download and binary-prep step before the smoke in a clean directory with no prebuilt binaries.
     for (const step of steps.slice(0, bootIndex)) {
       if (step.uses?.startsWith('actions/download-artifact@')) {
@@ -2437,7 +2451,13 @@ test('release-gate.yml: core-real-dev steps provide every program its smoke reso
           cwd: dir,
           encoding: 'utf8',
           stdio: 'pipe',
-          env: { ...process.env, GITHUB_ENV: slash(envFile) },
+          env: {
+            ...process.env,
+            PATH: `${dir}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`,
+            CARGO_TARGET_DIR: '',
+            GITHUB_ENV: slash(envFile),
+            GITHUB_OUTPUT: slash(join(dir, 'github-output')),
+          },
         });
       }
     }
