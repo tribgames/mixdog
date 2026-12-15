@@ -565,9 +565,9 @@ pub struct GraphCache {
     ledger: Arc<Ledger>,
     /// Numbers the generations published, so a call's row and the background write of its generation name the same one.
     generations: AtomicU64,
-    /// Every graph admitted to `graphs`, with its heap bytes: one the cache evicted while a call still uses it stays
-    /// alive and counts against the heap budget until that call is done.
-    tracked: Mutex<Vec<(Weak<Graph>, u64)>>,
+    /// Every graph admitted to `graphs`: one the cache evicted while a call still uses it stays
+    /// alive and counts against the heap budget at its live size until that call is done.
+    tracked: Mutex<Vec<Weak<Graph>>>,
     /// Per key, the last generation the budget declined, while a call still uses it: the next caller of that key takes it
     /// as its base (as it is when still valid) instead of parsing the tree again beside it.
     declined: Mutex<HashMap<String, Weak<Graph>>>,
@@ -1092,24 +1092,67 @@ impl GraphCache {
         self.prune_graphs(&mut self.graphs.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
     }
 
-    /// Drops the oldest while the heap budget or the entry count is exceeded. A dropped graph a
-    /// call still uses keeps counting (`retired_bytes`), so the budget holds for what is alive, not for what is listed.
+    /// Refreshes live heap estimates, trims rebuildable auxiliary caches (`file_set`, `graph_index`,
+    /// `exposing`) before evicting graphs when trimming alone satisfies the budget, and drops the
+    /// oldest while the heap budget or entry count is exceeded. A dropped graph a call still uses
+    /// keeps counting (`retired_bytes`) at its live size, so the budget holds for what is alive,
+    /// not for what is listed.
     fn prune_graphs(&self, all: &mut Vec<Held>) {
+        while all.len() > self.resident_max_entries {
+            let evicted = all.remove(0);
+            if Arc::strong_count(&evicted.graph) > 1 {
+                evicted.graph.clear_aux_caches();
+            }
+            self.verified_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&evicted.key);
+        }
+        let mut trimmed_aux = false;
         while !all.is_empty() {
-            let total = all.iter().map(|h| h.bytes).sum::<u64>() + self.retired_bytes(all);
-            if total <= self.graph_heap_max_bytes && all.len() <= self.resident_max_entries {
+            let mut total = self.retired_bytes(all);
+            let mut reclaimable = 0u64;
+            for held in all.iter_mut() {
+                let core = held.graph.core_heap_bytes();
+                let aux = held.graph.aux_heap_bytes();
+                held.bytes = core + aux;
+                total += held.bytes;
+                reclaimable += aux;
+            }
+            if total <= self.graph_heap_max_bytes {
                 break;
             }
+            if !trimmed_aux && reclaimable > 0 && total.saturating_sub(reclaimable) <= self.graph_heap_max_bytes {
+                let mut remaining = total;
+                for held in all.iter_mut() {
+                    if remaining <= self.graph_heap_max_bytes {
+                        break;
+                    }
+                    if held.graph.aux_heap_bytes() > 0 {
+                        let before = held.bytes;
+                        held.graph.clear_aux_caches();
+                        let after = held.graph.base_heap_bytes();
+                        held.bytes = after;
+                        remaining = remaining.saturating_sub(before.saturating_sub(after));
+                    }
+                }
+                trimmed_aux = true;
+                continue;
+            }
             let evicted = all.remove(0);
+            if Arc::strong_count(&evicted.graph) > 1 {
+                evicted.graph.clear_aux_caches();
+            }
             self.verified_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&evicted.key);
+            trimmed_aux = false;
         }
     }
 
-    /// Heap bytes of the admitted graphs that are no longer in `all` but are alive: a call is still using them.
+    /// Live heap bytes of admitted graphs no longer in `all` that are still alive in an active call.
     fn retired_bytes(&self, all: &[Held]) -> u64 {
-        let mut tracked = self.tracked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        tracked.retain(|(graph, _)| graph.strong_count() > 0);
-        tracked.iter().filter(|(graph, _)| !all.iter().any(|h| std::ptr::eq(Arc::as_ptr(&h.graph), graph.as_ptr()))).map(|(_, bytes)| bytes).sum()
+        let retired: Vec<Arc<Graph>> = {
+            let mut tracked = self.tracked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            tracked.retain(|graph| graph.strong_count() > 0);
+            tracked.iter().filter(|graph| !all.iter().any(|h| std::ptr::eq(Arc::as_ptr(&h.graph), graph.as_ptr()))).filter_map(Weak::upgrade).collect()
+        };
+        retired.iter().map(|g| g.base_heap_bytes()).sum()
     }
 
     /// The one admission rule: a graph of `bytes` is kept when it fits the heap budget beside every graph still
@@ -1768,13 +1811,18 @@ impl GraphCache {
 
     /// [`hold`](Self::hold); `noted`: its weight is noted for the warm (a whole root's, which a warm loads; not a scope's).
     fn hold_with(&self, key: String, graph: Arc<Graph>, noted: bool) -> bool {
-        let bytes = graph.base_heap_bytes();
+        let core_bytes = graph.core_heap_bytes();
         if noted {
-            self.record_heap(&key, graph.signature, bytes);
+            self.record_heap(&key, graph.signature, core_bytes);
         }
+        let mut bytes = core_bytes + graph.aux_heap_bytes();
         let weak = Arc::downgrade(&graph);
         let mut all = self.graphs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         all.retain(|h| h.key != key);
+        if !self.admits(bytes, &all) && graph.aux_heap_bytes() > 0 {
+            graph.clear_aux_caches();
+            bytes = graph.base_heap_bytes();
+        }
         let kept = self.admits(bytes, &all) && {
             all.push(Held { key: key.clone(), bytes, graph });
             self.prune_graphs(&mut all);
@@ -1784,7 +1832,7 @@ impl GraphCache {
         let mut declined = self.declined.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if kept {
             declined.remove(&key);
-            self.tracked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((weak, bytes));
+            self.tracked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(weak);
         } else {
             declined.insert(key, weak);
         }
@@ -1920,14 +1968,14 @@ impl GraphCache {
         let mut files = HashMap::with_capacity(streamed.records.len());
         for (rel, rec) in streamed.records {
             let tokens = match rec.tokens {
-                store::DecodedTokens::Base(ids) => ids.iter().map(|&id| streamed.base_words[id as usize].clone()).collect(),
+                store::DecodedTokens::Base(ids) => ids.iter().map(|&id| streamed.base_words.get(id as usize).to_owned()).collect(),
                 store::DecodedTokens::Delta(toks) => toks,
             };
             let digest = if rec.has_digest { super::graph::digest_hex(&rec.digest) } else { String::new() };
             files.insert(
-                rel,
+                rel.clone(),
                 CachedFile {
-                    rel: rec.rel,
+                    rel,
                     size: rec.size,
                     mtime_ns: rec.mtime_ns,
                     parse_error: rec.parse_error,

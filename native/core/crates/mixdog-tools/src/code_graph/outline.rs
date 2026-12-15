@@ -141,7 +141,12 @@ pub(super) fn owner_type<'g>(graph: &'g Graph, node: &'g Node, parents: &[Option
     let names: Vec<&str> = segments.iter().copied().filter(|s| !matches!(*s, "" | "crate" | "self" | "super")).collect();
     let name = *names.last()?;
     if segments.len() == 1 {
-        let mut declaring = node.resolved_imports.iter().filter_map(|rel| graph.node(rel)).filter_map(|file| type_in(file, None, name, |path| path == name));
+        let mut declaring = graph
+            .node_index(&node.rel)
+            .into_iter()
+            .flat_map(|at| graph.import_indices_of(at).iter().copied())
+            .map(|imp_idx| &graph.nodes[imp_idx as usize])
+            .filter_map(|file| type_in(file, None, name, |path| path == name));
         let found = declaring.next()?;
         return declaring.next().is_none().then_some(found);
     }

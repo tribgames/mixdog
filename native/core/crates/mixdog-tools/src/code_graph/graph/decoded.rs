@@ -6,9 +6,10 @@ use super::source::read_observed;
 use super::*;
 
 /// A record rebuilt from a streamed disk record, keeping packed symbols, token counts, compact
-/// calls, and remapped word IDs directly without re-packing or per-token mutex locking.
+/// calls, and remapped word IDs directly without re-packing or per-token lock acquisitions.
 #[allow(clippy::too_many_arguments, reason = "rebuilds one decoded record with pre-interned words")]
 fn record_from_decoded(
+    rel: String,
     rec: DecodedRecord,
     tokens: Box<[u32]>,
     token_counts: TokenCounts,
@@ -17,10 +18,10 @@ fn record_from_decoded(
     path: &Path,
     lang: &'static str,
     origin: &Origin,
-) -> (Record, Vec<String>) {
+) -> (Record, DecodedEdges) {
     let resolved_imports = rec.resolved_imports;
     let record = Record {
-        rel: rec.rel,
+        rel,
         lang,
         scan_lang: scan_lang_for_path(path),
         parse_error: rec.parse_error,
@@ -46,9 +47,9 @@ fn record_from_decoded(
 }
 
 /// How many of the vouched snapshot records hold each of the snapshot's base words, as tokens or as callees.
-pub(super) fn base_word_refs(records: &[(usize, DecodedRecord)], word_count: usize) -> Vec<u32> {
+pub(super) fn base_word_refs(records: &[(usize, String, DecodedRecord)], word_count: usize) -> Vec<u32> {
     let mut ref_counts = vec![0u32; word_count];
-    for (_, rec) in records {
+    for (_, _, rec) in records {
         let tokens: &[u32] = match &rec.tokens {
             DecodedTokens::Base(ids) => ids,
             DecodedTokens::Delta(_) => &[],
@@ -67,7 +68,14 @@ pub(super) fn base_word_refs(records: &[(usize, DecodedRecord)], word_count: usi
 }
 
 /// A vouched snapshot record as a node of this generation, its base word ids moved onto the word table by `remap`.
-pub(super) fn node_from_snapshot(mut rec: DecodedRecord, entry: &Entry, remap: &[u32], is_identity: bool, origin: &Arc<Origin>) -> Node {
+pub(super) fn node_from_snapshot(
+    rel: String,
+    mut rec: DecodedRecord,
+    entry: &Entry,
+    remap: &[u32],
+    is_identity: bool,
+    origin: &Arc<Origin>,
+) -> (Node, DecodedEdges) {
     let old_counts = std::mem::take(&mut rec.token_counts);
     let (tokens, token_counts) = match std::mem::replace(&mut rec.tokens, DecodedTokens::Base(Box::new([]))) {
         DecodedTokens::Base(ids) => {
@@ -82,8 +90,8 @@ pub(super) fn node_from_snapshot(mut rec: DecodedRecord, entry: &Entry, remap: &
             }
         }
         DecodedTokens::Delta(toks) => {
-            let mut words = origin.words();
-            Origin::intern_tokens_with_counts_locked(&mut words, toks.iter().map(String::as_str), &old_counts)
+            let mut words = origin.words_write();
+            Origin::intern_tokens_with_counts_locked(&mut words, toks.iter().map(String::as_str), |i| old_counts.get(i))
         }
     };
     let calls = match std::mem::replace(&mut rec.calls, DecodedCalls::None) {
@@ -95,15 +103,13 @@ pub(super) fn node_from_snapshot(mut rec: DecodedRecord, entry: &Entry, remap: &
             Some(compact)
         }
         DecodedCalls::Delta(groups) => {
-            let mut words = origin.words();
+            let mut words = origin.words_write();
             Some(Origin::intern_delta_calls_locked(&mut words, groups))
         }
     };
     let read_at_ms = rec.read_at_ms;
-    let (record, resolved_imports) = record_from_decoded(rec, tokens, token_counts, calls, read_at_ms, &entry.path, entry.lang, origin);
-    let mut node = Node::of(Arc::new(record), origin);
-    node.resolved_imports = resolved_imports;
-    node
+    let (record, resolved_imports) = record_from_decoded(rel, rec, tokens, token_counts, calls, read_at_ms, &entry.path, entry.lang, origin);
+    (Node::of(Arc::new(record), origin), resolved_imports)
 }
 
 /// The coarsest step a file system's modification time takes (FAT's two seconds).
@@ -123,10 +129,11 @@ pub(super) fn settled_stamp(read_at_ms: u64, mtime_ns: u64) -> bool {
 pub(super) fn verified_from_decoded(
     root: &Path,
     entry: &Entry,
+    rel: String,
     mut rec: DecodedRecord,
-    base_words: &[String],
+    base_words: &PackedWords,
     origin: &Origin,
-) -> Result<Option<(Record, Vec<String>, bool)>, String> {
+) -> Result<Option<(Record, Option<DecodedEdges>, bool)>, String> {
     #[cfg(test)]
     VERIFIED_READS.with(|n| n.set(n.get() + 1));
     let relative = relative_to(root, &entry.path)?;
@@ -136,12 +143,12 @@ pub(super) fn verified_from_decoded(
     if read == rec.digest && Some(fingerprint) == entry.stamp {
         let old_counts = std::mem::take(&mut rec.token_counts);
         let (tokens, token_counts, calls) = {
-            let mut words = origin.words();
+            let mut words = origin.words_write();
             let (tokens, token_counts) = match std::mem::replace(&mut rec.tokens, DecodedTokens::Base(Box::new([]))) {
                 DecodedTokens::Base(ids) => {
-                    Origin::intern_tokens_with_counts_locked(&mut words, ids.iter().map(|&id| base_words[id as usize].as_str()), &old_counts)
+                    Origin::intern_tokens_with_counts_locked(&mut words, ids.iter().map(|&id| base_words.get(id as usize)), |i| old_counts.get(i))
                 }
-                DecodedTokens::Delta(toks) => Origin::intern_tokens_with_counts_locked(&mut words, toks.iter().map(String::as_str), &old_counts),
+                DecodedTokens::Delta(toks) => Origin::intern_tokens_with_counts_locked(&mut words, toks.iter().map(String::as_str), |i| old_counts.get(i)),
             };
             let calls = match std::mem::replace(&mut rec.calls, DecodedCalls::None) {
                 DecodedCalls::None => None,
@@ -149,7 +156,7 @@ pub(super) fn verified_from_decoded(
                     let entries: Vec<CompactCall> = compact
                         .iter()
                         .map(|mut c| {
-                            c.callee = words.acquire(&base_words[c.callee as usize]);
+                            c.callee = words.acquire(base_words.get(c.callee as usize));
                             c
                         })
                         .collect();
@@ -159,12 +166,12 @@ pub(super) fn verified_from_decoded(
             };
             (tokens, token_counts, calls)
         };
-        let (record, resolved_imports) = record_from_decoded(rec, tokens, token_counts, calls, read_at_ms, &entry.path, entry.lang, origin);
-        return Ok(Some((record, resolved_imports, true)));
+        let (record, resolved_imports) = record_from_decoded(rel, rec, tokens, token_counts, calls, read_at_ms, &entry.path, entry.lang, origin);
+        return Ok(Some((record, Some(resolved_imports), true)));
     }
     #[cfg(test)]
     PARSED.with(|n| n.set(n.get() + 1));
     let pf = parsed_file_of(relative, &entry.path, bytes, read, fingerprint, read_at_ms, entry.lang);
-    let mut words = origin.words();
-    Ok(Some((finish_parsed_file(pf, &mut words, &origin.words), Vec::new(), false)))
+    let mut words = origin.words_write();
+    Ok(Some((finish_parsed_file(pf, &mut words, &origin.words), None, false)))
 }

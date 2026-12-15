@@ -57,6 +57,24 @@ fn run_with(input: Value, cwd: &Path) -> super::dispatch::Answer {
 }
 
 #[test]
+fn a_retry_preserves_the_resolution_of_imports_into_an_omitted_file() {
+    let (_tmp, root) = project_with_sentinel();
+    fs::write(root.join("src/a.mjs"), "export const alpha = 1;\n").unwrap();
+    fs::write(root.join("src/b.mjs"), "import { alpha } from './a.mjs';\nexport const b = alpha;\n").unwrap();
+    fs::write(root.join("src/c.mjs"), "export const c = 1;\n").unwrap();
+    let (_dir, cache) = no_cache();
+    let graph = super::graph::Graph::build(&root, &[], &cache).unwrap();
+    let partial = graph.without_unverified(&["src/a.mjs".to_owned()].into_iter().collect());
+    let importer = partial.node_index("src/b.mjs").unwrap();
+    assert!(partial.has_resolved_imports(importer));
+    let (retry, _) = partial.reparse_subset("", &["src/c.mjs".to_owned()], &Default::default(), false, None, None).unwrap();
+    assert!(retry.has_resolved_imports(importer));
+    fs::write(root.join("src/b.mjs"), "export const b = 2;\n").unwrap();
+    let (changed, _) = retry.reparse_subset("", &["src/b.mjs".to_owned()], &Default::default(), false, None, None).unwrap();
+    assert!(!changed.has_resolved_imports(importer));
+}
+
+#[test]
 fn a_build_reuses_cached_files_only_while_their_signature_matches() {
     let (_tmp, root) = project_with_sentinel();
     fs::write(root.join("src/a.mjs"), "export const alpha_sym = 1;\n").unwrap();
@@ -79,7 +97,7 @@ fn a_build_reuses_cached_files_only_while_their_signature_matches() {
     let reparsed = super::graph::Graph::build(&root, &[], &cache).unwrap();
     assert_eq!(symbol_of(&reparsed), "alpha_sym");
     assert_eq!(reparsed.node("src/a.mjs").unwrap().read().text(), "export const alpha_sym = 123;\n");
-    assert_eq!(reparsed.node("src/b.mjs").unwrap().resolved_imports, vec!["src/a.mjs".to_owned()]);
+    assert_eq!(reparsed.imports("src/b.mjs"), vec!["src/a.mjs".to_owned()]);
 }
 
 #[test]
@@ -97,7 +115,7 @@ fn answers(graph: &super::graph::Graph) -> Vec<(String, Vec<String>, Vec<String>
     let mut rows: Vec<_> = graph
         .nodes
         .iter()
-        .map(|node| (node.rel.clone(), node.symbols.iter().map(|s| s.name.to_owned()).collect(), node.resolved_imports.clone(), graph.dependents(&node.rel)))
+        .map(|node| (node.rel.clone(), node.symbols.iter().map(|s| s.name.to_owned()).collect(), graph.imports(&node.rel), graph.dependents(&node.rel)))
         .collect();
     rows.sort();
     rows
@@ -183,22 +201,22 @@ fn additions_deletions_renames_and_eligibility_changes_are_reconciled() {
     fs::remove_file(root.join("src/a.mjs")).unwrap();
     let deleted = cache.graph(&root, &[]).unwrap();
     assert!(deleted.node("src/a.mjs").is_none());
-    assert!(deleted.node("src/b.mjs").unwrap().resolved_imports.is_empty());
+    assert!(deleted.imports("src/b.mjs").is_empty());
     assert!(deleted.dependents("src/a.mjs").is_empty());
     fs::write(root.join("src/a.mjs"), "export const a = 1;\n").unwrap();
     let added = cache.graph(&root, &[]).unwrap();
-    assert_eq!(added.node("src/b.mjs").unwrap().resolved_imports, ["src/a.mjs"], "a previously unresolved import resolves");
+    assert_eq!(added.imports("src/b.mjs"), ["src/a.mjs"], "a previously unresolved import resolves");
     assert_eq!(added.dependents("src/a.mjs"), ["src/b.mjs"]);
     fs::rename(root.join("src/a.mjs"), root.join("src/c.mjs")).unwrap();
     let renamed = cache.graph(&root, &[]).unwrap();
     assert!(renamed.node("src/a.mjs").is_none() && renamed.node("src/c.mjs").is_some());
-    assert!(renamed.node("src/b.mjs").unwrap().resolved_imports.is_empty());
+    assert!(renamed.imports("src/b.mjs").is_empty());
     // No longer eligible (a type the graph does not index), then eligible again.
     fs::rename(root.join("src/c.mjs"), root.join("src/c.txt")).unwrap();
     assert!(cache.graph(&root, &[]).unwrap().node("src/c.mjs").is_none());
     fs::rename(root.join("src/c.txt"), root.join("src/a.mjs")).unwrap();
     let back = cache.graph(&root, &[]).unwrap();
-    assert_eq!(back.node("src/b.mjs").unwrap().resolved_imports, ["src/a.mjs"]);
+    assert_eq!(back.imports("src/b.mjs"), ["src/a.mjs"]);
 }
 
 /// A symbol added to a file that was not a candidate for it before: the empty answer of a moment ago is populated.
@@ -354,7 +372,7 @@ fn a_config_edited_while_imports_are_linked_does_not_leave_the_old_edges() {
     let (_dir, cache) = no_cache();
     let graph = cache.graph(&root, &[]).unwrap();
     super::graph::AFTER_LINK.with(|hook| *hook.borrow_mut() = None);
-    assert_eq!(graph.node("web/alias.ts").unwrap().resolved_imports, vec!["web/other/math.ts".to_owned()]);
+    assert_eq!(graph.imports("web/alias.ts"), vec!["web/other/math.ts".to_owned()]);
 }
 
 /// Files coming and going beside the manifests while the imports are linked (an editor's captures, a build's temp
@@ -376,7 +394,7 @@ fn files_created_beside_the_manifests_while_imports_are_linked_do_not_refuse_the
     let graph = cache.graph(&root, &[]);
     super::graph::AFTER_LINK.with(|hook| *hook.borrow_mut() = None);
     let graph = graph.unwrap();
-    assert_eq!(graph.node("src/b.mjs").unwrap().resolved_imports, vec!["src/a.mjs".to_owned()]);
+    assert_eq!(graph.imports("src/b.mjs"), vec!["src/a.mjs".to_owned()]);
     assert!(graph.resolver_inputs_current());
 }
 
@@ -464,11 +482,11 @@ fn a_manifest_only_edit_invalidates_the_held_graph() {
     }
     let (_dir, cache) = no_cache();
     let first = cache.graph(&root, &[]).unwrap();
-    assert_eq!(first.node("web/alias.ts").unwrap().resolved_imports, vec!["web/lib/math.ts".to_owned()]);
+    assert_eq!(first.imports("web/alias.ts"), vec!["web/lib/math.ts".to_owned()]);
     fs::write(root.join("tsconfig.json"), r#"{"compilerOptions":{"baseUrl":".","paths":{"@lib/*":["web/other/*"]}}}"#).unwrap();
     let before = parsed();
     let second = cache.graph(&root, &[]).unwrap();
-    assert_eq!(second.node("web/alias.ts").unwrap().resolved_imports, vec!["web/other/math.ts".to_owned()]);
+    assert_eq!(second.imports("web/alias.ts"), vec!["web/other/math.ts".to_owned()]);
     assert_eq!(second.dependents("web/other/math.ts"), ["web/alias.ts"]);
     assert!(second.dependents("web/lib/math.ts").is_empty());
     assert_eq!(parsed(), before, "a manifest change links again and parses no source");
@@ -513,10 +531,10 @@ fn an_edit_to_an_extended_config_invalidates_the_held_graph() {
     }
     let (_dir, cache) = no_cache();
     let first = cache.graph(&root, &[]).unwrap();
-    assert_eq!(first.node("web/alias.ts").unwrap().resolved_imports, vec!["web/lib/math.ts".to_owned()]);
+    assert_eq!(first.imports("web/alias.ts"), vec!["web/lib/math.ts".to_owned()]);
     fs::write(root.join("base.json"), r#"{"compilerOptions":{"baseUrl":".","paths":{"@lib/*":["web/other/*"]}}}"#).unwrap();
     let second = cache.graph(&root, &[]).unwrap();
-    assert_eq!(second.node("web/alias.ts").unwrap().resolved_imports, vec!["web/other/math.ts".to_owned()]);
+    assert_eq!(second.imports("web/alias.ts"), vec!["web/other/math.ts".to_owned()]);
 }
 
 /// A project past the 10,000-file cap the graph once had (it dropped the files that sort last, `z/`) is indexed whole.
@@ -606,7 +624,7 @@ fn imports_resolve_through_manifests_packages_and_namespaces_as_the_binary_does(
     let cached = super::graph::Graph::build(&root, &[], &cache).unwrap();
     for graph in [&fresh, &cached] {
         for (rel, imports) in &expected {
-            assert_eq!(graph.node(rel).unwrap().resolved_imports, *imports, "{rel}");
+            assert_eq!(graph.imports(rel), *imports, "{rel}");
         }
         assert_eq!(graph.dependents("gopkg/geo/geo.go"), vec!["gopkg/cmd/main.go".to_owned()]);
         // packageName / namespaceName / goPackageName as the binary's record carries them, fresh and from the cache.
@@ -1831,9 +1849,12 @@ fn measure_the_heap_of_this_repositorys_graph() {
     for (name, (count, bytes)) in ["tokens", "callees"].into_iter().zip(graph.posting_payloads()) {
         println!("{name}: {count} postings, {bytes} bytes ({} bytes at 32 bits)", count * size_of::<u32>());
     }
-    let words = graph.word_table();
-    // What the tokens weighed as a `Vec<String>` per node (the representation before the word table).
-    let tokens: u64 = graph.nodes.iter().map(|n| n.tokens.iter().map(|id| 24 + words.get(*id).len() as u64).sum::<u64>()).sum();
+    let (tokens, unique_tokens, unique_text_bytes) = graph.with_words(|words| {
+        // What the tokens weighed as a `Vec<String>` per node (the representation before the word table).
+        let tokens: u64 = graph.nodes.iter().map(|n| n.tokens.iter().map(|id| 24 + words.word(*id).len() as u64).sum::<u64>()).sum();
+        let unique_text_bytes: usize = words.iter().map(str::len).sum();
+        (tokens, words.len(), unique_text_bytes)
+    });
     // What the call sites would weigh if every node kept them (they are extracted on demand now).
     let (calls, call_bytes) = graph.nodes.iter().filter_map(|n| n.calls()).fold((0usize, 0u64), |(count, bytes), calls| {
         let weight: u64 = calls.iter().map(|c| (std::mem::size_of_val(c) + c.name.len() + c.recv.len() + c.in_symbol.len()) as u64).sum();
@@ -1844,12 +1865,11 @@ fn measure_the_heap_of_this_repositorys_graph() {
     let symbol_bytes: u64 = graph.nodes.iter().map(|n| n.symbols.heap_bytes()).sum();
     let token_count: usize = graph.nodes.iter().map(|n| n.tokens.len()).sum();
     println!(
-        "calls={calls} ({:.1}MiB if raw, {:.1}MiB compact) symbols={symbols} ({:.1}MiB) tokens={token_count} unique_tokens={} (unique text {:.1}MiB)",
+        "calls={calls} ({:.1}MiB if raw, {:.1}MiB compact) symbols={symbols} ({:.1}MiB) tokens={token_count} unique_tokens={unique_tokens} (unique text {:.1}MiB)",
         call_bytes as f64 / 1048576.0,
         compact_call_bytes as f64 / 1048576.0,
         symbol_bytes as f64 / 1048576.0,
-        words.len(),
-        words.iter().map(|t| t.len()).sum::<usize>() as f64 / 1048576.0,
+        unique_text_bytes as f64 / 1048576.0,
     );
     cache.flush().unwrap();
     let payload: u64 =

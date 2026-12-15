@@ -8,7 +8,7 @@ use std::hash::BuildHasher as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use mixdog_graph::calls::CallInfo;
 use mixdog_graph::lang::{lang_for, lang_static};
@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 
 use super::cache::{CANCELLED_ERR, GraphCache, Ledger, Receipts, check_cancelled, is_cancelled};
 use super::roots::{identity_key, path_key};
-use super::store::{DecodedCalls, DecodedRecord, DecodedTokens, PersistDelta};
+use super::store::{DecodedCalls, DecodedEdges, DecodedRecord, DecodedTokens, PackedWords, PersistDelta};
 use super::symbols::{CompactCall, CompactCalls, Sym, Symbols, TokenCounts, pack_raw_calls};
 
 mod decoded;
@@ -38,13 +38,12 @@ mod words;
 
 pub(super) use dir_snapshot::{DirSnapshot, FastVerify};
 pub(super) use index::SymbolGroup;
-use index::{SymbolIndex, WordPostings};
+use index::{EdgePostings, SymbolIndex, WordPostings};
 pub(super) use measure::{Lookups, Runtime};
 use measure::{js_str, js_strings};
 use source::stamp_of;
 pub(super) use source::{Source, has_forced_mismatches};
-pub(super) use words::WordTable;
-use words::Words;
+pub(super) use words::Words;
 
 // File versions. A file's *discovery* fingerprint is `(size, mtime_ns)`: a file whose fingerprint equals the one a record
 // was made at is not read again (nobody hashes unchanged files). Session writes record a ledger revision (`note_identities`)
@@ -118,12 +117,12 @@ pub(super) struct Record {
     /// Estimated heap bytes of the record (no source text is held).
     pub weight: u64,
     /// The word table `tokens` and `calls` index into: a record gives its words back when the last generation holding it is gone.
-    words: Arc<Mutex<Words>>,
+    words: Arc<RwLock<Words>>,
 }
 
 impl Drop for Record {
     fn drop(&mut self) {
-        let mut words = self.words.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut words = self.words.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         for &id in self.tokens.iter() {
             words.release(id);
         }
@@ -137,16 +136,21 @@ impl Drop for Record {
 
 impl Record {
     fn weigh(mut self) -> Self {
-        let strings = |items: &[String]| items.iter().map(|s| 24 + s.len() as u64).sum::<u64>();
+        let strings = |items: &Vec<String>| items.capacity() as u64 * 24 + items.iter().map(|s| s.capacity() as u64).sum::<u64>();
+        self.rel.shrink_to_fit();
+        self.parse_error.shrink_to_fit();
+        self.package_name.shrink_to_fit();
+        self.namespace_name.shrink_to_fit();
+        self.go_package_name.shrink_to_fit();
         self.raw_imports.shrink_to_fit();
         self.top_level_types.shrink_to_fit();
         let symbols = self.symbols.heap_bytes();
         self.weight = (std::mem::size_of::<Record>()
-            + self.rel.len()
-            + self.parse_error.len()
-            + self.package_name.len()
-            + self.namespace_name.len()
-            + self.go_package_name.len()) as u64
+            + self.rel.capacity()
+            + self.parse_error.capacity()
+            + self.package_name.capacity()
+            + self.namespace_name.capacity()
+            + self.go_package_name.capacity()) as u64
             + symbols
             + strings(&self.raw_imports)
             + strings(&self.top_level_types)
@@ -157,14 +161,13 @@ impl Record {
     }
 }
 
-/// One file in one generation of a graph: the shared record, the generation's own origin (so a read that finds the file
-/// changed marks this generation and no other) and the edges linked for this generation.
+/// One file in one generation of a graph: the shared record and the generation's own origin (so a
+/// read that finds the file changed marks this generation and no other). Forward and reverse import
+/// edges live in compact CSR tables on [`Graph`].
 pub(super) struct Node {
     record: Arc<Record>,
     /// Where this file's source is read from when a query needs it: nodes keep no text.
     origin: Arc<Origin>,
-    /// Rels of the indexed files this file imports, in import order.
-    pub resolved_imports: Vec<String>,
     /// The runtime caches of the resident graph this node belongs to: a read of its source enters them at once, as
     /// Node's source accessors fill `_sourceTextCache` / `_sourceLinesCache` / `_maskedLinesCache` where they read.
     runtime: OnceLock<Lookups>,
@@ -192,7 +195,7 @@ pub(super) struct Origin {
     stale: AtomicBool,
     stale_files: Mutex<Vec<String>>,
     /// Shared by every generation of one root: records carry ids into it, so a carried record stays valid.
-    words: Arc<Mutex<Words>>,
+    words: Arc<RwLock<Words>>,
     /// Where a source that is not what its record was parsed from is reported: the ledger keeps it (surviving the graph's
     /// eviction) until a refresh processes that revision.
     invalid: Option<Arc<Ledger>>,
@@ -224,8 +227,12 @@ impl Origin {
         })
     }
 
-    fn words(&self) -> std::sync::MutexGuard<'_, Words> {
-        self.words.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn words_read(&self) -> std::sync::RwLockReadGuard<'_, Words> {
+        self.words.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn words_write(&self) -> std::sync::RwLockWriteGuard<'_, Words> {
+        self.words.write().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn mark_stale(&self, rel: &str) {
@@ -260,13 +267,135 @@ thread_local! {
     pub(super) static FORCED_MISMATCHES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+/// Lazily populated, evictable import resolver state (`file_set` and [`GraphIndex`]) together
+/// with their accounted heap bytes so cache admission and budget pruning see and can clear them.
+#[derive(Clone, Default)]
+pub(super) struct ResolverCache {
+    pub(super) file_set: Option<Arc<HashSet<String>>>,
+    pub(super) file_set_bytes: u64,
+    pub(super) graph_index: Option<Arc<GraphIndex>>,
+    pub(super) graph_index_bytes: u64,
+}
+
+fn hash_set_strings_bytes(set: &HashSet<String>) -> u64 {
+    let table = (set.capacity() * (std::mem::size_of::<String>() + 1)) as u64;
+    let texts: u64 = set.iter().map(|s| s.capacity() as u64).sum();
+    std::mem::size_of::<HashSet<String>>() as u64 + table + texts
+}
+
+pub(super) fn observed_inputs_heap_bytes(inputs: &[ObservedInput]) -> u64 {
+    inputs.iter().map(|input| (std::mem::size_of::<ObservedInput>() + input.path().as_os_str().len()) as u64).sum()
+}
+
+/// Estimates the heap footprint of a [`GraphIndex`] built over `nodes` and `inputs` from the
+/// exact per-language index structures populated by `mixdog-graph`'s `build_graph_index`.
+fn estimate_graph_index_bytes(nodes: &[Node], inputs: &[ObservedInput]) -> u64 {
+    const MAP_ENTRY_OVERHEAD: u64 = (std::mem::size_of::<(String, Vec<String>)>() + 1) as u64;
+    const STR_HDR: u64 = std::mem::size_of::<String>() as u64;
+    let mut bytes = std::mem::size_of::<GraphIndex>() as u64;
+    let mut java_pkgs: HashSet<&str> = HashSet::new();
+    let mut cs_ns: HashSet<&str> = HashSet::new();
+    let mut go_dirs: HashSet<&str> = HashSet::new();
+    let mut swift_keys: HashSet<&str> = HashSet::new();
+    let mut objc_names: HashSet<&str> = HashSet::new();
+    for node in nodes {
+        let rel = node.rel.as_str();
+        let val_bytes = STR_HDR + rel.len() as u64;
+        match node.lang {
+            "java" | "kotlin" => {
+                let pkg = node.package_name.as_str();
+                if !pkg.is_empty() {
+                    if java_pkgs.insert(pkg) {
+                        bytes += MAP_ENTRY_OVERHEAD + pkg.len() as u64;
+                    }
+                    bytes += val_bytes;
+                }
+                for ty in &node.top_level_types {
+                    let fqcn_len = if pkg.is_empty() { ty.len() } else { pkg.len() + 1 + ty.len() };
+                    bytes += MAP_ENTRY_OVERHEAD + fqcn_len as u64 + val_bytes;
+                }
+            }
+            "csharp" if !node.namespace_name.is_empty() => {
+                let ns = node.namespace_name.as_str();
+                if cs_ns.insert(ns) {
+                    bytes += MAP_ENTRY_OVERHEAD + ns.len() as u64;
+                }
+                bytes += val_bytes;
+            }
+            "go" => {
+                let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
+                if go_dirs.insert(dir) {
+                    bytes += MAP_ENTRY_OVERHEAD + dir.len() as u64;
+                }
+                bytes += val_bytes;
+            }
+            "elixir" => {
+                let lower = rel.to_ascii_lowercase();
+                if (lower.starts_with("lib/") || lower.contains("/lib/")) && (lower.ends_with(".ex") || lower.ends_with(".exs")) {
+                    bytes += MAP_ENTRY_OVERHEAD + rel.len() as u64 + val_bytes;
+                }
+            }
+            "swift" => {
+                let base = rel.rsplit('/').next().unwrap_or(rel);
+                let stem = base.rsplit_once('.').map_or(base, |(s, _)| s);
+                if !stem.is_empty() {
+                    if swift_keys.insert(stem) {
+                        bytes += MAP_ENTRY_OVERHEAD + stem.len() as u64;
+                    }
+                    bytes += val_bytes;
+                }
+                if let Some(after) = rel.split("/Sources/").nth(1).or_else(|| rel.strip_prefix("Sources/"))
+                    && let Some(module) = after.split('/').next().filter(|m| !m.is_empty())
+                {
+                    if swift_keys.insert(module) {
+                        bytes += MAP_ENTRY_OVERHEAD + module.len() as u64;
+                    }
+                    bytes += val_bytes;
+                }
+            }
+            "scala" => {
+                if rel.ends_with(".scala") || rel.ends_with(".sc") {
+                    bytes += MAP_ENTRY_OVERHEAD + rel.len() as u64 + val_bytes;
+                }
+            }
+            "objc" | "c" => {
+                let name = rel.rsplit('/').next().unwrap_or(rel);
+                if name.ends_with(".h") || name.ends_with(".m") || name.ends_with(".mm") {
+                    if objc_names.insert(name) {
+                        bytes += MAP_ENTRY_OVERHEAD + name.len() as u64;
+                    }
+                    bytes += val_bytes;
+                    if let Some((parent, _)) = rel.rsplit_once('/') {
+                        let dir = parent.rsplit('/').next().unwrap_or(parent);
+                        bytes += MAP_ENTRY_OVERHEAD + (dir.len() + 1 + name.len()) as u64 + val_bytes;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for input in inputs {
+        if let Some(file_name) = input.path().file_name().and_then(|n| n.to_str())
+            && matches!(file_name, "Cargo.toml" | "package.json" | "tsconfig.json" | "jsconfig.json" | "tsconfig.base.json" | "pubspec.yaml" | "composer.json")
+        {
+            bytes += 128 + input.path().as_os_str().len() as u64;
+        }
+    }
+    bytes
+}
+
 pub(super) struct Graph {
     pub nodes: Vec<Node>,
     /// Node positions, found by their rel.
     index: hashbrown::HashTable<u32>,
     hasher: hashbrown::DefaultHashBuilder,
-    /// By node position: the positions of the other files that import it, in the order of their rels.
-    reverse: Vec<Box<[u32]>>,
+    /// CSR forward import edges: node position -> imported node indices in import order.
+    forward: Arc<EdgePostings>,
+    /// Sorted node indices that had resolved imports before `without_unverified` omitted all of
+    /// their targets; empty on normal graphs (zero heap allocation).
+    omitted_import_sources: Box<[u32]>,
+    /// CSR reverse import edges: node position -> importing node indices ordered by importer rel.
+    reverse: Arc<EdgePostings>,
     /// CSR inverted token index: `word_id -> sorted node indices`.
     token_index: WordPostings,
     /// CSR reverse call-edge index: `callee_word_id -> sorted calling node indices`.
@@ -286,13 +415,13 @@ pub(super) struct Graph {
     pub signature: u64,
     /// What the import resolver looked at when it linked this graph, with the `(size, mtime)` of each as it was.
     inputs: Arc<Vec<ObservedInput>>,
+    inputs_bytes: u64,
     /// Non-ignored directory snapshot for fast warm verification (carried across in-place edits
     /// and refreshed in place when an unchanged full walk builds fresher directory evidence).
     dir_snapshot: Mutex<Option<Arc<DirSnapshot>>>,
-    /// Reusable file set and resolver index shared across barrel resolution (`exports.rs`) and
-    /// incremental relinking; populated during linking or lazily on first demand after a cold disk hit.
-    file_set: OnceLock<Arc<HashSet<String>>>,
-    graph_index: OnceLock<Arc<GraphIndex>>,
+    /// Lazily populated file set and resolver index shared across barrel resolution (`exports.rs`)
+    /// and incremental relinking; accounted in heap bytes and clearable under budget pressure.
+    resolver: Mutex<ResolverCache>,
     pub(super) exposing: super::exports::ExposingCache,
     origin: Arc<Origin>,
 }
@@ -361,19 +490,13 @@ impl Node {
         self.tokens.binary_search(&id).map_or(0, |pos| self.token_counts.get(pos))
     }
 
-    /// Heap bytes of the parsed data (no source text is held).
-    fn heap_bytes(&self) -> u64 {
-        let strings = |items: &[String]| items.iter().map(|s| 24 + s.len() as u64).sum::<u64>();
-        std::mem::size_of::<Node>() as u64 + self.record.weight + strings(&self.resolved_imports)
-    }
-
     /// A node of this generation over a record.
     fn of(record: Arc<Record>, origin: &Arc<Origin>) -> Node {
-        Node { record, origin: origin.clone(), resolved_imports: Vec::new(), runtime: OnceLock::new() }
+        Node { record, origin: origin.clone(), runtime: OnceLock::new() }
     }
 
     pub fn has_token(&self, name: &str) -> bool {
-        let id = self.origin.words().id_of(name);
+        let id = self.origin.words_read().id_of(name);
         id.is_some_and(|id| self.tokens.binary_search(&id).is_ok())
     }
 
@@ -385,7 +508,13 @@ impl Graph {
     /// The tokens still held by some record, as text.
     #[cfg(test)]
     pub(super) fn live_words(&self) -> Vec<String> {
-        self.word_table().iter().filter(|w| !w.is_empty()).map(str::to_owned).collect()
+        self.with_words(|words| words.iter().filter(|w| !w.is_empty()).map(str::to_owned).collect())
+    }
+
+    /// Borrows the live word table under a shared read lock without cloning its buffers.
+    pub(super) fn with_words<R>(&self, f: impl FnOnce(&Words) -> R) -> R {
+        let words = self.origin.words_read();
+        f(&words)
     }
 
     /// The project root the graph was built over.
@@ -401,18 +530,39 @@ impl Graph {
         self.node_index(rel).map(|at| &self.nodes[at])
     }
 
+    /// Rels of the indexed files `rel` imports, in import order.
+    pub fn imports(&self, rel: &str) -> Vec<String> {
+        self.node_index(rel).map(|at| self.forward.slice(at).iter().map(|&to| self.nodes[to as usize].rel.clone()).collect()).unwrap_or_default()
+    }
+
+    /// Indices of indexed nodes imported by `node_idx`, in import order.
+    pub fn import_indices_of(&self, node_idx: usize) -> &[u32] {
+        self.forward.slice(node_idx)
+    }
+
+    /// True when `node_idx` resolved at least one import, including imports whose targets were
+    /// later omitted as persistently unverified (`without_unverified`).
+    pub fn has_resolved_imports(&self, node_idx: usize) -> bool {
+        !self.forward.slice(node_idx).is_empty() || self.omitted_import_sources.binary_search(&(node_idx as u32)).is_ok()
+    }
+
+    /// Relative paths of indexed nodes imported by `node_idx`, in import order.
+    pub fn import_rels_of(&self, node_idx: usize) -> impl ExactSizeIterator<Item = &str> + '_ {
+        self.forward.slice(node_idx).iter().map(|&to| self.nodes[to as usize].rel.as_str())
+    }
+
     pub fn dependents(&self, rel: &str) -> Vec<String> {
-        self.node_index(rel).map(|at| self.reverse[at].iter().map(|&from| self.nodes[from as usize].rel.clone()).collect()).unwrap_or_default()
+        self.node_index(rel).map(|at| self.reverse.slice(at).iter().map(|&from| self.nodes[from as usize].rel.clone()).collect()).unwrap_or_default()
     }
 
     /// Sorted indices of nodes that directly import `rel`.
     pub fn dependent_indices(&self, rel: &str) -> &[u32] {
-        self.node_index(rel).map_or(&[], |at| &self.reverse[at])
+        self.node_index(rel).map_or(&[], |at| self.reverse.slice(at))
     }
 
     /// Resolves a token string to its current dense word ID in one lock acquisition.
     pub fn token_id(&self, name: &str) -> Option<u32> {
-        self.origin.words().id_of(name)
+        self.origin.words_read().id_of(name)
     }
 
     /// Sorted node indices that contain at least one `CompactCall` targeting `word_id`.
@@ -488,19 +638,70 @@ impl Graph {
         &self.inputs
     }
 
-    /// Reusable set of indexed relative paths for this generation.
-    pub(super) fn file_set(&self) -> &Arc<HashSet<String>> {
-        self.file_set.get_or_init(|| Arc::new(self.nodes.iter().map(|n| n.rel.clone()).collect()))
+    /// Lazily populated, evictable set of indexed relative paths for this generation.
+    pub(super) fn file_set(&self) -> Arc<HashSet<String>> {
+        if let Some(fs) = self.resolver.lock().unwrap_or_else(std::sync::PoisonError::into_inner).file_set.clone() {
+            return fs;
+        }
+        let mut set = HashSet::with_capacity(self.nodes.len());
+        for node in &self.nodes {
+            set.insert(node.rel.clone());
+        }
+        let bytes = hash_set_strings_bytes(&set);
+        let built = Arc::new(set);
+        let mut cache = self.resolver.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = cache.file_set.clone() {
+            return existing;
+        }
+        cache.file_set = Some(built.clone());
+        cache.file_set_bytes = bytes;
+        built
     }
 
-    /// Reusable import resolver index for this generation (populated during linking or built once
-    /// on first demand after a cold disk cache hit).
-    pub(super) fn graph_index(&self) -> &Arc<GraphIndex> {
-        self.graph_index.get_or_init(|| {
-            let files = self.file_set();
-            let (index, _) = build_graph_index_observing(&self.nodes, self.root(), files);
-            Arc::new(index)
-        })
+    /// Lazily populated, evictable import resolver index for this generation (built once on first
+    /// demand for barrel re-export resolution or incremental import edits).
+    pub(super) fn graph_index(&self) -> Arc<GraphIndex> {
+        if let Some(gi) = self.resolver.lock().unwrap_or_else(std::sync::PoisonError::into_inner).graph_index.clone() {
+            return gi;
+        }
+        let files = self.file_set();
+        let (index, _) = build_graph_index_observing(&self.nodes, self.root(), &files);
+        let bytes = estimate_graph_index_bytes(&self.nodes, &self.inputs);
+        let built = Arc::new(index);
+        let mut cache = self.resolver.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = cache.graph_index.clone() {
+            return existing;
+        }
+        cache.graph_index = Some(built.clone());
+        cache.graph_index_bytes = bytes;
+        built
+    }
+
+    pub(super) fn cached_resolver(&self) -> ResolverCache {
+        self.resolver.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    pub(super) fn resolver_heap_bytes(&self) -> u64 {
+        let cache = self.resolver.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.file_set_bytes + cache.graph_index_bytes
+    }
+
+    /// Heap bytes of rebuildable auxiliary caches (`file_set`, `graph_index`, `exposing`).
+    pub(super) fn aux_heap_bytes(&self) -> u64 {
+        self.resolver_heap_bytes() + self.exposing.heap_bytes()
+    }
+
+    /// Clears rebuildable auxiliary caches (`file_set`, `graph_index`, `exposing`) to reclaim
+    /// retained memory under budget pressure without evicting the core graph.
+    pub(super) fn clear_aux_caches(&self) {
+        {
+            let mut cache = self.resolver.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.file_set = None;
+            cache.file_set_bytes = 0;
+            cache.graph_index = None;
+            cache.graph_index_bytes = 0;
+        }
+        self.exposing.clear();
     }
 
     /// Candidate files of a name: the ones whose tokens contain it (O(matches) via CSR `TokenIndex`).
@@ -632,27 +833,32 @@ impl Graph {
         self.origin.stale_files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
-    /// The graph's words, by token id: a copy of the table's two buffers, read without holding its lock.
-    pub fn word_table(&self) -> WordTable {
-        let words = self.origin.words();
-        WordTable { text: words.text.clone(), spans: words.spans.clone() }
-    }
-
     /// A query read a source file that no longer matches the graph.
     pub fn source_stale(&self) -> bool {
         self.origin.stale.load(Ordering::SeqCst)
     }
 
-    /// Heap bytes of the graph's parsed data; source text is read on demand and not part of it.
-    pub fn base_heap_bytes(&self) -> u64 {
-        self.nodes.iter().map(Node::heap_bytes).sum::<u64>()
-            + self.origin.words().heap_bytes()
+    /// Heap bytes of the graph's core parsed data, indexes, directory snapshot, and resolver
+    /// observations (excluding rebuildable lazy resolver and re-export caches).
+    pub(super) fn core_heap_bytes(&self) -> u64 {
+        (self.nodes.capacity() * std::mem::size_of::<Node>()) as u64
+            + self.nodes.iter().map(|n| n.record.weight).sum::<u64>()
+            + self.origin.words_read().heap_bytes()
             + self.index.allocation_size() as u64
-            + self.reverse.iter().map(|importers| 16 + 4 * importers.len() as u64).sum::<u64>()
+            + self.forward.heap_bytes()
+            + std::mem::size_of_val(&*self.omitted_import_sources) as u64
+            + self.reverse.heap_bytes()
             + self.token_index.heap_bytes()
             + self.call_index.heap_bytes()
             + self.symbol_index.heap_bytes()
             + self.current_dir_snapshot().map_or(0, |s| s.heap_bytes())
+            + self.inputs_bytes
+    }
+
+    /// Live heap bytes of the graph including its lazily populated resolver and re-export caches;
+    /// source text is read on demand and not part of it.
+    pub fn base_heap_bytes(&self) -> u64 {
+        self.core_heap_bytes() + self.aux_heap_bytes()
     }
 }
 /// The eligible files of a graph over `root`, sorted, each with its fingerprint, plus a

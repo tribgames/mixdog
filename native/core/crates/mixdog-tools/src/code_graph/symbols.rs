@@ -282,6 +282,13 @@ impl TokenCounts {
         }
     }
 
+    pub fn encode_raw(raw: &[u32], out: &mut Vec<u8>) {
+        write_varint(raw.len() as u64, out);
+        for &count in raw {
+            write_varint(u64::from(count), out);
+        }
+    }
+
     pub fn decode(bytes: &[u8], cursor: &mut usize, expected_len: usize) -> Option<Self> {
         let len = usize::try_from(read_varint(bytes, cursor)?).ok()?;
         if len != expected_len || len > bytes.len().saturating_sub(*cursor) {
@@ -513,13 +520,19 @@ impl CompactCalls {
         }
     }
 
-    /// Encodes grouped by dense snapshot callee ID (delta-varint callee IDs and line deltas).
-    pub fn encode_base(&self, remap: &[u32], out: &mut Vec<u8>) {
-        let entries = self.remapped(remap);
-        let groups: Vec<&[CompactCall]> = entries.chunk_by(|a, b| a.callee == b.callee).collect();
-        write_varint(groups.len() as u64, out);
+    /// Encodes grouped by dense snapshot callee ID (delta-varint callee IDs and line deltas),
+    /// reusing `scratch` across records to avoid per-file allocations.
+    pub fn encode_base_with(&self, remap: &[u32], scratch: &mut Vec<CompactCall>, out: &mut Vec<u8>) {
+        scratch.clear();
+        scratch.extend(self.iter().map(|mut c| {
+            c.callee = remap[c.callee as usize];
+            c
+        }));
+        scratch.sort_unstable_by_key(|a| (a.callee, a.line, a.col, a.kind, a.enclosing_sym));
+        let group_count = scratch.chunk_by(|a, b| a.callee == b.callee).count();
+        write_varint(group_count as u64, out);
         let mut prev_callee = 0u32;
-        for group in groups {
+        for group in scratch.chunk_by(|a, b| a.callee == b.callee) {
             let cid = group[0].callee;
             let delta = cid.checked_sub(prev_callee).expect("remapped callee ids sorted ascending");
             write_varint(u64::from(delta), out);
@@ -556,12 +569,13 @@ impl CompactCalls {
         Some(Self { callees: callees.into_boxed_slice(), packed: packed.into_boxed_slice() })
     }
 
-    /// Encodes grouped by callee string for append-only `.cglog` delta frames.
-    pub fn encode_delta(&self, word_of: impl Fn(u32) -> String, out: &mut Vec<u8>) {
-        let groups: Vec<&[u32]> = self.callees.chunk_by(|a, b| a == b).collect();
-        write_varint(groups.len() as u64, out);
+    /// Encodes grouped by callee string for append-only `.cglog` delta frames without allocating
+    /// per-callee strings or group slices.
+    pub fn encode_delta<'a>(&self, word_of: impl Fn(u32) -> &'a str, out: &mut Vec<u8>) {
+        let group_count = self.callees.chunk_by(|a, b| a == b).count();
+        write_varint(group_count as u64, out);
         let mut start = 0;
-        for group in groups {
+        for group in self.callees.chunk_by(|a, b| a == b) {
             let cid = group[0];
             let name = word_of(cid);
             write_varint(name.len() as u64, out);

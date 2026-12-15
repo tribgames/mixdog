@@ -165,15 +165,16 @@ pub(super) fn outline_next_steps(file: Option<&str>) -> String {
 }
 
 fn explainer_summary(ctx: &Ctx<'_>, node: &Node) -> String {
-    let imports_all = &node.resolved_imports;
-    let imports: Vec<&str> = imports_all.iter().take(8).map(String::as_str).collect();
+    let imports_iter = ctx.graph.node_index(&node.rel).map(|idx| ctx.graph.import_rels_of(idx));
+    let total_imports = imports_iter.as_ref().map_or(0, ExactSizeIterator::len);
+    let imports: Vec<&str> = imports_iter.into_iter().flatten().take(8).collect();
     let outline = outline_rows(node, Some(ctx.args.depth.unwrap_or(1.0)), 120);
     let mut parts = vec![format!("file: {}", node.rel), format!("language: {}", node.lang)];
     if !outline.is_empty() {
         parts.push(format!("outline:\n{}", outline.join("\n")));
     }
     if !imports.is_empty() {
-        let more = imports_all.len() - imports.len();
+        let more = total_imports - imports.len();
         parts.push(format!(
             "imports: {}{}",
             imports.join(", "),
@@ -197,11 +198,12 @@ pub(super) fn overview(ctx: &Ctx<'_>) -> String {
     if let Some(node) = ctx.node {
         return explainer_summary(ctx, node);
     }
-    let scoped: Vec<&Node> = ctx
+    let scoped: Vec<(usize, &Node)> = ctx
         .graph
         .nodes
         .iter()
-        .filter(|n| match ctx.scope_prefix.as_deref() {
+        .enumerate()
+        .filter(|(_, n)| match ctx.scope_prefix.as_deref() {
             Some(p) => n.rel == p.trim_end_matches('/') || n.rel.starts_with(p),
             None => true,
         })
@@ -212,7 +214,7 @@ pub(super) fn overview(ctx: &Ctx<'_>) -> String {
         return format!("(no indexed files under {prefix})");
     }
     let mut by_lang: Vec<(&str, usize)> = Vec::new();
-    for n in &scoped {
+    for (_, n) in &scoped {
         match by_lang.iter_mut().find(|(l, _)| *l == n.lang) {
             Some(entry) => entry.1 += 1,
             None => by_lang.push((n.lang, 1)),
@@ -224,7 +226,7 @@ pub(super) fn overview(ctx: &Ctx<'_>) -> String {
         lines.push(format!("scope\t{prefix}"));
     }
     lines.push(format!("files\t{}", scoped.len()));
-    lines.push(format!("edges\t{}", scoped.iter().map(|n| n.resolved_imports.len()).sum::<usize>()));
+    lines.push(format!("edges\t{}", scoped.iter().map(|&(idx, _)| ctx.graph.import_indices_of(idx).len()).sum::<usize>()));
     lines.extend(by_lang.iter().map(|(l, c)| format!("{l}\t{c}")));
     lines.join("\n")
 }
@@ -233,17 +235,19 @@ pub(super) fn imports(ctx: &Ctx<'_>) -> String {
     let Some(node) = ctx.node else {
         return file_not_found("imports", ctx.norm_file, ctx.graph);
     };
-    let resolved: Vec<&String> = node.resolved_imports.iter().take(LIST_CAP).collect();
+    let imports_iter = ctx.graph.node_index(&node.rel).map(|idx| ctx.graph.import_rels_of(idx));
+    let resolved_total = imports_iter.as_ref().map_or(0, ExactSizeIterator::len);
+    let resolved: Vec<&str> = imports_iter.into_iter().flatten().take(LIST_CAP).collect();
     let raw: Vec<&String> = node.raw_imports.iter().take(LIST_CAP).collect();
     let mut parts: Vec<String> = Vec::new();
     if !resolved.is_empty() {
-        parts.push(resolved.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n"));
+        parts.push(resolved.join("\n"));
     }
     if !raw.is_empty() {
         parts.push(format!("# raw\n{}", raw.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n")));
     }
-    if node.resolved_imports.len() > resolved.len() || node.raw_imports.len() > raw.len() {
-        parts.push(format!("[truncated — showing first {LIST_CAP} of {} resolved / {} raw imports]", node.resolved_imports.len(), node.raw_imports.len()));
+    if resolved_total > resolved.len() || node.raw_imports.len() > raw.len() {
+        parts.push(format!("[truncated — showing first {LIST_CAP} of {resolved_total} resolved / {} raw imports]", node.raw_imports.len()));
     }
     if parts.is_empty() { "(no imports)".to_string() } else { parts.join("\n\n") }
 }
@@ -255,7 +259,7 @@ struct Neighbors {
 }
 
 fn neighbors(node: &Node, graph: &Graph) -> Neighbors {
-    let imports = node.resolved_imports.clone();
+    let imports = graph.imports(&node.rel);
     let importers = graph.dependents(&node.rel);
     let mut structural: Vec<String> = imports.iter().chain(&importers).cloned().collect();
     structural.sort();

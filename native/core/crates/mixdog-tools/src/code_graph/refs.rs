@@ -52,7 +52,7 @@ pub(super) fn importer_reference_counts(graph: &Graph, rel: &str, symbol: &str) 
     let self_idx = graph.node_index(rel).map(|i| i as u32);
     let mut candidates: HashMap<u32, Vec<&str>> = HashMap::new();
     let mut token_ids: HashMap<&str, Option<u32>> = HashMap::new();
-    for (target_rel, exposed) in &targets {
+    for (target_rel, exposed) in targets.iter() {
         for name in exposed {
             token_ids.entry(name.as_str()).or_insert_with(|| graph.token_id(name));
         }
@@ -810,7 +810,12 @@ fn owner_type_files(graph: &Graph, target_rels: &[String], query: &str) -> HashS
             }
         }
     }
-    types.into_iter().flat_map(|(rel, name)| exposing_files(graph, &[rel], name).into_keys()).collect()
+    let mut files = HashSet::new();
+    for (rel, name) in types {
+        let exposed = exposing_files(graph, &[rel], name);
+        files.extend(exposed.keys().cloned());
+    }
+    files
 }
 
 fn caller_entries(graph: &Graph, query: &str, target_rels: &[String], language: Option<&str>, scope: Scope<'_>) -> Vec<Entry> {
@@ -868,17 +873,18 @@ fn caller_entries(graph: &Graph, query: &str, target_rels: &[String], language: 
             declares_target = true;
             matched_names.extend(exposed.iter().map(String::as_str));
         }
-        for imp in &node.resolved_imports {
-            if let Some(exposed) = targets.get(imp) {
+        let node_imports = graph.import_indices_of(idx as usize);
+        for &imp_idx in node_imports {
+            if let Some(exposed) = targets.get(&graph.nodes[imp_idx as usize].rel) {
                 imports_target = true;
                 matched_names.extend(exposed.iter().map(String::as_str));
             }
         }
-        if owner_files.contains(&node.rel) || node.resolved_imports.iter().any(|imp| owner_files.contains(imp)) {
+        if owner_files.contains(&node.rel) || node_imports.iter().any(|&imp_idx| owner_files.contains(&graph.nodes[imp_idx as usize].rel)) {
             imports_target = true;
             matched_names.push(symbol);
         }
-        if node.resolved_imports.is_empty() && !node.raw_imports.is_empty() {
+        if !graph.has_resolved_imports(idx as usize) && !node.raw_imports.is_empty() {
             matched_names.push(symbol);
         }
         if matched_names.is_empty() {
@@ -1106,6 +1112,7 @@ pub(super) fn format_callees(graph: &Graph, decl_rel: &str, symbol: &str, langua
         return "(no callees)".to_string();
     }
     let effective_lang = language.or(Some(node.lang));
+    let caller_imports = graph.node_index(&node.rel).map_or(&[][..], |idx| graph.import_indices_of(idx));
     let mut decls: HashMap<&str, Option<super::hits::Hit>> = HashMap::new();
     let mut rows = vec![format!("# callees of {symbol} in {}", node.rel)];
     let mut externals: Vec<&str> = Vec::new();
@@ -1115,8 +1122,10 @@ pub(super) fn format_callees(graph: &Graph, decl_rel: &str, symbol: &str, langua
                 && (call.kind != "method"
                     || call.recv.is_empty()
                     || d.rel == node.rel
-                    || node.resolved_imports.contains(&d.rel)
-                    || node.resolved_imports.iter().any(|imp| graph.node(imp).is_some_and(|m| m.resolved_imports.contains(&d.rel))))
+                    || graph.node_index(&d.rel).is_some_and(|di| {
+                        let di = di as u32;
+                        caller_imports.contains(&di) || caller_imports.iter().any(|&imp| graph.import_indices_of(imp as usize).contains(&di))
+                    }))
         });
         match decl {
             Some(d) => {

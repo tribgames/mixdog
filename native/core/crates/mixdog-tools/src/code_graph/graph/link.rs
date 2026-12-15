@@ -1,5 +1,6 @@
 //! Import edges: linking a generation's nodes over the indexed file set and relinking reparsed nodes.
 
+use super::index::EdgePostings;
 use super::*;
 
 impl ImportRecord for Node {
@@ -27,56 +28,107 @@ impl ImportRecord for Node {
         &self.top_level_types
     }
 
-    /// The graph's reverse edges come from `resolved_imports` (`Graph::assemble`), so `importedBy` is not kept.
+    /// Forward edges are stored in compact CSR form on [`Graph`].
+    fn set_edges(&mut self, _resolved_imports: Vec<String>, _imported_by: Vec<String>) {}
+}
+
+struct LinkSlot<'a> {
+    node: &'a Node,
+    resolved: Vec<String>,
+}
+
+impl ImportRecord for LinkSlot<'_> {
+    fn rel(&self) -> &str {
+        &self.node.rel
+    }
+
+    fn lang(&self) -> &str {
+        self.node.lang
+    }
+
+    fn raw_imports(&self) -> &[String] {
+        &self.node.raw_imports
+    }
+
+    fn package_name(&self) -> &str {
+        &self.node.package_name
+    }
+
+    fn namespace_name(&self) -> &str {
+        &self.node.namespace_name
+    }
+
+    fn top_level_types(&self) -> &[String] {
+        &self.node.top_level_types
+    }
+
     fn set_edges(&mut self, resolved_imports: Vec<String>, _imported_by: Vec<String>) {
-        self.resolved_imports = resolved_imports;
+        self.resolved = resolved_imports;
     }
 }
 
-/// The import edges Node's graph takes from the `mixdog-graph` binary's records: forward-only
-/// resolution (the graph builds its own compact reverse index in `Graph::assemble`), returning
-/// the reusable `(file_set, GraphIndex, ObservedInput)` triple.
-fn link_with_index(root: &Path, nodes: &mut [Node]) -> (Arc<HashSet<String>>, Arc<GraphIndex>, Vec<ObservedInput>) {
-    let files = Arc::new(nodes.iter().map(|n| n.rel.clone()).collect::<HashSet<String>>());
-    let (index, inputs) = resolve_forward_with_index(nodes, root, &files);
-    (files, Arc::new(index), inputs)
+/// Forward-only resolution over `nodes`: drops the temporary `file_set` and [`GraphIndex`]
+/// immediately after linking so cold builds retain zero resolver memory until a barrel query or
+/// incremental import edit demands it.
+fn link_forward(root: &Path, nodes: &[Node]) -> (Vec<Vec<String>>, Vec<ObservedInput>) {
+    let mut files = HashSet::with_capacity(nodes.len());
+    for node in nodes {
+        files.insert(node.rel.clone());
+    }
+    let mut slots: Vec<LinkSlot<'_>> = nodes.iter().map(|node| LinkSlot { node, resolved: Vec::new() }).collect();
+    let (_index, inputs) = resolve_forward_with_index(&mut slots, root, &files);
+    let edges = slots.into_iter().map(|slot| slot.resolved).collect();
+    (edges, inputs)
 }
 
-type RelinkedIndex = (Option<Arc<HashSet<String>>>, Option<Arc<GraphIndex>>);
+pub(super) type RelinkedEdges = (Arc<EdgePostings>, Arc<EdgePostings>, ResolverCache);
 
 impl Graph {
-    /// The next generation's file set and resolver index, carried from this one when membership and import metadata are
-    /// unchanged; when raw imports changed, the reparsed nodes' imports are resolved again against them.
-    pub(super) fn relink_reparsed(
+    /// Carries forward and reverse CSR edge tables when membership and metadata are unchanged
+    /// (`nodes` in identical order to `self.nodes`). Re-resolves only `reparsed` nodes when their
+    /// `raw_imports` changed; otherwise shares both CSR tables via `Arc::clone` with zero copies.
+    pub(super) fn relink_reparsed_edges(
         &self,
-        nodes: &mut [Node],
+        nodes: &[Node],
         reparsed: &[usize],
         raw_imports_changed: bool,
         cancel: Option<&AtomicBool>,
-    ) -> Result<RelinkedIndex, String> {
+    ) -> Result<RelinkedEdges, String> {
         if !raw_imports_changed {
-            return Ok((self.file_set.get().cloned(), self.graph_index.get().cloned()));
+            return Ok((self.forward.clone(), self.reverse.clone(), self.cached_resolver()));
         }
         let started = std::time::Instant::now();
-        let fs = self.file_set().clone();
-        let gi = self.graph_index().clone();
+        let fs = self.file_set();
+        let gi = self.graph_index();
+        let mut overrides: Vec<(usize, Vec<u32>)> = Vec::with_capacity(reparsed.len());
         for &idx in reparsed {
             check_cancelled(cancel)?;
-            nodes[idx].resolved_imports = resolve_record_imports(&nodes[idx], &fs, &gi);
+            let rels = resolve_record_imports(&nodes[idx], &fs, &gi);
+            let mut targets = Vec::with_capacity(rels.len());
+            for target in rels {
+                if let Some(to) = self.node_index(&target) {
+                    let to = to as u32;
+                    if to as usize != idx && !targets.contains(&to) {
+                        targets.push(to);
+                    }
+                }
+            }
+            overrides.push((idx, targets));
         }
+        overrides.sort_unstable_by_key(|&(idx, _)| idx);
+        let forward = Arc::new(EdgePostings::build_forward_with_overrides(&self.forward, nodes.len(), &overrides));
+        let reverse = Arc::new(EdgePostings::build_reverse(nodes, &forward));
         super::super::cache::note(|t| t.link_ms += super::super::cache::elapsed_ms(started));
-        Ok((Some(fs), Some(gi)))
+        Ok((forward, reverse, self.cached_resolver()))
     }
 }
 
-type LinkedIndex = (Arc<HashSet<String>>, Arc<GraphIndex>, Vec<ObservedInput>);
-
 /// Links, and links again while a file the resolver looked at changed after (or while) it was looked at: the edges
 /// are only kept with inputs whose stamps are the ones they were made from.
-pub(super) fn link_stable_with_index(root: &Path, nodes: &mut [Node], cancel: Option<&AtomicBool>) -> Result<LinkedIndex, String> {
+pub(super) fn link_stable(root: &Path, nodes: &[Node], cancel: Option<&AtomicBool>) -> Result<(Vec<Vec<String>>, Vec<ObservedInput>), String> {
     for _ in 0..3 {
         check_cancelled(cancel)?;
-        let (files, index, mut inputs) = link_with_index(root, nodes);
+        let (edges, mut inputs) = link_forward(root, nodes);
         check_cancelled(cancel)?;
         #[cfg(test)]
         AFTER_LINK.with(|hook| {
@@ -88,7 +140,7 @@ pub(super) fn link_stable_with_index(root: &Path, nodes: &mut [Node], cancel: Op
         inputs.dedup();
         inputs.shrink_to_fit();
         if inputs.iter().all(ObservedInput::is_current) {
-            return Ok((files, index, inputs));
+            return Ok((edges, inputs));
         }
     }
     Err("code_graph: the project's manifests kept changing while its imports were linked".to_owned())

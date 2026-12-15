@@ -89,9 +89,9 @@ pub(super) fn parsed_file_of(
     }
 }
 
-pub(super) fn finish_parsed_file(pf: ParsedFile, words: &mut Words, words_arc: &Arc<Mutex<Words>>) -> Record {
-    let raw_counts = TokenCounts::from_counts(&pf.token_ident_counts);
-    let (tokens, token_counts) = Origin::intern_tokens_with_counts_locked(words, pf.tokens.iter().map(String::as_str), &raw_counts);
+pub(super) fn finish_parsed_file(pf: ParsedFile, words: &mut Words, words_arc: &Arc<RwLock<Words>>) -> Record {
+    let (tokens, token_counts) =
+        Origin::intern_tokens_with_counts_locked(words, pf.tokens.iter().map(String::as_str), |i| pf.token_ident_counts.get(i).copied().unwrap_or(0));
     let calls = pf.calls.as_deref().map(|cs| Origin::intern_packed_calls_locked(words, cs));
     Record {
         rel: pf.rel,
@@ -121,7 +121,7 @@ pub(super) fn finish_parsed_file(pf: ParsedFile, words: &mut Words, words_arc: &
 /// Parses one file and drops its text: only what the graph keeps survives. `None`: the file could not be verified.
 pub(super) fn parse_record(root: &Path, path: &Path, lang: &'static str, origin: &Origin) -> Result<Option<Record>, String> {
     let Some(pf) = parse_file_unlocked(root, &origin.canonical_root, path, lang)? else { return Ok(None) };
-    let mut words = origin.words();
+    let mut words = origin.words_write();
     Ok(Some(finish_parsed_file(pf, &mut words, &origin.words)))
 }
 
@@ -144,7 +144,7 @@ pub(super) fn parse_entries(
 }
 
 /// Every entry of a cold build with no disk cache, parsed largest first across the whole tree so heavy files start
-/// immediately (zero tail stragglers), in source-byte-bounded batches (16 * MAX_FILE_BYTES = 32 MiB of source text) so
+/// immediately (zero tail stragglers), in source-byte-bounded batches (8 * MAX_FILE_BYTES = 16 MiB of source text) so
 /// transient un-interned `ParsedFile` heap stays bounded on very large repos, interning each batch under one `Words`
 /// lock acquisition.
 pub(super) fn parse_all(root: &Path, entries: &[Entry], origin: &Arc<Origin>, cancel: Option<&AtomicBool>) -> Result<(Vec<Node>, Vec<String>), String> {
@@ -160,7 +160,7 @@ pub(super) fn parse_all(root: &Path, entries: &[Entry], origin: &Arc<Origin>, ca
         }
         return Ok((nodes, unverified));
     }
-    const BATCH_SOURCE_BYTES: u64 = 16 * MAX_FILE_BYTES;
+    const BATCH_SOURCE_BYTES: u64 = 8 * MAX_FILE_BYTES;
     let mut order: Vec<usize> = (0..entries.len()).collect();
     order.sort_unstable_by_key(|&i| std::cmp::Reverse(entries[i].stamp.map_or(0, |(size, _)| size)));
     let mut slots: Vec<Option<Slot>> = (0..entries.len()).map(|_| None).collect();
@@ -188,7 +188,7 @@ pub(super) fn parse_all(root: &Path, entries: &[Entry], origin: &Arc<Origin>, ca
             })
             .collect();
         check_cancelled(cancel)?;
-        let mut words = origin.words();
+        let mut words = origin.words_write();
         for (i, res) in parsed {
             match res? {
                 Some(pf) => {

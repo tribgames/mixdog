@@ -82,6 +82,10 @@ impl WordPostings {
         self.offsets[id + 1] - self.offsets[id]
     }
 
+    pub(super) fn slot_count(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
     pub(super) fn heap_bytes(&self) -> u64 {
         (size_of_val(&*self.offsets) + self.postings.bytes()) as u64
     }
@@ -163,15 +167,16 @@ impl SymbolIndex {
             }
         }
 
-        let mut groups = Vec::with_capacity(meta.len());
+        let group_count = meta.len();
+        let mut groups = Vec::with_capacity(group_count);
         let mut total = 0u32;
-        for &(rep_node, rep_sym, count, _) in &meta {
+        for (rep_node, rep_sym, count, _) in meta {
             groups.push(SymbolGroup { rep_node, rep_sym, start: total, len: count });
             total += count;
         }
         let mut postings = vec![0u32; total as usize];
         let mut cursor: Vec<u32> = groups.iter().map(|g| g.start).collect();
-        let mut last_seen = vec![u32::MAX; meta.len()];
+        let mut last_seen = vec![u32::MAX; group_count];
 
         for (node_idx, node) in nodes.iter().enumerate() {
             let n_idx = node_idx as u32;
@@ -212,4 +217,203 @@ impl SymbolIndex {
     pub(super) fn heap_bytes(&self) -> u64 {
         (std::mem::size_of_val(&*self.groups) + 4 * self.postings.len() + self.by_name.allocation_size()) as u64
     }
+}
+
+/// Compact CSR adjacency table (2 allocations total for all nodes) used for both forward imports
+/// and reverse dependents, avoiding per-node `Vec<String>` / `Box<[u32]>` heap allocations.
+pub(super) struct EdgePostings {
+    offsets: Box<[u32]>,
+    targets: Box<[u32]>,
+}
+
+impl EdgePostings {
+    pub(super) fn empty(node_count: usize) -> Self {
+        Self { offsets: vec![0u32; node_count + 1].into_boxed_slice(), targets: Box::new([]) }
+    }
+
+    pub(super) fn slice(&self, node_idx: usize) -> &[u32] {
+        match self.offsets.get(node_idx..).and_then(|rest| rest.first_chunk::<2>()) {
+            Some(&[start, end]) => &self.targets[start as usize..end as usize],
+            None => &[],
+        }
+    }
+
+    pub(super) fn heap_bytes(&self) -> u64 {
+        (std::mem::size_of_val(&*self.offsets) + std::mem::size_of_val(&*self.targets)) as u64
+    }
+
+    /// Builds forward CSR edges in import order from resolved target rels per node.
+    pub(super) fn build_forward_from_rels(node_count: usize, edges: &[Vec<String>], position: impl Fn(&str) -> Option<u32>) -> Self {
+        let total_hint: usize = edges.iter().map(Vec::len).sum();
+        let mut offsets = Vec::with_capacity(node_count + 1);
+        let mut targets = Vec::with_capacity(total_hint);
+        for (from, list) in edges.iter().enumerate() {
+            offsets.push(targets.len() as u32);
+            let start = targets.len();
+            for target in list {
+                if let Some(to) = position(target)
+                    && to as usize != from
+                    && !targets[start..].contains(&to)
+                {
+                    targets.push(to);
+                }
+            }
+        }
+        offsets.push(targets.len() as u32);
+        Self { offsets: offsets.into_boxed_slice(), targets: targets.into_boxed_slice() }
+    }
+
+    /// Builds forward CSR edges directly from decoded snapshot TOC indices or delta rel lists.
+    pub(super) fn build_forward_from_decoded(
+        node_count: usize,
+        decoded: &[Option<super::super::store::DecodedEdges>],
+        toc_to_node: &[u32],
+        position: impl Fn(&str) -> Option<u32>,
+    ) -> Self {
+        let mut offsets = Vec::with_capacity(node_count + 1);
+        let mut targets = Vec::new();
+        for (from, entry) in decoded.iter().enumerate() {
+            offsets.push(targets.len() as u32);
+            let start = targets.len();
+            match entry {
+                Some(super::super::store::DecodedEdges::Base(ids)) => {
+                    for &tid in ids.iter() {
+                        if let Some(&to) = toc_to_node.get(tid as usize)
+                            && to != u32::MAX
+                            && to as usize != from
+                            && !targets[start..].contains(&to)
+                        {
+                            targets.push(to);
+                        }
+                    }
+                }
+                Some(super::super::store::DecodedEdges::Delta(rels)) => {
+                    for rel in rels {
+                        if let Some(to) = position(rel)
+                            && to as usize != from
+                            && !targets[start..].contains(&to)
+                        {
+                            targets.push(to);
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        offsets.push(targets.len() as u32);
+        Self { offsets: offsets.into_boxed_slice(), targets: targets.into_boxed_slice() }
+    }
+
+    /// Builds a new forward CSR table reusing unchanged nodes' target indices from `base` and
+    /// replacing only the sorted `(node_idx, new_targets)` entries in `overrides`.
+    pub(super) fn build_forward_with_overrides(base: &Self, node_count: usize, overrides: &[(usize, Vec<u32>)]) -> Self {
+        let mut offsets = Vec::with_capacity(node_count + 1);
+        let mut targets = Vec::with_capacity(base.targets.len());
+        let mut ov = 0usize;
+        for from in 0..node_count {
+            offsets.push(targets.len() as u32);
+            if ov < overrides.len() && overrides[ov].0 == from {
+                targets.extend_from_slice(&overrides[ov].1);
+                ov += 1;
+            } else {
+                targets.extend_from_slice(base.slice(from));
+            }
+        }
+        offsets.push(targets.len() as u32);
+        Self { offsets: offsets.into_boxed_slice(), targets: targets.into_boxed_slice() }
+    }
+
+    /// Remaps edges to a compacted subset of nodes (`old_to_new[old] == u32::MAX` for omitted nodes).
+    pub(super) fn remap(&self, old_to_new: &[u32], new_count: usize) -> Self {
+        let mut offsets = Vec::with_capacity(new_count + 1);
+        let mut targets = Vec::with_capacity(self.targets.len());
+        for (old_from, &new_from) in old_to_new.iter().enumerate() {
+            if new_from == u32::MAX {
+                continue;
+            }
+            offsets.push(targets.len() as u32);
+            let start = targets.len();
+            for &old_to in self.slice(old_from) {
+                let new_to = old_to_new[old_to as usize];
+                if new_to != u32::MAX && new_to != new_from && !targets[start..].contains(&new_to) {
+                    targets.push(new_to);
+                }
+            }
+        }
+        offsets.push(targets.len() as u32);
+        Self { offsets: offsets.into_boxed_slice(), targets: targets.into_boxed_slice() }
+    }
+
+    /// Builds the reverse-importer CSR table from `forward`, sorting each target's importers by
+    /// ascending importer `rel` and deduplicating in place.
+    pub(super) fn build_reverse(nodes: &[Node], forward: &Self) -> Self {
+        let n = nodes.len();
+        let mut counts = vec![0u32; n];
+        for from in 0..n {
+            for &to in forward.slice(from) {
+                let to_idx = to as usize;
+                if to_idx != from && to_idx < n {
+                    counts[to_idx] += 1;
+                }
+            }
+        }
+        let mut offsets = vec![0u32; n + 1];
+        for i in 0..n {
+            offsets[i + 1] = offsets[i] + counts[i];
+            counts[i] = offsets[i];
+        }
+        let mut postings = vec![0u32; offsets[n] as usize];
+        let mut cursor = counts;
+        for from in 0..n {
+            for &to in forward.slice(from) {
+                let to_idx = to as usize;
+                if to_idx != from && to_idx < n {
+                    postings[cursor[to_idx] as usize] = from as u32;
+                    cursor[to_idx] += 1;
+                }
+            }
+        }
+        let mut write = 0usize;
+        for to in 0..n {
+            let start = offsets[to] as usize;
+            let end = offsets[to + 1] as usize;
+            offsets[to] = write as u32;
+            if start == end {
+                continue;
+            }
+            postings[start..end].sort_unstable_by(|a, b| nodes[*a as usize].rel.cmp(&nodes[*b as usize].rel));
+            let mut prev = u32::MAX;
+            for read in start..end {
+                let from = postings[read];
+                if from != prev {
+                    postings[write] = from;
+                    write += 1;
+                    prev = from;
+                }
+            }
+        }
+        offsets[n] = write as u32;
+        postings.truncate(write);
+        Self { offsets: offsets.into_boxed_slice(), targets: postings.into_boxed_slice() }
+    }
+}
+
+#[test]
+fn csr_edge_postings_preserve_order_dedup_and_override() {
+    let rels = ["a.rs", "b.rs", "c.rs"];
+    let pos = |r: &str| rels.iter().position(|&x| x == r).map(|i| i as u32);
+    let edges = vec![vec!["c.rs".to_owned(), "b.rs".to_owned(), "c.rs".to_owned(), "a.rs".to_owned()], vec!["c.rs".to_owned()], vec![]];
+    let fwd = EdgePostings::build_forward_from_rels(3, &edges, pos);
+    assert_eq!(fwd.slice(0), &[2, 1]);
+    assert_eq!(fwd.slice(1), &[2]);
+    assert_eq!(fwd.slice(2), &[] as &[u32]);
+
+    let updated = EdgePostings::build_forward_with_overrides(&fwd, 3, &[(1, vec![0])]);
+    assert_eq!(updated.slice(0), &[2, 1]);
+    assert_eq!(updated.slice(1), &[0]);
+    assert_eq!(updated.slice(2), &[] as &[u32]);
+
+    let remapped = fwd.remap(&[0, u32::MAX, 1], 2);
+    assert_eq!(remapped.slice(0), &[1]);
+    assert_eq!(remapped.slice(1), &[] as &[u32]);
 }

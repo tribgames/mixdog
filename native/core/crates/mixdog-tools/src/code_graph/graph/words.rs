@@ -7,7 +7,7 @@ use super::*;
 /// holds any more is removed and its id reused, so the table follows what is live, not what ever was. The texts sit in
 /// one string, which is compacted once most of it is texts no longer held; the lookup table holds ids only.
 #[derive(Default)]
-pub(super) struct Words {
+pub(in crate::code_graph) struct Words {
     pub(super) text: String,
     /// Where each id's text sits in `text`; empty for a free id.
     pub(super) spans: Vec<(u32, u32)>,
@@ -25,8 +25,22 @@ fn word_in<'a>(text: &'a str, spans: &[(u32, u32)], id: u32) -> &'a str {
 }
 
 impl Words {
-    fn word(&self, id: u32) -> &str {
+    pub(in crate::code_graph) fn word(&self, id: u32) -> &str {
         word_in(&self.text, &self.spans, id)
+    }
+
+    pub(in crate::code_graph) fn slot_count(&self) -> usize {
+        self.spans.len()
+    }
+
+    #[cfg(test)]
+    pub(in crate::code_graph) fn len(&self) -> usize {
+        self.spans.len()
+    }
+
+    #[cfg(test)]
+    pub(in crate::code_graph) fn iter(&self) -> impl Iterator<Item = &str> {
+        (0..self.spans.len() as u32).map(|id| self.word(id))
     }
 
     pub(super) fn id_of(&self, token: &str) -> Option<u32> {
@@ -111,24 +125,25 @@ impl Words {
     }
 
     /// Bulk-interns `base_words` with precomputed reference counts in one lock acquisition,
-    /// returning `(remap, is_identity)` so streamed cold-load records avoid per-file mutex locking
-    /// and per-token hashing.
-    pub(super) fn bulk_acquire(&mut self, base_words: &[String], ref_counts: &[u32]) -> (Vec<u32>, bool) {
+    /// returning `(remap, is_identity)` so streamed cold-load records avoid per-file lock
+    /// acquisitions and per-token hashing.
+    pub(super) fn bulk_acquire(&mut self, base_words: &PackedWords, ref_counts: &[u32]) -> (Vec<u32>, bool) {
         let mut remap = vec![u32::MAX; base_words.len()];
         let mut is_identity = true;
         if self.spans.is_empty() {
             let live_count = ref_counts.iter().filter(|&&c| c > 0).count();
-            let text_bytes: usize = base_words.iter().zip(ref_counts).filter(|&(_, &c)| c > 0).map(|(w, _)| w.len()).sum();
+            let text_bytes: usize = (0..base_words.len()).zip(ref_counts).filter(|&(_, &c)| c > 0).map(|(id, _)| base_words.get(id).len()).sum();
             self.text.reserve(text_bytes);
             self.spans.reserve(live_count);
             self.refs.reserve(live_count);
             self.ids.reserve(live_count, |_| 0);
-            for (old_id, (word, &count)) in base_words.iter().zip(ref_counts).enumerate() {
+            for (old_id, &count) in ref_counts.iter().enumerate() {
                 if count == 0 {
                     is_identity = false;
                     continue;
                 }
-                let hash = self.hasher.hash_one(word.as_str());
+                let word = base_words.get(old_id);
+                let hash = self.hasher.hash_one(word);
                 let new_id = self.spans.len() as u32;
                 let span = (self.text.len() as u32, word.len() as u32);
                 self.text.push_str(word);
@@ -143,15 +158,12 @@ impl Words {
             }
             return (remap, is_identity);
         }
-        for (old_id, (word, &count)) in base_words.iter().zip(ref_counts).enumerate() {
+        for (old_id, &count) in ref_counts.iter().enumerate() {
             if count == 0 {
                 is_identity = false;
                 continue;
             }
-            let new_id = self.acquire(word);
-            if count > 1 {
-                self.refs[new_id as usize] += count - 1;
-            }
+            let new_id = self.acquire_n(base_words.get(old_id), count);
             remap[old_id] = new_id;
             if new_id as usize != old_id {
                 is_identity = false;
@@ -161,40 +173,14 @@ impl Words {
     }
 }
 
-/// The graph's words as they were when it was taken, by token id: a token no record holds reads as empty.
-pub(in crate::code_graph) struct WordTable {
-    pub(super) text: String,
-    pub(super) spans: Vec<(u32, u32)>,
-}
-
-impl WordTable {
-    pub fn get(&self, id: u32) -> &str {
-        word_in(&self.text, &self.spans, id)
-    }
-
-    pub fn slot_count(&self) -> usize {
-        self.spans.len()
-    }
-
-    #[cfg(test)]
-    pub fn len(&self) -> usize {
-        self.spans.len()
-    }
-
-    #[cfg(test)]
-    pub fn iter(&self) -> impl Iterator<Item = &str> {
-        (0..self.spans.len() as u32).map(|id| self.get(id))
-    }
-}
-
 impl Origin {
-    /// Interns tokens + parallel `token_counts` under an already-locked `Words` table.
+    /// Interns tokens + parallel `count_at(i)` identifier counts under an already-locked `Words` table.
     pub(super) fn intern_tokens_with_counts_locked<'a>(
         words: &mut Words,
         tokens: impl IntoIterator<Item = &'a str>,
-        counts: &TokenCounts,
+        count_at: impl Fn(usize) -> u32,
     ) -> (Box<[u32]>, TokenCounts) {
-        let mut pairs: Vec<(u32, u32)> = tokens.into_iter().enumerate().map(|(i, tok)| (words.acquire(tok), counts.get(i))).collect();
+        let mut pairs: Vec<(u32, u32)> = tokens.into_iter().enumerate().map(|(i, tok)| (words.acquire(tok), count_at(i))).collect();
         pairs.sort_unstable_by_key(|&(id, _)| id);
         let mut ids = Vec::with_capacity(pairs.len());
         let mut raw_counts: Vec<u32> = Vec::with_capacity(pairs.len());

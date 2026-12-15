@@ -39,7 +39,7 @@ pub(in crate::code_graph) type Lookups = std::sync::Arc<std::sync::Mutex<Runtime
 
 /// `_estimateValueBytes` (graph-model.mjs:249) of a string: 16 + 2 per UTF-16 unit.
 pub(in crate::code_graph) fn js_str(s: &str) -> u64 {
-    js_units(s.encode_utf16().count())
+    js_units(if s.is_ascii() { s.len() } else { s.encode_utf16().count() })
 }
 
 fn js_units(n: usize) -> u64 {
@@ -130,6 +130,98 @@ mod measured_tests {
             assert_eq!(call_bytes(&call), of(serde_json::to_value(&call).unwrap()));
         }
     }
+
+    /// Single-pass `resident_bytes` (zero `WordTable` clone, reusing CSR `reverse` and
+    /// `token_index`) produces the exact same `(base_bytes, token_index_bytes)` as a naive
+    /// per-node/per-token calculation across both cold-build and from-disk shapes.
+    #[test]
+    fn resident_bytes_matches_per_node_and_per_token_reference_calculation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("proj");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("package.json"), "{}\n").unwrap();
+        std::fs::write(root.join("src/a.mjs"), "export function 읽기(x) { return x + 1; }\n").unwrap();
+        std::fs::write(root.join("src/b.mjs"), "import { 읽기 } from './a.mjs';\nexport function run() { return 읽기(2); }\n").unwrap();
+        std::fs::write(root.join("src/empty.mjs"), "// comment only\n").unwrap();
+        let cache = GraphCache::new(tmp.path().join("cache"));
+        let graph = Graph::build(&root, &[], &cache).unwrap();
+        let root_key = "c:/proj";
+
+        let reference = |from_disk: bool| -> (u64, u64) {
+            let root_units = root_key.encode_utf16().count();
+            let abs = |rel: &str| js_units(root_units + 1 + rel.encode_utf16().count());
+            let mut imported_by: HashMap<&str, Vec<&str>> = HashMap::new();
+            for (idx, node) in graph.nodes.iter().enumerate() {
+                for target in graph.import_rels_of(idx) {
+                    let sources = imported_by.entry(target).or_default();
+                    if !sources.contains(&node.rel.as_str()) {
+                        sources.push(node.rel.as_str());
+                    }
+                }
+            }
+            graph.with_words(|words| {
+                let mut nodes = 48 + 24 * graph.nodes.len() as u64;
+                let mut token_files: HashMap<&str, usize> = HashMap::new();
+                for (idx, node) in graph.nodes.iter().enumerate() {
+                    let symbols = 24 + node.symbols.iter().map(|s| 8 + symbol_bytes(&s)).sum::<u64>();
+                    let calls = match (node.calls_bytes, from_disk) {
+                        (Some(bytes), false) => bytes,
+                        _ => 0,
+                    };
+                    let tokens = if from_disk && node.tokens.is_empty() { 0 } else { js_strings(node.tokens.iter().map(|&id| words.word(id))) };
+                    for &id in node.tokens.iter() {
+                        *token_files.entry(words.word(id)).or_insert(0) += 1;
+                    }
+                    let resolved = graph.import_rels_of(idx).map(|r| 8 + abs(r)).sum::<u64>() + 24;
+                    let object = 48
+                        + field("abs", abs(&node.rel))
+                        + field("rel", js_str(&node.rel))
+                        + field("lang", js_str(node.lang))
+                        + field("fingerprint", js_units(16))
+                        + field("parseError", js_str(&node.parse_error))
+                        + field("rawImports", js_strings(node.raw_imports.iter().map(String::as_str)))
+                        + field("resolvedImportsRel", js_strings(graph.import_rels_of(idx)))
+                        + field("resolvedImports", resolved)
+                        + field("importedBy", js_strings(imported_by.get(node.rel.as_str()).into_iter().flatten().copied()))
+                        + field("packageName", js_str(&node.package_name))
+                        + field("namespaceName", js_str(&node.namespace_name))
+                        + field("goPackageName", js_str(&node.go_package_name))
+                        + field("topLevelTypes", js_strings(node.top_level_types.iter().map(String::as_str)))
+                        + field("tokenSymbols", tokens)
+                        + field("symbols", symbols)
+                        + field("calls", calls);
+                    nodes += js_str(&node.rel) + object;
+                }
+                let reverse_bytes: u64 =
+                    48 + imported_by.iter().map(|(t, set)| 24 + js_str(t) + 48 + set.iter().map(|s| 16 + js_str(s)).sum::<u64>()).sum::<u64>();
+                let mut base = 48
+                    + field("cwd", js_units(root_units))
+                    + field("nodes", nodes)
+                    + field("reverse", reverse_bytes)
+                    + field("schemaVersion", js_str(SCHEMA_VERSION))
+                    + field("builtAt", 8)
+                    + field("signature", js_units(SIGNATURE_UNITS))
+                    + field("_symbolTokenIndexDirty", 4);
+                if from_disk {
+                    base += field("_callsHydration", js_str("pending"));
+                } else {
+                    base += field("truncated", 4);
+                }
+                let mut tok_idx = 48 + 2 * 24 + 16 * graph.nodes.len() as u64;
+                for (tok, count) in token_files {
+                    let count = count as u64;
+                    tok_idx += 24 + js_str(tok) + 8;
+                    if count >= 2 {
+                        tok_idx += (24 + 2 * 16 - 8) + (count - 2) * 16;
+                    }
+                }
+                (base, tok_idx)
+            })
+        };
+
+        assert_eq!(graph.resident_bytes(root_key, false), reference(false));
+        assert_eq!(graph.resident_bytes(root_key, true), reference(true));
+    }
 }
 
 /// The source-cache entries Node keeps for a file it read (`{ fingerprint, text }` and `{ fingerprint, lines }` twice),
@@ -153,32 +245,34 @@ const SIGNATURE_UNITS: usize = 47;
 const SCHEMA_VERSION: &str = "sym-record-v2-unified-kinds";
 
 impl Graph {
-    /// graph-model.mjs:167 `_estimateGraphBaseBytes` of the graph Node holds for this file set: the object
-    /// build.mjs:704 assembles (nodes shaped as build-file-infos.mjs:150 `assembleGraphNodes`), or, for a set
-    /// loaded unchanged from the cache, the one graph-model.mjs:72 `_deserializeGraph` returns (no call sites, the
-    /// `_callsHydration` marker, `truncated` only when set, empty token lists absent).
-    pub(super) fn base_bytes(&self, root_key: &str, from_disk: bool) -> u64 {
-        let root_units = root_key.encode_utf16().count();
-        let abs = |rel: &str| js_units(root_units + 1 + rel.encode_utf16().count());
-        let mut imported_by: HashMap<&str, Vec<&str>> = HashMap::with_capacity(self.nodes.len());
-        for node in &self.nodes {
-            for target in &node.resolved_imports {
-                let sources = imported_by.entry(target.as_str()).or_default();
-                if sources.last().copied() != Some(node.rel.as_str()) && !sources.contains(&node.rel.as_str()) {
-                    sources.push(node.rel.as_str());
-                }
-            }
-        }
-        let words = self.word_table();
+    /// Computes `(base_bytes, token_index_bytes)` in one pass without cloning the word table or
+    /// allocating a temporary reverse-import map: reuses CSR `self.reverse` and `self.token_index`
+    /// and borrows `Words` under one short shared read lock.
+    ///
+    /// Matches graph-model.mjs:167 `_estimateGraphBaseBytes` and symbol-index.mjs:73
+    /// `_buildTokenIndex` (nodes shaped as build-file-infos.mjs:150 `assembleGraphNodes`, or for
+    /// `from_disk`, graph-model.mjs:72 `_deserializeGraph`).
+    pub(super) fn resident_bytes(&self, root_key: &str, from_disk: bool) -> (u64, u64) {
+        let utf16_len = |s: &str| if s.is_ascii() { s.len() } else { s.encode_utf16().count() };
+        let root_units = utf16_len(root_key);
+        let abs = |rel: &str| js_units(root_units + 1 + utf16_len(rel));
         let mut nodes = 48 + 24 * self.nodes.len() as u64;
-        for node in &self.nodes {
+        let mut reverse_bytes = 48u64;
+        for (idx, node) in self.nodes.iter().enumerate() {
             let symbols = 24 + node.symbols.iter().map(|s| 8 + symbol_bytes(&s)).sum::<u64>();
             let calls = match (node.calls_bytes, from_disk) {
                 (Some(bytes), false) => bytes,
                 _ => 0,
             };
-            let tokens = if from_disk && node.tokens.is_empty() { 0 } else { js_strings(node.tokens.iter().map(|id| words.get(*id))) };
-            let resolved = node.resolved_imports.iter().map(|r| 8 + abs(r)).sum::<u64>() + 24;
+            // Each non-skipped node contributes its JS array header (24 B); the per-token
+            // `8 + js_str(tok)` sum across all nodes is added once below from `self.token_index`.
+            let tokens_header = if from_disk && node.tokens.is_empty() { 0 } else { 24 };
+            let resolved = self.import_rels_of(idx).map(|r| 8 + abs(r)).sum::<u64>() + 24;
+            let importers = self.reverse.slice(idx);
+            let imported_by = js_strings(importers.iter().map(|&from| self.nodes[from as usize].rel.as_str()));
+            if !importers.is_empty() {
+                reverse_bytes += 24 + js_str(&node.rel) + 48 + importers.iter().map(|&from| 16 + js_str(&self.nodes[from as usize].rel)).sum::<u64>();
+            }
             let object = 48
                 + field("abs", abs(&node.rel))
                 + field("rel", js_str(&node.rel))
@@ -186,20 +280,36 @@ impl Graph {
                 + field("fingerprint", js_units(16))
                 + field("parseError", js_str(&node.parse_error))
                 + field("rawImports", js_strings(node.raw_imports.iter().map(String::as_str)))
-                + field("resolvedImportsRel", js_strings(node.resolved_imports.iter().map(String::as_str)))
+                + field("resolvedImportsRel", js_strings(self.import_rels_of(idx)))
                 + field("resolvedImports", resolved)
-                + field("importedBy", js_strings(imported_by.get(node.rel.as_str()).into_iter().flatten().copied()))
+                + field("importedBy", imported_by)
                 + field("packageName", js_str(&node.package_name))
                 + field("namespaceName", js_str(&node.namespace_name))
                 + field("goPackageName", js_str(&node.go_package_name))
                 + field("topLevelTypes", js_strings(node.top_level_types.iter().map(String::as_str)))
-                + field("tokenSymbols", tokens)
+                + field("tokenSymbols", tokens_header)
                 + field("symbols", symbols)
                 + field("calls", calls);
             nodes += js_str(&node.rel) + object;
         }
-        let reverse_bytes: u64 = 48 + imported_by.iter().map(|(t, set)| 24 + js_str(t) + 48 + set.iter().map(|s| 16 + js_str(s)).sum::<u64>()).sum::<u64>();
-        let mut bytes = 48
+        let mut token_index_bytes = 48 + 2 * 24 + 16 * self.nodes.len() as u64;
+        let mut all_node_tokens_bytes = 0u64;
+        self.with_words(|words| {
+            for id in 0..self.token_index.slot_count() {
+                let count = self.token_index.count(id) as u64;
+                if count == 0 {
+                    continue;
+                }
+                let tok_bytes = js_str(words.word(id as u32));
+                all_node_tokens_bytes += count * (8 + tok_bytes);
+                token_index_bytes += 24 + tok_bytes + 8;
+                if count >= 2 {
+                    token_index_bytes += (24 + 2 * 16 - 8) + (count - 2) * 16;
+                }
+            }
+        });
+        nodes += all_node_tokens_bytes;
+        let mut base = 48
             + field("cwd", js_units(root_units))
             + field("nodes", nodes)
             + field("reverse", reverse_bytes)
@@ -208,30 +318,10 @@ impl Graph {
             + field("signature", js_units(SIGNATURE_UNITS))
             + field("_symbolTokenIndexDirty", 4);
         if from_disk {
-            bytes += field("_callsHydration", js_str("pending"));
+            base += field("_callsHydration", js_str("pending"));
         } else {
-            bytes += field("truncated", 4);
+            base += field("truncated", 4);
         }
-        bytes
-    }
-
-    /// symbol-index.mjs:73 `_buildTokenIndex`'s byte count: per token its first file as a bare ordinal, a second
-    /// file turning it into an array, each further file one more item; 16 per node. Computed directly from
-    /// `self.token_index` in O(unique words) without hashing token strings.
-    pub(super) fn token_index_bytes(&self) -> u64 {
-        let words = self.word_table();
-        let mut bytes = 48 + 2 * 24 + 16 * self.nodes.len() as u64;
-        for id in 0..words.slot_count() {
-            let count = self.token_index.count(id) as u64;
-            if count == 0 {
-                continue;
-            }
-            let token = words.get(id as u32);
-            bytes += 24 + js_str(token) + 8;
-            if count >= 2 {
-                bytes += (24 + 2 * 16 - 8) + (count - 2) * 16;
-            }
-        }
-        bytes
+        (base, token_index_bytes)
     }
 }

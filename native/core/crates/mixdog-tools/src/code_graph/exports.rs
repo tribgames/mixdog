@@ -3,6 +3,7 @@
 //! bindings, followed to a fixed point (a cycle of barrels ends when no new (file, name) pair appears).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use mixdog_graph::resolve::{ImportRecord, resolve_record_imports};
@@ -16,7 +17,7 @@ enum Passes {
     /// `export * from` or `pub use foo::*;`: every name.
     All,
     /// `export { imported as exported } from` or `pub use foo::{imported as exported};`.
-    Named(Vec<(String, String)>),
+    Named(Box<[(Box<str>, Box<str>)]>),
 }
 
 struct ReExport {
@@ -24,19 +25,70 @@ struct ReExport {
     passes: Passes,
 }
 
-type ResolvedReExports = Arc<Vec<(Vec<String>, Passes)>>;
+type ResolvedReExports = Arc<[(Box<[Box<str>]>, Passes)]>;
 type ExposedKey = (Vec<String>, String);
-type ExposedFiles = HashMap<String, HashSet<String>>;
+pub(super) type ExposedFiles = HashMap<String, HashSet<String>>;
+
+fn resolved_reexports_bytes(resolved: &ResolvedReExports) -> u64 {
+    let mut bytes = 16u64 + std::mem::size_of_val(&**resolved) as u64;
+    for (targets, passes) in resolved.iter() {
+        bytes += std::mem::size_of_val(&**targets) as u64;
+        for t in targets.iter() {
+            bytes += t.len() as u64;
+        }
+        if let Passes::Named(pairs) = passes {
+            bytes += std::mem::size_of_val(&**pairs) as u64;
+            for (imp, exp) in pairs.iter() {
+                bytes += (imp.len() + exp.len()) as u64;
+            }
+        }
+    }
+    bytes
+}
+
+fn exposed_entry_bytes(key: &ExposedKey, value: &ExposedFiles) -> u64 {
+    let key_bytes = (std::mem::size_of::<(ExposedKey, Arc<ExposedFiles>)>()
+        + 1
+        + key.0.capacity() * std::mem::size_of::<String>()
+        + key.0.iter().map(String::capacity).sum::<usize>()
+        + key.1.capacity()) as u64;
+    let map_bytes = (16
+        + std::mem::size_of::<ExposedFiles>()
+        + value.capacity() * (std::mem::size_of::<(String, HashSet<String>)>() + 1)
+        + value
+            .iter()
+            .map(|(k, set)| k.capacity() + set.capacity() * (std::mem::size_of::<String>() + 1) + set.iter().map(String::capacity).sum::<usize>())
+            .sum::<usize>()) as u64;
+    key_bytes + map_bytes
+}
 
 /// Per-generation cache of parsed/resolved barrel re-exports and fixed-point `exposing_files`
-/// results. Lives on [`Graph`], so a new generation starts clean.
+/// results. Lives on [`Graph`], so a new generation starts clean, and reports its live heap bytes
+/// so cache admission and budget pruning can account for and clear it under memory pressure.
 #[derive(Default)]
 pub(super) struct ExposingCache {
-    forwarding: Mutex<HashMap<String, ResolvedReExports>>,
-    exposed: Mutex<HashMap<ExposedKey, ExposedFiles>>,
+    forwarding: Mutex<HashMap<Box<str>, ResolvedReExports>>,
+    exposed: Mutex<HashMap<ExposedKey, Arc<ExposedFiles>>>,
+    bytes: AtomicU64,
 }
 
 impl ExposingCache {
+    pub(super) fn heap_bytes(&self) -> u64 {
+        self.bytes.load(Ordering::Relaxed)
+    }
+
+    /// Drops cached barrel resolutions and query results so rebuildable re-export state yields
+    /// its memory when the graph cache approaches its heap budget.
+    pub(super) fn clear(&self) {
+        let mut forwarding = self.forwarding.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut exposed = self.exposed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        forwarding.clear();
+        forwarding.shrink_to_fit();
+        exposed.clear();
+        exposed.shrink_to_fit();
+        self.bytes.store(0, Ordering::Relaxed);
+    }
+
     #[cfg(test)]
     pub(super) fn cached_queries(&self) -> usize {
         self.exposed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len()
@@ -89,7 +141,7 @@ fn split_alias(item: &str) -> (&str, Option<&str>) {
 fn push_named(out: &mut Vec<ReExport>, spec: String, path: &str, alias: Option<&str>) {
     if let Some(last) = path.rsplit("::").next().filter(|s| !s.is_empty()) {
         let exported = alias.unwrap_or(last);
-        out.push(ReExport { spec, passes: Passes::Named(vec![(last.to_owned(), exported.to_owned())]) });
+        out.push(ReExport { spec, passes: Passes::Named(vec![(last.into(), exported.into())].into_boxed_slice()) });
     }
 }
 
@@ -180,12 +232,12 @@ fn re_exports(node: &Node) -> Vec<ReExport> {
         }
     }
     for found in NAMED.captures_iter(text) {
-        let pairs = found[1]
+        let pairs: Box<[(Box<str>, Box<str>)]> = found[1]
             .split(',')
             .filter_map(|item| {
                 let item = item.trim().trim_start_matches("type ").trim();
                 let (imported, exported) = item.split_once(" as ").map_or((item, item), |(a, b)| (a.trim(), b.trim()));
-                (!imported.is_empty()).then(|| (imported.to_owned(), exported.to_owned()))
+                (!imported.is_empty()).then(|| (imported.into(), exported.into()))
             })
             .collect();
         out.push(ReExport { spec: found[2].to_owned(), passes: Passes::Named(pairs) });
@@ -193,39 +245,32 @@ fn re_exports(node: &Node) -> Vec<ReExport> {
     out
 }
 
-/// One specifier of a file, resolved on its own by the graph's import resolver.
-struct Spec {
-    rel: String,
-    lang: String,
-    raw: Vec<String>,
-    package: String,
-    namespace: String,
-    types: Vec<String>,
-    resolved: Vec<String>,
+/// One specifier of a file, resolved on its own by the graph's import resolver without cloning node metadata.
+struct Spec<'a> {
+    node: &'a Node,
+    raw: [String; 1],
 }
 
-impl ImportRecord for Spec {
+impl ImportRecord for Spec<'_> {
     fn rel(&self) -> &str {
-        &self.rel
+        &self.node.rel
     }
     fn lang(&self) -> &str {
-        &self.lang
+        self.node.lang
     }
     fn raw_imports(&self) -> &[String] {
         &self.raw
     }
     fn package_name(&self) -> &str {
-        &self.package
+        &self.node.package_name
     }
     fn namespace_name(&self) -> &str {
-        &self.namespace
+        &self.node.namespace_name
     }
     fn top_level_types(&self) -> &[String] {
-        &self.types
+        &self.node.top_level_types
     }
-    fn set_edges(&mut self, resolved_imports: Vec<String>, _imported_by: Vec<String>) {
-        self.resolved = resolved_imports;
-    }
+    fn set_edges(&mut self, _resolved_imports: Vec<String>, _imported_by: Vec<String>) {}
 }
 
 /// The files each specifier of `node`'s re-exports names, in the order given, using the
@@ -239,34 +284,27 @@ pub(super) fn resolve_specs(graph: &Graph, node: &Node, specs: &[&str]) -> Vec<V
     specs
         .iter()
         .map(|spec| {
-            let rec = Spec {
-                rel: node.rel.clone(),
-                lang: node.lang.to_owned(),
-                raw: vec![(*spec).to_owned()],
-                package: node.package_name().to_owned(),
-                namespace: node.namespace_name().to_owned(),
-                types: node.top_level_types().to_vec(),
-                resolved: Vec::new(),
-            };
-            resolve_record_imports(&rec, files, index)
+            let rec = Spec { node, raw: [(*spec).to_owned()] };
+            resolve_record_imports(&rec, &files, &index)
         })
         .collect()
 }
 
 /// Every file that exposes `name` (declared in `roots`), with the names it exposes it under.
-pub(super) fn exposing_files(graph: &Graph, roots: &[String], name: &str) -> HashMap<String, HashSet<String>> {
+pub(super) fn exposing_files(graph: &Graph, roots: &[String], name: &str) -> Arc<ExposedFiles> {
     let mut key_roots = roots.to_vec();
     key_roots.sort();
     key_roots.dedup();
+    key_roots.shrink_to_fit();
     let cache_key = (key_roots, name.to_owned());
     if let Some(cached) = graph.exposing.exposed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&cache_key) {
-        return cached.clone();
+        return Arc::clone(cached);
     }
 
-    let mut exposed: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut exposed: ExposedFiles = HashMap::with_capacity(roots.len());
     let mut queue: Vec<(String, String)> = Vec::new();
     for root in roots {
-        if exposed.entry(root.clone()).or_default().insert(name.to_owned()) {
+        if exposed.entry(root.clone()).or_insert_with(|| HashSet::with_capacity(1)).insert(name.to_owned()) {
             queue.push((root.clone(), name.to_owned()));
         }
     }
@@ -276,7 +314,7 @@ pub(super) fn exposing_files(graph: &Graph, roots: &[String], name: &str) -> Has
             if !importer.has_reexports {
                 continue;
             }
-            let importer_rel = &importer.rel;
+            let importer_rel = importer.rel.as_str();
             let resolved: ResolvedReExports = {
                 let cached = graph.exposing.forwarding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(importer_rel).cloned();
                 match cached {
@@ -285,28 +323,54 @@ pub(super) fn exposing_files(graph: &Graph, roots: &[String], name: &str) -> Has
                         let statements = re_exports(importer);
                         let specs: Vec<&str> = statements.iter().map(|s| s.spec.as_str()).collect();
                         let targets = resolve_specs(graph, importer, &specs);
-                        let built: ResolvedReExports = Arc::new(targets.into_iter().zip(statements.into_iter().map(|s| s.passes)).collect());
-                        graph.exposing.forwarding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(importer_rel.clone(), built.clone());
-                        built
+                        let built: ResolvedReExports = Arc::from(
+                            targets
+                                .into_iter()
+                                .zip(statements.into_iter().map(|s| s.passes))
+                                .map(|(ts, passes)| (ts.into_iter().map(String::into_boxed_str).collect::<Box<[Box<str>]>>(), passes))
+                                .collect::<Vec<_>>(),
+                        );
+                        let entry_bytes =
+                            (std::mem::size_of::<(Box<str>, ResolvedReExports)>() + 1 + importer_rel.len()) as u64 + resolved_reexports_bytes(&built);
+                        let mut map = graph.exposing.forwarding.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let hit = map
+                            .entry(importer_rel.into())
+                            .or_insert_with(|| {
+                                graph.exposing.bytes.fetch_add(entry_bytes, Ordering::Relaxed);
+                                Arc::clone(&built)
+                            })
+                            .clone();
+                        hit
                     }
                 }
             };
             for (targets, passes) in resolved.iter() {
-                if !targets.contains(&rel) {
+                if !targets.iter().any(|t| t.as_ref() == rel) {
                     continue;
                 }
                 let names: Vec<String> = match passes {
                     Passes::All => vec![exposed_as.clone()],
-                    Passes::Named(pairs) => pairs.iter().filter(|(imported, _)| *imported == exposed_as).map(|(_, exported)| exported.clone()).collect(),
+                    Passes::Named(pairs) => {
+                        pairs.iter().filter(|(imported, _)| imported.as_ref() == exposed_as).map(|(_, exported)| exported.to_string()).collect()
+                    }
                 };
                 for forwarded in names {
-                    if exposed.entry(importer_rel.clone()).or_default().insert(forwarded.clone()) {
-                        queue.push((importer_rel.clone(), forwarded));
+                    if exposed.entry(importer_rel.to_owned()).or_insert_with(|| HashSet::with_capacity(1)).insert(forwarded.clone()) {
+                        queue.push((importer_rel.to_owned(), forwarded));
                     }
                 }
             }
         }
     }
-    graph.exposing.exposed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(cache_key, exposed.clone());
-    exposed
+    let exposed = Arc::new(exposed);
+    let entry_bytes = exposed_entry_bytes(&cache_key, &exposed);
+    let mut map = graph.exposing.exposed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cached = map
+        .entry(cache_key)
+        .or_insert_with(|| {
+            graph.exposing.bytes.fetch_add(entry_bytes, Ordering::Relaxed);
+            Arc::clone(&exposed)
+        })
+        .clone();
+    cached
 }

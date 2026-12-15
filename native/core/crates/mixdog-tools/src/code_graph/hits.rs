@@ -366,7 +366,8 @@ pub(super) fn find_hits(graph: &Graph, symbol: &str, language: Option<&str>) -> 
 /// The declaration a callee name resolves to: the same file's, then an imported file's,
 /// else the best-ranked in the same language.
 pub(super) fn callee_declaration(graph: &Graph, name: &str, language: Option<&str>, prefer_rel: &str) -> Option<Hit> {
-    let caller = graph.node(prefer_rel);
+    let caller_idx = graph.node_index(prefer_rel);
+    let caller = caller_idx.map(|idx| &graph.nodes[idx]);
     let effective_lang = language.or_else(|| caller.map(|n| n.lang));
     let clean = name.trim();
     if clean.is_empty() || clean.contains('/') {
@@ -390,26 +391,33 @@ pub(super) fn callee_declaration(graph: &Graph, name: &str, language: Option<&st
             return best(&own);
         }
     }
-    if let Some(caller) = caller
-        && !caller.resolved_imports.is_empty()
-    {
-        let direct: Vec<&Node> = declaring.iter().copied().filter(|n| caller.resolved_imports.contains(&n.rel)).collect();
-        if !direct.is_empty() {
-            let hits: Vec<Hit> = direct.iter().flat_map(|node| decl_hits_of(node)).collect();
-            if !hits.is_empty() {
-                return best(&hits);
+    if let Some(caller_idx) = caller_idx {
+        let caller_imports = graph.import_indices_of(caller_idx);
+        if !caller_imports.is_empty() {
+            let direct: Vec<&Node> =
+                declaring.iter().copied().filter(|n| graph.node_index(&n.rel).is_some_and(|di| caller_imports.contains(&(di as u32)))).collect();
+            if !direct.is_empty() {
+                let hits: Vec<Hit> = direct.iter().flat_map(|node| decl_hits_of(node)).collect();
+                if !hits.is_empty() {
+                    return best(&hits);
+                }
             }
-        }
-        // One re-export hop (e.g. Rust `mod.rs` or JS barrel): prefer a declaration imported by one of the caller's imports.
-        let transitive: Vec<&Node> = declaring
-            .iter()
-            .copied()
-            .filter(|n| caller.resolved_imports.iter().any(|imp| graph.node(imp).is_some_and(|m| m.resolved_imports.contains(&n.rel))))
-            .collect();
-        if !transitive.is_empty() {
-            let hits: Vec<Hit> = transitive.iter().flat_map(|node| decl_hits_of(node)).collect();
-            if !hits.is_empty() {
-                return best(&hits);
+            // One re-export hop (e.g. Rust `mod.rs` or JS barrel): prefer a declaration imported by one of the caller's imports.
+            let transitive: Vec<&Node> = declaring
+                .iter()
+                .copied()
+                .filter(|n| {
+                    graph.node_index(&n.rel).is_some_and(|di| {
+                        let di = di as u32;
+                        caller_imports.iter().any(|&imp| graph.import_indices_of(imp as usize).contains(&di))
+                    })
+                })
+                .collect();
+            if !transitive.is_empty() {
+                let hits: Vec<Hit> = transitive.iter().flat_map(|node| decl_hits_of(node)).collect();
+                if !hits.is_empty() {
+                    return best(&hits);
+                }
             }
         }
     }
@@ -517,11 +525,9 @@ fn format_outside(o: &Outside) -> String {
 /// The declaration a scoped query points at but the scope excludes: first the module the
 /// scope's files import it from, then any other declaration the graph knows.
 pub(super) fn declaration_outside_scope(graph: &Graph, symbol: &str, language: Option<&str>, file_rel: &str) -> Option<Outside> {
-    if let Some(node) = graph.node(file_rel) {
-        for target in &node.resolved_imports {
-            let Some(known) = graph.node(target) else {
-                continue;
-            };
+    if let Some(node_idx) = graph.node_index(file_rel) {
+        for &target_idx in graph.import_indices_of(node_idx) {
+            let known = &graph.nodes[target_idx as usize];
             if let Some(sym) = known.symbols.iter().find(|s| s.name == symbol) {
                 let hit = native_hit(known, &sym)?;
                 return Some(Outside { rel: known.rel.clone(), line: sym.start_line, lang: known.lang.to_string(), facts: hit.facts() });
