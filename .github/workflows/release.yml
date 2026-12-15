@@ -647,6 +647,13 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+          sparse-checkout: |
+            bin
+            LICENSES
+            scripts
+            src
+            apps/desktop/scripts
+            native/core/crates/mixdog-office-design/assets/templates
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
@@ -723,6 +730,10 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+          sparse-checkout: |
+            bin
+            scripts
+            apps/desktop/scripts
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
