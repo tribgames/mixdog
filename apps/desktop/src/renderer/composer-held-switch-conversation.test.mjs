@@ -47,6 +47,18 @@ test('a bot chat keeps its pending send through a missing lane and a remount unt
   assert.equal(bubbles(), 0, 'a settled send is not restored again');
 });
 
+test('a stored row before the send reply retires the bubble even if the reopened window omits that row', async (t) => {
+  const { pane, show, reply, bubbles, text } = await sendFromBotChat(t);
+  const id = pane.submits[0].options.id;
+  await show({ busy: true, items: [{ kind: 'user', id, text }] });
+  assert.equal(bubbles(), 1);
+  await pane.close();
+  await show({ busy: true });
+  assert.equal(bubbles(), 0);
+  await act(async () => reply.resolve(false));
+  assert.equal(pane.input().value, '', 'the stored message is not a draft to send again');
+});
+
 test('a refused send returns to the reopened bot chat’s draft instead of leaving a pending bubble', async (t) => {
   const { pane, show, reply, bubbles, compacting, text } = await sendFromBotChat(t);
   await pane.close();

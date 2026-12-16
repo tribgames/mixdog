@@ -1,4 +1,5 @@
 import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
+import { resolveComposerSubmissionRecovery } from './composer-draft';
 import type { PendingPromptItem } from './conversation-prompt-items';
 import type { TranscriptItem } from './desktop-types';
 import { asRecord } from './text-format';
@@ -410,6 +411,8 @@ export function useConversationOptimisticPromptRelease({
     for (const item of optimisticPrompts) {
       const id = String(item.id);
       if (frame.settledIds.has(id)) {
+        // The stored row can acknowledge the send before its RPC does.
+        if (!item.accepted && !item.queuedBehindTurn) resolveComposerSubmissionRecovery(id);
         toRelease.add(id);
         continue;
       }
