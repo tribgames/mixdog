@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+## v1.5.6 - 2026-12-16
+
 本次發布為 Antigravity ACP 新增多帳號支援，導入 GPT-6.3 Persistent 模式，並讓長對話的瀏覽與查找更輕鬆。
 
 ### 新功能

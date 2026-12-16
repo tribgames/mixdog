@@ -5,6 +5,8 @@
 
 ## Unreleased
 
+## v1.5.6 - 2026-12-16
+
 Antigravity ACP 다계정과 GPT-6.3 Persistent 모드를 추가하고, 긴 대화 탐색을 더 편하게 개선했습니다.
 
 ### 새 기능

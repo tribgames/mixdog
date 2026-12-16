@@ -4,6 +4,8 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+## v1.5.6 - 2026-12-16
+
 Esta versão adiciona suporte a várias contas no Antigravity ACP, traz o modo GPT-6.3 Persistent e facilita a navegação em conversas longas.
 
 ### Novos recursos
