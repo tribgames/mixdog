@@ -4,6 +4,8 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
+## v1.5.6 - 2026-12-16
+
 Diese Version fügt die Mehrkonto-Unterstützung für Antigravity ACP hinzu, führt den GPT-6.3 Persistent-Modus ein und erleichtert die Navigation in langen Unterhaltungen.
 
 ### Neue Funktionen

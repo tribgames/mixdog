@@ -4,6 +4,8 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
+## v1.5.6 - 2026-12-16
+
 Bản phát hành này bổ sung hỗ trợ nhiều tài khoản cho Antigravity ACP, giới thiệu chế độ GPT-6.3 Persistent và giúp điều hướng các cuộc trò chuyện dài dễ dàng hơn.
 
 ### Tính năng mới

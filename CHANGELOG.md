@@ -5,6 +5,8 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
+## v1.5.6 - 2026-12-16
+
 This release adds multi-account support for Antigravity ACP, introduces GPT-6.3 Persistent mode, and makes long conversations easier to navigate.
 
 ### New features

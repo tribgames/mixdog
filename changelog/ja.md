@@ -5,6 +5,8 @@
 
 ## Unreleased
 
+## v1.5.6 - 2026-12-16
+
 Antigravity ACP の複数アカウント対応と GPT-6.3 Persistent モードを追加し、長い会話もより快適にたどれるようにしました。
 
 ### 新機能

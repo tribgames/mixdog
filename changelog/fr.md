@@ -5,6 +5,8 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
+## v1.5.6 - 2026-12-16
+
 Cette version ajoute la prise en charge multi-compte pour Antigravity ACP, introduit le mode GPT-6.3 Persistent et facilite la navigation dans les longues conversations.
 
 ### Nouvelles fonctionnalités
