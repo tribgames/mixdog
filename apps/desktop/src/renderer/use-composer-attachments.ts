@@ -38,6 +38,7 @@ import {
   discardParkedPayloads,
   insertComposerToken,
   readParkedPayload,
+  subscribeComposerRefusals,
   takeRejectedComposerSubmissionRecoveries,
   withContentDigest,
 } from './composer-draft';
@@ -888,15 +889,21 @@ export function useComposerAttachments({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: submissionRecoveryVersion is the trigger that re-drains rejected-submission recoveries
   useLayoutEffect(() => {
-    const recoveries = takeRejectedComposerSubmissionRecoveries(recoveryScope);
-    if (!recoveries.length) return;
-    const restoredTexts = recoveries.map((recovery) => mergeRestoredAttachments(recovery.attachments, recovery.text));
-    setDraft((current) => {
-      const next = [...restoredTexts, current].filter(Boolean).join('\n');
-      draftRef.current = next;
-      return next;
+    const drain = () => {
+      const recoveries = takeRejectedComposerSubmissionRecoveries(recoveryScope);
+      if (!recoveries.length) return;
+      const restoredTexts = recoveries.map((recovery) => mergeRestoredAttachments(recovery.attachments, recovery.text));
+      setDraft((current) => {
+        const next = [...restoredTexts, current].filter(Boolean).join('\n');
+        draftRef.current = next;
+        return next;
+      });
+      leavePromptHistory(historyNavigation, attachmentsRef.current);
+    };
+    drain();
+    return subscribeComposerRefusals((scope) => {
+      if (scope === recoveryScope) drain();
     });
-    leavePromptHistory(historyNavigation, attachmentsRef.current);
   }, [draftRef, historyNavigation, mergeRestoredAttachments, recoveryScope, setDraft, submissionRecoveryVersion]);
 
   const resetAttachments = useCallback(() => {

@@ -1,5 +1,6 @@
 import type { ParkedPayload, ParkedPayloadStore } from './composer-parked-payloads';
 import type { ComposerAttachment } from './composer-support';
+import type { PendingPromptItem } from './conversation-prompt-items';
 import { withoutIslandGitRequests } from './island-git-request-text';
 import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget';
 import { forgetReplyQuotes } from './reply-quotes';
@@ -20,9 +21,16 @@ type StoredComposerSubmissionRecovery = ComposerSubmissionRecovery & {
   sessionId?: string;
   rejected: boolean;
   sequence: number;
+  sending?: { prompt: PendingPromptItem; result: Promise<unknown> };
 };
 
 const composerSubmissionRecoveries = new Map<string, StoredComposerSubmissionRecovery>();
+const refusalListeners = new Set<(scope: string) => void>();
+
+export function subscribeComposerRefusals(listener: (scope: string) => void): () => void {
+  refusalListeners.add(listener);
+  return () => refusalListeners.delete(listener);
+}
 
 // Payloads of chips nobody shows go to disk once written there; null keeps them in memory (the remote surface). The
 // composer module installs this window's store.
@@ -143,12 +151,25 @@ export function retainComposerSubmissionRecovery(recovery: ComposerSubmissionRec
   if (previous) discardReplacedPayloads(previous.attachments, recovery.attachments);
 }
 
+export function trackSendingPrompt(prompt: PendingPromptItem, result: Promise<unknown>): void {
+  const recovery = composerSubmissionRecoveries.get(String(prompt.id));
+  if (recovery?.sessionId) recovery.sending = { prompt, result };
+}
+
+export function sendingPromptsFor(sessionId: string) {
+  return [...composerSubmissionRecoveries.values()].flatMap((entry) =>
+    entry.sessionId === sessionId && entry.sending ? [entry.sending] : []
+  );
+}
+
 /** A refused submission waits for its conversation to be shown again: its payloads go to the store meanwhile. */
 export function rejectComposerSubmissionRecovery(id: string): boolean {
   const recovery = composerSubmissionRecoveries.get(id);
   if (!recovery || recovery.rejected) return false;
+  delete recovery.sending;
   recovery.rejected = true;
   parkPayloads(recovery.attachments, () => composerSubmissionRecoveries.get(id) === recovery);
+  for (const listener of refusalListeners) listener(recovery.scope);
   return true;
 }
 

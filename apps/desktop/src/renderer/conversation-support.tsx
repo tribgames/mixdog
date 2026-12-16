@@ -43,7 +43,7 @@ import { PreviewedTurnChangesCard, type TurnPreviewContext } from './transcript-
 import { ToolTurnProvider, TurnChangesFooterPill } from './TurnChangesCard';
 import { turnRecordOf, type TurnChangesRef } from './turn-changes-model';
 import { desktopPromptDisplayText, pendingPromptImages, type PendingPromptItem } from './conversation-prompt-items';
-import { nextComposerSubmissionId } from './composer-draft';
+import { nextComposerSubmissionId, trackSendingPrompt } from './composer-draft';
 
 /** The pane-local actions the composer is handed. They are wired once and
  *  address the pane's own route through refs, so a prop change never
@@ -183,6 +183,23 @@ export type AcceptSnapshotContext = {
   snapshotPreview?: boolean;
 };
 
+export function settlePrompt(
+  current: PendingPromptItem[],
+  prompt: PendingPromptItem,
+  accepted: unknown,
+  context?: AcceptSnapshotContext
+): PendingPromptItem[] {
+  if (!current.includes(prompt)) return current;
+  if (accepted !== true) return current.filter((item) => item !== prompt);
+  const confirmed = {
+    ...prompt,
+    accepted: true,
+    ...(context?.snapshotRevision !== undefined ? { acceptedSnapshotRevision: context.snapshotRevision } : {}),
+    ...(context?.restoring || context?.snapshotPreview ? { acceptedWhileRestoring: true } : {}),
+  };
+  return current.map((item) => (item === prompt ? confirmed : item));
+}
+
 export function useConversationComposerActions({
   acceptSnapshotContextRef,
   armFollowOnSubmitRef,
@@ -254,14 +271,14 @@ export function useConversationComposerActions({
         });
       // An idle refusal belongs to the composer that restores the draft; the
       // global invocation handler would announce it and turn it into a second refusal.
-      accepted =
-        optimistic.queuedBehindTurn || options?.retryFailedTurn
-          ? await composerActions.current.invokeResult(send)
-          : await send();
+      const result =
+        optimistic.queuedBehindTurn || options?.retryFailedTurn ? composerActions.current.invokeResult(send) : send();
+      if (!materializingDraft && !optimistic.queuedBehindTurn) trackSendingPrompt(optimistic, result);
+      accepted = await result;
     } catch (error) {
       rollbackPendingFlags();
       if (optimistic.queuedBehindTurn) return keepFailedSteer();
-      setOptimisticPrompts((current) => current.filter((item) => String(item.id) !== submissionId));
+      setOptimisticPrompts((current) => settlePrompt(current, optimistic, false));
       throw error;
     }
     // A message sent behind a running turn already stands in the transcript:
@@ -270,22 +287,7 @@ export function useConversationComposerActions({
     if (accepted !== true && optimistic.queuedBehindTurn) return keepFailedSteer();
     if (accepted !== true) rollbackPendingFlags();
     const acceptContext = acceptSnapshotContextRef?.current;
-    const acceptedSnapshotRevision = acceptContext?.snapshotRevision;
-    const acceptedWhileRestoring = Boolean(acceptContext?.restoring || acceptContext?.snapshotPreview);
-    setOptimisticPrompts((current) =>
-      current.flatMap((item) => {
-        if (String(item.id) !== submissionId) return [item];
-        if (accepted !== true) return [];
-        return [
-          {
-            ...item,
-            accepted: true,
-            ...(acceptedSnapshotRevision !== undefined ? { acceptedSnapshotRevision } : {}),
-            ...(acceptedWhileRestoring ? { acceptedWhileRestoring: true } : {}),
-          },
-        ];
-      })
-    );
+    setOptimisticPrompts((current) => settlePrompt(current, optimistic, accepted, acceptContext));
     window.mixdogDesktop?.perfLog?.(
       `prompt-submit phase=renderer-host-ack id=${submissionId}` +
         ` accepted=${accepted === true ? 1 : 0}` +

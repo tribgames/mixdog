@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { nextComposerSubmissionId } from './composer-draft';
+import { nextComposerSubmissionId, sendingPromptsFor } from './composer-draft';
 import { useConversationPaneComposerActions } from './conversation-pane-composer-actions';
 import type { ConversationProps } from './conversation-pane-props';
 import { promptWaitsBehindActiveTurn, type PendingPromptItem } from './conversation-prompt-items';
-import { useConversationComposerActions } from './conversation-support';
+import { settlePrompt, useConversationComposerActions } from './conversation-support';
 import type { TranscriptItem } from './desktop-types';
 import { defaultSessionLaneStore } from './session-lane-store';
 import { useConversationPendingPrompts } from './use-conversation-pending-prompts';
@@ -209,6 +209,25 @@ export function useConversationSubmission(
     restoring,
     snapshotPreview: pane.snapshot.transcriptPreview === true,
   };
+  // A returning pane can precede the submit reply: the core still has no row during pre-turn compaction.
+  useEffect(() => {
+    if (!shownSessionId) return;
+    const sending = sendingPromptsFor(shownSessionId);
+    if (!sending.length) return;
+    let watching = true;
+    setOptimisticPrompts(sending.map(({ prompt }) => prompt));
+    for (const { prompt, result } of sending) {
+      const settle = (accepted: unknown) => {
+        if (!watching) return;
+        const context = acceptSnapshotContextRef.current;
+        setOptimisticPrompts((current) => settlePrompt(current, prompt, accepted, context));
+      };
+      void result.then(settle, () => settle(false));
+    }
+    return () => {
+      watching = false;
+    };
+  }, [shownSessionId]);
   const actions = useConversationComposerActions({
     acceptSnapshotContextRef,
     armFollowOnSubmitRef,

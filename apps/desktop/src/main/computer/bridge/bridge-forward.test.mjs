@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { watch } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -337,33 +336,25 @@ test('a connection that closes while its owner is being attached detaches at onc
 test('the published bridge forwards over loopback and a stop ends every session that used it in the core', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mixdog-bridge-forward-'));
   let enabled = true;
-  let watcher;
-  let deadline;
-  const discovery = new Promise((resolve, reject) => {
-    deadline = setTimeout(() => reject(new Error('discovery timeout')), 5000);
-    watcher = watch(directory, async () => {
-      try {
-        const value = JSON.parse(await readFile(join(directory, 'computer-bridge.json'), 'utf8'));
-        if (!value.port) return;
-        clearTimeout(deadline);
-        watcher.close();
-        resolve(value);
-      } catch {
-        /* discovery is atomically published */
-      }
-    });
-  });
+  const discovery = Promise.withResolvers();
   const core = fakeCore();
   const server = createBridgeServer({
     dataDirectory: () => directory,
     isBridgeWanted: () => enabled,
     isDisposed: () => false,
-    diagnose() {},
+    diagnose(event, data) {
+      if (event === 'computer-bridge-ready') discovery.resolve(data.ownership);
+      if (event === 'computer-bridge-error' || event === 'computer-bridge-failed') {
+        discovery.reject(new Error(`${event}: ${data.errorName ?? data.message}`));
+      }
+    },
     callCore: core.callCore,
   });
+  const deadline = setTimeout(() => discovery.reject(new Error('discovery timeout')), 5000);
   try {
     server.startBridge();
-    const record = await discovery;
+    assert.equal(await discovery.promise, 'owned');
+    const record = JSON.parse(await readFile(join(directory, 'computer-bridge.json'), 'utf8'));
     const send = (body) =>
       fetch(`http://127.0.0.1:${record.port}/command`, {
         method: 'POST',
@@ -389,7 +380,6 @@ test('the published bridge forwards over loopback and a stop ends every session 
     assert.ok(core.aborts().every((abort) => abort.signalId === undefined));
   } finally {
     clearTimeout(deadline);
-    watcher?.close();
     enabled = false;
     await server.stopBridge();
     await rm(directory, { recursive: true, force: true });

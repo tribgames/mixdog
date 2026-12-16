@@ -632,8 +632,18 @@ async function pastePictures(pane, files, { landed = true } = {}) {
   );
 }
 
+function nextSubmission(pane) {
+  const sent = Promise.withResolvers();
+  pane.host.submit = async () => {
+    sent.resolve();
+    return true;
+  };
+  return sent.promise;
+}
+
 test('a message sent after the turn while its picture still loads goes after the turn once the picture lands', async (t) => {
   const pane = await runningPane(t);
+  const submitted = nextSubmission(pane);
   const { held } = pictures(t, pane.window);
   await pane.type('look at this');
   const picture = held('photo.png');
@@ -642,8 +652,7 @@ test('a message sent after the turn while its picture still loads goes after the
   await settleQueue();
   assert.deepEqual(pane.submits, [], 'nothing goes before the picture lands');
   await act(async () => picture.land());
-  await settleQueue();
-  await settleQueue();
+  await act(async () => submitted);
   assert.deepEqual(
     pane.submits.map((entry) => entry.options?.priority ?? 'now'),
     ['later']
@@ -658,6 +667,7 @@ test('a message sent after a turn that ends before it goes out is an ordinary me
   subtle.digest = (...args) => gate.promise.then(() => digest.apply(subtle, args));
   t.after(() => delete subtle.digest);
   const pane = await runningPane(t);
+  const submitted = nextSubmission(pane);
   const { picture } = pictures(t, pane.window);
   await pane.type('look at this');
   await pastePictures(pane, [picture('photo.png')]);
@@ -666,8 +676,7 @@ test('a message sent after a turn that ends before it goes out is an ordinary me
   assert.deepEqual(pane.submits, [], 'the send waits on the digest');
   await pane.show({ shown: 'sess_l', selected: 'sess_l', lane: { busy: false } });
   await act(async () => gate.resolve());
-  await settleQueue();
-  await settleQueue();
+  await act(async () => submitted);
   assert.deepEqual(
     pane.submits.map((entry) => entry.options?.priority ?? 'now'),
     ['now']

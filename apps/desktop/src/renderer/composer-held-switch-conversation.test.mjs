@@ -3,6 +3,62 @@ import test from 'node:test';
 import { act } from 'react';
 import { mountConversation } from './test-support/conversation-mount.mjs';
 
+async function sendFromBotChat(t) {
+  const pane = await mountConversation(t, { rows: true });
+  const home = 'sess_home_agent-a70d746b04';
+  const text = 'sent before compaction';
+  const reply = Promise.withResolvers();
+  pane.host.submit = () => reply.promise;
+  const show = async (lane = {}, session = home) => {
+    await pane.show({ shown: session, selected: session, lane });
+    await pane.frame();
+  };
+  const bubbles = () =>
+    [...pane.document.querySelectorAll('.mx-chat-row[data-side="user"]')].filter((row) => row.textContent.includes(text))
+      .length;
+  await show();
+  await pane.type(text);
+  await pane.press();
+  await pane.frame();
+  assert.equal(bubbles(), 1);
+  const compacting = { commandBusy: true, commandStatus: { active: true, mode: 'compacting' } };
+  await show(compacting);
+  return { pane, show, reply, bubbles, compacting, text };
+}
+
+test('a bot chat keeps its pending send through a missing lane and a remount until its own row arrives', async (t) => {
+  const { pane, show, reply, bubbles, compacting, text } = await sendFromBotChat(t);
+  await show({ sessionId: '', items: [] });
+  await show(compacting);
+  assert.equal(bubbles(), 1, 'the live lane returned before the send was acknowledged');
+  await pane.close();
+  await show({}, 'sess_home_agent-b70d746b04');
+  assert.equal(bubbles(), 0, 'another bot never sees this message');
+  await show(compacting);
+  assert.equal(bubbles(), 1, 'the original chat reopens while the command is still running');
+  await act(async () => reply.resolve(true));
+  assert.equal(bubbles(), 1, 'acknowledgment alone is not the row');
+  assert.equal(pane.submits.length, 1);
+  const id = pane.submits[0].options.id;
+  await show({ busy: true, items: [{ kind: 'user', id, text }] });
+  assert.equal(bubbles(), 1, 'the durable row replaces the pending bubble');
+  await pane.close();
+  await show();
+  assert.equal(bubbles(), 0, 'a settled send is not restored again');
+});
+
+test('a refused send returns to the reopened bot chat’s draft instead of leaving a pending bubble', async (t) => {
+  const { pane, show, reply, bubbles, compacting, text } = await sendFromBotChat(t);
+  await pane.close();
+  await show(compacting);
+  assert.equal(bubbles(), 1);
+  await act(async () => reply.resolve(false));
+  await pane.frame();
+  assert.equal(bubbles(), 0);
+  assert.equal(pane.input().value, text);
+  assert.equal(pane.submits.length, 1);
+});
+
 test('1: a send in flight for the outgoing session that fails stays with it, never joining or sending the picked draft', async (t) => {
   const pane = await mountConversation(t);
   const { show, input, type, press, host, submits, toasts } = pane;
