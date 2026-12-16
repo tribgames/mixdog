@@ -41,9 +41,20 @@ use crate::transport::ws::WsEnding;
 /// What one dial gets.
 pub enum Dialed {
     /// The upgrade completes. The server sends `frames` (text), then ends the link with `close`.
-    Socket { frames: Vec<String>, close: (u16, String) },
+    Socket {
+        frames: Vec<String>,
+        close: (u16, String),
+    },
     /// The upgrade is refused with this status and body.
-    Rejected { status: u16, body: String },
+    Rejected {
+        status: u16,
+        body: String,
+    },
+    RejectedWithHeader {
+        status: u16,
+        name: &'static str,
+        value: String,
+    },
     /// The upgrade is never answered.
     Stuck,
     /// The connection is reset before the upgrade is answered.
@@ -147,6 +158,9 @@ impl WsDial for ScriptedDial {
                 Response::builder().status(101).body(None).unwrap(),
             )),
             Dialed::Rejected { status, body } => Err(ConnectError::Rejected(Response::builder().status(status).body(Some(body.into_bytes())).unwrap())),
+            Dialed::RejectedWithHeader { status, name, value } => {
+                Err(ConnectError::Rejected(Response::builder().status(status).header(name, value).body(None).unwrap()))
+            }
         }
     }
 }

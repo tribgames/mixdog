@@ -486,10 +486,12 @@ export function bumpTurnChangesEpoch(sessionId: string): number {
   return next;
 }
 
-/** A deleted session's epoch goes with it. */
+/** A deleted session leaves neither its change cards nor a read that can restore them. */
 export function releaseTurnChangesEpoch(sessionId: string): void {
   epochs.delete(sessionId);
   const prefix = `${sessionId}\u0000`;
+  replyCache.deletePrefix(prefix);
+  for (const key of readsInFlight.keys()) if (key.startsWith(prefix)) readsInFlight.delete(key);
   for (const key of checkpointVersions.keys()) {
     if (key.startsWith(prefix)) checkpointVersions.delete(key);
   }
@@ -573,11 +575,11 @@ function readTurnChanges(sessionId: string, checkpointId: string, boundary: stri
   if (shared) return shared;
   const read = invokeTurnChanges(TURN_CHANGES_CAPABILITY, [{ checkpointId }], sessionId)
     .then((reply) => {
-      rememberTurnChanges(sessionId, checkpointId, boundary, epoch, reply);
+      if (readsInFlight.get(key) === read) rememberTurnChanges(sessionId, checkpointId, boundary, epoch, reply);
       return reply;
     })
     .finally(() => {
-      readsInFlight.delete(key);
+      if (readsInFlight.get(key) === read) readsInFlight.delete(key);
     });
   readsInFlight.set(key, read);
   return read;

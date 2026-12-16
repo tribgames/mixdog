@@ -3,8 +3,9 @@ import { filePreviewTypeForPath } from '../shared/file-preview';
 import type { EditorRecovery } from './editor-pane-model';
 import { errorMessage } from './editor-pane-session-errors';
 import { t } from './i18n';
+import { registerIdleReclaim } from './idle-reclaim';
 import { WordedError } from './worded-error';
-import { beginEditorLoad, editorLoadKey, ensureEditorLoad, now, reportEditorLoadStage } from './renderer-load-metrics';
+import { editorLoadIsShared, editorLoadKey, holdEditorLoad, now, reportEditorLoadStage } from './renderer-load-metrics';
 
 export interface EditorFileLoad {
   content: string;
@@ -84,6 +85,7 @@ export function resolveEditorBackup(diskContent: string, backup: DesktopEditorBa
 type PrimedEditorFile = {
   createdAt: number;
   promise: Promise<EditorFileHydration>;
+  release: () => void;
 };
 
 const NEW_FILE_READ_RETRY_DELAYS_MS = [0, 60, 180] as const;
@@ -135,7 +137,6 @@ function startEditorFileHydration(
   retryMissing: boolean,
   includeBackup: boolean
 ): Promise<EditorFileHydration> {
-  ensureEditorLoad(projectPath, relPath, accessToken);
   const file = readEditorFile(api, projectPath, relPath, accessToken, retryMissing);
   const backup =
     includeBackup && api.readEditorBackup
@@ -147,15 +148,27 @@ function startEditorFileHydration(
   }));
 }
 
+function dropPrimedEditorFile(key: string): void {
+  const entry = primedEditorFiles.get(key);
+  primedEditorFiles.delete(key);
+  entry?.release();
+}
+
+registerIdleReclaim(() => {
+  for (const key of primedEditorFiles.keys()) {
+    if (!editorLoadIsShared(key)) dropPrimedEditorFile(key);
+  }
+});
+
 function prunePrimedEditorFiles(): void {
   const cutoff = Date.now() - PRIMED_FILE_MAX_AGE_MS;
   for (const [key, entry] of primedEditorFiles) {
-    if (entry.createdAt < cutoff) primedEditorFiles.delete(key);
+    if (entry.createdAt < cutoff) dropPrimedEditorFile(key);
   }
   while (primedEditorFiles.size > PRIMED_FILE_LIMIT) {
     const oldest = primedEditorFiles.keys().next().value;
     if (!oldest) break;
-    primedEditorFiles.delete(oldest);
+    dropPrimedEditorFile(oldest);
   }
 }
 
@@ -166,16 +179,16 @@ export function primeEditorFileLoad(
   accessToken?: string
 ): Promise<EditorFileHydration> | null {
   if (!api?.readProjectFile || filePreviewTypeForPath(relPath)) return null;
-  beginEditorLoad(projectPath, relPath, accessToken);
   prunePrimedEditorFiles();
   const key = editorLoadKey(projectPath, relPath, accessToken);
   const existing = primedEditorFiles.get(key);
   if (existing) return existing.promise;
+  const release = holdEditorLoad(key);
   const promise = startEditorFileHydration(api, projectPath, relPath, accessToken, true, true).catch((error) => {
-    if (primedEditorFiles.get(key)?.promise === promise) primedEditorFiles.delete(key);
+    if (primedEditorFiles.get(key)?.promise === promise) dropPrimedEditorFile(key);
     throw error;
   });
-  primedEditorFiles.set(key, { createdAt: Date.now(), promise });
+  primedEditorFiles.set(key, { createdAt: Date.now(), promise, release });
   prunePrimedEditorFiles();
   return promise;
 }
@@ -206,10 +219,9 @@ export function takeEditorFileLoad(
 ): Promise<EditorFileHydration> {
   const key = editorLoadKey(projectPath, relPath, accessToken);
   const primed = primedEditorFiles.get(key);
+  dropPrimedEditorFile(key);
   if (primed && Date.now() - primed.createdAt <= PRIMED_FILE_MAX_AGE_MS && includeBackup) {
-    primedEditorFiles.delete(key);
     return primed.promise;
   }
-  primedEditorFiles.delete(key);
   return startEditorFileHydration(api, projectPath, relPath, accessToken, retryMissing, includeBackup);
 }

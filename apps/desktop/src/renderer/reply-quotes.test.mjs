@@ -34,7 +34,7 @@ test('a passage with blank lines stays one quote, its indented lines as they wer
   assert.deepEqual(splitLeadingQuotes(draftWithReplyQuotes(replyQuotesFor('s1'), 'q')).quotes, ['first\n  second']);
 });
 
-test('a refused send gives the quote back as its block, not as text; an accepted one sends it once', async () => {
+test('a refused send restores the quote as a block unless its session was deleted; acceptance consumes it', async () => {
   const { restore, document } = installTestDom(null, {
     html: '<!doctype html><html><body><div id="root"></div></body></html>',
     jsdom: { url: 'https://mixdog.test/' },
@@ -43,9 +43,9 @@ test('a refused send gives the quote back as its block, not as text; an accepted
   try {
     const { createRoot } = await import('react-dom/client');
     const { useComposerSubmission } = await import('./use-composer-submission.ts');
-    const { takeRejectedComposerSubmissionRecoveries } = await import('./composer-draft.ts');
+    const { forgetComposerScope, takeRejectedComposerSubmissionRecoveries } = await import('./composer-draft.ts');
     const sent = [];
-    let accept = false;
+    let accept = () => false;
     let send;
     function Harness() {
       ({ send } = useComposerSubmission({
@@ -75,7 +75,7 @@ test('a refused send gives the quote back as its block, not as text; an accepted
         rememberPrompt() {},
         submit: async (content) => {
           sent.push(content);
-          return accept;
+          return accept();
         },
         abort: async () => ({}),
       }));
@@ -93,12 +93,23 @@ test('a refused send gives the quote back as its block, not as text; an accepted
       takeRejectedComposerSubmissionRecoveries('quote-scope').map((recovery) => recovery.text),
       ['why?']
     );
-    accept = true;
+    accept = () => true;
     await act(async () => {
       await send('', 'form-submit');
     });
     assert.deepEqual(sent, ['> the passage\n\nwhy?', '> the passage\n\nwhy?']);
     assert.deepEqual(replyQuotesFor('s1'), []);
+    addReplyQuote('s1', 'in flight');
+    accept = () => {
+      forgetComposerScope('s1');
+      return false;
+    };
+    await act(async () => {
+      await send('', 'form-submit');
+    });
+    assert.equal(sent[2], '> in flight\n\nwhy?');
+    assert.deepEqual(replyQuotesFor('s1'), []);
+    assert.deepEqual(takeRejectedComposerSubmissionRecoveries('quote-scope'), []);
     await act(async () => root.unmount());
   } finally {
     restore();

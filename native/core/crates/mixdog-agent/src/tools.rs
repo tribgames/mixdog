@@ -1634,8 +1634,10 @@ impl Run {
         self.no_tool.note_tool_call_turn();
         // A capped turn: calls past its cap are answered unrun, and a batch
         // after it was told to reply ends it.
-        let allowed = limits::calls_allowed(self.turn_limits(), self.turn_limit_noticed, self.tool_calls_total, self.env.clock.now_ms());
-        let overrun = self.turn_limit_noticed;
+        // A late sibling of the last allowed round was requested before the notice. Time and call limits still apply.
+        let sibling = self.question_transport.as_mut().is_some_and(|t| t.note_tool_step(response.provider_metadata.as_ref()));
+        let allowed = limits::calls_allowed(self.turn_limits(), self.turn_limit_noticed && !sibling, self.tool_calls_total, self.env.clock.now_ms());
+        let overrun = self.turn_limit_noticed && allowed == 0;
         self.tool_calls_total += calls.len() as u64;
         // Mid-turn assistant text (a preamble before a tool call) is surfaced
         // for providers that return it only in the final response.

@@ -1,4 +1,4 @@
-import { beginBootSurface, reportBootSurfaceReady, reportBootSurfaceStage } from './boot-metrics';
+import { beginBootSurface, holdBootSurface, reportBootSurfaceReady, reportBootSurfaceStage } from './boot-metrics';
 
 type LoadMetric = {
   token: number;
@@ -7,7 +7,7 @@ type LoadMetric = {
 };
 
 let studioMetric: LoadMetric | null = null;
-const editorMetrics = new Map<string, LoadMetric>();
+const editorMetrics = new Map<string, LoadMetric & { holders: number }>();
 let nextMetricToken = 0;
 
 export function now(): number {
@@ -39,19 +39,25 @@ export function editorLoadKey(projectPath: string, relPath: string, accessToken?
   );
 }
 
-export function beginEditorLoad(projectPath: string, relPath: string, accessToken?: string): void {
-  const key = editorLoadKey(projectPath, relPath, accessToken);
-  beginBootSurface('editor', key);
-  editorMetrics.set(key, {
-    token: ++nextMetricToken,
-    startedAt: now(),
-    stages: new Set(),
-  });
+/** A primed read and the panes opening it share one load until ready or the last owner leaves. */
+export function holdEditorLoad(key: string): () => void {
+  const releaseBoot = holdBootSurface('editor', key);
+  let metric = editorMetrics.get(key);
+  if (!metric) {
+    metric = { token: ++nextMetricToken, startedAt: now(), stages: new Set(), holders: 0 };
+    editorMetrics.set(key, metric);
+  }
+  metric.holders += 1;
+  const token = metric.token;
+  return () => {
+    const current = editorMetrics.get(key);
+    if (current?.token === token && --current.holders === 0) editorMetrics.delete(key);
+    releaseBoot();
+  };
 }
 
-export function ensureEditorLoad(projectPath: string, relPath: string, accessToken?: string): void {
-  const key = editorLoadKey(projectPath, relPath, accessToken);
-  if (!editorMetrics.has(key)) beginEditorLoad(projectPath, relPath, accessToken);
+export function editorLoadIsShared(key: string): boolean {
+  return (editorMetrics.get(key)?.holders ?? 0) > 1;
 }
 
 export function reportEditorLoadStage(

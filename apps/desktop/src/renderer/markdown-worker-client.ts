@@ -24,7 +24,7 @@ let rendererParserModule: typeof import('./markdown-ast') | null = null;
 let rendererLoadWasSpeculative = false;
 // Different panes/blocks often request the same text before its AST arrives.
 // Share that work and release it after settlement.
-const inFlight = new Map<string, Promise<MarkdownAstRoot>>();
+const inFlight = new Map<string, { request: Promise<MarkdownAstRoot>; remember: boolean }>();
 
 export function readCachedStreamingMarkdownAst(text: string): MarkdownAstRoot | null {
   return astCache.get(String(text ?? '')) ?? null;
@@ -60,6 +60,7 @@ syncWorkerIdlePolicy();
 // reclaim drops cached ASTs and terminates the idle worker.
 registerIdleReclaim(() => {
   prefetchQueue = [];
+  for (const pending of inFlight.values()) pending.remember = false;
   astCache.clear();
   pageParseFailed.clear();
   workerHost.terminateIdle();
@@ -262,11 +263,8 @@ export function parseStreamingMarkdownAst(
   const pending = inFlight.get(value);
   if (pending) {
     workerHost.promote(value, priority);
-    if (!remember) return pending;
-    return pending.then((root) => {
-      rememberStreamingMarkdownAst(value, root);
-      return root;
-    });
+    pending.remember ||= remember;
+    return pending.request;
   }
   const parse = (): Promise<MarkdownAstRoot> => {
     if (parsersFail) return Promise.reject<MarkdownAstRoot>(new Error('no parser'));
@@ -279,7 +277,7 @@ export function parseStreamingMarkdownAst(
   };
   const request = parse()
     .then((root) => {
-      if (remember) rememberStreamingMarkdownAst(value, root);
+      if (inFlight.get(value)?.remember) rememberStreamingMarkdownAst(value, root);
       return root;
     })
     // The parser could not be loaded: the parse ends all the same, as the text itself.
@@ -288,7 +286,7 @@ export function parseStreamingMarkdownAst(
     .finally(() => {
       inFlight.delete(value);
     });
-  inFlight.set(value, request);
+  inFlight.set(value, { request, remember });
   return request;
 }
 

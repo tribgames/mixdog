@@ -59,8 +59,10 @@ test('a remounted catalog owner leaves mounted readers on the live catalog, neve
   window.localStorage.clear();
   const row = (title) => ({ id: 's1', title, preview: 'p', archived: false });
   writeCachedSessionCatalog([row('Cached')]);
+  const listing = Promise.withResolvers();
   let push;
   window.mixdogDesktop = {
+    listSessions: () => listing.promise,
     subscribeSessions(listener) {
       push = listener;
       return () => {};
@@ -83,8 +85,9 @@ test('a remounted catalog owner leaves mounted readers on the live catalog, neve
     console.error = consoleError;
   });
   let glance;
+  let owner;
   function Owner() {
-    useSessionCatalog(() => {});
+    owner = useSessionCatalog(() => {});
     return null;
   }
   function Reader() {
@@ -105,6 +108,7 @@ test('a remounted catalog owner leaves mounted readers on the live catalog, neve
   await mount(1);
   await act(async () => push([row('Live')]));
   assert.equal(glance.title, 'Live');
+  const previous = owner.refreshSessions();
   // The durable cache lags the live catalog; the owner remounts (Fast Refresh,
   // a recovered render error) while the reader stays mounted.
   writeCachedSessionCatalog([row('Cached')]);
@@ -114,6 +118,11 @@ test('a remounted catalog owner leaves mounted readers on the live catalog, neve
   // The host confirms the catalog the remounted owner holds: the reader follows it.
   await act(async () => push([row('Cached')]));
   assert.equal(glance.title, 'Cached');
+  await act(async () => {
+    listing.resolve([row('Obsolete')]);
+    await previous;
+  });
+  assert.equal(glance.title, 'Cached', 'the former owner cannot republish its late listing');
   assert.deepEqual(renderErrors, []);
 });
 

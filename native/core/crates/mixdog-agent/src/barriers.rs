@@ -584,7 +584,7 @@ fn glob_read_targets(args: &JsonValue, cwd: &Path) -> Option<Vec<String>> {
 pub(crate) fn read_targets(name: &str, args: &JsonValue, cwd: &Path) -> Option<Vec<String>> {
     match bare(name).to_lowercase().as_str() {
         // These read no workspace file.
-        "load_tool" | "skill" | "web_search" => Some(Vec::new()),
+        "load_tool" | "skill" | "web_search" | "ask_user" | "handoff_user" => Some(Vec::new()),
         "read" => {
             let target = match (args.get("file_path").filter(|v| !v.is_null()), args.get("path").filter(|v| !v.is_null())) {
                 (Some(v), None) | (None, Some(v)) => v,

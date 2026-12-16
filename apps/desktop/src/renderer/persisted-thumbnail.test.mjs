@@ -84,6 +84,28 @@ test('a file snapshot is saved once per file version and reused; failures fall b
   assert.equal(await fileSnapshot('s', target, api, store), undefined, 'a failed version is not retried');
 });
 
+test('neither a downscale nor a file capture can save a thumbnail after session deletion', async () => {
+  const { fileSnapshot } = await import('./persisted-thumbnail.ts');
+  const backend = memoryPreviewBackend();
+  const store = createImagePreviewStore(backend);
+  const key = previewKey('gone', 'picture');
+  const capture = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const small = rememberThumbnail(key, 'gone', 'blob:picture', { store, make: () => capture.promise });
+  const page = fileSnapshot('gone', { project: '/p', path: 'index.html' }, {
+    statProjectFile: async () => ({ mtimeMs: 1, size: 10 }),
+    captureFileSnapshot: async () => {
+      started.resolve();
+      return { dataUrl: await capture.promise };
+    },
+  }, store);
+  await started.promise;
+  deleteSessionImagePreviews('gone');
+  capture.resolve(png);
+  await Promise.all([small, page]);
+  assert.deepEqual(await backend.removeSession('gone'), []);
+});
+
 test('the failed-snapshot set is bounded: the oldest failure is retried once evicted', async () => {
   const { fileSnapshot } = await import('./persisted-thumbnail.ts');
   resetSavedThumbnails();

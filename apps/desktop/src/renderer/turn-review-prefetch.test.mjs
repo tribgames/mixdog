@@ -84,13 +84,18 @@ test('a prefetch that failed leaves the island to ask for its own entry read', a
   assert.equal(entryReads().length, 2, 'the island asked after the prefetch failed');
 });
 
-test('a deleted session releases its request marks', async () => {
+test('a deleted session releases its request marks and cached review', async () => {
+  const { rememberAgentReviews } = await import('./turn-review-cache.ts');
   const { beginTurnReviewRequest, isLatestTurnReviewRequest, releaseTurnReviewRequests } = await import(
     './turn-review-prefetch.ts'
   );
+  rememberAgentReviews('gone-session:turn', [], 'old patch', [], 'worktree', 'turn');
+  rememberAgentReviews('kept-session:turn', [], 'kept patch', [], 'worktree', 'turn');
   const mine = beginTurnReviewRequest('gone-session:scope');
   const other = beginTurnReviewRequest('kept-session:scope');
   releaseTurnReviewRequests('gone-session');
   assert.equal(isLatestTurnReviewRequest('gone-session:scope', mine), false);
   assert.equal(isLatestTurnReviewRequest('kept-session:scope', other), true);
+  assert.equal(cachedTurnReviewState('gone-session:turn').leadPatch, null);
+  assert.equal(cachedTurnReviewState('kept-session:turn').leadPatch, 'kept patch');
 });

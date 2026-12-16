@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 
-import type { VisualizeInlineContent, VisualizePaneView } from '../shared/visualize';
+import type { VisualizeInlineContent, VisualizePaneView, VisualizeTabView } from '../shared/visualize';
 import { registerIdleReclaim } from './idle-reclaim';
-import { registerBudgetedCache } from './renderer-cache-budget';
+import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget';
 
 type ReadInline = (sessionId: string, tabId: string, index: number) => Promise<VisualizeInlineContent>;
 
@@ -31,6 +31,15 @@ function trimInlineReads(targetChars: number): void {
 registerBudgetedCache({ name: 'visualize-inline-bodies', chars: () => keptChars, trim: trimInlineReads });
 registerIdleReclaim(() => trimInlineReads(0));
 
+export function pruneVisualizeInlineBodies(sessionId: string, tabs: readonly VisualizeTabView[]): void {
+  const prefix = `${sessionId}\0`;
+  for (const key of reads.keys()) {
+    if (key.startsWith(prefix) && !tabs.some((tab) => key.startsWith(`${prefix}${tab.id}\0${tab.revision}\0`))) {
+      forget(key);
+    }
+  }
+}
+
 export function visualizeInlineDeferred(pane: Pick<VisualizePaneView, 'inline'>): boolean {
   return pane.inline?.deferred === true;
 }
@@ -56,6 +65,7 @@ export function readVisualizeInlineBody(
       const chars = inline.source?.length ?? 0;
       sourceChars.set(key, chars);
       keptChars += chars;
+      enforceRendererCacheBudget();
     },
     () => {
       if (reads.get(key) === next) forget(key);

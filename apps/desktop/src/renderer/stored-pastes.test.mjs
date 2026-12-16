@@ -18,6 +18,8 @@ const { readBackStoredPastes, sentPastedTexts, subscribeStoredPastes, useSentPas
 );
 const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
+const { _runIdleReclaimForTest } = await import('./idle-reclaim.ts');
+const { deleteSessionImagePreviews } = await import('./image-preview-store.ts');
 
 const turn = () => new Promise((resolve) => setImmediate(resolve));
 const pasteOf = (id) => ({ ...message, id: `row-${id}`, attachments: [{ id, name: 'Pasted text', kind: 'text' }] });
@@ -26,9 +28,11 @@ const pasteOf = (id) => ({ ...message, id: `row-${id}`, attachments: [{ id, name
 function heldReads() {
   const previous = window.mixdogDesktop.readSessionAttachment;
   const waiting = new Map();
+  const first = Promise.withResolvers();
   const state = { started: 0, running: 0, most: 0 };
   window.mixdogDesktop.readSessionAttachment = (session, id) =>
     new Promise((resolve) => {
+      first.resolve();
       state.started += 1;
       state.running += 1;
       state.most = Math.max(state.most, state.running);
@@ -39,6 +43,7 @@ function heldReads() {
     });
   return {
     state,
+    started: first.promise,
     settle: (id) => {
       const done = waiting.get(id);
       waiting.delete(id);
@@ -90,7 +95,27 @@ test('a conversation still read keeps its stored paste however many others close
   const release = await readBack('open');
   await openAndClose('passing', 100);
   assert.equal(sentPastedTexts(message, 'open')[0], 'paste of open');
+  _runIdleReclaimForTest();
+  assert.equal(holds('open'), true);
+  assert.equal(holds('passing-99'), false, 'idle releases a paste with no readers');
   release();
+});
+
+test('deletion drops stored pastes and ignores a read that finishes after the session is gone', async () => {
+  (await readBack('deleted'))();
+  const pending = heldReads();
+  const release = readBackStoredPastes('deleted', 'later');
+  try {
+    await pending.started;
+    deleteSessionImagePreviews('deleted');
+    pending.settle('later');
+    await turn();
+    assert.equal(holds('deleted'), false);
+    assert.equal(sentPastedTexts(pasteOf('later'), 'deleted')[0], undefined);
+  } finally {
+    release();
+    pending.restore();
+  }
 });
 
 test('a find closing lets go of the pastes it read past the cap while a row of the session stays mounted', async () => {

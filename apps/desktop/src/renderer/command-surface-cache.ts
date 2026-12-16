@@ -1,6 +1,8 @@
 import type { DesktopApi, DesktopCapability, SessionSnapshot } from '../shared/contract';
 import type { CommandSurface as CommandSurfaceName } from './slash-commands';
+import { commandSurfaceCacheKey } from './command-surface-state';
 import { readGlobalCapabilities } from './global-capability-reads';
+import { registerIdleReclaim } from './idle-reclaim';
 import { record } from './record-utils';
 import { sectionSourceOf } from './section-capabilities';
 import { afterStartupReads } from './startup-reads';
@@ -26,6 +28,7 @@ export const LOADERS: Record<CommandSurfaceName, DesktopCapability[]> = {
 const SURFACE_DATA_CACHE_LIMIT = 64;
 
 const surfaceDataCache = new Map<string, Record<string, unknown>>();
+const surfaceReads = new Map<string, symbol>();
 /** K1: delete with the Node lane. A remote client on a Node-hosted connection (no core endpoint, so no pushed `usage`
  *  section) re-reads changed statistics no sooner than this after its previous read began, and only while the dialog is
  *  open. A connection with a core endpoint is told instead and never reads on this interval. */
@@ -86,9 +89,31 @@ export function writeSurfaceDataCache(key: string, value: Record<string, unknown
   }
 }
 
+export function beginSurfaceCacheRead(key: string) {
+  const token = Symbol();
+  surfaceReads.set(key, token);
+  return {
+    current: () => surfaceReads.get(key) === token,
+    release() {
+      if (surfaceReads.get(key) === token) surfaceReads.delete(key);
+    },
+  };
+}
+
+export function releaseSessionSurfaceData(sessionId: string): void {
+  for (const surface of ['context', 'inherit'] as const) {
+    const key = commandSurfaceCacheKey(surface, sessionId);
+    surfaceReads.delete(key);
+    surfaceDataCache.delete(key);
+  }
+}
+
 export function clearSurfaceDataCache(): void {
+  surfaceReads.clear();
   surfaceDataCache.clear();
 }
+
+registerIdleReclaim(clearSurfaceDataCache);
 
 export function surfaceDataCacheSize(): number {
   return surfaceDataCache.size;

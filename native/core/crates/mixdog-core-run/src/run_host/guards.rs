@@ -307,7 +307,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn start_turn_clears_ask_user_wait_so_next_turn_reminds_on_open_items() {
+    async fn only_a_user_turn_clears_ask_user_wait_and_reminds_on_open_items() {
         let thread = ThreadId::from("t-wait");
         let todos = Arc::new(Todos::new(list("pending")));
         let view = Arc::new(HostTodoView::new(thread.clone(), todos.clone(), Arc::new(Goal(None)), Arc::new(Work(vec![]))));
@@ -317,12 +317,32 @@ mod tests {
         let dismissed_turn = TodoGuards::new(view.clone(), false);
         assert!(dismissed_turn.completion_reminder(false).await.is_none());
 
+        let automatic = TodoGuards::new(view.clone(), false);
+        automatic.start_turn(false).await;
+        assert!(automatic.completion_reminder(false).await.is_none(), "a task notification cannot answer the question");
+
         // The next user turn runs the production path (`TodoGuards::start_turn`) and clears the wait.
         let next_turn = TodoGuards::new(view, false);
         next_turn.start_turn(true).await;
         assert!(!todos.user_waiting(&thread));
         let reminder = next_turn.completion_reminder(false).await.expect("open-items reminder fires on the next turn");
         assert!(reminder.contains("1 open todo item(s)"), "{reminder}");
+    }
+
+    #[tokio::test]
+    async fn advancing_the_list_rearms_a_reminder_but_repeating_it_does_not() {
+        let (session, todos) = guards(list("pending"), None, Work(vec![]));
+        let guards = session.guards();
+        assert!(guards.completion_reminder(false).await.is_some());
+        let call = ToolCall { id: "c".into(), name: "todo".into(), arguments: json!({"op": "set"}), native_type: None };
+        let result = mixdog_agent::message::AgentMessage::tool_text("c", "ok", mixdog_agent::message::ToolKind::Normal);
+        for changed in [false, true] {
+            if changed {
+                *todos.list.lock().unwrap() = list("in_progress");
+            }
+            guards.stale_reminder(std::slice::from_ref(&call), std::slice::from_ref(&result)).await;
+            assert_eq!(guards.completion_reminder(false).await.is_some(), changed);
+        }
     }
 
     #[async_trait]

@@ -1,5 +1,6 @@
 import { registerBudgetedCache, enforceRendererCacheBudget } from './renderer-cache-budget';
 import { registerIdleReclaim } from './idle-reclaim';
+import { RendererLruCache } from './renderer-lru-cache';
 
 export type TurnReviewFile = {
   path: string;
@@ -22,6 +23,12 @@ export type AgentTurnReview = {
 const AGENT_REVIEW_CACHE_LIMIT = 32;
 const AGENT_REVIEW_SCOPE_MAX_CHARS = 4 * 1024 * 1024;
 const AGENT_REVIEW_CACHE_MAX_CHARS = 8 * 1024 * 1024;
+export const rowDiffs = new RendererLruCache<string, Promise<string> | string>({
+  name: 'turn-review-row-diffs',
+  maxEntries: 16,
+  maxChars: AGENT_REVIEW_CACHE_MAX_CHARS,
+  measure: (value, key) => key.length + (typeof value === 'string' ? value.length : 0),
+});
 export const agentReviewCache = new Map<string, AgentTurnReview[]>();
 export const leadReviewCache = new Map<string, string | null>();
 export const leadReviewFilesCache = new Map<string, TurnReviewFile[]>();
@@ -55,8 +62,15 @@ function trim(target: number): void {
   }
 }
 
+export function releaseTurnReviewCache(sessionId: string): void {
+  const prefix = `${sessionId}:`;
+  for (const scope of agentReviewCache.keys()) if (scope.startsWith(prefix)) drop(scope);
+  rowDiffs.deletePrefix(`${sessionId}\0`);
+}
+
 registerBudgetedCache({ name: 'turn-review', chars: () => retainedChars, trim });
 registerIdleReclaim(() => {
+  rowDiffs.clear();
   for (const scope of agentReviewCache.keys()) drop(scope);
 });
 

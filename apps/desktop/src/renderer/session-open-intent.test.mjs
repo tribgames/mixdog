@@ -411,6 +411,29 @@ test('a card mounting while the intent read is in flight joins it under the card
   assert.equal(reads.filter((read) => read[0] === 'getTurnChanges').length, 1);
 });
 
+test('deleting a session forgets both settled and outstanding changes card reads', async (t) => {
+  const { prefetchTurnChanges, releaseTurnChangesEpoch } = await import('./turn-changes-model.ts');
+  const gate = Promise.withResolvers();
+  const reads = install(turns(1));
+  hold = gate.promise;
+  t.after(() => {
+    hold = null;
+    delete window.mixdogDesktop;
+    resetTurnChangesCache();
+  });
+  const card = ['s-deleted', 'cp0', 't0'];
+  await act(async () => {
+    prefetchTurnChanges(...card);
+    releaseTurnChangesEpoch(card[0]);
+    gate.resolve();
+  });
+  assert.equal(await firstCommit(...card), true, 'the late prefetch did not seed the new card');
+  assert.equal(await firstCommit(...card), false, 'the new read is reused while the session lives');
+  releaseTurnChangesEpoch(card[0]);
+  assert.equal(await firstCommit(...card), true, 'the settled reply left with the session');
+  assert.equal(reads.length, 3);
+});
+
 test('the intent also reads the island entry review once, caching it so the island mounts undecided no more', async (t) => {
   const reads = install(turns(3));
   t.after(() => {

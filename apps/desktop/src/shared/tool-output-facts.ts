@@ -324,6 +324,14 @@ export const TOOL_ACTIVITY_MODEL_INSTRUCTION: Array<Array<string | RegExp>> = [
     '); its result is delivered to you now. This task is still running.',
   ],
   [
+    'Wait ceiling reached; task still running. Give any requested progress update. Continue independent work or wait again if the result is required.',
+  ],
+  [
+    'Wait ceiling reached again (',
+    GUIDANCE_NUMBER,
+    ' times); task still running. Check progress (task read output:tail or the log file). If stuck, cancel it; otherwise continue independent work or wait again if the result is required.',
+  ],
+  [
     'Wait ceiling reached; task still running and its result is delivered automatically. If periodic reports were requested, write the user-facing report now; otherwise continue independent work or end the turn.',
   ],
   [
@@ -346,7 +354,7 @@ const TOOL_ACTIVITY_LEGACY_AGENT_HEADER =
 const TOOL_ACTIVITY_HEADER_FIELD =
   /^(?:status|type|target|role|agent|preset|model|effort|fast|limits|session|task-id|task_id|surface|operation|label|notification|queueDepth|worker|worker_stage|last_progress|silent_for|watchdog|queued_followups|diagnostic|started|finished|elapsed|reused|protocol|version):\s/;
 const TOOL_ACTIVITY_JOB_RUNNING = /^Job still running; /;
-const TOOL_ACTIVITY_WAIT_CUE = /^Wait (?:interrupted by new user input|ceiling reached);/;
+const TOOL_ACTIVITY_WAIT_CUE = /^Wait (?:interrupted by new user input;|ceiling reached\b)/;
 
 function guidanceMatches(parts: Array<string | RegExp>, line: string, truncated: boolean): boolean {
   let position = 0;

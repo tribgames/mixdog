@@ -3,8 +3,10 @@ import {
   activeSessionTerminalId,
   adoptSessionTerminalTabs,
   openSessionTerminalTab,
+  queueTerminalInput,
   selectSessionTerminalTab,
   sessionTerminalId,
+  takePendingTerminalInput,
 } from './session-terminal-tabs';
 import { markTerminalRunUnseen } from './terminal-run-status';
 
@@ -14,7 +16,6 @@ type InputListener = (input: string) => void;
 const revealListeners = new Set<RevealListener>();
 const availabilityListeners = new Set<() => void>();
 const inputListeners = new Map<string, Set<InputListener>>();
-const pendingInput = new Map<string, string[]>();
 
 interface TerminalFocusRequest {
   sessionId: string;
@@ -130,7 +131,7 @@ export function requestTerminalCommand(sessionId: string, command: string): void
   const input = terminalCommandInput(command);
   const listeners = inputListeners.get(terminalId);
   if (listeners?.size) deliverInput(input, listeners);
-  else pendingInput.set(terminalId, [...(pendingInput.get(terminalId) || []), input]);
+  else queueTerminalInput(terminalId, input);
   requestTerminalFocus(sessionId, terminalId);
   for (const listener of revealListeners) listener(sessionId);
 }
@@ -153,11 +154,7 @@ export function onTerminalCommandRequested(terminalId: string, listener: InputLi
     inputListeners.set(terminalId, listeners);
   }
   listeners.add(listener);
-  const pending = pendingInput.get(terminalId);
-  if (pending) {
-    pendingInput.delete(terminalId);
-    for (const input of pending) deliverInput(input, [listener]);
-  }
+  for (const input of takePendingTerminalInput(terminalId)) listener(input);
   return () => {
     listeners.delete(listener);
     if (!listeners.size) inputListeners.delete(terminalId);

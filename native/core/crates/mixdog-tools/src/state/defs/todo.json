@@ -27,6 +27,10 @@
           "view"
         ]
       },
+      "waitForUser": {
+        "type": "boolean",
+        "description": "Set true before ending with a chat question that blocks work on the user's answer or approval. Use with the last update or view. Leaves steps open until user input."
+      },
       "items": {
         "type": "array",
         "items": {

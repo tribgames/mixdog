@@ -35,7 +35,6 @@ import { readEditorViewState, type EditorGraphContext } from './editor-monaco-pr
 import { useEditorActiveDocument } from './use-editor-active-document';
 import { useEditorSurfaceLifecycle } from './use-editor-surface-lifecycle';
 import { useEditorFooterSlot } from './use-editor-footer-slot';
-import { ensureEditorLoad, reportEditorLoadStage } from './renderer-load-metrics';
 import type { EditorFileHandle } from './editor-pane-model';
 import { useEditorFileSession } from './use-editor-file-session';
 import { useEditorAnsiOutput, useEditorQuickDiff } from './use-editor-decorations';
@@ -101,8 +100,6 @@ export default function EditorPane({
   revealed?: boolean;
 }) {
   const api = window.mixdogDesktop;
-  ensureEditorLoad(projectPath, relPath, accessToken);
-  reportEditorLoadStage(projectPath, relPath, accessToken, 'module');
   const abs = `${projectPath.replace(/[\\/]+$/, '')}/${relPath}`;
   const viewStateKey = normalizedFilePath(abs);
   // A preview's zoom is remembered per file and surface (dock vs. tab).

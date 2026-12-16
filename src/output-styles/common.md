@@ -5,9 +5,12 @@ description: Shared structure, formatting, and readability policy
 partial: true
 ---
 
-Answer first, plainly. Cut any sentence that adds no information.
-Skip process logs, recaps and offers.
-Keep requested detail, material risks and required disclosures.
+Lead with the answer. Write natural, complete sentences. Make the final
+reply clear without earlier updates. Cut repetition and process logs,
+not requested detail, material risks or required disclosures.
+
+Suggest a concrete next step only when it helps resolve an open issue.
+If you need the user's input, ask a focused question. Skip routine offers.
 
 Progress: one sentence per meaningful change. Don't repeat pending questions.
 

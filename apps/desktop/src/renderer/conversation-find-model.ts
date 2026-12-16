@@ -2,7 +2,7 @@
 // folded in memory (a long paste's hidden lines, a folded tool round's calls).
 import { historyPositionOf } from '../../../../packages/protocol-client/src/rows.ts';
 import { isLegacyRoutineResult } from './agent-chat-place';
-import { foldCase, toolItemsFindText } from './conversation-find-hint';
+import { clearToolFindText, foldCase, toolItemsFindText } from './conversation-find-hint';
 import type { TranscriptItem } from './desktop-types';
 import { isMarkdownPage, type MarkdownPageItem, type MarkdownUnit, publishedPages } from './markdown-document';
 import { renderedFallbackCode } from './MarkdownSourceFallback';
@@ -33,16 +33,17 @@ export interface FindSources {
   readonly session: string;
   /** The item a live reply's row shows when it is not the row's own (the lane's streaming tail). */
   readonly live?: (id: unknown) => TranscriptItem | undefined;
-  /** What the open find has read: the prompts' text; with it, the live replies are read as their rows rendered them. */
+  /** What the open find has read; with it, the live replies are read as their rows rendered them. */
   readonly reading?: FindReading;
 }
 
-/** What one open find reads and keeps while it is open, all let go with the find: the prompts' text with their pastes,
- *  by row; the text each live unit shows, folded; and, by live page, whether it held the last query. A live reply is
+/** What one open find reads and keeps while it is open, all let go with the find: the settled text by row or reply,
+ *  prompts with their pastes, live units' folded text and the last query's hits by live page. A live reply is
  *  read from the pages its own row published (publishedPages): the find keeps no document of its own, and a live row
  *  not mounted shows nothing to find. */
 export class FindReading {
   prompts = new WeakMap<object, PromptText>();
+  rowTexts = new WeakMap<object, RowText>();
   units = new WeakMap<MarkdownUnit, string>();
   hits = new WeakMap<MarkdownPageItem, { needle: string; hit: boolean }>();
 
@@ -54,14 +55,14 @@ export class FindReading {
   /** Lets go of everything read. */
   clear(): void {
     this.prompts = new WeakMap();
+    this.rowTexts = new WeakMap();
+    clearToolFindText();
     this.units = new WeakMap();
     this.hits = new WeakMap();
   }
 }
 
 const NO_TEXT: RowText = { shown: '', folded: '' };
-/** Each reply's and tool round's text by what it was read from (a live reply's item, else the row). */
-const rowTexts = new WeakMap<object, RowText>();
 
 /** A prompt's text, and the stored pastes it names that were not read back when it was made: it is made again only
  *  when one of those arrives. */
@@ -181,7 +182,7 @@ function rowText(row: TranscriptRowModel, sources: FindSources): RowText | null 
   }
   const reply = row._tag === 'AssistantPart' ? ((row.live && sources.live?.(row.item.id)) || row.item) : null;
   const source = reply ?? row;
-  const held = rowTexts.get(source);
+  const held = sources.reading?.rowTexts.get(source);
   if (held) return held;
   let text: RowText | null = NO_TEXT;
   if (reply && isReply(reply)) {
@@ -190,7 +191,7 @@ function rowText(row: TranscriptRowModel, sources: FindSources): RowText | null 
   } else if (row._tag === 'ToolActivity') {
     text = { shown: '', folded: toolItemsFindText(row.items) };
   }
-  if (text) rowTexts.set(source, text);
+  if (text) sources.reading?.rowTexts.set(source, text);
   return text;
 }
 
@@ -221,7 +222,7 @@ export interface FindPass {
 
 /** The rows that hold `query`, a literal matched whatever its case, in row order. `previous`: a pass of the same rows,
  *  query and settled sources, whose settled matches are kept; only the live rows are searched again. Without it, one
- *  pass over the rows, each settled row's text read once and kept with the row. */
+ *  pass over the rows, each settled row's text read once per open find. */
 export function findPass(
   rows: readonly TranscriptRowModel[],
   query: string,

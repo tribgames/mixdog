@@ -487,6 +487,25 @@ pub fn compact_route_failure_text(provider: &str, model: &str, cause: &str) -> S
     format!("Compact failed on {route}: {cause}")
 }
 
+/// The next route may replace this failure. Keep its typed facts, not the response or the text shown to the user.
+pub fn trace_compaction_error(session: &str, provider: &str, model: &str, request: &str, error: &ProviderError) {
+    let code = crate::retry::stage::safe_code(error)
+        .map(str::trim)
+        .filter(|code| !code.to_ascii_lowercase().ends_with("_policy_violation"))
+        .or_else(|| error.code.as_deref().filter(|code| crate::providers::openai::error::access_denial(code)))
+        .or_else(|| error.transport.as_ref().and_then(TransportFault::errno_name))
+        .unwrap_or("-");
+    mixdog_rt::turn_trace!(
+        "[compact] provider-failure session={session} provider={provider} model={model} request={request} kind={:?} status={} code={code} delivery={:?} ws_phase={:?} timeout_phase={:?} fault={:?}",
+        error.kind,
+        error.status.map_or_else(|| "-".to_owned(), |status| status.to_string()),
+        error.delivery,
+        error.ws_phase,
+        error.timeout_phase,
+        error.transport,
+    );
+}
+
 /// A provider failure as the cause of another failure (a compaction's): the sentence its kind, delivery and fault say, with the
 /// provider's own message when it is one (a structured body's `"message"`, or text that is no body at all). A rate limit or a
 /// spent quota carries that message after the sentence, as an agent task hands it on: it is where a reset time is told.

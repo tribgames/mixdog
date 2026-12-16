@@ -3,6 +3,7 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
+import { _runIdleReclaimForTest } from './idle-reclaim.ts';
 import { islandUsageCue, islandUsageSummary, MIN_READ_GAP_MS, useIslandSessionUsage } from './island-session-usage.ts';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -23,9 +24,9 @@ function mountProbe(context) {
     globalThis.document = original.document;
   });
   let latest;
-  function Probe({ cue = '0|', agents = ['agent-a'], open = true }) {
-    latest = useIslandSessionUsage(LEAD, agents, open, cue);
-    return null;
+  function Probe({ sessionId = LEAD, cue = '0|', agents = ['agent-a'], open = true, children }) {
+    latest = useIslandSessionUsage(sessionId, agents, open, cue);
+    return children;
   }
   return {
     render: (props) => act(async () => root.render(React.createElement(Probe, props))),
@@ -41,6 +42,7 @@ function slowHost(window) {
   const reads = [];
   window.mixdogDesktop = {
     invokeCapability(request) {
+      if (request.capability !== 'getSessionUsage') return Promise.resolve({ value: [] });
       reads.push(request);
       return new Promise((resolve, reject) => {
         request.answer = (value) => resolve({ value });
@@ -70,6 +72,39 @@ test('the island reads on opening and on cues only: a quiet panel never reads ag
   assert.equal(value().turns, 11);
   await render({ cue: '0|agent-a:100' });
   assert.equal(reads.length, 2, 'an unchanged cue does not read');
+});
+
+test('an idle reclaim drops remembered usage, not the open panel or its pending answer', async (context) => {
+  const { render, value, window } = mountProbe(context);
+  const reads = slowHost(window);
+  const sessionId = 'idle-usage';
+  await render({ sessionId });
+  await act(async () => reads[0].answer({ sessionId, turns: 2 }));
+  await render({ sessionId, key: 'next' });
+  assert.equal(value().turns, 2);
+  _runIdleReclaimForTest();
+  await act(async () => reads[1].answer({ sessionId, turns: 3 }));
+  assert.equal(value().turns, 3);
+  await render({ sessionId, key: 'later', open: false });
+  assert.equal(value(), null);
+});
+
+test('deleted sessions do not pass usage to a new panel through a late ledger read', async (context) => {
+  const { render, value, window } = mountProbe(context);
+  const reads = slowHost(window);
+  const { useSessionPaneSurfaces } = await import('./use-session-pane-surfaces.ts');
+  let surfaces;
+  function Shell() {
+    surfaces = useSessionPaneSurfaces();
+    return null;
+  }
+  const sessionId = 'deleted-usage';
+  await render({ sessionId, children: React.createElement(Shell) });
+  assert.equal(reads[0].sessionId, sessionId);
+  await act(async () => surfaces.releaseDeletedSessionSurfaces(sessionId));
+  await act(async () => reads[0].answer({ sessionId, turns: 7 }));
+  await render({ sessionId, key: 'replacement', open: false });
+  assert.equal(value(), null);
 });
 
 test('a burst of cues during a read costs one follow-up read, never two reads at once', async (context) => {

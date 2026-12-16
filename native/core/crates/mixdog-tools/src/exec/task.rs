@@ -233,7 +233,7 @@ fn ceiling_note(surface: SurfaceKind) -> &'static str {
     if surface == SurfaceKind::Agent {
         "\n\nWait ceiling reached; task still running and its result is delivered automatically. Continue independent work, or wait again if nothing else is left."
     } else {
-        "\n\nWait ceiling reached; task still running and its result is delivered automatically. If periodic reports were requested, write the user-facing report now; otherwise continue independent work or end the turn."
+        "\n\nWait ceiling reached; task still running. Give any requested progress update. Continue independent work or wait again if the result is required."
     }
 }
 
@@ -301,7 +301,7 @@ async fn read_or_wait(runtime: &ExecRuntime, ctx: &ToolContext, job: Arc<Job>, w
         } else {
             let hits = job.wait_hits.fetch_add(1, Ordering::Relaxed) + 1;
             rendered.push_str(&if hits > 1 {
-                format!("\n\nWait ceiling reached again ({hits} times); task still running. Check whether it is progressing (task read output:tail, or the log file) and cancel it if it is stuck; otherwise continue other work — its result is delivered automatically.")
+                format!("\n\nWait ceiling reached again ({hits} times); task still running. Check progress (task read output:tail or the log file). If stuck, cancel it; otherwise continue independent work or wait again if the result is required.")
             } else {
                 ceiling_note(ctx.surface).to_owned()
             });

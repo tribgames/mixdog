@@ -13,7 +13,7 @@ import {
 // Which key + picture were already saved this run (marker -> session). The
 // picture is a short hash, never the (possibly huge) URL, and the set is capped.
 const SAVED_LIMIT = 512;
-const saved = new Map<string, string>();
+const saved = new Map<string, { session: string }>();
 
 function pictureHash(url: string): string {
   let hash = 0x811c9dc5;
@@ -22,7 +22,10 @@ function pictureHash(url: string): string {
 }
 
 onSessionPreviewsDeleted((session) => {
-  for (const [marker, owner] of saved) if (owner === session) saved.delete(marker);
+  for (const [marker, owner] of saved) if (owner.session === session) saved.delete(marker);
+  const prefix = previewKey(session, '');
+  for (const key of snapshotRuns.keys()) if (key.startsWith(prefix)) snapshotRuns.delete(key);
+  for (const key of failedSnapshots) if (key.startsWith(prefix)) failedSnapshots.delete(key);
 });
 
 /** Saves `url` under `key`. A small data URL is stored as is, anything else is
@@ -36,13 +39,15 @@ export async function rememberThumbnail(
   const store = options.store ?? persistentImagePreviews;
   const marker = `${key}\0${pictureHash(url)}`;
   if (!url || saved.has(marker) || store.peek(key) === url) return;
-  saved.set(marker, session);
+  const owner = { session };
+  saved.set(marker, owner);
   while (saved.size > SAVED_LIMIT) saved.delete(saved.keys().next().value as string);
   try {
     const small = url.startsWith('data:image/') && url.length * 0.75 <= PREVIEW_MAX_BYTES * 2;
-    await store.put(key, session, small ? url : await (options.make ?? makeImageThumbnail)(url));
+    const thumbnail = small ? url : await (options.make ?? makeImageThumbnail)(url);
+    if (saved.get(marker) === owner) await store.put(key, session, thumbnail);
   } catch {
-    saved.delete(marker);
+    if (saved.get(marker) === owner) saved.delete(marker);
   }
 }
 
@@ -67,18 +72,23 @@ export function usePersistedThumbnail(
       return;
     }
     let active = true;
+    let deleted = false;
+    const unsubscribe = onSessionPreviewsDeleted((id) => {
+      if (id === session) deleted = true;
+    });
     void persistentImagePreviews
       .get(key)
       .catch(() => undefined)
       .then(async (stored) => {
-        if (stored || !canFetch || !active) return stored;
+        if (stored || !canFetch || !active || deleted) return stored;
         const fetched = await fetcher.current?.().catch(() => undefined);
-        if (fetched) void rememberThumbnail(key, session, fetched);
+        if (!deleted && fetched) void rememberThumbnail(key, session, fetched);
         return fetched;
       })
       .then((url) => {
-        if (active && url) setLoaded({ key, url });
-      });
+        if (active && !deleted && url) setLoaded({ key, url });
+      })
+      .finally(unsubscribe);
     return () => {
       active = false;
     };
@@ -107,39 +117,48 @@ const failedSnapshots = new Set<string>();
  *  one when the file is unchanged (key = path + mtime + size), else one the
  *  host renders now (saved for next time). Once per file version; undefined
  *  when the host cannot or the capture failed. */
-export function fileSnapshot(
+export async function fileSnapshot(
   session: string,
   target: { project: string; path: string; accessToken?: string },
   api: SnapshotApi | undefined = typeof window === 'undefined' ? undefined : window.mixdogDesktop,
   store: ImagePreviewStore = persistentImagePreviews
 ): Promise<string | undefined> {
   const { statProjectFile, captureFileSnapshot } = api ?? {};
-  if (!statProjectFile || !captureFileSnapshot || !SNAPSHOT_FILE.test(target.path)) return Promise.resolve(undefined);
-  return statProjectFile(target.project, target.path, target.accessToken).then(
-    async (info) => {
-      const key = previewKey(session, `snapshot|${target.project}|${target.path}|${info.mtimeMs}:${info.size}`);
-      const stored = await store.get(key).catch(() => undefined);
-      if (stored) return stored;
-      if (failedSnapshots.has(key)) return undefined;
-      let run = snapshotRuns.get(key);
-      if (!run) {
-        run = captureFileSnapshot(target.project, target.path, target.accessToken)
-          .then(async ({ dataUrl }) => {
-            await store.put(key, session, dataUrl).catch(() => undefined);
-            return dataUrl;
-          })
-          .catch(() => {
-            failedSnapshots.add(key);
-            while (failedSnapshots.size > FAILED_SNAPSHOT_LIMIT) {
-              failedSnapshots.delete(failedSnapshots.values().next().value as string);
-            }
-            return undefined;
-          })
-          .finally(() => snapshotRuns.delete(key));
-        snapshotRuns.set(key, run);
-      }
-      return run;
-    },
-    () => undefined
-  );
+  if (!statProjectFile || !captureFileSnapshot || !SNAPSHOT_FILE.test(target.path)) return undefined;
+  let deleted = false;
+  const unsubscribe = onSessionPreviewsDeleted((id) => {
+    if (id === session) deleted = true;
+  });
+  try {
+    const info = await statProjectFile(target.project, target.path, target.accessToken).catch(() => undefined);
+    if (!info || deleted) return undefined;
+    const key = previewKey(session, `snapshot|${target.project}|${target.path}|${info.mtimeMs}:${info.size}`);
+    const stored = await store.get(key).catch(() => undefined);
+    if (deleted) return undefined;
+    if (stored) return stored;
+    if (failedSnapshots.has(key)) return undefined;
+    const pending = snapshotRuns.get(key);
+    if (pending) return pending;
+    const run = captureFileSnapshot(target.project, target.path, target.accessToken)
+      .then(async ({ dataUrl }) => {
+        if (snapshotRuns.get(key) !== run) return undefined;
+        await store.put(key, session, dataUrl).catch(() => undefined);
+        return dataUrl;
+      })
+      .catch(() => {
+        if (snapshotRuns.get(key) !== run) return undefined;
+        failedSnapshots.add(key);
+        while (failedSnapshots.size > FAILED_SNAPSHOT_LIMIT) {
+          failedSnapshots.delete(failedSnapshots.values().next().value as string);
+        }
+        return undefined;
+      })
+      .finally(() => {
+        if (snapshotRuns.get(key) === run) snapshotRuns.delete(key);
+      });
+    snapshotRuns.set(key, run);
+    return run;
+  } finally {
+    unsubscribe();
+  }
 }

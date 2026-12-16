@@ -192,6 +192,126 @@ async fn public_websocket_reloads_in_band_401_once_and_never_after_visible_outpu
 }
 
 #[tokio::test]
+async fn compaction_recovers_an_unexplained_oauth_upgrade_refusal_without_resending_the_payload() {
+    let mut compact = request();
+    compact.options.request_kind = Some("compaction".into());
+    let rejected = || Dialed::Rejected { status: 403, body: String::new() };
+    let pace = Arc::new(crate::oauth::pace::FakePace::default());
+    let ctx = Arc::new(SessionContext::with_sources(|| 0, || "request-id".into()).with_var(|_| None).with_retry_pace(pace.clone()));
+    let keys = Arc::new(Keys::default());
+    let http = Arc::new(Http::default());
+    let retries = super::super::policy::retry_policy().midstream.schedule.max_retries as usize;
+    let mut script = vec![rejected(), socket(&[DONE])];
+    script.extend(std::iter::repeat_with(rejected).take(retries + 1));
+    script.push(socket(&[DONE]));
+    let dial = ScriptedDial::with(script);
+    let adapter = codex_adapter(TransportMode::Auto, ctx, keys.clone(), dial.clone(), http.clone());
+
+    compact.options.transport_scope = Some("scope#compact:first".into());
+    let (lines, _guard) = mixdog_rt::node_log::capture_trace();
+    let (_, error) = result(&adapter, compact.clone()).await;
+    assert!(error.is_none(), "a new socket should recover the summary");
+    assert!(
+        lines
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, _, line)| { line.contains("status=403") && line.contains("delivery=NotSent") && line.contains("ws_phase=Some(Handshake)") })
+    );
+    assert_eq!(pace.waits.lock().unwrap().len(), 1);
+    assert!(http.requests.lock().unwrap().is_empty());
+    compact.options.transport_scope = None;
+    http.replies.lock().unwrap().push_back((200, sse(&[DONE])));
+    assert!(result(&adapter, compact.clone()).await.1.is_none());
+    assert_eq!(pace.waits.lock().unwrap().len(), 1 + retries);
+    assert_eq!(http.requests.lock().unwrap().len(), 1);
+    assert!(lines.lock().unwrap().iter().any(|(_, _, line)| line.contains("bare_upgrade=true") && line.contains("action=http")));
+    assert!(result(&adapter, request()).await.1.is_none());
+    assert_eq!(dial.wire().iter().filter(|w| matches!(w, SocketWire::Frame(_))).count(), 2);
+    assert_eq!(keys.0.load(Ordering::SeqCst), 0);
+
+    let ctx = Arc::new(SessionContext::with_sources(|| 0, || "request-id".into()).with_var(|_| None).with_retry_pace(pace));
+    let dial = ScriptedDial::with(std::iter::repeat_with(rejected).take(retries + 1).collect());
+    let adapter = codex_adapter(TransportMode::WsFull, ctx, keys, dial, http.clone());
+    let error = result(&adapter, compact).await.1.unwrap();
+    assert_eq!((error.kind, error.status, error.delivery), (ErrorKind::Permission, Some(403), DeliveryState::NotSent));
+    assert_eq!(http.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn compaction_honors_denials_even_when_the_upgrade_body_is_empty() {
+    use base64::Engine;
+
+    let denial = base64::engine::general_purpose::STANDARD.encode(r#"{"error":{"code":"invalid_workspace_selected","message":"private detail"}}"#);
+    for (name, value, expected) in [
+        ("x-error-json", denial, Some("invalid_workspace_selected")),
+        ("x-openai-authorization-error", "private detail".into(), None),
+        ("x-should-retry", "false".into(), None),
+    ] {
+        let mut compact = request();
+        compact.options.request_kind = Some("compaction".into());
+        let dial = ScriptedDial::with(vec![Dialed::RejectedWithHeader { status: 403, name, value }, socket(&[DONE])]);
+        let http = Arc::new(Http::default());
+        let adapter = codex_adapter(TransportMode::Auto, context(None), Arc::new(Keys::default()), dial.clone(), http.clone());
+        let (lines, _guard) = mixdog_rt::node_log::capture_trace();
+        let (_, error) = result(&adapter, compact).await;
+        let error = error.expect("an explicit header denial must end the send before another dial");
+        assert_eq!((error.kind, error.code.as_deref()), (ErrorKind::Permission, expected));
+        assert_eq!(dial.wire().len(), 1);
+        assert!(http.requests.lock().unwrap().is_empty());
+        crate::service::error_text::trace_compaction_error("s", "openai-oauth", "m", "fork", &error);
+        let lines = lines.lock().unwrap();
+        assert!(lines.iter().all(|(_, _, line)| !line.contains("private detail")));
+        assert!(lines.iter().any(|(_, _, line)| line.contains("bare_upgrade=false") && line.contains("action=stop")));
+        if let Some(code) = expected {
+            assert!(lines.iter().any(|(_, _, line)| line.contains(code)));
+        }
+    }
+}
+
+#[tokio::test]
+async fn compaction_does_not_repeat_a_denied_or_already_submitted_request() {
+    for (compact, refusal) in [
+        (false, Dialed::Rejected { status: 403, body: String::new() }),
+        (true, Dialed::Rejected { status: 403, body: r#"{"error":{"code":"request_authorization_denied"}}"#.into() }),
+        (true, Dialed::Rejected { status: 403, body: "Forbidden".into() }),
+        (true, socket(&[r#"{"type":"error","status":403,"error":{"code":"permission_denied"}}"#])),
+    ] {
+        let mut req = request();
+        if compact {
+            req.options.request_kind = Some("compaction".into());
+        }
+        let http = Arc::new(Http::default());
+        let keys = Arc::new(Keys::default());
+        let dial = ScriptedDial::with(vec![refusal]);
+        let adapter = codex_adapter(TransportMode::Auto, context(None), keys.clone(), dial.clone(), http.clone());
+        let (_, error) = result(&adapter, req).await;
+        let error = error.unwrap();
+        assert_eq!(error.status, Some(403));
+        if compact && error.ws_phase == Some(WsPhase::Handshake) {
+            assert_eq!(error.delivery, DeliveryState::NotSent);
+        }
+        assert_eq!(dial.wire().iter().filter(|w| matches!(w, SocketWire::Upgrade { .. })).count(), 1);
+        assert!(http.requests.lock().unwrap().is_empty());
+        assert_eq!(keys.0.load(Ordering::SeqCst), 0);
+    }
+
+    let mut compact = request();
+    compact.options.request_kind = Some("compaction".into());
+    let dial = ScriptedDial::with(vec![socket(&[AUTH]), Dialed::Rejected { status: 403, body: String::new() }, socket(&[DONE])]);
+    let http = Arc::new(Http::default());
+    let keys = Arc::new(Keys::default());
+    let adapter = codex_adapter(TransportMode::Auto, context(None), keys.clone(), dial.clone(), http.clone());
+    let (lines, _guard) = mixdog_rt::node_log::capture_trace();
+    let (_, error) = result(&adapter, compact).await;
+    assert_eq!(dial.wire().iter().filter(|w| matches!(w, SocketWire::Frame(_))).count(), 1, "an in-band 401 already took the summary frame");
+    assert_eq!(error.unwrap().status, Some(403));
+    assert_eq!(keys.0.load(Ordering::SeqCst), 1);
+    assert!(http.requests.lock().unwrap().is_empty());
+    assert!(lines.lock().unwrap().iter().any(|(_, _, line)| line.contains("[compact] provider-failure") && line.contains("status=401")));
+}
+
+#[tokio::test]
 async fn oauth_401_renewal_is_shared_by_websocket_and_http_fallback() {
     let http = Arc::new(Http::default());
     http.replies.lock().unwrap().push_back((200, sse(&[AUTH])));

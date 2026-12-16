@@ -4,6 +4,7 @@ import { readGlobalCapabilities } from './global-capability-reads';
 import type { CommandSurface as CommandSurfaceName } from './slash-commands';
 import { commandSurfaceCacheKey, commandSurfaceSessionId } from './command-surface-state';
 import {
+  beginSurfaceCacheRead,
   getStatsDataCache,
   isSurfaceCacheable,
   LOADERS,
@@ -125,6 +126,7 @@ export function useCommandSurfaceLifecycle({
     const request = ++loadSequence.current;
     loadingSurface.current = surface;
     const cached = cachedSurfaceData(surface, api, cacheable, cacheKey);
+    const cacheRead = cacheable && surface !== 'stats' ? beginSurfaceCacheRead(cacheKey) : null;
     if (cached) setData(cached);
     setLoading(!cached);
     setRefreshing(true);
@@ -162,12 +164,14 @@ export function useCommandSurfaceLifecycle({
           ),
           ...(surface === 'context' ? { snapshot: results[0]?.snapshot ?? null } : {}),
         };
-        if (cacheable) writeSurfaceDataCache(cacheKey, next);
+        if (cacheRead?.current()) writeSurfaceDataCache(cacheKey, next);
         setData(next);
         if (usageAt >= 0) {
           void reads[usageAt]?.then((usage) => {
             if (loadSequence.current !== request) return;
-            if (cacheable) writeSurfaceDataCache(cacheKey, { ...next, getSessionUsage: usage.value });
+            if (readSurfaceDataCache(cacheKey) === next) {
+              writeSurfaceDataCache(cacheKey, { ...next, getSessionUsage: usage.value });
+            }
             setData((current) => ({ ...current, getSessionUsage: usage.value }));
           });
         }
@@ -178,6 +182,7 @@ export function useCommandSurfaceLifecycle({
         setError(reason instanceof Error ? reason.message : String(reason));
       }
     } finally {
+      cacheRead?.release();
       if (loadSequence.current === request) {
         setLoading(false);
         setRefreshing(false);

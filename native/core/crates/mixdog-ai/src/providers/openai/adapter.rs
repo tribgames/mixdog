@@ -979,7 +979,7 @@ impl ProviderAdapter for OpenAiAdapter {
         let refresh = Arc::new(RefreshOnce::default());
         let mut auth = AuthRetry::default();
         match self.attempt_once(request.clone(), &refresh, &mut auth).await {
-            Err(error) if self.unknown_model(&error) && refresh.take() => {}
+            Err(error) if self.unknown_model(&error) && refresh.take() => self.trace_compact_refresh(&request, &error),
             sent => return sent,
         }
         mixdog_rt::node_stderr!("[openai-oauth-ws] unknown model — refreshing catalog + 1 retry");
@@ -1001,6 +1001,13 @@ impl RefreshOnce {
 }
 
 impl OpenAiAdapter {
+    fn trace_compact_refresh(&self, request: &ModelRequest, error: &ProviderError) {
+        if let Some(session) = compaction_session(request) {
+            let transport = if error.ws_phase.is_some() { "ws" } else { "http" };
+            crate::service::error_text::trace_compaction_error(session, self.id.as_str(), &request.model, transport, error);
+        }
+    }
+
     fn unknown_model(&self, error: &ProviderError) -> bool {
         self.codec.route() == Route::Codex
             && crate::providers::rejections::names_unknown_model(error.status, &error.message)
@@ -1021,6 +1028,7 @@ impl OpenAiAdapter {
             wire: Some(wire),
             stream: None,
             first_failure: None,
+            may_have_submitted: false,
             output_exposed: false,
             reasoning_exposed: false,
             visible_progress: false,
@@ -1067,7 +1075,7 @@ enum Wire {
 
 struct Failed {
     error: ProviderError,
-    handshake: bool,
+    bare_compact_upgrade: bool,
     effort_rejected: bool,
     /// The refusal names a part of the request other than a tool result it sent.
     names_other: bool,
@@ -1075,9 +1083,13 @@ struct Failed {
 
 impl From<ProviderError> for Failed {
     fn from(error: ProviderError) -> Self {
-        let handshake = error.ws_phase == Some(WsPhase::Handshake);
-        Self { error, handshake, effort_rejected: false, names_other: false }
+        Self { error, bare_compact_upgrade: false, effort_rejected: false, names_other: false }
     }
+}
+
+fn compaction_session(request: &ModelRequest) -> Option<&str> {
+    let options = &request.options;
+    (options.request_kind.as_deref() == Some("compaction")).then(|| options.usage_session_id.as_deref().or(options.session_id.as_deref()).unwrap_or("unknown"))
 }
 
 fn replay_safe(error: &ProviderError) -> bool {
@@ -1114,6 +1126,8 @@ struct ResponsesSend {
     stream: Option<ResponsesStream>,
     retry: mixdog_core_api::domain::retry::RetryState,
     first_failure: Option<ProviderError>,
+    // Refreshes can replace the stream without spending the reconnect ladder or setting first_failure.
+    may_have_submitted: bool,
     output_exposed: bool,
     reasoning_exposed: bool,
     wire_kind: Wire,
@@ -1184,6 +1198,7 @@ impl ResponsesSend {
                 && !self.visible_progress
                 && let Some(key) = rejected_key
             {
+                self.adapter.trace_compact_refresh(&self.request, &error);
                 if let Err(refresh_error) = self.auth.renew(self.adapter.credentials.as_ref(), &key).await {
                     return Err(if self.adapter.codec.route() == Route::ApiKey || error.partial_usage.is_some() { error } else { refresh_error });
                 }
@@ -1202,14 +1217,16 @@ impl ResponsesSend {
             }
         }
         if self.wire_kind == Wire::Ws && self.adapter.unknown_model(&error) && self.refresh.take() {
+            self.adapter.trace_compact_refresh(&self.request, &error);
             return self.resend_after_refresh().await;
         }
-        self.resume(Some(Failed { error, handshake: false, effort_rejected, names_other }), false).await
+        self.resume(Some(Failed { error, bare_compact_upgrade: false, effort_rejected, names_other }), false).await
     }
 
     async fn resume(&mut self, mut failed: Option<Failed>, mut fresh: bool) -> Result<(), ProviderError> {
         loop {
-            if let Some(Failed { mut error, handshake, effort_rejected, names_other }) = failed.take() {
+            if let Some(Failed { mut error, bare_compact_upgrade, effort_rejected, names_other }) = failed.take() {
+                self.may_have_submitted |= error.delivery != DeliveryState::NotSent;
                 error.unsafe_to_retry |= self.output_exposed;
                 if persistent::ends_turn(&error) {
                     self.end_at_deadline(error);
@@ -1233,12 +1250,13 @@ impl ResponsesSend {
                 } else if self.wire_kind == Wire::Http || error.partial_usage.is_some() {
                     return Err(error);
                 } else {
-                    fresh |= self.reconnect_after(error, handshake).await?;
+                    fresh |= self.reconnect_after(error, bare_compact_upgrade).await?;
                 }
             }
             let wire = self.wire.as_mut().expect("encoded wire retained while replay is possible");
             match self.adapter.exchange(self.wire_kind, &self.request, wire, fresh, &mut self.auth).await {
                 Ok(stream) => {
+                    self.may_have_submitted = true;
                     self.stream = Some(stream);
                     return Ok(());
                 }
@@ -1316,13 +1334,46 @@ impl ResponsesSend {
 
     /// Falls back to HTTP or waits out the retry the ladder allows; `Ok(true)` when the next exchange is a retry on a fresh
     /// connection, `Ok(false)` when it is the HTTP fallback.
-    async fn reconnect_after(&mut self, error: ProviderError, handshake: bool) -> Result<bool, ProviderError> {
+    async fn reconnect_after(&mut self, mut error: ProviderError, bare_compact_upgrade: bool) -> Result<bool, ProviderError> {
         use mixdog_core_api::domain::retry::{RetryDecider, Verdict};
 
+        let handshake = error.ws_phase == Some(WsPhase::Handshake);
+        // The upgrade precedes response.create. Only a still-unsent summary can spend the WS ladder on a bare refusal.
+        let retry_upgrade = bare_compact_upgrade && !self.may_have_submitted;
+        let original_kind = error.kind;
+        if retry_upgrade {
+            error.kind = ErrorKind::Transient;
+        }
         let decision = crate::retry::StandardRetryDecider.verdict(&error, &self.retry, &self.adapter.policy, self.adapter.context.retry_samples());
+        error.kind = original_kind;
         let exhausted = matches!(decision.verdict, Verdict::Exhausted);
-        if let Some(fallback) = self.adapter.http_fallback_enabled().then(|| switch::decide(self.adapter.codec.route(), &error, handshake, exhausted)).flatten()
-        {
+        let fallback = if retry_upgrade && exhausted {
+            Some(switch::Fallback { sticky: false })
+        } else {
+            switch::decide(self.adapter.codec.route(), &error, handshake, exhausted)
+        };
+        let fallback = fallback.filter(|_| self.adapter.http_fallback_enabled());
+        if let Some(session) = compaction_session(&self.request) {
+            let retry = matches!(decision.verdict, Verdict::Retry { .. });
+            let action = if fallback.is_some() {
+                "http"
+            } else if retry {
+                "reconnect"
+            } else {
+                "stop"
+            };
+            if self.first_failure.is_none() && (retry || fallback.is_some()) {
+                crate::service::error_text::trace_compaction_error(session, self.adapter.id.as_str(), &self.request.model, "ws", &error);
+            }
+            mixdog_rt::turn_trace!(
+                "[compact] ws-recovery session={session} model={} status={} bare_upgrade={bare_compact_upgrade} may_have_submitted={} retries={} action={action}",
+                self.request.model,
+                error.status.map_or_else(|| "-".to_owned(), |status| status.to_string()),
+                self.may_have_submitted,
+                self.retry.count(None).retries,
+            );
+        }
+        if let Some(fallback) = fallback {
             if fallback.sticky
                 && let Some(scope) = request_scope(&self.request)
             {
@@ -2406,7 +2457,6 @@ thread_local! {
     static REQUEST_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// A failed attempt; `handshake` when the WebSocket upgrade itself was refused.
 /// `refusal` with the credential its request carried redacted from its body.
 fn scrub_refusal(mut refusal: ErrorResponse, credential: &Credential) -> ErrorResponse {
     let text = String::from_utf8_lossy(&refusal.body);
@@ -2498,7 +2548,12 @@ impl OpenAiAdapter {
         if handshake {
             err.ws_phase = Some(WsPhase::Handshake);
         }
-        Failed { error: err, handshake, effort_rejected, names_other }
+        let compact = self.codec.route() == Route::Codex && request.options.request_kind.as_deref() == Some("compaction");
+        if compact && handshake {
+            err.delivery = DeliveryState::NotSent;
+        }
+        let bare_compact_upgrade = compact && err.status == Some(403) && super::error::classify_compact_403(rejected, &mut err) && handshake;
+        Failed { error: err, bare_compact_upgrade, effort_rejected, names_other }
     }
 
     async fn exchange(
@@ -2551,6 +2606,10 @@ impl OpenAiAdapter {
             // body's error text), the upgrade rejection included.
             let rejected = scrub_refusal(rejected, &credential);
             if rejected.status == Some(401) && !auth.spent {
+                if compaction_session(request).is_some() {
+                    let failure = self.refusal_failure(wire_kind, request, wire, &rejected, &http_updates, auth);
+                    self.trace_compact_refresh(request, &failure.error);
+                }
                 // `openai-oauth-dispatch.mjs:205` (HTTP/SSE) and `openai-oauth.mjs:285` (WebSocket).
                 if self.codec.route() == Route::Codex {
                     match wire_kind {

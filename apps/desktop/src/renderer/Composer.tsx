@@ -1048,7 +1048,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       {/* The phone's pickers line keeps its height after the first message,
           so the card below it never moves when the chat starts. */}
       {phone && !agentMode && <div className="composer-context-line">{contextBar}</div>}
-      <ComposerTray scope={identityScope}>
+      <ComposerTray scope={held ? '' : identityScope}>
         {heldItems && heldItems.length > 0 && <ComposerQueueTray items={heldItems} />}
         <MessageUndoBand />
       </ComposerTray>

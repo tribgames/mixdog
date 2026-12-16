@@ -534,7 +534,6 @@ impl Run {
     /// messages start at `results_from`.
     pub(crate) async fn note_tool_batch_completed(&mut self, calls: &[ToolCall], said: &str, results_from: usize) -> Result<(), AgentError> {
         self.no_tool.continuations_since_tool_batch = 0;
-        self.env.guards.note_progress();
         let results = self.messages[results_from..].to_vec();
         let stale = or_cancelled(&self.cancel, self.env.guards.stale_reminder(calls, &results)).await.ok_or(AgentError::Aborted)?;
         if let Some(stale) = stale {

@@ -20,6 +20,7 @@ import { useSurfaceActive } from './surface-activity';
 import { timeFormatOptions } from './time-format-preference';
 import { livePanes, releaseVisualizeSessionCards, sameTarget } from './visualize-card-model';
 import { pruneVisualizeProposals, releaseVisualizeProposals } from './visualize-feedback-gate';
+import { pruneVisualizeInlineBodies } from './visualize-inline-body';
 import { pruneVisualizeTweaks, releaseVisualizeTweaks } from './visualize-tweaks-store';
 import { emitVisualizeZoomInput } from './visualize-zoom';
 
@@ -225,6 +226,7 @@ function notifyEmptied(sessionId: string): void {
 
 function pruneSessionPaneState(sessionId: string, state: VisualizeSessionState | undefined): void {
   const tabs = state?.tabs ?? [];
+  pruneVisualizeInlineBodies(sessionId, tabs);
   pruneVisualizeTweaks(sessionId, tabs);
   pruneVisualizeProposals(sessionId, tabs);
 }
@@ -633,6 +635,7 @@ function emit(): void {
 
 /** A session was deleted: everything the visualize panel holds for it goes. */
 export function releaseVisualizeSession(sessionId: string): void {
+  pruneVisualizeInlineBodies(sessionId, []);
   bootTouchedSessions?.add(sessionId);
   setVisualizePanelOnScreen(sessionId, false);
   recentReaderSessions.delete(sessionId);

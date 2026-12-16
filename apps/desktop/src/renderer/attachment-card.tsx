@@ -13,6 +13,7 @@ import {
 } from './file-thumbnail-art';
 import { localizedAttachmentName } from './attachment-name';
 import { t } from './i18n';
+import { registerIdleReclaim } from './idle-reclaim';
 import { MxIcon } from './MxIcon';
 import { sha256Hex } from './sha256';
 import { byteSize } from './text-format';
@@ -39,6 +40,11 @@ function attachmentCardType(
 
 const PDF_PAGE_CACHE_LIMIT = 12;
 export const pdfPages = new Map<string, Promise<string>>();
+let pdfPageEpoch = 0;
+registerIdleReclaim(() => {
+  pdfPageEpoch += 1;
+  pdfPages.clear();
+});
 
 export function pdfPageKey(data: string, contentId?: string, contentDigest?: Promise<string>): Promise<string> {
   if (contentId) return Promise.resolve(`id:${contentId}`);
@@ -50,6 +56,7 @@ export async function pdfFirstPage(
   contentId: string | undefined,
   contentDigest: Promise<string> | undefined
 ): Promise<string> {
+  const epoch = pdfPageEpoch;
   const key = await pdfPageKey(data, contentId, contentDigest);
   let page = pdfPages.get(key);
   if (!page) {
@@ -60,6 +67,7 @@ export async function pdfFirstPage(
         { width: 176, toDataURL: true }
       )
     );
+    if (epoch !== pdfPageEpoch) return page;
     pdfPages.set(key, page);
     while (pdfPages.size > PDF_PAGE_CACHE_LIMIT) pdfPages.delete(pdfPages.keys().next().value!);
   }

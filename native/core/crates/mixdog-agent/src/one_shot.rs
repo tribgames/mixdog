@@ -350,7 +350,7 @@ fn summary_failure(error: AgentError) -> SummaryFailure {
 #[async_trait]
 impl SummarySender for OneShot {
     async fn send(&self, system: &str, prompt: &str, call: &SummaryCall) -> Result<SummaryResponse, SummaryFailure> {
-        let call = OneShotCall {
+        let request = OneShotCall {
             model: call.model.clone(),
             max_output_tokens: call.max_output_tokens.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
             max_output_tokens_at_most: call.max_output_tokens_at_most.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
@@ -360,9 +360,22 @@ impl SummarySender for OneShot {
         // Off the stack of the run whose compaction asks for it; its cancel is this value's token, or the caller's drop.
         let one = self.clone();
         let (system, prompt) = (system.to_owned(), prompt.to_owned());
-        let out = on_own_task("agent.summary", async move { one.call_prompt(&call, &system, &prompt).await })
+        let out = on_own_task("agent.summary", async move { one.call_prompt(&request, &system, &prompt).await })
             .await
             .unwrap_or(Err(AgentError::Aborted))
+            .inspect_err(|error| {
+                if call.shape.request_kind.as_deref() == Some("compaction")
+                    && let AgentError::Provider(error) = error
+                {
+                    mixdog_ai::service::error_text::trace_compaction_error(
+                        self.tool_env.thread_id.as_str(),
+                        self.provider.id().as_str(),
+                        &call.model,
+                        "isolated",
+                        error,
+                    );
+                }
+            })
             .map_err(summary_failure)?;
         if out.cut {
             // Reached only when the retraction was refused; a summary the stream broke in is never an answer.

@@ -7,6 +7,7 @@ import { connect, sessionReducer } from '../../../../packages/protocol-client/sr
 import { MockNetwork } from '../../../../packages/protocol-client/src/mock.ts';
 import { phoneChatAdapter } from './remote-protocol-chat.ts';
 import { createRemoteSessionInbox } from './remote-session-inbox.ts';
+import { totalBudgetedChars } from './renderer-cache-budget.ts';
 
 const protocolOptions = JSON.parse(
   readFileSync(new URL('../../../../packages/protocol-client/conformance/options.json', import.meta.url), 'utf8')
@@ -384,6 +385,47 @@ test('a thread the core lost while the phone was away ends on the page as gone, 
   assert.notEqual(shownOf(page.seen, 't2').at(-1).snapshot, null);
   stop();
   await phone.client.close();
+});
+
+test('history calls share one cache until client replacement, including a reply still on the wire', async (t) => {
+  const c = core();
+  const waiting = Promise.withResolvers();
+  const result = {
+    data: [{ type: 'toolCall', id: 'past', name: 'shell', input: {}, output: 'X'.repeat(65_536), meta: { status: 'completed' } }],
+  };
+  const first = await realClient((request, conn) => {
+    if (request.method !== 'thread/items/list') return c.serve(request, conn);
+    const answer = () => conn.serverSend({ id: request.id, result });
+    if (request.params.cursor.itemId === 'delayed') waiting.resolve(answer);
+    else answer();
+  });
+  t.after(() => first.client.close());
+  const second = await realClient(c.serve);
+  t.after(() => second.client.close());
+  const adapter = phoneChatAdapter();
+  const page = pageOf(first.client);
+  t.after(adapter.install(page.host));
+  const folded = Promise.withResolvers();
+  const off = first.client.store.subscribe((event) => {
+    if (event.type === 'thread' && event.threadId === 't1') folded.resolve();
+  });
+  t.after(off);
+  await first.client.resumeThread('t1', { lastItems: 50 });
+  await folded.promise;
+  const read = (before) => adapter.calls.readTranscriptHistory(['t1', { before, limit: 2 }], page.host);
+  const before = totalBudgetedChars();
+  await read('anchor');
+  const onePage = totalBudgetedChars() - before;
+  assert.ok(onePage >= 65_536);
+  await read('anchor');
+  const repeated = totalBudgetedChars() - before;
+  const late = read('delayed');
+  const answer = await waiting.promise;
+  page.replace(second.client);
+  const replaced = totalBudgetedChars() - before;
+  answer();
+  await late;
+  assert.deepEqual([repeated, replaced, totalBudgetedChars() - before], [onePage, 0, 0]);
 });
 
 test('a replaced client publishes nothing more; the client that replaced it publishes its own threads', async () => {

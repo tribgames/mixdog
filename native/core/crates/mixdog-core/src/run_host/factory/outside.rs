@@ -1775,6 +1775,7 @@ async fn next_outside_turn(state: &mut PreparedOutside) -> Result<(OutsideTurn, 
     let prompt_permit = state.pending_terminal.take().map(|pending| {
         let end_port = state.end_port.clone();
         let report = state.report.clone();
+        let guards = state.guards.clone();
         let transcript = state.transcript.clone();
         let stored_rows = state.stored_rows.clone();
         let skill_rows = pending.skill_rows;
@@ -1783,6 +1784,9 @@ async fn next_outside_turn(state: &mut PreparedOutside) -> Result<(OutsideTurn, 
                 if !claimed.is_empty() {
                     if let Some(slot) = &report.pending_final {
                         lock(slot).take();
+                    }
+                    if claimed.iter().any(is_typed_prompt) {
+                        guards.note_user_input();
                     }
                     if let Some(transcript) = &transcript {
                         for steer in &claimed {

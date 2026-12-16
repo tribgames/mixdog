@@ -4619,7 +4619,7 @@ async fn a_task_wait_under_the_agents_deadline_answers_the_task_still_running_be
     let got = completed_text(&end);
     assert!(got.starts_with(&format!("result:background task\ntask_id: {task}\nsurface: tool\ntool: probe\nstatus: running\n")), "{got}");
     assert!(
-        got.ends_with("\n\nWait ceiling reached; task still running and its result is delivered automatically. If periodic reports were requested, write the user-facing report now; otherwise continue independent work or end the turn."),
+        got.ends_with("\n\nWait ceiling reached; task still running. Give any requested progress update. Continue independent work or wait again if the result is required."),
         "{got}"
     );
     assert_eq!(AgentTasks::list(&tools.board, &thread()).len(), 1, "the wait went on as a task of its own");

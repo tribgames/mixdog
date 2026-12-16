@@ -71,6 +71,10 @@ export function restoreReplyQuotes(sessionId: string, unsent: readonly string[])
   publish(sessionId, [...unsent.filter((passage) => !held.includes(passage)), ...held]);
 }
 
+export function forgetReplyQuotes(sessionId: string): void {
+  if (quotes.has(sessionId)) publish(sessionId, NONE);
+}
+
 export function resetReplyQuotes(): void {
   quotes.clear();
   for (const listener of listeners) listener();

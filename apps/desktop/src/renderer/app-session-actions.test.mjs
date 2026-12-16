@@ -16,7 +16,9 @@ after(() => dom.window.close());
 const { usePaneWorkspace } = await import('./pane-workspace-state.ts');
 const { closeSessionPaneTabs } = await import('./session-tab-cleanup.ts');
 const { navigationKey } = await import('./text-format.ts');
+const { addReplyQuote, replyQuotesFor, resetReplyQuotes } = await import('./reply-quotes.ts');
 const { useAppSessionActions } = await import('./use-app-session-actions.ts');
+const { clearSurfaceDataCache, readSurfaceDataCache, writeSurfaceDataCache } = await import('./command-surface-cache.ts');
 
 async function fixture(t, api) {
   window.mixdogDesktop = api;
@@ -244,6 +246,9 @@ for (const navigate of [false, true]) {
 
 test('a session deleted elsewhere gets the local teardown, and the selection leaves it with a file tab in front', async (t) => {
   const f = await fixture(t, {});
+  t.after(resetReplyQuotes);
+  addReplyQuote('session-a', 'discard');
+  addReplyQuote('session-b', 'keep');
   const file = { kind: 'file', project: 'p', rel: 'notes.md' };
   // The global selection stays on session A while the pane shows the file.
   await act(async () => f.state().focus(file));
@@ -251,6 +256,8 @@ test('a session deleted elsewhere gets the local teardown, and the selection lea
 
   await f.removed(['session-a']);
 
+  assert.deepEqual(replyQuotesFor('session-a'), []);
+  assert.deepEqual(replyQuotesFor('session-b'), ['keep']);
   assert.deepEqual(f.deleted, ['session-a'], 'its surfaces are released');
   assert.deepEqual(f.closedPaneKeys, ['session:session-a']);
   assert.deepEqual(
@@ -267,9 +274,16 @@ test('a session deleted elsewhere gets the local teardown, and the selection lea
 
 test('deleting a non-active session closes its pane tab without navigating', async (t) => {
   const f = await fixture(t, { deleteSession: async () => ({ sessionId: 'session-a' }) });
+  t.after(clearSurfaceDataCache);
+  writeSurfaceDataCache('context:session-a', { snapshot: { sessionId: 'session-a' } });
+  writeSurfaceDataCache('context:session-b', { snapshot: { sessionId: 'session-b' } });
+  writeSurfaceDataCache('inherit:session-b', { contextStatus: { used: 42 } });
   await act(async () => {
     await f.state().deleteSession('session-b');
   });
+  assert.equal(readSurfaceDataCache('context:session-b'), undefined);
+  assert.equal(readSurfaceDataCache('inherit:session-b'), undefined);
+  assert.equal(readSurfaceDataCache('context:session-a').snapshot.sessionId, 'session-a');
   assert.deepEqual(f.closedPaneKeys, ['session:session-b']);
   assert.deepEqual(f.opened, []);
   assert.deepEqual(f.state().selection, { kind: 'session', id: 'session-a' });

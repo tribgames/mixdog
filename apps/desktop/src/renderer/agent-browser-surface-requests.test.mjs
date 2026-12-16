@@ -316,6 +316,18 @@ test("a deleted child's borrowed page is forgotten even while the owner's dock s
 });
 
 test('runtime unload keeps the remembered browser dock while deletion forgets it', async () => {
+  const requests = await import('./browser-page-request.ts');
+  const queue = (id) => {
+    requests.requestBrowserPage(id, 'https://example.com/');
+    requests.requestBrowserImport(id);
+  };
+  const take = (id) => {
+    const received = [];
+    requests.onBrowserPageAddressTaken(id, ({ url }) => received.push(url))();
+    requests.onBrowserPaneRevealed(id, () => received.push('reveal'))();
+    requests.onBrowserImportRequested(id, () => received.push('import'))();
+    return received;
+  };
   let receiveRelease;
   window.mixdogDesktop = {
     onBrowserSessionReleased(listener) {
@@ -336,10 +348,16 @@ test('runtime unload keeps the remembered browser dock while deletion forgets it
   try {
     await act(async () => root.render(React.createElement(Harness)));
     await act(async () => surfaces.setSessionSideSurface('alpha', 'browser'));
+    queue('alpha');
     await act(async () => receiveRelease('alpha', 'unloaded'));
     assert.equal(surfaces.sessionSideSurfaces.get('alpha'), 'browser');
+    assert.deepEqual(take('alpha'), ['https://example.com/', 'reveal', 'import']);
+    queue('alpha');
+    queue('beta');
     await act(async () => receiveRelease('alpha', 'gone'));
     assert.equal(surfaces.sessionSideSurfaces.has('alpha'), false);
+    await act(async () => surfaces.releaseDeletedSessionSurfaces('beta'));
+    assert.deepEqual([take('alpha'), take('beta')], [[], []]);
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -414,7 +432,10 @@ test('open policy: agent work never opens the panel, a takeover does, and the "ë
 test('a remote-shim open request reveals and hides that session browser surface', async () => {
   const { createRemoteApi } = await import('./remote-shim-api.ts');
   const ctx = { browserOpenListeners: new Set() };
-  window.mixdogDesktop = createRemoteApi(ctx);
+  window.mixdogDesktop = {
+    ...createRemoteApi(ctx),
+    sections: { core: async () => true, snapshot: async () => ({ status: 'ready', entries: [] }), subscribe: () => () => {} },
+  };
   const deliver = (request) => {
     for (const listener of [...ctx.browserOpenListeners]) listener(request);
   };

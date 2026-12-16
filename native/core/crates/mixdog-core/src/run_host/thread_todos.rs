@@ -63,7 +63,7 @@ impl TodoStore for ThreadTodos {
         self.waits.lock().unwrap_or_else(PoisonError::into_inner).contains(thread)
     }
 
-    /// `beginTodoTurn`: a new turn clears the wait.
+    /// Only a new user prompt clears the wait.
     fn turn_started(&self, thread: &ThreadId) {
         self.waits.lock().unwrap_or_else(PoisonError::into_inner).remove(thread);
     }

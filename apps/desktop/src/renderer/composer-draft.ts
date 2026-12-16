@@ -2,6 +2,7 @@ import type { ParkedPayload, ParkedPayloadStore } from './composer-parked-payloa
 import type { ComposerAttachment } from './composer-support';
 import { withoutIslandGitRequests } from './island-git-request-text';
 import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget';
+import { forgetReplyQuotes } from './reply-quotes';
 import { sha256Hex } from './sha256';
 import { transcriptRowNamespace } from './transcript-virtual-cache';
 
@@ -16,6 +17,7 @@ type ComposerSubmissionRecovery = {
 };
 
 type StoredComposerSubmissionRecovery = ComposerSubmissionRecovery & {
+  sessionId?: string;
   rejected: boolean;
   sequence: number;
 };
@@ -129,10 +131,11 @@ export function parkedPayloadChars(): number {
   return total;
 }
 
-export function retainComposerSubmissionRecovery(recovery: ComposerSubmissionRecovery): void {
+export function retainComposerSubmissionRecovery(recovery: ComposerSubmissionRecovery, sessionId?: string): void {
   const previous = composerSubmissionRecoveries.get(recovery.id);
   composerSubmissionRecoveries.set(recovery.id, {
     ...recovery,
+    sessionId,
     attachments: [...recovery.attachments],
     rejected: false,
     sequence: ++recoverySequence,
@@ -141,11 +144,12 @@ export function retainComposerSubmissionRecovery(recovery: ComposerSubmissionRec
 }
 
 /** A refused submission waits for its conversation to be shown again: its payloads go to the store meanwhile. */
-export function rejectComposerSubmissionRecovery(id: string): void {
+export function rejectComposerSubmissionRecovery(id: string): boolean {
   const recovery = composerSubmissionRecoveries.get(id);
-  if (!recovery || recovery.rejected) return;
+  if (!recovery || recovery.rejected) return false;
   recovery.rejected = true;
   parkPayloads(recovery.attachments, () => composerSubmissionRecoveries.get(id) === recovery);
+  return true;
 }
 
 /** The submission was acknowledged (or a Stop took it, whose hand-back carries the content): its attachments' stored
@@ -412,13 +416,12 @@ export function forgetComposerScope(scope: string): void {
   if (!scope) return;
   loadPersistedDrafts();
   composerDraftsByScope.delete(scope);
+  forgetReplyQuotes(scope);
   discardParkedPayloads(dropParkedAttachments(scope) ?? []);
-  // A refused send of the session waits under its transcript's namespace.
+  // A send can outlive both its session and the cached draft-to-transcript namespace.
   const recoveryScopes = new Set([scope, transcriptRowNamespace(scope)]);
-  for (const [id, recovery] of [...composerSubmissionRecoveries]) {
-    if (!recovery.rejected || !recoveryScopes.has(recovery.scope)) continue;
-    composerSubmissionRecoveries.delete(id);
-    discardParkedPayloads(recovery.attachments);
+  for (const [id, recovery] of composerSubmissionRecoveries) {
+    if (recovery.sessionId === scope || recoveryScopes.has(recovery.scope)) resolveComposerSubmissionRecovery(id);
   }
   dropParkedTags(scope);
   appliedPromptRestores.delete(scope);

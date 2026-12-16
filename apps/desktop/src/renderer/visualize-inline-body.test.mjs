@@ -44,6 +44,20 @@ test('a failed read is not kept: the next showing asks again', async () => {
   assert.equal(calls, 2);
 });
 
+test('deleting a session releases its inline sources, including a read still in flight', async () => {
+  const { releaseVisualizeSession } = await import('./visualize-store.ts');
+  resetVisualizeInlineBodies();
+  const pending = Promise.withResolvers();
+  const first = readVisualizeInlineBody(deferredPane, at, () => pending.promise);
+  await readVisualizeInlineBody(deferredPane, { ...at, index: 1 }, async () => ({ source: 'old' }));
+  releaseVisualizeSession(at.sessionId);
+  pending.resolve({ source: 'late' });
+  await first;
+  assert.equal((await readVisualizeInlineBody(deferredPane, at, async () => ({ source: 'fresh' }))).source, 'fresh');
+  const next = await readVisualizeInlineBody(deferredPane, { ...at, index: 1 }, async () => ({ source: 'new' }));
+  assert.equal(next.source, 'new');
+});
+
 test('kept sources count against the renderer cache budget by length and go on idle reclaim', async () => {
   resetVisualizeInlineBodies();
   let calls = 0;

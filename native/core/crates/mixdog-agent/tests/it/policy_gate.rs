@@ -64,7 +64,6 @@ struct Guards(Mutex<u32>);
 
 #[async_trait]
 impl TurnGuards for Guards {
-    fn note_progress(&self) {}
     fn note_user_wait(&self) {
         *self.0.lock().expect("waits") += 1;
     }

@@ -5,7 +5,6 @@ import { useCallback, useRef, useSyncExternalStore } from 'react';
 
 import type { DesktopSessionStateUpdate, DesktopStreamPosition } from '../shared/contract';
 import type { Snapshot, TranscriptItem } from './desktop-types';
-import { estimateSessionSnapshotBytes } from './app-session-snapshots';
 import { SessionLaneCache } from './session-lane-cache';
 import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget';
 import { reportSessionReadFrame } from './session-read-diagnostics';
@@ -84,7 +83,7 @@ interface SessionLaneStore {
 
 const SESSION_LANE_CACHE_LIMIT = 64;
 const SESSION_LANE_CACHE_BYTE_LIMIT = 24 * 1024 * 1024;
-const SESSION_LANE_ESTIMATE_INTERVAL_MS = 1_000;
+const BACKGROUND_BUDGET_INTERVAL_MS = 1_000;
 const SESSION_LANE_BUDGET_IDLE_TIMEOUT_MS = 250;
 const SESSION_LANE_BUDGET_FALLBACK_MS = 32;
 let laneStoreSequence = 0;
@@ -976,15 +975,12 @@ export function createSessionLaneStore({
       const itemsChanged = priorSnapshot?.items !== snapshot.items;
       const streamingFrame = isStreamingSnapshot(snapshot);
       const streamingEnded = isStreamingSnapshot(priorSnapshot) && !streamingFrame;
-      const refreshEstimate =
-        !prior || viewsChanged || (!hasSubscribers && now - prior.estimatedAt >= SESSION_LANE_ESTIMATE_INTERVAL_MS);
-      const bytes = refreshEstimate ? estimateSessionSnapshotBytes(snapshot) : prior.bytes;
       const enforceBudget =
         !prior ||
         viewsChanged ||
         streamingEnded ||
         (!streamingFrame && itemsChanged) ||
-        (!hasSubscribers && refreshEstimate);
+        (!hasSubscribers && now - prior.budgetAt >= BACKGROUND_BUDGET_INTERVAL_MS);
       // What the next frame is carried on from: the list handed over, only when the rows shown from `rawOffset` on are
       // its rows one for one under their own ids. A generation's own rows are not, and neither are rows shown under
       // other ids (`decorated.items !== raw`): which rows adopt which ids is decided over the whole of both lists and
@@ -1001,8 +997,7 @@ export function createSessionLaneStore({
       else if (mergedOn && under === above) anchorFields = { anchored: true };
       snapshots.set(sessionId, {
         snapshot,
-        bytes,
-        estimatedAt: refreshEstimate ? now : prior.estimatedAt,
+        budgetAt: enforceBudget ? now : prior.budgetAt,
         revision: decision.accept ? decision.revision : (prior?.revision ?? null),
         incoming: decision.accept ? new WeakRef(update.snapshot) : prior?.incoming,
         inactiveSince: prior?.inactiveSince ?? now,

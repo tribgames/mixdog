@@ -23,10 +23,13 @@ use crate::orch::util::text;
 
 pub const TODO_OPS: [&str; 9] = ["set", "init", "advance", "done", "start", "drop", "append", "rm", "view"];
 
-/// Whether a `todo` call may change the list: every op but `view`, which [`TodoTool`] answers from the list as it stands;
-/// an op it does not know counts as a change.
+pub fn todo_waits_for_user(args: &Value) -> bool {
+    args.get("waitForUser").and_then(Value::as_bool) == Some(true)
+}
+
+/// A view that sets the turn's wait cannot be served from a cached result.
 pub fn todo_call_mutates(args: &Value) -> bool {
-    arg_line(args, "op").to_lowercase() != "view"
+    todo_waits_for_user(args) || arg_line(args, "op").to_lowercase() != "view"
 }
 /// A plan of more steps than this is a backlog, not the steps of one request.
 pub const MAX_TODO_ITEMS: usize = 50;
@@ -713,7 +716,7 @@ pub trait TodoStore: Send + Sync {
     /// Whether the thread's current turn waits on the user (`userWaits.has`).
     fn user_waiting(&self, thread: &ThreadId) -> bool;
 
-    /// A turn of the thread starts: its wait on the user ends (`beginTodoTurn`).
+    /// A genuine user prompt ends the thread's wait.
     fn turn_started(&self, thread: &ThreadId);
 }
 

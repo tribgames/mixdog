@@ -2279,8 +2279,10 @@ const FINISH_MIGRATION_REMINDER: &str = "<system-reminder>\nYou ended the turn w
 async fn outside_turn_runs_completion_reminder_on_incomplete_todos() {
     use mixdog_tools::state::todo::{TodoList, TodoPhase, TodoStatus, TodoTask};
 
-    let agent = Arc::new(Agent::default());
-    let (world, id, handle) = on_agents_route(&agent, &[], json!({ "provider": "outside", "model": "default" })).await;
+    let call = ToolCall { id: "c1".into(), name: "list".into(), arguments: json!({ "path": "." }), native_type: None };
+    let agent = Arc::new(Agent { call: Some(call), ..Agent::default() });
+    let header = json!({ "provider": "outside", "model": "default", "tools": [{ "name": "list" }], "todoCheck": { "userWait": true } });
+    let (world, id, handle) = on_agents_route(&agent, &[], header).await;
     let pending = TodoList {
         phases: vec![TodoPhase {
             name: "Work".to_owned(),
@@ -2290,11 +2292,17 @@ async fn outside_turn_runs_completion_reminder_on_incomplete_todos() {
     };
     *lock(&world.rig.todos.0) = pending;
 
+    assert!(world.directory.queue_channel_notification(&id, "job complete".into()).await);
+    until(&world, &handle, "notification while awaiting approval", || !lock(&agent.turns).is_empty()).await;
+    assert_eq!(lock(&agent.turns).len(), 1, "a notification cannot end a user wait");
+
     start_turn(&id, &handle, "do the work").await;
     until(&world, &handle, "completion reminder continuation", || lock(&agent.turns).len() >= 2).await;
 
-    let second_prompt = prompt_text(&lock(&agent.turns)[1].1);
-    assert!(second_prompt.contains(FINISH_MIGRATION_REMINDER), "expected todo completion reminder: {second_prompt}");
+    assert_eq!(lock(&agent.turns).len(), 3, "listing files should not rearm the reminder");
+    assert!(lock(&agent.results).iter().all(|(_, failed)| !failed));
+    let reminder = prompt_text(&lock(&agent.turns)[2].1);
+    assert!(reminder.contains(FINISH_MIGRATION_REMINDER), "expected todo completion reminder: {reminder}");
 }
 
 /// Outside-agent turns attach matching `TailReminder` rules (such as `claude-opus-5-5` with non-English language) ONLY

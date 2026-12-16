@@ -1,7 +1,7 @@
 {
   "name": "explore",
   "title": "Explore",
-  "description": "Parallel read-only explorers outside your context; return unverified path:line evidence (~25s typical; max 120s/10 rounds each; 24k chars total). Ask where, not how/why; for searches one batch can't cover. Symbol relationships: code_graph; a source range: read; a text pattern: grep.",
+  "description": "Parallel read-only explorers outside your context for broad searches one batch can't cover (~25s typical; max 120s/10 rounds each; 24k chars total). Ask where code lives or which condition decides an outcome. Returns path:line evidence, not a review.",
   "annotations": {
     "title": "Explore",
     "readOnlyHint": true,
@@ -28,7 +28,7 @@
             "maxItems": 8
           }
         ],
-        "description": "Self-contained question(s); one explorer each."
+        "description": "Self-contained question(s), one explorer each. Keep related points together; batch independent questions in one call."
       }
     },
     "required": [

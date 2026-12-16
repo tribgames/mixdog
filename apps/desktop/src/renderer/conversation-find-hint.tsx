@@ -17,7 +17,11 @@ export function foldCase(text: string): string {
   return out;
 }
 
-const toolTexts = new WeakMap<object, string>();
+let toolTexts = new WeakMap<object, string>();
+
+export function clearToolFindText(): void {
+  toolTexts = new WeakMap();
+}
 
 function collectStrings(value: unknown, out: string[], depth: number): void {
   if (typeof value === 'string') out.push(value);

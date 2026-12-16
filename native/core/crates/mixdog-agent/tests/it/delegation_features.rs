@@ -890,7 +890,7 @@ async fn the_roster_and_the_status_cards_read_the_jobs_the_way_the_rules_say() {
     let spawning = ask(json!({ "type": "read", "task_id": "task_d" })).await;
     assert_eq!(
         spawning,
-        "agent task: task_d\nstatus: running\ntype: spawn\ntarget: x\nworker: running/spawning\nlast_progress: spawning worker session\ndiagnostic: worker session not started yet\nstarted: 2026-03-01 10:00:00Z\nelapsed: 0s (running)\nnotification: completion will be delivered; end the turn."
+        "agent task: task_d\nstatus: running\ntype: spawn\ntarget: x\nworker: running/spawning\nlast_progress: spawning worker session\ndiagnostic: worker session not started yet\nstarted: 2026-03-01 10:00:00Z\nelapsed: 0s (running)\nnotification: completion will be delivered automatically."
     );
     let respawned = ask(json!({ "type": "read", "task_id": "task_b" })).await;
     assert!(

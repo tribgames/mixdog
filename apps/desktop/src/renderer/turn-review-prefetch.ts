@@ -1,7 +1,7 @@
 import type { TranscriptItem } from './desktop-types';
 import { turnReviewScope } from './turn-review-scope';
 import { adoptLastTurnReview, nextLastTurnRequest } from './session-changes-store';
-import { leadReviewSnapshotKindCache, rememberAgentReviews, reviewTagCache } from './turn-review-cache';
+import { leadReviewSnapshotKindCache, releaseTurnReviewCache, rememberAgentReviews, reviewTagCache } from './turn-review-cache';
 import {
   decodeTurnReviewCapabilityValue,
   TURN_REVIEW_CAPABILITY,
@@ -40,6 +40,7 @@ export function endTurnReviewRequest(scopeKey: string, generation: number): bool
 
 /** A deleted session's requests and prefetches (scope keys start with its id). */
 export function releaseTurnReviewRequests(sessionId: string): void {
+  releaseTurnReviewCache(sessionId);
   const prefix = `${sessionId}:`;
   for (const map of [latestRequests, prefetchesInFlight]) {
     for (const key of [...map.keys()]) if (key.startsWith(prefix)) map.delete(key);
@@ -126,7 +127,7 @@ export function prefetchTurnReview(sessionId: string, items: readonly Transcript
     )
     .finally(() => {
       endTurnReviewRequest(scopeKey, generation);
-      prefetchesInFlight.delete(scopeKey);
+      if (prefetchesInFlight.get(scopeKey)?.read === read) prefetchesInFlight.delete(scopeKey);
     });
   prefetchesInFlight.set(scopeKey, { read, ticket });
 }

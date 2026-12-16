@@ -94,6 +94,18 @@ test('opening a digest-derived review file loads its diff through readTranscript
     await view.unmount();
   }
   assert.equal(reads.filter(([, rowId]) => rowId === 'c1').length, 1, 'a row read for one file is reused for the next');
+  const { _runIdleReclaimForTest } = await import('./idle-reclaim.ts');
+  const { releaseTurnReviewRequests } = await import('./turn-review-prefetch.ts');
+  const reopen = async () => {
+    const name = 'src/b.ts';
+    const view = await mount({ sessionId: 's1', entry: phoneReview.files.get(name), name, cwd: '', mode: 'unified' });
+    await view.unmount();
+    return reads.filter(([, rowId]) => rowId === 'c1').length;
+  };
+  _runIdleReclaimForTest();
+  assert.equal(await reopen(), 2, 'an idle renderer lets go of the diff text');
+  releaseTurnReviewRequests('s1');
+  assert.equal(await reopen(), 3, 'a deleted session leaves no reusable diff text');
 });
 
 test('file names match exactly: opening src/A.ts never draws src/a.ts', async () => {

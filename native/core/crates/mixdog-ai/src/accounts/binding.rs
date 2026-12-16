@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::PoisonError;
 use std::sync::RwLock;
@@ -41,9 +42,14 @@ pub fn replace_provider_auth_bindings(next: HashMap<String, String>) -> impl FnO
     move || *BINDINGS.write().unwrap_or_else(PoisonError::into_inner) = previous
 }
 
+pub(super) fn explicit_provider_auth_path(provider: &str) -> Option<PathBuf> {
+    let bindings = BINDINGS.read().unwrap_or_else(PoisonError::into_inner);
+    bindings.as_ref()?.get(provider).filter(|path| !path.is_empty()).map(PathBuf::from)
+}
+
 /// `hasExplicitProviderAuthBinding(provider)`.
 pub fn has_explicit_provider_auth_binding(provider: &str) -> bool {
-    BINDINGS.read().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|b| b.get(provider).is_some_and(|path| !path.is_empty()))
+    explicit_provider_auth_path(provider).is_some()
 }
 
 impl AccountStore {
@@ -96,10 +102,18 @@ mod tests {
         let scoped = with_provider_account(PROVIDER, "scoped-id", async { (current(PROVIDER).await, current("anthropic-oauth").await) }).await;
         assert_eq!(scoped, ("scoped-id".to_owned(), "default".to_owned()));
         // An explicit host binding beats the pool, and restores.
-        let restore = replace_provider_auth_bindings(HashMap::from([(PROVIDER.to_owned(), "/tmp/c.json".to_owned())]));
+        let host = tempfile::tempdir().unwrap();
+        let bound = host.path().join("host.json");
+        std::fs::write(&bound, br#"{"source":"host"}"#).unwrap();
+        let restore = replace_provider_auth_bindings(HashMap::from([(PROVIDER.to_owned(), bound.display().to_string())]));
+        let file = s.current_credential_file(PROVIDER).unwrap();
+        let document = file.load_document().await;
+        let scoped = with_provider_account(PROVIDER, ID, file.pinned()).await;
         assert!(has_explicit_provider_auth_binding(PROVIDER));
         assert_eq!(current(PROVIDER).await, "default");
         restore();
+        assert!(matches!(document, crate::oauth::Probe::Present(doc) if doc["source"] == "host"));
+        assert_eq!(scoped.path(), s.account_path(PROVIDER, ID).unwrap().unwrap());
         assert!(!has_explicit_provider_auth_binding(PROVIDER));
         assert_eq!(current(PROVIDER).await, ID);
     }

@@ -724,6 +724,7 @@ pub enum AcpNotification {
     ToolCall { tool_call_id: String, name: String, mcp_server: Option<String>, mcp_tool: Option<String>, raw_input: Value, status: Option<String> },
     ToolCallUpdate { tool_call_id: String, status: Option<String>, content: Vec<Value>, raw_output: Option<Value> },
     UsageUpdate { used: u64, size: u64, cost: Option<mixdog_core_api::domain::provider::UsdTicks> },
+    TurnUsage,
     PromptSettled,
     Other,
 }
@@ -859,6 +860,9 @@ pub(super) fn dispatch_update(params: &Value, mut send: impl FnMut(AcpIncoming))
     let Some((session_id, notification)) = parse_session_update(params) else { return };
     let update = params.get("update").unwrap_or(params);
     let mut emit = |update| send(AcpIncoming::Update { session_id: session_id.clone(), update });
+    if matches!(notification, AcpNotification::UsageUpdate { .. }) && update.pointer("/_meta/antigravity/turnUsage").is_some_and(|v| !v.is_null()) {
+        emit(AcpNotification::TurnUsage);
+    }
     if matches!(notification, AcpNotification::ToolCallUpdate { .. })
         && ["name", "tool", "title", "rawInput", "kind", "locations", "_meta"].iter().any(|k| update.get(*k).is_some())
     {

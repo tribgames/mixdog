@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { _runIdleReclaimForTest } from './idle-reclaim.ts';
 import {
+  _failMarkdownParsersForTest,
   prefetchMarkdownAsts,
   parseLiveMarkdownAst,
   parseStreamingMarkdownAst,
@@ -43,4 +45,33 @@ test('live tail snapshots never enter the shared cache', async () => {
   // The settled text of the same content is remembered.
   await parseStreamingMarkdownAst(tail);
   assert.ok(readCachedStreamingMarkdownAst(tail));
+});
+
+test('an unfinished shared parse still answers after idle reclaim, without refilling the cache', async () => {
+  const text = '**already left**';
+  const first = parseStreamingMarkdownAst(text);
+  const joined = parseStreamingMarkdownAst(text);
+  _runIdleReclaimForTest();
+  assert.equal(await first, await joined);
+  assert.equal(readCachedStreamingMarkdownAst(text), null);
+
+  const reopened = '**shown again**';
+  const running = parseLiveMarkdownAst(reopened);
+  _runIdleReclaimForTest();
+  const shown = parseStreamingMarkdownAst(reopened);
+  assert.equal(await shown, await running);
+  assert.equal(readCachedStreamingMarkdownAst(reopened), await shown);
+});
+
+test('two readers of a failed parse do not cache plain text in place of formatted Markdown', async () => {
+  const text = '**retry**';
+  _failMarkdownParsersForTest(true);
+  try {
+    const [first, second] = await Promise.all([parseStreamingMarkdownAst(text), parseStreamingMarkdownAst(text)]);
+    assert.equal(first, second);
+    assert.equal(first.children[0].children[0].value, text);
+  } finally {
+    _failMarkdownParsersForTest(false);
+  }
+  assert.equal((await parseStreamingMarkdownAst(text)).children[0].children[0].tagName, 'strong');
 });

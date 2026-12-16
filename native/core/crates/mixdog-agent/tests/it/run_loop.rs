@@ -1533,7 +1533,7 @@ async fn an_edit_followed_by_another_writer_in_its_batch_gets_no_syntax_hint() {
     assert!(!body.contains("Syntax error"), "{body}");
 }
 
-/// A read whose first run waits to be released and whose later runs answer at once; it counts the runs started and ended.
+/// A tool whose first run waits to be released and whose later runs answer at once; it counts the runs started and ended.
 struct HeldOnce {
     spec: ToolSpec,
     started: tokio::sync::watch::Sender<usize>,
@@ -1542,19 +1542,7 @@ struct HeldOnce {
 }
 
 impl HeldOnce {
-    fn new() -> Arc<Self> {
-        let spec = ToolSpec {
-            name: "peek".into(),
-            title: None,
-            trigger: None,
-            public: true,
-            aliases: Vec::new(),
-            description: "peek".into(),
-            input_schema: json!({"type": "object"}),
-            annotations: ToolAnnotations { read_only_hint: Some(true), idempotent_hint: Some(true), ..ToolAnnotations::default() },
-            parallel_safe: true,
-            exclusive_with: Vec::new(),
-        };
+    fn new(spec: ToolSpec) -> Arc<Self> {
         Arc::new(Self { spec, started: tokio::sync::watch::Sender::new(0), ended: tokio::sync::watch::Sender::new(0), release: tokio::sync::Notify::new() })
     }
 }
@@ -1578,6 +1566,32 @@ impl Tool for HeldOnce {
     }
 }
 
+#[tokio::test]
+async fn a_user_prompt_streamed_behind_a_shell_runs_only_once() {
+    for name in ["ask_user", "handoff_user"] {
+        let writer = HeldOnce::new(shell().spec().clone());
+        let mut spec = Echo::named(name).spec().clone();
+        spec.annotations.idempotent_hint = Some(false);
+        spec.parallel_safe = false;
+        let prompt = HeldOnce::new(spec);
+        let shell_run = writer.clone();
+        let h = Harness::new(vec![
+            turn(vec![
+                call("s", "shell", json!({"command": "generate files", "background": true})),
+                call("q", name, json!({})),
+                Step::Until(prompt.started.subscribe(), 1, "the user prompt to open"),
+                Step::Wire(Box::pin(async move { shell_run.release.notify_one() }), "finish the shell"),
+                done(StopReason::ToolUse),
+            ]),
+            turn(vec![text("ok"), done(StopReason::EndTurn)]),
+        ]);
+        prompt.release.notify_one();
+        let out = finish(h.run(config(), vec![writer, prompt.clone()], vec![AgentMessage::user("go")])).await;
+        assert_eq!(*prompt.started.borrow(), 1, "{name} must not ask twice");
+        assert!(dump(&out.transcript).iter().any(|row| row == "tool#q(Normal):peeked 1"));
+    }
+}
+
 /// A read streamed behind an edit starts as it streams and is run again once the edit is in; the batch takes the second
 /// run's result and lets the first go on. The result to keep for the call is the one of its last run: the batch takes
 /// back what the first run may have told as the second starts and tells the second's as it ends, and the first run's
@@ -1585,7 +1599,7 @@ impl Tool for HeldOnce {
 #[tokio::test]
 async fn a_read_run_again_behind_an_edit_keeps_the_result_of_its_last_run() {
     let file = AnchoredFile::new("same\n");
-    let peek = HeldOnce::new();
+    let peek = HeldOnce::new(Echo::named("peek").spec().clone());
     let h = Harness::new(vec![
         turn(vec![
             call("e1", "edit", json!({ "file_path": "a.txt", "old_string": "same", "new_string": "one" })),
@@ -6951,7 +6965,6 @@ async fn compaction_guard_stops_consecutive_no_progress_compactions_and_keeps_tu
 
     #[async_trait]
     impl TurnGuards for OneShotReminderGuards {
-        fn note_progress(&self) {}
         fn note_user_wait(&self) {}
         fn saved(&self) -> Option<serde_json::Value> {
             None

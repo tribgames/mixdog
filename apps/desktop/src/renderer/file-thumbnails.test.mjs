@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
-import { AttachmentCard, pdfPageKey, pdfPages } from './attachment-card.tsx';
+import { AttachmentCard, pdfFirstPage, pdfPageKey, pdfPages } from './attachment-card.tsx';
+import { _runIdleReclaimForTest } from './idle-reclaim.ts';
 import {
   codeMinimapLines,
   codeStrokes,
@@ -242,6 +243,15 @@ test("the PDF page cache does not keep the PDF's bytes once its card is gone", a
   );
 });
 
+test('idle reclaim drops PDF pages even when a card is still waiting on its digest', async () => {
+  const digest = Promise.withResolvers();
+  const pending = pdfFirstPage('not-base64!', undefined, digest.promise);
+  _runIdleReclaimForTest();
+  digest.resolve('late');
+  await assert.rejects(pending);
+  assert.equal(pdfPages.has('sha256:late'), false);
+});
+
 test('two PDFs a short hash cannot tell apart never share a first page', async () => {
   // Equal length and equal 32-bit FNV-1a: a length-plus-FNV key gave B the page of A.
   const [first, second] = ['JVBERi0xq9cCAA', 'JVBERi0xmHADAA'];
@@ -409,6 +419,9 @@ test('a composer PDF chip reuses its existing content digest without hashing aga
     await settleUntil(() => pageSrc(dom) !== null);
     assert.equal(pageSrc(dom), 'data:image/png;base64,REUSED');
     assert.equal(digestCalls, 1, 'rendering the PDF chip must not hash the payload a second time');
+    _runIdleReclaimForTest();
+    assert.equal(pdfPages.has(`sha256:${digest}`), false);
+    assert.equal(pageSrc(dom), 'data:image/png;base64,REUSED');
   } finally {
     subtle.digest = originalDigest;
     await act(async () => root.unmount());

@@ -276,8 +276,11 @@ const OWN_FILES: [(&str, &str, &str); 11] = [
     ("acp-antigravity", "acp-antigravity.json", "ACP_ANTIGRAVITY_CREDENTIALS_PATH"),
 ];
 
-/// The provider's own credential file under data folder `dir`: the one its variable in `var` names, else its file in `dir`.
+/// The provider's default slot: an in-process host binding, then the environment override, then the data directory.
 fn own_file_in(dir: &Path, var: &dyn Fn(&str) -> Option<String>, provider: &str) -> PathBuf {
+    if let Some(path) = binding::explicit_provider_auth_path(provider) {
+        return path;
+    }
     let Some((_, file, variable)) = OWN_FILES.iter().find(|(id, _, _)| *id == provider) else {
         return dir.join(format!("{provider}.json"));
     };
@@ -374,7 +377,6 @@ impl AccountStore {
         |variable| self.env.as_ref().and_then(|env| env.var(variable))
     }
 
-    /// The provider's own credential file: the one its variable names, else its file in the data dir.
     fn own_file(&self, provider: &str) -> PathBuf {
         own_file_in(&self.dir, &self.path_vars(), provider)
     }
@@ -432,7 +434,10 @@ impl AccountStore {
     pub async fn adopt_antigravity_login(&self, http: &dyn crate::transport::HttpSend, cancel: &mixdog_rt::CancellationToken) -> Result<bool, AccountError> {
         use crate::providers::antigravity_cli::credentials::{PROVIDER_ID, managed_personal_login};
 
-        if self.remote_client || self.path_vars()("ACP_ANTIGRAVITY_CREDENTIALS_PATH").is_some_and(|path| !path.is_empty()) {
+        if self.remote_client
+            || has_explicit_provider_auth_binding(PROVIDER_ID)
+            || self.path_vars()("ACP_ANTIGRAVITY_CREDENTIALS_PATH").is_some_and(|path| !path.is_empty())
+        {
             return Ok(false);
         }
         let target = self.credential_file(PROVIDER_ID, "default")?;

@@ -18,7 +18,6 @@ export function createFsWatchCalls(
     if (watches.size) return;
     stopWatches?.();
     stopWatches = undefined;
-    watchClient = undefined;
   };
   const cleanupReleased = (client: Client, watchId: string): void => {
     // Never park cleanup on a dead connection (call would wait for its next ready). Its server already releases its watches.
@@ -61,7 +60,10 @@ export function createFsWatchCalls(
         for (const watch of watches.values()) watch.wake?.();
         ready = next;
       });
-      return off;
+      return () => {
+        off();
+        if (watchClient === client) watchClient = undefined;
+      };
     });
   };
   return async (method, params) => {

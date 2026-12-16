@@ -70,6 +70,9 @@ struct Provider {
     script: Mutex<VecDeque<(Vec<StreamEvent>, bool)>>,
     /// The cache scope of every request sent.
     scopes: Mutex<Vec<Option<String>>>,
+    transports: Mutex<Vec<Option<String>>>,
+    released: Mutex<Vec<String>>,
+    answer_only: Mutex<Vec<bool>>,
     /// The model parameters (where the breakpoint strategy rides) of every request sent.
     parameters: Mutex<Vec<Option<serde_json::Value>>>,
 }
@@ -91,6 +94,9 @@ impl Provider {
             codec: MockCodec,
             script: Mutex::new(script.into()),
             scopes: Mutex::new(Vec::new()),
+            transports: Mutex::new(Vec::new()),
+            released: Mutex::new(Vec::new()),
+            answer_only: Mutex::new(Vec::new()),
             parameters: Mutex::new(Vec::new()),
         })
     }
@@ -99,6 +105,9 @@ impl Provider {
 #[async_trait]
 impl ProviderAdapter for Provider {
     fn release_send(&self, _group: &str) {}
+    fn release_transport_scope(&self, scope: &str) {
+        self.released.lock().unwrap().push(scope.to_owned());
+    }
     fn id(&self) -> &ProviderId {
         &self.id
     }
@@ -113,13 +122,15 @@ impl ProviderAdapter for Provider {
     }
     async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
         self.scopes.lock().unwrap().push(request.options.prompt_cache_scope.clone());
+        self.transports.lock().unwrap().push(request.options.transport_scope.clone());
+        self.answer_only.lock().unwrap().push(request.options.tool_choice.as_deref() == Some("none"));
         self.parameters.lock().unwrap().push(request.options.model_parameters.clone());
         let (events, hang) = self.script.lock().unwrap().pop_front().expect("provider script exhausted");
         Ok(Box::new(Stream { events: events.into(), hang }))
     }
 }
 
-struct Host(Arc<Provider>);
+struct Host(Arc<Provider>, Option<Arc<dyn RouteFallback>>);
 
 #[async_trait]
 impl ExplorerHost for Host {
@@ -132,7 +143,7 @@ impl ExplorerHost for Host {
             model_parameters: None,
             account_pin: None,
             owner_session_id: None,
-            fallback: None,
+            fallback: self.1.clone(),
         })
     }
     fn tools(&self) -> ToolSet {
@@ -231,7 +242,7 @@ fn backend() {
 
 async fn explore(provider: Arc<Provider>, deadline: Duration) -> Result<mixdog_tools::orch::explore::ExploreAnswer, ExploreFailure> {
     backend();
-    let explorer = AgentExplorer::new(Arc::new(Host(provider)), &env(), tool_env());
+    let explorer = AgentExplorer::new(Arc::new(Host(provider, None)), &env(), tool_env());
     let thread = ThreadId::from("t");
     let turn_id = TurnId::from("explore:test:1");
     let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::temp_dir()).unwrap();
@@ -248,8 +259,10 @@ async fn deadline_returns_the_text_written_so_far_marked_late() {
 
 #[tokio::test(start_paused = true)]
 async fn deadline_with_nothing_written_is_a_timeout() {
-    let provider = Provider::new(Vec::new(), true);
-    assert_eq!(explore(provider, Duration::from_millis(100)).await, Err(ExploreFailure::TimedOut));
+    let provider = Provider::named("acp-antigravity", vec![(Vec::new(), true)]);
+    assert_eq!(explore(provider.clone(), Duration::from_millis(100)).await, Err(ExploreFailure::TimedOut));
+    let scope = provider.transports.lock().unwrap()[0].clone().expect("missing question transport");
+    assert_eq!(*provider.released.lock().unwrap(), [scope]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -283,6 +296,7 @@ async fn the_explorer_sends_nodes_shared_prefix_cache_policy() {
     explore(keyed.clone(), Duration::from_secs(60)).await.unwrap();
     assert_eq!(*keyed.scopes.lock().unwrap(), [Some("shared".to_owned())]);
     assert_eq!(*keyed.parameters.lock().unwrap(), [None]);
+    assert_eq!(*keyed.transports.lock().unwrap(), [None]);
 }
 
 /// At the deadline the explorer hands over everything it wrote: the text of its earlier turns and the streamed tail, joined by
@@ -311,6 +325,41 @@ async fn at_the_deadline_the_earlier_turns_text_and_the_streamed_tail_are_joined
     assert_eq!(earlier_only.text, "first");
     let blank = Provider::scripted(vec![(vec![StreamEvent::TextDelta(" \n ".into())], true)]);
     assert_eq!(explore(blank, Duration::from_millis(150)).await, Err(ExploreFailure::TimedOut));
+}
+
+#[tokio::test(start_paused = true)]
+async fn explorer_counts_native_tool_rounds_not_sequential_acp_deliveries() {
+    let mut script = Vec::new();
+    for round in 1..=10 {
+        let width = match round {
+            1 | 3 => 4,
+            2 => 3,
+            10 => 2,
+            _ => 1,
+        };
+        for call in 0..width {
+            let mut events = Vec::new();
+            if call > 0 {
+                events.push(StreamEvent::ProviderMetadata(serde_json::json!({"antigravity": {"continuedToolRound": true}})));
+            }
+            events.push(StreamEvent::ToolCallDone(mixdog_core_api::domain::provider::ToolCall {
+                id: format!("c{round}_{call}"),
+                name: "nope".into(),
+                arguments: serde_json::json!({}),
+                native_type: None,
+            }));
+            events.push(StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms: None });
+            script.push((events, false));
+        }
+    }
+    let done = vec![StreamEvent::TextDelta("found".into()), StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None }];
+    script.push((done, false));
+    let provider = Provider::named("acp-antigravity", script);
+    let answer = explore(provider.clone(), Duration::from_secs(120)).await.unwrap();
+    let choices = provider.answer_only.lock().unwrap();
+    assert_eq!(choices.iter().position(|&x| x), Some(18), "only the tenth native round should trigger wrap-up");
+    assert_eq!(choices.len(), 20, "a sibling of the tenth round must not terminate the explorer");
+    assert_eq!(answer.text, "found");
 }
 
 #[tokio::test(start_paused = true)]
@@ -577,8 +626,8 @@ async fn two_explorers_in_one_call_have_distinct_trace_identities_and_usage_foot
             StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None },
         ]
     };
-    let provider = Provider::scripted(vec![(done(), false), (done(), false)]);
-    let explorer = Arc::new(AgentExplorer::new(Arc::new(Host(provider)), &env(), tool_env()));
+    let provider = Provider::named("acp-antigravity", vec![(done(), false), (done(), false)]);
+    let explorer = Arc::new(AgentExplorer::new(Arc::new(Host(provider.clone(), None)), &env(), tool_env()));
     let tool = ExploreTool::new(explorer);
     let tokens = mixdog_rt::testing::tokens();
     let ctx = ToolContext {
@@ -605,4 +654,68 @@ async fn two_explorers_in_one_call_have_distinct_trace_identities_and_usage_foot
     assert!(captured.iter().any(|l| l.contains("turn=explore:call-7:2")), "missing explorer 2 trace in {captured:?}");
     let Some(ToolPart::Text(rendered)) = out.parts.first() else { panic!("expected text output") };
     assert_eq!(rendered, "## Q1: first\nsrc/x.rs:1 ok\n\n## Q2: second\nsrc/x.rs:1 ok");
+    let mut scopes: Vec<_> = provider.transports.lock().unwrap().iter().cloned().map(|s| s.expect("missing question transport")).collect();
+    scopes.sort();
+    assert_ne!(scopes[0], scopes[1]);
+    assert!(scopes.iter().all(|s| !s.is_empty() && s != "sess-7"));
+    let mut released = provider.released.lock().unwrap().clone();
+    released.sort();
+    assert_eq!(released, scopes);
+}
+
+#[tokio::test(start_paused = true)]
+async fn explorer_reuses_and_releases_the_antigravity_transport_after_a_route_switch() {
+    use mixdog_core_api::domain::provider::{ToolCall, Usage};
+
+    struct SwitchAfterTool(Arc<Provider>, Arc<Provider>);
+    #[async_trait]
+    impl RouteFallback for SwitchAfterTool {
+        async fn advance(&self, error: ProviderError, _: Option<&Usage>) -> RouteDecision {
+            panic!("unexpected provider error: {error:?}");
+        }
+        async fn reconsider(&self, _: Option<&Usage>) -> Result<Option<RouteSwitch>, String> {
+            Ok((self.0.script.lock().unwrap().is_empty() && self.1.transports.lock().unwrap().is_empty()).then(|| RouteSwitch {
+                provider: self.1.clone(),
+                model: "gemini-4-neon".into(),
+                notice: "switch".into(),
+                notice_payload: None,
+                request: Default::default(),
+                effort: None,
+                text_only: None,
+            }))
+        }
+        fn usage_segments(&self, _: &Usage, _: (&str, &str)) -> Vec<UsageSegment> {
+            Vec::new()
+        }
+    }
+
+    backend();
+    let tool = |id: &str| {
+        vec![
+            StreamEvent::ToolCallDone(ToolCall { id: id.into(), name: "nope".into(), arguments: serde_json::json!({}), native_type: None }),
+            StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms: None },
+        ]
+    };
+    let primary = Provider::new(tool("c1"), false);
+    let done = vec![StreamEvent::TextDelta("found".into()), StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None }];
+    let fallback = Provider::named("acp-antigravity", vec![(tool("c2"), false), (done, false)]);
+    let switch = Arc::new(SwitchAfterTool(primary.clone(), fallback.clone()));
+    let explorer = AgentExplorer::new(Arc::new(Host(primary.clone(), Some(switch))), &env(), tool_env());
+    let answer = explorer
+        .explore(ExploreRun {
+            query: "where?",
+            thread: &ThreadId::from("t"),
+            turn_id: &TurnId::from("explore:test:1"),
+            cwd: &mixdog_core_api::domain::common::AbsPath::new(std::env::temp_dir()).unwrap(),
+            cancel: &CancellationToken::new(),
+            deadline: Instant::now() + Duration::from_secs(60),
+        })
+        .await
+        .unwrap();
+    assert_eq!(answer.text, "found");
+    assert_eq!(*primary.transports.lock().unwrap(), [None]);
+    let scopes = fallback.transports.lock().unwrap();
+    let scope = scopes[0].as_ref().expect("missing question transport on fallback");
+    assert_eq!(scopes[1].as_ref(), Some(scope));
+    assert_eq!(*fallback.released.lock().unwrap(), [scope.as_str()]);
 }

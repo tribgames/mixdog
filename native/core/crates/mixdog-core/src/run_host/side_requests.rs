@@ -173,7 +173,8 @@ impl RequestFork {
         let sent = on_own_task("compact.fork", async move {
             let scope = ForkScope::new(&thread, "compact", &provider);
             scope.apply(&mut fork);
-            let sent = send_forked(&provider, fork, &CancellationToken::new()).await;
+            let identity = format!("session={} turn=compact request=fork provider={} model={}", thread.as_str(), provider.id().as_str(), fork.model);
+            let sent = mixdog_rt::node_log::provider_work(identity, "preparing", send_forked(&provider, fork, &CancellationToken::new())).await;
             drop(scope);
             sent
         })
@@ -191,7 +192,10 @@ impl RequestFork {
                 })
             }
             Ok(None) => Err(SummaryFailure::Aborted),
-            Err(error) => Err(SummaryFailure::Failed(mixdog_ai::service::error_text::provider_cause_text(&error))),
+            Err(error) => {
+                mixdog_ai::service::error_text::trace_compaction_error(self.thread.as_str(), &self.provider_name, &self.request.model, "fork", &error);
+                Err(SummaryFailure::Failed(mixdog_ai::service::error_text::provider_cause_text(&error)))
+            }
         }
     }
 }
@@ -291,6 +295,31 @@ mod tests {
         let response = side.store.fork_sender(&thread).send(&route).await.unwrap();
         assert_eq!(response.text, "the summary");
         assert!(!response.tool_call);
+    }
+
+    #[tokio::test]
+    async fn a_failed_compaction_fork_traces_the_provider_exchange_on_its_own_session() {
+        use mixdog_ai::providers::openai::scripted::{self, Dialed, ScriptedDial};
+        use mixdog_ai::providers::openai::switch::TransportMode;
+
+        let dial = ScriptedDial::with(vec![Dialed::Rejected { status: 403, body: "Forbidden".into() }]);
+        let fork = RequestFork {
+            thread: ThreadId::from("fork-session"),
+            provider_name: "openai".into(),
+            provider: scripted::adapter(dial, mixdog_rt::testing::tokens().cpu_bulk, TransportMode::WsFull),
+            request: Arc::new(request("private request")),
+            reply: Arc::new(Mutex::new(Some(reply("private answer")))),
+        };
+        let (lines, _guard) = mixdog_rt::node_log::capture_trace();
+        assert!(matches!(fork.send_fork().await, Err(SummaryFailure::Failed(_))));
+        let lines = lines.lock().unwrap();
+        let phases: Vec<_> = lines
+            .iter()
+            .filter(|(_, _, line)| line.contains("[provider] session=fork-session turn=compact request=fork"))
+            .filter_map(|(_, _, line)| line.split_once("phase=")?.1.split_whitespace().next())
+            .collect();
+        assert_eq!(phases, ["attempt-started", "attempt-failed"]);
+        assert!(lines.iter().all(|(_, _, line)| !line.contains("private")));
     }
 
     /// After a model fallback the run's next send is captured on the destination: its saved request names the destination's

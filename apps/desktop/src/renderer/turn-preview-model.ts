@@ -206,6 +206,14 @@ export function turnPreviewTargets(sessionId: string, checkpointId: string): rea
   return shownTargets.get(previewKey(sessionId, checkpointId)) ?? NO_TARGETS;
 }
 
+export function releaseTurnPreviews(sessionId: string): void {
+  forgetTurnPreviewMarks(sessionId);
+  const prefix = previewKey(sessionId, '');
+  const before = shownTargets.size;
+  for (const key of shownTargets.keys()) if (key.startsWith(prefix)) shownTargets.delete(key);
+  if (shownTargets.size !== before) for (const listener of shownListeners) listener();
+}
+
 export function subscribeTurnPreviews(listener: () => void): () => void {
   shownListeners.add(listener);
   return () => {

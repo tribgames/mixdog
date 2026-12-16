@@ -1927,6 +1927,35 @@ test('dockGitCache clamps measure for large status payloads (>16,384 files) and 
   await act(async () => view.root.render(null));
 });
 
+for (const release of ['session close', 'idle reclaim']) {
+  test(`an unread Changes patch arriving after ${release} does not refill the cache`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const sessionId = `late-patch-${release}`;
+    const answer = Promise.withResolvers();
+    const calls = [];
+    const view = mount(t, {
+      invokeCapability: ({ capability }) => {
+        calls.push(capability);
+        return answer.promise;
+      },
+    });
+    const rows = [{ ...sessionFile('big.ts'), id: 'big.ts', oldPath: '', parts: [], patchOmitted: true }];
+    function Pane() {
+      useSessionChangePatches({ sessionId, rows, selectedId: 'big.ts' });
+      return null;
+    }
+    await act(async () => view.root.render(h(SurfaceActiveContext.Provider, { value: true }, h(Pane))));
+    assert.deepEqual(calls, ['getSessionReviewFilePatch']);
+    await act(async () => view.root.render(null));
+    if (release === 'session close') purgeSessionChanges(sessionId);
+    else _runIdleReclaimForTest();
+    const before = totalBudgetedChars();
+    await act(async () => answer.resolve({ value: { patch: sessionPatch('big.ts', 'x'.repeat(65_536)) } }));
+    t.mock.timers.runAll();
+    assert.equal(totalBudgetedChars() - before, 0);
+  });
+}
+
 test('purgeSessionChanges notifies patch listeners when session-diff patches are removed', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
   const cwd = 'C:/purge-patch-notify';

@@ -1260,16 +1260,15 @@ pub trait McpCatalog: Send + Sync {
 /// session (a user cycle spans several turns).
 #[async_trait]
 pub trait TurnGuards: Send + Sync {
-    /// A tool batch ran: the last reminder produced progress.
-    fn note_progress(&self);
+    /// A typed follow-up was delivered during this turn.
+    fn note_user_input(&self) {}
     /// The turn now waits on the user (approval denied).
     fn note_user_wait(&self);
     /// The model was sent the brief's start reminder (the todo list was asked for once this cycle).
     fn note_creation_told(&self) {}
     /// The cycle state `session.todoCheck` holds now, once it exists.
     fn saved(&self) -> Option<serde_json::Value>;
-    /// The hidden stale-list reminder to append after a batch, if any. Reads
-    /// the todo list and goal from the session actor.
+    /// Record the batch's progress and return any stale-list reminder.
     async fn stale_reminder(&self, calls: &[ToolCall], results: &[AgentMessage]) -> Option<String>;
     /// The reminder to send before the turn may end, if any.
     async fn completion_reminder(&self, turn_limited: bool) -> Option<String>;
@@ -1280,7 +1279,6 @@ pub struct NoGuards;
 
 #[async_trait]
 impl TurnGuards for NoGuards {
-    fn note_progress(&self) {}
     fn note_user_wait(&self) {}
     fn saved(&self) -> Option<serde_json::Value> {
         None

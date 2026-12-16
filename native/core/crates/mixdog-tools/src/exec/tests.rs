@@ -2660,7 +2660,7 @@ async fn a_caller_that_must_have_the_answer_sooner_ends_the_shell_hold_and_the_t
     assert!(output.meta.is_none(), "the task is still running");
     let waited = body(Ok(output));
     assert!(waited.starts_with("background task\ntask_id: task-d1\nsurface: shell\nstatus: running\n"), "{waited}");
-    assert!(waited.ends_with("\n\nWait ceiling reached; task still running and its result is delivered automatically. If periodic reports were requested, write the user-facing report now; otherwise continue independent work or end the turn."), "{waited}");
+    assert!(waited.ends_with("\n\nWait ceiling reached; task still running. Give any requested progress update. Continue independent work or wait again if the result is required."), "{waited}");
 }
 /// `task read`/`wait` of a finished task, `wait` that reaches its ceiling and `list` of both.
 #[tokio::test(start_paused = true)]
@@ -2701,7 +2701,7 @@ async fn task_read_wait_and_list_report_a_finished_and_a_running_task() {
     assert!(output.meta.is_none(), "a running read cannot consume a future completion");
     assert_eq!(
         normalize(&body(Ok(output))),
-        "background task\ntask_id: JOB\nsurface: shell\nstatus: running\nstarted: TS\nlogs: LOGS\n\n[progress] +0.0 KB, +1 lines since you last saw it · last line: \"tick\" — still running, not an error\n\n[stdout]\ntick\n\n\nWait ceiling reached; task still running and its result is delivered automatically. If periodic reports were requested, write the user-facing report now; otherwise continue independent work or end the turn."
+        "background task\ntask_id: JOB\nsurface: shell\nstatus: running\nstarted: TS\nlogs: LOGS\n\n[progress] +0.0 KB, +1 lines since you last saw it · last line: \"tick\" — still running, not an error\n\n[stdout]\ntick\n\n\nWait ceiling reached; task still running. Give any requested progress update. Continue independent work or wait again if the result is required."
     );
     assert_eq!(
         normalize(&body(rig.task.call(&c, serde_json::json!({"action": "list"})).await)),

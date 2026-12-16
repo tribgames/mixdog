@@ -1315,7 +1315,7 @@ pub(crate) enum Inbox {
     IdleRelease(oneshot::Sender<()>),
     /// Cold-record release: unloads an idle thread only if no `for_use` open promoted it.
     ColdRelease(oneshot::Sender<()>),
-    /// A cold record open was promoted to `for_use`: run the Goal startup skipped at cold open.
+    /// A cold record open was promoted to `for_use`: start its deferred display and Goal work.
     PromotedForUse,
 }
 
@@ -6085,6 +6085,9 @@ impl SessionActor {
                 }
             }
             Inbox::PromotedForUse => {
+                if self.status_passes == 0 {
+                    self.read_context_display();
+                }
                 self.refresh_goal();
                 self.schedule_goal_continuation();
             }

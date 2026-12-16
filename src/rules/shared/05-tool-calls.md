@@ -7,6 +7,9 @@
 - Wait only when a result determines whether or how to make a call, the
   calls would interfere, or a rule requires one to finish first. Issue
   the other ready calls together.
+<!-- tools: explore -->
+- Exception: make `explore` the only tool call in a response, batching
+  independent questions in that one call.
 - Combine compatible `read`, `grep`, `glob` and `code_graph` targets
   in one array call. When options, scope or schema limits require separate
   calls, issue those calls in the same response.

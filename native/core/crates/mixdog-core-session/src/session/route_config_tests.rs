@@ -486,6 +486,43 @@ impl super::thread_context::ContextStatusHost for StoredReading {
         Ok(self.0.clone())
     }
 }
+#[tokio::test(start_paused = true)]
+async fn record_only_opens_leave_context_display_until_the_thread_is_used() {
+    use std::sync::atomic::Ordering;
+
+    use mixdog_core_api::call::CallContext;
+    use mixdog_core_ports::ports::threads::ThreadState;
+
+    let rig = Rig::new();
+    let first = SessionDirectory::new(rig.deps());
+    let id = start_thread(&first).await.id.clone();
+    first.shutdown().await;
+
+    let status = GatedStatus::new();
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.context_status = status.clone();
+    let directory = Arc::new(SessionDirectory::new(Arc::new(deps)));
+    let threads = super::thread_state::SessionThreads::new(directory.clone());
+    let patch = serde_json::Map::from_iter([("worker".into(), json!({ "status": "idle" }))]);
+    threads.patch_header(&id, patch, Vec::new()).await.expect("patch the stored worker");
+    directory.unload_settled(&id).await;
+    assert!(!directory.is_open(&id));
+    tokio::time::advance(super::actor::STATUS_SETTLE).await;
+
+    let ctx = CallContext::internal("test");
+    let (record, _) = directory.open_for_record(&id, &ctx).await.expect("another record read");
+    tokio::time::advance(super::actor::STATUS_SETTLE).await;
+    super::tests::caught_up(&record).await;
+    assert_eq!(status.passes.load(Ordering::SeqCst), 0, "a display read would reopen the released session");
+
+    let live = directory.open_handle(&id, &ctx).await.expect("open for use");
+    assert!(Arc::ptr_eq(&record, &live));
+    super::tests::caught_up(&live).await;
+    tokio::time::advance(super::actor::STATUS_SETTLE).await;
+    eventually_on!(&[&status.passed], || (status.passes.load(Ordering::SeqCst) > 0).then_some(())).await;
+    assert_eq!(status.passes.load(Ordering::SeqCst), 1);
+}
+
 /// The context reading of a conversation is part of its restored state: a thread loaded after a restart shows the stored reading in its
 /// `stats` without a model response, and a call of its own keeps its live reading over the stored one.
 #[tokio::test(start_paused = true)]

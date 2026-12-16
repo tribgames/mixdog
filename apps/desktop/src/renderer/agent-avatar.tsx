@@ -129,8 +129,7 @@ function agentAvatarImages(agentId: string, avatar: CustomAvatar): Promise<Avata
         }
         return found;
       })
-      .catch(() => NO_IMAGES)
-  );
+  ).catch(() => NO_IMAGES);
 }
 
 /** The saved images of `avatar` (none for a mascot), once read. */

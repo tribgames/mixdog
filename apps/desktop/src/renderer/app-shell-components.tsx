@@ -9,7 +9,7 @@ import { editorPaneModule, type TerminalPane, terminalPaneModule, type EditorPan
 import { useMobileRemoteSurface } from './mobile-surface';
 import { PaneSurfaceGate } from './PaneSurfaceGate';
 import { PhoneDeferredMount } from './phone-deferred-mount';
-import { editorLoadKey, ensureEditorLoad } from './renderer-load-metrics';
+import { editorLoadKey, holdEditorLoad, reportEditorLoadStage } from './renderer-load-metrics';
 import type { StudioPane as StudioPaneComponent } from './StudioView';
 import { studioViewModule } from './studio-loader';
 import { t } from './i18n';
@@ -178,9 +178,14 @@ export function ReadyEditorPane(props: EditorPaneProps) {
   const editorModule = useDeferredModule(editorPaneModule);
   // The file's plain text covers the pane until the editor is ready.
   const textCover = useEditorTextPlaceholder(props.projectPath, props.relPath, props.accessToken, props.workspaceFile);
-  beginBootSurface('editor', metricKey);
-  ensureEditorLoad(props.projectPath, props.relPath, props.accessToken);
-  reportBootSurfaceStage('editor', metricKey, 'boundary');
+  useLayoutEffect(() => {
+    const release = holdEditorLoad(metricKey);
+    reportBootSurfaceStage('editor', metricKey, 'boundary');
+    return release;
+  }, [metricKey]);
+  useLayoutEffect(() => {
+    if (editorModule) reportEditorLoadStage(props.projectPath, props.relPath, props.accessToken, 'module');
+  }, [editorModule, props.projectPath, props.relPath, props.accessToken]);
   useEffect(() => {
     reportBootSurfaceReady('editor', metricKey, 'shell');
   }, [metricKey]);

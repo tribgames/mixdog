@@ -27,6 +27,19 @@ const sessionTerminalTabId = (sessionId: string, n: number): string =>
 
 const states = new Map<string, SessionTerminalTabsState>();
 const listeners = new Set<() => void>();
+const pendingInput = new Map<string, string[]>();
+
+export function queueTerminalInput(id: string, input: string): void {
+  const pending = pendingInput.get(id);
+  if (pending) pending.push(input);
+  else pendingInput.set(id, [input]);
+}
+
+export function takePendingTerminalInput(id: string): string[] {
+  const pending = pendingInput.get(id);
+  pendingInput.delete(id);
+  return pending ?? [];
+}
 
 function readStored(): Record<string, unknown> {
   try {
@@ -164,6 +177,7 @@ export function closeSessionTerminalTab(sessionId: string, id: string): string |
   const state = getSessionTerminalTabs(sessionId);
   const index = state.tabs.findIndex((tab) => tab.id === id);
   if (index < 0) return null;
+  pendingInput.delete(id);
   const tabs = state.tabs.filter((tab) => tab.id !== id);
   const activeId = state.activeId === id ? (tabs[Math.min(index, tabs.length - 1)]?.id ?? '') : state.activeId;
   commit(sessionId, { tabs, activeId, nextN: state.nextN });
@@ -205,6 +219,7 @@ export const terminalRootLabel = (cwd: string): string =>
 /** Forget a released session's tabs; returns every terminal id to dispose. */
 export function releaseSessionTerminalTabs(sessionId: string): string[] {
   const ids = getSessionTerminalTabs(sessionId).tabs.map((tab) => tab.id);
+  for (const id of ids) pendingInput.delete(id);
   states.delete(sessionId);
   persist(sessionId, null);
   return ids;

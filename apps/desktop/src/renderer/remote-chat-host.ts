@@ -18,7 +18,7 @@ import { viewIsStale } from '../main/remote-view-staleness.ts';
 import { remoteToolOutput, remoteTranscriptRow, remoteTranscriptSnapshot } from '../main/remote-transcript.ts';
 import { historyPositionOf, rowsOf } from '../../../../packages/protocol-client/src/rows.ts';
 import { registerIdleReclaim } from './idle-reclaim.ts';
-import { readWholeToolOutput, type WholeOutputReader } from './remote-item-output.ts';
+import { outputCutByCore, readWholeToolOutput, type WholeOutputReader } from './remote-item-output.ts';
 import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget.ts';
 import { estimateRetainedChars } from './renderer-value-weight.ts';
 // Types only: the adapter module (remote-protocol-chat.ts) imports this one, so nothing here may need it loaded first.
@@ -50,6 +50,7 @@ export interface ChatHostShared extends ChatShared {
 export interface ChatHostOptions {
   /** The `hostState` value of key `remoteSession` (`{ sessionId: string | null }`), or undefined while the core has not sent one. */
   remoteSession(): unknown;
+  history?: ReturnType<typeof createTranscriptHistory>;
 }
 
 /** ipc-validation.ts requiredString */
@@ -115,16 +116,17 @@ const REMOTE_HISTORY_ROW_MEASURE_LIMIT = 64 * 1024 * 1024;
 let remoteHistoryCacheSequence = 0;
 
 /** History pages read from the core; whole rows handed out are cached for fast full-output reads and fall back to core `thread/items/read` if evicted. */
-function createTranscriptHistory(send: Send, shared: ChatHostShared) {
+export function createTranscriptHistory() {
   const name = `remote-chat-history-${++remoteHistoryCacheSequence}`;
   const heldHistory = new Map<string, Map<string, { row: unknown; chars: number }>>();
   const coreItemIdsBySession = new Map<string, Map<string, string>>();
+  const pending = new Set<{ sessionId: string }>();
   let retainedChars = 0;
   let unregisterBudget: (() => void) | null = null;
   let unregisterReclaim: (() => void) | null = null;
 
   const unregisterIfEmpty = (): void => {
-    if (heldHistory.size) return;
+    if (heldHistory.size || pending.size) return;
     unregisterBudget?.();
     unregisterBudget = null;
     unregisterReclaim?.();
@@ -143,10 +145,10 @@ function createTranscriptHistory(send: Send, shared: ChatHostShared) {
   };
 
   const forget = (sessionId: string): void => {
+    for (const read of pending) if (read.sessionId === sessionId) pending.delete(read);
     coreItemIdsBySession.delete(sessionId);
     const held = heldHistory.get(sessionId);
-    if (!held) return;
-    for (const entry of held.values()) retainedChars -= entry.chars;
+    if (held) for (const entry of held.values()) retainedChars -= entry.chars;
     heldHistory.delete(sessionId);
     unregisterIfEmpty();
   };
@@ -168,7 +170,7 @@ function createTranscriptHistory(send: Send, shared: ChatHostShared) {
   };
 
   const clear = (): void => {
-    if (!heldHistory.size) return;
+    pending.clear();
     heldHistory.clear();
     retainedChars = 0;
     unregisterIfEmpty();
@@ -241,6 +243,10 @@ function createTranscriptHistory(send: Send, shared: ChatHostShared) {
   };
   return {
     forget,
+    reset(): void {
+      clear();
+      coreItemIdsBySession.clear();
+    },
     coreItemId: (sessionId: string, itemId: string): string =>
       coreItemIdsBySession.get(sessionId)?.get(itemId) ?? itemId,
     heldRows: (sessionId: string): unknown[] | undefined => {
@@ -249,6 +255,8 @@ function createTranscriptHistory(send: Send, shared: ChatHostShared) {
     },
     /** `desktop`: the desktop's own pages keep every row whole; the phone's rows are the capped projection of remoteTranscriptRow. */
     async read(
+      send: Send,
+      shared: ChatHostShared,
       sessionId: string,
       request: DesktopTranscriptHistoryRequest,
       desktop: boolean
@@ -272,6 +280,12 @@ function createTranscriptHistory(send: Send, shared: ChatHostShared) {
         nextCursor?: string;
         backwardsCursor?: string;
       };
+      const read = { sessionId };
+      if (!desktop) {
+        pending.add(read);
+        ensureRegistered();
+      }
+      let keep: boolean;
       try {
         page = (await send('thread/items/list', {
           threadId: sessionId,
@@ -284,6 +298,9 @@ function createTranscriptHistory(send: Send, shared: ChatHostShared) {
         if (reasonOf(error) === 'cursorInvalidated')
           return { items: [], hasOlder: false, hasNewer: false, reset: true } as DesktopTranscriptHistoryPage;
         throw error;
+      } finally {
+        keep = pending.delete(read);
+        unregisterIfEmpty();
       }
       const items = shared.foldRows(page.data ?? []);
       const positions = items.map((item) => historyPositionOf(item, older ? 'before' : 'after') ?? null);
@@ -294,7 +311,7 @@ function createTranscriptHistory(send: Send, shared: ChatHostShared) {
           ? null
           : { ...(before === undefined ? {} : { before }), ...(after === undefined ? {} : { after }) };
       });
-      holdHistory(sessionId, items);
+      if (keep) holdHistory(sessionId, items);
       // `nextCursor` goes on in the direction read, `backwardsCursor` the other way (reads.rs `items_window_in`).
       const olderCursor = older ? page.nextCursor : page.backwardsCursor;
       const newerCursor = older ? page.backwardsCursor : page.nextCursor;
@@ -323,7 +340,7 @@ export function createChatHostApi(client: ChatClient, shared: ChatHostShared, ba
     call: send,
     ...(readBlob ? { readBlob: (ref) => readBlob.call(client, ref) } : {}),
   };
-  const history = createTranscriptHistory(send, shared);
+  const history = options.history ?? createTranscriptHistory();
   const start = async (call: StartCall, projectPath?: string): Promise<SessionSnapshot> => {
     const { cwd, projectPath: project } = await startFolder(
       ({ method, params }) => send(method, params),
@@ -396,14 +413,14 @@ export function createChatHostApi(client: ChatClient, shared: ChatHostShared, ba
       sessionId: string,
       request: DesktopTranscriptHistoryRequest,
       desktop = false
-    ): Promise<DesktopTranscriptHistoryPage> => history.read(sessionId, request, desktop),
+    ): Promise<DesktopTranscriptHistoryPage> => history.read(send, shared, sessionId, request, desktop),
     readTranscriptItem: async (sessionId: string, itemId: string, replayToken?: string) => {
       try {
         return await base.readTranscriptItem(sessionId, itemId, replayToken);
       } catch (error) {
         if (replayToken !== undefined || !shared.sessionStateOf(sessionId)) throw error;
         const held = history.heldRows(sessionId);
-        const output = held ? remoteToolOutput({ items: held }, itemId) : null;
+        const output = held && !outputCutByCore({ items: held }, itemId) ? remoteToolOutput({ items: held }, itemId) : null;
         if (output) return output;
         try {
           const fetched = await readWholeToolOutput(

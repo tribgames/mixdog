@@ -529,6 +529,7 @@ pub struct Run {
     pub(crate) last_tool_batch_ended_ms: Option<i64>,
     /// The logical send in flight (`RequestOptions.send_group`); settled when it ends unsuccessfully.
     pub(crate) send_group: Option<crate::send::SendGroup>,
+    pub(crate) question_transport: Option<crate::explorer::QuestionTransport>,
     /// The identity of the send in flight (`RequestOptions.send_identity`): a new one for each send, the same for its attempts.
     pub(crate) send_identity: mixdog_core_api::domain::provider::SendIdentity,
     /// The send's capture, opened by its first attempt and ended by the send.
@@ -729,6 +730,7 @@ impl Run {
             send_started_ms: 0,
             last_tool_batch_ended_ms: None,
             send_group: None,
+            question_transport: None,
             send_identity: Default::default(),
             side_ticket: None,
             cache_break_intent,
@@ -863,6 +865,9 @@ impl Run {
             let queued = message.clone();
             let ticket = self.push(message).await?;
             if let Some(content) = prompt {
+                if queued.typed {
+                    self.env.guards.note_user_input();
+                }
                 self.pending_skill_prompts.push((content, false, queued, Some(ticket)));
             }
             self.emit(RunEvent::SteerInjected(event));
@@ -1148,7 +1153,8 @@ impl Run {
             return Ok(());
         }
         let now = self.env.clock.now_ms();
-        let notice = limits::notice_if_reached(self.turn_limits(), self.tool_calls_total, u64::from(self.iterations), now);
+        let rounds = self.iterations - self.question_transport.as_ref().map_or(0, |t| t.sibling_steps);
+        let notice = limits::notice_if_reached(self.turn_limits(), self.tool_calls_total, u64::from(rounds), now);
         if let Some(notice) = notice {
             self.turn_limit_noticed = true;
             self.push(notice).await?;

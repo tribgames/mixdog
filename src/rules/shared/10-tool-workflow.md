@@ -1,19 +1,10 @@
 # Tool Workflow
 
-- Route by the answer needed. `code_graph`: a file's declarations: `outline`;
-  a named body: `definition`; who calls it: `callers`; other mentions:
-  `references`; what a file change reaches: `impact`. Text/regex or unindexed
-  code: `grep`; source ranges: `read`; path fragments: `find`; listings:
-  `glob`; entries: `list`. Tool names are not shell commands.
-<!-- tools: explore -->
-- Do quick, targeted lookups directly. Prefer `explore` when locating an
-  implementation takes several searches across files or directories, or
-  when many searches or file reads would crowd the main context, even
-  if the paths are known. It keeps broad investigations and large results
-  in a separate context. Don't repeat a delegated search; verify the cited
-  locations and fill only gaps.
-- When the evidence is enough to answer or do what was asked, do so: no
-  surveys, nothing re-derived, nothing past what was asked.
+- Tool names are not shell commands.
+- Judge completion by the requested outcome, not an intermediate result or
+  a checked-off todo. Take any remaining authorized steps needed to finish
+  or verify the work. When asked for the cause, reproducing a symptom alone
+  isn't enough.
 - When blocked, first look for a workaround you can carry out yourself with
   the available tools, never one that skips a hook, check, lock or
   permission.

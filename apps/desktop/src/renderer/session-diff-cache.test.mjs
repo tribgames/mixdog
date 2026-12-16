@@ -291,6 +291,37 @@ test('deleting a session fences its pending diff completion', async () => {
   assert.equal(peekSessionDiff('deleted'), null);
 });
 
+test('a session opened under a released id does not join a deleted file patch read', async (t) => {
+  const previous = globalThis.window;
+  const old = deferred();
+  let calls = 0;
+  globalThis.window = {
+    mixdogDesktop: {
+      invokeCapability: () => (++calls === 1 ? old.promise : Promise.resolve({ value: { patch: 'new' } })),
+    },
+  };
+  t.after(() => {
+    releaseSessionDiff('reused');
+    globalThis.window = previous;
+  });
+  const file = { id: 'big.txt', path: 'big.txt' };
+  const open = () => {
+    primeSessionDiff('reused', {
+      supported: true,
+      files: [{ path: file.path, status: 'M', patchOmitted: true, reason: 'too_large' }],
+      patch: '',
+    });
+    return fetchSessionDiffFilePatchResult('reused', file);
+  };
+  const before = open();
+  releaseSessionDiff('reused');
+  const after = open();
+  old.resolve({ value: { patch: 'old' } });
+  assert.equal((await before).patch, 'old');
+  assert.equal((await after).patch, 'new');
+  assert.equal(calls, 2);
+});
+
 test('an older completion or failure never replaces or releases a newer request', async () => {
   for (const failOld of [false, true]) {
     const old = deferred(),

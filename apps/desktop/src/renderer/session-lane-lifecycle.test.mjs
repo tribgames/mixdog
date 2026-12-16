@@ -38,6 +38,19 @@ test('an oversized release does not evict another useful small cached lane', () 
   store.clear();
 });
 
+test('a large reply arriving immediately after a switch evicts only the oversized background lane', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const store = createSessionLaneStore({ maxBytes: 4_096, decorator });
+  t.after(() => store.clear());
+  const small = update(store, 'small', 'keep');
+  const leave = store.subscribe('pending', () => {});
+  update(store, 'pending');
+  leave();
+  update(store, 'pending', 'x'.repeat(32_000));
+  assert.equal(store.get('pending')?.items[0]?.text.length ?? 0, 0);
+  assert.equal(store.get('small'), small);
+});
+
 test('a shown lane counts in the renderer cache budget, which lets hidden lanes go before it', () => {
   const store = createSessionLaneStore({ decorator, budget: true });
   const baseline = totalBudgetedChars();

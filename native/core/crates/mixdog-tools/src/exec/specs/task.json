@@ -8,7 +8,7 @@
     "idempotentHint": false,
     "openWorldHint": false
   },
-  "description": "Manage background shell and agent tasks by task_id (from list, shell backgrounding, or agent spawn/send; sess_* session IDs are rejected). Completion is delivered automatically: never poll; when only a task's result is left, end your turn instead of waiting, unless nothing will wake you (a headless run). wait returns when the task finishes, or early when new user input (if mid-turn steering is supported) or a deliverable task notification arrives (the task keeps running; the message or notification reaches you as its own input). For shell tasks, read/wait return new output, prioritizing the tail on completion; use read on the log path for omitted content.",
+  "description": "Manage background shell and agent tasks by task_id (from list, shell backgrounding, or agent spawn/send; sess_* session IDs are rejected). Completion is delivered automatically; never poll. Do independent work first, then use wait for any outstanding result needed to fulfill the request. Check it before your final answer. wait returns when the task finishes, or early when new user input (if mid-turn steering is supported) or a deliverable task notification arrives (the task keeps running; the message or notification reaches you as its own input). For shell tasks, read/wait return new output, prioritizing the tail on completion; use read on the log path for omitted content.",
   "inputSchema": {
     "type": "object",
     "properties": {

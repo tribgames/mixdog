@@ -256,6 +256,8 @@ test('the wait cue is dropped only from a task wait result', () => {
 test('a task wait envelope loses its cue; the same envelope from a task read keeps it', () => {
   const cues = [
     'Wait interrupted by new user input; task still running. Handle the new message now and reply to it before waiting on this task again.',
+    'Wait ceiling reached; task still running. Give any requested progress update. Continue independent work or wait again if the result is required.',
+    'Wait ceiling reached again (2 times); task still running. Check progress (task read output:tail or the log file). If stuck, cancel it; otherwise continue independent work or wait again if the result is required.',
     cue,
   ];
   const envelope = `background task\ntask_id: ${JOB}\nlabel: sleep 100\nstatus: running\n\n[stdout]\nbuilding`;

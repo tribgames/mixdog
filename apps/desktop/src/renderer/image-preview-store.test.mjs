@@ -8,6 +8,7 @@ import { _runIdleReclaimForTest } from './idle-reclaim.ts';
 import { enforceRendererCacheBudget, totalBudgetedChars } from './renderer-cache-budget.ts';
 import {
   createImagePreviewStore,
+  deleteSessionImagePreviews,
   memoryPreviewBackend,
   persistentImagePreviews,
   previewKey,
@@ -166,6 +167,32 @@ test('two rows with the same ref make one host call; a missing picture is not as
   assert.equal(await loadAttachmentThumbnail('chat-x', 'ref-x', asIs), undefined);
   assert.equal(await loadAttachmentThumbnail('chat-x', 'ref-x', asIs), undefined);
   assert.deepEqual(failing, ['ref-x']);
+});
+
+test('a thumbnail arriving after deletion cannot put the picture back in storage', async () => {
+  const requested = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  stubHost(() => {
+    requested.resolve();
+    return pending.promise;
+  });
+  const picture = loadAttachmentThumbnail('gone', 'pic', asIs);
+  await requested.promise;
+  deleteSessionImagePreviews('gone');
+  pending.resolve(url('L'));
+  await picture;
+  assert.equal(await persistentImagePreviews.get(previewKey('gone', 'attachment:pic')), undefined);
+});
+
+test('a delayed storage read does not warm a deleted session again', async () => {
+  const pending = Promise.withResolvers();
+  const store = createImagePreviewStore({ ...memoryPreviewBackend(), getData: () => pending.promise });
+  const key = previewKey('deleted', 'pic');
+  const read = store.get(key);
+  await store.deleteSession('deleted');
+  pending.resolve(url('L'));
+  await read;
+  assert.equal(store.peek(key), undefined);
 });
 
 test('a failed host call is retried once the host answers again', async () => {

@@ -2,28 +2,31 @@ import { useEffect, useState } from 'react';
 import { t } from './i18n';
 import { GitDiffBody } from './ReviewPane';
 import { analyzePatchFiles } from './renderer-logic.mjs';
+import { rowDiffs } from './turn-review-cache';
 import { reviewKey, type TurnReviewFileEntry, type TurnReviewRowRef } from './turn-review-model';
 
 type Part = ReturnType<typeof analyzePatchFiles>[number]['part'];
 
 /** A diff text read back from the host, by session, row and row revision: a
  *  text read for one revision of a row is never reused for another. */
-const rowDiffs = new Map<string, Promise<string>>();
-const ROW_DIFF_LIMIT = 16;
-
 function readRowDiff(sessionId: string, row: TurnReviewRowRef): Promise<string> {
-  const key = `${sessionId}|${row.id}|${row.revision}`;
+  const key = `${sessionId}\0${row.id}\0${row.revision}`;
   const held = rowDiffs.get(key);
-  if (held) return held;
+  if (held !== undefined) return Promise.resolve(held);
   const read = window.mixdogDesktop?.readTranscriptItem;
   const pending = Promise.resolve(read ? read(sessionId, row.id) : null).then((output) => {
     if (!output || output.withheld || typeof output.uiDiff !== 'string') throw new Error('diff unavailable');
     return output.uiDiff;
   });
   rowDiffs.set(key, pending);
-  // A failed read is not kept: the next try asks the host again.
-  pending.catch(() => rowDiffs.delete(key));
-  while (rowDiffs.size > ROW_DIFF_LIMIT) rowDiffs.delete(rowDiffs.keys().next().value as string);
+  pending.then(
+    (text) => {
+      if (rowDiffs.peek(key) === pending) rowDiffs.set(key, text);
+    },
+    () => {
+      if (rowDiffs.peek(key) === pending) rowDiffs.delete(key);
+    }
+  );
   return pending;
 }
 

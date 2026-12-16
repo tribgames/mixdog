@@ -624,13 +624,16 @@ export function useComposerSubmission({
             dataUrl: attachmentDataUrl(attachment),
           }))
         );
-        retainComposerSubmissionRecovery({
-          id: submissionId,
-          scope: recoveryScope,
-          // The quotes go back to their blocks on a failed send, never into the text.
-          text: typedDraft,
-          attachments: committedAttachments,
-        });
+        retainComposerSubmissionRecovery(
+          {
+            id: submissionId,
+            scope: recoveryScope,
+            // The quotes go back to their blocks on a failed send, never into the text.
+            text: typedDraft,
+            attachments: committedAttachments,
+          },
+          sessionId
+        );
         setDraft((current) => (current === editorDraft ? '' : current));
         if (quotes.length && sessionId) consumeReplyQuotes(sessionId, quotes);
         // Only the chips that went out: same id and the same content as was
@@ -646,8 +649,8 @@ export function useComposerSubmission({
         submitted?.settle(true);
         leavePromptHistory(historyNavigation, attachmentsRef.current);
         const restoreSubmitted = () => {
+          if (!rejectComposerSubmissionRecovery(submissionId)) return;
           if (quotes.length && sessionId) restoreReplyQuotes(sessionId, quotes);
-          rejectComposerSubmissionRecovery(submissionId);
           if (mountedRef.current) setSubmissionRecoveryVersion((current) => current + 1);
         };
         let accepted: unknown;

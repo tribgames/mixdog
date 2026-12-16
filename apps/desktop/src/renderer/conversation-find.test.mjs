@@ -557,6 +557,32 @@ test('closing the bar lets go of the prompts’ text it read, pastes included: a
   }
 });
 
+test('closing find releases the search text of settled replies and tool results still in the conversation', async () => {
+  const answer = reply('answer', '');
+  const tool = stored({ kind: 'tool', id: 'call', name: 'shell' }, 'p-call');
+  const reads = new Set();
+  for (const [item, field] of [[answer.item, 'text'], [tool, 'result']]) {
+    Object.defineProperty(item, field, {
+      get() {
+        reads.add(field);
+        return 'needle';
+      },
+    });
+  }
+  const view = await mountFindHook([answer, { _tag: 'ToolActivity', key: 'tools', turnKey: 't', items: [tool] }]);
+  try {
+    await view.type('needle');
+    assert.equal(view.count(), '1/2 messages');
+    await act(async () => view.state.find.close());
+    reads.clear();
+    await act(async () => view.state.find.openFind());
+    assert.equal(view.count(), '1/2 messages');
+    assert.deepEqual(reads, new Set(['text', 'result']));
+  } finally {
+    await view.dispose();
+  }
+});
+
 test('the find keeps no document of its own: it reads the live row’s pages, and a live row not mounted shows nothing', async () => {
   const { LiveMarkdownDocument } = await import('./markdown-document.ts');
   const retire = LiveMarkdownDocument.prototype.retire;

@@ -118,6 +118,41 @@ pub(super) fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<
     headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim())
 }
 
+pub(crate) fn access_denial(code: &str) -> bool {
+    matches!(
+        code,
+        "invalid_workspace_selected"
+            | "codex_workspace_access_denied"
+            | "access_program_not_enabled"
+            | "request_authorization_denied"
+            | "runtime_assertion_invalid"
+            | "runtime_instance_paused"
+            | "runtime_instance_revoked"
+            | "invalid_agent_instance_assertion"
+    )
+}
+
+/// Codex may return the denial in the upgrade headers alone. Never carry the decoded message into the trace.
+pub(super) fn classify_compact_403(response: &ErrorResponse, error: &mut ProviderError) -> bool {
+    use base64::Engine;
+
+    let encoded = header(&response.headers, "x-error-json").filter(|value| !value.is_empty());
+    let authorization = header(&response.headers, "x-openai-authorization-error").filter(|value| !value.is_empty());
+    let denial = |bytes: &[u8]| {
+        let value: Value = serde_json::from_slice(bytes).ok()?;
+        lowered(value.pointer("/detail/code").or_else(|| value.pointer("/error/code"))).filter(|code| access_denial(code))
+    };
+    let code = denial(&response.body).or_else(|| {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded?).ok()?;
+        denial(&bytes)
+    });
+    if let Some(code) = code {
+        error.kind = ErrorKind::Permission;
+        error.code = Some(code);
+    }
+    response.body.is_empty() && encoded.is_none() && authorization.is_none() && error.kind == ErrorKind::Permission && error.should_retry != Some(false)
+}
+
 fn retry_after(headers: &[(String, String)], now_ms: u64) -> Option<Duration> {
     let positive = |ms: f64| (ms.is_finite() && ms > 0.0).then(|| Duration::from_millis(ms.ceil() as u64));
     if let Some(ms) = header(headers, "retry-after-ms").and_then(|v| v.parse::<f64>().ok())

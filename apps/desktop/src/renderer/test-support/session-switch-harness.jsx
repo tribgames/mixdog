@@ -128,7 +128,7 @@ function resume(t) {
   if (t.live) loose.push({ type: 'agentMessage', id: t.live.id, text: t.live.text, meta: { status: 'inProgress' } });
   const fold = sessionReducer.initial({
     thread: { id: t.id },
-    state: { runtime: t.runtime, route: { provider: 'openai-oauth', model: 'test-model' } },
+    state: { runtime: t.runtime, queued: t.queued, route: { provider: 'openai-oauth', model: 'test-model' } },
     items: loose,
     hasOlder: from > 0,
     window: {

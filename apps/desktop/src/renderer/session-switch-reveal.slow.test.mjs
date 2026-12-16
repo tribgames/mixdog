@@ -86,6 +86,25 @@ test('a cold session: from the frame it is shown, no row of it moves', async (t)
   assertStillAfterReveal(t, await switchFrames(p, open('B')), 'B', 'cold B');
 });
 
+test('a cold session with a message held for the turn end shows its transcript above the full queue from reveal', async (t) => {
+  const p = await rig(t);
+  await p.act(() => {
+    const { core, ws } = window.rig;
+    core.seed('A', 10);
+    core.prompt('B');
+    core.threads.get('B').queued = [{ id: 'later', text: 'Review next', priority: 'later', mode: 'prompt' }];
+    ws.open(ws.session('A'));
+  });
+  await p.run(() => document.fonts.ready);
+  const frames = await switchFrames(p, open('B'));
+  const shown = frames.filter((view) => view.session === 'B' && view.shown !== null);
+  const queue = await p.run(() => document.querySelector('[data-queue-id="later"]')?.getBoundingClientRect().height);
+  assert.ok(queue > 0, 'the queue is in view');
+  assert.ok(shown.length, 'B is shown');
+  assert.deepEqual([...new Set(shown.map((view) => view.dock))], [shown.at(-1).dock], 'no dock movement after reveal');
+  assertStill(shown, shown.at(-1), 'cold B with a queued message');
+});
+
 for (const [how, before, after] of [
   ['opened', false, true],
   ['closed', true, false],

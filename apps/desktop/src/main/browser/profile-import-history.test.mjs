@@ -183,6 +183,32 @@ test('external file modification invalidates and reloads, and corrupt or missing
   assert.equal(getImportedHistoryCacheStateForTesting(historyFile).hasCached, false);
 });
 
+test('a read of a removed history file cannot bring its old visits back after a missing-file search', async (t) => {
+  const dir = tempDir(t);
+  const file = writeHistory(dir, [
+    { url: 'https://old.example.com/', title: 'Old visit', lastVisitAt: 100, visitCount: 1 },
+  ]);
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  t.after(configureImportedHistoryCacheForTesting({
+    readFile: async (path) => {
+      const data = await readFile(path, 'utf8');
+      started.resolve();
+      await finish.promise;
+      return data;
+    },
+  }));
+  const service = createService(dir);
+  const pending = service.searchHistory('old');
+  await started.promise;
+  rmSync(file);
+  assert.deepEqual(await service.searchHistory('old'), []);
+  finish.resolve();
+  const late = await pending;
+  assert.equal(getImportedHistoryCacheStateForTesting(file).hasCached, false);
+  assert.deepEqual(late, []);
+});
+
 test('clearImportedData racing an in-flight read neither populates the cache nor returns deleted entries', async (t) => {
   const dir = tempDir(t);
   const historyFile = writeHistory(dir, [

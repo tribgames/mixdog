@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DesktopAgentPoolRow } from '../shared/contract';
 
 import { releaseApprovalSessionState } from './ApprovalCard';
+import { releaseBrowserPageRequests } from './browser-page-request';
 import { noteBrowserRemoteViewer } from './browser-remote-drive';
 import { releaseSessionDiff } from './session-diff-cache';
 import { releaseFullToolOutputs } from './tool-full-output';
@@ -10,12 +11,14 @@ import { releaseVisualizeSession } from './visualize-store';
 import { releaseComposerSkill } from './composer-skill';
 import { releaseUiOpenSeen } from './app-shell-ui-open-request';
 import { releaseTurnChangesEpoch } from './turn-changes-model';
+import { releaseTurnPreviews } from './turn-preview-model';
 import { releaseTurnReviewRequests } from './turn-review-prefetch';
 import { releaseSessionUndo } from './message-undo';
 import { releaseDismissedShellJobs } from './background-jobs-dismissed-store';
 import { releaseSessionTerminalRuns } from './terminal-run-status';
 import { releaseBranchMenuHeights } from './branch-menu';
 import { agentPoolStore, releaseAgentPlaces, startAgentPool } from './agent-activity-model';
+import { releaseIslandSessionUsage } from './island-session-usage';
 import { releaseTranscriptRowLifecycle } from './use-conversation-rows';
 import { useSessionBrowserSurfaces } from './session-browser-surfaces';
 import type { useSessionLane } from './session-lane-store';
@@ -443,13 +446,16 @@ export function useSessionPaneSurfaces(tabSessionIds: readonly string[] = []) {
       releaseComposerSkill(sessionId);
       releaseUiOpenSeen(sessionId);
       releaseTurnChangesEpoch(sessionId);
+      releaseTurnPreviews(sessionId);
       releaseTurnReviewRequests(sessionId);
       releaseSessionUndo(sessionId);
       releaseDismissedShellJobs(sessionId);
       releaseSessionTerminalRuns(sessionId);
       releaseBranchMenuHeights(sessionId);
       releaseAgentPlaces(sessionId);
+      releaseIslandSessionUsage(sessionId);
       releaseTranscriptRowLifecycle(sessionId);
+      releaseBrowserPageRequests(sessionId);
       browserSurfaces.release(sessionId);
       terminalSurfaces.release(sessionId);
     },
@@ -468,7 +474,10 @@ export function useSessionPaneSurfaces(tabSessionIds: readonly string[] = []) {
   useEffect(
     () =>
       window.mixdogDesktop?.onBrowserSessionReleased?.((sessionId, reason) => {
-        if (reason !== 'unloaded') hideBrowserSurface(sessionId);
+        if (reason !== 'unloaded') {
+          releaseBrowserPageRequests(sessionId);
+          hideBrowserSurface(sessionId);
+        }
         browserSurfaces.release(sessionId);
       }),
     [browserSurfaces, hideBrowserSurface]

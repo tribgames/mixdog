@@ -450,6 +450,8 @@ struct LiveSession {
     mcp_calls: mpsc::UnboundedReceiver<ParkedToolCall>,
     session_config: AgySessionConfig,
     after_cancel: Option<ToolAnnouncements>,
+    /// None until agy marks a model turn. Its sibling MCP calls can arrive one result at a time.
+    tools_sent_in_turn: Option<bool>,
     supports_load: bool,
     supports_fork: bool,
     supports_close: Arc<AtomicBool>,
@@ -488,6 +490,8 @@ enum SessionStart<'a> {
 
 impl Checkpoint {
     fn for_step(params: &StepParams, cwd: &Path) -> Option<Self> {
+        // A sessionless transport lives only for its caller and cannot be reopened after restart.
+        params.request.options.session_id.as_deref().filter(|id| !id.trim().is_empty())?;
         let scope = AgyHostPool::explicit_scope(&params.request)?;
         let key = sha256_hex(format!("{scope}\0{}", cwd.to_str()?).as_bytes());
         Some(Self { io: params.io?, path: params.gemini_dir.join("mixdog-sessions").join(format!("{key}.json")) })
@@ -1350,6 +1354,7 @@ impl AgyHost {
             mcp_calls: started.mcp_calls,
             session_config,
             after_cancel: (changing_system || matches!(start, SessionStart::Rebind(_))).then(HashMap::new),
+            tools_sent_in_turn: None,
             supports_load,
             supports_fork,
             supports_close: Arc::new(AtomicBool::new(supports_close)),
@@ -1393,6 +1398,9 @@ impl AgyHost {
         }
         let (connection, session_id) = {
             let session = self.session.as_mut().ok_or_else(|| (transient_error("Antigravity CLI session missing on resume", DeliveryState::NotSent), true))?;
+            if self.parked_calls.is_empty() {
+                session.tools_sent_in_turn = None;
+            }
             if let Some(previous) = self.ledger.as_ref().map(|ledger| &ledger.signature)
                 && (previous.model != request.model || previous.effort != request.options.effort)
             {
@@ -1832,6 +1840,12 @@ impl AgyHost {
                     | AcpNotification::ResourceChunk(_)
                     | AcpNotification::PromptSettled
                     | AcpNotification::Other => Ok(()),
+                    AcpNotification::TurnUsage => {
+                        if let Some(session) = &mut self.session {
+                            session.tools_sent_in_turn = Some(false);
+                        }
+                        Ok(())
+                    }
                     AcpNotification::UsageUpdate { used, size, cost } => {
                         if cost.is_some() {
                             self.prompt_cost = cost;
@@ -1995,6 +2009,13 @@ impl AgyHost {
         }
 
         output.flush().await;
+        if request.options.session_id.is_none()
+            && request.options.transport_scope.is_some()
+            && let Some(sent) = self.session.as_mut().and_then(|s| s.tools_sent_in_turn.as_mut())
+            && std::mem::replace(sent, true)
+        {
+            let _ = tx.send(Ok(StreamEvent::ProviderMetadata(json!({"antigravity": {"continuedToolRound": true}})))).await;
+        }
         let mut assistant_calls = Vec::with_capacity(batch.len());
         for (index, call) in batch.iter().enumerate() {
             if index >= started {
@@ -2612,6 +2633,7 @@ impl AgyHost {
                         | AcpNotification::ToolCall { .. }
                         | AcpNotification::ToolCallUpdate { .. }
                         | AcpNotification::ResourceChunk(_)
+                        | AcpNotification::TurnUsage
                         | AcpNotification::PromptSettled
                         | AcpNotification::Other => {}
                     }
@@ -4905,6 +4927,56 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn turn_usage_groups_sequential_mcp_calls_without_grouping_unmarked_steps() {
+        let _ = mixdog_rt::testing::tokens();
+        let (conn, mut prompts) = FakeAcpConnection::new("rounds");
+        let (updates, incoming) = mpsc::unbounded_channel();
+        let (tools, calls) = mpsc::unbounded_channel();
+        let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(conn, incoming, calls));
+        let driver = async {
+            let prompt = prompts.recv().await.unwrap();
+            for (id, marked) in [("a", false), ("b", false), ("c", true), ("d", false), ("e", true)] {
+                let mut update = json!({"sessionId": "rounds", "update": {"sessionUpdate": "usage_update", "used": 100}});
+                if marked {
+                    update["update"]["_meta"] = json!({"antigravity": {"turnUsage": {}}});
+                }
+                crate::providers::antigravity_cli::acp_wire::dispatch_update(&update, |event| updates.send(event).unwrap());
+                let (reply, received) = oneshot::channel();
+                tools.send(ParkedToolCall::new(id.into(), "read_file".into(), json!({"path": id}), reply)).unwrap();
+                received.await.unwrap();
+            }
+            updates.send(AcpIncoming::Update { session_id: "rounds".into(), update: AcpNotification::TextChunk("Done".into()) }).unwrap();
+            prompt.responder.send(Ok(PromptResult::default())).unwrap();
+        };
+        let run = async {
+            let mut params = make_step_params(vec![Message::new(Role::User, Content::Text("Inspect".into()))], sample_tools());
+            Arc::make_mut(&mut params.request).options.transport_scope = Some("question".into());
+            let mut continued = Vec::new();
+            loop {
+                let (tx, rx) = mpsc::channel(16);
+                host.run_step(params.clone(), tx, CancellationToken::new()).await;
+                let mut assistant = Message::new(Role::Assistant, Content::Text("".into()));
+                let mut sibling = false;
+                for event in collect_events(rx).await {
+                    match event.unwrap() {
+                        StreamEvent::ProviderMetadata(meta) => sibling = meta["antigravity"]["continuedToolRound"] == true,
+                        StreamEvent::ToolCallDone(call) => assistant.tool_calls.push(call),
+                        _ => {}
+                    }
+                }
+                let Some(call) = assistant.tool_calls.first() else { break };
+                continued.push(sibling);
+                let mut tool = Message::new(Role::Tool, Content::Text("contents".into()));
+                tool.tool_call_id = Some(call.id.clone());
+                Arc::make_mut(&mut params.request).messages.extend([assistant, tool]);
+            }
+            continued
+        };
+        let ((), continued) = tokio::join!(driver, run);
+        assert_eq!(continued, [false, false, false, true, false]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn prompt_speed_counts_active_steps_once_across_parks_and_steering() {
         let _ = mixdog_rt::testing::tokens();
         let (conn, mut prompts) = FakeAcpConnection::new("sess-speed");
@@ -7127,6 +7199,23 @@ mod tests {
         // Caller never sends another run_step; post-watchdog idle timer must shut down the child.
         mixdog_rt::time::sleep(Duration::from_millis(160)).await;
         assert!(conn.was_shut_down(), "abandoned parked turn must be shut down after watchdog + idle_stop");
+    }
+
+    #[tokio::test]
+    async fn sessionless_transport_reuses_a_live_host_without_a_recovery_file() {
+        let tokens = mixdog_rt::testing::tokens();
+        let root = tempfile::tempdir().unwrap();
+        let mut params = make_step_params(vec![Message::new(Role::User, Content::Text("Find".into()))], sample_tools());
+        params.gemini_dir = root.path().to_owned();
+        params.io = Some(CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
+        Arc::make_mut(&mut params.request).options.transport_scope = Some("question".into());
+        let pool = AgyHostPool::new();
+        let scope = AgyHostPool::scope_key_for_request(&params.request);
+        let first = pool.get_or_create("account", &scope).await;
+        let next = pool.get_or_create("account", &AgyHostPool::scope_key_for_request(&params.request)).await;
+        assert!(Arc::ptr_eq(&first, &next));
+        assert!(Checkpoint::for_step(&params, root.path()).is_none());
+        pool.release_scope(&scope).await;
     }
 
     #[tokio::test]

@@ -18,6 +18,7 @@ import {
   renameSessionTerminalTab,
   selectSessionTerminalTab,
   subscribeSessionTerminalTabs,
+  takePendingTerminalInput,
   type SessionTerminalTab,
   terminalRootLabel,
 } from './session-terminal-tabs';
@@ -410,6 +411,7 @@ export function SessionTerminalTabs({
           id: 'restart',
           label: t('Restart'),
           onSelect: () => {
+            takePendingTerminalInput(id);
             selectSessionTerminalTab(sessionId, id);
             setRestartingId(id);
             requestTerminalFocus(sessionId, id);

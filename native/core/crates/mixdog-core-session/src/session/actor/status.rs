@@ -65,14 +65,18 @@ impl SessionActor {
     /// The load's status pass also runs `syncContextStats` (local-session-runtime.mjs createRuntimePulse): the context status of
     /// the thread, read off the actor one settle beat later, fills the display fields.
     ///
-    /// The pass reads the status from the header alone (`header_status`): the figures and the stored measurement of the last
-    /// model call, as Codex restores its last token count on resume. Counting the transcript here read the whole conversation
-    /// and its media at every open; the full count is read when a client asks (`thread/contextStatus`) and at each request.
+    /// Even `header_status` can read messages and reopen a released thread. Record-only opens defer the pass until promotion.
     pub(super) fn read_context_display(&mut self) {
+        if !self.cell.opened_for_use.load(SeqCst) {
+            return;
+        }
         let pass = self.next_status_pass();
         let (jobs, gauge, thread) = (self.jobs_tx.clone(), self.deps.context_status.clone(), self.id.clone());
         tokio::spawn(async move {
             mixdog_rt::time::sleep(STATUS_SETTLE).await;
+            if jobs.is_closed() {
+                return;
+            }
             let status = gauge.header_status(thread).await.unwrap_or(Value::Null);
             let _ = jobs.send(JobDone::ContextStatus(pass, status));
         });

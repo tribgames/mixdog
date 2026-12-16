@@ -33,7 +33,13 @@ import {
   rowsOf,
   sessionStateOf,
 } from '../../../../packages/protocol-client/src/index.ts';
-import { createChatHostApi, READ_NOT_HELD, READ_NOT_VIEWED, type ChatHostShared } from './remote-chat-host';
+import {
+  createChatHostApi,
+  createTranscriptHistory,
+  READ_NOT_HELD,
+  READ_NOT_VIEWED,
+  type ChatHostShared,
+} from './remote-chat-host';
 import { phoneCapabilityLane } from './remote-capability-lane';
 import { followSessionStates, type SessionStateFollower } from './remote-session-states';
 import { phoneTransferCall } from './remote-transfer-call';
@@ -527,11 +533,18 @@ export function createChatAdapter(options: {
     }
     return feed;
   };
+  // Only the history belongs to the page. Each call has its own client and transmission claim.
+  const histories = new WeakMap<object, ReturnType<typeof createTranscriptHistory>>();
   const api = (host: PhoneProtocolHost) => {
     const client = host.client();
     const shared = options.sharedFor(client);
     const base = createChatApi(client, shared);
-    return createChatHostApi(client, shared, base, { remoteSession: () => options.remoteSession(client) });
+    let history = histories.get(host.ctx);
+    if (!history) {
+      history = createTranscriptHistory();
+      histories.set(host.ctx, history);
+    }
+    return createChatHostApi(client, shared, base, { history, remoteSession: () => options.remoteSession(client) });
   };
   const calls: Record<string, (params: unknown[], host: PhoneProtocolHost) => unknown> = {};
   for (const name of CHAT_CALLS) {
@@ -634,6 +647,8 @@ export function createChatAdapter(options: {
         feeds.delete(host.ctx);
         followers.get(host.ctx)?.stop();
         followers.delete(host.ctx);
+        histories.get(host.ctx)?.reset();
+        histories.delete(host.ctx);
         shells.delete(host.ctx);
       };
       const offReset = host.onPairingReset?.(retire);
@@ -649,7 +664,10 @@ export function createChatAdapter(options: {
         off = feedFor(host).attach(client);
         const chat: ChatClient = client;
         const follower = followSessionStates(client, {
-          publish: (update) => host.ctx.sessionInbox.publish(update),
+          publish: (update) => {
+            if (update.laneEnd) histories.get(host.ctx)?.forget(update.sessionId);
+            host.ctx.sessionInbox.publish(update);
+          },
           decorate: (state) => decorated(chat, state),
           stateOf: (threadId) => sessionStateOf(client, threadId),
         });

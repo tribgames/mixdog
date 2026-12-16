@@ -21,6 +21,7 @@ import type { TranscriptItem } from './desktop-types';
 import { t } from './i18n';
 import { VISUALIZE_TWEAKS_MARK } from './visualize-feedback-store';
 import { imagePreviewCache, imagePreviewKey, sentImagePreview, sentImageSlot } from './transcript-metrics';
+import { registerIdleReclaim } from './idle-reclaim';
 import { RendererLruCache } from './renderer-lru-cache';
 import { enforceRendererCacheBudget, RENDERER_CACHE_BUDGET_CHARS } from './renderer-cache-budget';
 
@@ -167,10 +168,11 @@ function markerChipRefs(
 const inflightThumbnails = new Map<string, Promise<string | undefined>>();
 const failedThumbnails = new Set<string>();
 
-// A deleted session's attachments are gone with it: forget their misses.
 onSessionPreviewsDeleted((session) => {
   const prefix = previewKey(session, '');
+  for (const key of inflightThumbnails.keys()) if (key.startsWith(prefix)) inflightThumbnails.delete(key);
   for (const key of failedThumbnails) if (key.startsWith(prefix)) failedThumbnails.delete(key);
+  storedPastes.deletePrefix(storedPasteKey(session, ''));
 });
 
 /** The cached thumbnail of a stored attachment; on a miss it is rebuilt from
@@ -185,8 +187,9 @@ export function loadAttachmentThumbnail(
   const key = previewKey(session, `attachment:${ref}`);
   const pending = inflightThumbnails.get(key);
   if (pending) return pending;
-  const request = (async () => {
+  const load = async () => {
     const cached = await persistentImagePreviews.get(key).catch(() => undefined);
+    if (inflightThumbnails.get(key) !== request) return undefined;
     if (cached) return cached;
     if (failedThumbnails.has(key)) return undefined;
     const read = window.mixdogDesktop?.readAttachmentThumbnail;
@@ -199,13 +202,17 @@ export function loadAttachmentThumbnail(
     }
     // A phone gets the original: fit it to thumbnail size before it is cached.
     const url = picture ? await fit(picture).catch(() => undefined) : undefined;
+    if (inflightThumbnails.get(key) !== request) return undefined;
     if (!url) {
       failedThumbnails.add(key);
       return undefined;
     }
     await persistentImagePreviews.put(key, session, url).catch(() => undefined);
     return url;
-  })().finally(() => inflightThumbnails.delete(key));
+  };
+  const request: Promise<string | undefined> = load().finally(() => {
+    if (inflightThumbnails.get(key) === request) inflightThumbnails.delete(key);
+  });
   inflightThumbnails.set(key, request);
   return request;
 }
@@ -267,6 +274,7 @@ const storedPastes = new RendererLruCache<string, string>({
   measure: (text, key) => text.length + key.length,
   isPinned: (key) => storedPasteReaders.has(key),
 });
+registerIdleReclaim(() => storedPastes.trim(0));
 const storedPasteKey = (session: string, id: string): string => `${session}\n${id}`;
 /** A stored paste as a reader asks for it: its attachment id, and after a colon its stored size in bytes when known. */
 const storedPasteEntry = (id: string, size: number | undefined): string =>
@@ -434,7 +442,11 @@ export function readBackStoredPastes(session: string, ids: string): (() => void)
     missing.length > 0
       ? readStoredPastes(read, session, missing, (id, text) => keepStoredPaste(session, id, text))
       : undefined;
+  const unsubscribe = drop && onSessionPreviewsDeleted((deleted) => {
+    if (deleted === session) drop();
+  });
   return () => {
+    unsubscribe?.();
     drop?.();
     release();
   };

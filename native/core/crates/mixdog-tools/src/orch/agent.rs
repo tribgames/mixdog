@@ -430,7 +430,7 @@ pub fn render_task(v: &TaskView, include_diagnostics: bool) -> String {
         lines.push(format!("error: {error}"));
     }
     if v.status.as_deref() == Some("running") {
-        lines.push("notification: completion will be delivered; end the turn.".to_owned());
+        lines.push("notification: completion will be delivered automatically.".to_owned());
     }
     if let Some(result) = &v.result {
         lines.push(String::new());
@@ -706,7 +706,7 @@ mod tests {
         };
         assert_eq!(
             render_task(&ack, false),
-            "agent task: t9\nstatus: running\ntype: spawn\ntarget: w s1\nnotification: completion will be delivered; end the turn."
+            "agent task: t9\nstatus: running\ntype: spawn\ntarget: w s1\nnotification: completion will be delivered automatically."
         );
         assert!(render_task(&ack, true).contains("agent: coder"));
         let done = TaskView {
@@ -803,11 +803,11 @@ mod tests {
         };
         assert_eq!(
             render(&AgentReply::Task { view: ack.clone(), diagnostics: false }, ""),
-            "agent task: t9\nstatus: running\ntype: spawn\ntarget: w s1\nnotification: completion will be delivered; end the turn."
+            "agent task: t9\nstatus: running\ntype: spawn\ntarget: w s1\nnotification: completion will be delivered automatically."
         );
         assert_eq!(
             render(&AgentReply::Task { view: ack, diagnostics: true }, ""),
-            "agent task: t9\nstatus: running\ntype: spawn\ntarget: w s1\nagent: coder\nnotification: completion will be delivered; end the turn."
+            "agent task: t9\nstatus: running\ntype: spawn\ntarget: w s1\nagent: coder\nnotification: completion will be delivered automatically."
         );
     }
 

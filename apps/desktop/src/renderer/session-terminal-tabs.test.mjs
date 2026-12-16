@@ -69,6 +69,19 @@ test('a command request reopens a closed terminal and reaches the new tab', () =
   releaseSessionTerminalTabs(sid);
 });
 
+test('closing a tab or releasing its session discards commands not yet taken by the shell', () => {
+  const sid = 'tabs-discard-commands';
+  const first = sessionTerminalId(sid);
+  requestTerminalCommand(sid, 'echo first');
+  const second = openSessionTerminalTab(sid);
+  requestTerminalCommand(sid, 'echo second');
+  closeSessionTerminalTab(sid, second.id);
+  releaseSessionTerminalTabs(sid);
+  const entered = [];
+  for (const id of [second.id, first]) onTerminalCommandRequested(id, (input) => entered.push(input))();
+  assert.deepEqual(entered, []);
+});
+
 test('closing the active tab activates its neighbour', () => {
   const sid = 'tabs-neighbour';
   const first = sessionTerminalId(sid);

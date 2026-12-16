@@ -133,7 +133,7 @@ export async function readCachedImportedHistory(historyFile: string): Promise<Br
   try {
     identity = await cacheRuntime.stat(historyFile);
   } catch {
-    dropCachedIfCurrent();
+    if (slot.generation === startGen) invalidateImportedHistoryCache(historyFile);
     return [];
   }
   if (slot.generation !== startGen) return [];

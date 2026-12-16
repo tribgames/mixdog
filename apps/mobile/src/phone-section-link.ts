@@ -2,6 +2,7 @@ import type { ClientEvent, ProtocolClient, SessionFold } from '../../../packages
 import type { PhoneBoot } from './phone-boot.ts';
 
 export type Client = ProtocolClient<SessionFold>;
+export type SectionBoot = Pick<PhoneBoot, 'start' | 'client' | 'onClient' | 'onPairingReset'>;
 
 export interface SectionLink {
   /** Runs `attach` for the client that is up now and for every replacement; `current` says whether the attachment still owns the page. */
@@ -16,7 +17,7 @@ export interface SectionLink {
   currentClient(): Promise<Client>;
 }
 
-export function createSectionLink(boot: Pick<PhoneBoot, 'start' | 'client' | 'onClient'>): SectionLink {
+export function createSectionLink(boot: SectionBoot): SectionLink {
   // The installed phone removes its pairing overlay without reloading the page. Its API and listeners survive, but its
   // ProtocolClient does not. Never adopt the result of an old start promise after onClient has handed over to a new one.
   const upWith: SectionLink['upWith'] = (attach) => {
@@ -24,10 +25,18 @@ export function createSectionLink(boot: Pick<PhoneBoot, 'start' | 'client' | 'on
     let stopped = false;
     let generation = 0;
     let held: Client | undefined;
+    const detach = () => {
+      generation++;
+      held = undefined;
+      const release = off;
+      off = undefined;
+      release?.();
+    };
+    const offReset = boot.onPairingReset(detach);
     const offClient = boot.onClient((client) => {
       if (stopped || held === client) return;
-      const turn = ++generation;
-      off?.();
+      detach();
+      const turn = generation;
       held = client;
       const attached = attach(client, () => !stopped && generation === turn && boot.client() === client);
       if (!stopped && generation === turn) off = attached;
@@ -36,9 +45,9 @@ export function createSectionLink(boot: Pick<PhoneBoot, 'start' | 'client' | 'on
     void boot.start().catch(() => undefined);
     return () => {
       stopped = true;
-      generation++;
       offClient();
-      off?.();
+      offReset();
+      detach();
     };
   };
   const notifications: SectionLink['notifications'] = (client, current, method, listener) =>

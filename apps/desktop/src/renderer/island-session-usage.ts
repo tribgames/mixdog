@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DesktopAgentPoolRow } from '../shared/contract';
+import { registerIdleReclaim } from './idle-reclaim';
 import { record } from './record-utils';
 import { usageFloor } from './usage-stats-model';
 
@@ -70,6 +71,17 @@ function figure(value: number, floor: boolean): number | null {
  *  once instead of growing when the next read lands. Most recent last. */
 const LAST_USAGE_SESSIONS = 16;
 const lastUsage = new Map<string, unknown>();
+const usageReads = new Map<string, symbol>();
+
+export function releaseIslandSessionUsage(sessionId: string): void {
+  lastUsage.delete(sessionId);
+  usageReads.delete(sessionId);
+}
+
+registerIdleReclaim(() => {
+  lastUsage.clear();
+  usageReads.clear();
+});
 
 /** Reads of one session start at least this far apart; cues inside it share one follow-up. */
 export const MIN_READ_GAP_MS = 4_000;
@@ -182,7 +194,11 @@ export function useIslandSessionUsage(
       // The group's token moves with every model response of every agent, so a busy team cues a read back to back;
       // each is several ledger requests and a thread lookup. Reads start at most one per bound; cues inside it wait
       // for one follow-up that asks for the latest agents.
-      const wait = (readStarts.current.get(sessionId) ?? 0) + MIN_READ_GAP_MS - Date.now();
+      const now = Date.now();
+      for (const [id, started] of readStarts.current) {
+        if (now - started >= MIN_READ_GAP_MS) readStarts.current.delete(id);
+      }
+      const wait = (readStarts.current.get(sessionId) ?? 0) + MIN_READ_GAP_MS - now;
       if (wait > 0) {
         if (!followUp.current) {
           followUp.current = setTimeout(() => {
@@ -192,19 +208,22 @@ export function useIslandSessionUsage(
         }
         return;
       }
-      readStarts.current.set(sessionId, Date.now());
+      readStarts.current.set(sessionId, now);
       reading.current.add(sessionId);
+      const token = Symbol();
+      usageReads.set(sessionId, token);
       Promise.resolve(
         api.invokeCapability({ capability: 'getSessionUsage', args: [{ sessionIds: ids, agents: true }], sessionId })
       )
         .then(
           (result) => {
-            rememberUsage(sessionId, result?.value ?? null);
+            if (usageReads.get(sessionId) === token) rememberUsage(sessionId, result?.value ?? null);
             if (mounted.current) setUsage({ sessionId, value: result?.value ?? null });
           },
           () => undefined
         )
         .finally(() => {
+          if (usageReads.get(sessionId) === token) usageReads.delete(sessionId);
           reading.current.delete(sessionId);
           if (wanted.current !== sessionId) return;
           wanted.current = '';

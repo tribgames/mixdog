@@ -19,6 +19,7 @@ import {
 import {
   claimTurnPreviewEnd,
   forgetTurnPreviewMarks,
+  noteTurnPreviewTargets,
   noteTurnRunning,
   resetTurnPreviews,
   runningTurnKeyOf,
@@ -29,6 +30,7 @@ import {
   turnPreviewOpenOrder,
   turnPreviewOpenPending,
   turnPreviewPage,
+  turnPreviewTargets,
 } from './turn-preview-model.ts';
 import {
   applyVisualizeEvent,
@@ -238,6 +240,28 @@ test('the conversation marks its running turn and drops the marks on reconnect o
   await show({ running: false, sessionId: 'other' });
   claimTurnPreviewEnd('s', 'turn:z', 'cp-z');
   assert.equal(turnPreviewOpenPending('s', 'cp-z'), false, 'leaving the session drops its marks');
+});
+
+test("deleting a session discards its preview paths and pending opens but not another session's", async (t) => {
+  const { root } = installTestDom(t, { rootId: 'root' });
+  t.after(resetTurnPreviews);
+  const { useSessionPaneSurfaces } = await import('./use-session-pane-surfaces.ts');
+  let surfaces;
+  function Probe() {
+    surfaces = useSessionPaneSurfaces();
+    return null;
+  }
+  await act(async () => root.render(h(Probe)));
+  for (const id of ['gone', 'gone-other']) {
+    noteTurnPreviewTargets(id, 'cp', [`${id}.pdf`]);
+    noteTurnRunning(id, 'turn:x');
+    claimTurnPreviewEnd(id, 'turn:x', 'cp');
+  }
+  await act(async () => surfaces.releaseDeletedSessionSurfaces('gone'));
+  assert.deepEqual(turnPreviewTargets('gone', 'cp'), []);
+  assert.equal(turnPreviewOpenPending('gone', 'cp'), false);
+  assert.deepEqual(turnPreviewTargets('gone-other', 'cp'), ['gone-other.pdf']);
+  assert.equal(turnPreviewOpenPending('gone-other', 'cp'), true);
 });
 
 test('turn previews open through main reopen; a panel the user closed is not revealed', async () => {

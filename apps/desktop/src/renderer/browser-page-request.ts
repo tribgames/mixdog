@@ -70,6 +70,12 @@ export function onBrowserPaneRevealed(sessionId: string, listener: () => void): 
 const importListeners = new Map<string, Set<() => void>>();
 const pendingImport = new Set<string>();
 
+export function releaseBrowserPageRequests(sessionId: string): void {
+  pendingAddress.delete(sessionId);
+  pendingPaneReveal.delete(sessionId);
+  pendingImport.delete(sessionId);
+}
+
 /** "크롬에서 다시 가져오기" on an expired sign-in: the session's pane opens
  *  with the existing Chrome import dialog, which waits for a pane not
  *  mounted yet. */

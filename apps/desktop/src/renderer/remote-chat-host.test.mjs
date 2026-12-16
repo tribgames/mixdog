@@ -329,10 +329,23 @@ test('the desktop history page keeps a tool output whole; the phone page caps it
   };
   const outputOf = (page) => JSON.stringify(page.items[0]);
   const { api } = adapter({ replies: { 'thread/items/list': wire }, state: { items: [] } });
+  const before = totalBudgetedChars();
   const desktop = await api.readTranscriptHistory(S, { before: 'anchor', limit: 2 }, true);
+  assert.equal(totalBudgetedChars() - before, 0, 'the desktop page already owns the whole output');
   const phone = await api.readTranscriptHistory(S, { before: 'anchor', limit: 2 });
   assert.ok(outputOf(desktop).includes(output.trimEnd().replaceAll('\n', '\\n')));
   assert.ok(!outputOf(phone).includes(output.trimEnd().replaceAll('\n', '\\n')));
+});
+
+test('a history page arriving after session deletion cannot restore its output cache', async () => {
+  const page = Promise.withResolvers();
+  const { api } = adapter({ replies: { 'thread/items/list': page.promise, 'thread/delete': {} }, state: { items: [] } });
+  const before = totalBudgetedChars();
+  const pending = api.readTranscriptHistory(S, { before: 'anchor', limit: 2 });
+  await api.deleteSession(S);
+  page.resolve({ data: [itemOf({ kind: 'user', id: 'old', text: 'X'.repeat(65_536) })] });
+  assert.equal((await pending).items.length, 1);
+  assert.equal(totalBudgetedChars() - before, 0);
 });
 
 test('heldHistory counts in the shared cache budget, releases on trim/reclaim/delete, and recovers evicted items from core', async () => {

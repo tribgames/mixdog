@@ -146,6 +146,7 @@ export function useSessionCatalog(
   const invalidateInFlight = useCallback(() => {
     refreshVersion.current += 1;
   }, []);
+  useEffect(() => invalidateInFlight, [invalidateInFlight]);
 
   // Engine rows carry no knowledge of a local mutation still in flight, so the
   // optimistic title/archive/removal is re-applied on top of every catalog.

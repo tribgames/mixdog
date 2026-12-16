@@ -48,7 +48,7 @@ const latestBindings = new Map<string, WeakRef<SessionDiffBinding>>();
 /** A settled list remembers only weak hints for its omitted files. Reads
  *  still running are shared independently of that list's cache budget. */
 const FILE_PATCHES_PER_SESSION = 16;
-const pendingFilePatches = new Map<string, Promise<SessionDiffFilePatch>>();
+const pendingFilePatches = new Map<string, { sessionId: string; read: Promise<SessionDiffFilePatch> }>();
 /** Per session: the change signal its last successful read answered. Bounded
  *  like the result cache (oldest dropped) and cleared with it. */
 const answeredSignals = new Map<string, string>();
@@ -131,7 +131,7 @@ export function fetchOmittedSessionDiffFilePatch(
   if (!id) return Promise.resolve({ patch: '', tooLarge: false });
   const key = omittedFileKey(id, revision, file.id);
   const pending = pendingFilePatches.get(key);
-  if (pending) return pending;
+  if (pending) return pending.read;
   const held = sessionDiffCache.peek(id);
   if (held?.revision === revision) held.files ??= new Map();
   const files = held?.revision === revision ? held.files : undefined;
@@ -139,16 +139,16 @@ export function fetchOmittedSessionDiffFilePatch(
   if (cached) return Promise.resolve(cached);
   const read = invokeSessionDiffFilePatch(id, file)
     .then((answer) => {
-      if (files && pendingFilePatches.get(key) === read) {
+      if (files && pendingFilePatches.get(key)?.read === read) {
         files.set(file.id, new WeakRef(answer));
         while (files.size > FILE_PATCHES_PER_SESSION) files.delete(files.keys().next().value as string);
       }
       return answer;
     })
     .finally(() => {
-      if (pendingFilePatches.get(key) === read) pendingFilePatches.delete(key);
+      if (pendingFilePatches.get(key)?.read === read) pendingFilePatches.delete(key);
     });
-  pendingFilePatches.set(key, read);
+  pendingFilePatches.set(key, { sessionId: id, read });
   return read;
 }
 
@@ -205,6 +205,9 @@ export function releaseSessionDiff(sessionId: string): void {
   const id = cleanSessionId(sessionId);
   sessionDiffCache.delete(id);
   pendingDiffs.delete(id);
+  for (const [key, pending] of pendingFilePatches) {
+    if (pending.sessionId === id) pendingFilePatches.delete(key);
+  }
   latestBindings.delete(id);
   answeredSignals.delete(id);
   revisions.delete(id);

@@ -64,6 +64,31 @@ test('one avatar moves at a time: the strongest, newest claim', async (t) => {
   assert.deepEqual(shown(), { header: 'idle' }, 'the blink comes back');
 });
 
+test('a failed custom avatar read leaves the mascot but does not cache it across remounts', async (t) => {
+  const previous = window.mixdogDesktop;
+  const url = 'data:image/png;base64,AAAA';
+  let reads = 0;
+  window.mixdogDesktop = {
+    async invokeCapability() {
+      if (++reads === 1) throw new Error('offline');
+      return { value: { states: { idle: { file: 'idle.png', url } } } };
+    },
+  };
+  const host = document.createElement('main');
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    window.mixdogDesktop = previous;
+  });
+  const avatar = { kind: 'custom', states: { idle: 'idle.png' } };
+  const show = () => act(async () => root.render(React.createElement(AgentAvatar, { agentId: 'reload', avatar })));
+  await show();
+  assert.ok(host.querySelector('svg'));
+  await act(async () => root.render(null));
+  await show();
+  assert.equal(host.querySelector('img')?.getAttribute('src'), url);
+});
+
 test('reduced motion keeps every avatar on its still frame', async (t) => {
   const listeners = new Set();
   dom.window.matchMedia = () => ({

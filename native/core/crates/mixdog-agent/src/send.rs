@@ -387,6 +387,9 @@ pub fn with_tail_reminder(request: &ModelRequest, text: Option<&str>) -> ModelRe
 impl Run {
     fn build_request(&mut self) -> ModelRequest {
         let mut options = self.config.options.clone();
+        if let Some(transport) = &mut self.question_transport {
+            options.transport_scope = transport.scope_for(&self.provider);
+        }
         // One identity per send, shared by its attempts: the run's options would hand every send of the run the same one.
         options.send_identity = self.send_identity.clone();
         options.send_identity.turn_cancel = Some(self.cancel.clone());

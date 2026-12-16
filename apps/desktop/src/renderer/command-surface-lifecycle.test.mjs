@@ -19,6 +19,7 @@ import { resolveInheritBlockedReason } from './command-surface-inherit.tsx';
 import { useCommandSurfaceLifecycle } from './command-surface-lifecycle.ts';
 import { CommandSurface, commandSurfaceTitle } from './CommandSurface.tsx';
 import { t } from './i18n.ts';
+import { _runIdleReclaimForTest } from './idle-reclaim.ts';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -130,6 +131,26 @@ test('the context reading renders without waiting for the session spend, which f
   assert.deepEqual(current.data.getSessionUsage, { tokens: 7 });
   assert.deepEqual(current.data.contextStatus, { used: 42 }, 'the reading is kept when the spend lands');
   assert.deepEqual(readSurfaceDataCache(current.cacheKey).getSessionUsage, { tokens: 7 });
+});
+
+test('idle clears context snapshots without a late usage footer caching them again', async (context) => {
+  context.after(clearSurfaceDataCache);
+  const footer = Promise.withResolvers();
+  const api = {
+    invokeCapability: async ({ capability }) =>
+      capability === 'getSessionUsage' ? footer.promise : { value: { used: 10 }, snapshot: { sessionId: 'idle' } },
+  };
+  let current;
+  const render = setupDomHarness(context, () => {
+    current = useCommandSurfaceLifecycle({ surface: 'context', sessionId: 'idle', api });
+    return null;
+  });
+  await render({});
+  assert.equal(readSurfaceDataCache(current.cacheKey).snapshot.sessionId, 'idle');
+  _runIdleReclaimForTest();
+  await act(async () => footer.resolve({ value: { tokens: 8 } }));
+  assert.equal(current.data.getSessionUsage.tokens, 8);
+  assert.equal(readSurfaceDataCache(current.cacheKey), undefined);
 });
 
 test('command surface cache enforces bounded LRU eviction at limit 64', () => {

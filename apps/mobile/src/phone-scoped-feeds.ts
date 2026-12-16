@@ -39,7 +39,6 @@ export function createPhoneScopedFeeds(
     if (feeds.size) return;
     stopFollow?.();
     stopFollow = undefined;
-    feedClient = undefined;
   };
 
   const cleanupReleased = (client: Client, feedId: string): void => {
@@ -118,7 +117,7 @@ export function createPhoneScopedFeeds(
       }
       let ready = client.status.state === 'ready';
       if (ready) for (const [id, watch] of feeds) replay(id, watch);
-      return client.on((event) => {
+      const off = client.on((event) => {
         if (!current()) return;
         if (event.type === 'notification') {
           foldNotification(event.notification);
@@ -136,6 +135,10 @@ export function createPhoneScopedFeeds(
         for (const watch of feeds.values()) watch.wake?.();
         ready = next;
       });
+      return () => {
+        off();
+        if (feedClient === client) feedClient = undefined;
+      };
     });
   };
 

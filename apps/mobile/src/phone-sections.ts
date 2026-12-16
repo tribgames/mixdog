@@ -1,11 +1,10 @@
 // `DesktopApi.sections` on the phone: the renderer's section store reads the client library's fold store directly, where the
 // Electron window reads main's mirror of it. Everything is attached once the client is up, so a listener added at mount (before the
 // first connection) still hears the first snapshot.
-import type { PhoneBoot } from './phone-boot.ts';
 import { createFsWatchCalls } from './phone-fs-watches.ts';
 import { createLoginFlows } from './phone-login-flows.ts';
 import { createPhoneScopedFeeds } from './phone-scoped-feeds.ts';
-import { createSectionLink, type Client } from './phone-section-link.ts';
+import { createSectionLink, type Client, type SectionBoot } from './phone-section-link.ts';
 import {
   EVENT_SECTIONS,
   isScopedSectionFeed,
@@ -35,7 +34,7 @@ export type SectionsFromFoldStore = (
 ) => { subscribe(listener: (push: DesktopSectionsPush) => void): () => void };
 
 export function createPhoneSections(
-  boot: Pick<PhoneBoot, 'start' | 'client' | 'onClient'>,
+  boot: SectionBoot,
   sectionsSourceFromFoldStore: SectionsFromFoldStore
 ): DesktopSectionsApi {
   const link = createSectionLink(boot);

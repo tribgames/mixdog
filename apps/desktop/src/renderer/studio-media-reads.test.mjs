@@ -1155,6 +1155,7 @@ test('phone handover downgrades from media:jobs to per-run feeds and upgrades ba
   const phoneBoot = {
     start: async () => ({ client: current }),
     client: () => current,
+    onPairingReset: () => () => {},
     onClient: (fn) => {
       clientListeners.add(fn);
       fn(current);

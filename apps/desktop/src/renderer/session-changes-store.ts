@@ -316,6 +316,7 @@ export function purgeSessionChanges(sessionId: string): void {
     patches.deletePrefix(prefix);
   }
   for (const key of [...requests.keys()]) if (matches(key)) requests.delete(key);
+  for (const job of patchRequests.values()) if (matches(job.cacheKey)) releasePatch(job);
   for (const key of [...staleKeys]) if (matches(key)) staleKeys.delete(key);
   for (const key of [...lastTurnAdoptions.keys()]) {
     if (!matches(key)) continue;
@@ -799,7 +800,7 @@ const patches = new RendererLruCache<
   isPinned: (cacheKey) => (activePatchKeys.get(cacheKey) ?? 0) > 0,
   onTrim: () => notifyPatchEviction(false),
 });
-const patchRequests = new Set<string>();
+const patchRequests = new Map<string, PatchJob>();
 let patchSeq = 0;
 /** The newest read asked for per file: an older queued read is dropped. */
 const patchWanted = new Map<string, number>();
@@ -811,6 +812,7 @@ let patchVersion = 0;
 let patchNotifyTimer: ReturnType<typeof setTimeout> | 0 = 0;
 
 registerIdleReclaim(() => {
+  for (const job of patchRequests.values()) if (!activePatchKeys.has(job.cacheKey)) releasePatch(job);
   const hadTurn = turnPatches.size > 0;
   if (!patches.size && !hadTurn) return;
   const before = patches.size;
@@ -905,14 +907,16 @@ function claimPatch(cacheKey: string, stamp: string): PatchJob | null {
   if (held?.stamp === stamp && !held.failed) return null;
   const requestKey = `${cacheKey}\0${stamp}`;
   if (patchRequests.has(requestKey)) return null;
-  patchRequests.add(requestKey);
-  patchSeq += 1;
-  patchWanted.set(cacheKey, patchSeq);
-  return { cacheKey, stamp, seq: patchSeq, requestKey };
+  const job = { cacheKey, stamp, seq: ++patchSeq, requestKey };
+  patchRequests.set(requestKey, job);
+  patchWanted.set(cacheKey, job.seq);
+  return job;
 }
 
 /** A newer read was asked for while this one queued, or its patch arrived. */
-function patchJobStale({ cacheKey, stamp, seq }: PatchJob): boolean {
+function patchJobStale(job: PatchJob): boolean {
+  if (patchRequests.get(job.requestKey) !== job) return true;
+  const { cacheKey, stamp, seq } = job;
   if ((patchWanted.get(cacheKey) ?? 0) > seq) return true;
   const held = patches.peek(cacheKey);
   return held?.stamp === stamp && !held.failed;
@@ -920,7 +924,9 @@ function patchJobStale({ cacheKey, stamp, seq }: PatchJob): boolean {
 
 /** Adopts a read's answer (null: the read failed). Listeners hear (batched)
  *  only when a file's patch text actually moved. */
-function landPatch({ cacheKey, stamp, seq }: PatchJob, answer: SessionDiffFilePatch | null): void {
+function landPatch(job: PatchJob, answer: SessionDiffFilePatch | null): void {
+  if (patchRequests.get(job.requestKey) !== job) return;
+  const { cacheKey, stamp, seq } = job;
   const current = patches.peek(cacheKey);
   if (current && current.seq > seq) return;
   if (answer === null) {
@@ -953,7 +959,9 @@ function landPatch({ cacheKey, stamp, seq }: PatchJob, answer: SessionDiffFilePa
   notifyPatches();
 }
 
-function releasePatch({ cacheKey, seq, requestKey }: PatchJob): void {
+function releasePatch(job: PatchJob): void {
+  const { cacheKey, seq, requestKey } = job;
+  if (patchRequests.get(requestKey) !== job) return;
   patchRequests.delete(requestKey);
   if (patchWanted.get(cacheKey) === seq) patchWanted.delete(cacheKey);
 }

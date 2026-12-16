@@ -554,7 +554,6 @@ impl HandedCalls {
                 if let Some(notice) = limit_notice {
                     follow_ups.push(notice.text());
                 }
-                self.guards.note_progress();
                 let batch_results: Vec<AgentMessage> = results.iter().flatten().cloned().collect();
                 if let Some(Some(stale)) = crate::env::or_cancelled(&self.env.cancel, self.guards.stale_reminder(batch, &batch_results)).await {
                     follow_ups.push(stale);
@@ -1583,20 +1582,19 @@ mod tests {
         assert!(second.follow_ups.is_empty(), "turn-limit notice is emitted once: {:?}", second.follow_ups);
     }
 
-    /// Handed batches notify `TurnGuards::note_progress` and attach any returned `stale_reminder` to `follow_ups`.
     #[tokio::test]
-    async fn mid_turn_todo_guard_attaches_stale_reminder_and_notes_progress() {
-        struct StaleGuard(Arc<std::sync::atomic::AtomicUsize>);
+    async fn mid_turn_todo_guard_receives_the_batch_results_and_attaches_stale_reminder() {
+        struct StaleGuard;
         #[async_trait::async_trait]
         impl TurnGuards for StaleGuard {
-            fn note_progress(&self) {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
             fn note_user_wait(&self) {}
             fn saved(&self) -> Option<serde_json::Value> {
                 None
             }
-            async fn stale_reminder(&self, _: &[ToolCall], _: &[AgentMessage]) -> Option<String> {
+            async fn stale_reminder(&self, calls: &[ToolCall], results: &[AgentMessage]) -> Option<String> {
+                assert_eq!(calls[0].name, "edit");
+                assert_eq!(results[0].tool_call_id(), Some(calls[0].id.as_str()));
+                assert_eq!(results[0].tool_kind, Some(ToolKind::Normal));
                 Some("[mixdog-runtime] update your todo list".into())
             }
             async fn completion_reminder(&self, _: bool) -> Option<String> {
@@ -1604,7 +1602,6 @@ mod tests {
             }
         }
 
-        let progressed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen: Seen = Arc::default();
         let tokens = mixdog_rt::testing::tokens();
         let calls = HandedCalls::new(HandedParts {
@@ -1625,7 +1622,7 @@ mod tests {
             },
             gate: Arc::new(Witness(seen.clone())),
             hooks: None,
-            guards: Arc::new(StaleGuard(progressed.clone())),
+            guards: Arc::new(StaleGuard),
             reuse: None,
             clock: Arc::new(Fixed),
             observer: Arc::new(crate::env::NullObserver),
@@ -1645,7 +1642,6 @@ mod tests {
         });
 
         let handed = calls.call(ToolCall { id: "c1".into(), name: "edit".into(), arguments: json!({ "path": "a" }), native_type: None }).await;
-        assert_eq!(progressed.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(handed.follow_ups.iter().any(|text| text.contains("update your todo list")), "{:?}", handed.follow_ups);
     }
 }
