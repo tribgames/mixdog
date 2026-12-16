@@ -420,9 +420,7 @@ async fn fork_rewind_into_the_base_cuts_the_lineage_view() {
 }
 
 fn big_item(iid: &str) -> Encoded {
-    let body = "x".repeat(200 * 1024);
-    rec(json!({"k":"item","iid":iid,"role":"user","form":"message","model":true,"visible":true,"refs":[],
-        "body":{"inline":{"content":body,"role":"user"}}}))
+    sized_item(iid, 200)
 }
 
 // ───────────── groups (FORMAT.md §3.6): recovery takes a write whole or not at all ─────────────
@@ -661,9 +659,10 @@ async fn a_damaged_group_mid_log_is_damage_and_nothing_after_it_is_truncated() {
 }
 
 fn sized_item(iid: &str, kib: usize) -> Encoded {
-    let body = "x".repeat(kib * 1024);
+    // The log needs the bytes, not a multi-megabyte input to preview generation.
+    let padding = "x".repeat(kib * 1024);
     rec(json!({"k":"item","iid":iid,"role":"user","form":"message","model":true,"visible":true,"refs":[],
-        "body":{"inline":{"content":body,"role":"user"}}}))
+        "body":{"inline":{"content":iid,"role":"user","meta":{"padding":padding}}}}))
 }
 
 /// The whole recovered state of an open: the state a checkpoint at its end would carry (FORMAT.md §6.2), however reached.

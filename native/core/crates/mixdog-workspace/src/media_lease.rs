@@ -338,16 +338,16 @@ impl ProjectFileLeases {
     /// leaves the table and its terminal event is published) and sleeps to the earliest deadline left; a mint wakes it. Run it once,
     /// on the daemon's runtime.
     pub async fn run_expiry(&self) {
-        run_deadlines(&self.changed, |ms| self.sleeper.sleep(ms), || self.end_due()).await;
+        run_deadlines(&self.changed, |deadline| self.sleeper.sleep_until(deadline, self.now.as_ref()), || self.end_due()).await;
     }
 
     /// Ends every lease whose deadline has come, under the table's lock and with the time sampled after taking it (a timer that runs
-    /// late changes nothing: the commit's own check stays authoritative), and answers the delay to the earliest deadline left.
+    /// late changes nothing: the commit's own check stays authoritative), and answers the earliest deadline left.
     fn end_due(&self) -> Option<u64> {
         let mut leases = self.leases();
         let now = (self.now)();
         leases.retain(|(_, lease)| lease.expires_at > now);
-        leases.iter().map(|(_, lease)| lease.expires_at - now).min()
+        leases.iter().map(|(_, lease)| lease.expires_at).min()
     }
 
     /// `leaseMediaFile` over `openAuthorizedFile`: opens `rel` of `root` for `device` (a path outside the folder, through a link
@@ -745,53 +745,32 @@ mod tests {
         assert!(open_within(lanes(), f.root.join("g.png"), f.root.clone(), "image/png".into()).await.unwrap().lease().is_none());
     }
 
-    /// A clock the test moves, whose sleep moves with it: the scheduler's wait ends when the test advances past it, and `sleeps`
-    /// counts the waits begun, so a test knows the scheduler is asleep before it moves the clock.
+    /// The scheduler reports the time it has observed while parked, even when a mint replaces a pending wait.
     struct Manual {
-        now: AtomicU64,
+        registration_delay: AtomicU64,
         moved: tokio::sync::watch::Sender<u64>,
-        sleeps: tokio::sync::watch::Sender<usize>,
         observed: tokio::sync::watch::Sender<u64>,
     }
 
     impl Manual {
         fn new(start: u64) -> Arc<Self> {
             Arc::new(Self {
-                now: AtomicU64::new(start),
+                registration_delay: AtomicU64::new(0),
                 moved: tokio::sync::watch::Sender::new(start),
-                sleeps: tokio::sync::watch::Sender::new(0),
                 observed: tokio::sync::watch::Sender::new(0),
             })
         }
 
         fn clock(self: &Arc<Self>) -> Arc<dyn Fn() -> u64 + Send + Sync> {
             let me = self.clone();
-            Arc::new(move || me.now.load(Ordering::SeqCst))
+            Arc::new(move || *me.moved.borrow())
         }
 
         fn advance(&self, ms: u64) {
-            let now = self.now.fetch_add(ms, Ordering::SeqCst) + ms;
-            self.moved.send_replace(now);
+            self.moved.send_modify(|now| *now += ms);
         }
 
-        /// Returns once the scheduler has begun `n` waits in all.
-        async fn asleep(&self, n: usize) {
-            let mut rx = self.sleeps.subscribe();
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                loop {
-                    if *rx.borrow_and_update() >= n {
-                        return;
-                    }
-                    rx.changed().await.expect("manual clock sleeps channel open");
-                }
-            })
-            .await
-            .unwrap_or_else(|_| panic!("the scheduler did not begin wait {n}"));
-        }
-
-        /// Returns once the scheduler has observed the current clock and stayed parked, or `ended` has fired.
-        async fn settled(&self, ended: &CancellationToken) {
-            let target = self.now.load(Ordering::SeqCst);
+        async fn settled(&self, target: u64, ended: &CancellationToken) {
             let mut seen = self.observed.subscribe();
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 loop {
@@ -810,11 +789,13 @@ mod tests {
     }
 
     impl Sleeper for Manual {
-        fn sleep(&self, ms: u64) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-            let target = self.now.load(Ordering::SeqCst) + ms;
+        fn sleep_until(&self, target: u64, _: &dyn Fn() -> u64) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+            let delay = self.registration_delay.swap(0, Ordering::SeqCst);
+            if delay != 0 {
+                self.advance(delay);
+            }
             let mut moved = self.moved.subscribe();
             let observed = self.observed.clone();
-            self.sleeps.send_modify(|s| *s += 1);
             Box::pin(async move {
                 loop {
                     let now = *moved.borrow_and_update();
@@ -871,7 +852,8 @@ mod tests {
     async fn the_owners_timer_ends_an_untouched_lease_at_its_deadline_and_every_removal_ends_its_event() {
         let (_dir, root) = project();
         std::fs::write(root.join("a.mp4"), b"0123456789").unwrap();
-        let manual = Manual::new(1_000);
+        let start = 1_000;
+        let manual = Manual::new(start);
         let leases = ProjectFileLeases::with_clock_and_sleeper(lanes(), manual.clock(), manual.clone());
         let scheduler = tokio::spawn({
             let leases = leases.clone();
@@ -879,20 +861,21 @@ mod tests {
         });
         let first = leases.mint(&root, "a.mp4", "video/mp4", "phone-1").unwrap();
         let ended = leases.open(&first, "phone-1").await.unwrap().lease().unwrap().ended;
-        manual.asleep(1).await;
+        manual.settled(start, &ended).await;
         // A second lease, minted half an hour later, has a later deadline of its own.
         manual.advance(LEASE_TTL_MS / 2);
+        // Let a millisecond pass between the expiry sweep and registering its next timer.
+        manual.registration_delay.store(1, Ordering::SeqCst);
         let second = leases.mint(&root, "a.mp4", "video/mp4", "phone-2").unwrap();
         let later = leases.open(&second, "phone-2").await.unwrap().lease().unwrap().ended;
-        manual.asleep(2).await;
-        manual.advance(LEASE_TTL_MS / 2 - 1);
-        manual.settled(&ended).await;
+        manual.settled(start + LEASE_TTL_MS / 2 + 1, &ended).await;
+        manual.advance(LEASE_TTL_MS / 2 - 2);
+        manual.settled(start + LEASE_TTL_MS - 1, &ended).await;
         assert!(!ended.is_cancelled() && !leases.is_empty(), "one millisecond before the deadline");
         manual.advance(1);
         assert!(ended_within(&ended).await, "the timer published the end at the deadline");
-        manual.asleep(3).await;
         assert_eq!(leases.len(), 1, "the expired entry left the table");
-        manual.settled(&later).await;
+        manual.settled(start + LEASE_TTL_MS, &later).await;
         assert!(!later.is_cancelled(), "the other lease is untouched");
         // An unpair removes its device's lease and ends its event; an eviction for the cap ends the device's least recently used one's.
         leases.revoke_device("phone-2");

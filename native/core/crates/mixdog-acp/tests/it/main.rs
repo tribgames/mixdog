@@ -7720,15 +7720,13 @@ async fn a_route_switch_during_a_turn_ends_the_session_after_it_and_a_detached_p
 /// the call gets its row, and nothing waits for the agent's deadline.
 #[tokio::test]
 async fn a_turn_whose_mixdog_call_waits_on_its_card_ends_when_its_session_leaves_the_shared_server() {
-    let (world, tools) = handing_in(World::official(&[]));
+    let (world, tools) = handing_in(World::official_shared(&[]));
     let surface = Surface::default();
     surface.0.holds_asks.store(true, Ordering::SeqCst);
     let thread = thread();
     let calling = world.prompt_with(&thread, &surface, r#"tool shell {"command":"ls"}"#, None, CancellationToken::new(), Some(tools.calls(&surface)));
     let release = async {
-        while surface.0.asks.lock().unwrap().is_empty() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        surface.until_asked().await;
         world.agents.release(&thread);
     };
     let (end, ()) = within("the turn's end", async { tokio::join!(calling, release) }).await;
@@ -7927,15 +7925,13 @@ async fn an_open_waiting_for_a_server_retired_by_a_sign_in_opens_on_a_new_server
 /// A turn waiting on an approval card ends when its session leaves the shared server, instead of waiting on the card.
 #[tokio::test]
 async fn a_turn_waiting_on_an_approval_card_ends_when_its_session_leaves_the_shared_server() {
-    let world = World::official(&[]);
+    let world = World::official_shared(&[]);
     let surface = Surface::default();
     surface.0.holds_asks.store(true, Ordering::SeqCst);
     let thread = thread();
     let asking = world.prompt(&thread, &surface, "permission", None, CancellationToken::new());
     let release = async {
-        while surface.0.asks.lock().unwrap().is_empty() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        surface.until_asked().await;
         world.agents.release(&thread);
     };
     let (end, ()) = within("the turn's end", async { tokio::join!(asking, release) }).await;

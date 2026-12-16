@@ -48,23 +48,25 @@ impl Drop for EndOnDrop {
     }
 }
 
-/// Sleeps a number of milliseconds on its owner's clock; tests substitute one that moves with their clock.
+/// Waits for a deadline in milliseconds on the owner's clock.
 pub trait Sleeper: Send + Sync {
-    fn sleep(&self, ms: u64) -> Pin<Box<dyn Future<Output = ()> + Send>>;
+    fn sleep_until(&self, deadline: u64, now: &dyn Fn() -> u64) -> Pin<Box<dyn Future<Output = ()> + Send>>;
 }
 
 /// The daemon's sleep.
 pub struct TokioSleeper;
 
 impl Sleeper for TokioSleeper {
-    fn sleep(&self, ms: u64) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        Box::pin(mixdog_rt::time::sleep(Duration::from_millis(ms)))
+    fn sleep_until(&self, deadline: u64, now: &dyn Fn() -> u64) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        let base = mixdog_rt::time::Instant::now();
+        let remaining = Duration::from_millis(deadline.saturating_sub(now()));
+        Box::pin(mixdog_rt::time::sleep_until(base + remaining))
     }
 }
 
 /// An earliest-deadline scheduler for one owner, with no timer per stream: `end_due` ends what is due under the owner's lock (and
-/// samples the time after taking it) and answers the delay in milliseconds to the earliest deadline left, `None` when nothing is
-/// scheduled. The loop sleeps that long, or until `changed` says a deadline was added or moved earlier, and asks again: a timer that
+/// samples the time after taking it) and gives `sleep` the next wake time in the owner's units, `None` when nothing is
+/// scheduled. The loop waits for that timer or until `changed` says a deadline was added or moved earlier, and asks again: a timer that
 /// fires for a deadline that has since moved (a download's idle renewal) finds nothing due and sleeps to the new one. The wake is
 /// subscribed before `end_due` looks, so an addition made meanwhile is not lost.
 pub async fn run_deadlines<F: Future<Output = ()>>(changed: &Notify, sleep: impl Fn(u64) -> F, mut end_due: impl FnMut() -> Option<u64>) {
@@ -73,9 +75,9 @@ pub async fn run_deadlines<F: Future<Output = ()>>(changed: &Notify, sleep: impl
         tokio::pin!(woken);
         woken.as_mut().enable();
         match end_due() {
-            Some(after) => {
+            Some(wake) => {
                 tokio::select! {
-                    () = sleep(after) => {}
+                    () = sleep(wake) => {}
                     () = &mut woken => {}
                 }
             }
