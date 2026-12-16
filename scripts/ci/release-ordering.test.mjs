@@ -164,16 +164,16 @@ test('Linux arm64 source tests run before Linux packaging or mixdogd completes',
     assert.ok(needsOf(shaGate).includes(dep), `linux-verify-sha-gate needs ${dep}`);
 });
 
-test('publish downloads only the npm tarball artifact into staged-npm/npm-tarballs', () => {
+test('publish-npm downloads only the npm tarball artifact into staged-npm/npm-tarballs', () => {
   const pack = release.jobs['pack-npm'];
-  const pub = release.jobs.publish;
+  const pub = release.jobs['publish-npm'];
   assert.equal(pack.outputs.tarball_artifact_id, '${{ steps.tarball-only.outputs.artifact-id }}');
   const upload = pack.steps.find((s) => s.id === 'tarball-only');
   assert.equal(upload.with.path, 'npm-tarballs/*.tgz');
   const download = pub.steps.find(
     (s) => s.uses?.startsWith('actions/download-artifact@') && s.with?.['artifact-ids'] === '${{ needs.pack-npm.outputs.tarball_artifact_id }}'
   );
-  assert.ok(download, 'publish downloads tarball_artifact_id');
+  assert.ok(download, 'publish-npm downloads tarball_artifact_id');
   assert.equal(download.with['digest-mismatch'], 'error');
   assert.equal(download.with.path, 'staged-npm/npm-tarballs');
 });

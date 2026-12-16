@@ -1,0 +1,89 @@
+name: Recover v1.5.6 web relay
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  coverage-gate:
+    uses: ./.github/workflows/release-gate.yml
+    with:
+      ref: ${{ github.sha }}
+      gate: relay-recovery
+    secrets:
+      RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+
+  recover:
+    needs: coverage-gate
+    if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    environment: production
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          path: source
+          persist-credentials: false
+          sparse-checkout: |
+            apps/relay
+            scripts
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+      - name: Verify the public tag and original Deploy archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v1.5.6
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v1.5.6" --jq .object.sha)" = 646d971ab8142bfc508153560a46413297c6c1fe
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17010558648/zip" > relay.zip
+          echo '1d27a608d7e2f72c018e03cab29bf52332e7a8a457991c5e7df3fc24f552894e  relay.zip' | sha256sum --check
+      - name: Restage the original renderer without its old precompression
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from zipfile import ZipFile
+          with ZipFile("relay.zip") as archive:
+              for path in archive.namelist():
+                  if path.startswith("renderer/") and not path.endswith(".br"):
+                      archive.extract(path, "source/apps/desktop/out")
+                  elif path == "mixdog-relay" or path.startswith("deploy/"):
+                      archive.extract(path, "apps/relay")
+          PY
+          node source/apps/relay/scripts/stage-web.mjs
+          mv source/apps/relay/renderer apps/relay/
+      - name: Verify the published Android download
+        id: android
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node source/scripts/mobile-release.mjs link --require=mobile-v0.1.29
+      - name: Configure pinned production SSH identity
+        env:
+          RELAY_SSH_KEY: ${{ secrets.RELAY_SSH_KEY }}
+          RELAY_KNOWN_HOSTS: ${{ secrets.RELAY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$RELAY_SSH_KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$RELAY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
+      - name: Atomically deploy and verify production
+        env:
+          RELAY_HOST: ${{ vars.RELAY_HOST }}
+          RELAY_PORT: ${{ vars.RELAY_PORT }}
+          RELAY_USER: ${{ vars.RELAY_USER }}
+          RELAY_DOMAIN: ${{ vars.RELAY_DOMAIN }}
+          RELEASE_TAG: v1.5.6
+          ANDROID_URL: ${{ steps.android.outputs.url }}
+        run: bash source/scripts/ci/deploy-production-relay.sh

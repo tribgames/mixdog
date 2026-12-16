@@ -922,6 +922,9 @@ test('7. a disabled job, a removed needs edge or a tolerated failure fails the p
   const tolerated = clean();
   tolerated['release-gate.yml'].jobs.runtime['continue-on-error'] = true;
   assert.match(wiringProblems(tolerated, plan).join('\n'), /job runtime tolerates its own failure/);
+  const ignoredNpmFailure = clean();
+  ignoredNpmFailure['release.yml'].jobs['publish-npm']['continue-on-error'] = true;
+  assert.match(wiringProblems(ignoredNpmFailure, plan).join('\n'), /job publish-npm tolerates its own failure/);
   const noUpload = clean();
   noUpload['release-gate.yml'].jobs.relay.steps = noUpload['release-gate.yml'].jobs.relay.steps.filter(
     (step) => step.uses !== './.github/actions/upload-evidence'
@@ -1372,6 +1375,20 @@ test('release refs: no force, candidates only before the gate, and every sink ch
       /its gate coverage-gate is not a job that calls the full-release gate/,
     ],
     [
+      'a relay recovery no longer waits for the full gate',
+      (w) => {
+        w['recover-relay.yml'].jobs.recover.needs = [];
+      },
+      /sink recover-relay\.yml recover .* does not need its gate coverage-gate/,
+    ],
+    [
+      'a different relay archive is substituted for the published release',
+      (w) => {
+        stepOf(w['recover-relay.yml'].jobs.recover, /sha256sum/).run = 'true';
+      },
+      /recover-relay\.yml#recover differs from the reviewed job/,
+    ],
+    [
       'the leased ref push is edited',
       (w) => {
         stepOf(w['release.yml'].jobs['push-release-refs'], /git push/).run +=
@@ -1416,9 +1433,9 @@ test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues w
     [
       'npm publishes in a rehearsal',
       (w) => {
-        delete stepOf(w['release.yml'].jobs.publish, /publish-npm\.mjs publish /).if;
+        delete stepOf(w['release.yml'].jobs['publish-npm'], /publish-npm\.mjs publish /).if;
       },
-      /release\.yml#publish step "Publish the npm package" may run in a rehearsal and holds NPM_TOKEN/,
+      /release\.yml#publish-npm step "Publish the npm package" may run in a rehearsal and holds NPM_TOKEN/,
     ],
     [
       'the relay deploys once publish succeeded, which it does in a rehearsal',
@@ -1579,11 +1596,11 @@ test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues w
     [
       'a guard on an env value, which a step before it may replace through $GITHUB_ENV',
       (w) => {
-        const job = w['release.yml'].jobs.publish;
+        const job = w['release.yml'].jobs['publish-npm'];
         job.env = { ...job.env, PUBLISHING: '${{ !inputs.rehearsal }}' };
         stepOf(job, /publish-npm\.mjs publish /).if = "${{ env.PUBLISHING == 'true' }}";
       },
-      /release\.yml#publish step "Publish the npm package" may run in a rehearsal and holds NPM_TOKEN/,
+      /release\.yml#publish-npm step "Publish the npm package" may run in a rehearsal and holds NPM_TOKEN/,
     ],
     [
       'a guard on a job output of a value known only to be falsy, which GitHub hands on as "false", "0" or ""',

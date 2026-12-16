@@ -8,6 +8,7 @@ on:
     workflows:
       - Release Gate
       - Deploy
+      - Recover v1.5.6 web relay
       - dependency-audit
       - Suite Health
       - linux-desktop-verify

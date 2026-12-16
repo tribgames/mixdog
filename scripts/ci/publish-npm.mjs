@@ -1,5 +1,4 @@
-// The npm half of the publication and the release assets it points at (release.yml seal-hidden-release, then
-// publish-staged-release), in this order:
+// The npm package and its release assets (release.yml: seal-release, publish, publish-npm), in this order:
 //   node scripts/ci/publish-npm.mjs upload-runtime <staged>
 //     uploads the runtime archives the package's manifest names (<staged>/npm-runtime) to the hidden draft
 //     (scripts/ci/release-assets.mjs uploadAssets) and exports their records as NPM_RUNTIME_ASSETS for the rest of the job

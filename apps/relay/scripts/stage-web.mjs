@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { brotliCompress, constants } from 'node:zlib';
 import { HASHED_ASSET_NAME } from '../lib/hashed-asset-name.mjs';
+import { inspectRenderer } from '../lib/renderer-readiness.mjs';
 import { mapPool } from './map-pool.mjs';
 
 const relayRoot = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -58,6 +59,14 @@ export function brotliCacheName(relativeName, quality) {
   return `${cacheKey}.q${quality}.br`;
 }
 
+export function stripDesktopFirstScreenHints(html) {
+  return String(html).replace(
+    /(<template id="mixdog-first-screen">)([\s\S]*?)(<\/template>)/,
+    (_match, open, body, close) =>
+      `${open}${body.replace(/[ \t]*<link\b[^>]*\bdata-mixdog-surface="desktop"[^>]*>\r?\n?/g, '')}${close}`
+  );
+}
+
 function* walk(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
@@ -66,12 +75,17 @@ function* walk(dir) {
   }
 }
 
-async function runStageWeb() {
-  const fastBrotli = isFastDevBrotliEnabled(process.env);
+export async function stageWeb({
+  sourceDir = rendererDist,
+  outputDir = webDir,
+  cacheDir: precompressCacheDir = cacheDir,
+  env = process.env,
+} = {}) {
+  const fastBrotli = isFastDevBrotliEnabled(env);
   const stats = { files: 0, raw: 0, brotli: 0, cacheHits: 0 };
 
   async function encode(cacheName, cacheable, produce) {
-    const cachePath = join(cacheDir, cacheName);
+    const cachePath = join(precompressCacheDir, cacheName);
     if (cacheable && existsSync(cachePath)) {
       stats.cacheHits += 1;
       return readFileSync(cachePath);
@@ -90,7 +104,7 @@ async function runStageWeb() {
   async function precompress(file) {
     const raw = readFileSync(file);
     if (raw.length < MIN_BYTES) return;
-    const relativeName = relative(webDir, file);
+    const relativeName = relative(outputDir, file);
     const cacheable = HASHED_ASSET_NAME.test(relativeName);
     const quality = resolveBrotliQuality(raw.length, { fastBrotli });
     const brotliBody = await encode(brotliCacheName(relativeName, quality), cacheable, () =>
@@ -109,27 +123,42 @@ async function runStageWeb() {
     }
   }
 
-  if (!existsSync(join(rendererDist, 'index.html'))) {
-    console.error('[relay] renderer build not found. Run `npm run build` in apps/desktop first.');
-    process.exit(1);
+  if (!existsSync(join(sourceDir, 'index.html'))) {
+    throw new Error('renderer build not found. Run `npm run build` in apps/desktop first.');
   }
-  rmSync(webDir, { recursive: true, force: true });
-  cpSync(rendererDist, webDir, { recursive: true });
-  mkdirSync(cacheDir, { recursive: true });
+  rmSync(outputDir, { recursive: true, force: true });
+  try {
+    cpSync(sourceDir, outputDir, { recursive: true });
+    const indexPath = join(outputDir, 'index.html');
+    const sourceHtml = readFileSync(indexPath, 'utf8');
+    const webHtml = stripDesktopFirstScreenHints(sourceHtml);
+    if (webHtml !== sourceHtml) writeFileSync(indexPath, webHtml, 'utf8');
+    inspectRenderer(outputDir);
 
-  const targets = [...walk(webDir)].filter((file) => COMPRESSIBLE.has(extname(file).toLowerCase()));
-  const startedAt = Date.now();
-  await mapPool(targets, CONCURRENCY, precompress);
+    mkdirSync(precompressCacheDir, { recursive: true });
 
-  const mb = (bytes) => `${(bytes / 1024 / 1024).toFixed(2)}MB`;
-  const qualityNote = fastBrotli ? `, q${DEV_VPS_FAST_BROTLI_QUALITY}` : '';
-  console.log(`[relay] staged web app -> ${webDir}`);
-  console.log(
-    `[relay] precompressed ${stats.files} files: ${mb(stats.raw)} -> ${mb(stats.brotli)} brotli` +
-      ` (${stats.cacheHits} cache hits${qualityNote}, ${((Date.now() - startedAt) / 1000).toFixed(1)}s)`
-  );
+    const targets = [...walk(outputDir)].filter((file) => COMPRESSIBLE.has(extname(file).toLowerCase()));
+    const startedAt = Date.now();
+    await mapPool(targets, CONCURRENCY, precompress);
+
+    const mb = (bytes) => `${(bytes / 1024 / 1024).toFixed(2)}MB`;
+    const qualityNote = fastBrotli ? `, q${DEV_VPS_FAST_BROTLI_QUALITY}` : '';
+    console.log(`[relay] staged web app -> ${outputDir}`);
+    console.log(
+      `[relay] precompressed ${stats.files} files: ${mb(stats.raw)} -> ${mb(stats.brotli)} brotli` +
+        ` (${stats.cacheHits} cache hits${qualityNote}, ${((Date.now() - startedAt) / 1000).toFixed(1)}s)`
+    );
+  } catch (error) {
+    rmSync(outputDir, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  await runStageWeb();
+  try {
+    await stageWeb();
+  } catch (error) {
+    console.error(`[relay] ${error?.message || error}`);
+    process.exit(1);
+  }
 }

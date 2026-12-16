@@ -578,7 +578,7 @@ jobs:
     uses: ./.github/workflows/release.yml
     permissions:
       contents: write # callee prepare/publish/desktop jobs
-      id-token: write # callee publish: npm --provenance
+      id-token: write # callee publish-npm: npm --provenance
       actions: read # callee desktop packages poll this run for the desktop-out artifact
     with:
       tag: ${{ needs.plan.outputs.app_tag }}

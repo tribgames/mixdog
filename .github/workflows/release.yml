@@ -1153,18 +1153,17 @@ jobs:
           test -n "$RELEASE_ID"
           node scripts/ci/release-assets.mjs verify-desktop
 
-  # A rehearsal runs this job up to publication: the release notes are written; the draft is never made public, nothing is fetched
-  # publicly, and npm only checks the package (`dry-run`, without the npm token).
+  # Once the desktop is public its matching web client must ship even if npm fails.
   publish:
     name: publish-staged-release
-    needs: [identity, coverage-gate, push-release-refs, prepared-runtime-join, seal-release, server-bundle-assets, pack-npm, prepare-github-release, desktop-windows, desktop-darwin-arm64, desktop-darwin-x64, desktop-linux-x64, desktop-linux-arm64]
+    needs: [identity, coverage-gate, push-release-refs, prepared-runtime-join, seal-release, server-bundle-assets, prepare-github-release, desktop-windows, desktop-darwin-arm64, desktop-darwin-x64, desktop-linux-x64, desktop-linux-arm64]
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     permissions:
       contents: write
-      id-token: write
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - &publish-checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
@@ -1173,23 +1172,10 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
-          registry-url: "https://registry.npmjs.org"
-
-      - name: Require the verified npm tarball artifact ID
-        env:
-          NPM_TARBALL_ARTIFACT: ${{ needs.pack-npm.outputs.tarball_artifact_id }}
-        shell: bash
-        run: '[[ "$NPM_TARBALL_ARTIFACT" =~ ^[0-9]+$ ]]'
-
-      - name: Download staged npm tarball
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          artifact-ids: ${{ needs.pack-npm.outputs.tarball_artifact_id }}
-          digest-mismatch: error
-          path: staged-npm/npm-tarballs
 
       # push-release-refs created the tag at the commit the gate verified; a rehearsal creates none.
-      - name: Require the release tag to name the verified commit
+      - &verify-publish-tag
+        name: Require the release tag to name the verified commit
         if: ${{ !inputs.rehearsal }}
         env:
           RELEASE_TAG: ${{ inputs.tag }}
@@ -1237,6 +1223,35 @@ jobs:
           git fetch --force origin "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
           test "$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}")" = "$RELEASE_REF"
           node scripts/ci/release-assets.mjs publish-desktop /tmp/release-notes.md
+
+  publish-npm:
+    needs: [coverage-gate, push-release-refs, prepared-runtime-join, publish, pack-npm]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - *publish-checkout
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Require the verified npm tarball artifact ID
+        env:
+          NPM_TARBALL_ARTIFACT: ${{ needs.pack-npm.outputs.tarball_artifact_id }}
+        shell: bash
+        run: '[[ "$NPM_TARBALL_ARTIFACT" =~ ^[0-9]+$ ]]'
+
+      - name: Download staged npm tarball
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.pack-npm.outputs.tarball_artifact_id }}
+          digest-mismatch: error
+          path: staged-npm/npm-tarballs
+
+      - *verify-publish-tag
 
       # The package fetches its runtime from the release: each archive must download publicly, with the launcher's own client
       # and no credential, as the package names it before npm has the package.
@@ -1797,8 +1812,16 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     environment: production
-    permissions: {}
+    permissions:
+      contents: read
     steps:
+      - name: Check out production relay deploy script
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /scripts/ci/deploy-production-relay.sh
       - name: Download staged production relay
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -1823,25 +1846,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag }}
           ANDROID_URL: ${{ needs.android-link.outputs.url }}
         shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          [[ "$RELAY_PORT" =~ ^[0-9]+$ ]]
-          [[ "$ANDROID_URL" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases$ || "$ANDROID_URL" =~ ^https://github\.com/tribgames/mixdog/releases/download/mobile-v[0-9]+\.[0-9]+\.[0-9]+/[A-Za-z0-9_.-]+\.apk$ ]]
-          DESKTOP_VERSION="${RELEASE_TAG#v}"
-          ARCHIVE="/tmp/mixdog-relay-${RELEASE_TAG}.tar.gz"
-          REMOTE_DIR="/tmp/mixdog-relay-${RELEASE_TAG}"
-          tar -czf "$ARCHIVE" -C apps/relay .
-          scp -P "$RELAY_PORT" "$ARCHIVE" "$RELAY_USER@$RELAY_HOST:$ARCHIVE"
-          ssh -p "$RELAY_PORT" "$RELAY_USER@$RELAY_HOST" \
-            "set -euo pipefail; rm -rf '$REMOTE_DIR'; mkdir -p '$REMOTE_DIR'; tar -xzf '$ARCHIVE' -C '$REMOTE_DIR'; bash '$REMOTE_DIR/deploy/deploy-release.sh' '$RELAY_DOMAIN' '$RELEASE_TAG' '$DESKTOP_VERSION' '$ANDROID_URL'; rm -rf '$REMOTE_DIR' '$ARCHIVE'"
-          EXPECTED=$(sha256sum apps/relay/renderer/index.html | awk '{print $1}')
-          ACTUAL=$(ssh -p "$RELAY_PORT" "$RELAY_USER@$RELAY_HOST" \
-            "sha256sum /opt/mixdog-relay/renderer/index.html | awk '{print \$1}'")
-          test "$EXPECTED" = "$ACTUAL"
-          curl --fail --silent --show-error "https://$RELAY_DOMAIN/healthz" | grep -q '"status":"ok"'
-          app_page="$(curl --fail --silent --show-error "https://$RELAY_DOMAIN/app")"
-          grep -qF "href=\"$ANDROID_URL\"" <<<"$app_page"
+        run: bash scripts/ci/deploy-production-relay.sh
 
   # A rehearsal leaves no release behind, however it ended: every draft under its DRAFT_TAG is deleted with its assets (found by
   # the tag, so a draft whose job did not report its id goes too), and the run fails if a tag of that name exists. A rehearsal

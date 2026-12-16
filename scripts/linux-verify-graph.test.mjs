@@ -337,6 +337,24 @@ test('release graph (reusable call simulated): publish runs only when every inne
   assert.equal(relay.results['deploy-relay'], 'skipped');
 });
 
+test('npm failure fails the release without blocking the matching web client after GitHub publication', () => {
+  const npm = Object.keys(release.jobs).find((name) =>
+    release.jobs[name].steps?.some((step) => /publish-npm\.mjs publish /.test(step.run))
+  );
+  assert.ok(npm);
+  const inputs = { mobile_version: '0.1.29' };
+  const { results } = runWorkflow(release, { inputs, outcomes: { [npm]: 'failure' } });
+  assert.equal(results['deploy-relay'], 'success');
+  assert.equal(results['publish-mobile-android'], 'success');
+  assert.equal(results['publish-mobile-ios'], 'success');
+  assert.equal(aggregate(results), 'failure');
+  assert.ok(!ancestorsOf(release.jobs, 'deploy-relay').has(npm));
+
+  const unpublished = runWorkflow(release, { inputs, outcomes: { publish: 'failure' } });
+  assert.equal(unpublished.results['deploy-relay'], 'skipped');
+  assert.equal(unpublished.results[npm], 'skipped');
+});
+
 test('release graph with the pre-fix conditions: publish would have proceeded with the proofs silently skipped', () => {
   const broken = runWorkflow(release, {
     only: publishSubgraph(),

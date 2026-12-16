@@ -159,7 +159,7 @@ of 690 s and are given 720 s by an override in the config.
 ## Release coverage
 
 Publication is impossible unless every tracked test file and Rust test target ran at least one case on each leg that must run it,
-and every skip a runner reported is an exact reviewed exception, at the exact release commit. `coverage-gate` is a literal hard `needs` of every job that publishes the app (`release.yml` `publish`, `publish-mobile-android`, `publish-mobile-ios` and `submit-mobile-ios-review`, the sink workflow `build-runtime.yml` and the signing workflows `mobile-android.yml` and `mobile-ios.yml`, which are reachable only through
+and every skip a runner reported is an exact reviewed exception, at the exact release commit. `coverage-gate` is a literal hard `needs` of every job that publishes the app (`release.yml` `publish`, `publish-npm`, `publish-mobile-android`, `publish-mobile-ios` and `submit-mobile-ios-review`, the sink workflow `build-runtime.yml` and the signing workflows `mobile-android.yml` and `mobile-ios.yml`, which are reachable only through
 `workflow_call`). It has no `if`, and nothing reads run history to authorise a release: the gate runs for the resolved SHA on
 every path. A release has this one full gate, at the app commit. The native assets a deploy publishes first (the PostgreSQL
 runtime bundles, the voice runtime, the graph binaries) are certified by their own workers' builds, smokes and byte checks at the
@@ -182,8 +182,11 @@ path. The handoff downloads the worker's manifest by artifact ID and stages the 
   creates the app tag there, and it waits for the prepared-runtime join as well as the gate: no release ref is written before every
   replacement an exception promises (a case skipped in the gate and run in the Windows package job) has its evidence, and the
   wiring check requires every leased push to need every job that runs `cli.mjs join`. A release tag is never forced or moved; an
-  existing tag at another commit fails the run. `publish`, `publish-mobile-android`, `publish-mobile-ios` and `submit-mobile-ios-review` need `push-release-refs`, and
-  `publish-mobile-android` and `publish-mobile-ios` need `publish` too: the APK `mobile-android` built and signed and the archive `mobile-ios` built beside the desktop packages go out (`mobile-vX.Y.Z` and TestFlight) only once the desktop release is public. A finished Deploy run's candidate refs are deleted seven days after it
+  existing tag at another commit fails the run. `publish`, `publish-npm`, `publish-mobile-android`, `publish-mobile-ios` and `submit-mobile-ios-review` need `push-release-refs`.
+  `publish-npm`, `publish-mobile-android` and `publish-mobile-ios` also need `publish`: the npm package, Android APK (`mobile-vX.Y.Z`) and iOS archive (TestFlight) go out only once the desktop release is public.
+  A failed `publish-npm` fails Deploy without blocking the mobile releases or `deploy-relay`, which serves the matching web client.
+  `recover-relay.yml` is restricted to the public v1.5.6 release while it is Latest. It gates the recovery commit and verifies the original tag and archive digest before restaging the web client. It never republishes desktop, npm or mobile artifacts.
+  A finished Deploy run's candidate refs are deleted seven days after it
   ended, with its staging artifacts (`candidate-refs-cleanup.yml`). Every artifact a gate
   call produces or consumes (manifest, evidence, listings, the core-tests archive, `mixdogd-dev`) is scoped to the run and named by
   `artifacts.mjs`: kind, the caller's `gate` name and the SHA. A rerun producer replaces its own named artifact; consumers reuse

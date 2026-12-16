@@ -257,10 +257,24 @@ test('Release builds Android beside the desktop, publishes it after the desktop 
   const relay = release.jobs['deploy-relay'];
   assert.deepEqual(relay.needs, ['publish', 'stage-relay', 'android-link']);
   assert.match(relay.if, /needs\.android-link\.result == 'success'/);
+  assert.deepEqual(relay.permissions, { contents: 'read' });
+  const checkoutIndex = relay.steps.findIndex((step) => step.uses?.startsWith('actions/checkout@'));
+  const downloadIndex = relay.steps.findIndex((step) => step.uses?.startsWith('actions/download-artifact@'));
+  assert.ok(
+    checkoutIndex >= 0 && checkoutIndex < downloadIndex,
+    'checks out only the deploy script before staging apps/relay'
+  );
+  const checkoutStep = relay.steps[checkoutIndex];
+  assert.equal(checkoutStep.with.ref, '${{ inputs.ref }}');
+  assert.equal(checkoutStep.with['persist-credentials'], false);
+  assert.equal(checkoutStep.with['sparse-checkout-cone-mode'], false);
+  assert.equal(checkoutStep.with['sparse-checkout'], '/scripts/ci/deploy-production-relay.sh');
   const deployStep = relay.steps.find((step) => step.name === 'Atomically deploy and verify production');
   assert.equal(deployStep.env.ANDROID_URL, '${{ needs.android-link.outputs.url }}');
+  assert.equal(deployStep.run.trim(), 'bash scripts/ci/deploy-production-relay.sh');
+  const deployScript = readFileSync(new URL('./ci/deploy-production-relay.sh', import.meta.url), 'utf8');
   assert.match(
-    deployStep.run,
+    deployScript,
     /deploy-release\.sh' '\$RELAY_DOMAIN' '\$RELEASE_TAG' '\$DESKTOP_VERSION' '\$ANDROID_URL'/
   );
 });

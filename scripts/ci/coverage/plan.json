@@ -1596,6 +1596,15 @@
     },
     {
       "workflow": "release.yml",
+      "job": "publish-npm",
+      "kind": "public-release",
+      "gate": "coverage-gate",
+      "owner": "release-engineering",
+      "directGate": "coverage-gate",
+      "requiredNeeds": ["coverage-gate", "push-release-refs", "prepared-runtime-join", "publish", "pack-npm"]
+    },
+    {
+      "workflow": "release.yml",
       "job": "publish-mobile-android",
       "kind": "public-release",
       "gate": "coverage-gate",
@@ -1742,6 +1751,15 @@
       "if": "${{ always() && needs.plan.result == 'success' && needs.prepare-app.result == 'success' }}"
     },
     {
+      "workflow": "recover-relay.yml",
+      "job": "recover",
+      "kind": "production-deploy",
+      "gate": "coverage-gate",
+      "directGate": "coverage-gate",
+      "owner": "release-engineering",
+      "if": "${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}"
+    },
+    {
       "workflow": "tidy-engines-mirror.yml",
       "job": "mirror",
       "kind": "public-release",
@@ -1794,6 +1812,8 @@
       "deploy.yml#native-commit": "e543833393737460666d7178864c12ae951974660d5427920bf4a554ac63342e",
       "deploy.yml#prepare-app": "49793b896aa5e83dd7b41823365f214e9f22523938c5ba9b7a4e09b321ee15f6",
       "deploy.yml#candidate-cleanup": "202b50ceaf4963243e682c4642f6d5c64ead9e5dcb609cc649ff8629daff4b78",
+      "recover-relay.yml#coverage-gate": "1c00bfbc6d0536c2448471207f17a3858b4393b3755a3f92b6f50074dbb3ab51",
+      "recover-relay.yml#recover": "4483e26a0ef40e236daab6978fe3840848b92f0c2e2c49cd07f78078841c649d",
       "release.yml#push-release-refs": "c48503f18a3d5cf549f5db1891260938d31a73733e41d1bbf1933dc41ab40260",
       "refresh-runtime-manifest.yml#authorize": "96db9520b2513bbd5c55b2bbc8765896a728ea0a8cebcecbf7f88f8e9533ca94",
       "refresh-runtime-manifest.yml#refresh": "60679ef5d185e19e8aaaf912d5287f7d3b4456499eef525139cbf7eb61c05fd2"
@@ -1839,7 +1859,8 @@
       "deploy.yml#release": "calls release.yml with rehearsal set, whose jobs this check walks in turn",
       "release.yml#push-release-refs": "checks that the release commit descends from the deploy's; the push does not run and the checkout keeps no credential",
       "release.yml#seal-release": "fills and verifies the rehearsal's own draft",
-      "release.yml#publish": "writes the notes and runs npm's dry run without the npm token; publication, the public download check and the npm publish do not run",
+      "release.yml#publish": "writes the notes without making the draft public",
+      "release.yml#publish-npm": "checks the staged tarball with npm's dry run without the npm token; the public download check and npm publish do not run",
       "release.yml#prepare-github-release": "creates the rehearsal's own draft (DRAFT_TAG)",
       "release.yml#server-bundle-assets": "uploads the server bundles to the rehearsal's own draft",
       "release.yml#desktop-windows": "signs and packages the installer and uploads it to the rehearsal's own draft",

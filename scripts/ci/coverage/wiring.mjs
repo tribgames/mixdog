@@ -242,13 +242,15 @@ function gateJobProblems(workflows, plan, fail) {
 function releaseProblems(workflows, fail) {
   const release = workflows['release.yml'];
   if (!release) return;
-  const publish = release.jobs.publish;
-  if (!publish) fail('release.yml has no publish job');
-  else {
-    if (!needsOf(publish).includes('coverage-gate'))
-      fail('release.yml publish does not list coverage-gate in its needs');
-    if (publish.if !== undefined || publish['continue-on-error'])
-      fail('release.yml publish has an `if` or tolerates failure');
+  for (const name of ['publish', 'publish-npm']) {
+    const job = release.jobs[name];
+    if (!job) {
+      fail(`release.yml has no ${name} job`);
+      continue;
+    }
+    if (!needsOf(job).includes('coverage-gate')) fail(`release.yml ${name} does not list coverage-gate in its needs`);
+    if (job.if !== undefined) fail(`release.yml ${name} has an \`if\``);
+    toleranceProblems(name, job, fail);
   }
   const caller = release.jobs['coverage-gate'];
   if (caller?.uses !== './.github/workflows/release-gate.yml')
