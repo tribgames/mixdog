@@ -7927,6 +7927,25 @@
         "native/core/crates/mixdog-services/Cargo.toml",
         "lib",
         "mixdog_services",
+        "memory::tests::boot::memory_and_search_reopen_together_after_the_postmaster_exits"
+      ],
+      "platform": "windows",
+      "slot": "ci",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
         "memory::tests::core_memory::edit_and_delete_follow_the_listed_revision"
       ],
       "platform": "windows",
@@ -8633,6 +8652,25 @@
         "memory::tests::jobs::the_tick_runs_the_scheduled_cycle_and_shutdown_stops_it"
       ],
       "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::jobs::the_watcher_first_sweep_ingests_a_backlog_wider_than_sweep_concurrency"
+      ],
+      "platform": "windows",
+      "slot": "ci",
       "kind": "ignored",
       "reasonCode": "nextest-ignored",
       "owner": "release-engineering",
@@ -9404,9 +9442,47 @@
         "native/core/crates/mixdog-services/Cargo.toml",
         "lib",
         "mixdog_services",
+        "memory::tests::transcript_tail::a_large_unicode_backlog_streams_across_chunks_with_exact_offsets_and_partial_line_resume"
+      ],
+      "platform": "windows",
+      "slot": "ci",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
         "memory::tests::transcript_tail::a_run_of_nul_bytes_before_a_line_and_a_crlf_line_end_do_not_hide_the_line"
       ],
       "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::transcript_tail::a_transient_insert_error_mid_backlog_stops_before_the_failing_line_and_retries_after_fix"
+      ],
+      "platform": "windows",
+      "slot": "ci",
       "kind": "ignored",
       "reasonCode": "nextest-ignored",
       "owner": "release-engineering",
