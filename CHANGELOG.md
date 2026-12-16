@@ -5,114 +5,61 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
-This release streamlines the agent harness with leaner prompts and tool specs, faster exploration and line-based editing in fewer turns, and lower token overhead including 1-hour Claude prompt caching for sub-agents, alongside 15 colour themes and mid-task fallback for ACP agents.
+This release adds multi-account support for Antigravity ACP, introduces GPT-6.3 Persistent mode, and makes long conversations easier to navigate.
 
 ### New features
 
-- **Colour themes** — Added 15 themes alongside Built-in in Settings › Appearance › Color theme: five Mixdog originals and ten classics, each tuned for readability in light and dark modes.
-- **Bold text in replies** — Added `reply-bold` to theme files so you can choose the colour of bold text in replies (#561).
-- **Send menu** — Added “Insert now” and “Run after this task” when you press and hold or right-click Send during a reply. `Ctrl+Enter` still schedules directly.
-- **Message times and copying** — Added timestamps to messages and replies, and Copy to your messages and bot chat replies, including on phones (#546, #532, #560, thanks @Lahai-Roi).
-- **Find in conversation** — Added search with next and previous matches in the current chat. On phones, tap Search in the header (#532).
-- **Session links** — Added Copy › Session link to open a session from other apps or transcripts via `mixdog://session/<id>`, including in the Linux AppImage (#519).
-- **Quota fallback** — Added automatic handover when an ACP agent hits its quota mid-turn. The fallback model continues the work and handles new sessions until reset (#510).
-- **ACP models** — Added service cards in Settings › Model management to choose favourites and show or hide models for ACP agents such as Antigravity (#545, #532, thanks @Lahai-Roi).
-- **Account selection** — Added an account picker for each model and per-account usage caps. Only automatic rotation switches to the next account at the cap. If you pin a route to one account or select it manually, work stops and the composer shows the cap.
-- **GPT-6.3 Persistent mode** — Added ∞ at the end of Reasoning effort and `/persistent` for OpenAI API keys only, not ChatGPT subscriptions. ∞ shows elapsed time (#563).
-- **DeepSeek reasoning effort** — Added four reasoning levels for DeepSeek models: none, low, high and max (#532).
-- **Agent model selection** — Added the option to name a model in chat and have the agent keep using it until you request another.
-- **Sub-agent visuals** — Added cards in the main conversation to reopen visuals from sub-agents.
-- **On-demand skills** — Added an option to run a skill only when you explicitly request it (#335, #534).
-- **Custom cron schedules** — Added a Custom option in the schedule editor with an example cron expression and errors beside the field (#530).
-- **Auto cleanup** — Added settings to clear finished commands and completed or closed agents from the status bar automatically or leave them until you clear them (#547).
-- **Dictation vocabulary** — Added a vocabulary in Settings to teach dictation how to spell names and terms (#551).
-- **Settings by chat** — Added chat controls for notifications, dictation vocabulary, startup view, session tabs, next-message suggestions, terminal scrollback and command cleanup. Agents report previous values and when changes apply.
-- **Dreamina CLI 1.5.2** — Added support for new commands and options, including detailed controls for standard and pro image upscaling.
-- **Nano Banana 3** — Added transparent backgrounds for images generated with Nano Banana 3 using an API key.
+- **Antigravity ACP accounts** — Added multiple Google accounts, per-account usage tracking, and two automatic switching modes: Switch at limit and Most headroom first (#512).
+- **Account selection** — Added per-model account selection and per-account usage caps. When a pinned or manually selected account hits its cap, work stops there instead of switching accounts.
+- **GPT-6.3 Persistent mode** — Added the ∞ reasoning level and `/persistent` for the OpenAI API and eligible ChatGPT subscription models (#563).
+- **Automatic fallback** — Added automatic handover to a fallback model when an ACP agent hits its quota mid-task. New sessions also use the fallback until the quota resets (#510).
+- **Model management** — Added favorites and visibility controls for ACP models, plus four reasoning levels for DeepSeek (#545, #532, thanks @Lahai-Roi).
+- **Agent model selection** — Added the ability to name a model in chat so the agent keeps using it until you ask for another.
+- **Conversation search and timestamps** — Added `Ctrl+F` (`Cmd+F` on macOS) to search loaded messages, plus message timestamps and Copy buttons on desktop and phones (#532, #546, #560, thanks @Lahai-Roi).
+- **Send menu** — Added “Insert now” and “Run after this task” when you press and hold or right-click Send during a reply.
+- **Color themes** — Added 15 themes for light and dark modes, plus a `reply-bold` theme setting for the color of bold text in replies (#561).
+- **Session links** — Added Copy › Session link so you can open conversations from other apps via `mixdog://session/<id>`, including in the Linux AppImage (#519).
+- **Sub-agent visuals** — Added cards in the main conversation so you can reopen visuals created by sub-agents.
+- **Dictation** — Added a vocabulary for names and specialist terms, a waveform on the Send button, and a separate Discard recording button (#551).
+- **Settings by chat** — Added chat controls for notifications, dictation vocabulary, startup view, session tabs, next-message suggestions, terminal scrollback, and automatic cleanup.
+- **Task management** — Added custom cron schedules, automatic cleanup for finished commands and agents, and an option to run skills only when explicitly requested (#530, #547, #335, #534).
+- **Media generation** — Added upscaling controls for Dreamina CLI 1.5.2 and transparent-background image generation through the Nano Banana 3 API.
 
 ### Changes
 
-- Adjusted always-on agent rules and tool specs to be leaner so agents use fewer prompt tokens, stop rereading files after edits and finish tasks in fewer turns.
-- Changed agents to reuse line numbers from `read`, `grep` and `edit` for unchanged lines without rereading files. Rejected edits show the affected lines.
-- Changed `edit` so agents can move, delete and overwrite existing files directly.
-- Changed file reads, searches, `git` and web lookups to return more results at once, reducing cutoffs.
-- Changed agents to run Git and the GitHub CLI (`gh`) from the shell instead of the `git` and `github` tools, and to manage worktrees with a new on-demand `worktree` tool. Dedicated partial staging is gone; agents stage part of a file with a patch and `git apply --cached`.
-- Hooks that match the `git` or `github` tool must now match `shell` or `worktree`. Turning the Git feature off no longer stops Git or `gh` commands in the shell. A tool allow-list naming `git` without `shell` gets `worktree` only, and one naming `github` gains nothing in its place.
-- Agents now need `gh` signed in on the PC (`gh auth login` or Settings › Git & GitHub) for GitHub work; `GH_TOKEN` and `GITHUB_TOKEN` are not passed to the shell.
-- Changed delegated sub-agents on Claude routes to use 1-hour prompt caching, matching the main agent and cutting token usage during multi-agent work.
-- Adjusted Visualize, Browser Use and Computer Use to start on first use and idle ACP agents to disconnect after ten minutes.
-- Adjusted replies to a 768px column with lighter headings and roomier code blocks. Replies and composer use 14px text; sent bubbles follow the text colour.
-- Adjusted streaming replies to fade in evenly and stay anchored at the end without bouncing or shrinking and expanding as text arrives.
-- Changed conversation cards to resize smoothly without losing your place or flashing the full output when you close tool details.
-- Changed tool calls to appear as tool rows as soon as an agent starts them, before their arguments finish arriving, with one row per call when several run at once.
-- Changed failed replies to show a short headline, with the full error under “Show details”.
-- Adjusted reply timestamps to match the size on sent messages without resizing the completion text.
-- Changed dictation to show a waveform on the Send button and a separate discard button instead of the recording overlay and elapsed timer.
-- Changed elapsed and remaining times to use consistent units in your language, including in truncated tool rows, usage resets and retry countdowns.
-- Changed session switching to keep the current conversation visible until the next fills the view, showing a loading screen only for longer waits.
-- Changed the side panel to use a single-line header, separate change lists from file diffs and ask before opening files in external apps.
-- Changed Settings › Model management to warn that GPT-6.3 Persistent mode can reach usage limits sooner (#563).
-- Changed Mixdog to install Gemini server 1.5.2 for Antigravity ACP, fixing download-host errors on fresh Windows installs. Settings explains the registry now distributes a different program (#566).
-- Changed new sessions and agents to start with the first available model on your route when the primary model reaches its quota.
-- Changed how delegated agents handle quota limits. If an agent stops at its limit, its work no longer restarts automatically when the quota resets.
-- Changed Browser Use to wait while you use the page and check it again before clicking or typing.
-- Changed tool descriptions to recommend file tools for reading and searching. Agents can still use shell commands.
-- Changed agents to use your Core Memory and require your explicit request for irreversible actions like commits and pushes after conversation compaction.
-- Changed usage reports to list conversation summaries separately from chat.
-- Changed `/doctor` to check the current chat’s model and account and mark unavailable checks “Not checked”, without changing files or starting services.
-- Changed Media generation to use Studio’s picker. Pins override Auto’s last-used generator. Agents ask if none is set and report blocked routes instead of switching.
-- Changed Mixdog to retry media requests after short rate limits, even after a restart, unless the provider reports usage or the retry window expires.
-- Changed image generation to deliver the finished image even if background removal fails, with an explanation of why the background isn’t transparent.
-- Changed Mixdog to update older Dreamina CLI versions to 1.5.2 when idle. Failed updates leave the old version working and show the reason and retry option.
-- Changed image import to accept long animated PNGs, reject oversized progressive JPEGs and use stored colours when a colour profile is too large.
-- Changed phones to transfer files faster with fewer message delays. If the PC supports it, your phone reconnects without reloading the conversation after a brief drop or when you return to the app. A server core over SSH may still need a full reconnect.
-- Changed phone downloads to resume after reconnecting. File previews now show download progress and a Cancel button.
-- Changed phone playback to resume after reconnecting or returning to the app, even after an hour, in Studio, chat, file previews and Visualize.
+- Changed agents to use Explore for broad investigations and read only the context they still need. Large searches now show one sample per file along with matching line numbers.
+- Adjusted agent instructions to be more concise, enabled line-based editing on supported models, and extended one-hour Claude prompt caching to sub-agents.
+- Changed agents to run Git and `gh` through the shell and manage worktrees with `worktree`. Sign in to GitHub on your PC with `gh auth login`.
+- Changed tool matching in hooks: replace `git` and `github` with `shell` or `worktree`. Disabling Git in settings does not block Git or `gh` commands run in the shell.
+- Adjusted startup and session switching so conversations open sooner and long chats and inactive views use less memory.
+- Adjusted the default reply and composer font size to 15px. Streaming replies and tool cards now hold your reading position as they grow and show live tool counts.
+- Changed the side panel to separate the file list from individual diffs and ask for confirmation before opening files in external apps.
+- Changed how output speed is displayed and separated summary usage from chat usage. `/doctor` now checks the current model and account and flags any checks it could not run.
+- Changed session title generation and scheduled Maintainer checks to switch to your configured fallback model when the primary model hits its quota.
+- Changed Auto media selection to reuse the last generator for each media type unless one is pinned. If background removal fails, you still receive the generated image along with the reason.
+- Adjusted phone transfers to send files faster and resume interrupted downloads and media playback after a reconnect.
 
 ### Bug fixes
 
-- Fixed the session Context slider showing 100% or another model’s value, ignoring the same selection and losing exact token limits after model switches or restarts (#562).
-- Fixed session tabs showing the previous chat until reloaded. Unreadable sessions now offer Retry (#564).
-- Fixed sessions switching or tabs closing on their own, and chats jumping during switches with no loading indicator and an unusable composer.
-- Fixed the app freezing or refusing to switch sessions while several agents ran.
-- Fixed manually scheduled resumes not running with auto-resume off, and phone controls scheduling, cancelling or continuing on another model in the wrong chat.
-- Fixed missing interruption notices after a restart and completion messages appearing after failed recovery or remaining after Undo.
-- Fixed all agents stopping when an interrupted Claude reply retried after conversation compaction (#550).
-- Fixed conversation compaction failing instead of falling back to the next summary model when the primary summary model hit its usage limit or was unavailable.
-- Fixed ACP agent tool cards showing as stopped or overwriting earlier cards when a reply continued after compaction, output limits, retries or handover.
-- Fixed Undo deleting files after a case-only rename in case-insensitive folders. It now leaves the file untouched and tells you why.
-- Fixed Windows worktree dependency setup failing to launch `npm`, and `.cmd` or `.bat` scripts in paths containing spaces failing or receiving altered arguments (#565).
-- Fixed terminals opening at the wrong size and garbling earlier output, including on phones.
-- Fixed the composer switching layouts repeatedly until it crashed or staying expanded when the text fit on one line (#536).
-- Fixed queued and scheduled messages disappearing behind the composer.
-- Fixed the conversation jumping when you collapsed or expanded pasted text, after undoing a file change or when a question card disappeared.
-- Fixed reply times and Copy slipping off narrow screens with large text, and the row moving when you sent another message.
-- Fixed reply timers restarting or showing completion while background agents were still working.
-- Fixed agents using more tools or cancelling a pending question instead of waiting for your answer (#535).
-- Fixed agents refusing a previously declined action after you explicitly requested it again.
-- Fixed sub-agents sending duplicate reports and not receiving images attached to messages sent during a reply.
-- Fixed agents being unable to attach files outside the project even with full permissions.
-- Fixed read-only agents looking disabled in the agent list.
-- Fixed bots refusing instructions you typed to them during a hand-off between bots (#553).
-- Fixed skin images showing through question cards in bot chat and faint links and secondary text in your own messages in light mode (#537).
-- Fixed `gpt-6.3-astra` not accepting images with a ChatGPT subscription (#559).
-- Fixed one model’s quota blocking other models on the same account that didn’t share its limit (#548).
-- Fixed Antigravity showing another account’s quota and skipping available models after you switched accounts outside Mixdog.
-- Fixed delegated agents in existing sessions failing to switch to a fallback or skipping updated models after you changed their primary model in Settings.
-- Fixed Dreamina jobs waiting indefinitely behind earlier requests. You now get a job number promptly and can recover paid results after restarting.
-- Fixed Browser Use failing after page elements refreshed and mistaking unreadable pages for payment requests (#531, #533).
-- Fixed Computer Use acting on stale images of covered Chrome windows. It now reports when a window is covered and checks again once it’s in front (#554).
-- Fixed agents resetting or switching your Visualize page when checking or clicking in another tab.
-- Fixed incorrect lengths for truncated lines and `code_graph` failures in projects where files were frequently added.
-- Fixed failures or false errors when comparing different files with `git diff --no-index`, saving a to-do list or creating files with `edit`.
-- Fixed long waits for an offline PC and frozen connections during heavy transfers. If you have several PCs saved and the last one you used is reported offline at startup, your phone shows the PC list (#557).
-- Fixed the phone's PC screen view ending with “Connection to the PC ended” before any video appeared. The daemon log now records why a screen view ended (#556).
-- Fixed crowded phone headers blocking the menu and taps or swipes briefly failing after opening the left panel.
-- Fixed misshapen phone agent editor controls (Delete, Cancel, Save, +, ×, drag), Cancel wrapping mid-word in preview downloads and unstyled Retry and Cancel in Visualize (#552).
-- Fixed message times overlapping Copy and Undo on narrow phones and made both buttons easier to tap (#552).
-- Fixed the usage-limit banner leaving a stray dot at the start of the second line when the reset countdown wrapped on narrow screens.
-- Fixed Visualize staying blank on phones after disconnection. It reloads on reconnect, offers Retry on failure and streams video and audio without downloading entire files.
-- Fixed clipped Studio board rows and misplaced item counts on phones, and missing thumbnails for GIF and WebP attachments over 0.5 MB.
+- Fixed Undo deleting files after a case-only rename in case-insensitive folders. Undo now leaves the file untouched and explains why.
+- Fixed manually scheduled resumes not running when auto-resume is off. Also fixed phone controls scheduling, canceling, or continuing on another model in the wrong chat.
+- Fixed memory and search staying unavailable after their database stopped unexpectedly.
+- Fixed code analysis missing unsaved edits in the active editor after reconnecting.
+- Fixed app freezes, blocked session switches, and tabs showing the previous conversation while several agents were running (#564).
+- Fixed blank gaps and lost scroll positions when scrolling quickly through long chats. Also fixed the composer resizing in a loop until the app crashed (#536).
+- Fixed queued messages hiding behind the composer and existing tool counts disappearing as new calls arrived.
+- Fixed agents continuing to work, canceling questions, or replying twice while waiting for your answer or approval (#535).
+- Fixed replies appearing finished while background agents were still running. Also fixed bots refusing your direct instructions during handovers (#553).
+- Fixed sub-agents sending duplicate reports and missing images attached to messages sent mid-reply.
+- Fixed Claude retries freezing agents after compaction. Also fixed compaction failing instead of switching models when the summary model hit its quota (#550).
+- Fixed custom context limits being lost after a model switch. Also fixed one model’s quota blocking unrelated models on the same account (#562, #548).
+- Fixed Antigravity losing saved reasoning levels, showing outdated models after an account change, and failing to install on Windows (#566).
+- Fixed Antigravity clearing the displayed context usage during tool calls and omitting recent messages when summarizing long conversations.
+- Fixed `gpt-6.3-astra` not accepting images on a ChatGPT subscription (#559).
+- Fixed Windows scripts failing in paths with spaces, worktree setup failing to launch `npm`, and terminals opening at the wrong size (#565).
+- Fixed Dreamina jobs waiting indefinitely behind earlier requests. After a restart, Mixdog now follows up on results from jobs that were already paid for.
+- Fixed browser actions failing after a page change or using an outdated view of an obscured Chrome window. Also fixed Visualize tabs switching unexpectedly or staying blank after a reconnect (#531, #533, #554).
+- Fixed slow phone connections and PC screen sharing ending before video appeared. Also fixed overlapping controls, clipped Studio lists, and missing GIF and WebP thumbnails (#557, #556, #552).
 
 ## v1.5.5 - 2026-12-09
 

@@ -4,114 +4,61 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
-Diese Version macht die Agenten-Umgebung schlanker – mit kürzeren Prompts und Werkzeugbeschreibungen, schnellerer Erkundung, zeilenbasierter Bearbeitung in weniger Durchgängen und geringerem Token-Verbrauch einschließlich 1-stündigem Claude-Prompt-Caching für Sub-Agenten – und ergänzt 15 Farbdesigns sowie einen Kontingent-Fallback mitten im Durchgang für ACP-Agenten.
+Diese Version fügt die Mehrkonto-Unterstützung für Antigravity ACP hinzu, führt den GPT-6.3 Persistent-Modus ein und erleichtert die Navigation in langen Unterhaltungen.
 
 ### Neue Funktionen
 
-- **Farbdesigns** — 15 Designs neben „Integriert“ unter Einstellungen › Aussehen › Farbdesign hinzugefügt: fünf Mixdog-Originale und zehn Klassiker, jeweils für gute Lesbarkeit im hellen und dunklen Modus abgestimmt.
-- **Fetter Text in Antworten** — `reply-bold` zu Designdateien hinzugefügt, damit Sie die Farbe von fettem Text in Antworten wählen können (#561).
-- **Senden-Menü** — „Jetzt einfügen“ und „Nach dieser Aufgabe ausführen“ hinzugefügt, wenn Sie während einer Antwort auf Senden gedrückt halten oder rechtsklicken. `Ctrl+Enter` plant weiterhin direkt.
-- **Nachrichtenuhrzeiten und Kopieren** — Uhrzeiten an Nachrichten und Antworten sowie „Kopieren“ für Ihre Nachrichten und Bot-Chat-Antworten hinzugefügt, auch auf dem Smartphone (#546, #532, #560, thanks @Lahai-Roi).
-- **In Unterhaltung suchen** — Suche mit nächstem und vorherigem Treffer im aktuellen Chat hinzugefügt. Auf dem Smartphone tippen Sie in der Kopfzeile auf „Suchen“ (#532).
-- **Sitzungslinks** — Kopieren › Sitzungslink hinzugefügt, um eine Sitzung aus anderen Apps oder Transkripten über `mixdog://session/<id>` zu öffnen, auch im Linux-AppImage (#519).
-- **Kontingent-Fallback** — Automatische Übergabe hinzugefügt, wenn ein ACP-Agent mitten im Durchgang sein Kontingent erreicht. Das Fallback-Modell führt die Arbeit fort und übernimmt neue Sitzungen bis zum Zurücksetzen (#510).
-- **ACP-Modelle** — Dienstkarten unter Einstellungen › Modellverwaltung hinzugefügt, um Favoriten auszuwählen und Modelle für ACP-Agenten wie Antigravity ein- oder auszublenden (#545, #532, thanks @Lahai-Roi).
-- **Kontoauswahl** — Kontoauswahl pro Modell sowie Nutzungsobergrenzen pro Konto hinzugefügt. Nur die automatische Rotation wechselt beim Erreichen der Obergrenze zum nächsten Konto. Wenn Sie eine Route an ein Konto anheften oder es manuell auswählen, stoppt die Arbeit und das Eingabefeld zeigt die Obergrenze an.
-- **GPT-6.3 Persistent-Modus** — ∞ am Ende von „Reasoning-Aufwand“ sowie `/persistent` nur für OpenAI-API-Schlüssel hinzugefügt, nicht für ChatGPT-Abonnements. ∞ zeigt die verstrichene Zeit an (#563).
-- **DeepSeek-Reasoning-Aufwand** — Vier Reasoning-Stufen für DeepSeek-Modelle hinzugefügt: none, low, high und max (#532).
+- **Antigravity ACP-Konten** — Mehrere Google-Konten, eine kontobezogene Nutzungsanzeige sowie zwei automatische Wechselmodi hinzugefügt: „Beim Limit wechseln“ und „Meiste Reserve zuerst“ (#512).
+- **Kontoauswahl** — Kontoauswahl pro Modell und Nutzungsobergrenzen pro Konto hinzugefügt. Erreicht ein angeheftetes oder manuell gewähltes Konto seine Obergrenze, stoppt die Arbeit dort, statt das Konto zu wechseln.
+- **GPT-6.3 Persistent-Modus** — Die Reasoning-Stufe ∞ und `/persistent` für die OpenAI API und berechtigte ChatGPT-Abonnementmodelle hinzugefügt (#563).
+- **Automatischer Fallback** — Automatische Übergabe an ein Fallback-Modell hinzugefügt, wenn ein ACP-Agent mitten in einer Aufgabe sein Kontingent erreicht. Bis zum Zurücksetzen nutzen auch neue Sitzungen das Fallback-Modell (#510).
+- **Modellverwaltung** — Favoriten und Sichtbarkeitsoptionen für ACP-Modelle sowie vier Reasoning-Stufen für DeepSeek hinzugefügt (#545, #532, thanks @Lahai-Roi).
 - **Modellwahl für Agenten** — Möglichkeit hinzugefügt, im Chat ein Modell zu nennen, das der Agent weiterverwendet, bis Sie ein anderes anfordern.
-- **Visual-Karten von Sub-Agenten** — Karten in der Hauptunterhaltung hinzugefügt, um Ansichten von Sub-Agenten erneut zu öffnen.
-- **Skills auf Abruf** — Option hinzugefügt, einen Skill nur dann auszuführen, wenn Sie ihn ausdrücklich anfordern (#335, #534).
-- **Benutzerdefinierte Cron-Zeitpläne** — Option „Benutzerdefiniert“ im Zeitplan-Editor mit einem Beispiel-Cron-Ausdruck und Fehlermeldungen direkt neben dem Feld hinzugefügt (#530).
-- **Automatisches Entfernen** — Einstellungen hinzugefügt, um beendete Befehle sowie abgeschlossene oder geschlossene Agenten automatisch aus der Statusleiste zu entfernen oder stehen zu lassen, bis Sie sie entfernen (#547).
-- **Diktat-Wörterliste** — Wörterliste in den Einstellungen hinzugefügt, um dem Diktat die Schreibweise von Namen und Begriffen beizubringen (#551).
-- **Einstellungen per Chat** — Chat-Steuerung für Benachrichtigungen, Diktat-Wörterliste, Startansicht, Sitzungs-Tabs, Vorschläge für die nächste Nachricht, Terminal-Scrollback und Befehlsbereinigung hinzugefügt. Agenten melden den vorherigen Wert und wann Änderungen wirksam werden.
-- **Dreamina CLI 1.5.2** — Unterstützung für neue Befehle und Optionen hinzugefügt, einschließlich detaillierter Steuerungen für Standard- und Pro-Bildhochskalierung.
-- **Nano Banana 3** — Transparente Hintergründe für Bilder hinzugefügt, die mit Nano Banana 3 über einen API-Schlüssel generiert werden.
+- **Unterhaltungssuche und Zeitstempel** — `Ctrl+F` (`Cmd+F` unter macOS) zum Durchsuchen geladener Nachrichten sowie Zeitstempel und „Kopieren“-Schaltflächen auf dem Desktop und auf Smartphones hinzugefügt (#532, #546, #560, thanks @Lahai-Roi).
+- **Senden-Menü** — „Jetzt einfügen“ und „Nach dieser Aufgabe ausführen“ hinzugefügt, wenn Sie während einer Antwort auf Senden gedrückt halten oder rechtsklicken.
+- **Farbdesigns** — 15 Designs für den hellen und dunklen Modus sowie die Design-Einstellung `reply-bold` für die Farbe von fettem Text in Antworten hinzugefügt (#561).
+- **Sitzungslinks** — Kopieren › Sitzungslink hinzugefügt, damit Sie Unterhaltungen aus anderen Apps über `mixdog://session/<id>` öffnen können, auch im Linux-AppImage (#519).
+- **Visual-Karten von Sub-Agenten** — Karten in der Hauptunterhaltung hinzugefügt, um von Sub-Agenten erstellte Visuals erneut zu öffnen.
+- **Diktat** — Wörterliste für Namen und Fachbegriffe, eine Wellenform auf der Senden-Schaltfläche sowie eine separate Schaltfläche „Aufnahme verwerfen“ hinzugefügt (#551).
+- **Einstellungen per Chat** — Chat-Steuerung für Benachrichtigungen, Diktat-Wörterliste, Startansicht, Sitzungs-Tabs, Vorschläge für die nächste Nachricht, Terminal-Scrollback und automatische Bereinigung hinzugefügt.
+- **Aufgabenverwaltung** — Benutzerdefinierte Cron-Zeitpläne, automatisches Bereinigen beendeter Befehle und Agenten sowie eine Option hinzugefügt, Skills nur auf ausdrückliche Anforderung auszuführen (#530, #547, #335, #534).
+- **Mediengenerierung** — Hochskalierungs-Steuerungen für Dreamina CLI 1.5.2 und die Generierung von Bildern mit transparentem Hintergrund über die Nano Banana 3 API hinzugefügt.
 
 ### Änderungen
 
-- Dauerhaft aktive Agentenregeln und Werkzeugbeschreibungen verschlankt, sodass Agenten weniger Prompt-Tokens verbrauchen, Dateien nach Bearbeitungen nicht erneut lesen und Aufgaben in weniger Durchgängen abschließen.
-- Agenten so geändert, dass sie Zeilennummern aus `read`, `grep` und `edit` für unveränderte Zeilen wiederverwenden, ohne Dateien erneut zu lesen. Abgelehnte Bearbeitungen zeigen die betroffenen Zeilen.
-- `edit` so geändert, dass Agenten bestehende Dateien direkt verschieben, löschen und überschreiben können.
-- Datei-Lesevorgänge, Suchen, `git`- und Web-Abfragen so geändert, dass sie mehr Ergebnisse auf einmal liefern und seltener abgeschnitten werden.
-- Agenten so geändert, dass sie Git und die GitHub CLI (`gh`) über die Shell statt über die Werkzeuge `git` und `github` ausführen und Worktrees mit einem neuen `worktree`-Werkzeug auf Abruf verwalten. Das dedizierte teilweise Staging entfällt; Agenten stagen Teile einer Datei über einen Patch und `git apply --cached`.
-- Hooks, die auf das Werkzeug `git` oder `github` zutreffen, müssen nun auf `shell` oder `worktree` passen. Das Ausschalten der Git-Funktion stoppt Git- oder `gh`-Befehle in der Shell nicht mehr. Eine Werkzeug-Zulassungsliste, die `git` ohne `shell` nennt, erhält nur `worktree`, und eine Liste mit `github` erhält nichts an dessen Stelle.
-- Agenten benötigen für GitHub-Arbeiten nun ein auf dem PC angemeldetes `gh` (`gh auth login` oder Einstellungen › Git & GitHub); `GH_TOKEN` und `GITHUB_TOKEN` werden nicht an die Shell weitergegeben.
-- Delegierte Sub-Agenten auf Claude-Routen so geändert, dass sie 1-stündiges Prompt-Caching wie der Hauptagent nutzen und den Token-Verbrauch bei Multi-Agenten-Arbeit senken.
-- Visualize, Browser Use und Computer Use so angepasst, dass sie bei der ersten Verwendung starten, und untätige ACP-Agenten so, dass sie nach zehn Minuten getrennt werden.
-- Antworten auf eine 768px-Spalte mit feineren Überschriften und großzügigeren Codeblöcken angepasst. Antworten und Eingabefeld nutzen 14px-Text; gesendete Sprechblasen folgen der Textfarbe.
-- Gestreamte Antworten so angepasst, dass sie gleichmäßig einblenden und am Ende verankert bleiben, ohne zu springen oder beim Eintreffen von Text kleiner und wieder größer zu werden.
-- Unterhaltungskarten so geändert, dass sie ihre Größe sanft anpassen, ohne Ihre Leseposition zu verlieren oder beim Schließen von Werkzeugdetails die vollständige Ausgabe kurz aufblitzen zu lassen.
-- Werkzeugaufrufe so geändert, dass sie sofort als Werkzeugzeilen erscheinen, sobald ein Agent sie startet – noch bevor ihre Argumente vollständig eingetroffen sind –, mit einer Zeile pro Aufruf bei paralleler Ausführung.
-- Fehlgeschlagene Antworten so geändert, dass sie eine kurze Überschrift anzeigen und den vollständigen Fehler unter „Details anzeigen“ bereithalten.
-- Antwortuhrzeiten an die Größe auf gesendeten Nachrichten angepasst, ohne die Größe des Abschlusstextes zu verändern.
-- Das Diktat so geändert, dass es statt der Aufnahme-Überlagerung und der verstrichenen Zeit eine Wellenform auf der Senden-Schaltfläche und eine eigene Verwerfen-Schaltfläche anzeigt.
-- Verstrichene und verbleibende Zeiten so geändert, dass sie überall einheitliche Einheiten in Ihrer Sprache verwenden, auch in gekürzten Werkzeugzeilen, bei Nutzungs-Resets und bei Wiederholungs-Countdowns.
-- Den Sitzungswechsel so geändert, dass die aktuelle Unterhaltung sichtbar bleibt, bis die nächste die Ansicht füllt, und ein Ladebildschirm nur bei längeren Wartezeiten erscheint.
-- Das Seitenpanel auf eine einzeilige Kopfzeile umgestellt, Änderungslisten von Datei-Diffs getrennt und eine Rückfrage vor dem Öffnen von Dateien in externen Apps hinzugefügt.
-- Einstellungen › Modellverwaltung so geändert, dass davor gewarnt wird, dass der GPT-6.3 Persistent-Modus Nutzungslimits schneller erreichen kann (#563).
-- Mixdog so geändert, dass Gemini Server 1.5.2 für Antigravity ACP installiert wird, was Download-Host-Fehler bei frischen Windows-Installationen behebt. Die Einstellungen erklären, dass die Registry nun ein anderes Programm ausliefert (#566).
-- Neue Sitzungen und Agenten so geändert, dass sie mit dem ersten verfügbaren Modell Ihrer Route starten, wenn das primäre Modell sein Kontingent erreicht.
-- Den Umgang delegierter Agenten mit Kontingentgrenzen geändert. Stoppt ein Agent an seinem Limit, startet seine Arbeit beim Zurücksetzen des Kontingents nicht mehr automatisch neu.
-- Browser Use so geändert, dass es wartet, während Sie die Seite nutzen, und sie vor dem Klicken oder Tippen erneut prüft.
-- Werkzeugbeschreibungen so geändert, dass sie Dateiwerkzeuge zum Lesen und Suchen empfehlen. Agenten können weiterhin Shell-Befehle verwenden.
-- Agenten so geändert, dass sie Ihr Core Memory nutzen und nach einer Unterhaltungskomprimierung Ihre ausdrückliche Aufforderung für unumkehrbare Aktionen wie Commits und Pushes verlangen.
-- Nutzungsberichte so geändert, dass Unterhaltungszusammenfassungen getrennt vom Chat aufgeführt werden.
-- `/doctor` so geändert, dass Modell und Konto des aktuellen Chats geprüft und nicht verfügbare Prüfungen als „Nicht geprüft“ markiert werden, ohne Dateien zu ändern oder Dienste zu starten.
-- Die Mediengenerierung auf die Auswahl von Studio umgestellt. Angeheftete Modelle haben Vorrang vor dem zuletzt genutzten Generator von „Auto“. Agenten fragen nach, wenn nichts festgelegt ist, und melden blockierte Routen, statt zu wechseln.
-- Mixdog so geändert, dass Medienanfragen nach kurzen Ratenbegrenzungen auch nach einem Neustart erneut versucht werden, sofern der Anbieter keine Nutzung meldet und das Wiederholungsfenster nicht abgelaufen ist.
-- Die Bildgenerierung so geändert, dass das fertige Bild auch bei fehlgeschlagener Hintergrundentfernung geliefert wird, zusammen mit einer Erklärung, warum der Hintergrund nicht transparent ist.
-- Mixdog so geändert, dass ältere Versionen der Dreamina CLI im Leerlauf auf 1.5.2 aktualisiert werden. Bei fehlgeschlagenen Updates bleibt die alte Version funktionsfähig und zeigt den Grund sowie eine Option zum erneuten Versuch.
-- Den Bildimport so geändert, dass lange animierte PNGs akzeptiert, zu große progressive JPEGs abgelehnt und gespeicherte Farben verwendet werden, wenn ein Farbprofil zu groß ist.
-- Smartphones so geändert, dass Dateien schneller und mit weniger Nachrichtenverzögerungen übertragen werden. Wenn der PC es unterstützt, verbindet sich Ihr Smartphone nach einer kurzen Unterbrechung oder bei der Rückkehr in die App neu, ohne die Unterhaltung neu zu laden. Ein Server-Core über SSH erfordert möglicherweise weiterhin eine vollständige Neuverbindung.
-- Smartphone-Downloads so geändert, dass sie nach dem Wiederverbinden fortgesetzt werden. Dateivorschauen zeigen nun den Download-Fortschritt und eine Schaltfläche „Abbrechen“.
-- Die Wiedergabe auf dem Smartphone so geändert, dass sie nach dem Wiederverbinden oder der Rückkehr in die App auch nach einer Stunde in Studio, im Chat, in Dateivorschauen und in Visualize fortgesetzt wird.
+- Agenten so geändert, dass sie für breite Untersuchungen Explore nutzen und nur noch fehlenden Kontext nachlesen. Große Suchergebnisse zeigen nun ein Beispiel pro Datei samt den passenden Zeilennummern.
+- Agenten-Anweisungen gestrafft, zeilenbasierte Bearbeitung für unterstützte Modelle aktiviert und das 1-stündige Claude-Prompt-Caching auf Sub-Agenten ausgeweitet.
+- Agenten so geändert, dass Git und `gh` über die Shell ausgeführt und Worktrees über `worktree` verwaltet werden. Melden Sie sich für GitHub auf Ihrem PC mit `gh auth login` an.
+- Die Werkzeug-Zuordnung in Hooks geändert: Ersetzen Sie `git` und `github` durch `shell` oder `worktree`. Das Deaktivieren von Git in den Einstellungen blockiert keine Git- oder `gh`-Befehle in der Shell.
+- Programmstart und Sitzungswechsel so angepasst, dass Unterhaltungen schneller öffnen und lange Chats sowie inaktive Ansichten weniger Speicher verbrauchen.
+- Die Standardschriftgröße für Antworten und das Eingabefeld auf 15px angepasst. Gestreamte Antworten und Werkzeugkarten behalten beim Wachsen Ihre Leseposition bei und zeigen laufende Werkzeugzahlen an.
+- Das Seitenpanel so geändert, dass die Dateiliste von einzelnen Diffs getrennt ist und vor dem Öffnen von Dateien in externen Apps nachgefragt wird.
+- Die Anzeige der Ausgabegeschwindigkeit angepasst und den Verbrauch für Zusammenfassungen vom Chat-Verbrauch getrennt. `/doctor` prüft nun das aktuelle Modell und Konto und markiert Prüfungen, die nicht ausgeführt werden konnten.
+- Die Erstellung von Sitzungstiteln und geplante Maintainer-Prüfungen so geändert, dass sie auf Ihr konfiguriertes Fallback-Modell wechseln, wenn das primäre Modell sein Kontingent erreicht.
+- Die Medienauswahl „Auto“ so geändert, dass sie pro Medientyp den zuletzt verwendeten Generator wiederverwendet, sofern kein Modell angeheftet ist. Schlägt die Hintergrundentfernung fehl, erhalten Sie dennoch das erzeugte Bild samt Begründung.
+- Smartphone-Übertragungen so angepasst, dass Dateien schneller gesendet und unterbrochene Downloads sowie die Medienwiedergabe nach einer Neuverbindung fortgesetzt werden.
 
 ### Fehlerbehebungen
 
-- Behoben, dass der Kontext-Schieberegler der Sitzung 100 % oder den Wert eines anderen Modells anzeigte, eine erneute Wahl desselben Werts ignorierte und nach Modellwechseln oder Neustarts exakte Token-Limits verlor (#562).
-- Behoben, dass Sitzungs-Tabs bis zum Neuladen den vorherigen Chat anzeigten. Nicht lesbare Sitzungen bieten nun „Erneut versuchen“ an (#564).
-- Behoben, dass Sitzungen von selbst wechselten oder Tabs sich schlossen und Chats beim Wechseln ohne Ladeanzeige und mit unbenutzbarem Eingabefeld sprangen.
-- Behoben, dass die App einfror oder den Sitzungswechsel verweigerte, während mehrere Agenten liefen.
-- Behoben, dass manuell geplante Fortsetzungen bei ausgeschalteter automatischer Fortsetzung nicht liefen und Smartphone-Steuerungen das Planen, Abbrechen oder Fortsetzen auf einem anderen Modell im falschen Chat ausführten.
-- Behoben, dass Unterbrechungshinweise nach einem Neustart fehlten und Abschlussmeldungen nach fehlgeschlagener Wiederherstellung erschienen oder nach „Rückgängig“ stehen blieben.
-- Behoben, dass alle Agenten stoppten, wenn eine unterbrochene Claude-Antwort nach einer Unterhaltungskomprimierung erneut versucht wurde (#550).
-- Behoben, dass die Unterhaltungskomprimierung fehlschlug, statt auf das nächste Zusammenfassungsmodell auszuweichen, wenn das primäre Modell sein Nutzungslimit erreichte oder nicht verfügbar war.
-- Behoben, dass Werkzeugkarten von ACP-Agenten als gestoppt angezeigt wurden oder frühere Karten überschrieben, wenn eine Antwort nach Komprimierung, Ausgabelimits, Wiederholungen oder Übergabe fortgesetzt wurde.
-- Behoben, dass „Rückgängig“ Dateien nach einer reinen Groß-/Kleinschreibungs-Umbenennung in nicht zwischen Groß- und Kleinschreibung unterscheidenden Ordnern löschte. Die Datei bleibt nun unangetastet und der Grund wird erklärt.
-- Behoben, dass die Einrichtung von Worktree-Abhängigkeiten unter Windows `npm` nicht starten konnte und `.cmd`- oder `.bat`-Skripte in Pfaden mit Leerzeichen fehlschlugen oder veränderte Argumente erhielten (#565).
-- Behoben, dass Terminals in der falschen Größe öffneten und frühere Ausgaben verstümmelten, auch auf Smartphones.
-- Behoben, dass das Eingabefeld wiederholt zwischen Layouts wechselte, bis es abstürzte, oder erweitert blieb, obwohl der Text in eine Zeile passte (#536).
-- Behoben, dass eingereihte und geplante Nachrichten hinter dem Eingabefeld verschwanden.
-- Behoben, dass die Unterhaltung sprang, wenn eingefügter Text ein- oder ausgeklappt wurde, nachdem eine Dateiänderung rückgängig gemacht wurde oder wenn eine Fragekarte verschwand.
-- Behoben, dass Antwortuhrzeiten und „Kopieren“ auf schmalen Bildschirmen mit großer Schrift aus dem Bereich rutschten und die Zeile sich verschob, wenn Sie eine weitere Nachricht sendeten.
-- Behoben, dass Antwort-Timer neu starteten oder den Abschluss anzeigten, während Hintergrund-Agenten noch arbeiteten.
-- Behoben, dass Agenten weitere Werkzeuge nutzten oder eine ausstehende Frage abbrachen, statt auf Ihre Antwort zu warten (#535).
-- Behoben, dass Agenten eine zuvor abgelehnte Aktion verweigerten, nachdem Sie sie erneut ausdrücklich angefordert hatten.
-- Behoben, dass Sub-Agenten doppelte Berichte sendeten und keine Bilder erhielten, die an während einer Antwort gesendete Nachrichten angehängt waren.
-- Behoben, dass Agenten selbst mit vollen Berechtigungen keine Dateien außerhalb des Projekts anhängen konnten.
-- Behoben, dass schreibgeschützte Agenten in der Agentenliste deaktiviert aussahen.
-- Behoben, dass Bots Anweisungen verweigerten, die Sie ihnen während einer Übergabe zwischen Bots eintippten (#553).
-- Behoben, dass Skin-Bilder im Bot-Chat durch Fragekarten hindurchschienen sowie dass Links und Sekundärtext in Ihren eigenen Nachrichten im hellen Modus zu blass waren (#537).
+- Behoben, dass „Rückgängig“ Dateien nach einer reinen Groß-/Kleinschreibungs-Umbenennung in nicht zwischen Groß- und Kleinschreibung unterscheidenden Ordnern löschte. „Rückgängig“ lässt die Datei nun unangetastet und nennt den Grund.
+- Behoben, dass manuell geplante Fortsetzungen nicht liefen, wenn die automatische Fortsetzung ausgeschaltet war. Zudem behoben, dass Smartphone-Steuerungen das Planen, Abbrechen oder Fortsetzen auf einem anderen Modell im falschen Chat ausführten.
+- Behoben, dass Speicher und Suche nach einem unerwarteten Beenden ihrer Datenbank nicht mehr verfügbar waren.
+- Behoben, dass der Code-Analyse nach dem Wiederverbinden ungespeicherte Änderungen im aktiven Editor fehlten.
+- Behoben, dass die App einfror, Sitzungswechsel blockiert waren und Tabs die vorherige Unterhaltung anzeigten, während mehrere Agenten liefen (#564).
+- Behoben, dass beim schnellen Scrollen durch lange Chats Lücken entstanden und die Scrollposition verloren ging. Zudem behoben, dass das Eingabefeld in einer Schleife seine Größe änderte, bis die App abstürzte (#536).
+- Behoben, dass eingereihte Nachrichten hinter dem Eingabefeld verschwanden und vorhandene Werkzeugzahlen beim Eintreffen neuer Aufrufe verschwanden.
+- Behoben, dass Agenten weiterarbeiteten, Fragen abbrachen oder doppelt antworteten, während sie auf Ihre Antwort oder Freigabe warteten (#535).
+- Behoben, dass Antworten als fertig erschienen, während Hintergrund-Agenten noch liefen. Zudem behoben, dass Bots während einer Übergabe Ihre direkten Anweisungen ablehnten (#553).
+- Behoben, dass Sub-Agenten doppelte Berichte sendeten und Bilder verpassten, die an während einer Antwort gesendete Nachrichten angehängt waren.
+- Behoben, dass Wiederholungsversuche von Claude Agenten nach einer Komprimierung einfroren. Zudem behoben, dass die Komprimierung fehlschlug, statt das Modell zu wechseln, wenn das Zusammenfassungsmodell sein Kontingent erreichte (#550).
+- Behoben, dass benutzerdefinierte Kontextlimits nach einem Modellwechsel verloren gingen. Zudem behoben, dass das Kontingent eines Modells unabhängige Modelle desselben Kontos blockierte (#562, #548).
+- Behoben, dass Antigravity gespeicherte Reasoning-Stufen verlor, nach einem Kontowechsel veraltete Modelle anzeigte und sich unter Windows nicht installieren ließ (#566).
+- Behoben, dass Antigravity während Werkzeugaufrufen die angezeigte Kontextnutzung löschte und beim Zusammenfassen langer Unterhaltungen die jüngsten Nachrichten ausließ.
 - Behoben, dass `gpt-6.3-astra` mit einem ChatGPT-Abonnement keine Bilder akzeptierte (#559).
-- Behoben, dass das Kontingent eines Modells andere Modelle desselben Kontos blockierte, die dieses Limit nicht teilten (#548).
-- Behoben, dass Antigravity das Kontingent eines anderen Kontos anzeigte und verfügbare Modelle übersprang, nachdem Sie das Konto außerhalb von Mixdog gewechselt hatten.
-- Behoben, dass delegierte Agenten in bestehenden Sitzungen nicht auf ein Fallback-Modell wechselten oder aktualisierte Modelle übersprangen, nachdem Sie ihr primäres Modell in den Einstellungen geändert hatten.
-- Behoben, dass Dreamina-Aufträge endlos hinter früheren Anfragen warteten. Sie erhalten nun zeitnah eine Auftragsnummer und können bezahlte Ergebnisse nach einem Neustart abrufen.
-- Behoben, dass Browser Use nach dem Aktualisieren von Seitenelementen fehlschlug und nicht lesbare Seiten für Zahlungsaufforderungen hielt (#531, #533).
-- Behoben, dass Computer Use auf veralteten Bildern verdeckter Chrome-Fenster handelte. Es meldet nun, wenn ein Fenster verdeckt ist, und prüft erneut, sobald es im Vordergrund liegt (#554).
-- Behoben, dass Agenten Ihre Visualize-Seite beim Prüfen oder Klicken in einem anderen Tab zurücksetzten oder wechselten.
-- Behoben, dass für gekürzte Zeilen falsche Längen angezeigt wurden und `code_graph` in Projekten fehlschlug, in denen häufig Dateien hinzugefügt wurden.
-- Behoben, dass es beim Vergleichen unterschiedlicher Dateien mit `git diff --no-index`, beim Speichern einer To-do-Liste oder beim Erstellen von Dateien mit `edit` zu Fehlern oder falschen Fehlermeldungen kam.
-- Behoben, dass lange auf einen Offline-PC gewartet wurde und Verbindungen bei großen Übertragungen einfroren. Wenn mehrere PCs gespeichert sind und der zuletzt genutzte beim Start als offline gemeldet wird, zeigt Ihr Smartphone die PC-Liste an (#557).
-- Behoben, dass die PC-Bildschirmansicht auf dem Smartphone mit „Verbindung zum PC beendet“ abbrach, bevor ein Video erschien. Das Daemon-Protokoll zeichnet nun auf, warum eine Bildschirmansicht beendet wurde (#556).
-- Behoben, dass überfüllte Smartphone-Kopfzeilen das Menü blockierten und Tippen oder Wischen kurz nach dem Öffnen des linken Panels nicht funktionierte.
-- Behoben, dass Bedienelemente im Smartphone-Agenteneditor unförmig waren (Löschen, Abbrechen, Speichern, +, ×, Ziehen), „Abbrechen“ bei Vorschau-Downloads mitten im Wort umbrach und „Erneut versuchen“ sowie „Abbrechen“ in Visualize ungestylt waren (#552).
-- Behoben, dass Nachrichtenuhrzeiten auf schmalen Smartphones „Kopieren“ und „Rückgängig“ überlappten, und beide Schaltflächen leichter antippbar gemacht (#552).
-- Behoben, dass das Nutzungslimit-Banner einen vereinzelten Punkt am Anfang der zweiten Zeile hinterließ, wenn der Reset-Countdown auf schmalen Bildschirmen umbrach.
-- Behoben, dass Visualize auf Smartphones nach einer Trennung leer blieb. Es lädt beim Wiederverbinden neu, bietet bei Fehlern „Erneut versuchen“ an und streamt Video und Audio, ohne ganze Dateien herunterzuladen.
-- Behoben, dass Studio-Board-Zeilen auf Smartphones abgeschnitten und Elementanzahlen falsch platziert wurden sowie Vorschaubilder für GIF- und WebP-Anhänge über 0,5 MB fehlten.
+- Behoben, dass Windows-Skripte in Pfaden mit Leerzeichen fehlschlugen, die Worktree-Einrichtung `npm` nicht starten konnte und Terminals in der falschen Größe öffneten (#565).
+- Behoben, dass Dreamina-Aufträge endlos hinter früheren Anfragen warteten. Nach einem Neustart prüft Mixdog nun, ob Ergebnisse für bereits bezahlte Aufträge vorliegen.
+- Behoben, dass Browser-Aktionen nach einem Seitenwechsel fehlschlugen oder auf einer veralteten Ansicht eines verdeckten Chrome-Fensters arbeiteten. Zudem behoben, dass Visualize-Tabs unerwartet wechselten oder nach einer Neuverbindung leer blieben (#531, #533, #554).
+- Behoben, dass Smartphone-Verbindungen langsam waren und die PC-Bildschirmfreigabe endete, bevor ein Bild erschien. Zudem behoben, dass Bedienelemente sich überlappten, Studio-Listen abgeschnitten wurden und GIF- und WebP-Vorschaubilder fehlten (#557, #556, #552).
 
 ## v1.5.5 - 2026-12-09
 
