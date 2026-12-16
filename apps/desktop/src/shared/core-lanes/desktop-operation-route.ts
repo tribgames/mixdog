@@ -151,7 +151,10 @@ const OPERATION_ROUTES: Readonly<Record<string, Mapper>> = {
     );
   },
   // `autoClear` and `autoCompact` live in the agent config, every other key under `desktop` (settings-store.ts `update`).
-  updateSetting: ([key, enabled]) => desktopWrite(desktopSettingPath(key as DesktopSettingKey), enabled === true),
+  updateSetting: ([key, enabled]) => {
+    if (typeof enabled !== 'boolean') throw new TypeError('enabled must be a boolean.');
+    return desktopWrite(desktopSettingPath(key as DesktopSettingKey), enabled);
+  },
   updateNotificationVolume: ([volume]) => desktopWrite('desktop.notificationVolume', Number(volume)),
   updateBotHandoffLimit: ([limit]) => desktopWrite('desktop.botHandoffLimit', Number(limit)),
   updateBrowserPermissions: ([policy]) =>

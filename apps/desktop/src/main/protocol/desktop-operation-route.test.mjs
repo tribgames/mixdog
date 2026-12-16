@@ -231,6 +231,12 @@ const CASES = [
     { path: 'desktop.computerControl', value: true, announce: 'desktop' },
   ],
   [
+    'updateSetting',
+    ['sessionAutoDeleteCheckpoints', false],
+    'config/value/write',
+    { path: 'desktop.sessionAutoDeleteCheckpoints', value: false, announce: 'desktop' },
+  ],
+  [
     'updateNotificationVolume',
     [0.5],
     'config/value/write',
@@ -523,7 +529,17 @@ test('termEnsure forwards valid positive cols/rows in options, clamps bounds, an
 test('an argument the core has no param for is refused, not dropped', () => {
   assert.throws(() => routeDesktopOperation('gitCommit', [R, 'm', 'extra']), /takes at most 2 arguments/);
   assert.throws(() => routeDesktopOperation('updateSessionRetention', ['nope', 1]), /retention setting is invalid/);
+  assert.throws(
+    () => routeDesktopOperation('updateSessionRetention', ['sessionAutoDeleteCheckpoints', true]),
+    /retention setting is invalid/
+  );
   // A flag that is no boolean is refused before anything is written.
+  for (const flag of ['yes', 'false', 0, 1, null, undefined]) {
+    assert.throws(
+      () => routeDesktopOperation('updateSetting', ['sessionAutoDeleteCheckpoints', flag]),
+      /enabled must be a boolean/
+    );
+  }
   for (const flag of ['yes', 1, null]) {
     assert.throws(
       () => routeDesktopOperation('updateActivityRailPins', [['a'], flag]),

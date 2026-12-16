@@ -314,6 +314,15 @@ impl SessionActor {
     }
 
     fn recover_pending_undo(&mut self) {
+        let retained = super::super::undo::outstanding_retained_undos(&self.acked.header);
+        if !retained.is_empty() {
+            let id = self.id.clone();
+            let deps = self.deps.clone();
+            let inbox = self.ch.inbox.upgrade();
+            drop(mixdog_rt::spawn("session-undo-retained", mixdog_rt::TaskClass::Work, async move {
+                super::super::undo::record_retained_undos(&id, &deps, retained, inbox.as_ref()).await;
+            }));
+        }
         let Some(durable) = super::super::undo::pending_undo_from_header(&self.acked.header) else {
             return;
         };

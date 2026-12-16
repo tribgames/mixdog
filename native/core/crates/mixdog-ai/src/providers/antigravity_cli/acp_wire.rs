@@ -551,7 +551,7 @@ pub fn strip_effort_suffix(model_id: &str) -> Option<(&str, &str)> {
     (!base.is_empty() && EFFORT_TIERS.contains(&tier)).then_some((base, tier))
 }
 
-fn find_config_option<'a>(options: &'a [Value], id_or_category: &str) -> Option<&'a Value> {
+pub(super) fn find_config_option<'a>(options: &'a [Value], id_or_category: &str) -> Option<&'a Value> {
     options
         .iter()
         .find(|opt| opt.get("id").and_then(Value::as_str) == Some(id_or_category))

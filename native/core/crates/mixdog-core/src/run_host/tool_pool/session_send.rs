@@ -39,6 +39,8 @@ type SessionTurnLookup = dyn Fn(&str) -> (u32, Vec<String>) + Send + Sync;
 pub const BOT_HOP_LIMIT_ERROR: &str = "session: Bot-to-bot chain limit reached; ask the user before continuing.";
 /// Why a send from a conversation that is no bot's reports nothing back.
 pub(super) const NOT_BOT_REASON: &str = "only a bot conversation gets session results reported back; check that session for the result";
+/// Why a send called with `notify: false` reports nothing back.
+const SEND_NOTIFY_OFF_REASON: &str = "this send set notify: false, so its turn does not report back";
 /// `TITLE_LIMIT` of a report origin's title.
 const TITLE_LIMIT: usize = 60;
 
@@ -290,6 +292,9 @@ fn assert_send_request(args: &Value, session_id: &str) -> Result<(), String> {
     if !args.get("prompt").and_then(Value::as_str).is_some_and(|p| !mixdog_js::js_trim(p).is_empty()) {
         return Err("session: prompt is required for action=send".into());
     }
+    if args.get("notify").is_some_and(|v| !v.is_null() && !v.is_boolean()) {
+        return Err("session: notify must be a boolean".into());
+    }
     if let Some(member) = room_member_of_session(session_id) {
         let room = room_session_id(&member.room_id).unwrap_or_default();
         return Err(format!("session: {session_id} is a group-room member's session; send to its room (session_id {room}) with to: <member>"));
@@ -423,10 +428,15 @@ impl SessionSend {
         let level = self.requested_effort(args, room.is_some(), session_id, this, caller).await?;
         let in_room = room.is_some();
         let turn_hop = self.chains.hop(caller);
+        let notify_opt_out = args.get("notify") == Some(&Value::Bool(false));
         if let Some(origin) = origin.as_mut() {
             let hop = chained_hop(if origin.target_session { turn_hop + 1 } else { turn_hop }, (self.hop_limit)())?;
             origin.hop = hop;
             origin.bot_chain = bot_chain;
+            let opted_out = notify_opt_out && origin.notify;
+            if opted_out {
+                origin.notify = false;
+            }
             // The task session a bot created acts as the sending conversation does from now on.
             if !origin.target_session {
                 self.rebind.rebind(session_id, caller).await?;
@@ -442,6 +452,9 @@ impl SessionSend {
                 out.insert("to".into(), json!(to));
             }
             out.extend(sent);
+            if opted_out && out.get("accepted") == Some(&Value::Bool(true)) && out.get("reportsBack") == Some(&Value::Bool(false)) {
+                out.insert("reportsBackReason".into(), json!(SEND_NOTIFY_OFF_REASON));
+            }
             if hop > 0 {
                 out.insert("hop".into(), json!(hop));
             }
@@ -542,7 +555,17 @@ mod tests {
         for args in [json!({}), json!({ "prompt": "" }), json!({ "prompt": " \n " }), json!({ "prompt": 7 })] {
             assert_eq!(assert_send_request(&args, "sess_a"), refused, "{args}");
         }
-        assert_eq!(assert_send_request(&json!({ "prompt": "go" }), "sess_a"), Ok(()));
+        for bad_notify in [json!("false"), json!(0)] {
+            assert_eq!(assert_send_request(&json!({ "prompt": "go", "notify": bad_notify }), "sess_a"), Err("session: notify must be a boolean".to_owned()));
+        }
+        for ok in [
+            json!({ "prompt": "go" }),
+            json!({ "prompt": "go", "notify": false }),
+            json!({ "prompt": "go", "notify": true }),
+            json!({ "prompt": "go", "notify": null }),
+        ] {
+            assert_eq!(assert_send_request(&ok, "sess_a"), Ok(()), "{ok}");
+        }
     }
 
     fn catalog() -> Vec<Value> {

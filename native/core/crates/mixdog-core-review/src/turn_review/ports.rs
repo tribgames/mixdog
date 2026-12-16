@@ -179,6 +179,98 @@ pub trait ReviewWorktrees: Send + Sync {
     /// cached stat so LF-only ↔ CRLF-only changes are detected even when Git's normalized trees
     /// are equal. Empty when no line-ending conversion is active.
     async fn raw_eol_changed_tracked_paths(&self, worktree: &str) -> Vec<String>;
+
+    /// Resolves the Git checkout root for `worktree` without creating or modifying shadow storage.
+    async fn repository_root(&self, _worktree: &str) -> Option<String> {
+        None
+    }
+
+    /// Measures existing shadow storage bytes and whether shadow work is active on `worktree`'s root,
+    /// without creating or modifying storage.
+    async fn shadow_usage(&self, _worktree: &str) -> Result<ShadowUsage, String> {
+        Ok(ShadowUsage::default())
+    }
+
+    /// Retires and removes `repo_root`'s shadow storage under per-directory serialization if `is_busy()`
+    /// reports idle and existing aggregate logical bytes match `expected_bytes` once the shadow directory
+    /// lock is held.
+    async fn clear_root_if_idle(
+        &self,
+        _repo_root: &str,
+        _expected_bytes: u64,
+        _is_busy: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<ShadowClearOutcome, ShadowClearError> {
+        Ok(ShadowClearOutcome::default())
+    }
+
+    /// `createTurnWorktreeSnapshot(worktree)` attributed to `session_id` so the shadow repository
+    /// durably tracks ownership of its captured objects.
+    async fn create_for_session(&self, worktree: &str, _session_id: &str) -> Option<Arc<dyn WorktreeBase>> {
+        self.create(worktree).await
+    }
+
+    /// Lists confined shadow repositories where `session_id` has durable ownership metadata.
+    async fn list_session_shadow_targets(&self, _session_id: &str) -> Result<Vec<ShadowSessionTarget>, String> {
+        Ok(Vec::new())
+    }
+
+    /// Releases `session_id`'s durable ownership in `target` under per-directory locking,
+    /// reclaiming private disk data without harming surviving sessions or unverified legacy owners.
+    /// Calls `load_surviving` only under the directory lock when `target` is a strictly tracked
+    /// sole-owner directory with no unexpected refs and is otherwise eligible for full deletion.
+    async fn purge_session_shadow_target(
+        &self,
+        _session_id: &str,
+        _target: &ShadowSessionTarget,
+        _is_busy: &(dyn Fn() -> bool + Send + Sync),
+        _load_surviving: &(dyn Fn() -> SurvivingRefsFuture + Send + Sync),
+    ) -> Result<(), ShadowClearError> {
+        Ok(())
+    }
+}
+
+/// One confined shadow repository candidate where a session has durable ownership metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShadowSessionTarget {
+    pub dir_key: String,
+    pub repo_root: Option<String>,
+}
+
+/// Boxed future resolving surviving durable store references for one shadow target, returning
+/// `None` when surviving metadata cannot be verified (fail-closed).
+pub type SurvivingRefsFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Option<ShadowSurvivingRefs>> + Send>>;
+
+/// Surviving durable store references to one shadow repository, collected fail-closed from
+/// remaining sessions' metadata on disk before deleting a sole-owner directory.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShadowSurvivingRefs {
+    pub any_surviving_root_reference: bool,
+    pub referenced_oids: std::collections::HashSet<String>,
+}
+
+/// Read-only shadow storage measurement for one checkout root.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShadowUsage {
+    pub repository_root: Option<String>,
+    pub exists: bool,
+    pub bytes: u64,
+    pub busy: bool,
+}
+
+/// Outcome of guarded per-root shadow storage removal.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShadowClearOutcome {
+    pub cleared: bool,
+    pub freed_bytes: u64,
+    pub remaining_bytes: u64,
+}
+
+/// Failure of guarded per-root shadow storage removal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShadowClearError {
+    Busy,
+    Stale { expected_bytes: u64, actual_bytes: u64 },
+    Failed(String),
 }
 
 pub struct GitRun {
@@ -350,6 +442,21 @@ pub trait ReviewDisk: Send + Sync {
     async fn copy_file(&self, from: &Path, to: &Path) -> std::io::Result<()>;
     /// rm(dir, { recursive: true, force: true }).
     async fn remove_tree(&self, dir: &Path) -> std::io::Result<()>;
+    /// Measures logical regular-file bytes inside `dir` (a direct child of `store_dir`),
+    /// never following symlinks, junctions or mount points and never initializing anything.
+    /// Returns `(exists, bytes)`.
+    async fn measure_shadow_tree(&self, store_dir: &Path, dir: &Path) -> std::io::Result<(bool, u64)>;
+    /// Removes `dir` (a direct child of `store_dir`) without following symlinks/reparse points,
+    /// without crossing filesystem boundaries, and without changing permissions on shared/hardlinked files.
+    /// Reported bytes are file lengths, not physical blocks; Windows counts each hard link.
+    async fn remove_shadow_tree(&self, store_dir: &Path, dir: &Path) -> std::io::Result<(u64, Option<std::io::Error>)>;
+    /// Like [`Self::remove_shadow_tree`], but defers unlinking `last_file` (a single direct child
+    /// file name inside `dir`) until every other entry is removed without error so a partial
+    /// failure or crash retains positive retry evidence.
+    async fn remove_shadow_tree_deferring(&self, store_dir: &Path, dir: &Path, last_file: &str) -> std::io::Result<(u64, Option<std::io::Error>)>;
+    /// Lists confined 24-hex shadow directory names directly inside `store_dir` without following
+    /// symlinks, junctions or mount boundaries and without initializing storage.
+    async fn list_shadow_dirs(&self, store_dir: &Path) -> std::io::Result<Vec<String>>;
     /// Whether `path` is a directory now (`stat(path).isDirectory()`).
     async fn is_dir(&self, path: &Path) -> bool;
     /// `currentText(root, path)`: the recorded file's text now, read only through its recorded

@@ -242,6 +242,8 @@ pub(super) struct Reg {
     // `${sessionId}\0${checkpointId}` → seals in flight. A sealing turn's change record is
     // `pending` and its session refuses Undo/Reapply until it lands.
     pub pending_freezes: HashMap<String, usize>,
+    // `freeze_seq` id → tracker actively sealing (covers detached seals after replacement/eviction).
+    pub active_seals: HashMap<u64, Arc<Tracker>>,
     // → getTurnChanges reads in flight. A seal of that checkpoint landing marks them.
     pub change_reads: HashMap<String, Vec<Arc<AtomicBool>>>,
     // → path keys whose worktree state is unknown and whose record could not even be marked so.
@@ -284,7 +286,10 @@ pub struct Inner {
     pub(super) ignored: super::reads::IgnoredCache,
     /// The deleted sessions' marker and baseline removals still running (`forget_session` does not
     /// wait for them, as Node's does not).
-    pub(super) forgets: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    pub(super) forgets: Mutex<Vec<(String, tokio::task::JoinHandle<()>)>>,
+    /// Per-session count of `begin_turn` baseline captures in flight, keeping purge excluded even
+    /// if `forget_session` discards the tracker while a capture is still unwinding.
+    in_flight_captures: Mutex<HashMap<String, usize>>,
     write_seq: AtomicU64,
     agent_seq: AtomicU64,
     freeze_seq: AtomicU64,
@@ -298,6 +303,16 @@ pub struct Inner {
     /// Serializes GC blob unlinks against `write_recovery_blob_durable`'s dedup existence check so
     /// GC can never unlink an existing blob right after a newly pinned writer decides to reuse it.
     pub(super) recovery_blob_unlink_lock: Arc<Mutex<()>>,
+    /// Coordinates root-scoped shadow readers/undo operations against explicit shadow cleanup.
+    root_activity: Mutex<RootActivityState>,
+    root_activity_notify: tokio::sync::Notify,
+    root_op_seq: AtomicU64,
+}
+
+#[derive(Default)]
+struct RootActivityState {
+    active_ops: HashMap<u64, String>,
+    clearing: HashMap<u64, (String, String)>,
 }
 
 /// The turn review of one process.
@@ -337,6 +352,7 @@ impl TurnReview {
                 cpu,
                 ignored: Mutex::new(IndexMap::new()),
                 forgets: Mutex::new(Vec::new()),
+                in_flight_captures: Mutex::new(HashMap::new()),
                 write_seq: AtomicU64::new(0),
                 agent_seq: AtomicU64::new(0),
                 freeze_seq: AtomicU64::new(0),
@@ -344,6 +360,9 @@ impl TurnReview {
                 in_flight_recovery_blobs: Mutex::new(HashMap::new()),
                 recovery_blob_pin_epoch: Arc::new(AtomicU64::new(0)),
                 recovery_blob_unlink_lock: Arc::new(Mutex::new(())),
+                root_activity: Mutex::new(RootActivityState::default()),
+                root_activity_notify: tokio::sync::Notify::new(),
+                root_op_seq: AtomicU64::new(0),
             }),
         }
     }
@@ -685,7 +704,10 @@ impl Inner {
 
     pub(super) fn trim_turn_cache(reg: &mut Reg) {
         while reg.turns.len() > TURN_CACHE_MAX {
-            let Some(oldest) = reg.turns.keys().next().cloned() else { break };
+            // In-flight turns own their trackers until seal; losing one also hides its activity from cleanup.
+            let Some(oldest) = reg.turns.keys().find(|id| reg.trackers.get(*id).is_none_or(|t| t.sealed() && t.freezing().is_none())).cloned() else {
+                break;
+            };
             reg.turns.shift_remove(&oldest);
             reg.closed_before_open.shift_remove(&oldest);
             Self::drop_parked(reg, &oldest);
@@ -697,8 +719,6 @@ impl Inner {
                 .collect();
             for session in doomed {
                 if let Some(tracker) = reg.trackers.shift_remove(&session) {
-                    // A bound worker's content is read by nothing else; the Lead's own tracker may
-                    // still be sealing, so it is only unregistered.
                     if session != oldest {
                         tracker.release_content();
                     }
@@ -782,7 +802,8 @@ impl Inner {
         };
         // A turn replaced before it sealed (an abort whose delayed cleanup has not run yet) still
         // keeps its edits as a record. Its capture is queued ahead of this turn's baseline.
-        if let Some(prior) = reg.trackers.get(owner).cloned()
+        let prior = reg.trackers.get(owner).cloned();
+        if let Some(prior) = prior
             && prior.meta.owner_generation > 0
             && !prior.record_published()
         {
@@ -853,6 +874,9 @@ impl Inner {
         if self.cfg.disabled || owner.is_empty() {
             return None;
         }
+        let worktree_resolved = nodepath::resolve_host(&[if clean(worktree).is_empty() { "." } else { clean(worktree) }]);
+        let _capture_guard = self.enter_session_capture(&owner);
+        let _root_guard = self.enter_root_op_async(&worktree_resolved).await;
         // Turn start and Undo/Reapply share the per-session lock: a start waits for an in-flight
         // mutation, and a mutation queued after this start re-checks under the lock and finds the
         // turn running.
@@ -864,7 +888,7 @@ impl Inner {
         } else {
             self.open_turn_snapshot(worktree, &owner, &open)
         };
-        let snapshot = self.worktrees.create(worktree).await;
+        let snapshot = if self.tracker_discarded(&owner, &tracker) { None } else { self.worktrees.create_for_session(worktree, &owner).await };
         let (live, is_current) = {
             let reg = self.reg();
             let discarded = Self::tracker_discarded_in(&reg, &owner, &tracker);
@@ -1388,6 +1412,7 @@ impl Inner {
         let key = pending_key(owner, &tracker.meta.checkpoint_id);
         *reg.pending_freezes.entry(key.clone()).or_insert(0) += 1;
         let id = self.freeze_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        reg.active_seals.insert(id, tracker.clone());
         let (tx, done) = tokio::sync::watch::channel(false);
         *tracker.freezing.lock().unwrap_or_else(|e| e.into_inner()) = Some(Freezing { id, done: done.clone() });
         let run_inner = self.clone();
@@ -1446,6 +1471,8 @@ impl Inner {
             }
         }
         let mut reg = self.reg();
+        reg.active_seals.remove(&id);
+        Self::trim_turn_cache(&mut reg);
         match reg.pending_freezes.get(key).copied().unwrap_or(1) {
             0 | 1 => {
                 reg.pending_freezes.remove(key);
@@ -1523,6 +1550,554 @@ impl Inner {
         let owner = clean(session_id);
         if !owner.is_empty() {
             self.discard_session_change_state(owner);
+        }
+    }
+
+    pub(super) fn try_enter_root_op(self: &Arc<Self>, root: &str) -> Option<ActiveRootGuard> {
+        let root = clean(root);
+        if root.is_empty() {
+            return None;
+        }
+        let mut activity = self.root_activity.lock().unwrap_or_else(|e| e.into_inner());
+        if activity.clearing.values().any(|keys| self.root_overlaps_repo(keys, root)) {
+            return None;
+        }
+        let id = self.root_op_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        activity.active_ops.insert(id, root.to_owned());
+        Some(ActiveRootGuard { inner: Arc::clone(self), id })
+    }
+
+    pub(super) async fn enter_root_op_async(self: &Arc<Self>, root: &str) -> Option<ActiveRootGuard> {
+        let root = clean(root);
+        if root.is_empty() {
+            return None;
+        }
+        loop {
+            let notified = self.root_activity_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut activity = self.root_activity.lock().unwrap_or_else(|e| e.into_inner());
+                if !activity.clearing.values().any(|keys| self.root_overlaps_repo(keys, root)) {
+                    let id = self.root_op_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                    activity.active_ops.insert(id, root.to_owned());
+                    return Some(ActiveRootGuard { inner: Arc::clone(self), id });
+                }
+            }
+            notified.await;
+        }
+    }
+
+    fn repo_keys(&self, repo_root: &str) -> (String, String) {
+        let resolved = super::shadow::shadow_key(&nodepath::resolve_host(&[repo_root]));
+        let canon = super::shadow::shadow_key(&self.worktrees.canonical_path(repo_root));
+        (resolved, canon)
+    }
+
+    fn same_repo_keys(a: &(String, String), b: &(String, String)) -> bool {
+        !a.0.is_empty() && !b.0.is_empty() && (a.0 == b.0 || a.1 == b.1 || a.0 == b.1 || a.1 == b.0)
+    }
+
+    fn key_within(parent: &str, child: &str) -> bool {
+        if parent.is_empty() || child.is_empty() {
+            return false;
+        }
+        if child == parent {
+            return true;
+        }
+        if parent.ends_with('/') {
+            child.starts_with(parent)
+        } else {
+            child.len() > parent.len() && child.starts_with(parent) && child.as_bytes()[parent.len()] == b'/'
+        }
+    }
+
+    fn keys_overlap(a: &(String, String), b: &(String, String)) -> bool {
+        Self::key_within(&a.0, &b.0)
+            || Self::key_within(&a.1, &b.1)
+            || Self::key_within(&a.0, &b.1)
+            || Self::key_within(&a.1, &b.0)
+            || Self::key_within(&b.0, &a.0)
+            || Self::key_within(&b.1, &a.1)
+    }
+
+    fn root_overlaps_repo(&self, repo_keys: &(String, String), candidate: &str) -> bool {
+        let candidate = clean(candidate);
+        if candidate.is_empty() {
+            return false;
+        }
+        let cand_resolved = super::shadow::shadow_key(&nodepath::resolve_host(&[candidate]));
+        let cand_canon = super::shadow::shadow_key(&self.worktrees.canonical_path(candidate));
+        Self::key_within(&repo_keys.0, &cand_resolved)
+            || Self::key_within(&repo_keys.1, &cand_canon)
+            || Self::key_within(&repo_keys.1, &cand_resolved)
+            || Self::key_within(&repo_keys.0, &cand_canon)
+    }
+
+    fn tracker_matches_repo(&self, repo_keys: &(String, String), tracker: &Tracker) -> bool {
+        if let Some(snap) = tracker.snapshot() {
+            let root = snap.root();
+            if !clean(&root).is_empty() {
+                let r_res = super::shadow::shadow_key(&nodepath::resolve_host(&[&root]));
+                let r_can = super::shadow::shadow_key(&self.worktrees.canonical_path(&root));
+                return r_res == repo_keys.0 || r_can == repo_keys.1 || r_res == repo_keys.1 || r_can == repo_keys.0;
+            }
+        }
+        self.root_overlaps_repo(repo_keys, &tracker.meta.worktree_root)
+    }
+
+    fn tracker_is_active(tracker: &Tracker) -> bool {
+        if tracker.discarded() {
+            return false;
+        }
+        let is_turn_or_shadow =
+            tracker.meta.owner_generation > 0 || tracker.meta.owner_session_id.is_some() || tracker.snapshot().is_some() || tracker.freezing().is_some();
+        if !is_turn_or_shadow {
+            return false;
+        }
+        if !tracker.sealed() || tracker.freezing().is_some() || !*tracker.baseline_ready.borrow() {
+            return true;
+        }
+        tracker.start_recovery().is_some_and(|sr| sr.background_done.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|rx| !*rx.borrow()))
+    }
+
+    fn reg_busy_for_repo(&self, reg: &Reg, repo_keys: &(String, String)) -> bool {
+        reg.trackers.values().any(|tracker| Self::tracker_is_active(tracker) && self.tracker_matches_repo(repo_keys, tracker))
+            || reg.active_seals.values().any(|tracker| self.tracker_matches_repo(repo_keys, tracker))
+    }
+
+    fn activity_busy_for_repo(&self, activity: &RootActivityState, repo_keys: &(String, String), exclude_clear_id: Option<u64>) -> bool {
+        activity.clearing.iter().any(|(&id, keys)| Some(id) != exclude_clear_id && Self::keys_overlap(repo_keys, keys))
+            || activity.active_ops.values().any(|root| self.root_overlaps_repo(repo_keys, root))
+    }
+
+    fn is_root_busy_in_memory(&self, repo_root: &str, exclude_clear_id: Option<u64>) -> bool {
+        let repo_keys = self.repo_keys(repo_root);
+        let reg = self.reg();
+        let activity = self.root_activity.lock().unwrap_or_else(|e| e.into_inner());
+        self.reg_busy_for_repo(&reg, &repo_keys) || self.activity_busy_for_repo(&activity, &repo_keys, exclude_clear_id)
+    }
+
+    fn try_begin_clear_root(self: &Arc<Self>, repo_root: &str) -> Option<ClearRootGuard> {
+        let repo_keys = self.repo_keys(repo_root);
+        let reg = self.reg();
+        let mut activity = self.root_activity.lock().unwrap_or_else(|e| e.into_inner());
+        if self.reg_busy_for_repo(&reg, &repo_keys) || self.activity_busy_for_repo(&activity, &repo_keys, None) {
+            return None;
+        }
+        let id = self.root_op_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        activity.clearing.insert(id, repo_keys);
+        Some(ClearRootGuard { inner: Arc::clone(self), id })
+    }
+
+    fn enter_session_capture(self: &Arc<Self>, owner: &str) -> SessionCaptureGuard {
+        *self.in_flight_captures.lock().unwrap_or_else(|e| e.into_inner()).entry(owner.to_owned()).or_insert(0) += 1;
+        SessionCaptureGuard { inner: Arc::clone(self), owner: owner.to_owned() }
+    }
+
+    async fn drain_session_forgets(&self, owner: &str) {
+        let matching: Vec<tokio::task::JoinHandle<()>> = {
+            let mut forgets = self.forgets.lock().unwrap_or_else(|e| e.into_inner());
+            let mut keep = Vec::with_capacity(forgets.len());
+            let mut mine = Vec::new();
+            for (sid, task) in forgets.drain(..) {
+                if sid == owner {
+                    mine.push(task);
+                } else if !task.is_finished() {
+                    keep.push((sid, task));
+                }
+            }
+            *forgets = keep;
+            mine
+        };
+        for task in matching {
+            let _ = task.await;
+        }
+    }
+
+    fn session_purge_busy(&self, owner: &str) -> bool {
+        {
+            let captures = self.in_flight_captures.lock().unwrap_or_else(|e| e.into_inner());
+            if captures.get(owner).copied().unwrap_or(0) > 0 {
+                return true;
+            }
+        }
+        let reg = self.reg();
+        let prefix = format!("{owner}\0");
+        if reg.pending_freezes.keys().any(|key| key.starts_with(&prefix)) {
+            return true;
+        }
+        if reg.trackers.iter().any(|(session, tracker)| {
+            (session.as_str() == owner || tracker.meta.owner_session_id.as_deref() == Some(owner)) && Self::tracker_is_active(tracker)
+        }) {
+            return true;
+        }
+        reg.active_seals.values().any(|tracker| tracker.meta.owner_session_id.as_deref() == Some(owner))
+    }
+
+    fn dir_key_matches_root(&self, dir_key: &str, candidate_root: &str) -> bool {
+        let candidate = clean(candidate_root);
+        if candidate.is_empty() {
+            return false;
+        }
+        let (resolved, canon) = self.repo_keys(candidate);
+        (!resolved.is_empty() && super::shadow::shadow_dir_name(&resolved) == dir_key)
+            || (!canon.is_empty() && super::shadow::shadow_dir_name(&canon) == dir_key)
+    }
+
+    fn is_dir_key_busy_in_memory(&self, dir_key: &str) -> bool {
+        let reg = self.reg();
+        let activity = self.root_activity.lock().unwrap_or_else(|e| e.into_inner());
+        let tracker_matches = |tracker: &Tracker| {
+            if let Some(snap) = tracker.snapshot()
+                && self.dir_key_matches_root(dir_key, &snap.root())
+            {
+                return true;
+            }
+            self.dir_key_matches_root(dir_key, &tracker.meta.worktree_root)
+        };
+        reg.trackers.values().any(|tracker| Self::tracker_is_active(tracker) && tracker_matches(tracker))
+            || reg.active_seals.values().any(|tracker| tracker_matches(tracker))
+            || activity.active_ops.values().any(|root| self.dir_key_matches_root(dir_key, root))
+            || activity.clearing.values().any(|keys| {
+                (!keys.0.is_empty() && super::shadow::shadow_dir_name(&keys.0) == dir_key)
+                    || (!keys.1.is_empty() && super::shadow::shadow_dir_name(&keys.1) == dir_key)
+            })
+    }
+
+    fn surviving_refs_for_target(&self, target: &super::ports::ShadowSessionTarget, all: &[(String, Vec<String>)]) -> super::ports::ShadowSurvivingRefs {
+        let target_keys = target.repo_root.as_deref().map(clean).filter(|r| !r.is_empty()).map(|r| self.repo_keys(r));
+        let mut out = super::ports::ShadowSurvivingRefs::default();
+        for (rec_root, oids) in all {
+            let matches_dir = self.dir_key_matches_root(&target.dir_key, rec_root);
+            let matches_repo = target_keys.as_ref().is_some_and(|keys| Self::same_repo_keys(keys, &self.repo_keys(rec_root)));
+            if matches_dir || matches_repo {
+                out.any_surviving_root_reference = true;
+                for oid in oids {
+                    out.referenced_oids.insert(oid.to_ascii_lowercase());
+                }
+            }
+        }
+        out
+    }
+
+    async fn scan_pending_undo_ops(&self, session_id: Option<&str>) -> Result<PendingUndoScan, ()> {
+        use super::undo_to_point::manifest;
+        let store_root = self.store.root().to_path_buf();
+        let ops_dir = manifest::ops_root(&store_root);
+        let session_owned = session_id.map(str::to_owned);
+        // Fail closed unless `undo-ops` is missing or every existing operation directory decodes cleanly.
+        let outcome: Arc<Mutex<Result<PendingUndoScan, ()>>> = Arc::new(Mutex::new(Err(())));
+        let outcome_out = Arc::clone(&outcome);
+        let read_res = self
+            .disk
+            .blocking_read(Box::new(move |fs| {
+                let Ok(entries) = fs.list(&ops_dir) else { return };
+                let mut session_has_pending = false;
+                let mut pending_roots = Vec::new();
+                for (name, _, is_dir) in entries {
+                    if !is_dir {
+                        continue;
+                    }
+                    let dir = ops_dir.join(&name);
+                    let Ok(Some(bytes)) = fs.read(&manifest::manifest_path(&dir)) else { return };
+                    let Ok((manifest, digest)) = manifest::decode_stored_manifest(&name, &bytes) else { return };
+                    if clean(&manifest.root.canonical_path).is_empty()
+                        || dir != manifest::operation_dir(&store_root, &manifest.session_id, &manifest.operation_id)
+                    {
+                        return;
+                    }
+                    if let Ok(Some(proof)) = fs.read(&manifest::settlement_path(&dir))
+                        && proof == digest.as_bytes()
+                    {
+                        continue;
+                    }
+                    if session_owned.as_deref().is_some_and(|sid| manifest.session_id == sid) {
+                        session_has_pending = true;
+                    }
+                    pending_roots.push(manifest.root.canonical_path);
+                }
+                *outcome_out.lock().unwrap_or_else(|e| e.into_inner()) = Ok(PendingUndoScan { session_has_pending, pending_roots });
+            }))
+            .await;
+        if read_res.is_err() {
+            return Err(());
+        }
+        outcome.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    async fn scan_pending_recovery_intents(&self, session_id: Option<&str>) -> Result<PendingUndoScan, ()> {
+        let intents_dir = super::recovery::recovery_intents_dir(self.store.root());
+        let session_owned = session_id.map(str::to_owned);
+        let outcome: Arc<Mutex<Result<PendingUndoScan, ()>>> = Arc::new(Mutex::new(Err(())));
+        let outcome_out = Arc::clone(&outcome);
+        let read_res = self
+            .disk
+            .blocking_read(Box::new(move |fs| {
+                let Ok(entries) = fs.list(&intents_dir) else { return };
+                let mut session_has_pending = false;
+                let mut pending_roots = Vec::new();
+                for (name, is_file, _) in entries {
+                    if name.contains(".tmp") {
+                        return;
+                    }
+                    if !is_file || !name.ends_with(".json") {
+                        continue;
+                    }
+                    let Ok(Some(bytes)) = fs.read(&intents_dir.join(&name)) else { return };
+                    let Ok(rec) = serde_json::from_slice::<super::recovery::RecoveryIntentRecord>(&bytes) else { return };
+                    if session_owned.as_deref().is_some_and(|sid| rec.session_id == sid) {
+                        session_has_pending = true;
+                    }
+                    if !clean(&rec.root_identity.canonical_path).is_empty() {
+                        pending_roots.push(rec.root_identity.canonical_path);
+                    }
+                }
+                *outcome_out.lock().unwrap_or_else(|e| e.into_inner()) = Ok(PendingUndoScan { session_has_pending, pending_roots });
+            }))
+            .await;
+        if read_res.is_err() {
+            return Err(());
+        }
+        outcome.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    async fn has_pending_undo_op_for_root(&self, repo_root: &str) -> bool {
+        let repo_keys = self.repo_keys(repo_root);
+        match self.scan_pending_undo_ops(None).await {
+            Ok(scan) => scan.pending_roots.iter().any(|root| self.root_overlaps_repo(&repo_keys, root)),
+            Err(()) => true,
+        }
+    }
+
+    async fn has_pending_recovery_intent_for_root(&self, repo_root: &str) -> bool {
+        let repo_keys = self.repo_keys(repo_root);
+        match self.scan_pending_recovery_intents(None).await {
+            Ok(scan) => scan.pending_roots.iter().any(|root| self.root_overlaps_repo(&repo_keys, root)),
+            Err(()) => true,
+        }
+    }
+
+    /// Safely purges retained checkpoint artifacts for an explicitly authorized, physically deleted
+    /// session (`session_id`): its snapshot index, change records, baselines, and durable
+    /// shadow-repository ownership (removing a shadow directory only with positive proof of zero
+    /// remaining owners, never force-pruning shared or legacy storage). Never triggers global
+    /// startup crash-recovery reconciliation or raw recovery blob GC (those remain in the existing
+    /// recovery lifecycle), and stays fail-closed on unreadable or unresolved `undo-ops` manifests.
+    pub(super) async fn purge_session_checkpoints(self: &Arc<Self>, session_id: &str) -> Result<(), mixdog_core_api::turn_review::ReviewError> {
+        let owner = clean(session_id).to_owned();
+        if owner.is_empty() {
+            return Err(mixdog_core_api::turn_review::ReviewError::type_error_coded(
+                mixdog_protocol::TurnReviewErrorCode::InvalidRequest,
+                "session id is required",
+            ));
+        }
+        let inner = Arc::clone(self);
+        let owner2 = owner.clone();
+        self.serialize_mutation(&owner, async move { inner.purge_session_checkpoints_serialized(&owner2).await }).await
+    }
+
+    async fn purge_session_checkpoints_serialized(self: &Arc<Self>, owner: &str) -> Result<(), mixdog_core_api::turn_review::ReviewError> {
+        let busy_err = |msg: &str| mixdog_core_api::turn_review::ReviewError::coded(mixdog_protocol::TurnReviewErrorCode::TurnRunning, msg);
+        self.drain_session_forgets(owner).await;
+        if self.session_purge_busy(owner) {
+            return Err(busy_err("session checkpoints cannot be purged while a turn or capture is active"));
+        }
+        let undo_scan = self
+            .scan_pending_undo_ops(Some(owner))
+            .await
+            .map_err(|()| busy_err("session checkpoints cannot be purged while pending undo state cannot be verified"))?;
+        if undo_scan.session_has_pending {
+            return Err(busy_err("session checkpoints cannot be purged while an undo operation is pending"));
+        }
+        let intent_scan = self
+            .scan_pending_recovery_intents(Some(owner))
+            .await
+            .map_err(|()| busy_err("session checkpoints cannot be purged while recovery state cannot be verified"))?;
+        if intent_scan.session_has_pending {
+            return Err(busy_err("session checkpoints cannot be purged while a recovery operation is pending"));
+        }
+
+        let targets = self.worktrees.list_session_shadow_targets(owner).await.map_err(mixdog_core_api::turn_review::ReviewError::new)?;
+
+        self.discard_session_change_state(owner);
+        self.bases.forget(&ThreadId::from(owner));
+        self.store.purge_session_records(owner).await.map_err(|e| mixdog_core_api::turn_review::ReviewError::new(e.to_string()))?;
+        self.baselines.purge(owner).await.map_err(|e| mixdog_core_api::turn_review::ReviewError::new(e.to_string()))?;
+
+        if targets.is_empty() {
+            return Ok(());
+        }
+
+        for target in &targets {
+            let metadata_unverified = Arc::new(AtomicBool::new(false));
+            let inner_for_scan = Arc::clone(self);
+            let target_for_scan = target.clone();
+            let unverified_flag = Arc::clone(&metadata_unverified);
+            let load_surviving = move || -> super::ports::SurvivingRefsFuture {
+                let inner = Arc::clone(&inner_for_scan);
+                let target = target_for_scan.clone();
+                let unverified_flag = Arc::clone(&unverified_flag);
+                Box::pin(async move {
+                    let Some(all) = inner.store.collect_surviving_shadow_refs().await else {
+                        unverified_flag.store(true, Ordering::SeqCst);
+                        return None;
+                    };
+                    Some(inner.surviving_refs_for_target(&target, &all))
+                })
+            };
+            let res = if let Some(repo_root) = target.repo_root.as_deref().map(clean).filter(|r| !r.is_empty()) {
+                let Some(clear_guard) = self.try_begin_clear_root(repo_root) else {
+                    return Err(busy_err("session checkpoints cannot be purged while work is active in this project"));
+                };
+                if self.has_pending_undo_op_for_root(repo_root).await || self.has_pending_recovery_intent_for_root(repo_root).await {
+                    return Err(busy_err("session checkpoints cannot be purged while an undo operation is pending in this project"));
+                }
+                let clear_id = clear_guard.id;
+                let is_busy = || self.is_root_busy_in_memory(repo_root, Some(clear_id));
+                let outcome = self.worktrees.purge_session_shadow_target(owner, target, &is_busy, &load_surviving).await;
+                drop(clear_guard);
+                outcome
+            } else {
+                let Ok(cur_undo) = self.scan_pending_undo_ops(None).await else {
+                    return Err(busy_err("session checkpoints cannot be purged while pending undo state cannot be verified"));
+                };
+                let Ok(cur_intent) = self.scan_pending_recovery_intents(None).await else {
+                    return Err(busy_err("session checkpoints cannot be purged while recovery state cannot be verified"));
+                };
+                if cur_undo.pending_roots.iter().any(|r| self.dir_key_matches_root(&target.dir_key, r))
+                    || cur_intent.pending_roots.iter().any(|r| self.dir_key_matches_root(&target.dir_key, r))
+                {
+                    return Err(busy_err("session checkpoints cannot be purged while an undo operation is pending in this project"));
+                }
+                let is_busy = || self.is_dir_key_busy_in_memory(&target.dir_key);
+                self.worktrees.purge_session_shadow_target(owner, target, &is_busy, &load_surviving).await
+            };
+            res.map_err(|err| match err {
+                super::ports::ShadowClearError::Busy => {
+                    if metadata_unverified.load(Ordering::SeqCst) {
+                        busy_err("session checkpoints cannot be purged while surviving turn metadata cannot be verified")
+                    } else {
+                        busy_err("session checkpoints cannot be purged while work is active in this project")
+                    }
+                }
+                super::ports::ShadowClearError::Stale { expected_bytes, actual_bytes } => {
+                    mixdog_core_api::turn_review::ReviewError::new(format!("shadow snapshot size changed from {expected_bytes} to {actual_bytes} bytes"))
+                }
+                super::ports::ShadowClearError::Failed(detail) => mixdog_core_api::turn_review::ReviewError::new(detail),
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn project_undo_snapshots_root(&self, project_path: &str) -> Option<String> {
+        self.worktrees.repository_root(project_path).await
+    }
+
+    pub(super) async fn project_undo_snapshots_usage(
+        &self,
+        project_path: &str,
+    ) -> Result<mixdog_core_api::turn_review::ProjectUndoSnapshotsUsage, mixdog_core_api::turn_review::ReviewError> {
+        let shadow = self.worktrees.shadow_usage(project_path).await.map_err(mixdog_core_api::turn_review::ReviewError::new)?;
+        let Some(repo_root) = shadow.repository_root else {
+            return Ok(mixdog_core_api::turn_review::ProjectUndoSnapshotsUsage::default());
+        };
+        let busy = shadow.busy || self.is_root_busy_in_memory(&repo_root, None) || self.has_pending_undo_op_for_root(&repo_root).await;
+        Ok(mixdog_core_api::turn_review::ProjectUndoSnapshotsUsage { repository_root: Some(repo_root), exists: shadow.exists, bytes: shadow.bytes, busy })
+    }
+
+    pub(super) async fn clear_project_undo_snapshots(
+        self: &Arc<Self>,
+        project_path: &str,
+        expected_bytes: u64,
+    ) -> Result<mixdog_core_api::turn_review::ProjectUndoSnapshotsClear, mixdog_core_api::turn_review::ReviewError> {
+        let expected_root = clean(project_path);
+        if expected_root.is_empty() {
+            return Err(mixdog_core_api::turn_review::ReviewError::new("undo snapshots cannot be cleared: repository root is required"));
+        }
+        let expected_keys = self.repo_keys(expected_root);
+        let Some(repo_root) = self.worktrees.repository_root(expected_root).await else {
+            return Err(mixdog_core_api::turn_review::ReviewError::new("undo snapshots cannot be cleared: admitted repository root is no longer available"));
+        };
+        let discovered_keys = self.repo_keys(&repo_root);
+        if !Self::same_repo_keys(&expected_keys, &discovered_keys) {
+            return Err(mixdog_core_api::turn_review::ReviewError::new(
+                "undo snapshots cannot be cleared: repository root no longer matches the admitted checkout",
+            ));
+        }
+        let busy_err = || {
+            mixdog_core_api::turn_review::ReviewError::coded(
+                mixdog_protocol::TurnReviewErrorCode::TurnRunning,
+                "undo snapshots cannot be cleared while work is active in this project",
+            )
+        };
+        let Some(clear_guard) = self.try_begin_clear_root(&repo_root) else {
+            return Err(busy_err());
+        };
+        if self.has_pending_undo_op_for_root(&repo_root).await {
+            return Err(busy_err());
+        }
+        let clear_id = clear_guard.id;
+        let is_busy = || self.is_root_busy_in_memory(&repo_root, Some(clear_id));
+        let outcome = self.worktrees.clear_root_if_idle(&repo_root, expected_bytes, &is_busy).await.map_err(|err| match err {
+            super::ports::ShadowClearError::Busy => busy_err(),
+            super::ports::ShadowClearError::Stale { expected_bytes, actual_bytes } => mixdog_core_api::turn_review::ReviewError::new(format!(
+                "Undo snapshot size changed from {expected_bytes} to {actual_bytes} bytes. Review the current size before clearing."
+            )),
+            super::ports::ShadowClearError::Failed(detail) => mixdog_core_api::turn_review::ReviewError::new(detail),
+        })?;
+        drop(clear_guard);
+        Ok(mixdog_core_api::turn_review::ProjectUndoSnapshotsClear {
+            cleared: outcome.cleared,
+            freed_bytes: outcome.freed_bytes,
+            remaining_bytes: outcome.remaining_bytes,
+        })
+    }
+}
+
+pub(super) struct ActiveRootGuard {
+    inner: Arc<Inner>,
+    id: u64,
+}
+
+impl Drop for ActiveRootGuard {
+    fn drop(&mut self) {
+        self.inner.root_activity.lock().unwrap_or_else(|e| e.into_inner()).active_ops.remove(&self.id);
+    }
+}
+
+struct ClearRootGuard {
+    inner: Arc<Inner>,
+    id: u64,
+}
+
+impl Drop for ClearRootGuard {
+    fn drop(&mut self) {
+        self.inner.root_activity.lock().unwrap_or_else(|e| e.into_inner()).clearing.remove(&self.id);
+        self.inner.root_activity_notify.notify_waiters();
+    }
+}
+
+#[derive(Clone)]
+struct PendingUndoScan {
+    session_has_pending: bool,
+    pending_roots: Vec<String>,
+}
+
+struct SessionCaptureGuard {
+    inner: Arc<Inner>,
+    owner: String,
+}
+
+impl Drop for SessionCaptureGuard {
+    fn drop(&mut self) {
+        let mut captures = self.inner.in_flight_captures.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = captures.get_mut(&self.owner) {
+            if *count <= 1 {
+                captures.remove(&self.owner);
+            } else {
+                *count -= 1;
+            }
         }
     }
 }

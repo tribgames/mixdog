@@ -213,8 +213,11 @@ pub struct SteerInjected {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum CompactTrigger {
     Auto,
+    AutoClear,
     Reactive,
     CacheExpired,
+    /// A copy uses the recipient's replay format without replacing the source conversation.
+    Heir(mixdog_protocol::ProviderId),
 }
 
 impl CompactTrigger {
@@ -222,8 +225,10 @@ impl CompactTrigger {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Auto => "auto",
+            Self::AutoClear => "auto_clear",
             Self::Reactive => "reactive",
             Self::CacheExpired => "cache_expired",
+            Self::Heir(_) => "heir",
         }
     }
 }
@@ -672,6 +677,9 @@ pub struct CompactRequest<'a> {
     /// Node `goalReminderText` (`latestUserPrefix`): the session's Goal and open todo snapshot the
     /// kept latest request carries; empty for none.
     pub latest_user_prefix: &'a str,
+    /// Ephemeral per-request tail reminder (`send.rs` `TailReminder`) appended on the next send,
+    /// when known (`None` for manual/between-turns compaction).
+    pub tail_reminder: Option<&'a str>,
     /// Where each billed summary request of the pass is entered as it is answered; `None` keeps none.
     pub spent: Option<&'a SummarySpendLog>,
 }

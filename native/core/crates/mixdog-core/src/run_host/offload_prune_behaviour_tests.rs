@@ -155,8 +155,15 @@ impl ManualCompaction for Pruning {
     ) -> Result<Option<Value>, CoreError> {
         self.rig.compact(thread, trigger, require_reduction, summarize, cancel).await
     }
-    async fn compact_for_heir(&self, source: &ThreadId, rows: &[Value], budget_tokens: u64, summarize: bool) -> Result<Option<Vec<Value>>, CoreError> {
-        self.rig.compact_for_heir(source, rows, budget_tokens, summarize).await
+    async fn compact_for_heir(
+        &self,
+        source: &ThreadId,
+        rows: &[Value],
+        budget_tokens: u64,
+        summarize: bool,
+        copy_to: Option<&str>,
+    ) -> Result<Option<Vec<Value>>, CoreError> {
+        self.rig.compact_for_heir(source, rows, budget_tokens, summarize, copy_to).await
     }
     async fn post_compact(&self, thread: &ThreadId, trigger: &str) {
         self.rig.post_compact(thread, trigger).await;

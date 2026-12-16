@@ -6,11 +6,13 @@ import {
   type SessionRetentionSettingKey,
 } from '../shared/contract';
 import { normalizeActivityRailPins, storedPinsState, type ActivityRailPinsState } from '../shared/activity-rail-pins';
+import { requiredDesktopSettingKey } from '../shared/settings-input';
 import type { BrowserPermissionPolicy } from '../shared/browser-permission-policy';
 import {
   desktopSettingsFromConfig,
   isNotificationVolume,
   SESSION_RETENTION_DEFAULTS,
+  sessionAutoDeleteCheckpointsFromConfig,
 } from '../shared/desktop-settings';
 import type { ProtocolConnection } from './protocol/connection';
 
@@ -43,11 +45,14 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 /** The stored session retention policy (absent = default), or null when a
- *  stored value is not one of the offered choices: the retention pass then
- *  does nothing rather than act on a guess. */
-function sessionRetentionFromConfig(
-  value: unknown
-): { sessionAutoArchiveDays: number; sessionAutoDeleteDays: number } | null {
+ *  stored day value is not one of the offered choices: the retention pass then
+ *  does nothing rather than act on a guess. Invalid checkpoint values fail
+ *  closed (`false`) without disabling the days policy. */
+function sessionRetentionFromConfig(value: unknown): {
+  sessionAutoArchiveDays: number;
+  sessionAutoDeleteDays: number;
+  sessionAutoDeleteCheckpoints: boolean;
+} | null {
   const desktop = record(record(value).desktop);
   const read = (key: SessionRetentionSettingKey): number | null => {
     if (!Object.hasOwn(desktop, key)) return SESSION_RETENTION_DEFAULTS[key];
@@ -57,7 +62,11 @@ function sessionRetentionFromConfig(
   const sessionAutoArchiveDays = read('sessionAutoArchiveDays');
   const sessionAutoDeleteDays = read('sessionAutoDeleteDays');
   if (sessionAutoArchiveDays === null || sessionAutoDeleteDays === null) return null;
-  return { sessionAutoArchiveDays, sessionAutoDeleteDays };
+  return {
+    sessionAutoArchiveDays,
+    sessionAutoDeleteDays,
+    sessionAutoDeleteCheckpoints: sessionAutoDeleteCheckpointsFromConfig(value),
+  };
 }
 
 export interface BrowserCookieAutoImportSetting {
@@ -181,7 +190,8 @@ export class DesktopSettingsStore {
   }
 
   async update(key: DesktopSettingKey, enabled: boolean): Promise<DesktopSettings> {
-    return (await this.port.invoke('updateSetting', [key, enabled])) as DesktopSettings;
+    if (typeof enabled !== 'boolean') throw new TypeError('enabled must be a boolean.');
+    return (await this.port.invoke('updateSetting', [requiredDesktopSettingKey(key), enabled])) as DesktopSettings;
   }
 
   async updateNotificationVolume(volume: number): Promise<DesktopSettings> {

@@ -142,7 +142,7 @@
       },
       "notify": {
         "type": "boolean",
-        "description": "create from a bot chat: report results back, default true; other callers get no report."
+        "description": "create/send from a bot chat: report results back, default true; set false to skip the automatic completion report (e.g. when the target replies directly); other callers get no report."
       },
       "attachments": {
         "type": "array",

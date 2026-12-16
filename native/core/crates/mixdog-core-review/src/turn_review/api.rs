@@ -114,15 +114,16 @@ impl TurnReviewApi for TurnReview {
         self.inner.bases.forget(&mixdog_protocol::ThreadId::from(session_id));
         // The session's own deletion takes the marker, and its stored first-seen file contents,
         // with it.
-        let (inner, id) = (self.inner.clone(), session_id.to_owned());
+        let (inner, id) = (self.inner.clone(), super::patch::clean(session_id).to_owned());
+        let sid = id.clone();
         let removal = mixdog_rt::spawn("turn_review.forget_session", mixdog_rt::TaskClass::Work, async move {
             inner.store.forget_session_change_history_marker(&id).await;
             inner.baselines.forget(&id).await;
             inner.gc_unreferenced_recovery_blobs().await;
         });
         let mut forgets = self.inner.forgets.lock().unwrap_or_else(|e| e.into_inner());
-        forgets.retain(|task| !task.is_finished());
-        forgets.push(removal);
+        forgets.retain(|(_, task)| !task.is_finished());
+        forgets.push((sid, removal));
     }
 
     async fn turn_review_diff(&self, _worktree: &str, session_id: &str, read: ReviewRead) -> Reply {
@@ -192,6 +193,10 @@ impl TurnReviewApi for TurnReview {
         self.inner.resume_undo_to_point(session_id, operation_id).await
     }
 
+    async fn retain_settled_undo(&self, session_id: &str, operation_id: &str) -> Result<(), UndoToPointError> {
+        self.inner.retain_settled_undo(session_id, operation_id).await
+    }
+
     async fn reclaim_undo_to_point(
         &self,
         session_id: &str,
@@ -207,5 +212,25 @@ impl TurnReviewApi for TurnReview {
 
     async fn read_recovery_blob(&self, session_id: &str, checkpoint_id: &str, path: &str) -> Result<Option<Vec<u8>>, ReviewError> {
         self.inner.read_recovery_blob(session_id, checkpoint_id, path).await
+    }
+
+    async fn project_undo_snapshots_root(&self, project_path: &str) -> Option<String> {
+        self.inner.project_undo_snapshots_root(project_path).await
+    }
+
+    async fn project_undo_snapshots_usage(&self, project_path: &str) -> Result<mixdog_core_api::turn_review::ProjectUndoSnapshotsUsage, ReviewError> {
+        self.inner.project_undo_snapshots_usage(project_path).await
+    }
+
+    async fn clear_project_undo_snapshots(
+        &self,
+        expected_repository_root: &str,
+        expected_bytes: u64,
+    ) -> Result<mixdog_core_api::turn_review::ProjectUndoSnapshotsClear, ReviewError> {
+        self.inner.clear_project_undo_snapshots(expected_repository_root, expected_bytes).await
+    }
+
+    async fn purge_session_checkpoints(&self, session_id: &str) -> Result<(), ReviewError> {
+        self.inner.purge_session_checkpoints(session_id).await
     }
 }

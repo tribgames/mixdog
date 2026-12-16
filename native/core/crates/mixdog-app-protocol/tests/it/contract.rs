@@ -171,7 +171,7 @@ fn target_of(list: InventoryList, name: &str) -> Option<&'static Target> {
 }
 
 /// DS-ALL-1: each of the 174 operations, 61 service methods, 193 phone
-/// methods and 316 session actions is mapped exactly once, to a target that
+/// methods and 318 session actions is mapped exactly once, to a target that
 /// exists in the generated tables.
 #[test]
 fn ds_all_1_every_inventory_name_is_mapped_once() {
@@ -180,7 +180,7 @@ fn ds_all_1_every_inventory_name_is_mapped_once() {
         (InventoryList::Operations, "operations", 174),
         (InventoryList::Services, "services", 61),
         (InventoryList::Remote, "remote", 193),
-        (InventoryList::Actions, "actions", 316),
+        (InventoryList::Actions, "actions", 318),
     ];
     let methods: HashSet<&str> = CLIENT_METHODS.iter().map(|s| s.method).collect();
     let notifications: HashSet<&str> = SERVER_NOTIFICATIONS.iter().map(|s| s.method).collect();
@@ -1004,6 +1004,152 @@ fn thread_undo_wire_shapes_and_pending_undo_snapshot() {
         let decoded = serde_json::from_value::<mixdog_app_protocol::ServerNotification>(note.clone()).unwrap();
         assert_eq!(serde_json::to_value(decoded).unwrap(), note);
     }
+}
+
+#[test]
+fn project_undo_snapshots_wire_contract() {
+    use mixdog_app_protocol::client_method_spec;
+    use mixdog_app_protocol::common::HasOpId;
+    use mixdog_app_protocol::common::OpDomain;
+    use mixdog_app_protocol::common::OpScope;
+    use mixdog_app_protocol::common::Origin;
+    use mixdog_app_protocol::common::RequestClass;
+    use mixdog_app_protocol::common::RequestDecodeError;
+    use mixdog_app_protocol::common::ScopeRule;
+    use mixdog_app_protocol::common::SerializationScope;
+    use mixdog_app_protocol::v2::params::ProjectClearProjectUndoSnapshotsParams;
+    use mixdog_app_protocol::v2::params::ProjectGetProjectUndoSnapshotsParams;
+
+    let read_spec = client_method_spec("project/getProjectUndoSnapshots").expect("read method registered");
+    let connectors_read = client_method_spec("project/getProjectConnectors").expect("connectors read registered");
+    assert_eq!(read_spec.params, "ProjectGetProjectUndoSnapshotsParams");
+    assert_eq!(read_spec.result, "JsonValue");
+    assert_eq!(read_spec.class, RequestClass::C1);
+    assert_eq!(read_spec.scope, ScopeRule::None);
+    assert_eq!(read_spec.mutation, Mutation::None);
+    assert_eq!(read_spec.op_scope, OpScopeRule::None);
+    assert_eq!(read_spec.origins, connectors_read.origins);
+    for origin in [Origin::Local, Origin::Ssh, Origin::Relay] {
+        assert!(read_spec.allows(origin), "project/getProjectUndoSnapshots must allow {origin:?}");
+    }
+
+    let clear_spec = client_method_spec("project/clearProjectUndoSnapshots").expect("clear method registered");
+    let connectors_write = client_method_spec("project/setProjectConnectorEnabled").expect("connectors write registered");
+    assert_eq!(clear_spec.params, "ProjectClearProjectUndoSnapshotsParams");
+    assert_eq!(clear_spec.result, "JsonValue");
+    assert_eq!(clear_spec.class, RequestClass::C2);
+    assert_eq!(clear_spec.scope, ScopeRule::ThreadOrNone { field: "threadId" });
+    assert_eq!(clear_spec.mutation, Mutation::Op(OpDomain::Project));
+    assert_eq!(clear_spec.op_scope, OpScopeRule::ThreadOrDomain { field: "threadId", domain: OpDomain::Project });
+    assert_eq!(clear_spec.origins, connectors_write.origins);
+    for origin in [Origin::Local, Origin::Ssh, Origin::Relay] {
+        assert!(clear_spec.allows(origin), "project/clearProjectUndoSnapshots must allow {origin:?}");
+    }
+
+    assert_eq!(target_of(InventoryList::Actions, "getProjectUndoSnapshots"), Some(&Target::Method("project/getProjectUndoSnapshots")));
+    assert_eq!(target_of(InventoryList::Actions, "clearProjectUndoSnapshots"), Some(&Target::Method("project/clearProjectUndoSnapshots")));
+
+    let decode = |method: &str, params: Value| {
+        ClientRequest::from_jsonrpc(JsonRpcRequest {
+            id: RequestId::Integer(1),
+            method: method.into(),
+            params: Some(params),
+            trace: None,
+            lone_surrogates: Vec::new(),
+        })
+    };
+
+    let read_req = decode("project/getProjectUndoSnapshots", json!({ "projectPath": "/work/proj" })).unwrap();
+    assert_eq!(read_req.serialization_scope(), None);
+    assert_eq!(read_req.op(), None);
+    let ClientRequest::ProjectGetProjectUndoSnapshots { params, .. } = read_req else {
+        panic!("expected ProjectGetProjectUndoSnapshots");
+    };
+    assert_eq!(params, ProjectGetProjectUndoSnapshotsParams { thread_id: None, project_path: "/work/proj".into() });
+    assert_eq!(serde_json::to_value(&params).unwrap(), json!({ "projectPath": "/work/proj" }));
+
+    let read_with_thread = decode("project/getProjectUndoSnapshots", json!({ "threadId": "t1", "projectPath": "/work/proj" })).unwrap();
+    assert_eq!(read_with_thread.serialization_scope(), None);
+    assert_eq!(read_with_thread.op(), None);
+    assert!(matches!(decode("project/getProjectUndoSnapshots", json!({ "threadId": "t1" })), Err(RequestDecodeError::InvalidParams { .. })));
+
+    let clear_unbound = decode(
+        "project/clearProjectUndoSnapshots",
+        json!({
+            "opId": "op-1",
+            "projectPath": "/work/proj",
+            "expectedRepositoryRoot": "/work/proj",
+            "expectedBytes": 26291
+        }),
+    )
+    .unwrap();
+    assert_eq!(clear_unbound.serialization_scope(), None);
+    let (scope, op_id) = clear_unbound.op().expect("clear is a mutation");
+    assert_eq!(scope, OpScope::Domain(OpDomain::Project));
+    assert_eq!(op_id.as_str(), "op-1");
+    let ClientRequest::ProjectClearProjectUndoSnapshots { params, .. } = clear_unbound else {
+        panic!("expected ProjectClearProjectUndoSnapshots");
+    };
+    assert_eq!(params.op_id().as_str(), "op-1");
+    assert_eq!(
+        params,
+        ProjectClearProjectUndoSnapshotsParams {
+            op_id: "op-1".into(),
+            thread_id: None,
+            project_path: "/work/proj".into(),
+            expected_repository_root: "/work/proj".into(),
+            expected_bytes: 26291,
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(&params).unwrap(),
+        json!({
+            "opId": "op-1",
+            "projectPath": "/work/proj",
+            "expectedRepositoryRoot": "/work/proj",
+            "expectedBytes": 26291
+        })
+    );
+
+    let clear_bound = decode(
+        "project/clearProjectUndoSnapshots",
+        json!({
+            "opId": "op-2",
+            "threadId": "t1",
+            "projectPath": "/work/proj",
+            "expectedRepositoryRoot": "/work/proj",
+            "expectedBytes": 9_007_199_254_740_991_u64
+        }),
+    )
+    .unwrap();
+    assert_eq!(clear_bound.serialization_scope(), Some(SerializationScope::Thread { thread_id: "t1".into() }));
+    let (scope, op_id) = clear_bound.op().expect("clear is a mutation");
+    assert_eq!(scope, OpScope::Thread("t1".into()));
+    assert_eq!(op_id.as_str(), "op-2");
+
+    // Stale 1-arg / partial / untyped calls must not decode.
+    for invalid in [
+        json!({ "projectPath": "/work/proj", "expectedRepositoryRoot": "/work/proj", "expectedBytes": 26291 }),
+        json!({ "opId": "op-3" }),
+        json!({ "opId": "op-3", "projectPath": "/work/proj" }),
+        json!({ "opId": "op-3", "projectPath": "/work/proj", "expectedRepositoryRoot": "/work/proj" }),
+        json!({ "opId": "op-3", "projectPath": "/work/proj", "expectedBytes": 26291 }),
+        json!({ "opId": "op-3", "projectPath": "/work/proj", "expectedRepositoryRoot": null, "expectedBytes": 26291 }),
+        json!({ "opId": "op-3", "projectPath": "/work/proj", "expectedRepositoryRoot": "/work/proj", "expectedBytes": null }),
+        json!({ "opId": "op-3", "projectPath": "/work/proj", "expectedRepositoryRoot": "/work/proj", "expectedBytes": -1 }),
+        json!({ "opId": "op-3", "projectPath": "/work/proj", "expectedRepositoryRoot": "/work/proj", "expectedBytes": 1.5 }),
+        json!({ "opId": "op-3", "projectPath": "/work/proj", "expectedRepositoryRoot": "/work/proj", "expectedBytes": "26291" }),
+    ] {
+        assert!(
+            matches!(decode("project/clearProjectUndoSnapshots", invalid.clone()), Err(RequestDecodeError::InvalidParams { .. })),
+            "expected invalidParams for {invalid}"
+        );
+    }
+
+    let index_ts = mixdog_app_protocol::export::generate().into_iter().find(|f| f.name == "index.ts").unwrap().content;
+    assert!(index_ts.contains(
+        "export type ProjectClearProjectUndoSnapshotsParams = { opId: OpId, threadId?: ThreadId, projectPath: string, expectedRepositoryRoot: string, expectedBytes: number, };"
+    ));
 }
 
 /// §14.1: the generated JSON Schema and TS equal the checked-in goldens.

@@ -9,6 +9,9 @@ use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::ToolDefinition;
 use mixdog_core_api::domain::provider::Usage;
 
+use crate::compact::fresh::antigravity_fresh_replay_limit;
+use crate::compact::fresh::projected_fresh_replay_bytes;
+
 use crate::env::Clock;
 use crate::env::CompactError;
 use crate::env::CompactEvent;
@@ -70,6 +73,12 @@ enum Ran {
     Unchanged,
     /// Agent mode's one quiet retry of a failed compaction: the send goes on with the transcript as it is.
     QuietFailure,
+}
+
+enum BeforeSend {
+    Ready,
+    Rewritten,
+    Rerouted,
 }
 
 /// Post-compaction target: this share of the boundary.
@@ -386,8 +395,12 @@ impl Run {
         self.prepared_transcript = Some(key);
     }
 
-    async fn compactor_reduces(&mut self, compactor: &dyn Compactor, budget_tokens: u64, trigger: CompactTrigger) -> bool {
-        eval_reduces_memo(&mut self.irreducible_compact, &mut self.prepared_transcript, compactor, &self.messages, budget_tokens, trigger).await
+    fn pending_tail_reminder(&self) -> Option<String> {
+        self.env.tail.as_deref().and_then(|tail| tail.text(&self.model))
+    }
+
+    async fn compactor_reduces(&mut self, compactor: &dyn Compactor, budget_tokens: u64, trigger: CompactTrigger, tail_reminder: Option<&str>) -> bool {
+        eval_reduces_memo(&mut self.irreducible_compact, &mut self.prepared_transcript, compactor, &self.messages, budget_tokens, trigger, tail_reminder).await
     }
 
     /// Repairs the transcript, then runs the compaction pass until the
@@ -420,10 +433,13 @@ impl Run {
                     self.prepared_transcript = Some(pre_key);
                 }
             }
-            let changed = self.pre_send_compact_pass(compact_attempted).await?;
-            compact_attempted |= changed;
-            if !changed {
-                return Ok(());
+            match self.pre_send_compact_pass(compact_attempted).await? {
+                BeforeSend::Ready => return Ok(()),
+                BeforeSend::Rewritten => compact_attempted = true,
+                BeforeSend::Rerouted => {
+                    self.adopt_request_tool_surface().await?;
+                    compact_attempted = false;
+                }
             }
         }
     }
@@ -439,15 +455,16 @@ impl Run {
     }
 
     /// The proactive/reactive compaction decision and execution before each
-    /// provider request. Returns whether the transcript changed.
-    async fn pre_send_compact_pass(&mut self, skip_proactive: bool) -> Result<bool, AgentError> {
+    /// provider request. A new route needs its own tools and pressure check.
+    async fn pre_send_compact_pass(&mut self, skip_proactive: bool) -> Result<BeforeSend, AgentError> {
         let (Some(compactor), Some(settings)) = (self.env.compactor.clone(), self.config.compact.clone()) else {
-            return Ok(false);
+            return Ok(BeforeSend::Ready);
         };
         let Some(policy) = CompactPolicy::resolve(&settings) else {
-            return Ok(false);
+            return Ok(BeforeSend::Ready);
         };
-        let reactive = self.reactive_overflow_retry_pending;
+        let overflow = self.reactive_overflow_error.take();
+        let reactive = overflow.is_some();
         self.prepare_compactor(compactor.as_ref()).await;
         let tools = self.request_tools();
         let session = self.session_pressure_for(compactor.as_ref(), &tools).await;
@@ -464,8 +481,9 @@ impl Run {
         // A proactive pass never replaces the transcript with an equal-sized
         // or larger one; media pressure compacts to drop bytes, not tokens.
         let require_reduction = !reactive && !media_pressure;
+        let tail_reminder = should.then(|| self.pending_tail_reminder()).flatten();
         if should && require_reduction {
-            should = self.compactor_reduces(compactor.as_ref(), budget, trigger_kind.clone()).await;
+            should = self.compactor_reduces(compactor.as_ref(), budget, trigger_kind.clone(), tail_reminder.as_deref()).await;
         }
         let checked: std::sync::Arc<[AgentMessage]> = if should { std::sync::Arc::from(Vec::new()) } else { std::sync::Arc::from(self.messages.as_slice()) };
         self.checked_transcript = (!should).then(|| checked.clone());
@@ -480,22 +498,33 @@ impl Run {
             reactive,
         });
         if guard_stopped {
-            if reactive {
-                self.reactive_overflow_retry_pending = false;
-            }
             if reactive || media_pressure || over {
                 self.emit_compaction_stop_notice();
             }
-            return Ok(false);
+            if let Some(error) = overflow {
+                self.finish_context_overflow(error).await?;
+                return Ok(BeforeSend::Rerouted);
+            }
+            return Ok(BeforeSend::Ready);
         }
         if !should {
-            return Ok(false);
+            return Ok(BeforeSend::Ready);
         }
-        let ran = self.run_compaction(compactor.clone(), &policy, trigger_kind.clone(), pressure, budget, reactive, require_reduction, true).await?;
+        let result = self
+            .run_compaction(compactor.clone(), &policy, trigger_kind.clone(), pressure, budget, reactive, require_reduction, true, tail_reminder.as_deref())
+            .await;
+        if let Some(error) = overflow
+            && antigravity_fresh_replay_limit(self.provider.id().as_str()).is_some()
+            && matches!(result, Ok(Ran::Unchanged) | Err(AgentError::CompactFailed(_) | AgentError::ContextOverflow(_)))
+        {
+            self.finish_context_overflow(error).await?;
+            return Ok(BeforeSend::Rerouted);
+        }
+        let ran = result?;
         if ran == Ran::Unchanged && require_reduction && compactor.can_memoize_irreducible() {
-            self.irreducible_compact = Some(IrreducibleCompactKey::of(compactor.as_ref(), &self.messages, budget, trigger_kind));
+            self.irreducible_compact = Some(IrreducibleCompactKey::of(compactor.as_ref(), &self.messages, budget, trigger_kind, tail_reminder.as_deref()));
         }
-        Ok(ran == Ran::Changed)
+        Ok(if ran == Ran::Changed { BeforeSend::Rewritten } else { BeforeSend::Ready })
     }
 
     /// The loop's answer to the cache owner's cold decision for the attempt it refused: a delegated agent session
@@ -544,11 +573,15 @@ impl Run {
             return Ok(Resolution::Irreducible);
         }
         let budget = policy.target_budget();
-        if !self.compactor_reduces(compactor.as_ref(), budget, CompactTrigger::CacheExpired).await {
+        let tail_reminder = self.pending_tail_reminder();
+        if !self.compactor_reduces(compactor.as_ref(), budget, CompactTrigger::CacheExpired, tail_reminder.as_deref()).await {
             return Ok(Resolution::Irreducible);
         }
         let counts_against_guard = self.ordinary_pressure_over_trigger(ordinary_pressure, trigger, &session);
-        match self.run_compaction(compactor, &policy, CompactTrigger::CacheExpired, pressure, budget, false, true, counts_against_guard).await? {
+        match self
+            .run_compaction(compactor, &policy, CompactTrigger::CacheExpired, pressure, budget, false, true, counts_against_guard, tail_reminder.as_deref())
+            .await?
+        {
             Ran::Changed => Ok(Resolution::Compacted),
             Ran::Unchanged => Ok(Resolution::Irreducible),
             Ran::QuietFailure => {
@@ -570,6 +603,7 @@ impl Run {
         reactive: bool,
         require_reduction: bool,
         counts_against_guard: bool,
+        tail_reminder: Option<&str>,
     ) -> Result<Ran, AgentError> {
         self.emit(RunEvent::Stage(Stage::Compacting));
         let request_tools = self.tools.definitions();
@@ -578,10 +612,7 @@ impl Run {
             RunEvent::CompactPass(Box::new(CompactPass { request, tools, reactive, trigger: trigger_kind.clone(), stage }))
         };
         self.emit(make_pass(pre_pass.clone(), request_tools.clone(), PassStage::Started));
-        // The one-shot reactive flag is consumed by this pass.
-        if reactive {
-            self.reactive_overflow_retry_pending = false;
-        }
+        let acp_limit = antigravity_fresh_replay_limit(self.provider.id().as_str());
         let before = self.messages.len();
         let started = self.env.clock.now_ms();
         let before_tokens = self.context.display_before(pressure);
@@ -610,6 +641,7 @@ impl Run {
             reference_latest_attachments: reactive,
             active_turn: true,
             latest_user_prefix: "",
+            tail_reminder,
             spent: Some(&spent),
         };
         let outcome = or_cancelled(&self.cancel, compactor.compact(request)).await;
@@ -630,7 +662,11 @@ impl Run {
                 // Agent mode retries a failed compaction quietly once per
                 // turn: the context is still under the model's boundary and
                 // the next send's pass compacts again.
-                if self.config.agent_mode && !self.quiet_compact_retry_used && matches!(error, CompactError::Failed(_) | CompactError::RouteFailed(..)) {
+                if !(reactive && acp_limit.is_some())
+                    && self.config.agent_mode
+                    && !self.quiet_compact_retry_used
+                    && matches!(error, CompactError::Failed(_) | CompactError::RouteFailed(..))
+                {
                     self.quiet_compact_retry_used = true;
                     return Ok(Ran::QuietFailure);
                 }
@@ -650,6 +686,21 @@ impl Run {
         }
         let handoff_source = if output.summarized() { "session-local" } else { "rules" };
         let changed = output.messages != self.messages;
+        if changed && let Some(limit) = acp_limit {
+            let bytes = projected_fresh_replay_bytes(&output.messages, tail_reminder);
+            if bytes > limit {
+                let message = format!(
+                    "Antigravity CLI fresh replay requires {bytes} bytes (limit {limit}) with the active request reminder; refusing to commit an over-limit compaction."
+                );
+                self.emit(make_pass(pre_pass, request_tools, PassStage::Failed { message: message.clone(), duration_ms: duration(&*self.env.clock) }));
+                self.emit(RunEvent::Compact(event(CompactStatus::Failed, before, pressure, duration(&*self.env.clock), 0, None)));
+                if counts_against_guard {
+                    self.compaction_guard.record_compaction();
+                    self.emit_compaction_stop_notice();
+                }
+                return Err(self.compact_error(CompactError::Failed(message), policy, budget, pressure));
+            }
+        }
         let rewrite = Rewrite { dropped_count: output.dropped_count, dropped: output.dropped, compaction: true };
         // A fold that fails after the adoption fails the turn only once the compaction's own record is out: the session
         // counts the compaction, and the fold its write left owed is the next turn start's.

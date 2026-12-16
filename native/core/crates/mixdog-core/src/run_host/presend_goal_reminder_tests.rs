@@ -124,6 +124,7 @@ async fn observe(pass: Pass) -> Observed {
                 reference_latest_attachments: false,
                 active_turn: true,
                 latest_user_prefix: "",
+                tail_reminder: None,
                 spent: None,
             };
             compactor.reduces(&request()).await;

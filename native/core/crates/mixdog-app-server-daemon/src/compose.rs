@@ -332,6 +332,8 @@ mod acp_session_tests;
 #[cfg(test)]
 mod bot_send_tests;
 #[cfg(test)]
+mod checkpoint_retention_tests;
+#[cfg(test)]
 mod config_watch_tests;
 #[cfg(test)]
 mod limits_tests;

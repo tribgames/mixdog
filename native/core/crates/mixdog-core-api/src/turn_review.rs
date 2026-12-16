@@ -685,6 +685,25 @@ fn unsupported() -> UndoToPointError {
     UndoToPointError::Io { detail: "undo-to-point is not supported by this implementation".into() }
 }
 
+/// Measured shadow-snapshot disk usage for one project's Git checkout.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectUndoSnapshotsUsage {
+    pub repository_root: Option<String>,
+    pub exists: bool,
+    pub bytes: u64,
+    pub busy: bool,
+}
+
+/// Outcome of explicitly clearing one project's shadow-snapshot storage.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectUndoSnapshotsClear {
+    pub cleared: bool,
+    pub freed_bytes: u64,
+    pub remaining_bytes: u64,
+}
+
 /// The turn review as the rest of the core sees it.
 #[async_trait]
 pub trait TurnReviewApi: Send + Sync {
@@ -756,6 +775,11 @@ pub trait TurnReviewApi: Send + Sync {
     /// The session was deleted: its turn, parked worker reviews and bound trackers go.
     fn forget_session(&self, session_id: &str);
 
+    /// Release only this automatically deleted session's checkpoints once no surviving fork needs it.
+    async fn purge_session_checkpoints(&self, _session_id: &str) -> Result<(), ReviewError> {
+        Err(ReviewError::new("Session checkpoint cleanup is not supported"))
+    }
+
     // ── reads and undo ─────────────────────────────────────────────────────
 
     async fn turn_review_diff(&self, worktree: &str, session_id: &str, read: ReviewRead) -> Reply;
@@ -801,6 +825,11 @@ pub trait TurnReviewApi: Send + Sync {
         Err(unsupported())
     }
 
+    /// A durable receipt unlocked the thread, but the operation's separate recovery files must stay.
+    async fn retain_settled_undo(&self, _session_id: &str, _operation_id: &str) -> Result<(), UndoToPointError> {
+        Err(unsupported())
+    }
+
     async fn reclaim_undo_to_point(&self, _session_id: &str, _operation_id: &str, _target: UndoReclaimTarget) -> Result<UndoReclaimOutcome, UndoToPointError> {
         Err(unsupported())
     }
@@ -817,5 +846,24 @@ pub trait TurnReviewApi: Send + Sync {
     /// writing beside the live file.
     async fn read_recovery_blob(&self, _session_id: &str, _checkpoint_id: &str, _path: &str) -> Result<Option<Vec<u8>>, ReviewError> {
         Ok(None)
+    }
+
+    // ── per-project shadow undo-snapshot management ───────────────────────
+
+    /// Resolves the Git checkout root whose shadow repository backs `project_path` (`None` outside Git).
+    async fn project_undo_snapshots_root(&self, _project_path: &str) -> Option<String> {
+        None
+    }
+
+    /// Measures per-project shadow snapshot bytes and turn-review busyness without initializing storage.
+    async fn project_undo_snapshots_usage(&self, _project_path: &str) -> Result<ProjectUndoSnapshotsUsage, ReviewError> {
+        Ok(ProjectUndoSnapshotsUsage::default())
+    }
+
+    /// Explicitly removes `expected_repository_root`'s shadow snapshot storage once no turn, seal,
+    /// recovery capture, or undo operation is active on that checkout root and its measured
+    /// aggregate logical bytes still match `expected_bytes` (or storage is already absent).
+    async fn clear_project_undo_snapshots(&self, _expected_repository_root: &str, _expected_bytes: u64) -> Result<ProjectUndoSnapshotsClear, ReviewError> {
+        Ok(ProjectUndoSnapshotsClear::default())
     }
 }

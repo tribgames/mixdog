@@ -121,7 +121,7 @@ pub struct AgentRuntime {
 /// What an explicit-tag spawn resolved to.
 enum SpawnPlan {
     Reused(Box<AgentReply>),
-    Fresh { args: Value, respawned: bool },
+    Fresh { args: Value, respawned: bool, inherited_cwd: bool, tombstone: Option<TagRecord> },
 }
 
 /// `note` after the view's own note.
@@ -795,7 +795,11 @@ impl AgentRuntime {
         let Some(inherited) = self.inherited_tag_identity(tag, caller, args, caller_cwd).await else {
             return Err(error);
         };
+        let inherited_cwd = clean(args.get("cwd")).is_empty();
         if let Some(session_id) = [&inherited.session_id, &inherited.resume_session_id].into_iter().find(|id| self.compact_failed(id)) {
+            if !inherited_cwd {
+                self.deps.spawn_flow.check_spawn_cwd(args, caller_cwd, caller)?;
+            }
             close_resolved_with_isolation(self.close_parts(), self.isolation.as_deref(), session_id, tag, &caller.scope, None, false).await?;
         } else {
             let _copy_guard = self.admit_session_copy_use(&inherited.resume_session_id, &inherited.cwd, &CancellationToken::new()).await?;
@@ -819,12 +823,9 @@ impl AgentRuntime {
                 self.deps.sessions.reveal_session(&inherited.resume_session_id).await;
                 return Ok(reply);
             }
-        }
-        // Drop this terminal's trace and remove ONLY the persisted row matching the inherited
-        // sessionId: a tag-wide removal would delete peer terminals' same-tag rows.
-        self.deps.registry.forget_terminal_session(Some(tag), &inherited.session_id);
-        if let Some(tombstone) = &inherited.tombstone {
-            self.deps.registry.consume_tag_tombstone(tombstone);
+            if !inherited_cwd {
+                self.deps.spawn_flow.check_spawn_cwd(args, caller_cwd, caller)?;
+            }
         }
         let mut spawn_args = args.clone();
         if let Some(map) = spawn_args.as_object_mut() {
@@ -838,11 +839,17 @@ impl AgentRuntime {
             map.insert("cwd".into(), inherited.cwd.clone().into());
         }
         let (isolated, copy_guard) = self.inherited_copy(&inherited.cwd, caller, &CancellationToken::new()).await?;
+        // Drop this terminal's trace and remove ONLY the persisted row matching the inherited
+        // sessionId: a tag-wide removal would delete peer terminals' same-tag rows.
+        self.deps.registry.forget_terminal_session(Some(tag), &inherited.session_id);
         let job = self
             .deps
             .spawn_flow
-            .start_deferred_spawn_job(&spawn_args, caller_cwd, caller, caller, SpawnOptions { respawned: true, isolated, copy_guard })
+            .start_deferred_spawn_job(&spawn_args, caller_cwd, caller, caller, SpawnOptions { respawned: true, inherited_cwd, isolated, copy_guard })
             .await?;
+        if let Some(tombstone) = &inherited.tombstone {
+            self.deps.registry.consume_tag_tombstone(tombstone);
+        }
         Ok(Self::spawn_result(job))
     }
 
@@ -914,17 +921,22 @@ impl AgentRuntime {
         };
         if let Some(live) = live {
             if self.compact_failed(&live.id) {
+                if clean(args.get("isolation")) != "worktree" {
+                    self.deps.spawn_flow.check_spawn_cwd(args, caller_cwd, caller)?;
+                }
                 close_resolved_with_isolation(self.close_parts(), self.isolation.as_deref(), &live.id, tag, scope, None, false).await?;
                 let mut spawn_args = args.clone();
+                let mut inherited_cwd = false;
                 if let Some(map) = spawn_args.as_object_mut() {
                     if clean(args.get("agent")).is_empty() && !clean_str(&live.agent).is_empty() {
                         map.insert("agent".into(), live.agent.into());
                     }
                     if clean(args.get("cwd")).is_empty() && !clean_str(&live.cwd).is_empty() {
                         map.insert("cwd".into(), live.cwd.into());
+                        inherited_cwd = true;
                     }
                 }
-                return Ok(SpawnPlan::Fresh { args: spawn_args, respawned: true });
+                return Ok(SpawnPlan::Fresh { args: spawn_args, respawned: true, inherited_cwd, tombstone: None });
             }
             // A spawn reuses a session only when the request fits it, as a resume does (`request_fits`): the tag is
             // taken, so a spawn that asks for another agent or directory is refused, not answered by this session.
@@ -960,8 +972,11 @@ impl AgentRuntime {
             return Ok(SpawnPlan::Reused(Box::new(reply)));
         }
         if self.deps.terminal_trace.has_terminal_trace(tag, scope).await? {
+            if clean(args.get("isolation")) != "worktree" {
+                self.deps.spawn_flow.check_spawn_cwd(args, caller_cwd, caller)?;
+            }
             self.deps.terminal_trace.reap_terminal_trace_for_tag(tag, scope).await;
-            return Ok(SpawnPlan::Fresh { args: args.clone(), respawned: true });
+            return Ok(SpawnPlan::Fresh { args: args.clone(), respawned: true, inherited_cwd: false, tombstone: None });
         }
         // Tombstone inheritance and resume never honor allTerminals/global scope.
         if let Some(tombstone) = registry.tag_tombstone_for_tag(tag, &caller.scope) {
@@ -978,19 +993,23 @@ impl AgentRuntime {
                 self.deps.sessions.reveal_session(&tombstone.session_id).await;
                 return Ok(SpawnPlan::Reused(Box::new(reply)));
             }
-            registry.consume_tag_tombstone(&tombstone);
+            if clean(args.get("isolation")) != "worktree" {
+                self.deps.spawn_flow.check_spawn_cwd(args, caller_cwd, caller)?;
+            }
             let mut spawn_args = args.clone();
             let agent = {
                 let named = clean(args.get("agent"));
                 if named.is_empty() { clean_str(&tombstone.agent) } else { named }
             };
+            let mut inherited_cwd = false;
             if let Some(map) = spawn_args.as_object_mut() {
                 map.insert("agent".into(), agent.into());
                 if clean(args.get("cwd")).is_empty() && !clean_str(&tombstone.cwd).is_empty() {
                     map.insert("cwd".into(), tombstone.cwd.clone().into());
+                    inherited_cwd = true;
                 }
             }
-            return Ok(SpawnPlan::Fresh { args: spawn_args, respawned: true });
+            return Ok(SpawnPlan::Fresh { args: spawn_args, respawned: true, inherited_cwd, tombstone: Some(tombstone) });
         }
         let foreign = registry.read_all_tag_tombstones().into_iter().any(|row| clean_str(&row.tag) == tag && !caller.scope.owns(&row.owner));
         if foreign {
@@ -1011,7 +1030,7 @@ impl AgentRuntime {
                 return Ok(SpawnPlan::Reused(Box::new(reply)));
             }
         }
-        Ok(SpawnPlan::Fresh { args: args.clone(), respawned: false })
+        Ok(SpawnPlan::Fresh { args: args.clone(), respawned: false, inherited_cwd: false, tombstone: None })
     }
 
     async fn spawn(&self, request_args: &Value, caller: &Caller, scope: &Scope, cancel: &CancellationToken) -> Result<AgentReply, String> {
@@ -1021,8 +1040,8 @@ impl AgentRuntime {
         // this call instead of failing the background job.
         let (args, route_note) = resolve_requested_model(request_args, self.deps.catalog.as_deref()).await?;
         let tag = clean(args.get("tag"));
-        let (mut spawn_args, respawned) = if tag.is_empty() {
-            (args, false)
+        let (mut spawn_args, respawned, inherited_cwd, tombstone) = if tag.is_empty() {
+            (args, false, false, None)
         } else {
             // One decision at a time per owner's tag: a spawn queued behind a send or spawn that
             // resumed this tag reuses it instead of resuming it again.
@@ -1034,7 +1053,7 @@ impl AgentRuntime {
                     }
                     return Ok(*reply);
                 }
-                SpawnPlan::Fresh { args, respawned } => (args, respawned),
+                SpawnPlan::Fresh { args, respawned, inherited_cwd, tombstone } => (args, respawned, inherited_cwd, tombstone),
             }
         };
         let (isolated, copy_guard) = if requested_isolation == "worktree" {
@@ -1056,7 +1075,7 @@ impl AgentRuntime {
         let mut job = match self
             .deps
             .spawn_flow
-            .start_deferred_spawn_job(&spawn_args, &caller.cwd, caller, caller, SpawnOptions { respawned, isolated, copy_guard })
+            .start_deferred_spawn_job(&spawn_args, &caller.cwd, caller, caller, SpawnOptions { respawned, inherited_cwd, isolated, copy_guard })
             .await
         {
             Ok(job) => job,
@@ -1067,6 +1086,9 @@ impl AgentRuntime {
                 return Err(err);
             }
         };
+        if let Some(tombstone) = &tombstone {
+            self.deps.registry.consume_tag_tombstone(tombstone);
+        }
         add_note(&mut job.view, route_note);
         Ok(Self::spawn_result(job))
     }

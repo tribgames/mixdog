@@ -7883,6 +7883,38 @@
       ],
       "type": "object"
     },
+    "ProjectClearProjectUndoSnapshotsParams": {
+      "description": "Params of `project/clearProjectUndoSnapshots`.",
+      "properties": {
+        "expectedBytes": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "expectedRepositoryRoot": {
+          "type": "string"
+        },
+        "opId": {
+          "type": "string"
+        },
+        "projectPath": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "expectedBytes",
+        "expectedRepositoryRoot",
+        "opId",
+        "projectPath"
+      ],
+      "type": "object"
+    },
     "ProjectCodeGraphParams": {
       "description": "Params of `project/codeGraph`.",
       "properties": {
@@ -8769,6 +8801,24 @@
     },
     "ProjectGetProjectConnectorsParams": {
       "description": "Params of `project/getProjectConnectors`.",
+      "properties": {
+        "projectPath": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "projectPath"
+      ],
+      "type": "object"
+    },
+    "ProjectGetProjectUndoSnapshotsParams": {
+      "description": "Params of `project/getProjectUndoSnapshots`.",
       "properties": {
         "projectPath": {
           "type": "string"
@@ -17444,6 +17494,29 @@
       "type": "object"
     },
     {
+      "description": "Today's session read action `getProjectUndoSnapshots`.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "project/getProjectUndoSnapshots"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ProjectGetProjectUndoSnapshotsParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Today's session read action `listWorktrees`.",
       "properties": {
         "id": {
@@ -17664,6 +17737,29 @@
         },
         "params": {
           "$ref": "#/definitions/ProjectSetProjectConnectorEnabledParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Today's session configure action `clearProjectUndoSnapshots`.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "project/clearProjectUndoSnapshots"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ProjectClearProjectUndoSnapshotsParams"
         }
       },
       "required": [

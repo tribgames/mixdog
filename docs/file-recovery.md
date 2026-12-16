@@ -4,6 +4,32 @@ File recovery is for interrupted or failed **closed-file workspace edits**. It
 is not the editor-buffer backup, a turn's Undo/Reapply snapshot, or an undo of a
 successful save. None of these sources is combined into an automatic restore.
 
+## Cleaning up checkpoints
+
+New profiles under **Settings → General → Sessions** archive inactive sessions
+after 7 days and delete them 30 days after archiving. Upgrades keep the previous
+deletion period, including the old 90-day default. **Clean up checkpoints
+when sessions are auto-deleted** is on by default. Archiving alone does not
+trigger checkpoint cleanup. If automatic deletion is off, the switch is inactive.
+Checkpoints needed by other sessions, including forks, are not removed by this
+cleanup. Disk space may be reclaimed later.
+
+For manual cleanup, open **Project settings → Checkpoints**. Check the size
+and the Git checkout path before choosing **Clear all checkpoints**.
+Subprojects in that checkout share the same snapshots. Wait for running work
+and Undo operations to finish, then confirm only if you no longer need the
+checkpoints for **any** session in that checkout. The size is based on
+file lengths, not a promise of free disk space. In particular, Windows counts
+each hard link even if another file still refers to the same data.
+
+This deletes the checkout's private snapshot storage under
+`turn-worktree-snapshots-v1`, including stale locks in that storage. Earlier
+turn reviews and Undo/Reapply operations that depend on those snapshots may
+no longer work. It leaves current files, conversations, Git history and the
+separate file recovery records below intact. New turns can create snapshots
+again. Do not delete `index.lock` or snapshot directories by hand while
+Mixdog is using them.
+
 ## Finding and inspecting records
 
 The Files explorer requests bounded recovery metadata when the project is

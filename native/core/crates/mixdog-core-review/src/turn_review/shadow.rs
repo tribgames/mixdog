@@ -10,6 +10,7 @@
 // Every std::fs call is behind `ReviewDisk`; the only sync probes are Node's `*Sync` ones.
 #![allow(clippy::disallowed_methods, reason = "Node's canonicalPath is synchronous")]
 
+use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
@@ -20,13 +21,15 @@ use std::sync::Mutex;
 type ToolEntry = (String, Option<Vec<u8>>, Option<String>, bool);
 
 use mixdog_rt::ChainGuard;
-use mixdog_rt::SerialChain;
+use mixdog_rt::KeyedChains;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
 use indexmap::IndexMap;
 use mixdog_core_api::turn_review::ReviewContent;
+use serde::Deserialize;
+use serde::Serialize;
 use serde_json::Value;
 use sha2::Digest;
 use sha2::Sha256;
@@ -34,12 +37,18 @@ use sha2::Sha256;
 use super::nodepath;
 use super::patch::clean;
 use super::patch::split_patch_sections;
+use super::ports::COMMAND_TIMEOUT;
 use super::ports::GC_TIMEOUT;
 use super::ports::GitOptions;
 use super::ports::GitRun;
 use super::ports::OUTPUT_OVERFLOW;
 use super::ports::ReviewDisk;
 use super::ports::ReviewGit;
+use super::ports::ShadowClearError;
+use super::ports::ShadowClearOutcome;
+use super::ports::ShadowSessionTarget;
+use super::ports::ShadowUsage;
+use super::ports::SurvivingRefsFuture;
 use super::review_diff::Obj;
 use super::review_diff::PATCH_TOO_LARGE;
 use super::review_diff::REVIEW_FILE_PATCH_MAX_BYTES;
@@ -62,6 +71,205 @@ const MAX_TOOL_BASELINE_BYTES: usize = PATCH_EDIT_MAX_BYTES;
 const SHADOW_GC_PRUNE: &str = "7.days.ago";
 const SHADOW_GC_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
 const REMOVED_CODE: &str = "TURN_WORKTREE_SNAPSHOT_REMOVED";
+pub(super) const SHADOW_OWNERSHIP_FILE: &str = "mixdog-shadow-ownership.json";
+const SHADOW_OWNERSHIP_VERSION: u64 = 1;
+
+/// Full SHA-256 hex digest of a session id, used as a durable ownership manifest key.
+pub(super) fn shadow_session_key(session_id: &str) -> String {
+    let digest = Sha256::digest(session_id.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn is_valid_git_oid(value: &str) -> bool {
+    (value.len() == 40 || value.len() == 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_valid_shadow_dir_key(value: &str) -> bool {
+    value.len() == 24 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ShadowSessionEntry {
+    updated_at: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ShadowOwnershipManifest {
+    version: u64,
+    tracked_from_creation: bool,
+    #[serde(default)]
+    legacy_tainted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    removing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    root: Option<String>,
+    #[serde(default)]
+    sessions: BTreeMap<String, ShadowSessionEntry>,
+}
+
+impl ShadowOwnershipManifest {
+    fn is_strictly_tracked(&self) -> bool {
+        self.version == SHADOW_OWNERSHIP_VERSION
+            && self.tracked_from_creation
+            && !self.legacy_tainted
+            && self.root.as_deref().is_some_and(|r| !clean(r).is_empty())
+    }
+}
+
+enum OwnershipLoad {
+    Missing,
+    Valid(ShadowOwnershipManifest),
+    Invalid(String),
+}
+
+fn ownership_path(git_dir: &Path) -> PathBuf {
+    git_dir.join(SHADOW_OWNERSHIP_FILE)
+}
+
+async fn load_ownership_manifest(disk: &Arc<dyn ReviewDisk>, git_dir: &Path) -> OwnershipLoad {
+    let path = ownership_path(git_dir);
+    match disk.lstat(&path).await {
+        Ok(None) => return OwnershipLoad::Missing,
+        Ok(Some(stat)) if !stat.is_file || stat.is_symlink => {
+            return OwnershipLoad::Invalid("ownership manifest is not a regular file".into());
+        }
+        Ok(Some(_)) => {}
+        Err(err) => return OwnershipLoad::Invalid(err.to_string()),
+    }
+    let bytes = match disk.read(&path).await {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return OwnershipLoad::Missing,
+        Err(err) => return OwnershipLoad::Invalid(err.to_string()),
+    };
+    let manifest: ShadowOwnershipManifest = match serde_json::from_slice(&bytes) {
+        Ok(m) => m,
+        Err(err) => return OwnershipLoad::Invalid(err.to_string()),
+    };
+    if manifest.version != SHADOW_OWNERSHIP_VERSION {
+        return OwnershipLoad::Invalid(format!("unsupported ownership manifest version {}", manifest.version));
+    }
+    OwnershipLoad::Valid(manifest)
+}
+
+async fn save_ownership_manifest(disk: &Arc<dyn ReviewDisk>, git_dir: &Path, manifest: &ShadowOwnershipManifest) -> Result<(), String> {
+    let path = ownership_path(git_dir);
+    if let Some(stat) = disk.lstat(&path).await.map_err(|e| e.to_string())?
+        && (!stat.is_file || stat.is_symlink)
+    {
+        return Err("refusing to overwrite non-regular or symlink shadow ownership manifest".into());
+    }
+    let bytes = serde_json::to_vec(manifest).map_err(|e| e.to_string())?;
+    disk.write_atomic(&path, bytes).await.map_err(|e| e.to_string())
+}
+
+/// Checks without spawning Git whether `packed-refs`, `reftable`, or `refs/` contains any ref
+/// entry. Shadow captures never write Git refs, so any unexpected ref blocks whole-directory
+/// removal conservatively. Fails closed on symlinks, non-regular `packed-refs`, or I/O errors.
+async fn has_any_ref_entry(disk: &Arc<dyn ReviewDisk>, git_dir: &Path) -> Result<bool, String> {
+    if disk.lstat(&git_dir.join("reftable")).await.map_err(|e| e.to_string())?.is_some() {
+        return Ok(true);
+    }
+    let packed = git_dir.join("packed-refs");
+    if let Some(stat) = disk.lstat(&packed).await.map_err(|e| e.to_string())? {
+        if !stat.is_file || stat.is_symlink {
+            return Err("shadow packed-refs is not a regular file".into());
+        }
+        if let Some(bytes) = disk.read(&packed).await.map_err(|e| e.to_string())? {
+            for line in String::from_utf8_lossy(&bytes).lines() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with('^') {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    let refs_dir = git_dir.join("refs");
+    if let Some(stat) = disk.lstat(&refs_dir).await.map_err(|e| e.to_string())? {
+        if stat.is_symlink || !disk.is_dir(&refs_dir).await {
+            return Err("shadow refs entry is not a directory".into());
+        }
+        let outcome: Arc<Mutex<Result<bool, String>>> = Arc::new(Mutex::new(Ok(false)));
+        let outcome_out = Arc::clone(&outcome);
+        disk.blocking_read(Box::new(move |fs| {
+            let mut stack = vec![refs_dir];
+            let mut found = false;
+            let mut err: Option<String> = None;
+            while let Some(dir) = stack.pop() {
+                let entries = match fs.list(&dir) {
+                    Ok(entries) => entries,
+                    Err(e) => {
+                        err = Some(e.to_string());
+                        break;
+                    }
+                };
+                for (name, _, is_dir) in entries {
+                    if is_dir {
+                        stack.push(dir.join(&name));
+                    } else {
+                        found = true;
+                        break;
+                    }
+                }
+                if found {
+                    break;
+                }
+            }
+            *outcome_out.lock().unwrap_or_else(|e| e.into_inner()) = match err {
+                Some(e) => Err(e),
+                None => Ok(found),
+            };
+        }))
+        .await
+        .map_err(|e| e.to_string())?;
+        return outcome.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    }
+    Ok(false)
+}
+
+async fn is_empty_confined_dir(disk: &Arc<dyn ReviewDisk>, store: &Path, dir: &Path) -> bool {
+    if !matches!(disk.measure_shadow_tree(store, dir).await, Ok((true, 0))) {
+        return false;
+    }
+    let path = dir.to_path_buf();
+    let empty = Arc::new(AtomicBool::new(false));
+    let empty_out = Arc::clone(&empty);
+    if disk
+        .blocking_read(Box::new(move |_| {
+            if let Ok(meta) = std::fs::symlink_metadata(&path)
+                && meta.is_dir()
+                && let Ok(mut entries) = std::fs::read_dir(&path)
+                && entries.next().is_none()
+            {
+                empty_out.store(true, Ordering::SeqCst);
+            }
+        }))
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    empty.load(Ordering::SeqCst)
+}
+
+/// Runs a shadow-repository-only Git command with `cwd = git_dir` and no `--work-tree`, so it
+/// still works when the original checkout was deleted and never touches the user's `.git`.
+async fn run_bare_shadow_git(git: &Arc<dyn ReviewGit>, git_dir: &Path, args: &[&str], input: Vec<u8>, timeout: std::time::Duration) -> R<GitRun> {
+    let cwd = git_dir.to_string_lossy().into_owned();
+    let mut full = Vec::with_capacity(args.len() + 6);
+    full.extend(["-c", "core.bare=true", "-c", "core.logAllRefUpdates=false", "--git-dir"].map(str::to_owned));
+    full.push(cwd.clone());
+    full.extend(args.iter().map(|a| (*a).to_owned()));
+    let opts = GitOptions { timeout, max_bytes: Some(COMMAND_MAX_BYTES), ..GitOptions::default() };
+    let out = git.run_with(&cwd, &full, input, &opts).await?;
+    if out.code != 0 {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let detail = clean(&stderr);
+        return Err(format!("git {} failed ({}): {}", args.join(" "), out.code, if detail.is_empty() { "no diagnostic" } else { detail }));
+    }
+    Ok(out)
+}
 
 /// `pathKey` of this module: forward slashes and folded on Windows; verbatim on Unix.
 pub(super) fn shadow_key(value: &str) -> String {
@@ -170,7 +378,7 @@ pub(super) fn readonly_git_options(max_bytes: Option<u64>) -> GitOptions {
 }
 
 /// The shadow repository's directory name for a root's key: the first 24 hex digits of its SHA-256.
-fn shadow_dir_name(key: &str) -> String {
+pub(super) fn shadow_dir_name(key: &str) -> String {
     let digest = Sha256::digest(key.as_bytes());
     digest.iter().flat_map(|b| [b >> 4, b & 15]).take(24).map(|n| char::from_digit(n as u32, 16).expect("hex")).collect()
 }
@@ -230,8 +438,13 @@ struct SourcePaths {
     common_dir: Option<String>,
 }
 
+struct GcGate {
+    cancelled: bool,
+    running: bool,
+}
+
 struct Gc {
-    started: Arc<AtomicBool>,
+    gate: Arc<Mutex<GcGate>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -239,9 +452,8 @@ struct Gc {
 pub(super) struct Root {
     pub(super) root: String,
     canonical_key: String,
+    dir_key: String,
     git_dir: PathBuf,
-    /// `withStateLock`: one capture at a time.
-    lock: Arc<SerialChain>,
     state: Mutex<RootState>,
     gc: Mutex<Option<Gc>>,
     repos: Arc<ReposShared>,
@@ -251,6 +463,8 @@ struct ReposShared {
     store: PathBuf,
     git: Arc<dyn ReviewGit>,
     disk: Arc<dyn ReviewDisk>,
+    /// Per-shadow-directory serialization shared across all `Root` handles (stale or fresh) and cleanup.
+    dir_locks: Arc<KeyedChains>,
     states: Mutex<IndexMap<String, Arc<Root>>>,
     maintained: Mutex<HashSet<PathBuf>>,
     temp_seq: AtomicU64,
@@ -379,6 +593,7 @@ impl ShadowRepos {
                 store,
                 git,
                 disk,
+                dir_locks: KeyedChains::new(),
                 states: Mutex::new(IndexMap::new()),
                 maintained: Mutex::new(HashSet::new()),
                 temp_seq: AtomicU64::new(0),
@@ -461,7 +676,8 @@ impl ShadowRepos {
 
     pub(super) fn state_for_root(&self, root: &str) -> Arc<Root> {
         let key = shadow_key(root);
-        let git_dir = self.shared.store.join(shadow_dir_name(&key));
+        let dir_key = shadow_dir_name(&key);
+        let git_dir = self.shared.store.join(&dir_key);
         let mut states = self.shared.states.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(state) = states.get(&key)
             && state.git_dir == git_dir
@@ -472,14 +688,43 @@ impl ShadowRepos {
             root: root.to_owned(),
             // Matched beside `root`'s own spelling: a watcher on a canonical root reports this one.
             canonical_key: shadow_key(&canonical_path(root)),
+            dir_key,
             git_dir,
-            lock: SerialChain::new(),
             state: Mutex::new(RootState::default()),
             gc: Mutex::new(None),
             repos: self.shared.clone(),
         });
         states.insert(key, state.clone());
         state
+    }
+
+    fn candidate_dir_entries(&self, root: &str) -> (HashSet<String>, Vec<(String, PathBuf)>) {
+        let text = clean(root);
+        if text.is_empty() {
+            return (HashSet::new(), Vec::new());
+        }
+        let keys: HashSet<String> = [shadow_key(&nodepath::resolve_host(&[text])), shadow_key(&canonical_path(text))].into_iter().collect();
+        let mut targets: Vec<(String, PathBuf)> = Vec::new();
+        for key in &keys {
+            let dir_key = shadow_dir_name(key);
+            let git_dir = self.shared.store.join(&dir_key);
+            if !targets.iter().any(|(existing, _)| existing == &dir_key) {
+                targets.push((dir_key, git_dir));
+            }
+        }
+        {
+            let states = self.shared.states.lock().unwrap_or_else(|e| e.into_inner());
+            for (key, state) in states.iter() {
+                if !keys.contains(key) && !keys.contains(&shadow_key(&state.root)) && !keys.contains(&state.canonical_key) {
+                    continue;
+                }
+                if !targets.iter().any(|(existing, _)| existing == &state.dir_key) {
+                    targets.push((state.dir_key.clone(), state.git_dir.clone()));
+                }
+            }
+        }
+        targets.sort_by(|a, b| a.0.cmp(&b.0));
+        (keys, targets)
     }
 
     /// `noteTurnWorktreeChange(paths)`: a path dirties the roots it lies under and the roots it
@@ -507,24 +752,351 @@ impl ShadowRepos {
         }
     }
 
-    async fn retire_root_state(&self, key: &str, state: &Arc<Root>) {
-        let _guard = state.lock.acquire().await;
-        state.state.lock().unwrap_or_else(|e| e.into_inner()).forgotten = true;
-        {
-            let mut states = self.shared.states.lock().unwrap_or_else(|e| e.into_inner());
-            if states.get(key).is_some_and(|s| Arc::ptr_eq(s, state)) {
-                states.shift_remove(key);
+    fn matching_states(&self, dir_keys: &HashSet<String>) -> Vec<(String, Arc<Root>)> {
+        self.shared
+            .states
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, state)| dir_keys.contains(&state.dir_key))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
+    async fn retire_matching_states_locked(&self, dir_keys: &HashSet<String>) {
+        for (key, state) in self.matching_states(dir_keys) {
+            let gc = {
+                let mut gc_slot = state.gc.lock().unwrap_or_else(|e| e.into_inner());
+                state.state.lock().unwrap_or_else(|e| e.into_inner()).forgotten = true;
+                gc_slot.take()
+            };
+            {
+                let mut states = self.shared.states.lock().unwrap_or_else(|e| e.into_inner());
+                if states.get(&key).is_some_and(|s| Arc::ptr_eq(s, &state)) {
+                    states.shift_remove(&key);
+                }
+            }
+            if let Some(gc) = gc {
+                let running = {
+                    let mut gate = gc.gate.lock().unwrap_or_else(|e| e.into_inner());
+                    gate.cancelled = true;
+                    gate.running
+                };
+                if running {
+                    let _ = gc.task.await;
+                } else {
+                    gc.task.abort();
+                    let _ = gc.task.await;
+                }
+            }
+            self.shared.maintained.lock().unwrap_or_else(|e| e.into_inner()).remove(&state.git_dir);
+        }
+    }
+
+    async fn measure_targets(&self, targets: &[(String, PathBuf)]) -> Result<(bool, u64), String> {
+        let mut exists = false;
+        let mut bytes: u64 = 0;
+        for (_, git_dir) in targets {
+            let (dir_exists, dir_bytes) = self.shared.disk.measure_shadow_tree(&self.shared.store, git_dir).await.map_err(|e| e.to_string())?;
+            exists |= dir_exists;
+            bytes = bytes.saturating_add(dir_bytes);
+        }
+        Ok((exists, bytes))
+    }
+
+    /// Read-only shadow storage measurement for `worktree`'s resolved Git checkout root.
+    /// Never initializes storage or creates in-memory root state.
+    pub(super) async fn usage_for_worktree(&self, worktree: &str) -> Result<ShadowUsage, String> {
+        let Some(repo_root) = self.repository_root(worktree).await else {
+            return Ok(ShadowUsage::default());
+        };
+        let (_, targets) = self.candidate_dir_entries(&repo_root);
+        let busy = targets.iter().any(|(dir_key, _)| self.shared.dir_locks.is_busy(dir_key));
+        let (exists, bytes) = self.measure_targets(&targets).await?;
+        Ok(ShadowUsage { repository_root: Some(repo_root), exists, bytes, busy })
+    }
+
+    /// Serializes behind every pending shadow operation on `repo_root`, re-checks `is_busy()`
+    /// and aggregate logical bytes against `expected_bytes` while holding the per-directory locks,
+    /// retires matched states and GC, and removes only confined shadow directories under
+    /// `<data>/turn-worktree-snapshots-v1`.
+    pub(super) async fn clear_root_if_idle(
+        &self,
+        repo_root: &str,
+        expected_bytes: u64,
+        is_busy: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<ShadowClearOutcome, ShadowClearError> {
+        let (_, targets) = self.candidate_dir_entries(repo_root);
+        if targets.is_empty() {
+            return Ok(ShadowClearOutcome::default());
+        }
+        let mut guards = Vec::with_capacity(targets.len());
+        for (dir_key, _) in &targets {
+            guards.push(self.shared.dir_locks.acquire(dir_key).await);
+        }
+        let dir_keys: HashSet<String> = targets.iter().map(|(k, _)| k.clone()).collect();
+        if is_busy() || self.matching_states(&dir_keys).iter().any(|(_, state)| state.gc_running()) {
+            return Err(ShadowClearError::Busy);
+        }
+
+        let mut present_dirs: Vec<&PathBuf> = Vec::new();
+        for (_, git_dir) in &targets {
+            if self.shared.disk.lstat(git_dir).await.map_err(|e| ShadowClearError::Failed(e.to_string()))?.is_some() {
+                present_dirs.push(git_dir);
             }
         }
-        let gc = state.gc.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(gc) = gc {
-            if gc.started.load(Ordering::SeqCst) {
-                let _ = gc.task.await;
-            } else {
-                gc.task.abort();
+        if present_dirs.is_empty() {
+            self.retire_matching_states_locked(&dir_keys).await;
+            drop(guards);
+            return Ok(ShadowClearOutcome::default());
+        }
+
+        let mut actual_bytes: u64 = 0;
+        for git_dir in &present_dirs {
+            let (dir_exists, dir_bytes) =
+                self.shared.disk.measure_shadow_tree(&self.shared.store, git_dir).await.map_err(|e| ShadowClearError::Failed(e.to_string()))?;
+            if !dir_exists {
+                return Err(ShadowClearError::Failed(format!("shadow target is not a valid directory: {}", git_dir.display())));
+            }
+            actual_bytes = actual_bytes.saturating_add(dir_bytes);
+        }
+        if actual_bytes != expected_bytes {
+            return Err(ShadowClearError::Stale { expected_bytes, actual_bytes });
+        }
+
+        self.retire_matching_states_locked(&dir_keys).await;
+
+        let mut freed_bytes: u64 = 0;
+        for git_dir in present_dirs {
+            let (freed, first_err) =
+                self.shared.disk.remove_shadow_tree(&self.shared.store, git_dir).await.map_err(|e| ShadowClearError::Failed(e.to_string()))?;
+            freed_bytes = freed_bytes.saturating_add(freed);
+            if let Some(err) = first_err {
+                return Err(ShadowClearError::Failed(err.to_string()));
+            }
+            let still_present = self.shared.disk.lstat(git_dir).await.map_err(|e| ShadowClearError::Failed(e.to_string()))?.is_some();
+            if still_present {
+                return Err(ShadowClearError::Failed(format!("shadow directory remained after removal: {}", git_dir.display())));
             }
         }
-        self.shared.maintained.lock().unwrap_or_else(|e| e.into_inner()).remove(&state.git_dir);
+        drop(guards);
+        Ok(ShadowClearOutcome { cleared: true, freed_bytes, remaining_bytes: 0 })
+    }
+
+    /// Lists confined shadow repositories where `session_id` has durable ownership in
+    /// `mixdog-shadow-ownership.json` (the sole positive owner proof). Never initializes storage
+    /// or scans through symlinks/junctions; fails closed on corrupt ownership metadata or an
+    /// invalid store root.
+    pub(super) async fn list_session_shadow_targets(&self, session_id: &str) -> Result<Vec<ShadowSessionTarget>, String> {
+        let sid_key = shadow_session_key(session_id);
+        let dirs = self.shared.disk.list_shadow_dirs(&self.shared.store).await.map_err(|e| e.to_string())?;
+        let mut targets = Vec::new();
+        for dir_key in dirs {
+            let git_dir = self.shared.store.join(&dir_key);
+            match load_ownership_manifest(&self.shared.disk, &git_dir).await {
+                OwnershipLoad::Valid(manifest) => {
+                    if manifest.sessions.contains_key(&sid_key) {
+                        targets.push(ShadowSessionTarget { dir_key, repo_root: manifest.root });
+                    }
+                }
+                OwnershipLoad::Missing => {}
+                OwnershipLoad::Invalid(err) => {
+                    return Err(format!("shadow ownership metadata unreadable for {dir_key}: {err}"));
+                }
+            }
+        }
+        Ok(targets)
+    }
+
+    /// Releases `session_id`'s durable ownership inside `target` under its directory lock. Removes
+    /// `target` via confined `remove_shadow_tree_deferring` (keeping the ownership manifest until
+    /// every other entry is unlinked so retries retain positive proof) only when strictly tracked
+    /// from creation with zero remaining owners, no unexpected Git refs, and zero live surviving
+    /// metadata references (loaded lazily via `load_surviving` only for that candidate). Never
+    /// deletes Git refs, never force-prunes, and never expires reflogs; when shared, legacy, or
+    /// holding unexpected refs, releases only `session_id`'s ownership entry, clears the cached
+    /// shadow `index`, and leaves space reclamation to existing conservative
+    /// `git gc --auto --prune=7.days.ago` maintenance.
+    pub(super) async fn purge_session_shadow_target(
+        &self,
+        session_id: &str,
+        target: &ShadowSessionTarget,
+        is_busy: &(dyn Fn() -> bool + Send + Sync),
+        load_surviving: &(dyn Fn() -> SurvivingRefsFuture + Send + Sync),
+    ) -> Result<(), ShadowClearError> {
+        if !is_valid_shadow_dir_key(&target.dir_key) {
+            return Err(ShadowClearError::Failed(format!("invalid shadow target name: {}", target.dir_key)));
+        }
+        let sid_key = shadow_session_key(session_id);
+        let git_dir = self.shared.store.join(&target.dir_key);
+        let guard = self.shared.dir_locks.acquire(&target.dir_key).await;
+        let dir_keys: HashSet<String> = [target.dir_key.clone()].into_iter().collect();
+        if is_busy() || self.matching_states(&dir_keys).iter().any(|(_, state)| state.gc_running()) {
+            return Err(ShadowClearError::Busy);
+        }
+
+        let present = self.shared.disk.lstat(&git_dir).await.map_err(|e| ShadowClearError::Failed(e.to_string()))?;
+        let Some(present) = present else {
+            self.retire_matching_states_locked(&dir_keys).await;
+            drop(guard);
+            return Ok(());
+        };
+        if present.is_symlink || !self.shared.disk.is_dir(&git_dir).await {
+            return Err(ShadowClearError::Failed(format!("shadow target is not a valid directory: {}", git_dir.display())));
+        }
+        let (confined_exists, _) =
+            self.shared.disk.measure_shadow_tree(&self.shared.store, &git_dir).await.map_err(|e| ShadowClearError::Failed(e.to_string()))?;
+        if !confined_exists {
+            return Err(ShadowClearError::Failed(format!("shadow target is not confined: {}", git_dir.display())));
+        }
+
+        let mut manifest = match load_ownership_manifest(&self.shared.disk, &git_dir).await {
+            OwnershipLoad::Valid(manifest) => manifest,
+            OwnershipLoad::Missing => {
+                drop(guard);
+                return Ok(());
+            }
+            OwnershipLoad::Invalid(err) => {
+                return Err(ShadowClearError::Failed(format!("shadow ownership metadata unreadable: {err}")));
+            }
+        };
+        if !manifest.sessions.contains_key(&sid_key) {
+            drop(guard);
+            return Ok(());
+        }
+
+        let strictly_tracked = manifest.is_strictly_tracked();
+        let other_sessions = manifest.sessions.keys().any(|k| k != &sid_key);
+        let unexpected_refs =
+            if strictly_tracked && !other_sessions { has_any_ref_entry(&self.shared.disk, &git_dir).await.map_err(ShadowClearError::Failed)? } else { false };
+
+        // Defense in depth before removing an apparently unowned tracked directory: scan surviving
+        // durable store metadata only here (never for shared/legacy/ref-holding targets) while the
+        // directory lock is held, and verify no surviving record resolves to a live object. Once a
+        // strictly tracked manifest has persisted `removing = true`, deletion was already certified
+        // while the repo was intact; if an interrupted purge already removed `config`, `HEAD`, or
+        // `objects`, do not treat stale same-root records as live (still re-verify if a full Git
+        // repo layout exists, e.g. re-initialized by an older binary).
+        let mut surviving_live = false;
+        if strictly_tracked && !other_sessions && !unexpected_refs {
+            let has_config = self
+                .shared
+                .disk
+                .lstat(&git_dir.join("config"))
+                .await
+                .map_err(|e| ShadowClearError::Failed(e.to_string()))?
+                .is_some_and(|st| st.is_file && !st.is_symlink);
+            let certified_partial = manifest.removing
+                && (!has_config
+                    || !self
+                        .shared
+                        .disk
+                        .lstat(&git_dir.join("HEAD"))
+                        .await
+                        .map_err(|e| ShadowClearError::Failed(e.to_string()))?
+                        .is_some_and(|st| st.is_file && !st.is_symlink)
+                    || !self
+                        .shared
+                        .disk
+                        .lstat(&git_dir.join("objects"))
+                        .await
+                        .map_err(|e| ShadowClearError::Failed(e.to_string()))?
+                        .is_some_and(|st| !st.is_symlink)
+                    || !self.shared.disk.is_dir(&git_dir.join("objects")).await);
+            if !certified_partial {
+                let Some(surviving) = load_surviving().await else {
+                    return Err(ShadowClearError::Busy);
+                };
+                if has_config && !surviving.referenced_oids.is_empty() {
+                    let mut oids_to_check: Vec<String> = Vec::new();
+                    for oid in &surviving.referenced_oids {
+                        let norm = oid.to_ascii_lowercase();
+                        if !is_valid_git_oid(&norm) {
+                            surviving_live = true;
+                            break;
+                        }
+                        oids_to_check.push(norm);
+                    }
+                    if !surviving_live && !oids_to_check.is_empty() {
+                        let mut stdin = Vec::new();
+                        for oid in &oids_to_check {
+                            stdin.extend_from_slice(oid.as_bytes());
+                            stdin.push(b'\n');
+                        }
+                        let out = run_bare_shadow_git(&self.shared.git, &git_dir, &["cat-file", "--batch-check=%(objecttype)"], stdin, COMMAND_TIMEOUT)
+                            .await
+                            .map_err(ShadowClearError::Failed)?;
+                        let output = String::from_utf8_lossy(&out.stdout);
+                        let mut lines = output.lines();
+                        for oid in &oids_to_check {
+                            let Some(line) = lines.next() else { return Err(ShadowClearError::Busy) };
+                            if line.strip_suffix(" missing") != Some(oid.as_str()) {
+                                surviving_live = true;
+                                break;
+                            }
+                        }
+                        if !surviving_live && lines.next().is_some() {
+                            return Err(ShadowClearError::Busy);
+                        }
+                    }
+                } else if !has_config && surviving.any_surviving_root_reference {
+                    surviving_live = true;
+                }
+            }
+        }
+
+        if strictly_tracked && !other_sessions && !unexpected_refs && !surviving_live {
+            if !manifest.removing {
+                manifest.removing = true;
+                save_ownership_manifest(&self.shared.disk, &git_dir, &manifest).await.map_err(ShadowClearError::Failed)?;
+            }
+            self.retire_matching_states_locked(&dir_keys).await;
+            let (_, first_err) = self
+                .shared
+                .disk
+                .remove_shadow_tree_deferring(&self.shared.store, &git_dir, SHADOW_OWNERSHIP_FILE)
+                .await
+                .map_err(|e| ShadowClearError::Failed(e.to_string()))?;
+            let still_present = self.shared.disk.lstat(&git_dir).await.map_err(|e| ShadowClearError::Failed(e.to_string()))?.is_some();
+            if first_err.is_some() || still_present {
+                // If the deferred manifest was unlinked just before `rmdir` failed on an empty
+                // root directory, restore it so retries remove the directory without ever
+                // reclaiming a non-empty or recreated directory.
+                if still_present
+                    && matches!(load_ownership_manifest(&self.shared.disk, &git_dir).await, OwnershipLoad::Missing)
+                    && is_empty_confined_dir(&self.shared.disk, &self.shared.store, &git_dir).await
+                {
+                    let _ = save_ownership_manifest(&self.shared.disk, &git_dir, &manifest).await;
+                }
+                if let Some(err) = first_err {
+                    return Err(ShadowClearError::Failed(err.to_string()));
+                }
+                return Err(ShadowClearError::Failed(format!("shadow directory remained after removal: {}", git_dir.display())));
+            }
+        } else {
+            // Shared, legacy/unverified, or ref-holding shadow store: never delete the directory,
+            // never delete Git refs, and never force-prune or expire reflogs. Drop the cached
+            // shadow index so stale untracked blobs are not pinned indefinitely and let normal
+            // conservative maintenance reclaim space later.
+            self.shared.disk.remove(&git_dir.join("index")).await.map_err(|e| ShadowClearError::Failed(e.to_string()))?;
+            for (_, state) in self.matching_states(&dir_keys) {
+                let mut st = state.st();
+                st.initialized = false;
+                st.last_capture = None;
+            }
+            manifest.sessions.remove(&sid_key);
+            if surviving_live || unexpected_refs {
+                manifest.legacy_tainted = true;
+            }
+            manifest.removing = false;
+            save_ownership_manifest(&self.shared.disk, &git_dir, &manifest).await.map_err(ShadowClearError::Failed)?;
+            for (_, state) in self.matching_states(&dir_keys) {
+                state.schedule_gc();
+            }
+        }
+
+        drop(guard);
+        Ok(())
     }
 
     /// `forgetTurnWorktreeRoot(root)`: serialize behind the root's pending capture work, remove its
@@ -532,40 +1104,28 @@ impl ShadowRepos {
     /// attempts afterwards. Returns the removed and the kept (undeletable) shadow paths.
     pub async fn forget_root(&self, root: &str) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let (mut removed, mut kept) = (Vec::new(), Vec::new());
-        let text = clean(root);
-        if text.is_empty() {
+        let (_, targets) = self.candidate_dir_entries(root);
+        if targets.is_empty() {
             return (removed, kept);
         }
-        let keys: HashSet<String> = [shadow_key(&nodepath::resolve_host(&[text])), shadow_key(&canonical_path(text))].into_iter().collect();
-        let mut git_dirs: Vec<PathBuf> = Vec::new();
-        let add_dir = |dir: PathBuf, dirs: &mut Vec<PathBuf>| {
-            if !dirs.contains(&dir) {
-                dirs.push(dir);
-            }
-        };
-        for key in &keys {
-            add_dir(self.shared.store.join(shadow_dir_name(key)), &mut git_dirs);
+        let mut guards = Vec::with_capacity(targets.len());
+        for (dir_key, _) in &targets {
+            guards.push(self.shared.dir_locks.acquire(dir_key).await);
         }
-        let states: Vec<(String, Arc<Root>)> =
-            self.shared.states.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-        for (key, state) in states {
-            if !keys.contains(&key) && !keys.contains(&shadow_key(&state.root)) {
-                continue;
-            }
-            add_dir(state.git_dir.clone(), &mut git_dirs);
-            self.retire_root_state(&key, &state).await;
-        }
-        for git_dir in git_dirs {
+        let dir_keys: HashSet<String> = targets.iter().map(|(k, _)| k.clone()).collect();
+        self.retire_matching_states_locked(&dir_keys).await;
+        for (_, git_dir) in targets {
             if self.shared.disk.lstat(&git_dir).await.ok().flatten().is_none() {
                 continue;
             }
-            let _ = self.shared.disk.remove_tree(&git_dir).await;
+            let _ = self.shared.disk.remove_shadow_tree(&self.shared.store, &git_dir).await;
             if self.shared.disk.lstat(&git_dir).await.ok().flatten().is_some() {
                 kept.push(git_dir);
             } else {
                 removed.push(git_dir);
             }
         }
+        drop(guards);
         (removed, kept)
     }
 
@@ -1050,7 +1610,7 @@ impl Root {
     }
 
     pub(super) async fn lock(&self) -> ChainGuard {
-        self.lock.acquire().await
+        self.repos.dir_locks.acquire(&self.dir_key).await
     }
 
     pub(super) async fn disk_exists(&self, path: &str) -> bool {
@@ -1264,17 +1824,42 @@ impl Root {
     pub(super) async fn ensure_state(&self) -> R<()> {
         self.assert_live()?;
         let config = self.git_dir.join("config");
-        if self.st().initialized && self.exists(&config).await {
+        let config_stat = self.disk().lstat(&config).await.map_err(|e| e.to_string())?;
+        if let Some(st) = config_stat
+            && (!st.is_file || st.is_symlink)
+        {
+            return Err("shadow repository config is not a regular file".into());
+        }
+        let has_config = config_stat.is_some();
+        if self.st().initialized && has_config {
             return Ok(());
         }
         if let Some(parent) = self.git_dir.parent() {
             self.disk().create_dir_all(parent).await.map_err(|e| e.to_string())?;
         }
-        if !self.exists(&config).await {
+        let mut dir_stat = self.disk().lstat(&self.git_dir).await.map_err(|e| e.to_string())?;
+        if let Some(st) = dir_stat
+            && (st.is_symlink || !self.disk().is_dir(&self.git_dir).await)
+        {
+            return Err(format!("shadow repository path is not a directory: {}", self.git_dir.display()));
+        }
+        if dir_stat.is_some() && !has_config && self.exists(&self.git_dir.join(".git").join("config")).await {
             // The short-lived prototype layout (`git init <dir>` made <dir>/.git) is migrated.
-            if self.exists(&self.git_dir.join(".git").join("config")).await {
-                self.disk().remove_tree(&self.git_dir).await.map_err(|e| e.to_string())?;
+            self.disk().remove_tree(&self.git_dir).await.map_err(|e| e.to_string())?;
+            dir_stat = self.disk().lstat(&self.git_dir).await.map_err(|e| e.to_string())?;
+        }
+        let dir_existed = dir_stat.is_some();
+        let existing_manifest = if dir_existed {
+            match load_ownership_manifest(self.disk(), &self.git_dir).await {
+                OwnershipLoad::Valid(manifest) => Some(manifest),
+                OwnershipLoad::Missing => None,
+                OwnershipLoad::Invalid(err) => return Err(format!("shadow ownership metadata unreadable: {err}")),
             }
+        } else {
+            None
+        };
+        let needs_init = !dir_existed || !has_config || existing_manifest.as_ref().is_some_and(|m| m.removing);
+        if needs_init {
             self.plain_git(&["init", "--bare", &self.git_dir.to_string_lossy()], false).await?;
             // One atomic config write replaces nine serial `git config` processes.
             let text = [
@@ -1294,6 +1879,19 @@ impl Root {
             ]
             .join("\n");
             self.disk().write_atomic(&config, text.into_bytes()).await.map_err(|e| e.to_string())?;
+            // Missing `config` is not proof of a new directory: only write a strict manifest when
+            // `git_dir` did not already exist, so existing shared/legacy owners survive re-init.
+            if !dir_existed {
+                let manifest = ShadowOwnershipManifest {
+                    version: SHADOW_OWNERSHIP_VERSION,
+                    tracked_from_creation: true,
+                    legacy_tainted: false,
+                    removing: false,
+                    root: Some(self.root.clone()),
+                    sessions: BTreeMap::new(),
+                };
+                save_ownership_manifest(self.disk(), &self.git_dir, &manifest).await?;
+            }
         }
         // Every (re)initialisation reads the source layout afresh.
         self.st().source_paths = None;
@@ -1323,6 +1921,64 @@ impl Root {
         self.reset_shadow_index().await?;
         self.st().initialized = true;
         Ok(())
+    }
+
+    /// Durably records `session_id` as an owner of this shadow repository before objects or refs
+    /// are written for it (caller holds the root lock). An unattributed capture marks the repo
+    /// legacy-tainted; a pre-existing repo without a manifest stays `tracked_from_creation = false`;
+    /// unreadable or corrupt ownership metadata fails closed so unattributed captures cannot run.
+    pub(super) async fn register_session_owner(&self, session_id: Option<&str>) -> R<()> {
+        self.assert_live()?;
+        let cleaned = session_id.map(clean).filter(|s| !s.is_empty());
+        match load_ownership_manifest(self.disk(), &self.git_dir).await {
+            OwnershipLoad::Valid(mut manifest) => {
+                let mut changed = false;
+                if manifest.removing {
+                    if manifest.is_strictly_tracked() {
+                        // A prior sole-owner purge already verified zero remaining live owners
+                        // before starting removal; drop its retry marker so retries skip the new owner.
+                        manifest.sessions.clear();
+                    }
+                    manifest.removing = false;
+                    changed = true;
+                }
+                if let Some(sid) = cleaned {
+                    let key = shadow_session_key(sid);
+                    if !manifest.sessions.contains_key(&key) {
+                        manifest.sessions.insert(key, ShadowSessionEntry { updated_at: self.disk().now_ms() });
+                        changed = true;
+                    }
+                    if manifest.root.is_none() {
+                        manifest.root = Some(self.root.clone());
+                        changed = true;
+                    }
+                } else if !manifest.legacy_tainted {
+                    manifest.legacy_tainted = true;
+                    changed = true;
+                }
+                if changed {
+                    save_ownership_manifest(self.disk(), &self.git_dir, &manifest).await?;
+                }
+                Ok(())
+            }
+            OwnershipLoad::Missing => {
+                if let Some(sid) = cleaned {
+                    let mut sessions = BTreeMap::new();
+                    sessions.insert(shadow_session_key(sid), ShadowSessionEntry { updated_at: self.disk().now_ms() });
+                    let manifest = ShadowOwnershipManifest {
+                        version: SHADOW_OWNERSHIP_VERSION,
+                        tracked_from_creation: false,
+                        legacy_tainted: true,
+                        removing: false,
+                        root: Some(self.root.clone()),
+                        sessions,
+                    };
+                    save_ownership_manifest(self.disk(), &self.git_dir, &manifest).await?;
+                }
+                Ok(())
+            }
+            OwnershipLoad::Invalid(err) => Err(format!("shadow ownership metadata unreadable: {err}")),
+        }
     }
 
     /// `resetShadowIndex`: the shadow index starts as a copy of the source index.
@@ -1779,26 +2435,41 @@ impl Root {
 
     // ── maintenance ────────────────────────────────────────────────────────
 
+    fn gc_running(&self) -> bool {
+        let slot = self.gc.lock().unwrap_or_else(|e| e.into_inner());
+        slot.as_ref().is_some_and(|gc| !gc.task.is_finished() && gc.gate.lock().unwrap_or_else(|e| e.into_inner()).running)
+    }
+
     /// `scheduleShadowGc`: one maintenance pass per repository per process, off the turn's critical path.
     pub(super) fn schedule_gc(self: &Arc<Self>) {
-        if self.st().forgotten {
+        let mut gc_slot = self.gc.lock().unwrap_or_else(|e| e.into_inner());
+        if self.st().forgotten || gc_slot.is_some() {
             return;
         }
         if !self.repos.maintained.lock().unwrap_or_else(|e| e.into_inner()).insert(self.git_dir.clone()) {
             return;
         }
-        let started = Arc::new(AtomicBool::new(false));
-        let (root, flag) = (self.clone(), started.clone());
+        let gate = Arc::new(Mutex::new(GcGate { cancelled: false, running: false }));
+        let (root, gate_task) = (self.clone(), gate.clone());
         let task = tokio::spawn(async move {
             mixdog_rt::time::sleep(SHADOW_GC_DELAY).await;
-            flag.store(true, Ordering::SeqCst);
+            {
+                // Serialize admission with the final size check, not the entire collection with foreground turns.
+                let _guard = root.lock().await;
+                let mut g = gate_task.lock().unwrap_or_else(|e| e.into_inner());
+                if g.cancelled || root.st().forgotten {
+                    return;
+                }
+                g.running = true;
+            }
             // Outside the state lock: collection can run for minutes and git serializes itself
-            // through gc.lock. `forget_root` waits for this before deleting the repository.
-            if let Ok(args) = root.shadow_args(&["gc", "--auto", &format!("--prune={SHADOW_GC_PRUNE}"), "--quiet"], None) {
+            // through gc.lock. `retire_matching_states_locked` waits for this before deleting the repository.
+            let gc = ["-c", "gc.autoDetach=false", "gc", "--auto", &format!("--prune={SHADOW_GC_PRUNE}"), "--quiet"];
+            if let Ok(args) = root.shadow_args(&gc, None) {
                 let _ = root.run_args(args, Vec::new(), &GitOptions::timeout(GC_TIMEOUT), true).await;
             }
         });
-        *self.gc.lock().unwrap_or_else(|e| e.into_inner()) = Some(Gc { started, task });
+        *gc_slot = Some(Gc { gate, task });
     }
 }
 

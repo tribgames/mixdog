@@ -489,7 +489,7 @@ pub struct Run {
     pub(crate) response: Option<ModelResponse>,
     pub(crate) last_streamed_chars: usize,
     pub(crate) context_overflow_retry_used: bool,
-    pub(crate) reactive_overflow_retry_pending: bool,
+    pub(crate) reactive_overflow_error: Option<ProviderError>,
     pub(crate) retry: RetryStates,
     /// The logical sends of this run so far, and the exchanges of the current one: the `send` and `attempt` of each line of
     /// the turn's trace.
@@ -708,7 +708,7 @@ impl Run {
             response: None,
             last_streamed_chars: 0,
             context_overflow_retry_used: false,
-            reactive_overflow_retry_pending: false,
+            reactive_overflow_error: None,
             retry,
             sends: 0,
             exchanges: 0,
@@ -1016,6 +1016,7 @@ impl Run {
     /// Folds a completed send into the state: usage, baselines, budgets.
     fn settle_send(&mut self, response: &ModelResponse) -> Result<(), AgentError> {
         self.context_overflow_retry_used = false;
+        self.reactive_overflow_error = None;
         self.model_notice_injected_this_iteration = false;
         self.iterations += 1;
         let model = if response.model.is_empty() { self.model.clone() } else { response.model.clone() };

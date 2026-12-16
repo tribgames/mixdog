@@ -192,6 +192,7 @@ async function statusAction({ args, api, preferences, invoke, projects }: SetupA
 const BOOLEAN_DESKTOP_SETTINGS = [
   'keepAwake',
   'runInBackground',
+  'sessionAutoDeleteCheckpoints',
   'usagePinned',
   'usageRailShortLong',
   'usageAccountsExpanded',

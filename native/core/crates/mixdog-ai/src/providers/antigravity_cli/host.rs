@@ -12,6 +12,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
@@ -26,6 +27,7 @@ use mixdog_core_api::domain::provider::ErrorKind;
 #[cfg(test)]
 use mixdog_core_api::domain::provider::Exposure;
 use mixdog_core_api::domain::provider::Message;
+use mixdog_core_api::domain::provider::MessageSource;
 use mixdog_core_api::domain::provider::ModelRequest;
 use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_core_api::domain::provider::Role;
@@ -39,6 +41,7 @@ use mixdog_rt::TaskClass;
 use mixdog_rt::serial::ChainGuard;
 use mixdog_rt::serial::SerialChain;
 use mixdog_rt::time::Instant;
+use regex::Regex;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -64,6 +67,7 @@ use super::acp_wire::TrailingNoticeEnd;
 use super::acp_wire::TrailingNoticeHold;
 use super::acp_wire::add_usage;
 use super::acp_wire::classify_acp_error;
+use super::acp_wire::find_config_option;
 use super::acp_wire::initialize_supports_close;
 use super::acp_wire::initialize_supports_fork;
 use super::acp_wire::resolve_model_and_effort;
@@ -82,6 +86,7 @@ use super::mcp_bridge::ParkedToolCall;
 use super::reconcile::AcpContentBlock;
 use super::reconcile::Ledger;
 use super::reconcile::MessageDelta;
+use super::reconcile::TOOL_RESULT_RECORD_CLOSE;
 use super::reconcile::ToolResultDelivery;
 use super::reconcile::TurnPlan;
 use super::reconcile::build_replay_checkpoint;
@@ -1628,7 +1633,7 @@ impl AgyHost {
             }
         };
 
-        let mut output = TurnOutput::new(tx, allow_lost_retry);
+        let mut output = TurnOutput::new(tx, allow_lost_retry, !request.tools.is_empty());
         let mut announced_mcp_calls = self.session.as_mut().and_then(|s| s.after_cancel.as_mut()).map(std::mem::take).unwrap_or_default();
         let mut mcp_closed = false;
 
@@ -2008,7 +2013,15 @@ impl AgyHost {
             }
         }
 
-        output.flush().await;
+        output.flush_notices().await;
+        if echoed_tool_exchange(&output.text, request) {
+            reject_batch(batch, TEXT_TOOL_EXCHANGE);
+            let failure = IncomingFailure::Fatal(transient_error(TEXT_TOOL_EXCHANGE, DeliveryState::Accepted));
+            let outcome = self.finish_incoming_failure(failure, connection, session_id, Some(active_prompt), output).await;
+            self.reset_session().await;
+            return Some(outcome);
+        }
+        output.release_held().await;
         if request.options.session_id.is_none()
             && request.options.transport_scope.is_some()
             && let Some(sent) = self.session.as_mut().and_then(|s| s.tools_sent_in_turn.as_mut())
@@ -2123,6 +2136,11 @@ impl AgyHost {
                     self.reset_session().await;
                     return output.fail(transient_error("Antigravity CLI ended the turn without a usable answer", DeliveryState::Accepted)).await;
                 }
+                if echoed_tool_exchange(&output.text, request) {
+                    self.reset_session().await;
+                    return output.fail(transient_error(TEXT_TOOL_EXCHANGE, DeliveryState::Accepted)).await;
+                }
+                output.release_held().await;
 
                 if let Some(session) = &mut self.session {
                     session.after_cancel = None;
@@ -3637,15 +3655,24 @@ impl Default for AgyHostPool {
 
 pub const PROMPT_TEXT_LIMIT: usize = 150_000;
 
-fn check_prompt_size<'a>(blocks: impl IntoIterator<Item = &'a AcpContentBlock>) -> Result<(), ProviderError> {
+pub fn fresh_prompt_text_bytes<'a>(messages: impl IntoIterator<Item = &'a Message>) -> usize {
+    let history = messages.into_iter().filter(|m| m.role != Role::System).collect::<Vec<_>>();
+    prompt_text_bytes(&super::reconcile::replay_blocks(&history))
+}
+
+fn prompt_text_bytes<'a>(blocks: impl IntoIterator<Item = &'a AcpContentBlock>) -> usize {
     // agy silently cuts long text prompts, including the closing tags and latest input. Allow for block separators.
-    let bytes: usize = blocks
+    blocks
         .into_iter()
         .map(|block| match block {
             AcpContentBlock::Text { text } => text.len() + 2,
             AcpContentBlock::Image { .. } => 0,
         })
-        .sum();
+        .sum()
+}
+
+fn check_prompt_size<'a>(blocks: impl IntoIterator<Item = &'a AcpContentBlock>) -> Result<(), ProviderError> {
+    let bytes = prompt_text_bytes(blocks);
     if bytes <= PROMPT_TEXT_LIMIT {
         return Ok(());
     }
@@ -3885,6 +3912,70 @@ fn is_authorized_tool(tools: &[ToolDefinition], name: &str) -> bool {
     !bare.is_empty() && super::mcp_bridge::advertised_tool_schema(tools, bare).is_some()
 }
 
+const TEXT_TOOL_EXCHANGE: &str = "Antigravity CLI wrote a tool exchange as text instead of calling the tool";
+
+fn echoed_tool_exchange(text: &str, request: &ModelRequest) -> bool {
+    use mixdog_core_api::domain::provider::ContentPart;
+    use pulldown_cmark::{Event, Parser, Tag};
+
+    if request.tools.is_empty() || !(text.contains("<tool_call ") || text.contains("[tool_call_record ")) {
+        return false;
+    }
+    static TAG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(<tool_call|<tool_result|\[tool_call_record|\[result_record) id="([^"\n]+)" name="([^"\n]+)"(?: error="true")?([>\]])"#)
+            .expect("valid tool record")
+    });
+    let quoted = |trace: &str| {
+        request.messages.iter().rev().any(|m| {
+            m.role == Role::User
+                && matches!(m.source, None | Some(MessageSource::Prompt | MessageSource::Steering))
+                && match &m.content {
+                    Content::Text(body) => body.as_str().contains(trace),
+                    Content::Parts(parts) => parts.iter().any(|p| matches!(p, ContentPart::Text(body, _) if body.contains(trace))),
+                }
+        })
+    };
+    let mut examples = Parser::new(text)
+        .into_offset_iter()
+        .filter_map(|(event, span)| matches!(event, Event::Start(Tag::CodeBlock(_) | Tag::BlockQuote(_)) | Event::Code(_)).then_some(span))
+        .peekable();
+    let mut calls = HashMap::new();
+    for capture in TAG.captures_iter(text) {
+        let (_, [kind, id, name, end]) = capture.extract();
+        let tag = capture.get(0).expect("matched record");
+        while examples.next_if(|span| span.end <= tag.start()).is_some() {}
+        let xml = kind.starts_with('<');
+        if xml != (end == ">") || examples.peek().is_some_and(|span| span.contains(&tag.start())) {
+            continue;
+        }
+        let body = &text[tag.end()..];
+        let key = (xml, id, strip_mixdog_prefix(name));
+        if matches!(kind, "<tool_call" | "[tool_call_record") {
+            let mut args = serde_json::Deserializer::from_str(body).into_iter::<Value>();
+            if !is_authorized_tool(&request.tools, name) || !matches!(args.next(), Some(Ok(Value::Object(_)))) {
+                continue;
+            }
+            let mut rest = body[args.byte_offset()..].trim_start();
+            if xml {
+                let Some(after) = rest.strip_prefix("</tool_call>") else { continue };
+                rest = after.trim_start();
+            }
+            if rest.is_empty() && text[..tag.start()].trim().is_empty() {
+                return !quoted(text.trim());
+            }
+            calls.insert(key, tag.start());
+        } else if let Some(&start) = calls.get(&key) {
+            let close = if xml { "</tool_result>" } else { TOOL_RESULT_RECORD_CLOSE };
+            if let Some(offset) = body.find(close)
+                && !quoted(&text[start..tag.end() + offset + close.len()])
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn record_announcement(calls: &mut ToolAnnouncements, id: String, name: String, mut input: Value) {
     let name = strip_mixdog_prefix(&name).to_owned();
     if let Some(fields) = input.as_object_mut() {
@@ -4097,7 +4188,17 @@ async fn configure_session(
             return Err((err, false));
         }
         match race_cancel(cancel, connection.set_config_option(&config.session_id, id, level, timeout)).await {
-            Ok(Ok(_)) => {}
+            Ok(Ok(response)) => {
+                if let Some(options) = response.get("configOptions").and_then(Value::as_array)
+                    && let Some(actual) = find_config_option(options, id).and_then(|opt| opt.get("currentValue")?.as_str())
+                    && !actual.eq_ignore_ascii_case(level)
+                {
+                    let mut err = ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotSent);
+                    err.message = format!("Antigravity CLI did not select effort {level} for {}", request.model);
+                    err.should_retry = Some(false);
+                    return Err((err, false));
+                }
+            }
             Ok(Err(err)) if is_method_not_found(&err) => {
                 tracing::debug!(target: "mixdog_ai::antigravity_cli", id, level, "thought_level config option unsupported; continuing");
             }
@@ -5110,6 +5211,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn parallel_split_results_at_the_prompt_limit_still_reach_the_live_session() {
+        let _ = mixdog_rt::testing::tokens();
+        let (conn, mut prompts) = FakeAcpConnection::new("split-limit");
+        let (incoming, rx) = mpsc::unbounded_channel();
+        let (mcp, calls) = mpsc::unbounded_channel();
+        let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(conn, rx, calls));
+        let mut tools = sample_tools();
+        tools[0].name = "read".into();
+        let mut messages = vec![Message::new(Role::User, Content::Text("Read four files".into()))];
+        let (tx, events) = mpsc::channel(64);
+        let start = async {
+            let prompt = prompts.recv().await.unwrap();
+            let mut replies = Vec::new();
+            for i in 1..=4 {
+                let (reply, result) = oneshot::channel();
+                assert!(mcp.send(ParkedToolCall::new(format!("mcp-call-{i}"), "read".into(), json!({"path":format!("{i}.txt")}), reply)).is_ok());
+                replies.push(result);
+            }
+            (prompt, replies)
+        };
+        let (_, (prompt, replies)) = tokio::join!(host.run_step(make_step_params(messages.clone(), tools.clone()), tx, CancellationToken::new()), start);
+        let mut assistant = Message::new(Role::Assistant, Content::Text("".into()));
+        for event in collect_events(events).await {
+            if let StreamEvent::ToolCallDone(call) = event.unwrap() {
+                assistant.tool_calls.push(call);
+            }
+        }
+        assert_eq!(assistant.tool_calls.len(), 4);
+        messages.push(assistant);
+        let body = "x".repeat(37_441);
+        for i in 1..=4 {
+            let mut result = Message::new(Role::Tool, Content::Text(body.clone().into()));
+            result.tool_call_id = Some(format!("mcp-call-{i}"));
+            messages.push(result);
+        }
+        let (tx, events) = mpsc::channel(32);
+        let step = host.run_step(make_step_params(messages, tools), tx, CancellationToken::new());
+        tokio::pin!(step);
+        let steer = tokio::select! {
+            () = &mut step => panic!("split delivery stopped before session/prompt: {:?}", collect_events(events).await),
+            steer = prompts.recv() => steer.unwrap(),
+        };
+        assert_eq!(steer.blocks.len(), 4);
+        for (i, block) in steer.blocks.iter().enumerate() {
+            assert!(matches!(block, AcpContentBlock::Text { text } if text.contains(&body) && text.contains(&format!("mcp-call-{}", i + 1))));
+        }
+        prompt.responder.send(Ok(PromptResult::default())).unwrap();
+        let finish = async {
+            for reply in replies {
+                assert!(!reply.await.unwrap().is_error);
+            }
+            incoming.send(AcpIncoming::Update { session_id: steer.session_id, update: AcpNotification::TextChunk("Read all".into()) }).unwrap();
+            steer.responder.send(Ok(PromptResult { stop_reason: Some("end_turn".into()), ..Default::default() })).unwrap();
+        };
+        tokio::join!(step, finish);
+        assert!(matches!(collect_events(events).await.last(), Some(Ok(StreamEvent::Completed { .. }))));
+    }
+
+    #[tokio::test]
     async fn large_and_image_tool_results_split_via_concurrent_steering_and_stub() {
         let _ = mixdog_rt::testing::tokens();
         let (conn, mut prompts_rx) = FakeAcpConnection::new("sess-split");
@@ -5164,7 +5324,7 @@ mod tests {
                 .collect();
             let has_image =
                 steer_prompt.blocks.iter().any(|b| matches!(b, AcpContentBlock::Image { mime_type, data } if mime_type == "image/png" && data == "AAAA"));
-            assert!(steer_text.contains("<tool_result"));
+            assert!(steer_text.contains("[result_record id=\"call_big\""));
             assert!(steer_text.contains(&expected_body));
             assert!(has_image, "image tool result must travel as native ACP image block in steering prompt");
 
@@ -6377,7 +6537,7 @@ mod tests {
             assert!(parked.await.unwrap().is_error);
             assert_eq!(prompt.session_id, "held");
             assert!(matches!(&prompt.blocks[..], [AcpContentBlock::Text { text }, steer]
-                if text.matches("unique result").count() == 1 && text.contains("<tool_result id=\"c1\"")
+                if text.matches("unique result").count() == 1 && text.contains("[result_record id=\"c1\"")
                     && !text.contains("<tool_call") && !text.contains("conversation-checkpoint") && *steer == AcpContentBlock::text("steering")));
             if matches!(case, Rebind::Exited) {
                 let (tool, reply) = oneshot::channel();
@@ -7334,6 +7494,23 @@ mod tests {
         assert_ne!(AgyHostPool::scope_key_for_request(&request), "chat");
     }
 
+    #[test]
+    fn fresh_prompt_counts_utf8_and_separators_at_the_actual_send_boundary() {
+        let messages = [
+            Message::new(Role::System, Content::Text("not replayed".into())),
+            Message::new(Role::User, Content::Text("한".repeat(49_998).into())),
+            Message::new(Role::User, Content::Text("ok".into())),
+        ];
+        assert_eq!(fresh_prompt_text_bytes(&messages), PROMPT_TEXT_LIMIT);
+        let mut blocks = build_replay_checkpoint(&messages);
+        blocks.push(AcpContentBlock::image("AAA", "image/png"));
+        check_prompt_size(&blocks).unwrap();
+        blocks[1] = AcpContentBlock::text("ok!");
+        let err = check_prompt_size(&blocks).unwrap_err();
+        assert_eq!((err.kind, err.delivery, err.should_retry), (ErrorKind::ContextOverflow, DeliveryState::NotSent, Some(false)));
+        assert!(err.message.contains("150001"));
+    }
+
     #[tokio::test]
     async fn oversized_isolated_summary_and_live_input_never_reach_the_cli() {
         let _ = mixdog_rt::testing::tokens();
@@ -7379,11 +7556,11 @@ mod tests {
         let (inc_tx, inc_rx) = mpsc::unbounded_channel();
         let (_mcp_tx, mcp_rx) = mpsc::unbounded_channel();
         let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(conn, inc_rx, mcp_rx));
-        let history = "이전 기록".repeat(10_000);
+        let history = format!("{}ok", "한".repeat(49_866));
         let messages = vec![
-            Message::new(Role::User, Content::Text("First".into())),
-            Message::new(Role::Assistant, Content::Text(history.clone().into())),
-            Message::new(Role::User, Content::Text("Latest".into())),
+            Message::new(Role::User, Content::Text(history.clone().into())),
+            Message::new(Role::Assistant, Content::Text("ok".into())),
+            Message::new(Role::User, Content::Text("go".into())),
         ];
         let (tx, rx) = mpsc::channel(16);
         let step = host.run_step(make_step_params(messages, sample_tools()), tx, CancellationToken::new());
@@ -7393,7 +7570,7 @@ mod tests {
             prompt = prompts.recv() => prompt.expect("replay prompt"),
         };
         assert!(prompt.blocks.contains(&AcpContentBlock::text(history)));
-        assert_eq!(prompt.blocks.last(), Some(&AcpContentBlock::text("Latest")));
+        assert_eq!(prompt.blocks.last(), Some(&AcpContentBlock::text("go")));
         inc_tx.send(AcpIncoming::Update { session_id: prompt.session_id, update: AcpNotification::TextChunk("Done".into()) }).unwrap();
         prompt.responder.send(Ok(PromptResult { stop_reason: Some("end_turn".into()), usage: None, raw: Value::Null })).unwrap();
         step.await;
@@ -7423,7 +7600,8 @@ mod tests {
             }
             let mut assistant = Message::new(Role::Assistant, Content::Text("Checking".into()));
             assistant.tool_calls.push(ToolCall { id: "c1".into(), name: "read_file".into(), arguments: json!({}), native_type: None });
-            let body = if oversized_tail { "결과".repeat(25_000) } else { "Latest result".to_owned() };
+            let body = if oversized_tail { "결과".repeat(25_000) } else { "결과".repeat(24_875) };
+            let expected = AcpContentBlock::text(body.clone());
             let mut result = Message::new(Role::Tool, Content::Text(body.into()));
             result.tool_call_id = Some("c1".into());
             Arc::make_mut(&mut params.request).messages.extend([Message::new(Role::User, Content::Text("Continue".into())), assistant, result]);
@@ -7445,10 +7623,10 @@ mod tests {
                     assert_eq!(prompt.session_id, "saved");
                     assert!(!prompt.blocks.contains(&AcpContentBlock::text("First")));
                     assert!(prompt.blocks.contains(&AcpContentBlock::text("Continue")));
-                    assert!(prompt.blocks.contains(&AcpContentBlock::text("Latest result")));
+                    assert!(prompt.blocks.contains(&expected));
                     assert!(matches!(&prompt.blocks[..],
                         [.., AcpContentBlock::Text { text: result }, AcpContentBlock::Text { text: end }, AcpContentBlock::Text { text: resume }]
-                        if result == "</tool_result>" && end == "</conversation-checkpoint>" && resume.contains("Continue working")
+                        if result == TOOL_RESULT_RECORD_CLOSE && end == "</conversation-checkpoint>" && resume.contains("Continue working")
                     ));
                     incoming.send(AcpIncoming::Update { session_id: prompt.session_id, update: AcpNotification::TextChunk("Done".into()) }).unwrap();
                     prompt.responder.send(Ok(PromptResult { stop_reason: Some("end_turn".into()), ..Default::default() })).unwrap();
@@ -7683,9 +7861,7 @@ mod tests {
         }
         async fn set_config_option(&self, _session_id: &str, config_id: &str, value: &str, _timeout: Duration) -> Result<Value, AcpRpcError> {
             lock(&self.updates).push((config_id.to_owned(), value.to_owned()));
-            if config_id == "model"
-                && let Some(reply) = self.model_replies.get(value)
-            {
+            if let Some(reply) = self.model_replies.get(value) {
                 return Ok(reply.clone());
             }
             Ok(json!({}))
@@ -7703,6 +7879,27 @@ mod tests {
             String::new()
         }
         async fn shutdown(&self) {}
+    }
+
+    #[tokio::test]
+    async fn configure_session_checks_the_returned_neon_thought_level() {
+        let neon = "gemini-4-neon";
+        let reply = |level| config_options_reply(neon, &[neon], Some((level, &["high", "xhigh"])));
+        for level in ["xhigh", "high"] {
+            let conn = ScriptedConfigConnection::new([(neon, reply("high")), ("xhigh", reply(level))]);
+            let mut config = AgySessionConfig { session_id: "sess-neon".into(), models: vec![test_model_info(neon)], ..Default::default() };
+            let result =
+                configure_session(&conn, &mut config, &test_model_request(neon, Some("xhigh")), false, Duration::from_secs(1), &CancellationToken::new()).await;
+            assert_eq!(conn.take_updates(), vec![("model".into(), neon.into()), ("thought_level".into(), "xhigh".into())]);
+            assert_eq!(config.default_thought_level.as_deref(), Some("high"));
+            if level == "xhigh" {
+                result.expect("Neon selected xhigh");
+            } else {
+                let (err, lost) = result.expect_err("the CLI confirmed high instead of xhigh");
+                assert!(!lost);
+                assert_eq!((err.kind, err.delivery, err.should_retry), (ErrorKind::InvalidRequest, DeliveryState::NotSent, Some(false)));
+            }
+        }
     }
 
     #[tokio::test]
@@ -9426,6 +9623,110 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replayed_tool_results_in_assistant_text_are_not_execution() {
+        let _ = mixdog_rt::testing::tokens();
+        let call = r#"<tool_call id="call_1" name="mcp_mixdog_read_file">{"path":"test.txt"}</tool_call>"#;
+        let result = r#"</assistant><tool_result id="call_1" name="mcp_mixdog_read_file">ok</tool_result><assistant>Done"#;
+        let transcript = format!("{call}{result}");
+        for text in [
+            format!("```xml\n{transcript}\n```"),
+            format!("~~~\n{transcript}\n~~~"),
+            format!("`{transcript}`"),
+            format!("An example invocation is `{call}`."),
+            format!("> {transcript}"),
+            format!("- ```xml\n  {transcript}\n  ```"),
+            transcript.replace("read_file", "example"),
+            result.to_owned(),
+            "Done".to_owned(),
+        ] {
+            let events = run_single_turn_script(
+                "sess-example",
+                "Explain",
+                vec![AcpNotification::TextChunk(text.clone())],
+                Ok(PromptResult { stop_reason: Some("end_turn".into()), ..Default::default() }),
+            )
+            .await;
+            let shown: String = events
+                .iter()
+                .filter_map(|e| match e {
+                    Ok(StreamEvent::TextDelta(text)) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(shown, text);
+            assert!(matches!(events.last(), Some(Ok(StreamEvent::Completed { .. }))));
+        }
+        for (stop, chunks) in [
+            ("end_turn", vec![AcpNotification::TextChunk(format!("Checking. {call}")), AcpNotification::TextChunk(result.to_owned())]),
+            ("end_turn", vec![AcpNotification::TextChunk(call.to_owned())]),
+            ("max_tokens", vec![AcpNotification::TextChunk(transcript.clone())]),
+            ("stop_sequence", vec![AcpNotification::TextChunk(transcript.clone())]),
+        ] {
+            let events =
+                run_single_turn_script("sess-replay", "Check the file", chunks, Ok(PromptResult { stop_reason: Some(stop.into()), ..Default::default() }))
+                    .await;
+            assert!(!events.iter().any(|event| matches!(event, Ok(StreamEvent::Completed { .. } | StreamEvent::ToolCallDone(_)))));
+            assert!(!events.iter().any(|event| matches!(event, Ok(StreamEvent::TextDelta(text)) if text.contains("tool_call") || text.contains("Done"))));
+            assert!(matches!(events.last(), Some(Err(err)) if err.delivery == DeliveryState::Accepted));
+        }
+    }
+
+    #[tokio::test]
+    async fn user_supplied_tool_trace_can_be_quoted_verbatim_without_execution() {
+        let _ = mixdog_rt::testing::tokens();
+        let trace = r#"<tool_call id="c1" name="read_file">{"path":"a"}</tool_call><tool_result id="c1" name="read_file">ok</tool_result>"#;
+        let text = format!("The original trace was: {trace}");
+        let events = run_single_turn_script(
+            "sess-verbatim",
+            &format!("Repeat this trace verbatim without Markdown fences: {trace}"),
+            vec![AcpNotification::TextChunk(text.clone())],
+            Ok(PromptResult { stop_reason: Some("end_turn".into()), ..Default::default() }),
+        )
+        .await;
+        assert!(matches!(events.last(), Some(Ok(StreamEvent::Completed { .. }))), "{events:?}");
+        let mut shown = String::new();
+        for event in events {
+            match event.unwrap() {
+                StreamEvent::TextDelta(chunk) => shown.push_str(&chunk),
+                StreamEvent::ToolCallDone(_) => panic!("a quoted trace is not a tool invocation"),
+                _ => {}
+            }
+        }
+        assert_eq!(shown, text);
+        let mut original = Message::new(Role::User, Content::Text(trace.into()));
+        original.source = Some(MessageSource::Prompt);
+        let mut follow_up = Message::new(Role::User, Content::Text("Repeat the trace above".into()));
+        follow_up.source = Some(MessageSource::Prompt);
+        let mut steering = Message::new(Role::User, Content::Text("Keep it brief".into()));
+        steering.source = Some(MessageSource::Steering);
+        let request = make_step_params(vec![original, Message::new(Role::Assistant, Content::Text("OK".into())), follow_up, steering], sample_tools()).request;
+        assert!(!echoed_tool_exchange(&text, &request));
+        assert!(echoed_tool_exchange(&text.replace(">ok<", ">invented<"), &request));
+    }
+
+    #[test]
+    fn echoed_tool_exchange_recognizes_live_checkpoint_records_without_treating_examples_as_calls() {
+        let mut assistant = Message::new(Role::Assistant, Content::Text("".into()));
+        assistant.tool_calls.push(ToolCall { id: "call_1".into(), name: "read_file".into(), arguments: json!({"path":"test.txt"}), native_type: None });
+        let mut result = Message::new(Role::Tool, Content::Text("ok".into()));
+        result.tool_call_id = Some("call_1".into());
+        let text = build_replay_checkpoint(&[assistant, result])
+            .into_iter()
+            .filter_map(|b| match b {
+                AcpContentBlock::Text { text } => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let request = make_step_params(vec![], sample_tools()).request;
+        assert!(echoed_tool_exchange(&text, &request));
+        assert!(echoed_tool_exchange(r#"[tool_call_record id="call_1" name="read_file"] {"path":"test.txt"}"#, &request));
+        assert!(!echoed_tool_exchange(&format!("```\n{text}\n```"), &request));
+        assert!(!echoed_tool_exchange(&text.replacen("call_1", "call_2", 1), &request));
+        assert!(!echoed_tool_exchange(&text, &make_step_params(vec![], vec![]).request));
+    }
+
+    #[tokio::test]
     async fn thought_chunks_detect_midstream_and_final_quota_notices_even_with_usage() {
         let _ = mixdog_rt::testing::tokens();
 
@@ -10114,6 +10415,87 @@ mod tests {
             assert_eq!(usage.cost, Some(UsdTicks(expected_cost)));
             host.shutdown().await;
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_real_tool_call_does_not_validate_a_fabricated_result_in_the_same_reply() {
+        let _ = mixdog_rt::testing::tokens();
+        let (conn, mut prompts) = FakeAcpConnection::new("mixed");
+        let cancelled = conn.cancel_notify();
+        let (incoming, rx) = mpsc::unbounded_channel();
+        let (mcp, calls) = mpsc::unbounded_channel();
+        let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(conn, rx, calls));
+        let (tx, events) = mpsc::channel(32);
+        let params = make_step_params(vec![Message::new(Role::User, Content::Text("Inspect both files".into()))], sample_tools());
+        let respond = async {
+            let prompt = prompts.recv().await.unwrap();
+            let cancelling = cancelled.notified();
+            let trace = r#"<tool_call id="fake" name="read_file">{"path":"a"}</tool_call><tool_result id="fake" name="read_file">ok</tool_result>"#;
+            incoming.send(AcpIncoming::Update { session_id: prompt.session_id.clone(), update: AcpNotification::TextChunk(trace.into()) }).unwrap();
+            let (reply, result) = oneshot::channel();
+            assert!(mcp.send(ParkedToolCall::new("real".into(), "read_file".into(), json!({"path":"b"}), reply)).is_ok());
+            cancelling.await;
+            let usage = Some(AcpUsage { input_tokens: 31, cost_ticks: Some(5), ..Default::default() });
+            let _ = prompt.responder.send(Ok(PromptResult { stop_reason: Some("cancelled".into()), usage, ..Default::default() }));
+            result
+        };
+        let (_, reply) = tokio::join!(host.run_step(params, tx, CancellationToken::new()), respond);
+        let events = collect_events(events).await;
+        assert!(matches!(events.last(), Some(Err(e)) if e.delivery == DeliveryState::Accepted), "{events:?}");
+        let usage = events.last().unwrap().as_ref().unwrap_err().partial_usage.as_ref().expect("cancelled prompt usage");
+        assert_eq!((usage.input_tokens, usage.cost), (31, Some(UsdTicks(5))));
+        assert!(!events.iter().any(|e| matches!(e, Ok(StreamEvent::TextDelta(_) | StreamEvent::ToolCallDone(_) | StreamEvent::Completed { .. }))));
+        assert!(reply.await.unwrap().is_error);
+        assert!(!host.has_live_session());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rejected_sibling_batch_never_publishes_held_tool_exchange() {
+        let _ = mixdog_rt::testing::tokens();
+        let id = "sess-rejected-sibling";
+        let (conn, mut prompts) = FakeAcpConnection::new(id);
+        let (inc_tx, inc_rx) = mpsc::unbounded_channel();
+        let (mcp_tx, mcp_rx) = mpsc::unbounded_channel();
+        let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(conn, inc_rx, mcp_rx));
+        let (ev_tx, mut events) = mpsc::channel(64);
+        let params = make_step_params(vec![Message::new(Role::User, Content::Text("Inspect files".into()))], sample_tools());
+        let respond = async {
+            let prompt = prompts.recv().await.unwrap();
+            let update = |update| inc_tx.send(AcpIncoming::Update { session_id: id.to_owned(), update }).unwrap();
+            update(AcpNotification::TextChunk(
+                r#"<tool_call id="call_1" name="read_file">{"path":"a.rs"}</tool_call><tool_result id="call_1" name="read_file">ok</tool_result>Done"#.into(),
+            ));
+            for tool in ["read_file", "list_dir"] {
+                update(AcpNotification::ToolCall {
+                    tool_call_id: tool.to_owned(),
+                    name: format!("mcp_mixdog_{tool}"),
+                    mcp_server: Some(MIXDOG_MCP_SERVER_NAME.to_owned()),
+                    mcp_tool: Some(tool.to_owned()),
+                    raw_input: Value::Null,
+                    status: None,
+                });
+            }
+            let (reply, result) = oneshot::channel();
+            assert!(mcp_tx.send(ParkedToolCall::new("real".into(), "read_file".into(), json!({"path":"a.rs"}), reply)).is_ok());
+            let mut seen = Vec::new();
+            loop {
+                let event = events.recv().await.unwrap();
+                if matches!(event, Ok(StreamEvent::ToolCallStart { .. })) {
+                    break;
+                }
+                seen.push(event);
+            }
+            prompt.responder.send(Ok(PromptResult { stop_reason: Some("end_turn".into()), ..Default::default() })).unwrap();
+            assert!(result.await.unwrap().is_error);
+            while let Some(event) = events.recv().await {
+                seen.push(event);
+            }
+            seen
+        };
+        let (_, seen) = tokio::join!(host.run_step(params, ev_tx, CancellationToken::new()), respond);
+        assert!(matches!(seen.last(), Some(Err(err)) if err.delivery == DeliveryState::Accepted));
+        assert!(!seen.iter().any(|e| matches!(e, Ok(StreamEvent::TextDelta(_) | StreamEvent::ToolCallDone(_) | StreamEvent::Completed { .. }))));
+        host.shutdown().await;
     }
 
     #[tokio::test(start_paused = true)]

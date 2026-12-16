@@ -53,6 +53,7 @@ pub(super) fn convert_stored_routes(agent: &mut Doc) {
 
 /// The document a read or a save settles on.
 pub(super) fn canonicalize(mut next: Doc) -> Doc {
+    super::desktop_separation::preserve_retention(&mut next);
     let pre_v3 = super::separation::needs_separation(&next);
     let had_agent = next.get("agent").is_some_and(Value::is_object);
     let mut agent = next.get("agent").and_then(Value::as_object).cloned().unwrap_or_default();

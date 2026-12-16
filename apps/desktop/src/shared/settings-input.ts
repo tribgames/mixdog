@@ -27,6 +27,7 @@ export function requiredDesktopSettingKey(value: unknown): DesktopSettingKey {
     value === 'autoCompact' ||
     value === 'keepAwake' ||
     value === 'runInBackground' ||
+    value === 'sessionAutoDeleteCheckpoints' ||
     value === 'usagePinned' ||
     value === 'usageRailShortLong' ||
     value === 'usageAccountsExpanded' ||

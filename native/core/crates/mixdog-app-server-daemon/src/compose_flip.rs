@@ -6004,6 +6004,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             Arc::new(move || ids().into_iter().collect())
         },
         project_connectors,
+        turn_review.clone(),
         domain_inputs.scopes.scopes("project").map_err(ComposeError::ComposeDomains)?,
     )))?;
     let thread_scm = Arc::new(

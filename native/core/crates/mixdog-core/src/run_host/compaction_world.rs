@@ -616,6 +616,7 @@ pub(crate) mod tests {
                 reference_latest_attachments: false,
                 active_turn: true,
                 latest_user_prefix: "",
+                tail_reminder: None,
                 spent: None,
             })
             .await
@@ -680,6 +681,7 @@ pub(crate) mod tests {
                 reference_latest_attachments: false,
                 active_turn: true,
                 latest_user_prefix: "",
+                tail_reminder: None,
                 spent: None,
             })
             .await;
@@ -719,6 +721,220 @@ pub(crate) mod tests {
         let compactor = compactors.compactor(&thread(), &header("anthropic"), &[], input(Some(200_000))).await.expect("a compactor");
         assert!(compactor.estimate_tokens(&[AgentMessage::user("hello"), AgentMessage::assistant("hi", Vec::new())]) > 0);
         assert!(compactors.compactor(&thread(), &header("anthropic"), &[], input(None)).await.is_none(), "no window, no policy");
+    }
+
+    #[tokio::test]
+    async fn acp_handoff_overflow_prevents_rebuilt_turn_retries_and_clears_on_recovery_end_or_route_change() {
+        use std::collections::VecDeque;
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use mixdog_agent::env::{CompactRequest, CompactTrigger, Compactor};
+        use mixdog_agent::project::project_for_wire;
+        use mixdog_ai::providers::antigravity_cli::PROVIDER_ID as ACP_ANTIGRAVITY;
+        use mixdog_ai::providers::antigravity_cli::host::{PROMPT_TEXT_LIMIT, fresh_prompt_text_bytes};
+        use mixdog_core_api::domain::provider::{StopReason, StreamEvent};
+        use mixdog_core_session::session::turn_ops::SideEnd;
+
+        struct SingleTextStream(VecDeque<StreamEvent>);
+        #[async_trait]
+        impl ModelStream for SingleTextStream {
+            async fn next(&mut self) -> Option<Result<StreamEvent, ProviderError>> {
+                self.0.pop_front().map(Ok)
+            }
+            fn delivery(&self) -> DeliveryState {
+                DeliveryState::Accepted
+            }
+            fn on_wire_left(&mut self, _left: Arc<dyn Fn() + Send + Sync>) {}
+        }
+
+        struct ScriptedSummaryProvider {
+            inner: MockProvider,
+            replies: Arc<Mutex<VecDeque<String>>>,
+            calls: Arc<AtomicUsize>,
+        }
+        #[async_trait]
+        impl ProviderAdapter for ScriptedSummaryProvider {
+            fn release_send(&self, _group: &str) {}
+            fn id(&self) -> &ProviderId {
+                self.inner.id()
+            }
+            fn codec(&self) -> &dyn WireCodec {
+                self.inner.codec()
+            }
+            fn retry_policy(&self) -> &RetryPolicy {
+                self.inner.retry_policy()
+            }
+            fn keepalive(&self) -> &KeepaliveSchedule {
+                self.inner.keepalive()
+            }
+            async fn attempt(&self, _request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                let text = self.replies.lock().unwrap().pop_front().expect("scripted summary reply");
+                Ok(Box::new(SingleTextStream(VecDeque::from([
+                    StreamEvent::TextDelta(text),
+                    StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None },
+                ]))))
+            }
+        }
+
+        struct ScriptedBuilder {
+            replies: Arc<Mutex<VecDeque<String>>>,
+            calls: Arc<AtomicUsize>,
+        }
+        #[async_trait]
+        impl ProviderBuilder for ScriptedBuilder {
+            async fn build(&self, _: &str, _: &Value) -> Result<Arc<dyn ProviderAdapter>, String> {
+                Ok(Arc::new(ScriptedSummaryProvider { inner: MockProvider::new(None), replies: self.replies.clone(), calls: self.calls.clone() }))
+            }
+            async fn custom_key_ids(&self, _: &str) -> Result<Vec<String>, String> {
+                Ok(Vec::new())
+            }
+            fn available(&self, _: &str) -> bool {
+                true
+            }
+            async fn oauth_credentials_usable(&self, _: &str) -> Result<bool, String> {
+                Ok(false)
+            }
+        }
+
+        let concise_valid = "## Goal\n- a\n## Constraints\n- b\n## User Messages\n- c\n## Progress\n- d\n## Key Decisions\n- e\n## Next Steps\n- f\n## Critical Context\n- g\n## Relevant Files\n- h";
+        let long_valid = format!("{concise_valid}\n{}", "- detail ".repeat(40));
+
+        let replies = Arc::new(Mutex::new(VecDeque::from([concise_valid.to_owned()])));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let cfg = json!({
+            "compaction": { "summaryMode": "smart" },
+            "enabledAgents": ["maintainer"],
+            "providers": {
+                "openai": { "enabled": true },
+                ACP_ANTIGRAVITY: { "enabled": true },
+                "anthropic": { "enabled": true }
+            },
+            "agents": { "maintainer": { "provider": "openai", "model": "gpt-5-mini" } }
+        });
+        let registry = Arc::new(ProviderRegistry::new(Arc::new(ScriptedBuilder { replies: replies.clone(), calls: calls.clone() })));
+        registry.init_providers(cfg["providers"].as_object().unwrap()).await.unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let saved = Arc::new(SideQuestionStore::new());
+        let services = services_over(dir.path(), cfg.clone(), Arc::default(), saved.clone(), registry, cfg.as_object().unwrap().clone()).await;
+        let compactors = SessionCompactors::new(Arc::new(ProcessCompactionWorld::new(services)), Arc::new(Fixed));
+
+        let mut acp_header = header(ACP_ANTIGRAVITY);
+        acp_header.insert("contextWindow".into(), json!(1_048_576));
+        let settings = CompactSettings { auto: true, context_window: Some(1_048_576), ..CompactSettings::default() };
+        async fn build_compactor(compactors: &SessionCompactors, settings: &CompactSettings, thread_id: &ThreadId, hdr: &Header) -> Arc<dyn Compactor> {
+            let input = CompactorInput { settings: settings.clone(), rows: Arc::new(StoredRows::new()), archive: Arc::new(Archive), blobs: Arc::new(NoBlobs) };
+            compactors.compactor(thread_id, hdr, &[], input).await.unwrap()
+        }
+        fn req(messages: &[AgentMessage], active_turn: bool, require_reduction: bool) -> CompactRequest<'_> {
+            CompactRequest {
+                messages,
+                budget_tokens: 157_286,
+                trigger: CompactTrigger::Auto,
+                require_reduction,
+                reference_latest_attachments: false,
+                active_turn,
+                latest_user_prefix: "",
+                tail_reminder: None,
+                spent: None,
+            }
+        }
+
+        let older_user = format!("이전 대화: {}", "기록".repeat(2_000));
+        let older_assistant = format!("이전 응답: {}", "완료".repeat(2_000));
+        let base_latest = "요청: ".to_owned();
+        let probe_msgs =
+            vec![AgentMessage::user(older_user.clone()), AgentMessage::assistant(older_assistant.clone(), Vec::new()), AgentMessage::user(base_latest.clone())];
+        let probe_compactor = build_compactor(&compactors, &settings, &ThreadId::from("probe"), &acp_header).await;
+        let probe_out = probe_compactor.compact(req(&probe_msgs, false, false)).await.expect("probe fits");
+        assert!(probe_out.summarized(), "probe must trigger summary (header sets conversationThresholdTokens=1)");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let base_header_bytes = fresh_prompt_text_bytes(&project_for_wire(&probe_out.messages)) - (2 + concise_valid.len());
+        calls.store(0, Ordering::SeqCst);
+        let padded_latest = |headroom: usize| format!("{base_latest}{}", "x".repeat(PROMPT_TEXT_LIMIT - headroom - base_header_bytes));
+        let turn1 =
+            vec![AgentMessage::user(older_user.clone()), AgentMessage::assistant(older_assistant.clone(), Vec::new()), AgentMessage::user(padded_latest(180))];
+        let turn2 = vec![
+            AgentMessage::user(older_user.clone()),
+            AgentMessage::assistant(older_assistant.clone(), Vec::new()),
+            AgentMessage::user(padded_latest(180)),
+            AgentMessage::assistant("ok", Vec::new()),
+            AgentMessage::user(padded_latest(180)),
+        ];
+        let turn_improved = vec![AgentMessage::user(older_user), AgentMessage::assistant(older_assistant, Vec::new()), AgentMessage::user(padded_latest(200))];
+
+        let thread = thread();
+        let acp_route = (ACP_ANTIGRAVITY.to_owned(), "m".to_owned());
+
+        // Turn 1: paid handoff overflows ACP limit and records exact available room (180B) in SideQuestionStore.
+        replies.lock().unwrap().push_back(long_valid.clone());
+        let c1 = build_compactor(&compactors, &settings, &thread, &acp_header).await;
+        assert!(c1.reduces(&req(&turn1, true, true)).await);
+        assert!(c1.compact(req(&turn1, true, true)).await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(saved.acp_handoff_room_floor(&thread, &acp_route), Some(181));
+
+        // Turn 2: brand-new compactor on an equally tight next turn skips proactive auto-compact and rejects before summary.
+        let c2 = build_compactor(&compactors, &settings, &thread, &acp_header).await;
+        assert!(!c2.reduces(&req(&turn2, true, true)).await);
+        assert!(c2.compact(req(&turn2, true, false)).await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "must not pay for a second summary while room has not improved");
+
+        // Manual /compact (active_turn=false) stays allowed and clears the marker on actual success.
+        replies.lock().unwrap().push_back(concise_valid.to_owned());
+        let c3 = build_compactor(&compactors, &settings, &thread, &acp_header).await;
+        assert!(c3.reduces(&req(&turn2, false, true)).await);
+        let manual_out = c3.compact(req(&turn2, false, true)).await.expect("manual override succeeds");
+        assert!(!manual_out.skipped);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(saved.acp_handoff_room_floor(&thread, &acp_route), None);
+
+        // Re-arm marker, then verify improved room (200B > 180B, still < long_valid) recovers automatically.
+        replies.lock().unwrap().extend([long_valid.clone(), concise_valid.to_owned()]);
+        assert!(build_compactor(&compactors, &settings, &thread, &acp_header).await.compact(req(&turn1, true, true)).await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        let c4 = build_compactor(&compactors, &settings, &thread, &acp_header).await;
+        assert!(c4.reduces(&req(&turn_improved, true, true)).await);
+        let improved_out = c4.compact(req(&turn_improved, true, true)).await.expect("improved room recovers");
+        assert!(!improved_out.skipped);
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+        assert_eq!(saved.acp_handoff_room_floor(&thread, &acp_route), None);
+
+        // Re-arm marker, then verify session clear/end drops the marker.
+        replies.lock().unwrap().extend([long_valid.clone(), concise_valid.to_owned()]);
+        assert!(build_compactor(&compactors, &settings, &thread, &acp_header).await.compact(req(&turn1, true, true)).await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
+        saved.end(&thread, SideEnd::Transcript);
+        let c5 = build_compactor(&compactors, &settings, &thread, &acp_header).await;
+        assert!(c5.reduces(&req(&turn1, true, true)).await);
+        assert!(!c5.compact(req(&turn1, true, true)).await.expect("cleared marker allows retry").skipped);
+        assert_eq!(calls.load(Ordering::SeqCst), 6);
+
+        // Re-arm marker, then verify mid-turn route fallback (ACP model change and provider fallback) clears it.
+        replies.lock().unwrap().extend([long_valid.clone(), concise_valid.to_owned()]);
+        let c6 = build_compactor(&compactors, &settings, &thread, &acp_header).await;
+        assert!(c6.compact(req(&turn1, true, true)).await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 7);
+        let mut model_b_header = acp_header.clone();
+        model_b_header.insert("model".into(), json!("m2"));
+        let resized_model = c6.resized(&SeatedRoute { header: model_b_header, settings: settings.clone() }).unwrap();
+        assert_eq!(saved.acp_handoff_room_floor(&thread, &acp_route), None);
+        assert!(resized_model.reduces(&req(&turn1, true, true)).await);
+        assert!(!resized_model.compact(req(&turn1, true, true)).await.expect("ACP model switch clears old route marker").skipped);
+        assert_eq!(calls.load(Ordering::SeqCst), 8);
+
+        replies.lock().unwrap().extend([long_valid.clone(), long_valid]);
+        let c7 = build_compactor(&compactors, &settings, &thread, &acp_header).await;
+        assert!(c7.compact(req(&turn1, true, true)).await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 9);
+        let mut anthropic_header = header("anthropic");
+        anthropic_header.insert("contextWindow".into(), json!(1_000_000));
+        let resized_anthropic = c7.resized(&SeatedRoute { header: anthropic_header, settings }).unwrap();
+        assert_eq!(saved.acp_handoff_room_floor(&thread, &acp_route), None);
+        assert!(!resized_anthropic.compact(req(&turn1, true, true)).await.expect("provider fallback drops ACP byte limit").skipped);
+        assert_eq!(calls.load(Ordering::SeqCst), 10);
     }
 
     impl Blobs for NoBlobs {
@@ -796,13 +1012,33 @@ mod seated_fork_tests {
 
 #[async_trait]
 impl HandoffSource for FoldHandoff {
+    fn minimum_handoff_text(&self) -> Option<String> {
+        self.planned.minimum_handoff_text()
+    }
+
+    fn acp_handoff_room_floor(&self) -> Option<usize> {
+        self.store.acp_handoff_room_floor(&self.thread, &self.seated)
+    }
+
+    fn record_acp_handoff_overflow(&self, available_room_bytes: usize) {
+        self.store.record_acp_handoff_overflow(&self.thread, &self.seated, available_room_bytes);
+    }
+
+    fn clear_acp_handoff_overflow(&self) {
+        self.store.clear_acp_handoff_overflow(&self.thread);
+    }
+
     async fn triggered(&self, messages: &[AgentMessage]) -> bool {
         self.planned.triggered(messages).await
     }
 
     /// A model fallback moved the run: the summary routes resolve from the seated route, and the budgets are its own.
     fn resized(&self, seated: &SeatedRoute) -> Option<Arc<dyn HandoffSource>> {
-        let planned = self.planned.sized(&seated.settings)?;
+        let planned = self.planned.sized(seated)?;
+        let next_seated = seated_identity(&seated.header);
+        if next_seated != self.seated {
+            self.store.clear_acp_handoff_overflow(&self.thread);
+        }
         let resolver = Arc::new(SummaryRoutes::new(self.summaries.host(&self.thread, &seated.header)));
         Some(Arc::new(FoldHandoff {
             planned: PlannedHandoff { resolver, ..planned },
@@ -810,10 +1046,9 @@ impl HandoffSource for FoldHandoff {
             clock: self.clock.clone(),
             store: self.store.clone(),
             summaries: self.summaries.clone(),
-            seated: seated_identity(&seated.header),
+            seated: next_seated,
         }))
     }
-
     async fn handoff(&self, messages: &[AgentMessage], budget_tokens: u64, spent: Option<&SummarySpendLog>) -> Result<Handoff, CompactError> {
         let (saved, sender) = fork_on_seated(&self.seated, self.store.compaction_fork(&self.thread));
         // The loop can settle more tool rounds after assembly. Warmth, sizing and the send

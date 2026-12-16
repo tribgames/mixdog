@@ -1449,3 +1449,661 @@ async fn clear_session_change_history_removes_unreadable_and_raced_files() {
         assert_eq!(store_in(unreadable_data.path()).count_turn_change_records(unreadable_sess).await, 0);
     }
 }
+
+fn hex_oid(tag: &str, n: usize) -> String {
+    let prefix = format!("{tag}{n:032x}");
+    let mut out = String::with_capacity(40);
+    for ch in prefix.chars().take(40) {
+        out.push(ch);
+    }
+    while out.len() < 40 {
+        out.push('0');
+    }
+    out
+}
+
+fn recovery_turn_value(checkpoint: &str, root: &str, baseline_tree: &str, end_tree: &str, patch_bytes: usize) -> Value {
+    json!({
+        "checkpointId": checkpoint,
+        "kind": "git",
+        "root": root,
+        "files": [{"path": "big.txt", "patch": "p".repeat(patch_bytes)}],
+        "recovery": {
+            "root": root,
+            "kind": "git",
+            "baselineTree": baseline_tree,
+            "endTree": end_tree
+        }
+    })
+}
+
+fn changes_doc_line(session_id: &str, records: Vec<Value>) -> String {
+    mixdog_js::json_stringify(&json!({
+        "version": 1,
+        "sessionId": session_id,
+        "records": records
+    }))
+}
+
+fn snapshot_turn_value(checkpoint: &str, root: &str, baseline_tree: &str) -> Value {
+    json!({
+        "generation": 1,
+        "checkpointId": checkpoint,
+        "root": root,
+        "baselineTree": baseline_tree,
+        "toolFiles": ["a.txt"],
+        "baselineFiles": []
+    })
+}
+
+fn flatten_ref_oids(refs: &[(String, Vec<String>)]) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
+    let mut out: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = std::collections::BTreeMap::new();
+    for (root, oids) in refs {
+        out.entry(root.clone()).or_default().extend(oids.iter().cloned());
+    }
+    out
+}
+
+fn shadow_dirs_in(data: &Path) -> Vec<PathBuf> {
+    let root = data.join("turn-worktree-snapshots-v1");
+    if !root.exists() {
+        return Vec::new();
+    }
+    let mut out: Vec<PathBuf> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().path()).collect();
+    out.sort();
+    out
+}
+
+/// Consecutive purges past the 32-session `ChangeIndex` cache cap reuse strictly parsed shadow refs
+/// for unchanged surviving `.jsonl`, legacy `.json`, and snapshot files with zero repeated JSON
+/// parsing, promote cleanly from SHA-256 verification to stat-only hits once past the racy window,
+/// and fall back to SHA-256 verification if the wall clock steps backwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn collect_surviving_shadow_refs_reuses_unchanged_histories_across_consecutive_purges() {
+    use super::store::session_hash;
+
+    const SURVIVORS: usize = 48;
+    const PURGED: usize = 8;
+
+    let data = tempfile::tempdir().unwrap();
+    let dir = changes_dir(data.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = store_in(data.path());
+
+    for i in 0..SURVIVORS {
+        let sid = format!("survive-{i}");
+        let root = format!("/work/survive-{i}");
+        let base_oid = hex_oid("aa000001", i);
+        let end_oid = hex_oid("aa000002", i);
+        let snap_oid = hex_oid("aa000003", i);
+        let hash = session_hash(&sid);
+        if i % 6 == 0 {
+            let doc = changes_doc_line(&sid, vec![recovery_turn_value("cp-legacy", &root, &base_oid, &end_oid, 64 * 1024)]);
+            std::fs::write(dir.join(format!("{hash}.json")), doc).unwrap();
+        } else if i % 2 == 0 {
+            let evicted_oid = hex_oid("ee000001", i);
+            let base = changes_doc_line(&sid, vec![recovery_turn_value("cp-old", &root, &evicted_oid, &evicted_oid, 64 * 1024)]);
+            let delta = mixdog_js::json_stringify(&json!({
+                "put": recovery_turn_value("cp-new", &root, &base_oid, &end_oid, 8 * 1024),
+                "evict": ["cp-old"]
+            }));
+            std::fs::write(dir.join(format!("{hash}.jsonl")), format!("{base}\n{delta}\n")).unwrap();
+        } else {
+            let doc = changes_doc_line(&sid, vec![recovery_turn_value("cp-1", &root, &base_oid, &end_oid, 64 * 1024)]);
+            std::fs::write(dir.join(format!("{hash}.jsonl")), doc).unwrap();
+        }
+        assert!(store.save_turn_snapshot_record(&sid, snapshot_turn_value("cp-1", &root, &snap_oid).as_object().unwrap()).await);
+    }
+
+    for i in 0..PURGED {
+        let sid = format!("purge-{i}");
+        let root = format!("/work/purge-{i}");
+        let change_oid = hex_oid("bb000001", i);
+        let snap_oid = hex_oid("bb000002", i);
+        store.upsert_turn_change_record(&sid, recovery_turn_value("cp-p", &root, &change_oid, &change_oid, 16 * 1024).as_object().unwrap()).await.unwrap();
+        assert!(store.save_turn_snapshot_record(&sid, snapshot_turn_value("cp-p", &root, &snap_oid).as_object().unwrap()).await);
+    }
+
+    // Hold the test clock inside the racy window during initial capture regardless of runner speed.
+    store.set_shadow_ref_clock_offset_ms(-60_000);
+    let total = SURVIVORS + PURGED;
+    let initial = flatten_ref_oids(&store.collect_surviving_shadow_refs().await.unwrap());
+    assert_eq!(initial.len(), total);
+    let init_change = store.change_shadow_ref_stats();
+    let init_snap = store.snapshot_shadow_ref_stats();
+    assert_eq!(init_change.parses, total);
+    assert_eq!(init_snap.parses, total);
+    assert_eq!(init_change.cached_files, total);
+    assert_eq!(init_snap.cached_files, total);
+    assert!(init_change.resident_bytes < 512 * 1024, "shadow-ref cache must hold only compact OIDs, got {} bytes", init_change.resident_bytes);
+
+    for i in 0..PURGED {
+        store.purge_session_records(&format!("purge-{i}")).await.unwrap();
+        let remaining = flatten_ref_oids(&store.collect_surviving_shadow_refs().await.unwrap());
+        assert!(!remaining.contains_key(&format!("/work/purge-{i}")), "purged session {i} refs must disappear immediately");
+        for j in (i + 1)..PURGED {
+            let set = remaining.get(&format!("/work/purge-{j}")).unwrap();
+            assert!(set.contains(&hex_oid("bb000001", j)));
+            assert!(set.contains(&hex_oid("bb000002", j)));
+        }
+        for s in 0..SURVIVORS {
+            let set = remaining.get(&format!("/work/survive-{s}")).unwrap();
+            assert!(set.contains(&hex_oid("aa000001", s)));
+            assert!(set.contains(&hex_oid("aa000002", s)));
+            assert!(set.contains(&hex_oid("aa000003", s)));
+            assert!(!set.contains(&hex_oid("ee000001", s)), "evicted checkpoint OID must stay absent");
+        }
+        let expected_cached = SURVIVORS + (PURGED - 1 - i);
+        let c_stats = store.change_shadow_ref_stats();
+        let s_stats = store.snapshot_shadow_ref_stats();
+        assert_eq!(c_stats.parses, total, "purge {i} must not reparse unchanged change histories");
+        assert_eq!(s_stats.parses, total, "purge {i} must not reparse unchanged snapshot files");
+        assert_eq!(c_stats.cached_files, expected_cached);
+        assert_eq!(s_stats.cached_files, expected_cached);
+    }
+
+    // Advance past the racy window: first pass verifies digests once and promotes entries to stat-safe;
+    // the next pass serves purely from FileIdentity with zero extra digest reads or JSON parses.
+    store.set_shadow_ref_clock_offset_ms(60_000);
+    let before_promote = store.change_shadow_ref_stats();
+    assert!(store.collect_surviving_shadow_refs().await.is_some());
+    let after_promote = store.change_shadow_ref_stats();
+    assert_eq!(after_promote.parses, total);
+    assert_eq!(after_promote.digest_hits, before_promote.digest_hits + SURVIVORS);
+    assert_eq!(after_promote.stat_hits, before_promote.stat_hits);
+
+    assert!(store.collect_surviving_shadow_refs().await.is_some());
+    let after_stat = store.change_shadow_ref_stats();
+    assert_eq!(after_stat.parses, total);
+    assert_eq!(after_stat.digest_hits, after_promote.digest_hits);
+    assert_eq!(after_stat.stat_hits, after_promote.stat_hits + SURVIVORS);
+
+    // Backward wall-clock step below `observed_at` must disable stat-only hits and re-verify digests.
+    store.set_shadow_ref_clock_offset_ms(10_000);
+    assert!(store.collect_surviving_shadow_refs().await.is_some());
+    let after_back = store.change_shadow_ref_stats();
+    assert_eq!(after_back.parses, total);
+    assert_eq!(after_back.stat_hits, after_stat.stat_hits);
+    assert_eq!(after_back.digest_hits, after_stat.digest_hits + SURVIVORS);
+}
+
+/// Same-size same-mtime external overwrites (including ones followed by advancing past the racy
+/// window), atomic replacements, in-process upserts/snapshot writes, clears, and external deletes
+/// immediately invalidate cached shadow refs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn collect_surviving_shadow_refs_catches_in_process_external_and_same_size_same_mtime_writes() {
+    use std::io::Write;
+
+    use super::store::session_hash;
+
+    let data = tempfile::tempdir().unwrap();
+    let dir = changes_dir(data.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = store_in(data.path());
+
+    let sid = "s-mutate";
+    let root = "/work/mutate";
+    let hash = session_hash(sid);
+    let keep_path = dir.join(format!("{hash}.jsonl"));
+
+    let oid1 = hex_oid("11111111", 1);
+    let oid2 = hex_oid("22222222", 2);
+    let oid3 = hex_oid("33333333", 3);
+    let oid4 = hex_oid("44444444", 4);
+    let oid5 = hex_oid("55555555", 5);
+    let snap1 = hex_oid("99999991", 1);
+    let snap2 = hex_oid("99999992", 2);
+
+    let write_oid = |oid: &str| changes_doc_line(sid, vec![recovery_turn_value("cp-1", root, oid, oid, 2048)]);
+    std::fs::write(&keep_path, write_oid(&oid1)).unwrap();
+    assert!(store.save_turn_snapshot_record(sid, snapshot_turn_value("cp-1", root, &snap1).as_object().unwrap()).await);
+
+    // 1. Same-size same-mtime overwrite inside the racy window is caught immediately.
+    let first = flatten_ref_oids(&store.collect_surviving_shadow_refs().await.unwrap());
+    assert!(first[root].contains(&oid1));
+    assert_eq!(store.change_shadow_ref_stats().parses, 1);
+
+    let orig_mtime = std::fs::metadata(&keep_path).unwrap().modified().unwrap();
+    let doc2 = write_oid(&oid2);
+    assert_eq!(doc2.len(), std::fs::metadata(&keep_path).unwrap().len() as usize);
+    {
+        let mut f = std::fs::OpenOptions::new().write(true).truncate(true).open(&keep_path).unwrap();
+        f.write_all(doc2.as_bytes()).unwrap();
+        let _ = f.set_modified(orig_mtime);
+    }
+    let second = flatten_ref_oids(&store.collect_surviving_shadow_refs().await.unwrap());
+    assert!(!second[root].contains(&oid1));
+    assert!(second[root].contains(&oid2));
+    assert_eq!(store.change_shadow_ref_stats().parses, 2);
+
+    // 2. Entry captured while racy must still verify digest even after the clock moves past RACY_WINDOW.
+    let racy_root = "/work/racy-promote";
+    let racy_path = dir.join(format!("{}.jsonl", session_hash("s-racy-promote")));
+    let racy_doc2 = changes_doc_line("s-racy-promote", vec![recovery_turn_value("cp-r", racy_root, &oid2, &oid2, 2048)]);
+    let racy_doc3 = changes_doc_line("s-racy-promote", vec![recovery_turn_value("cp-r", racy_root, &oid3, &oid3, 2048)]);
+    assert_eq!(racy_doc3.len(), racy_doc2.len());
+    std::fs::write(&racy_path, &racy_doc2).unwrap();
+    store.set_shadow_ref_clock_offset_ms(-60_000);
+    let racy_before = flatten_ref_oids(&store.collect_surviving_shadow_refs().await.unwrap());
+    assert!(racy_before[racy_root].contains(&oid2));
+    let racy_mtime = std::fs::metadata(&racy_path).unwrap().modified().unwrap();
+    {
+        let mut f = std::fs::OpenOptions::new().write(true).truncate(true).open(&racy_path).unwrap();
+        f.write_all(racy_doc3.as_bytes()).unwrap();
+        let _ = f.set_modified(racy_mtime);
+    }
+    store.set_shadow_ref_clock_offset_ms(60_000);
+    let third = flatten_ref_oids(&store.collect_surviving_shadow_refs().await.unwrap());
+    assert!(!third[racy_root].contains(&oid2));
+    assert!(third[racy_root].contains(&oid3));
+    std::fs::remove_file(&racy_path).unwrap();
+
+    // 3. Promote to stat-safe, then atomically replace with the exact same length and preserved mtime.
+    assert!(store.collect_surviving_shadow_refs().await.is_some());
+    let before_stat = store.change_shadow_ref_stats();
+    assert!(store.collect_surviving_shadow_refs().await.is_some());
+    assert_eq!(store.change_shadow_ref_stats().stat_hits, before_stat.stat_hits + 1);
+    assert_eq!(store.change_shadow_ref_stats().parses, before_stat.parses);
+    let swap_path = data.path().join("swap.jsonl");
+    let doc4 = write_oid(&oid4);
+    assert_eq!(doc4.len(), doc2.len());
+    {
+        let mut f = std::fs::File::create(&swap_path).unwrap();
+        f.write_all(doc4.as_bytes()).unwrap();
+        let _ = f.set_modified(orig_mtime);
+    }
+    std::fs::rename(&swap_path, &keep_path).unwrap();
+    let fourth = flatten_ref_oids(&store.collect_surviving_shadow_refs().await.unwrap());
+    assert!(!fourth[root].contains(&oid2));
+    assert!(fourth[root].contains(&oid4));
+    assert_eq!(store.change_shadow_ref_stats().parses, before_stat.parses + 1);
+
+    // 4. In-process append and snapshot update are visible immediately without relying on clock skew.
+    store.set_shadow_ref_clock_offset_ms(0);
+    store.upsert_turn_change_record(sid, recovery_turn_value("cp-2", root, &oid5, &oid5, 512).as_object().unwrap()).await.unwrap();
+    assert!(store.save_turn_snapshot_record(sid, snapshot_turn_value("cp-2", root, &snap2).as_object().unwrap()).await);
+    let fifth = flatten_ref_oids(&store.collect_surviving_shadow_refs().await.unwrap());
+    assert!(fifth[root].contains(&oid4));
+    assert!(fifth[root].contains(&oid5));
+    assert!(fifth[root].contains(&snap1));
+    assert!(fifth[root].contains(&snap2));
+
+    // 5. External deletion drops the file from refs and cache; in-process clear does the same for snapshots.
+    std::fs::remove_file(&keep_path).unwrap();
+    let sixth = flatten_ref_oids(&store.collect_surviving_shadow_refs().await.unwrap());
+    assert!(!sixth[root].contains(&oid4));
+    assert!(!sixth[root].contains(&oid5));
+    assert_eq!(store.change_shadow_ref_stats().cached_files, 0);
+
+    store.clear_session_change_history(sid).await.unwrap();
+    let seventh = flatten_ref_oids(&store.collect_surviving_shadow_refs().await.unwrap());
+    assert!(seventh.is_empty());
+    assert_eq!(store.snapshot_shadow_ref_stats().cached_files, 0);
+}
+
+/// Fail-closed behavior on `.tmp`/`.tmp-` files, downgrade/legacy coexistence, unknown format
+/// versions, malformed live recovery, evicted malformed recovery parity, torn delta lines, corrupt
+/// snapshot replacements, unreadable cached files, and mid-scan mutations.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn collect_surviving_shadow_refs_fails_closed_on_errors_races_downgrade_and_legacy() {
+    use std::io::Write;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+
+    use super::store::session_hash;
+
+    let data = tempfile::tempdir().unwrap();
+    let store_root = data.path().join("turn-snapshots");
+    let dir = changes_dir(data.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = store_in(data.path());
+
+    let sid = "s-good";
+    let hash = session_hash(sid);
+    let jsonl_path = dir.join(format!("{hash}.jsonl"));
+    let legacy_path = dir.join(format!("{hash}.json"));
+    let snap_path = store_root.join(format!("{hash}.json"));
+    let oid_good = hex_oid("a1111111", 1);
+    let oid_legacy = hex_oid("a2222222", 2);
+    let oid_snap = hex_oid("a3333333", 3);
+
+    let good_doc = changes_doc_line(sid, vec![recovery_turn_value("cp-1", "/work/good", &oid_good, &oid_good, 4096)]);
+    std::fs::write(&jsonl_path, &good_doc).unwrap();
+    assert!(store.save_turn_snapshot_record(sid, snapshot_turn_value("cp-1", "/work/good", &oid_snap).as_object().unwrap()).await);
+    assert!(store.collect_surviving_shadow_refs().await.is_some());
+    assert_eq!(store.change_shadow_ref_stats().parses, 1);
+
+    // 1. In-flight `.tmp` and `.tmp-` markers fail closed in both directories without reparsing `s-good`.
+    for marker in [dir.join("write.jsonl.tmp"), dir.join("write.jsonl.tmp-1"), store_root.join("snap.json.tmp-2")] {
+        std::fs::write(&marker, b"partial").unwrap();
+        assert!(store.collect_surviving_shadow_refs().await.is_none(), "marker {} must fail closed", marker.display());
+        std::fs::remove_file(&marker).unwrap();
+    }
+    assert!(store.collect_surviving_shadow_refs().await.is_some());
+    assert_eq!(store.change_shadow_ref_stats().parses, 1);
+
+    // 2. Legacy `.json` beside `.jsonl` (downgrade layout) is scanned independently without masking `.jsonl`.
+    std::fs::write(&legacy_path, changes_doc_line(sid, vec![recovery_turn_value("cp-old", "/work/legacy", &oid_legacy, &oid_legacy, 2048)])).unwrap();
+    let both = flatten_ref_oids(&store.collect_surviving_shadow_refs().await.unwrap());
+    assert!(both["/work/good"].contains(&oid_good));
+    assert!(both["/work/legacy"].contains(&oid_legacy));
+    assert_eq!(store.change_shadow_ref_stats().parses, 2);
+    std::fs::remove_file(&legacy_path).unwrap();
+
+    // 3. Unsupported future version (downgrade) and malformed live recovery fail closed and are never cached.
+    let v2_path = dir.join(format!("{}.jsonl", session_hash("s-v2")));
+    std::fs::write(&v2_path, r#"{"version":2,"sessionId":"s-v2","records":[]}"#).unwrap();
+    assert!(store.collect_surviving_shadow_refs().await.is_none());
+    assert_eq!(store.change_shadow_ref_stats().cached_files, 1);
+    std::fs::remove_file(&v2_path).unwrap();
+
+    let bad_rec_path = dir.join(format!("{}.jsonl", session_hash("s-bad")));
+    std::fs::write(&bad_rec_path, r#"{"version":1,"sessionId":"s-bad","records":[{"checkpointId":"cp-bad","recovery":"not-an-object"}]}"#).unwrap();
+    assert!(store.collect_surviving_shadow_refs().await.is_none());
+    std::fs::remove_file(&bad_rec_path).unwrap();
+
+    // 4. Malformed recovery evicted by a valid delta line stays accepted (parity with strict full parse).
+    let ev_oid = hex_oid("a4444444", 4);
+    let ev_path = dir.join(format!("{}.jsonl", session_hash("s-evicted-bad")));
+    let ev_delta = mixdog_js::json_stringify(&json!({
+        "put": recovery_turn_value("cp-ok", "/work/ev", &ev_oid, &ev_oid, 128),
+        "evict": ["cp-bad"]
+    }));
+    std::fs::write(
+        &ev_path,
+        format!("{{\"version\":1,\"sessionId\":\"s-evicted-bad\",\"records\":[{{\"checkpointId\":\"cp-bad\",\"recovery\":\"bad\"}}]}}\n{ev_delta}\n"),
+    )
+    .unwrap();
+    let with_ev = flatten_ref_oids(&store.collect_surviving_shadow_refs().await.unwrap());
+    assert!(with_ev["/work/ev"].contains(&ev_oid));
+    std::fs::remove_file(&ev_path).unwrap();
+
+    // 5. Torn delta line appended to a cached file fails closed and evicts its stale entry.
+    {
+        let mut f = std::fs::OpenOptions::new().append(true).open(&jsonl_path).unwrap();
+        f.write_all(b"\n{\"put\":{\"checkpointId\":\"cp-torn\"").unwrap();
+    }
+    assert!(store.collect_surviving_shadow_refs().await.is_none());
+    assert_eq!(store.change_shadow_ref_stats().cached_files, 0);
+    std::fs::write(&jsonl_path, &good_doc).unwrap();
+    assert!(store.collect_surviving_shadow_refs().await.is_some());
+
+    // 6. Corrupt same-length snapshot replacement fails closed.
+    let orig_snap = std::fs::read(&snap_path).unwrap();
+    std::fs::write(&snap_path, vec![b'!'; orig_snap.len()]).unwrap();
+    assert!(store.collect_surviving_shadow_refs().await.is_none());
+    std::fs::write(&snap_path, &orig_snap).unwrap();
+    assert!(store.collect_surviving_shadow_refs().await.is_some());
+
+    // 7. Unreadable previously cached file fails closed instead of returning cached refs.
+    {
+        #[cfg(windows)]
+        let guard = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new().read(true).write(true).share_mode(0x4).open(&jsonl_path).unwrap()
+        };
+        #[cfg(unix)]
+        let (orig_mode, skip) = {
+            use std::os::unix::fs::PermissionsExt;
+            let orig = std::fs::metadata(&jsonl_path).unwrap().permissions().mode();
+            std::fs::set_permissions(&jsonl_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            (orig, std::fs::File::open(&jsonl_path).is_ok())
+        };
+        #[cfg(not(unix))]
+        let skip = false;
+        if !skip {
+            assert!(store.collect_surviving_shadow_refs().await.is_none(), "unreadable cached file must fail closed");
+        }
+        #[cfg(windows)]
+        drop(guard);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&jsonl_path, std::fs::Permissions::from_mode(orig_mode)).unwrap();
+        }
+    }
+
+    // 8. Symlinks are ignored (matching directory listing `is_file`), and replaced directories are pruned.
+    #[cfg(unix)]
+    {
+        let target = data.path().join("outside.jsonl");
+        std::fs::write(&target, r#"{bad"#).unwrap();
+        let link = dir.join("link.jsonl");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(store.collect_surviving_shadow_refs().await.is_some());
+        std::fs::remove_file(&link).unwrap();
+    }
+
+    // 9. Mid-scan mutation hooks fail closed and never publish stale refs for either changes or snapshots.
+    let race_oid = hex_oid("a5555555", 5);
+    let race_path = dir.join(format!("{}.jsonl", session_hash("s-race")));
+    std::fs::write(&race_path, changes_doc_line("s-race", vec![recovery_turn_value("cp-1", "/work/race", &oid_good, &oid_good, 256)])).unwrap();
+    let fired_change = Arc::new(AtomicBool::new(false));
+    let fired_change_hook = Arc::clone(&fired_change);
+    let race_path_hook = race_path.clone();
+    let race_delta = mixdog_js::json_stringify(&json!({
+        "put": recovery_turn_value("cp-2", "/work/race", &race_oid, &race_oid, 128),
+        "evict": []
+    }));
+    store.set_change_shadow_ref_after_scan_hook(Some(Arc::new(move |p| {
+        if p == race_path_hook.as_path() && !fired_change_hook.swap(true, Ordering::SeqCst) {
+            let mut f = std::fs::OpenOptions::new().append(true).open(p).unwrap();
+            let _ = write!(f, "\n{race_delta}");
+        }
+    })));
+    assert!(store.collect_surviving_shadow_refs().await.is_none());
+    assert!(fired_change.load(Ordering::SeqCst));
+    store.set_change_shadow_ref_after_scan_hook(None);
+    let after_change_race = flatten_ref_oids(&store.collect_surviving_shadow_refs().await.unwrap());
+    assert!(after_change_race["/work/race"].contains(&race_oid));
+
+    let race_snap_oid = hex_oid("a6666666", 6);
+    let race_snap_path = store_root.join(format!("{}.json", session_hash("s-race-snap")));
+    assert!(store.save_turn_snapshot_record("s-race-snap", snapshot_turn_value("cp-1", "/work/race-snap", &oid_snap).as_object().unwrap()).await);
+    let race_snap_body = mixdog_js::json_stringify(&json!({
+        "version": 1,
+        "sessionId": "s-race-snap",
+        "turns": [
+            snapshot_turn_value("cp-1", "/work/race-snap", &oid_snap),
+            snapshot_turn_value("cp-2", "/work/race-snap", &race_snap_oid)
+        ],
+        "sessionScopes": []
+    }));
+    let fired_snap = Arc::new(AtomicBool::new(false));
+    let fired_snap_hook = Arc::clone(&fired_snap);
+    let race_snap_hook = race_snap_path.clone();
+    store.set_snapshot_shadow_ref_after_scan_hook(Some(Arc::new(move |p| {
+        if p == race_snap_hook.as_path() && !fired_snap_hook.swap(true, Ordering::SeqCst) {
+            std::fs::write(p, &race_snap_body).unwrap();
+        }
+    })));
+    assert!(store.collect_surviving_shadow_refs().await.is_none());
+    assert!(fired_snap.load(Ordering::SeqCst));
+    store.set_snapshot_shadow_ref_after_scan_hook(None);
+    let after_snap_race = flatten_ref_oids(&store.collect_surviving_shadow_refs().await.unwrap());
+    assert!(after_snap_race["/work/race-snap"].contains(&race_snap_oid));
+
+    let last = dir.join("zz-last.jsonl");
+    let new_path = dir.join("zz-new.jsonl");
+    for changed in [race_snap_path, new_path] {
+        let trigger = last.clone();
+        let replacement = std::fs::read(&race_path).unwrap();
+        std::fs::write(&last, &replacement).unwrap();
+        let target = changed.clone();
+        store.set_change_shadow_ref_after_scan_hook(Some(Arc::new(move |path| {
+            if path == trigger {
+                std::fs::write(&target, b"{}").unwrap();
+            }
+        })));
+        assert!(store.collect_surviving_shadow_refs().await.is_none(), "a late write to {} escaped the survivor scan", changed.display());
+        store.set_change_shadow_ref_after_scan_hook(None);
+        std::fs::remove_file(changed).unwrap();
+        std::fs::remove_file(&last).unwrap();
+    }
+}
+
+/// Shadow-ref cache strictly obeys file-count and byte limits and avoids LRU thrashing when a
+/// directory exceeds the configured file cap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shadow_ref_cache_is_bounded_and_scan_resistant() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = changes_dir(data.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = store_in(data.path());
+
+    for i in 0..6 {
+        let oid = hex_oid("c0000001", i);
+        let doc = changes_doc_line(&format!("s-{i}"), vec![recovery_turn_value("cp-1", &format!("/work/cap-{i}"), &oid, &oid, 512)]);
+        std::fs::write(dir.join(format!("{i}.jsonl")), doc).unwrap();
+    }
+    store.set_change_shadow_ref_cache_limits(4, 64 * 1024);
+
+    assert!(store.collect_surviving_shadow_refs().await.is_some());
+    assert_eq!(store.change_shadow_ref_stats().parses, 6);
+    assert_eq!(store.change_shadow_ref_stats().cached_files, 4);
+
+    // Only the 2 uncached files are reparsed on consecutive scans (no LRU thrash of 0..=3).
+    assert!(store.collect_surviving_shadow_refs().await.is_some());
+    assert_eq!(store.change_shadow_ref_stats().parses, 8);
+    assert!(store.collect_surviving_shadow_refs().await.is_some());
+    assert_eq!(store.change_shadow_ref_stats().parses, 10);
+
+    // Removing a cached file frees its slot for `4.jsonl`, leaving only `5.jsonl` uncached.
+    std::fs::remove_file(dir.join("0.jsonl")).unwrap();
+    assert!(store.collect_surviving_shadow_refs().await.is_some());
+    assert_eq!(store.change_shadow_ref_stats().parses, 12);
+    assert_eq!(store.change_shadow_ref_stats().cached_files, 4);
+    assert!(store.collect_surviving_shadow_refs().await.is_some());
+    assert_eq!(store.change_shadow_ref_stats().parses, 13);
+
+    // A single entry larger than the byte budget is never cached yet still returned accurately.
+    for i in 1..6 {
+        std::fs::remove_file(dir.join(format!("{i}.jsonl"))).unwrap();
+    }
+    let many_records: Vec<Value> = (0..100)
+        .map(|i| {
+            let oid = hex_oid("d0000001", i);
+            recovery_turn_value(&format!("cp-{i}"), "/work/huge", &oid, &oid, 0)
+        })
+        .collect();
+    std::fs::write(dir.join("huge.jsonl"), changes_doc_line("s-huge", many_records)).unwrap();
+    store.set_change_shadow_ref_cache_limits(64, 512);
+    let huge = flatten_ref_oids(&store.collect_surviving_shadow_refs().await.unwrap());
+    assert_eq!(huge["/work/huge"].len(), 100);
+    assert_eq!(store.change_shadow_ref_stats().cached_files, 0);
+    assert_eq!(store.change_shadow_ref_stats().resident_bytes, 0);
+
+    // Tight byte cap holds a bounded prefix without ever exceeding `max_bytes`.
+    std::fs::remove_file(dir.join("huge.jsonl")).unwrap();
+    for i in 0..10 {
+        let recs: Vec<Value> = (0..20)
+            .map(|j| {
+                let oid = hex_oid(&format!("d1{i:06x}"), j);
+                recovery_turn_value(&format!("cp-{j}"), &format!("/work/b-{i}"), &oid, &oid, 0)
+            })
+            .collect();
+        std::fs::write(dir.join(format!("b-{i}.jsonl")), changes_doc_line(&format!("s-b-{i}"), recs)).unwrap();
+    }
+    store.set_change_shadow_ref_cache_limits(64, 6144);
+    let bounded = flatten_ref_oids(&store.collect_surviving_shadow_refs().await.unwrap());
+    assert_eq!(bounded.len(), 10);
+    let b_stats = store.change_shadow_ref_stats();
+    assert!(b_stats.cached_files > 0 && b_stats.cached_files < 10, "expected partial bounded cache, got {}", b_stats.cached_files);
+    assert!(b_stats.resident_bytes <= 6144, "resident bytes {} exceeded cap 6144", b_stats.resident_bytes);
+}
+
+/// End-to-end consecutive last-owner `purge_session_checkpoints` calls across distinct shadow
+/// directories parse surviving change histories only once, reclaim unreferenced shadow dirs, and
+/// immediately detect a newly planted untracked survivor without reparsing older cached histories.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consecutive_last_owner_purges_reuse_surviving_shadow_refs_end_to_end() {
+    use mixdog_core_api::turn_review::CallChange;
+    use mixdog_core_api::turn_review::ReviewContent;
+    use mixdog_core_api::turn_review::TurnOpen;
+    use mixdog_core_api::turn_review::TurnReviewApi;
+
+    use super::shadow::SHADOW_OWNERSHIP_FILE;
+    use super::store::session_hash;
+    use super::testing::review_at;
+    use super::tests::copy_tree;
+    use super::tests::plain;
+    use super::tests::seeded_git_repo_template;
+
+    let dir = tempfile::tempdir().unwrap();
+    let base = PathBuf::from(plain(&dir.path().canonicalize().unwrap()));
+    let data = base.join("data");
+    let review = review_at(&data);
+    let template = seeded_git_repo_template("purge-shadow-ref-cache", true, &[("a.txt", b"one\n")]).join("repo");
+
+    let mut ws_texts = Vec::new();
+    for i in 0..4 {
+        let ws = base.join(format!("ws-{i}"));
+        copy_tree(&template, &ws);
+        let ws_text = plain(&ws);
+        let sid = format!("s-{i}");
+        let tok = review.begin_turn(&ws_text, &sid, TurnOpen { checkpoint_id: format!("cp-{i}") }).await.unwrap();
+        let after = format!("edit-{i}\n");
+        std::fs::write(ws.join("a.txt"), after.as_bytes()).unwrap();
+        let change = CallChange {
+            path: plain(&ws.join("a.txt")),
+            new_path: None,
+            before: ReviewContent::bytes(b"one\n".to_vec()),
+            after: ReviewContent::bytes(after.into_bytes()),
+        };
+        review.record_tool_changes(&sid, &ws_text, vec![change]).await;
+        assert!(review.complete_turn(&sid, Some(&tok)).await);
+        let rx =
+            review.inner.tracker_of(&sid).and_then(|t| t.start_recovery()).and_then(|sr| sr.background_done.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        if let Some(mut rx) = rx {
+            let _ = rx.wait_for(|done| *done).await;
+        }
+        ws_texts.push(ws_text);
+    }
+    review.inner.baselines.settle().await;
+    drop(review);
+
+    let store_root = data.join("turn-snapshots");
+    let c_dir = changes_dir(&data);
+    assert_eq!(shadow_dirs_in(&data).len(), 4);
+    for i in 0..4 {
+        assert!(c_dir.join(format!("{}.jsonl", session_hash(&format!("s-{i}")))).is_file());
+    }
+    let s3_snap: Value = serde_json::from_slice(&std::fs::read(store_root.join(format!("{}.json", session_hash("s-3")))).unwrap()).unwrap();
+    let live_tree = s3_snap["turns"][0]["baselineTree"].as_str().unwrap().to_owned();
+
+    const SURVIVORS: usize = 40;
+    for i in 0..SURVIVORS {
+        let sid = format!("surv-{i}");
+        let oid = hex_oid("f0000001", i);
+        let doc = changes_doc_line(&sid, vec![recovery_turn_value("cp-s", &format!("/work/unrelated-{i}"), &oid, &oid, 32 * 1024)]);
+        std::fs::write(c_dir.join(format!("{}.jsonl", session_hash(&sid))), doc).unwrap();
+    }
+
+    let restarted = review_at(&data);
+    restarted.purge_session_checkpoints("s-0").await.unwrap();
+    assert_eq!(shadow_dirs_in(&data).len(), 3);
+    assert_eq!(restarted.inner.store.change_shadow_ref_stats().parses, SURVIVORS + 3);
+    assert_eq!(restarted.inner.store.change_shadow_ref_stats().cached_files, SURVIVORS + 3);
+
+    restarted.purge_session_checkpoints("s-1").await.unwrap();
+    assert_eq!(shadow_dirs_in(&data).len(), 2);
+    assert_eq!(restarted.inner.store.change_shadow_ref_stats().parses, SURVIVORS + 3);
+    assert_eq!(restarted.inner.store.change_shadow_ref_stats().cached_files, SURVIVORS + 2);
+
+    restarted.purge_session_checkpoints("s-2").await.unwrap();
+    assert_eq!(shadow_dirs_in(&data).len(), 1);
+    assert_eq!(restarted.inner.store.change_shadow_ref_stats().parses, SURVIVORS + 3);
+    assert_eq!(restarted.inner.store.change_shadow_ref_stats().cached_files, SURVIVORS + 1);
+
+    // Plant an untracked surviving change record referencing `s-3`'s live tree before purging `s-3`.
+    let late_doc = changes_doc_line("s-late", vec![recovery_turn_value("cp-late", &ws_texts[3], &live_tree, &live_tree, 128)]);
+    std::fs::write(c_dir.join(format!("{}.jsonl", session_hash("s-late"))), late_doc).unwrap();
+
+    restarted.purge_session_checkpoints("s-3").await.unwrap();
+    let kept = shadow_dirs_in(&data);
+    assert_eq!(kept.len(), 1, "shadow dir referenced by newly planted untracked survivor must be preserved");
+    let manifest: Value = serde_json::from_slice(&std::fs::read(kept[0].join(SHADOW_OWNERSHIP_FILE)).unwrap()).unwrap();
+    assert_eq!(manifest["legacyTainted"], Value::Bool(true));
+    assert_eq!(restarted.inner.store.change_shadow_ref_stats().parses, SURVIVORS + 4);
+    assert_eq!(restarted.inner.store.change_shadow_ref_stats().cached_files, SURVIVORS + 1);
+}

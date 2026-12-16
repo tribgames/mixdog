@@ -23,7 +23,11 @@ use super::fresh::AttachmentSeam;
 use super::fresh::FreshContext;
 use super::fresh::FreshError;
 use super::fresh::FreshOptions;
+use super::fresh::PlannedFresh;
+use super::fresh::antigravity_fresh_replay_limit;
 use super::fresh::fresh_context_compact_messages_with_skills;
+use super::fresh::fresh_context_compact_messages_with_skills_and_room;
+use super::fresh::projected_fresh_replay_bytes;
 use super::skills::CurrentSkills;
 use super::summary_run::ForkSource;
 use super::summary_run::Generated;
@@ -34,6 +38,7 @@ use super::summary_run::SummaryMode;
 use super::summary_run::elapsed_ms;
 use super::summary_run::plan;
 use super::summary_run::summarize_on_plan_with_trim_plan;
+use super::summary_schema::minimum_valid_schema_summary;
 use super::triggers::ToolMediaMeter;
 use super::triggers::should_compact_for_request_media;
 use crate::boundary::CompactPolicy;
@@ -41,6 +46,7 @@ use crate::boundary::CompactSettings;
 use crate::env::CompactError;
 use crate::env::CompactOutput;
 use crate::env::CompactRequest;
+use crate::env::CompactTrigger;
 use crate::env::Compactor;
 use crate::env::SeatedRoute;
 use crate::env::SummaryRouteUsed;
@@ -81,6 +87,27 @@ pub trait HandoffSource: Send + Sync {
     /// as it is answered.
     async fn handoff(&self, messages: &[AgentMessage], budget_tokens: u64, spent: Option<&SummarySpendLog>) -> Result<Handoff, CompactError>;
 
+    /// Shortest handoff body every valid summary from this source must include, used to guard ACP
+    /// replay-byte previews against futile summary calls. Custom sources with no required scaffold
+    /// return `None`.
+    fn minimum_handoff_text(&self) -> Option<String> {
+        None
+    }
+
+    /// Minimum available ACP replay room (bytes for `\n\n{handoff}`) required before an automatic
+    /// compaction (`active_turn = true` or `CompactTrigger::AutoClear`) runs another paid summary
+    /// after a prior completed handoff overflowed on this route. `None` when no overflow marker applies.
+    fn acp_handoff_room_floor(&self) -> Option<usize> {
+        None
+    }
+
+    /// Records that a completed ACP handoff overflowed the replay byte limit when only
+    /// `available_room_bytes` remained for `\n\n{handoff}`.
+    fn record_acp_handoff_overflow(&self, _available_room_bytes: usize) {}
+
+    /// Clears any recorded completed-handoff-overflow marker after an actual successful compaction.
+    fn clear_acp_handoff_overflow(&self) {}
+
     /// This source for the route the run moved to: its window-derived budgets from the route's compaction settings, and
     /// whatever it resolves from the session's route following the seated provider; `None` when it follows nothing.
     fn resized(&self, seated: &SeatedRoute) -> Option<Arc<dyn HandoffSource>> {
@@ -112,6 +139,7 @@ impl CompactorConfig {
 }
 
 /// Everything a pass reads the transcript through.
+#[derive(Clone)]
 pub struct FreshParts {
     pub media: Arc<dyn MediaMeter>,
     pub replay_owner: ProviderId,
@@ -128,8 +156,26 @@ pub struct FreshParts {
 }
 
 impl FreshParts {
+    fn for_seated(self: &Arc<Self>, seated: &SeatedRoute) -> Arc<Self> {
+        match seated.header.get("provider").and_then(serde_json::Value::as_str).map(mixdog_js::js_trim).filter(|p| !p.is_empty()) {
+            Some(provider) if provider != self.replay_owner.as_str() => {
+                let mut next = (**self).clone();
+                next.replay_owner = ProviderId::from(provider);
+                Arc::new(next)
+            }
+            _ => Arc::clone(self),
+        }
+    }
+
     fn meter(&self) -> MessageMeter<'_> {
         MessageMeter { media: &*self.media, replay_owner: &self.replay_owner }
+    }
+
+    fn replay_meter<'a>(&'a self, trigger: &'a CompactTrigger) -> MessageMeter<'a> {
+        match trigger {
+            CompactTrigger::Heir(provider) => MessageMeter { media: &*self.media, replay_owner: provider },
+            _ => self.meter(),
+        }
     }
 
     fn context<'a>(&'a self, meter: &'a MessageMeter<'a>, preview: bool) -> FreshContext<'a> {
@@ -174,6 +220,10 @@ fn failure(error: FreshError) -> CompactError {
     CompactError::Failed(error.message().to_owned())
 }
 
+fn enforces_acp_handoff_room_floor(request: &CompactRequest<'_>) -> bool {
+    request.active_turn || matches!(request.trigger, CompactTrigger::AutoClear | CompactTrigger::CacheExpired)
+}
+
 impl FreshCompactor {
     /// A session's compactor, sized by the policy the settings resolve to with `auto` forced
     /// on, because a manual or auto-clear compaction needs the same numbers while automatic
@@ -211,7 +261,61 @@ impl FreshCompactor {
             preview_summary,
             require_reduction: request.require_reduction,
             latest_user_prefix: request.latest_user_prefix.to_owned(),
+            tail_reminder: request.tail_reminder.map(str::to_owned),
         }
+    }
+
+    /// Runs a zero-write preview and decides whether summarization is required, promoting an
+    /// under-threshold ACP conversation only when unsummarized history overflows the byte limit
+    /// while a summarized rebuild fits at least the source's minimum valid handoff text.
+    async fn plan_preview(&self, request: &CompactRequest<'_>, meter: &MessageMeter<'_>) -> (bool, Result<PlannedFresh, FreshError>) {
+        let ctx = self.parts.context(meter, true);
+        let max_replay_bytes = antigravity_fresh_replay_limit(meter.replay_owner.as_str());
+        let mut should_summarize = match self.summary.as_ref() {
+            Some(summary) => summary.triggered(request.messages).await,
+            None => false,
+        };
+        let preview_handoff = |summarize: bool| -> String {
+            if summarize && max_replay_bytes.is_some() {
+                self.summary.as_deref().and_then(|s| s.minimum_handoff_text()).unwrap_or_default()
+            } else {
+                String::new()
+            }
+        };
+        let min_handoff_room = |summarize: bool| -> Option<usize> {
+            if summarize && enforces_acp_handoff_room_floor(request) && max_replay_bytes.is_some() {
+                self.summary.as_deref().and_then(HandoffSource::acp_handoff_room_floor)
+            } else {
+                None
+            }
+        };
+        let mut outcome = fresh_context_compact_messages_with_skills_and_room(
+            &ctx,
+            request.messages,
+            request.budget_tokens,
+            &self.options(request, preview_handoff(should_summarize), true, should_summarize),
+            self.parts.skills.as_deref(),
+            self.parts.file_restore.as_deref(),
+            min_handoff_room(should_summarize),
+        )
+        .await;
+        // A live or restored session can send just the suffix. Only the wire can tell us it needs a full replay.
+        let speculative = request.active_turn && request.require_reduction && request.trigger != CompactTrigger::Reactive;
+        if !should_summarize && !speculative && max_replay_bytes.is_some() && self.summary.is_some() && matches!(outcome, Err(FreshError::LatestTurnExceeds(_)))
+        {
+            should_summarize = true;
+            outcome = fresh_context_compact_messages_with_skills_and_room(
+                &ctx,
+                request.messages,
+                request.budget_tokens,
+                &self.options(request, preview_handoff(true), true, true),
+                self.parts.skills.as_deref(),
+                self.parts.file_restore.as_deref(),
+                min_handoff_room(true),
+            )
+            .await;
+        }
+        (should_summarize, outcome)
     }
     async fn prepare_checked(&self, messages: &[AgentMessage]) -> bool {
         if messages.iter().any(|m| matches!(m.message.content, mixdog_core_api::domain::provider::Content::Parts(_))) {
@@ -227,7 +331,7 @@ impl Compactor for FreshCompactor {
     fn resized(&self, seated: &SeatedRoute) -> Option<Arc<dyn Compactor>> {
         let (_, config) = CompactorConfig::sized_by(&seated.settings)?;
         Some(Arc::new(Self {
-            parts: self.parts.clone(),
+            parts: self.parts.for_seated(seated),
             triggers: self.triggers.as_ref().map(|t| TriggerSeams { tool_media: t.tool_media.clone(), native_pdf: t.native_pdf }),
             summary: self.summary.as_ref().map(|summary| summary.resized(seated).unwrap_or_else(|| summary.clone())),
             config: CompactorConfig { handoff_token_cap: self.config.handoff_token_cap, ..config },
@@ -261,31 +365,25 @@ impl Compactor for FreshCompactor {
 
     async fn reduces_checked(&self, request: &CompactRequest<'_>) -> Result<bool, ()> {
         let prepared = self.prepare_checked(request.messages).await;
-        let meter = self.parts.meter();
-        let summary_triggered = match self.summary.as_ref() {
-            Some(summary) => summary.triggered(request.messages).await,
-            None => false,
-        };
-        let ctx = self.parts.context(&meter, true);
-        let options = self.options(request, String::new(), true, summary_triggered);
-        match fresh_context_compact_messages_with_skills(
-            &ctx,
-            request.messages,
-            request.budget_tokens,
-            &options,
-            self.parts.skills.as_deref(),
-            self.parts.file_restore.as_deref(),
-        )
-        .await
-        {
-            Ok(result) => {
-                let after = meter.compact_messages(&result.messages) + if summary_triggered { SUMMARY_OUTPUT_TOKENS } else { 0 };
-                let reduces = after < meter.compact_messages(request.messages);
+        let meter = self.parts.replay_meter(&request.trigger);
+        let max_replay_bytes = antigravity_fresh_replay_limit(meter.replay_owner.as_str());
+        let (summary_triggered, outcome) = self.plan_preview(request, &meter).await;
+        match outcome {
+            Ok(planned) => {
+                let reserve = if summary_triggered { SUMMARY_OUTPUT_TOKENS.saturating_sub(planned.summary_body_tokens) } else { 0 };
+                let after = meter.compact_messages(&planned.result.messages) + reserve;
+                let token_reduces = after < meter.compact_messages(request.messages);
+                let byte_reduces = max_replay_bytes.is_some_and(|limit| {
+                    projected_fresh_replay_bytes(request.messages, request.tail_reminder) > limit
+                        && projected_fresh_replay_bytes(&planned.result.messages, request.tail_reminder) <= limit
+                });
+                let reduces = token_reduces || byte_reduces;
                 if !reduces && !prepared {
                     return Err(());
                 }
                 Ok(reduces)
             }
+            Err(FreshError::LatestTurnExceeds(_)) if prepared => Ok(false),
             Err(_) => Err(()),
         }
     }
@@ -303,14 +401,25 @@ impl Compactor for FreshCompactor {
     async fn compact(&self, request: CompactRequest<'_>) -> Result<CompactOutput, CompactError> {
         self.prepare(request.messages).await;
         let started = tokio::time::Instant::now();
+        let meter = self.parts.replay_meter(&request.trigger);
+        let max_replay_bytes = antigravity_fresh_replay_limit(meter.replay_owner.as_str());
+        let copy = matches!(request.trigger, CompactTrigger::Heir(_));
+        let should_summarize = if max_replay_bytes.is_some() && self.summary.is_some() {
+            let (summarize, preview) = self.plan_preview(&request, &meter).await;
+            preview.map_err(failure)?;
+            summarize
+        } else {
+            match self.summary.as_ref() {
+                Some(summary) => summary.triggered(request.messages).await,
+                None => false,
+            }
+        };
         let mut usage = None;
         let mut input_excludes_cache = false;
         let mut summary_ms = None;
         let mut summary_route = None;
         let mut handoff_text = String::new();
-        if let Some(summary) = self.summary.as_ref()
-            && summary.triggered(request.messages).await
-        {
+        if should_summarize && let Some(summary) = self.summary.as_ref() {
             let handoff = summary.handoff(request.messages, request.budget_tokens, request.spent).await?;
             handoff_text = handoff.text;
             usage = handoff.usage;
@@ -318,10 +427,9 @@ impl Compactor for FreshCompactor {
             summary_ms = Some(handoff.summary_ms);
             summary_route = handoff.route;
         }
-        let meter = self.parts.meter();
         let ctx = self.parts.context(&meter, false);
         let options = self.options(&request, handoff_text, false, false);
-        let result = fresh_context_compact_messages_with_skills(
+        let result = match fresh_context_compact_messages_with_skills(
             &ctx,
             request.messages,
             request.budget_tokens,
@@ -330,10 +438,24 @@ impl Compactor for FreshCompactor {
             self.parts.file_restore.as_deref(),
         )
         .await
-        .map_err(failure)?;
+        {
+            Ok(result) => result,
+            Err(FreshError::HandoffReplayOverflow { message, available_room_bytes }) => {
+                if !copy && let Some(summary) = self.summary.as_ref() {
+                    summary.record_acp_handoff_overflow(available_room_bytes);
+                }
+                return Err(CompactError::Failed(message));
+            }
+            Err(error) => return Err(failure(error)),
+        };
         // A generated summary can differ from its prediction: an automatic
         // result is never equal-sized or larger than the original.
-        let reduces = !request.require_reduction || meter.compact_messages(&result.messages) < meter.compact_messages(request.messages);
+        let reduces = !request.require_reduction
+            || meter.compact_messages(&result.messages) < meter.compact_messages(request.messages)
+            || max_replay_bytes.is_some_and(|limit| {
+                projected_fresh_replay_bytes(request.messages, request.tail_reminder) > limit
+                    && projected_fresh_replay_bytes(&result.messages, request.tail_reminder) <= limit
+            });
         let pipeline_ms = elapsed_ms(started);
         let (messages, dropped_count, dropped, skipped) = if reduces {
             let (dropped_count, dropped) = self.dropped_by(request.messages, &result.messages).await?;
@@ -341,6 +463,13 @@ impl Compactor for FreshCompactor {
         } else {
             (request.messages.to_vec(), 0, None, true)
         };
+        if !copy
+            && !skipped
+            && messages != request.messages
+            && let Some(summary) = self.summary.as_ref()
+        {
+            summary.clear_acp_handoff_overflow();
+        }
         Ok(CompactOutput { messages, usage, input_excludes_cache, dropped_count, dropped, skipped, pipeline_ms, summary_ms, summary_route })
     }
 
@@ -397,19 +526,19 @@ impl PlannedHandoff {
         Some((summary, config))
     }
 
-    /// This plan with the summary's budgets taken from `settings`, the compaction settings of the route the run moved to.
+    /// This plan with the summary budgets and replay meter of the route the run moved to.
     /// The fork source and the route resolver are the caller's to replace.
-    pub fn sized(&self, settings: &CompactSettings) -> Option<Self> {
-        let (policy, config) = CompactorConfig::sized_by(settings)?;
+    pub fn sized(&self, seated: &SeatedRoute) -> Option<Self> {
+        let (policy, config) = CompactorConfig::sized_by(&seated.settings)?;
         Some(Self {
-            parts: self.parts.clone(),
+            parts: self.parts.for_seated(seated),
             fork: self.fork.clone(),
             resolver: self.resolver.clone(),
             config: SummaryConfig {
                 reserve_tokens: policy.reserve_tokens,
                 context_window: config.context_window,
                 token_calibration: policy.token_calibration,
-                timeout_ms: settings.handoff_timeout_ms,
+                timeout_ms: seated.settings.handoff_timeout_ms,
                 ..self.config.clone()
             },
         })
@@ -431,8 +560,12 @@ impl PlannedHandoff {
 
 #[async_trait]
 impl HandoffSource for PlannedHandoff {
+    fn minimum_handoff_text(&self) -> Option<String> {
+        Some(minimum_valid_schema_summary())
+    }
+
     fn resized(&self, seated: &SeatedRoute) -> Option<Arc<dyn HandoffSource>> {
-        Some(Arc::new(self.sized(&seated.settings)?))
+        Some(Arc::new(self.sized(seated)?))
     }
 
     async fn triggered(&self, messages: &[AgentMessage]) -> bool {

@@ -978,6 +978,7 @@ async fn a_users_compaction_asked_mid_turn_runs_once_after_the_turn_and_its_queu
         ["compact manual false", "post manual", "rearm", "recover", "invalidate"],
         "one manual compaction"
     );
+    assert_eq!(*super::testing::lock(&rig.compaction.summarized), [true], "queued explicit /compact stays user-requested");
 }
 
 #[tokio::test(start_paused = true)]
@@ -1057,6 +1058,8 @@ async fn a_held_desktop_model_change_compacts_between_turns() {
     eventually_on!(&[&rig.compaction.called, &handle.cell.stepped], || (!super::testing::lock(&rig.compaction.calls).is_empty()).then_some(())).await;
     assert!(!next.is_finished(), "the next turn waits for the old-route compaction");
     assert_eq!(handle.header_snapshot()["model"], json!("old-model"));
+    let status = handle.cell.view.load_full().state.runtime.as_ref().and_then(|r| r.command_status.clone()).expect("command status");
+    assert_eq!((&status["verb"], &status["mode"]), (&json!("Compacting conversation"), &json!("compacting")));
     let later = json!({ "provider": "new-provider", "model": "later-model", (PRE_SWITCH_COMPACTION): true });
     handle
         .request(CoreRequest {
@@ -1069,6 +1072,8 @@ async fn a_held_desktop_model_change_compacts_between_turns() {
         .expect("a later pick is held while compaction runs");
     compact.notify_one();
     next.await.expect("the next turn proceeds even when no compaction was applied");
+    assert_eq!(*super::testing::lock(&rig.compaction.calls), ["compact manual false"]);
+    assert_eq!(*super::testing::lock(&rig.compaction.summarized), [false], "pre-switch scheduled compaction is automatic");
     assert_eq!(super::testing::lock(&admitted)[1].as_ref().unwrap()["model"], "new-model");
     assert_eq!(handle.header_snapshot()["pendingRoute"], later);
     gate.notify_one();

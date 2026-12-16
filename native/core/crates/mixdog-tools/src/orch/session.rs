@@ -506,4 +506,20 @@ mod tests {
         assert!(validate_session_input(&serde_json::json!({"action": "send", "session_id": "sess_other", "prompt": "hi"}), &schema).is_ok());
         assert!(validate_session_input(&serde_json::json!({"path": "C:/repo"}), &schema).is_ok());
     }
+
+    #[test]
+    fn session_schema_documents_notify_opt_out_for_send_and_create() {
+        let spec = spec_from_def(include_str!("defs/session.json"), false, &[]);
+        let notify = &spec.input_schema["properties"]["notify"];
+        assert_eq!(notify["type"], serde_json::json!("boolean"));
+        let desc = notify["description"].as_str().unwrap_or_default();
+        assert!(
+            desc.contains("send") && desc.contains("create") && desc.contains("default true"),
+            "session notify description must document both send and create opt-out: {desc}"
+        );
+        assert!(
+            validate_session_input(&serde_json::json!({"action": "send", "session_id": "sess_other", "prompt": "hi", "notify": false}), &spec.input_schema)
+                .is_ok()
+        );
+    }
 }

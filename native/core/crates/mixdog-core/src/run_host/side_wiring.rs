@@ -152,6 +152,7 @@ mod tests {
             reference_latest_attachments: false,
             active_turn: true,
             latest_user_prefix: "",
+            tail_reminder: None,
             spent: None,
         };
 

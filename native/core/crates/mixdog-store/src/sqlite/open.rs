@@ -65,10 +65,34 @@ pub(super) fn truncate_wal(conn: &Connection) -> Result<(), String> {
     }
 }
 
+/// Tri-state sidecar table recording whether a deleted session's header authorized automatic
+/// checkpoint cleanup once physically purged, installed without bumping `user_version`. A row with
+/// `authorized = 1` authorizes cleanup, `0` is confirmed unauthorized, and absence means unknown
+/// (e.g. an index written or rebuilt by an earlier v21 build, or invalidated by the triggers below)
+/// and must be resolved from the session's log on disk.
+pub(super) const AUTO_DELETE_CHECKPOINTS_DDL: &str = "\
+CREATE TABLE IF NOT EXISTS auto_delete_checkpoints (session TEXT PRIMARY KEY, authorized INTEGER NOT NULL CHECK (authorized IN (0, 1))) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS auto_delete_checkpoints_invalidate_insert
+AFTER INSERT ON sessions
+BEGIN
+    DELETE FROM auto_delete_checkpoints WHERE session = NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS auto_delete_checkpoints_invalidate_update
+AFTER UPDATE OF summary, log_id ON sessions
+BEGIN
+    DELETE FROM auto_delete_checkpoints WHERE session = NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS auto_delete_checkpoints_delete
+AFTER DELETE ON sessions
+BEGIN
+    DELETE FROM auto_delete_checkpoints WHERE session = OLD.id;
+END;";
+
 /// Installs the sidecar tables and triggers every opened or staged index carries without bumping `user_version`.
 fn install_sidecars(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(withheld::WITHHELD_DDL)?;
     conn.execute_batch(acp_sessions::ACP_SESSIONS_DDL)?;
+    conn.execute_batch(AUTO_DELETE_CHECKPOINTS_DDL)?;
     Ok(())
 }
 

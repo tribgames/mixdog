@@ -375,7 +375,23 @@ pub fn catalog_row_of<H: HeaderFields + ?Sized>(session: &str, log_id: &str, bas
 /// removed the session. The log keeps it, so a rebuilt index holds it too.
 pub const DELETED: &str = "deleted";
 
+/// Header key written alongside [`DELETED`] only when automatic session retention authorizes
+/// checkpoint cleanup for the deleted session, holding the session's own `log_id`. Kept in the
+/// session log so restarts, deferred fork purges, and index rebuilds preserve the provenance until
+/// physical purge hands it off.
+pub const AUTO_DELETE_CHECKPOINTS: &str = "autoDeleteCheckpoints";
+
 /// Whether the header carries the delete mark.
 pub fn is_deleted<H: HeaderFields + ?Sized>(header: &H) -> bool {
     header.field(DELETED) == Some(&Value::Bool(true))
+}
+
+/// Whether the header authorizes automatic checkpoint cleanup once this deleted session is
+/// physically purged. Requires [`DELETED`] and [`AUTO_DELETE_CHECKPOINTS`] bound to this log's own
+/// non-empty, non-pending `log_id` so imported legacy headers or unrelated deletes cannot grant it.
+pub fn auto_deletes_checkpoints<H: HeaderFields + ?Sized>(log_id: &str, header: &H) -> bool {
+    !log_id.is_empty()
+        && log_id != crate::sqlite::PENDING_LOG_ID
+        && is_deleted(header)
+        && header.field(AUTO_DELETE_CHECKPOINTS).and_then(Value::as_str) == Some(log_id)
 }

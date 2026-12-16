@@ -15,7 +15,6 @@ use async_trait::async_trait;
 use mixdog_core_api::CallContext;
 use mixdog_core_api::CoreRequest;
 use mixdog_core_api::Reply;
-use mixdog_core_api::ThreadDirectory;
 use mixdog_core_api::ids::Method;
 use mixdog_core_api::ids::OpId;
 use mixdog_core_api::ids::ThreadId;
@@ -163,6 +162,9 @@ pub trait AutoRetentionHost: Send + Sync {
     async fn delete_if_idle(&self, id: &str, last_used_at: f64, activity: f64, cancel: &CancellationToken) -> Result<IdleDelete, String>;
     /// It owns a worktree with dirty or unmerged work.
     async fn worktree_work(&self, id: &str) -> Result<bool, String>;
+    /// Drains durable pending checkpoint-purge handoffs for sessions already physically purged
+    /// after an authorized automatic deletion.
+    async fn drain_purged_checkpoints(&self, _cancel: &CancellationToken, _idle: Option<&dyn SystemIdle>) {}
     fn log(&self, line: &str);
 }
 
@@ -361,7 +363,7 @@ async fn act(
     // favorite, activity, `updatedAt`, run state and approvals). The judgment made before the check decides, and the delete is
     // asked for at the stamps it read.
     let Some(judged) = read!(host.session(id)) else { return Ok(Outcome::Skipped) };
-    if judged != fresh || cancel.is_cancelled() || host.policy() != Some(policy) {
+    if judged != fresh || cancel.is_cancelled() || host.policy() != Some(policy) || identity.current() != admit.judged {
         return Ok(Outcome::Skipped);
     }
     Ok(if host.delete_if_idle(id, fresh.last_used_at, fresh.activity_stamp, cancel).await?.deleted { Outcome::Deleted } else { Outcome::Refused })
@@ -416,6 +418,9 @@ pub async fn run_pass(
     control: Control<'_>,
 ) -> Result<Option<Report>, String> {
     let Control { idle, pending } = control;
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
     let Some(policy) = host.policy() else { return Ok(None) };
     if policy.archive_days <= 0 && policy.delete_days <= 0 {
         return Ok(None);
@@ -431,6 +436,7 @@ pub async fn run_pass(
         plan.archive.into_iter().map(|id| (id, Action::Archive)).chain(plan.delete.into_iter().map(|id| (id, Action::Delete))).collect();
     let queue = sweep_queue(candidates, pending);
     let mut report = Report::default();
+    let mut stopped_for_use = false;
     for (id, action) in queue {
         if cancel.is_cancelled() {
             break;
@@ -438,6 +444,7 @@ pub async fn run_pass(
         if let Some(idle) = idle
             && !idle_enough(idle.idle_seconds(cancel).await)
         {
+            stopped_for_use = true;
             break;
         }
         let outcome = act(host, &id, action, now, cancel, gate).await;
@@ -453,6 +460,9 @@ pub async fn run_pass(
                 host.log(&format!("[mixdog-session] auto-retention failed: {} {id}: {error}", if action == Action::Archive { "archive" } else { "delete" }));
             }
         }
+    }
+    if !cancel.is_cancelled() && !stopped_for_use && host.policy().is_some_and(|current| current.delete_days > 0) {
+        host.drain_purged_checkpoints(cancel, idle).await;
     }
     if !report.archived.is_empty() || !report.deleted.is_empty() || !report.kept_for_worktree.is_empty() {
         host.log(&format!(
@@ -579,13 +589,49 @@ pub struct DirectoryAutoRetention {
     /// Moved inside the config's install of every document that changed the policy ([`PolicyIdentity`]).
     identity: Arc<PolicyIdentity>,
     _adoption: mixdog_core_config::config::AdoptionGuard,
+    /// Serializes checkpoint-purge handoff drains so overlapping calls never double-deliver an ID.
+    checkpoint_drain_lock: tokio::sync::Mutex<()>,
     /// Itself: an archive runs as a task this host owns to its end.
     me: std::sync::Weak<Self>,
 }
 
 type InFlight = (Vec<ThreadId>, Vec<String>);
 
+/// Automatic checkpoint cleanup is active only when the saved retention policy is valid with
+/// automatic deletion enabled (`auto_delete_days > 0`) and `session_auto_delete_checkpoints` is on.
+fn checkpoint_cleanup_active(config: &Config) -> bool {
+    config.session_retention().is_some_and(|policy| policy.auto_delete_days > 0) && config.session_auto_delete_checkpoints()
+}
+
 impl DirectoryAutoRetention {
+    fn can_drain_checkpoints(&self, cancel: &CancellationToken) -> bool {
+        !cancel.is_cancelled() && checkpoint_cleanup_active(&self.config) && !self.store.owes_projection()
+    }
+
+    async fn run_checkpoint_io<L, R, F>(&self, lane: L, cancel: Option<&CancellationToken>, what: &str, job: F) -> Option<R>
+    where
+        L: mixdog_rt::LaneToken,
+        R: Send + 'static,
+        F: FnOnce(&mixdog_rt::InLane<L>) -> Result<R, mixdog_store::fsio::IoError> + Send + 'static,
+    {
+        let never = CancellationToken::new();
+        let result = match cancel {
+            Some(token) => unless_stopped(token, mixdog_core_base::support::on_lane_wait(lane, token, job)).await?,
+            None => mixdog_core_base::support::on_lane_wait(lane, &never, job).await,
+        };
+        match result {
+            Ok(Ok(value)) => Some(value),
+            Ok(Err(error)) => {
+                self.log(&format!("[mixdog-session] auto-retention failed: {what}: {error}"));
+                None
+            }
+            Err(error) => {
+                self.log(&format!("[mixdog-session] auto-retention failed: {what}: {error:?}"));
+                None
+            }
+        }
+    }
+
     pub fn new(
         directory: Arc<SessionDirectory>,
         store: Arc<SqliteStore>,
@@ -609,7 +655,19 @@ impl DirectoryAutoRetention {
                 }
             })
         };
-        Arc::new_cyclic(|me| Self { directory, store, config, record, domains, trees, log, identity, _adoption: adoption, me: me.clone() })
+        Arc::new_cyclic(|me| Self {
+            directory,
+            store,
+            config,
+            record,
+            domains,
+            trees,
+            log,
+            identity,
+            _adoption: adoption,
+            checkpoint_drain_lock: tokio::sync::Mutex::new(()),
+            me: me.clone(),
+        })
     }
 
     /// The threads among `ids` that are not loaded now: what a read loads for itself, and so lets go of afterwards.
@@ -850,21 +908,114 @@ impl AutoRetentionHost for DirectoryAutoRetention {
     }
 
     async fn delete_if_idle(&self, id: &str, last_used_at: f64, activity: f64, cancel: &CancellationToken) -> Result<IdleDelete, String> {
-        let op = OpId::from(uuid::Uuid::now_v7().to_string());
-        let params = json!({ "threadId": id, "opId": op.as_str(), "ifIdle": { "lastUsedAt": last_used_at, "activity": activity } });
-        let mut ctx = CallContext::internal(CALLER);
-        // The session's actor asks it again, at the moment it admits the delete.
-        ctx.cancel = cancel.clone();
-        let request = CoreRequest { method: Method("thread/delete"), params, op: Some(op), ctx };
+        let expected = json!({ "lastUsedAt": last_used_at, "activity": activity });
+        let config = self.config.clone();
+        let identity = self.identity.clone();
+        let judged_identity = identity.current();
+        let cancel_auth = cancel.clone();
+        let authorize_checkpoints = move || !cancel_auth.is_cancelled() && identity.current() == judged_identity && checkpoint_cleanup_active(&config);
         let loaded = self.unloaded(&[id.to_owned()]);
-        let answer = self.directory.request(request).await;
+        let answer = self.directory.delete_auto_retained_if_idle(id, &expected, cancel, &authorize_checkpoints).await;
         // A refused delete leaves the session as it was, loaded by the check or not: it goes back to where it was.
         self.release(loaded).await;
-        let Reply::Value(answer) = answer.map_err(|error| format!("{error:?}"))? else {
-            return Err("thread/delete answered no value".to_owned());
-        };
+        let answer = answer.map_err(|error| format!("{error:?}"))?;
         Ok(IdleDelete { deleted: answer.get("deleted") == Some(&Value::Bool(true)), reason: answer.get("reason").and_then(Value::as_str).map(str::to_owned) })
     }
+
+    async fn drain_purged_checkpoints(&self, cancel: &CancellationToken, idle: Option<&dyn SystemIdle>) {
+        if !self.can_drain_checkpoints(cancel) {
+            return;
+        }
+        let Some(_drain_guard) = unless_stopped(cancel, self.checkpoint_drain_lock.lock()).await else {
+            return;
+        };
+        if !self.can_drain_checkpoints(cancel) {
+            return;
+        }
+        match unless_stopped(cancel, self.store.has_auto_delete_checkpoint_intents()).await {
+            None => return,
+            Some(Ok(true)) => {
+                if !self.can_drain_checkpoints(cancel) {
+                    return;
+                }
+                if let Err(error) = self.directory.deps().store.purge_deleted().await {
+                    self.log(&format!("[mixdog-session] auto-retention failed: purge deleted sessions for checkpoints: {error:?}"));
+                }
+            }
+            Some(Ok(false)) => {}
+            Some(Err(error)) => {
+                self.log(&format!("[mixdog-session] auto-retention failed: check checkpoint purge intents: {error}"));
+            }
+        }
+        if !self.can_drain_checkpoints(cancel) {
+            return;
+        }
+        let data = self.store.data_dir().to_path_buf();
+        let Some(pending) = self
+            .run_checkpoint_io(self.directory.deps().lanes.io, Some(cancel), "list checkpoint purges", move |lane| {
+                mixdog_store::checkpoint_purges::list_pending(lane, &data)
+            })
+            .await
+        else {
+            return;
+        };
+        for id in pending {
+            if !self.can_drain_checkpoints(cancel) {
+                break;
+            }
+            if let Some(idle) = idle
+                && (!idle_enough(idle.idle_seconds(cancel).await) || !self.can_drain_checkpoints(cancel))
+            {
+                break;
+            }
+            if self.directory.handle(&ThreadId::from(id.as_str())).is_some() {
+                continue;
+            }
+            match unless_stopped(cancel, self.store.is_purged_and_unreferenced(&id)).await {
+                None => break,
+                Some(Ok(true)) => {}
+                Some(Ok(false)) => continue,
+                Some(Err(error)) => {
+                    self.log(&format!("[mixdog-session] auto-retention failed: verify purged index row {id}: {error}"));
+                    continue;
+                }
+            }
+            let data = self.store.data_dir().to_path_buf();
+            let check_id = id.clone();
+            let absent = self
+                .run_checkpoint_io(self.directory.deps().lanes.io, Some(cancel), &format!("verify purged session dir {id}"), move |lane| {
+                    mixdog_store::checkpoint_purges::session_dir_absent(lane, &data, &check_id)
+                })
+                .await;
+            if absent != Some(true) {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                continue;
+            }
+            if !self.can_drain_checkpoints(cancel) {
+                break;
+            }
+            if self.directory.handle(&ThreadId::from(id.as_str())).is_some() {
+                continue;
+            }
+            match self.directory.deps().turn_review.purge_session_checkpoints(&id).await {
+                Ok(()) => {
+                    let data = self.store.data_dir().to_path_buf();
+                    let ack_id = id.clone();
+                    let _ = self
+                        .run_checkpoint_io(self.directory.deps().lanes.durability, None, &format!("acknowledge checkpoint purge {id}"), move |lane| {
+                            mixdog_store::checkpoint_purges::acknowledge(lane, &data, &ack_id)
+                        })
+                        .await;
+                }
+                Err(error) => {
+                    self.log(&format!("[mixdog-session] auto-retention failed: purge checkpoints {id}: {error}"));
+                }
+            }
+        }
+    }
+
     async fn worktree_work(&self, id: &str) -> Result<bool, String> {
         let loaded = self.unloaded(&[id.to_owned()]);
         let work = self.call("thread/getSessionWorktreeWork", json!({ "input": { "sessionIds": [id] } })).await;
@@ -882,6 +1033,10 @@ impl AutoRetentionHost for DirectoryAutoRetention {
 #[cfg(test)]
 #[path = "auto_retention_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "auto_retention_checkpoint_tests.rs"]
+mod checkpoint_tests;
 
 /// Sessions with the time each was last active.
 type AgedSessions = Vec<(String, f64)>;

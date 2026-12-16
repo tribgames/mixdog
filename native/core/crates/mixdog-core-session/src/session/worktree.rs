@@ -525,7 +525,18 @@ impl SessionWorkspaces {
     /// The admission of project-branch merges and folder cleanups; `actor` is the session
     /// acting on its own checkout, whose own turn and workers its caller already checked.
     pub fn folder_admission(&self, actor: Option<&str>) -> Arc<dyn FolderAdmission> {
-        Arc::new(Admission { inner: self.inner.clone(), actor: actor.map(str::to_owned) })
+        Arc::new(Admission { inner: self.inner.clone(), actor: actor.map(str::to_owned), hold_external: false })
+    }
+
+    /// Admits and holds `folder` (including external linked checkouts) while per-project cleanup
+    /// runs, blocking overlapping turns and readers until dropped.
+    pub async fn admit_project_cleanup(&self, folder: &str) -> Result<mixdog_scm::worktree::branches::Admitted, ScmFailure> {
+        Admission { inner: self.inner.clone(), actor: None, hold_external: true }.admit(&[PathBuf::from(folder)], false).await
+    }
+
+    /// Read-only check matching [`Self::folder_admission`] without installing a mutating hold.
+    pub async fn is_folder_busy(&self, folder: &str) -> Result<bool, ScmFailure> {
+        self.inner.is_folder_busy(folder).await
     }
 
     /// Holds the shared checkout `folder` for a session-less change (a New Task draft, the

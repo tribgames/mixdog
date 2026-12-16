@@ -122,9 +122,10 @@ async fn service_over(rig: &mixdog_core_session::session::worktree::worktree_tes
     let connector_data = dir.join("connector-data");
     std::fs::create_dir_all(&connector_data).unwrap();
     let connectors = ProjectConnectors::new(registry.clone(), Arc::new(Installed), &connector_data, io);
+    let review: Arc<dyn mixdog_core_api::turn_review::TurnReviewApi> = Arc::new(mixdog_core_review::turn_review::testing::review_at(&rig.data));
     let ops = testing::scopes(dir, "project").await;
     let live: LiveSessions = Arc::new(HashSet::new);
-    ProjectService::new(registry, rig.worktrees.clone(), rig.ws.clone(), Arc::new(Sessions::default()), live, connectors, ops)
+    ProjectService::new(registry, rig.worktrees.clone(), rig.ws.clone(), Arc::new(Sessions::default()), live, connectors, review, ops)
 }
 
 async fn select_branch(service: &ProjectService, ops: &mut u64, input: Value) -> Value {
@@ -201,4 +202,242 @@ async fn a_window_widens_a_project_connector_as_main_does() {
     assert!(off.get("ok").is_some(), "{off}");
     let relayed = switched(&service, switch_as(&mut n, Origin::Relay, None, &repo, "gmail", true)).await;
     assert!(relayed.get("error").is_some(), "a relay origin cannot widen: {relayed}");
+}
+
+struct Registered(Vec<String>);
+
+#[async_trait]
+impl Registry for Registered {
+    async fn registered(&self, path: &str) -> Result<Option<String>, String> {
+        Ok(self.0.iter().find(|entry| entry.as_str() == path).cloned())
+    }
+}
+
+async fn service_over_projects(
+    rig: &mixdog_core_session::session::worktree::worktree_tests::Rig,
+    repos: Vec<String>,
+    review: Arc<dyn mixdog_core_api::turn_review::TurnReviewApi>,
+    dir: &std::path::Path,
+) -> ProjectService {
+    let tokens = mixdog_rt::testing::tokens();
+    let io = PolicyIo { maintenance: tokens.maintenance_io, interactive: tokens.interactive_io, durability: tokens.durability_io };
+    let registry: Arc<dyn Registry> = Arc::new(Registered(repos));
+    let connector_data = dir.join("connector-data");
+    std::fs::create_dir_all(&connector_data).unwrap();
+    let connectors = ProjectConnectors::new(registry.clone(), Arc::new(Installed), &connector_data, io);
+    let ops = testing::scopes(dir, "project").await;
+    let live: LiveSessions = Arc::new(HashSet::new);
+    ProjectService::new(registry, rig.worktrees.clone(), rig.ws.clone(), Arc::new(Sessions::default()), live, connectors, review, ops)
+}
+
+async fn call_project(service: &ProjectService, request: CoreRequest) -> Result<Value, CoreError> {
+    match service.call(request).await? {
+        Reply::Value(value) => Ok(value),
+        Reply::Subscribe(_) => panic!("never subscribes"),
+    }
+}
+
+fn clear_undo_request(usage: &Value, op: u64) -> CoreRequest {
+    let params = json!({
+        "projectPath": usage["projectPath"],
+        "expectedRepositoryRoot": usage["repositoryRoot"],
+        "expectedBytes": usage["bytes"],
+    });
+    let mut req = testing::request("project/clearProjectUndoSnapshots", testing::with_op(params, op), Some(op));
+    req.ctx = CallContext::connection(ConnectionId(1), Origin::Local, CancellationToken::new());
+    req
+}
+
+fn shadow_dirs(data: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let root = data.join("turn-worktree-snapshots-v1");
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<std::path::PathBuf> = entries.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect();
+    dirs.sort();
+    dirs
+}
+
+async fn seed_project_shadow(review: &mixdog_core_review::turn_review::TurnReview, repo: &std::path::Path, session: &str, checkpoint: &str) {
+    use mixdog_core_api::turn_review::TurnOpen;
+    use mixdog_core_api::turn_review::TurnReviewApi;
+
+    let repo_text = repo.to_string_lossy().into_owned();
+    std::fs::write(repo.join("snapshot-seed.txt"), vec![b's'; 4096]).unwrap();
+    let token = review.begin_turn(&repo_text, session, TurnOpen { checkpoint_id: checkpoint.to_owned() }).await.expect("turn opens");
+    assert!(review.complete_turn(session, Some(&token)).await, "turn seals");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_undo_snapshot_usage_and_explicit_cleanup_only_clears_target_project() {
+    use mixdog_core_review::turn_review::testing::review_at;
+    use mixdog_core_session::session::worktree::worktree_tests::repo_with_one_commit;
+
+    let rig = rig();
+    let repo = rig.repo.to_string_lossy().into_owned();
+    let sibling_parent = rig._dir.path().join("sibling-parent");
+    std::fs::create_dir_all(&sibling_parent).unwrap();
+    let sibling = repo_with_one_commit(&sibling_parent);
+    let sibling_text = sibling.to_string_lossy().into_owned();
+    let plain_dir = rig._dir.path().join("plain-registered");
+    std::fs::create_dir_all(&plain_dir).unwrap();
+    let plain_text = plain_dir.to_string_lossy().into_owned();
+    let unregistered = rig._dir.path().join("unregistered").to_string_lossy().into_owned();
+
+    let review = Arc::new(review_at(&rig.data));
+    seed_project_shadow(&review, &rig.repo, "s-target", "cp-target").await;
+    seed_project_shadow(&review, &sibling, "s-sibling", "cp-sibling").await;
+    assert_eq!(shadow_dirs(&rig.data).len(), 2, "both temporary projects produced shadow repos");
+
+    let head_before = std::fs::read(rig.repo.join(".git").join("HEAD")).unwrap();
+    let file_before = std::fs::read(rig.repo.join("f.txt")).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let service = service_over_projects(&rig, vec![repo.clone(), sibling_text.clone(), plain_text.clone()], review.clone(), dir.path()).await;
+
+    let mut read_target = testing::request("project/getProjectUndoSnapshots", json!({ "projectPath": repo }), None);
+    read_target.ctx = CallContext::connection(ConnectionId(1), Origin::Local, CancellationToken::new());
+    let usage = call_project(&service, read_target).await.expect("getProjectUndoSnapshots succeeds");
+    assert_eq!(usage["projectPath"], repo);
+    assert!(usage["repositoryRoot"].as_str().is_some_and(|root| !root.is_empty()), "{usage}");
+    assert_eq!(usage["exists"], true);
+    assert!(usage["bytes"].as_u64().expect("bytes is u64") > 0, "{usage}");
+    assert_eq!(usage["busy"], false);
+    assert_eq!(usage["canClear"], true);
+
+    let mut read_unregistered = testing::request("project/getProjectUndoSnapshots", json!({ "projectPath": unregistered }), None);
+    read_unregistered.ctx = CallContext::connection(ConnectionId(1), Origin::Local, CancellationToken::new());
+    let err = call_project(&service, read_unregistered).await.expect_err("unregistered project is refused");
+    assert!(
+        matches!(&err, CoreError::DomainError { code, .. } if code.as_deref() == Some("WORKTREE_PROJECT_UNKNOWN")),
+        "expected WORKTREE_PROJECT_UNKNOWN, got {err:?}"
+    );
+
+    let mut stale = usage.clone();
+    stale["bytes"] = json!(usage["bytes"].as_u64().unwrap() + 1);
+    call_project(&service, clear_undo_request(&stale, 1)).await.expect_err("changed size needs a new confirmation");
+    assert_eq!(shadow_dirs(&rig.data).len(), 2);
+    let cleared = call_project(&service, clear_undo_request(&usage, 2)).await.expect("clearProjectUndoSnapshots succeeds");
+    assert_eq!(cleared["cleared"], true);
+    assert!(cleared["freedBytes"].as_u64().expect("freedBytes is u64") > 0, "{cleared}");
+    assert_eq!(cleared["remainingBytes"], 0);
+
+    assert_eq!(shadow_dirs(&rig.data).len(), 1, "only target project shadow repo is removed; sibling stays");
+    assert_eq!(std::fs::read(rig.repo.join(".git").join("HEAD")).unwrap(), head_before, "user .git untouched");
+    assert_eq!(std::fs::read(rig.repo.join("f.txt")).unwrap(), file_before, "user files untouched");
+
+    let mut read_after = testing::request("project/getProjectUndoSnapshots", json!({ "projectPath": repo }), None);
+    read_after.ctx = CallContext::connection(ConnectionId(1), Origin::Local, CancellationToken::new());
+    let after = call_project(&service, read_after).await.expect("getProjectUndoSnapshots after clear");
+    assert_eq!(after["projectPath"], repo);
+    assert!(after["repositoryRoot"].as_str().is_some_and(|root| !root.is_empty()), "{after}");
+    assert_eq!(after["exists"], false);
+    assert_eq!(after["bytes"], 0);
+    assert_eq!(after["busy"], false);
+    assert_eq!(after["canClear"], false);
+
+    let mut read_sibling = testing::request("project/getProjectUndoSnapshots", json!({ "projectPath": sibling_text }), None);
+    read_sibling.ctx = CallContext::connection(ConnectionId(1), Origin::Local, CancellationToken::new());
+    let sibling_usage = call_project(&service, read_sibling).await.expect("sibling getProjectUndoSnapshots");
+    assert_eq!(sibling_usage["projectPath"], sibling_text);
+    assert_eq!(sibling_usage["exists"], true);
+    assert!(sibling_usage["bytes"].as_u64().unwrap_or(0) > 0, "{sibling_usage}");
+
+    let noop = call_project(&service, clear_undo_request(&usage, 3)).await.expect("second clear is an idempotent no-op");
+    assert_eq!(noop["cleared"], false);
+    assert_eq!(noop["freedBytes"], 0);
+    assert_eq!(noop["remainingBytes"], 0);
+
+    let plain = json!({ "projectPath": plain_text, "repositoryRoot": plain_text, "bytes": 0 });
+    let non_git_err = call_project(&service, clear_undo_request(&plain, 4)).await.expect_err("non-git project clear must refuse as unavailable");
+    assert!(
+        matches!(&non_git_err, CoreError::DomainError { code, .. } if code.as_deref() == Some("WORKTREE_UNSUPPORTED_REPO")),
+        "expected WORKTREE_UNSUPPORTED_REPO, got {non_git_err:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_undo_snapshot_clear_never_follows_a_disappeared_checkout_to_its_parent() {
+    use mixdog_core_review::turn_review::testing::review_at;
+    use mixdog_core_session::session::worktree::worktree_tests::repo_with_one_commit;
+
+    let rig = rig();
+    let review = Arc::new(review_at(&rig.data));
+    seed_project_shadow(&review, &rig.repo, "s-parent", "cp-parent").await;
+    let nested = repo_with_one_commit(&rig.repo);
+    let path = nested.to_string_lossy().into_owned();
+    seed_project_shadow(&review, &nested, "s-nested", "cp-nested").await;
+    let dirs = shadow_dirs(&rig.data);
+    assert_eq!(dirs.len(), 2);
+    let dir = tempfile::tempdir().unwrap();
+    let service = service_over_projects(&rig, vec![path.clone()], review, dir.path()).await;
+    let read = || {
+        let mut req = testing::request("project/getProjectUndoSnapshots", json!({ "projectPath": path }), None);
+        req.ctx = CallContext::connection(ConnectionId(1), Origin::Local, CancellationToken::new());
+        call_project(&service, req)
+    };
+    let mut confirmed = read().await.unwrap();
+    assert_eq!(confirmed["canClear"], true);
+    std::fs::rename(nested.join(".git"), rig._dir.path().join("detached-git")).unwrap();
+    let parent = read().await.unwrap();
+    assert_eq!(parent["canClear"], true);
+    assert_ne!(confirmed["repositoryRoot"], parent["repositoryRoot"]);
+    // A matching byte count must not substitute for the confirmed checkout.
+    confirmed["bytes"] = parent["bytes"].clone();
+    call_project(&service, clear_undo_request(&confirmed, 1)).await.expect_err("the parent was not confirmed");
+    assert_eq!(shadow_dirs(&rig.data), dirs);
+    assert_eq!(read().await.unwrap(), parent);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_undo_snapshot_cleanup_refuses_while_work_is_active_in_project() {
+    use mixdog_core_api::turn_review::TurnOpen;
+    use mixdog_core_api::turn_review::TurnReviewApi;
+    use mixdog_core_review::turn_review::testing::review_at;
+    use mixdog_core_session::session::worktree::LiveSession;
+
+    let rig = rig();
+    let repo = rig.repo.to_string_lossy().into_owned();
+    let review = Arc::new(review_at(&rig.data));
+    seed_project_shadow(&review, &rig.repo, "lead", "cp-1").await;
+    let before_dirs = shadow_dirs(&rig.data);
+    assert_eq!(before_dirs.len(), 1, "temporary project has one shadow repo");
+
+    rig.state.lock().unwrap().live.push(LiveSession { id: "lead".into(), cwd: Some(repo.clone()), active: true, closed: false, ..LiveSession::default() });
+    let active_token = review.begin_turn(&repo, "lead", TurnOpen { checkpoint_id: "cp-active".into() }).await.expect("active turn opens");
+
+    let dir = tempfile::tempdir().unwrap();
+    let service = service_over_projects(&rig, vec![repo.clone()], review.clone(), dir.path()).await;
+
+    let mut read_busy = testing::request("project/getProjectUndoSnapshots", json!({ "projectPath": repo }), None);
+    read_busy.ctx = CallContext::connection(ConnectionId(1), Origin::Local, CancellationToken::new());
+    let usage = call_project(&service, read_busy).await.expect("getProjectUndoSnapshots succeeds while busy");
+    assert!(usage["repositoryRoot"].as_str().is_some_and(|root| !root.is_empty()), "{usage}");
+    assert_eq!(usage["exists"], true);
+    assert!(usage["bytes"].as_u64().expect("bytes is u64") > 0, "{usage}");
+    assert_eq!(usage["busy"], true);
+    assert_eq!(usage["canClear"], false);
+
+    let refused = call_project(&service, clear_undo_request(&usage, 1)).await.expect_err("cleanup must refuse while work is active");
+    assert!(
+        matches!(&refused, CoreError::DomainError { code, .. } if code.as_deref() == Some("WORKTREE_BUSY_JOBS")),
+        "expected WORKTREE_BUSY_JOBS, got {refused:?}"
+    );
+    assert_eq!(shadow_dirs(&rig.data), before_dirs, "shadow repo remains intact after busy refusal");
+
+    // Even when workspace session activity clears, an unsealed turn in TurnReview still blocks cleanup.
+    rig.state.lock().unwrap().live.clear();
+    let refused_unsealed = call_project(&service, clear_undo_request(&usage, 2)).await.expect_err("cleanup must refuse while turn is unsealed");
+    assert!(
+        matches!(&refused_unsealed, CoreError::DomainError { code, .. } if code.as_deref() == Some("WORKTREE_BUSY_JOBS")),
+        "expected WORKTREE_BUSY_JOBS, got {refused_unsealed:?}"
+    );
+    assert_eq!(shadow_dirs(&rig.data), before_dirs, "shadow repo remains intact while turn is unsealed");
+
+    assert!(review.complete_turn("lead", Some(&active_token)).await, "active turn seals cleanly");
+    let mut read_idle = testing::request("project/getProjectUndoSnapshots", json!({ "projectPath": repo }), None);
+    read_idle.ctx = CallContext::connection(ConnectionId(1), Origin::Local, CancellationToken::new());
+    let idle = call_project(&service, read_idle).await.expect("getProjectUndoSnapshots after seal");
+    assert_eq!(idle["busy"], false);
+    assert_eq!(idle["canClear"], true);
 }

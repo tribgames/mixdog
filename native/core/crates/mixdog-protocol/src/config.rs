@@ -40,6 +40,7 @@ pub mod keys {
     pub const DESKTOP_BROWSER_PERMISSIONS: &str = "desktop.browserPermissions";
     pub const DESKTOP_SESSION_AUTO_ARCHIVE_DAYS: &str = "desktop.sessionAutoArchiveDays";
     pub const DESKTOP_SESSION_AUTO_DELETE_DAYS: &str = "desktop.sessionAutoDeleteDays";
+    pub const DESKTOP_SESSION_AUTO_DELETE_CHECKPOINTS: &str = "desktop.sessionAutoDeleteCheckpoints";
     pub const DESKTOP_MARKDOWN_DEFAULT_VIEW: &str = "desktop.editor.markdownDefaultView";
     pub const DESKTOP_RETENTION_STATE: &str = "desktop.retentionState";
     pub const DESKTOP_UNCLASSIFIED_WORKSPACE_ROOT: &str = "desktop.unclassifiedWorkspaceRoot";

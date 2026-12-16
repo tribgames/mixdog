@@ -228,6 +228,12 @@ const OVERRIDE_ARGS = {
 /** Argument values a client sends where the schema says only "string" or "integer" and the core (like the desktop's
  *  ipc-validation.ts before it) takes a fixed vocabulary or range: a placeholder there is an input no client sends. */
 const SAMPLE_ARGS = {
+  getProjectUndoSnapshots: { projectPath: '/work/proj' },
+  clearProjectUndoSnapshots: {
+    projectPath: '/work/proj',
+    expectedRepositoryRoot: '/work/proj',
+    expectedBytes: 26291,
+  },
   setInstructionFiles: { mode: 'all' },
   setHeartbeatInterval: { minutes: 30 },
   setAutoEffortBase: { level: 'medium' },

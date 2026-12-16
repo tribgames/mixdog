@@ -505,6 +505,7 @@ impl Inner {
         let (worktree_owned, file_owned, expected_owned) = (worktree.to_owned(), file.map(str::to_owned), expected.to_owned());
         let owner_for_task = owner.clone();
         self.serialize_mutation(&owner, async move {
+            let _root_guard = inner.enter_root_op_async(&worktree_owned).await;
             // A seal still freezing would record the pre-restore state after this.
             let freezing = inner.tracker_of(&owner_for_task).and_then(|t| t.freezing());
             if let Some(freezing) = freezing {
@@ -556,6 +557,7 @@ impl Inner {
             let Some(record) = inner.with_unknown_change_states(&owner2, loaded) else {
                 return Err(ReviewError::coded(TurnReviewErrorCode::RecordMissing, "turn changes are unavailable: no record for this turn"));
             };
+            let _root_guard = inner.enter_root_op_async(super::patch::obj_str(&record, "root")).await;
             let current = super::patch::obj_f64(&record, "revision");
             if current != revision && !(current.is_nan() && revision.is_nan()) {
                 return Err(ReviewError::coded(TurnReviewErrorCode::StaleRevision, "turn changes changed; refresh"));

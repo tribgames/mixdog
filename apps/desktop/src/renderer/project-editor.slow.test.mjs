@@ -40,7 +40,19 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
             railPinListeners.add(listener);
             return () => railPinListeners.delete(listener);
           },
-          invokeCapability: async () => ({ value: [] }),
+          invokeCapability: async ({ capability, args } = {}) =>
+            capability === 'getProjectUndoSnapshots'
+              ? {
+                  value: {
+                    projectPath: args?.[0] ?? '',
+                    repositoryRoot: null,
+                    bytes: 0,
+                    exists: false,
+                    busy: false,
+                    canClear: false,
+                  },
+                }
+              : { value: [] },
         };
         const root = createRoot(document.getElementById('root'));
         window.localStorage.setItem('mixdog.desktop.activity-rail-pins.v1', JSON.stringify(['sessions', 'agents', 'schedules']));

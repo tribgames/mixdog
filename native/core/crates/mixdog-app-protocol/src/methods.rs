@@ -891,6 +891,15 @@ crate::client_request_definitions! {
         mutation: none,
         origins: [Local, Ssh, Relay],
     },
+    /// Today's session read action `getProjectUndoSnapshots`.
+    ProjectGetProjectUndoSnapshots => "project/getProjectUndoSnapshots" {
+        params: ProjectGetProjectUndoSnapshotsParams,
+        result: JsonValue,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
     /// Today's session read action `listWorktrees`.
     ProjectListWorktrees => "project/listWorktrees" {
         params: ProjectListWorktreesParams,
@@ -975,6 +984,15 @@ crate::client_request_definitions! {
     /// Today's session configure action `setProjectConnectorEnabled`.
     ProjectSetProjectConnectorEnabled => "project/setProjectConnectorEnabled" {
         params: ProjectSetProjectConnectorEnabledParams,
+        result: JsonValue,
+        scope: thread_or_none(thread_id),
+        class: C2,
+        mutation: op(Project),
+        origins: [Local, Ssh, Relay],
+    },
+    /// Today's session configure action `clearProjectUndoSnapshots`.
+    ProjectClearProjectUndoSnapshots => "project/clearProjectUndoSnapshots" {
+        params: ProjectClearProjectUndoSnapshotsParams,
         result: JsonValue,
         scope: thread_or_none(thread_id),
         class: C2,

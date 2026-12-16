@@ -1,15 +1,27 @@
 import { errorMessage } from './editor-pane-session-errors';
 import { FileText, Folder, Plus } from 'lucide-react';
-import { forwardRef, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 
 import type { DesktopProjectSummary } from '../shared/contract';
+import type {
+  DesktopProjectUndoSnapshotsClearResult,
+  DesktopProjectUndoSnapshotsUsage,
+} from '../shared/contract-capabilities';
+import { confirmAction } from './app-confirm';
 import { t } from './i18n';
 import { ConnectorSwitchList, type ConnectorSwitchApi } from './connector-switches';
 import { ErrorNotice } from './ErrorNotice';
 import { memoryAddRow, memoryEditRow, type MemoryControl } from './ProjectMemoryRows';
 import { projectIdentity } from './project-catalog-cache';
 import { displayProjectTitle } from './project-folder-label';
-import { ExtensionDetailDialog, ExtensionField, ExtensionSection } from './settings/extension-detail';
+import {
+  ExtensionAction,
+  ExtensionDetailDialog,
+  ExtensionField,
+  ExtensionItemList,
+  ExtensionItemRow,
+  ExtensionSection,
+} from './settings/extension-detail';
 import { useSidebarPanelDismiss } from './sidebar-panel-surface';
 import './desktop/extension-dialog.css';
 import {
@@ -22,9 +34,9 @@ import {
   type ProjectMemoryCatalog,
 } from './project-editor-data';
 import { emptyStateHost } from './empty-state-host';
+import { formatByteSize } from './worktree-branch-model';
 
-type ProjectEditTarget = { path: string | null; title: string };
-
+type ProjectEditTarget = { path: string | null; title: string; openId: number };
 /** Footer ladder of the edit dialog. Memories save per row, so the common
  *  editor only closes; Save exists for the project alias alone and Remove is
  *  the destructive action parked left, behind its own confirm. */
@@ -109,6 +121,270 @@ interface ProjectEditorDialogProps {
   onMemoryControl?(input: Record<string, unknown>): Promise<unknown>;
   /** Reads and saves the project's connector switches (tests stub it). */
   connectorApi?: ConnectorSwitchApi;
+}
+
+function snapshotBytesText(bytes: number): string {
+  return formatByteSize(bytes) || '0 B';
+}
+
+function parseUndoSnapshotsUsage(value: unknown): DesktopProjectUndoSnapshotsUsage | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.projectPath !== 'string' ||
+    (record.repositoryRoot !== null && (typeof record.repositoryRoot !== 'string' || !record.repositoryRoot.trim())) ||
+    typeof record.exists !== 'boolean' ||
+    typeof record.bytes !== 'number' ||
+    !Number.isSafeInteger(record.bytes) ||
+    record.bytes < 0 ||
+    typeof record.busy !== 'boolean' ||
+    typeof record.canClear !== 'boolean'
+  ) {
+    return null;
+  }
+  return {
+    projectPath: record.projectPath,
+    repositoryRoot: record.repositoryRoot,
+    exists: record.exists,
+    bytes: record.bytes,
+    busy: record.busy,
+    canClear: record.canClear,
+  };
+}
+
+function parseUndoSnapshotsClearResult(value: unknown): DesktopProjectUndoSnapshotsClearResult | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.cleared !== 'boolean' ||
+    typeof record.freedBytes !== 'number' ||
+    !Number.isSafeInteger(record.freedBytes) ||
+    record.freedBytes < 0 ||
+    typeof record.remainingBytes !== 'number' ||
+    !Number.isSafeInteger(record.remainingBytes) ||
+    record.remainingBytes < 0
+  ) {
+    return null;
+  }
+  return {
+    cleared: record.cleared,
+    freedBytes: record.freedBytes,
+    remainingBytes: record.remainingBytes,
+  };
+}
+
+async function readUndoSnapshotsUsage(
+  api: ConnectorSwitchApi,
+  projectPath: string
+): Promise<DesktopProjectUndoSnapshotsUsage> {
+  const result = await api.invokeCapability?.({ capability: 'getProjectUndoSnapshots', args: [projectPath] });
+  const parsed = parseUndoSnapshotsUsage(result?.value);
+  if (!parsed) throw new Error('invalid_undo_snapshots_usage');
+  return parsed;
+}
+
+function ProjectUndoSnapshotsSection({
+  api,
+  projectPath,
+  active,
+}: {
+  api?: ConnectorSwitchApi;
+  projectPath: string;
+  active: boolean;
+}) {
+  const [usage, setUsage] = useState<DesktopProjectUndoSnapshotsUsage | null>(null);
+  const [loading, setLoading] = useState(Boolean(api?.invokeCapability));
+  const [readError, setReadError] = useState<unknown>(null);
+  const [clearError, setClearError] = useState<{ reason?: unknown } | null>(null);
+  const [phase, setPhase] = useState<'idle' | 'confirming' | 'clearing'>('idle');
+  const liveRef = useRef(true);
+  const actionControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    liveRef.current = true;
+    setPhase('idle');
+    setClearError(null);
+    if (!active || !api?.invokeCapability) {
+      setLoading(false);
+      return () => {
+        liveRef.current = false;
+        actionControllerRef.current?.abort();
+        actionControllerRef.current = null;
+      };
+    }
+    let cancelled = false;
+    setLoading(true);
+    setReadError(null);
+    void readUndoSnapshotsUsage(api, projectPath).then(
+      (next) => {
+        if (cancelled || !liveRef.current) return;
+        setUsage(next);
+        setReadError(null);
+        setLoading(false);
+      },
+      (reason) => {
+        if (cancelled || !liveRef.current) return;
+        setUsage(null);
+        setReadError(reason);
+        setLoading(false);
+      }
+    );
+    return () => {
+      cancelled = true;
+      liveRef.current = false;
+      actionControllerRef.current?.abort();
+      actionControllerRef.current = null;
+    };
+  }, [active, api, projectPath]);
+
+  const canClear = Boolean(
+    active &&
+      api?.invokeCapability &&
+      !loading &&
+      usage?.repositoryRoot &&
+      usage.exists &&
+      !usage.busy &&
+      usage.canClear &&
+      phase === 'idle'
+  );
+
+  const handleClear = async () => {
+    if (!active || !api?.invokeCapability || actionControllerRef.current) return;
+    const confirmedUsage = usage;
+    if (
+      !confirmedUsage?.repositoryRoot ||
+      !confirmedUsage.exists ||
+      confirmedUsage.busy ||
+      !confirmedUsage.canClear
+    ) {
+      return;
+    }
+    const confirmedRoot = confirmedUsage.repositoryRoot;
+    const confirmedBytes = confirmedUsage.bytes;
+    const confirmedSize = snapshotBytesText(confirmedBytes);
+    const controller = new AbortController();
+    actionControllerRef.current = controller;
+    setPhase('confirming');
+    const isCurrent = () => liveRef.current && actionControllerRef.current === controller && !controller.signal.aborted;
+    try {
+      const approved = await confirmAction(
+        t(
+          'This permanently deletes the checkpoints ({{size}}) shared by {{repositoryRoot}} and its subprojects. Earlier reviews and Undo/Reapply may become unavailable. Current files, conversations and Git history stay unchanged.',
+          { size: confirmedSize, repositoryRoot: confirmedRoot }
+        ),
+        {
+          title: t('Clear all checkpoints?'),
+          danger: true,
+          confirmLabel: t('Clear all checkpoints'),
+          key: `project-undo-snapshots-clear:${confirmedRoot}`,
+          signal: controller.signal,
+        }
+      );
+      if (!approved || !isCurrent()) return;
+
+      setPhase('clearing');
+      setClearError(null);
+
+      const refreshUsage = async () => {
+        try {
+          const refreshed = await readUndoSnapshotsUsage(api, projectPath);
+          if (isCurrent()) {
+            setUsage(refreshed);
+            setReadError(null);
+          }
+        } catch {
+          // Keep the clear outcome or actual clear error when refreshing usage fails.
+        }
+      };
+
+      try {
+        const result = parseUndoSnapshotsClearResult(
+          (
+            await api.invokeCapability({
+              capability: 'clearProjectUndoSnapshots',
+              args: [projectPath, confirmedRoot, confirmedBytes],
+            })
+          )?.value
+        );
+        if (!isCurrent()) return;
+        if (!result || (!result.cleared && result.remainingBytes > 0)) {
+          setClearError({});
+          await refreshUsage();
+        } else {
+          setUsage({
+            ...confirmedUsage,
+            bytes: result.remainingBytes,
+            exists: result.remainingBytes > 0,
+            canClear: result.remainingBytes > 0 && confirmedUsage.canClear,
+          });
+          setReadError(null);
+          if (result.remainingBytes > 0) await refreshUsage();
+        }
+      } catch (reason) {
+        if (!isCurrent()) return;
+        setClearError({ reason });
+        await refreshUsage();
+      }
+    } finally {
+      if (actionControllerRef.current === controller) {
+        actionControllerRef.current = null;
+        if (liveRef.current) setPhase('idle');
+      }
+    }
+  };
+
+  let rowTitle = t('Unavailable');
+  let rowDescription: string | undefined = t('Checkpoints are unavailable for this project.');
+  let rowDescriptionTitle: string | undefined;
+  let rowStatus: string | undefined;
+  let rowTone: 'muted' | 'warn' = 'muted';
+
+  if (loading && !usage) {
+    rowTitle = t('Loading…');
+    rowDescription = undefined;
+  } else if (usage?.repositoryRoot) {
+    rowTitle = usage.exists ? snapshotBytesText(usage.bytes) : t('No checkpoints stored');
+    if (usage.busy) {
+      rowStatus = t('In use');
+      rowTone = 'warn';
+      rowDescription = t('Wait for running work in this repository to finish before clearing.');
+    } else if (usage.exists && !usage.canClear) {
+      rowDescription = t('Clearing is unavailable right now.');
+    } else {
+      rowDescription = t('Shared across {{repositoryRoot}} and any subprojects.', {
+        repositoryRoot: usage.repositoryRoot,
+      });
+      rowDescriptionTitle = usage.repositoryRoot;
+    }
+  }
+
+  return (
+    <ExtensionSection title={t('Checkpoints')} description={t('Review and undo file changes.')}>
+      {readError !== null && !usage ? (
+        <ErrorNotice summary={t("Couldn't load checkpoint usage.")} error={readError} />
+      ) : (
+        <>
+          <ExtensionItemList>
+            <ExtensionItemRow
+              title={rowTitle}
+              description={rowDescription}
+              descriptionTitle={rowDescriptionTitle}
+              status={rowStatus}
+              tone={rowTone}
+              control={
+                <ExtensionAction danger disabled={!canClear} onClick={() => void handleClear()}>
+                  {phase === 'clearing' ? t('Clearing…') : t('Clear all checkpoints')}
+                </ExtensionAction>
+              }
+            />
+          </ExtensionItemList>
+          {clearError !== null && (
+            <ErrorNotice summary={t("Couldn't clear checkpoints.")} error={clearError.reason} />
+          )}
+        </>
+      )}
+    </ExtensionSection>
+  );
 }
 
 /** Project / common-memory editor dialog. Owns its state and is opened by path. */
@@ -211,7 +487,7 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
       setAddingMemory(false);
       setConfirmDeleteMemory(null);
       setMoveTargets({});
-      setEditTarget({ path, title });
+      setEditTarget({ path, title, openId: requestId });
       setMemoryRuntime(undefined);
       const current = () => editOpenRequestRef.current === requestId;
       const reportError = (reason: unknown) => {
@@ -448,6 +724,14 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
               </div>
             </div>
           </ExtensionSection>
+        )}
+        {editTarget.path !== null && (
+          <ProjectUndoSnapshotsSection
+            key={`${editTarget.openId}:${editTarget.path}`}
+            api={window.mixdogDesktop}
+            projectPath={editTarget.path}
+            active={active}
+          />
         )}
       </ExtensionDetailDialog>
     );

@@ -234,6 +234,15 @@ impl AdmissionGate {
         Ok(ActivityGuard { gate: self.clone(), tokens })
     }
 
+    /// Whether an admitted turn, folder hold, reader or management hold currently overlaps `folder`.
+    pub fn is_checkout_busy(&self, folder: &str) -> bool {
+        let state = self.state();
+        state.turns.values().any(|turn| is_within(folder, &(turn.cwd)()))
+            || state.folder_holds.values().any(|h| overlaps(&h.folder, folder))
+            || state.readers.values().any(|r| overlaps(folder, &r.path))
+            || state.managers.values().any(|m| overlaps(folder, m))
+    }
+
     /// Admit one turn of `session` whose live cwd is `cwd()`: waits while the session itself
     /// transitions or another session holds the checkout the cwd lies in, then registers the
     /// turn until the guard drops. An abort while waiting registers nothing.

@@ -168,6 +168,7 @@ impl super::turn_ops::ManualCompaction for TestCompaction {
         rows: &[Value],
         budget_tokens: u64,
         summarize: bool,
+        _: Option<&str>,
     ) -> Result<Option<Vec<Value>>, mixdog_core_api::CoreError> {
         lock(&self.heir_asked).push((budget_tokens, summarize));
         lock(&self.heir_seen).push(rows.to_vec());

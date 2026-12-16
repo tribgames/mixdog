@@ -201,9 +201,11 @@ const CAPABILITIES: &[(&str, &str, &[&str])] = &[
     ("plugins/removePlugin", "removePlugin", &["plugin"]),
     ("plugins/setPluginEnabled", "setPluginEnabled", &["plugin", "enabled"]),
     ("plugins/updatePlugin", "updatePlugin", &["plugin"]),
+    ("project/clearProjectUndoSnapshots", "clearProjectUndoSnapshots", &["projectPath", "expectedRepositoryRoot", "expectedBytes"]),
     ("project/deleteWorktree", "deleteWorktree", &["input"]),
     ("project/getProjectBranchMenu", "getProjectBranchMenu", &["input"]),
     ("project/getProjectConnectors", "getProjectConnectors", &["projectPath"]),
+    ("project/getProjectUndoSnapshots", "getProjectUndoSnapshots", &["projectPath"]),
     ("project/inspectProjectBranch", "inspectProjectBranch", &["input"]),
     ("project/listWorktrees", "listWorktrees", &[]),
     ("project/manageProjectBranch", "manageProjectBranch", &["input"]),
@@ -871,6 +873,65 @@ mod tests {
         assert_eq!(
             run("thread/undo/abandon", &serde_json::json!({ "threadId": "t1", "opId": "op-1", "paths": ["a.txt"] })),
             refused("/paths", "undo abandon params contain an unsupported field.")
+        );
+    }
+
+    #[test]
+    fn validate_capability_project_undo_snapshots() {
+        let refused = |path: &str, expected: &str| Err(ErrorData::InvalidParams { path: path.to_owned(), expected: expected.to_owned() });
+        assert_eq!(run("project/getProjectUndoSnapshots", &serde_json::json!({ "projectPath": "/work/proj" })), Ok(()));
+        assert_eq!(
+            run("project/getProjectUndoSnapshots", &serde_json::json!({ "threadId": "bad id", "projectPath": "/work/proj" })),
+            refused("/threadId", "session id is invalid.")
+        );
+        assert_eq!(
+            run(
+                "project/clearProjectUndoSnapshots",
+                &serde_json::json!({
+                    "opId": "op-1",
+                    "projectPath": "/work/proj",
+                    "expectedRepositoryRoot": "/work/proj",
+                    "expectedBytes": 26291
+                })
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            run(
+                "project/clearProjectUndoSnapshots",
+                &serde_json::json!({
+                    "opId": "op-1",
+                    "threadId": "t1",
+                    "projectPath": "/work/proj",
+                    "expectedRepositoryRoot": "/work/proj",
+                    "expectedBytes": 0
+                })
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            run("project/clearProjectUndoSnapshots", &serde_json::json!({ "opId": "op-1", "projectPath": "/work/proj" })),
+            refused("/expectedRepositoryRoot", "capability clearProjectUndoSnapshots received an invalid number of arguments.")
+        );
+        assert_eq!(
+            run(
+                "project/clearProjectUndoSnapshots",
+                &serde_json::json!({ "opId": "op-1", "projectPath": "/work/proj", "expectedRepositoryRoot": "/work/proj" })
+            ),
+            refused("/expectedBytes", "capability clearProjectUndoSnapshots received an invalid number of arguments.")
+        );
+        assert_eq!(
+            run(
+                "project/clearProjectUndoSnapshots",
+                &serde_json::json!({
+                    "opId": "op-1",
+                    "threadId": "bad id",
+                    "projectPath": "/work/proj",
+                    "expectedRepositoryRoot": "/work/proj",
+                    "expectedBytes": 26291
+                })
+            ),
+            refused("/threadId", "session id is invalid.")
         );
     }
 

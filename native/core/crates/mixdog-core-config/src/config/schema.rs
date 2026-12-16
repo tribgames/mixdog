@@ -19,7 +19,8 @@ pub const BOT_HANDOFF_LIMIT_MAX: i64 = 20;
 pub const SESSION_AUTO_ARCHIVE_DAY_CHOICES: &[i64] = &[0, 1, 7, 14, 30, 90];
 pub const SESSION_AUTO_DELETE_DAY_CHOICES: &[i64] = &[0, 7, 30, 90];
 pub const SESSION_AUTO_ARCHIVE_DAYS_DEFAULT: i64 = 7;
-pub const SESSION_AUTO_DELETE_DAYS_DEFAULT: i64 = 90;
+pub const SESSION_AUTO_DELETE_DAYS_DEFAULT: i64 = 30;
+pub const SESSION_AUTO_DELETE_CHECKPOINTS_DEFAULT: bool = true;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
@@ -76,6 +77,7 @@ pub(crate) fn registry() -> Vec<Key> {
         flag("desktop.browserHidDevices", false),
         flag("desktop.saveChatLogins", true),
         flag("desktop.autoCleanupFinished", true),
+        flag("desktop.sessionAutoDeleteCheckpoints", SESSION_AUTO_DELETE_CHECKPOINTS_DEFAULT),
         key("desktop.computerInstalled", Kind::Bool, None),
         key("desktop.browserInstalled", Kind::Bool, None),
         key("desktop.notificationVolume", Kind::IntRange(0, NOTIFICATION_VOLUME_MAX), int(NOTIFICATION_VOLUME_DEFAULT)),
@@ -190,6 +192,7 @@ pub(crate) const SETTING_UPDATE_PATHS: &[&str] = &[
     "desktop.browserHidDevices",
     "desktop.saveChatLogins",
     "desktop.autoCleanupFinished",
+    "desktop.sessionAutoDeleteCheckpoints",
     "desktop.computerInstalled",
     "desktop.browserInstalled",
 ];

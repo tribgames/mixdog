@@ -110,6 +110,7 @@ pub use desktop::SessionRetention;
 pub use desktop::browser_cookie_auto_import;
 pub use desktop::computer_backend;
 pub use desktop::desktop_settings;
+pub use desktop::session_auto_delete_checkpoints;
 pub use desktop::session_retention;
 pub use notifications::PairedClient;
 pub use notifications::unstored_device;
@@ -327,11 +328,24 @@ async fn on_lane<L: LaneToken, R: Send + 'static>(lane: L, job: impl FnOnce(&InL
     lane.submit(&CancellationToken::new(), job).map_err(ConfigError::Overloaded)?.await.map_err(|_| ConfigError::Stopped)
 }
 
+/// Replaces a malformed top-level `desktop` section while keeping checkpoint cleanup fail-closed until set explicitly.
+fn repaired_desktop() -> Value {
+    let mut desktop = Map::new();
+    desktop.insert("sessionAutoDeleteCheckpoints".into(), Value::Bool(false));
+    Value::Object(desktop)
+}
+
 /// The top-level section `name` as an object, in its place; one that is missing is added last, one that holds anything else is
-/// replaced by an empty one.
+/// replaced by an empty one (a malformed `desktop` keeps checkpoint cleanup off until an explicit valid write).
 fn ensure_section(doc: &mut Doc, name: &str) {
-    if !doc.get(name).is_some_and(Value::is_object) {
-        doc.insert(name.to_owned(), Value::Object(Map::new()));
+    match doc.get(name) {
+        Some(Value::Object(_)) => {}
+        Some(_) if name == "desktop" => {
+            doc.insert(name.to_owned(), repaired_desktop());
+        }
+        _ => {
+            doc.insert(name.to_owned(), Value::Object(Map::new()));
+        }
     }
 }
 
@@ -415,10 +429,10 @@ fn get_in<'a>(doc: &'a Doc, parts: &[&str]) -> Option<&'a Value> {
 fn set_in(doc: &mut Doc, parts: &[&str], value: Value) {
     let (last, parents) = parts.split_last().expect("a path has a segment");
     let mut node = doc;
-    for part in parents {
+    for (depth, part) in parents.iter().enumerate() {
         let child = node.entry((*part).to_owned()).or_insert_with(|| Value::Object(Map::new()));
         if !child.is_object() {
-            *child = Value::Object(Map::new());
+            *child = if depth == 0 && *part == "desktop" { repaired_desktop() } else { Value::Object(Map::new()) };
         }
         node = child.as_object_mut().expect("just made an object");
     }
@@ -440,7 +454,7 @@ fn remove_in(doc: &mut Doc, parts: &[&str]) {
             return;
         };
         if !slot.is_object() {
-            *slot = Value::Object(Map::new());
+            *slot = if top && *first == "desktop" { repaired_desktop() } else { Value::Object(Map::new()) };
         }
         let child = slot.as_object_mut().expect("just made an object");
         go(child, rest, false);
@@ -785,6 +799,10 @@ impl Config {
 
     pub fn session_retention(&self) -> Option<SessionRetention> {
         session_retention(&self.shared.doc.load())
+    }
+
+    pub fn session_auto_delete_checkpoints(&self) -> bool {
+        session_auto_delete_checkpoints(&self.shared.doc.load())
     }
 
     pub fn activity_rail_pins(&self) -> Option<ActivityRailPins> {

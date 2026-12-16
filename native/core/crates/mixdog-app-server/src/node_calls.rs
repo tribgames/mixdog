@@ -3,7 +3,7 @@
 //! each its own method. These are the methods the protocol table documents as "Today's session configure action" / "session read
 //! action" (`mixdog-app-protocol/src/methods.rs`), and the
 //! methods Node reached through an action the table names differently.
-const CONFIGURE_ACTIONS: [&str; 170] = [
+const CONFIGURE_ACTIONS: [&str; 171] = [
     "thread/rememberPromptHistory",
     "thread/restoreNewerTranscript",
     "thread/restoreOlderTranscript",
@@ -37,6 +37,7 @@ const CONFIGURE_ACTIONS: [&str; 170] = [
     "project/deleteWorktree",
     "project/setArchivedSessionWorktrees",
     "project/setProjectConnectorEnabled",
+    "project/clearProjectUndoSnapshots",
     "agent/saveAgentDefinition",
     "agent/deleteAgentDefinition",
     "agent/restoreAgentDefinition",
@@ -176,7 +177,7 @@ const CONFIGURE_ACTIONS: [&str; 170] = [
     "diagnostics/runDoctor",
 ];
 
-const READ_ACTIONS: [&str; 89] = [
+const READ_ACTIONS: [&str; 90] = [
     "config/getSettingsSnapshot",
     "thread/contextStatus",
     "thread/getSessionUsage",
@@ -188,6 +189,7 @@ const READ_ACTIONS: [&str; 89] = [
     "project/inspectProjectBranch",
     "project/getProjectBranchMenu",
     "project/getProjectConnectors",
+    "project/getProjectUndoSnapshots",
     "project/listWorktrees",
     "project/previewWorktreeCleanup",
     "agent/agentDefinitionPresence",

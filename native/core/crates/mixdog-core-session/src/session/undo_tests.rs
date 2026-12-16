@@ -2621,6 +2621,8 @@ async fn abandon_explicit_on_rollback_conflict_settles_abandoned_and_keeps_op_di
 
     // Explicit abandon must restore b.txt, leave a.txt untouched, settle Abandoned { paths: ["a.txt"] },
     // unlock the thread, and preserve the operation directory on disk.
+    let proof = find_first_op_dir(&env.review_dir).join("settled.sha256");
+    std::fs::create_dir(&proof).unwrap();
     let abandoned = env.abandon(&reopened, "op-abandon-conflict").await.expect("abandon settles Abandoned");
     match &abandoned.outcome {
         UndoOutcome::Abandoned { reason, paths, .. } => {
@@ -2639,6 +2641,14 @@ async fn abandon_explicit_on_rollback_conflict_settles_abandoned_and_keeps_op_di
     // Thread is unlocked: a new turn starts and completes cleanly.
     env.run_turn(&reopened, "t3", "sub-3").await;
     assert_eq!(rows(&reopened).len(), 6);
+    assert!(reopened.cell.view.load_full().state.pending_undo.is_none());
+    std::fs::remove_dir(&proof).unwrap();
+    drop(reopened);
+    let restarted = env.restart_and_reopen(&thread_id).await;
+    wait_until(|| proof.is_file()).await;
+    assert_eq!(env.read_ws("a.txt").as_deref(), Some("user-third-version\n"));
+    assert_eq!(env.undo_ops_entries(), 1);
+    assert!(restarted.cell.view.load_full().state.pending_undo.is_none());
 }
 
 /// Findings 7 & 11 regression: preview exposes aggregated final per-path classification in `files`
@@ -3708,6 +3718,7 @@ async fn repro_defect1_post_cut_needs_attention_has_unlock_exit_keeping_cut_and_
     let reopened = env.restart_and_reopen(&thread_id).await;
     wait_until(|| reopened.cell.view.load_full().state.pending_undo.as_ref().is_some_and(|p| p.phase == PendingUndoPhase::NeedsAttention)).await;
 
+    assert!(reopened.deps.turn_review.purge_session_checkpoints(thread_id.as_str()).await.is_err());
     // Retry re-lands in NeedsAttention because b.txt has other bytes.
     let retry_reply = reopened
         .request(request("thread/undo", json!({ "threadId": thread_id, "opId": "op-post-cut-lock" }), "op-post-cut-lock"))
@@ -3730,12 +3741,22 @@ async fn repro_defect1_post_cut_needs_attention_has_unlock_exit_keeping_cut_and_
     assert!(!super::undo::is_blocking(&pending), "thread must be unlocked");
 
     // New turn and delete are both unblocked after exit; restart must also keep op dir and stay unlocked.
+    let proof = find_first_op_dir(&env.review_dir).join("settled.sha256");
+    std::fs::remove_file(&proof).unwrap();
+    std::fs::create_dir(&proof).unwrap();
+    env.rig.store.listed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let blocked = reopened.request(request("thread/delete", json!({ "threadId": thread_id, "opId": "op-del-blocked" }), "op-del-blocked")).await.unwrap();
+    assert!(matches!(blocked, Reply::Value(serde_json::Value::Bool(false))), "the last settlement receipt must survive a write error");
+    std::fs::remove_dir(&proof).unwrap();
     drop(reopened);
     let reopened2 = env.restart_and_reopen(&thread_id).await;
     caught_up(&reopened2).await;
     assert_eq!(env.undo_ops_entries(), 1, "restart must keep preserved op dir");
     let deleted = reopened2.request(request("thread/delete", json!({ "threadId": thread_id, "opId": "op-del-post-cut" }), "op-del-post-cut")).await;
-    assert!(deleted.is_ok(), "thread/delete must succeed after unlock exit, got {deleted:?}");
+    assert!(matches!(deleted, Ok(Reply::Value(serde_json::Value::Bool(true)))), "thread/delete must succeed after unlock exit, got {deleted:?}");
+    reopened2.deps.turn_review.purge_session_checkpoints(thread_id.as_str()).await.expect("accepted undo cannot block checkpoint cleanup");
+    assert_eq!(env.undo_ops_entries(), 1);
+    assert_eq!(env.read_ws("b.txt").as_deref(), Some("b-third-version\n"));
 }
 
 /// Defect 2: a message queued after preview opened must invalidate the preview token, and queued

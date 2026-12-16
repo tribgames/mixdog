@@ -14,6 +14,7 @@ export const DESKTOP_SETUP_SETTING_ACTIONS: Record<
   notificationVolume: 'set_desktop_settings',
   sessionAutoArchiveDays: 'set_desktop_settings',
   sessionAutoDeleteDays: 'set_desktop_settings',
+  sessionAutoDeleteCheckpoints: 'set_desktop_settings',
   autoClear: 'set_autoclear',
   autoCompact: 'set_compaction',
   keepAwake: 'set_desktop_settings',

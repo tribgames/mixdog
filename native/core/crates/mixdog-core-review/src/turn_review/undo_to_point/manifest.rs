@@ -195,6 +195,10 @@ pub fn manifest_path(op_dir: &Path) -> PathBuf {
     op_dir.join("manifest.json")
 }
 
+pub fn settlement_path(op_dir: &Path) -> PathBuf {
+    op_dir.join("settled.sha256")
+}
+
 pub fn lock_base_path(op_dir: &Path) -> PathBuf {
     op_dir.join("op")
 }
@@ -232,6 +236,17 @@ pub fn encode_manifest(manifest: &UndoManifest) -> Result<(Vec<u8>, String), Und
 }
 
 pub fn decode_manifest(session_id: &str, operation_id: &str, bytes: &[u8]) -> Result<(UndoManifest, String), UndoToPointError> {
+    let (manifest, checksum) = decode_stored_manifest(operation_id, bytes)?;
+    if manifest.operation_id != operation_id || manifest.session_id != session_id {
+        return Err(UndoToPointError::CorruptManifest {
+            operation_id: operation_id.to_owned(),
+            detail: "manifest session_id, operation_id, or version mismatch".into(),
+        });
+    }
+    Ok((manifest, checksum))
+}
+
+pub fn decode_stored_manifest(operation_id: &str, bytes: &[u8]) -> Result<(UndoManifest, String), UndoToPointError> {
     let envelope: ManifestEnvelope = serde_json::from_slice(bytes)
         .map_err(|e| UndoToPointError::CorruptManifest { operation_id: operation_id.to_owned(), detail: format!("invalid manifest JSON: {e}") })?;
     if envelope.version != MANIFEST_VERSION {
@@ -249,7 +264,7 @@ pub fn decode_manifest(session_id: &str, operation_id: &str, bytes: &[u8]) -> Re
     }
     let manifest: UndoManifest = serde_json::from_str(&envelope.payload_json)
         .map_err(|e| UndoToPointError::CorruptManifest { operation_id: operation_id.to_owned(), detail: format!("invalid manifest payload: {e}") })?;
-    if manifest.version != MANIFEST_VERSION || manifest.operation_id != operation_id || manifest.session_id != session_id {
+    if manifest.version != MANIFEST_VERSION {
         return Err(UndoToPointError::CorruptManifest {
             operation_id: operation_id.to_owned(),
             detail: "manifest session_id, operation_id, or version mismatch".into(),

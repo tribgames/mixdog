@@ -221,7 +221,7 @@ async fn value_write(config: &Config, params: &Value, relay: bool) -> Result<Val
     let edit = edit_of(params)?;
     let announce = scope_of(params, "announce")?;
     // A phone announced only what Node's relay `updateSetting` announced: `desktop`, after one of its keys.
-    let announce_allowed = announce.is_none_or(|scope| scope == "desktop" && RELAY_SETTING_PATHS.contains(&edit.path.as_str()));
+    let announce_allowed = announce.is_none_or(|scope| scope == "desktop" && relay_setting_allowed(edit.path.as_str()));
     if relay && !(relay_may_write(&edit) && announce_allowed) {
         return Err(CoreError::DomainError {
             domain: "config".into(),
@@ -247,17 +247,23 @@ async fn value_write(config: &Config, params: &Value, relay: bool) -> Result<Val
 /// `DesktopSettingsStore.update` (settings-store.ts:317-381) under `desktop`, `autoClear` and `autoCompact` under `agent`.
 const RELAY_SETTING_PATHS: &[&str] = super::schema::SETTING_UPDATE_PATHS;
 
+/// Retention flags in `SETTING_UPDATE_PATHS` stay desktop-only and are refused over relay.
+const RELAY_DENIED_SETTING_PATHS: &[&str] = &[mixdog_protocol::config::keys::DESKTOP_SESSION_AUTO_DELETE_CHECKPOINTS];
+
+fn relay_setting_allowed(path: &str) -> bool {
+    RELAY_SETTING_PATHS.contains(&path) && !RELAY_DENIED_SETTING_PATHS.contains(&path)
+}
+
 /// Whether a paired phone may make `edit`: exactly the config writes of Node's relay method table (b6f10295a
-/// remote-methods.ts `createRemoteMethods`): `updateSetting` ([`RELAY_SETTING_PATHS`]), `updateActivityRailPins` (:915,
-/// whole pins only, never `initializeIfMissing`), `setNotificationPreferences` (:1116, one device's merge),
-/// `setConversationNotification` (:1126) and `setQuotaAutoResume` (remote-session-methods.ts:89-92, a boolean). Remote
-/// access, browser site permissions, cookie auto-import, retention, volume and every other key were the desktop's alone.
+/// remote-methods.ts `createRemoteMethods`): `updateSetting` ([`RELAY_SETTING_PATHS`], excluding desktop-only
+/// retention flags), `updateActivityRailPins` (:915, whole pins only, never `initializeIfMissing`),
+/// `setNotificationPreferences` (:1116, one device's merge), `setConversationNotification` (:1126) and
+/// `setQuotaAutoResume` (remote-session-methods.ts:89-92, a boolean). Remote access, browser site permissions,
+/// cookie auto-import, retention, volume and every other key were the desktop's alone.
 fn relay_may_write(edit: &ConfigEdit) -> bool {
     let path = edit.path.as_str();
     match edit.mode {
-        ConfigWriteMode::Replace => {
-            RELAY_SETTING_PATHS.contains(&path) || path == "desktop.activityRailPins" || (path == "quotaAutoResume" && edit.value.is_boolean())
-        }
+        ConfigWriteMode::Replace => relay_setting_allowed(path) || path == "desktop.activityRailPins" || (path == "quotaAutoResume" && edit.value.is_boolean()),
         ConfigWriteMode::MergePatch | ConfigWriteMode::MergePatchBots => {
             path.strip_prefix("notifications.devices.").is_some_and(|id| !id.is_empty() && !id.contains('.'))
         }

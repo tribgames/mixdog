@@ -1309,7 +1309,12 @@ impl Inner {
         tracker.set_start_recovery(Some(Arc::clone(&sr)));
 
         let inner = Arc::clone(self);
+        let pre_guard = self.try_enter_root_op(&root);
         mixdog_rt::spawn("turn_review.start_raw_capture", mixdog_rt::TaskClass::Work, async move {
+            let _guard = match pre_guard {
+                Some(guard) => Some(guard),
+                None => inner.enter_root_op_async(&sr.root).await,
+            };
             inner.run_start_raw_capture(&owner, &tracker, &sr).await;
             let _ = done_tx.send(true);
         });

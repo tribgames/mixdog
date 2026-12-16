@@ -219,6 +219,8 @@ export const VALUE_ONLY_CAPABILITIES: ReadonlySet<string> = new Set([
   'resizeImage',
   'stageAttachmentOriginal',
   'runDoctor',
+  'getProjectUndoSnapshots',
+  'clearProjectUndoSnapshots',
 ]);
 
 const hasRpcReason = (error: unknown, ...reasons: string[]): boolean => {

@@ -248,7 +248,7 @@ impl SpawnFlowImpl {
 
     /// The shared validations (agent, preset, tag, cwd, prompt).
     pub async fn resolve_spawn_plan(&self, args: &Value, caller_cwd: Option<&str>, context: &SpawnContext) -> Result<SpawnPlan, String> {
-        self.resolve_spawn_plan_with_config(args, caller_cwd, context, None, None).await
+        self.resolve_spawn_plan_with_config(args, caller_cwd, context, None, None, false).await
     }
 
     async fn resolve_spawn_plan_with_config(
@@ -258,7 +258,12 @@ impl SpawnFlowImpl {
         context: &SpawnContext,
         pre_resolved: Option<ResolvedSpawnConfig>,
         isolated: Option<IsolatedWorkerInfo>,
+        inherited_cwd: bool,
     ) -> Result<SpawnPlan, String> {
+        let worker_cwd = match &isolated {
+            Some(info) => info.effective_cwd.clone(),
+            None => self.worker_cwd(args, caller_cwd, context, inherited_cwd)?,
+        };
         let world = &self.world;
         let resolved = match pre_resolved {
             Some(resolved) => resolved,
@@ -302,10 +307,6 @@ impl SpawnFlowImpl {
         let options = ResolveOptions { scan_sessions: wants_session_scan(args), exclude_terminal_traces: false, skip_released: true };
         let claim = self.registry.claim_tag(&explicit, &context.scope(), options, &|| world.next_tag(&agent, context)).await?;
         let tag = claim.tag.clone();
-        let worker_cwd = match &isolated {
-            Some(info) => info.effective_cwd.clone(),
-            None => self.worker_cwd(args, caller_cwd, context),
-        };
         let prompt = resolve_prompt(args, &context.caller_id(), &worker_cwd, &*self.env).await?;
         Ok(SpawnPlan { config, agent, agent_perm, preset_name, preset, tag, claim: Arc::new(claim), worker_cwd, prompt, isolated })
     }
@@ -324,11 +325,22 @@ impl SpawnFlowImpl {
     }
 
     /// Workers share their Lead's execution root. While the Lead runs in its worktree that
-    /// root is locked: neither `args.cwd` nor an inherited cwd can send a worker elsewhere.
-    fn worker_cwd(&self, args: &Value, caller_cwd: Option<&str>, context: &SpawnContext) -> String {
+    /// root is locked: omitting `args.cwd`, carrying an inherited respawn cwd, or passing an
+    /// equivalent path keeps the lock, while a conflicting explicit `args.cwd` is rejected
+    /// before any work starts.
+    fn worker_cwd(&self, args: &Value, caller_cwd: Option<&str>, context: &SpawnContext, inherited_cwd: bool) -> Result<String, String> {
         let (base_cwd, locked) = self.lead_root(caller_cwd, context);
         let requested = clean(args.get("cwd"));
-        if !locked && !requested.is_empty() { resolve_path(&base_cwd, &requested) } else { base_cwd }
+        if requested.is_empty() || (locked && inherited_cwd) {
+            return Ok(base_cwd);
+        }
+        let resolved = resolve_path(&base_cwd, &requested);
+        if locked && !same_cwd_path(&resolved, &base_cwd) {
+            return Err(format!(
+                "agent spawn: explicit cwd \"{resolved}\" conflicts with active managed workspace lock \"{base_cwd}\"; omit cwd or pass the locked worktree path"
+            ));
+        }
+        Ok(if locked { base_cwd } else { resolved })
     }
 
     async fn remove_copy(&self, worker_id: Option<&str>) {
@@ -407,7 +419,7 @@ impl SpawnFlowImpl {
 
     /// `prepareSpawnInProcess` after `refreshTagsFromSessions`.
     pub async fn prepare_spawn(&self, args: &Value, caller_cwd: Option<&str>, context: &SpawnContext) -> Result<PreparedSpawn, String> {
-        self.prepare_spawn_with_config(args, caller_cwd, context, None, None).await
+        self.prepare_spawn_with_config(args, caller_cwd, context, None, None, false).await
     }
 
     async fn prepare_spawn_with_config(
@@ -417,12 +429,16 @@ impl SpawnFlowImpl {
         context: &SpawnContext,
         pre_resolved: Option<ResolvedSpawnConfig>,
         isolated: Option<IsolatedWorkerInfo>,
+        inherited_cwd: bool,
     ) -> Result<PreparedSpawn, String> {
+        if isolated.is_none() {
+            self.worker_cwd(args, caller_cwd, context, inherited_cwd)?;
+        }
         self.registry.refresh_tags_from_sessions(false, &context.scope()).await?;
         // Shared admission with Lead workspace transitions: no spawn is prepared while the
         // Lead's workspace changes, no transition starts mid-spawn.
         let _leave = self.admission.enter_worker_spawn(&[context.owner_id(), context.caller_id()])?;
-        let plan = self.resolve_spawn_plan_with_config(args, caller_cwd, context, pre_resolved, isolated).await?;
+        let plan = self.resolve_spawn_plan_with_config(args, caller_cwd, context, pre_resolved, isolated, inherited_cwd).await?;
         let spec = self.spawn_session_spec(&plan, args, context);
         let Created { session, effective_cwd } = self.create_spawned_session(&plan, &spec).await?;
         // Reflect the bound executable route (which may be an admitted fallback) in statusline, tag, and metadata.
@@ -516,14 +532,25 @@ impl SpawnFlowImpl {
         notify: &SpawnContext,
         options: SpawnOptions,
     ) -> Result<Arc<JobHandle>, String> {
+        let mut args = args.clone();
+        let inherited_cwd = options.inherited_cwd;
+        if options.isolated.is_none() {
+            let resolved_cwd = self.worker_cwd(&args, Some(caller_cwd), context, inherited_cwd)?;
+            if !inherited_cwd
+                && !clean(args.get("cwd")).is_empty()
+                && let Some(map) = args.as_object_mut()
+            {
+                map.insert("cwd".into(), Value::String(resolved_cwd));
+            }
+        }
         let missing = |key: &str| clean(args.get(key)).is_empty();
         // Only resolve config/candidates ahead of job registration when the pending card needs a route lookup;
         // a fully pinned spawn registers immediately and runs any lookup inside the timed preparation task.
-        let resolved_cfg = if missing("model") || missing("provider") { Some(self.resolve_spawn_config(args).await) } else { None };
+        let resolved_cfg = if missing("model") || missing("provider") { Some(self.resolve_spawn_config(&args).await) } else { None };
         let resolved = resolved_cfg.as_ref().and_then(|cfg| cfg.preset.as_ref()).and_then(|res| res.as_ref().ok()).map(|s| &s.preset);
-        let meta = pending_spawn_meta(args, resolved, options.respawned);
+        let meta = pending_spawn_meta(&args, resolved, options.respawned);
         let start = StartContext::of(notify, true);
-        let (flow, args, caller_cwd, context) = (self.clone(), args.clone(), caller_cwd.to_owned(), context.clone());
+        let (flow, caller_cwd, context) = (self.clone(), caller_cwd.to_owned(), context.clone());
         let respawned = options.respawned;
         let isolated = options.isolated;
         let copy_guard = options.copy_guard;
@@ -540,7 +567,7 @@ impl SpawnFlowImpl {
                     let (args, caller_cwd, context) = (args.clone(), caller_cwd.clone(), context.clone());
                     match within_deadline(
                         SPAWN_PREP_DEADLINE,
-                        async move { preparing.prepare_spawn_with_config(&args, Some(&caller_cwd), &context, resolved_cfg, isolated).await },
+                        async move { preparing.prepare_spawn_with_config(&args, Some(&caller_cwd), &context, resolved_cfg, isolated, inherited_cwd).await },
                         move |late: PreparedSpawn| async move { closing.close_prepared_spawn(&late, "agent-spawn-prep-timeout").await },
                     )
                     .await
@@ -642,6 +669,25 @@ impl SpawnFlowImpl {
     }
 }
 
+/// Compares two resolved working-directory paths for equivalence across platform separator,
+/// verbatim prefix, trailing slash, and Windows case conventions.
+fn same_cwd_path(left: &str, right: &str) -> bool {
+    let key = |raw: &str| {
+        #[cfg(windows)]
+        let unprefixed = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\").or_else(|| raw.strip_prefix("//?/UNC/")) {
+            Some(resolve_path("", &format!(r"\\{unc}")))
+        } else {
+            raw.strip_prefix(r"\\?\").or_else(|| raw.strip_prefix("//?/")).map(|s| resolve_path("", s))
+        };
+        #[cfg(not(windows))]
+        let unprefixed: Option<String> = None;
+        let normalized = mixdog_core_api::turn_review::exact_path_key(unprefixed.as_deref().unwrap_or(raw));
+        let trimmed = normalized.trim_end_matches('/');
+        if trimmed.is_empty() && !normalized.is_empty() { "/".to_owned() } else { trimmed.to_owned() }
+    };
+    key(left) == key(right)
+}
+
 /// A prepared meta as the worker row spreads it (`...preparedSpawnMeta`).
 fn meta_json(meta: &JobMeta) -> Vec<(String, Value)> {
     let mut out = Vec::new();
@@ -673,6 +719,10 @@ impl SpawnFlow for Arc<SpawnFlowImpl> {
 
     fn active_lead_cwd(&self, caller_cwd: &str, caller: &Caller) -> String {
         self.lead_root(Some(caller_cwd), &caller.into()).0
+    }
+
+    fn check_spawn_cwd(&self, args: &Value, caller_cwd: &str, caller: &Caller) -> Result<(), String> {
+        self.worker_cwd(args, Some(caller_cwd), &caller.into(), false).map(|_| ())
     }
 }
 

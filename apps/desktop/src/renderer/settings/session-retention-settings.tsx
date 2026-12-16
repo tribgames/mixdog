@@ -1,7 +1,7 @@
 // Settings → General → Sessions: auto-archive of unused sessions and
 // auto-delete of archived ones (the core's session auto-retention cycle runs the pass:
 // native/core/crates/mixdog-core-session/src/session/auto_retention.rs).
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 import {
   SESSION_AUTO_ARCHIVE_DAY_CHOICES,
@@ -12,13 +12,11 @@ import {
 } from '../../shared/contract';
 import { t } from '../i18n';
 import { OpenSelect } from '../OpenSelect';
-import { subscribeSetupChanges } from '../setup-change-refresh';
-import { Group, SelectRow } from './capability-controls';
+import { Group, SelectRow, ToggleRow } from './capability-controls';
 import type { PanelContext } from './capability-data';
-import { getCachedDesktopStatus, readDesktopStatus, writeDesktopStatus } from './desktop-status-cache';
+import { writeDesktopStatus } from './desktop-status-cache';
 import { desktopBridge } from './desktop-bridge';
-
-type RetentionApi = Partial<Pick<DesktopApi, 'readSettings' | 'setSessionRetention'>>;
+import { useConfirmedDesktopStatus } from './use-desktop-status';
 
 const DAY_LABELS: Readonly<Record<number, string>> = {
   1: '1 day',
@@ -33,41 +31,20 @@ function dayOptions(choices: readonly number[]) {
 }
 
 export function SessionRetentionSettings({ pending }: Pick<PanelContext, 'pending'>) {
-  const api = desktopBridge<RetentionApi>();
-  const [settings, setSettings] = useState<DesktopSettings | null>(
-    () => getCachedDesktopStatus(api, 'settings') ?? null
-  );
+  const api = desktopBridge<Partial<DesktopApi>>();
+  const settings = useConfirmedDesktopStatus(api, 'settings', Boolean(api?.setSessionRetention));
   const [error, setError] = useState('');
-  // api is the window bridge read each render, listed so the read follows a replaced bridge.
-  useEffect(() => {
-    let live = true;
-    const read = () =>
-      void readDesktopStatus(api, 'settings')
-        ?.then((next) => {
-          if (live) setSettings(next);
-        })
-        .catch(() => {});
-    read();
-    const unsubscribe = subscribeSetupChanges(read);
-    return () => {
-      live = false;
-      unsubscribe();
-    };
-  }, [api]);
   if (!api?.setSessionRetention || !settings) return null;
-  const save = (key: SessionRetentionSettingKey, value: string) => {
-    const days = Number(value);
-    if (days === settings[key]) return;
+  const save = (write: () => Promise<DesktopSettings> | undefined) => {
     setError('');
-    void writeDesktopStatus(api, 'settings', () => api.setSessionRetention?.(key, days))
-      .then((saved) => {
-        // The newest value held: an answer overtaken by a newer read is not shown.
-        const current = getCachedDesktopStatus(api, 'settings') ?? saved;
-        if (current) setSettings(current);
-      })
-      .catch(() => setError(t('The setting could not be saved.')));
+    void writeDesktopStatus(api, 'settings', write).catch(() => setError(t('The setting could not be saved.')));
+  };
+  const saveDays = (key: SessionRetentionSettingKey, value: string) => {
+    const days = Number(value);
+    if (days !== settings[key]) save(() => api.setSessionRetention?.(key, days));
   };
   const busy = Boolean(pending);
+  const deleteEnabled = settings.sessionAutoDeleteDays > 0;
   const deleteTitle = t('Delete archived sessions after');
   return (
     <>
@@ -79,7 +56,7 @@ export function SessionRetentionSettings({ pending }: Pick<PanelContext, 'pendin
           value={String(settings.sessionAutoArchiveDays)}
           disabled={busy}
           options={dayOptions(SESSION_AUTO_ARCHIVE_DAY_CHOICES)}
-          onChange={(next) => save('sessionAutoArchiveDays', next)}
+          onChange={(next) => saveDays('sessionAutoArchiveDays', next)}
         />
         <div className="mixdog-settings__row">
           <div className="mixdog-settings__copy">
@@ -98,10 +75,25 @@ export function SessionRetentionSettings({ pending }: Pick<PanelContext, 'pendin
               value={String(settings.sessionAutoDeleteDays)}
               disabled={busy}
               options={dayOptions(SESSION_AUTO_DELETE_DAY_CHOICES)}
-              onChange={(next) => save('sessionAutoDeleteDays', next)}
+              onChange={(next) => saveDays('sessionAutoDeleteDays', next)}
             />
           </div>
         </div>
+        {api.updateSetting && (
+          <ToggleRow
+            title={t('Clean up checkpoints when sessions are auto-deleted')}
+            description={
+              deleteEnabled
+                ? t('Only checkpoints no longer needed by other sessions are removed.')
+                : t('Set a deletion period for archived sessions to enable cleanup.')
+            }
+            showDescription
+            checked={settings.sessionAutoDeleteCheckpoints !== false}
+            disabled={busy || !deleteEnabled}
+            optimistic={false}
+            onChange={(enabled) => save(() => api.updateSetting?.('sessionAutoDeleteCheckpoints', enabled))}
+          />
+        )}
         {error && <p role="alert">{error}</p>}
       </Group>
       <p className="session-retention-note">

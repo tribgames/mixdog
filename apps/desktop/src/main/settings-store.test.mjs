@@ -15,7 +15,8 @@ test('desktop settings read the canonical agent section and desktop defaults', (
     notificationVolume: 100,
     botHandoffLimit: 3,
     sessionAutoArchiveDays: 7,
-    sessionAutoDeleteDays: 90,
+    sessionAutoDeleteDays: 30,
+    sessionAutoDeleteCheckpoints: true,
     usagePinned: true,
     usageRailShortLong: false,
     usageAccountsExpanded: false,
@@ -56,7 +57,8 @@ test('desktop settings read the canonical agent section and desktop defaults', (
       notificationVolume: 250,
       botHandoffLimit: 3,
       sessionAutoArchiveDays: 7,
-      sessionAutoDeleteDays: 90,
+      sessionAutoDeleteDays: 30,
+      sessionAutoDeleteCheckpoints: true,
       usagePinned: false,
       usageRailShortLong: false,
       usageAccountsExpanded: false,
@@ -83,6 +85,43 @@ test('saved-login sign-in is on by default and an explicit off is kept', () => {
   assert.equal(requiredDesktopSettingKey('browserAutoSignIn'), 'browserAutoSignIn');
 });
 
+test('session retention defaults and checkpoint auto-delete respect explicit values and fail closed on invalid config', () => {
+  for (const absent of [{}, { desktop: undefined }, { desktop: {} }]) {
+    const defaults = desktopSettingsFromConfig(absent);
+    assert.equal(defaults.sessionAutoArchiveDays, 7);
+    assert.equal(defaults.sessionAutoDeleteDays, 30);
+    assert.equal(defaults.sessionAutoDeleteCheckpoints, true);
+  }
+
+  const explicit = desktopSettingsFromConfig({
+    desktop: { sessionAutoArchiveDays: 30, sessionAutoDeleteDays: 90, sessionAutoDeleteCheckpoints: false },
+  });
+  assert.equal(explicit.sessionAutoArchiveDays, 30);
+  assert.equal(explicit.sessionAutoDeleteDays, 90);
+  assert.equal(explicit.sessionAutoDeleteCheckpoints, false);
+  assert.equal(
+    desktopSettingsFromConfig({ desktop: { sessionAutoDeleteCheckpoints: true } }).sessionAutoDeleteCheckpoints,
+    true
+  );
+
+  for (const bad of ['true', 'false', 'off', 1, 0, null, [], {}]) {
+    const parsed = desktopSettingsFromConfig({ desktop: { sessionAutoDeleteCheckpoints: bad } });
+    assert.equal(parsed.sessionAutoDeleteCheckpoints, false, JSON.stringify(bad));
+    assert.equal(parsed.sessionAutoArchiveDays, 7);
+    assert.equal(parsed.sessionAutoDeleteDays, 30);
+    assert.equal(parsed.keepAwake, true);
+  }
+
+  for (const badDesktop of [null, 'bad', [], true, 1]) {
+    const parsed = desktopSettingsFromConfig({ desktop: badDesktop });
+    assert.equal(parsed.sessionAutoDeleteCheckpoints, false, JSON.stringify(badDesktop));
+    assert.equal(parsed.sessionAutoArchiveDays, 7);
+    assert.equal(parsed.sessionAutoDeleteDays, 30);
+    assert.equal(parsed.keepAwake, true);
+  }
+  assert.equal(requiredDesktopSettingKey('sessionAutoDeleteCheckpoints'), 'sessionAutoDeleteCheckpoints');
+});
+
 test('a control that is already on grandfathers its install marker', () => {
   const settings = desktopSettingsFromConfig({
     desktop: { browserControl: true, computerControl: true },
@@ -96,6 +135,7 @@ test('IPC accepts only the runtime-backed setting keys', () => {
   assert.equal(requiredDesktopSettingKey('autoCompact'), 'autoCompact');
   assert.equal(requiredDesktopSettingKey('keepAwake'), 'keepAwake');
   assert.equal(requiredDesktopSettingKey('runInBackground'), 'runInBackground');
+  assert.equal(requiredDesktopSettingKey('sessionAutoDeleteCheckpoints'), 'sessionAutoDeleteCheckpoints');
   assert.equal(requiredDesktopSettingKey('computerControl'), 'computerControl');
   assert.equal(requiredDesktopSettingKey('computerObserveOnly'), 'computerObserveOnly');
   assert.equal(requiredDesktopSettingKey('browserControl'), 'browserControl');
@@ -219,6 +259,7 @@ test('settings are read and written as operations of the core', async () => {
   const store = new DesktopSettingsStore(port);
   assert.deepEqual(await store.read(), { keepAwake: true });
   assert.deepEqual(await store.update('keepAwake', false), { keepAwake: false });
+  await store.update('sessionAutoDeleteCheckpoints', false);
   await store.updateNotificationVolume(40);
   await store.updateSessionRetention('sessionAutoArchiveDays', 30);
   await store.updateBrowserPermissions(defaultBrowserPermissionPolicy());
@@ -227,6 +268,7 @@ test('settings are read and written as operations of the core', async () => {
     [
       ['readSettings', []],
       ['updateSetting', ['keepAwake', false]],
+      ['updateSetting', ['sessionAutoDeleteCheckpoints', false]],
       ['updateNotificationVolume', [40]],
       ['updateSessionRetention', ['sessionAutoArchiveDays', 30]],
       ['updateBrowserPermissions', [defaultBrowserPermissionPolicy()]],
@@ -237,8 +279,12 @@ test('settings are read and written as operations of the core', async () => {
 test('an invalid volume, retention or pin list is refused before the core is asked', async () => {
   const { port, calls } = recordingPort();
   const store = new DesktopSettingsStore(port);
+  await assert.rejects(store.update('sessionAutoDeleteCheckpoints', 'false'), /enabled must be a boolean/);
+  await assert.rejects(store.update('sessionAutoDeleteCheckpoints', 0), /enabled must be a boolean/);
+  await assert.rejects(store.update('homeAccess', true), /setting key is invalid/);
   await assert.rejects(store.updateNotificationVolume(401), /notification volume is invalid/);
   await assert.rejects(store.updateSessionRetention('sessionAutoArchiveDays', 3), /retention days are invalid/);
+  await assert.rejects(store.updateSessionRetention('sessionAutoDeleteCheckpoints', true), /retention setting is invalid/);
   await assert.rejects(store.updateActivityRailPins(['nowhere']), /Activity rail pins must be/);
   await assert.rejects(store.updateBrowserCookieAutoImport({ enabled: true, profileId: '' }), /needs a Chrome profile/);
   assert.deepEqual(calls, []);
@@ -279,12 +325,38 @@ test('a setting changed by another writer reaches the watcher once, unrelated co
   assert.equal(watchers.size, 0);
 });
 
-test('the session retention policy is read from the core config, null when a stored value is invalid', async () => {
+test('the session retention policy is read from the core config, null when a stored day value is invalid', async () => {
   const stored = { config: { desktop: { sessionAutoArchiveDays: 30 } } };
   const { port } = recordingPort({ 'config/read': () => stored });
   const store = new DesktopSettingsStore(port);
-  assert.deepEqual(await store.readSessionRetention(), { sessionAutoArchiveDays: 30, sessionAutoDeleteDays: 90 });
-  stored.config.desktop.sessionAutoDeleteDays = 5;
+  assert.deepEqual(await store.readSessionRetention(), {
+    sessionAutoArchiveDays: 30,
+    sessionAutoDeleteDays: 30,
+    sessionAutoDeleteCheckpoints: true,
+  });
+  stored.config.desktop = { sessionAutoArchiveDays: 7, sessionAutoDeleteDays: 90, sessionAutoDeleteCheckpoints: false };
+  assert.deepEqual(await store.readSessionRetention(), {
+    sessionAutoArchiveDays: 7,
+    sessionAutoDeleteDays: 90,
+    sessionAutoDeleteCheckpoints: false,
+  });
+  for (const bad of ['yes', 'false', 1, 0, null, [], {}]) {
+    stored.config.desktop = { sessionAutoArchiveDays: 30, sessionAutoDeleteCheckpoints: bad };
+    assert.deepEqual(
+      await store.readSessionRetention(),
+      { sessionAutoArchiveDays: 30, sessionAutoDeleteDays: 30, sessionAutoDeleteCheckpoints: false },
+      JSON.stringify(bad)
+    );
+  }
+  for (const badDesktop of [null, 'bad', [], true, 1]) {
+    stored.config.desktop = badDesktop;
+    assert.deepEqual(
+      await store.readSessionRetention(),
+      { sessionAutoArchiveDays: 7, sessionAutoDeleteDays: 30, sessionAutoDeleteCheckpoints: false },
+      JSON.stringify(badDesktop)
+    );
+  }
+  stored.config.desktop = { sessionAutoArchiveDays: 30, sessionAutoDeleteDays: 5 };
   assert.equal(await store.readSessionRetention(), null);
 });
 

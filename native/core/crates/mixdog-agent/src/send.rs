@@ -345,7 +345,7 @@ pub fn wire_request(
     ModelRequest { model: model.to_owned(), messages, tools, options }
 }
 
-fn tail_reminder_message(text: &str) -> mixdog_core_api::domain::provider::Message {
+pub(crate) fn tail_reminder_message(text: &str) -> mixdog_core_api::domain::provider::Message {
     let mut reminder = mixdog_core_api::domain::provider::Message::new(
         mixdog_core_api::domain::provider::Role::User,
         mixdog_core_api::domain::provider::Content::Text(text.to_owned().into()),
@@ -1808,6 +1808,7 @@ impl Run {
         self.model = switch.model;
         self.retry = RetryStates::new(&self.model);
         self.context_overflow_retry_used = false;
+        self.reactive_overflow_error = None;
         // The one-shot recoveries the left model spent, and the tools its provider refused, belong to its requests; the next
         // model's first request gets its own, and the left provider's continuation state is not the next one's.
         self.replay_repair_used = false;
@@ -1835,15 +1836,27 @@ impl Run {
     /// once is allowed when nothing reached the user; a second overflow, or
     /// one after output was shown, surfaces.
     async fn on_context_overflow(&mut self, error: ProviderError, replay_safe: bool) -> Result<Recovery, AgentError> {
+        let policy = self.config.compact.as_ref().and_then(CompactPolicy::resolve);
+        if !self.context_overflow_retry_used
+            && !self.compaction_guard.is_stopped()
+            && policy.is_some()
+            && replay_safe
+            && (self.env.compactor.is_some() || crate::compact::fresh::antigravity_fresh_replay_limit(self.provider.id().as_str()).is_none())
+        {
+            self.context_overflow_retry_used = true;
+            self.reactive_overflow_error = Some(error);
+            return Ok(Recovery::RetryRound);
+        }
+        self.finish_context_overflow(error).await?;
+        Ok(Recovery::RetryRound)
+    }
+
+    /// Surfaces an unrecovered context overflow unless a fallback route takes over (`Ok(())`).
+    pub(crate) async fn finish_context_overflow(&mut self, error: ProviderError) -> Result<(), AgentError> {
         let (policy, context_window) = {
             let settings = self.config.compact.as_ref();
             (settings.and_then(CompactPolicy::resolve), settings.and_then(|s| s.context_window).filter(|window| *window > 0))
         };
-        if !self.context_overflow_retry_used && !self.compaction_guard.is_stopped() && policy.is_some() && replay_safe {
-            self.context_overflow_retry_used = true;
-            self.reactive_overflow_retry_pending = true;
-            return Ok(Recovery::RetryRound);
-        }
         if self.compaction_guard.is_stopped() {
             self.emit_compaction_stop_notice();
         }
@@ -1862,7 +1875,7 @@ impl Run {
             cause: Some(error.message.clone()),
         }));
         match self.try_route(&error).await? {
-            Route::Switched => Ok(Recovery::RetryRound),
+            Route::Switched => Ok(()),
             // A chain that ran out names every model tried: that error replaces the overflow.
             Route::Surface(annotated) if annotated.message != error.message => Err(AgentError::Provider(annotated)),
             Route::Surface(_) | Route::Stay => Err(overflow),

@@ -94,6 +94,32 @@ test('autoCleanupFinished: set_desktop_settings writes only it and answers the p
   assert.equal(writes.length, 1);
 });
 
+test('sessionAutoDeleteCheckpoints: set_desktop_settings defaults true, writes booleans via updateSetting, rejects non-booleans', async () => {
+  const { run, writes } = fixture();
+  const initial = (await run({ action: 'status', domain: 'desktop' })).settings;
+  assert.equal(initial.sessionAutoArchiveDays, 7);
+  assert.equal(initial.sessionAutoDeleteDays, 30);
+  assert.equal(initial.sessionAutoDeleteCheckpoints, true);
+  const disabled = await run({ action: 'set_desktop_settings', desktop: { sessionAutoDeleteCheckpoints: false } });
+  assert.deepEqual(writes, [['sessionAutoDeleteCheckpoints', false]]);
+  assert.deepEqual(disabled.previous, { sessionAutoDeleteCheckpoints: true });
+  assert.equal(disabled.settings.sessionAutoDeleteCheckpoints, false);
+  const reenabled = await run({ action: 'set_desktop_settings', desktop: { sessionAutoDeleteCheckpoints: true } });
+  assert.deepEqual(writes, [
+    ['sessionAutoDeleteCheckpoints', false],
+    ['sessionAutoDeleteCheckpoints', true],
+  ]);
+  assert.deepEqual(reenabled.previous, { sessionAutoDeleteCheckpoints: false });
+  assert.equal(reenabled.settings.sessionAutoDeleteCheckpoints, true);
+  for (const bad of ['false', 'off', 0, 1, null]) {
+    await assert.rejects(
+      run({ action: 'set_desktop_settings', desktop: { sessionAutoDeleteCheckpoints: bad } }),
+      /Unsupported Desktop setting/
+    );
+  }
+  assert.equal(writes.length, 2);
+});
+
 test('activity rail pins: setup replaces the ordered list and refuses an unknown pin id', async () => {
   const { run } = fixture();
   const result = await run({ action: 'set_activity_rail_pins', activityRailPins: ['search', 'sessions'] });
@@ -282,9 +308,11 @@ test('session retention days: written via setSessionRetention, only the offered 
     calls.push([key, days]);
     return { [key]: days };
   };
-  await run({ action: 'set_desktop_settings', desktop: { sessionAutoArchiveDays: 14, sessionAutoDeleteDays: 0 } });
+  await run({ action: 'set_desktop_settings', desktop: { sessionAutoArchiveDays: 14, sessionAutoDeleteDays: 90 } });
+  await run({ action: 'set_desktop_settings', desktop: { sessionAutoDeleteDays: 0 } });
   assert.deepEqual(calls, [
     ['sessionAutoArchiveDays', 14],
+    ['sessionAutoDeleteDays', 90],
     ['sessionAutoDeleteDays', 0],
   ]);
   // 14 is an archive choice but not a delete choice; strings are never days.
@@ -295,7 +323,7 @@ test('session retention days: written via setSessionRetention, only the offered 
   ]) {
     await assert.rejects(run({ action: 'set_desktop_settings', desktop }), /must be one of/);
   }
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
 });
 
 test('appearance markdownDefaultView, linkPreview and toolActivityExpansion write, read back and reject bad values', async () => {

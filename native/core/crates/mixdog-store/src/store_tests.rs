@@ -5473,3 +5473,464 @@ async fn lightweight_worker_map_queries_match_worker_rows_preserve_withheld_priv
         assert!(plan.iter().any(|p| p.contains("USING INDEX sqlite_autoindex_sessions_1")), "{sql}: {plan:?}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn checkpoint_purge_markers_reject_corrupt_partial_mismatched_and_invalid_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().to_path_buf();
+    let io_lane = tokens().interactive_io;
+    let write_lane = tokens().durability_io;
+
+    let record = |id: &str| {
+        let data = data.clone();
+        let id = id.to_owned();
+        async move { write_lane.submit(&CancellationToken::new(), move |lane| crate::checkpoint_purges::record(lane, &data, &id)).expect("lane").await.unwrap() }
+    };
+    let list = || {
+        let data = data.clone();
+        async move { io_lane.submit(&CancellationToken::new(), move |lane| crate::checkpoint_purges::list_pending(lane, &data)).expect("lane").await.unwrap() }
+    };
+    let absent = |id: &str| {
+        let data = data.clone();
+        let id = id.to_owned();
+        async move {
+            io_lane.submit(&CancellationToken::new(), move |lane| crate::checkpoint_purges::session_dir_absent(lane, &data, &id)).expect("lane").await.unwrap()
+        }
+    };
+    let ack = |id: &str| {
+        let data = data.clone();
+        let id = id.to_owned();
+        async move {
+            write_lane.submit(&CancellationToken::new(), move |lane| crate::checkpoint_purges::acknowledge(lane, &data, &id)).expect("lane").await.unwrap()
+        }
+    };
+
+    assert!(list().await.unwrap().is_empty());
+    let too_long = "s".repeat(crate::schema::bounded::ID_MAX + 1);
+    for bad in ["", "../escape", "a/b", "a\\b", "bad.id", too_long.as_str()] {
+        assert!(record(bad).await.is_err(), "invalid id {bad:?} must be refused");
+        assert!(!absent(bad).await.unwrap(), "invalid id {bad:?} must never report absent");
+    }
+
+    // 240-byte and ID_MAX (256-byte) IDs would overflow 255-byte filesystems with a raw tmp suffix;
+    // SHA-256 filenames keep both the marker and temp names short while preserving the exact ID in the body.
+    let long_240 = format!("sess_{}", "a".repeat(235));
+    let long_256 = format!("sess_{}", "b".repeat(crate::schema::bounded::ID_MAX - 5));
+    record(&long_256).await.unwrap();
+    record("sess_b").await.unwrap();
+    record(&long_240).await.unwrap();
+    record("sess_a").await.unwrap();
+
+    let markers = data.join(crate::checkpoint_purges::CHECKPOINT_PURGES_DIR);
+    let long_name = crate::checkpoint_purges::marker_file_name(&long_256);
+    assert_eq!(long_name.len(), crate::schema::bounded::SHA256_HEX_MAX);
+    assert!(markers.join(&long_name).is_file());
+    assert!(!markers.join(&long_240).exists(), "markers must be keyed by digest, not raw session id");
+
+    let mut expected = vec![long_240.clone(), long_256.clone(), "sess_a".to_owned(), "sess_b".to_owned()];
+    expected.sort();
+    assert_eq!(list().await.unwrap(), expected);
+
+    // Plant corrupt, partial, wrong-version, cross-session-copied, trailing, oversized, uppercase-hex,
+    // raw-id, tmp, directory, and non-ID files.
+    let valid_a_body = std::fs::read(markers.join(crate::checkpoint_purges::marker_file_name("sess_a"))).unwrap();
+    std::fs::write(markers.join(crate::checkpoint_purges::marker_file_name("sess_empty")), b"").unwrap();
+    std::fs::write(markers.join(crate::checkpoint_purges::marker_file_name("sess_partial")), &valid_a_body[..valid_a_body.len() - 2]).unwrap();
+    std::fs::write(markers.join(crate::checkpoint_purges::marker_file_name("sess_wrong_ver")), b"mixdog-checkpoint-purge:v2:sess_wrong_ver\n").unwrap();
+    std::fs::write(markers.join(crate::checkpoint_purges::marker_file_name("sess_swapped")), &valid_a_body).unwrap();
+    std::fs::write(markers.join(crate::checkpoint_purges::marker_file_name("sess_trailing")), b"mixdog-checkpoint-purge:v1:sess_trailing\nextra").unwrap();
+    std::fs::write(markers.join(crate::checkpoint_purges::marker_file_name("sess_oversized")), vec![b'x'; 1024]).unwrap();
+    std::fs::write(markers.join(crate::checkpoint_purges::marker_file_name("sess_upper").to_ascii_uppercase()), b"mixdog-checkpoint-purge:v1:sess_upper\n")
+        .unwrap();
+    std::fs::write(markers.join("sess_raw"), b"mixdog-checkpoint-purge:v1:sess_raw\n").unwrap();
+    std::fs::write(markers.join(format!(".{}.tmp-0123456789abcdef", crate::checkpoint_purges::marker_file_name("sess_tmp"))), &valid_a_body).unwrap();
+    std::fs::create_dir(markers.join(crate::checkpoint_purges::marker_file_name("sess_dir"))).unwrap();
+    std::fs::write(markers.join("bad.name"), &valid_a_body).unwrap();
+
+    assert_eq!(list().await.unwrap(), expected, "only intact digest-matched markers authorize cleanup");
+
+    std::fs::create_dir_all(data.join("sessions/sess_a")).unwrap();
+    assert!(!absent("sess_a").await.unwrap(), "existing session dir must not report absent");
+    std::fs::remove_dir_all(data.join("sessions/sess_a")).unwrap();
+    assert!(absent("sess_a").await.unwrap(), "removed session dir reports absent");
+
+    ack("sess_a").await.unwrap();
+    ack(&long_240).await.unwrap();
+    ack(&long_256).await.unwrap();
+    assert_eq!(list().await.unwrap(), ["sess_b"]);
+    ack("sess_a").await.unwrap();
+    assert_eq!(list().await.unwrap(), ["sess_b"]);
+}
+
+async fn list_pending_checkpoints(root: &Path) -> Vec<String> {
+    let root = root.to_path_buf();
+    tokens()
+        .interactive_io
+        .submit(&CancellationToken::new(), move |lane| crate::checkpoint_purges::list_pending(lane, &root))
+        .expect("lane")
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+fn deleted_manual_rec() -> Encoded {
+    rec(json!({"k":"meta","change":{"inline":{"set":{"deleted":true},"unset":[]}}}))
+}
+
+fn deleted_auto_rec(log_id: &str) -> Encoded {
+    rec(json!({
+        "k": "meta",
+        "change": { "inline": { "set": { "deleted": true, "autoDeleteCheckpoints": log_id }, "unset": [] } }
+    }))
+}
+
+fn deleted_head(id: &str, log_id: &str, auth: Option<serde_json::Value>) -> CatalogHead {
+    let mut h = head(id, "task", id);
+    h.log_id = log_id.to_owned();
+    let mut map = serde_json::json!({ "id": id, "title": id, "updatedAt": 1, "deleted": true }).as_object().unwrap().clone();
+    if let Some(value) = auth {
+        map.insert(crate::summary::AUTO_DELETE_CHECKPOINTS.into(), value);
+    }
+    h.header = map.into();
+    h
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_delete_checkpoint_handoff_waits_for_fork_survives_rebuild_and_revokes_on_reprojection() {
+    let env = Env::new();
+
+    // Bare boolean or mismatched log_id must never authorize cleanup; matching log_id with deleted does.
+    env.store.upsert(deleted_head("revoked", LOG_ID, Some(json!(true))), DirtyMark::Clear).await.unwrap();
+    assert!(!env.store.has_auto_delete_checkpoint_intents().await.unwrap());
+    env.store.upsert(deleted_head("revoked", LOG_ID, Some(json!("000000000000000000000000"))), DirtyMark::Clear).await.unwrap();
+    assert!(!env.store.has_auto_delete_checkpoint_intents().await.unwrap());
+    env.store.upsert(deleted_head("revoked", LOG_ID, Some(json!(LOG_ID))), DirtyMark::Clear).await.unwrap();
+    assert!(env.store.has_auto_delete_checkpoint_intents().await.unwrap());
+
+    // Without `deleted: true`, `autoDeleteCheckpoints` must not keep authorization.
+    let mut rev_head = head("revoked", "task", "Revoked");
+    rev_head.header = serde_json::json!({
+        "id": "revoked",
+        "title": "Revoked",
+        "updatedAt": 2,
+        "autoDeleteCheckpoints": LOG_ID,
+    })
+    .as_object()
+    .unwrap()
+    .clone()
+    .into();
+    env.store.upsert(rev_head, DirtyMark::Clear).await.unwrap();
+    {
+        let db = rusqlite::Connection::open(env.data.join(INDEX_FILE)).unwrap();
+        let count: i64 = db.query_row("SELECT count(*) FROM auto_delete_checkpoints WHERE session = 'revoked'", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 0, "re-projection without deleted: true must clear the sidecar row");
+    }
+    // `UPSERT_SQL` preserves `deleted = 1` monotonically, so `sessions.deleted` stays 1 while the
+    // sidecar row is cleared (unknown); `deleted_head(..., None)` below resolves it back to `0`.
+    env.store.upsert(deleted_head("revoked", LOG_ID, Some(json!(LOG_ID))), DirtyMark::Clear).await.unwrap();
+    assert!(env.store.has_auto_delete_checkpoint_intents().await.unwrap());
+    env.store.upsert(deleted_head("revoked", LOG_ID, None), DirtyMark::Clear).await.unwrap();
+    assert!(!env.store.has_auto_delete_checkpoint_intents().await.unwrap());
+
+    // Non-deleted session with `autoDeleteCheckpoints` in header must not record authorization.
+    let mut live_head = head("live_only", "task", "Live");
+    live_head.header =
+        serde_json::json!({ "id": "live_only", "title": "Live", "updatedAt": 1, "autoDeleteCheckpoints": LOG_ID }).as_object().unwrap().clone().into();
+    env.store.upsert(live_head, DirtyMark::Clear).await.unwrap();
+    assert!(!env.store.has_auto_delete_checkpoint_intents().await.unwrap());
+
+    std::fs::create_dir_all(env.data.join("sessions")).unwrap();
+    assert_eq!(env.store.purge_deleted(tokens().maintenance_io, env.data.clone()).await.unwrap(), ["revoked"]);
+    assert!(list_pending_checkpoints(&env.data).await.is_empty(), "revoked session must not emit checkpoint handoff");
+
+    // Older-build header update trigger invalidation on `sessions.summary`.
+    env.store.upsert(head("legacy", "task", "Legacy"), DirtyMark::Clear).await.unwrap();
+    {
+        let db = rusqlite::Connection::open(env.data.join(INDEX_FILE)).unwrap();
+        db.execute("INSERT INTO auto_delete_checkpoints (session, authorized) VALUES ('legacy', 1)", []).unwrap();
+        db.execute("UPDATE sessions SET summary = summary WHERE id = 'legacy'", []).unwrap();
+        let count: i64 = db.query_row("SELECT count(*) FROM auto_delete_checkpoints WHERE session = 'legacy'", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 0, "header summary update trigger must invalidate stale authorization");
+    }
+
+    // Fork-deferred auto-deleted base `p0`, surviving fork `c0`, and unrelated manual delete `m0`.
+    let p = env.create("p0", None).await;
+    let (p, _) = env.commit(p, vec![item("p1"), item("p2")]).await;
+    let c = env.create("c0", Some(("p0", 3))).await;
+    let (c, _) = env.commit(c, vec![item("c1")]).await;
+    let m = env.create("m0", None).await;
+    let (m, _) = env.commit(m, vec![item("m1"), deleted_manual_rec()]).await;
+    drop(m);
+    let (p, _) = env.commit(p, vec![deleted_auto_rec(LOG_ID)]).await;
+    drop(p);
+
+    assert_eq!(env.store.purge_deleted(tokens().maintenance_io, env.data.clone()).await.unwrap(), ["m0"]);
+    assert!(env.dir("p0").join(log_name(0)).is_file(), "base stays on disk while fork survives");
+    assert!(env.store.has_auto_delete_checkpoint_intents().await.unwrap());
+    assert!(list_pending_checkpoints(&env.data).await.is_empty(), "neither manual m0 nor fork-held p0 emits a handoff");
+
+    // A full index rebuild from logs preserves p0's checkpoint intent and still protects it while c0 lives.
+    let rebuilt_dir = tempfile::tempdir().unwrap();
+    copy_tree(&env.data.join("sessions"), &rebuilt_dir.path().join("sessions"));
+    let rebuilt = open_index(rebuilt_dir.path()).unwrap();
+    assert!(rebuilt.purge_once_projected(tokens().maintenance_io, rebuilt_dir.path().to_path_buf()).await.unwrap().is_empty());
+    assert!(rebuilt.has_auto_delete_checkpoint_intents().await.unwrap());
+    assert!(list_pending_checkpoints(rebuilt_dir.path()).await.is_empty());
+    rebuilt.close();
+
+    // Manually deleting the surviving fork purges c0 and then p0, handing off ONLY p0.
+    let (c, _) = env.commit(c, vec![deleted_manual_rec()]).await;
+    drop(c);
+    assert_eq!(env.store.purge_deleted(tokens().maintenance_io, env.data.clone()).await.unwrap(), ["c0", "p0"]);
+    assert!(!env.dir("p0").exists() && !env.dir("c0").exists());
+    assert!(!env.store.has_auto_delete_checkpoint_intents().await.unwrap());
+    assert_eq!(list_pending_checkpoints(&env.data).await, ["p0"]);
+
+    // Marker lives outside store.sqlite and survives index removal + rebuild.
+    env.store.close();
+    std::fs::remove_file(env.data.join(INDEX_FILE)).unwrap();
+    let reopened = open_index(&env.data).unwrap();
+    assert_eq!(list_pending_checkpoints(&env.data).await, ["p0"]);
+    reopened.close();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boot_purge_and_incomplete_recovery_record_checkpoint_handoffs_only_when_authorized() {
+    let env = Env::new();
+
+    for (id, auto) in [("boot_auto", true), ("boot_manual", false), ("half_no_marker", true), ("half_mid_purge", true)] {
+        let w = env.create(id, None).await;
+        let del = if auto { deleted_auto_rec(LOG_ID) } else { deleted_manual_rec() };
+        let (w, _) = env.commit(w, vec![item("i1"), del]).await;
+        drop(w);
+        env.store.upsert(deleted_head(id, LOG_ID, auto.then(|| json!(LOG_ID))), DirtyMark::Clear).await.unwrap();
+    }
+    let keep = env.create("live_keep", None).await;
+    drop(keep);
+    env.store.upsert(head("live_keep", "task", "live_keep"), DirtyMark::Clear).await.unwrap();
+
+    // Deferred rebuild path: copy sessions before simulating half-purge and verify purge_once_projected records only authorized IDs.
+    let rebuilt_dir = tempfile::tempdir().unwrap();
+    copy_tree(&env.data.join("sessions"), &rebuilt_dir.path().join("sessions"));
+    let rebuilt = open_index(rebuilt_dir.path()).unwrap();
+    let mut deferred = rebuilt.purge_once_projected(tokens().maintenance_io, rebuilt_dir.path().to_path_buf()).await.unwrap();
+    deferred.sort();
+    assert_eq!(deferred, ["boot_auto", "boot_manual", "half_mid_purge", "half_no_marker"]);
+    assert_eq!(list_pending_checkpoints(rebuilt_dir.path()).await, ["boot_auto", "half_mid_purge", "half_no_marker"]);
+    rebuilt.close();
+
+    // `half_mid_purge` already published its marker before `log.000000` was unlinked (real mid-purge crash);
+    // `half_no_marker` lost `log.000000` with no marker and must NOT synthesize permission from absence.
+    let data_for_marker = env.data.clone();
+    on_lane(move |lane| crate::checkpoint_purges::record(lane, &data_for_marker, "half_mid_purge").unwrap()).await;
+    std::fs::remove_file(env.dir("half_mid_purge").join(log_name(0))).unwrap();
+    std::fs::remove_file(env.dir("half_no_marker").join(log_name(0))).unwrap();
+    env.store.close();
+
+    let reopened = open_index(&env.data).unwrap();
+    for gone in ["boot_auto", "boot_manual", "half_mid_purge", "half_no_marker"] {
+        assert!(!env.dir(gone).exists(), "{gone} should be purged");
+    }
+    assert!(env.dir("live_keep").exists());
+    assert_eq!(list_pending_checkpoints(&env.data).await, ["boot_auto", "half_mid_purge"]);
+    reopened.close();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn legacy_and_mismatched_checkpoint_auth_never_survive_manual_delete() {
+    let env = Env::new();
+    let origin = |id: &str| {
+        json!({
+            "migration": {
+                "manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+                "item_key": format!("session/{id}"),
+                "source_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            }
+        })
+    };
+    let make_session = |id: &str, migrated: bool, header: serde_json::Value| {
+        let mut v = json!({"k":"session","v":2,"id":id,"log_id":LOG_ID,"header":{"inline":header}});
+        if migrated {
+            v["origin"] = origin(id);
+        }
+        rec(v)
+    };
+    let meta_set = |set: serde_json::Value| rec(json!({"k":"meta","change":{"inline":{"set":set,"unset":[]}}}));
+
+    // 1. Migrated legacy header with autoDeleteCheckpoints: true (no deleted mark), followed by manual delete.
+    let w = env.create_from("mig_bool_manual", make_session("mig_bool_manual", true, json!({"title":"t","autoDeleteCheckpoints":true}))).await;
+    drop(env.commit(w, vec![deleted_manual_rec()]).await);
+    // 2. Migrated legacy header with deleted: true and matching log_id in session frame.
+    drop(
+        env.create_from("mig_deleted_match", make_session("mig_deleted_match", true, json!({"title":"t","deleted":true,"autoDeleteCheckpoints":LOG_ID}))).await,
+    );
+    // 3. Unmigrated session frame carrying matching log_id, followed by manual delete.
+    let w = env.create_from("sess_match_manual", make_session("sess_match_manual", false, json!({"title":"t","autoDeleteCheckpoints":LOG_ID}))).await;
+    drop(env.commit(w, vec![deleted_manual_rec()]).await);
+    // 4. Separate live meta setting matching log_id, followed by manual delete.
+    let w = env.create("pre_meta_manual", None).await;
+    let (w, _) = env.commit(w, vec![meta_set(json!({"autoDeleteCheckpoints": LOG_ID}))]).await;
+    drop(env.commit(w, vec![deleted_manual_rec()]).await);
+    // 5. Manual delete followed by retroactive meta trying to add matching log_id without deleted: true.
+    let w = env.create("post_meta_attach", None).await;
+    let (w, _) = env.commit(w, vec![deleted_manual_rec()]).await;
+    drop(env.commit(w, vec![meta_set(json!({"autoDeleteCheckpoints": LOG_ID}))]).await);
+    // 6. Legacy bare boolean in delete meta frame.
+    let w = env.create("meta_bool", None).await;
+    drop(env.commit(w, vec![meta_set(json!({"deleted": true, "autoDeleteCheckpoints": true}))]).await);
+    // 7. Wrong log_id in delete meta frame.
+    let w = env.create("meta_wrong_log", None).await;
+    drop(env.commit(w, vec![meta_set(json!({"deleted": true, "autoDeleteCheckpoints": "000000000000000000000000"}))]).await);
+    // 8. Positive control: matching log_id in the same delete meta frame, plus a harmless later title update.
+    let w = env.create("valid_auto", None).await;
+    let (w, _) = env.commit(w, vec![deleted_auto_rec(LOG_ID)]).await;
+    drop(env.commit(w, vec![meta_set(json!({"title": "after"}))]).await);
+
+    // Also verify log-folding path on full rebuild (no sidecar): only valid_auto emits a marker.
+    let rebuilt_dir = tempfile::tempdir().unwrap();
+    copy_tree(&env.data.join("sessions"), &rebuilt_dir.path().join("sessions"));
+    let rebuilt = open_index(rebuilt_dir.path()).unwrap();
+    rebuilt.purge_once_projected(tokens().maintenance_io, rebuilt_dir.path().to_path_buf()).await.unwrap();
+    assert_eq!(list_pending_checkpoints(rebuilt_dir.path()).await, ["valid_auto"]);
+    rebuilt.close();
+
+    // Live purge path: only valid_auto emits a marker.
+    env.store.purge_deleted(tokens().maintenance_io, env.data.clone()).await.unwrap();
+    assert_eq!(list_pending_checkpoints(&env.data).await, ["valid_auto"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn incomplete_authorized_base_with_owed_fork_emits_no_marker_and_fork_edge_blocks_delivery() {
+    let env = Env::new();
+    let p_owed = env.create("p_owed", None).await;
+    let (p_owed, _) = env.commit(p_owed, vec![item("po1"), deleted_auto_rec(LOG_ID)]).await;
+    drop(p_owed);
+    let c_owed = env.create("c_owed", Some(("p_owed", 2))).await;
+    drop(env.commit(c_owed, vec![item("co1")]).await);
+    env.store.upsert(deleted_head("p_owed", LOG_ID, Some(json!(LOG_ID))), DirtyMark::Clear).await.unwrap();
+
+    let p_live = env.create("p_live", None).await;
+    let (p_live, _) = env.commit(p_live, vec![item("pl1"), deleted_auto_rec(LOG_ID)]).await;
+    drop(p_live);
+    let c_live = env.create("c_live", Some(("p_live", 2))).await;
+    drop(env.commit(c_live, vec![item("cl1")]).await);
+    env.store.upsert(deleted_head("p_live", LOG_ID, Some(json!(LOG_ID))), DirtyMark::Clear).await.unwrap();
+    env.store.upsert(head("c_live", "task", "c_live"), DirtyMark::Clear).await.unwrap();
+
+    // Stage a pre-existing marker for p_live (whose fork_edges row remains), and leave p_owed with no marker.
+    let marker_data = env.data.clone();
+    on_lane(move |lane| crate::checkpoint_purges::record(lane, &marker_data, "p_live").unwrap()).await;
+    env.store.close();
+
+    // Simulate interrupted rebuild before c_owed's first frame: no fork_edges row for c_owed yet, dirty = 1.
+    {
+        let db = rusqlite::Connection::open(env.data.join(INDEX_FILE)).unwrap();
+        db.execute("DELETE FROM fork_edges WHERE child = 'c_owed'", []).unwrap();
+        db.execute("UPDATE sessions SET dirty = 0 WHERE id = 'c_live'", []).unwrap();
+        db.execute("UPDATE sessions SET dirty = 1 WHERE id = 'c_owed'", []).unwrap();
+    }
+    std::fs::remove_file(env.dir("p_owed").join(log_name(0))).unwrap();
+    std::fs::remove_file(env.dir("p_live").join(log_name(0))).unwrap();
+
+    let reopened = open_index(&env.data).unwrap();
+    reopened.reconciled().await.unwrap();
+    assert_eq!(list_pending_checkpoints(&env.data).await, ["p_live"], "incomplete p_owed must emit no marker");
+    assert_eq!(reopened.deleted("p_live").await.unwrap(), None);
+    assert!(!reopened.is_purged_and_unreferenced("p_live").await.unwrap(), "surviving fork_edges row must block delivery");
+
+    // Once c_live is removed, fork_edges no longer references p_live.
+    reopened.mark_deleted("c_live").await.unwrap();
+    reopened.purge_deleted(tokens().maintenance_io, env.data.clone()).await.unwrap();
+    assert!(reopened.is_purged_and_unreferenced("p_live").await.unwrap());
+    reopened.close();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn upgrade_from_previous_v21_index_restores_authorized_deferred_base_without_guessing_legacy() {
+    let env = Env::new();
+    let specs: [(&str, &str, Encoded, Option<serde_json::Value>); 3] = [
+        ("base_auth", "fork_a", deleted_auto_rec(LOG_ID), Some(json!(LOG_ID))),
+        ("base_manual", "fork_m", deleted_manual_rec(), None),
+        ("base_legacy", "fork_l", rec(json!({"k":"meta","change":{"inline":{"set":{"deleted":true,"autoDeleteCheckpoints":true},"unset":[]}}})), None),
+    ];
+    for (base, fork, del, auth) in specs {
+        let w = env.create(base, None).await;
+        let (w, _) = env.commit(w, vec![item(&format!("{base}_1")), del]).await;
+        drop(w);
+        let f = env.create(fork, Some((base, 2))).await;
+        drop(env.commit(f, vec![item(&format!("{fork}_1"))]).await);
+        env.store.upsert(deleted_head(base, LOG_ID, auth), DirtyMark::Clear).await.unwrap();
+        env.store.upsert(head(fork, "task", fork), DirtyMark::Clear).await.unwrap();
+    }
+    env.store.close();
+    {
+        let db = rusqlite::Connection::open(env.data.join(INDEX_FILE)).unwrap();
+        db.execute("UPDATE sessions SET dirty = 0", []).unwrap();
+        db.execute("DELETE FROM meta WHERE key LIKE 'mark:%' OR key LIKE 'hole:%' OR key LIKE 'rebuild:%'", []).unwrap();
+    }
+
+    // The previous v21 runtime rebuilt store.sqlite without the sidecar table or triggers.
+    {
+        let db = rusqlite::Connection::open(env.data.join(INDEX_FILE)).unwrap();
+        db.execute_batch(
+            "DROP TRIGGER IF EXISTS auto_delete_checkpoints_invalidate_insert;
+             DROP TRIGGER IF EXISTS auto_delete_checkpoints_invalidate_update;
+             DROP TRIGGER IF EXISTS auto_delete_checkpoints_delete;
+             DROP TABLE IF EXISTS auto_delete_checkpoints;",
+        )
+        .unwrap();
+    }
+    let upgraded = open_index(&env.data).unwrap();
+    assert!(upgraded.owed_repairs().await.unwrap().is_empty());
+    assert!(upgraded.has_auto_delete_checkpoint_intents().await.unwrap());
+    {
+        let db = rusqlite::Connection::open(env.data.join(INDEX_FILE)).unwrap();
+        let state = |id: &str| db.query_row("SELECT authorized FROM auto_delete_checkpoints WHERE session = ?1", [id], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!((state("base_auth"), state("base_manual"), state("base_legacy")), (1, 0, 0));
+    }
+    // Also check trigger invalidation on `sessions.summary` resolves lazily from the log at purge time.
+    {
+        let db = rusqlite::Connection::open(env.data.join(INDEX_FILE)).unwrap();
+        db.execute("UPDATE sessions SET summary = summary WHERE id IN ('base_auth', 'base_manual')", []).unwrap();
+    }
+    for fork in ["fork_a", "fork_m", "fork_l"] {
+        upgraded.mark_deleted(fork).await.unwrap();
+    }
+    upgraded.purge_deleted(tokens().maintenance_io, env.data.clone()).await.unwrap();
+    assert_eq!(list_pending_checkpoints(&env.data).await, ["base_auth"]);
+    upgraded.close();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boot_purge_and_purge_deleted_survive_marker_publication_failure_without_dropping_approval() {
+    let env = Env::new();
+    for (id, auto) in [("fail_auto", true), ("ok_auto", true), ("ok_manual", false)] {
+        let w = env.create(id, None).await;
+        let del = if auto { deleted_auto_rec(LOG_ID) } else { deleted_manual_rec() };
+        drop(env.commit(w, vec![item("i1"), del]).await);
+        env.store.upsert(deleted_head(id, LOG_ID, auto.then(|| json!(LOG_ID))), DirtyMark::Clear).await.unwrap();
+    }
+    env.store.close();
+
+    // Placing a directory at fail_auto's marker path causes publish_file rename to fail without touching other sessions.
+    let blocker = env.data.join(crate::checkpoint_purges::CHECKPOINT_PURGES_DIR).join(crate::checkpoint_purges::marker_file_name("fail_auto"));
+    std::fs::create_dir_all(&blocker).unwrap();
+
+    let reopened = open_index(&env.data).expect("marker publication failure must not brick boot");
+    assert!(!env.dir("ok_auto").exists() && !env.dir("ok_manual").exists(), "unrelated sessions still purge");
+    assert!(env.dir("fail_auto").join(log_name(0)).is_file(), "failed session log stays intact");
+    assert_eq!(reopened.deleted("fail_auto").await.unwrap(), Some(true), "failed session row stays intact");
+    assert!(reopened.has_auto_delete_checkpoint_intents().await.unwrap(), "approval is not dropped");
+    assert_eq!(list_pending_checkpoints(&env.data).await, ["ok_auto"]);
+
+    assert!(reopened.purge_deleted(tokens().maintenance_io, env.data.clone()).await.is_err());
+    assert!(env.dir("fail_auto").join(log_name(0)).is_file());
+    assert!(reopened.has_auto_delete_checkpoint_intents().await.unwrap());
+
+    std::fs::remove_dir(&blocker).unwrap();
+    assert_eq!(reopened.purge_deleted(tokens().maintenance_io, env.data.clone()).await.unwrap(), ["fail_auto"]);
+    assert!(!env.dir("fail_auto").exists());
+    assert!(!reopened.has_auto_delete_checkpoint_intents().await.unwrap());
+    assert_eq!(list_pending_checkpoints(&env.data).await, ["fail_auto", "ok_auto"]);
+    reopened.close();
+}

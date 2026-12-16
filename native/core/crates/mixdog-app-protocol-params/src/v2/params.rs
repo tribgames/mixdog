@@ -619,6 +619,17 @@ pub struct ProjectGetProjectConnectorsParams {
     pub project_path: String,
 }
 
+/// Params of `project/getProjectUndoSnapshots`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct ProjectGetProjectUndoSnapshotsParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    pub project_path: String,
+}
+
 /// Params of `project/listWorktrees`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
@@ -760,6 +771,23 @@ pub struct ProjectSetProjectConnectorEnabledParams {
 }
 
 has_op_id!(ProjectSetProjectConnectorEnabledParams);
+
+/// Params of `project/clearProjectUndoSnapshots`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct ProjectClearProjectUndoSnapshotsParams {
+    pub op_id: OpId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    pub project_path: String,
+    pub expected_repository_root: String,
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub expected_bytes: u64,
+}
+
+has_op_id!(ProjectClearProjectUndoSnapshotsParams);
 
 /// Params of `agent/agentDefinitionPresence`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

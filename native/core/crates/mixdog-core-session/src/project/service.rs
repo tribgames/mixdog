@@ -18,17 +18,20 @@ use mixdog_core_api::ids::ConnectionId;
 use mixdog_core_api::ids::Method;
 use mixdog_core_api::service::Admit;
 use mixdog_core_api::service::DomainService;
+use mixdog_core_api::turn_review::TurnReviewApi;
 use mixdog_core_base::support::OpScopes;
 use mixdog_core_base::support::decode;
 use mixdog_core_base::support::failed;
 use mixdog_core_base::support::wrong_method;
 use mixdog_protocol::DomainErrorDetail;
 use mixdog_protocol::Origin;
+use mixdog_protocol::TurnReviewErrorCode;
 use mixdog_rt::CancellationToken;
 use mixdog_scm::error::ScmFailure;
 use mixdog_scm::worktree::branches::CheckoutRequest;
 use mixdog_scm::worktree::branches::ManageRequest;
 use mixdog_scm::worktree::errors;
+use mixdog_scm::worktree::errors::RefusalReason;
 use mixdog_scm::worktree::listing::without_snapshots;
 use mixdog_scm::worktree::maintenance::CleanupOptions;
 use mixdog_scm::worktree::maintenance::SessionSource;
@@ -46,10 +49,16 @@ use crate::session::worktree::scm_error;
 
 const DOMAIN: &str = "project";
 
-const READS: [&str; 5] =
-    ["project/inspectProjectBranch", "project/getProjectBranchMenu", "project/getProjectConnectors", "project/listWorktrees", "project/previewWorktreeCleanup"];
+const READS: [&str; 6] = [
+    "project/inspectProjectBranch",
+    "project/getProjectBranchMenu",
+    "project/getProjectConnectors",
+    "project/getProjectUndoSnapshots",
+    "project/listWorktrees",
+    "project/previewWorktreeCleanup",
+];
 
-const MUTATIONS: [&str; 8] = [
+const MUTATIONS: [&str; 9] = [
     "project/selectProjectBranch",
     "project/mergeProjectBranch",
     "project/manageProjectBranch",
@@ -58,6 +67,7 @@ const MUTATIONS: [&str; 8] = [
     "project/deleteWorktree",
     "project/setArchivedSessionWorktrees",
     "project/setProjectConnectorEnabled",
+    "project/clearProjectUndoSnapshots",
 ];
 
 /// The project registry: `findRegisteredProject`, the registered Project at a path.
@@ -101,6 +111,7 @@ pub struct ProjectService {
     sessions: Arc<dyn SessionSource>,
     live: LiveSessions,
     connectors: ProjectConnectors,
+    review: Arc<dyn TurnReviewApi>,
     ops: OpScopes,
     /// The cleanup preview per repository. Every open composer asks for it whenever its branch menu is read, and the answer
     /// is a registry read plus a scan of the stored sessions: asks inside the bound share one answer, overlapping ones one scan.
@@ -158,6 +169,7 @@ fn path_text(path: &Path) -> String {
 }
 
 impl ProjectService {
+    #[allow(clippy::too_many_arguments, reason = "domain composition injects each collaborator directly")]
     pub fn new(
         projects: Arc<dyn Registry>,
         worktrees: Arc<Worktrees>,
@@ -165,9 +177,10 @@ impl ProjectService {
         sessions: Arc<dyn SessionSource>,
         live: LiveSessions,
         connectors: ProjectConnectors,
+        review: Arc<dyn TurnReviewApi>,
         ops: OpScopes,
     ) -> Self {
-        Self { projects, worktrees, workspaces, sessions, live, connectors, ops, previews: super::aged::Aged::new(PREVIEW_MAX_AGE) }
+        Self { projects, worktrees, workspaces, sessions, live, connectors, review, ops, previews: super::aged::Aged::new(PREVIEW_MAX_AGE) }
     }
 
     /// `WORKTREE_PROJECT_UNKNOWN` unless `value` is a registered Project; with no details, as Node's
@@ -371,6 +384,46 @@ impl ProjectService {
         self.workspaces.remove_worktree(thread.as_str(), flag(&input, "force"), expected, false, cancel).await
     }
 
+    /// Measured shadow-snapshot usage for one registered Project without initializing storage.
+    async fn undo_snapshots_usage(&self, project_path: &str) -> Result<Value, ScmFailure> {
+        let path = self.registered_project(Some(&Value::String(project_path.to_owned()))).await?;
+        let usage = self.review.project_undo_snapshots_usage(&path).await.map_err(|err| plain(err.message))?;
+        let busy = match &usage.repository_root {
+            Some(repo_root) => usage.busy || self.workspaces.is_folder_busy(repo_root).await?,
+            None => false,
+        };
+        let can_clear = usage.exists && !busy;
+        Ok(json!({
+            "projectPath": path,
+            "repositoryRoot": usage.repository_root,
+            "exists": usage.exists,
+            "bytes": usage.bytes,
+            "busy": busy,
+            "canClear": can_clear,
+        }))
+    }
+
+    /// Explicitly removes one registered Project's shadow undo-snapshot repository once idle.
+    async fn clear_undo_snapshots(&self, params: p::ProjectClearProjectUndoSnapshotsParams) -> Result<Value, ScmFailure> {
+        let path = self.registered_project(Some(&Value::String(params.project_path))).await?;
+        let Some(repo_root) = self.review.project_undo_snapshots_root(&path).await else {
+            return Err(errors::unsupported_repo_text(path, "Undo snapshots are unavailable for this project."));
+        };
+        if repo_root != params.expected_repository_root {
+            return Err(plain("The project repository changed. Check the current Undo snapshots before clearing."));
+        }
+        let _admitted = self.workspaces.admit_project_cleanup(&repo_root).await?;
+        let outcome =
+            self.review.clear_project_undo_snapshots(&repo_root, params.expected_bytes).await.map_err(|err| {
+                if err.code == Some(TurnReviewErrorCode::TurnRunning) { errors::busy(RefusalReason::FolderInUse) } else { plain(err.message) }
+            })?;
+        Ok(json!({
+            "cleared": outcome.cleared,
+            "freedBytes": outcome.freed_bytes,
+            "remainingBytes": outcome.remaining_bytes,
+        }))
+    }
+
     async fn read(&self, req: &CoreRequest) -> Result<Value, CoreError> {
         let cancel = &req.ctx.cancel;
         match req.method.as_str() {
@@ -385,6 +438,10 @@ impl ProjectService {
             "project/getProjectConnectors" => {
                 let params: p::ProjectGetProjectConnectorsParams = decode(req)?;
                 self.connectors.get(&params.project_path, cancel).await.map_err(|message| failed(DOMAIN, message))
+            }
+            "project/getProjectUndoSnapshots" => {
+                let params: p::ProjectGetProjectUndoSnapshotsParams = decode(req)?;
+                self.undo_snapshots_usage(&params.project_path).await.map_err(wire)
             }
             "project/listWorktrees" => {
                 let _: p::ProjectListWorktreesParams = decode(req)?;
@@ -438,6 +495,7 @@ impl ProjectService {
                     .await
                     .map_err(|message| failed(DOMAIN, message))
             }
+            "project/clearProjectUndoSnapshots" => self.clear_undo_snapshots(decode(req)?).await.map_err(wire),
             other => Err(wrong_method(DOMAIN, other)),
         }
     }
@@ -452,6 +510,7 @@ impl DomainService for ProjectService {
             "project/inspectProjectBranch",
             "project/getProjectBranchMenu",
             "project/getProjectConnectors",
+            "project/getProjectUndoSnapshots",
             "project/listWorktrees",
             "project/previewWorktreeCleanup",
             "project/selectProjectBranch",
@@ -462,6 +521,7 @@ impl DomainService for ProjectService {
             "project/deleteWorktree",
             "project/setArchivedSessionWorktrees",
             "project/setProjectConnectorEnabled",
+            "project/clearProjectUndoSnapshots",
         ]
     }
 

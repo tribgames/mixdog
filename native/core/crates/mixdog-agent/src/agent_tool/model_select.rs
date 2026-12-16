@@ -672,4 +672,32 @@ mod tests {
         let (auto, _) = resolve_requested_model(&json!({ "provider": "xai", "model": "grok-4.3", "effort": "auto" }), Some(&catalog)).await.unwrap();
         assert_eq!(auto["effort"], "auto", "the Auto opt-in reaches the preset");
     }
+
+    #[tokio::test]
+    async fn effort_only_spawn_passes_through_without_pinning_model() {
+        let catalog = RowsCatalog {
+            rows: vec![ModelRow {
+                provider: "openai".into(),
+                id: "gpt-5".into(),
+                display: "GPT-5".into(),
+                catalog_complete: true,
+                row: json!({
+                    "effortOptions": [{"value": "low"}, {"value": "medium"}, {"value": "high"}, {"value": "xhigh"}]
+                }),
+            }],
+            own: Some("openai"),
+            down: vec![],
+        };
+
+        let (effort_only, note) = resolve_requested_model(&json!({ "agent": "worker", "effort": "xhigh" }), Some(&catalog)).await.unwrap();
+        assert!(effort_only.get("provider").is_none() && effort_only.get("model").is_none() && effort_only.get("modelDefaults").is_none());
+        assert_eq!((effort_only["effort"].as_str(), note.as_str()), (Some("xhigh"), ""));
+
+        let (pinned, pinned_note) = resolve_requested_model(&json!({ "agent": "worker", "model": "gpt-5", "effort": "xhigh" }), Some(&catalog)).await.unwrap();
+        assert_eq!((pinned["provider"].as_str(), pinned["model"].as_str(), pinned["effort"].as_str()), (Some("openai"), Some("gpt-5"), Some("xhigh")));
+        assert_eq!(pinned_note, "runs on openai/gpt-5");
+
+        let err = resolve_requested_model(&json!({ "agent": "worker", "provider": "openai", "effort": "xhigh" }), Some(&catalog)).await.unwrap_err();
+        assert_eq!(err, "agent spawn: provider requires model");
+    }
 }

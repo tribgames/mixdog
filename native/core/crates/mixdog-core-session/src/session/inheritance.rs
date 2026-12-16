@@ -359,7 +359,7 @@ impl SessionDirectory {
                     // The compactor summarizes the rows the fit was measured on (`fitConversationForHeir(carrySource, ...)`): the
                     // committed turns as bound to the heir's prefix, behind the system blocks the source's requests lead with.
                     let measured: Vec<Value> = system.iter().cloned().chain(carried.iter().cloned()).collect();
-                    let compacted = self.deps().compaction.compact_for_heir(&source.id, &measured, budget, compact).await;
+                    let compacted = self.deps().compaction.compact_for_heir(&source.id, &measured, budget, compact, Some(&target.provider)).await;
                     match compacted.ok().flatten().map(inheritable).filter(|rows| super::route_session::has_user_conversation(rows)) {
                         Some(rows) => Some(bind(rows).await),
                         None => None,

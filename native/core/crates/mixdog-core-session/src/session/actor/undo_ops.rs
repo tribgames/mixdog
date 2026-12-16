@@ -358,7 +358,16 @@ impl SessionActor {
                 return;
             }
         }
-        let change = pending_undo_change(durable.as_ref());
+        let mut change = pending_undo_change(durable.as_ref());
+        if let Some(kept) = durable.as_ref().filter(|d| super::super::undo::retained_undo(d)) {
+            // The next turn can clear the receipt before the separate recovery store acknowledges it.
+            let mut ids = super::super::undo::retained_undo_ids(&self.projected.header);
+            let id = kept.public.op_id.as_str();
+            if !ids.iter().any(|prior| prior == id) {
+                ids.push(id.to_owned());
+            }
+            change.set.insert(super::super::undo::RETAINED_UNDO_KEY.into(), json!(ids));
+        }
         let op = op_result.and_then(|(op_id, val)| undo_op_ref(&op_id, val));
         let note = self.pending_undo_note(durable.map(|d| d.public));
         let meta = Record::Meta(MetaRecord { op, change: Slot::Inline(change) });

@@ -863,6 +863,7 @@ impl SessionActor {
         let mut header = Header::clone(&self.acked.header);
         header.shift_remove(crate::session::turn_ops::AGENT_SESSION);
         header.shift_remove(super::super::undo::PENDING_UNDO_KEY);
+        header.shift_remove(super::super::undo::RETAINED_UNDO_KEY);
         header.shift_remove(super::super::turn_loop::HEADER_KEY);
         self.history_revision(idle).map(|revision| ForkSource {
             revision,

@@ -860,8 +860,10 @@ impl Inner {
         ResumeScope { paths: scope.owned_paths.iter().cloned().collect(), baseline_files: scope.baseline_files.clone() }
     }
 
-    async fn baseline_session_review_diff(&self, worktree: &str, owner: &str) -> Obj {
+    async fn baseline_session_review_diff(self: &Arc<Self>, worktree: &str, owner: &str) -> Obj {
         let scope = self.session_review_scope(worktree, owner).await;
+        let guard_root = if scope.root.is_empty() { worktree } else { &scope.root };
+        let _root_guard = self.enter_root_op_async(guard_root).await;
         // A running turn is still mutating the worktree: shell, office and script edits only reach
         // the checkpoint diff once it is refreshed, exactly as the turn review bar does.
         if let Some(tracker) = &scope.tracker
@@ -927,7 +929,7 @@ impl Inner {
     }
 
     /// The session's net change (`getSessionReviewDiff`).
-    pub(super) async fn session_review_diff(&self, worktree: &str, session_id: &str) -> Obj {
+    pub(super) async fn session_review_diff(self: &Arc<Self>, worktree: &str, session_id: &str) -> Obj {
         if self.cfg.disabled {
             let mut o = Obj::new();
             o.insert("supported".into(), Value::Bool(false));
@@ -950,7 +952,7 @@ impl Inner {
     }
 
     /// One file of the session review with its whole patch (`getSessionReviewFilePatch`).
-    pub(super) async fn session_review_file_patch(&self, worktree: &str, session_id: &str, file: &str, old_path: &str) -> Obj {
+    pub(super) async fn session_review_file_patch(self: &Arc<Self>, worktree: &str, session_id: &str, file: &str, old_path: &str) -> Obj {
         let path = slash_path(file);
         let reply = |supported: bool, patch: &str| {
             let mut o = Obj::new();
@@ -977,6 +979,7 @@ impl Inner {
             }
             let source = relative_inside(&scope.root, old_path).unwrap_or_default();
             let old_rel = if !source.is_empty() && owned.contains(&path_key(&source)) { source } else { String::new() };
+            let _root_guard = self.enter_root_op_async(&scope.root).await;
             if let Some(result) = self
                 .worktrees
                 .resume_file_patch(&scope.root, &scope.baseline_tree, &Self::resume_scope(&scope), rel, &old_rel, REVIEW_FILE_PATCH_SHOW_MAX_BYTES)

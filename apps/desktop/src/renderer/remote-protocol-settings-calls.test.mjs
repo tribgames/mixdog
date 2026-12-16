@@ -30,6 +30,12 @@ test("a setting toggle needs a boolean and writes the setting's own config path"
     name: 'TypeError',
     message: 'enabled must be a boolean.',
   });
+  for (const value of [false, true, 'false']) {
+    await assert.rejects(call('updateSetting', ['sessionAutoDeleteCheckpoints', value]), {
+      name: 'TypeError',
+      message: 'setting sessionAutoDeleteCheckpoints is not available over remote access.',
+    });
+  }
   assert.deepEqual(sent, []);
   await call('updateSetting', ['saveChatLogins', true]);
   await call('updateSetting', ['autoClear', false]);
@@ -273,6 +279,30 @@ test('the phone pages a stubbed config subtree it reads (settings, pins, convers
     sent.map((s) => s.params.keys),
     [['desktop'], ['desktop'], ['notifications']]
   );
+});
+
+test('readSettings on a phone defaults checkpoint auto-delete true when absent and fails closed when malformed', async () => {
+  const absent = scripted({
+    sections: { 'config:agent': { value: {} } },
+    replies: { 'config/read': { config: {} } },
+  });
+  assert.equal((await absent.call('readSettings', [])).sessionAutoDeleteCheckpoints, true);
+
+  const explicitFalse = scripted({
+    sections: { 'config:agent': { value: {} }, 'config:desktop': { value: { sessionAutoDeleteCheckpoints: false } } },
+  });
+  assert.equal((await explicitFalse.call('readSettings', [])).sessionAutoDeleteCheckpoints, false);
+
+  const malformedFlag = scripted({
+    sections: { 'config:agent': { value: {} }, 'config:desktop': { value: { sessionAutoDeleteCheckpoints: 'true' } } },
+  });
+  assert.equal((await malformedFlag.call('readSettings', [])).sessionAutoDeleteCheckpoints, false);
+
+  const malformedDesktop = scripted({
+    sections: { 'config:agent': { value: {} }, 'config:desktop': { value: null } },
+    replies: { 'config/read': { config: { desktop: null } } },
+  });
+  assert.equal((await malformedDesktop.call('readSettings', [])).sessionAutoDeleteCheckpoints, false);
 });
 
 test('a live change of a stubbed agent or desktop subtree is paged, and a read a newer change superseded is discarded', async () => {

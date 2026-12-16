@@ -11233,6 +11233,38 @@
       ],
       "type": "object"
     },
+    "ProjectClearProjectUndoSnapshotsParams": {
+      "description": "Params of `project/clearProjectUndoSnapshots`.",
+      "properties": {
+        "expectedBytes": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "expectedRepositoryRoot": {
+          "type": "string"
+        },
+        "opId": {
+          "type": "string"
+        },
+        "projectPath": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "expectedBytes",
+        "expectedRepositoryRoot",
+        "opId",
+        "projectPath"
+      ],
+      "type": "object"
+    },
     "ProjectCodeGraphParams": {
       "description": "Params of `project/codeGraph`.",
       "properties": {
@@ -12119,6 +12151,24 @@
     },
     "ProjectGetProjectConnectorsParams": {
       "description": "Params of `project/getProjectConnectors`.",
+      "properties": {
+        "projectPath": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "projectPath"
+      ],
+      "type": "object"
+    },
+    "ProjectGetProjectUndoSnapshotsParams": {
+      "description": "Params of `project/getProjectUndoSnapshots`.",
       "properties": {
         "projectPath": {
           "type": "string"
@@ -28251,6 +28301,12 @@
         "$ref": "#/definitions/EmptyResult"
       }
     },
+    "project/clearProjectUndoSnapshots": {
+      "params": {
+        "$ref": "#/definitions/ProjectClearProjectUndoSnapshotsParams"
+      },
+      "result": true
+    },
     "project/codeGraph": {
       "params": {
         "$ref": "#/definitions/ProjectCodeGraphParams"
@@ -28296,6 +28352,12 @@
     "project/getProjectConnectors": {
       "params": {
         "$ref": "#/definitions/ProjectGetProjectConnectorsParams"
+      },
+      "result": true
+    },
+    "project/getProjectUndoSnapshots": {
+      "params": {
+        "$ref": "#/definitions/ProjectGetProjectUndoSnapshotsParams"
       },
       "result": true
     },

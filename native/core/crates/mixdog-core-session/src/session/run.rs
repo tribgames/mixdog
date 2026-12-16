@@ -1855,7 +1855,7 @@ impl RunPort {
     /// without it ([`super::turn_ops::ManualCompaction::compact_for_heir`]). Nothing is committed: the caller writes the
     /// rows it adopts with [`Self::compacted`].
     pub async fn compact_for_heir(&self, rows: &[Value], budget_tokens: u64) -> Result<Option<Vec<Value>>, CoreError> {
-        self.meters.compact_for_heir(&self.thread, rows, budget_tokens, true).await
+        self.meters.compact_for_heir(&self.thread, rows, budget_tokens, true, None).await
     }
 
     /// [`Self::compacted`], handed on; its save is told by [`Self::saved`].

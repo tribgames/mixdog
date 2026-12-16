@@ -79,8 +79,7 @@ export function createSettingsApi(ctx: DirectContext): SettingsApi {
 
   return {
     readSettings: () => op('readSettings'),
-    // The arguments are checked as the window's handler checked them before anything is written (the route would otherwise turn a
-    // non-boolean into false and write any key under desktop).
+    // The arguments are checked before anything is written (the route itself does not restrict the desktop key list).
     updateSetting: async (key, enabled) => {
       if (typeof enabled !== 'boolean') throw new TypeError('enabled must be a boolean.');
       return op('updateSetting', [requiredDesktopSettingKey(key), enabled]);

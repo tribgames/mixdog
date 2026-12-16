@@ -240,6 +240,28 @@ pub(super) fn bound_archive(cell: &ArchiveCell) -> Option<Arc<ArchiveSnapshot>> 
     cell.get().map(crate::archive_state::current)
 }
 
+/// Authoritatively syncs `auto_delete_checkpoints` from `header`: records `authorized = 1` or `0`
+/// for deleted headers (bound to `log_id`) and removes the row for non-deleted headers, revoking
+/// any prior authorization on re-projection of a header without authorization.
+pub(super) fn write_auto_delete_checkpoints<H: crate::schema::shared_header::HeaderFields + ?Sized>(
+    tx: &Transaction<'_>,
+    session: &str,
+    log_id: &str,
+    header: &H,
+) -> rusqlite::Result<()> {
+    if crate::summary::is_deleted(header) {
+        let authorized = i64::from(crate::summary::auto_deletes_checkpoints(log_id, header));
+        tx.prepare_cached(
+            "INSERT INTO auto_delete_checkpoints (session, authorized) VALUES (?1, ?2)
+             ON CONFLICT(session) DO UPDATE SET authorized = excluded.authorized",
+        )?
+        .execute(params![session, authorized])?;
+    } else {
+        tx.prepare_cached("DELETE FROM auto_delete_checkpoints WHERE session = ?1")?.execute([session])?;
+    }
+    Ok(())
+}
+
 /// [`upsert`], and with `watch` the change it made to the row.
 pub(super) fn upsert_edge(
     tx: &Transaction<'_>,
@@ -253,6 +275,7 @@ pub(super) fn upsert_edge(
     // A fork whose inherited state is still being computed keeps its row until it is done.
     if crate::message_index::has_pending_view(tx, &head.session)? {
         acp_sessions::write_acp_session(tx, &head.session, &head.header)?;
+        write_auto_delete_checkpoints(tx, &head.session, &head.log_id, &head.header)?;
         return Ok((0, None));
     }
     let with_incoming = crate::agent_mode::wants_incoming_tail(&head.session);
@@ -264,6 +287,7 @@ pub(super) fn upsert_edge(
     // Must follow `write_row`: `acp_sessions_invalidate_*` triggers clear the sidecar row on `sessions` header
     // upserts so older builds that do not write `acp_sessions` invalidate stale rows automatically.
     acp_sessions::write_acp_session(tx, &head.session, &head.header)?;
+    write_auto_delete_checkpoints(tx, &head.session, &head.log_id, &head.header)?;
     tx.prepare_cached("DELETE FROM archived_agents WHERE session = ?1")?.execute([&head.session])?;
     for child in crate::archived_agent::children(&head.header) {
         tx.prepare_cached("INSERT INTO archived_agents (session, child) VALUES (?1, ?2)")?.execute([&head.session, &child])?;

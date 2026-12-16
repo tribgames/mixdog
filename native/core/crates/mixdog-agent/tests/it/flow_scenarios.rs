@@ -136,6 +136,17 @@ pub(crate) struct Shared {
     pub(crate) running: Mutex<Vec<RunningTask>>,
     /// The steps of each turn in order (`turns`), in place of `steps`.
     turns: Vec<Vec<Value>>,
+    /// Dynamic managed-workspace cwd lock (initialized from `scenario["lock"]`), mutable while a spawn is queued.
+    workspace_lock: Mutex<Option<String>>,
+    /// When true (`scenario["holdAdmission"]`), admission pauses until `admit_release` is notified.
+    hold_admission: bool,
+    admit_entered: tokio::sync::Notify,
+    admit_release: tokio::sync::Notify,
+    load_config_calls: std::sync::atomic::AtomicUsize,
+    read_text_calls: std::sync::atomic::AtomicUsize,
+    live_sessions: Mutex<HashMap<String, SessionFacts>>,
+    worker_rows: Mutex<Vec<TagRecord>>,
+    tombstones: Mutex<Vec<TagRecord>>,
 }
 
 impl Shared {
@@ -335,6 +346,24 @@ impl Admission for Open {
     }
 }
 
+struct GatedAdmission(Arc<Shared>);
+#[async_trait]
+impl Admission for GatedAdmission {
+    async fn acquire(&self, _: &str, _: Option<&str>, cancel: &mixdog_agent::cancel::Cancel) -> Result<Box<dyn Lease>, String> {
+        if cancel.is_aborted() {
+            return Err("agent task cancelled before resource admission".into());
+        }
+        if self.0.hold_admission {
+            self.0.admit_entered.notify_one();
+            tokio::select! {
+                () = self.0.admit_release.notified() => {}
+                () = cancel.cancelled() => return Err("agent task cancelled before resource admission".into()),
+            }
+        }
+        Ok(Box::new(Slot))
+    }
+}
+
 /// Every start a job starter recorded, as (tool call, task) pairs.
 static RECORDED_STARTS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
@@ -394,8 +423,8 @@ impl Registry for Reg {
             other => Ok(other.map(str::to_owned)),
         }
     }
-    async fn live_session(&self, _: &str) -> Option<SessionFacts> {
-        None
+    async fn live_session(&self, id: &str) -> Option<SessionFacts> {
+        lock(&self.0.live_sessions).get(id).cloned()
     }
     fn tag_session(&self, _: &str) -> Option<String> {
         None
@@ -406,10 +435,17 @@ impl Registry for Reg {
     async fn tag_for_session(&self, _: &str) -> Option<String> {
         Some("scout".into())
     }
-    fn unbind_tag(&self, _: &str) {}
+    fn unbind_tag(&self, tag: &str) {
+        lock(&self.0.tags).remove(tag);
+    }
     async fn bind_tag(&self, _: &str, _: &SessionFacts, _: &str) {}
     fn forget_terminal_session(&self, tag: Option<&str>, session_id: &str) {
         log(&self.0.log, json!(format!("forget:{}:{session_id}", tag.unwrap_or_default())));
+        if let Some(t) = tag {
+            lock(&self.0.tags).remove(t);
+        }
+        lock(&self.0.live_sessions).remove(session_id);
+        lock(&self.0.worker_rows).retain(|row| row.session_id != session_id);
     }
     fn remove_worker_row(&self, _: &str) {}
     /// This registry's writes are its store: what it released is there when the call returns.
@@ -432,15 +468,17 @@ impl Registry for Reg {
     }
     fn mark_released(&self, _: &[String]) {}
     fn read_worker_rows(&self, _: &Scope) -> Result<Vec<TagRecord>, String> {
-        Ok(Vec::new())
+        Ok(lock(&self.0.worker_rows).clone())
     }
     fn read_all_tag_tombstones(&self) -> Vec<TagRecord> {
-        Vec::new()
+        lock(&self.0.tombstones).clone()
     }
-    fn tag_tombstone_for_tag(&self, _: &str, _: &Scope) -> Option<TagRecord> {
-        None
+    fn tag_tombstone_for_tag(&self, tag: &str, scope: &Scope) -> Option<TagRecord> {
+        lock(&self.0.tombstones).iter().find(|row| row.tag == tag && scope.owns(&row.owner)).cloned()
     }
-    fn consume_tag_tombstone(&self, _: &TagRecord) {}
+    fn consume_tag_tombstone(&self, tombstone: &TagRecord) {
+        lock(&self.0.tombstones).retain(|row| !(row.tag == tombstone.tag && row.session_id == tombstone.session_id));
+    }
     async fn last_tag_session(&self, _: &str, _: &Scope) -> Option<TagRecord> {
         None
     }
@@ -456,6 +494,24 @@ impl Environment for Env {
         true
     }
     async fn read_text(&self, _: &str, _: &str, _: &str) -> Result<String, String> {
+        Err("no files".into())
+    }
+    fn current_dir(&self) -> String {
+        "/cwd".into()
+    }
+    fn now_iso(&self) -> String {
+        "2026-03-01T10:00:00.000Z".into()
+    }
+}
+
+struct RigEnv(Arc<Shared>);
+#[async_trait]
+impl Environment for RigEnv {
+    async fn is_directory(&self, _: &str) -> bool {
+        true
+    }
+    async fn read_text(&self, _: &str, _: &str, _: &str) -> Result<String, String> {
+        self.0.read_text_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Err("no files".into())
     }
     fn current_dir(&self) -> String {
@@ -491,7 +547,7 @@ impl SpawnAdmission for SpawnHost {
     fn workspace_cwd_lock(&self, owners: &[String]) -> Option<String> {
         // The lock is held by one session: it pins a worker only when that session is an owner asked.
         let holder = s(&self.scenario, "lockOwner");
-        owners.iter().any(|o| *o == holder).then(|| self.scenario["lock"].as_str().map(str::to_owned)).flatten()
+        owners.iter().any(|o| *o == holder).then(|| lock(&self.shared.workspace_lock).clone()).flatten()
     }
     fn enter_worker_spawn(&self, _: &[String]) -> Result<Box<dyn Send>, String> {
         Ok(Box::new(()))
@@ -501,6 +557,7 @@ impl SpawnAdmission for SpawnHost {
 #[async_trait]
 impl SpawnWorld for SpawnHost {
     async fn load_config(&self) -> Result<Obj, String> {
+        self.shared.load_config_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(lock(&self.shared.config).clone())
     }
     fn loaded_config(&self) -> Option<Obj> {
@@ -738,6 +795,15 @@ pub(crate) fn rig(scenario: &Value, host: Option<&Value>) -> Rig {
         tree_cancel: Mutex::new(Value::Null),
         running: Mutex::default(),
         turns: scenario["turns"].as_array().map(|turns| turns.iter().map(|steps| steps.as_array().cloned().unwrap_or_default()).collect()).unwrap_or_default(),
+        workspace_lock: Mutex::new(scenario["lock"].as_str().map(str::to_owned)),
+        hold_admission: scenario["holdAdmission"] == true,
+        admit_entered: tokio::sync::Notify::new(),
+        admit_release: tokio::sync::Notify::new(),
+        load_config_calls: Default::default(),
+        read_text_calls: Default::default(),
+        live_sessions: Mutex::default(),
+        worker_rows: Mutex::default(),
+        tombstones: Mutex::default(),
     };
     // The notifier needs the state (its notices); give it its own handle to the same lists.
     let notices = shared.notices.clone();
@@ -775,7 +841,7 @@ pub(crate) fn rig(scenario: &Value, host: Option<&Value>) -> Rig {
         events: Arc::new(Events(shared.clone())),
         inbox: Arc::new(NoInbox),
         owner_notify: Arc::new(Owner(shared.clone())),
-        admission: Arc::new(Open),
+        admission: Arc::new(GatedAdmission(shared.clone())),
         starts: Arc::new(NoStarts),
         workers: Arc::new(NoWorkers),
         status_changed: status,
@@ -783,7 +849,7 @@ pub(crate) fn rig(scenario: &Value, host: Option<&Value>) -> Rig {
         spawn_admission: spawn_host,
         send_world: Arc::new(SendHost { shared: shared.clone(), scenario: scenario.clone() }),
         terminal_trace: Arc::new(NoTrace),
-        env: Arc::new(Env),
+        env: Arc::new(RigEnv(shared.clone())),
         catalog: scenario["catalog"].as_array().map(|rows| Arc::new(RecordedCatalog(rows.clone())) as Arc<dyn ModelCatalog>),
         scopes: Arc::new(NoScopes),
         errors: Arc::new(PlainErrorText),
@@ -2544,4 +2610,346 @@ async fn send_flow_session_of_fallback_preserves_isolated_worker_flag() {
     *lock(&rig.shared.session) = Value::Null;
     let plan = rig.send.turn_plan(&prepared).await;
     assert!(plan.isolated, "fallback session_of must retain isolation keys so worker never binds owner review");
+}
+
+fn locked_spawn_rig(lock_owner: &str, lock_cwd: Option<&str>, hold_admission: bool) -> Rig {
+    let (mut scenario, host) = spawn_world("done");
+    scenario["lockOwner"] = json!(lock_owner);
+    scenario["lock"] = lock_cwd.map_or(Value::Null, |p| json!(p));
+    scenario["holdAdmission"] = json!(hold_admission);
+    rig(&scenario, Some(&host))
+}
+
+fn cwd_spawn_args(cwd: Option<&str>) -> Value {
+    let mut args = json!({ "agent": "worker", "prompt": "do it", "tag": "scout" });
+    if let Some(cwd) = cwd {
+        args["cwd"] = json!(cwd);
+    }
+    args
+}
+
+fn created_cwds(rig: &Rig) -> Vec<String> {
+    lock(&rig.shared.log)
+        .iter()
+        .filter(|e| e[0] == "createChild" || e[0] == "prepareSession")
+        .filter_map(|e| e[1].get("spec").unwrap_or(&e[1]).get("cwd").and_then(Value::as_str).map(str::to_owned))
+        .collect()
+}
+
+fn asked_cwds(rig: &Rig) -> Vec<String> {
+    lock(&rig.shared.log).iter().filter(|e| e[0] == "ask").filter_map(|e| e[2].as_str().map(str::to_owned)).collect()
+}
+
+fn has_spawn_work(rig: &Rig) -> bool {
+    lock(&rig.shared.log).iter().any(|e| {
+        matches!(e.as_str(), Some("refresh"))
+            || e.as_str().is_some_and(|s| s.starts_with("resolveTag:"))
+            || matches!(e[0].as_str(), Some("createChild" | "prepareSession" | "bindTag" | "ask"))
+    })
+}
+
+fn assert_cwd_eq(actual: &str, expected: &str, label: &str) {
+    assert_eq!(std::path::Path::new(actual), std::path::Path::new(expected), "{label}: got {actual:?}, expected {expected:?}");
+}
+
+fn assert_cwd_conflict(err: &str, lock_needle: &str, label: &str) {
+    let lowered = err.to_lowercase();
+    assert!(lowered.contains("cwd") && lowered.contains(lock_needle), "{label}: expected cwd conflict naming locked workspace ({lock_needle}), got: {err}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn managed_workspace_lock_rejects_conflicting_explicit_cwd_before_work_starts() {
+    use mixdog_agent::agent_tool::scope::Caller;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    backend();
+    let ctx = caller_context();
+    let lead_caller = Caller { scope: Scope { caller_session_id: Some("lead".into()), host_pid: Some(4242) }, cwd: "/project".into(), ..Caller::default() };
+
+    // Omitted or blank cwd preserves the managed workspace lock even when caller_cwd differs.
+    let rig = locked_spawn_rig("lead", Some("/worktree"), false);
+    assert_cwd_eq(&rig.spawn.active_lead_cwd("/project", &lead_caller), "/worktree", "active_lead_cwd preserves lock");
+    for (label, cwd) in [("omitted", None), ("blank", Some("   "))] {
+        let plan = rig.spawn.resolve_spawn_plan(&cwd_spawn_args(cwd), Some("/project"), &ctx).await.expect(label);
+        assert_cwd_eq(&plan.worker_cwd, "/worktree", label);
+    }
+    let prepared = rig.spawn.prepare_spawn(&cwd_spawn_args(None), Some("/project"), &ctx).await.expect("prepare omitted");
+    assert_cwd_eq(&prepared.worker_cwd, "/worktree", "prepare omitted");
+
+    let omitted_deferred = locked_spawn_rig("lead", Some("/worktree"), false);
+    let job = omitted_deferred
+        .spawn
+        .start_deferred_spawn_job(&cwd_spawn_args(None), "/project", &ctx, &ctx, SpawnOptions::default())
+        .await
+        .expect("deferred omitted starts");
+    let done = omitted_deferred.shared.board.wait_terminal(job.task_id()).await.expect("omitted terminal");
+    assert_eq!(done.status, "completed");
+    assert_cwd_eq(&created_cwds(&omitted_deferred)[0], "/worktree", "deferred omitted createChild");
+    assert_cwd_eq(&asked_cwds(&omitted_deferred)[0], "/worktree", "deferred omitted ask");
+
+    // Equivalent explicit cwd spellings succeed and keep the locked worktree root.
+    for (caller_cwd, cwd) in [
+        (Some("/project"), "/worktree"),
+        (Some("/worktree"), "/worktree/"),
+        (Some("/worktree"), "/worktree/."),
+        (Some("/worktree"), "/worktree/sub/.."),
+        (Some("/worktree"), "."),
+        (Some("/project"), " /worktree "),
+    ] {
+        let equal = locked_spawn_rig("lead", Some("/worktree"), false);
+        let plan = equal.spawn.resolve_spawn_plan(&cwd_spawn_args(Some(cwd)), caller_cwd, &ctx).await.expect(cwd);
+        assert_cwd_eq(&plan.worker_cwd, "/worktree", cwd);
+    }
+    let equal_prep = locked_spawn_rig("lead", Some("/worktree"), false);
+    let prepared = equal_prep.spawn.prepare_spawn(&cwd_spawn_args(Some("/worktree/.")), Some("/project"), &ctx).await.expect("prepare equal");
+    assert_cwd_eq(&prepared.worker_cwd, "/worktree", "prepare equal");
+    let equal_deferred = locked_spawn_rig("lead", Some("/worktree"), false);
+    let job = equal_deferred
+        .spawn
+        .start_deferred_spawn_job(&cwd_spawn_args(Some("/worktree")), "/project", &ctx, &ctx, SpawnOptions::default())
+        .await
+        .expect("deferred equal starts");
+    let done = equal_deferred.shared.board.wait_terminal(job.task_id()).await.expect("equal terminal");
+    assert_eq!(done.status, "completed");
+    assert_cwd_eq(&asked_cwds(&equal_deferred)[0], "/worktree", "deferred equal ask");
+
+    #[cfg(windows)]
+    {
+        for equivalent in ["c:/work/tree", "c:/work/tree/sub/..", r"\\?\C:\Work\Tree\", r"\\?\c:\work\tree\sub\.."] {
+            let win_eq = locked_spawn_rig("lead", Some(r"C:\Work\Tree"), false);
+            let plan = win_eq.spawn.resolve_spawn_plan(&cwd_spawn_args(Some(equivalent)), Some(r"C:\Project"), &ctx).await.expect(equivalent);
+            assert_eq!(plan.worker_cwd, r"C:\Work\Tree", "{equivalent}: canonical locked worktree spelling preserved");
+        }
+        let win_conflict = locked_spawn_rig("lead", Some(r"C:\Work\Tree"), false);
+        let err = win_conflict
+            .spawn
+            .resolve_spawn_plan(&cwd_spawn_args(Some("c:/work/other")), Some(r"C:\Work\Tree"), &ctx)
+            .await
+            .err()
+            .expect("windows conflicting cwd rejected");
+        assert_cwd_conflict(&err, "tree", "windows conflict");
+    }
+    #[cfg(not(windows))]
+    {
+        let case_conflict = locked_spawn_rig("lead", Some("/Worktree"), false);
+        let err = case_conflict
+            .spawn
+            .resolve_spawn_plan(&cwd_spawn_args(Some("/worktree")), Some("/Worktree"), &ctx)
+            .await
+            .err()
+            .expect("posix case-mismatched cwd rejected");
+        assert_cwd_conflict(&err, "worktree", "posix case conflict");
+    }
+
+    // Conflicting explicit cwd is rejected immediately before config lookup, file read, tag claim, session creation, or job registration.
+    for conflicting in ["/other/repo", "../other", "sub"] {
+        let plan_rig = locked_spawn_rig("lead", Some("/worktree"), false);
+        let file_args = json!({ "agent": "worker", "file": "brief.md", "tag": "scout", "cwd": conflicting });
+        let err = plan_rig.spawn.resolve_spawn_plan(&file_args, Some("/worktree"), &ctx).await.err().expect("resolve_spawn_plan must reject conflicting cwd");
+        assert_cwd_conflict(&err, "worktree", conflicting);
+        assert_eq!(plan_rig.shared.load_config_calls.load(SeqCst), 0, "{conflicting}: no config lookup");
+        assert_eq!(plan_rig.shared.read_text_calls.load(SeqCst), 0, "{conflicting}: no file read");
+        assert!(lock(&plan_rig.shared.log).is_empty(), "{conflicting}: no tag claim or spawn work");
+
+        let prep_rig = locked_spawn_rig("lead", Some("/worktree"), false);
+        let err = prep_rig
+            .spawn
+            .prepare_spawn(&cwd_spawn_args(Some(conflicting)), Some("/worktree"), &ctx)
+            .await
+            .err()
+            .expect("prepare_spawn must reject conflicting cwd");
+        assert_cwd_conflict(&err, "worktree", conflicting);
+        assert_eq!(prep_rig.shared.load_config_calls.load(SeqCst), 0, "{conflicting}: prepare did no config lookup");
+        assert!(lock(&prep_rig.shared.log).is_empty(), "{conflicting}: prepare did no work");
+
+        let job_rig = locked_spawn_rig("lead", Some("/worktree"), false);
+        let err = job_rig
+            .spawn
+            .start_deferred_spawn_job(&cwd_spawn_args(Some(conflicting)), "/worktree", &ctx, &ctx, SpawnOptions::default())
+            .await
+            .err()
+            .expect("start_deferred_spawn_job must reject conflicting cwd before queuing");
+        assert_cwd_conflict(&err, "worktree", conflicting);
+        assert!(job_rig.shared.board.list_jobs(&Scope::default()).is_empty(), "{conflicting}: no job registered");
+        assert_eq!(job_rig.shared.load_config_calls.load(SeqCst), 0, "{conflicting}: deferred did no config lookup");
+        assert!(lock(&job_rig.shared.log).is_empty(), "{conflicting}: deferred did no work");
+    }
+
+    // Control: without a lock on this owner, explicit cwd continues to be honored.
+    for (owner, lock_cwd) in [("lead", None), ("other-lead", Some("/worktree"))] {
+        let unlocked = locked_spawn_rig(owner, lock_cwd, false);
+        let plan = unlocked.spawn.resolve_spawn_plan(&cwd_spawn_args(Some("/other/repo")), Some("/project"), &ctx).await.expect(owner);
+        assert_cwd_eq(&plan.worker_cwd, "/other/repo", owner);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_spawn_rejects_conflicting_cwd_after_managed_workspace_lock_activates() {
+    backend();
+    let ctx = caller_context();
+
+    // A queued spawn with omitted cwd or an explicit path (absolute or relative) whose submission-time target
+    // matches the later lock remains valid and runs in the locked worktree.
+    for (label, caller_cwd, cwd, lock_cwd) in [
+        ("queued omitted", "/project", None, "/worktree"),
+        ("queued equal abs", "/project", Some("/worktree/sub/.."), "/worktree"),
+        ("queued matching relative subdir", "/work", Some("trees/wt"), "/work/trees/wt"),
+        ("queued matching relative parent", "/work/sub", Some(".."), "/work"),
+        ("queued matching relative dot", "/worktree", Some("."), "/worktree"),
+    ] {
+        let rig = locked_spawn_rig("lead", None, true);
+        let job = rig.spawn.start_deferred_spawn_job(&cwd_spawn_args(cwd), caller_cwd, &ctx, &ctx, SpawnOptions::default()).await.expect(label);
+        rig.shared.admit_entered.notified().await;
+        *lock(&rig.shared.workspace_lock) = Some(lock_cwd.to_owned());
+        rig.shared.admit_release.notify_one();
+        let done = rig.shared.board.wait_terminal(job.task_id()).await.expect("terminal job");
+        assert_eq!(done.status, "completed", "{label}: {done:?}");
+        assert_eq!(created_cwds(&rig).len(), 1, "{label}");
+        assert_cwd_eq(&created_cwds(&rig)[0], lock_cwd, label);
+        assert_eq!(asked_cwds(&rig).len(), 1, "{label}");
+        assert_cwd_eq(&asked_cwds(&rig)[0], lock_cwd, label);
+    }
+
+    // A queued spawn carrying a conflicting explicit cwd (including relative `.` or `sub` resolved at submission)
+    // keeps its submission-time target and fails once the lock activates, rather than rebasing onto the worktree.
+    for (label, cwd, expected_target_needle) in [
+        ("queued conflicting abs", "/other/repo", "other"),
+        ("queued conflicting relative dot", ".", "project"),
+        ("queued conflicting relative sub", "sub", "project"),
+    ] {
+        let rig = locked_spawn_rig("lead", None, true);
+        let job = rig.spawn.start_deferred_spawn_job(&cwd_spawn_args(Some(cwd)), "/project", &ctx, &ctx, SpawnOptions::default()).await.expect(label);
+        rig.shared.admit_entered.notified().await;
+        *lock(&rig.shared.workspace_lock) = Some("/worktree".into());
+        rig.shared.admit_release.notify_one();
+        let done = rig.shared.board.wait_terminal(job.task_id()).await.expect("terminal job");
+        assert_eq!(done.status, "failed", "{label}: queued conflict must fail instead of rebasing: {done:?}");
+        let err = done.error.as_deref().unwrap_or_default();
+        assert_cwd_conflict(err, "worktree", label);
+        assert!(err.to_lowercase().contains(expected_target_needle), "{label}: error must report submission target ({expected_target_needle}), got: {err}");
+        assert!(!has_spawn_work(&rig), "{label}: queued conflict must do no tag/session/turn work: {:?}", lock(&rig.shared.log));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn respawn_remembered_cwd_yields_to_managed_workspace_lock_and_preserves_tombstone_on_refusal() {
+    use mixdog_agent::agent_tool::scope::{Caller, Owner};
+
+    backend();
+    let lead_caller = Caller { scope: Scope { caller_session_id: Some("lead".into()), host_pid: Some(4242) }, cwd: "/worktree".into(), ..Caller::default() };
+    let lead_owner = Owner { parent_session_id: "lead".into(), owner_session_id: "lead".into(), client_host_pid: Some(4242) };
+    let remembered = |session_id: &str, failure_reason: &str| TagRecord {
+        tag: "scout".into(),
+        session_id: session_id.into(),
+        agent: "worker".into(),
+        cwd: "/project".into(),
+        owner: lead_owner.clone(),
+        failure_reason: failure_reason.into(),
+        ..TagRecord::default()
+    };
+
+    // 1) Tombstone fresh respawn (dispatch.rs:981-993): explicit conflicting cwd refuses without losing the
+    //    tombstone; retrying with omitted cwd inherits the tombstone's agent, treats its remembered cwd as
+    //    omitted under the lock, runs in `/worktree`, and then consumes the tombstone.
+    let tomb_rig = locked_spawn_rig("lead", Some("/worktree"), false);
+    lock(&tomb_rig.shared.tombstones).push(remembered("s_tomb", ""));
+    let refused = tomb_rig.runtime.handle(&json!({ "action": "spawn", "tag": "scout", "prompt": "go", "cwd": "/other/repo" }), &lead_caller).await;
+    let AgentReply::Text(err) = refused else { panic!("expected refusal, got {refused:?}") };
+    assert_cwd_conflict(&err, "worktree", "tombstone explicit conflict");
+    assert_eq!(lock(&tomb_rig.shared.tombstones).len(), 1, "tombstone must survive cwd refusal");
+    assert!(tomb_rig.shared.board.list_jobs(&Scope::default()).is_empty(), "no job started on refusal");
+    assert!(created_cwds(&tomb_rig).is_empty() && asked_cwds(&tomb_rig).is_empty());
+
+    let retried = tomb_rig.runtime.handle(&json!({ "action": "spawn", "tag": "scout", "prompt": "go" }), &lead_caller).await;
+    let AgentReply::Task { view, .. } = retried else { panic!("expected respawn task, got {retried:?}") };
+    assert!(view.respawned, "tombstone retry must respawn: {view:?}");
+    let done = tomb_rig.shared.board.wait_terminal(&view.task_id).await.expect("tombstone respawn terminal");
+    assert_eq!(done.status, "completed", "{done:?}");
+    assert_cwd_eq(&created_cwds(&tomb_rig)[0], "/worktree", "tombstone respawn createChild");
+    assert_cwd_eq(&asked_cwds(&tomb_rig)[0], "/worktree", "tombstone respawn ask");
+    assert!(lock(&tomb_rig.shared.tombstones).is_empty(), "tombstone consumed after respawn starts");
+
+    // 2) Compact-failed live respawn (dispatch.rs:923-927): explicit conflict refuses before closing the live
+    //    session; omitted cwd closes it, treats remembered live.cwd as omitted under the lock, and respawns in `/worktree`.
+    let cf_rig = locked_spawn_rig("lead", Some("/worktree"), false);
+    lock(&cf_rig.shared.tags).insert("scout".into(), "s_cf".into());
+    lock(&cf_rig.shared.live_sessions).insert(
+        "s_cf".into(),
+        SessionFacts { id: "s_cf".into(), agent: "worker".into(), cwd: "/project".into(), owner: lead_owner.clone(), ..SessionFacts::default() },
+    );
+    lock(&cf_rig.shared.worker_rows).push(remembered("s_cf", "compact-failed"));
+    let refused = cf_rig.runtime.handle(&json!({ "action": "spawn", "tag": "scout", "prompt": "retry", "cwd": "/other/repo" }), &lead_caller).await;
+    let AgentReply::Text(err) = refused else { panic!("expected compact-failed refusal, got {refused:?}") };
+    assert_cwd_conflict(&err, "worktree", "compact-failed explicit conflict");
+    assert!(lock(&cf_rig.shared.live_sessions).contains_key("s_cf"), "live session must stay open on cwd refusal");
+    assert!(!lock(&cf_rig.shared.log).iter().any(|e| e.as_str().is_some_and(|s| s.starts_with("close:s_cf:"))));
+
+    let respawned = cf_rig.runtime.handle(&json!({ "action": "spawn", "tag": "scout", "prompt": "retry" }), &lead_caller).await;
+    let AgentReply::Task { view, .. } = respawned else { panic!("expected compact-failed respawn, got {respawned:?}") };
+    assert!(view.respawned, "{view:?}");
+    let done = cf_rig.shared.board.wait_terminal(&view.task_id).await.expect("compact-failed terminal");
+    assert_eq!(done.status, "completed", "{done:?}");
+    assert_cwd_eq(&created_cwds(&cf_rig)[0], "/worktree", "compact-failed respawn createChild");
+    assert_cwd_eq(&asked_cwds(&cf_rig)[0], "/worktree", "compact-failed respawn ask");
+
+    // 3) Dead-tag send respawn (dispatch.rs:838-844): explicit conflict refuses without consuming tombstone;
+    //    omitted cwd treats remembered cwd as omitted under the lock and respawns in `/worktree`.
+    let send_rig = locked_spawn_rig("lead", Some("/worktree"), false);
+    lock(&send_rig.shared.tombstones).push(remembered("s_dead", ""));
+    let refused = send_rig.runtime.handle(&json!({ "action": "send", "tag": "scout", "message": "follow up", "cwd": "/other/repo" }), &lead_caller).await;
+    let AgentReply::Text(err) = refused else { panic!("expected dead-tag send refusal, got {refused:?}") };
+    assert_cwd_conflict(&err, "worktree", "dead-tag send explicit conflict");
+    assert_eq!(lock(&send_rig.shared.tombstones).len(), 1, "tombstone must survive dead-tag send refusal");
+    assert!(send_rig.shared.board.list_jobs(&Scope::default()).is_empty());
+
+    let respawned = send_rig.runtime.handle(&json!({ "action": "send", "tag": "scout", "message": "follow up" }), &lead_caller).await;
+    let AgentReply::Task { view, .. } = respawned else { panic!("expected dead-tag send respawn, got {respawned:?}") };
+    assert!(view.respawned, "{view:?}");
+    let done = send_rig.shared.board.wait_terminal(&view.task_id).await.expect("dead-tag send terminal");
+    assert_eq!(done.status, "completed", "{done:?}");
+    assert_cwd_eq(&created_cwds(&send_rig)[0], "/worktree", "dead-tag send respawn createChild");
+    assert_cwd_eq(&asked_cwds(&send_rig)[0], "/worktree", "dead-tag send respawn ask");
+    assert!(lock(&send_rig.shared.tombstones).is_empty(), "tombstone consumed after dead-tag send respawn");
+
+    // 3b) Compact-failed dead-tag send (dispatch.rs:798-825): explicit conflict rejects before closing the session.
+    let cf_send_rig = locked_spawn_rig("lead", Some("/worktree"), false);
+    lock(&cf_send_rig.shared.worker_rows).push(remembered("s_dead_cf", "compact-failed"));
+    let refused = cf_send_rig.runtime.handle(&json!({ "action": "send", "tag": "scout", "message": "follow up", "cwd": "/other/repo" }), &lead_caller).await;
+    let AgentReply::Text(err) = refused else { panic!("expected compact-failed dead-tag send refusal, got {refused:?}") };
+    assert_cwd_conflict(&err, "worktree", "compact-failed dead-tag send explicit conflict");
+    assert!(!lock(&cf_send_rig.shared.log).iter().any(|e| e.as_str().is_some_and(|s| s.starts_with("close:s_dead_cf:"))));
+    assert_eq!(lock(&cf_send_rig.shared.worker_rows).len(), 1, "worker row must stay intact on refusal");
+
+    // 4) Queued respawn with remembered cwd also yields to a lock that activates before admission releases.
+    let queued_rig = locked_spawn_rig("lead", None, true);
+    let ctx = caller_context();
+    let job = queued_rig
+        .spawn
+        .start_deferred_spawn_job(
+            &cwd_spawn_args(Some("/project")),
+            "/project",
+            &ctx,
+            &ctx,
+            SpawnOptions { respawned: true, inherited_cwd: true, ..SpawnOptions::default() },
+        )
+        .await
+        .expect("queued inherited respawn starts");
+    queued_rig.shared.admit_entered.notified().await;
+    *lock(&queued_rig.shared.workspace_lock) = Some("/worktree".into());
+    queued_rig.shared.admit_release.notify_one();
+    let done = queued_rig.shared.board.wait_terminal(job.task_id()).await.expect("queued inherited terminal");
+    assert_eq!(done.status, "completed", "{done:?}");
+    assert_cwd_eq(&created_cwds(&queued_rig)[0], "/worktree", "queued inherited respawn createChild");
+    assert_cwd_eq(&asked_cwds(&queued_rig)[0], "/worktree", "queued inherited respawn ask");
+
+    // 5) Control: without a lock, tombstone respawn still inherits its remembered cwd (`/project`).
+    let unlocked_rig = locked_spawn_rig("lead", None, false);
+    lock(&unlocked_rig.shared.tombstones).push(remembered("s_unlocked", ""));
+    let elsewhere = Caller { cwd: "/caller-elsewhere".into(), ..lead_caller };
+    let respawned = unlocked_rig.runtime.handle(&json!({ "action": "spawn", "tag": "scout", "prompt": "go" }), &elsewhere).await;
+    let AgentReply::Task { view, .. } = respawned else { panic!("expected unlocked respawn, got {respawned:?}") };
+    let done = unlocked_rig.shared.board.wait_terminal(&view.task_id).await.expect("unlocked respawn terminal");
+    assert_eq!(done.status, "completed", "{done:?}");
+    assert_cwd_eq(&created_cwds(&unlocked_rig)[0], "/project", "unlocked tombstone respawn keeps remembered cwd");
+    assert_cwd_eq(&asked_cwds(&unlocked_rig)[0], "/project", "unlocked tombstone respawn ask");
 }

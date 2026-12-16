@@ -162,6 +162,7 @@ fn request(messages: &[AgentMessage]) -> CompactRequest<'_> {
         reference_latest_attachments: false,
         active_turn: true,
         latest_user_prefix: "",
+        tail_reminder: None,
         spent: None,
     }
 }
@@ -263,4 +264,163 @@ async fn a_read_heavy_conversation_under_the_cheap_threshold_stays_rule_only() {
     }
     compactor.compact(request(&messages)).await.expect("rules-only compaction");
     assert!(asked.0.lock().unwrap().is_empty(), "cheap threshold projection unchanged: no summary route asked");
+}
+
+#[tokio::test]
+async fn acp_auto_clear_enforces_completed_handoff_room_floor_without_blocking_manual_or_adding_continuation() {
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use mixdog_agent::compact::compactor::{CompactorConfig, Handoff, HandoffSource};
+    use mixdog_agent::compact::summary_schema::minimum_valid_schema_summary;
+    use mixdog_agent::env::SummarySpendLog;
+    use mixdog_agent::message::Source;
+    use mixdog_agent::project::project_for_wire;
+    use mixdog_ai::providers::antigravity_cli::PROVIDER_ID as ACP_ANTIGRAVITY;
+    use mixdog_ai::providers::antigravity_cli::host::{PROMPT_TEXT_LIMIT, fresh_prompt_text_bytes};
+    use mixdog_protocol::ProviderId;
+
+    struct TrackedHandoff {
+        triggered: bool,
+        replies: Arc<Mutex<VecDeque<String>>>,
+        calls: Arc<AtomicUsize>,
+        failed_room: Arc<Mutex<Option<usize>>>,
+    }
+
+    #[async_trait]
+    impl HandoffSource for TrackedHandoff {
+        fn minimum_handoff_text(&self) -> Option<String> {
+            Some(minimum_valid_schema_summary())
+        }
+
+        fn acp_handoff_room_floor(&self) -> Option<usize> {
+            self.failed_room.lock().unwrap().map(|room| room.saturating_add(1))
+        }
+
+        fn record_acp_handoff_overflow(&self, available_room_bytes: usize) {
+            let mut slot = self.failed_room.lock().unwrap();
+            *slot = Some(slot.map_or(available_room_bytes, |prev| prev.max(available_room_bytes)));
+        }
+
+        fn clear_acp_handoff_overflow(&self) {
+            *self.failed_room.lock().unwrap() = None;
+        }
+
+        async fn triggered(&self, _messages: &[AgentMessage]) -> bool {
+            self.triggered
+        }
+
+        async fn handoff(&self, _messages: &[AgentMessage], _budget_tokens: u64, _spent: Option<&SummarySpendLog>) -> Result<Handoff, CompactError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let text = self.replies.lock().unwrap().pop_front().expect("scripted handoff reply");
+            Ok(Handoff { text, usage: None, input_excludes_cache: false, summary_ms: 1.0, route: None })
+        }
+    }
+
+    let concise_valid = "## Goal\n- a\n## Constraints\n- b\n## User Messages\n- c\n## Progress\n- d\n## Key Decisions\n- e\n## Next Steps\n- f\n## Critical Context\n- g\n## Relevant Files\n- h";
+    let overflowing_valid = format!("{concise_valid}\n- {}", "y".repeat(300));
+    let replies = Arc::new(Mutex::new(VecDeque::new()));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let failed_room = Arc::new(Mutex::new(None));
+
+    let build = |owner: &str, triggered: bool| FreshCompactor {
+        parts: Arc::new(FreshParts {
+            media: Arc::new(TextOnly),
+            replay_owner: ProviderId::from(owner),
+            rows: Arc::new(Rows),
+            archive: Arc::new(PreviewArchive { session: "sess_acp_auto_clear".into() }),
+            attachments: Arc::new(NoAttachments),
+            redactor: Arc::new(NoRedaction),
+            blobs: Arc::new(NoBlobs),
+            skills: None,
+            file_restore: None,
+        }),
+        triggers: None,
+        summary: Some(Arc::new(TrackedHandoff { triggered, replies: replies.clone(), calls: calls.clone(), failed_room: failed_room.clone() })),
+        config: CompactorConfig { context_window: 1_048_576, max_budget_tokens: 1_048_576, ..CompactorConfig::default() },
+    };
+    fn make_req(messages: &[AgentMessage], trigger: CompactTrigger, require_reduction: bool) -> CompactRequest<'_> {
+        CompactRequest {
+            messages,
+            budget_tokens: 157_286,
+            trigger,
+            require_reduction,
+            reference_latest_attachments: false,
+            active_turn: false,
+            latest_user_prefix: "",
+            tail_reminder: None,
+            spent: None,
+        }
+    }
+
+    let older_user = format!("이전 대화: {}", "기록".repeat(2_000));
+    let older_assistant = format!("이전 응답: {}", "완료".repeat(2_000));
+    let base_latest = "요청: ".to_owned();
+    let probe_msgs =
+        vec![AgentMessage::user(older_user.clone()), AgentMessage::assistant(older_assistant.clone(), Vec::new()), AgentMessage::user(base_latest.clone())];
+    replies.lock().unwrap().push_back(concise_valid.to_owned());
+    let probe_out = build(ACP_ANTIGRAVITY, true).compact(make_req(&probe_msgs, CompactTrigger::Auto, false)).await.expect("probe fits");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let base_header_bytes = fresh_prompt_text_bytes(&project_for_wire(&probe_out.messages)) - (2 + concise_valid.len());
+    calls.store(0, Ordering::SeqCst);
+
+    let tight_msgs = |headroom: usize| {
+        vec![
+            AgentMessage::user(older_user.clone()),
+            AgentMessage::assistant(older_assistant.clone(), Vec::new()),
+            AgentMessage::user(format!("{base_latest}{}", "x".repeat(PROMPT_TEXT_LIMIT - headroom - base_header_bytes))),
+        ]
+    };
+    let tight_180 = tight_msgs(180);
+    let tighter_140 = tight_msgs(140);
+    let improved_200 = tight_msgs(200);
+
+    // First idle auto-clear pays for one overflowing summary and records the exact 180-byte available room.
+    replies.lock().unwrap().push_back(overflowing_valid.clone());
+    let c1 = build(ACP_ANTIGRAVITY, true);
+    assert!(c1.reduces(&make_req(&tight_180, CompactTrigger::AutoClear, true)).await);
+    assert!(c1.compact(make_req(&tight_180, CompactTrigger::AutoClear, true)).await.is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(*failed_room.lock().unwrap(), Some(180));
+
+    // Repeated idle auto-clear skips / rejects before summary while room has not improved.
+    for triggered in [true, false] {
+        for msgs in [&tight_180, &tighter_140] {
+            let c = build(ACP_ANTIGRAVITY, triggered);
+            assert!(!c.reduces(&make_req(msgs, CompactTrigger::AutoClear, true)).await);
+            assert!(c.compact(make_req(msgs, CompactTrigger::AutoClear, false)).await.is_err());
+        }
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "idle auto-clear must not repeat expensive failed ACP summaries");
+
+    // Non-ACP providers are unaffected by the ACP handoff room floor.
+    replies.lock().unwrap().push_back(overflowing_valid);
+    let non_acp = build("anthropic", true).compact(make_req(&tight_180, CompactTrigger::AutoClear, true)).await.expect("non-ACP provider unaffected");
+    assert!(!non_acp.skipped);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(non_acp.messages.iter().all(|m| m.source != Some(Source::ActiveTurnContinuation)));
+
+    // True manual /compact stays allowed on equally tight history, adds no continuation text, and clears the marker.
+    *failed_room.lock().unwrap() = Some(180);
+    replies.lock().unwrap().push_back(concise_valid.to_owned());
+    let c_manual = build(ACP_ANTIGRAVITY, true);
+    assert!(c_manual.reduces(&make_req(&tight_180, CompactTrigger::Auto, true)).await);
+    let manual_out = c_manual.compact(make_req(&tight_180, CompactTrigger::Auto, false)).await.expect("manual /compact stays allowed");
+    assert!(!manual_out.skipped);
+    assert!(fresh_prompt_text_bytes(&project_for_wire(&manual_out.messages)) <= PROMPT_TEXT_LIMIT);
+    assert!(manual_out.messages.iter().all(|m| m.source != Some(Source::ActiveTurnContinuation)));
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(*failed_room.lock().unwrap(), None);
+
+    // Idle auto-clear recovers once available room improves (> 180B) without adding continuation text.
+    *failed_room.lock().unwrap() = Some(180);
+    replies.lock().unwrap().push_back(concise_valid.to_owned());
+    let c_improved = build(ACP_ANTIGRAVITY, false);
+    assert!(c_improved.reduces(&make_req(&improved_200, CompactTrigger::AutoClear, true)).await);
+    let improved_out = c_improved.compact(make_req(&improved_200, CompactTrigger::AutoClear, true)).await.expect("improved room recovers");
+    assert!(!improved_out.skipped);
+    assert!(fresh_prompt_text_bytes(&project_for_wire(&improved_out.messages)) <= PROMPT_TEXT_LIMIT);
+    assert!(improved_out.messages.iter().all(|m| m.source != Some(Source::ActiveTurnContinuation)));
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    assert_eq!(*failed_room.lock().unwrap(), None);
 }

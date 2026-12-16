@@ -47,6 +47,7 @@ httparse = { workspace = true }
 brotli = { workspace = true }
 futures = { workspace = true, features = ["std"] }
 h2 = { workspace = true }
+pulldown-cmark = { workspace = true }
 rand = { workspace = true }
 regex = { workspace = true }
 # gzip / brotli / deflate: `link_builder` turns each off (`no_gzip`, `no_brotli`, `no_deflate`) for its h2-only client, and those

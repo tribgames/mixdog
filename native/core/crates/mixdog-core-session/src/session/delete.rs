@@ -353,6 +353,29 @@ pub(crate) async fn delete_session_if_idle(
     expected: &serde_json::Value,
     cancel: &mixdog_rt::CancellationToken,
 ) -> Result<serde_json::Value, CoreError> {
+    delete_session_if_idle_with(directory, id, expected, cancel, &|| false).await
+}
+
+/// Private auto-retention idle delete (`DirectoryAutoRetention` only): identical to
+/// [`delete_session_if_idle`], except `authorize_checkpoints` is queried at admission time to
+/// decide whether the acknowledged delete mark also records durable checkpoint-cleanup provenance.
+pub(super) async fn delete_auto_retained_if_idle(
+    directory: &super::directory::DirInner,
+    id: &str,
+    expected: &serde_json::Value,
+    cancel: &mixdog_rt::CancellationToken,
+    authorize_checkpoints: &(dyn Fn() -> bool + Sync),
+) -> Result<serde_json::Value, CoreError> {
+    delete_session_if_idle_with(directory, id, expected, cancel, authorize_checkpoints).await
+}
+
+async fn delete_session_if_idle_with(
+    directory: &super::directory::DirInner,
+    id: &str,
+    expected: &serde_json::Value,
+    cancel: &mixdog_rt::CancellationToken,
+    authorize_checkpoints: &(dyn Fn() -> bool + Sync),
+) -> Result<serde_json::Value, CoreError> {
     let refuse = |reason: &str| Ok(serde_json::json!({ "deleted": false, "reason": reason }));
     let id = mixdog_js::js_trim(id);
     // The service (`deleteIdleSession`): no target is `invalid`, and the turn gate closes the
@@ -384,7 +407,7 @@ pub(crate) async fn delete_session_if_idle(
     let Some((handle, opened_cold)) = directory.delete_target(&thread).await? else {
         return refuse("not-archived");
     };
-    let (answer, release, _claim) = delete_opened_if_idle(directory, &deps, &thread, &handle, expected, cancel).await;
+    let (answer, release, _claim) = delete_opened_if_idle(directory, &deps, &thread, &handle, expected, cancel, authorize_checkpoints).await;
     if release && opened_cold {
         directory.release_cold_handle(&handle).await;
     }
@@ -402,6 +425,7 @@ async fn delete_opened_if_idle(
     handle: &super::SessionHandle,
     expected: &serde_json::Value,
     cancel: &mixdog_rt::CancellationToken,
+    authorize_checkpoints: &(dyn Fn() -> bool + Sync),
 ) -> (Result<serde_json::Value, CoreError>, bool, Option<mixdog_store::archive_state::DeleteClaim>) {
     let refuse = |reason: &str| (Ok(serde_json::json!({ "deleted": false, "reason": reason })), true, None);
     let id = thread.as_str();
@@ -448,7 +472,7 @@ async fn delete_opened_if_idle(
         Err(error) => return (Err(error), true, Some(claim)),
     };
     let closed = Closed { reason: AUTO_DELETE_REASON, header: hold.header(), at_ms: deps.clock.now_ms() };
-    if !remove(directory, thread, meta.cwds, hold, closed).await {
+    if !remove(directory, thread, meta.cwds, hold, closed, authorize_checkpoints).await {
         return (Ok(refused("delete-failed")), true, Some(claim));
     }
     deps.deletion.release_session_work(id, AUTO_DELETE_REASON).await;
@@ -469,12 +493,22 @@ struct Closed {
 /// `mgr.deleteSession`: the delete mark, the close metric once it is acknowledged, the store's
 /// purge of what no live lineage reads, then `_deleteSession`'s purge hooks and the app list's
 /// `thread/deleted`. False when the mark was not applied (the close failed: the thread stays open with what it holds).
-async fn remove(directory: &super::directory::DirInner, thread: &ThreadId, mut cwds: Vec<String>, hold: super::directory::DeleteHold, closed: Closed) -> bool {
+async fn remove(
+    directory: &super::directory::DirInner,
+    thread: &ThreadId,
+    mut cwds: Vec<String>,
+    hold: super::directory::DeleteHold,
+    closed: Closed,
+    authorize_checkpoints: &(dyn Fn() -> bool + Sync),
+) -> bool {
     let deps = directory.deps().clone();
     if let Some(cwd) = hold.cwd().filter(|cwd| !cwd.is_empty() && !cwds.contains(cwd)) {
         cwds.push(cwd);
     }
-    if !hold.mark(directory).await {
+    if !super::undo::record_retained_undos(thread, &deps, super::undo::outstanding_retained_undos(&closed.header), None).await {
+        return false;
+    }
+    if !hold.mark_with(directory, authorize_checkpoints()).await {
         return false;
     }
     removed(&deps, thread, &cwds, closed, true).await;
@@ -657,7 +691,7 @@ pub(crate) async fn delete_session(
     };
     let closed = Closed { reason: DELETE_REASON, header: hold.header(), at_ms: deps.clock.now_ms() };
     deps.deletion.release_session_work(id, DELETE_REASON).await;
-    if !remove(directory, &thread, meta.cwds, hold, closed).await {
+    if !remove(directory, &thread, meta.cwds, hold, closed, &|| false).await {
         return Ok(false);
     }
     // The session is gone: nothing of it can run again, so its Stop latches go with it.

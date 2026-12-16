@@ -90,6 +90,7 @@ pub const ACTION_NAMESPACES: &[(&str, &[&str])] = &[
             "inspectProjectBranch",
             "getProjectBranchMenu",
             "getProjectConnectors",
+            "getProjectUndoSnapshots",
             "listWorktrees",
             "previewWorktreeCleanup",
             "selectProjectBranch",
@@ -100,6 +101,7 @@ pub const ACTION_NAMESPACES: &[(&str, &[&str])] = &[
             "deleteWorktree",
             "setArchivedSessionWorktrees",
             "setProjectConnectorEnabled",
+            "clearProjectUndoSnapshots",
         ],
     ),
     (
@@ -368,6 +370,7 @@ pub const ARG_ORDER: &[(&str, &[&str])] = &[
     ("media/setMediaAssetBoard", &["ids", "boardId"]),
     ("memory/recall", &["query", "args"]),
     ("plugins/setPluginEnabled", &["plugin", "enabled"]),
+    ("project/clearProjectUndoSnapshots", &["projectPath", "expectedRepositoryRoot", "expectedBytes"]),
     ("project/setProjectConnectorEnabled", &["projectPath", "connectorId", "enabled", "options"]),
     ("skills/setSkillEnabled", &["key", "enabled"]),
     ("thread/inheritancePreflight", &["sourceThreadId", "selection"]),

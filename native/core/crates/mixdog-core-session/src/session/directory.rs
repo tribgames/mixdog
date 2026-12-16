@@ -600,15 +600,24 @@ impl DeleteHold {
     }
 
     /// Appends the delete mark and waits for its ack; the thread then leaves the directory,
-    /// and a later open finds it gone. False when the mark was not applied: the close failed, and the thread stays
-    /// open with what it holds (`SessionActor::close_undone`).
-    pub(crate) async fn mark(self, directory: &DirInner) -> bool {
+    /// and a later open finds it gone. False when the mark was not applied: the close failed, and
+    /// the thread stays open with what it holds (`SessionActor::close_undone`). When
+    /// `auto_delete_checkpoints` is true, also records [`mixdog_store::summary::AUTO_DELETE_CHECKPOINTS`]
+    /// bound to this handle's non-empty, non-pending `log_id` in the same durable header frame;
+    /// otherwise clears any pre-existing key on the header so unrelated deletes cannot inherit it.
+    pub(crate) async fn mark_with(self, directory: &DirInner, auto_delete_checkpoints: bool) -> bool {
         let mut set = serde_json::Map::new();
         set.insert(mixdog_store::summary::DELETED.into(), Value::Bool(true));
+        let log_id = self.handle.log_id.as_ref();
+        if auto_delete_checkpoints && !log_id.is_empty() && log_id != mixdog_store::sqlite::PENDING_LOG_ID {
+            set.insert(mixdog_store::summary::AUTO_DELETE_CHECKPOINTS.into(), Value::String(log_id.to_owned()));
+        } else if self.handle.cell.header.load().contains_key(mixdog_store::summary::AUTO_DELETE_CHECKPOINTS) {
+            set.insert(mixdog_store::summary::AUTO_DELETE_CHECKPOINTS.into(), Value::Null);
+        }
         self.append(directory, set).await
     }
 
-    /// [`mark`](Self::mark) with another header change: an idle close's tombstone. The thread
+    /// [`mark_with`](Self::mark_with) with another header change: an idle close's tombstone. The thread
     /// leaves the directory the same way (a closed thread unloads).
     pub(crate) async fn append(self, directory: &DirInner, set: serde_json::Map<String, Value>) -> bool {
         self.handle.resumed_tools.cancel();
@@ -1433,7 +1442,7 @@ impl DirInner {
 
     /// `thread/delete`'s `closeSession(id, reason)`: the thread (opened for it when not
     /// loaded) takes no more work and its turn ends; it stays in the directory, closed, until
-    /// [`DeleteHold::mark`]. `Ok(Err(refusal))`: `missing` (no such thread, or another delete
+    /// [`DeleteHold::mark_with`]. `Ok(Err(refusal))`: `missing` (no such thread, or another delete
     /// holds it), or with `idle` `busy`/`queued`, and nothing changed.
     pub(crate) async fn close_for_delete(
         &self,
@@ -3225,6 +3234,19 @@ impl SessionDirectory {
         let peers = peers.iter().map(|(peer, at)| (ThreadId::from(peer.as_str()), *at)).collect();
         let guard = super::control::DeleteGuard { activity, cancel: cancel.clone(), peers, opens: 0 };
         super::delete::delete_session(&self.inner, id, Some((guard, judged))).await
+    }
+
+    /// Private automatic-retention idle delete (`DirectoryAutoRetention` only): identical to
+    /// `thread/delete` with `ifIdle`, except `authorize_checkpoints` may authorize durable
+    /// checkpoint cleanup on the acknowledged delete mark when enabled at admission time.
+    pub(super) async fn delete_auto_retained_if_idle(
+        &self,
+        id: &str,
+        expected: &Value,
+        cancel: &CancellationToken,
+        authorize_checkpoints: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Value, CoreError> {
+        super::delete::delete_auto_retained_if_idle(&self.inner, id, expected, cancel, authorize_checkpoints).await
     }
 
     /// The delete of a session of an earlier version that the migration removed without converting it, because retention

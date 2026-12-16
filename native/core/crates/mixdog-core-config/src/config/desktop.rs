@@ -13,6 +13,7 @@ use super::schema::NOTIFICATION_VOLUME_DEFAULT;
 use super::schema::NOTIFICATION_VOLUME_MAX;
 use super::schema::SESSION_AUTO_ARCHIVE_DAY_CHOICES;
 use super::schema::SESSION_AUTO_ARCHIVE_DAYS_DEFAULT;
+use super::schema::SESSION_AUTO_DELETE_CHECKPOINTS_DEFAULT;
 use super::schema::SESSION_AUTO_DELETE_DAY_CHOICES;
 use super::schema::SESSION_AUTO_DELETE_DAYS_DEFAULT;
 use super::schema::normalize_pins;
@@ -30,6 +31,7 @@ pub struct DesktopSettings {
     pub bot_handoff_limit: i64,
     pub session_auto_archive_days: i64,
     pub session_auto_delete_days: i64,
+    pub session_auto_delete_checkpoints: bool,
     pub usage_pinned: bool,
     pub usage_rail_short_long: bool,
     pub usage_accounts_expanded: bool,
@@ -92,6 +94,19 @@ pub fn session_retention(config: &Map<String, Value>) -> Option<SessionRetention
     })
 }
 
+/// Invalid stored values fail closed (`false`) so malformed config never enables destructive cleanup.
+pub fn session_auto_delete_checkpoints(config: &Map<String, Value>) -> bool {
+    match config.get("desktop") {
+        None => SESSION_AUTO_DELETE_CHECKPOINTS_DEFAULT,
+        Some(Value::Object(desktop)) => match desktop.get("sessionAutoDeleteCheckpoints") {
+            None => SESSION_AUTO_DELETE_CHECKPOINTS_DEFAULT,
+            Some(Value::Bool(enabled)) => *enabled,
+            Some(_) => false,
+        },
+        Some(_) => false,
+    }
+}
+
 /// Automatic cookie import: on unless the user saved "off"; an empty profile means none is bound.
 pub fn browser_cookie_auto_import(config: &Map<String, Value>) -> (bool, String) {
     let stored = object(object(config, "desktop"), "browserCookieAutoImport");
@@ -152,6 +167,7 @@ pub fn desktop_settings(config: &Map<String, Value>) -> DesktopSettings {
         bot_handoff_limit: bot_handoff_limit(config),
         session_auto_archive_days: retention("sessionAutoArchiveDays", SESSION_AUTO_ARCHIVE_DAY_CHOICES, SESSION_AUTO_ARCHIVE_DAYS_DEFAULT),
         session_auto_delete_days: retention("sessionAutoDeleteDays", SESSION_AUTO_DELETE_DAY_CHOICES, SESSION_AUTO_DELETE_DAYS_DEFAULT),
+        session_auto_delete_checkpoints: session_auto_delete_checkpoints(config),
         usage_pinned: flag(desktop, "usagePinned", true),
         usage_rail_short_long: flag(desktop, "usageRailShortLong", false),
         usage_accounts_expanded: flag(desktop, "usageAccountsExpanded", false),
@@ -218,5 +234,47 @@ mod tests {
         assert_eq!(computer_backend(&config(json!({}))), ComputerBackendChoice::Helper);
         let chosen = computer_backend(&config(json!({ "computerBackend": "desktopHost" })));
         assert_eq!(chosen == ComputerBackendChoice::DesktopHost, cfg!(windows));
+    }
+
+    #[test]
+    fn session_auto_delete_checkpoints_defaults_true_and_fails_closed_on_invalid() {
+        assert!(session_auto_delete_checkpoints(&Map::new()));
+        assert!(desktop_settings(&Map::new()).session_auto_delete_checkpoints);
+        assert!(session_auto_delete_checkpoints(&config(json!({}))));
+        assert!(session_auto_delete_checkpoints(&config(json!({ "sessionAutoDeleteCheckpoints": true }))));
+        assert!(!session_auto_delete_checkpoints(&config(json!({ "sessionAutoDeleteCheckpoints": false }))));
+        assert!(!desktop_settings(&config(json!({ "sessionAutoDeleteCheckpoints": false }))).session_auto_delete_checkpoints);
+
+        for invalid in [json!("true"), json!("false"), json!(1), json!(0), json!(null), json!([]), json!({})] {
+            let doc = config(json!({ "sessionAutoDeleteCheckpoints": invalid }));
+            assert!(!session_auto_delete_checkpoints(&doc), "{invalid}");
+            assert!(!desktop_settings(&doc).session_auto_delete_checkpoints, "{invalid}");
+        }
+        for bad_desktop in [json!(null), json!("bad"), json!([]), json!(true), json!(1)] {
+            let doc = json!({ "desktop": bad_desktop }).as_object().unwrap().clone();
+            assert!(!session_auto_delete_checkpoints(&doc), "{bad_desktop}");
+            assert!(!desktop_settings(&doc).session_auto_delete_checkpoints, "{bad_desktop}");
+        }
+    }
+
+    #[test]
+    fn session_retention_defaults_to_7_archive_and_30_delete_while_preserving_explicit_values() {
+        assert_eq!(session_retention(&Map::new()), Some(SessionRetention { auto_archive_days: 7, auto_delete_days: 30 }));
+        let defaults = desktop_settings(&Map::new());
+        assert_eq!((defaults.session_auto_archive_days, defaults.session_auto_delete_days), (7, 30));
+
+        let explicit_90 = config(json!({ "sessionAutoDeleteDays": 90 }));
+        assert_eq!(session_retention(&explicit_90), Some(SessionRetention { auto_archive_days: 7, auto_delete_days: 90 }));
+        assert_eq!(desktop_settings(&explicit_90).session_auto_delete_days, 90);
+
+        let custom = config(json!({ "sessionAutoArchiveDays": 30, "sessionAutoDeleteDays": 90 }));
+        assert_eq!(session_retention(&custom), Some(SessionRetention { auto_archive_days: 30, auto_delete_days: 90 }));
+
+        let disabled = config(json!({ "sessionAutoArchiveDays": 0, "sessionAutoDeleteDays": 0 }));
+        assert_eq!(session_retention(&disabled), Some(SessionRetention { auto_archive_days: 0, auto_delete_days: 0 }));
+
+        let invalid_toggle = config(json!({ "sessionAutoDeleteCheckpoints": "yes" }));
+        assert_eq!(session_retention(&invalid_toggle), Some(SessionRetention { auto_archive_days: 7, auto_delete_days: 30 }));
+        assert!(!session_auto_delete_checkpoints(&invalid_toggle));
     }
 }

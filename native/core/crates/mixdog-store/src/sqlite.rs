@@ -227,7 +227,10 @@ fn raise_debts(owed: &mut HashMap<String, u64>, sessions: impl IntoIterator<Item
 }
 
 struct Shared {
+    data: PathBuf,
     path: PathBuf,
+    /// Serializes live physical purges so two callers cannot race on the same session folder or handoff marker.
+    purge_lock: tokio::sync::Mutex<()>,
     /// The read pool and the writer channel, with the sessions still owed a repair.
     gate: gate::Gate,
     rows: RowSinkCell,
@@ -402,7 +405,9 @@ impl SqliteStore {
         }
         Ok(SqliteStore {
             shared: Arc::new(Shared {
+                data: data.to_path_buf(),
                 path: path.to_path_buf(),
+                purge_lock: tokio::sync::Mutex::new(()),
                 gate,
                 rows,
                 archive,
@@ -997,6 +1002,51 @@ impl SqliteStore {
         self.purge_deleted(lane, data).await
     }
 
+    /// The data directory this index was opened over.
+    pub fn data_dir(&self) -> &Path {
+        &self.shared.data
+    }
+
+    /// Whether any deleted session currently holds an unpurged automatic checkpoint-cleanup intent,
+    /// including a clean deleted row whose sidecar entry is still unknown (e.g. from an earlier v21
+    /// build or transient boot read failure). Returns `Ok(false)` while projections owed at open are
+    /// not settled yet.
+    pub async fn has_auto_delete_checkpoint_intents(&self) -> Result<bool, DbError> {
+        if self.owes_projection() {
+            return Ok(false);
+        }
+        self.read(Need::All, move |c| {
+            Ok(c.prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM auto_delete_checkpoints WHERE authorized = 1)
+                    OR EXISTS (
+                        SELECT 1 FROM sessions s
+                        WHERE s.deleted = 1 AND s.dirty = 0 AND s.log_id <> '' AND s.log_id <> ?1
+                          AND NOT EXISTS (SELECT 1 FROM auto_delete_checkpoints a WHERE a.session = s.id)
+                    )",
+            )?
+            .query_row([PENDING_LOG_ID], |r| r.get(0))?)
+        })
+        .await
+    }
+
+    /// Whether `session` is absent from both `sessions` and `fork_edges.base` on a settled index.
+    /// Returns `Ok(false)` while projections owed at open are not settled yet so an unprojected
+    /// surviving fork cannot be missed.
+    pub async fn is_purged_and_unreferenced(&self, session: &str) -> Result<bool, DbError> {
+        if self.owes_projection() {
+            return Ok(false);
+        }
+        let id = session.to_owned();
+        self.read(Need::All, move |c| {
+            Ok(c.prepare_cached(
+                "SELECT NOT EXISTS (SELECT 1 FROM sessions WHERE id = ?1)
+                    AND NOT EXISTS (SELECT 1 FROM fork_edges WHERE base = ?1)",
+            )?
+            .query_row([&id], |r| r.get(0))?)
+        })
+        .await
+    }
+
     /// Whether a session owed its rows at open is not ready: queued, running, held for its rewrite, or failed. While
     /// one is, a missing fork edge or reference proves nothing, and nothing is removed for the lack of one.
     pub fn owes_projection(&self) -> bool {
@@ -1012,7 +1062,14 @@ impl SqliteStore {
     /// last fork went is removed in the same call. Run it after a delete; `open` runs the
     /// same purge at boot, so an interrupted removal resumes.
     pub async fn purge_deleted(&self, lane: MaintenanceIo, data: PathBuf) -> Result<Vec<String>, DbError> {
+        enum PurgeIoError {
+            Marker(DbError),
+            Remove(DbError),
+        }
+        let _guard = self.shared.purge_lock.lock().await;
         let mut purged = Vec::new();
+        let mut skipped = HashSet::new();
+        let mut first_error: Option<DbError> = None;
         // As at boot ([`Writer::boot_purge`]): that no fork reads a deleted session is known only with every session's
         // fork edge in. Until then (and for good in a start in which a repair failed) it is deferred, never concluded: a
         // later purge (the next delete's, the deferred one, or the next start's) removes what this leaves.
@@ -1023,10 +1080,44 @@ impl SqliteStore {
             // A session owing its sensitive rewrite is not removed while its rewrite may be moving its folder
             // (`PURGEABLE_ALL_SQL` leaves it out): a later purge (the next delete's, or the next start's) removes it once
             // it is released. Each removal is decided on its own certified read of every session.
-            let found = self.read(Need::All, move |c| Ok(c.prepare_cached(PURGEABLE_ALL_SQL)?.query_row([], |r| r.get::<_, String>(0)).optional()?));
-            let Some(session) = found.await? else { return Ok(purged) };
+            let skip = skipped.clone();
+            let found = self.read(Need::All, move |c| Ok(next_purgeable(c, PURGEABLE_ALL_SQL, &skip)?));
+            let Some((session, authorized, log_id)) = found.await? else {
+                return match first_error {
+                    Some(error) => Err(error),
+                    None => Ok(purged),
+                };
+            };
             let dir = data.join("sessions").join(&session);
-            lane.submit_wait(&CancellationToken::new(), move |lane| remove_session_dir(lane, &dir)).await.map_err(lane_unrun)?.await.map_err(lane_lost)??;
+            let marker_data = data.clone();
+            let marker_session = session.clone();
+            let outcome = lane
+                .submit_wait(&CancellationToken::new(), move |lane| {
+                    let purge_checkpoints = match authorized {
+                        Some(value) => value != 0,
+                        None => read_deleted_checkpoint_auth(lane, &marker_data, &marker_session, &log_id).map_err(PurgeIoError::Marker)?,
+                    };
+                    if purge_checkpoints {
+                        crate::checkpoint_purges::record(lane, &marker_data, &marker_session)
+                            .map_err(|e| PurgeIoError::Marker(DbError::Write(e.to_string())))?;
+                    }
+                    remove_session_dir(lane, &dir).map_err(PurgeIoError::Remove)
+                })
+                .await
+                .map_err(lane_unrun)?
+                .await
+                .map_err(lane_lost)?;
+            match outcome {
+                Ok(()) => {}
+                Err(PurgeIoError::Marker(error)) => {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                    skipped.insert(session);
+                    continue;
+                }
+                Err(PurgeIoError::Remove(error)) => return Err(error),
+            }
             let id = session.clone();
             self.ask_of(&session, |ack| Command::Purge { session: id, ack }).await?;
             crate::blob_gc::note_reclaimable();

@@ -78,6 +78,7 @@ export const ACTION_NAMESPACES = Object.freeze({
     'inspectProjectBranch',
     'getProjectBranchMenu',
     'getProjectConnectors',
+    'getProjectUndoSnapshots',
     'listWorktrees',
     'previewWorktreeCleanup',
     'selectProjectBranch',
@@ -88,6 +89,7 @@ export const ACTION_NAMESPACES = Object.freeze({
     'deleteWorktree',
     'setArchivedSessionWorktrees',
     'setProjectConnectorEnabled',
+    'clearProjectUndoSnapshots',
   ],
   agent: [
     'agentDefinitionPresence',

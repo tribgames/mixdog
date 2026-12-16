@@ -82,7 +82,8 @@ export const BOT_HANDOFF_LIMIT_MAX = 20;
 export const SESSION_AUTO_ARCHIVE_DAY_CHOICES = [0, 1, 7, 14, 30, 90] as const;
 export const SESSION_AUTO_DELETE_DAY_CHOICES = [0, 7, 30, 90] as const;
 export const SESSION_AUTO_ARCHIVE_DAYS_DEFAULT = 7;
-export const SESSION_AUTO_DELETE_DAYS_DEFAULT = 90;
+export const SESSION_AUTO_DELETE_DAYS_DEFAULT = 30;
+export const SESSION_AUTO_DELETE_CHECKPOINTS_DEFAULT = true;
 export type SessionRetentionSettingKey = 'sessionAutoArchiveDays' | 'sessionAutoDeleteDays';
 
 export function isSessionRetentionSettingKey(value: unknown): value is SessionRetentionSettingKey {
@@ -101,6 +102,7 @@ export type DesktopSettingKey =
   | 'autoCompact'
   | 'keepAwake'
   | 'runInBackground'
+  | 'sessionAutoDeleteCheckpoints'
   | 'usagePinned'
   | 'usageRailShortLong'
   | 'usageAccountsExpanded'
@@ -136,6 +138,9 @@ export interface DesktopSettings {
   /** Delete an archived session this many days after its archive (0 = never).
    *  One of SESSION_AUTO_DELETE_DAY_CHOICES; default SESSION_AUTO_DELETE_DAYS_DEFAULT. */
   sessionAutoDeleteDays: number;
+  /** Delete stored checkpoints when automatic session deletion removes a session.
+   *  Optional for backward compatibility when absent; default SESSION_AUTO_DELETE_CHECKPOINTS_DEFAULT. */
+  sessionAutoDeleteCheckpoints?: boolean;
   /** Activity-rail usage pin mode, shared by desktop and remote surfaces. */
   usagePinned: boolean;
   /** Pinned rail rings: false = the longest period only (default), true = the

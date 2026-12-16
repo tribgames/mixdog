@@ -16119,5 +16119,70 @@
     },
     "path": "/args",
     "expected": "structured input is too large."
+  },
+  {
+    "case": "getProjectUndoSnapshots with projectPath",
+    "method": "project/getProjectUndoSnapshots",
+    "params": {
+      "threadId": "thread-1",
+      "projectPath": "/work/proj"
+    },
+    "path": null,
+    "expected": null
+  },
+  {
+    "case": "getProjectUndoSnapshots without projectPath",
+    "method": "project/getProjectUndoSnapshots",
+    "params": {
+      "threadId": "thread-1"
+    },
+    "path": "/projectPath",
+    "expected": "capability getProjectUndoSnapshots received an invalid number of arguments."
+  },
+  {
+    "case": "clearProjectUndoSnapshots with confirmation",
+    "method": "project/clearProjectUndoSnapshots",
+    "params": {
+      "threadId": "thread-1",
+      "opId": "o1",
+      "projectPath": "/work/proj",
+      "expectedRepositoryRoot": "/work/proj",
+      "expectedBytes": 26291
+    },
+    "path": null,
+    "expected": null
+  },
+  {
+    "case": "clearProjectUndoSnapshots without projectPath",
+    "method": "project/clearProjectUndoSnapshots",
+    "params": {
+      "threadId": "thread-1",
+      "opId": "o1"
+    },
+    "path": "/projectPath",
+    "expected": "capability clearProjectUndoSnapshots received an invalid number of arguments."
+  },
+  {
+    "case": "clearProjectUndoSnapshots without expectedRepositoryRoot",
+    "method": "project/clearProjectUndoSnapshots",
+    "params": {
+      "threadId": "thread-1",
+      "opId": "o1",
+      "projectPath": "/work/proj"
+    },
+    "path": "/expectedRepositoryRoot",
+    "expected": "capability clearProjectUndoSnapshots received an invalid number of arguments."
+  },
+  {
+    "case": "clearProjectUndoSnapshots without expectedBytes",
+    "method": "project/clearProjectUndoSnapshots",
+    "params": {
+      "threadId": "thread-1",
+      "opId": "o1",
+      "projectPath": "/work/proj",
+      "expectedRepositoryRoot": "/work/proj"
+    },
+    "path": "/expectedBytes",
+    "expected": "capability clearProjectUndoSnapshots received an invalid number of arguments."
   }
 ]

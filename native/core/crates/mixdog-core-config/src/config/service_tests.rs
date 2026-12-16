@@ -88,6 +88,8 @@ async fn a_relay_write_outside_nodes_relay_methods_changes_nothing() {
         json!({ "path": "desktop.browserCookieAutoImport", "value": { "enabled": false, "profileId": "" } }),
         json!({ "path": "desktop.notificationVolume", "value": 10 }),
         json!({ "path": "desktop.sessionAutoDeleteDays", "value": 0 }),
+        json!({ "path": "desktop.sessionAutoDeleteCheckpoints", "value": false }),
+        json!({ "path": "desktop.sessionAutoDeleteCheckpoints", "value": true, "announce": "desktop" }),
         json!({ "path": "desktop.activityRailPins", "value": ["sessions"], "mode": "initializeIfMissing" }),
         json!({ "path": "quotaAutoResume", "value": { "enabled": true } }),
         json!({ "path": "toolPolicy.mode", "value": "allow" }),
@@ -138,4 +140,40 @@ async fn a_provider_models_announcement_carries_the_trimmed_origin_and_a_bad_ori
         assert!(announce_provider_models(&config, &json!({ "origin": bad })).is_err(), "{bad}");
     }
     assert!(announced.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn session_auto_delete_checkpoints_writes_through_desktop_settings_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("mixdog-config.json");
+    let tokens = mixdog_rt::testing::tokens();
+    let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
+    let (config, _) = Config::open(file, Arc::new(MockStatePublisher::default()), lanes).await.unwrap();
+    let path = mixdog_protocol::config::keys::DESKTOP_SESSION_AUTO_DELETE_CHECKPOINTS;
+
+    let saved = value_write(&config, &json!({ "opId": "op-1", "path": path, "value": false, "announce": "desktop" }), false).await.unwrap();
+    assert_eq!(saved["values"], json!([false]));
+    assert_eq!(saved["config"]["desktop"]["sessionAutoDeleteCheckpoints"], json!(false));
+    assert!(!config.session_auto_delete_checkpoints());
+
+    match value_write(&config, &json!({ "opId": "op-2", "path": path, "value": "true", "announce": "desktop" }), false).await {
+        Err(CoreError::InvalidParams { path: rejected, .. }) => assert_eq!(&*rejected, path),
+        other => panic!("expected invalidParams, got {other:?}"),
+    }
+    for relay_params in [
+        json!({ "opId": "op-r1", "path": path, "value": true }),
+        json!({ "opId": "op-r2", "path": path, "value": true, "announce": "desktop" }),
+        json!({ "opId": "op-r3", "path": path, "value": true, "mode": "initializeIfMissing" }),
+    ] {
+        match value_write(&config, &relay_params, true).await {
+            Err(CoreError::DomainError { code, .. }) => assert_eq!(code.as_deref(), Some("REMOTE_DESKTOP_ONLY"), "{relay_params}"),
+            other => panic!("{relay_params}: expected REMOTE_DESKTOP_ONLY, got {other:?}"),
+        }
+    }
+    assert!(!config.session_auto_delete_checkpoints());
+
+    let restored = value_write(&config, &json!({ "opId": "op-3", "path": path, "value": true, "announce": "desktop" }), false).await.unwrap();
+    assert_eq!(restored["values"], json!([null]));
+    assert!(restored["config"]["desktop"].get("sessionAutoDeleteCheckpoints").is_none());
+    assert!(config.session_auto_delete_checkpoints());
 }

@@ -8,6 +8,7 @@ import {
   NOTIFICATION_VOLUME_DEFAULT,
   NOTIFICATION_VOLUME_MAX,
   SESSION_AUTO_ARCHIVE_DAYS_DEFAULT,
+  SESSION_AUTO_DELETE_CHECKPOINTS_DEFAULT,
   SESSION_AUTO_DELETE_DAYS_DEFAULT,
   isSessionRetentionDays,
   type DesktopSettingKey,
@@ -16,8 +17,12 @@ import {
 } from './contract';
 import { normalizeBrowserPermissionPolicy } from './browser-permission-policy';
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
 function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+  return isPlainObject(value) ? value : {};
 }
 
 export function isNotificationVolume(value: unknown): value is number {
@@ -34,6 +39,21 @@ export const SESSION_RETENTION_DEFAULTS: Readonly<Record<SessionRetentionSetting
   sessionAutoArchiveDays: SESSION_AUTO_ARCHIVE_DAYS_DEFAULT,
   sessionAutoDeleteDays: SESSION_AUTO_DELETE_DAYS_DEFAULT,
 };
+
+/** Invalid stored values fail closed (`false`) so malformed config never enables destructive cleanup. */
+export function sessionAutoDeleteCheckpointsFromConfig(value: unknown): boolean {
+  if (value === undefined) return SESSION_AUTO_DELETE_CHECKPOINTS_DEFAULT;
+  if (!isPlainObject(value)) return false;
+  if (!Object.hasOwn(value, 'desktop') || value.desktop === undefined) {
+    return SESSION_AUTO_DELETE_CHECKPOINTS_DEFAULT;
+  }
+  const desktop = value.desktop;
+  if (!isPlainObject(desktop)) return false;
+  if (!Object.hasOwn(desktop, 'sessionAutoDeleteCheckpoints') || desktop.sessionAutoDeleteCheckpoints === undefined) {
+    return SESSION_AUTO_DELETE_CHECKPOINTS_DEFAULT;
+  }
+  return typeof desktop.sessionAutoDeleteCheckpoints === 'boolean' ? desktop.sessionAutoDeleteCheckpoints : false;
+}
 
 export function desktopSettingsFromConfig(value: unknown): DesktopSettings {
   const config = record(value);
@@ -56,6 +76,7 @@ export function desktopSettingsFromConfig(value: unknown): DesktopSettings {
     botHandoffLimit: isBotHandoffLimit(desktop.botHandoffLimit) ? desktop.botHandoffLimit : BOT_HANDOFF_LIMIT_DEFAULT,
     sessionAutoArchiveDays: retentionDays('sessionAutoArchiveDays'),
     sessionAutoDeleteDays: retentionDays('sessionAutoDeleteDays'),
+    sessionAutoDeleteCheckpoints: sessionAutoDeleteCheckpointsFromConfig(value),
     // A fresh install starts pinned; an explicit unpin is kept.
     usagePinned: desktop.usagePinned !== false,
     usageRailShortLong: desktop.usageRailShortLong === true,

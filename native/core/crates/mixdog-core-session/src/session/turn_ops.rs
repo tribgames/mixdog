@@ -268,7 +268,14 @@ pub trait ManualCompaction: Send + Sync {
     /// by the source's compactor, on a copy - nothing of the source is touched. `summarize` (an explicitly chosen compacted
     /// carry) summarizes whatever the size. The rows of the result, system blocks included; `None` when the compaction yields
     /// no conversation.
-    async fn compact_for_heir(&self, source: &ThreadId, rows: &[Value], budget_tokens: u64, summarize: bool) -> Result<Option<Vec<Value>>, CoreError>;
+    async fn compact_for_heir(
+        &self,
+        source: &ThreadId,
+        rows: &[Value],
+        budget_tokens: u64,
+        summarize: bool,
+        copy_to: Option<&str>,
+    ) -> Result<Option<Vec<Value>>, CoreError>;
     /// `session.postCompactHook({ trigger })`, best-effort.
     async fn post_compact(&self, thread: &ThreadId, trigger: &str);
     /// `pruneOffloadSession`'s listing, after a committed compaction: the session's tool-result sidecars old

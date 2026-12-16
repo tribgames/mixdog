@@ -164,6 +164,9 @@ const call =
     return value === undefined ? null : value;
   };
 
+/** Retention policy writes stay on the local desktop host (paired phones may only read them). */
+const LOCAL_ONLY_DESKTOP_SETTINGS: ReadonlySet<string> = new Set(['sessionAutoDeleteCheckpoints']);
+
 const calls: Record<string, NodeCall> = {
   // ── settings (settingsRemoteMethods, remote-methods.ts:1086-1107) ──
   readSettings: call(async (_args, host) =>
@@ -175,6 +178,9 @@ const calls: Record<string, NodeCall> = {
   // Node answered the desktop settings of the config its locked update saved; the core's write answers that config. Node then
   // announced `desktop` to every client whether or not anything changed (remote-methods.ts:1098): the write's `announce`.
   updateSetting: call(async ([key, enabled], host) => {
+    if (typeof key === 'string' && LOCAL_ONLY_DESKTOP_SETTINGS.has(key)) {
+      throw new TypeError(`setting ${key} is not available over remote access.`);
+    }
     if (typeof enabled !== 'boolean') throw new TypeError('enabled must be a boolean.');
     const path = desktopSettingPath(requiredDesktopSettingKey(key));
     const saved = await request(host, 'config/value/write', { path, value: enabled, announce: 'desktop' });

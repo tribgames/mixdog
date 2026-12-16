@@ -1467,6 +1467,8 @@ impl Inner {
         let mut candidate_rel_paths: Vec<String> = Vec::new();
         let mut path_first_cp: IndexMap<String, String> = IndexMap::new();
         let mut not_covered_scopes: Vec<mixdog_core_api::turn_review::NotCoveredScope> = Vec::new();
+        let mut root_guards: Vec<super::service::ActiveRootGuard> = Vec::new();
+        let mut guarded_roots: HashSet<String> = HashSet::new();
 
         for cp in &request.checkpoints {
             let cp_id = clean(&cp.checkpoint_id).to_owned();
@@ -1644,6 +1646,12 @@ impl Inner {
                     whole_op_refusals.push(refusal(&cp_id, None, UndoToPointRefusalReason::ReviewStateUnknown, detail.clone()));
                     turn_reason.get_or_insert(UndoToPointRefusalReason::ReviewStateUnknown);
                     turn_detail.get_or_insert(detail);
+                }
+                if !clean(&tr.root).is_empty()
+                    && guarded_roots.insert(tr.root.clone())
+                    && let Some(guard) = self.enter_root_op_async(&tr.root).await
+                {
+                    root_guards.push(guard);
                 }
                 let unverified: Vec<String> = tr.paths.iter().filter(|p| p.state == "applied" && !p.no_start_case_alias).map(|p| p.rel_path.clone()).collect();
                 let start_aliases = self.start_case_alias_refusals(&tr.root, &tr.baseline_tree, &unverified).await;
@@ -2041,7 +2049,9 @@ impl Inner {
         request: UndoToPointPrepareRequest,
     ) -> Result<UndoPrepared, UndoToPointError> {
         let op_dir = operation_dir(self.store.root(), &owner, &op_id);
-        if self.disk.stat(&manifest_path(&op_dir)).await.ok().flatten().is_some() {
+        if self.disk.stat(&manifest_path(&op_dir)).await.ok().flatten().is_some()
+            || !matches!(self.disk.stat(&manifest::settlement_path(&op_dir)).await, Ok(None))
+        {
             return Err(UndoToPointError::Refused {
                 refusals: vec![refusal("", None, UndoToPointRefusalReason::InvalidOperation, format!("operation {op_id} is already prepared"))],
             });
@@ -2060,6 +2070,8 @@ impl Inner {
         let mut candidate_rel_paths: Vec<String> = Vec::new();
         let mut path_first_cp: IndexMap<String, String> = IndexMap::new();
         let mut not_covered_scopes: Vec<mixdog_core_api::turn_review::NotCoveredScope> = Vec::new();
+        let mut root_guards: Vec<super::service::ActiveRootGuard> = Vec::new();
+        let mut guarded_roots: HashSet<String> = HashSet::new();
 
         let running_unsealed_cp = self.running_unsealed_checkpoint(&owner);
 
@@ -2192,6 +2204,12 @@ impl Inner {
             if let Some(ref tr) = turn_recovery {
                 if let Some(cap_err) = tr.capture_error {
                     whole_op_refusals.push(refusal(&cp_id, None, UndoToPointRefusalReason::ReviewStateUnknown, cap_err.label()));
+                }
+                if !clean(&tr.root).is_empty()
+                    && guarded_roots.insert(tr.root.clone())
+                    && let Some(guard) = self.enter_root_op_async(&tr.root).await
+                {
+                    root_guards.push(guard);
                 }
                 let unverified: Vec<String> = tr.paths.iter().filter(|p| p.state == "applied" && !p.no_start_case_alias).map(|p| p.rel_path.clone()).collect();
                 let start_aliases = self.start_case_alias_refusals(&tr.root, &tr.baseline_tree, &unverified).await;
@@ -2362,6 +2380,12 @@ impl Inner {
         }
 
         // Serialize against concurrent card Undo/Reapply on the same paths while snapshotting workspace files.
+        if !clean(&root_identity.canonical_path).is_empty()
+            && guarded_roots.insert(root_identity.canonical_path.clone())
+            && let Some(guard) = self.enter_root_op_async(&root_identity.canonical_path).await
+        {
+            root_guards.push(guard);
+        }
         let _path_guards = self.acquire_rel_path_locks(&root_identity.canonical_path, &candidate_rel_paths).await;
 
         let mut unique_paths: IndexMap<String, String> = IndexMap::new();
@@ -2740,6 +2764,7 @@ impl Inner {
             Ok(())
         })
         .await??;
+        drop(root_guards);
 
         let prepared_checkpoints = checkpoint_plans
             .into_iter()
@@ -2886,6 +2911,7 @@ impl Inner {
         manifest: UndoManifest,
         op_dir: std::path::PathBuf,
     ) -> Result<UndoInstallOutcome, UndoToPointError> {
+        let _root_guard = self.enter_root_op_async(&manifest.root.canonical_path).await;
         let rels: Vec<String> = manifest.paths.iter().map(|p| p.rel_path.clone()).collect();
         let _path_guards = self.acquire_rel_path_locks(&manifest.root.canonical_path, &rels).await;
         let hooks = self.current_undo_hooks();
@@ -3137,6 +3163,7 @@ impl Inner {
         manifest: UndoManifest,
         op_dir: std::path::PathBuf,
     ) -> Result<UndoRollbackOutcome, UndoToPointError> {
+        let _root_guard = self.enter_root_op_async(&manifest.root.canonical_path).await;
         let rels: Vec<String> = manifest.paths.iter().map(|p| p.rel_path.clone()).collect();
         let _path_guards = self.acquire_rel_path_locks(&manifest.root.canonical_path, &rels).await;
         let hooks = self.current_undo_hooks();
@@ -3304,6 +3331,15 @@ impl Inner {
 
         let clean = skipped_path_keys.is_empty();
         Ok(UndoRollbackOutcome { operation_id: manifest.operation_id, paths: outcomes, restored_checkpoints, evicted_checkpoints, skipped_checkpoints, clean })
+    }
+
+    pub(super) async fn retain_settled_undo(&self, session_id: &str, operation_id: &str) -> Result<(), UndoToPointError> {
+        let (_, checksum, op_dir) = self.load_verified_manifest(session_id, operation_id).await?;
+        let path = manifest::settlement_path(&op_dir);
+        if self.disk.read(&path).await.ok().flatten().as_deref() == Some(checksum.as_bytes()) {
+            return Ok(());
+        }
+        self.disk.write_atomic(&path, checksum.into_bytes()).await.map_err(|e| UndoToPointError::Io { detail: format!("record retained undo settlement: {e}") })
     }
 
     pub(super) async fn reclaim_undo_to_point(

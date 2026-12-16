@@ -18,8 +18,8 @@ use windows::Win32::Storage::FileSystem::{
     FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
 };
 use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessId, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
@@ -940,7 +940,9 @@ fn input_job() -> Result<Process, String> {
     // Process is the local CloseHandle RAII wrapper; it also owns job handles.
     let job = Process(unsafe { CreateJobObjectW(None, PCWSTR::null()) }.map_err(|error| format!("privileged_worker_unavailable: {error}"))?);
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // `cursor_theme::launch` uses CREATE_BREAKAWAY_FROM_JOB so the cursor watchdog survives a killed input child; ordinary
+    // children stay in the job and die when its handle closes.
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
     unsafe { SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, &limits as *const _ as *const _, std::mem::size_of_val(&limits) as u32) }
         .map_err(|error| format!("privileged_worker_unavailable: {error}"))?;
     Ok(job)
@@ -1335,5 +1337,145 @@ mod tests {
         assert_eq!(ended("silent", None, true), Cleanup::Unconfirmed, "an exit without the child's report");
         assert_eq!(ended("failed", Some(r#"{"cleanup":"complete"}"#), false), Cleanup::Unconfirmed, "a worker failure");
         assert_eq!(ended("pending", Some(r#"{"cleanup":"pending"}"#), true), Cleanup::Unconfirmed, "ended while still pending");
+    }
+
+    /// A real child process assigned to `input_job` (as `spawn_contained` does for `--elevated-input`) must be able to spawn a
+    /// breakaway child with `CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB` (the flags `cursor_theme::launch` uses for
+    /// `--cursor-watchdog`) and let it survive job closure, while ordinary children without breakaway stay contained and die
+    /// when `input_job` closes.
+    #[test]
+    fn an_input_job_allows_watchdog_breakaway_while_containing_ordinary_children() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::windows::io::AsRawHandle;
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
+        use windows::Win32::System::JobObjects::IsProcessInJob;
+        use windows::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED, PROCESS_TERMINATE, TerminateProcess};
+        use windows::core::BOOL;
+
+        const ROLE_ENV: &str = "MIXDOG_TEST_INPUT_JOB_ROLE";
+        const TEST_NAME: &str = "platform::windows::elevated::tests::an_input_job_allows_watchdog_breakaway_while_containing_ordinary_children";
+        const PREFIX: &str = "MIXDOG_INPUT_JOB_PROBE:";
+
+        let executable = std::env::current_exe().expect("test executable");
+        if std::env::var_os(ROLE_ENV).is_some() {
+            let mut go = String::new();
+            if std::io::stdin().read_line(&mut go).is_err() || go.trim() != "go" {
+                return;
+            }
+            let spawn_leaf = |flags: u32| {
+                Command::new(&executable).creation_flags(flags | CREATE_SUSPENDED.0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+            };
+            let mut ordinary = spawn_leaf(CREATE_NO_WINDOW.0).expect("ordinary grandchild");
+            let mut escaped = spawn_leaf(CREATE_NO_WINDOW.0 | CREATE_BREAKAWAY_FROM_JOB.0);
+            let breakaway = match &escaped {
+                Ok(child) => format!("OK:{}", child.id()),
+                Err(error) => format!("ERR:{}", error.raw_os_error().unwrap_or(-1)),
+            };
+            println!("\n{PREFIX}ORDINARY:{}\n{PREFIX}BREAKAWAY:{breakaway}", ordinary.id());
+            let _ = std::io::stdout().flush();
+            let _ = std::io::stdin().read_line(&mut go);
+            let _ = ordinary.kill();
+            let _ = ordinary.wait();
+            if let Ok(child) = &mut escaped {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            return;
+        }
+
+        struct HeldProcess(Process);
+        impl HeldProcess {
+            fn open(pid: u32) -> Self {
+                let access = (PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE).0;
+                Self(Process::open(pid, access).unwrap_or_else(|| panic!("could not open child pid {pid}")))
+            }
+
+            fn in_job(&self, job: &Process) -> bool {
+                let mut member = BOOL(0);
+                // SAFETY: both handles are open; `member` is a valid out pointer.
+                unsafe { IsProcessInJob((self.0).0, Some(job.0), &mut member) }.expect("IsProcessInJob");
+                member.as_bool()
+            }
+
+            fn exited_within(&self, timeout: Duration) -> bool {
+                // SAFETY: the handle carries SYNCHRONIZE.
+                unsafe { WaitForSingleObject((self.0).0, timeout.as_millis() as u32) == WAIT_OBJECT_0 }
+            }
+
+            fn terminate_and_wait(&self) {
+                // SAFETY: the handle carries PROCESS_TERMINATE and SYNCHRONIZE.
+                unsafe {
+                    let _ = TerminateProcess((self.0).0, 1);
+                    let _ = WaitForSingleObject((self.0).0, 5_000);
+                }
+            }
+        }
+        impl Drop for HeldProcess {
+            fn drop(&mut self) {
+                if !self.exited_within(Duration::ZERO) {
+                    self.terminate_and_wait();
+                }
+            }
+        }
+
+        let job = input_job().expect("input_job");
+        let mut worker = Command::new(&executable)
+            .args(["--exact", TEST_NAME, "--nocapture", "--test-threads=1"])
+            .env(ROLE_ENV, "1")
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("contained worker");
+
+        if let Err(error) = unsafe { AssignProcessToJobObject(job.0, HANDLE(worker.as_raw_handle())) } {
+            let _ = worker.kill();
+            let _ = worker.wait();
+            panic!("AssignProcessToJobObject failed: {error}");
+        }
+        let worker_handle = HeldProcess::open(worker.id());
+        assert!(worker_handle.in_job(&job), "worker must belong to input_job");
+
+        let mut worker_in = worker.stdin.take().expect("worker stdin");
+        writeln!(worker_in, "go").expect("signal worker");
+        worker_in.flush().expect("flush worker");
+
+        let worker_out = worker.stdout.take().expect("worker stdout");
+        let mut ordinary_pid = None;
+        let mut breakaway_outcome = None;
+        for line in BufReader::new(worker_out).lines().map_while(Result::ok) {
+            if let Some(rest) = line.strip_prefix(PREFIX) {
+                if let Some(pid) = rest.strip_prefix("ORDINARY:") {
+                    ordinary_pid = Some(pid.parse::<u32>().expect("ordinary pid"));
+                } else if let Some(outcome) = rest.strip_prefix("BREAKAWAY:") {
+                    breakaway_outcome = Some(outcome.to_string());
+                    break;
+                }
+            }
+        }
+
+        // Open both leaves before asserting so HeldProcess::drop terminates them on any panic.
+        let ordinary = ordinary_pid.map(HeldProcess::open);
+        let outcome = breakaway_outcome.expect("worker did not report breakaway attempt");
+        let breakaway = outcome.strip_prefix("OK:").map(|pid| HeldProcess::open(pid.parse::<u32>().expect("breakaway pid")));
+
+        let ordinary = ordinary.expect("worker did not report ordinary grandchild");
+        assert!(ordinary.in_job(&job), "ordinary grandchild without breakaway must stay in input_job");
+        let breakaway = breakaway.unwrap_or_else(|| {
+            panic!("input_job must permit CREATE_BREAKAWAY_FROM_JOB for cursor_theme::launch, got {outcome} (ERROR_ACCESS_DENIED={})", ERROR_ACCESS_DENIED.0);
+        });
+        assert!(!breakaway.in_job(&job), "breakaway grandchild must leave input_job");
+
+        // Keep `worker_in` open until after `drop(job)` so termination comes from JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, not stdin EOF.
+        drop(job);
+        assert!(worker_handle.exited_within(Duration::from_secs(5)), "dropping input_job must terminate worker");
+        assert!(ordinary.exited_within(Duration::from_secs(5)), "dropping input_job must terminate ordinary grandchild");
+        drop(worker_in);
+        let _ = worker.wait();
+        assert!(!breakaway.exited_within(Duration::ZERO), "breakaway grandchild must survive input_job close");
+        breakaway.terminate_and_wait();
     }
 }

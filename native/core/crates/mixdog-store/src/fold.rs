@@ -168,6 +168,11 @@ pub struct Fold {
 impl Fold {
     /// The fold right after the `session` frame at `pos`.
     pub fn from_session(record: &SessionRecord, header: Header, pos: FramePos) -> Self {
+        let mut header: SharedHeader = header.into();
+        // Initial session frames (including migrated legacy records) never authorize checkpoint cleanup.
+        if header.contains_key(crate::summary::AUTO_DELETE_CHECKPOINTS) {
+            header.shift_remove(crate::summary::AUTO_DELETE_CHECKPOINTS);
+        }
         Self {
             session: record.id.as_str().to_owned(),
             log_id: record.log_id.as_str().to_owned(),
@@ -179,7 +184,7 @@ impl Fold {
             history_rev: 0,
             rows: 0,
             visible_rows: 0,
-            header: header.into(),
+            header,
             context: None,
             runs: Vec::new(),
             approvals: Vec::new(),
@@ -327,6 +332,11 @@ impl Fold {
         match effect {
             Effect::None => {}
             Effect::Header(change) => {
+                let sets_deleted = change.set.get(crate::summary::DELETED) == Some(&serde_json::Value::Bool(true));
+                let sets_auth_key = change.set.contains_key(crate::summary::AUTO_DELETE_CHECKPOINTS);
+                let sets_checkpoint_auth = !self.log_id.is_empty()
+                    && self.log_id != crate::sqlite::PENDING_LOG_ID
+                    && change.set.get(crate::summary::AUTO_DELETE_CHECKPOINTS).and_then(serde_json::Value::as_str) == Some(self.log_id.as_str());
                 for key in &change.unset {
                     self.header.shift_remove(key);
                 }
@@ -334,6 +344,13 @@ impl Fold {
                     self.header.insert(k, v);
                 }
                 crate::header_patch::apply_patches(&mut self.header, &change.patch);
+                // Only a meta frame setting `deleted: true` may carry `autoDeleteCheckpoints` bound
+                // to this log's own `log_id`; any other write strips it so legacy/manual deletes cannot inherit it.
+                if self.header.contains_key(crate::summary::AUTO_DELETE_CHECKPOINTS)
+                    && ((sets_deleted && !sets_checkpoint_auth) || (!sets_deleted && sets_auth_key) || !crate::summary::is_deleted(&self.header))
+                {
+                    self.header.shift_remove(crate::summary::AUTO_DELETE_CHECKPOINTS);
+                }
             }
             Effect::Item { visible, receipt } => {
                 if let Some(qid) = receipt {

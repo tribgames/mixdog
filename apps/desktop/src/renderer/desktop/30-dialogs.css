@@ -346,6 +346,8 @@
 .settings-confirm-dialog > p {
   margin: 0;
   padding: 0 var(--mx-dialog-inset) 18px;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
   /* Messages built as lines (reset modes, file lists) keep their breaks. */
   white-space: pre-line;
 }

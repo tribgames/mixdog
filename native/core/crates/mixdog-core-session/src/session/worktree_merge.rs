@@ -14,6 +14,9 @@ pub(super) struct Admission {
     pub inner: Arc<Inner>,
     /// The session acting on its own checkout, whose own turn and workers its caller checked.
     pub actor: Option<String>,
+    /// Also install folder and activity holds on external linked checkouts (used by explicit
+    /// per-project shadow snapshot cleanup).
+    pub hold_external: bool,
 }
 
 impl Inner {
@@ -55,30 +58,12 @@ impl Inner {
         }
         Ok(())
     }
-}
 
-#[async_trait]
-impl FolderAdmission for Admission {
-    async fn admit(&self, folders: &[PathBuf], removing: bool) -> Result<Admitted, ScmFailure> {
-        let inner = &self.inner;
-        let actor = self.actor.as_deref();
-        let cancel = CancellationToken::new();
-        let mut wanted: Vec<String> = folders.iter().map(|f| text(f)).collect();
-        wanted.sort();
-        wanted.dedup();
-        let mut holds: Vec<Box<dyn Send>> = Vec::new();
-        let mut checkouts = Vec::new();
-        for folder in &wanted {
-            let checkout = inner.of(folder, &cancel).await?;
-            holds.push(Box::new(inner.hold_project_folder(actor, folder, !checkout.as_ref().is_some_and(|c| c.external))?));
-            checkouts.push((
-                folder.clone(),
-                checkout.ok_or_else(|| errors::coded_text(errors::WORKTREE_UNSUPPORTED_REPO, "This repository does not support managed worktrees."))?,
-            ));
-        }
-        holds.push(Box::new(inner.gate.hold_activity(&checkouts, actor)?));
-        let live = inner.host.live_sessions();
-        let mut consumers: BTreeMap<String, LiveSession> = inner.host.stored_consumers().await?.into_iter().map(|s| (s.id.clone(), s)).collect();
+    /// Checks stored/live sessions and running shell jobs overlapping `wanted`; returns retained
+    /// consumer session ids when admitted.
+    async fn check_folder_consumers_and_jobs(&self, wanted: &[String], actor: Option<&str>, removing: bool) -> Result<Vec<String>, ScmFailure> {
+        let live = self.host.live_sessions();
+        let mut consumers: BTreeMap<String, LiveSession> = self.host.stored_consumers().await?.into_iter().map(|s| (s.id.clone(), s)).collect();
         for session in live.into_iter().filter(|s| !s.closed) {
             consumers.insert(session.id.clone(), session);
         }
@@ -94,15 +79,55 @@ impl FolderAdmission for Admission {
         if !blocking.is_empty() {
             return Err(folder_in_use(blocking));
         }
-        let jobs = inner.host.running_jobs().await;
+        let jobs = self.host.running_jobs().await;
         if jobs.iter().any(|j| !j.terminal && wanted.iter().any(|f| is_within(f, &j.cwd))) {
             return Err(errors::busy(RefusalReason::FolderShellJobs));
         }
         let ids: Vec<String> = affected.iter().map(|s| s.id.clone()).collect();
-        if inner.host.shell_job_count(&ids).await > 0 {
+        if self.host.shell_job_count(&ids).await > 0 {
             return Err(errors::busy(RefusalReason::FolderShellJobs));
         }
-        Ok(Admitted { retained_session_ids: consumers.keys().cloned().collect(), hold: Some(Box::new(holds)) })
+        Ok(consumers.keys().cloned().collect())
+    }
+
+    /// Read-only probe matching [`Admission::admit`] without installing any mutating folder hold.
+    pub(super) async fn is_folder_busy(&self, folder: &str) -> Result<bool, ScmFailure> {
+        if self.gate.is_checkout_busy(folder) {
+            return Ok(true);
+        }
+        match self.check_folder_consumers_and_jobs(&[folder.to_owned()], None, false).await {
+            Ok(_) => Ok(false),
+            Err(failure) if failure.code() == Some(errors::WORKTREE_BUSY_JOBS) => Ok(true),
+            Err(other) => Err(other),
+        }
+    }
+}
+
+#[async_trait]
+impl FolderAdmission for Admission {
+    async fn admit(&self, folders: &[PathBuf], removing: bool) -> Result<Admitted, ScmFailure> {
+        let inner = &self.inner;
+        let actor = self.actor.as_deref();
+        let cancel = CancellationToken::new();
+        let mut wanted: Vec<String> = folders.iter().map(|f| text(f)).collect();
+        wanted.sort();
+        wanted.dedup();
+        let mut holds: Vec<Box<dyn Send>> = Vec::new();
+        let mut checkouts = Vec::new();
+        for folder in &wanted {
+            let checkout = inner.of(folder, &cancel).await?;
+            let should_hold = self.hold_external || !checkout.as_ref().is_some_and(|c| c.external);
+            holds.push(Box::new(inner.hold_project_folder(actor, folder, should_hold)?));
+            let mut checkout =
+                checkout.ok_or_else(|| errors::coded_text(errors::WORKTREE_UNSUPPORTED_REPO, "This repository does not support managed worktrees."))?;
+            if self.hold_external {
+                checkout.external = false;
+            }
+            checkouts.push((folder.clone(), checkout));
+        }
+        holds.push(Box::new(inner.gate.hold_activity(&checkouts, actor)?));
+        let retained_session_ids = inner.check_folder_consumers_and_jobs(&wanted, actor, removing).await?;
+        Ok(Admitted { retained_session_ids, hold: Some(Box::new(holds)) })
     }
 }
 
@@ -143,7 +168,7 @@ impl Inner {
             entry.branch
         };
         let branch = branch.ok_or_else(|| errors::missing(None, None, None))?;
-        let admission = Admission { inner: self.clone(), actor: Some(session.to_owned()) };
+        let admission = Admission { inner: self.clone(), actor: Some(session.to_owned()), hold_external: false };
         self.ops.wt.merge_confirmed_target(std::path::Path::new(&workspace.project_path), &branch, target, &admission, cancel).await
     }
 
@@ -210,7 +235,7 @@ impl Inner {
             return Err(folder_in_use(vec![session.to_owned()]));
         }
         let entry = self.ops.session_worktree(session, cancel).await?;
-        let admission = Admission { inner: self.clone(), actor: Some(session.to_owned()) };
+        let admission = Admission { inner: self.clone(), actor: Some(session.to_owned()), hold_external: false };
         let folders: Vec<PathBuf> = entry.iter().map(|e| PathBuf::from(&e.path)).collect();
         let _admitted = admission.admit(&folders, true).await?;
         self.remove_worktree(session, false, None, own_turn, cancel).await
@@ -236,7 +261,7 @@ impl Inner {
             return Err(errors::busy_with("folder-in-use", Some(vec![session.to_owned()]), None, None));
         }
         let path = row["path"].as_str().unwrap_or_default().to_owned();
-        let admission = Admission { inner: self.clone(), actor: Some(session.to_owned()) };
+        let admission = Admission { inner: self.clone(), actor: Some(session.to_owned()), hold_external: false };
         let _admitted = admission.admit(&[PathBuf::from(&path)], true).await?;
         let removed = self.ops.wt.remove(entry_id, force, Some(session), cancel).await?;
         Ok(json!({ "removed": removed, "entryId": entry_id, "path": path }))
@@ -246,7 +271,7 @@ impl Inner {
     pub(super) async fn remove_orphan(self: &Arc<Self>, row: &JsonValue, force: bool, cancel: &CancellationToken) -> Result<JsonValue, ScmFailure> {
         let id = row["id"].as_str().unwrap_or_default().to_owned();
         let path = row["path"].as_str().unwrap_or_default().to_owned();
-        let admission = Admission { inner: self.clone(), actor: None };
+        let admission = Admission { inner: self.clone(), actor: None, hold_external: false };
         let _admitted = admission.admit(&[PathBuf::from(&path)], true).await?;
         // The scope is read again under the admission (`removeOrphanWorktree`): an owner that came back
         // or a session the store still keeps refuses.

@@ -79,7 +79,7 @@
       },
       "model": {
         "type": "string",
-        "description": "spawn/send, only when user names a model: the agent's model from its next turn until another is named (id/name; unknown fails with candidates); keeps role/permissions; provider/effort/fast need it."
+        "description": "spawn/send, only when user names a model: pins the agent's model from its next turn until another is named (id/name; unknown fails with candidates; no role fallbacks on fresh spawn); keeps role/permissions; provider/fast need it."
       },
       "provider": {
         "type": "string",
@@ -87,7 +87,7 @@
       },
       "effort": {
         "type": "string",
-        "description": "Reasoning effort."
+        "description": "spawn/send: reasoning effort override (level or \"auto\"); works without model while keeping the role's route and fallbacks."
       },
       "fast": {
         "type": "boolean"

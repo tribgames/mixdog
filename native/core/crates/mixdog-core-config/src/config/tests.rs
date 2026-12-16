@@ -86,7 +86,8 @@ fn desktop_settings_follow_the_node_rules() {
     assert!(defaults.keep_awake && defaults.auto_clear && defaults.auto_compact);
     assert_eq!(defaults.notification_volume, 100);
     assert_eq!(defaults.session_auto_archive_days, 7);
-    assert_eq!(defaults.session_auto_delete_days, 90);
+    assert_eq!(defaults.session_auto_delete_days, 30);
+    assert!(defaults.session_auto_delete_checkpoints);
 
     config.write("desktop.notificationVolume", json!(250), replace()).unwrap();
     config.write("desktop.keepAwake", json!(false), replace()).unwrap();
@@ -248,6 +249,131 @@ fn invalid_stored_retention_pauses_retention_with_one_warning() {
     assert!(applied.warnings.is_empty());
     config.write("desktop.sessionAutoDeleteDays", json!(30), replace()).unwrap();
     assert_eq!(config.session_retention(), Some(SessionRetention { auto_archive_days: 7, auto_delete_days: 30 }));
+}
+
+#[test]
+fn session_auto_delete_checkpoints_write_read_and_invalid_handling() {
+    let key = mixdog_protocol::config::keys::DESKTOP_SESSION_AUTO_DELETE_CHECKPOINTS;
+    assert_eq!(key, "desktop.sessionAutoDeleteCheckpoints");
+
+    let dir = tempfile::tempdir().unwrap();
+    let (config, _) = open(&dir, None);
+    assert!(config.session_auto_delete_checkpoints());
+    assert!(config.desktop_settings().session_auto_delete_checkpoints);
+    assert_eq!(serde_json::to_value(config.desktop_settings()).unwrap()["sessionAutoDeleteCheckpoints"], json!(true));
+
+    config.write(key, json!(false), replace()).unwrap();
+    assert!(!config.session_auto_delete_checkpoints());
+    assert!(!config.desktop_settings().session_auto_delete_checkpoints);
+    assert_eq!(on_disk(&dir)["desktop"]["sessionAutoDeleteCheckpoints"], json!(false));
+    assert_eq!(on_disk(&dir)["agent"], json!({}));
+
+    let (reopened, _) = open(&dir, None);
+    assert!(!reopened.session_auto_delete_checkpoints());
+    assert!(!reopened.desktop_settings().session_auto_delete_checkpoints);
+
+    for invalid in [json!("true"), json!("false"), json!(1), json!(0), json!(null), json!({})] {
+        match config.write(key, invalid.clone(), replace()) {
+            Err(ConfigError::InvalidParams { path, .. }) => assert_eq!(path, key),
+            other => panic!("{invalid}: {other:?}"),
+        }
+    }
+    assert!(!config.session_auto_delete_checkpoints(), "invalid writes must not enable destructive cleanup");
+
+    config.write(key, json!(true), replace()).unwrap();
+    assert!(config.session_auto_delete_checkpoints());
+    assert!(config.desktop_settings().session_auto_delete_checkpoints);
+    assert!(on_disk(&dir)["desktop"].get("sessionAutoDeleteCheckpoints").is_none());
+
+    let bad_dir = tempfile::tempdir().unwrap();
+    let bad_file = bad_dir.path().join("mixdog-config.json");
+    fs::write(&bad_file, r#"{"desktop":{"sessionAutoDeleteCheckpoints":"yes"}}"#).unwrap();
+    let (bad_config, warnings) = Blocking::open(&bad_file, Arc::new(MockStatePublisher::default())).unwrap();
+    assert!(warnings.is_empty());
+    assert!(!bad_config.session_auto_delete_checkpoints());
+    assert!(!bad_config.desktop_settings().session_auto_delete_checkpoints);
+    assert_eq!(bad_config.session_retention(), Some(SessionRetention { auto_archive_days: 7, auto_delete_days: 30 }));
+    bad_config.write(key, json!(true), replace()).unwrap();
+    assert!(bad_config.session_auto_delete_checkpoints());
+    assert!(on_disk(&bad_dir)["desktop"].get("sessionAutoDeleteCheckpoints").is_none());
+}
+
+#[test]
+fn repairing_malformed_desktop_preserves_fail_closed_checkpoint_cleanup() {
+    let key = mixdog_protocol::config::keys::DESKTOP_SESSION_AUTO_DELETE_CHECKPOINTS;
+    for (initial, path, value) in [
+        (r#"{"desktop":"bad"}"#, "desktop.keepAwake", json!(false)),
+        (r#"{"desktop":null}"#, "desktop.keepAwake", json!(true)),
+        (r#"{"desktop":[]}"#, "desktop.notificationVolume", json!(200)),
+        (r#"{"desktop":42}"#, "desktop.unclassifiedWorkspaceRoot", json!("/tmp/work")),
+        (r#"{"desktop":true}"#, "desktop.editor.markdownDefaultView", json!("rich")),
+        (r#"{"desktop":"bad"}"#, "desktop.retentionState", json!(null)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("mixdog-config.json"), initial).unwrap();
+        let (config, _) = open(&dir, None);
+        assert!(!config.session_auto_delete_checkpoints(), "{initial} -> {path}");
+        config.write(path, value, replace()).unwrap();
+        assert!(!config.session_auto_delete_checkpoints(), "{initial} -> {path}");
+        assert!(!config.desktop_settings().session_auto_delete_checkpoints, "{initial} -> {path}");
+        assert_eq!(on_disk(&dir)["desktop"]["sessionAutoDeleteCheckpoints"], json!(false), "{initial} -> {path}");
+        let (reopened, _) = open(&dir, None);
+        assert!(!reopened.session_auto_delete_checkpoints(), "{initial} -> {path}");
+    }
+
+    // InitializeIfMissing and invalid writes keep fail-closed; only an explicit valid Replace enables cleanup.
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("mixdog-config.json"), r#"{"desktop":"bad"}"#).unwrap();
+    let (config, _) = open(&dir, None);
+    assert!(matches!(config.write(key, json!("yes"), replace()), Err(ConfigError::InvalidParams { .. })));
+    assert_eq!(on_disk(&dir)["desktop"], json!("bad"));
+    assert!(!config.session_auto_delete_checkpoints());
+
+    config.write(key, json!(true), ConfigWriteMode::InitializeIfMissing).unwrap();
+    assert!(!config.session_auto_delete_checkpoints());
+    assert_eq!(on_disk(&dir)["desktop"]["sessionAutoDeleteCheckpoints"], json!(false));
+
+    let explicit_dir = tempfile::tempdir().unwrap();
+    fs::write(explicit_dir.path().join("mixdog-config.json"), r#"{"desktop":"bad"}"#).unwrap();
+    let (explicit, _) = open(&explicit_dir, None);
+    explicit.write(key, json!(true), replace()).unwrap();
+    assert!(explicit.session_auto_delete_checkpoints());
+    assert!(on_disk(&explicit_dir)["desktop"].get("sessionAutoDeleteCheckpoints").is_none());
+
+    // A genuinely absent desktop section is not malformed and keeps the default true.
+    let fresh_dir = tempfile::tempdir().unwrap();
+    let (fresh, _) = open(&fresh_dir, Some(json!({})));
+    fresh.write("desktop.keepAwake", json!(false), replace()).unwrap();
+    assert!(fresh.session_auto_delete_checkpoints());
+    assert!(on_disk(&fresh_dir)["desktop"].get("sessionAutoDeleteCheckpoints").is_none());
+}
+
+#[test]
+fn session_retention_defaults_and_explicit_values_survive_storage() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config, _) = open(&dir, None);
+    assert_eq!(config.session_retention(), Some(SessionRetention { auto_archive_days: 7, auto_delete_days: 30 }));
+    assert_eq!((config.desktop_settings().session_auto_archive_days, config.desktop_settings().session_auto_delete_days), (7, 30));
+
+    config.write(mixdog_protocol::config::keys::DESKTOP_SESSION_AUTO_DELETE_DAYS, json!(90), replace()).unwrap();
+    assert_eq!(on_disk(&dir)["desktop"]["sessionAutoDeleteDays"], json!(90));
+    assert_eq!(config.session_retention(), Some(SessionRetention { auto_archive_days: 7, auto_delete_days: 90 }));
+    assert_eq!(config.desktop_settings().session_auto_delete_days, 90);
+
+    let (reopened, _) = open(&dir, None);
+    assert_eq!(reopened.session_retention(), Some(SessionRetention { auto_archive_days: 7, auto_delete_days: 90 }));
+
+    reopened.write(mixdog_protocol::config::keys::DESKTOP_SESSION_AUTO_DELETE_DAYS, json!(30), replace()).unwrap();
+    assert!(on_disk(&dir)["desktop"].get("sessionAutoDeleteDays").is_none());
+    assert_eq!(reopened.session_retention(), Some(SessionRetention { auto_archive_days: 7, auto_delete_days: 30 }));
+
+    reopened.write(mixdog_protocol::config::keys::DESKTOP_SESSION_AUTO_ARCHIVE_DAYS, json!(30), replace()).unwrap();
+    assert_eq!(on_disk(&dir)["desktop"]["sessionAutoArchiveDays"], json!(30));
+    assert_eq!(reopened.session_retention(), Some(SessionRetention { auto_archive_days: 30, auto_delete_days: 30 }));
+
+    reopened.write(mixdog_protocol::config::keys::DESKTOP_SESSION_AUTO_ARCHIVE_DAYS, json!(7), replace()).unwrap();
+    assert!(on_disk(&dir)["desktop"].get("sessionAutoArchiveDays").is_none());
+    assert_eq!(reopened.session_retention(), Some(SessionRetention { auto_archive_days: 7, auto_delete_days: 30 }));
 }
 
 #[test]

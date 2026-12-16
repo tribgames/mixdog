@@ -2,17 +2,111 @@
 
 use super::*;
 
-/// A deleted session no other session forks from (a purged fork takes its edge with it).
-pub(super) const PURGEABLE_SQL: &str = "SELECT id FROM sessions s WHERE deleted = 1
-    AND NOT EXISTS (SELECT 1 FROM fork_edges e WHERE e.base = s.id) LIMIT 1";
-/// The next session [`PURGEABLE_SQL`] could answer that does not owe its sensitive rewrite (a purge while serving).
-pub(super) const PURGEABLE_ALL_SQL: &str = "SELECT id FROM sessions s WHERE deleted = 1
+/// Deleted sessions no other session forks from (a purged fork takes its edge with it), paired with
+/// their recorded checkpoint-cleanup authorization (`Some(1)` authorized, `Some(0)` known
+/// unauthorized, `None` unknown) and `log_id`.
+pub(super) const PURGEABLE_SQL: &str = "SELECT s.id,
+    (SELECT a.authorized FROM auto_delete_checkpoints a WHERE a.session = s.id),
+    s.log_id
+    FROM sessions s WHERE s.deleted = 1
+    AND NOT EXISTS (SELECT 1 FROM fork_edges e WHERE e.base = s.id)";
+/// [`PURGEABLE_SQL`] filtered to sessions that do not owe a sensitive rewrite (a purge while serving).
+pub(super) const PURGEABLE_ALL_SQL: &str = "SELECT s.id,
+    (SELECT a.authorized FROM auto_delete_checkpoints a WHERE a.session = s.id),
+    s.log_id
+    FROM sessions s WHERE s.deleted = 1
     AND NOT EXISTS (SELECT 1 FROM fork_edges e WHERE e.base = s.id)
-    AND NOT EXISTS (SELECT 1 FROM withheld_sessions w WHERE w.id = s.id) LIMIT 1";
+    AND NOT EXISTS (SELECT 1 FROM withheld_sessions w WHERE w.id = s.id)";
+
+/// Returns the first row of `sql` whose session id (column 0) is not in `skipped`.
+pub(super) fn next_purgeable(conn: &Connection, sql: &str, skipped: &HashSet<String>) -> rusqlite::Result<Option<(String, Option<i64>, String)>> {
+    let mut stmt = conn.prepare_cached(sql)?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        if !skipped.contains(&id) {
+            return Ok(Some((id, row.get(1)?, row.get(2)?)));
+        }
+    }
+    Ok(None)
+}
+
+fn is_absent_or_corrupt_open(error: &crate::log::OpenError) -> bool {
+    match error {
+        crate::log::OpenError::Missing(_) | crate::log::OpenError::Format(_) | crate::log::OpenError::Fold(_) => true,
+        crate::log::OpenError::Io(io) => matches!(io.source.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
+        crate::log::OpenError::Blob(blob) => !matches!(blob, crate::blobs::BlobError::Io(io) if io.source.kind() != std::io::ErrorKind::NotFound),
+    }
+}
+
+/// Folds `session`'s log from its first frame on disk to verify whether its current header carries
+/// an authorized delete mark bound to `expected_log_id`. Missing or damaged logs and lost header
+/// blobs return `Ok(false)` (never guessing); transient I/O errors return `Err` so the caller
+/// defers without dropping potential approval.
+pub(super) fn read_deleted_checkpoint_auth(_lane: &InLane<MaintenanceIo>, data: &Path, session: &str, expected_log_id: &str) -> Result<bool, DbError> {
+    use crate::blobs::BlobError;
+    use crate::log::ForwardEnd;
+    if !crate::summary::is_stored_session_id(session) || expected_log_id.is_empty() || expected_log_id == PENDING_LOG_ID {
+        return Ok(false);
+    }
+    let dir = data.join("sessions").join(session);
+    let first = match crate::log::first_ordinal_unlaned(&dir) {
+        Ok(first) => first,
+        Err(e) if is_absent_or_corrupt_open(&e) => return Ok(false),
+        Err(e) => return Err(DbError::Write(format!("{session}: {e}"))),
+    };
+    let blobs = crate::blobs::BlobStore::new(data);
+    let gone = std::cell::RefCell::new(Vec::new());
+    let transient = std::cell::RefCell::new(None::<String>);
+    let mut resolve = |blob: &crate::schema::blob::BodyBlob| {
+        let digest = &blob.descriptor().digest;
+        blobs.read_unlaned(digest).map_err(|e| {
+            let text = e.to_string();
+            if matches!(e, BlobError::Missing { .. } | BlobError::Corrupt { .. } | BlobError::ItemTooLarge { .. }) {
+                gone.borrow_mut().push(digest.clone());
+            } else if transient.borrow().is_none() {
+                *transient.borrow_mut() = Some(text.clone());
+            }
+            text
+        })
+    };
+    let mut fold = None;
+    let mut losses = crate::fold::Losses::default();
+    let mut pos = FramePos { ordinal: first, file_no: 0, offset: 0 };
+    loop {
+        let read = match crate::log::read_forward_unlaned(&dir, pos, APPEND_BYTES as u64) {
+            Ok(read) => read,
+            Err(e) if is_absent_or_corrupt_open(&e) => return Ok(false),
+            Err(e) => return Err(DbError::Write(format!("{session}: {e}"))),
+        };
+        for (record, at, _) in &read.frames {
+            let folded = crate::fold::fold_salvaging(&mut fold, record, *at, &mut resolve, &gone, &mut losses);
+            if let Some(error) = transient.borrow_mut().take() {
+                return Err(DbError::Write(format!("{session}: {error}")));
+            }
+            if folded.is_err() {
+                return Ok(false);
+            }
+        }
+        match read.next {
+            ForwardEnd::More(next) => pos = next,
+            ForwardEnd::Damaged(_) => return Ok(false),
+            ForwardEnd::Done { .. } => {
+                if !losses.is_empty() {
+                    return Ok(false);
+                }
+                return Ok(
+                    fold.is_some_and(|f| f.session == session && f.log_id == expected_log_id && crate::summary::auto_deletes_checkpoints(&f.log_id, &f.header))
+                );
+            }
+        }
+    }
+}
 
 /// The tables holding a session's rows, with their keys: a purge step deletes by key.
-pub(super) const PURGE_TABLES: [(&str, &str); 20] = [
+pub(super) const PURGE_TABLES: [(&str, &str); 21] = [
     ("acp_sessions", "session"),
+    ("auto_delete_checkpoints", "session"),
     ("offload_refs", "source, session"),
     ("offload_known", "session"),
     ("offload_marks", "session"),
@@ -1245,19 +1339,82 @@ impl Writer {
         Ok(done)
     }
 
+    fn backfill_auto_delete_checkpoints(&mut self, lane: &InLane<MaintenanceIo>, data: &Path) -> Result<(), DbError> {
+        let rows: Vec<(String, String)> = self
+            .conn
+            .prepare_cached(
+                "SELECT s.id, s.log_id FROM sessions s
+                 WHERE s.deleted = 1 AND s.dirty = 0 AND s.log_id <> '' AND s.log_id <> ?1
+                   AND NOT EXISTS (SELECT 1 FROM auto_delete_checkpoints a WHERE a.session = s.id)",
+            )?
+            .query_map([PENDING_LOG_ID], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let owed: HashSet<String> = owed_repairs(&self.conn)?.into_iter().collect();
+        let mut resolved = Vec::new();
+        for (session, log_id) in rows {
+            if owed.contains(&session) {
+                continue;
+            }
+            if let Ok(authorized) = read_deleted_checkpoint_auth(lane, data, &session, &log_id) {
+                resolved.push((session, i64::from(authorized)));
+            }
+        }
+        if resolved.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO auto_delete_checkpoints (session, authorized) VALUES (?1, ?2)
+                 ON CONFLICT(session) DO UPDATE SET authorized = excluded.authorized",
+            )?;
+            for (session, authorized) in resolved {
+                stmt.execute(params![session, authorized])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(super) fn boot_purge(&mut self, lane: &InLane<MaintenanceIo>, data: &Path, incomplete: &[String]) -> Result<(), DbError> {
+        // Never emit a checkpoint-purge marker here: a real mid-purge crash already published its
+        // marker before unlinking `log.000000`, and a missing first log must not grant permission
+        // (especially before owed fork projections are checked below).
         for session in incomplete {
             while !self.purge_rows(session, false)? {}
             forget_keys(&self.conn, session)?;
         }
+        self.backfill_auto_delete_checkpoints(lane, data)?;
         // A fork's edge is in the index only once its first frame is: while a session's projection is owed (a repair, a rebuild
         // cut off), a missing edge is no proof that no fork reads a deleted session's log, so nothing is purged.
         if !owed_repairs(&self.conn)?.is_empty() {
             return Ok(());
         }
+        let mut skipped = HashSet::new();
         loop {
-            let next = self.conn.prepare_cached(PURGEABLE_SQL)?.query_row([], |r| r.get::<_, String>(0)).optional()?;
-            let Some(session) = next else { return Ok(()) };
+            let Some((session, authorized, log_id)) = next_purgeable(&self.conn, PURGEABLE_SQL, &skipped)? else {
+                return Ok(());
+            };
+            let purge_checkpoints = match authorized {
+                Some(value) => value != 0,
+                None => match read_deleted_checkpoint_auth(lane, data, &session, &log_id) {
+                    Ok(auth) => auth,
+                    Err(_) => {
+                        skipped.insert(session);
+                        continue;
+                    }
+                },
+            };
+            // Record the external handoff before unlinking `log.000000` so a mid-purge crash cannot
+            // strand the authorization. On failure, leave the folder, row, and authorization intact
+            // so startup is never bricked and a later purge retries without dropping approval.
+            if purge_checkpoints && crate::checkpoint_purges::record(lane, data, &session).is_err() {
+                skipped.insert(session);
+                continue;
+            }
             remove_session_dir(lane, &data.join("sessions").join(&session))?;
             while !self.purge_rows(&session, false)? {}
             forget_keys(&self.conn, &session)?;

@@ -76,7 +76,11 @@ export const SECTION_READ_CONFIG: Readonly<Record<string, readonly string[]>> = 
 };
 /** `readSettings`: the desktop settings from the config subtrees it reads. */
 export function readSettings(snapshot: DesktopSectionsSnapshot): DesktopSettings {
-  return desktopSettingsFromConfig({ agent: configTree(snapshot, 'agent'), desktop: configTree(snapshot, 'desktop') });
+  const desktop = held(snapshot, 'config', 'desktop');
+  return desktopSettingsFromConfig({
+    agent: configTree(snapshot, 'agent'),
+    ...(desktop !== undefined ? { desktop } : {}),
+  });
 }
 
 export function readActivityRailPins(snapshot: DesktopSectionsSnapshot): ActivityRailPinsState | null {

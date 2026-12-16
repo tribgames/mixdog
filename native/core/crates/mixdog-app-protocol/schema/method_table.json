@@ -2121,6 +2121,26 @@
     },
     {
       "class": "C1",
+      "method": "project/getProjectUndoSnapshots",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "ProjectGetProjectUndoSnapshotsParams",
+      "result": "JsonValue",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C1",
       "method": "project/listWorktrees",
       "mutation": {
         "kind": "none"
@@ -2344,6 +2364,30 @@
         "relay"
       ],
       "params": "ProjectSetProjectConnectorEnabledParams",
+      "result": "JsonValue",
+      "scope": {
+        "field": "threadId",
+        "kind": "threadOrNone"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "project/clearProjectUndoSnapshots",
+      "mutation": {
+        "domain": "project",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "project",
+        "field": "threadId",
+        "kind": "threadOrDomain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "ProjectClearProjectUndoSnapshotsParams",
       "result": "JsonValue",
       "scope": {
         "field": "threadId",

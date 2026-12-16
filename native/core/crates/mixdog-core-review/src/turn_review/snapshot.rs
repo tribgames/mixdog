@@ -82,6 +82,7 @@ struct Snap {
 
 pub(super) struct ShadowSnapshot {
     root: Arc<Root>,
+    owner_session: Option<String>,
     snap: Mutex<Snap>,
     /// A refresh in flight; a caller waits for it (`refreshing`).
     gate: Arc<SerialChain>,
@@ -94,9 +95,22 @@ impl ShadowSnapshot {
 
     /// `createTurnWorktreeSnapshot(worktree)`: `None` outside a repository.
     pub(super) async fn create(repos: &ShadowRepos, worktree: &str) -> Option<Arc<Self>> {
+        Self::create_with_session(repos, worktree, None).await
+    }
+
+    /// `createTurnWorktreeSnapshot(worktree)` attributed to `session_id` for durable shadow
+    /// ownership tracking without permanently pinning loose Git objects past scheduled GC.
+    pub(super) async fn create_for_session(repos: &ShadowRepos, worktree: &str, session_id: &str) -> Option<Arc<Self>> {
+        Self::create_with_session(repos, worktree, Some(session_id)).await
+    }
+
+    async fn create_with_session(repos: &ShadowRepos, worktree: &str, session_id: Option<&str>) -> Option<Arc<Self>> {
+        let owner_session = session_id.map(clean).filter(|s| !s.is_empty()).map(str::to_owned);
         let root_path = repos.repository_root(worktree).await?;
         let root = repos.state_for_root(&root_path);
         let guard = root.lock().await;
+        root.ensure_state().await.ok()?;
+        root.register_session_owner(owner_session.as_deref()).await.ok()?;
         let mark = root.change_stamp();
         let tree = root.capture_tree(&HashSet::new(), None).await.ok().filter(|t| !t.is_empty())?;
         let capture_excluded = root.last_excluded();
@@ -106,6 +120,7 @@ impl ShadowSnapshot {
         root.schedule_gc();
         Some(Arc::new(Self {
             root,
+            owner_session,
             snap: Mutex::new(Snap {
                 baseline_tree: tree.clone(),
                 current_tree: tree,
@@ -155,6 +170,7 @@ impl ShadowSnapshot {
         drop(guard);
         let snapshot = Self {
             root,
+            owner_session: None,
             snap: Mutex::new(Snap {
                 baseline_tree: baseline,
                 current_tree: tree,
@@ -317,17 +333,19 @@ impl ShadowSnapshot {
         let missing = missing_baselines(&pending, &present, &tracked, &ignored);
         let absent: Option<HashSet<String>> = literal.then(|| paths.iter().map(|p| shadow_key(p)).filter(|k| !present.contains(k)).collect());
         let (next_tree, files) = self.root.apply_baseline_files(&tree, &missing, absent.as_ref()).await?;
-        let mut snap = self.snap();
-        snap.baseline_tree = next_tree;
-        for entry in files {
-            let key = shadow_key(entry["path"].as_str().unwrap_or(""));
-            snap.baseline_files.insert(key, entry);
+        {
+            let mut snap = self.snap();
+            snap.baseline_tree = next_tree;
+            for entry in files {
+                let key = shadow_key(entry["path"].as_str().unwrap_or(""));
+                snap.baseline_files.insert(key, entry);
+            }
+            for (path, _) in &pending {
+                snap.pending.shift_remove(path);
+            }
+            // A changed baseline can change the diff even when the current tree did not.
+            snap.current_tree = String::new();
         }
-        for (path, _) in &pending {
-            snap.pending.shift_remove(path);
-        }
-        // A changed baseline can change the diff even when the current tree did not.
-        snap.current_tree = String::new();
         Ok(())
     }
 
@@ -343,6 +361,16 @@ impl ShadowSnapshot {
         self.snap().refresh_seq += 1;
         let after = self.root.capture_sequence();
         let _lock = self.root.lock().await;
+        if let Some(owner) = self.owner_session.as_deref() {
+            if let Err(err) = self.root.ensure_state().await {
+                self.snap().last_capture_error = Some(err.clone());
+                return Err(err);
+            }
+            if let Err(err) = self.root.register_session_owner(Some(owner)).await {
+                self.snap().last_capture_error = Some(err.clone());
+                return Err(err);
+            }
+        }
         let mark = self.root.change_stamp();
         self.materialize().await?;
         let (tool_paths, baseline, previous, scope) = {

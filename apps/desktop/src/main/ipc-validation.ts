@@ -587,6 +587,8 @@ export const CAPABILITY_ARITY = {
   setAgentConnectorEnabled: [3, 3],
   getProjectConnectors: [1, 1],
   setProjectConnectorEnabled: [3, 3],
+  getProjectUndoSnapshots: [1, 1],
+  clearProjectUndoSnapshots: [3, 3],
   setAgentConnectorToolPermission: [4, 4],
   getAgentAlwaysAllowedTools: [1, 1],
   getAgentConnectorTools: [1, 1],
@@ -1332,6 +1334,16 @@ function validateCapabilityArgs(
       throw new TypeError('provider setup options are invalid.');
     }
   }
+  if (capability === 'getProjectUndoSnapshots') {
+    requiredForwardedProjectPath(args[0], isAbsolutePath, 'projectPath');
+  }
+  if (capability === 'clearProjectUndoSnapshots') {
+    requiredForwardedProjectPath(args[0], isAbsolutePath, 'projectPath');
+    requiredForwardedProjectPath(args[1], isAbsolutePath, 'expectedRepositoryRoot');
+    if (typeof args[2] !== 'number' || !Number.isSafeInteger(args[2]) || args[2] < 0) {
+      throw new TypeError('expectedBytes must be a non-negative integer.');
+    }
+  }
   if (capability === 'setSkillEnabled') {
     requiredString(args[0], 'skill key', 4_096);
     if (typeof args[1] !== 'boolean') throw new TypeError('enabled must be a boolean.');
@@ -1356,6 +1368,17 @@ function validateCapabilityArgs(
     if (options.projectPath === '') return;
     const projectPath = requiredString(options.projectPath, 'projectPath', 4_096);
     if (!isAbsolutePath(projectPath) || projectPath.includes('\0')) throw new TypeError('projectPath is invalid.');
+  }
+}
+
+function requiredForwardedProjectPath(
+  value: unknown,
+  isAbsolutePath: AbsolutePathCheck,
+  name = 'projectPath'
+): void {
+  if (typeof value !== 'string') throw new TypeError(`${name} must be a string.`);
+  if (!value.trim() || value.length > 4_096 || value.includes('\0') || !isAbsolutePath(value)) {
+    throw new TypeError(`${name} is invalid.`);
   }
 }
 

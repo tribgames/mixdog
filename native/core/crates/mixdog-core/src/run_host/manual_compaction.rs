@@ -182,8 +182,11 @@ fn pass_header(header: &Header, summarize: bool) -> Header {
     if summarize || header.contains_key(mixdog_core_session::session::turn_ops::AGENT_SESSION) { summarizing(header) } else { header.clone() }
 }
 
+fn compact_request_trigger(trigger: &str, summarize: bool) -> CompactTrigger {
+    if trigger == "auto_clear" || !summarize { CompactTrigger::AutoClear } else { CompactTrigger::Auto }
+}
+
 /// `handoffSummaryTimeoutMs(session)` (`compaction-runner.mjs`): a pass between turns bounds its summary by
-/// `compaction.timeoutMs` alone, without the environment the pre-send policy also reads.
 fn handoff_summary_timeout_ms(header: &Header) -> Option<u64> {
     mixdog_agent::agent_tool::scope::positive_int(header.get("compaction").and_then(|compaction| compaction.get("timeoutMs")))
 }
@@ -486,15 +489,17 @@ impl HostManualCompaction {
         // request's media alone would need the compaction.
         compactor.prepare(&messages).await;
         let require = require_reduction && !compactor.request_media(&messages);
+        let request_trigger = compact_request_trigger(trigger, summarize);
         // `runHandoffCompaction` passes no Goal reminder: a compaction outside a turn marks it for the next turn instead.
         let request = |require_reduction: bool| CompactRequest {
             messages: &messages,
             budget_tokens: plan.budget as u64,
-            trigger: CompactTrigger::Auto,
+            trigger: request_trigger.clone(),
             require_reduction,
             reference_latest_attachments: false,
             active_turn: false,
             latest_user_prefix: "",
+            tail_reminder: None,
             spent: None,
         };
         if require && !compactor.reduces(&request(true)).await {
@@ -616,7 +621,14 @@ impl ManualCompaction for HostManualCompaction {
     /// protected head and its budget count them; only the conversation half of the result travels. Nothing is committed:
     /// the source keeps every message. A pass that is asked to `summarize` runs on a copy of the source's header whose
     /// conversation threshold is the floor (1).
-    async fn compact_for_heir(&self, source: &ThreadId, rows: &[Value], budget_tokens: u64, summarize: bool) -> Result<Option<Vec<Value>>, CoreError> {
+    async fn compact_for_heir(
+        &self,
+        source: &ThreadId,
+        rows: &[Value],
+        budget_tokens: u64,
+        summarize: bool,
+        copy_to: Option<&str>,
+    ) -> Result<Option<Vec<Value>>, CoreError> {
         let parts = &self.parts;
         let Ok(stored) = parts.threads.header(source).await else { return Ok(None) };
         let messages = super::factory::session_messages(&stored, rows).map_err(|e| failed(DOMAIN, e))?;
@@ -634,11 +646,12 @@ impl ManualCompaction for HostManualCompaction {
         let request = CompactRequest {
             messages: &messages,
             budget_tokens,
-            trigger: CompactTrigger::Auto,
+            trigger: copy_to.map_or(CompactTrigger::Auto, |provider| CompactTrigger::Heir(provider.into())),
             require_reduction: false,
             reference_latest_attachments: false,
             active_turn: false,
             latest_user_prefix: "",
+            tail_reminder: None,
             spent: None,
         };
         let output = compactor.compact(request).await.map_err(|error| failed(DOMAIN, failure_message(error)))?;

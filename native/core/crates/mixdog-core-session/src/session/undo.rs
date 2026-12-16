@@ -95,6 +95,7 @@ use super::window::read_undo_scope;
 
 /// Reserved session-header key holding [`DurablePendingUndo`] across restarts.
 pub(crate) const PENDING_UNDO_KEY: &str = "pendingUndo";
+pub(super) const RETAINED_UNDO_KEY: &str = "retainedUndoPending";
 
 /// Error code returned when a thread mutation is refused because an undo is pending.
 #[cfg(test)]
@@ -320,6 +321,65 @@ pub(crate) fn public_pending_undo(header: &Header) -> Option<PendingUndoState> {
 /// device can still collect its restored prompt after a reconnect without keeping the conversation read-only.
 pub(crate) fn is_blocking(pending: &PendingUndoState) -> bool {
     pending.receipt.is_none() || pending.phase == PendingUndoPhase::NeedsAttention
+}
+
+pub(super) fn retained_undo(durable: &DurablePendingUndo) -> bool {
+    durable.files_prepared
+        && !is_blocking(&durable.public)
+        && durable.public.receipt.as_ref().is_some_and(|receipt| match &receipt.outcome {
+            UndoOutcome::Committed => durable.preserve_op_dir,
+            UndoOutcome::Abandoned { reason: UndoAbandonReason::UserAbandoned, paths, .. } => !paths.is_empty(),
+            _ => false,
+        })
+}
+
+pub(super) fn retained_undo_ids(header: &Header) -> Vec<String> {
+    header.get(RETAINED_UNDO_KEY).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
+pub(super) fn outstanding_retained_undos(header: &Header) -> Vec<String> {
+    let mut ids = retained_undo_ids(header);
+    if let Some(current) = pending_undo_from_header(header) {
+        let id = current.public.op_id.as_str();
+        ids.retain(|prior| prior != id);
+        if retained_undo(&current) {
+            ids.push(id.to_owned());
+        }
+    }
+    ids
+}
+
+pub(super) async fn record_retained_undos(thread: &ThreadId, deps: &SessionDeps, ids: Vec<String>, inbox: Option<&mpsc::Sender<Inbox>>) -> bool {
+    let expected = ids.len();
+    let mut done = Vec::new();
+    for id in ids {
+        match deps.turn_review.retain_settled_undo(thread.as_str(), &id).await {
+            Ok(()) => done.push(id),
+            Err(err) => tracing::warn!(thread = %thread, "checkpoint cleanup remains blocked on retained undo: {err:?}"),
+        }
+    }
+    let complete = done.len() == expected;
+    if let Some(inbox) = inbox
+        && !done.is_empty()
+    {
+        let update = Box::new(move |header: &Header| {
+            let mut change = mixdog_store::schema::record::HeaderChange::default();
+            let mut ids = retained_undo_ids(header);
+            let before = ids.len();
+            ids.retain(|id| !done.contains(id));
+            if ids.len() != before {
+                if ids.is_empty() {
+                    change.unset.push(RETAINED_UNDO_KEY.into());
+                } else {
+                    change.set.insert(RETAINED_UNDO_KEY.into(), serde_json::json!(ids));
+                }
+            }
+            change
+        });
+        let (tx, _rx) = oneshot::channel();
+        let _ = inbox.send(Inbox::UpdateHeader { update, tx }).await;
+    }
+    complete
 }
 
 /// Keep `restored_prompt` only for the device that executed the undo.
@@ -1439,6 +1499,9 @@ impl SessionHandle {
                 }
                 UndoAbandonBeginOutcome::Claimed { mut durable, _clear_hold, _flight } => {
                     let resp = abandon_explicit(&self.id, &self.deps, &self.inbox, &mut durable).await?;
+                    if retained_undo(&durable) {
+                        record_retained_undos(&self.id, &self.deps, vec![durable.public.op_id.as_str().to_owned()], Some(&self.inbox)).await;
+                    }
                     drop((_clear_hold, _flight));
                     return Ok(scoped_reply(resp, viewer_device.as_deref()));
                 }

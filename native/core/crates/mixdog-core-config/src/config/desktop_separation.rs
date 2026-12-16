@@ -25,7 +25,7 @@ use mixdog_rt::InLane;
 
 /// `DEFAULTS_SEPARATION_MARKER` / `DEFAULTS_SEPARATION_VERSION`.
 const MARKER: &str = "defaultsSeparationVersion";
-const VERSION: f64 = 1.0;
+const VERSION: i64 = 2;
 /// `DESKTOP_FLAG_DEFAULTS`: the code defaults of the user-facing toggles; storage holds only a value that differs.
 /// The install markers are system state and have none.
 const FLAG_DEFAULTS: [(&str, bool); 14] = [
@@ -56,14 +56,25 @@ fn record(value: Option<&Value>) -> Doc {
     value.and_then(Value::as_object).cloned().unwrap_or_default()
 }
 
-/// `supported(desktop.defaultsSeparationVersion)`: a number at or above this version.
+/// Version 1 already separated the desktop flags.
 fn marked(desktop: &Doc) -> bool {
-    matches!(desktop.get(MARKER), Some(Value::Number(version)) if version.as_f64().is_some_and(|version| version >= VERSION))
+    desktop.get(MARKER).and_then(Value::as_f64).is_some_and(|version| version >= 1.0)
+}
+
+pub(super) fn preserve_retention(doc: &mut Doc) {
+    let Some(desktop) = doc.get_mut("desktop").and_then(Value::as_object_mut) else { return };
+    if desktop.get(MARKER).and_then(Value::as_f64) == Some(1.0) {
+        // The old writer omitted 90 even when explicitly chosen. Materialize it before any edit can remove the new default.
+        desktop.entry("sessionAutoDeleteDays").or_insert(Value::from(90));
+        desktop.insert(MARKER.into(), Value::from(VERSION));
+    }
 }
 
 /// The config with its `desktop` section separated (the updater of `separateDefaults`).
 fn separate(current: &Doc) -> Doc {
-    let mut desktop = record(current.get("desktop"));
+    let mut next = current.clone();
+    super::ensure_section(&mut next, "desktop");
+    let desktop = next["desktop"].as_object_mut().expect("ensured desktop section");
     for (key, default) in FLAG_DEFAULTS {
         if desktop.get(key) == Some(&Value::Bool(default)) {
             desktop.shift_remove(key);
@@ -80,9 +91,7 @@ fn separate(current: &Doc) -> Doc {
     if historical {
         desktop.shift_remove("activityRailPins");
     }
-    desktop.insert(MARKER.into(), Value::from(VERSION as i64));
-    let mut next = current.clone();
-    next.insert("desktop".into(), Value::Object(desktop));
+    desktop.insert(MARKER.into(), Value::from(VERSION));
     next
 }
 

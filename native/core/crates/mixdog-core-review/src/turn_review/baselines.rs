@@ -1352,6 +1352,22 @@ impl Baselines {
         let _ = rx.await;
     }
 
+    /// Permanently removes a physically purged session's baseline index, blob directory, and
+    /// review-owner file without creating tombstones or missing parent directories.
+    pub async fn purge(&self, session_id: &str) -> std::io::Result<()> {
+        let id = clean(session_id).to_owned();
+        if id.is_empty() {
+            return Ok(());
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let core = self.core.clone();
+        self.core.submit(Box::pin(async move {
+            let res = core.purge_now(&id).await;
+            let _ = tx.send(res);
+        }));
+        rx.await.map_err(|_| std::io::Error::other("baseline purge task dropped"))?
+    }
+
     /// Wait for every capture, load and clear issued so far (tests).
     #[cfg(test)]
     pub async fn settle(&self) {
@@ -1410,6 +1426,39 @@ impl Core {
         if let Ok(Ok(state)) = landed {
             self.remember(state);
         }
+    }
+
+    async fn purge_now(self: &Arc<Self>, id: &str) -> std::io::Result<()> {
+        {
+            let mut shared = self.lock();
+            shared.states.shift_remove(id);
+            shared.owners.remove(id);
+            let prefix = format!("{id}\0");
+            let doomed: Vec<String> = shared.rows.rows.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
+            for key in doomed {
+                shared.rows.drop_row(&key);
+            }
+        }
+        let index = self.index_path(id);
+        let dir = self.blob_dir(id);
+        let has_index = self.disk.lstat(&index).await?.is_some();
+        let has_dir = self.disk.lstat(&dir).await?.is_some();
+        if has_index || has_dir {
+            let lock = index.clone();
+            let index_rm = index.clone();
+            let dir_rm = dir.clone();
+            run(&self.disk, Some(&lock), move |fs| -> std::io::Result<()> {
+                fs.remove(&index_rm)?;
+                fs.remove_tree(&dir_rm)?;
+                Ok(())
+            })
+            .await??;
+        }
+        let owner = self.owner_path(id);
+        if self.disk.lstat(&owner).await?.is_some() {
+            run(&self.disk, None, move |fs| fs.remove(&owner)).await??;
+        }
+        Ok(())
     }
 }
 

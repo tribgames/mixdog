@@ -143,13 +143,19 @@ pub trait SendWarmth: Send + Sync {
     fn rested(&self, _thread: &ThreadId, _stored: &StoredSend) {}
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AcpHandoffOverflow {
+    seated: (String, String),
+    failed_available_room_bytes: usize,
+}
+
 #[derive(Default)]
 pub struct SideQuestionStore {
     requests: Mutex<HashMap<String, Slot>>,
+    acp_handoff_overflows: Mutex<HashMap<String, AcpHandoffOverflow>>,
     warm: std::sync::OnceLock<Arc<dyn SendWarmth>>,
     ended: std::sync::OnceLock<SideEndHook>,
 }
-
 type SideEndHook = Box<dyn Fn(&ThreadId, SideEnd) + Send + Sync>;
 
 /// The fork of a session with no saved request. A compaction only sends it for a request that
@@ -195,6 +201,37 @@ impl SideQuestionStore {
         self.requests.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn acp_handoff_overflows(&self) -> std::sync::MutexGuard<'_, HashMap<String, AcpHandoffOverflow>> {
+        self.acp_handoff_overflows.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn acp_handoff_room_floor(&self, thread: &ThreadId, seated: &(String, String)) -> Option<usize> {
+        let mut overflows = self.acp_handoff_overflows();
+        match overflows.get(thread.as_str()) {
+            Some(entry) if entry.seated == *seated => Some(entry.failed_available_room_bytes.saturating_add(1)),
+            Some(_) => {
+                overflows.remove(thread.as_str());
+                None
+            }
+            None => None,
+        }
+    }
+
+    pub(crate) fn record_acp_handoff_overflow(&self, thread: &ThreadId, seated: &(String, String), available_room_bytes: usize) {
+        let mut overflows = self.acp_handoff_overflows();
+        match overflows.get_mut(thread.as_str()) {
+            Some(entry) if entry.seated == *seated => {
+                entry.failed_available_room_bytes = entry.failed_available_room_bytes.max(available_room_bytes);
+            }
+            _ => {
+                overflows.insert(thread.as_str().to_owned(), AcpHandoffOverflow { seated: seated.clone(), failed_available_room_bytes: available_room_bytes });
+            }
+        }
+    }
+
+    pub(crate) fn clear_acp_handoff_overflow(&self, thread: &ThreadId) {
+        self.acp_handoff_overflows().remove(thread.as_str());
+    }
     /// The process's cache warmer, bound once after it is built (it reads this store's request source).
     pub fn bind_warm(&self, warm: Arc<dyn SendWarmth>) {
         let _ = self.warm.set(warm);
@@ -395,18 +432,22 @@ impl SideQuestionStore {
         if let Some(slot) = self.current(thread) {
             lock(&slot).request.compacted = true;
         }
+        self.clear_acp_handoff_overflow(thread);
         self.warm_end(thread, SideEnd::Transcript);
     }
 
     /// `forgetSideQuestion(id, { cancel })` for `end`: the saved request goes, and the session's cache warm as [`SideEnd`] says.
     pub fn end(&self, thread: &ThreadId, end: SideEnd) {
         self.requests().remove(thread.as_str());
+        // Route writes can roll back. Only a seated replacement invalidates the previous byte budget.
+        if end != SideEnd::Route {
+            self.clear_acp_handoff_overflow(thread);
+        }
         self.warm_end(thread, end);
         if let Some(ended) = self.ended.get() {
             ended(thread, end);
         }
     }
-
     /// `hear` is told of every session end, once bound; the first binding stands.
     pub fn on_end(&self, hear: impl Fn(&ThreadId, SideEnd) + Send + Sync + 'static) {
         let _ = self.ended.set(Box::new(hear));
@@ -1373,5 +1414,47 @@ mod tests {
         *next.provider.lock().unwrap() = updated;
         assert_eq!(ask_side_question(&side, &thread(), "q", true).await.unwrap(), "fresh");
         assert_eq!(next.builds.load(Ordering::SeqCst), 1, "send builds freshly from current history");
+    }
+
+    #[test]
+    fn acp_handoff_overflow_byte_fact_tracks_route_and_clears_on_success_or_end() {
+        let store = SideQuestionStore::new();
+        let t1 = ThreadId::from("t1");
+        let t2 = ThreadId::from("t2");
+        let acp_a = ("acp-antigravity".to_owned(), "gemini-4-neon".to_owned());
+        let acp_b = ("acp-antigravity".to_owned(), "gemini-4-flash".to_owned());
+        let anthropic = ("anthropic".to_owned(), "claude-opus-4-6".to_owned());
+
+        assert_eq!(store.acp_handoff_room_floor(&t1, &acp_a), None);
+
+        store.record_acp_handoff_overflow(&t1, &acp_a, 180);
+        store.record_acp_handoff_overflow(&t2, &acp_a, 240);
+        assert_eq!(store.acp_handoff_room_floor(&t1, &acp_a), Some(181));
+        assert_eq!(store.acp_handoff_room_floor(&t2, &acp_a), Some(241));
+
+        store.record_acp_handoff_overflow(&t1, &acp_a, 120);
+        assert_eq!(store.acp_handoff_room_floor(&t1, &acp_a), Some(181));
+        store.record_acp_handoff_overflow(&t1, &acp_a, 260);
+        assert_eq!(store.acp_handoff_room_floor(&t1, &acp_a), Some(261));
+
+        store.end(&t1, SideEnd::Route);
+        assert_eq!(store.acp_handoff_room_floor(&t1, &acp_a), Some(261), "a reverted hop is still on the original route");
+        assert_eq!(store.acp_handoff_room_floor(&t1, &acp_b), None);
+        assert_eq!(store.acp_handoff_room_floor(&t1, &acp_a), None);
+        assert_eq!(store.acp_handoff_room_floor(&t2, &acp_a), Some(241));
+
+        store.record_acp_handoff_overflow(&t1, &acp_a, 180);
+        store.retire_compaction_fork(&t1);
+        assert_eq!(store.acp_handoff_room_floor(&t1, &acp_a), None);
+        assert_eq!(store.acp_handoff_room_floor(&t2, &acp_a), Some(241));
+
+        for end in [SideEnd::Transcript, SideEnd::Detach, SideEnd::Tombstone, SideEnd::Unload] {
+            store.record_acp_handoff_overflow(&t1, &acp_a, 180);
+            assert_eq!(store.acp_handoff_room_floor(&t1, &acp_a), Some(181));
+            store.end(&t1, end);
+            assert_eq!(store.acp_handoff_room_floor(&t1, &acp_a), None, "{end:?}");
+        }
+        assert_eq!(store.acp_handoff_room_floor(&t2, &acp_a), Some(241));
+        assert_eq!(store.acp_handoff_room_floor(&t2, &anthropic), None);
     }
 }

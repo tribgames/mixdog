@@ -467,6 +467,40 @@ impl super::ports::ReviewWorktrees for GatedWorktrees {
     async fn raw_eol_changed_tracked_paths(&self, worktree: &str) -> Vec<String> {
         self.inner.raw_eol_changed_tracked_paths(worktree).await
     }
+    async fn repository_root(&self, worktree: &str) -> Option<String> {
+        self.inner.repository_root(worktree).await
+    }
+    async fn shadow_usage(&self, worktree: &str) -> Result<super::ports::ShadowUsage, String> {
+        self.inner.shadow_usage(worktree).await
+    }
+    async fn clear_root_if_idle(
+        &self,
+        repo_root: &str,
+        expected_bytes: u64,
+        is_busy: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<super::ports::ShadowClearOutcome, super::ports::ShadowClearError> {
+        self.inner.clear_root_if_idle(repo_root, expected_bytes, is_busy).await
+    }
+    async fn create_for_session(&self, worktree: &str, session_id: &str) -> Option<std::sync::Arc<dyn super::ports::WorktreeBase>> {
+        let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if n == self.gate_call {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+        self.inner.create_for_session(worktree, session_id).await
+    }
+    async fn list_session_shadow_targets(&self, session_id: &str) -> Result<Vec<super::ports::ShadowSessionTarget>, String> {
+        self.inner.list_session_shadow_targets(session_id).await
+    }
+    async fn purge_session_shadow_target(
+        &self,
+        session_id: &str,
+        target: &super::ports::ShadowSessionTarget,
+        is_busy: &(dyn Fn() -> bool + Send + Sync),
+        load_surviving: &(dyn Fn() -> super::ports::SurvivingRefsFuture + Send + Sync),
+    ) -> Result<(), super::ports::ShadowClearError> {
+        self.inner.purge_session_shadow_target(session_id, target, is_busy, load_surviving).await
+    }
 }
 
 fn gated_git_rig(gate_call: usize) -> (Rig, std::sync::Arc<GatedWorktrees>, std::sync::Arc<mixdog_scm::worktree::review_bases::CapturedBases>) {

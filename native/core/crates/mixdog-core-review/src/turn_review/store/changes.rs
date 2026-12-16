@@ -20,6 +20,8 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::io::BufRead;
+use std::io::BufReader;
 use std::io::Read;
 use std::io::Seek;
 use std::io::SeekFrom;
@@ -33,6 +35,8 @@ use indexmap::IndexSet;
 use mixdog_js::json_stringify;
 use serde_json::Value;
 use serde_json::value::RawValue;
+use sha2::Digest;
+use sha2::Sha256;
 
 use super::super::patch::clean;
 use super::super::patch::cmp_change_path;
@@ -78,26 +82,57 @@ struct WinFileId {
     file_index: u64,
     creation_time: u64,
     last_write_time: u64,
+    change_time: Option<i64>,
 }
 
 #[cfg(windows)]
 fn win_file_id(file: &std::fs::File) -> Option<WinFileId> {
+    use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION;
+    use windows_sys::Win32::Storage::FileSystem::FILE_BASIC_INFO;
+    use windows_sys::Win32::Storage::FileSystem::FileBasicInfo;
     use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandleEx;
 
+    let handle = file.as_raw_handle() as HANDLE;
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &mut info) };
+    let ok = unsafe { GetFileInformationByHandle(handle, &mut info) };
     if ok == 0 {
         return None;
     }
+    let mut basic: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    let basic_ok = unsafe {
+        GetFileInformationByHandleEx(handle, FileBasicInfo, std::ptr::from_mut(&mut basic).cast::<c_void>(), std::mem::size_of::<FILE_BASIC_INFO>() as u32)
+    };
+    let change_time = (basic_ok != 0 && basic.ChangeTime > 0).then_some(basic.ChangeTime);
     Some(WinFileId {
         volume_serial: info.dwVolumeSerialNumber,
         file_index: ((info.nFileIndexHigh as u64) << 32) | (info.nFileIndexLow as u64),
         creation_time: ((info.ftCreationTime.dwHighDateTime as u64) << 32) | (info.ftCreationTime.dwLowDateTime as u64),
         last_write_time: ((info.ftLastWriteTime.dwHighDateTime as u64) << 32) | (info.ftLastWriteTime.dwLowDateTime as u64),
+        change_time,
     })
+}
+
+#[cfg(windows)]
+fn filetime_to_system_time(ticks: i64) -> Option<std::time::SystemTime> {
+    const WINDOWS_TO_UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
+    let unix_ticks = u64::try_from(ticks.checked_sub(WINDOWS_TO_UNIX_EPOCH_TICKS)?).ok()?;
+    let secs = unix_ticks / 10_000_000;
+    let nanos = ((unix_ticks % 10_000_000) as u32) * 100;
+    std::time::UNIX_EPOCH.checked_add(std::time::Duration::new(secs, nanos))
+}
+
+#[cfg(unix)]
+fn unix_timespec_to_system_time(secs: i64, nsecs: i64) -> Option<std::time::SystemTime> {
+    let secs = u64::try_from(secs).ok()?;
+    let nsecs = u32::try_from(nsecs).ok()?;
+    if nsecs >= 1_000_000_000 {
+        return None;
+    }
+    std::time::UNIX_EPOCH.checked_add(std::time::Duration::new(secs, nsecs))
 }
 
 /// File generation identity used to validate cached `ChangeIndex` entries and detect mid-read
@@ -124,6 +159,9 @@ struct FileIdentity {
 impl FileIdentity {
     fn from_file(path: &Path, file: &std::fs::File) -> Option<Self> {
         let meta = file.metadata().ok()?;
+        if !meta.is_file() {
+            return None;
+        }
         #[cfg(unix)]
         let (dev, ino, ctime) = {
             use std::os::unix::fs::MetadataExt;
@@ -173,6 +211,73 @@ impl FileIdentity {
 fn identity_of_path(path: &Path) -> Option<FileIdentity> {
     let file = std::fs::File::open(path).ok()?;
     FileIdentity::from_file(path, &file)
+}
+
+/// Files modified or status-changed within this margin of observation (or carrying missing/future
+/// timestamps) are verified by streaming SHA-256 before reusing cached shadow refs so same-length
+/// overwrites within a single filesystem timestamp tick cannot collide.
+const SHADOW_REF_RACY_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
+const SHADOW_REF_READ_BUF_BYTES: usize = 64 * 1024;
+
+impl FileIdentity {
+    fn change_time_system(&self) -> Option<std::time::SystemTime> {
+        #[cfg(unix)]
+        {
+            unix_timespec_to_system_time(self.ctime.0, self.ctime.1)
+        }
+        #[cfg(windows)]
+        {
+            self.win_id.and_then(|w| w.change_time).and_then(filetime_to_system_time)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            None
+        }
+    }
+
+    fn has_strong_identity(&self) -> bool {
+        if self.modified.is_none() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            true
+        }
+        #[cfg(windows)]
+        {
+            self.win_id.is_some_and(|w| w.volume_serial != 0 || w.file_index != 0)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            false
+        }
+    }
+
+    fn is_stat_safe_at(&self, now: std::time::SystemTime) -> bool {
+        if !self.has_strong_identity() {
+            return false;
+        }
+        let (Some(modified), Some(changed)) = (self.modified, self.change_time_system()) else {
+            return false;
+        };
+        now.duration_since(modified).is_ok_and(|age| age > SHADOW_REF_RACY_WINDOW) && now.duration_since(changed).is_ok_and(|age| age > SHADOW_REF_RACY_WINDOW)
+    }
+}
+
+fn open_regular_with_identity(path: &Path) -> Option<(std::fs::File, FileIdentity)> {
+    if !std::fs::symlink_metadata(path).ok()?.file_type().is_file() {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let identity = FileIdentity::from_file(path, &file)?;
+    if !std::fs::symlink_metadata(path).ok()?.file_type().is_file() {
+        return None;
+    }
+    Some((file, identity))
+}
+
+fn identity_of_regular_path(path: &Path) -> Option<FileIdentity> {
+    open_regular_with_identity(path).map(|(_, id)| id)
 }
 
 #[cfg(test)]
@@ -252,6 +357,488 @@ impl ChangeCache {
     }
 }
 
+pub(super) type ShadowRefs = Vec<(String, Vec<String>)>;
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::turn_review) struct ShadowRefCacheStats {
+    pub parses: usize,
+    pub digest_hits: usize,
+    pub stat_hits: usize,
+    pub cached_files: usize,
+    pub resident_bytes: usize,
+}
+
+struct CachedShadowRefs {
+    identity: FileIdentity,
+    digest: [u8; 32],
+    observed_at: std::time::SystemTime,
+    stat_safe: bool,
+    refs: Arc<ShadowRefs>,
+    bytes: usize,
+    last_seen_scan: u64,
+}
+
+fn shadow_refs_resident_bytes(name: &str, identity: &FileIdentity, refs: &ShadowRefs) -> usize {
+    let entry_base = std::mem::size_of::<CachedShadowRefs>() + std::mem::size_of::<String>() * 2 + name.len() * 2 + identity.path.as_os_str().len() + 24;
+    let refs_slots = refs.capacity() * std::mem::size_of::<(String, Vec<String>)>();
+    let refs_data: usize = refs
+        .iter()
+        .map(|(root, oids)| root.capacity() + oids.capacity() * std::mem::size_of::<String>() + oids.iter().map(String::capacity).sum::<usize>())
+        .sum();
+    entry_base.saturating_add(refs_slots).saturating_add(refs_data)
+}
+
+/// Bounded per-directory cache of strictly parsed `(root, oids)` shadow references keyed by exact
+/// filename and validated against live handle `FileIdentity` (plus streaming SHA-256 while inside
+/// [`SHADOW_REF_RACY_WINDOW`] or after a backward clock step). Retains only compact OID summaries,
+/// never parsed history payloads, and never caches negative/error results.
+pub(super) struct ShadowRefCache {
+    max_files: usize,
+    max_bytes: usize,
+    scan_seq: u64,
+    total_bytes: usize,
+    /// Least recently used first; always in 1-to-1 correspondence with `entries`.
+    order: Vec<String>,
+    entries: HashMap<String, CachedShadowRefs>,
+    #[cfg(test)]
+    stats: ShadowRefCacheStats,
+    #[cfg(test)]
+    clock_offset_ms: i64,
+    #[cfg(test)]
+    after_scan_hook: Option<Arc<dyn Fn(&Path) + Send + Sync>>,
+}
+
+impl ShadowRefCache {
+    pub(super) fn new(max_files: usize, max_bytes: usize) -> Self {
+        Self {
+            max_files,
+            max_bytes,
+            scan_seq: 0,
+            total_bytes: 0,
+            order: Vec::new(),
+            entries: HashMap::new(),
+            #[cfg(test)]
+            stats: ShadowRefCacheStats::default(),
+            #[cfg(test)]
+            clock_offset_ms: 0,
+            #[cfg(test)]
+            after_scan_hook: None,
+        }
+    }
+
+    pub(super) fn forget(&mut self, name: &str) {
+        if let Some(removed) = self.entries.remove(name) {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+            self.order.retain(|k| k != name);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.order.clear();
+        self.entries.clear();
+        self.total_bytes = 0;
+    }
+
+    fn begin_scan(&mut self, sorted_names: &[String]) -> u64 {
+        self.scan_seq = self.scan_seq.wrapping_add(1);
+        if self.scan_seq == 0 {
+            self.scan_seq = 1;
+        }
+        self.order.retain(|name| {
+            if sorted_names.binary_search(name).is_ok() {
+                true
+            } else {
+                if let Some(removed) = self.entries.remove(name) {
+                    self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+                }
+                false
+            }
+        });
+        self.scan_seq
+    }
+
+    fn peek_matching(&mut self, name: &str, identity: &FileIdentity, scan_id: u64) -> Option<([u8; 32], std::time::SystemTime, bool, Arc<ShadowRefs>)> {
+        if self.entries.get(name)?.identity != *identity {
+            self.forget(name);
+            return None;
+        }
+        let entry = self.entries.get_mut(name)?;
+        entry.last_seen_scan = scan_id;
+        let out = (entry.digest, entry.observed_at, entry.stat_safe, Arc::clone(&entry.refs));
+        self.order.retain(|k| k != name);
+        self.order.push(name.to_owned());
+        Some(out)
+    }
+
+    fn promote_stat_safe(&mut self, name: &str, identity: &FileIdentity, digest: &[u8; 32], observed_at: std::time::SystemTime) {
+        if let Some(entry) = self.entries.get_mut(name)
+            && entry.identity == *identity
+            && entry.digest == *digest
+        {
+            entry.stat_safe = true;
+            entry.observed_at = observed_at;
+        }
+    }
+
+    fn put(&mut self, name: &str, mut entry: CachedShadowRefs) {
+        self.forget(name);
+        if self.max_files == 0 || self.max_bytes == 0 {
+            return;
+        }
+        let bytes = shadow_refs_resident_bytes(name, &entry.identity, &entry.refs);
+        if bytes > self.max_bytes {
+            return;
+        }
+        // Scan-resistant eviction: never evict entries already validated during the same directory
+        // scan, preventing a directory slightly larger than the cap from thrashing to 0% hits.
+        let scan_id = entry.last_seen_scan;
+        let mut pinned_count = 0usize;
+        let mut pinned_bytes = 0usize;
+        for existing in self.entries.values() {
+            if existing.last_seen_scan == scan_id {
+                pinned_count += 1;
+                pinned_bytes = pinned_bytes.saturating_add(existing.bytes);
+            }
+        }
+        if pinned_count >= self.max_files || pinned_bytes.saturating_add(bytes) > self.max_bytes {
+            return;
+        }
+        while self.entries.len() >= self.max_files || self.total_bytes.saturating_add(bytes) > self.max_bytes {
+            let Some(pos) = self.order.iter().position(|k| self.entries.get(k).is_some_and(|e| e.last_seen_scan != scan_id)) else {
+                return;
+            };
+            let victim = self.order.remove(pos);
+            if let Some(removed) = self.entries.remove(&victim) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+            }
+        }
+        entry.bytes = bytes;
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.entries.insert(name.to_owned(), entry);
+        self.order.push(name.to_owned());
+    }
+
+    #[cfg(test)]
+    fn stats_snapshot(&self) -> ShadowRefCacheStats {
+        ShadowRefCacheStats { cached_files: self.entries.len(), resident_bytes: self.total_bytes, ..self.stats }
+    }
+}
+
+fn lock_shadow_cache(cache: &Mutex<ShadowRefCache>) -> std::sync::MutexGuard<'_, ShadowRefCache> {
+    cache.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn current_system_time(_cache: &Mutex<ShadowRefCache>) -> std::time::SystemTime {
+    let now = std::time::SystemTime::now();
+    #[cfg(test)]
+    {
+        let offset_ms = lock_shadow_cache(_cache).clock_offset_ms;
+        if offset_ms > 0 {
+            return now.checked_add(std::time::Duration::from_millis(offset_ms as u64)).unwrap_or(now);
+        }
+        if offset_ms < 0 {
+            return now.checked_sub(std::time::Duration::from_millis(offset_ms.unsigned_abs())).unwrap_or(std::time::UNIX_EPOCH);
+        }
+    }
+    now
+}
+
+#[cfg(test)]
+fn fire_shadow_ref_after_scan(cache: &Mutex<ShadowRefCache>, path: &Path) {
+    let hook = lock_shadow_cache(cache).after_scan_hook.clone();
+    if let Some(h) = hook {
+        h(path);
+    }
+}
+
+struct HashingReader<R> {
+    inner: R,
+    hasher: Sha256,
+    bytes_read: u64,
+}
+
+impl<R> HashingReader<R> {
+    fn new(inner: R) -> Self {
+        Self { inner, hasher: Sha256::new(), bytes_read: 0 }
+    }
+
+    fn finish(self) -> ([u8; 32], u64) {
+        (self.hasher.finalize().into(), self.bytes_read)
+    }
+}
+
+impl<R: Read> Read for HashingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            self.hasher.update(&buf[..n]);
+            self.bytes_read = self.bytes_read.saturating_add(n as u64);
+        }
+        Ok(n)
+    }
+}
+
+fn hash_file_bounded(file: &mut std::fs::File, expected_size: u64) -> Option<([u8; 32], u64)> {
+    let mut reader = HashingReader::new((&mut *file).take(expected_size.saturating_add(1)));
+    let mut buf = vec![0u8; SHADOW_REF_READ_BUF_BYTES];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    Some(reader.finish())
+}
+
+fn load_file_shadow_refs(
+    cache: &Mutex<ShadowRefCache>,
+    name: &str,
+    path: &Path,
+    scan_id: u64,
+    parse: fn(&mut dyn Read) -> Option<ShadowRefs>,
+) -> Option<(Arc<ShadowRefs>, FileIdentity)> {
+    let Some((mut file, before)) = open_regular_with_identity(path) else {
+        lock_shadow_cache(cache).forget(name);
+        return None;
+    };
+    let lookup_now = current_system_time(cache);
+    let candidate = lock_shadow_cache(cache).peek_matching(name, &before, scan_id);
+    let mut expected_digest: Option<[u8; 32]> = None;
+
+    if let Some((cached_digest, observed_at, stat_safe, cached_refs)) = candidate {
+        if stat_safe && lookup_now.duration_since(observed_at).is_ok() && before.is_stat_safe_at(lookup_now) {
+            #[cfg(test)]
+            {
+                lock_shadow_cache(cache).stats.stat_hits += 1;
+            }
+            return Some((cached_refs, before));
+        }
+        let Some((digest, bytes_read)) = hash_file_bounded(&mut file, before.size) else {
+            lock_shadow_cache(cache).forget(name);
+            return None;
+        };
+        #[cfg(test)]
+        fire_shadow_ref_after_scan(cache, path);
+        let unchanged = bytes_read == before.size
+            && FileIdentity::from_file(path, &file).as_ref() == Some(&before)
+            && identity_of_regular_path(path).as_ref() == Some(&before);
+        if !unchanged {
+            lock_shadow_cache(cache).forget(name);
+            return None;
+        }
+        if digest == cached_digest {
+            let after_now = current_system_time(cache);
+            let mut guard = lock_shadow_cache(cache);
+            #[cfg(test)]
+            {
+                guard.stats.digest_hits += 1;
+            }
+            if after_now.duration_since(lookup_now).is_ok() && before.is_stat_safe_at(lookup_now) {
+                guard.promote_stat_safe(name, &before, &cached_digest, lookup_now);
+            }
+            return Some((cached_refs, before));
+        }
+        lock_shadow_cache(cache).forget(name);
+        if file.seek(SeekFrom::Start(0)).is_err() {
+            return None;
+        }
+        expected_digest = Some(digest);
+    }
+
+    let parse_start = current_system_time(cache);
+    #[cfg(test)]
+    {
+        lock_shadow_cache(cache).stats.parses += 1;
+    }
+    let mut reader = HashingReader::new((&mut file).take(before.size.saturating_add(1)));
+    let parsed = parse(&mut reader);
+    let (digest, bytes_read) = reader.finish();
+    #[cfg(test)]
+    fire_shadow_ref_after_scan(cache, path);
+    let coherent = bytes_read == before.size
+        && FileIdentity::from_file(path, &file).as_ref() == Some(&before)
+        && identity_of_regular_path(path).as_ref() == Some(&before)
+        && expected_digest.is_none_or(|d| d == digest);
+    let Some(refs) = parsed.filter(|_| coherent) else {
+        lock_shadow_cache(cache).forget(name);
+        return None;
+    };
+    let refs = Arc::new(refs);
+    if before.has_strong_identity() {
+        let parse_end = current_system_time(cache);
+        let stat_safe = expected_digest.is_none() && parse_end.duration_since(parse_start).is_ok() && before.is_stat_safe_at(parse_start);
+        lock_shadow_cache(cache).put(
+            name,
+            CachedShadowRefs {
+                identity: before.clone(),
+                digest,
+                observed_at: parse_start,
+                stat_safe,
+                refs: Arc::clone(&refs),
+                bytes: 0,
+                last_seen_scan: scan_id,
+            },
+        );
+    }
+    Some((refs, before))
+}
+
+fn shadow_record_names(entries: Vec<(String, bool, bool)>, matches_name: fn(&str) -> bool) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    for (name, is_file, _) in entries {
+        if !is_file || name.ends_with(".lock") {
+            continue;
+        }
+        if name.ends_with(".tmp") || name.contains(".tmp-") {
+            return None;
+        }
+        if !matches_name(&name) {
+            continue;
+        }
+        names.push(name);
+    }
+    names.sort();
+    Some(names)
+}
+
+pub(super) struct ShadowScan {
+    dir: PathBuf,
+    matches_name: fn(&str) -> bool,
+    files: Vec<FileIdentity>,
+    refs: ShadowRefs,
+}
+
+impl ShadowScan {
+    // Both directories must finish scanning before either directory's generation is accepted.
+    pub(super) fn verified_refs(self, fs: &dyn ReadFs) -> Option<ShadowRefs> {
+        for file in &self.files {
+            if identity_of_regular_path(&file.path).as_ref() != Some(file) {
+                return None;
+            }
+        }
+        let names = shadow_record_names(fs.list(&self.dir).ok()?, self.matches_name)?;
+        names.iter().map(|name| self.dir.join(name)).eq(self.files.into_iter().map(|file| file.path)).then_some(self.refs)
+    }
+}
+
+pub(super) fn collect_dir_shadow_refs(
+    fs: &dyn ReadFs,
+    dir: &Path,
+    cache: &Mutex<ShadowRefCache>,
+    matches_name: fn(&str) -> bool,
+    parse: fn(&mut dyn Read) -> Option<ShadowRefs>,
+) -> Option<ShadowScan> {
+    let Ok(entries) = fs.list(dir) else {
+        lock_shadow_cache(cache).clear();
+        return None;
+    };
+    let names = shadow_record_names(entries, matches_name)?;
+    let scan_id = lock_shadow_cache(cache).begin_scan(&names);
+    let mut scan = ShadowScan { dir: dir.to_owned(), matches_name, files: Vec::with_capacity(names.len()), refs: Vec::new() };
+    for name in &names {
+        let path = dir.join(name);
+        let (refs, file) = load_file_shadow_refs(cache, name, &path, scan_id, parse)?;
+        scan.files.push(file);
+        scan.refs.extend(refs.iter().cloned());
+    }
+    Some(scan)
+}
+
+enum RecordShadowRefs {
+    None,
+    Refs(String, Vec<String>),
+    InvalidRecovery,
+}
+
+fn extract_record_shadow_refs(rec: &Obj) -> RecordShadowRefs {
+    if rec.get("recovery").is_none_or(Value::is_null) {
+        return RecordShadowRefs::None;
+    }
+    let Some(tr) = crate::turn_review::recovery::record_turn_recovery(rec) else {
+        return RecordShadowRefs::InvalidRecovery;
+    };
+    let rec_root = clean(&tr.root).to_owned();
+    if rec_root.is_empty() {
+        return RecordShadowRefs::None;
+    }
+    let mut oids = Vec::new();
+    let baseline = clean(&tr.baseline_tree);
+    if !baseline.is_empty() {
+        oids.push(baseline.to_owned());
+    }
+    let end = clean(&tr.end_tree);
+    if !end.is_empty() && end != baseline {
+        oids.push(end.to_owned());
+    }
+    if oids.is_empty() { RecordShadowRefs::None } else { RecordShadowRefs::Refs(rec_root, oids) }
+}
+
+/// Streaming strict parser matching `parse_changes_records_strict` framing and validation while
+/// dropping each record's patch payload immediately after extracting its recovery shadow refs.
+fn parse_changes_shadow_refs_reader(reader: &mut dyn Read) -> Option<ShadowRefs> {
+    let mut buf_reader = BufReader::with_capacity(SHADOW_REF_READ_BUF_BYTES, reader);
+    let mut line_buf: Vec<u8> = Vec::new();
+    let n = buf_reader.read_until(b'\n', &mut line_buf).ok()?;
+    if n == 0 {
+        return None;
+    }
+    let had_nl = line_buf.last() == Some(&b'\n');
+    let base_slice = if had_nl { &line_buf[..line_buf.len() - 1] } else { &line_buf[..] };
+    let base: HashMap<String, &RawValue> = serde_json::from_slice(base_slice).ok()?;
+    if base.get("version").and_then(|v| v.get().trim().parse::<u64>().ok()) != Some(CHANGES_VERSION) {
+        return None;
+    }
+    let _session_id = base.get("sessionId").and_then(|v| serde_json::from_str::<String>(v.get()).ok())?;
+    let raws = base.get("records").and_then(|v| serde_json::from_str::<Vec<&RawValue>>(v.get()).ok())?;
+    let mut records: IndexMap<String, RecordShadowRefs> = IndexMap::new();
+    for raw in raws {
+        let (id, record) = record_of(raw.get())?;
+        records.insert(id, extract_record_shadow_refs(&record));
+    }
+    if had_nl {
+        loop {
+            line_buf.clear();
+            let n = buf_reader.read_until(b'\n', &mut line_buf).ok()?;
+            if n == 0 {
+                break;
+            }
+            let line = line_buf.strip_suffix(b"\n").unwrap_or(&line_buf);
+            if line.is_empty() {
+                continue;
+            }
+            let item: HashMap<String, &RawValue> = serde_json::from_slice(line).ok()?;
+            let put = item.get("put")?;
+            let (id, record) = record_of(put.get())?;
+            let evict = item.get("evict").and_then(|v| serde_json::from_str::<Vec<Value>>(v.get()).ok())?;
+            for gone in evict.iter().filter_map(Value::as_str) {
+                records.shift_remove(gone);
+            }
+            records.insert(id, extract_record_shadow_refs(&record));
+        }
+    }
+    let mut grouped: IndexMap<String, IndexSet<String>> = IndexMap::new();
+    for entry in records.into_values() {
+        match entry {
+            RecordShadowRefs::None => {}
+            RecordShadowRefs::Refs(root, oids) => {
+                grouped.entry(root).or_default().extend(oids);
+            }
+            RecordShadowRefs::InvalidRecovery => return None,
+        }
+    }
+    Some(grouped.into_iter().map(|(root, oids)| (root, oids.into_iter().collect())).collect())
+}
+
+/// Collects `(root, [baseline_tree, end_tree])` from all surviving change records' recovery
+/// sections on disk using `cache`. Fail-closed on listing, `.tmp`, read, race, or strict parse
+/// errors.
+pub(super) fn collect_surviving_change_shadow_refs_sync(fs: &dyn ReadFs, changes_dir: &Path, cache: &Mutex<ShadowRefCache>) -> Option<ShadowScan> {
+    collect_dir_shadow_refs(fs, changes_dir, cache, |name| name.ends_with(".jsonl") || name.ends_with(".json"), parse_changes_shadow_refs_reader)
+}
+
 /// Where one session's changes live, and the cache every read and write of it goes through.
 #[derive(Clone)]
 struct Ctx {
@@ -259,6 +846,7 @@ struct Ctx {
     jsonl: PathBuf,
     legacy: PathBuf,
     cache: Arc<Mutex<ChangeCache>>,
+    shadow_refs: Arc<Mutex<ShadowRefCache>>,
 }
 
 /// How long a writer waits for a session's `changes/<hash>.lock` (`timeoutMs: 30_000` of `changesExclusive`,
@@ -268,6 +856,13 @@ const CHANGES_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(
 impl Ctx {
     fn cache(&self) -> std::sync::MutexGuard<'_, ChangeCache> {
         self.cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn forget_shadow_refs(&self) {
+        let hash = session_hash(&self.id);
+        let mut refs = lock_shadow_cache(&self.shadow_refs);
+        refs.forget(&format!("{hash}.jsonl"));
+        refs.forget(&format!("{hash}.json"));
     }
 
     fn change_budget(&self) -> usize {
@@ -1052,6 +1647,7 @@ fn store_change_record(
     evicted_no_edits.shift_remove(&id);
     records.insert(id.clone(), new_meta);
     ctx.cache().forget(&ctx.id);
+    ctx.forget_shadow_refs();
     if !state.stored || dead > (live / 2).max(COMPACT_DEAD_FLOOR_BYTES) {
         let out = build_compacted_file(&ctx.id, existing_path, state.stored, &mut records, &evicted_no_edits, &id, &line)?;
         if state.damaged_base
@@ -1059,11 +1655,15 @@ fn store_change_record(
         {
             backup_damaged_base_file(path, now_ms)?;
         }
-        fs.write_atomic(&ctx.jsonl, &out, false, true)?;
+        let write_res = fs.write_atomic(&ctx.jsonl, &out, false, true);
+        ctx.forget_shadow_refs();
+        write_res?;
         // The previous format's file is superseded only when migrating/compacting readable history;
         // if an uninterpretable or damaged-base `.jsonl` was backed up, leave any legacy file intact.
         if remove_legacy && (!state.damaged_base || existing_path == Some(ctx.legacy.as_path())) {
-            fs.remove(&ctx.legacy)?;
+            let remove_res = fs.remove(&ctx.legacy);
+            ctx.forget_shadow_refs();
+            remove_res?;
         }
         if let Some(after_id) = identity_of_path(&ctx.jsonl)
             && after_id.size == out.len() as u64
@@ -1094,7 +1694,9 @@ fn store_change_record(
         let no_edit_ids = Value::Array(newly_evicted_no_edits.into_iter().map(Value::String).collect());
         format!("{PUT_PREFIX}{line},\"evictNoEdits\":{},\"evict\":{}}}", json_stringify(&no_edit_ids), json_stringify(&ids))
     };
-    let done = fs.append_verified(&ctx.jsonl, text.as_bytes())?;
+    let append_res = fs.append_verified(&ctx.jsonl, text.as_bytes());
+    ctx.forget_shadow_refs();
+    let done = append_res?;
     // Advance the cached index in place ONLY for this process's own verified append to the exact
     // same underlying file generation; any discrepancy leaves the cache empty for a full rescan.
     if done.prior_size == state.file_size
@@ -1216,6 +1818,7 @@ fn upsert_sync(fs: &dyn BlockingFs, ctx: &Ctx, checkpoint_id: &str, next: &Obj, 
             // distinct `.bak` name before writing a fresh file, and leave any legacy file intact.
             quarantine_uninterpretable_file(&path, reason, now)?;
             ctx.cache().forget(&ctx.id);
+            ctx.forget_shadow_refs();
             remove_legacy = false;
             None
         }
@@ -1289,15 +1892,30 @@ fn clear_sync(fs: &dyn BlockingFs, ctx: &Ctx) -> io::Result<usize> {
         Ok(LockedLoad::Ready { index, .. }) => index.records.len(),
         Ok(LockedLoad::Missing | LockedLoad::Uninterpretable { .. }) | Err(_) => 0,
     };
+    ctx.forget_shadow_refs();
     let removed = fs.remove(&ctx.jsonl).and_then(|()| fs.remove(&ctx.legacy));
     ctx.cache().forget(&ctx.id);
+    ctx.forget_shadow_refs();
     removed?;
     Ok(count)
 }
 
 impl Store {
     fn changes_ctx(&self, id: &str) -> Ctx {
-        Ctx { id: id.to_owned(), jsonl: self.changes_path(id), legacy: self.legacy_changes_path(id), cache: self.cache.clone() }
+        Ctx {
+            id: id.to_owned(),
+            jsonl: self.changes_path(id),
+            legacy: self.legacy_changes_path(id),
+            cache: self.cache.clone(),
+            shadow_refs: self.change_shadow_refs.clone(),
+        }
+    }
+
+    fn forget_change_shadow_refs(&self, id: &str) {
+        let hash = session_hash(id);
+        let mut refs = lock_shadow_cache(&self.change_shadow_refs);
+        refs.forget(&format!("{hash}.jsonl"));
+        refs.forget(&format!("{hash}.json"));
     }
 
     async fn read_job<R: Send + 'static>(&self, job: impl FnOnce(&dyn ReadFs) -> R + Send + 'static) -> io::Result<R> {
@@ -1338,6 +1956,26 @@ impl Store {
         self.disk.create_dir_all(&self.changes_root()).await?;
         let ctx = self.changes_ctx(id);
         self.locked_job(id, move |fs| clear_sync(fs, &ctx)).await?
+    }
+
+    /// Delete one physically purged session's change records without creating missing directories
+    /// or lock files when the session has no change files on disk.
+    pub(super) async fn purge_change_records(&self, id: &str) -> io::Result<()> {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).forget(id);
+        self.forget_change_shadow_refs(id);
+        let ctx = self.changes_ctx(id);
+        let has_jsonl = self.disk.lstat(&ctx.jsonl).await?.is_some();
+        let has_legacy = self.disk.lstat(&ctx.legacy).await?.is_some();
+        if !has_jsonl && !has_legacy {
+            return Ok(());
+        }
+        self.locked_job(id, move |fs| -> io::Result<()> {
+            let removed = fs.remove(&ctx.jsonl).and_then(|()| fs.remove(&ctx.legacy));
+            ctx.cache().forget(&ctx.id);
+            ctx.forget_shadow_refs();
+            removed
+        })
+        .await?
     }
 
     /// Upsert one turn's frozen changes and return both the stored record and any evicted turn
@@ -1671,6 +2309,40 @@ impl Store {
     pub(in crate::turn_review) fn cached_index_stats(&self) -> (usize, usize) {
         let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         (cache.cached_sessions(), cache.resident_bytes())
+    }
+
+    #[cfg(test)]
+    pub(in crate::turn_review) fn change_shadow_ref_stats(&self) -> ShadowRefCacheStats {
+        lock_shadow_cache(&self.change_shadow_refs).stats_snapshot()
+    }
+
+    #[cfg(test)]
+    pub(in crate::turn_review) fn snapshot_shadow_ref_stats(&self) -> ShadowRefCacheStats {
+        lock_shadow_cache(&self.snapshot_shadow_refs).stats_snapshot()
+    }
+
+    #[cfg(test)]
+    pub(in crate::turn_review) fn set_shadow_ref_clock_offset_ms(&self, offset_ms: i64) {
+        lock_shadow_cache(&self.change_shadow_refs).clock_offset_ms = offset_ms;
+        lock_shadow_cache(&self.snapshot_shadow_refs).clock_offset_ms = offset_ms;
+    }
+
+    #[cfg(test)]
+    pub(in crate::turn_review) fn set_change_shadow_ref_cache_limits(&self, max_files: usize, max_bytes: usize) {
+        let mut cache = lock_shadow_cache(&self.change_shadow_refs);
+        cache.max_files = max_files;
+        cache.max_bytes = max_bytes;
+        cache.clear();
+    }
+
+    #[cfg(test)]
+    pub(in crate::turn_review) fn set_change_shadow_ref_after_scan_hook(&self, hook: Option<Arc<dyn Fn(&Path) + Send + Sync>>) {
+        lock_shadow_cache(&self.change_shadow_refs).after_scan_hook = hook;
+    }
+
+    #[cfg(test)]
+    pub(in crate::turn_review) fn set_snapshot_shadow_ref_after_scan_hook(&self, hook: Option<Arc<dyn Fn(&Path) + Send + Sync>>) {
+        lock_shadow_cache(&self.snapshot_shadow_refs).after_scan_hook = hook;
     }
 
     #[cfg(test)]

@@ -410,6 +410,7 @@ const CLIENT_REFUSALS = new Set([
   'desktop thread/backgroundTerminals/release: capability releaseShellJob received an invalid number of arguments.',
   'desktop turn/start: goal command is invalid.',
   'desktop turn/start: prompt text part is invalid.',
+  'phone diagnostics/runDoctor (every optional field): capability runDoctor received an invalid number of arguments.',
   'phone lsp/document: LSP document kind is invalid.',
   'phone lsp/request: LSP method must be a string.',
   'phone project/update: alias must be a string.',
@@ -471,7 +472,10 @@ test('clients-accepted: what the TUI and the phone send passes the desktop valid
     const ts = typeScriptVerdict(row.method, row.params);
     if (ts === null) continue;
     checked += 1;
-    if (!ts.ok) refused.push(`${row.client} ${row.method}: ${ts.message}`);
+    if (!ts.ok) {
+      const detail = row.client === 'phone' && row.method === 'diagnostics/runDoctor' ? ` (${row.case})` : '';
+      refused.push(`${row.client} ${row.method}${detail}: ${ts.message}`);
+    }
   }
   assert.ok(checked > 300, `only ${checked} client rows reached a desktop validator`);
   assert.deepEqual(

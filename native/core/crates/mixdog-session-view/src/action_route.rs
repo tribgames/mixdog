@@ -262,6 +262,23 @@ mod tests {
     }
 
     #[test]
+    fn clear_project_undo_snapshots_takes_confirmation_args_in_declared_order() {
+        let r = resolve_action("clearProjectUndoSnapshots", &[json!("/work/proj"), json!("/work/proj"), json!(26291)], &BOUND).unwrap();
+        assert_eq!(r.method, "project/clearProjectUndoSnapshots");
+        assert_eq!(
+            r.params,
+            json!({
+                "threadId": "t1",
+                "projectPath": "/work/proj",
+                "expectedRepositoryRoot": "/work/proj",
+                "expectedBytes": 26291
+            })
+        );
+        let err = resolve_action("clearProjectUndoSnapshots", &[json!("/work/proj"), json!("/work/proj"), json!(26291), json!("extra")], &BOUND).unwrap_err();
+        assert!(matches!(err, RouteError::TooManyArguments { .. }));
+    }
+
+    #[test]
     fn unbound_call_has_no_thread_and_a_missing_argument_is_absent() {
         let r = resolve_action("setTheme", &[], &UNBOUND).unwrap();
         assert_eq!(r.params, json!({}));

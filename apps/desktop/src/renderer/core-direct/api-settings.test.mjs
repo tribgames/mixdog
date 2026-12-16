@@ -72,21 +72,61 @@ test('section_reads_send_nothing', async () => {
       entry('config', 'notifications', undefined),
     ],
   });
+  const settings = await api.readSettings();
   assert.deepEqual(
-    await api.readSettings(),
+    settings,
     desktopSettingsFromConfig({
       agent: {},
       desktop: { activityRailPins: { pins: ['sessions'], revision: 3 }, editor: { markdownDefaultView: 'source' } },
     })
   );
+  assert.equal(settings.sessionAutoArchiveDays, 7);
+  assert.equal(settings.sessionAutoDeleteDays, 30);
+  assert.equal(settings.sessionAutoDeleteCheckpoints, true);
   assert.deepEqual(await api.readActivityRailPins(), { pins: ['sessions'], revision: 3 });
   assert.equal(typeof (await api.readMarkdownDefaultView()), 'string');
   assert.deepEqual(await api.listConversationNotifications(), []);
   assert.deepEqual(sent, []);
 });
 
+test('readSettings_fails_closed_for_malformed_desktop_or_checkpoint_flag_and_defaults_true_when_absent', async () => {
+  const absent = world({ entries: [entry('config', 'agent', {})] });
+  assert.equal((await absent.api.readSettings()).sessionAutoDeleteCheckpoints, true);
+
+  for (const bad of ['true', 'false', 1, 0, null]) {
+    const invalidFlag = world({
+      entries: [entry('config', 'desktop', { sessionAutoDeleteCheckpoints: bad }), entry('config', 'agent', {})],
+    });
+    const settings = await invalidFlag.api.readSettings();
+    assert.equal(settings.sessionAutoDeleteCheckpoints, false, JSON.stringify(bad));
+    assert.equal(settings.keepAwake, true);
+  }
+
+  for (const badDesktop of ['bad', [], true, 1]) {
+    const invalidDesktop = world({ entries: [entry('config', 'desktop', badDesktop), entry('config', 'agent', {})] });
+    const settings = await invalidDesktop.api.readSettings();
+    assert.equal(settings.sessionAutoDeleteCheckpoints, false, JSON.stringify(badDesktop));
+    assert.equal(settings.keepAwake, true);
+  }
+
+  const pagedNullDesktop = world({
+    entries: [entry('config', 'desktop', null), entry('config', 'agent', {})],
+    replies: { 'config/read': { config: { desktop: null } } },
+  });
+  assert.equal((await pagedNullDesktop.api.readSettings()).sessionAutoDeleteCheckpoints, false);
+
+  const pagedAbsentDesktop = world({
+    entries: [entry('config', 'desktop', null), entry('config', 'agent', {})],
+    replies: { 'config/read': { config: {} } },
+  });
+  assert.equal((await pagedAbsentDesktop.api.readSettings()).sessionAutoDeleteCheckpoints, true);
+});
+
 test('desktop_setting_writes_announce_desktop_and_read_back_the_saved_config', async () => {
-  const saved = { agent: { autoClear: { enabled: true } }, desktop: {} };
+  const saved = {
+    agent: { autoClear: { enabled: true } },
+    desktop: { sessionAutoDeleteDays: 90, sessionAutoDeleteCheckpoints: false },
+  };
   const { api, sent } = world({
     replies: { 'config/value/write': { values: [true] }, 'config/read': { config: saved } },
   });
@@ -96,19 +136,24 @@ test('desktop_setting_writes_announce_desktop_and_read_back_the_saved_config', a
     { method: 'config/read', params: { keys: ['agent', 'desktop'] } },
   ]);
   sent.length = 0;
+  const updatedCheckpoints = await api.updateSetting('sessionAutoDeleteCheckpoints', false);
+  assert.equal(updatedCheckpoints.sessionAutoDeleteCheckpoints, false);
+  assert.equal(updatedCheckpoints.sessionAutoDeleteDays, 90);
   await api.setNotificationVolume(40);
   await api.setSessionRetention('sessionAutoArchiveDays', 30);
   await api.setBrowserPermissions({ defaults: {}, sites: [] });
   assert.deepEqual(
     sent.filter((call) => call.method === 'config/value/write').map((call) => [call.params.path, call.params.announce]),
     [
+      ['desktop.sessionAutoDeleteCheckpoints', 'desktop'],
       ['desktop.notificationVolume', 'desktop'],
       ['desktop.sessionAutoArchiveDays', 'desktop'],
       ['desktop.browserPermissions', 'desktop'],
     ]
   );
-  assert.equal(sent[0].params.value, 40);
-  assert.equal(sent[2].params.value, 30);
+  assert.equal(sent[0].params.value, false);
+  assert.equal(sent[2].params.value, 40);
+  assert.equal(sent[4].params.value, 30);
 });
 
 test('rail_pins_markdown_view_and_conversation_overrides_write_one_config_key', async () => {
@@ -409,18 +454,26 @@ test('setting_writes_are_checked_before_anything_is_sent', async () => {
   });
   await assert.rejects(api.updateSetting('homeAccess', true), /setting key is invalid/);
   await assert.rejects(api.updateSetting('autoCompact', 'yes'), /enabled must be a boolean/);
+  await assert.rejects(api.updateSetting('sessionAutoDeleteCheckpoints', 'false'), /enabled must be a boolean/);
+  await assert.rejects(api.updateSetting('sessionAutoDeleteCheckpoints', 0), /enabled must be a boolean/);
+  await assert.rejects(api.updateSetting('sessionAutoDeleteCheckpoints', null), /enabled must be a boolean/);
   await assert.rejects(api.setNotificationVolume(401), /notification volume is invalid/);
   await assert.rejects(api.setNotificationVolume('7'), /notification volume is invalid/);
   await assert.rejects(api.setSessionRetention('notificationVolume', 7), /invalid/);
+  await assert.rejects(api.setSessionRetention('sessionAutoDeleteCheckpoints', true), /invalid/);
   await assert.rejects(api.setSessionRetention('sessionAutoArchiveDays', '14'), /invalid/);
   await assert.rejects(api.setBrowserPermissions(null), /browser permissions are invalid/);
   assert.deepEqual(sent, []);
   await api.setSessionRetention('sessionAutoArchiveDays', 14);
+  await api.setSessionRetention('sessionAutoDeleteDays', 90);
   assert.deepEqual(
     sent
       .filter((call) => call.method === 'config/value/write')
       .map((call) => [call.params.path, call.params.value, call.params.announce]),
-    [['desktop.sessionAutoArchiveDays', 14, 'desktop']]
+    [
+      ['desktop.sessionAutoArchiveDays', 14, 'desktop'],
+      ['desktop.sessionAutoDeleteDays', 90, 'desktop'],
+    ]
   );
 });
 

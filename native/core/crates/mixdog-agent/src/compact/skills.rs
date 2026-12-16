@@ -371,6 +371,28 @@ impl<'a> SkillState<'a> {
             .collect::<Vec<_>>();
         distinct_message_ids(restored, lines, tail)
     }
+
+    pub(super) fn reload_only(&self, tail: &[AgentMessage], budget: u64, meter: &MessageMeter<'_>) -> Vec<AgentMessage> {
+        let mut reminders = self.carried_reminders();
+        reminders.extend(
+            self.bodies.iter().filter(|body| self.available(&body.name)).map(|body| (body.name.as_str(), u64::from(!self.last_use.contains_key(&body.name)))),
+        );
+        let mut tokens = 0;
+        let lines = reminders
+            .into_iter()
+            .rev()
+            .filter_map(|(name, idle)| {
+                let line = reload_line(name, idle);
+                let cost = meter.message(&line);
+                if tokens + cost > budget {
+                    return None;
+                }
+                tokens += cost;
+                Some(line)
+            })
+            .collect::<Vec<_>>();
+        distinct_message_ids(Vec::new(), lines, tail)
+    }
 }
 
 fn distinct_message_ids(restored: Vec<Vec<AgentMessage>>, lines: Vec<AgentMessage>, tail: &[AgentMessage]) -> Vec<AgentMessage> {

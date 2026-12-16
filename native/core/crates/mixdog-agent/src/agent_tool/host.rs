@@ -54,6 +54,9 @@ pub struct DispatchOptions {
 #[derive(Default, Debug)]
 pub struct SpawnOptions {
     pub respawned: bool,
+    /// `args.cwd` was carried over from a replaced/reaped worker rather than explicitly passed by
+    /// the caller, so an active managed workspace lock overrides it instead of rejecting it.
+    pub inherited_cwd: bool,
     pub isolated: Option<super::isolation::IsolatedWorkerInfo>,
     pub copy_guard: Option<super::isolation::CopyUseGuard>,
 }
@@ -233,6 +236,12 @@ pub trait SpawnFlow: Send + Sync {
     /// The Lead's active execution root (respecting any active workspace cwd lock).
     fn active_lead_cwd(&self, caller_cwd: &str, _caller: &Caller) -> String {
         caller_cwd.to_owned()
+    }
+
+    /// Validates an explicit `args.cwd` against any active managed workspace lock before
+    /// destructive respawn steps (closing a compact-failed session, forgetting a row, or reaping).
+    fn check_spawn_cwd(&self, _args: &Value, _caller_cwd: &str, _caller: &Caller) -> Result<(), String> {
+        Ok(())
     }
 }
 

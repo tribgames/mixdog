@@ -183,6 +183,8 @@ export const DESKTOP_CAPABILITIES = [
   'setAgentConnectorToolPermission',
   'getProjectConnectors',
   'setProjectConnectorEnabled',
+  'getProjectUndoSnapshots',
+  'clearProjectUndoSnapshots',
   // getAgentAlwaysAllowedTools(agentId) → `[{ connector, tool }]` the agent runs
   // without asking; setAgentConnectorToolPermission(…, 'needs_approval') turns one back.
   'getAgentAlwaysAllowedTools',
@@ -349,6 +351,7 @@ export const DESKTOP_READ_CAPABILITIES = [
   'getAgentAvatarImage',
   'getAgentConnectors',
   'getProjectConnectors',
+  'getProjectUndoSnapshots',
   'getAgentAlwaysAllowedTools',
   'getAgentConnectorTools',
   'getAgentPermissions',
@@ -475,6 +478,21 @@ export interface TurnChangesReply {
   canReapply: boolean;
   /** Why canUndo is false when files exist. */
   reason?: string;
+}
+
+export interface DesktopProjectUndoSnapshotsUsage {
+  projectPath: string;
+  repositoryRoot: string | null;
+  exists: boolean;
+  bytes: number;
+  busy: boolean;
+  canClear: boolean;
+}
+
+export interface DesktopProjectUndoSnapshotsClearResult {
+  cleared: boolean;
+  freedBytes: number;
+  remainingBytes: number;
 }
 
 export interface DesktopCapabilityResult<T = unknown> {

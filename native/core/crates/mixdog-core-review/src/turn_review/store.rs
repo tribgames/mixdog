@@ -16,6 +16,7 @@ use mixdog_rt::ChainGuard;
 use mixdog_rt::KeyedChains;
 
 use indexmap::IndexMap;
+use indexmap::IndexSet;
 use mixdog_js::json_stringify;
 use serde_json::Value;
 use sha2::Digest;
@@ -47,6 +48,11 @@ const CHANGE_RECORD_TTL_MS: f64 = 30.0 * 24.0 * 60.0 * 60.0 * 1000.0;
 // Pure LRU bounds on the in-memory byte-offset index cache (metadata only, never parsed patches).
 const CHANGE_INDEX_CACHE_SESSIONS: usize = 32;
 const CHANGE_INDEX_CACHE_BYTES: usize = 4 * 1024 * 1024;
+// Bounds on per-file surviving shadow-ref caches (extracted `(root, oids)` pairs only, never histories).
+const CHANGE_SHADOW_REF_CACHE_FILES: usize = MAX_CHANGE_RECORD_FILES;
+const CHANGE_SHADOW_REF_CACHE_BYTES: usize = CHANGE_INDEX_CACHE_BYTES;
+const SNAPSHOT_SHADOW_REF_CACHE_FILES: usize = MAX_RECORD_FILES;
+const SNAPSHOT_SHADOW_REF_CACHE_BYTES: usize = 1024 * 1024;
 
 pub type Record = Obj;
 
@@ -56,6 +62,7 @@ mod scan;
 use changes::ChangeCache;
 #[cfg(test)]
 pub(in crate::turn_review) use changes::ScanRaceHooks;
+use changes::ShadowRefCache;
 pub(in crate::turn_review) use scan::RecordKind;
 
 fn root_key(value: &str) -> String {
@@ -190,6 +197,8 @@ pub struct Store {
     chains: Arc<KeyedChains>,
     sweep_done: Mutex<(bool, bool)>,
     cache: Arc<Mutex<ChangeCache>>,
+    change_shadow_refs: Arc<Mutex<ShadowRefCache>>,
+    snapshot_shadow_refs: Arc<Mutex<ShadowRefCache>>,
 }
 
 /// Oldest-first sweep of one record directory (`sweepDirectory`).
@@ -223,6 +232,8 @@ impl Store {
             chains: KeyedChains::new(),
             sweep_done: Mutex::new((false, false)),
             cache: Arc::new(Mutex::new(ChangeCache::default())),
+            change_shadow_refs: Arc::new(Mutex::new(ShadowRefCache::new(CHANGE_SHADOW_REF_CACHE_FILES, CHANGE_SHADOW_REF_CACHE_BYTES))),
+            snapshot_shadow_refs: Arc::new(Mutex::new(ShadowRefCache::new(SNAPSHOT_SHADOW_REF_CACHE_FILES, SNAPSHOT_SHADOW_REF_CACHE_BYTES))),
         }
     }
 
@@ -232,6 +243,11 @@ impl Store {
 
     fn record_path(&self, session_id: &str) -> PathBuf {
         self.root.join(format!("{}.json", session_hash(session_id)))
+    }
+
+    fn forget_snapshot_shadow_refs(&self, session_id: &str) {
+        let name = format!("{}.json", session_hash(session_id));
+        self.snapshot_shadow_refs.lock().unwrap_or_else(|e| e.into_inner()).forget(&name);
     }
 
     fn changes_root(&self) -> PathBuf {
@@ -369,7 +385,10 @@ impl Store {
         payload.insert("sessionId".into(), Value::String(id.to_owned()));
         payload.insert("turns".into(), Value::Array(kept_turns));
         payload.insert("sessionScopes".into(), Value::Array(kept_scopes));
-        self.write_json(&path, &Value::Object(payload)).await?;
+        self.forget_snapshot_shadow_refs(id);
+        let write_res = self.write_json(&path, &Value::Object(payload)).await;
+        self.forget_snapshot_shadow_refs(id);
+        write_res?;
         self.end_cleared_history(id).await;
         Ok(())
     }
@@ -422,7 +441,10 @@ impl Store {
                 marker.insert("clearedAt".into(), mixdog_js::json_number(self.disk.now_ms()));
                 self.write_json(&self.cleared_path(&id), &Value::Object(marker)).await?;
                 self.disk.remove(&self.legacy_summary_path(&id)).await?;
-                self.disk.remove(&self.record_path(&id)).await
+                self.forget_snapshot_shadow_refs(&id);
+                let remove_res = self.disk.remove(&self.record_path(&id)).await;
+                self.forget_snapshot_shadow_refs(&id);
+                remove_res
             }
             .await;
             drop(_guard);
@@ -458,4 +480,119 @@ impl Store {
         let _ = self.disk.remove(&self.cleared_path(&id)).await;
         drop(guard);
     }
+
+    /// Permanently removes a physically purged session's snapshot index, change records, cleared
+    /// marker, and legacy summary without writing tombstones or creating missing directories.
+    pub async fn purge_session_records(&self, session_id: &str) -> std::io::Result<()> {
+        let id = clean(session_id).to_owned();
+        if id.is_empty() {
+            return Ok(());
+        }
+        {
+            let _guard = self.chained(&id).await;
+            self.forget_snapshot_shadow_refs(&id);
+            let remove_res = self.disk.remove(&self.record_path(&id)).await;
+            self.forget_snapshot_shadow_refs(&id);
+            remove_res?;
+            self.disk.remove(&self.cleared_path(&id)).await?;
+            self.disk.remove(&self.legacy_summary_path(&id)).await?;
+        }
+        let key = format!("changes:{id}");
+        let _guard = self.chained(&key).await;
+        self.purge_change_records(&id).await
+    }
+
+    /// Collects `(root, referenced_oids)` from all surviving turn-snapshot and turn-change records
+    /// on disk. Fail-closed: returns `None` if a directory cannot be listed, a `.tmp` write is in
+    /// flight, a file is unreadable or changes mid-read, or any record file cannot be strictly
+    /// parsed.
+    pub(crate) async fn collect_surviving_shadow_refs(&self) -> Option<Vec<(String, Vec<String>)>> {
+        let root_dir = self.root.clone();
+        let changes_dir = self.changes_root();
+        let snapshot_cache = Arc::clone(&self.snapshot_shadow_refs);
+        let change_cache = Arc::clone(&self.change_shadow_refs);
+        let slot: Arc<Mutex<Option<Option<Vec<(String, Vec<String>)>>>>> = Arc::new(Mutex::new(None));
+        let put = Arc::clone(&slot);
+        let read_res = self
+            .disk
+            .blocking_read(Box::new(move |fs| {
+                let collected = (|| -> Option<Vec<(String, Vec<String>)>> {
+                    let snapshots =
+                        changes::collect_dir_shadow_refs(fs, &root_dir, &snapshot_cache, |name| name.ends_with(".json"), parse_snapshot_shadow_refs_reader)?;
+                    let changes = changes::collect_surviving_change_shadow_refs_sync(fs, &changes_dir, &change_cache)?;
+                    let mut refs = snapshots.verified_refs(fs)?;
+                    refs.extend(changes.verified_refs(fs)?);
+                    Some(refs)
+                })();
+                *put.lock().unwrap_or_else(|e| e.into_inner()) = Some(collected);
+            }))
+            .await;
+        if read_res.is_err() {
+            return None;
+        }
+        slot.lock().unwrap_or_else(|e| e.into_inner()).take().flatten()
+    }
+}
+
+fn parse_snapshot_shadow_refs_reader(reader: &mut dyn std::io::Read) -> Option<Vec<(String, Vec<String>)>> {
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).ok()?;
+    let parsed: Value = serde_json::from_slice(&bytes).ok()?;
+    let obj = parsed.as_object()?;
+    if obj.get("version").and_then(Value::as_u64) != Some(RECORD_VERSION) || !obj.get("turns").is_some_and(Value::is_array) {
+        return None;
+    }
+    let mut grouped: IndexMap<String, IndexSet<String>> = IndexMap::new();
+    for key in ["turns", "sessionScopes"] {
+        let Some(list_val) = obj.get(key) else {
+            continue;
+        };
+        if list_val.is_null() {
+            continue;
+        }
+        let list = list_val.as_array()?;
+        for entry_val in list {
+            let entry = entry_val.as_object()?;
+            let rec_root = match entry.get("root") {
+                None | Some(Value::Null) => String::new(),
+                Some(Value::String(s)) => clean(s).to_owned(),
+                Some(_) => return None,
+            };
+            if rec_root.is_empty() {
+                continue;
+            }
+            let mut oids = Vec::new();
+            let tree = match entry.get("baselineTree") {
+                None | Some(Value::Null) => "",
+                Some(Value::String(s)) => clean(s),
+                Some(_) => return None,
+            };
+            if !tree.is_empty() {
+                oids.push(tree.to_owned());
+            }
+            match entry.get("baselineFiles") {
+                None | Some(Value::Null) => {}
+                Some(Value::Array(files)) => {
+                    for file in files {
+                        let file_obj = file.as_object()?;
+                        match file_obj.get("oid") {
+                            None | Some(Value::Null) => {}
+                            Some(Value::String(s)) => {
+                                let oid = clean(s);
+                                if !oid.is_empty() {
+                                    oids.push(oid.to_owned());
+                                }
+                            }
+                            Some(_) => return None,
+                        }
+                    }
+                }
+                Some(_) => return None,
+            }
+            if !oids.is_empty() {
+                grouped.entry(rec_root).or_default().extend(oids);
+            }
+        }
+    }
+    Some(grouped.into_iter().map(|(root, oids)| (root, oids.into_iter().collect())).collect())
 }

@@ -314,6 +314,11 @@ pub fn repair_compact_summary(summary: &str, previous: Option<&str>, head: &[Age
     out.join("\n")
 }
 
+/// Required anchor headings only: the shortest text [`summary_is_schema_valid`] accepts.
+pub fn minimum_valid_schema_summary() -> String {
+    LAYOUT.iter().map(|section| section.anchor).collect::<Vec<_>>().join("\n")
+}
+
 /// Headings only, with `- (none)` bodies: the smallest schema-valid summary.
 pub fn minimal_schema_summary() -> String {
     let mut out: Vec<String> = Vec::new();

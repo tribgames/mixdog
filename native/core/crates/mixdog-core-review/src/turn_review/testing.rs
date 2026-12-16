@@ -19,7 +19,7 @@ pub fn review_at(data: &Path) -> TurnReview {
 /// Returns once every deleted session's marker and baseline removal started so far has landed.
 pub async fn forgotten(review: &TurnReview) {
     let tasks = std::mem::take(&mut *review.inner.forgets.lock().unwrap_or_else(|e| e.into_inner()));
-    for task in tasks {
+    for (_, task) in tasks {
         task.await.expect("a session's review removal");
     }
 }

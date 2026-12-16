@@ -44,6 +44,8 @@ mod recovery_tests;
 #[cfg(test)]
 mod review_rules_tests;
 #[cfg(test)]
+mod session_purge_tests;
+#[cfg(test)]
 mod signal_tests;
 #[cfg(test)]
 mod store_tests;

@@ -23,9 +23,10 @@ use sha2::Sha256;
 /// Largest UTF-8 text payload sent inline inside an MCP tool reply before switching to split delivery.
 pub const MAX_INLINE_TOOL_RESULT_BYTES: usize = 8 * 1024;
 
-const CHECKPOINT_HEADER: &str = "<conversation-checkpoint>\nThe following labelled messages replay the earlier conversation, including prior images and tool results. They are history, not requests to repeat completed tool calls. Continue from what follows this checkpoint.";
+const CHECKPOINT_HEADER: &str = "<conversation-checkpoint>\nRead-only history, including images and tool results. Do not repeat completed calls. Use the structured MCP tool-calling channel; never write tool calls or tool results as text. Continue after the checkpoint.";
 const CHECKPOINT_FOOTER: &str = "</conversation-checkpoint>";
-const RESUME_MID_TURN_PROMPT: &str = "No new user message follows because the session was rebuilt mid-turn. Continue working on the latest user request from the last tool result in the checkpoint without asking what to do next.";
+const RESUME_MID_TURN_PROMPT: &str = "Continue working on the latest user request from the last recorded result. No new user message follows. For further actions use the structured MCP tool-calling channel.";
+pub(super) const TOOL_RESULT_RECORD_CLOSE: &str = "[end_result]";
 
 /// A content block sent over ACP `session/prompt`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,7 +294,7 @@ pub fn build_replay_checkpoint(messages: &[Message]) -> Vec<AcpContentBlock> {
     replay_blocks(&non_system)
 }
 
-fn replay_blocks(non_system: &[&Message]) -> Vec<AcpContentBlock> {
+pub(super) fn replay_blocks(non_system: &[&Message]) -> Vec<AcpContentBlock> {
     let mut split = non_system.len();
     while split > 0 && is_input_role(non_system[split - 1].role) {
         split -= 1;
@@ -322,8 +323,8 @@ fn replay_blocks(non_system: &[&Message]) -> Vec<AcpContentBlock> {
 ///
 /// Plain text of at most [`MAX_INLINE_TOOL_RESULT_BYTES`] UTF-8 bytes with no images goes inline
 /// in the MCP reply. Larger text or any result containing images switches to split delivery:
-/// a short MCP stub referencing the concurrent `<tool_result>` user message, plus the full
-/// steering blocks containing `<tool_result ...>...</tool_result>` and native ACP image blocks.
+/// a short MCP stub referencing the concurrent result record, plus the full steering blocks
+/// containing the record and native ACP image blocks.
 pub fn format_tool_result_delivery(call_id: &str, tool_name: &str, blocks: &[AcpContentBlock], is_error: bool) -> ToolResultDelivery {
     let mut text_parts = Vec::new();
     let mut has_images = false;
@@ -339,11 +340,11 @@ pub fn format_tool_result_delivery(call_id: &str, tool_name: &str, blocks: &[Acp
         return ToolResultDelivery::Inline(joined_text);
     }
 
-    let open_tag = format_tool_result_open_tag(call_id, tool_name, is_error);
+    let open_header = format_tool_result_open_header(call_id, tool_name, is_error);
     let mcp_stub = format!(
-        "[Full result for tool call {call_id} ({tool_name}) was delivered in the concurrent user message {open_tag}. Read that block instead of re-running the tool.]"
+        "[Full result for tool call {call_id} ({tool_name}) was delivered in the concurrent user message {open_header}. Read that block instead of re-running the tool.]"
     );
-    let steering_blocks = wrap_tool_result_blocks(&open_tag, blocks);
+    let steering_blocks = wrap_tool_result_blocks(&open_header, blocks);
 
     ToolResultDelivery::Split { mcp_stub, steering_blocks }
 }
@@ -352,9 +353,9 @@ pub fn format_tool_result_delivery(call_id: &str, tool_name: &str, blocks: &[Acp
 pub fn format_late_tool_results_prompt(results: &[(String, String, Vec<AcpContentBlock>, bool)]) -> Vec<AcpContentBlock> {
     let mut out = Vec::new();
     for (call_id, tool_name, blocks, is_error) in results {
-        let open_tag = format_tool_result_open_tag(call_id, tool_name, *is_error);
+        let open_header = format_tool_result_open_header(call_id, tool_name, *is_error);
         let preamble = format!(
-            "The previous turn ended before the tool transport deadline while the host finished running `{tool_name}`. That execution has now completed; this is its actual result (do not repeat the call).\n{open_tag}"
+            "The previous turn ended before the tool transport deadline while the host finished running `{tool_name}`. That execution has now completed; this is its actual result (do not repeat the call).\n{open_header}"
         );
         out.extend(wrap_tool_result_blocks(&preamble, blocks));
     }
@@ -472,15 +473,19 @@ fn collect_tool_names<'a>(messages: &[&'a Message]) -> HashMap<&'a str, &'a str>
     map
 }
 
-fn format_tool_result_open_tag(call_id: &str, tool_name: &str, is_error: bool) -> String {
+fn format_tool_call_record(call_id: &str, tool_name: &str, arguments: &Value) -> String {
+    format!("[tool_call_record id={} name={}] {}", quote_attr(call_id), quote_attr(tool_name), canonical_json_string(arguments))
+}
+
+fn format_tool_result_open_header(call_id: &str, tool_name: &str, is_error: bool) -> String {
     let id = quote_attr(call_id);
     let name = quote_attr(tool_name);
-    if is_error { format!("<tool_result id={id} name={name} error=\"true\">") } else { format!("<tool_result id={id} name={name}>") }
+    if is_error { format!("[result_record id={id} name={name} error=\"true\"]") } else { format!("[result_record id={id} name={name}]") }
 }
 
 fn wrap_tool_result_blocks(open_prefix: &str, blocks: &[AcpContentBlock]) -> Vec<AcpContentBlock> {
     if blocks.is_empty() {
-        return vec![AcpContentBlock::text(format!("{open_prefix}\n</tool_result>"))];
+        return vec![AcpContentBlock::text(format!("{open_prefix}\n{TOOL_RESULT_RECORD_CLOSE}"))];
     }
 
     let has_images = blocks.iter().any(|b| matches!(b, AcpContentBlock::Image { .. }));
@@ -493,13 +498,13 @@ fn wrap_tool_result_blocks(open_prefix: &str, blocks: &[AcpContentBlock]) -> Vec
             })
             .collect::<Vec<_>>()
             .join("\n");
-        return vec![AcpContentBlock::text(format!("{open_prefix}\n{body}\n</tool_result>"))];
+        return vec![AcpContentBlock::text(format!("{open_prefix}\n{body}\n{TOOL_RESULT_RECORD_CLOSE}"))];
     }
 
     let mut out = Vec::with_capacity(blocks.len() + 2);
     out.push(AcpContentBlock::text(open_prefix));
     out.extend(blocks.iter().cloned());
-    out.push(AcpContentBlock::text("</tool_result>"));
+    out.push(AcpContentBlock::text(TOOL_RESULT_RECORD_CLOSE));
     out
 }
 
@@ -508,8 +513,8 @@ fn push_history_message_blocks(out: &mut Vec<AcpContentBlock>, message: &Message
         Role::Tool => {
             let call_id = message.tool_call_id.as_deref().unwrap_or("");
             let tool_name = tool_names.get(call_id).copied().unwrap_or("tool");
-            out.push(AcpContentBlock::text(format_tool_result_open_tag(call_id, tool_name, message.is_error)));
-            "</tool_result>".to_owned()
+            out.push(AcpContentBlock::text(format_tool_result_open_header(call_id, tool_name, message.is_error)));
+            TOOL_RESULT_RECORD_CLOSE.to_owned()
         }
         other => {
             let tag = role_label(other);
@@ -522,12 +527,7 @@ fn push_history_message_blocks(out: &mut Vec<AcpContentBlock>, message: &Message
 
     if message.role == Role::Assistant {
         for call in &message.tool_calls {
-            out.push(AcpContentBlock::text(format!(
-                "<tool_call id={} name={}>{}</tool_call>",
-                quote_attr(&call.id),
-                quote_attr(&call.name),
-                canonical_json_string(&call.arguments),
-            )));
+            out.push(AcpContentBlock::text(format_tool_call_record(&call.id, &call.name, &call.arguments)));
         }
     }
 
@@ -941,6 +941,9 @@ mod tests {
         ];
 
         let blocks = build_replay_checkpoint(&messages);
+        assert_no_xml_tool_markup(&blocks);
+        assert!(CHECKPOINT_HEADER.contains("structured MCP tool-calling channel"));
+        assert!(CHECKPOINT_HEADER.contains("never write tool calls or tool results as text"));
         assert_eq!(
             blocks,
             vec![
@@ -952,13 +955,13 @@ mod tests {
                 AcpContentBlock::text("</user>"),
                 AcpContentBlock::text("<assistant>"),
                 AcpContentBlock::text("Inspecting screenshot"),
-                AcpContentBlock::text("<tool_call id=\"tc_1\" name=\"browser\">{\"a\":1,\"b\":2}</tool_call>"),
+                AcpContentBlock::text("[tool_call_record id=\"tc_1\" name=\"browser\"] {\"a\":1,\"b\":2}"),
                 AcpContentBlock::text("</assistant>"),
-                AcpContentBlock::text("<tool_result id=\"tc_1\" name=\"browser\">"),
+                AcpContentBlock::text("[result_record id=\"tc_1\" name=\"browser\"]"),
                 AcpContentBlock::text("dom-head"),
                 AcpContentBlock::image("TOOL_SHOT_1", "image/webp"),
                 AcpContentBlock::text("dom-tail"),
-                AcpContentBlock::text("</tool_result>"),
+                AcpContentBlock::text(TOOL_RESULT_RECORD_CLOSE),
                 AcpContentBlock::text("<assistant>"),
                 AcpContentBlock::text("First analysis done"),
                 AcpContentBlock::text("</assistant>"),
@@ -967,11 +970,11 @@ mod tests {
                 AcpContentBlock::image("DEV_IMG", "image/gif"),
                 AcpContentBlock::text("</developer>"),
                 AcpContentBlock::text("<assistant>"),
-                AcpContentBlock::text("<tool_call id=\"tc_2\" name=\"shell\">{\"cmd\":\"test\"}</tool_call>"),
+                AcpContentBlock::text("[tool_call_record id=\"tc_2\" name=\"shell\"] {\"cmd\":\"test\"}"),
                 AcpContentBlock::text("</assistant>"),
-                AcpContentBlock::text("<tool_result id=\"tc_2\" name=\"shell\" error=\"true\">"),
+                AcpContentBlock::text("[result_record id=\"tc_2\" name=\"shell\" error=\"true\"]"),
                 AcpContentBlock::text("exit 1\nstderr detail"),
-                AcpContentBlock::text("</tool_result>"),
+                AcpContentBlock::text(TOOL_RESULT_RECORD_CLOSE),
                 AcpContentBlock::text("<assistant>"),
                 AcpContentBlock::text("Investigated failure"),
                 AcpContentBlock::text("</assistant>"),
@@ -1023,6 +1026,8 @@ mod tests {
         ];
 
         let blocks = build_replay_checkpoint(&messages);
+        assert_no_xml_tool_markup(&blocks);
+        assert!(RESUME_MID_TURN_PROMPT.contains("structured MCP tool-calling channel"));
         assert_eq!(
             blocks,
             vec![
@@ -1041,16 +1046,22 @@ mod tests {
                 AcpContentBlock::text("</user>"),
                 AcpContentBlock::text("<assistant>"),
                 AcpContentBlock::text("Reading Cargo.toml"),
-                AcpContentBlock::text("<tool_call id=\"tc_img\" name=\"read\">{\"path\":\"Cargo.toml\"}</tool_call>"),
+                AcpContentBlock::text("[tool_call_record id=\"tc_img\" name=\"read\"] {\"path\":\"Cargo.toml\"}"),
                 AcpContentBlock::text("</assistant>"),
-                AcpContentBlock::text("<tool_result id=\"tc_img\" name=\"read\">"),
+                AcpContentBlock::text("[result_record id=\"tc_img\" name=\"read\"]"),
                 AcpContentBlock::text("[package]\nname = \"mixdog\""),
                 AcpContentBlock::image("TOOL_IMG", "image/webp"),
-                AcpContentBlock::text("</tool_result>"),
+                AcpContentBlock::text(TOOL_RESULT_RECORD_CLOSE),
                 AcpContentBlock::text(CHECKPOINT_FOOTER),
                 AcpContentBlock::text(RESUME_MID_TURN_PROMPT),
             ],
         );
+
+        let saved = Ledger::from_request("conv-mid", &request("gemini-4-neon", Some("high"), messages[..3].to_vec(), vec![]));
+        let full_req = request("gemini-4-neon", Some("high"), messages, vec![]);
+        let (system_hash, tools_hash) = hash_system_and_tools("System", &full_req.tools);
+        let restored = saved.restore_prompt(&full_req, &system_hash, &tools_hash).expect("matching prefix restores mid-turn suffix");
+        assert_eq!(restored, std::iter::once(&blocks[0]).chain(&blocks[8..]).cloned().collect::<Vec<_>>());
     }
 
     #[test]
@@ -1080,33 +1091,36 @@ mod tests {
         let oversized = "b".repeat(MAX_INLINE_TOOL_RESULT_BYTES + 1);
         match format_tool_result_delivery("c3", "shell", &[AcpContentBlock::text(oversized.clone())], true) {
             ToolResultDelivery::Split { mcp_stub, steering_blocks } => {
-                assert!(mcp_stub.contains("c3"));
-                assert!(mcp_stub.contains("shell"));
-                assert!(mcp_stub.contains("<tool_result id=\"c3\" name=\"shell\" error=\"true\">"));
-                assert_eq!(steering_blocks.len(), 1);
-                match &steering_blocks[0] {
-                    AcpContentBlock::Text { text } => {
-                        assert!(text.contains("<tool_result id=\"c3\" name=\"shell\" error=\"true\">"));
-                        assert!(text.contains(&oversized));
-                        assert!(text.ends_with("</tool_result>"));
-                    }
-                    other => panic!("expected text block, got {other:?}"),
-                }
+                assert_no_xml_tool_markup(&[AcpContentBlock::text(mcp_stub.as_str())]);
+                assert_no_xml_tool_markup(&steering_blocks);
+                assert!(mcp_stub.contains("c3") && mcp_stub.contains("shell") && mcp_stub.contains("concurrent user message") && mcp_stub.len() < 512);
+                assert!(mcp_stub.contains("[result_record id=\"c3\" name=\"shell\" error=\"true\"]"));
+                assert_eq!(
+                    steering_blocks,
+                    vec![AcpContentBlock::text(format!("[result_record id=\"c3\" name=\"shell\" error=\"true\"]\n{oversized}\n{TOOL_RESULT_RECORD_CLOSE}"))]
+                );
             }
             other => panic!("expected Split, got {other:?}"),
         }
 
-        // 3. Small text + image -> Split with native image preserved
-        let blocks = vec![AcpContentBlock::text("captured screenshot"), AcpContentBlock::image("PNGDATA", "image/png")];
+        // 3. Small text + image -> Split with native image preserved in order
+        let blocks = vec![AcpContentBlock::text("captured screenshot"), AcpContentBlock::image("PNGDATA", "image/png"), AcpContentBlock::text("after shot")];
         match format_tool_result_delivery("c4", "browser", &blocks, false) {
             ToolResultDelivery::Split { mcp_stub, steering_blocks } => {
-                assert!(mcp_stub.contains("c4"));
-                assert!(mcp_stub.contains("browser"));
-                assert!(steering_blocks.contains(&AcpContentBlock::image("PNGDATA", "image/png")));
-                assert!(
-                    steering_blocks.iter().any(|b| matches!(b, AcpContentBlock::Text { text } if text.contains("<tool_result id=\"c4\" name=\"browser\">")))
+                assert_no_xml_tool_markup(&[AcpContentBlock::text(mcp_stub.as_str())]);
+                assert_no_xml_tool_markup(&steering_blocks);
+                assert!(mcp_stub.contains("c4") && mcp_stub.contains("browser") && mcp_stub.contains("concurrent user message") && mcp_stub.len() < 512);
+                assert!(mcp_stub.contains("[result_record id=\"c4\" name=\"browser\"]"));
+                assert_eq!(
+                    steering_blocks,
+                    vec![
+                        AcpContentBlock::text("[result_record id=\"c4\" name=\"browser\"]"),
+                        AcpContentBlock::text("captured screenshot"),
+                        AcpContentBlock::image("PNGDATA", "image/png"),
+                        AcpContentBlock::text("after shot"),
+                        AcpContentBlock::text(TOOL_RESULT_RECORD_CLOSE),
+                    ]
                 );
-                assert!(steering_blocks.iter().any(|b| matches!(b, AcpContentBlock::Text { text } if text == "</tool_result>")));
             }
             other => panic!("expected Split for image, got {other:?}"),
         }
@@ -1116,12 +1130,144 @@ mod tests {
     fn format_late_tool_results_prompt_wraps_completed_detached_calls() {
         let blocks = format_late_tool_results_prompt(&[
             ("call_99".to_owned(), "shell".to_owned(), vec![AcpContentBlock::text("build succeeded")], false),
-            ("call_100".to_owned(), "browser".to_owned(), vec![AcpContentBlock::text("page"), AcpContentBlock::image("DATA", "image/webp")], true),
+            (
+                "call_100".to_owned(),
+                "browser".to_owned(),
+                vec![AcpContentBlock::text("page"), AcpContentBlock::image("DATA", "image/webp"), AcpContentBlock::text("footer")],
+                true,
+            ),
         ]);
-        assert!(blocks.iter().any(
-            |b| matches!(b, AcpContentBlock::Text { text } if text.contains("call_99") && text.contains("build succeeded") && text.contains("</tool_result>"))
-        ));
-        assert!(blocks.iter().any(|b| matches!(b, AcpContentBlock::Text { text } if text.contains("call_100") && text.contains("error=\"true\""))));
-        assert!(blocks.contains(&AcpContentBlock::image("DATA", "image/webp")));
+        assert_no_xml_tool_markup(&blocks);
+        assert_eq!(
+            blocks,
+            vec![
+                AcpContentBlock::text(format!(
+                    "The previous turn ended before the tool transport deadline while the host finished running `shell`. That execution has now completed; this is its actual result (do not repeat the call).\n[result_record id=\"call_99\" name=\"shell\"]\nbuild succeeded\n{TOOL_RESULT_RECORD_CLOSE}"
+                )),
+                AcpContentBlock::text(
+                    "The previous turn ended before the tool transport deadline while the host finished running `browser`. That execution has now completed; this is its actual result (do not repeat the call).\n[result_record id=\"call_100\" name=\"browser\" error=\"true\"]"
+                ),
+                AcpContentBlock::text("page"),
+                AcpContentBlock::image("DATA", "image/webp"),
+                AcpContentBlock::text("footer"),
+                AcpContentBlock::text(TOOL_RESULT_RECORD_CLOSE),
+            ]
+        );
+    }
+
+    fn assert_no_xml_tool_markup(blocks: &[AcpContentBlock]) {
+        for block in blocks {
+            if let AcpContentBlock::Text { text } = block {
+                for forbidden in ["<tool_call", "</tool_call>", "<tool_result", "</tool_result>"] {
+                    assert!(!text.contains(forbidden), "must not emit executable XML tag {forbidden}: {text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compacted_fresh_replay_uses_non_executable_history_and_preserves_order_images_and_continuation() {
+        let tools = vec![
+            tool_def("browser", json!({ "type": "object" })),
+            tool_def("shell", json!({ "type": "object" })),
+            tool_def("read", json!({ "type": "object" })),
+        ];
+        let push_round = |messages: &mut Vec<Message>, id: &str, name: &str, args: Value, output: &str, is_error: bool| {
+            let mut call = msg(Role::Assistant, "");
+            call.tool_calls.push(ToolCall { id: id.to_owned(), name: name.to_owned(), arguments: args, native_type: None });
+            let mut result = msg(Role::Tool, output);
+            result.tool_call_id = Some(id.to_owned());
+            result.is_error = is_error;
+            messages.push(call);
+            messages.push(result);
+        };
+
+        let mut pre_compact = vec![msg(Role::System, "System"), msg(Role::User, "Original request")];
+        for idx in 0..40 {
+            push_round(
+                &mut pre_compact,
+                &format!("mcp-call-old-{idx}"),
+                "read",
+                json!({ "path": format!("src/file_{idx}.rs") }),
+                &format!("contents-{idx}"),
+                false,
+            );
+        }
+        assert_eq!(pre_compact.len(), 82);
+        let ledger = Ledger::from_request("conv-598", &request("gemini-4-neon", Some("high"), pre_compact, tools.clone()));
+
+        let mut browser_call = msg(Role::Assistant, "Inspecting screenshot");
+        browser_call.tool_calls.push(ToolCall {
+            id: "mcp-call-101".to_owned(),
+            name: "browser".to_owned(),
+            arguments: json!({ "b": 2, "a": 1 }),
+            native_type: None,
+        });
+        let mut browser_result = Message::new(
+            Role::Tool,
+            Content::Parts(vec![
+                ContentPart::Text("dom-head".to_owned(), None),
+                ContentPart::Image(ImageSource::Base64 { data: "TOOL_SHOT_1".to_owned(), mime_type: "image/webp".to_owned(), width: None, height: None }),
+                ContentPart::Text("dom-tail".to_owned(), None),
+            ]),
+        );
+        browser_result.tool_call_id = Some("mcp-call-101".to_owned());
+
+        let continuation = "<mixdog-runtime kind=\"compact-state\">\n<system-reminder>\n<active-turn-continuation>\nContinue from the retained execution records.\n</active-turn-continuation>\n</system-reminder>\n</mixdog-runtime>";
+        let mut reminder = msg(Role::User, "Reply in Korean");
+        reminder.source = Some(MessageSource::TailReminder);
+
+        let mut compacted = vec![
+            msg(Role::System, "System"),
+            msg(Role::User, "<mixdog-runtime kind=\"compact-state\">\nCompacted summary.\n</mixdog-runtime>"),
+            msg(Role::Assistant, "."),
+            msg(Role::User, "<mixdog-runtime kind=\"runtime-control\">\nEarlier execution archived.\n</mixdog-runtime>"),
+            Message::new(
+                Role::User,
+                Content::Parts(vec![
+                    ContentPart::Text("Inspect screenshot and finish fix".to_owned(), None),
+                    ContentPart::Image(ImageSource::Base64 { data: "USER_SHOT_1".to_owned(), mime_type: "image/png".to_owned(), width: None, height: None }),
+                ]),
+            ),
+            browser_call,
+            browser_result,
+        ];
+        push_round(&mut compacted, "mcp-call-102", "shell", json!({ "command": "cargo test" }), "exit 1\nstderr detail", true);
+        for idx in 0..26 {
+            push_round(
+                &mut compacted,
+                &format!("mcp-call-keep-{idx}"),
+                "read",
+                json!({ "path": format!("kept_{idx}.rs") }),
+                &format!("kept-result-{idx}"),
+                false,
+            );
+        }
+        compacted.extend([msg(Role::User, continuation), reminder]);
+        assert_eq!(compacted.len(), 63);
+
+        let TurnPlan::Fresh { replay_blocks, .. } = plan_turn(Some(&ledger), &request("gemini-4-neon", Some("high"), compacted, tools)) else {
+            panic!("compacted 82->63 request must plan a Fresh replay");
+        };
+        assert_no_xml_tool_markup(&replay_blocks);
+        assert_eq!(replay_blocks[0], AcpContentBlock::text(CHECKPOINT_HEADER));
+
+        let pos = |expected: AcpContentBlock| replay_blocks.iter().position(|b| b == &expected).unwrap_or_else(|| panic!("missing block {expected:?}"));
+        let order = [
+            pos(AcpContentBlock::text("<mixdog-runtime kind=\"compact-state\">\nCompacted summary.\n</mixdog-runtime>")),
+            pos(AcpContentBlock::image("USER_SHOT_1", "image/png")),
+            pos(AcpContentBlock::text("[tool_call_record id=\"mcp-call-101\" name=\"browser\"] {\"a\":1,\"b\":2}")),
+            pos(AcpContentBlock::text("dom-head")),
+            pos(AcpContentBlock::image("TOOL_SHOT_1", "image/webp")),
+            pos(AcpContentBlock::text("dom-tail")),
+            pos(AcpContentBlock::text("[tool_call_record id=\"mcp-call-102\" name=\"shell\"] {\"command\":\"cargo test\"}")),
+            pos(AcpContentBlock::text("[result_record id=\"mcp-call-102\" name=\"shell\" error=\"true\"]")),
+            pos(AcpContentBlock::text("exit 1\nstderr detail")),
+            pos(AcpContentBlock::text("kept-result-25")),
+            pos(AcpContentBlock::text(CHECKPOINT_FOOTER)),
+            pos(AcpContentBlock::text(continuation)),
+            pos(AcpContentBlock::text("Reply in Korean")),
+        ];
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "expected strictly increasing replay positions, got {order:?}");
     }
 }
