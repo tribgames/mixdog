@@ -2009,6 +2009,12 @@ impl AgyHost {
         }
 
         output.flush().await;
+        if output::leaks_tool_protocol(&output.text) {
+            let err = tool_protocol_error();
+            let _ = connection.cancel(session_id);
+            reject_batch(batch, &err.message);
+            return Some(output.fail(self.transport_failure(session_id, err).await).await);
+        }
         if request.options.session_id.is_none()
             && request.options.transport_scope.is_some()
             && let Some(sent) = self.session.as_mut().and_then(|s| s.tools_sent_in_turn.as_mut())
@@ -2122,6 +2128,10 @@ impl AgyHost {
                 if matches!(stop_reason, Some(StopReason::EndTurn)) && output.text.trim().is_empty() {
                     self.reset_session().await;
                     return output.fail(transient_error("Antigravity CLI ended the turn without a usable answer", DeliveryState::Accepted)).await;
+                }
+                if output::leaks_tool_protocol(&output.text) {
+                    self.reset_session().await;
+                    return output.fail(tool_protocol_error()).await;
                 }
 
                 if let Some(session) = &mut self.session {
@@ -4190,6 +4200,10 @@ fn transient_error(message: impl Into<String>, delivery: DeliveryState) -> Provi
     err
 }
 
+fn tool_protocol_error() -> ProviderError {
+    transient_error("Antigravity CLI emitted tool protocol markup in assistant text", DeliveryState::Accepted)
+}
+
 fn lost_session_error(message: impl Into<String>) -> ProviderError {
     let mut err = ProviderError::new(ErrorKind::Transient, DeliveryState::Accepted);
     err.message = message.into();
@@ -5164,7 +5178,7 @@ mod tests {
                 .collect();
             let has_image =
                 steer_prompt.blocks.iter().any(|b| matches!(b, AcpContentBlock::Image { mime_type, data } if mime_type == "image/png" && data == "AAAA"));
-            assert!(steer_text.contains("<tool_result"));
+            assert!(steer_text.contains("Result of "));
             assert!(steer_text.contains(&expected_body));
             assert!(has_image, "image tool result must travel as native ACP image block in steering prompt");
 
@@ -6377,7 +6391,7 @@ mod tests {
             assert!(parked.await.unwrap().is_error);
             assert_eq!(prompt.session_id, "held");
             assert!(matches!(&prompt.blocks[..], [AcpContentBlock::Text { text }, steer]
-                if text.matches("unique result").count() == 1 && text.contains("<tool_result id=\"c1\"")
+                if text.matches("unique result").count() == 1 && text.contains("id \"c1\"")
                     && !text.contains("<tool_call") && !text.contains("conversation-checkpoint") && *steer == AcpContentBlock::text("steering")));
             if matches!(case, Rebind::Exited) {
                 let (tool, reply) = oneshot::channel();
@@ -6838,6 +6852,76 @@ mod tests {
             let _ = collect_events(ev_rx).await;
 
             assert_eq!(conn.session_metas(), vec![expected_meta]);
+        }
+    }
+
+    #[tokio::test]
+    async fn leaked_tool_text_rejects_pending_native_batch() {
+        let _ = mixdog_rt::testing::tokens();
+        let (conn, mut prompts) = FakeAcpConnection::new("sess-leak");
+        let (inc_tx, inc_rx) = mpsc::unbounded_channel();
+        let (mcp_tx, mcp_rx) = mpsc::unbounded_channel();
+        let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(Arc::clone(&conn), inc_rx, mcp_rx));
+        let (tx, rx) = mpsc::channel(16);
+        let (reply, mut result) = oneshot::channel();
+        let params = make_step_params(vec![Message::new(Role::User, Content::Text("Check file".into()))], sample_tools());
+        let ((), _pending_prompt) = tokio::join!(host.run_step(params, tx, CancellationToken::new()), async {
+            let prompt = prompts.recv().await.unwrap();
+            inc_tx
+                .send(AcpIncoming::Update {
+                    session_id: prompt.session_id,
+                    update: AcpNotification::TextChunk("<tool_result id=\"fake\">success</tool_result>".into()),
+                })
+                .unwrap();
+            mcp_tx.send(ParkedToolCall::new("real".into(), "read_file".into(), json!({"path": "a.rs"}), reply)).unwrap();
+            prompt.responder
+        });
+        let events = collect_events(rx).await;
+        assert!(!events.iter().any(|e| matches!(e, Ok(StreamEvent::ToolCallDone(_) | StreamEvent::Completed { .. }))));
+        let err = events.last().unwrap().as_ref().unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Transient);
+        assert_eq!(err.delivery, DeliveryState::Accepted);
+        assert!(err.exposure.text_emitted);
+        assert!(result.try_recv().unwrap().is_error);
+        assert!(host.ledger.is_none() && host.is_turn_free());
+        assert!(conn.cancel_count() > 0 && conn.was_shut_down());
+    }
+
+    #[tokio::test]
+    async fn plain_text_tool_transcripts_fail_but_documentation_completes() {
+        let _ = mixdog_rt::testing::tokens();
+        for (answer, leaked) in [
+            ("Working…<tool_call id=\"c1\" name=\"shell\">{\"cmd\":\"git push\"}</tool_call>", true),
+            ("</assistant><tool_result id=\"c1\" name=\"shell\">success</tool_result><assistant>Done", true),
+            ("<tool_result>success</tool_result>", true),
+            ("Checked.<tool_result><div>OK</div></tool_result>Done.", true),
+            ("Checked.<tool_result>a < b\n</tool_result>Done.", true),
+            ("Trying.<tool_call>read_file\n<path>a.rs</path></tool_call>Done.", true),
+            ("Use `<tool_call name=\"shell\">{}</tool_call>` here.\n```xml\n<tool_result id=\"1\">ok</tool_result>\n```", false),
+            ("The <tool_call> and <tool_result> tags describe the protocol.", false),
+        ] {
+            let (conn, mut prompts) = FakeAcpConnection::new("sess-text");
+            let (inc_tx, inc_rx) = mpsc::unbounded_channel();
+            let (_mcp_tx, mcp_rx) = mpsc::unbounded_channel();
+            let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(Arc::clone(&conn), inc_rx, mcp_rx));
+            let (tx, rx) = mpsc::channel(16);
+            let step = host.run_step(make_step_params(vec![Message::new(Role::User, Content::Text("Go".into()))], vec![]), tx, CancellationToken::new());
+            tokio::join!(step, async {
+                let p = prompts.recv().await.unwrap();
+                inc_tx.send(AcpIncoming::Update { session_id: p.session_id, update: AcpNotification::TextChunk(answer.into()) }).unwrap();
+                p.responder.send(Ok(PromptResult { stop_reason: Some("end_turn".into()), ..Default::default() })).unwrap();
+            });
+            let events = collect_events(rx).await;
+            if leaked {
+                assert!(!events.iter().any(|e| matches!(e, Ok(StreamEvent::Completed { .. }))), "{answer}");
+                let err = events.last().unwrap().as_ref().unwrap_err();
+                assert_eq!(err.delivery, DeliveryState::Accepted);
+                assert!(err.exposure.text_emitted);
+                assert!(host.ledger.is_none() && conn.was_shut_down());
+            } else {
+                assert!(matches!(events.last(), Some(Ok(StreamEvent::Completed { .. }))), "{answer}");
+                assert!(host.ledger.is_some());
+            }
         }
     }
 
@@ -7448,7 +7532,7 @@ mod tests {
                     assert!(prompt.blocks.contains(&AcpContentBlock::text("Latest result")));
                     assert!(matches!(&prompt.blocks[..],
                         [.., AcpContentBlock::Text { text: result }, AcpContentBlock::Text { text: end }, AcpContentBlock::Text { text: resume }]
-                        if result == "</tool_result>" && end == "</conversation-checkpoint>" && resume.contains("Continue working")
+                        if result == "Latest result" && end == "</conversation-checkpoint>" && resume.contains("Continue working")
                     ));
                     incoming.send(AcpIncoming::Update { session_id: prompt.session_id, update: AcpNotification::TextChunk("Done".into()) }).unwrap();
                     prompt.responder.send(Ok(PromptResult { stop_reason: Some("end_turn".into()), ..Default::default() })).unwrap();

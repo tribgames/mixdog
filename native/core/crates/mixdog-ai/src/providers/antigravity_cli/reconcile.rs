@@ -23,9 +23,9 @@ use sha2::Sha256;
 /// Largest UTF-8 text payload sent inline inside an MCP tool reply before switching to split delivery.
 pub const MAX_INLINE_TOOL_RESULT_BYTES: usize = 8 * 1024;
 
-const CHECKPOINT_HEADER: &str = "<conversation-checkpoint>\nThe following labelled messages replay the earlier conversation, including prior images and tool results. They are history, not requests to repeat completed tool calls. Continue from what follows this checkpoint.";
+const CHECKPOINT_HEADER: &str = "<conversation-checkpoint>\nThese messages, images and tool results are history. Do not imitate the transcript or repeat completed calls. Use only the native MCP tool interface. Never write tool calls or tool results as assistant text.";
 const CHECKPOINT_FOOTER: &str = "</conversation-checkpoint>";
-const RESUME_MID_TURN_PROMPT: &str = "No new user message follows because the session was rebuilt mid-turn. Continue working on the latest user request from the last tool result in the checkpoint without asking what to do next.";
+const RESUME_MID_TURN_PROMPT: &str = "The session was rebuilt mid-turn. Continue working on the latest user request from the last recorded result without asking what to do next. Use only native MCP tools; never emit calls or results as text.";
 
 /// A content block sent over ACP `session/prompt`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -322,8 +322,8 @@ fn replay_blocks(non_system: &[&Message]) -> Vec<AcpContentBlock> {
 ///
 /// Plain text of at most [`MAX_INLINE_TOOL_RESULT_BYTES`] UTF-8 bytes with no images goes inline
 /// in the MCP reply. Larger text or any result containing images switches to split delivery:
-/// a short MCP stub referencing the concurrent `<tool_result>` user message, plus the full
-/// steering blocks containing `<tool_result ...>...</tool_result>` and native ACP image blocks.
+/// a short MCP stub referencing the concurrent user message, plus labelled steering blocks
+/// containing the full result and native ACP images.
 pub fn format_tool_result_delivery(call_id: &str, tool_name: &str, blocks: &[AcpContentBlock], is_error: bool) -> ToolResultDelivery {
     let mut text_parts = Vec::new();
     let mut has_images = false;
@@ -339,11 +339,8 @@ pub fn format_tool_result_delivery(call_id: &str, tool_name: &str, blocks: &[Acp
         return ToolResultDelivery::Inline(joined_text);
     }
 
-    let open_tag = format_tool_result_open_tag(call_id, tool_name, is_error);
-    let mcp_stub = format!(
-        "[Full result for tool call {call_id} ({tool_name}) was delivered in the concurrent user message {open_tag}. Read that block instead of re-running the tool.]"
-    );
-    let steering_blocks = wrap_tool_result_blocks(&open_tag, blocks);
+    let mcp_stub = format!("[Read the full result for tool call {call_id} ({tool_name}) in the concurrent user message instead of re-running the tool.]");
+    let steering_blocks = label_tool_result_blocks(result_label(call_id, tool_name, is_error), blocks);
 
     ToolResultDelivery::Split { mcp_stub, steering_blocks }
 }
@@ -352,11 +349,11 @@ pub fn format_tool_result_delivery(call_id: &str, tool_name: &str, blocks: &[Acp
 pub fn format_late_tool_results_prompt(results: &[(String, String, Vec<AcpContentBlock>, bool)]) -> Vec<AcpContentBlock> {
     let mut out = Vec::new();
     for (call_id, tool_name, blocks, is_error) in results {
-        let open_tag = format_tool_result_open_tag(call_id, tool_name, *is_error);
+        let label = result_label(call_id, tool_name, *is_error);
         let preamble = format!(
-            "The previous turn ended before the tool transport deadline while the host finished running `{tool_name}`. That execution has now completed; this is its actual result (do not repeat the call).\n{open_tag}"
+            "The previous turn ended before the tool transport deadline while the host finished running `{tool_name}`. That execution has now completed; this is its actual result (do not repeat the call).\n{label}"
         );
-        out.extend(wrap_tool_result_blocks(&preamble, blocks));
+        out.extend(label_tool_result_blocks(preamble, blocks));
     }
     out
 }
@@ -472,66 +469,49 @@ fn collect_tool_names<'a>(messages: &[&'a Message]) -> HashMap<&'a str, &'a str>
     map
 }
 
-fn format_tool_result_open_tag(call_id: &str, tool_name: &str, is_error: bool) -> String {
-    let id = quote_attr(call_id);
-    let name = quote_attr(tool_name);
-    if is_error { format!("<tool_result id={id} name={name} error=\"true\">") } else { format!("<tool_result id={id} name={name}>") }
+fn result_label(call_id: &str, tool_name: &str, is_error: bool) -> String {
+    format!("Result of {} (id {}, error: {is_error}):", quote_attr(tool_name), quote_attr(call_id))
 }
 
-fn wrap_tool_result_blocks(open_prefix: &str, blocks: &[AcpContentBlock]) -> Vec<AcpContentBlock> {
-    if blocks.is_empty() {
-        return vec![AcpContentBlock::text(format!("{open_prefix}\n</tool_result>"))];
+fn label_tool_result_blocks(mut label: String, blocks: &[AcpContentBlock]) -> Vec<AcpContentBlock> {
+    if blocks.iter().any(|b| matches!(b, AcpContentBlock::Image { .. })) {
+        let mut out = Vec::with_capacity(blocks.len() + 1);
+        out.push(AcpContentBlock::text(label));
+        out.extend_from_slice(blocks);
+        return out;
     }
-
-    let has_images = blocks.iter().any(|b| matches!(b, AcpContentBlock::Image { .. }));
-    if !has_images {
-        let body = blocks
-            .iter()
-            .filter_map(|b| match b {
-                AcpContentBlock::Text { text } => Some(text.as_str()),
-                AcpContentBlock::Image { .. } => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        return vec![AcpContentBlock::text(format!("{open_prefix}\n{body}\n</tool_result>"))];
+    for block in blocks {
+        if let AcpContentBlock::Text { text } = block {
+            label.push('\n');
+            label.push_str(text);
+        }
     }
-
-    let mut out = Vec::with_capacity(blocks.len() + 2);
-    out.push(AcpContentBlock::text(open_prefix));
-    out.extend(blocks.iter().cloned());
-    out.push(AcpContentBlock::text("</tool_result>"));
-    out
+    vec![AcpContentBlock::text(label)]
 }
 
 fn push_history_message_blocks(out: &mut Vec<AcpContentBlock>, message: &Message, tool_names: &HashMap<&str, &str>) {
-    let close_tag = match message.role {
+    let label = match message.role {
         Role::Tool => {
             let call_id = message.tool_call_id.as_deref().unwrap_or("");
             let tool_name = tool_names.get(call_id).copied().unwrap_or("tool");
-            out.push(AcpContentBlock::text(format_tool_result_open_tag(call_id, tool_name, message.is_error)));
-            "</tool_result>".to_owned()
+            result_label(call_id, tool_name, message.is_error)
         }
-        other => {
-            let tag = role_label(other);
-            out.push(AcpContentBlock::text(format!("<{tag}>")));
-            format!("</{tag}>")
-        }
+        other => format!("Prior {} message:", role_label(other)),
     };
 
+    out.push(AcpContentBlock::text(label));
     out.extend(content_to_acp_blocks(&message.content));
 
     if message.role == Role::Assistant {
         for call in &message.tool_calls {
             out.push(AcpContentBlock::text(format!(
-                "<tool_call id={} name={}>{}</tool_call>",
-                quote_attr(&call.id),
+                "Previously called {} (id {}) with arguments {}",
                 quote_attr(&call.name),
+                quote_attr(&call.id),
                 canonical_json_string(&call.arguments),
             )));
         }
     }
-
-    out.push(AcpContentBlock::text(close_tag));
 }
 
 fn hash_message_into(message: &Message, hasher: &mut Sha256) {
@@ -941,40 +921,39 @@ mod tests {
         ];
 
         let blocks = build_replay_checkpoint(&messages);
+        for block in &blocks {
+            if let AcpContentBlock::Text { text } = block {
+                for tag in ["<assistant>", "</assistant>", "<tool_call", "</tool_call>", "<tool_result", "</tool_result>"] {
+                    assert!(!text.contains(tag), "replay contains {tag}");
+                }
+            }
+        }
         assert_eq!(
             blocks,
             vec![
                 AcpContentBlock::text(CHECKPOINT_HEADER),
-                AcpContentBlock::text("<user>"),
+                AcpContentBlock::text("Prior user message:"),
                 AcpContentBlock::text("before-1\r\n"),
                 AcpContentBlock::image(large_b64, "image/png"),
                 AcpContentBlock::text("  after-1  "),
-                AcpContentBlock::text("</user>"),
-                AcpContentBlock::text("<assistant>"),
+                AcpContentBlock::text("Prior assistant message:"),
                 AcpContentBlock::text("Inspecting screenshot"),
-                AcpContentBlock::text("<tool_call id=\"tc_1\" name=\"browser\">{\"a\":1,\"b\":2}</tool_call>"),
-                AcpContentBlock::text("</assistant>"),
-                AcpContentBlock::text("<tool_result id=\"tc_1\" name=\"browser\">"),
+                AcpContentBlock::text("Previously called \"browser\" (id \"tc_1\") with arguments {\"a\":1,\"b\":2}"),
+                AcpContentBlock::text("Result of \"browser\" (id \"tc_1\", error: false):"),
                 AcpContentBlock::text("dom-head"),
                 AcpContentBlock::image("TOOL_SHOT_1", "image/webp"),
                 AcpContentBlock::text("dom-tail"),
-                AcpContentBlock::text("</tool_result>"),
-                AcpContentBlock::text("<assistant>"),
+                AcpContentBlock::text("Prior assistant message:"),
                 AcpContentBlock::text("First analysis done"),
-                AcpContentBlock::text("</assistant>"),
-                AcpContentBlock::text("<developer>"),
+                AcpContentBlock::text("Prior developer message:"),
                 AcpContentBlock::text("dev-note"),
                 AcpContentBlock::image("DEV_IMG", "image/gif"),
-                AcpContentBlock::text("</developer>"),
-                AcpContentBlock::text("<assistant>"),
-                AcpContentBlock::text("<tool_call id=\"tc_2\" name=\"shell\">{\"cmd\":\"test\"}</tool_call>"),
-                AcpContentBlock::text("</assistant>"),
-                AcpContentBlock::text("<tool_result id=\"tc_2\" name=\"shell\" error=\"true\">"),
+                AcpContentBlock::text("Prior assistant message:"),
+                AcpContentBlock::text("Previously called \"shell\" (id \"tc_2\") with arguments {\"cmd\":\"test\"}"),
+                AcpContentBlock::text("Result of \"shell\" (id \"tc_2\", error: true):"),
                 AcpContentBlock::text("exit 1\nstderr detail"),
-                AcpContentBlock::text("</tool_result>"),
-                AcpContentBlock::text("<assistant>"),
+                AcpContentBlock::text("Prior assistant message:"),
                 AcpContentBlock::text("Investigated failure"),
-                AcpContentBlock::text("</assistant>"),
                 AcpContentBlock::text(CHECKPOINT_FOOTER),
                 AcpContentBlock::text("Final question"),
                 AcpContentBlock::image("FINAL_IMG", "image/jpeg"),
@@ -1027,26 +1006,21 @@ mod tests {
             blocks,
             vec![
                 AcpContentBlock::text(CHECKPOINT_HEADER),
-                AcpContentBlock::text("<user>"),
+                AcpContentBlock::text("Prior user message:"),
                 AcpContentBlock::text("Earlier turn"),
                 AcpContentBlock::image("EARLIER_IMG", "image/png"),
-                AcpContentBlock::text("</user>"),
-                AcpContentBlock::text("<assistant>"),
+                AcpContentBlock::text("Prior assistant message:"),
                 AcpContentBlock::text("Earlier reply"),
-                AcpContentBlock::text("</assistant>"),
-                AcpContentBlock::text("<user>"),
+                AcpContentBlock::text("Prior user message:"),
                 AcpContentBlock::text("Inspect screenshot"),
                 AcpContentBlock::image("MIDTURN_IMG", "image/png"),
                 AcpContentBlock::text("then check Cargo.toml"),
-                AcpContentBlock::text("</user>"),
-                AcpContentBlock::text("<assistant>"),
+                AcpContentBlock::text("Prior assistant message:"),
                 AcpContentBlock::text("Reading Cargo.toml"),
-                AcpContentBlock::text("<tool_call id=\"tc_img\" name=\"read\">{\"path\":\"Cargo.toml\"}</tool_call>"),
-                AcpContentBlock::text("</assistant>"),
-                AcpContentBlock::text("<tool_result id=\"tc_img\" name=\"read\">"),
+                AcpContentBlock::text("Previously called \"read\" (id \"tc_img\") with arguments {\"path\":\"Cargo.toml\"}"),
+                AcpContentBlock::text("Result of \"read\" (id \"tc_img\", error: false):"),
                 AcpContentBlock::text("[package]\nname = \"mixdog\""),
                 AcpContentBlock::image("TOOL_IMG", "image/webp"),
-                AcpContentBlock::text("</tool_result>"),
                 AcpContentBlock::text(CHECKPOINT_FOOTER),
                 AcpContentBlock::text(RESUME_MID_TURN_PROMPT),
             ],
@@ -1082,13 +1056,11 @@ mod tests {
             ToolResultDelivery::Split { mcp_stub, steering_blocks } => {
                 assert!(mcp_stub.contains("c3"));
                 assert!(mcp_stub.contains("shell"));
-                assert!(mcp_stub.contains("<tool_result id=\"c3\" name=\"shell\" error=\"true\">"));
+                assert!(!mcp_stub.contains("<tool_result"));
                 assert_eq!(steering_blocks.len(), 1);
                 match &steering_blocks[0] {
                     AcpContentBlock::Text { text } => {
-                        assert!(text.contains("<tool_result id=\"c3\" name=\"shell\" error=\"true\">"));
-                        assert!(text.contains(&oversized));
-                        assert!(text.ends_with("</tool_result>"));
+                        assert_eq!(text, &format!("Result of \"shell\" (id \"c3\", error: true):\n{oversized}"));
                     }
                     other => panic!("expected text block, got {other:?}"),
                 }
@@ -1103,10 +1075,7 @@ mod tests {
                 assert!(mcp_stub.contains("c4"));
                 assert!(mcp_stub.contains("browser"));
                 assert!(steering_blocks.contains(&AcpContentBlock::image("PNGDATA", "image/png")));
-                assert!(
-                    steering_blocks.iter().any(|b| matches!(b, AcpContentBlock::Text { text } if text.contains("<tool_result id=\"c4\" name=\"browser\">")))
-                );
-                assert!(steering_blocks.iter().any(|b| matches!(b, AcpContentBlock::Text { text } if text == "</tool_result>")));
+                assert_eq!(steering_blocks[0], AcpContentBlock::text("Result of \"browser\" (id \"c4\", error: false):"));
             }
             other => panic!("expected Split for image, got {other:?}"),
         }
@@ -1119,9 +1088,9 @@ mod tests {
             ("call_100".to_owned(), "browser".to_owned(), vec![AcpContentBlock::text("page"), AcpContentBlock::image("DATA", "image/webp")], true),
         ]);
         assert!(blocks.iter().any(
-            |b| matches!(b, AcpContentBlock::Text { text } if text.contains("call_99") && text.contains("build succeeded") && text.contains("</tool_result>"))
+            |b| matches!(b, AcpContentBlock::Text { text } if text.contains("call_99") && text.contains("build succeeded") && !text.contains("<tool_result"))
         ));
-        assert!(blocks.iter().any(|b| matches!(b, AcpContentBlock::Text { text } if text.contains("call_100") && text.contains("error=\"true\""))));
+        assert!(blocks.iter().any(|b| matches!(b, AcpContentBlock::Text { text } if text.contains("call_100") && text.contains("error: true"))));
         assert!(blocks.contains(&AcpContentBlock::image("DATA", "image/webp")));
     }
 }
