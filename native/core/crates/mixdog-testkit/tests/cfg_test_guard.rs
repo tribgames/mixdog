@@ -165,6 +165,15 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("mixdog-core-session/src/session/actor/queue.rs", "if let Some(retry) = self.cell.stop_latches.planted_retry(", "the planted retry above"),
     ("mixdog-core-session/src/session/actor.rs", "AskEnded,", "the end of the mark above: only the inline tests send it"),
     ("mixdog-core-session/src/session/actor.rs", "Inbox::AskEnded => {", "the end of the mark above"),
+    ("mixdog-core-session/src/session/actor.rs", "Listened(oneshot::Sender<", "only the inline completion card tests inspect the actor's listener ids"),
+    ("mixdog-core-session/src/session/actor.rs", "Inbox::Listened(tx) => {", "reply to that inspection; no change to listener state"),
+    (
+        "mixdog-core-session/src/session/directory.rs",
+        "pub(super) fn residency_snapshot_after_shard(",
+        "the inline residency test pauses a snapshot between shards",
+    ),
+    ("mixdog-core-session/src/session/directory.rs", "pub(super) fn shard_index_for(", "identifies the shard to pause after in that test"),
+    ("mixdog-core-session/src/session/directory.rs", "pub(super) fn residency_counts(", "reads lifetime counters during that pause without another snapshot"),
     (
         "mixdog-core-session/src/session/control.rs",
         "pub fn latched_count(",

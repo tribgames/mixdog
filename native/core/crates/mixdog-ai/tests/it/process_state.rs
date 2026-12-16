@@ -197,6 +197,21 @@ fn a_replay_reads_the_lane_queue_bound_from_the_environment_again() {
 }
 
 const VALUES: &[(&str, &str, Verdict)] = &[
+    (
+        "providers/antigravity_cli/binary.rs",
+        "IN_FLIGHT",
+        Survives("concurrent installers share a directory-specific claim until the install finishes; clearing it would let a second writer in"),
+    ),
+    (
+        "providers/antigravity_cli/credentials.rs",
+        "STAGE_LOCKS",
+        Survives("mutex identity must be stable for concurrent users of the same directory; the locks contain no grant or replay data"),
+    ),
+    (
+        "providers/antigravity_cli/mcp_bridge.rs",
+        "NEXT_CALL_ID",
+        Survives("bridge call ids must remain unique while requests are parked; a replay does not depend on their starting number"),
+    ),
     ("providers/anthropic/adapter.rs", "GZIP_LATCHED", Reset("adapter::reset_gzip_latch()")),
     ("providers/anthropic/fast_mode.rs", "PROCESS", Reset("fast_mode::process().clear()")),
     ("providers/anthropic/threads.rs", "PROCESS", Reset("threads::reset_process()")),

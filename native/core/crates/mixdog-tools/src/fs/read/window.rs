@@ -195,11 +195,11 @@ trait BufferedLine {
 
 impl BufferedLine for &str {
     fn push_clipped(&self, out: &mut String, number: u64) {
-        push_clipped_row(out, number, *self);
+        push_clipped_row(out, number, self);
     }
 
     fn push_full_bounded(&self, out: &mut String, number: u64, max: usize) {
-        push_str_full_bounded(out, number, *self, max);
+        push_str_full_bounded(out, number, self, max);
     }
 }
 

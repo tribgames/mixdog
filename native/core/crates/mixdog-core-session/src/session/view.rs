@@ -199,7 +199,7 @@ impl SessionView {
             window_version: at,
             lineage: self.lineage,
             ranges: held.then(|| WindowRange { id: TAIL_RANGE.into(), older, newer: WindowEdge::End }).into_iter().collect(),
-            added: held.then(|| PositionedWindowAdded { range: TAIL_RANGE, units }).into_iter().collect(),
+            added: held.then_some(PositionedWindowAdded { range: TAIL_RANGE, units }).into_iter().collect(),
             follow_tail: true,
         };
         (self.in_progress_items(), has_older, window)
@@ -386,7 +386,7 @@ mod has_older_tests {
         };
         let unit = TranscriptUnit { position: super::super::reads::record_position(iid), items: vec![item.clone()], ordinal: Some(ordinal) };
         let exact = serde_json::to_vec(&unit).expect("unit serializes").len();
-        assert_eq!(super::super::reads::unit_bytes(&unit), exact, "allocation-free counter matches JSON byte length");
+        assert_eq!(super::super::reads::json_bytes(&unit), exact, "allocation-free counter matches JSON byte length");
         let mut stored = StoredUnit::from_items(ordinal, unit.position, vec![item]);
         assert_eq!(stored.bytes, exact, "shared wire unit counter matches protocol TranscriptUnit JSON byte length");
         if let Some(bytes) = bytes_override {

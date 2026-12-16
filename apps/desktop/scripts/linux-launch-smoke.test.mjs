@@ -13,9 +13,12 @@ test('the events the launch smoke waits for are written by the main process to t
   for (const name of ['READY_EVENT', 'FAILED_EVENT']) {
     const event = constant(name);
     assert.ok(event, `${name} is not defined in the smoke`);
-    assert.match(main, new RegExp(`diagnostics\\??\\.write\\('${event}'`), `index.ts never writes ${event}`);
+    assert.match(main, new RegExp(`writeBootDiagnostic\\('${event}'`), `index.ts never writes ${event}`);
   }
+  assert.match(main, /const writeBootDiagnostic = bootTimeline\.write;/);
+  assert.match(main, /bootTimeline\.open\(log,/);
   // Where the smoke reads them: <MIXDOG_DESKTOP_USER_DATA>/logs/desktop-diagnostics.jsonl.
+  assert.match(main, /createDesktopDiagnostics\(join\(app\.getPath\('userData'\), 'logs', 'desktop-diagnostics\.jsonl'\)/);
   assert.match(smoke, /MIXDOG_DESKTOP_USER_DATA: join\(profile, 'user-data'\)/);
   assert.match(smoke, /join\(profile, 'user-data', 'logs', 'desktop-diagnostics\.jsonl'\)/);
 });

@@ -166,7 +166,8 @@ pub struct ProviderAdmin {
     credential_io: CredentialIo,
     /// `accountUsageSweeps`: the providers whose roster a background usage sweep is measuring now.
     usage_sweeps: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
-    acp_upgrade: tokio::sync::Mutex<Option<Arc<dyn mixdog_ai::transport::HttpSend>>>,
+    acp_upgrade: std::sync::Mutex<Option<Arc<dyn mixdog_ai::transport::HttpSend>>>,
+    acp_upgrade_gate: tokio::sync::Semaphore,
     acp_claimed: CancellationToken,
 }
 
@@ -479,12 +480,16 @@ impl ProviderAdmin {
             credential_io,
             usage_sweeps: Arc::default(),
             acp_upgrade: Default::default(),
+            acp_upgrade_gate: tokio::sync::Semaphore::new(1),
             acp_claimed: CancellationToken::new(),
         })
     }
 
     pub async fn start_acp_upgrade(self: &Arc<Self>, http: Arc<dyn mixdog_ai::transport::HttpSend>, cancel: CancellationToken) {
-        *self.acp_upgrade.lock().await = Some(http);
+        {
+            let _permit = self.acp_upgrade_gate.acquire().await.expect("the upgrade gate is never closed");
+            *self.acp_upgrade.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(http);
+        }
         let admin = self.clone();
         drop(mixdog_rt::spawn("acp.adopt-login", mixdog_rt::TaskClass::Work, async move {
             cancel.run_until_cancelled(admin.check_acp_upgrade()).await;
@@ -492,11 +497,11 @@ impl ProviderAdmin {
     }
 
     pub(super) async fn check_acp_upgrade(&self) {
-        let Ok(mut pending) = self.acp_upgrade.try_lock() else { return };
-        let Some(http) = pending.as_ref() else { return };
+        let Ok(_permit) = self.acp_upgrade_gate.try_acquire() else { return };
+        let Some(http) = self.acp_upgrade.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() else { return };
         match self.accounts.adopt_antigravity_login(http.as_ref(), &self.acp_claimed).await {
             Ok(adopted) => {
-                *pending = None;
+                *self.acp_upgrade.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                 if adopted {
                     self.refresh.after_credential_change();
                 }
@@ -509,7 +514,8 @@ impl ProviderAdmin {
         if id == mixdog_ai::providers::antigravity_cli::PROVIDER_ID {
             // Interrupt discovery, but let an already-started write finish before reading the default account.
             self.acp_claimed.cancel();
-            *self.acp_upgrade.lock().await = None;
+            let _permit = self.acp_upgrade_gate.acquire().await.expect("the upgrade gate is never closed");
+            *self.acp_upgrade.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
     }
 

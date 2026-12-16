@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 
@@ -408,27 +409,14 @@ fn record_runtime_window_in_memory(
 }
 
 async fn persist_model_cache_if_current(
-    cache: &RwLock<AccountModelCache>,
-    write_gate: &tokio::sync::Mutex<()>,
+    cache: &Arc<RwLock<AccountModelCache>>,
+    write_gate: &Arc<Mutex<()>>,
     data_dir: &Path,
     io: &CredentialIo,
     account_key: &str,
     write_seq: u64,
     snapshot: &CacheDiskSnapshot,
 ) -> Result<bool, String> {
-    let _gate = write_gate.lock().await;
-    let still_current = {
-        let guard = read_lock(cache);
-        guard.account_key.as_deref() == Some(account_key) && guard.write_seq == write_seq
-    };
-    if !still_current {
-        return Ok(false);
-    }
-    write_model_cache_for_account_on_lane(data_dir, io, account_key, snapshot).await?;
-    Ok(true)
-}
-
-async fn write_model_cache_for_account_on_lane(data_dir: &Path, io: &CredentialIo, account_key: &str, snapshot: &CacheDiskSnapshot) -> Result<(), String> {
     let data_dir = data_dir.to_path_buf();
     let target = account_model_cache_path(&data_dir, account_key);
     let mut payload = serde_json::Map::new();
@@ -449,11 +437,21 @@ async fn write_model_cache_for_account_on_lane(data_dir: &Path, io: &CredentialI
     let tmp_name = format!(".{}.{}.{nonce:016x}.tmp", target.file_name().and_then(|n| n.to_str()).unwrap_or(MODEL_CACHE_FILENAME), std::process::id());
     let tmp = data_dir.join(tmp_name);
 
+    let cache = Arc::clone(cache);
+    let write_gate = Arc::clone(write_gate);
+    let account_key = account_key.to_owned();
     io.write_required(move |lane| {
+        let _gate = write_gate.lock().unwrap_or_else(PoisonError::into_inner);
+        {
+            let guard = read_lock(&cache);
+            if guard.account_key.as_deref() != Some(account_key.as_str()) || guard.write_seq != write_seq {
+                return Ok(false);
+            }
+        }
         if let Ok(existing) = mixdog_fsio::read_to_string(lane, &target)
             && existing == content
         {
-            return Ok(());
+            return Ok(true);
         }
         mixdog_fsio::create_dir_all(lane, &data_dir)?;
         if let Err(err) = mixdog_fsio::write(lane, &tmp, content.as_bytes()) {
@@ -464,7 +462,7 @@ async fn write_model_cache_for_account_on_lane(data_dir: &Path, io: &CredentialI
             let _ = mixdog_fsio::remove_file(lane, &tmp);
             return Err(err);
         }
-        Ok(())
+        Ok(true)
     })
     .await
     .map_err(|err| format!("write model cache failed: {err}"))
@@ -836,7 +834,7 @@ pub struct AntigravityCliAdapter {
     pool: Arc<AgyHostPool>,
     listing: ListingLookup,
     cache: Arc<RwLock<AccountModelCache>>,
-    cache_write_lock: Arc<tokio::sync::Mutex<()>>,
+    cache_write_lock: Arc<Mutex<()>>,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     policy: RetryPolicy,
     keepalive: KeepaliveSchedule,
@@ -880,7 +878,7 @@ impl AntigravityCliAdapter {
             pool,
             listing,
             cache,
-            cache_write_lock: Arc::new(tokio::sync::Mutex::new(())),
+            cache_write_lock: Arc::new(Mutex::new(())),
             clock: Arc::new(mixdog_rt::time::now_ms),
             policy: adapter_retry_policy(),
             keepalive: KeepaliveSchedule::SPEC,

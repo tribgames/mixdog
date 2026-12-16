@@ -128,6 +128,8 @@ enum Backing {
     Lazy(Arc<SharedBytes>),
 }
 
+type SharedCmaps = Vec<((usize, usize), Arc<[u8]>)>;
+
 struct CmapBytes {
     data: Arc<[u8]>,
     range: Range<usize>,
@@ -602,7 +604,7 @@ impl Face {
     }
 
     /// What a face is described by, read from font bytes with the supplied backing.
-    fn describe(data: &[u8], index: u32, backing: Backing, shared_cmaps: Option<&mut Vec<((usize, usize), Arc<[u8]>)>>) -> Result<Self, FontError> {
+    fn describe(data: &[u8], index: u32, backing: Backing, shared_cmaps: Option<&mut SharedCmaps>) -> Result<Self, FontError> {
         let face = ttf_parser::Face::parse(data, index).map_err(not_a_font)?;
         let raw = face.raw_face();
         let cmap = shared_cmaps.and_then(|cache| {
@@ -689,8 +691,8 @@ impl Face {
                 let count = (face_count - done).min(256);
                 let byte_len = (count as usize) * 4;
                 io.read_exact_at(12 + u64::from(done) * 4, &mut offset_chunk[..byte_len])?;
-                for (slot, raw_offset) in offset_chunk[..byte_len].chunks_exact(4).enumerate() {
-                    let face_offset = u64::from(u32::from_be_bytes([raw_offset[0], raw_offset[1], raw_offset[2], raw_offset[3]]));
+                for (slot, &raw_offset) in offset_chunk[..byte_len].as_chunks::<4>().0.iter().enumerate() {
+                    let face_offset = u64::from(u32::from_be_bytes(raw_offset));
                     if face_offset < offsets_end || face_offset.checked_add(12).is_none_or(|end| end > io.len) {
                         return Err(not_a_font(FaceParsingError::MalformedFont));
                     }

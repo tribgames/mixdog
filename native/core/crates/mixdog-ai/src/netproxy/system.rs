@@ -653,7 +653,7 @@ fn hex_upper(bytes: &[u8]) -> String {
 
 #[cfg(any(windows, test))]
 fn utf16_le_units(bytes: &[u8]) -> Vec<u16> {
-    bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect()
+    bytes.as_chunks::<2>().0.iter().copied().map(u16::from_le_bytes).collect()
 }
 
 #[cfg(any(windows, test))]

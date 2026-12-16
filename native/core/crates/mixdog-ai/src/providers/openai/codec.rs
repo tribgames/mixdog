@@ -243,7 +243,7 @@ impl OpenAiCodec {
             headers: self.headers(request, built.service_tier, None),
             body: Vec::new(),
         };
-        WsEncoded { handshake, body: Some(built.map), service_tier: built.service_tier, known_tools, tool_names, renewable, recipe }
+        WsEncoded { handshake, body: Some(built.map), service_tier: built.service_tier, known_tools, tool_names, renewable, recipe: Box::new(recipe) }
     }
 
     pub(super) fn rebuild_ws_body(&self, request: &ModelRequest, recipe: &WsBodyRecipe) -> Map<String, Value> {
@@ -317,7 +317,7 @@ pub(super) struct WsEncoded {
     pub(super) known_tools: HashSet<String>,
     pub(super) tool_names: Vec<Option<String>>,
     pub(super) renewable: bool,
-    recipe: WsBodyRecipe,
+    recipe: Box<WsBodyRecipe>,
 }
 
 impl WsEncoded {

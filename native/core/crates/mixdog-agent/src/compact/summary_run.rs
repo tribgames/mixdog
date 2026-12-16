@@ -673,7 +673,7 @@ fn message_min_line_bytes(msg: &AgentMessage) -> usize {
     const MIN_HEADER_AND_SEP: usize = 8;
     let trimmed_len = |s: &str| {
         let trimmed = mixdog_js::js_trim(s);
-        trimmed.len() - trimmed.as_bytes().windows(2).filter(|w| *w == [b'\r', b'\n']).count()
+        trimmed.len() - trimmed.as_bytes().windows(2).filter(|w| *w == b"\r\n").count()
     };
     let text_bytes = match &msg.message.content {
         Content::Text(text) => trimmed_len(text),

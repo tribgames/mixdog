@@ -525,41 +525,39 @@ impl HookBus {
 
     /// Runs the standard handlers of `event` in order and folds their verdicts. Once a denial
     /// lands on an event that can be denied, the remaining handlers do not run.
-    fn run_event(&self, event: &str, payload: &Value, loaded: &SharedLoaded) -> impl Future<Output = Aggregate> + Send {
-        async move {
-            let handlers = self.select_handlers(&loaded.config, event, payload);
-            let session_id = payload.get("session_id").and_then(Value::as_str).filter(|id| !id.is_empty());
-            let exported = match (handlers.is_empty(), session_id, self.transcripts.get()) {
-                (false, Some(id), Some(export)) => Some(with_transcript_path(payload, export.transcript_path(id).await)),
-                _ => None,
-            };
-            let payload = exported.as_ref().unwrap_or(payload);
-            let mut agg = Aggregate { handlers_run: handlers.len(), ..Aggregate::default() };
-            let short_circuit = output::EXIT2_BLOCK_EVENTS.contains(&event) || output::TOP_LEVEL_DECISION_EVENTS.contains(&event);
-            let error_name = payload.get("tool_name").and_then(Value::as_str).filter(|n| !n.is_empty()).unwrap_or(event);
-            for handler in handlers {
-                let Some(run) = self.run_one(handler, event, payload, loaded).await else { continue };
-                let kind = rules::shell_count_for(handler);
-                let what = ["command", "url"]
-                    .iter()
-                    .find_map(|k| handler.raw.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()))
-                    .or_else(|| handler.raw.get("type").and_then(Value::as_str))
-                    .unwrap_or_default();
-                if let Some(failure) = run_failure(&run, &kind, what) {
-                    self.emit("hook:error", json!({"name": error_name, "error": failure}));
-                    if event == "PreToolUse" {
-                        agg.fail_closed(&failure);
-                        return agg;
-                    }
-                    continue;
+    async fn run_event(&self, event: &str, payload: &Value, loaded: &SharedLoaded) -> Aggregate {
+        let handlers = self.select_handlers(&loaded.config, event, payload);
+        let session_id = payload.get("session_id").and_then(Value::as_str).filter(|id| !id.is_empty());
+        let exported = match (handlers.is_empty(), session_id, self.transcripts.get()) {
+            (false, Some(id), Some(export)) => Some(with_transcript_path(payload, export.transcript_path(id).await)),
+            _ => None,
+        };
+        let payload = exported.as_ref().unwrap_or(payload);
+        let mut agg = Aggregate { handlers_run: handlers.len(), ..Aggregate::default() };
+        let short_circuit = output::EXIT2_BLOCK_EVENTS.contains(&event) || output::TOP_LEVEL_DECISION_EVENTS.contains(&event);
+        let error_name = payload.get("tool_name").and_then(Value::as_str).filter(|n| !n.is_empty()).unwrap_or(event);
+        for handler in handlers {
+            let Some(run) = self.run_one(handler, event, payload, loaded).await else { continue };
+            let kind = rules::shell_count_for(handler);
+            let what = ["command", "url"]
+                .iter()
+                .find_map(|k| handler.raw.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()))
+                .or_else(|| handler.raw.get("type").and_then(Value::as_str))
+                .unwrap_or_default();
+            if let Some(failure) = run_failure(&run, &kind, what) {
+                self.emit("hook:error", json!({"name": error_name, "error": failure}));
+                if event == "PreToolUse" {
+                    agg.fail_closed(&failure);
+                    return agg;
                 }
-                agg.fold(parse_handler_output(&run, event));
-                if agg.blocked && short_circuit {
-                    break;
-                }
+                continue;
             }
-            agg
+            agg.fold(parse_handler_output(&run, event));
+            if agg.blocked && short_circuit {
+                break;
+            }
         }
+        agg
     }
 
     /// Runs every handler of `event` for `cwd`, building the JSON payload only when an observer or

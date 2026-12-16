@@ -49,6 +49,7 @@ fn fake_preset() -> AgentPreset {
     let run = |argument: &str| -> Vec<String> { ["--exact", &test, "--nocapture", "--", AGENT, argument].map(str::to_owned).to_vec() };
     let shipped = mixdog_acp::preset::test_presets().into_iter().find(|preset| preset.id == "antigravity-cli").expect("the CLI's preset");
     AgentPreset {
+        provider: "acp-fake-agent".into(),
         command: std::env::current_exe().expect("the test binary").to_string_lossy().into_owned(),
         args: run("acp"),
         version_args: run("--version"),

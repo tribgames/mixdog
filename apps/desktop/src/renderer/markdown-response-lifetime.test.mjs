@@ -260,13 +260,14 @@ test('a long streamed reply keeps its streamed render while resolving the final 
   const sentBeforeEnd = worker.sent.length;
 
   await render(finalText, false);
-  assert.equal(document.querySelector('[data-transcript-pending]'), null, 'keeps showing streamed render');
+  assert.equal(document.querySelector('[data-transcript-pending]')?.hidden, true, 'marks the final parse pending without a visible placeholder');
   assert.equal(document.querySelector('h2')?.textContent, 'Streamed Heading', 'streamed heading remains visible');
   assert.equal(document.querySelector('strong'), null, 'final AST has not been synchronously parsed on main thread');
   assert.equal(worker.sent.length, sentBeforeEnd + 1, 'dispatches final full parse to worker host');
   assert.equal(worker.sent.at(-1).text, finalText);
 
   await worker.flushNext();
+  assert.equal(document.querySelector('[data-transcript-pending]'), null, 'the final parse is no longer pending');
   assert.equal(document.querySelector('strong')?.textContent, 'settled', 'swaps in resolved worker AST');
 });
 

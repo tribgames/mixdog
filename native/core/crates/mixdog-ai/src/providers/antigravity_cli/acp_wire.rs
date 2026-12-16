@@ -1366,7 +1366,7 @@ impl AcpClient {
                 "clientInfo": {
                     "name": "mixdog",
                     "title": "Mixdog",
-                    "version": env!("CARGO_PKG_VERSION"),
+                    "version": mixdog_rt::app_version(),
                 },
             }),
             timeout,

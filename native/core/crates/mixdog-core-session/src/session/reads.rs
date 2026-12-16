@@ -384,12 +384,6 @@ pub(crate) fn json_bytes<T: serde::Serialize>(value: &T) -> usize {
     serde_json::to_writer(&mut counter, value).map_or(0, |()| counter.0)
 }
 
-/// Exact UTF-8 JSON byte length of `unit` without allocating a serialized buffer.
-#[cfg(test)]
-pub(crate) fn unit_bytes(unit: &mixdog_app_protocol::v2::thread::TranscriptUnit) -> usize {
-    json_bytes(unit)
-}
-
 /// The unit of one compaction boundary.
 fn boundary_unit(boundary: &super::seams::PageBoundary) -> StoredUnit {
     let items = super::transcript::boundary_items(&boundary.cid, boundary.at, &boundary.model_switches);
@@ -2315,7 +2309,7 @@ mod occurrence_tests {
         let owned_bytes = serde_json::to_vec(&owned).expect("protocol unit serializes");
         assert_eq!(wire_bytes, owned_bytes, "WireTranscriptUnit must match TranscriptUnit byte-for-byte");
         assert_eq!(stored.bytes, owned_bytes.len(), "measured bytes match exact JSON byte length");
-        assert_eq!(stored.bytes, unit_bytes(&owned));
+        assert_eq!(stored.bytes, json_bytes(&owned));
         assert_eq!(stored.into_transcript_unit(), owned, "owned conversion preserves exact TranscriptUnit");
     }
 }

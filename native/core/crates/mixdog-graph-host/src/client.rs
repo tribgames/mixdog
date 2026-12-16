@@ -18,7 +18,7 @@ use crate::frame::FrameReader;
 use crate::wire::FromWorker;
 
 pub(crate) enum LinkEvent {
-    Message(FromWorker),
+    Message(Box<FromWorker>),
     /// The helper's output ended between messages.
     Eof,
     /// The helper's output is not frames of messages, or it could not be read.
@@ -56,7 +56,7 @@ impl Client {
                     Ok(Some(message)) => {
                         #[cfg(feature = "test-support")]
                         crate::testing::reader_window();
-                        LinkEvent::Message(message)
+                        LinkEvent::Message(Box::new(message))
                     }
                     Ok(None) => LinkEvent::Eof,
                     Err(error) => LinkEvent::Malformed(error.to_string()),

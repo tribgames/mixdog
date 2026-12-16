@@ -255,7 +255,7 @@ impl LspSection {
 
     /// Removes every entry matching `predicate` in one pass, cloning each touched shard at most once
     /// while leaving untouched shards shared.
-    fn remove_where(&self, mut predicate: impl FnMut(&LspRow) -> bool) -> Option<(Self, Vec<(Arc<str>, Arc<LspRow>)>)> {
+    fn remove_where(&self, mut predicate: impl FnMut(&LspRow) -> bool) -> Option<(Self, LspShard)> {
         let mut removed = Vec::new();
         let mut next: Option<Self> = None;
         for (idx, slot) in self.shards.iter().enumerate() {

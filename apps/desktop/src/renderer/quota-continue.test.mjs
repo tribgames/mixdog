@@ -155,6 +155,12 @@ const dockProps = (overrides = {}) => ({
 });
 
 const banner = (document) => document.querySelector('.composer-quota-card');
+const dockOrder = (document) =>
+  [...document.querySelector('.composer-region').children].flatMap((child) =>
+    child.classList.contains('composer-tray')
+      ? [...child.querySelector('.composer-tray-body').children].map((item) => item.className)
+      : [child.className]
+  );
 const guidanceText = (otherAccount = false) =>
   otherAccount
     ? translate("Switch accounts or to another provider's model to continue now")
@@ -183,8 +189,7 @@ test('the quota banner is one line between the island and the composer, with no 
     onToggleResume: () => calls.push('toggle'),
   });
   const section = banner(document);
-  const order = [...document.querySelector('.composer-region').children].map((child) => child.className);
-  assert.deepEqual(order, ['composer-island-slot', 'composer-quota-card', 'composer']);
+  assert.deepEqual(dockOrder(document), ['composer-island-slot', 'composer-quota-card', 'composer']);
   assert.equal(document.querySelector('.composer-island-slot').dataset.mode, 'pill', 'the island stays a pill');
   assert.ok(section.querySelector('svg.composer-quota-card-icon'), 'warning glyph');
   assert.equal(section.querySelector('.composer-quota-card-title').textContent, translate('Usage limit reached'));
@@ -238,8 +243,7 @@ test('a remote outage renders no connection card above the composer while blocki
   );
   await act(async () => setRemoteConnectionState('reconnecting'));
   await act(() => new Promise((resolve) => realSetTimeout(resolve, 10)));
-  const order = [...document.querySelector('.composer-region').children].map((child) => child.className);
-  assert.deepEqual(order, ['composer-island-slot', 'composer']);
+  assert.deepEqual(dockOrder(document), ['composer-island-slot', 'composer']);
   assert.equal(document.querySelector('.composer-connection-line'), null);
   assert.equal(sendBlocked, true);
 });

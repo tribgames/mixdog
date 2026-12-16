@@ -407,10 +407,11 @@ async fn a_held_disk_holds_back_nothing_the_turn_shows() {
     let provider = Arc::new(ArmedOnSend { inner: scripted.clone(), arm: Mutex::new(Some(arm)) });
     let workspace = tempfile::tempdir().unwrap();
     let mut deps = rig.deps_parts(rig.store.clone());
+    // An uncapped call can finish while streaming, before the batch whose order this test checks.
     deps.runs = Arc::new(RunHostFactory::new(
         mixdog_services::task_reports::runtime_state::RuntimeLiveness::new(),
         mixdog_tools::web::NativeSearchUsageSinks::new(),
-        Arc::new(Parts { provider, workspace: workspace.path().to_path_buf(), more: Vec::new(), settle: None, effort: None }),
+        Arc::new(Capped(Parts { provider, workspace: workspace.path().to_path_buf(), more: Vec::new(), settle: None, effort: None })),
     ));
     let directory = SessionDirectory::new(Arc::new(deps));
     let reply = directory

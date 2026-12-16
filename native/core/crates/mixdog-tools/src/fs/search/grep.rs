@@ -1777,6 +1777,8 @@ fn scan_request(
     (request, deadlines)
 }
 
+type ScanLimits<'a> = (Mode, Option<usize>, Option<BareFit>, Option<(&'a AtomicUsize, usize)>);
+
 impl GrepTool {
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
     #[allow(clippy::too_many_arguments)]
@@ -1785,7 +1787,7 @@ impl GrepTool {
         ctx: &ToolContext,
         stream: &mut dyn mixdog_core_api::domain::common::EventSource<Result<SearchMatch, FsError>>,
         (abs, prefix, single_file): (&AbsPath, &str, bool),
-        (mode, bound, bare_fit, shared_budget): (Mode, Option<usize>, Option<BareFit>, Option<(&AtomicUsize, usize)>),
+        (mode, bound, bare_fit, shared_budget): ScanLimits<'_>,
         (pattern, multiline): (&str, bool),
         deadlines: SearchDeadlines,
     ) -> Result<Scanned, ToolError> {

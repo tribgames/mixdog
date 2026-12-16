@@ -679,7 +679,7 @@ impl PromptTiming {
 
     fn take_ms(&mut self, usage: Option<&Usage>) -> Option<u64> {
         let elapsed = std::mem::take(&mut self.settled);
-        (!elapsed.is_zero() && usage.is_some_and(|u| u.output_tokens > 0)).then(|| elapsed.as_millis() as u64)
+        (!elapsed.is_zero() && usage.is_some_and(|u| u.output_tokens > 0)).then_some(elapsed.as_millis() as u64)
     }
 
     fn take_disposition(&mut self, parked_open_prompt: bool) -> crate::registry::accounted::StepDisposition {
@@ -3032,6 +3032,8 @@ enum IncomingFailure {
     Fatal(ProviderError),
 }
 
+type PreparedTimer = (u64, CancellationToken);
+
 #[derive(Default)]
 struct HandleLifecycle {
     reservations: usize,
@@ -3039,8 +3041,8 @@ struct HandleLifecycle {
     keepalive_running: bool,
     idle_running: bool,
     retired: bool,
-    idle_timer: Option<(u64, CancellationToken)>,
-    keepalive_timer: Option<(u64, CancellationToken)>,
+    idle_timer: Option<PreparedTimer>,
+    keepalive_timer: Option<PreparedTimer>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3396,7 +3398,7 @@ impl AgyHostHandle {
         }
     }
 
-    fn prepare_idle_timer_locked(&self, state: &mut HandleLifecycle) -> Option<(u64, CancellationToken)> {
+    fn prepare_idle_timer_locked(&self, state: &mut HandleLifecycle) -> Option<PreparedTimer> {
         if self.timers.idle_stop.is_zero() || tokio::runtime::Handle::try_current().is_err() {
             return None;
         }
@@ -3409,7 +3411,7 @@ impl AgyHostHandle {
         Some((generation, child))
     }
 
-    fn prepare_keepalive_timer_locked(&self, state: &mut HandleLifecycle) -> Option<(u64, CancellationToken)> {
+    fn prepare_keepalive_timer_locked(&self, state: &mut HandleLifecycle) -> Option<PreparedTimer> {
         if self.timers.cache_keepalive_interval.is_zero() || tokio::runtime::Handle::try_current().is_err() {
             return None;
         }
@@ -3422,7 +3424,7 @@ impl AgyHostHandle {
         Some((generation, child))
     }
 
-    fn prepare_recovery_timers_locked(&self, state: &mut HandleLifecycle) -> (Option<(u64, CancellationToken)>, Option<(u64, CancellationToken)>) {
+    fn prepare_recovery_timers_locked(&self, state: &mut HandleLifecycle) -> (Option<PreparedTimer>, Option<PreparedTimer>) {
         if state.retired || state.reservations > 0 || state.exclusive_locks > 0 || state.keepalive_running || state.idle_running || self.chain.is_busy() {
             return (None, None);
         }
@@ -3496,7 +3498,7 @@ impl AgyHostHandle {
         }));
     }
 
-    fn spawn_prepared_timers(self: &Arc<Self>, idle_task: Option<(u64, CancellationToken)>, keepalive_task: Option<(u64, CancellationToken)>) {
+    fn spawn_prepared_timers(self: &Arc<Self>, idle_task: Option<PreparedTimer>, keepalive_task: Option<PreparedTimer>) {
         if let Some((generation, child)) = idle_task {
             self.spawn_idle_timer_task(generation, child);
         }
@@ -3888,7 +3890,7 @@ fn record_announcement(calls: &mut ToolAnnouncements, id: String, name: String, 
     if let Some(fields) = input.as_object_mut() {
         for (key, expected) in [("ServerName", MIXDOG_MCP_SERVER_NAME), ("serverName", MIXDOG_MCP_SERVER_NAME), ("ToolName", &name), ("toolName", &name)] {
             if fields.get(key).and_then(Value::as_str) == Some(expected) {
-                fields.remove(key);
+                fields.shift_remove(key);
             }
         }
     }

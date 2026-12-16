@@ -1620,21 +1620,14 @@ impl SessionActor {
     }
 
     fn signal_notification_wake(&self, qid: &str, task_id: Option<&str>) {
-        let (skip, user_pending) = {
-            let wake = self.cell.wake.lock().unwrap_or_else(|e| e.into_inner());
-            let skip = wake.broadcasted.contains(qid) || wake.consumed.contains(qid) || task_id.is_some_and(|id| wake.acknowledged_tasks.contains(id));
-            (skip, wake.user_pending)
-        };
-        if skip {
-            return;
+        {
+            let mut wake = self.cell.wake.lock().unwrap_or_else(|e| e.into_inner());
+            if task_id.is_some_and(|id| wake.acknowledged_tasks.contains(id)) || !wake.broadcasted.insert(qid.to_owned()) {
+                return;
+            }
         }
-        let released = self.deps.wakes.notification(&self.id, task_id);
-        let mut wake = self.cell.wake.lock().unwrap_or_else(|e| e.into_inner());
-        if released > 0 {
-            wake.broadcasted.insert(qid.to_owned());
-            wake.consumed.insert(qid.to_owned());
-        } else if !user_pending {
-            wake.broadcasted.insert(qid.to_owned());
+        if self.deps.wakes.notification(&self.id, task_id) > 0 {
+            self.cell.wake.lock().unwrap_or_else(|e| e.into_inner()).consumed.insert(qid.to_owned());
         }
     }
 

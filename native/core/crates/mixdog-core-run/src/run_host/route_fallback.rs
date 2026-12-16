@@ -2835,9 +2835,9 @@ mod reconsider_tests {
         let make_host = |session: Value, gone: &[&'static str]| {
             let mut host = stub(session, gone, &[]);
             host.config = same_model_config.clone();
-            host.agents = vec![("acp-antigravity-cli", Ok(()))];
+            host.agents = vec![("acp-antigravity", Ok(()))];
             host.model_labels = HashMap::from([("claude-opus-5.5", "Claude Opus 5.5")]);
-            host.provider_labels = HashMap::from([("acp-antigravity-cli", "Antigravity")]);
+            host.provider_labels = HashMap::from([("acp-antigravity", "Antigravity")]);
             host
         };
 
@@ -2883,7 +2883,7 @@ mod reconsider_tests {
             "routeFallbackFailures": [
                 { "provider": "anthropic-oauth", "model": "claude-opus-5.5", "kind": "quota_exhausted", "error": "quota A" },
                 { "provider": "cursor-oauth", "model": "claude-opus-5.5", "kind": "quota_exhausted", "error": "quota B" },
-                { "provider": "acp-antigravity-cli", "model": "claude-opus-5.5", "kind": "quota_exhausted", "error": "quota C" },
+                { "provider": "acp-antigravity", "model": "claude-opus-5.5", "kind": "quota_exhausted", "error": "quota C" },
             ],
         });
         let (route, _) = hop_over(make_host(exhausted, &[]));
@@ -2897,7 +2897,7 @@ mod reconsider_tests {
         );
 
         // 6. Cross-model hop keeps plain labels unchanged.
-        let (route, _) = hop_over(make_host(primary, &["cursor-oauth", "acp-antigravity-cli"]));
+        let (route, _) = hop_over(make_host(primary, &["cursor-oauth", "acp-antigravity"]));
         let RouteDecision::Switch(switch) = route.decide(quota_out(), None).await else { panic!("hop to GPT-6.2-Astra") };
         assert_eq!(switch.notice, "Claude Opus 5.5 usage limit reached — switched to GPT-6.2-Astra.");
     }

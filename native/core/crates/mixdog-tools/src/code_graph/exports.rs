@@ -333,14 +333,12 @@ pub(super) fn exposing_files(graph: &Graph, roots: &[String], name: &str) -> Arc
                         let entry_bytes =
                             (std::mem::size_of::<(Box<str>, ResolvedReExports)>() + 1 + importer_rel.len()) as u64 + resolved_reexports_bytes(&built);
                         let mut map = graph.exposing.forwarding.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let hit = map
-                            .entry(importer_rel.into())
+                        map.entry(importer_rel.into())
                             .or_insert_with(|| {
                                 graph.exposing.bytes.fetch_add(entry_bytes, Ordering::Relaxed);
                                 Arc::clone(&built)
                             })
-                            .clone();
-                        hit
+                            .clone()
                     }
                 }
             };
@@ -365,12 +363,10 @@ pub(super) fn exposing_files(graph: &Graph, roots: &[String], name: &str) -> Arc
     let exposed = Arc::new(exposed);
     let entry_bytes = exposed_entry_bytes(&cache_key, &exposed);
     let mut map = graph.exposing.exposed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let cached = map
-        .entry(cache_key)
+    map.entry(cache_key)
         .or_insert_with(|| {
             graph.exposing.bytes.fetch_add(entry_bytes, Ordering::Relaxed);
             Arc::clone(&exposed)
         })
-        .clone();
-    cached
+        .clone()
 }

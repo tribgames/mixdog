@@ -1526,10 +1526,8 @@ impl LspManager {
     fn close_document(
         self: &Arc<Self>,
         owner: DocOwner,
-        project_path: &str,
-        root: &Path,
+        (project_path, root, language_id): (&str, &Path, &str),
         spec_result: WsResult<Option<Spec>>,
-        input: &DocumentInput,
         uri: &str,
         call: &mut CallGuard<'_>,
     ) -> Value {
@@ -1544,7 +1542,7 @@ impl LspManager {
             Ok(Some(spec)) => spec,
             Ok(None) => return public_state(None, "unsupported", None, None),
             Err(error) => {
-                return self.emit_status_locked(&mut state, (project_path, root, &input.language_id), None, "error", Some(&error.message), None, None);
+                return self.emit_status_locked(&mut state, (project_path, root, language_id), None, "error", Some(&error.message), None, None);
             }
         };
         let key = session_key(root, &spec);
@@ -1558,7 +1556,7 @@ impl LspManager {
         if session.idle_task.lock().expect("lsp idle").is_none() {
             self.schedule_idle_locked(&mut state, &session);
         }
-        let caps = session.capabilities(&input.language_id, Some(uri));
+        let caps = session.capabilities(language_id, Some(uri));
         public_state(Some(&spec), "ready", None, Some(&caps))
     }
 
@@ -1600,7 +1598,7 @@ impl LspManager {
                 return Ok(public_state(spec.as_ref(), "stopped", None, None));
             }
             let uri = file_uri(&project_entry_path(root, &input.rel_path)?);
-            return Ok(self.close_document(doc_owner, project_path, root, spec_result, &input, &uri, &mut call));
+            return Ok(self.close_document(doc_owner, (project_path, root, &input.language_id), spec_result, &uri, &mut call));
         }
         let mut root_open = self.begin_root_open(root);
         let spec = match self.spec_for(root, &input.language_id, &call.call.cancel).await {

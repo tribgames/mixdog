@@ -99,6 +99,9 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("mixdog-core-domains/src/domains/ai_account/custom_admin.rs", "self.vault.get(&account)", "the store behind the vault performs and counts the read"),
     ("mixdog-core-config/src/config/secret_changes.rs", "self.inner.get(account)", "a wrapper that delegates to the SecretStore, which counts"),
     ("mixdog-ai/src/accounts/rotation.rs", "state.last_probe.get(", "a map of probe times, not a secret store"),
+    ("mixdog-ai/src/providers/antigravity_cli/adapter.rs", "std::env::var(BIN_ENV_OVERRIDE)", "the CLI executable path"),
+    ("mixdog-ai/src/providers/antigravity_cli/binary.rs", "std::env::var(BIN_ENV_OVERRIDE)", "the CLI executable path"),
+    ("mixdog-ai/src/providers/antigravity_cli/mcp_bridge.rs", "std::env::var(PORT_ENV)", "the loopback port number, not the bridge token"),
     (
         "mixdog-ai/src/accounts/mod.rs",
         "env.var(variable)",
@@ -241,7 +244,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "std::env::var_os(name).map(|value| value.to_string_lossy()",
         "the proxy route variables (HTTP_PROXY, NO_PROXY): endpoints",
     ),
-    ("mixdog-ai/src/netproxy/system.rs", "std::env::var(\"SystemRoot\")", "the Windows directory"),
     ("mixdog-ai/src/providers/compat/login/command_code.rs", "std::env::var_os(\"USERPROFILE\")", "the home directory"),
     ("mixdog-ai/src/providers/compat/login/command_code.rs", "std::env::var_os(\"HOME\")", "the home directory"),
     ("mixdog-ai/src/providers/compat/xai_cache.rs", "self.environment.and_then(|env| env.var(name))", "cache-lane tuning variables (scope, shards, auto)"),

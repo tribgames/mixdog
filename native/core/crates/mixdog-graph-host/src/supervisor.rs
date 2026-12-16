@@ -943,8 +943,10 @@ impl Actor {
         generation.output_ended |= ended;
         let exit_code = generation.exit_code;
         match event {
-            LinkEvent::Message(FromWorker::Ready { ready }) => self.ready(ready),
-            LinkEvent::Message(FromWorker::Reply { id, reply }) => self.reply(id, reply),
+            LinkEvent::Message(message) => match *message {
+                FromWorker::Ready { ready } => self.ready(ready),
+                FromWorker::Reply { id, reply } => self.reply(id, reply),
+            },
             LinkEvent::Eof if matches!(self.phase, Phase::Retiring { .. }) => {}
             LinkEvent::Eof => self.fail_generation(exit_code.map_or(TransportError::Eof, TransportError::Exited)),
             LinkEvent::Malformed(error) => self.fail_generation(TransportError::Malformed(error)),
