@@ -423,10 +423,6 @@ jobs:
           if [ "${#keep[@]}" -gt 0 ]; then
             security list-keychains -d user -s "${keep[@]}"
           fi
-      - name: Ensure Rosetta 2 is available for x64 packaging on Apple Silicon
-        if: runner.environment == 'github-hosted' && inputs.platform == 'darwin' && inputs.arch == 'x64' && runner.arch == 'ARM64'
-        shell: bash
-        run: arch -x86_64 /usr/bin/true 2>/dev/null || softwareupdate --install-rosetta --agree-to-license
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"

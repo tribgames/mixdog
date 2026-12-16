@@ -178,11 +178,9 @@ test('publish downloads only the npm tarball artifact into staged-npm/npm-tarbal
   assert.equal(download.with.path, 'staged-npm/npm-tarballs');
 });
 
-test('macOS arm64 and x64 packaging run in parallel on distinct runners with Rosetta 2 on hosted ARM64', () => {
+test('macOS packages use separate native runners for Apple Silicon and Intel', () => {
   assert.equal(release.jobs['desktop-darwin-arm64'].with.runner, 'mixdog-m4-gate');
-  assert.equal(release.jobs['desktop-darwin-x64'].with.runner, 'macos-15');
-  const steps = load('desktop-package.yml').jobs.package.steps;
-  const rosetta = steps.findIndex((s) => /--install-rosetta/.test(s.run ?? ''));
-  const setupNode = steps.findIndex((s) => s.uses?.startsWith('actions/setup-node@'));
-  assert.ok(rosetta >= 0 && rosetta < setupNode, 'Rosetta 2 check runs before setup-node');
+  assert.equal(release.jobs['desktop-darwin-x64-prepare'].with.runner, 'macos-15-intel');
+  assert.equal(release.jobs['desktop-darwin-x64'].with.runner, 'macos-15-intel');
+  assert.equal(load('desktop-package.yml').jobs.package['runs-on'], '${{ inputs.runner }}');
 });

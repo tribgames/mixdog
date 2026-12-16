@@ -873,7 +873,7 @@ jobs:
       ref: ${{ inputs.ref }}
       tag: ${{ needs.prepare-github-release.outputs.tag }}
       release_id: ${{ needs.prepare-github-release.outputs.release_id }}
-      runner: macos-15
+      runner: macos-15-intel
       platform: darwin
       arch: x64
       artifact_arch: x64
