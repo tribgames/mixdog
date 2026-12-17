@@ -116,3 +116,90 @@ test('new-session phone layout: chips above the card, model in the card row, not
     });
   }
 });
+
+test('phone chat island rests directly above the card even with intervening composer trays (#603)', async (t) => {
+  const styles = await build({
+    stdin: {
+      resolveDir: fileURLToPath(new URL('.', import.meta.url)),
+      loader: 'css',
+      contents:
+        '@import "./font-faces.css"; @import "./ui/tokens.css"; @import "./styles.css"; @import "./desktop.css"; @import "./desktop/composer-add-menu.css"; @import "./agent-chat.css";',
+    },
+    outfile: 'chat-mobile-island.css',
+    bundle: true,
+    write: false,
+    loader: { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl' },
+  });
+  const browser = await launchPuppeteerBrowser(puppeteer, {
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
+    headless: true,
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setViewport({ width: 360, height: 800 });
+  await page.setContent(`<!doctype html><html data-mixdog-mobile-tabs><body style="margin:0">
+    <main class="workspace" style="width:100vw;height:700px">
+      <section class="conversation" style="height:700px;justify-content:flex-end">
+        <div class="composer-region">
+          <div class="composer-island-slot" data-presence="open" style="--island-slot-height:46px">
+            <div class="composer-island-stage">
+              <div class="composer-island" data-mode="pill">
+                <div class="composer-island-pill"><span>Agents</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="composer-tray"><div class="composer-tray-body"></div></div>
+          <div class="composer-tray"><div class="composer-tray-body"></div></div>
+          <div class="composer-context-line"></div>
+          <form class="composer" data-card>
+            <div class="composer-input-row"><textarea rows="1" aria-label="Message"></textarea></div>
+            <div class="composer-footer"><button type="button" class="composer-tool">+</button>
+              <span class="composer-primary-actions"><button type="button" class="send-button">↑</button></span>
+            </div>
+          </form>
+        </div>
+      </section>
+    </main>
+  </body></html>`);
+  await page.addStyleTag({ content: styles.outputFiles[0].text });
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const openMetrics = await page.evaluate(() => {
+    const island = document.querySelector('.composer-island').getBoundingClientRect();
+    const contextLine = document.querySelector('.composer-context-line').getBoundingClientRect();
+    const composer = document.querySelector('form.composer').getBoundingClientRect();
+    return {
+      gap: Math.round(composer.top - island.bottom),
+      contextHeight: Math.round(contextLine.height),
+    };
+  });
+  assert.ok(
+    openMetrics.gap >= 8 && openMetrics.gap <= 16,
+    `island should sit one stage gap above composer, got ${openMetrics.gap}px`
+  );
+  assert.equal(openMetrics.contextHeight, 0, 'empty context line collapses while island is open');
+
+  const openComposerTop = await page.evaluate(() =>
+    Math.round(document.querySelector('form.composer').getBoundingClientRect().top)
+  );
+  await page.evaluate(() => {
+    const slot = document.querySelector('.composer-island-slot');
+    slot.setAttribute('data-presence', 'closing');
+    slot.style.setProperty('--island-slot-height', '18px');
+  });
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const closingComposerTop = await page.evaluate(() =>
+    Math.round(document.querySelector('form.composer').getBoundingClientRect().top)
+  );
+  assert.equal(closingComposerTop, openComposerTop, 'closing animation keeps composer steady without dipping');
+
+  await page.evaluate(() => {
+    document.querySelector('.composer-island-slot').setAttribute('data-presence', 'closed');
+  });
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const closedMetrics = await page.evaluate(() => ({
+    contextHeight: Math.round(document.querySelector('.composer-context-line').getBoundingClientRect().height),
+    composerTop: Math.round(document.querySelector('form.composer').getBoundingClientRect().top),
+  }));
+  assert.ok(closedMetrics.contextHeight >= 34, `closed island restores reserved context band, got ${closedMetrics.contextHeight}px`);
+  assert.equal(closedMetrics.composerTop, openComposerTop, 'closed handoff keeps composer steady without jumping');
+});

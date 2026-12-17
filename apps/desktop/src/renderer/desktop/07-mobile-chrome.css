@@ -439,11 +439,19 @@ html[data-mixdog-mobile-tabs] .composer-context-line {
   overflow-x: auto;
   scrollbar-width: none;
 }
-/* In a chat the line is empty and the island takes its place: the slot is
-   pulled down over the reserved band, so the pill rests the PC's stage gap
-   above the card instead of floating a band higher, and the card stays put. */
-html[data-mixdog-mobile-tabs] .composer-island-slot:not([data-presence="closed"]) + .composer-context-line:empty {
-  margin-top: calc(-1 * var(--island-rest-height));
+/* In a chat the line is empty and the island takes its place: collapse the
+   reserved band across any intervening tray so the pill rests the PC's stage
+   gap above the card, and hold the resting floor on the slot through open and
+   close transitions so the dock never dips or jumps. */
+html[data-mixdog-mobile-tabs] .composer-island-slot:not([data-presence="closed"]) ~ .composer-context-line:empty {
+  min-height: 0;
+  margin-bottom: 0;
+}
+html[data-mixdog-mobile-tabs]
+  .composer-island-slot[data-presence]:not([data-presence="closed"], [data-overdrawn]):has(
+    ~ .composer-context-line:empty
+  ) {
+  min-height: var(--island-rest-height);
 }
 html[data-mixdog-mobile-tabs] .composer-context-line::-webkit-scrollbar {
   display: none;
