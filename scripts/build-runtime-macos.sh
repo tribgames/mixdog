@@ -28,7 +28,7 @@ OUTPUT_NAME="mixdog-runtime-${TARGET_OS}-${TARGET_ARCH}-pg${PG_VERSION}-pgvector
 mkdir -p "$BUILD_DIR" "$STAGE_DIR" "$DIST_DIR" "$RUNTIME_DIR"/{bin,lib,share}
 
 echo "==> Installing build dependencies via Homebrew"
-brew install readline icu4c openssl@3 pkg-config curl git dylibbundler
+HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install readline icu4c openssl@3 pkg-config dylibbundler
 
 BREW_PREFIX="$(brew --prefix)"
 export CPPFLAGS="-I${BREW_PREFIX}/opt/readline/include -I${BREW_PREFIX}/opt/openssl@3/include -I${BREW_PREFIX}/opt/icu4c/include"
