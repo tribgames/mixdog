@@ -734,32 +734,40 @@ pub enum AcpNotification {
 /// Inspects `_meta.mcp.{server,tool}`, `rawInput.{ServerName,ToolName}`, and
 /// `mcp_<server>_<tool>` naming conventions (including `mcp_mixdog_<tool>`).
 pub fn extract_mcp_tool(value: &Value) -> (Option<String>, Option<String>) {
-    if let Some(mcp) = value.pointer("/_meta/mcp").and_then(Value::as_object) {
-        let server = mcp.get("server").or_else(|| mcp.get("serverName")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
-        let tool =
-            mcp.get("tool").or_else(|| mcp.get("toolName")).or_else(|| mcp.get("name")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
-        if server.is_some() || tool.is_some() {
-            return (server, tool);
+    checked_mcp_tool(value).unwrap_or_default()
+}
+
+// A conflict must not fall back to a prefixed name as if MCP identity were absent.
+fn checked_mcp_tool(value: &Value) -> Option<(Option<String>, Option<String>)> {
+    fn agree(field: &mut Option<String>, candidate: &str) -> Option<()> {
+        if !candidate.is_empty() && field.get_or_insert_with(|| candidate.to_owned()) != candidate {
+            return None;
         }
+        Some(())
     }
 
-    if let Some(raw_input) = value.get("rawInput").and_then(Value::as_object) {
-        let server = raw_input.get("ServerName").or_else(|| raw_input.get("serverName")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
-        let tool = raw_input.get("ToolName").or_else(|| raw_input.get("toolName")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
-        if server.is_some() || tool.is_some() {
-            return (server, tool);
+    let (mut server, mut tool) = (None, None);
+    for call in value.get("toolCall").into_iter().chain(std::iter::once(value)) {
+        let meta = &call["_meta"]["mcp"];
+        let raw = &call["rawInput"];
+        for key in [&meta["server"], &meta["serverName"], &raw["ServerName"], &raw["serverName"]] {
+            if let Some(name) = key.as_str() {
+                agree(&mut server, name)?;
+            }
+        }
+        for key in [&meta["tool"], &meta["toolName"], &meta["name"], &raw["ToolName"], &raw["toolName"]] {
+            if let Some(name) = key.as_str() {
+                agree(&mut tool, name)?;
+            }
+        }
+        for key in ["name", "tool", "title"] {
+            if let Some((s, t)) = call[key].as_str().and_then(parse_mcp_prefixed_name) {
+                agree(&mut server, &s)?;
+                agree(&mut tool, &t)?;
+            }
         }
     }
-
-    for key in ["name", "tool", "title"] {
-        if let Some(candidate) = value.get(key).and_then(Value::as_str)
-            && let Some(parsed) = parse_mcp_prefixed_name(candidate)
-        {
-            return (Some(parsed.0), Some(parsed.1));
-        }
-    }
-
-    (None, None)
+    Some((server, tool))
 }
 
 fn parse_mcp_prefixed_name(text: &str) -> Option<(String, String)> {
@@ -835,7 +843,9 @@ fn tool_id(update: &Value) -> String {
 
 fn tool_header(update: &Value) -> AcpNotification {
     let tool_call_id = tool_id(update);
-    let (mcp_server, mcp_tool) = extract_mcp_tool(update);
+    let Some((mcp_server, mcp_tool)) = checked_mcp_tool(update) else {
+        return AcpNotification::RestrictedTool(tool_call_id);
+    };
     if mcp_server.is_none() && restricted_tool(update) {
         return AcpNotification::RestrictedTool(tool_call_id);
     }
@@ -917,9 +927,9 @@ pub enum AcpIncoming {
 pub fn parse_permission_request(rpc_id: Value, params: &Value) -> PermissionRequest {
     let tool_call = params.get("toolCall").unwrap_or(params);
     let tool_call_id = tool_call.get("toolCallId").or_else(|| params.get("toolCallId")).and_then(Value::as_str).map(str::to_owned);
-    let (mcp_server, mcp_tool) = {
-        let primary = extract_mcp_tool(tool_call);
-        if primary.0.is_some() || primary.1.is_some() { primary } else { extract_mcp_tool(params) }
+    let options = params.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
+    let Some((mcp_server, mcp_tool)) = checked_mcp_tool(params) else {
+        return PermissionRequest { rpc_id, restricted: true, tool_call_id, tool_name: String::new(), mcp_server: None, raw_input: Value::Null, options };
     };
     let tool_name = mcp_tool
         .or_else(|| {
@@ -933,7 +943,6 @@ pub fn parse_permission_request(rpc_id: Value, params: &Value) -> PermissionRequ
         })
         .unwrap_or_default();
     let raw_input = tool_call.get("rawInput").or_else(|| params.get("rawInput")).cloned().unwrap_or(Value::Null);
-    let options = params.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
 
     PermissionRequest { rpc_id, restricted: restricted_tool(tool_call), tool_call_id, tool_name, mcp_server, raw_input, options }
 }
