@@ -4,6 +4,33 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+Esta versão adiciona limpeza manual e automática de pontos de verificação, torna conversas longas no Antigravity ACP mais confiáveis e remove o espaço extra acima do campo de mensagem no celular.
+
+### Novos recursos
+
+- **Pontos de verificação do projeto** — Adicionados o uso de armazenamento e a opção “Limpar todos os pontos de verificação” em Configurações do projeto › Pontos de verificação. Limpar os pontos de verificação mantém arquivos, conversas e o histórico do Git intactos (#589).
+- **Limpeza automática** — Adicionada a opção “Limpar pontos de verificação quando sessões forem excluídas automaticamente” em Configurações › Geral › Sessões. Ela vem ativada por padrão e mantém os pontos de verificação usados por outras sessões.
+
+### Alterações
+
+- Alterados novos perfis para arquivar sessões após 7 dias de inatividade e excluí-las 30 dias após o arquivamento. As configurações existentes permanecem inalteradas.
+- Alterado `session` `send` em chats de bots para aceitar `notify: false`. Use essa opção para ignorar o aviso automático de conclusão quando a outra sessão responder diretamente (#590).
+- Alterada a forma como os agentes escolhem modelos. Definir apenas o esforço de raciocínio mantém o modelo e os fallbacks do papel. Indicar um modelo usa apenas esse modelo.
+- Alterado o runtime de memória no Windows para incluir uma `vector.dll` assinada (#602).
+
+### Correções de bugs
+
+- Corrigido o Antigravity ACP marcando um turno como concluído quando o modelo imprimia chamadas de ferramentas e resultados sem realmente executar as ferramentas (#598).
+- Corrigido o Antigravity ACP tentando reenviar solicitações grandes demais após a compactação ou usando o limite de solicitação errado após uma troca de modelo (#599).
+- Corrigido o Antigravity ACP informando uma alteração bem-sucedida no esforço de raciocínio quando o nível solicitado não havia entrado em vigor.
+- Corrigida a limpeza de pontos de verificação interferindo em trabalhos ativos ou removendo dados ainda necessários para o Desfazer após uma reinicialização.
+- Corrigidos agentes ignorando silenciosamente um diretório de trabalho conflitante em um worktree gerenciado. O Mixdog agora informa o conflito antes de o agente iniciar (#569).
+- Corrigida a barra de status ficando muito acima do campo de mensagem no celular e deslocando a conversa ao fechar (#603, #610, thanks @Lahai-Roi).
+- Corrigidos itens na barra lateral direita saltando quando o Contexto era atualizado durante uma resposta.
+- Corrigida a perda ocasional de tokens OAuth da Anthropic recém-renovados quando dois processos salvavam credenciais ao mesmo tempo (#604).
+- Corrigido o monitoramento do cursor no Windows parando quando o auxiliar de entrada elevado era encerrado.
+- Corrigida uma atualização do relay que impedia os usuários de se conectarem remotamente ao app web (#597).
+
 ## v1.5.6 - 2026-12-16
 
 Esta versão adiciona suporte a várias contas no Antigravity ACP, traz o modo GPT-6.3 Persistent e facilita a navegação em conversas longas.

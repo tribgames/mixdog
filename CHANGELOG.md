@@ -5,6 +5,33 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
+This release adds manual and automatic checkpoint cleanup, makes long Antigravity ACP conversations more reliable, and removes the extra space above the mobile message box.
+
+### New features
+
+- **Project checkpoints** — Added storage usage and Clear all checkpoints under Project settings › Checkpoints. Clearing checkpoints leaves files, conversations, and Git history intact (#589).
+- **Automatic cleanup** — Added Clean up checkpoints when sessions are auto-deleted under Settings › General › Sessions. It’s on by default and keeps checkpoints other sessions use.
+
+### Changes
+
+- Changed new profiles to archive sessions after 7 days of inactivity and delete them 30 days after archiving. Existing settings stay the same.
+- Changed `session` `send` in bot chats to accept `notify: false`. Use it to skip the automatic completion notice when the other session replies directly (#590).
+- Changed how agents choose models. Setting only reasoning effort keeps the role’s model and fallbacks. Naming a model uses that model alone.
+- Changed the Windows memory runtime to include a signed `vector.dll` (#602).
+
+### Bug fixes
+
+- Fixed Antigravity ACP marking a turn complete when the model printed tool calls and results without actually running the tools (#598).
+- Fixed Antigravity ACP retrying oversized requests after compaction or using the wrong request limit after a model switch (#599).
+- Fixed Antigravity ACP reporting a successful change to reasoning effort when the requested level hadn’t taken effect.
+- Fixed checkpoint cleanup interfering with active work or removing data still needed for Undo after a restart.
+- Fixed agents silently ignoring a conflicting working directory in a managed worktree. Mixdog now reports the conflict before the agent starts (#569).
+- Fixed the status bar sitting too far above the mobile message box and shifting the conversation when it closed (#603, #610, thanks @Lahai-Roi).
+- Fixed items in the right sidebar jumping when Context refreshed during a response.
+- Fixed newly refreshed Anthropic OAuth tokens sometimes being lost when two processes saved credentials at the same time (#604).
+- Fixed cursor monitoring on Windows stopping when the elevated input helper exited.
+- Fixed a relay update that prevented users from connecting to the web app remotely (#597).
+
 ## v1.5.6 - 2026-12-16
 
 This release adds multi-account support for Antigravity ACP, introduces GPT-6.3 Persistent mode, and makes long conversations easier to navigate.

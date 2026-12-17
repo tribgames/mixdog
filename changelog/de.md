@@ -4,6 +4,33 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
+Diese Version fügt die manuelle und automatische Bereinigung von Sicherungspunkten hinzu, macht lange Antigravity ACP-Unterhaltungen zuverlässiger und entfernt den zusätzlichen Abstand über dem mobilen Eingabefeld.
+
+### Neue Funktionen
+
+- **Projekt-Sicherungspunkte** — Speicherbelegung und „Alle Sicherungspunkte löschen“ unter Projekteinstellungen › Sicherungspunkte hinzugefügt. Das Löschen von Sicherungspunkten lässt Dateien, Unterhaltungen und den Git-Verlauf unangetastet (#589).
+- **Automatische Bereinigung** — „Sicherungspunkte bereinigen, wenn Sitzungen automatisch gelöscht werden“ unter Einstellungen › Allgemein › Sitzungen hinzugefügt. Die Option ist standardmäßig aktiv und behält Sicherungspunkte, die von anderen Sitzungen genutzt werden.
+
+### Änderungen
+
+- Neue Profile so geändert, dass Sitzungen nach 7 Tagen Inaktivität archiviert und 30 Tage nach der Archivierung gelöscht werden. Bestehende Einstellungen bleiben unverändert.
+- `session` `send` in Bot-Chats so geändert, dass `notify: false` akzeptiert wird. Damit lässt sich die automatische Abschlussbenachrichtigung überspringen, wenn die andere Sitzung direkt antwortet (#590).
+- Die Modellauswahl von Agenten geändert. Wird nur der Reasoning-Aufwand festgelegt, bleiben das Modell und die Fallbacks der Rolle erhalten. Wird ein Modell genannt, wird ausschließlich dieses Modell verwendet.
+- Die Windows-Speicher-Laufzeitumgebung so geändert, dass sie eine signierte `vector.dll` enthält (#602).
+
+### Fehlerbehebungen
+
+- Behoben, dass Antigravity ACP einen Durchgang als abgeschlossen markierte, wenn das Modell Werkzeugaufrufe und -ergebnisse ausgab, ohne die Werkzeuge tatsächlich auszuführen (#598).
+- Behoben, dass Antigravity ACP nach einer Komprimierung zu große Anfragen erneut sendete oder nach einem Modellwechsel das falsche Anfragelimit verwendete (#599).
+- Behoben, dass Antigravity ACP eine erfolgreiche Änderung des Reasoning-Aufwands meldete, obwohl die angeforderte Stufe nicht wirksam geworden war.
+- Behoben, dass die Bereinigung von Sicherungspunkten laufende Arbeiten störte oder Daten entfernte, die nach einem Neustart noch für „Rückgängig“ benötigt wurden.
+- Behoben, dass Agenten ein in Konflikt stehendes Arbeitsverzeichnis in einem verwalteten Worktree stillschweigend ignorierten. Mixdog meldet den Konflikt nun, bevor der Agent startet (#569).
+- Behoben, dass die Statusleiste auf Mobilgeräten zu weit über dem Eingabefeld saß und die Unterhaltung beim Schließen verschob (#603, #610, thanks @Lahai-Roi).
+- Behoben, dass Einträge in der rechten Seitenleiste sprangen, wenn sich „Kontext“ während einer Antwort aktualisierte.
+- Behoben, dass frisch aktualisierte Anthropic-OAuth-Tokens manchmal verloren gingen, wenn zwei Prozesse gleichzeitig Zugangsdaten speicherten (#604).
+- Behoben, dass die Cursor-Überwachung unter Windows stoppte, wenn der Eingabe-Helfer mit erhöhten Rechten beendet wurde.
+- Behoben, dass ein Relay-Update verhinderte, dass sich Nutzer aus der Ferne mit der Web-App verbinden konnten (#597).
+
 ## v1.5.6 - 2026-12-16
 
 Diese Version fügt die Mehrkonto-Unterstützung für Antigravity ACP hinzu, führt den GPT-6.3 Persistent-Modus ein und erleichtert die Navigation in langen Unterhaltungen.

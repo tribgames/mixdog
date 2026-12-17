@@ -5,6 +5,33 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
+Cette version ajoute le nettoyage manuel et automatique des points de contrôle, rend les longues conversations Antigravity ACP plus fiables et supprime l'espace superflu au-dessus de la zone de saisie sur mobile.
+
+### Nouvelles fonctionnalités
+
+- **Points de contrôle du projet** — Ajout de l'utilisation du stockage et de « Effacer tous les points de contrôle » sous Réglages du projet › Points de contrôle. L'effacement des points de contrôle laisse les fichiers, les conversations et l'historique Git intacts (#589).
+- **Nettoyage automatique** — Ajout de l'option « Nettoyer les points de contrôle lors de la suppression automatique des sessions » sous Réglages › Général › Sessions. Elle est activée par défaut et conserve les points de contrôle utilisés par d'autres sessions.
+
+### Modifications
+
+- Modification des nouveaux profils pour archiver les sessions après 7 jours d'inactivité et les supprimer 30 jours après l'archivage. Les réglages existants restent inchangés.
+- Modification de `session` `send` dans les discussions de bots pour accepter `notify: false`. Utilisez cette option pour ignorer l'avis de fin automatique lorsque l'autre session répond directement (#590).
+- Modification de la façon dont les agents choisissent leurs modèles. Définir uniquement l'effort de raisonnement conserve le modèle du rôle et ses modèles de secours. Nommer un modèle utilise uniquement ce modèle.
+- Modification de l'environnement d'exécution de la mémoire sous Windows pour inclure un fichier `vector.dll` signé (#602).
+
+### Corrections de bugs
+
+- Correction d'Antigravity ACP qui marquait un tour comme terminé lorsque le modèle affichait des appels d'outils et leurs résultats sans exécuter réellement les outils (#598).
+- Correction d'Antigravity ACP qui relançait des requêtes trop volumineuses après un compactage ou utilisait une mauvaise limite de requête après un changement de modèle (#599).
+- Correction d'Antigravity ACP qui signalait la réussite d'un changement d'effort de raisonnement alors que le niveau demandé n'avait pas pris effet.
+- Correction du nettoyage des points de contrôle qui interférait avec le travail en cours ou supprimait des données encore nécessaires à Annuler après un redémarrage.
+- Correction des agents qui ignoraient silencieusement un répertoire de travail en conflit dans un worktree géré. Mixdog signale désormais le conflit avant le démarrage de l'agent (#569).
+- Correction de la barre d'état placée trop haut au-dessus de la zone de saisie sur mobile et décalant la conversation lors de sa fermeture (#603, #610, thanks @Lahai-Roi).
+- Correction des éléments de la barre latérale droite qui sautaient lorsque Contexte s'actualisait pendant une réponse.
+- Correction des jetons OAuth Anthropic fraîchement actualisés qui étaient parfois perdus lorsque deux processus enregistraient des identifiants en même temps (#604).
+- Correction de la surveillance du curseur sous Windows qui s'arrêtait lorsque l'assistant de saisie avec privilèges élevés se fermait.
+- Correction d'une mise à jour du relais qui empêchait les utilisateurs de se connecter à distance à l'application web (#597).
+
 ## v1.5.6 - 2026-12-16
 
 Cette version ajoute la prise en charge multi-compte pour Antigravity ACP, introduit le mode GPT-6.3 Persistent et facilite la navigation dans les longues conversations.

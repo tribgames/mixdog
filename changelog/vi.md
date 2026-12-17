@@ -4,6 +4,33 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
+Bản phát hành này bổ sung tính năng dọn dẹp điểm kiểm tra thủ công và tự động, giúp các cuộc trò chuyện dài trên Antigravity ACP ổn định hơn và loại bỏ khoảng trống thừa phía trên ô nhập tin nhắn trên điện thoại.
+
+### Tính năng mới
+
+- **Điểm kiểm tra của dự án** — Bổ sung mức dung lượng lưu trữ và nút “Xóa tất cả điểm kiểm tra” trong Cài đặt dự án › Điểm kiểm tra. Việc xóa điểm kiểm tra vẫn giữ nguyên tệp, cuộc trò chuyện và lịch sử Git (#589).
+- **Tự động dọn dẹp** — Bổ sung tùy chọn “Dọn dẹp điểm kiểm tra khi phiên tự động bị xóa” trong Cài đặt › Chung › Phiên. Tùy chọn này bật theo mặc định và vẫn giữ lại các điểm kiểm tra mà phiên khác đang dùng.
+
+### Thay đổi
+
+- Thay đổi hồ sơ mới để lưu trữ phiên sau 7 ngày không hoạt động và xóa chúng sau 30 ngày kể từ khi lưu trữ. Các cài đặt hiện có vẫn giữ nguyên.
+- Thay đổi `session` `send` trong cuộc trò chuyện bot để chấp nhận `notify: false`. Dùng tùy chọn này để bỏ qua thông báo hoàn tất tự động khi phiên còn lại trả lời trực tiếp (#590).
+- Thay đổi cách agent chọn mô hình. Khi chỉ đặt mức suy luận, agent vẫn giữ nguyên mô hình và các mô hình dự phòng của vai trò đó. Khi nêu tên một mô hình cụ thể, agent chỉ dùng riêng mô hình đó.
+- Thay đổi runtime bộ nhớ trên Windows để bao gồm tệp `vector.dll` đã ký số (#602).
+
+### Sửa lỗi
+
+- Sửa lỗi Antigravity ACP đánh dấu một lượt là đã hoàn tất khi mô hình chỉ in ra lệnh gọi công cụ và kết quả mà không thực sự chạy công cụ (#598).
+- Sửa lỗi Antigravity ACP gửi lại các yêu cầu quá kích thước sau khi nén hoặc dùng sai giới hạn yêu cầu sau khi đổi mô hình (#599).
+- Sửa lỗi Antigravity ACP báo đã đổi mức suy luận thành công trong khi mức được yêu cầu chưa có hiệu lực.
+- Sửa lỗi quá trình dọn dẹp điểm kiểm tra làm gián đoạn công việc đang chạy hoặc xóa dữ liệu vẫn cần cho Hoàn tác sau khi khởi động lại.
+- Sửa lỗi agent âm thầm bỏ qua thư mục làm việc bị xung đột trong worktree được quản lý. Mixdog nay báo xung đột trước khi agent khởi chạy (#569).
+- Sửa lỗi thanh trạng thái nằm quá xa phía trên ô nhập tin nhắn trên điện thoại và làm xê dịch cuộc trò chuyện khi đóng lại (#603, #610, thanks @Lahai-Roi).
+- Sửa lỗi các mục ở thanh bên phải bị nhảy khi Ngữ cảnh làm mới trong lúc đang trả lời.
+- Sửa lỗi token OAuth của Anthropic vừa làm mới đôi khi bị mất khi hai tiến trình lưu thông tin xác thực cùng lúc (#604).
+- Sửa lỗi tính năng theo dõi con trỏ trên Windows dừng hoạt động khi trình hỗ trợ nhập liệu chạy với quyền quản trị thoát.
+- Sửa lỗi bản cập nhật relay khiến người dùng không thể kết nối từ xa tới ứng dụng web (#597).
+
 ## v1.5.6 - 2026-12-16
 
 Bản phát hành này bổ sung hỗ trợ nhiều tài khoản cho Antigravity ACP, giới thiệu chế độ GPT-6.3 Persistent và giúp điều hướng các cuộc trò chuyện dài dễ dàng hơn.

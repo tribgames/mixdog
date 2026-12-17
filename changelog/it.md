@@ -4,6 +4,33 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
+Questa versione aggiunge la pulizia manuale e automatica dei checkpoint, rende più affidabili le conversazioni lunghe con Antigravity ACP e rimuove lo spazio in eccesso sopra la casella dei messaggi su mobile.
+
+### Nuove funzionalità
+
+- **Checkpoint del progetto** — Aggiunti l'utilizzo dello spazio di archiviazione e «Cancella tutti i checkpoint» in Impostazioni progetto › Checkpoint. La cancellazione dei checkpoint lascia intatti i file, le conversazioni e la cronologia Git (#589).
+- **Pulizia automatica** — Aggiunta l'opzione «Pulisci i checkpoint quando le sessioni vengono eliminate automaticamente» in Impostazioni › Generale › Sessioni. È attiva per impostazione predefinita e conserva i checkpoint utilizzati da altre sessioni.
+
+### Modifiche
+
+- Modificati i nuovi profili affinché archivino le sessioni dopo 7 giorni di inattività e le eliminino 30 giorni dopo l'archiviazione. Le impostazioni esistenti restano invariate.
+- Modificato `session` `send` nelle chat dei bot affinché accetti `notify: false`. Usalo per saltare l'avviso automatico di completamento quando l'altra sessione risponde direttamente (#590).
+- Modificato il modo in cui gli agenti scelgono i modelli. Impostando solo lo sforzo di ragionamento vengono mantenuti il modello del ruolo e i relativi fallback. Indicando un modello viene usato esclusivamente quel modello.
+- Modificato il runtime della memoria su Windows per includere una libreria `vector.dll` firmata (#602).
+
+### Correzioni di bug
+
+- Risolto il problema per cui Antigravity ACP contrassegnava un turno come completato quando il modello stampava chiamate agli strumenti e risultati senza eseguire effettivamente gli strumenti (#598).
+- Risolto il problema per cui Antigravity ACP ritentava richieste troppo grandi dopo la compattazione o usava il limite di richiesta errato dopo un cambio modello (#599).
+- Risolto il problema per cui Antigravity ACP segnalava una modifica riuscita allo sforzo di ragionamento quando il livello richiesto non aveva avuto effetto.
+- Risolto il problema per cui la pulizia dei checkpoint interferiva con il lavoro in corso o rimuoveva dati ancora necessari per Annulla dopo un riavvio.
+- Risolto il problema per cui gli agenti ignoravano silenziosamente una directory di lavoro in conflitto in un worktree gestito. Mixdog ora segnala il conflitto prima dell'avvio dell'agente (#569).
+- Risolto il problema per cui la barra di stato si trovava troppo in alto rispetto alla casella dei messaggi su mobile e spostava la conversazione alla chiusura (#603, #610, thanks @Lahai-Roi).
+- Risolto il problema per cui gli elementi nella barra laterale destra saltavano quando Contesto si aggiornava durante una risposta.
+- Risolto il problema per cui i token OAuth di Anthropic appena rinnovati a volte andavano persi quando due processi salvavano le credenziali contemporaneamente (#604).
+- Risolto il problema per cui il monitoraggio del cursore su Windows si interrompeva all'uscita dell'helper di input con privilegi elevati.
+- Risolto un aggiornamento del relay che impediva agli utenti di connettersi da remoto all'app web (#597).
+
 ## v1.5.6 - 2026-12-16
 
 Questa versione aggiunge il supporto multi-account per Antigravity ACP, introduce la modalità GPT-6.3 Persistent e rende più agevole navigare nelle conversazioni lunghe.
