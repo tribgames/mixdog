@@ -8084,3 +8084,322 @@ test('session-rail.css matches the model loading placeholder height to the rail 
     'model loading placeholder inside the session rail must match --session-rail-row (32px)'
   );
 });
+
+function makeStreamingContextStatus(
+  sessionId,
+  { tokens, updatedAt, count = 5, provider = 'openai', model = 'gpt-5', compactCount = 0 } = {}
+) {
+  return {
+    value: {
+      sessionId,
+      provider,
+      model,
+      usedTokens: tokens,
+      usedSource: 'last_api_request',
+      measurement: { tokens, source: 'last_api_request', updatedAt },
+      compaction: { compactCount },
+      messages: {
+        semantic: {
+          ...(count >= 1 ? { chat: { tokens: 20000 } } : {}),
+          ...(count >= 2 ? { system: { tokens: 10000 } } : {}),
+          ...(count >= 5 ? { reasoning: { tokens: 5000 } } : {}),
+        },
+      },
+      request: {
+        toolSchemaBreakdown: {
+          ...(count >= 3 ? { code: { tokens: 8000 } } : {}),
+          ...(count >= 4 ? { mcp: { tokens: 7000 } } : {}),
+          ...(count >= 6 ? { skills: { tokens: 4000 } } : {}),
+        },
+      },
+    },
+  };
+}
+
+async function mountStreamingContext(t) {
+  const { ContextSection, SESSION_RAIL_CONTEXT_PARTS_KEY } = await import('./session-rail-info.tsx');
+  const pending = [];
+  const reading = (tokens, updatedAt) => ({
+    currentContextTokens: tokens,
+    currentContextSource: 'last_api_request',
+    currentContextUpdatedAt: updatedAt,
+  });
+  const element = (snapshot, open = true) =>
+    React.createElement(ContextSection, {
+      open,
+      onToggle() {},
+      snapshot: { contextTokens: 200000, provider: 'openai', model: 'gpt-5', ...snapshot },
+      onViewDetails() {},
+    });
+  const { document, root } = await mount(t, null, {
+    invokeCapability: (request) => {
+      if (request?.capability !== 'contextStatus') return Promise.resolve({ value: null });
+      return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    },
+  });
+  const render = (snapshot, open = true) => act(async () => root.render(element(snapshot, open)));
+  const settle = async (fn) => {
+    assert.equal(pending.length, 1);
+    await act(async () => {
+      fn(pending.shift());
+      await Promise.resolve();
+    });
+  };
+  const body = () => document.querySelector('[data-category="context"] .session-rail-context');
+  const partCount = () => document.querySelectorAll('[data-category="context"] .session-rail-part').length;
+  return { document, root, pending, reading, element, render, settle, body, partCount, SESSION_RAIL_CONTEXT_PARTS_KEY };
+}
+
+test('Context holds its active-turn row floor across transient drops, empty/failed refreshes, and settles when idle', async (t) => {
+  const { document, root, pending, reading, render, settle, body, partCount } = await mountStreamingContext(t);
+  const sid = 'stream-floor-main';
+
+  await render({ sessionId: sid, busy: true, stats: reading(40000, 1) });
+  assert.equal(partCount(), 0);
+  assert.equal(body().style.minHeight, '', 'cold unseen session reserves no height before rows arrive');
+  assert.equal(body().getAttribute('aria-busy'), 'true');
+
+  await settle((item) => item.resolve(makeStreamingContextStatus(sid, { tokens: 40000, updatedAt: 1, count: 5 })));
+  assert.equal(partCount(), 5);
+  assert.equal(body().style.minHeight, '');
+
+  await render({ sessionId: sid, busy: true, stats: reading(45000, 2) });
+  assert.equal(partCount(), 5);
+  assert.equal(body().getAttribute('data-refreshing'), 'true');
+  assert.equal(body().style.minHeight, '');
+
+  await settle((item) => item.resolve(makeStreamingContextStatus(sid, { tokens: 45000, updatedAt: 2, count: 4 })));
+  assert.equal(partCount(), 4);
+  assert.equal(
+    document.querySelector('[data-category="context"] .session-rail-part[data-context-key="reasoning"]'),
+    null
+  );
+  assert.equal(body().getAttribute('aria-busy'), null);
+  assert.equal(body().style.minHeight, '144px', 'active turn retains 14 + 5 * 26 px when one category disappears');
+
+  await render({ sessionId: sid, busy: true, stats: reading(50000, 3) });
+  assert.equal(partCount(), 4);
+  assert.equal(body().getAttribute('data-refreshing'), 'true');
+  assert.equal(body().style.minHeight, '144px');
+
+  await settle((item) => item.reject(new Error('network')));
+  assert.equal(partCount(), 0, 'failed refresh never displays stale rows while busy');
+  assert.equal(document.querySelector('[data-category="context"] .session-rail-meter-held'), null);
+  assert.equal(body().getAttribute('aria-busy'), null);
+  assert.equal(body().style.minHeight, '144px', 'failed refresh holds the active-turn floor until recovery or idle');
+
+  await render({ sessionId: sid, busy: true, stats: reading(55000, 4) });
+  assert.equal(partCount(), 0);
+  assert.equal(body().getAttribute('aria-busy'), 'true');
+  assert.equal(body().style.minHeight, '144px');
+
+  await settle((item) => item.resolve({ value: null }));
+  assert.equal(partCount(), 0);
+  assert.equal(body().getAttribute('aria-busy'), null);
+  assert.equal(body().style.minHeight, '144px');
+
+  await render({ sessionId: sid, busy: true, stats: reading(58000, 5) });
+  await settle((item) => item.resolve(makeStreamingContextStatus(sid, { tokens: 58000, updatedAt: 5, count: 0 })));
+  assert.equal(partCount(), 0);
+  assert.equal(body().style.minHeight, '144px');
+
+  await render({ sessionId: sid, busy: true, stats: reading(60000, 6) });
+  await settle((item) => item.resolve(makeStreamingContextStatus(sid, { tokens: 60000, updatedAt: 6, count: 5 })));
+  assert.equal(partCount(), 5);
+  assert.equal(body().style.minHeight, '');
+
+  await render({ sessionId: sid, busy: true, stats: reading(65000, 7) });
+  await settle((item) => item.resolve(makeStreamingContextStatus(sid, { tokens: 65000, updatedAt: 7, count: 4 })));
+  assert.equal(body().style.minHeight, '144px');
+  await render({ sessionId: sid, busy: false, stats: reading(65000, 7) });
+  assert.equal(pending.length, 0);
+  assert.equal(partCount(), 4);
+  assert.equal(body().style.minHeight, '', 'idle clears the active-turn floor');
+
+  await render({ sessionId: sid, busy: true, stats: reading(70000, 8) });
+  await settle((item) => item.resolve(makeStreamingContextStatus(sid, { tokens: 70000, updatedAt: 8, count: 3 })));
+  assert.equal(partCount(), 3);
+  assert.equal(body().style.minHeight, '118px', 'new turn holds 14 + 4 * 26 px from its settled 4-row start');
+
+  await render({ sessionId: sid, busy: true, stats: reading(75000, 9) });
+  await settle((item) => item.reject(new Error('network')));
+  assert.equal(body().style.minHeight, '118px');
+  await render({ sessionId: sid, busy: false, stats: reading(75000, 9) });
+  assert.equal(body().style.minHeight, '');
+  await render({ sessionId: sid, busy: true, stats: reading(75000, 9) });
+  assert.equal(body().style.minHeight, '', 'restarting busy from 0 rows does not resurrect an earlier gap');
+
+  await render({ sessionId: sid, busy: true, stats: reading(80000, 10) });
+  await settle((item) => item.resolve(makeStreamingContextStatus(sid, { tokens: 80000, updatedAt: 10, count: 6 })));
+  assert.equal(partCount(), 6);
+  assert.equal(body().style.minHeight, '');
+  await render({ sessionId: sid, busy: true, stats: reading(85000, 11) });
+  await settle((item) => item.resolve(makeStreamingContextStatus(sid, { tokens: 85000, updatedAt: 11, count: 5 })));
+  assert.equal(partCount(), 5);
+  assert.equal(body().style.minHeight, '170px');
+
+  await render({ sessionId: sid, busy: false, stats: reading(85000, 11) });
+  assert.equal(body().style.minHeight, '');
+  await render({ sessionId: sid, busy: false, stats: reading(90000, 12) });
+  await settle((item) => item.resolve(makeStreamingContextStatus(sid, { tokens: 90000, updatedAt: 12, count: 4 })));
+  assert.equal(body().style.minHeight, '');
+  await render({ sessionId: sid, busy: false, stats: reading(95000, 13) });
+  await settle((item) => item.reject(new Error('network')));
+  assert.equal(partCount(), 0);
+  assert.equal(body().style.minHeight, '');
+  await act(async () => root.render(null));
+});
+
+test('Context resets its active-turn row floor across cold, route, compaction, session, fold, and incompatible boundaries', async (t) => {
+  const { publishSessionGlances } = await import('./session-glance-store.ts');
+  t.after(() => publishSessionGlances([]));
+  const { root, element, reading, render, settle, body, partCount, SESSION_RAIL_CONTEXT_PARTS_KEY } =
+    await mountStreamingContext(t);
+
+  const coldSid = 'stream-floor-cold-unseen';
+  await render({ sessionId: coldSid, busy: true, stats: reading(40000, 1) });
+  await settle((item) => item.reject(new Error('offline')));
+  assert.equal(body().style.minHeight, '');
+
+  const reopenSid = 'stream-floor-reopen-fail';
+  window.localStorage.setItem(SESSION_RAIL_CONTEXT_PARTS_KEY, JSON.stringify({ [reopenSid]: 5 }));
+  await render({ sessionId: reopenSid, busy: true, stats: reading(40000, 1) });
+  assert.equal(body().style.minHeight, '144px');
+  await settle((item) => item.reject(new Error('offline')));
+  assert.equal(partCount(), 0);
+  assert.equal(body().style.minHeight, '', 'persisted count alone is not turned into an active-turn floor on failure');
+
+  const routeSid = 'stream-floor-route';
+  await render({ sessionId: routeSid, busy: true, stats: reading(40000, 1) });
+  await settle((item) => item.resolve(makeStreamingContextStatus(routeSid, { tokens: 40000, updatedAt: 1, count: 5 })));
+  await render({ sessionId: routeSid, busy: true, stats: reading(45000, 2) });
+  await settle((item) => item.resolve(makeStreamingContextStatus(routeSid, { tokens: 45000, updatedAt: 2, count: 4 })));
+  assert.equal(body().style.minHeight, '144px');
+  await render({ sessionId: routeSid, busy: true, provider: 'anthropic', model: 'claude-4', stats: reading(45000, 3) });
+  assert.equal(partCount(), 0);
+  assert.equal(body().style.minHeight, '118px', 'route switch drops the old route peak and keeps only loading reserve');
+  await settle((item) =>
+    item.resolve(
+      makeStreamingContextStatus(routeSid, {
+        tokens: 45000,
+        updatedAt: 3,
+        count: 2,
+        provider: 'anthropic',
+        model: 'claude-4',
+      })
+    )
+  );
+  assert.equal(partCount(), 2);
+  assert.equal(body().style.minHeight, '');
+
+  const incompatSid = 'stream-floor-incompat';
+  await render({ sessionId: incompatSid, busy: true, stats: reading(40000, 1) });
+  await settle((item) =>
+    item.resolve(makeStreamingContextStatus(incompatSid, { tokens: 40000, updatedAt: 1, count: 5 }))
+  );
+  await render({ sessionId: incompatSid, busy: true, stats: reading(50000, 2) });
+  await settle((item) =>
+    item.resolve(
+      makeStreamingContextStatus(incompatSid, {
+        tokens: 50000,
+        updatedAt: 2,
+        count: 5,
+        provider: 'anthropic',
+        model: 'claude-4',
+      })
+    )
+  );
+  assert.equal(partCount(), 0);
+  assert.equal(body().getAttribute('aria-busy'), null);
+  assert.equal(body().style.minHeight, '', 'wrong-route reply clears the active-turn floor');
+
+  const compactSid = 'stream-floor-compact';
+  publishSessionGlances([{ id: compactSid, title: 'C', preview: '', working: true, compactCount: 0 }]);
+  await render({ sessionId: compactSid, busy: true, stats: reading(40000, 1) });
+  await settle((item) =>
+    item.resolve(makeStreamingContextStatus(compactSid, { tokens: 40000, updatedAt: 1, count: 5, compactCount: 0 }))
+  );
+  await act(async () => {
+    publishSessionGlances([{ id: compactSid, title: 'C', preview: '', working: true, compactCount: 1 }]);
+    root.render(element({ sessionId: compactSid, busy: true, stats: reading(20000, 2) }));
+  });
+  assert.equal(partCount(), 0);
+  await settle((item) =>
+    item.resolve(makeStreamingContextStatus(compactSid, { tokens: 20000, updatedAt: 2, count: 2, compactCount: 1 }))
+  );
+  assert.equal(partCount(), 2);
+  assert.equal(body().style.minHeight, '', 'compaction resets the active-turn floor');
+
+  const catchupSid = 'stream-floor-catchup';
+  await render({ sessionId: catchupSid, busy: true, stats: reading(40000, 1) });
+  await settle((item) =>
+    item.resolve(makeStreamingContextStatus(catchupSid, { tokens: 40000, updatedAt: 1, count: 5, compactCount: 1 }))
+  );
+  await render({ sessionId: catchupSid, busy: true, stats: reading(45000, 2) });
+  await settle((item) =>
+    item.resolve(makeStreamingContextStatus(catchupSid, { tokens: 45000, updatedAt: 2, count: 4, compactCount: 1 }))
+  );
+  assert.equal(body().style.minHeight, '144px');
+  await act(async () => {
+    publishSessionGlances([{ id: catchupSid, title: 'C', preview: '', working: true, compactCount: 1 }]);
+  });
+  assert.equal(body().style.minHeight, '144px', 'catalog catch-up does not reset the active-turn floor');
+  await render({ sessionId: catchupSid, busy: true, stats: reading(50000, 3) });
+  await settle((item) =>
+    item.resolve(makeStreamingContextStatus(catchupSid, { tokens: 50000, updatedAt: 3, count: 5, compactCount: 0 }))
+  );
+  assert.equal(partCount(), 0);
+  assert.equal(body().getAttribute('aria-busy'), null);
+  assert.equal(body().style.minHeight, '', 'stale behind-epoch reply clears the active-turn floor');
+
+  const nullSid = 'stream-floor-num-null';
+  await render({ sessionId: nullSid, busy: true, stats: reading(40000, 1) });
+  await settle((item) => item.resolve(makeStreamingContextStatus(nullSid, { tokens: 40000, updatedAt: 1, count: 5 })));
+  await render({
+    sessionId: nullSid,
+    busy: true,
+    stats: { currentContextTokens: null, currentContextSource: 'pending', currentContextUpdatedAt: 2 },
+  });
+  assert.equal(partCount(), 0);
+  await settle((item) =>
+    item.resolve({
+      value: {
+        sessionId: nullSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 12000,
+        usedSource: 'post_compact',
+        messages: { semantic: { system: { tokens: 2000 }, chat: { tokens: 10000 } } },
+      },
+    })
+  );
+  assert.equal(partCount(), 2);
+  assert.equal(body().style.minHeight, '', 'numeric-to-null transition resets the active-turn floor');
+
+  const s1 = 'stream-floor-s1';
+  const s2 = 'stream-floor-s2';
+  await render({ sessionId: s1, busy: true, stats: reading(40000, 1) });
+  await settle((item) => item.resolve(makeStreamingContextStatus(s1, { tokens: 40000, updatedAt: 1, count: 5 })));
+  await render({ sessionId: s1, busy: true, stats: reading(45000, 2) });
+  await settle((item) => item.resolve(makeStreamingContextStatus(s1, { tokens: 45000, updatedAt: 2, count: 4 })));
+  assert.equal(body().style.minHeight, '144px');
+  await render({ sessionId: s2, busy: true, stats: reading(40000, 1) });
+  assert.equal(partCount(), 0);
+  assert.equal(body().style.minHeight, '');
+  await settle((item) => item.resolve({ value: null }));
+  assert.equal(body().style.minHeight, '');
+
+  const foldSid = 'stream-floor-fold';
+  await render({ sessionId: foldSid, busy: true, stats: reading(40000, 1) });
+  await settle((item) => item.resolve(makeStreamingContextStatus(foldSid, { tokens: 40000, updatedAt: 1, count: 5 })));
+  await render({ sessionId: foldSid, busy: true, stats: reading(45000, 2) });
+  await settle((item) => item.reject(new Error('network')));
+  assert.equal(body().style.minHeight, '144px');
+  await render({ sessionId: foldSid, busy: true, stats: reading(45000, 2) }, false);
+  assert.equal(body(), null);
+  await render({ sessionId: foldSid, busy: true, stats: reading(45000, 2) }, true);
+  assert.equal(body().style.minHeight, '');
+  await settle((item) => item.reject(new Error('network')));
+  assert.equal(body().style.minHeight, '');
+  await act(async () => root.render(null));
+});
