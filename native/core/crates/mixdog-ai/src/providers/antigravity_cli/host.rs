@@ -851,13 +851,16 @@ impl AgyHost {
 
             let mut setup_res = match plan {
                 TurnPlan::Fresh { system_prompt, replay_blocks } => {
-                    let restore = match &checkpoint {
+                    let mut restore = match &checkpoint {
                         Some(store) if !load_failed => store.previous(&request, &system_hash, &tools_hash).await,
                         _ => None,
                     };
                     let loading = restore.is_some();
-                    let start = match &restore {
-                        Some((slot, record, blocks)) => SessionStart::Saved(slot, record, blocks),
+                    let start = match &mut restore {
+                        Some((slot, record, blocks)) => {
+                            prepend_load_notice(blocks);
+                            SessionStart::Saved(slot, record, blocks)
+                        }
                         None => SessionStart::Fresh,
                     };
                     let result = self.start_fresh_turn(&params, &system_prompt, &system_hash, &tools_hash, &cwd, &replay_blocks, start, &cancel).await;
@@ -865,10 +868,11 @@ impl AgyHost {
                     result
                 }
                 TurnPlan::Resume(delta) if rotating => {
-                    let blocks = detached_prompt(delta);
+                    let mut blocks = detached_prompt(delta);
                     match self.detach_for_rebind(&request.model, &blocks).await {
                         Ok(id) => {
                             detached_usage = self.take_detached_usage();
+                            prepend_load_notice(&mut blocks);
                             self.start_fresh_turn(&params, &system_prompt, &system_hash, &tools_hash, &cwd, &blocks, SessionStart::Rebind(&id), &cancel).await
                         }
                         Err(err) => Err((err, false)),
@@ -3673,6 +3677,19 @@ impl Default for AgyHostPool {
 }
 
 pub const PROMPT_TEXT_LIMIT: usize = 150_000;
+const LOAD_NOTICE: &str = "Mixdog runtime: any \"server restart\" notice from Antigravity applies only to Antigravity's own process, \
+    not to Mixdog subagents or background tasks. Trust Mixdog task status and failure notifications instead of restarting or redirecting work \
+    from that notice alone.";
+
+fn prepend_load_notice(blocks: &mut Vec<AcpContentBlock>) {
+    if blocks.is_empty() {
+        return;
+    }
+    let notice = AcpContentBlock::Text { text: LOAD_NOTICE.to_owned() };
+    if prompt_text_bytes(std::iter::once(&notice).chain(blocks.iter())) <= PROMPT_TEXT_LIMIT {
+        blocks.insert(0, notice);
+    }
+}
 
 pub fn fresh_prompt_text_bytes<'a>(messages: impl IntoIterator<Item = &'a Message>) -> usize {
     let history = messages.into_iter().filter(|m| m.role != Role::System).collect::<Vec<_>>();
@@ -4433,6 +4450,7 @@ mod tests {
         init_result: Mutex<Value>,
         prompts_tx: mpsc::UnboundedSender<FakePromptCall>,
         session_metas: Mutex<Vec<Option<Value>>>,
+        load_error: Mutex<Option<AcpRpcError>>,
         fork_calls: Mutex<Vec<(String, PathBuf, Vec<Value>)>>,
         fork_results: Mutex<VecDeque<Result<String, AcpRpcError>>>,
         fork_waiters: Mutex<VecDeque<oneshot::Receiver<Result<String, AcpRpcError>>>>,
@@ -4506,6 +4524,7 @@ mod tests {
                     init_result: Mutex::new(json!({ "protocolVersion": 1 })),
                     prompts_tx,
                     session_metas: Mutex::new(Vec::new()),
+                    load_error: Mutex::new(None),
                     fork_calls: Mutex::new(Vec::new()),
                     fork_results: Mutex::new(VecDeque::new()),
                     fork_waiters: Mutex::new(VecDeque::new()),
@@ -4621,6 +4640,9 @@ mod tests {
             _timeout: Duration,
         ) -> Result<AgySessionConfig, AcpRpcError> {
             lock(&self.session_metas).push(meta);
+            if let Some(err) = lock(&self.load_error).take() {
+                return Err(err);
+            }
             Ok(AgySessionConfig { session_id: id.to_owned(), ..self.session_config.clone() })
         }
 
@@ -6587,8 +6609,8 @@ mod tests {
             assert_eq!(old.cancel_count(), 1);
             assert!(parked.await.unwrap().is_error);
             assert_eq!(prompt.session_id, "held");
-            assert!(matches!(&prompt.blocks[..], [AcpContentBlock::Text { text }, steer]
-                if text.matches("unique result").count() == 1 && text.contains("[result_record id=\"c1\"")
+            assert!(matches!(&prompt.blocks[..], [notice, AcpContentBlock::Text { text }, steer]
+                if *notice == AcpContentBlock::text(LOAD_NOTICE) && text.matches("unique result").count() == 1 && text.contains("[result_record id=\"c1\"")
                     && !text.contains("<tool_call") && !text.contains("conversation-checkpoint") && *steer == AcpContentBlock::text("steering")));
             if matches!(case, Rebind::Exited) {
                 let (tool, reply) = oneshot::channel();
@@ -6790,10 +6812,12 @@ mod tests {
                 let (incoming, calls) = if n == 0 { (&in1, &mut prompts) } else { (&in2, &mut resumed) };
                 let call = calls.recv().await.expect("prompt");
                 assert_eq!(call.session_id, if n == 2 { "second" } else { "first" });
-                if n < 2 {
+                if n == 1 {
+                    assert_eq!(call.blocks, [AcpContentBlock::text(LOAD_NOTICE), AcpContentBlock::text(prompt)]);
+                } else if n == 0 {
                     assert_eq!(call.blocks, vec![AcpContentBlock::text(prompt)]);
                 } else {
-                    assert!(call.blocks.len() > 1);
+                    assert_eq!(call.blocks, build_replay_checkpoint(&history));
                 }
                 incoming.send(AcpIncoming::Update { session_id: call.session_id, update: AcpNotification::TextChunk("ok".into()) }).unwrap();
                 call.responder.send(Ok(PromptResult { stop_reason: Some("end_turn".into()), ..Default::default() })).unwrap();
@@ -6808,6 +6832,63 @@ mod tests {
         assert_eq!(transport.start_count(), 2);
         assert_eq!(second.close_calls(), ["fork-1", "first"]);
         host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn load_notice_omitted_at_limit_or_without_load_and_preserves_empty() {
+        let mut empty = Vec::new();
+        prepend_load_notice(&mut empty);
+        assert!(empty.is_empty());
+
+        let tokens = mixdog_rt::testing::tokens();
+        for case in ["at_limit", "unsupported", "failed"] {
+            let root = tempfile::tempdir().unwrap();
+            let mut params = make_step_params(
+                vec![Message::new(Role::User, Content::Text("First".into())), Message::new(Role::Assistant, Content::Text("Done".into()))],
+                sample_tools(),
+            );
+            params.gemini_dir = root.path().to_owned();
+            params.io = Some(CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
+            Arc::make_mut(&mut params.request).options.session_id = Some("thread".into());
+            let store = Checkpoint::for_step(&params, &resolve_cwd(None, params.io).await).unwrap();
+            store.save(&Ledger::from_request("saved", &params.request)).await.unwrap();
+            let body = if case == "at_limit" { "x".repeat(PROMPT_TEXT_LIMIT - 2) } else { "Continue".to_owned() };
+            Arc::make_mut(&mut params.request).messages.push(Message::new(Role::User, Content::Text(body.clone().into())));
+
+            let (conn, mut prompts) = FakeAcpConnection::new("new");
+            lock(&conn.init_result)["agentCapabilities"]["loadSession"] = json!(case != "unsupported");
+            let (incoming, incoming_rx) = mpsc::unbounded_channel();
+            let (_tools, mcp_rx) = mpsc::unbounded_channel();
+            let mut slots = Vec::new();
+            if case == "failed" {
+                let (failed, _calls) = FakeAcpConnection::new("failed");
+                lock(&failed.init_result)["agentCapabilities"]["loadSession"] = json!(true);
+                *lock(&failed.load_error) = Some(AcpRpcError::Rpc { code: -32001, message: "Session not found".into(), data: Value::Null });
+                let (_tx, failed_in) = mpsc::unbounded_channel();
+                let (_tools, failed_mcp) = mpsc::unbounded_channel();
+                slots.push(FakeSessionSlot { connection: failed, incoming_rx: failed_in, mcp_rx: failed_mcp });
+            }
+            slots.push(FakeSessionSlot { connection: conn, incoming_rx, mcp_rx });
+            let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::sequence(slots));
+            let (tx, rx) = mpsc::channel(16);
+            let step = host.run_step(params.clone(), tx, CancellationToken::new());
+            tokio::pin!(step);
+            let prompt = tokio::select! {
+                () = &mut step => panic!("{case}: valid prompt rejected: {:?}", collect_events(rx).await),
+                call = prompts.recv() => call.unwrap(),
+            };
+            if case == "at_limit" {
+                assert_eq!(prompt.session_id, "saved");
+                assert_eq!(prompt.blocks, [AcpContentBlock::text(body)]);
+            } else {
+                assert_eq!(prompt.session_id, "new");
+                assert_eq!(prompt.blocks, build_replay_checkpoint(&params.request.messages));
+            }
+            incoming.send(AcpIncoming::Update { session_id: prompt.session_id, update: AcpNotification::TextChunk("ok".into()) }).unwrap();
+            prompt.responder.send(Ok(PromptResult::default())).unwrap();
+            step.await;
+            assert!(matches!(collect_events(rx).await.last(), Some(Ok(StreamEvent::Completed { .. }))));
+        }
     }
 
     #[tokio::test]
@@ -7528,6 +7609,7 @@ mod tests {
         let (tx, rx) = mpsc::channel(16);
         let park = async {
             let call = calls.recv().await.unwrap();
+            assert_eq!(call.blocks, [AcpContentBlock::text("Continue")]);
             tools.send(ParkedToolCall::new("c1".into(), "read_file".into(), json!({"path":"a.rs"}), reply)).unwrap();
             call
         };
@@ -7564,9 +7646,8 @@ mod tests {
         };
         assert_eq!(prompt.session_id, "fork-1");
         assert_eq!(conn.close_calls(), ["fork-1"]);
-        assert!(!prompt.blocks.contains(&AcpContentBlock::text("First")));
-        assert!(prompt.blocks.contains(&AcpContentBlock::text("Continue")));
-        assert!(prompt.blocks.contains(&AcpContentBlock::text("latest result")));
+        assert_eq!(prompt.blocks[0], AcpContentBlock::text(LOAD_NOTICE));
+        assert_eq!(prompt.blocks[1..], build_replay_checkpoint(&params.request.messages[2..]));
         let store = Checkpoint::for_step(&params, &resolve_cwd(None, params.io).await).unwrap();
         let (system, tools) = hash_system_and_tools("", &params.request.tools);
         let (_, recovered, _) = store.previous(&params.request, &system, &tools).await.expect("second disconnect must remain recoverable");
@@ -7575,6 +7656,8 @@ mod tests {
         prompt.responder.send(Ok(PromptResult::default())).unwrap();
         step.await;
         assert!(matches!(collect_events(rx).await.last(), Some(Ok(StreamEvent::Completed { .. }))));
+        Arc::make_mut(&mut params.request).messages.push(Message::new(Role::Assistant, Content::Text("Done".into())));
+        assert_eq!(store.take().await.unwrap().unwrap(), Ledger::from_request("fork-1", &params.request));
     }
 
     #[tokio::test]
