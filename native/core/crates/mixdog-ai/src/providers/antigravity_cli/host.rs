@@ -130,7 +130,7 @@ pub const CANCEL_TIMEOUT: Duration = Duration::from_millis(CANCEL_TIMEOUT_MS);
 pub const STEER_SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Idle duration (ms) after which an unused host shuts down its child `agy acp` process.
-pub const IDLE_STOP_MS: u64 = 600_000;
+pub const IDLE_STOP_MS: u64 = 1_800_000;
 
 /// Idle duration after which an unused host in [`AgyHostPool`] is evicted and shut down.
 pub const IDLE_STOP: Duration = Duration::from_millis(IDLE_STOP_MS);
@@ -2182,6 +2182,7 @@ impl AgyHost {
 
     fn arm_hold_watchdog(&mut self, connection: Arc<dyn AcpConnection>, session_id: String, request: &ModelRequest, mut active_prompt: PromptFuture) {
         let model = request.model.clone();
+        let has_owner = request.options.send_identity.turn_cancel.is_some();
         let turn_cancel = request.options.send_identity.turn_cancel.clone().unwrap_or_default();
         let parked_calls = std::mem::take(&mut self.parked_calls);
         let mut queued_calls = std::mem::take(&mut self.queued_calls);
@@ -2316,6 +2317,7 @@ impl AgyHost {
                     WatchdogOutcome::PromptSettledEarly { mcp_calls }
                 }
                 WatchdogTrigger::Expired => {
+                    drop(cancellation_usage);
                     let queued_reason = "Tool call cancelled because the turn hit the hold deadline.";
                     for queued in queued_calls {
                         let _ = queued.reply.send(McpToolReply::error(queued_reason));
@@ -2358,6 +2360,13 @@ impl AgyHost {
                         ids
                     };
 
+                    // The ACP prompt settled, but the tool still belongs to the turn until reclamation or cancellation.
+                    if has_owner && !delayed_ids.is_empty() {
+                        tokio::select! {
+                            () = cancel_child.cancelled() => {}
+                            () = turn_cancel.cancelled() => {}
+                        }
+                    }
                     session_broken_child.store(session_broken, Ordering::Release);
                     settled_child.store(true, Ordering::Release);
                     if let Some(callback) = on_timeout {
@@ -3161,7 +3170,8 @@ fn is_host_evictable(host: &AgyHost) -> bool {
     host.active_prompt.is_none()
         && host.parked_calls.is_empty()
         && host.queued_calls.is_empty()
-        && host.hold_watchdog.as_ref().is_some_and(|wd| wd.settled.load(Ordering::Acquire))
+        // The timeout callback refreshes last_used after publishing settled.
+        && host.hold_watchdog.as_ref().and_then(|wd| wd.handle.as_ref()).is_some_and(JoinHandle::is_finished)
 }
 
 /// Exclusive handle to a pooled [`AgyHost`] serialized via [`SerialChain`] so no
@@ -7350,6 +7360,74 @@ mod tests {
         assert!(stale_reply.is_error);
         let events2 = collect_events(rx2).await;
         assert!(!events2.iter().any(|e| matches!(e, Ok(StreamEvent::ToolCallDone(_)))));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn owned_detached_tool_survives_idle_and_pool_sweep_until_result_or_cancellation() {
+        let _ = mixdog_rt::testing::tokens();
+        for resume in [true, false] {
+            let (conn, mut prompts) = FakeAcpConnection::new("long-wait");
+            let (updates, incoming) = mpsc::unbounded_channel();
+            let (tools, calls) = mpsc::unbounded_channel();
+            let pool = AgyHostPool::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(conn.clone(), incoming, calls));
+            let handle = pool.get_or_create("acct", "chat").await;
+            let owner = CancellationToken::new();
+            let mut defs = sample_tools();
+            defs[0].name = "task".into();
+            defs[0].input_schema = json!({"type":"object","properties":{"action":{"type":"string"}}});
+            let mut messages = vec![Message::new(Role::User, Content::Text("x".repeat(PROMPT_TEXT_LIMIT - 2).into()))];
+            let mut params = make_step_params(messages.clone(), defs.clone());
+            Arc::make_mut(&mut params.request).options.send_identity.turn_cancel = Some(owner.clone());
+            let (reply, stub) = oneshot::channel();
+            tools.send(ParkedToolCall::new("slow".into(), "task".into(), json!({"action":"wait"}), reply)).unwrap();
+            let (tx, events) = mpsc::channel(16);
+            handle.lock().await.run_step(params, tx, CancellationToken::new()).await;
+            let mut assistant = Message::new(Role::Assistant, Content::Text("".into()));
+            for event in collect_events(events).await {
+                if let StreamEvent::ToolCallDone(call) = event.unwrap() {
+                    assistant.tool_calls.push(call);
+                }
+            }
+            assert_eq!(assistant.tool_calls.len(), 1);
+            let prompt = prompts.try_recv().unwrap();
+            assert!(wait_for_condition(&conn.cancel_notify(), Duration::from_secs(180), || conn.cancel_count() == 1).await);
+            prompt.responder.send(Ok(PromptResult { stop_reason: Some("cancelled".into()), ..Default::default() })).unwrap();
+            assert!(stub.await.unwrap().is_error);
+
+            let stopped = wait_for_condition(&conn.shutdown_notify(), Duration::from_secs(3600), || conn.was_shut_down()).await;
+            pool.evict_idle().await;
+            assert!(!stopped, "idle timer stopped the session while its owner was waiting for the tool");
+            assert!(!conn.was_shut_down(), "idle sweep evicted the waiting session");
+            if resume {
+                let mut result = Message::new(Role::Tool, Content::Text("late output".into()));
+                result.tool_call_id = Some("slow".into());
+                messages.extend([assistant, result]);
+                assert!(fresh_prompt_text_bytes(&messages) > PROMPT_TEXT_LIMIT);
+                let handle = pool.get_or_create("acct", "chat").await;
+                let mut host = handle.lock().await;
+                let (tx, events) = mpsc::channel(16);
+                let step = host.run_step(make_step_params(messages, defs), tx, CancellationToken::new());
+                tokio::pin!(step);
+                let late = tokio::select! {
+                    () = &mut step => panic!("late tool result did not reach the original session: {:?}", collect_events(events).await),
+                    prompt = prompts.recv() => prompt.unwrap(),
+                };
+                assert_eq!(late.session_id, "long-wait");
+                assert!(late.blocks.iter().any(|b| matches!(b, AcpContentBlock::Text { text } if text.contains("late output"))));
+                updates.send(AcpIncoming::Update { session_id: late.session_id, update: AcpNotification::TextChunk("Done".into()) }).unwrap();
+                late.responder.send(Ok(PromptResult::default())).unwrap();
+                step.await;
+                assert!(matches!(collect_events(events).await.last(), Some(Ok(StreamEvent::Completed { .. }))));
+            } else {
+                owner.cancel();
+            }
+            let idle_since = Instant::now();
+            assert!(!wait_for_condition(&conn.shutdown_notify(), Duration::from_secs(29 * 60), || conn.was_shut_down()).await);
+            pool.evict_idle().await;
+            assert!(!conn.was_shut_down(), "idle sweep counted the time spent waiting for the tool");
+            assert!(wait_for_condition(&conn.shutdown_notify(), Duration::from_secs(2 * 60), || conn.was_shut_down()).await);
+            assert_eq!(idle_since.elapsed(), Duration::from_secs(30 * 60));
+        }
     }
 
     #[tokio::test]

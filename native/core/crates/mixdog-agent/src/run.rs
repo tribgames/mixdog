@@ -19,6 +19,7 @@ use mixdog_core_api::domain::retry::RetryState;
 use mixdog_protocol::ThreadId;
 use mixdog_protocol::TurnId;
 use tokio_util::sync::CancellationToken;
+use tokio_util::sync::DropGuard;
 
 use crate::boundary::Baseline;
 use crate::boundary::CompactSettings;
@@ -469,6 +470,7 @@ pub struct RunOutput {
 pub struct Run {
     pub(crate) env: RunEnv,
     pub(crate) cancel: CancellationToken,
+    pub(crate) provider_turn: DropGuard,
     pub(crate) provider: Arc<dyn ProviderAdapter>,
     pub(crate) tools: ToolSet,
     pub(crate) tool_env: ToolEnv,
@@ -690,6 +692,7 @@ impl Run {
             provider_state_changed: false,
             step: crate::execution::Step::over(&tool_env.progress, &cancel),
             env,
+            provider_turn: cancel.child_token().drop_guard(),
             cancel,
             provider,
             tools,

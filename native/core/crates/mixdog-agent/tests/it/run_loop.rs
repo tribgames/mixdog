@@ -3443,10 +3443,14 @@ async fn a_run_dropped_under_a_streamed_call_leaves_no_progress_under_way() {
     let limit = std::time::Duration::from_secs(5);
     drop(tokio::time::timeout(limit, seen.wait_for(|reported| *reported)).await.expect("the tool reports").expect("the tool is kept"));
     assert_eq!(sink.under_way().len(), 1, "the streamed call reports as the turn's progress");
+    let turn_cancel = h.provider.requests()[0].options.send_identity.turn_cancel.clone().expect("the send carries turn_cancel");
+    assert!(!turn_cancel.is_cancelled(), "turn_cancel stays live while the tool waits");
 
     run.abort();
     assert!(run.await.expect_err("the run was dropped").is_cancelled());
     assert!(sink.under_way().is_empty(), "the tool still runs, and is no call's of the turn's");
+    assert!(turn_cancel.is_cancelled(), "dropping the run cancels turn_cancel");
+    assert!(!h.cancel.is_cancelled(), "dropping the run leaves the caller's token live");
     release.send_replace(true);
 }
 
