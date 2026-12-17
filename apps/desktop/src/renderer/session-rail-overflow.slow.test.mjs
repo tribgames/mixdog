@@ -545,7 +545,9 @@ const HARNESS = `
       ['name', box(tg.querySelector('.session-rail-tt'))],
       ...(chevron ? [['chevron', box(chevron)]] : []),
       ...(smText.length ? [['figures', { left: Math.max(smBox.left, Math.min(...smText.map((r) => r.left))), right: Math.min(smBox.right, Math.max(...smText.map((r) => r.right))) }]] : []),
-      ...[...tg.querySelectorAll(':scope > .session-rail-ct')].map((node) => ['count', box(node)]),
+      ...[...tg.querySelectorAll(':scope > .session-rail-ct'), ...hd.querySelectorAll(':scope > .session-rail-ct')].map(
+        (node) => ['count', box(node)]
+      ),
     ];
     const body = section.querySelector('.session-rail-bd');
     const bodyLeft = body ? body.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(body).paddingLeft) : null;
@@ -563,8 +565,10 @@ const HARNESS = `
       contentRight: rect.right - inset,
       bodyLeft,
       marks: before.length,
-      // Anything in the head besides its fold control, and where the category's action stands.
-      extra: [...hd.children].filter((node) => node !== tg).map((node) => node.className),
+      // Anything in the head besides its fold control and trailing count, and where the category's action stands.
+      extra: [...hd.children]
+        .filter((node) => node !== tg && !node.classList.contains('session-rail-ct'))
+        .map((node) => node.className),
       action: action ? box(action) : null,
       chevron: chevron ? { size: chevron.getBoundingClientRect().width, down: chevron.classList.contains('lucide-chevron-down') } : null,
       parts,
@@ -1665,10 +1669,16 @@ test("each section's head at the panel's minimum: its name at the rows' left edg
         const [after, b] = head.parts[index];
         assert.ok(a.right <= b.left + 0.5, `${label}: ${before} (${a.right}) clear of ${after} (${b.left})`);
       }
-      // The figures (and a count after them) end on the rows' right edge, the panel's inset; in a head with an
-      // action (Git's Run) they end before it.
+      // The figures (and a count after them) end on the rows' right edge, the panel's inset; in a head with a
+      // trailing action (Git's Run) they end before it, while a tidy button sits to the left of the count.
       const after = head.parts.slice(head.parts.findIndex(([kind]) => kind === 'chevron') + 1);
-      if (after.length && head.action)
+      if (after.length && head.action && head.extra.includes('composer-island-tidy')) {
+        assert.ok(
+          head.action.right <= after.at(-1)[1].left + 0.5,
+          `${label}: its tidy action (${head.action.right}) stands left of its count (${after.at(-1)[1].left})`
+        );
+        near(after.at(-1)[1].right, head.contentRight, `${label}: its count aligns with the rows' right edge`);
+      } else if (after.length && head.action)
         assert.ok(
           after.at(-1)[1].right <= head.action.left,
           `${label}: its figures (${after.at(-1)[1].right}) clear of its action (${head.action.left})`

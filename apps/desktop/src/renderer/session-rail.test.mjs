@@ -425,6 +425,10 @@ test('Shells and Agents offer icon-only cleanup beside the fold only for clearab
   await act(async () => root.render(shells([shell('dev', false), shell('test', true)])));
   assert.equal(tidy().title, 'Clear finished');
   assert.equal(tidy().textContent, '');
+  assert.ok(
+    tidy().nextElementSibling?.classList.contains('session-rail-ct'),
+    'clear button stands left of the running shell count'
+  );
   await act(async () =>
     document.querySelector('[data-shell-task-id="dev"]').dispatchEvent(
       new document.defaultView.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
@@ -445,6 +449,7 @@ test('Shells and Agents offer icon-only cleanup beside the fold only for clearab
     status: 'idle',
     stage: 'idle',
   };
+  let toggled = 0;
   const agents = (pool, open = true) =>
     React.createElement(AgentsSection, {
       sessionId: LEAD,
@@ -453,7 +458,9 @@ test('Shells and Agents offer icon-only cleanup beside the fold only for clearab
       busy: false,
       shellKeys: null,
       open,
-      onToggle() {},
+      onToggle() {
+        toggled += 1;
+      },
     });
   const finished = { ...agent('b', 'completed'), settledAt: Date.now() - 1_000 };
   await act(async () => root.render(agents([agent('a', 'running', 'streaming')])));
@@ -462,6 +469,12 @@ test('Shells and Agents offer icon-only cleanup beside the fold only for clearab
   assert.equal(tidy().title, 'Clear finished');
   await act(async () => root.render(agents([agent('a', 'running', 'streaming'), finished])));
   assert.equal(tidy().textContent, '');
+  assert.ok(
+    tidy().nextElementSibling?.classList.contains('session-rail-ct'),
+    'clear button stands left of the running agent count'
+  );
+  await act(async () => tidy().nextElementSibling.click());
+  assert.equal(toggled, 1, 'clicking the trailing count still toggles the section');
   const section = document.querySelector('[data-category="agents"]');
   // The island's list, one row an agent, the finished one among them (its kind opened).
   await openKinds(document);

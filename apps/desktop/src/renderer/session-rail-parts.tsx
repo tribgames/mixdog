@@ -57,6 +57,7 @@ export function RailSection({
 }) {
   const Chevron = open ? ChevronDown : ChevronRight;
   const end = meta ?? (open ? null : summary);
+  const countAfterAction = count != null && Boolean(action);
   // A scrolling list's position, for its edge fades (session-rail.css); the list is drawn anew each time it opens.
   const list = useRef<HTMLDivElement>(null);
   useScrollProgress(list, undefined, open && scroll);
@@ -124,9 +125,24 @@ export function RailSection({
           <span className="session-rail-tt">{title}</span>
           <Chevron size={12} className="session-rail-cv" aria-hidden="true" />
           <span className="session-rail-sm">{end}</span>
-          {count != null && <span className="session-rail-ct">{count}</span>}
+          {count != null && !countAfterAction && <span className="session-rail-ct">{count}</span>}
         </button>
         {action}
+        {countAfterAction && (
+          <button
+            type="button"
+            className="session-rail-ct"
+            tabIndex={-1}
+            aria-expanded={open}
+            aria-label={title}
+            onClick={(event) => {
+              onToggle();
+              releasePointerFocus(event);
+            }}
+          >
+            {count}
+          </button>
+        )}
       </div>
       {open && (
         <div ref={scroll ? list : undefined} className="session-rail-bd" data-scroll={scroll || undefined}>

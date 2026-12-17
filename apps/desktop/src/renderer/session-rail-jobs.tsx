@@ -2,6 +2,7 @@
 // handlers (useSessionJobs), in the panel's sections.
 import { useEffect, useMemo, useState } from 'react';
 import type { IslandAgentRow } from './agent-activity-model';
+import { clearableAgents } from './session-jobs';
 import { type JobRow, shellFinishedLabel } from './background-jobs-model';
 import { agentStateWords } from './agent-row-meta';
 import {
@@ -91,11 +92,12 @@ export function AgentsSection({
   // Only an agent at work has a clock that moves.
   const clock = useClock(shown && running > 0);
   if (agents.length === 0) return null;
+  const hasClearable = clearableAgents(agents).length > 0;
   return (
     <RailSection
       category="agents"
       title={t('Agents')}
-      action={<ClearAgentsButton sessionId={sessionId} agents={agents} shellKeys={shellKeys} />}
+      action={hasClearable ? <ClearAgentsButton sessionId={sessionId} agents={agents} shellKeys={shellKeys} /> : undefined}
       // At the head's end, as To-do writes its own: the mark, then how many are in progress.
       count={
         inProgress > 0 ? (
@@ -149,19 +151,22 @@ export function ShellsSection({
     return shells.find((row) => row.taskId && row.taskId === selectedJob.taskId) ?? selectedJob;
   }, [shells, selectedJob]);
   if (shells.length === 0 && !activeJob) return null;
+  const hasClearable = shells.some((row) => row.finished);
   return (
     <RailSection
       category="shells"
       title={t('Shell')}
       action={
-        <ClearShellsButton
-          sessionId={sessionId}
-          shells={shells}
-          shellKeys={shellKeys}
-          onClear={(finished) => {
-            if (activeJob && finished.includes(activeJob)) setSelectedJob(null);
-          }}
-        />
+        hasClearable ? (
+          <ClearShellsButton
+            sessionId={sessionId}
+            shells={shells}
+            shellKeys={shellKeys}
+            onClear={(finished) => {
+              if (activeJob && finished.includes(activeJob)) setSelectedJob(null);
+            }}
+          />
+        ) : undefined
       }
       // How many still run, with the mark; neither once none runs.
       count={

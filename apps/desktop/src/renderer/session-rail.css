@@ -150,8 +150,23 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .pane-cell {
   margin-inline-start: 0;
   border-radius: 6px;
 }
+.session-rail-hd > .composer-island-tidy:last-child {
+  margin-right: calc(var(--session-rail-inset) - 11px);
+}
 .session-rail-hd > .composer-island-tidy:hover {
   background: var(--mx-hover);
+}
+.session-rail-hd > .session-rail-ct {
+  margin-left: 0;
+  margin-right: calc(var(--session-rail-inset) - 4px);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--mx-text);
+  font-family: inherit;
+  font-weight: var(--mx-weight-medium);
+  line-height: inherit;
+  cursor: pointer;
 }
 /* The category's one action: a button whose border ends where a row's wash
    does, as a foot's button. */
