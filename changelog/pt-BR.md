@@ -25,6 +25,7 @@ Esta versão adiciona limpeza manual e automática de pontos de verificação, t
 - Corrigido o Antigravity ACP informando uma alteração bem-sucedida no esforço de raciocínio quando o nível solicitado não havia entrado em vigor.
 - Corrigida a limpeza de pontos de verificação interferindo em trabalhos ativos ou removendo dados ainda necessários para o Desfazer após uma reinicialização.
 - Corrigidos agentes ignorando silenciosamente um diretório de trabalho conflitante em um worktree gerenciado. O Mixdog agora informa o conflito antes de o agente iniciar (#569).
+- Corrigido um problema que fazia o agente retomado com um modelo alternativo voltar brevemente ao modelo original mesmo com a cota esgotada.
 - Corrigida a barra de status ficando muito acima do campo de mensagem no celular e deslocando a conversa ao fechar (#603, #610, thanks @Lahai-Roi).
 - Corrigidos itens na barra lateral direita saltando quando o Contexto era atualizado durante uma resposta.
 - Corrigida a perda ocasional de tokens OAuth da Anthropic recém-renovados quando dois processos salvavam credenciais ao mesmo tempo (#604).

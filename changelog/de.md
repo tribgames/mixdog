@@ -25,6 +25,7 @@ Diese Version fügt die manuelle und automatische Bereinigung von Sicherungspunk
 - Behoben, dass Antigravity ACP eine erfolgreiche Änderung des Reasoning-Aufwands meldete, obwohl die angeforderte Stufe nicht wirksam geworden war.
 - Behoben, dass die Bereinigung von Sicherungspunkten laufende Arbeiten störte oder Daten entfernte, die nach einem Neustart noch für „Rückgängig“ benötigt wurden.
 - Behoben, dass Agenten ein in Konflikt stehendes Arbeitsverzeichnis in einem verwalteten Worktree stillschweigend ignorierten. Mixdog meldet den Konflikt nun, bevor der Agent startet (#569).
+- Behoben, dass ein fortgesetzter Agent auf einem Fallback-Modell kurzzeitig zum ursprünglichen Modell zurückwechselte, obwohl dessen Kontingent noch erschöpft war.
 - Behoben, dass die Statusleiste auf Mobilgeräten zu weit über dem Eingabefeld saß und die Unterhaltung beim Schließen verschob (#603, #610, thanks @Lahai-Roi).
 - Behoben, dass Einträge in der rechten Seitenleiste sprangen, wenn sich „Kontext“ während einer Antwort aktualisierte.
 - Behoben, dass frisch aktualisierte Anthropic-OAuth-Tokens manchmal verloren gingen, wenn zwei Prozesse gleichzeitig Zugangsdaten speicherten (#604).

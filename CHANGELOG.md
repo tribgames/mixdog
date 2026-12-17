@@ -26,6 +26,7 @@ This release adds manual and automatic checkpoint cleanup, makes long Antigravit
 - Fixed Antigravity ACP reporting a successful change to reasoning effort when the requested level hadn’t taken effect.
 - Fixed checkpoint cleanup interfering with active work or removing data still needed for Undo after a restart.
 - Fixed agents silently ignoring a conflicting working directory in a managed worktree. Mixdog now reports the conflict before the agent starts (#569).
+- Fixed a resumed agent on a fallback model briefly switching back to the original model while it was still out of quota.
 - Fixed the status bar sitting too far above the mobile message box and shifting the conversation when it closed (#603, #610, thanks @Lahai-Roi).
 - Fixed items in the right sidebar jumping when Context refreshed during a response.
 - Fixed newly refreshed Anthropic OAuth tokens sometimes being lost when two processes saved credentials at the same time (#604).

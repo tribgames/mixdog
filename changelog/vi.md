@@ -25,6 +25,7 @@ Bản phát hành này bổ sung tính năng dọn dẹp điểm kiểm tra th�
 - Sửa lỗi Antigravity ACP báo đã đổi mức suy luận thành công trong khi mức được yêu cầu chưa có hiệu lực.
 - Sửa lỗi quá trình dọn dẹp điểm kiểm tra làm gián đoạn công việc đang chạy hoặc xóa dữ liệu vẫn cần cho Hoàn tác sau khi khởi động lại.
 - Sửa lỗi agent âm thầm bỏ qua thư mục làm việc bị xung đột trong worktree được quản lý. Mixdog nay báo xung đột trước khi agent khởi chạy (#569).
+- Sửa lỗi khi tiếp tục công việc, agent đang dùng mô hình dự phòng tạm chuyển về mô hình gốc dù hạn mức chưa được khôi phục.
 - Sửa lỗi thanh trạng thái nằm quá xa phía trên ô nhập tin nhắn trên điện thoại và làm xê dịch cuộc trò chuyện khi đóng lại (#603, #610, thanks @Lahai-Roi).
 - Sửa lỗi các mục ở thanh bên phải bị nhảy khi Ngữ cảnh làm mới trong lúc đang trả lời.
 - Sửa lỗi token OAuth của Anthropic vừa làm mới đôi khi bị mất khi hai tiến trình lưu thông tin xác thực cùng lúc (#604).

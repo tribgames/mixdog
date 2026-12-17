@@ -26,6 +26,7 @@ Esta versión añade la limpieza manual y automática de puntos de control, hace
 - Se corrigió que Antigravity ACP informara de un cambio correcto en el esfuerzo de razonamiento cuando el nivel solicitado no había surtido efecto.
 - Se corrigió que la limpieza de puntos de control interfiriera con el trabajo activo o eliminara datos que aún eran necesarios para Deshacer tras un reinicio.
 - Se corrigió que los agentes ignoraran en silencio un directorio de trabajo en conflicto dentro de un worktree administrado. Ahora Mixdog informa del conflicto antes de que se inicie el agente (#569).
+- Se corrigió que un agente reanudado con un modelo de respaldo volviera brevemente al modelo original mientras su cuota seguía agotada.
 - Se corrigió que la barra de estado quedara demasiado separada por encima del cuadro de mensajes en móviles y desplazara la conversación al cerrarse (#603, #610, thanks @Lahai-Roi).
 - Se corrigió que los elementos de la barra lateral derecha saltaran al actualizarse Contexto durante una respuesta.
 - Se corrigió que los tokens OAuth de Anthropic recién renovados se perdieran en ocasiones cuando dos procesos guardaban credenciales al mismo tiempo (#604).

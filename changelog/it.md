@@ -25,6 +25,7 @@ Questa versione aggiunge la pulizia manuale e automatica dei checkpoint, rende p
 - Risolto il problema per cui Antigravity ACP segnalava una modifica riuscita allo sforzo di ragionamento quando il livello richiesto non aveva avuto effetto.
 - Risolto il problema per cui la pulizia dei checkpoint interferiva con il lavoro in corso o rimuoveva dati ancora necessari per Annulla dopo un riavvio.
 - Risolto il problema per cui gli agenti ignoravano silenziosamente una directory di lavoro in conflitto in un worktree gestito. Mixdog ora segnala il conflitto prima dell'avvio dell'agente (#569).
+- Risolto il problema per cui un agente ripreso su un modello di fallback tornava brevemente al modello originale mentre la sua quota era ancora esaurita.
 - Risolto il problema per cui la barra di stato si trovava troppo in alto rispetto alla casella dei messaggi su mobile e spostava la conversazione alla chiusura (#603, #610, thanks @Lahai-Roi).
 - Risolto il problema per cui gli elementi nella barra laterale destra saltavano quando Contesto si aggiornava durante una risposta.
 - Risolto il problema per cui i token OAuth di Anthropic appena rinnovati a volte andavano persi quando due processi salvavano le credenziali contemporaneamente (#604).

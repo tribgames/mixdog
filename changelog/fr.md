@@ -26,6 +26,7 @@ Cette version ajoute le nettoyage manuel et automatique des points de contrôle,
 - Correction d'Antigravity ACP qui signalait la réussite d'un changement d'effort de raisonnement alors que le niveau demandé n'avait pas pris effet.
 - Correction du nettoyage des points de contrôle qui interférait avec le travail en cours ou supprimait des données encore nécessaires à Annuler après un redémarrage.
 - Correction des agents qui ignoraient silencieusement un répertoire de travail en conflit dans un worktree géré. Mixdog signale désormais le conflit avant le démarrage de l'agent (#569).
+- Correction d'un problème qui, à la reprise d'un agent sur un modèle de secours, le faisait brièvement revenir au modèle d'origine malgré son quota épuisé.
 - Correction de la barre d'état placée trop haut au-dessus de la zone de saisie sur mobile et décalant la conversation lors de sa fermeture (#603, #610, thanks @Lahai-Roi).
 - Correction des éléments de la barre latérale droite qui sautaient lorsque Contexte s'actualisait pendant une réponse.
 - Correction des jetons OAuth Anthropic fraîchement actualisés qui étaient parfois perdus lorsque deux processus enregistraient des identifiants en même temps (#604).
