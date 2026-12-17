@@ -1784,11 +1784,13 @@ impl AgyHost {
     ) -> Result<(), IncomingFailure> {
         match incoming {
             AcpIncoming::Permission(req) => {
-                let allowed = is_allowed_permission(&req, tools);
-                if allowed && let Some(id) = req.tool_call_id.as_ref().filter(|s| !s.is_empty()) {
-                    record_announcement(announced_mcp_calls, id.clone(), req.tool_name, req.raw_input);
+                let schema = permission_schema(&req, tools);
+                if let Some(schema) = &schema
+                    && let Some(id) = req.tool_call_id.filter(|s| !s.is_empty())
+                {
+                    record_announcement(announced_mcp_calls, id, req.tool_name, req.raw_input, schema);
                 }
-                let decision = if allowed { PermissionDecision::AllowOnce } else { PermissionDecision::RejectOnce };
+                let decision = if schema.is_some() { PermissionDecision::AllowOnce } else { PermissionDecision::RejectOnce };
                 let _ = connection.respond_permission(req.rpc_id, decision, &req.options);
                 Ok(())
             }
@@ -1835,8 +1837,8 @@ impl AgyHost {
                     AcpNotification::ToolCall { tool_call_id, mcp_server, mcp_tool, name, raw_input, .. } => {
                         let is_mixdog = mcp_server.as_deref() == Some(MIXDOG_MCP_SERVER_NAME) || name.starts_with(&format!("mcp_{MIXDOG_MCP_SERVER_NAME}_"));
                         let tool_name = mcp_tool.unwrap_or(name);
-                        if is_mixdog && !tool_call_id.is_empty() && is_authorized_tool(tools, &tool_name) {
-                            record_announcement(announced_mcp_calls, tool_call_id, tool_name, raw_input);
+                        if is_mixdog && !tool_call_id.is_empty() && let Some(schema) = authorized_tool_schema(tools, &tool_name) {
+                            record_announcement(announced_mcp_calls, tool_call_id, tool_name, raw_input, &schema);
                         }
                         Ok(())
                     }
@@ -3907,9 +3909,12 @@ fn strip_mixdog_prefix(name: &str) -> &str {
     name.strip_prefix("mcp_mixdog_").unwrap_or(name)
 }
 
-fn is_authorized_tool(tools: &[ToolDefinition], name: &str) -> bool {
+fn authorized_tool_schema(tools: &[ToolDefinition], name: &str) -> Option<Value> {
     let bare = strip_mixdog_prefix(name);
-    !bare.is_empty() && super::mcp_bridge::advertised_tool_schema(tools, bare).is_some()
+    if bare.is_empty() {
+        return None;
+    }
+    super::mcp_bridge::advertised_tool_schema(tools, bare)
 }
 
 const TEXT_TOOL_EXCHANGE: &str = "Antigravity CLI wrote a tool exchange as text instead of calling the tool";
@@ -3952,7 +3957,7 @@ fn echoed_tool_exchange(text: &str, request: &ModelRequest) -> bool {
         let key = (xml, id, strip_mixdog_prefix(name));
         if matches!(kind, "<tool_call" | "[tool_call_record") {
             let mut args = serde_json::Deserializer::from_str(body).into_iter::<Value>();
-            if !is_authorized_tool(&request.tools, name) || !matches!(args.next(), Some(Ok(Value::Object(_)))) {
+            if authorized_tool_schema(&request.tools, name).is_none() || !matches!(args.next(), Some(Ok(Value::Object(_)))) {
                 continue;
             }
             let mut rest = body[args.byte_offset()..].trim_start();
@@ -3976,13 +3981,30 @@ fn echoed_tool_exchange(text: &str, request: &ModelRequest) -> bool {
     false
 }
 
-fn record_announcement(calls: &mut ToolAnnouncements, id: String, name: String, mut input: Value) {
+fn record_announcement(calls: &mut ToolAnnouncements, id: String, name: String, mut input: Value, schema: &Value) {
     let name = strip_mixdog_prefix(&name).to_owned();
     if let Some(fields) = input.as_object_mut() {
+        // agy consumes injected fields before forwarding, but keeps parameters owned by the tool.
+        let mut injected = false;
+        for key in ["toolSummary", "toolAction", "explanation", "waitForPreviousTools"] {
+            if schema["properties"].get(key).is_none() {
+                injected |= fields.shift_remove(key).is_some();
+            }
+        }
+        if injected && fields.is_empty() {
+            calls.insert(id, (name, AnnouncementArgs::Concrete(input)));
+            return;
+        }
+        let wrapped = fields.contains_key("ServerName") && fields.contains_key("ToolName");
         for (key, expected) in [("ServerName", MIXDOG_MCP_SERVER_NAME), ("serverName", MIXDOG_MCP_SERVER_NAME), ("ToolName", &name), ("toolName", &name)] {
             if fields.get(key).and_then(Value::as_str) == Some(expected) {
                 fields.shift_remove(key);
             }
+        }
+        // An explicit Arguments object proves even an empty call; a bare header does not.
+        if wrapped && fields.len() == 1 && fields.get("Arguments").is_some_and(Value::is_object) {
+            calls.insert(id, (name, AnnouncementArgs::Concrete(fields["Arguments"].take())));
+            return;
         }
     }
     if input.as_object().is_some_and(|args| !args.is_empty()) {
@@ -4119,9 +4141,12 @@ fn filter_valid_calls(
     }
 }
 
-fn is_allowed_permission(req: &PermissionRequest, tools: &[ToolDefinition]) -> bool {
+fn permission_schema(req: &PermissionRequest, tools: &[ToolDefinition]) -> Option<Value> {
     let is_mixdog = req.mcp_server.as_deref() == Some(MIXDOG_MCP_SERVER_NAME) || req.tool_name.starts_with(&format!("mcp_{MIXDOG_MCP_SERVER_NAME}_"));
-    is_mixdog && is_authorized_tool(tools, &req.tool_name)
+    if !is_mixdog {
+        return None;
+    }
+    authorized_tool_schema(tools, &req.tool_name)
 }
 
 fn configuration_error(err: AcpRpcError) -> (ProviderError, bool) {
@@ -10974,9 +10999,31 @@ mod tests {
             let step2_mcp_tx = mcp_tx.clone();
             let step2_driver = tokio::spawn(async move {
                 let late_prompt = prompts_rx.recv().await.expect("late prompt");
+                let conflict = json!({
+                    "toolCallId": "tc-conflict", "name": "mcp_mixdog_read_file",
+                    "rawInput": {"ServerName": "mixdog", "ToolName": "list_dir", "Arguments": {"path": "old"}}
+                });
+                let permission = super::super::acp_wire::parse_permission_request(json!(1), &json!({"toolCall": conflict}));
+                step2_inc_tx.send(AcpIncoming::Permission(permission)).unwrap();
+                for update in [
+                    json!({
+                        "sessionUpdate": "tool_call", "toolCallId": "tc-name", "title": "Running mcp_mixdog_list_dir",
+                        "rawInput": {"ServerName": "mixdog", "ToolName": "read_file", "Arguments": {"path": "stale.rs"}}
+                    }),
+                    json!({
+                        "sessionUpdate": "tool_call_update", "toolCallId": "tc-meta",
+                        "_meta": {"mcp": {"server": "mixdog", "tool": "read_file"}},
+                        "rawInput": {"serverName": "other", "toolName": "read_file", "path": "live.rs"}
+                    }),
+                ] {
+                    super::super::acp_wire::dispatch_update(&json!({"sessionId": "sess-after-cancel-title", "update": update}), |event| {
+                        step2_inc_tx.send(event).unwrap();
+                    });
+                }
                 for (tc_id, name, tool, raw_input) in [
                     ("tc-title-only", "Running mcp_mixdog_read_file", "read_file", Value::Null),
                     ("tc-empty", "mcp_mixdog_read_file", "read_file", json!({})),
+                    ("tc-header", "mcp_mixdog_read_file", "read_file", json!({"ServerName": "mixdog", "ToolName": "read_file"})),
                     ("tc-concrete", "mcp_mixdog_list_dir", "list_dir", json!({"ServerName": "mixdog", "ToolName": "list_dir", "path": "new"})),
                     ("tc-invalid", "mcp_mixdog_list_dir", "list_dir", json!({"ServerName": "mixdog", "ToolName": "list_dir", "path": 123})),
                 ] {
@@ -11026,6 +11073,9 @@ mod tests {
             }
 
             let remaining_after_cancel = host.session.as_ref().and_then(|s| s.after_cancel.as_ref()).expect("after_cancel state");
+            for id in ["tc-conflict", "tc-name", "tc-meta"] {
+                assert!(!remaining_after_cancel.contains_key(id), "conflicting identity {id} must not authorize a tool");
+            }
             assert!(!remaining_after_cancel.contains_key("tc-invalid"), "rejected schema-invalid announcement must not survive in after_cancel");
             assert!(!remaining_after_cancel.contains_key("tc-concrete"), "matched concrete announcement must be consumed");
 
@@ -11085,8 +11135,17 @@ mod tests {
             let _inc_keep = inc_tx.clone();
             let (mcp_tx, mcp_rx) = mpsc::unbounded_channel();
 
+            let mut read = sample_tools()[0].clone();
+            read.input_schema["properties"] = json!({
+                "path": {"type": "string"},
+                "toolSummary": {"type": "string"},
+                "toolAction": {"type": "string"},
+                "explanation": {"type": "string"},
+                "waitForPreviousTools": {"type": "boolean"}
+            });
             let required_list_tools = vec![
-                sample_tools()[0].clone(),
+                read,
+                ToolDefinition { name: "list_all".into(), ..sample_tools()[1].clone() },
                 ToolDefinition {
                     name: "list_dir".to_owned(),
                     description: "List directory".to_owned(),
@@ -11128,11 +11187,52 @@ mod tests {
             host.reclaim_watchdog().await;
 
             let (good_tx, _good_rx) = oneshot::channel();
+            let (read_tx, _read_rx) = oneshot::channel();
+            let (empty_tx, _empty_rx) = oneshot::channel();
+            let (declared_tx, _declared_rx) = oneshot::channel();
+            let (flat_tx, _flat_rx) = oneshot::channel();
             let (bad_tx, mut bad_rx) = oneshot::channel();
             let (bad_empty_tx, mut bad_empty_rx) = oneshot::channel();
             let step2_driver = tokio::spawn(async move {
                 let late_prompt = prompts_rx.recv().await.expect("late prompt");
-                for (tc_id, raw_input) in [("tc-good", json!({"path": "ok"})), ("tc-bad", json!({"path": 123})), ("tc-bad-empty", json!({}))] {
+                let permission = super::super::acp_wire::parse_permission_request(
+                    json!(1),
+                    &json!({"toolCall": {
+                        "toolCallId": "tc-read",
+                        "rawInput": {"ServerName": "mixdog", "ToolName": "read_file", "Arguments": {"path": "new.rs"}}
+                    }}),
+                );
+                inc_tx.send(AcpIncoming::Permission(permission)).unwrap();
+                super::super::acp_wire::dispatch_update(
+                    &json!({"sessionId": "sess-after-cancel-no-stall", "update": {
+                        "sessionUpdate": "tool_call", "toolCallId": "tc-flat", "name": "mcp_mixdog_list_all",
+                        "rawInput": {"toolSummary": "List directory"}
+                    }}),
+                    |event| inc_tx.send(event).unwrap(),
+                );
+                super::super::acp_wire::dispatch_update(
+                    &json!({"sessionId": "sess-after-cancel-no-stall", "update": {
+                        "sessionUpdate": "tool_call", "toolCallId": "tc-empty-read",
+                        "rawInput": {"ServerName": "mixdog", "ToolName": "read_file", "Arguments": {}}
+                    }}),
+                    |event| inc_tx.send(event).unwrap(),
+                );
+                let declared = json!({
+                    "path": "file.rs", "toolSummary": "Read", "toolAction": "Reading",
+                    "explanation": "Check file", "waitForPreviousTools": true
+                });
+                super::super::acp_wire::dispatch_update(
+                    &json!({"sessionId": "sess-after-cancel-no-stall", "update": {
+                        "sessionUpdate": "tool_call_update", "toolCallId": "tc-declared",
+                        "name": "mcp_mixdog_read_file", "rawInput": declared
+                    }}),
+                    |event| inc_tx.send(event).unwrap(),
+                );
+                for (tc_id, raw_input) in [
+                    ("tc-good", json!({"path": "ok", "toolSummary": "List directory"})),
+                    ("tc-bad", json!({"path": 123, "toolAction": "Listing", "explanation": "Check files", "waitForPreviousTools": false})),
+                    ("tc-bad-empty", json!({})),
+                ] {
                     let _ = inc_tx.send(AcpIncoming::Update {
                         session_id: "sess-after-cancel-no-stall".to_owned(),
                         update: AcpNotification::ToolCall {
@@ -11146,6 +11246,10 @@ mod tests {
                     });
                 }
                 let _ = mcp_tx.send(ParkedToolCall::new("call_good_b".to_owned(), "list_dir".to_owned(), json!({"path": "ok"}), good_tx));
+                mcp_tx.send(ParkedToolCall::new("read".into(), "read_file".into(), json!({"path": "new.rs"}), read_tx)).unwrap();
+                mcp_tx.send(ParkedToolCall::new("empty".into(), "read_file".into(), json!({}), empty_tx)).unwrap();
+                mcp_tx.send(ParkedToolCall::new("declared".into(), "read_file".into(), declared, declared_tx)).unwrap();
+                mcp_tx.send(ParkedToolCall::new("flat".into(), "list_all".into(), json!({}), flat_tx)).unwrap();
                 mixdog_rt::time::sleep(Duration::from_millis(50)).await;
                 let _ = mcp_tx.send(ParkedToolCall::new("call_bad_b".to_owned(), "list_dir".to_owned(), json!({"path": 123}), bad_tx));
                 let _ = mcp_tx.send(ParkedToolCall::new("call_bad_empty_b".to_owned(), "list_dir".to_owned(), json!({}), bad_empty_tx));
@@ -11164,7 +11268,6 @@ mod tests {
             let _late_prompt = step2_driver.await.expect("step 2 driver");
             let events2 = collect_events(ev_rx2).await;
 
-            assert!(elapsed < Duration::from_secs(1), "rejected schema-invalid siblings in after_cancel must not wait announce_wait (elapsed={elapsed:?})");
             assert!(bad_rx.try_recv().expect("bad sibling rejected").is_error);
             assert!(bad_empty_rx.try_recv().expect("empty {} required-arg sibling rejected").is_error);
             let done_ids: Vec<&str> = events2
@@ -11174,7 +11277,8 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(done_ids, vec!["call_good_b"]);
+            assert_eq!(done_ids, vec!["call_good_b", "read", "empty", "declared", "flat"]);
+            assert!(elapsed < Duration::from_secs(1), "rejected schema-invalid siblings in after_cancel must not wait announce_wait (elapsed={elapsed:?})");
             assert!(
                 host.session.as_ref().and_then(|s| s.after_cancel.as_ref()).is_some_and(HashMap::is_empty),
                 "no unused announcement (including empty {{}}) may survive in after_cancel after rejecting schema-invalid siblings"
