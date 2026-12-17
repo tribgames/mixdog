@@ -312,14 +312,18 @@ impl CredentialFile {
         }
     }
 
-    async fn write_job<R: Send + 'static>(&self, body: impl FnOnce(&InLane<DurabilityIo>, &Path) -> io::Result<R> + Send + 'static) -> io::Result<R> {
+    async fn writable_path(&self) -> io::Result<PathBuf> {
         if self.remote_client {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "model credentials are not available on this server: MIXDOG_MODEL_PROXY=client runs every model call on the client PC.",
             ));
         }
-        let path = self.path_now().await;
+        Ok(self.path_now().await)
+    }
+
+    async fn write_job<R: Send + 'static>(&self, body: impl FnOnce(&InLane<DurabilityIo>, &Path) -> io::Result<R> + Send + 'static) -> io::Result<R> {
+        let path = self.writable_path().await?;
         let job = self
             .io
             .write
@@ -360,24 +364,50 @@ impl CredentialFile {
         update: Document,
         without: &'static [&'static str],
     ) -> io::Result<bool> {
-        self.write_job(move |lane, path| {
-            let current = match read_document(path) {
-                Probe::Present(map) => map,
-                Probe::Absent => Document::new(),
-                Probe::Unreadable => return Err(io::Error::from(io::ErrorKind::InvalidData)),
-            };
-            if !unchanged(&current) {
-                return Ok(false);
-            }
-            let mut next = current;
-            for key in without {
-                next.shift_remove(*key);
-            }
-            next.extend(update);
-            publish(lane, path, &next)?;
-            Ok(true)
-        })
-        .await
+        self.write_job(move |lane, path| Self::merge_if_locked(lane, path, unchanged, update, without)).await
+    }
+
+    /// The exchanged grant is single-use. Wait for the writer off the I/O lane, then hand the lock to the
+    /// publishing job so cancellation cannot release it while the job is still writing.
+    pub(crate) async fn replace_rotated_if(
+        &self,
+        process: &super::lease::LockProcess,
+        pace: &dyn super::Pace,
+        unchanged: impl FnOnce(&Document) -> bool + Send + 'static,
+        update: Document,
+    ) -> io::Result<bool> {
+        let path = self.writable_path().await?;
+        let lock = mixdog_statefile::lock_path(&path);
+        let guard = super::lease::LeaseIo::Publishing(self.io).acquire(&lock, process, pace, super::lease::REFRESH_LEASE).await.map_err(lock_error)?;
+        self.io
+            .write_required(move |lane| {
+                let _guard = guard;
+                Self::merge_if_locked(lane, &path, unchanged, update, &[])
+            })
+            .await
+    }
+
+    fn merge_if_locked(
+        lane: &InLane<DurabilityIo>,
+        path: &Path,
+        unchanged: impl FnOnce(&Document) -> bool,
+        update: Document,
+        without: &[&str],
+    ) -> io::Result<bool> {
+        let mut current = match read_document(path) {
+            Probe::Present(map) => map,
+            Probe::Absent => Document::new(),
+            Probe::Unreadable => return Err(io::Error::from(io::ErrorKind::InvalidData)),
+        };
+        if !unchanged(&current) {
+            return Ok(false);
+        }
+        for key in without {
+            current.shift_remove(*key);
+        }
+        current.extend(update);
+        publish(lane, path, &current)?;
+        Ok(true)
     }
 
     /// Runs the refresh `refresh` makes of the credential `held` (the refresh token the caller read from this file), or
@@ -511,6 +541,21 @@ mod tests {
         assert!(futures::poll!(read.as_mut()).is_pending(), "the read waits for the lane");
         drop(full);
         assert_eq!(read.await.expect("answered once the lane has room"), 7);
+    }
+
+    #[tokio::test]
+    async fn rotation_waits_for_room_to_acquire_the_write_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = file(&dir);
+        let process = crate::oauth::lease::LockProcess::this_process();
+        let full = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::DurabilityIo);
+        let mut update = Document::new();
+        update.insert("revision".into(), 2.into());
+        let mut save = std::pin::pin!(f.replace_rotated_if(&process, &crate::oauth::SystemPace, Document::is_empty, update));
+        assert!(futures::poll!(save.as_mut()).is_pending(), "rotation failed instead of waiting for the lane");
+        drop(full);
+        assert!(save.await.unwrap());
+        assert!(matches!(f.load_document().await, Probe::Present(map) if map["revision"] == 2));
     }
 
     /// A handle that follows the selected account and one bound to that account's file hold one credential: the bound

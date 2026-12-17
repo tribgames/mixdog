@@ -30,6 +30,7 @@ use mixdog_statefile::lock_steps;
 
 use super::pace::Pace;
 use super::store::CredentialFile;
+use super::store::CredentialIo;
 
 /// What a process is to the lock protocol: the owner its records name, and its line per lock path, where its callers
 /// wait their turn before contending for the file (`lockQueue`).
@@ -96,35 +97,48 @@ pub fn lease_error(error: LockError) -> ProviderError {
 /// caller that went away after the lane took the lock drops it unclaimed with the same order, and no other local caller
 /// is let in while this process still holds the lock.
 #[allow(clippy::disallowed_types, reason = "see LockProcess")]
-struct Unit {
+pub(crate) struct LeaseGuard {
     /// Declared first: fields drop in declaration order.
     lease: Option<lock_steps::Lease>,
     _turn: tokio::sync::OwnedMutexGuard<()>,
 }
 
-impl CredentialFile {
-    /// One attempt on the write lane: the unit goes in, and comes back holding the lease when the lock was taken.
-    async fn attempt_in(&self, unit: Unit, lock: &Path, opts: LockOpts, owner: &LockOwner, access: Access, now_ms: u64) -> Result<Unit, LockError> {
-        let (target, owner) = (lock.to_path_buf(), owner.clone());
-        self.io
-            .write_job(move |lane| {
-                let mut unit = unit;
-                Ok(lock_steps::attempt_leased(lane, &target, &opts, &owner, access, now_ms).map(|lease| {
-                    unit.lease = lease;
-                    unit
-                }))
-            })
-            .await
-            .map_err(LockError::Io)?
+pub(super) enum LeaseIo {
+    Ordinary(CredentialIo),
+    Publishing(CredentialIo),
+}
+
+impl LeaseIo {
+    async fn job<R: Send + 'static>(
+        &self,
+        body: impl FnOnce(&mixdog_rt::InLane<mixdog_rt::DurabilityIo>) -> std::io::Result<R> + Send + 'static,
+    ) -> Result<R, LockError> {
+        match self {
+            Self::Ordinary(io) => io.write_job(body).await,
+            Self::Publishing(io) => io.write_required(body).await,
+        }
+        .map_err(LockError::Io)
     }
 
-    /// Runs `body` holding the lease on `lock` for `process`, with `pace`'s clock and waits.
-    pub async fn lease<T>(&self, lock: &Path, process: &LockProcess, pace: &dyn Pace, opts: LeaseOpts, body: impl Future<Output = T>) -> Result<T, LockError> {
-        let mut unit = Unit { lease: None, _turn: process.line(lock).lock_owned().await };
+    /// One attempt on the write lane: the unit goes in, and comes back holding the lease when the lock was taken.
+    async fn attempt_in(&self, unit: LeaseGuard, lock: &Path, opts: LockOpts, owner: &LockOwner, access: Access, now_ms: u64) -> Result<LeaseGuard, LockError> {
+        let (target, owner) = (lock.to_path_buf(), owner.clone());
+        self.job(move |lane| {
+            let mut unit = unit;
+            Ok(lock_steps::attempt_leased(lane, &target, &opts, &owner, access, now_ms).map(|lease| {
+                unit.lease = lease;
+                unit
+            }))
+        })
+        .await?
+    }
+
+    pub(super) async fn acquire(&self, lock: &Path, process: &LockProcess, pace: &dyn Pace, opts: LeaseOpts) -> Result<LeaseGuard, LockError> {
+        let mut unit = LeaseGuard { lease: None, _turn: process.line(lock).lock_owned().await };
         let started = pace.now_ms();
         let deadline = started + opts.timeout.as_millis() as u64;
         let target = lock.to_path_buf();
-        self.io.write_job(move |lane| lock_steps::prepare(lane, &target, started)).await.map_err(LockError::Io)?;
+        self.job(move |lane| lock_steps::prepare(lane, &target, started)).await?;
         let access = if opts.secret { Access::OwnerOnly } else { Access::Inherit };
         let lock_opts = LockOpts { timeout: Some(opts.timeout), stale: Some(opts.stale), strict_owner: false };
         let mut attempt = 0;
@@ -135,12 +149,12 @@ impl CredentialFile {
             let now = pace.now_ms();
             unit = self.attempt_in(unit, lock, lock_opts, &process.owner, access, now).await?;
             if unit.lease.is_some() {
-                break;
+                return Ok(unit);
             }
             let now = pace.now_ms();
             if opts.timeout.is_zero() || now >= deadline {
                 let target = lock.to_path_buf();
-                let holder = self.io.write_job(move |lane| Ok(lock_steps::holder(lane, &target, now))).await.map_err(LockError::Io)?;
+                let holder = self.job(move |lane| Ok(lock_steps::holder(lane, &target, now))).await?;
                 return Err(if opts.timeout.is_zero() {
                     LockError::Contended { path: lock.to_path_buf(), holder }
                 } else {
@@ -150,9 +164,18 @@ impl CredentialFile {
             pace.wait(mixdog_statefile::ms_duration(lock_retry_delay(attempt, (deadline - now) as f64, pace.draw()))).await;
             attempt += 1;
         }
-        let out = body.await;
-        drop(unit);
-        Ok(out)
+    }
+}
+
+impl CredentialFile {
+    pub(crate) async fn acquire_lease(&self, lock: &Path, process: &LockProcess, pace: &dyn Pace, opts: LeaseOpts) -> Result<LeaseGuard, LockError> {
+        LeaseIo::Ordinary(self.io).acquire(lock, process, pace, opts).await
+    }
+
+    /// Runs `body` holding the lease on `lock` for `process`, with `pace`'s clock and waits.
+    pub async fn lease<T>(&self, lock: &Path, process: &LockProcess, pace: &dyn Pace, opts: LeaseOpts, body: impl Future<Output = T>) -> Result<T, LockError> {
+        let _guard = self.acquire_lease(lock, process, pace, opts).await?;
+        Ok(body.await)
     }
 }
 
@@ -172,9 +195,9 @@ mod tests {
         let process = Arc::new(LockProcess::new(LockOwner::another_in_process()));
         let opts = LockOpts { timeout: Some(Duration::ZERO), stale: Some(Duration::from_secs(120)), strict_owner: false };
         for round in 0..200 {
-            let unit = Unit { lease: None, _turn: process.line(&lock).lock_owned().await };
+            let unit = LeaseGuard { lease: None, _turn: process.line(&lock).lock_owned().await };
             // The acquiring job's result: the lock is taken and the unit holds both.
-            let unit = file.attempt_in(unit, &lock, opts, &process.owner, Access::Inherit, 0).await.unwrap();
+            let unit = LeaseIo::Ordinary(file.io).attempt_in(unit, &lock, opts, &process.owner, Access::Inherit, 0).await.unwrap();
             assert!(lock.exists() && unit.lease.is_some(), "round {round}: the lane took the lock");
             let waiter = tokio::spawn({
                 let (process, lock) = (process.clone(), lock.clone());

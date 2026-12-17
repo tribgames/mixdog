@@ -200,32 +200,39 @@ async fn load_stored(file: &CredentialFile) -> Result<Option<StoredOAuth>, Provi
 /// Writes `next` only if the stored login is still `from`: its token pair, for its account. Returns whether it was
 /// written. Another process may have refreshed meanwhile, or a sign-in stored the same pair for another account.
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-async fn publish(file: &CredentialFile, from: &StoredOAuth, next: &StoredOAuth) -> Result<bool, ProviderError> {
+async fn publish(parts: &RefreshParts, from: &StoredOAuth, next: &StoredOAuth) -> Result<bool, ProviderError> {
+    let file = &parts.file;
     file.keep(&[&next.access_token, &next.refresh_token]);
     let (access, refresh, owner) = (from.access_token.clone(), from.refresh_token.clone(), from.identity.clone());
     let mut update = Map::new();
     update.insert(DOCUMENT_KEY.to_owned(), serde_json::to_value(next).map_err(|e| file_error(&e))?);
-    file.replace_if(
-        move |document| {
-            document.get(DOCUMENT_KEY).is_some_and(|stored| {
-                stored.get("accessToken").and_then(Value::as_str) == Some(access.as_str())
-                    && stored.get("refreshToken").and_then(Value::as_str) == Some(refresh.as_str())
-                    && stored.get("identity").filter(|identity| !identity.is_null()) == owner.as_ref()
-            })
-        },
-        update,
-    )
-    .await
-    .map_err(|e| Unusable::from(&e).provider_error(format!("Anthropic OAuth credential file: {e}")))
+    let unchanged = move |document: &Map<String, Value>| {
+        document.get(DOCUMENT_KEY).is_some_and(|stored| {
+            stored.get("accessToken").and_then(Value::as_str) == Some(access.as_str())
+                && stored.get("refreshToken").and_then(Value::as_str) == Some(refresh.as_str())
+                && stored.get("identity").filter(|identity| !identity.is_null()) == owner.as_ref()
+        })
+    };
+    let rotated = from.refresh_token != next.refresh_token;
+    let written =
+        if rotated { file.replace_rotated_if(&parts.process, &*parts.pace, unchanged, update).await } else { file.replace_if(unchanged, update).await };
+    written.map_err(|e| {
+        let mut error = Unusable::from(&e).provider_error(format!("Anthropic OAuth credential file: {e}"));
+        if rotated {
+            error.should_retry = Some(false);
+            error.unsafe_to_retry = true;
+        }
+        error
+    })
 }
 
 /// Marks the stored grant dead; tokens stay intact.
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-async fn mark_reauth_required(file: &CredentialFile, stored: &StoredOAuth, status: u16) -> Result<(), ProviderError> {
+async fn mark_reauth_required(parts: &RefreshParts, stored: &StoredOAuth, status: u16) -> Result<(), ProviderError> {
     let mut dead = stored.clone();
     dead.reauth_required = Some(true);
-    if publish(file, stored, &dead).await? {
-        file.note_marked_reauth("anthropic-oauth", status).await;
+    if publish(parts, stored, &dead).await? {
+        parts.file.note_marked_reauth("anthropic-oauth", status).await;
     }
     Ok(())
 }
@@ -504,13 +511,14 @@ impl RefreshParts {
     async fn refresh(mut self, file: CredentialFile, held: Attempt, rejected: bool, lease_ms: Option<u64>) -> Result<Attempt, ProviderError> {
         self.file = file;
         let lock = refresh_lock_path(self.file.path());
-        self.file.lease(&lock, &self.process, &*self.pace, REFRESH_LEASE, self.exchange(held, rejected, lease_ms)).await.map_err(lease_error)?
+        let lease = self.file.acquire_lease(&lock, &self.process, &*self.pace, REFRESH_LEASE).await.map_err(lease_error)?;
+        self.exchange(held, rejected, lease_ms, lease).await
     }
 
     /// `rejected`: the server refused `held`'s access token. `lease_ms`: refresh unless the token outlasts that window
     /// (`preflightAnthropicOAuthCredentials`), instead of the usual skew.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-    async fn exchange(&self, held: Attempt, rejected: bool, lease_ms: Option<u64>) -> Result<Attempt, ProviderError> {
+    async fn exchange(self, held: Attempt, rejected: bool, lease_ms: Option<u64>, lease: crate::oauth::lease::LeaseGuard) -> Result<Attempt, ProviderError> {
         // Reload first: another process may already have rotated the pair. The flight acts only on the login its callers
         // hold (`held`); one stored since is used as it is, never refreshed or marked on their behalf.
         let stored = self.stored().await?;
@@ -533,11 +541,23 @@ impl RefreshParts {
         let request = refresh_request(&self.token_url, &stored.refresh_token, &version);
         match token_call(self.http.as_ref(), request, &stored, now, TokenFlow::Refresh, &version).await {
             Ok(next) => {
-                if !publish(&self.file, &stored, &next).await? {
-                    // Someone else published first: their pair is the truth.
-                    return Ok(Attempt::of(&self.stored().await?));
+                let rotated = next.refresh_token != stored.refresh_token;
+                let commit = async move {
+                    let _lease = lease;
+                    if !publish(&self, &stored, &next).await? {
+                        return Ok(Attempt::of(&self.stored().await?));
+                    }
+                    Ok(Attempt::of(&next))
+                };
+                if !rotated {
+                    return commit.await;
                 }
-                Ok(Attempt::of(&next))
+                // The flight deadline can end a wait, but must not abandon an already exchanged single-use grant.
+                match tokio::spawn(commit).await {
+                    Ok(result) => result,
+                    Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+                    Err(_) => Err(crate::oauth::FlightLost::Cancelled.provider_error(DeliveryState::Ambiguous, Surface::Socket)),
+                }
             }
             Err(TokenFailure::Dead(message, status)) => {
                 // A writer outside the lease (a sign-in) may have replaced the pair.
@@ -545,7 +565,7 @@ impl RefreshParts {
                 if !held.made_on(&latest) {
                     return Ok(Attempt::of(&latest));
                 }
-                mark_reauth_required(&self.file, &stored, status).await?;
+                mark_reauth_required(&self, &stored, status).await?;
                 Err(auth_error(&message, true))
             }
             Err(TokenFailure::Failed(err)) => Err(err),
@@ -933,9 +953,15 @@ mod grant_tests {
     use super::*;
     use crate::oauth::CredentialIo;
     use crate::oauth::pace::Parked;
+    use crate::transport::link::ReqwestLink;
+    use crate::transport::loopback::Loopback;
+    use crate::transport::loopback::Script;
     use crate::transport::testing::Once;
+    use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
     use std::collections::VecDeque;
     use std::path::Path;
+    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::Ordering;
 
     /// A token endpoint that counts the refreshes it is sent and answers one per permit, in script order.
     struct Endpoint {
@@ -1082,5 +1108,176 @@ mod grant_tests {
             assert_eq!((stored.access_token.as_str(), stored.refresh_token.as_str(), stored.reauth_required), ("a", "r1", None), "{}", reply.0);
             assert_eq!(stored.identity, Some(other), "{}", reply.0);
         }
+    }
+
+    const REFRESH_BASE_MS: u64 = 1_700_000_000_000;
+    const FIXTURE_PAIRS: [(&str, &str); 4] = [
+        ("fixture-access-one", "fixture-refresh-one"),
+        ("fixture-access-two", "fixture-refresh-two"),
+        ("fixture-access-three", "fixture-refresh-three"),
+        ("fixture-access-four", "fixture-refresh-four"),
+    ];
+
+    fn token_reply((access, refresh): (&str, &str)) -> Value {
+        json!({
+            "status": 200,
+            "headers": { "content-type": "application/json" },
+            "body": json!({ "access_token": access, "refresh_token": refresh, "expires_in": 3600 }).to_string(),
+        })
+    }
+
+    async fn loopback_session(file: CredentialFile, clock: Arc<AtomicU64>, replies: Vec<Value>) -> (Loopback, OAuthSession) {
+        let loopback = Loopback::start(&["oauth.test"]).await;
+        let mut script = Script::default();
+        script.http.extend(replies);
+        loopback.begin(script);
+        let http: Arc<dyn HttpSend> = Arc::new(ReqwestLink::pinned(&KeepaliveSchedule::SPEC, loopback.addr, loopback.tls.clone()));
+        let session =
+            OAuthSession::new(file, http).with_token_url("https://oauth.test/v1/oauth/token").with_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
+        (loopback, session)
+    }
+
+    fn assert_posted_refreshes(loopback: &Loopback, expected: &[&str]) {
+        assert_eq!(loopback.unanswered(), None);
+        assert_eq!(loopback.script_left(), 0);
+        let sent: Vec<String> = loopback
+            .events()
+            .into_iter()
+            .filter(|event| event["kind"] == "http")
+            .map(|event| {
+                assert_eq!(event["line"], "POST /v1/oauth/token HTTP/1.1");
+                let body: Value = serde_json::from_str(event["body"]["text"].as_str().expect("request body text")).expect("request JSON body");
+                assert_eq!(body["grant_type"], "refresh_token");
+                assert_eq!(body["client_id"], CLIENT_ID);
+                body["refresh_token"].as_str().expect("refresh_token field").to_owned()
+            })
+            .collect();
+        assert_eq!(sent.len(), expected.len());
+        for (index, (actual, want)) in sent.iter().zip(expected).enumerate() {
+            assert!(actual.as_str() == *want, "refresh request {index} did not send expected refresh token");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_busy_credential_file_does_not_lose_a_successful_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = file(&dir);
+        let clock = Arc::new(AtomicU64::new(REFRESH_BASE_MS));
+        store(file.path(), FIXTURE_PAIRS[0].0, FIXTURE_PAIRS[0].1, REFRESH_BASE_MS + 1_000, None);
+        let mut first = token_reply(FIXTURE_PAIRS[1]);
+        first["then"] = json!("withhold");
+        let (loopback, mut session) = loopback_session(file.clone(), clock.clone(), vec![first, token_reply(FIXTURE_PAIRS[2])]).await;
+        let parked = Arc::new(Parked::new());
+        session.parts.pace = parked.clone();
+        let held = Attempt::of(&session.stored().await.unwrap());
+        let mut refreshing = Box::pin(session.parts.clone().refresh(file.clone(), held, false, None));
+        let lock = mixdog_statefile::lock_path(file.path());
+        let writer = LockProcess::new(mixdog_statefile::LockOwner::another_in_process());
+        TOKEN_ANTHROPIC_REFRESH
+            .liveness
+            .bound_head(async {
+                tokio::select! {
+                    () = loopback.held() => {}
+                    _ = &mut refreshing => panic!("refresh ended before the request arrived"),
+                }
+                file.lease(&lock, &writer, &SystemPace, REFRESH_LEASE, async {
+                    loopback.release();
+                    tokio::select! {
+                        permit = parked.waiting.acquire() => permit.unwrap().forget(),
+                        _ = &mut refreshing => panic!("refresh discarded its response while another writer held the file"),
+                    }
+                })
+                .await
+                .expect("writer held the credential lock");
+            })
+            .await
+            .expect("refresh did not reach the blocked write");
+        // Drop the exchange itself, as the shared flight's deadline does, not just one waiting caller.
+        drop(refreshing);
+        parked.go.add_permits(1);
+        let grant = refresh_lock_path(file.path());
+        file.lease(&grant, &LockProcess::this_process(), &SystemPace, REFRESH_LEASE, async {}).await.expect("publication finished");
+        let saved = session.stored().await.unwrap();
+        assert!(saved.access_token == FIXTURE_PAIRS[1].0, "flight expiry lost the rotation");
+        clock.store(REFRESH_BASE_MS + 3_600_000, Ordering::SeqCst);
+        session.attempt().await.expect("refresh from the persisted replacement");
+        assert_posted_refreshes(&loopback, &[FIXTURE_PAIRS[0].1, FIXTURE_PAIRS[1].1]);
+    }
+
+    /// Consecutive proactive and rejection-driven refreshes over the production HTTP/1.1 TLS link each send the
+    /// replacement refresh token returned and persisted by the preceding exchange.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn consecutive_refreshes_send_the_replacement_refresh_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = file(&dir);
+        let clock = Arc::new(AtomicU64::new(REFRESH_BASE_MS));
+        store(file.path(), FIXTURE_PAIRS[0].0, FIXTURE_PAIRS[0].1, REFRESH_BASE_MS + 1_000, None);
+        let replies = FIXTURE_PAIRS[1..].iter().copied().map(token_reply).collect();
+        let (loopback, session) = loopback_session(file.clone(), clock.clone(), replies).await;
+
+        let first = session.attempt().await.expect("first proactive refresh");
+        assert!(first.access_token == FIXTURE_PAIRS[1].0, "first refresh returned unexpected access token");
+
+        clock.store(REFRESH_BASE_MS + 3_600_000, Ordering::SeqCst);
+        let second = session.attempt().await.expect("second proactive refresh");
+        assert!(second.access_token == FIXTURE_PAIRS[2].0, "second refresh returned unexpected access token");
+
+        let third = session.after_rejection(&second).await.expect("rejection-driven refresh");
+        assert!(third.access_token == FIXTURE_PAIRS[3].0, "rejection refresh returned unexpected access token");
+
+        let stored = load_stored(&file).await.unwrap().unwrap();
+        assert!(stored.access_token == FIXTURE_PAIRS[3].0 && stored.refresh_token == FIXTURE_PAIRS[3].1, "final stored pair mismatch");
+        assert_eq!(stored.reauth_required, None);
+        assert_posted_refreshes(&loopback, &[FIXTURE_PAIRS[0].1, FIXTURE_PAIRS[1].1, FIXTURE_PAIRS[2].1]);
+    }
+
+    /// Cancelling the sole caller while a refresh is at the token endpoint lets the detached flight finish publishing
+    /// the replacement credentials, so the next refresh sends the replacement refresh token.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dropping_a_refresh_caller_still_persists_the_replacement_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = file(&dir);
+        let clock = Arc::new(AtomicU64::new(REFRESH_BASE_MS));
+        store(file.path(), FIXTURE_PAIRS[0].0, FIXTURE_PAIRS[0].1, REFRESH_BASE_MS + 1_000, None);
+        let mut first_reply = token_reply(FIXTURE_PAIRS[1]);
+        first_reply["then"] = json!("withhold");
+        let (loopback, session) = loopback_session(file.clone(), clock.clone(), vec![first_reply, token_reply(FIXTURE_PAIRS[2])]).await;
+        let session = Arc::new(session);
+
+        let mut caller = tokio::spawn({
+            let session = session.clone();
+            async move { session.attempt().await }
+        });
+        TOKEN_ANTHROPIC_REFRESH
+            .liveness
+            .bound_head(async {
+                tokio::select! {
+                    biased;
+                    () = loopback.held() => {}
+                    ended = &mut caller => match ended {
+                        Ok(Ok(_)) => panic!("caller returned before the refresh reached the loopback endpoint"),
+                        Ok(Err(error)) => panic!(
+                            "caller failed before the refresh reached the loopback endpoint (kind={:?}, status={:?}, transport={:?}, timed_out={})",
+                            error.kind, error.status, error.transport, error.timed_out,
+                        ),
+                        Err(join) => panic!("caller task ended before sending (panicked={}, cancelled={})", join.is_panic(), join.is_cancelled()),
+                    },
+                }
+            })
+            .await
+            .expect("refresh request did not reach the loopback endpoint before deadline");
+        caller.abort();
+        assert!(caller.await.err().expect("caller task cancelled").is_cancelled());
+
+        loopback.release();
+        let lock = refresh_lock_path(file.path());
+        file.lease(&lock, &LockProcess::this_process(), &SystemPace, REFRESH_LEASE, async {}).await.expect("detached refresh released lease");
+        let stored = load_stored(&file).await.unwrap().unwrap();
+        assert!(stored.access_token == FIXTURE_PAIRS[1].0 && stored.refresh_token == FIXTURE_PAIRS[1].1, "detached refresh did not persist pair");
+        assert_eq!(stored.reauth_required, None);
+
+        clock.store(REFRESH_BASE_MS + 3_600_000, Ordering::SeqCst);
+        session.attempt().await.expect("refresh after cancelled caller");
+        assert_posted_refreshes(&loopback, &[FIXTURE_PAIRS[0].1, FIXTURE_PAIRS[1].1]);
     }
 }
