@@ -1,10 +1,9 @@
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Fragment, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import { AgentIslandRow } from './AgentIslandRow';
-import type { DesktopAgentPoolRow } from '../shared/contract';
-import { agentKindPlace, agentPlace, agentRoleLabel, poolRowKey, type IslandAgentRow } from './agent-activity-model';
-import { agentStateWords } from './agent-row-meta';
-import { useSharedRouteText } from './agent-row-parts';
+import { agentKindPlace, agentRoleLabel, poolRowKey, type IslandAgentRow } from './agent-activity-model';
+import { agentFinishedAtMs, agentStateWords } from './agent-row-meta';
+import { rememberedRoute, useSharedRouteText } from './agent-row-parts';
 import {
   type IslandUsageSummary,
   islandUsageCue,
@@ -25,7 +24,8 @@ import { hitRateNote, plainFloorNote } from './usage-stats-model';
 import { useWholeRowList } from './whole-row-list';
 import { usageMoney } from './usage-format';
 import { t } from './i18n';
-import { IslandColumnSizer, IslandPanelFoot, IslandPanelHead } from './IslandPanelFoot';
+import { ClearFinishedButton, IslandColumnSizer, IslandPanelFoot, IslandPanelHead } from './IslandPanelFoot';
+import { clearableAgents, clearFinishedAgents } from './session-jobs';
 import { MxIcon } from './MxIcon';
 import { useClock } from './use-clock';
 import { releasePointerFocus, useSessionRailFolds } from './session-rail-folds';
@@ -35,11 +35,10 @@ type AgentKindGroup = {
   /** One fold each. */
   kind: string;
   rows: IslandAgentRow[];
+  active: number;
+  place: number;
 };
 
-/** The listed agents by kind (Worker, Reviewer, …), whatever provider or model each runs on, each kind's rows in the
- *  list's order. The kinds stand in the order they were first listed (agentKindPlace), so work starting, ending or
- *  being cleared moves no kind. */
 function agentKindGroups(sessionId: string, agents: readonly IslandAgentRow[]): AgentKindGroup[] {
   const groups = new Map<string, AgentKindGroup>();
   for (const row of agents) {
@@ -47,17 +46,16 @@ function agentKindGroups(sessionId: string, agents: readonly IslandAgentRow[]): 
     const kind = agentRoleLabel(agent.agent || agent.tag);
     const group = groups.get(kind);
     if (group) group.rows.push(row);
-    else groups.set(kind, { kind, rows: [row] });
+    else groups.set(kind, { kind, rows: [row], active: 0, place: agentKindPlace(sessionId, kind) });
   }
-  const places = new Map([...groups.keys()].map((kind) => [kind, agentKindPlace(sessionId, kind)]));
-  return [...groups.values()].sort((a, b) => (places.get(a.kind) ?? 0) - (places.get(b.kind) ?? 0));
-}
-
-/** `agent` on the route its place remembers while its own row carries none, as between turns. */
-function rememberedRoute(sessionId: string, agent: DesktopAgentPoolRow): DesktopAgentPoolRow {
-  if (agent.provider || agent.model) return agent;
-  const { provider, model } = agentPlace(sessionId, agent);
-  return provider || model ? { ...agent, provider, model } : agent;
+  for (const group of groups.values()) {
+    group.active = agentsInProgress(group.rows);
+    group.rows.sort((a, b) => {
+      if (!a.finished || !b.finished) return Number(a.finished) - Number(b.finished);
+      return agentFinishedAtMs(b.node.agent) - agentFinishedAtMs(a.node.agent);
+    });
+  }
+  return [...groups.values()].sort((a, b) => Number(b.active > 0) - Number(a.active > 0) || a.place - b.place);
 }
 
 /** A kind's fold, one line, as To-do's "Remaining 6" line: the kind, the chevron, then at the line's end the mark and
@@ -76,9 +74,8 @@ function AgentKindFold({
   open: boolean;
   onToggle(): void;
 }) {
-  const { kind, rows } = group;
+  const { kind, rows, active } = group;
   const route = useSharedRouteText(rows.map(({ node }) => rememberedRoute(sessionId, node.agent)));
-  const active = agentsInProgress(rows);
   const needs = rows.filter((row) => row.state === 'needs-user').length;
   const Chevron = open ? ChevronDown : ChevronRight;
   const label = t('{{kind}}: {{count}} agents, {{active}} not finished', { kind, count: rows.length, active });
@@ -137,7 +134,7 @@ export function AgentGroupList({
   onOpenSession?(sessionId: string, title: string, ownerSessionId: string): void;
 }) {
   const folds = useSessionRailFolds(sessionId);
-  const groups = agentKindGroups(sessionId, agents);
+  const groups = useMemo(() => agentKindGroups(sessionId, agents), [sessionId, agents]);
   return (
     <div ref={listRef} className={className} role="tree" aria-label={t('Agents')}>
       {groups.map((group) => {
@@ -214,15 +211,30 @@ export function AgentsSummary({ usage }: { usage: IslandUsageSummary }) {
   return <FittedReadout variants={variants} title={t('Agents usage')} className="composer-island-summary" />;
 }
 
+export function ClearAgentsButton({
+  sessionId,
+  agents,
+  shellKeys,
+}: {
+  sessionId: string;
+  agents: IslandAgentRow[];
+  shellKeys: ReadonlySet<string> | null;
+}) {
+  if (!clearableAgents(agents).length) return null;
+  return <ClearFinishedButton onClick={() => clearFinishedAgents(sessionId, agents, shellKeys)} />;
+}
+
 export function AgentsPanel({
   sessionId,
   agents,
+  shellKeys,
   usage,
   onClose,
   onOpenSession,
 }: {
   sessionId: string;
   agents: IslandAgentRow[];
+  shellKeys: ReadonlySet<string> | null;
   usage: IslandUsageSummary;
   onClose(): void;
   onOpenSession?(sessionId: string, title: string, ownerSessionId: string): void;
@@ -240,6 +252,7 @@ export function AgentsPanel({
             <HeadFigures count={agentsInProgress(agents)} mark={agentsHeadMark(agents)} />
           </>
         }
+        extra={<ClearAgentsButton sessionId={sessionId} agents={agents} shellKeys={shellKeys} />}
         onClose={onClose}
       />
       <AgentGroupList

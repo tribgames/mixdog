@@ -56,7 +56,8 @@ const PAGE = `
     row('queued-one', { status: 'queued', stage: 'queued', idleSince: null, todo: { completed: 0, total: 3 } }),
     row('needs-approval', { status: 'running', stage: 'running', idleSince: null, turnStartedAt: NOW - 5_000, awaitingUser: 'approval' }),
     row('long-route', { model: 'a-model-whose-name-is-far-too-long-to-fit-in-a-phone-row-at-all', effort: 'high', idleSince: null, status: 'running', stage: 'running', turnStartedAt: NOW - 3_723_000, todo: { completed: 8, total: 9 } }),
-    ...Array.from({ length: 13 }, (_, i) => row('rested-' + i)),
+    row('finished-long-route', { model: 'a-model-whose-name-is-far-too-long-to-fit-in-a-phone-row-at-all', settledAt: iso(NOW - 10_000) }),
+    ...Array.from({ length: 12 }, (_, i) => row('rested-' + i)),
   ];
     rows.push(...own);
   };
@@ -258,6 +259,14 @@ const PAGE = `
       const status = item.querySelector('.agent-activity-status');
       // The name's text itself (not just its flex box) must stay clear of the step and state columns.
       const right = box(status);
+      const model = status.querySelector('.agent-row-model');
+      if (model) {
+        const clock = status.querySelector('time');
+        if (box(model).width <= 0 || box(model).left < right.left - 0.5 ||
+            box(clock).right > right.right + 0.5 || clock.scrollWidth > clock.clientWidth) {
+          rowOverlaps.push('model or clock outside status');
+        }
+      }
       for (const text of item.querySelectorAll('.agent-pool-name')) {
         const range = document.createRange();
         range.selectNodeContents(text);
@@ -380,6 +389,7 @@ const PAGE = `
       brands, shortRows, type, spacing,
       footButtons: foot.querySelectorAll('button').length,
       close: size(close),
+      broom: size(head.querySelector('.composer-island-tidy')),
       rows: items.length,
       rowOverlaps,
       marks,
@@ -397,8 +407,7 @@ const PAGE = `
         titles: parts.map((part) => part.title),
       },
       markedRows: items.filter((item) => item.querySelector('.agent-pool-row').textContent.includes('≥')).length,
-      // A floor's tooltip carries the note on a line of its own, after the model and the total.
-      flooredRows: items.filter((item) => item.querySelector('.agent-pool-row').title.split('\\n').length > 2).length,
+      flooredRows: items.filter((item) => item.querySelector('.agent-pool-row').title.split('\\n').length > (item.querySelector('.agent-row-model') ? 3 : 2)).length,
       rowNotesNamingMark: items.filter((item) => item.querySelector('.agent-pool-row').title.includes('≥')).length,
     };
   };
@@ -412,9 +421,10 @@ function problems(label, m, phone) {
   };
   expect(m.rows === 17, `the agents show (${m.rows} rows)`);
   expect(
-    m.headParts.join() === 'composer-island-tab,composer-island-close',
-    `the head is the chip and the close button: ${m.headParts}`
+    m.headParts.join() === 'composer-island-tab,composer-island-tidy,composer-island-close',
+    `the head is the chip, broom and close button: ${m.headParts}`
   );
+  expect(m.broom?.w === m.close.w && m.broom?.h === m.close.h, 'broom matches close target');
   expect(m.overlaps.length === 0, `header children overlap: ${m.overlaps}`);
   expect(m.clipped.length === 0, `header text or button clipped: ${m.clipped}`);
   expect(m.brands.length === 0, `rings not a 16px slot on one left line (w/left/offset): ${m.brands}`);

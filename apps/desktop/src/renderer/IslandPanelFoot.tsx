@@ -1,5 +1,5 @@
 import { BrushCleaning } from 'lucide-react';
-import type { ReactNode } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
 import { t } from './i18n';
 import { MxIcon } from './MxIcon';
 
@@ -93,6 +93,7 @@ export function TidyButton({
   kind,
   label,
   description,
+  iconOnly = false,
   disabled = false,
   onClick,
 }: {
@@ -100,9 +101,10 @@ export function TidyButton({
   kind: string;
   label: string;
   description: string;
+  iconOnly?: boolean;
   /** Shown but not clickable (aria-disabled, so the tooltip still reads). */
   disabled?: boolean;
-  onClick(): void;
+  onClick(event: MouseEvent<HTMLButtonElement>): void;
 }) {
   return (
     <button
@@ -112,12 +114,38 @@ export function TidyButton({
       aria-disabled={disabled || undefined}
       aria-label={label}
       title={description}
-      onClick={() => {
-        if (!disabled) onClick();
+      onClick={(event) => {
+        if (!disabled) onClick(event);
       }}
     >
       <BrushCleaning size={14} aria-hidden="true" />
-      <span>{label}</span>
+      {!iconOnly && <span>{label}</span>}
     </button>
+  );
+}
+
+export function ClearFinishedButton({ onClick }: { onClick(): void }) {
+  const label = t('Clear finished');
+  return (
+    <TidyButton
+      className="composer-island-tidy"
+      kind="clear-finished"
+      label={label}
+      description={label}
+      iconOnly
+      onClick={(event) => {
+        const button = event.currentTarget;
+        const hadFocus = document.activeElement === button;
+        const fallback =
+          button.closest('.composer-island-phead')?.querySelector<HTMLElement>('.composer-island-close') ??
+          button.closest('.session-rail-hd')?.querySelector<HTMLElement>('.session-rail-tg');
+        onClick();
+        if (hadFocus && fallback) {
+          window.requestAnimationFrame(() => {
+            if (!button.isConnected && fallback.isConnected) fallback.focus();
+          });
+        }
+      }}
+    />
   );
 }

@@ -5,7 +5,8 @@ import { useWholeRowList } from './whole-row-list';
 import { ShellJobContent, ShellRowButton, useShellStops } from './shell-job-controls';
 import { ShellJobOutputView } from './ShellJobOutputView';
 import { t } from './i18n';
-import { IslandColumnSizer, IslandPanelHead } from './IslandPanelFoot';
+import { ClearFinishedButton, IslandColumnSizer, IslandPanelHead } from './IslandPanelFoot';
+import { dismissShellRows } from './session-jobs';
 import { MxIcon } from './MxIcon';
 import { useClock } from './use-clock';
 import { HeadFigures, jobsTabMark, widestClocks } from './island-marks';
@@ -79,22 +80,45 @@ function shellStateLabels(): string[] {
   return [...widestClocks(), ...shellStateWords()];
 }
 
-export function ShellsPanel({
+export function ClearShellsButton({
   sessionId,
   shells,
-  selectedJob,
-  onSelectJob,
-  onClose,
-  onDismiss,
+  shellKeys,
+  onClear,
 }: {
   sessionId: string;
   shells: JobRow[];
+  shellKeys: ReadonlySet<string> | null;
+  onClear?(finished: JobRow[]): void;
+}) {
+  const finished = shells.filter((row) => row.finished);
+  if (!finished.length) return null;
+  return (
+    <ClearFinishedButton
+      onClick={() => {
+        dismissShellRows(sessionId, finished, shellKeys);
+        onClear?.(finished);
+      }}
+    />
+  );
+}
+
+export function ShellsPanel({
+  sessionId,
+  shells,
+  shellKeys,
+  selectedJob,
+  onSelectJob,
+  onClose,
+}: {
+  sessionId: string;
+  shells: JobRow[];
+  shellKeys: ReadonlySet<string> | null;
   selectedJob: JobRow | null;
   onSelectJob(row: JobRow | null): void;
   onClose(): void;
-  /** Hides a finished shell row for good. */
-  onDismiss(row: JobRow): void;
 }) {
+  const onDismiss = (row: JobRow) => dismissShellRows(sessionId, [row], shellKeys);
   const clock = useClock(true);
   const list = useRef<HTMLUListElement>(null);
   const restoreTaskIdRef = useRef<string>('');
@@ -147,6 +171,7 @@ export function ShellsPanel({
             <HeadFigures count={runningShells} mark={jobsTabMark('shell', [], runningShells)} />
           </>
         }
+        extra={<ClearShellsButton sessionId={sessionId} shells={shells} shellKeys={shellKeys} />}
         onClose={onClose}
       />
       <ul ref={list} className="composer-island-pbody composer-island-jobs">

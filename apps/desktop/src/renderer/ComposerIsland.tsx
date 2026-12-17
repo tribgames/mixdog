@@ -10,7 +10,7 @@ import { useSurfaceActive } from './surface-activity';
 import { agentsInProgress, islandAgentCounts, IslandSegLabel, jobsTabMark, StateMark } from './island-marks';
 import { AgentsPanel, useAgentsUsage } from './island-agent-list';
 import { ShellsPanel } from './island-shell-list';
-import { dismissShellRows, useSessionJobs } from './session-jobs';
+import { useSessionJobs } from './session-jobs';
 import { type ComposerIslandQuotaResume, ResumePanel, ResumeSegment } from './island-quota-resume';
 
 /** A short notice the island shows in place of its pill, then returns.
@@ -337,13 +337,14 @@ export const ComposerIsland = memo(function ComposerIsland({
                 selectedJob={selectedShellJob}
                 onSelectJob={setSelectedShellJob}
                 onClose={() => setExpanded('')}
-                onDismiss={(row) => dismissShellRows(sessionId, [row], shellKeys)}
+                shellKeys={shellKeys}
               />
             )}
             {agentsPanel && (
               <AgentsPanel
                 sessionId={sessionId}
                 agents={agentRows}
+                shellKeys={shellKeys}
                 usage={usageSummary}
                 onClose={() => setExpanded('')}
                 onOpenSession={

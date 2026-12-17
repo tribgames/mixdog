@@ -340,7 +340,7 @@ const HARNESS = `
     });
     const row = (node, state) => ({
       node: { agent: node, sessionId: node.sessionId, depth: 0, parentSessionId: SESSION, children: [] },
-      state, waitingForTasks: false, finished: ['idle', 'done', 'cancelled'].includes(state),
+      state, waitingForTasks: false, finished: ['idle', 'done', 'cancelled', 'failed'].includes(state),
     });
     const first = worker(0, agent.clock ? WIDEST_CLOCK : 0);
     const second = worker(1, 5_000);
@@ -372,6 +372,10 @@ const HARNESS = `
   };
   // The second agent's and shell's name column; what the first of each reads in its state column, and whether it is
   // read whole: not cut, right of the name column and inside its row.
+  const shellRight = () => {
+    const section = document.querySelector('[data-category="shells"]');
+    return section.getBoundingClientRect().right - Number.parseFloat(getComputedStyle(section).getPropertyValue('--session-rail-inset'));
+  };
   window.jobState = () => {
     const agentRow = (index) => document.querySelector('[data-category="agents"] [data-agent-tag="job-' + index + '"]');
     const shellRows = document.querySelectorAll('[data-category="shells"] .composer-island-row');
@@ -430,7 +434,7 @@ const HARNESS = `
         const head = document.querySelector('[data-category="shells"] .session-rail-tg');
         return {
           left: head.querySelector('.session-rail-tt').getBoundingClientRect().left,
-          right: head.getBoundingClientRect().right - Number.parseFloat(getComputedStyle(head).paddingRight),
+          right: shellRight(),
         };
       })(),
       shellDots: [...shellRows].map((row) => row.querySelector('.sidebar-resource-icon').getBoundingClientRect().left),
@@ -466,11 +470,7 @@ const HARNESS = `
       return color;
     };
     return {
-      // The head's right line (where its end figures stand; Shells' own follow its name).
-      figures: (() => {
-        const head = document.querySelector('[data-category="shells"] .session-rail-tg');
-        return head.getBoundingClientRect().right - Number.parseFloat(getComputedStyle(head).paddingRight);
-      })(),
+      figures: shellRight(),
       states: [...document.querySelectorAll('[data-category="agents"] .agent-pool-row > .agent-activity-status')].map(
         (state) => state.getBoundingClientRect().right
       ),
@@ -555,6 +555,7 @@ const HARNESS = `
     );
     const rect = section.getBoundingClientRect();
     const inset = Number.parseFloat(getComputedStyle(section).getPropertyValue('--session-rail-inset'));
+    const action = hd.querySelector(':scope > :is(.composer-island-button, .composer-island-tidy)');
     return {
       category: section.dataset.category,
       open: section.hasAttribute('data-open'),
@@ -564,7 +565,7 @@ const HARNESS = `
       marks: before.length,
       // Anything in the head besides its fold control, and where the category's action stands.
       extra: [...hd.children].filter((node) => node !== tg).map((node) => node.className),
-      action: hd.querySelector(':scope > .composer-island-button') ? box(hd.querySelector(':scope > .composer-island-button')) : null,
+      action: action ? box(action) : null,
       chevron: chevron ? { size: chevron.getBoundingClientRect().width, down: chevron.classList.contains('lucide-chevron-down') } : null,
       parts,
     };
@@ -643,6 +644,7 @@ const HARNESS = `
         const ring = row.querySelector(':scope > .agent-row-ring > svg');
         const status = row.querySelector(':scope > .agent-activity-status');
         const steps = status?.querySelector(':scope > .agent-row-steps');
+        const model = status?.querySelector(':scope > .agent-row-model');
         const sep = status?.querySelector(':scope > .agent-row-meta-sep');
         const elapsed = status?.querySelector(':scope > .agent-activity-elapsed');
         return {
@@ -651,6 +653,7 @@ const HARNESS = `
           ring: ring && { ink: inkLeft(ring), width: box(ring).right - box(ring).left },
           name: box(row.querySelector('.agent-pool-name')).left,
           steps: steps ? [box(steps).left, box(steps).right, steps.textContent] : null,
+          model: model ? [box(model).left, box(model).right, model.scrollWidth > model.clientWidth] : null,
           sep: Boolean(sep),
           elapsed: elapsed ? [box(elapsed).left, box(elapsed).right] : null,
           state: [box(status).left, box(status).right],
@@ -1090,8 +1093,7 @@ test('the panel at 400px and at its 300px minimum with a busy session: nothing o
       near(row.name, agents.todo.text, `${what}: its name on the to-do's text line`);
       assert.deepEqual(row.look, agents.todo.resting, `${width}px, ${what}: the to-do's row`);
     }
-    // Every row's trailing meta cluster ends on one right line; rows with a step list show `steps · elapsed`
-    // inline inside it, while rows without a step list omit the step figure and separator.
+    // Every row's trailing meta cluster ends on one right line.
     const stateRight = agents.rows[0].state[1];
     for (const [index, row] of agents.rows.entries()) {
       near(row.state[1], stateRight, `agent ${index}: its trailing meta cluster's right line`);
@@ -1099,11 +1101,16 @@ test('the panel at 400px and at its 300px minimum with a busy session: nothing o
         assert.equal(row.sep, true, `${width}px, agent ${index}: separator shown with steps`);
         assert.ok(row.steps[0] >= row.state[0] - 0.5, `${width}px, agent ${index}: steps inside meta cluster`);
         assert.ok(row.steps[1] < row.elapsed[0], `${width}px, agent ${index}: steps before elapsed`);
+      } else if (row.model) {
+        assert.ok(row.sep && row.model[2], `${width}px, agent ${index}: long model truncates before separator`);
+        assert.ok(row.model[0] >= row.state[0] - 0.5 && row.model[1] < row.elapsed[0]);
+        assert.ok(row.elapsed[1] <= row.state[1] + 0.5);
       } else {
-        assert.equal(row.sep, false, `${width}px, agent ${index}: no separator without steps`);
+        assert.equal(row.sep, false, `${width}px, agent ${index}: no separator without steps or model`);
       }
     }
     assert.ok(agents.rows.some((row) => row.steps?.[2] === '12/99') && agents.rows.some((row) => row.steps === null));
+    assert.ok(agents.rows.some((row) => row.model));
     // One rhythm: a kind's line To-do's 28px label, each row a panel row (32px), nothing between them; a kind after
     // rows 8px lower.
     const { pitch } = agents;
@@ -1644,6 +1651,7 @@ test("each section's head at the panel's minimum: its name at the rows' left edg
       assert.equal(head.open, !folded.includes(head.category), label);
       assert.equal(head.marks, 0, `${label}: no icon before the name`);
       const extra = head.category === 'git' ? ['composer-island-button composer-island-git-run'] : [];
+      if (head.category === 'agents' || head.category === 'shells') extra.push('composer-island-tidy');
       if (head.category === 'goal' && head.open) extra.push('session-rail-goal-actions');
       assert.deepEqual(head.extra, extra, `${label}: no other action or menu in the head`);
       assert.deepEqual(head.chevron, { size: 12, down: head.open }, `${label}: the fold's chevron`);

@@ -69,6 +69,7 @@ function mount(t, host) {
     globals: {
       ResizeObserver: class {
         observe() {}
+        unobserve() {}
         disconnect() {}
       },
     },
@@ -198,15 +199,25 @@ test("the composer island's head reads as its segment, a failure is its row's st
   assert.doesNotMatch(segment().title, /failed/);
   await act(async () => segment().click());
   const row = (tag) => document.querySelector(`.agent-pool-row[data-agent-tag="${tag}"] .agent-activity-elapsed`);
-  assert.equal(row('stalled').textContent, 'Failed');
+  assert.match(row('stalled').textContent, /^\d\d:\d\d$/);
+  assert.equal(row('stalled').dataset.state, 'failed');
+  const failed = row('stalled').closest('.agent-pool-row');
+  assert.match(failed.title, /Failed/);
+  assert.ok(failed.querySelector('[data-glyph="failed"]'));
+  assert.equal(failed.querySelector('.agent-row-meta-sep'), null);
   // "Agents 1 ●": the name, how many are in progress (the failed and the rested one are not), the mark; no state
   // counts beside it.
   assert.equal(document.querySelector('.composer-island-phead').textContent, 'Agents1');
   assert.ok(document.querySelector('.composer-island-phead .composer-island-head-count + .composer-island-mark-slot'));
-  // The header keeps only the close button; the foot, with finished rows listed, holds no button at all.
-  assert.equal(document.querySelectorAll('.composer-island-phead button').length, 1);
+  const broom = () => document.querySelector('.composer-island-phead button[aria-label="Clear finished"]');
+  assert.equal(broom().nextElementSibling.className, 'composer-island-close');
+  assert.equal(broom().title, 'Clear finished');
+  assert.equal(broom().textContent, '');
   assert.ok(document.querySelector('.composer-island-panel-foot'));
   assert.equal(document.querySelector('.composer-island-panel-foot button'), null);
+  await act(async () => broom().click());
+  assert.deepEqual(islandAgentTags(document), ['busy']);
+  assert.equal(broom(), null);
 });
 
 test('a settled agent stays in the island while its report is coming, leaves once delivered, and at once when it never will be', async (t) => {

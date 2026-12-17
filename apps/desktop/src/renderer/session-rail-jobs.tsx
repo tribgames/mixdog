@@ -17,6 +17,8 @@ import {
   widestClocks,
 } from './ComposerIsland';
 import { t } from './i18n';
+import { ClearAgentsButton } from './island-agent-list';
+import { ClearShellsButton } from './island-shell-list';
 import { RailSection } from './session-rail-parts';
 import { useShellStops } from './shell-job-controls';
 import { ShellJobOutputView } from './ShellJobOutputView';
@@ -65,6 +67,7 @@ function StateColumnSizer({
 export function AgentsSection({
   sessionId,
   agents,
+  shellKeys,
   poolRows,
   busy,
   open,
@@ -73,6 +76,7 @@ export function AgentsSection({
 }: {
   sessionId: string;
   agents: IslandAgentRow[];
+  shellKeys: ReadonlySet<string> | null;
   poolRows: Parameters<typeof useAgentsUsage>[0]['poolRows'];
   /** The session's turn runs: a settled turn asks for the usage again. */
   busy: boolean;
@@ -91,6 +95,7 @@ export function AgentsSection({
     <RailSection
       category="agents"
       title={t('Agents')}
+      action={<ClearAgentsButton sessionId={sessionId} agents={agents} shellKeys={shellKeys} />}
       // At the head's end, as To-do writes its own: the mark, then how many are in progress.
       count={
         inProgress > 0 ? (
@@ -148,6 +153,16 @@ export function ShellsSection({
     <RailSection
       category="shells"
       title={t('Shell')}
+      action={
+        <ClearShellsButton
+          sessionId={sessionId}
+          shells={shells}
+          shellKeys={shellKeys}
+          onClear={(finished) => {
+            if (activeJob && finished.includes(activeJob)) setSelectedJob(null);
+          }}
+        />
+      }
       // How many still run, with the mark; neither once none runs.
       count={
         running > 0 ? (

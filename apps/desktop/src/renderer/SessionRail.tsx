@@ -166,6 +166,7 @@ function SessionRailCategories(props: SessionRailProps & { onReady(session: stri
         {...fold('agents')}
         sessionId={activeSessionId}
         agents={jobs.agentRows}
+        shellKeys={jobs.shellKeys}
         poolRows={jobs.poolRows}
         busy={Boolean(snapshot.busy)}
         onOpenSession={props.onOpenAgentSession}

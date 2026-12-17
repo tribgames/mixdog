@@ -372,6 +372,7 @@ test('a category is absent when it has nothing, and its body shows only while it
   const section = document.querySelector('[data-category="shells"]');
   assert.ok(section);
   assert.equal(section.querySelector('.session-rail-bd'), null);
+  assert.ok(section.querySelector('.session-rail-tg + button[aria-label="Clear finished"]'));
   assert.equal(section.querySelector('.session-rail-ft'), null);
   // The head's figures stand at its end: the mark, then how many still run; the chevron right after the name.
   const figures = () => [
@@ -389,7 +390,6 @@ test('a category is absent when it has nothing, and its body shows only while it
     'the name, then the chevron'
   );
   await act(async () => root.render(element([shell('build', true)], true)));
-  // Ended shells leave on their own: the section has no Clean up, so no foot.
   assert.equal(document.querySelector('[data-category="shells"] .session-rail-ft'), null);
   assert.ok(
     document.querySelector('[data-category="shells"] .session-rail-bd .composer-island-row'),
@@ -407,12 +407,12 @@ test('a category is absent when it has nothing, and its body shows only while it
   assert.equal(figures()[0].querySelector('.composer-island-dot-idle'), null, 'a running shell: the mark pulses');
 });
 
-test('Shells and Agents list their rows with no Clean up of their own', async (t) => {
+test('Shells and Agents offer icon-only cleanup beside the fold only for clearable rows', async (t) => {
   const { ShellsSection, AgentsSection } = await import('./session-rail-jobs.tsx');
   const shells = (rows) =>
     React.createElement(ShellsSection, { sessionId: LEAD, shells: rows, shellKeys: null, open: true, onToggle() {} });
   const { document, root } = await mount(t, shells([shell('dev', false)]));
-  const tidy = () => document.querySelector('.session-rail-sec [data-kind="close-all"], [data-kind="clear-finished"]');
+  const tidy = () => document.querySelector('.session-rail-tg + button[aria-label="Clear finished"]');
   assert.equal(tidy(), null);
   const sizerTexts = [...document.querySelectorAll('[data-category="shells"] .composer-island-col-sizer > span')].map(
     (node) => node.textContent
@@ -423,7 +423,19 @@ test('Shells and Agents list their rows with no Clean up of their own', async (t
   );
   assert.ok(sizerTexts.includes('Failed'), 'sizer covers terminal shell state words');
   await act(async () => root.render(shells([shell('dev', false), shell('test', true)])));
-  assert.equal(tidy(), null, 'an ended shell brings no Clean up');
+  assert.equal(tidy().title, 'Clear finished');
+  assert.equal(tidy().textContent, '');
+  await act(async () =>
+    document.querySelector('[data-shell-task-id="dev"]').dispatchEvent(
+      new document.defaultView.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+    )
+  );
+  assert.ok(document.querySelector('.composer-island-output-back'));
+  await act(async () => tidy().click());
+  assert.ok(document.querySelector('.composer-island-output-back'), 'running output stays selected');
+  await act(async () => root.render(shells([shell('dev', true)])));
+  await act(async () => tidy().click());
+  assert.equal(document.querySelector('.composer-island-output-back'), null, 'finished output closes');
 
   const lead = {
     tag: `lead:${LEAD}`,
@@ -433,19 +445,23 @@ test('Shells and Agents list their rows with no Clean up of their own', async (t
     status: 'idle',
     stage: 'idle',
   };
-  const agents = (pool) =>
+  const agents = (pool, open = true) =>
     React.createElement(AgentsSection, {
       sessionId: LEAD,
       agents: islandAgentRows([lead, ...pool], LEAD),
       poolRows: [lead, ...pool],
       busy: false,
       shellKeys: null,
-      open: true,
+      open,
       onToggle() {},
     });
   const finished = { ...agent('b', 'completed'), settledAt: Date.now() - 1_000 };
+  await act(async () => root.render(agents([agent('a', 'running', 'streaming')])));
+  assert.equal(tidy(), null);
+  await act(async () => root.render(agents([finished], false)));
+  assert.equal(tidy().title, 'Clear finished');
   await act(async () => root.render(agents([agent('a', 'running', 'streaming'), finished])));
-  assert.equal(tidy(), null, 'a finished agent brings no Clean up');
+  assert.equal(tidy().textContent, '');
   const section = document.querySelector('[data-category="agents"]');
   // The island's list, one row an agent, the finished one among them (its kind opened).
   await openKinds(document);
@@ -526,7 +542,7 @@ test("the Agents head reads as the island's segment after its name: the mark and
 
 test("the Agents section is the island's list: a fold a kind, a line an agent with its step and state, the model in its tooltip; a row opens its session", async (t) => {
   const { AgentsSection } = await import('./session-rail-jobs.tsx');
-  t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 5, 10, 19, 39, 0).getTime() });
   // The window's interval timers, run by hand.
   const intervals = [];
   const now = Date.now();
@@ -561,7 +577,7 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
       turnStartedAt: now - 1_000_000,
       settledAt: now - 287_000,
     },
-    { ...agent('review', 'completed'), agent: 'reviewer', ...route('claude-opus'), settledAt: now - 1_000 },
+    { ...agent('review', 'completed'), agent: 'reviewer', ...route('claude-opus'), idleSince: now - 36_001_000 },
   ];
   const { document } = await mount(
     t,
@@ -678,8 +694,8 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
     { name: 'unconfirmed', ring: true, dot: true, step: '', sep: false, time: 'Cancel unconfirmed', working: false },
     { name: 'queued', ring: true, dot: true, step: '', sep: false, time: 'Queued', working: false },
     { name: 'ask', ring: true, dot: true, step: '', sep: false, time: 'Waiting for approval', working: false },
-    { name: 'audit', ring: true, dot: false, step: '', sep: false, time: 'Idle', working: false },
-    { name: 'review', ring: true, dot: false, step: '', sep: false, time: 'Idle', working: false },
+    { name: 'audit', ring: true, dot: false, step: '', sep: true, time: '19:34', working: false },
+    { name: 'review', ring: true, dot: false, step: '', sep: true, time: '09:38', working: false },
   ]);
   for (const row of rows) {
     assert.deepEqual(
@@ -714,6 +730,8 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
   const [auditModel, worked] = rows[6].title.split('\n');
   assert.notEqual(auditModel, model, 'each its own model');
   assert.equal(worked, 'Worked 11m 53s');
+  assert.match(rows[6].title, /\bIdle\b/);
+  assert.match(rows[6].querySelector('.agent-row-model').textContent, /fable$/i);
 
   // A fold folds its kind alone, its chevron and aria-expanded following; open or folded it reads as a section head:
   // kind, count, the island's mark while any is not finished (an agent waiting on the user: the attention mark, named
@@ -765,7 +783,7 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
   assert.equal(read(rows[2]).time, '0:31', 'the clock ticked');
   assert.equal(read(rows[0]).time, '11:53', 'past a minute, still minutes and seconds');
   assert.equal(catalogReads, 0, 'a tick reads the catalog zero times');
-  assert.equal(read(rows[6]).time, 'Idle');
+  assert.equal(read(rows[6]).time, '19:34');
 
   // Any row opens its agent's session.
   await act(async () => rows[0].click());
@@ -831,7 +849,7 @@ test('one kind on several routes is one fold, above a kind started after its fir
   assert.equal(worker().title, shared, 'all between turns: the route they last shared');
 });
 
-test('kinds stand in the order their first agent started: work starting or ending moves no kind', async (t) => {
+test('active kinds precede finished kinds, keeping first-listed order within each tier', async (t) => {
   const { AgentsSection } = await import('./session-rail-jobs.tsx');
   const now = Date.now();
   const element = (pool) =>
@@ -860,21 +878,20 @@ test('kinds stand in the order their first agent started: work starting or endin
       (name) => name.textContent
     );
   const { document, root } = await mount(t, element([review('completed'), build('running')]));
-  assert.deepEqual(folds(), ['Reviewer', 'Worker'], 'the finished reviewer started first');
+  assert.deepEqual(folds(), ['Worker', 'Reviewer']);
   await act(async () => root.render(element([review('running'), build('completed')])));
   assert.deepEqual(folds(), ['Reviewer', 'Worker']);
-  // Kinds already listed keep their places, whichever of them works.
   const timeless = (id, kind, working) =>
     working
       ? { ...agent(id, 'running', 'streaming'), agent: kind }
       : { ...agent(id, 'completed'), agent: kind, settledAt: now - 1_000 };
   await act(async () => root.render(element([timeless('w', 'worker', true), timeless('r', 'reviewer', false)])));
-  assert.deepEqual(folds(), ['Reviewer', 'Worker']);
+  assert.deepEqual(folds(), ['Worker', 'Reviewer']);
   await act(async () => root.render(element([timeless('w', 'worker', false), timeless('r', 'reviewer', true)])));
   assert.deepEqual(folds(), ['Reviewer', 'Worker']);
 });
 
-test('restarting agents moves no row and folds no kind: a follow-up, a stop, a close and a new session on the tag', async (t) => {
+test('active agents precede newest finishes without resetting folds or remembered routes', async (t) => {
   const { AgentsSection } = await import('./session-rail-jobs.tsx');
   const now = Date.now();
   const route = { provider: 'anthropic', model: 'claude-opus' };
@@ -916,16 +933,26 @@ test('restarting agents moves no row and folds no kind: a follow-up, a stop, a c
         return child.querySelector('.agent-pool-row')?.dataset.agentTag;
       })
       .filter(Boolean);
-  const { document, root } = await mount(t, element([heavy, first, second]));
+  const { document, root } = await mount(t, null);
+  await act(async () => root.render(element([heavy, first, second])));
   await openKinds(document);
   const settled = ['Heavy Worker true', 'keep-h', 'Worker true', 'keep-w1', 'keep-w2'];
   assert.deepEqual(outline(), settled);
+  await act(async () =>
+    root.render(element([heavy, { ...first, provider: null, model: null, settledAt: null }, second]))
+  );
+  assert.deepEqual(outline(), ['Heavy Worker true', 'keep-h', 'Worker true', 'keep-w2', 'keep-w1']);
+  const remembered = document.querySelector('[data-agent-tag="keep-w1"]');
+  assert.match(remembered.querySelector('.agent-row-model').textContent, /opus/i);
+  assert.equal(remembered.querySelector('.agent-activity-elapsed').textContent, 'Idle');
+  await act(async () => root.render(element([heavy, first, { ...second, settledAt: now }])));
+  assert.deepEqual(outline(), ['Heavy Worker true', 'keep-h', 'Worker true', 'keep-w2', 'keep-w1']);
   await act(async () => root.render(element([heavy, restarted(first), second])));
-  assert.deepEqual(outline(), settled, 'a follow-up moves no row and folds no kind');
+  assert.deepEqual(outline(), ['Worker true', 'keep-w1', 'keep-w2', 'Heavy Worker true', 'keep-h']);
   await act(async () =>
     root.render(element([heavy, { ...first, status: 'error', stage: 'error' }, restarted(second)]))
   );
-  assert.deepEqual(outline(), settled, 'a stop and another follow-up move nothing');
+  assert.deepEqual(outline(), ['Worker true', 'keep-w2', 'keep-w1', 'Heavy Worker true', 'keep-h']);
   // The heavy worker closed: its kind leaves; the user folds and opens Worker meanwhile.
   await act(async () => root.render(element([{ ...heavy, released: true }, first, second])));
   const worker = () =>
@@ -1144,12 +1171,12 @@ test("an agent's ledger total is its row's tooltip and description, a lower boun
       .join('');
   // Not on the line: the words of the ledger's total are the row's tooltip and description.
   const worded = (tokens) => t('Total {{tokens}} tokens', { tokens, defaultValue: '{{tokens}} tokens' });
-  const floored = `${worded('1.5k')}\n${t('Some usage was not reported by its provider or has no known price; this figure is a lower bound.')}`;
+  const floored = `Idle\n${worded('1.5k')}\n${t('Some usage was not reported by its provider or has no known price; this figure is a lower bound.')}`;
   assert.equal(row('floored').querySelector('.composer-island-agent-tokens, .agent-pool-figures'), null);
   assert.equal(row('floored').title, floored);
   assert.equal(description('floored'), floored);
-  assert.equal(row('exact').title, worded('200'));
-  assert.equal(description('exact'), worded('200'));
+  assert.equal(row('exact').title, `Idle\n${worded('200')}`);
+  assert.equal(description('exact'), `Idle\n${worded('200')}`);
   // The Lead's usage is Info's row: the foot holds the agents' own total alone (1.7k, not the Lead's 1k added).
   const foot = document.querySelector('[data-category="agents"] .session-rail-ft');
   assert.deepEqual(
