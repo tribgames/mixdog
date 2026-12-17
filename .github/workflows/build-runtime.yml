@@ -3,7 +3,8 @@
 # full gate (scripts/ci/coverage/wiring.mjs).
 # Linux job runs in ubuntu:20.04 container so produced binaries link against
 # glibc 2.31 — works on every distro from Ubuntu 20.04 / Debian 11 forward.
-# The full matrix smokes the exact tarballs before the aggregate job may publish them.
+# In build mode, win32-x64 is signed in an isolated job before smoking; the full matrix
+# smokes the exact tarballs before the aggregate job may publish them.
 
 name: Build Runtime
 
@@ -29,6 +30,16 @@ on:
         required: false
         type: boolean
         default: false
+    secrets:
+      AZURE_TENANT_ID:
+        description: "Microsoft Entra tenant ID for Azure Artifact Signing (required in build mode)"
+        required: false
+      AZURE_CLIENT_ID:
+        description: "Service principal application ID for Azure Artifact Signing (required in build mode)"
+        required: false
+      AZURE_CLIENT_SECRET:
+        description: "Service principal client secret for Azure Artifact Signing (required in build mode)"
+        required: false
     outputs:
       # The tag the builds were published under (the gate may move a shipped
       # tag to the next patch tag) and whether anything was built.
@@ -114,25 +125,15 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
-      # Restore-only: uses a pre-existing PG + pgvector build directory if present
-      # without writing into the shared Actions cache quota (rare runtime rebuilds
-      # change the version/script hash anyway).
+      # Restore-only (Unix): uses a pre-existing PG + pgvector build directory if present
+      # without writing into the shared Actions cache quota. Windows skips cache restores
+      # so vector.dll always compiles fresh from the pinned commit against PG 16.
       - name: Restore build artifacts
-        if: needs.gate.outputs.mode == 'build'
+        if: runner.os != 'Windows' && needs.gate.outputs.mode == 'build'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build
           key: build-${{ matrix.os }}-${{ matrix.arch }}-pg16.4-pgvector0.8.2-${{ hashFiles(matrix.script) }}
-
-      # Restore-only: uses a pre-existing chocolatey PG 16 install on Windows if
-      # present without writing into the shared Actions cache quota.
-      - name: Restore Windows PG 16 system install
-        if: matrix.os == 'win32' && needs.gate.outputs.mode == 'build'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: 'C:\Program Files\PostgreSQL\16'
-          key: pg16-system-win32-x64-16.4.0
-
       - name: Build (unix)
         if: runner.os != 'Windows' && needs.gate.outputs.mode == 'build'
         env:
@@ -150,7 +151,7 @@ jobs:
           TARGET_ARCH: ${{ matrix.arch }}
         shell: pwsh
         run: |
-          .\${{ matrix.script }}
+          .\${{ matrix.script }} -Fresh
           Get-ChildItem dist/
 
       - name: Smoke the runtime pair (Unix)
@@ -158,12 +159,22 @@ jobs:
         shell: bash
         run: bash scripts/smoke-runtime-negative.sh
 
-      - name: Smoke the runtime pair (Windows)
-        if: runner.os == 'Windows'
+      - name: Smoke the runtime pair (Windows, existing release)
+        if: runner.os == 'Windows' && needs.gate.outputs.mode != 'build'
         shell: pwsh
         run: .\scripts\smoke-runtime-negative.ps1
 
+      - name: Stage the unsigned Windows runtime tree for signing
+        if: runner.os == 'Windows' && needs.gate.outputs.mode == 'build'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: runtime-unsigned-${{ needs.gate.outputs.tag }}-${{ inputs.sha }}-${{ matrix.os }}-${{ matrix.arch }}
+          path: build/runtime-${{ matrix.os }}-${{ matrix.arch }}/runtime/
+          if-no-files-found: error
+          overwrite: true
+
       - name: Stage only the tarball and sidecar that passed smoke
+        if: runner.os != 'Windows' || needs.gate.outputs.mode != 'build'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: runtime-smoked-${{ needs.gate.outputs.tag }}-${{ inputs.sha }}-${{ matrix.os }}-${{ matrix.arch }}
@@ -171,9 +182,166 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  # Isolated signing job: only this job receives the Azure Artifact Signing credentials
+  # (scoped to preflight and the pinned signing step), and it never executes runtime
+  # binaries or unpacks an archive. It signs only lib/vector.dll from the freshly built
+  # staged runtime tree and packs the signed archive + sidecar.
+  sign-windows:
+    name: sign-win32-x64
+    needs: [gate, build]
+    if: needs.gate.outputs.mode == 'build'
+    runs-on: windows-2022
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/assert-sha
+        with:
+          expected: ${{ inputs.sha }}
+      - name: Require Azure Artifact Signing credentials
+        shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $missing = @(
+            'AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET' |
+              Where-Object { [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_)) }
+          )
+          if ($missing.Count -gt 0) {
+            Write-Output "::error title=Missing Windows signing secrets::Configure $($missing -join ', ') to sign Windows runtime vector.dll."
+            exit 1
+          }
+      - name: Download the unsigned Windows runtime tree
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: runtime-unsigned-${{ needs.gate.outputs.tag }}-${{ inputs.sha }}-win32-x64
+          digest-mismatch: error
+          path: ${{ runner.temp }}\runtime-sign\stage
+      - name: Validate staged tree and isolate vector.dll
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'runtime-sign'
+          .\scripts\sign-runtime-windows.ps1 -Mode Prepare `
+            -StageDir (Join-Path $work 'stage') `
+            -TargetDir (Join-Path $work 'target')
+      - name: Sign vector.dll with Azure Artifact Signing
+        uses: azure/artifact-signing-action@060bd64444f20b44a416ec642dfcc1e6a862fae3 # main 2026-12-02 (ArtifactSigning 0.1.22)
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: https://krc.codesigning.azure.net/
+          signing-account-name: tribgamessigning
+          certificate-profile-name: tribgames-public
+          files: ${{ runner.temp }}\runtime-sign\target\vector.dll
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          cache-dependencies: 'false'
+          trace: 'false'
+          exclude-environment-credential: 'false'
+          exclude-workload-identity-credential: 'true'
+          exclude-managed-identity-credential: 'true'
+          exclude-shared-token-cache-credential: 'true'
+          exclude-visual-studio-credential: 'true'
+          exclude-visual-studio-code-credential: 'true'
+          exclude-azure-cli-credential: 'true'
+          exclude-azure-powershell-credential: 'true'
+          exclude-azure-developer-cli-credential: 'true'
+          exclude-interactive-browser-credential: 'true'
+      - name: Verify signature and pack Windows runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'runtime-sign'
+          .\scripts\sign-runtime-windows.ps1 -Mode Pack `
+            -StageDir (Join-Path $work 'stage') `
+            -TargetDir (Join-Path $work 'target') `
+            -OutputDir signed
+      - name: Clean signing workspace
+        if: always()
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'runtime-sign'
+          if (Test-Path -LiteralPath $work) { Remove-Item -Recurse -Force -LiteralPath $work }
+      - name: Stage the signed Windows runtime pair for smoke
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: runtime-signed-${{ needs.gate.outputs.tag }}-${{ inputs.sha }}-win32-x64
+          path: |
+            signed/mixdog-runtime-win32-x64-pg16.4-pgvector0.8.2.tar.gz
+            signed/mixdog-runtime-win32-x64-pg16.4-pgvector0.8.2.tar.gz.sha256
+          if-no-files-found: error
+          overwrite: true
+
+  # Runs the signed Windows runtime in a separate runner with no signing credentials.
+  smoke-windows:
+    name: smoke-win32-x64
+    needs: [gate, sign-windows]
+    if: needs.gate.outputs.mode == 'build'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.gate.outputs.tag }}
+      OS: win32
+      ARCH: x64
+      RUNTIME_RELEASE_REPOSITORY: ${{ github.repository }}
+      RUNTIME_SMOKE_INPUT: signed
+      RUNTIME_SMOKE_OUTPUT: smoked
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/assert-sha
+        with:
+          expected: ${{ inputs.sha }}
+      - name: Download the signed Windows runtime pair
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: runtime-signed-${{ needs.gate.outputs.tag }}-${{ inputs.sha }}-win32-x64
+          digest-mismatch: error
+          path: signed
+      - name: Smoke the signed Windows runtime pair
+        shell: pwsh
+        run: .\scripts\smoke-runtime-negative.ps1
+      - name: Stage only the signed Windows tarball and sidecar that passed smoke
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: runtime-smoked-${{ needs.gate.outputs.tag }}-${{ inputs.sha }}-win32-x64
+          path: smoked/
+          if-no-files-found: error
+          overwrite: true
+
   aggregate:
     name: publish-smoked-runtime
-    needs: [gate, build]
+    needs: [gate, build, sign-windows, smoke-windows]
+    if: >-
+      ${{
+        always()
+        && !cancelled()
+        && needs.gate.result == 'success'
+        && needs.gate.outputs.mode != 'skip'
+        && needs.build.result == 'success'
+        && (
+          (needs.gate.outputs.mode == 'build'
+            && needs.sign-windows.result == 'success'
+            && needs.smoke-windows.result == 'success')
+          || (needs.gate.outputs.mode != 'build'
+            && needs.sign-windows.result == 'skipped'
+            && needs.smoke-windows.result == 'skipped')
+        )
+      }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     outputs:

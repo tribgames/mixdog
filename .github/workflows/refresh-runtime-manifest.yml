@@ -57,6 +57,10 @@ jobs:
       tag: ${{ inputs.tag }}
       force_rebuild: ${{ inputs.force_rebuild }}
       refresh_manifest: ${{ inputs.refresh_manifest }}
+    secrets:
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
 
   handoff:
     name: Stage the verified manifest at its runtime consumer path

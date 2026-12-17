@@ -233,3 +233,57 @@ function Assert-MixdogWindowsPgRuntime {
     }
     Write-Host "  PASS minimal runtime invariants ($([math]::Round($RuntimeBytes / 1MB, 1)) MiB)"
 }
+
+function Get-MixdogWindowsTar {
+    if ($env:SystemRoot) {
+        $SystemTar = Join-Path $env:SystemRoot 'System32\tar.exe'
+        if (Test-Path -LiteralPath $SystemTar -PathType Leaf) {
+            return $SystemTar
+        }
+    }
+    return 'tar'
+}
+
+function Write-MixdogWindowsRuntimeArchive {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$RuntimeDir,
+        [Parameter(Mandatory = $true)]
+        [string]$DistDir,
+        [Parameter(Mandatory = $true)]
+        [string]$OutputName,
+        [int64]$MaxBytes = 30MB
+    )
+
+    New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
+    $ArchivePath = Join-Path $DistDir $OutputName
+    $SidecarPath = "$ArchivePath.sha256"
+    if (Test-Path -LiteralPath $ArchivePath) {
+        Remove-Item -LiteralPath $ArchivePath -Force
+    }
+    if (Test-Path -LiteralPath $SidecarPath) {
+        Remove-Item -LiteralPath $SidecarPath -Force
+    }
+
+    $TarExe = Get-MixdogWindowsTar
+    $ArchivePathFwd = $ArchivePath.Replace('\', '/')
+    $RuntimeDirFwd = $RuntimeDir.Replace('\', '/')
+    & $TarExe -czf $ArchivePathFwd -C $RuntimeDirFwd .
+    if ($LASTEXITCODE -ne 0) {
+        throw "tar failed creating $OutputName (exit $LASTEXITCODE)"
+    }
+
+    $ArchiveBytes = (Get-Item -LiteralPath $ArchivePath).Length
+    if ($ArchiveBytes -gt $MaxBytes) {
+        throw "Windows PostgreSQL runtime archive exceeds $([math]::Round($MaxBytes / 1MB, 1)) MiB: $([math]::Round($ArchiveBytes / 1MB, 1)) MiB"
+    }
+
+    $Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $ArchivePath).Hash.ToLowerInvariant()
+    "$Hash  $OutputName" | Out-File -LiteralPath $SidecarPath -Encoding ascii
+    return [pscustomobject]@{
+        ArchivePath = $ArchivePath
+        SidecarPath = $SidecarPath
+        Bytes       = $ArchiveBytes
+        Sha256      = $Hash
+    }
+}

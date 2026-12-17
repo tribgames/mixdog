@@ -1,6 +1,6 @@
-# smoke-runtime-negative.ps1 — Negative-path tests against released win32-x64
-# runtime tarball. Validates: download, sha256, corrupt-tarball, fresh-extract
-# boot, double-init refusal, hostile-env survival.
+# smoke-runtime-negative.ps1 — Negative-path tests against win32-x64 runtime
+# tarball. Validates: download, sha256, corrupt-tarball, pinned Authenticode
+# signature on lib/vector.dll, fresh-extract boot, double-init refusal, hostile env.
 #
 # Env: TAG / OS / ARCH / RUNTIME_RELEASE_REPOSITORY (default tribgames/mixdog)
 #      RUNTIME_SMOKE_INPUT (staged pair) / RUNTIME_SMOKE_OUTPUT (retain smoked pair)
@@ -71,6 +71,11 @@ try {
     & tar -xzf $TarPath -C ($FreshDir.Replace('\', '/'))
     if ($LASTEXITCODE -ne 0) { throw "fresh extract failed" }
 
+    Write-Information "==> Test 4a: lib/vector.dll Authenticode signature (publisher, profile EKU, timestamp)" -InformationAction Continue
+    & (Join-Path $PSScriptRoot 'sign-runtime-windows.ps1') -Mode Verify -FilePath (Join-Path $FreshDir 'lib\vector.dll')
+    if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "FAIL: lib/vector.dll signature verification failed" }
+    . (Join-Path $PSScriptRoot 'lib\stage-postgres-runtime-windows.ps1')
+    Assert-MixdogWindowsPgRuntime -RuntimeDir $FreshDir -PgVectorVersion $PgvectorVer
     $PgBin = "$FreshDir\bin"
     $Data = "$FreshDir\pgdata"
     $Log = "$FreshDir\pg.log"

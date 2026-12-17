@@ -15,9 +15,13 @@ const pgvector = { version: '0.8.2' };
 const platforms = ['linux-x64', 'linux-arm64', 'darwin-x64', 'darwin-arm64', 'win32-x64'].map((key) => {
   const [os, arch] = key.split('-');
   const script = { linux: 'linux.sh', darwin: 'macos.sh', win32: 'windows.ps1' }[os];
-  const buildHash = createHash('sha256')
-    .update(readFileSync(`scripts/build-runtime-${script}`))
-    .digest('hex');
+  const hash = createHash('sha256').update(readFileSync(`scripts/build-runtime-${script}`));
+  if (os === 'win32') {
+    hash.update('\0').update(readFileSync('scripts/lib/stage-postgres-runtime-windows.ps1'));
+    hash.update('\0').update(readFileSync('scripts/sign-runtime-windows.ps1'));
+    hash.update('\0').update(readFileSync('.github/workflows/build-runtime.yml'));
+  }
+  const buildHash = hash.digest('hex');
   const suffix = `${key}-pg${pgVersion}-pgvector${pgvector.version}`;
   return {
     key,

@@ -5,7 +5,11 @@
 # Builds pgvector from source via MSVC/nmake, then assembles a self-contained
 # runtime tree (bin + lib + share at root). Final smoke: initdb + CREATE
 # EXTENSION vector + pg_trgm + distance/similarity queries.
-# Produces: dist\mixdog-runtime-win32-x64-pg{pgver}-pgvector{vecver}.tar.gz
+# Produces unsigned staging: dist\mixdog-runtime-win32-x64-pg{pgver}-pgvector{vecver}.tar.gz
+
+param(
+    [switch]$Fresh
+)
 
 $ErrorActionPreference = 'Stop'
 
@@ -80,11 +84,15 @@ Write-Host "==> Cloning pgvector $PGVECTOR_VERSION"
 $PgVectorDir = "$BuildDir\pgvector"
 $VectorDllBuilt = "$PgVectorDir\vector.dll"
 
-if (Test-Path $VectorDllBuilt) {
-    Write-Host "  Cache hit: vector.dll already built at $VectorDllBuilt"
+if (-not $Fresh -and (Test-Path -LiteralPath $VectorDllBuilt)) {
+    if (((Get-Item -LiteralPath $VectorDllBuilt -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        Write-Error "ASSERT FAILED: cached vector.dll is a reparse point: $VectorDllBuilt"
+        exit 1
+    }
+    Write-Host "  Local reuse: vector.dll already built at $VectorDllBuilt (unsigned staging)"
 }
 else {
-    if (Test-Path $PgVectorDir) { Remove-Item -Recurse -Force $PgVectorDir }
+    if (Test-Path -LiteralPath $PgVectorDir) { Remove-Item -Recurse -Force -LiteralPath $PgVectorDir }
     git clone https://github.com/pgvector/pgvector.git $PgVectorDir
     if ($LASTEXITCODE -ne 0) { Write-Error "git clone pgvector failed (exit $LASTEXITCODE)"; exit 1 }
     git -C $PgVectorDir -c advice.detachedHead=false checkout --detach $PGVECTOR_COMMIT
@@ -198,22 +206,12 @@ finally {
     Remove-Item -Recurse -Force $SmokeData -ErrorAction SilentlyContinue
 }
 
-Write-Host "==> Creating tarball: $OutputName"
-$DistDirFwd = $DistDir.Replace('\', '/')
-$RuntimeDirFwd = $RuntimeDir.Replace('\', '/')
-& tar -czf "$DistDirFwd/$OutputName" -C "$RuntimeDirFwd" .
-if ($LASTEXITCODE -ne 0) { Write-Error "tar failed (exit $LASTEXITCODE)"; exit 1 }
-$ArchiveBytes = (Get-Item "$DistDir\$OutputName").Length
-if ($ArchiveBytes -gt 30MB) {
-    Write-Error "Windows PostgreSQL runtime archive exceeds 30 MiB: $([math]::Round($ArchiveBytes / 1MB, 1)) MiB"
-    exit 1
-}
-
-Write-Host "==> Generating sha256 sidecar"
-Push-Location $DistDir
-$Hash = (Get-FileHash -Algorithm SHA256 $OutputName).Hash.ToLower()
-"$Hash  $OutputName" | Out-File -Encoding ascii "${OutputName}.sha256"
-Pop-Location
+Write-Host "==> Creating unsigned staging tarball and sha256 sidecar: $OutputName"
+$Archive = Write-MixdogWindowsRuntimeArchive `
+    -RuntimeDir $RuntimeDir `
+    -DistDir $DistDir `
+    -OutputName $OutputName
+Write-Host "  sha256=$($Archive.Sha256) ($([math]::Round($Archive.Bytes / 1MB, 1)) MiB)"
 
 # ---------------------------------------------------------------------------
 # Phase A: Re-smoke from EXTRACTED tarball with hostile env (cleared PATH,
@@ -224,7 +222,8 @@ Write-Host "==> Re-smoke from extracted tarball (hostile env)"
 $ExtractDir = "$BuildDir\extract-smoke"
 if (Test-Path $ExtractDir) { Remove-Item -Recurse -Force $ExtractDir }
 New-Item -ItemType Directory -Force -Path $ExtractDir | Out-Null
-& tar -xzf "$DistDirFwd/$OutputName" -C ($ExtractDir.Replace('\', '/'))
+$TarExe = Get-MixdogWindowsTar
+& $TarExe -xzf ($Archive.ArchivePath.Replace('\', '/')) -C ($ExtractDir.Replace('\', '/'))
 if ($LASTEXITCODE -ne 0) { Write-Error "extract failed"; exit 1 }
 
 $ExtractData = "$ExtractDir\extract-pgdata"
@@ -265,5 +264,5 @@ finally {
     Remove-Item -Recurse -Force $ExtractDir -ErrorAction SilentlyContinue
 }
 
-Write-Host "==> Done: $DistDir\$OutputName"
+Write-Host "==> Done (unsigned staging): $DistDir\$OutputName"
 Get-Item "$DistDir\$OutputName" | Select-Object Name, Length
