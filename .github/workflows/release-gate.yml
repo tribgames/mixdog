@@ -325,7 +325,7 @@ jobs:
         if: steps.paths.outputs.release_commit != 'true'
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         if: steps.paths.outputs.release_commit != 'true'
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
@@ -913,7 +913,7 @@ jobs:
         id: rust-pin
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       # Restored by every run, saved by a push or a manual run only: a pull request never writes a copy of its own.
@@ -1228,7 +1228,7 @@ jobs:
             touch native/mixdog-main-native/target/release/libmixdog_main_native.so
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         if: steps.main-native-ready.outputs.ready != 'true'
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
@@ -1320,7 +1320,7 @@ jobs:
         id: rust-pin
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       # The cache holds Electron's zip alone: it follows the locked electron package, not every package of the lock.
@@ -1529,7 +1529,7 @@ jobs:
             touch native/mixdog-main-native/target/release/libmixdog_main_native.so
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         if: steps.main-native-ready.outputs.ready != 'true'
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
@@ -1728,7 +1728,7 @@ jobs:
         if: env.SHIPPED_BUILD != 'true'
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         if: env.SHIPPED_BUILD != 'true'
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
@@ -1869,7 +1869,7 @@ jobs:
         id: rust-pin
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       # Only Windows caches compiled third-party dependencies (pruned of workspace crates and test binaries before save):
@@ -2007,7 +2007,7 @@ jobs:
         id: rust-pin
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       - name: Restore the compiled patch engine
@@ -2064,7 +2064,7 @@ jobs:
         id: rust-pin
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       # The graph gate runs only when its sources changed, so the exact key
@@ -2128,7 +2128,7 @@ jobs:
         id: rust-pin
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       # The commit is read from build.ps1 so the tests and the shipped binary
@@ -2213,7 +2213,7 @@ jobs:
         id: rust-pin
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -2273,7 +2273,7 @@ jobs:
         id: rust-pin
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -2413,7 +2413,7 @@ jobs:
         id: rust-pin
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       # A hosted runner's entry only: the project's own machine (the macOS archive) keeps its registry and compiles the
@@ -2584,7 +2584,7 @@ jobs:
         if: steps.store.outputs.cache-hit != 'true'
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         if: steps.store.outputs.cache-hit != 'true'
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
@@ -2732,7 +2732,7 @@ jobs:
         if: steps.store.outputs.cache-hit != 'true'
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         if: steps.store.outputs.cache-hit != 'true'
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
@@ -2902,7 +2902,7 @@ jobs:
         id: rust-pin
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       - uses: ./.github/actions/install-nextest
@@ -3027,7 +3027,7 @@ jobs:
       - name: Read the repository Rust toolchain
         id: rust-pin
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       # A hosted runner's entry only: the M4 keeps its registry and its build folder.
@@ -3334,7 +3334,7 @@ jobs:
       - name: Read the repository Rust toolchain
         id: rust-pin
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       # A hosted runner's entry only: the PC keeps its registry and its build folder.
@@ -3673,7 +3673,7 @@ jobs:
       - name: Read the repository Rust toolchain
         id: rust-pin
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       - name: Resolve the version-neutral Cargo cache key
@@ -3742,7 +3742,7 @@ jobs:
       - name: Read the repository Rust toolchain
         id: rust-pin
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       - uses: ./.github/actions/install-nextest
@@ -3826,7 +3826,7 @@ jobs:
       - name: Read the repository Rust toolchain
         id: rust-pin
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       - uses: ./.github/actions/install-nextest
@@ -3883,7 +3883,7 @@ jobs:
         id: rust-pin
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
           components: clippy
@@ -4152,7 +4152,7 @@ jobs:
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       - &smoke-rust
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       # Keep the release target folder outside the checkout on the project's own machine: other jobs on mixdog-m4-gate
