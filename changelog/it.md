@@ -4,6 +4,8 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
+## v1.5.7 - 2026-12-17
+
 Questa versione aggiunge la pulizia manuale e automatica dei checkpoint, rende più affidabili le conversazioni lunghe con Antigravity ACP e rimuove lo spazio in eccesso sopra la casella dei messaggi su mobile.
 
 ### Nuove funzionalità

@@ -4,6 +4,8 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
+## v1.5.7 - 2026-12-17
+
 Diese Version fügt die manuelle und automatische Bereinigung von Sicherungspunkten hinzu, macht lange Antigravity ACP-Unterhaltungen zuverlässiger und entfernt den zusätzlichen Abstand über dem mobilen Eingabefeld.
 
 ### Neue Funktionen

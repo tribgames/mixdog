@@ -4,6 +4,8 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
+## v1.5.7 - 2026-12-17
+
 Bản phát hành này bổ sung tính năng dọn dẹp điểm kiểm tra thủ công và tự động, giúp các cuộc trò chuyện dài trên Antigravity ACP ổn định hơn và loại bỏ khoảng trống thừa phía trên ô nhập tin nhắn trên điện thoại.
 
 ### Tính năng mới
