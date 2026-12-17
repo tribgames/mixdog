@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use mixdog_agent::agent_tool::flow::handoff::handoff_content;
+use mixdog_agent::agent_tool::flow::send::ROUTE_SESSION_FIELDS;
 use mixdog_agent::agent_tool::flow::world::SendWorld;
 use mixdog_agent::agent_tool::scope::clean_str;
 use mixdog_ai::service::admin_route::Obj;
@@ -323,6 +324,30 @@ impl SendWorld for AgentSendWorld {
         Some(Value::Object(row))
     }
 
+    async fn hydrate_route_session(&self, session: &mut Value) -> bool {
+        if !is_agent_child(session) || session.get("closed") == Some(&Value::Bool(true)) {
+            return false;
+        }
+        let id = text(session, "id");
+        let Some(mut fields) = self.records.record_fields(&id, &ROUTE_SESSION_FIELDS).await else {
+            tracing::warn!(session_id = %id, "agent send: session record unavailable; keeping current route");
+            return false;
+        };
+        if let Some(map) = session.as_object_mut() {
+            for key in ROUTE_SESSION_FIELDS {
+                match fields.shift_remove(key) {
+                    Some(value) => {
+                        map.insert(key.to_owned(), value);
+                    }
+                    None => {
+                        map.shift_remove(key);
+                    }
+                }
+            }
+        }
+        true
+    }
+
     /// `canUseSessionSurface`: the surface runs every session of its tree (`canRun`).
     async fn surface_runs(&self, session: &Value) -> bool {
         SendWorld::session(self, &text(session, "id")).await.is_some()
@@ -439,7 +464,7 @@ impl SendWorld for AgentSendWorld {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Mutex;
 
     use mixdog_core_ports::ports::route::Route;
@@ -511,7 +536,7 @@ mod tests {
         }
     }
 
-    struct Sizes(Vec<(String, u64)>);
+    pub(in crate::run_host) struct Sizes(pub(in crate::run_host) Vec<(String, u64)>);
     #[async_trait]
     impl BlobSizes for Sizes {
         async fn size(&self, reference: &str) -> Result<Option<u64>, SendWorldError> {
@@ -519,8 +544,13 @@ mod tests {
         }
     }
 
-    struct Now;
+    pub(in crate::run_host) struct Now;
     impl Clock for Now {
+        fn now_ms(&self) -> i64 {
+            1_700_000_000_000
+        }
+    }
+    impl mixdog_agent::env::Clock for Now {
         fn now_ms(&self) -> i64 {
             1_700_000_000_000
         }
@@ -533,7 +563,7 @@ mod tests {
         }
     }
 
-    struct NoBots;
+    pub(in crate::run_host) struct NoBots;
     #[async_trait]
     impl BotRoutes for NoBots {
         async fn bot_route(&self, _: &str) -> Result<Option<Option<Value>>, mixdog_core_run::run_host::route_chain::RouteReadUnavailable> {
@@ -545,7 +575,7 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Routes(Mutex<Vec<(String, Route, FollowOptions)>>);
+    pub(in crate::run_host) struct Routes(pub(in crate::run_host) Mutex<Vec<(String, Route, FollowOptions)>>);
     #[async_trait]
     impl ChatRouteSetter for Routes {
         async fn set_route(&self, thread: &ThreadId, pick: Route, follow: FollowOptions) -> Result<(), PortError> {
@@ -554,12 +584,12 @@ mod tests {
         }
     }
 
-    struct Queue {
-        accept: bool,
+    pub(in crate::run_host) struct Queue {
+        pub(in crate::run_host) accept: bool,
         /// The worker's turn ended after the busy check: the runtime has none to join.
-        ended: bool,
-        submitted: Mutex<Vec<(String, Value, Option<String>)>>,
-        sizes: Mutex<Vec<BTreeMap<String, u32>>>,
+        pub(in crate::run_host) ended: bool,
+        pub(in crate::run_host) submitted: Mutex<Vec<(String, Value, Option<String>)>>,
+        pub(in crate::run_host) sizes: Mutex<Vec<BTreeMap<String, u32>>>,
     }
     #[async_trait]
     impl TurnQueue for Queue {
@@ -582,7 +612,7 @@ mod tests {
         }
     }
 
-    struct Stored(Mutex<Vec<(String, Header)>>);
+    pub(in crate::run_host) struct Stored(pub(in crate::run_host) Mutex<Vec<(String, Header)>>);
     #[async_trait]
     impl Records for Stored {
         async fn record(&self, session: &str) -> Option<Header> {
@@ -590,7 +620,7 @@ mod tests {
         }
     }
 
-    struct NoRuns;
+    pub(in crate::run_host) struct NoRuns;
     #[async_trait]
     impl SessionRuns for NoRuns {
         async fn run_of(&self, _: &str) -> Option<Value> {

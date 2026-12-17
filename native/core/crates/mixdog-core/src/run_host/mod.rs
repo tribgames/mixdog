@@ -41,6 +41,8 @@ pub use mixdog_core_host_media::{attachment_reference, attachment_store, media};
 pub mod agent_activity;
 pub mod agent_board;
 pub mod agent_inputs;
+#[cfg(test)]
+mod agent_send_cold_tests;
 pub mod agent_send_world;
 pub mod agent_spawn_world;
 pub mod agent_variants;

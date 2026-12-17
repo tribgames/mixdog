@@ -57,6 +57,31 @@ use crate::agent_tool::views::JobViews;
 /// `AGENT_ROUTE_KEYS` (`agent-profile-changes.mjs`).
 const AGENT_ROUTE_KEYS: [&str; 9] = ["provider", "model", "effort", "fast", "effortAuto", "modelParameters", "contextPercent", "contextTokens", "account"];
 
+/// Header fields [`SendFlowImpl`] reads during a route-less send's route-following decision, reusing
+/// `AGENT_ROUTE_KEYS` plus the preset, legacy auto-effort, context-window, fallback, and `pendingRoute` keys.
+pub const ROUTE_SESSION_FIELDS: [&str; AGENT_ROUTE_KEYS.len() + 13] = {
+    const EXTRA: [&str; 13] = [
+        "presetName",
+        "preset",
+        mixdog_ai::effort::EffortAuto::LEGACY_KEY,
+        "contextDefaultPercent",
+        "selectedContextWindow",
+        "contextWindow",
+        "maxContextWindow",
+        "routeFallbackSource",
+        "routeFallbacks",
+        "routeFallbackPrimary",
+        "routeFallbackIndex",
+        "routeFallbackFailures",
+        "pendingRoute",
+    ];
+    let mut out = [""; AGENT_ROUTE_KEYS.len() + EXTRA.len()];
+    let (head, tail) = out.split_at_mut(AGENT_ROUTE_KEYS.len());
+    head.copy_from_slice(&AGENT_ROUTE_KEYS);
+    tail.copy_from_slice(&EXTRA);
+    out
+};
+
 fn text(session: &Value, key: &str) -> Option<String> {
     session.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)
 }
@@ -442,7 +467,7 @@ impl SendFlowImpl {
     /// `agentRouteToFollow`: a worker that runs on its agent's configured route follows that
     /// route, as a bot's home chat does: a model picked for the agent since the spawn applies
     /// from this send. A worker started on an explicit model or preset keeps it.
-    async fn agent_route_to_follow(&self, session: &Value) -> Result<Option<Value>, String> {
+    async fn agent_route_to_follow(&self, session: &mut Value) -> Result<Option<Value>, String> {
         let agent = normalize_agent_name(&clean(session.get("agent")));
         if agent.is_empty() {
             return Ok(None);
@@ -452,6 +477,10 @@ impl SendFlowImpl {
         let Ok(current) = resolve_agent_spawn_preset(&config, &serde_json::json!({ "agent": agent }), &candidates) else {
             return Ok(None);
         };
+        if !self.world.hydrate_route_session(session).await {
+            return Ok(None);
+        }
+        let session = &*session;
         let spawned_on = either(session, "presetName", "preset");
         let preset = &current.preset;
         let own = [format!("agent-{agent}"), agent_preset_name(&agent), preset_key(Some(preset))];
@@ -520,7 +549,7 @@ impl SendFlowImpl {
 
     async fn settle_route(&self, prepared: &Prepared, mut session: Value) -> Result<Value, String> {
         let id = &prepared.session_id;
-        let mut followed = if prepared.route.is_some() { None } else { self.agent_route_to_follow(&session).await? };
+        let mut followed = if prepared.route.is_some() { None } else { self.agent_route_to_follow(&mut session).await? };
         if let Some(route) = followed.as_ref()
             && !self.world.surface_runs(&session).await
         {

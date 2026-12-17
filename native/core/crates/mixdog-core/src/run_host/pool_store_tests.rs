@@ -29,7 +29,7 @@ use serde_json::json;
 
 use super::pool_inputs::RegistryPoolStore;
 
-const NOW: i64 = 1_700_000_000_000;
+pub(super) const NOW: i64 = 1_700_000_000_000;
 
 struct Held;
 
@@ -73,14 +73,14 @@ impl PoolLive for Live {
     }
 }
 
-struct World {
+pub(super) struct World {
     pool: Arc<AgentPool>,
-    registry: Arc<AgentRegistry>,
-    directory: Arc<SessionDirectory>,
+    pub(super) registry: Arc<AgentRegistry>,
+    pub(super) directory: Arc<SessionDirectory>,
     threads: Arc<dyn ThreadState>,
-    index: mixdog_store::sqlite::SqliteStore,
+    pub(super) index: mixdog_store::sqlite::SqliteStore,
     _rig: Rig,
-    data: tempfile::TempDir,
+    pub(super) data: tempfile::TempDir,
 }
 
 async fn world(running: &[&str]) -> World {
@@ -89,6 +89,15 @@ async fn world(running: &[&str]) -> World {
 
 /// A daemon started over the data dir `data`, its sessions read through what `reads` makes of the thread store.
 async fn world_over(data: tempfile::TempDir, running: &[&str], reads: impl FnOnce(Arc<StoreThreads>) -> Arc<dyn ThreadStore>) -> World {
+    world_with_reap(data, running, Arc::new(NoReap), reads).await
+}
+
+pub(super) async fn world_with_reap(
+    data: tempfile::TempDir,
+    running: &[&str],
+    reap: Arc<dyn ReapWindow>,
+    reads: impl FnOnce(Arc<StoreThreads>) -> Arc<dyn ThreadStore>,
+) -> World {
     let tokens = mixdog_rt::testing::tokens();
     let root = data.path().to_path_buf();
     let index = mixdog_rt::LaneToken::submit(tokens.maintenance_io, &mixdog_rt::CancellationToken::new(), {
@@ -107,7 +116,7 @@ async fn world_over(data: tempfile::TempDir, running: &[&str], reads: impl FnOnc
     let (state, _) = mixdog_store::state::CoreState::open(tokens.sqlite_writer_thread, tokens.interactive_io, &root.join("core.sqlite")).expect("core state");
     let workers = Arc::new(StoreWorkers::new(index.clone(), threads.clone(), tokens.interactive_io, Arc::new(KeptRows::new(state))));
     directory.set_row_writes(workers.clone()).expect("bind the row writes");
-    let registry = Arc::new(AgentRegistry::new(workers, directory.clone(), Arc::new(NoReap), Arc::new(Held)));
+    let registry = Arc::new(AgentRegistry::new(workers, directory.clone(), reap, Arc::new(Held)));
     let live = Live(running.iter().map(|id| (*id).to_owned()).collect());
     let pool = Arc::new(AgentPool::new(Arc::new(RegistryPoolStore::new(registry.clone(), directory.clone())), Arc::new(live)));
     World { pool, registry, directory, threads, index, _rig: rig, data }

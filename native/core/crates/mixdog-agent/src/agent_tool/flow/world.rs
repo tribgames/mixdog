@@ -144,6 +144,13 @@ pub trait SpawnAdmission: Send + Sync {
 pub trait SendWorld: Send + Sync {
     /// `mgr.getSession(id)`: the session as the runtime holds it.
     async fn session(&self, session_id: &str) -> Option<Value>;
+    /// Hydrates `session` in place with authoritative [`super::send::ROUTE_SESSION_FIELDS`] for a route-less send
+    /// decision. Returns `false` when the stored record is unavailable or ineligible so the caller keeps the current
+    /// route rather than rewriting it from a summary row. Worlds whose [`session`](Self::session) already holds the
+    /// full record keep the default.
+    async fn hydrate_route_session(&self, _session: &mut Value) -> bool {
+        true
+    }
     /// `canUseSessionSurface(session)`: the surface runs this session.
     async fn surface_runs(&self, session: &Value) -> bool;
     /// `sessionSurface.canonical === true`.
