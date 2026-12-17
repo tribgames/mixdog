@@ -432,6 +432,23 @@ async fn wait_until(mut cond: impl FnMut() -> bool) {
     }
 }
 
+async fn wait_for_undo_retry(handle: &SessionHandle) {
+    mixdog_rt::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if handle.cell.view.load_full().state.pending_undo.as_ref().is_some_and(|p| p.phase == PendingUndoPhase::NeedsAttention) {
+                let (tx, rx) = oneshot::channel();
+                handle.inbox.send(super::actor::Inbox::UndoSnapshot { tx }).await.expect("request undo snapshot");
+                if !rx.await.expect("undo snapshot").undo_in_flight {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("recovery releases the NeedsAttention undo for retry");
+}
+
 async fn wait_for_undo_unlock(handle: &SessionHandle) {
     // A receipt can be visible before the actor publishes the unlock used by delete and new turns.
     wait_until(|| !handle.cell.undo_blocking.load(Ordering::SeqCst)).await;
@@ -1254,7 +1271,7 @@ async fn undo_unresolvable_crash_becomes_needs_attention_and_retry_recovers() {
     drop(handle);
     let reopened = env.restart_and_reopen_with_named_devices(&thread_id).await;
 
-    wait_until(|| reopened.cell.view.load_full().state.pending_undo.as_ref().is_some_and(|p| p.phase == PendingUndoPhase::NeedsAttention)).await;
+    wait_for_undo_retry(&reopened).await;
 
     let pending = reopened.cell.view.load_full().state.pending_undo.clone().unwrap();
     let receipt = pending.receipt.as_ref().expect("needsAttention receipt");
@@ -1841,7 +1858,7 @@ async fn undo_tokenless_retry_and_replay_after_cleared_receipt() {
     let thread_id = handle.id.clone();
     drop(handle);
     let reopened = env.restart_and_reopen(&thread_id).await;
-    wait_until(|| reopened.cell.view.load_full().state.pending_undo.as_ref().is_some_and(|p| p.phase == PendingUndoPhase::NeedsAttention)).await;
+    wait_for_undo_retry(&reopened).await;
 
     // Resolve disk file and retry with ONLY `{ threadId, opId }` (no previewToken, position, mode).
     env.write_ws("a.txt", "v2\n");
@@ -1857,6 +1874,7 @@ async fn undo_tokenless_retry_and_replay_after_cleared_receipt() {
     assert_eq!(committed.removed_turns, 1);
 
     // Start a new turn so the settled `pendingUndo` receipt is cleared from the header.
+    wait_for_undo_unlock(&reopened).await;
     env.run_turn(&reopened, "t3", "sub-3").await;
     assert!(reopened.cell.view.load_full().state.pending_undo.is_none(), "settled receipt cleared by new turn");
 
@@ -2905,7 +2923,7 @@ async fn retry_after_manifest_missing_never_downgrades_to_never_prepared() {
     std::fs::remove_file(op_dir.join("manifest.json")).expect("remove manifest.json");
 
     let reopened = env.restart_and_reopen(&thread_id).await;
-    wait_until(|| reopened.cell.view.load_full().state.pending_undo.as_ref().is_some_and(|p| p.phase == PendingUndoPhase::NeedsAttention)).await;
+    wait_for_undo_retry(&reopened).await;
 
     // Tokenless retry must stay NeedsAttention(ManifestMissing) and must NOT reset files_prepared.
     let retry_reply = reopened

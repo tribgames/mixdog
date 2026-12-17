@@ -637,42 +637,100 @@ test('a return to a kept session while its dock is moving, a face of its rows la
     for (const id of ['A', 'B']) window.rig.core.seed(id, 300, { tools: 1 });
     window.rig.ws.open(window.rig.ws.session('A'));
   });
-  await p.act(() => window.rig.ws.open(window.rig.ws.session('B')));
-  const fontsLand = () => {
+  const [before] = await p.act(() => window.rig.ws.open(window.rig.ws.session('B')));
+  const restore = () => {
+    delete document.fonts.status;
+    delete document.fonts.check;
+    window.__slotMotion?.release();
+    delete window.__slotMotion;
+  };
+  t.after(() => p.run(restore).catch(() => {}));
+  const count = 90;
+  // Pin B's real slot height animation at playbackRate 0 and sample one 60 Hz step per hook once its two-rAF start
+  // resolves startTime, because document.timeline runs on wall time rather than the harness clock.
+  const hasSlot = await p.run(() => {
+    const STEP_MS = 16;
+    const slot = [...document.querySelectorAll('.persistent-pane-surface')]
+      .find((surface) => surface.querySelector('.transcript')?.dataset.sessionKey === 'B')
+      ?.querySelector('.composer-island-slot');
+    if (!slot) return false;
+    let motion = null;
+    const step = () => {
+      const active =
+        slot
+          .getAnimations()
+          .find((animation) =>
+            animation.effect?.getKeyframes?.().some((keyframe) => Object.hasOwn(keyframe, '--island-slot-height'))
+          ) ?? null;
+      if (active && active !== motion) {
+        motion = active;
+        motion.playbackRate = 0;
+      }
+      if (!motion || motion.playState === 'finished' || motion.playState === 'idle' || motion.startTime === null) {
+        return;
+      }
+      const duration = Number(motion.effect.getTiming().duration);
+      const next = (Number(motion.currentTime) || 0) + STEP_MS;
+      if (next >= duration) {
+        motion.playbackRate = 1;
+        motion.finish();
+      } else {
+        motion.currentTime = next;
+      }
+    };
+    const release = () => {
+      if (motion?.playbackRate === 0) motion.playbackRate = 1;
+    };
+    const state = () => ({
+      playState: motion?.playState ?? null,
+      moving: slot.hasAttribute('data-motion'),
+    });
+    window.__slotMotion = { step, release, state };
+    return true;
+  });
+  assert.ok(hasSlot, "B's composer island slot is mounted");
+  const at = Object.fromEntries(
+    Array.from({ length: count }, (_, index) => [index + 1, () => window.__slotMotion.step()])
+  );
+  at[4] = (rig) => {
+    window.__slotMotion.step();
+    rig.ws.open(rig.ws.session('A'));
+  };
+  at[6] = (rig) => {
+    window.__slotMotion.step();
+    Object.defineProperty(document.fonts, 'status', { configurable: true, get: () => 'loading' });
+    Object.defineProperty(document.fonts, 'check', { configurable: true, value: () => false });
+    rig.ws.open(rig.ws.session('B'));
+  };
+  at[9] = () => {
+    window.__slotMotion.step();
     delete document.fonts.status;
     delete document.fonts.check;
   };
-  t.after(() => p.run(fontsLand).catch(() => {}));
   // A card arrives in B's dock; while its motion runs (200 ms, from its third frame) the pane goes to A, comes back to B
   // as a face starts loading, and the face lands.
-  const frames = paneFrames(
-    await p.frames(({ core }) => core.ask('B', 'approval'), {
-      count: 90,
-      at: {
-        4: (rig) => rig.ws.open(rig.ws.session('A')),
-        6: (rig) => {
-          Object.defineProperty(document.fonts, 'status', { configurable: true, get: () => 'loading' });
-          Object.defineProperty(document.fonts, 'check', { configurable: true, value: () => false });
-          rig.ws.open(rig.ws.session('B'));
-        },
-        9: () => {
-          delete document.fonts.status;
-          delete document.fonts.check;
-        },
-      },
-    })
-  );
+  const frames = paneFrames(await p.frames(({ core }) => core.ask('B', 'approval'), { count, at }));
   const away = frames.findIndex((view) => view.session === 'A');
   assert.ok(away >= 0, 'the pane went to A');
   const shown = frames.findIndex((view, index) => index > away && view.session === 'B' && view.shown !== null);
   assert.ok(shown >= 0, `B is shown again (${describe(frames.at(-1))})`);
   const rest = frames.at(-1);
+  const motionState = await p.run(() => window.__slotMotion.state());
   t.diagnostic(
-    `B shown in frame ${shown + 1}, ${Math.round(frames[shown].time - frames[8].time)} ms after the face landed, its dock at ${frames[shown].dock} (rests at ${rest.dock})`
+    `B shown in frame ${shown + 1}, ${Math.round(frames[shown].time - frames[8].time)} ms after the face landed, its dock at ${frames[shown].dock} (started at ${before.dock}, next ${frames[shown + 1]?.dock}, rests at ${rest.dock})`
   );
   assert.ok(shown >= 8, `B waits for the face its rows use (frame ${shown + 1})`);
-  assert.ok(shown <= 9, `B is shown in the frame the face lands or the next, not after the motion (frame ${shown + 1})`);
-  assert.notEqual(frames[shown].dock, rest.dock, 'B is shown while its dock is still moving');
+  assert.ok(
+    shown <= 9,
+    `B is shown in the frame the face lands or the next, not after the motion (frame ${shown + 1})`
+  );
+  assert.ok(
+    frames[shown].dock > Math.min(before.dock, rest.dock) && frames[shown].dock < Math.max(before.dock, rest.dock),
+    `B is shown mid-motion (${before.dock}→${frames[shown].dock}→${rest.dock})`
+  );
+  assert.notEqual(frames[shown + 1].dock, frames[shown].dock, "B's dock keeps moving after reveal");
+  assert.equal(motionState.moving, false, "B's dock motion reaches rest");
+  assert.equal(motionState.playState, 'finished', "B's dock animation finishes");
   assertPainted(frames.slice(shown), 'B once shown');
 });
 
