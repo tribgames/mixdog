@@ -718,10 +718,10 @@ impl Inner {
                 .map(|(session, _)| session.clone())
                 .collect();
             for session in doomed {
-                if let Some(tracker) = reg.trackers.shift_remove(&session) {
-                    if session != oldest {
-                        tracker.release_content();
-                    }
+                if let Some(tracker) = reg.trackers.shift_remove(&session)
+                    && session != oldest
+                {
+                    tracker.release_content();
                 }
             }
         }

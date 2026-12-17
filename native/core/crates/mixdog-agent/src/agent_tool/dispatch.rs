@@ -121,7 +121,7 @@ pub struct AgentRuntime {
 /// What an explicit-tag spawn resolved to.
 enum SpawnPlan {
     Reused(Box<AgentReply>),
-    Fresh { args: Value, respawned: bool, inherited_cwd: bool, tombstone: Option<TagRecord> },
+    Fresh { args: Value, respawned: bool, inherited_cwd: bool, tombstone: Option<Box<TagRecord>> },
 }
 
 /// `note` after the view's own note.
@@ -1009,7 +1009,7 @@ impl AgentRuntime {
                     inherited_cwd = true;
                 }
             }
-            return Ok(SpawnPlan::Fresh { args: spawn_args, respawned: true, inherited_cwd, tombstone: Some(tombstone) });
+            return Ok(SpawnPlan::Fresh { args: spawn_args, respawned: true, inherited_cwd, tombstone: Some(Box::new(tombstone)) });
         }
         let foreign = registry.read_all_tag_tombstones().into_iter().any(|row| clean_str(&row.tag) == tag && !caller.scope.owns(&row.owner));
         if foreign {

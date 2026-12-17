@@ -1247,17 +1247,6 @@ mod unix_shadow_tree {
         root_fd: OwnedFd,
         root_ino: u64,
         anchor: UnixMountAnchor,
-    ) -> io::Result<(u64, Option<io::Error>)> {
-        unix_remove_dir_with(lane, store_fd, hash_cstr, root_fd, root_ino, anchor, None)
-    }
-
-    fn unix_remove_dir_with<L: mixdog_statefile::WriteLane>(
-        lane: &InLane<L>,
-        store_fd: OwnedFd,
-        hash_cstr: &CStr,
-        root_fd: OwnedFd,
-        root_ino: u64,
-        anchor: UnixMountAnchor,
         defer_root_file: Option<&CStr>,
     ) -> io::Result<(u64, Option<io::Error>)> {
         let initial_entries = match read_dir_names(lane, root_fd.as_fd()) {
@@ -1554,7 +1543,7 @@ mod unix_shadow_tree {
 
         let _ = unix_measure_dir(lane, root_fd.as_fd(), root_ino, anchor, true)?;
         after_preflight();
-        unix_remove_dir_with(lane, store_fd, &hash_cstr, root_fd, root_ino, anchor, defer_root_file)
+        unix_remove_dir(lane, store_fd, &hash_cstr, root_fd, root_ino, anchor, defer_root_file)
     }
 }
 
@@ -1975,7 +1964,7 @@ mod shadow_tree_tests {
             assert_eq!(preflight_err.kind(), std::io::ErrorKind::InvalidInput);
 
             let (freed, remove_err) =
-                unix_shadow_tree::unix_remove_dir(lane, store_fd, &CString::new(HASH_A).unwrap(), root_fd, root_ino, wrong_dev_anchor).unwrap();
+                unix_shadow_tree::unix_remove_dir(lane, store_fd, &CString::new(HASH_A).unwrap(), root_fd, root_ino, wrong_dev_anchor, None).unwrap();
             assert_eq!(freed, 0);
             assert_eq!(remove_err.expect("mount boundary must report error").kind(), std::io::ErrorKind::InvalidInput);
         })

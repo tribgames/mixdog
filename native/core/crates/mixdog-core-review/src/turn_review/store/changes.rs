@@ -1918,7 +1918,7 @@ impl Store {
         refs.forget(&format!("{hash}.json"));
     }
 
-    async fn read_job<R: Send + 'static>(&self, job: impl FnOnce(&dyn ReadFs) -> R + Send + 'static) -> io::Result<R> {
+    pub(super) async fn read_job<R: Send + 'static>(&self, job: impl FnOnce(&dyn ReadFs) -> R + Send + 'static) -> io::Result<R> {
         let slot: Arc<Mutex<Option<R>>> = Arc::new(Mutex::new(None));
         let put = slot.clone();
         self.disk.blocking_read(Box::new(move |fs| *put.lock().unwrap_or_else(|e| e.into_inner()) = Some(job(fs)))).await?;

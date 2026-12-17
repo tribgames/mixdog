@@ -1,5 +1,5 @@
 // OS-level process unit containment and event-driven owner-exit watching.
-// Windows: Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE + WaitForSingleObject.async via koffi.
+// Windows: Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE + WaitForMultipleObjects.async via koffi.
 // Non-Windows: refuses explicitly rather than half-working without an OS process unit or handle wait.
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -13,6 +13,7 @@ const PROCESS_TERMINATE = 0x0001;
 const PROCESS_SET_QUOTA = 0x0100;
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 const SYNCHRONIZE = 0x00100000;
+const WAIT_TIMEOUT = 0x00000102;
 const INFINITE = 0xffffffff;
 
 let win32 = null;
@@ -39,6 +40,7 @@ function loadWin32() {
     CloseHandle: k32.func('int __stdcall CloseHandle(void*)'),
     CreateEventW: k32.func('void* __stdcall CreateEventW(void*, int, int, void*)'),
     SetEvent: k32.func('int __stdcall SetEvent(void*)'),
+    WaitForSingleObject: k32.func('uint32_t __stdcall WaitForSingleObject(void*, uint32_t)'),
     WaitForMultipleObjects: k32.func('uint32_t __stdcall WaitForMultipleObjects(uint32_t, void**, int, uint32_t)'),
     GetLastError: k32.func('uint32_t __stdcall GetLastError()'),
   };
@@ -69,7 +71,10 @@ function getLinuxProcessCreationTimeMs(pid, readText) {
     const stat = read(`/proc/${pid}/stat`);
     const rparen = stat.lastIndexOf(')');
     if (rparen === -1) return null;
-    const fields = stat.slice(rparen + 1).trim().split(/\s+/);
+    const fields = stat
+      .slice(rparen + 1)
+      .trim()
+      .split(/\s+/);
     if (fields.length <= 19) return null;
     if (fields[0] === 'Z' || fields[0] === 'X' || fields[0] === 'x') return null;
     const startTicks = Number(fields[19]);
@@ -81,15 +86,16 @@ function getLinuxProcessCreationTimeMs(pid, readText) {
 }
 
 /** Returns the exact process creation time in Unix epoch milliseconds (Win32 GetProcessTimes or Linux /proc/<pid>/stat,
- *  no shell spawn), or null when the PID does not exist or cannot be queried. */
+ *  no shell spawn), or null when the PID does not exist, has exited, or cannot be queried. */
 export function getProcessCreationTimeMs(pid, { platform = process.platform, readText } = {}) {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   if (platform === 'linux') return getLinuxProcessCreationTimeMs(pid, readText);
   if (platform !== 'win32') return null;
   const api = loadWin32();
-  const hProc = api.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+  const hProc = api.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid);
   if (!hProc) return null;
   try {
+    if (api.WaitForSingleObject(hProc, 0) !== WAIT_TIMEOUT) return null;
     const createBuf = Buffer.alloc(8);
     const exitBuf = Buffer.alloc(8);
     const kernelBuf = Buffer.alloc(8);
@@ -105,12 +111,8 @@ export function getProcessCreationTimeMs(pid, { platform = process.platform, rea
   }
 }
 
-/** True only when `pid` is live AND still has the exact same creation time (rejecting reused PIDs). */
-export function isSameProcess(
-  pid,
-  expectedCreatedMs,
-  { alive, getCreated = getProcessCreationTimeMs } = {}
-) {
+/** Checks liveness and, when a finite creation time is supplied, rejects reused PIDs. */
+export function isSameProcess(pid, expectedCreatedMs, { alive, getCreated = getProcessCreationTimeMs } = {}) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   if (alive && !alive(pid)) return false;
   if (typeof expectedCreatedMs !== 'number' || !Number.isFinite(expectedCreatedMs)) {
@@ -145,11 +147,7 @@ export function createProcessGroup({ platform = process.platform } = {}) {
   return {
     assign(pid) {
       if (closed || !Number.isInteger(pid) || pid <= 0) return false;
-      const hProc = api.OpenProcess(
-        PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
-        0,
-        pid
-      );
+      const hProc = api.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
       if (!hProc) return false;
       try {
         const assigned = Boolean(api.AssignProcessToJobObject(hJob, hProc));
@@ -267,17 +265,12 @@ export function detectSessionScratchDir(env = process.env) {
 }
 
 /** Identifies the calling agent/terminal session so instances are never shared across sessions. */
-export function resolveCallerSession(
-  env = process.env,
-  { processes = [], selfPid = process.pid, ownerPid } = {}
-) {
+export function resolveCallerSession(env = process.env, { processes = [], selfPid = process.pid, ownerPid } = {}) {
   const scratch = detectSessionScratchDir(env);
   const resolvedOwnerPid =
-    ownerPid === null
-      ? null
-      : Number.isInteger(ownerPid) && ownerPid > 0
-        ? ownerPid
-        : findPersistentOwnerPid(processes, selfPid);
+    ownerPid === null || (Number.isInteger(ownerPid) && ownerPid > 0)
+      ? ownerPid
+      : findPersistentOwnerPid(processes, selfPid);
   if (scratch) {
     const slug = scratch.sessionId.replace(/[^a-z0-9-]/gi, '-').toLowerCase();
     return {

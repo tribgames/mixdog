@@ -1943,9 +1943,8 @@ impl Root {
                     changed = true;
                 }
                 if let Some(sid) = cleaned {
-                    let key = shadow_session_key(sid);
-                    if !manifest.sessions.contains_key(&key) {
-                        manifest.sessions.insert(key, ShadowSessionEntry { updated_at: self.disk().now_ms() });
+                    if let std::collections::btree_map::Entry::Vacant(entry) = manifest.sessions.entry(shadow_session_key(sid)) {
+                        entry.insert(ShadowSessionEntry { updated_at: self.disk().now_ms() });
                         changed = true;
                     }
                     if manifest.root.is_none() {

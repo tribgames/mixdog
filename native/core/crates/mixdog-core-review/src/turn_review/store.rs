@@ -63,6 +63,7 @@ use changes::ChangeCache;
 #[cfg(test)]
 pub(in crate::turn_review) use changes::ScanRaceHooks;
 use changes::ShadowRefCache;
+use changes::ShadowRefs;
 pub(in crate::turn_review) use scan::RecordKind;
 
 fn root_key(value: &str) -> String {
@@ -506,35 +507,25 @@ impl Store {
     /// on disk. Fail-closed: returns `None` if a directory cannot be listed, a `.tmp` write is in
     /// flight, a file is unreadable or changes mid-read, or any record file cannot be strictly
     /// parsed.
-    pub(crate) async fn collect_surviving_shadow_refs(&self) -> Option<Vec<(String, Vec<String>)>> {
+    pub(crate) async fn collect_surviving_shadow_refs(&self) -> Option<ShadowRefs> {
         let root_dir = self.root.clone();
         let changes_dir = self.changes_root();
         let snapshot_cache = Arc::clone(&self.snapshot_shadow_refs);
         let change_cache = Arc::clone(&self.change_shadow_refs);
-        let slot: Arc<Mutex<Option<Option<Vec<(String, Vec<String>)>>>>> = Arc::new(Mutex::new(None));
-        let put = Arc::clone(&slot);
-        let read_res = self
-            .disk
-            .blocking_read(Box::new(move |fs| {
-                let collected = (|| -> Option<Vec<(String, Vec<String>)>> {
-                    let snapshots =
-                        changes::collect_dir_shadow_refs(fs, &root_dir, &snapshot_cache, |name| name.ends_with(".json"), parse_snapshot_shadow_refs_reader)?;
-                    let changes = changes::collect_surviving_change_shadow_refs_sync(fs, &changes_dir, &change_cache)?;
-                    let mut refs = snapshots.verified_refs(fs)?;
-                    refs.extend(changes.verified_refs(fs)?);
-                    Some(refs)
-                })();
-                *put.lock().unwrap_or_else(|e| e.into_inner()) = Some(collected);
-            }))
-            .await;
-        if read_res.is_err() {
-            return None;
-        }
-        slot.lock().unwrap_or_else(|e| e.into_inner()).take().flatten()
+        self.read_job(move |fs| {
+            let snapshots =
+                changes::collect_dir_shadow_refs(fs, &root_dir, &snapshot_cache, |name| name.ends_with(".json"), parse_snapshot_shadow_refs_reader)?;
+            let changes = changes::collect_surviving_change_shadow_refs_sync(fs, &changes_dir, &change_cache)?;
+            let mut refs = snapshots.verified_refs(fs)?;
+            refs.extend(changes.verified_refs(fs)?);
+            Some(refs)
+        })
+        .await
+        .ok()?
     }
 }
 
-fn parse_snapshot_shadow_refs_reader(reader: &mut dyn std::io::Read) -> Option<Vec<(String, Vec<String>)>> {
+fn parse_snapshot_shadow_refs_reader(reader: &mut dyn std::io::Read) -> Option<ShadowRefs> {
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes).ok()?;
     let parsed: Value = serde_json::from_slice(&bytes).ok()?;

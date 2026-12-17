@@ -474,8 +474,11 @@ test('Linux /proc creation time parses comm with parens, rejects zombies, and wi
   const result = await withEnsureLock(root, 'linux-fallback', async () => 'acquired-on-linux-fallback', {
     timeoutMs: 2_000,
     platform: 'linux',
-    alive: (pid) => (pid === process.pid ? true : pid === 4321 ? holderAlive : false),
-    getCreated: (pid) => (pid === process.pid ? 1 : pid === 4321 && holderAlive ? created : null),
+    alive: (pid) => pid === process.pid || (pid === 4321 && holderAlive),
+    getCreated: (pid) => {
+      if (pid === process.pid) return 1;
+      return pid === 4321 && holderAlive ? created : null;
+    },
     watchExit: () => {
       throw new Error('not supported');
     },
@@ -634,37 +637,41 @@ test('findCargoGateScript reads cargo config, resolveDevCoreBinary checks stalen
 
 const windows = { skip: process.platform !== 'win32' && 'Windows Job Objects and process handle waits' };
 
-test('createProcessGroup terminates child and grandchild together, supports release(pid), and watchProcessExit fires on exit', windows, async (t) => {
-  const group = createProcessGroup();
-  t.after(() => group.terminate());
-  const parent = spawn(
-    process.execPath,
-    [
-      '-e',
-      "const { spawn } = require('child_process'); const g = spawn(process.execPath, ['-e', 'setInterval(()=>{}, 1000)'], { stdio: 'ignore' }); console.log(g.pid); setInterval(()=>{}, 1000);",
-    ],
-    { stdio: ['ignore', 'pipe', 'ignore'] }
-  );
-  assert.equal(group.assign(parent.pid), true);
-  assert.ok(group.pids().includes(parent.pid));
-  group.release(parent.pid);
-  assert.equal(group.pids().includes(parent.pid), false, 'release removes pid from tracked list');
-  const grandPid = await new Promise((resolve, reject) => {
-    parent.stdout.once('data', (chunk) => resolve(Number(String(chunk).trim())));
-    parent.once('error', reject);
-  });
-  assert.ok(Number.isInteger(grandPid) && grandPid > 0);
-  assert.equal(isPidAlive(parent.pid), true);
-  assert.equal(isPidAlive(grandPid), true);
+test(
+  'createProcessGroup terminates child and grandchild together, supports release(pid), and watchProcessExit fires on exit',
+  windows,
+  async (t) => {
+    const group = createProcessGroup();
+    t.after(() => group.terminate());
+    const parent = spawn(
+      process.execPath,
+      [
+        '-e',
+        "const { spawn } = require('child_process'); const g = spawn(process.execPath, ['-e', 'setInterval(()=>{}, 1000)'], { stdio: 'ignore' }); console.log(g.pid); setInterval(()=>{}, 1000);",
+      ],
+      { stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    assert.equal(group.assign(parent.pid), true);
+    assert.ok(group.pids().includes(parent.pid));
+    group.release(parent.pid);
+    assert.equal(group.pids().includes(parent.pid), false, 'release removes pid from tracked list');
+    const grandPid = await new Promise((resolve, reject) => {
+      parent.stdout.once('data', (chunk) => resolve(Number(String(chunk).trim())));
+      parent.once('error', reject);
+    });
+    assert.ok(Number.isInteger(grandPid) && grandPid > 0);
+    assert.equal(isPidAlive(parent.pid), true);
+    assert.equal(isPidAlive(grandPid), true);
 
-  const parentExited = new Promise((resolve) => parent.once('exit', resolve));
-  const exited = new Promise((resolve) => watchProcessExit(parent.pid, resolve));
-  group.terminate();
-  await exited;
-  await parentExited;
-  assert.equal(isPidAlive(parent.pid), false);
-  assert.equal(isPidAlive(grandPid), false);
-});
+    const parentExited = new Promise((resolve) => parent.once('exit', resolve));
+    const exited = new Promise((resolve) => watchProcessExit(parent.pid, resolve));
+    group.terminate();
+    await exited;
+    await parentExited;
+    assert.equal(isPidAlive(parent.pid), false);
+    assert.equal(isPidAlive(grandPid), false);
+  }
+);
 
 test('ensureInstance enforces session isolation, checks build-input freshness, and serializes concurrent calls', async (t) => {
   const root = await tempRoot(t);
@@ -993,71 +1000,83 @@ server.listen({ host: '127.0.0.1', port });
   const ready = await readyPromise;
   assert.equal(ready.error, undefined, `supervisor start error: ${ready.error}`);
   assert.ok(Number.isInteger(ready.appPid) && ready.appPid > 0);
-  return { child, ready, exited, instanceDir, leaseFile, controlToken, startedAt, cdpPort };
+  assert.ok(Number.isFinite(ready.appCreated));
+  function assertCleanedUp() {
+    assert.equal(isSameProcess(ready.appPid, ready.appCreated), false);
+    assert.equal(existsSync(instanceDir), false);
+    assert.equal(existsSync(leaseFile), false);
+  }
+  return { ready, exited, assertCleanedUp, leaseFile, controlToken, startedAt, cdpPort };
 }
 
-test('real supervisor proxies CDP, pauses idle while any CDP client is attached, and starts idle on disconnect', windows, async (t) => {
-  const root = await tempRoot(t);
-  const { ready, exited, instanceDir, leaseFile, controlToken, cdpPort } = await spawnTestSupervisor(t, {
-    root,
-    name: 'cdp-observed',
-    idleMs: 600,
-    mockCdp: true,
-  });
+test(
+  'real supervisor proxies CDP, pauses idle while any CDP client is attached, and starts idle on disconnect',
+  windows,
+  async (t) => {
+    const root = await tempRoot(t);
+    const { ready, exited, assertCleanedUp, controlToken, cdpPort } = await spawnTestSupervisor(t, {
+      root,
+      name: 'cdp-observed',
+      idleMs: 600,
+      mockCdp: true,
+    });
 
-  // Wait for the mock CDP server behind the proxy to come up via HTTP /json/list.
-  let targets = null;
-  for (let i = 0; i < 40; i += 1) {
-    const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`).catch(() => null);
-    if (res?.ok) {
-      targets = await res.json();
-      break;
+    // Wait for the mock CDP server behind the proxy to come up via HTTP /json/list.
+    let targets = null;
+    for (let i = 0; i < 40; i += 1) {
+      const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`).catch(() => null);
+      if (res?.ok) {
+        targets = await res.json();
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
     }
-    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(Array.isArray(targets) && targets.length === 1);
+    assert.equal(
+      targets[0].webSocketDebuggerUrl,
+      `ws://127.0.0.1:${cdpPort}/devtools/page/1`,
+      'proxy rewrites webSocketDebuggerUrl to the public cdpPort'
+    );
+
+    // Connect directly to CDP WebSocket without calling /touch: must pause idle past idleMs (600ms).
+    const ws = new WebSocket(targets[0].webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true });
+      ws.addEventListener('error', reject, { once: true });
+    });
+    const echoed = await new Promise((resolve) => {
+      ws.addEventListener('message', (e) => resolve(String(e.data)), { once: true });
+      ws.send('ping');
+    });
+    assert.equal(echoed, 'echo:ping');
+
+    await new Promise((r) => setTimeout(r, 950));
+    const statusWhileOpen = await fetch(`http://127.0.0.1:${ready.controlPort}/status`, {
+      headers: { Authorization: `Bearer ${controlToken}` },
+    }).then((r) => r.json());
+    assert.equal(statusWhileOpen.activeCdpClients, 1);
+    assert.equal(statusWhileOpen.idlePaused, true);
+    assert.equal(statusWhileOpen.idleExpiresAt, null);
+    assert.equal(
+      isSameProcess(ready.appPid, ready.appCreated),
+      true,
+      'instance must remain alive while CDP client is attached'
+    );
+
+    // Disconnect CDP client -> idle countdown starts from disconnect and tears down cleanly.
+    const closedAt = Date.now();
+    ws.close();
+    const code = await exited;
+    const elapsedAfterClose = Date.now() - closedAt;
+    assert.equal(code, 0);
+    assert.ok(elapsedAfterClose >= 450, `expected idle wait after disconnect, got ${elapsedAfterClose}ms`);
+    assertCleanedUp();
   }
-  assert.ok(Array.isArray(targets) && targets.length === 1);
-  assert.equal(
-    targets[0].webSocketDebuggerUrl,
-    `ws://127.0.0.1:${cdpPort}/devtools/page/1`,
-    'proxy rewrites webSocketDebuggerUrl to the public cdpPort'
-  );
-
-  // Connect directly to CDP WebSocket without calling /touch: must pause idle past idleMs (600ms).
-  const ws = new WebSocket(targets[0].webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    ws.addEventListener('open', resolve, { once: true });
-    ws.addEventListener('error', reject, { once: true });
-  });
-  const echoed = await new Promise((resolve) => {
-    ws.addEventListener('message', (e) => resolve(String(e.data)), { once: true });
-    ws.send('ping');
-  });
-  assert.equal(echoed, 'echo:ping');
-
-  await new Promise((r) => setTimeout(r, 950));
-  const statusWhileOpen = await fetch(`http://127.0.0.1:${ready.controlPort}/status`, {
-    headers: { Authorization: `Bearer ${controlToken}` },
-  }).then((r) => r.json());
-  assert.equal(statusWhileOpen.activeCdpClients, 1);
-  assert.equal(statusWhileOpen.idlePaused, true);
-  assert.equal(statusWhileOpen.idleExpiresAt, null);
-  assert.equal(isPidAlive(ready.appPid), true, 'instance must remain alive while CDP client is attached');
-
-  // Disconnect CDP client -> idle countdown starts from disconnect and tears down cleanly.
-  const closedAt = Date.now();
-  ws.close();
-  const code = await exited;
-  const elapsedAfterClose = Date.now() - closedAt;
-  assert.equal(code, 0);
-  assert.ok(elapsedAfterClose >= 450, `expected idle wait after disconnect, got ${elapsedAfterClose}ms`);
-  assert.equal(isPidAlive(ready.appPid), false);
-  assert.equal(existsSync(instanceDir), false);
-  assert.equal(existsSync(leaseFile), false);
-});
+);
 
 test('real supervisor persists lastUsedAt on /touch and shuts down cleanly on /stop', windows, async (t) => {
   const root = await tempRoot(t);
-  const { ready, exited, instanceDir, leaseFile, controlToken, startedAt } = await spawnTestSupervisor(t, {
+  const { ready, exited, assertCleanedUp, leaseFile, controlToken, startedAt } = await spawnTestSupervisor(t, {
     root,
     name: 'touch-persist',
     idleMs: 60_000,
@@ -1078,25 +1097,19 @@ test('real supervisor persists lastUsedAt on /touch and shuts down cleanly on /s
     headers: { Authorization: `Bearer ${controlToken}` },
   });
   assert.equal(stopRes.status, 200);
-  const code = await exited;
-  assert.equal(code, 0);
-  assert.equal(isPidAlive(ready.appPid), false);
-  assert.equal(existsSync(instanceDir), false);
-  assert.equal(existsSync(leaseFile), false);
+  assert.equal(await exited, 0);
+  assertCleanedUp();
 });
 
 test('real supervisor shuts down unit and cleans files on idle timeout', windows, async (t) => {
   const root = await tempRoot(t);
-  const { ready, exited, instanceDir, leaseFile } = await spawnTestSupervisor(t, {
+  const { exited, assertCleanedUp } = await spawnTestSupervisor(t, {
     root,
     name: 'idle-auto',
     idleMs: 250,
   });
-  const code = await exited;
-  assert.equal(code, 0);
-  assert.equal(isPidAlive(ready.appPid), false);
-  assert.equal(existsSync(instanceDir), false);
-  assert.equal(existsSync(leaseFile), false);
+  assert.equal(await exited, 0);
+  assertCleanedUp();
 });
 
 test('real supervisor shuts down unit and cleans files when owner process exits', windows, async (t) => {
@@ -1109,52 +1122,49 @@ test('real supervisor shuts down unit and cleans files when owner process exits'
       // Already exited.
     }
   });
-  const { ready, exited, instanceDir, leaseFile } = await spawnTestSupervisor(t, {
+  const { ready, exited, assertCleanedUp } = await spawnTestSupervisor(t, {
     root,
     name: 'owner-auto',
     idleMs: 60_000,
     ownerPid: owner.pid,
   });
-  assert.equal(isPidAlive(ready.appPid), true);
+  assert.equal(isSameProcess(ready.appPid, ready.appCreated), true);
   owner.kill('SIGKILL');
-  const code = await exited;
-  assert.equal(code, 0);
-  assert.equal(isPidAlive(ready.appPid), false);
-  assert.equal(existsSync(instanceDir), false);
-  assert.equal(existsSync(leaseFile), false);
+  assert.equal(await exited, 0);
+  assertCleanedUp();
 });
 
 test('real supervisor shuts down unit and cleans files when session scratch dir is removed', windows, async (t) => {
   const root = await tempRoot(t);
   const sessionDir = join(root, 'scratch', 's.deadbeef');
   await mkdir(sessionDir, { recursive: true });
-  const { ready, exited, instanceDir, leaseFile } = await spawnTestSupervisor(t, {
+  const { ready, exited, assertCleanedUp } = await spawnTestSupervisor(t, {
     root,
     name: 'session-auto',
     idleMs: 60_000,
     sessionDir,
   });
-  assert.equal(isPidAlive(ready.appPid), true);
+  assert.equal(isSameProcess(ready.appPid, ready.appCreated), true);
   await rm(sessionDir, { recursive: true, force: true });
-  const code = await exited;
-  assert.equal(code, 0);
-  assert.equal(isPidAlive(ready.appPid), false);
-  assert.equal(existsSync(instanceDir), false);
-  assert.equal(existsSync(leaseFile), false);
+  assert.equal(await exited, 0);
+  assertCleanedUp();
 });
 
-test('real supervisor starts the phone browser once, keeps it for later probes without holding off idle, and ends it with the instance', windows, async (t) => {
-  const root = await tempRoot(t);
-  const { ready, exited, instanceDir, leaseFile, controlToken } = await spawnTestSupervisor(t, {
-    root,
-    name: 'phone-browser-kept',
-  });
+test(
+  'real supervisor starts the phone browser once, keeps it for later probes without holding off idle, and ends it with the instance',
+  windows,
+  async (t) => {
+    const root = await tempRoot(t);
+    const { ready, exited, assertCleanedUp, controlToken } = await spawnTestSupervisor(t, {
+      root,
+      name: 'phone-browser-kept',
+    });
 
-  // A browser stand-in: it writes the endpoint file a browser writes once it listens, and has a child of its own.
-  const standIn = join(root, 'browser-stand-in.cjs');
-  await writeFile(
-    standIn,
-    `const { spawn } = require('node:child_process');
+    // A browser stand-in: it writes the endpoint file a browser writes once it listens, and has a child of its own.
+    const standIn = join(root, 'browser-stand-in.cjs');
+    await writeFile(
+      standIn,
+      `const { spawn } = require('node:child_process');
 const { writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const profile = process.argv.find((arg) => arg.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
@@ -1162,46 +1172,45 @@ const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { s
 writeFileSync(join(profile, 'DevToolsActivePort'), '4242\\n/devtools/browser/' + child.pid);
 setInterval(() => {}, 1000);
 `
-  );
-  const phoneBrowser = async () => {
-    const res = await fetch(`http://127.0.0.1:${ready.controlPort}/browser/phone`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${controlToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ command: [process.execPath, standIn] }),
-    });
-    assert.equal(res.status, 200);
-    return res.json();
-  };
-  const first = await phoneBrowser();
-  const childPid = Number(first.endpoint.split('/').at(-1));
-  t.after(() => {
-    for (const pid of [first.pid, childPid]) {
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch {
-        // Already gone.
+    );
+    const phoneBrowser = async () => {
+      const res = await fetch(`http://127.0.0.1:${ready.controlPort}/browser/phone`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${controlToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ command: [process.execPath, standIn] }),
+      });
+      assert.equal(res.status, 200);
+      return res.json();
+    };
+    const first = await phoneBrowser();
+    const childPid = Number(first.endpoint.split('/').at(-1));
+    t.after(() => {
+      for (const pid of [first.pid, childPid]) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // Already gone.
+        }
       }
-    }
-  });
-  assert.equal(first.endpoint, `ws://127.0.0.1:4242/devtools/browser/${childPid}`);
-  assert.equal(isPidAlive(first.pid), true);
+    });
+    assert.equal(first.endpoint, `ws://127.0.0.1:4242/devtools/browser/${childPid}`);
+    assert.equal(isPidAlive(first.pid), true);
 
-  // A later probe gets the same browser, and the browser alone is no use of the instance.
-  assert.deepEqual(await phoneBrowser(), first);
-  const status = await fetch(`http://127.0.0.1:${ready.controlPort}/status`, {
-    headers: { Authorization: `Bearer ${controlToken}` },
-  }).then((r) => r.json());
-  assert.equal(status.idlePaused, false);
+    // A later probe gets the same browser, and the browser alone is no use of the instance.
+    assert.deepEqual(await phoneBrowser(), first);
+    const status = await fetch(`http://127.0.0.1:${ready.controlPort}/status`, {
+      headers: { Authorization: `Bearer ${controlToken}` },
+    }).then((r) => r.json());
+    assert.equal(status.idlePaused, false);
 
-  const stopped = await fetch(`http://127.0.0.1:${ready.controlPort}/stop`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${controlToken}` },
-  });
-  assert.equal(stopped.status, 200);
-  assert.equal(await exited, 0);
-  assert.equal(isPidAlive(first.pid), false, 'the browser ends with the instance');
-  assert.equal(isPidAlive(childPid), false, "and so does the browser's own child");
-  assert.equal(isPidAlive(ready.appPid), false);
-  assert.equal(existsSync(instanceDir), false);
-  assert.equal(existsSync(leaseFile), false);
-});
+    const stopped = await fetch(`http://127.0.0.1:${ready.controlPort}/stop`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${controlToken}` },
+    });
+    assert.equal(stopped.status, 200);
+    assert.equal(await exited, 0);
+    assert.equal(isPidAlive(first.pid), false, 'the browser ends with the instance');
+    assert.equal(isPidAlive(childPid), false, "and so does the browser's own child");
+    assertCleanedUp();
+  }
+);

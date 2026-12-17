@@ -495,11 +495,13 @@ pub async fn build_execution_tail(ctx: &TailContext<'_>, transcript: &[AgentMess
     build_execution_tail_fitting(ctx, transcript, options, None).await
 }
 
+type ReplayFit<'a> = (&'a (dyn Fn(&[AgentMessage]) -> usize + Sync), usize);
+
 pub(super) async fn build_execution_tail_fitting(
     ctx: &TailContext<'_>,
     transcript: &[AgentMessage],
     options: &TailOptions,
-    replay_fit: Option<(&(dyn Fn(&[AgentMessage]) -> usize + Sync), usize)>,
+    replay_fit: Option<ReplayFit<'_>>,
 ) -> Result<TailOutput, String> {
     let budget = tool_history_budget(options.context_window);
     let messages = without_stale_replay(transcript);

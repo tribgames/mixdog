@@ -141,7 +141,6 @@ mod sys {
 
     use crate::tree::Identity;
     use crate::tree::Proc;
-    use crate::tree::Row;
     use crate::tree::Signalled;
     use crate::tree::Table;
 

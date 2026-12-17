@@ -21,6 +21,7 @@ use mixdog_core_api::ids::ThreadId;
 use mixdog_core_config::config::Config;
 use mixdog_core_domains::domains::Domains;
 use mixdog_rt::CancellationToken;
+use mixdog_rt::Gate;
 use mixdog_rt::TaskClass;
 use mixdog_store::sqlite::SqliteStore;
 use mixdog_store::sqlite::lead::LeadFilter;
@@ -589,8 +590,8 @@ pub struct DirectoryAutoRetention {
     /// Moved inside the config's install of every document that changed the policy ([`PolicyIdentity`]).
     identity: Arc<PolicyIdentity>,
     _adoption: mixdog_core_config::config::AdoptionGuard,
-    /// Serializes checkpoint-purge handoff drains so overlapping calls never double-deliver an ID.
-    checkpoint_drain_lock: tokio::sync::Mutex<()>,
+    /// Serializes drains through acknowledgement. Cancellation can stop entry, not an admitted purge or its acknowledgement.
+    checkpoint_drain: Gate,
     /// Itself: an archive runs as a task this host owns to its end.
     me: std::sync::Weak<Self>,
 }
@@ -665,7 +666,7 @@ impl DirectoryAutoRetention {
             log,
             identity,
             _adoption: adoption,
-            checkpoint_drain_lock: tokio::sync::Mutex::new(()),
+            checkpoint_drain: Gate::new(),
             me: me.clone(),
         })
     }
@@ -926,7 +927,7 @@ impl AutoRetentionHost for DirectoryAutoRetention {
         if !self.can_drain_checkpoints(cancel) {
             return;
         }
-        let Some(_drain_guard) = unless_stopped(cancel, self.checkpoint_drain_lock.lock()).await else {
+        let Ok(_drain_guard) = self.checkpoint_drain.enter(cancel).await else {
             return;
         };
         if !self.can_drain_checkpoints(cancel) {
