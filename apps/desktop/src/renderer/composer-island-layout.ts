@@ -590,13 +590,16 @@ export function useIslandSlotPresence(
     // tail, which rides on the dock, moves once and continuously to the new height. Without it the slot lands at once.
     // `shifted`: the other members changed under the slot, which takes that up even at an unchanged height. `from` may
     // be negative: a composer back taller than the card it replaces overdraws the slot (15-composer.css).
-    const resize = (target: number, from?: number, done?: () => void, shifted = false) => {
-      if (target === height && !shifted) {
+    const resize = (requested: number, from?: number, done?: () => void, shifted = false) => {
+      if (requested === height && !shifted) {
         if (!motion) done?.();
         return;
       }
-      height = target;
       stopMotion();
+      // A returning composer can start below the mobile slot's floor. Ease to it before CSS takes over.
+      const floor = shifted ? Number.parseFloat(window.getComputedStyle(slot).minHeight) || 0 : 0;
+      const target = Math.max(requested, floor);
+      height = target;
       slot.style.setProperty(SLOT_HEIGHT, `${target}px`);
       if (
         from === undefined ||
@@ -610,7 +613,7 @@ export function useIslandSlotPresence(
         return;
       }
       slot.setAttribute('data-motion', '');
-      slot.toggleAttribute('data-overdrawn', from < 0);
+      slot.toggleAttribute('data-overdrawn', from < floor);
       const animation = slot.animate([{ [SLOT_HEIGHT]: `${from}px` }, { [SLOT_HEIGHT]: `${target}px` }], SLOT_MOTION);
       motion = animation;
       // Held at `from` through the frame that lays the change out: its clock started at that frame's begin, so a heavy
@@ -747,7 +750,7 @@ export function useIslandSlotPresence(
       // comes out of the slot, and the transcript does not move. A composer taller than the card eases out at once.
       if (state === 'open') {
         const kept = (motion ? painted : height) + shift;
-        resize(Math.max(0, kept), kept, undefined, true);
+        resize(kept, kept, undefined, true);
       }
       if (state !== 'open' && !(state === 'grace' && !grace)) return;
       presence('grace');

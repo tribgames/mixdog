@@ -11,8 +11,10 @@ const PHONE_UA =
 
 const HARNESS = `
   import { useLayoutEffect, useRef, useState } from 'react';
+  import { flushSync } from 'react-dom';
   import { createRoot } from 'react-dom/client';
   import { ComposerDock } from './ComposerDock';
+  import { ComposerTray } from './ComposerTray';
   import { TranscriptList } from './TranscriptList';
   import { TranscriptRow } from './transcript-row';
   import { LiveActivity } from './transcript-status';
@@ -31,6 +33,7 @@ const HARNESS = `
     } }),
   };
   const SESSION = 'fixture';
+  const QUOTA_CARD = { resetAt: Date.now() + 3_600_000, otherAccount: false, reserved: false, busy: false };
   const empty = [];
   const body = (n) => 'Reply paragraph ' + n + ' with enough words to wrap across a few lines on a narrow phone screen, so rows have real, uneven heights.';
   const history = Array.from({ length: 16 }, (_, index) => index % 2
@@ -57,6 +60,7 @@ const HARNESS = `
     const [optimisticPrompts, setOptimisticPrompts] = useState([]);
     const [busy, setBusy] = useState(false);
     const [draft, setDraft] = useState('one\\ntwo\\nthree');
+    const [dock, setDock] = useState({ goal: false, quota: false, btw: false, banner: null, pickers: false, draft: false });
     const viewport = useRef(null), content = useRef(null);
     window.transcriptParts = { viewport, content };
     const scrollToEndRef = useRef(() => {}), setAnchorBottomRef = useRef(() => {});
@@ -98,6 +102,7 @@ const HARNESS = `
         setDraft('');
         return composerSubmit(text, { id: 'sent-1', submittedAt: window.submittedAt });
       };
+      window.setDock = (patch) => flushSync(() => setDock((previous) => ({ ...previous, ...patch })));
     });
     const pendingItems = pendingPromptTranscriptItems(optimisticPrompts, settledItems);
     const settled = projectSettledTranscriptRows({
@@ -122,10 +127,20 @@ const HARNESS = `
           </div>
         </div>
       </div>
-      <ComposerDock sessionId={SESSION} goalSubmissionId="" showProjectSelector={false}
-        goalIsland={null} approval={null} quotaCard={null}
-        reviewItems={empty} reviewActive reviewBusy={false} reviewSessionId={SESSION} reviewCwd="C:/fixture">
-        <div className="composer-context-line" />
+      <ComposerDock sessionId={dock.draft ? '' : SESSION} goalSubmissionId="" showProjectSelector={dock.draft}
+        goalIsland={dock.goal ? <button type="button" className="composer-island-seg">1 file</button> : null}
+        approval={dock.approval ? <div className="approval-prompt"><div className="approval-actions"><button>Allow</button></div></div> : null}
+        quotaCard={dock.quota ? QUOTA_CARD : null}
+        reviewItems={empty} reviewActive reviewBusy={false}
+        reviewSessionId={dock.draft ? '' : SESSION} reviewCwd="C:/fixture">
+        {dock.banner === 'between' && <div className="probe-banner" role="status" style={{ height: 32 }}>Banner</div>}
+        <ComposerTray scope={SESSION}>
+          {dock.btw && <section className="btw-card" data-status="failed"><div className="btw-head">Side question?</div></section>}
+        </ComposerTray>
+        {dock.banner === 'after' && <div className="probe-banner" role="status" style={{ height: 32 }}>Banner</div>}
+        <div className="composer-context-line">
+          {dock.pickers && <div className="composer-model-line-context"><button type="button" style={{ height: 28 }}>Project</button></div>}
+        </div>
         <form className="composer" data-card="" onSubmit={(event) => event.preventDefault()}>
           <div className="composer-input-row"><div className="composer-text-field">
             <textarea aria-label="Composer" rows={1} placeholder="Message" value={draft} onChange={(event) => setDraft(event.target.value)} />
@@ -166,6 +181,26 @@ const HARNESS = `
       if (now === previous) return;
       previous = now;
     }
+  };
+  window.settleDock = async (expectedPresence) => {
+    const deadline = performance.now() + 5000;
+    for (;;) {
+      const slot = document.querySelector('.composer-island-slot');
+      const presence = slot ? slot.getAttribute('data-presence') : null;
+      const moving = Boolean(document.querySelector('[data-motion]'));
+      const running = document
+        .getAnimations()
+        .some((a) => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime));
+      if (!moving && !running && presence === expectedPresence) break;
+      if (performance.now() > deadline) {
+        throw new Error(
+          'dock did not settle: presence=' + presence + ' expected=' + expectedPresence +
+          ' moving=' + moving + ' running=' + running
+        );
+      }
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+    await window.atRest();
   };
   // Every painted frame: where the sent bubble, the last history row, the
   // composer and its field sit, and how far the transcript is from its end.
@@ -307,3 +342,172 @@ for (const surface of ['phone', 'desktop']) {
     assert.ok(resting.status.bottom <= resting.composer.top, 'the working band sits above the composer');
   });
 }
+
+const near = (actual, expected, label) => {
+  assert.ok(Math.abs(actual - expected) <= 0.5, `${label}: expected ${expected}, got ${actual}`);
+};
+
+async function readDock(page, patch, expectedPresence) {
+  await page.evaluate(
+    async (next, presence) => {
+      if (next) window.setDock(next);
+      await window.settleDock(presence);
+    },
+    patch,
+    expectedPresence
+  );
+  return page.evaluate(() => {
+    const box = (el) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, height: r.height };
+    };
+    const hits = (el) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      const target = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return target ? { inside: el.contains(target), cls: target.getAttribute('class') } : { inside: false, cls: null };
+    };
+    const region = document.querySelector('.composer-region');
+    const slot = region.querySelector(':scope > .composer-island-slot');
+    const island = slot?.querySelector('.composer-island') ?? null;
+    const ctx = region.querySelector(':scope > .composer-context-line');
+    const form = region.querySelector(':scope > form.composer');
+    const quota = region.querySelector('.composer-quota-card');
+    const btwCard = region.querySelector('.btw-card');
+    const btwHead = btwCard?.querySelector('.btw-head') ?? null;
+    const btwTray = btwCard?.closest('.composer-tray') ?? null;
+    const banner = region.querySelector(':scope > .probe-banner');
+    const picker = ctx?.querySelector('button') ?? null;
+    const children = [...region.children];
+    const slotIndex = slot ? children.indexOf(slot) : -1;
+    const ctxIndex = ctx ? children.indexOf(ctx) : -1;
+    return {
+      between:
+        slotIndex >= 0 && ctxIndex > slotIndex
+          ? children.slice(slotIndex + 1, ctxIndex).map((node) => node.className)
+          : [],
+      ctxEmpty: ctx ? ctx.childNodes.length === 0 : null,
+      slot: box(slot),
+      island: box(island),
+      ctx: box(ctx),
+      form: box(form),
+      quota: box(quota),
+      btwTray: box(btwTray),
+      btwHead: box(btwHead),
+      banner: box(banner),
+      islandHit: hits(island),
+      quotaHit: hits(quota),
+      btwHit: hits(btwHead),
+      bannerHit: hits(banner),
+      pickerHit: hits(picker),
+    };
+  });
+}
+
+test('phone: returning a draft taller than the approval eases into the reserved band without a final jump', async (t) => {
+  const { page, errors } = await launchSendFixture(t, 'phone');
+  const result = await page.evaluate(async () => {
+    const dock = document.querySelector('.composer-region');
+    const slot = dock.querySelector('.composer-island-slot');
+    const draft = dock.offsetHeight;
+    window.setDock({ approval: true });
+    await window.settleDock('open');
+    const card = dock.offsetHeight;
+    window.setDock({ approval: false });
+    await Promise.resolve();
+    const [motion] = slot.getAnimations();
+    const start = dock.offsetHeight;
+    motion.currentTime = motion.effect.getTiming().duration;
+    const end = dock.offsetHeight;
+    await window.settleDock('closed');
+    return { draft, card, start, end, closed: dock.offsetHeight };
+  });
+  assert.ok(result.card < result.draft, 'the approval was shorter than the returning draft');
+  assert.equal(result.start, result.card, 'the composer takes over at the painted card height');
+  assert.equal(result.end, result.draft, 'the motion itself restores the whole draft and its reserved band');
+  assert.equal(result.closed, result.end, 'closing the empty slot moves nothing');
+  assert.deepEqual(errors, []);
+});
+
+test('phone: the island shares the reserved band with draft pickers without shifting the dock (#603)', async (t) => {
+  const phone = await launchSendFixture(t, 'phone');
+
+  const closed = await readDock(phone.page, null, 'closed');
+  assert.deepEqual(closed.between, ['composer-tray', 'composer-tray']);
+  assert.equal(closed.ctxEmpty, true);
+  assert.equal(closed.slot.height, 0);
+  near(closed.ctx.height, 36, 'closed island keeps the reserved band height');
+  near(closed.form.top - closed.ctx.top, 48, 'closed island keeps the 48px band');
+
+  for (const width of [412, 344]) {
+    if (width !== 412) {
+      await phone.page.setViewport({ width, height: 800, isMobile: true, hasTouch: true, deviceScaleFactor: 1 });
+    }
+    const open = await readDock(phone.page, width === 412 ? { goal: true } : null, 'open');
+    assert.deepEqual(open.between, ['composer-tray', 'composer-tray']);
+    near(open.island.height, 36, `${width}px: phone pill height`);
+    near(open.form.top - open.island.bottom, 12, `${width}px: island rests 12px above composer`);
+    assert.equal(
+      open.islandHit?.inside,
+      true,
+      `${width}px: pill stays above context line ${JSON.stringify(open.islandHit)}`
+    );
+  }
+
+  const heights = await phone.page.evaluate(async () => {
+    const dock = document.querySelector('.composer-region');
+    const seen = new Set([dock.offsetHeight]);
+    const observer = new ResizeObserver(() => seen.add(dock.offsetHeight));
+    observer.observe(dock);
+    window.setDock({ goal: false });
+    await window.settleDock('closed');
+    observer.disconnect();
+    return [...seen.add(dock.offsetHeight)];
+  });
+  assert.equal(heights.length, 1, `closing the island must not move the transcript: dock heights ${heights}`);
+
+  const quota = await readDock(phone.page, { goal: true, quota: true }, 'open');
+  assert.equal(quota.ctx.height, 0, 'the quota card needs no second reserved band');
+  assert.ok(quota.ctx.top >= quota.quota.bottom - 0.5, 'context line stays below quota tray');
+  assert.equal(quota.quotaHit?.inside, true, `quota tray stays uncovered ${JSON.stringify(quota.quotaHit)}`);
+
+  const cleared = await readDock(phone.page, { quota: false }, 'open');
+  near(cleared.form.top - cleared.island.bottom, 12, 'emptied quota tray restores 12px gap');
+
+  const btw = await readDock(phone.page, { btw: true }, 'open');
+  near(btw.form.top, btw.btwTray.bottom, '/btw tray meets the composer');
+  assert.ok(btw.ctx.top >= btw.btwTray.bottom - 0.5, 'context line stays below /btw tray');
+  assert.ok(btw.ctx.top >= btw.btwHead.bottom - 0.5, 'context line stays below /btw header');
+  assert.equal(btw.btwHit?.inside, true, `/btw header stays uncovered ${JSON.stringify(btw.btwHit)}`);
+
+  for (const position of ['between', 'after']) {
+    const banner = await readDock(phone.page, { btw: false, banner: position }, 'open');
+    near(banner.form.top, banner.banner.bottom, `no spare band under the banner (${position})`);
+    assert.ok(banner.ctx.top >= banner.banner.bottom - 0.5, `context line stays below banner (${position})`);
+    assert.equal(
+      banner.bannerHit?.inside,
+      true,
+      `banner (${position}) stays uncovered ${JSON.stringify(banner.bannerHit)}`
+    );
+  }
+
+  const openPickers = await readDock(phone.page, { banner: null, pickers: true }, 'open');
+  near(openPickers.form.top - openPickers.ctx.bottom, 12, 'open pickers keep their stage gap');
+  assert.ok(openPickers.ctx.top >= openPickers.slot.bottom - 0.5, 'draft pickers stay below open island');
+  assert.equal(openPickers.pickerHit?.inside, true, `picker stays uncovered ${JSON.stringify(openPickers.pickerHit)}`);
+
+  const draft = await readDock(phone.page, { goal: false, draft: true, pickers: true }, null);
+  assert.equal(draft.slot, null);
+  assert.ok(draft.ctx.height >= 35.5, 'draft pickers keep reserved height');
+  near(draft.form.top - draft.ctx.bottom, 12, 'draft pickers keep 12px stage gap');
+  assert.equal(draft.pickerHit?.inside, true, `draft picker stays uncovered ${JSON.stringify(draft.pickerHit)}`);
+  assert.deepEqual(phone.errors, []);
+
+  const desktop = await launchSendFixture(t, 'desktop');
+  const wide = await readDock(desktop.page, { goal: true }, 'open');
+  near(wide.island.height, 34, 'desktop pill height');
+  near(wide.form.top - wide.island.bottom, 12, 'desktop keeps 12px gap');
+  assert.equal(wide.islandHit?.inside, true, 'desktop pill stays clickable');
+  assert.deepEqual(desktop.errors, []);
+});

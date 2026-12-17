@@ -274,7 +274,10 @@ html[data-mixdog-mobile-tabs] .composer-footer > .composer-tool {
 }
 /* A take's discard is a full 44 touch target beside the mic, 2 apart as the
    mic and send are. */
-html[data-mixdog-mobile-tabs] form.composer.composer[data-card] > .composer-footer > .composer-tool.composer-dictation-discard {
+html[data-mixdog-mobile-tabs]
+  form.composer.composer[data-card]
+  > .composer-footer
+  > .composer-tool.composer-dictation-discard {
   width: 44px;
   min-width: 44px;
   flex-basis: 44px;
@@ -308,12 +311,7 @@ html[data-mixdog-mobile-tabs]
     .mixdog-settings__rail-group button,
     .mx-toast-close,
     .dock-scm-context-pin
-  ):hover:not(
-    :active,
-    .is-active,
-    [aria-pressed="true"],
-    [aria-expanded="true"]
-  ) {
+  ):hover:not(:active, .is-active, [aria-pressed="true"], [aria-expanded="true"]) {
   background: transparent;
 }
 html[data-mixdog-mobile-tabs] .workspace-tab-compact-current:hover:not(:active) {
@@ -439,11 +437,17 @@ html[data-mixdog-mobile-tabs] .composer-context-line {
   overflow-x: auto;
   scrollbar-width: none;
 }
-/* In a chat the line is empty and the island takes its place: the slot is
-   pulled down over the reserved band, so the pill rests the PC's stage gap
-   above the card instead of floating a band higher, and the card stays put. */
-html[data-mixdog-mobile-tabs] .composer-island-slot:not([data-presence="closed"]) + .composer-context-line:empty {
-  margin-top: calc(-1 * var(--island-rest-height));
+/* The island and the empty picker line share one band across the trays.
+   Keep it on the slot until closing finishes so the dock never dips. */
+html[data-mixdog-mobile-tabs] .composer-island-slot:not([data-presence="closed"]) ~ .composer-context-line:empty {
+  min-height: 0;
+  margin-bottom: 0;
+}
+html[data-mixdog-mobile-tabs]
+  .composer-island-slot[data-presence]:not([data-presence="closed"], [data-overdrawn]):has(
+    ~ .composer-context-line:empty
+  ) {
+  min-height: var(--island-rest-height);
 }
 html[data-mixdog-mobile-tabs] .composer-context-line::-webkit-scrollbar {
   display: none;
@@ -1615,7 +1619,10 @@ html[data-mixdog-mobile-tabs]
 }
 /* An editor's Delete leads the row at its label's width, as it stands apart on the desktop footer: a third of the
    floor gave it Save's weight. A danger that ends the row is that dialog's answer and keeps its share. */
-html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) > footer > button.danger:not(:last-child),
+html[data-mixdog-mobile-tabs]
+  [role="dialog"]:has(> header .dialog-close-back)
+  > footer
+  > button.danger:not(:last-child),
 html[data-mixdog-mobile-tabs]
   [role="dialog"]:has(> header .dialog-close-back)
   > form
@@ -1698,7 +1705,8 @@ html[data-mixdog-mobile-tabs] .dialog-back-button {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html[data-mixdog-mobile-tabs] :is(.sidebar-drawer-frame, .pane-side-dock, .sidebar-backdrop), html[data-mixdog-mobile-tabs] .pane-side-dock[data-open="false"] {
+  html[data-mixdog-mobile-tabs] :is(.sidebar-drawer-frame, .pane-side-dock, .sidebar-backdrop),
+  html[data-mixdog-mobile-tabs] .pane-side-dock[data-open="false"] {
     transition: none;
   }
 }

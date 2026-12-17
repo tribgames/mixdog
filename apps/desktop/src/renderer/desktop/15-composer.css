@@ -119,9 +119,8 @@
    a sub-pixel off its 24px. */
 .composer-island-slot[data-presence] {
   height: max(0px, round(var(--island-slot-height), 1px));
-  /* Below zero the slot overdraws: a composer back taller than the card it
-     replaced rises out of the slot's place, clipped at the dock's top, while
-     the height eases to 0 (data-overdrawn). */
+  /* Below zero, a returning composer taller than the card it replaced rises
+     out of the slot, clipped at the dock's top until it reaches its resting height. */
   margin-top: min(0px, round(var(--island-slot-height), 1px));
 }
 .composer-region:has(> .composer-island-slot[data-overdrawn]) {
