@@ -92,7 +92,7 @@ use super::reconcile::TurnPlan;
 use super::reconcile::build_replay_checkpoint;
 use super::reconcile::content_to_acp_blocks;
 use super::reconcile::extract_system_prompt;
-use super::reconcile::format_late_tool_results_prompt;
+use super::reconcile::format_detached_prompt;
 use super::reconcile::format_tool_result_delivery;
 use super::reconcile::hash_system_and_tools;
 use super::reconcile::message_digest;
@@ -481,6 +481,7 @@ async fn recv_incoming(buffered: &mut VecDeque<AcpIncoming>, rx: &mut mpsc::Unbo
     rx.recv().await
 }
 
+#[derive(Clone)]
 struct Checkpoint {
     io: CredentialIo,
     path: PathBuf,
@@ -550,8 +551,12 @@ impl Checkpoint {
 
     async fn previous(&self, request: &ModelRequest, system: &str, tools: &str) -> Option<(Self, Ledger, Vec<AcpContentBlock>)> {
         if let Some((record, blocks)) = self.matching(request, system, tools).await {
-            return Some((Self { io: self.io, path: self.path.clone() }, record, blocks));
+            return Some((self.clone(), record, blocks));
         }
+        self.previous_completed(request, system, tools).await
+    }
+
+    async fn previous_completed(&self, request: &ModelRequest, system: &str, tools: &str) -> Option<(Self, Ledger, Vec<AcpContentBlock>)> {
         let history: Vec<_> = request.messages.iter().filter(|m| m.role != Role::System).collect();
         for (i, pair) in history.windows(2).enumerate().rev() {
             if pair[0].role != Role::Assistant || !pair[0].tool_calls.is_empty() || !matches!(pair[1].role, Role::User | Role::Developer) {
@@ -715,6 +720,7 @@ impl PromptTiming {
 pub struct AgyHost {
     session: Option<LiveSession>,
     ledger: Option<Ledger>,
+    checkpoint: Option<Checkpoint>,
     unreported_usage: Option<(String, String, AcpUsage)>,
     prompt_timing: PromptTiming,
     pub(super) cancellation_usage: Option<tokio::sync::oneshot::Sender<Usage>>,
@@ -754,6 +760,7 @@ impl AgyHost {
         Self {
             session: None,
             ledger: None,
+            checkpoint: None,
             unreported_usage: None,
             prompt_timing: PromptTiming::default(),
             cancellation_usage: None,
@@ -833,7 +840,12 @@ impl AgyHost {
         let system_prompt = extract_system_prompt(&request.messages);
         let (system_hash, tools_hash) = hash_system_and_tools(&system_prompt, &request.tools);
         let checkpoint = Checkpoint::for_step(&params, &cwd);
-        let mut load_failed = false;
+        enum Lookup {
+            Previous,
+            CompletedOnly,
+            Skip,
+        }
+        let mut lookup = Lookup::Previous;
         let mut detached_usage = None;
         for attempt in 0..2 {
             let allow_lost_retry = attempt == 0;
@@ -850,22 +862,31 @@ impl AgyHost {
             };
 
             let mut setup_res = match plan {
-                TurnPlan::Fresh { system_prompt, replay_blocks } => {
-                    let restore = match &checkpoint {
-                        Some(store) if !load_failed => store.previous(&request, &system_hash, &tools_hash).await,
+                TurnPlan::Fresh { system_prompt, replay_blocks } => loop {
+                    let restore = match (&checkpoint, &lookup) {
+                        (Some(store), Lookup::Previous) => store.previous(&request, &system_hash, &tools_hash).await,
+                        (Some(store), Lookup::CompletedOnly) => store.previous_completed(&request, &system_hash, &tools_hash).await,
                         _ => None,
                     };
-                    let loading = restore.is_some();
                     let start = match &restore {
                         Some((slot, record, blocks)) => SessionStart::Saved(slot, record, blocks),
                         None => SessionStart::Fresh,
                     };
                     let result = self.start_fresh_turn(&params, &system_prompt, &system_hash, &tools_hash, &cwd, &replay_blocks, start, &cancel).await;
-                    load_failed = loading && result.is_err();
-                    result
-                }
+                    if matches!(result, Err((_, true)))
+                        && !cancel.is_cancelled()
+                        && let SessionStart::Saved(_, record, _) = start
+                    {
+                        if matches!(lookup, Lookup::CompletedOnly) {
+                            lookup = Lookup::Skip;
+                            continue;
+                        }
+                        lookup = if record.delayed_call_ids.is_empty() { Lookup::Skip } else { Lookup::CompletedOnly };
+                    }
+                    break result;
+                },
                 TurnPlan::Resume(delta) if rotating => {
-                    let blocks = detached_prompt(delta);
+                    let blocks = format_detached_prompt(delta);
                     match self.detach_for_rebind(&request.model, &blocks).await {
                         Ok(id) => {
                             detached_usage = self.take_detached_usage();
@@ -895,7 +916,10 @@ impl AgyHost {
                 }
             }
             match setup_res {
-                Ok(()) => self.ledger = None,
+                Ok(()) => {
+                    self.ledger = None;
+                    self.checkpoint = checkpoint.clone();
+                }
                 Err((mut err, is_lost)) => {
                     self.cleanup_unconsumed_parked_turn().await;
                     if is_lost {
@@ -948,7 +972,28 @@ impl AgyHost {
     /// the child `agy acp` process and loopback MCP server.
     pub async fn shutdown(&mut self) {
         self.reclaim_watchdog().await;
+        if let Some((store, snapshot)) = self.detached_checkpoint_snapshot()
+            && let Err(err) = store.save(&snapshot).await
+        {
+            tracing::warn!(kind = ?err.kind(), "Antigravity detached session checkpoint unavailable");
+        }
         self.reset_session().await;
+    }
+
+    fn detached_checkpoint_snapshot(&self) -> Option<(Checkpoint, Ledger)> {
+        if self.delayed_call_ids.is_empty() {
+            return None;
+        }
+        let session = self.session.as_ref()?;
+        if !session.supports_load || session.transport_dead.load(Ordering::Acquire) || session.connection.is_transport_closed() {
+            return None;
+        }
+        let (store, ledger) = (self.checkpoint.as_ref()?, self.ledger.as_ref()?);
+        let mut snapshot = ledger.clone();
+        let mut delayed: Vec<String> = self.delayed_call_ids.iter().cloned().collect();
+        delayed.sort();
+        snapshot.delayed_call_ids = delayed;
+        Some((store.clone(), snapshot))
     }
 
     fn can_resume(&self, delta: &MessageDelta, request: &ModelRequest, system_hash: &str, tools_hash: &str, cwd: &Path, rotating: bool) -> bool {
@@ -1144,6 +1189,7 @@ impl AgyHost {
         self.active_prompt = None;
         self.delayed_call_ids.clear();
         self.ledger = None;
+        self.checkpoint = None;
         self.unreported_usage = None;
         self.prompt_timing = PromptTiming::default();
         self.prompt_cost = None;
@@ -1318,15 +1364,15 @@ impl AgyHost {
             return Err(err);
         }
 
+        let mut after_cancel = changing_system || matches!(start, SessionStart::Rebind(_));
         if supports_load && let SessionStart::Saved(slot, record, _) = start {
             if !matches!(slot.take().await, Ok(Some(actual)) if actual == *record) {
                 shutdown_started(&connection, started.mcp_bridge).await;
                 return Err((lost_session_error("Antigravity session checkpoint was already claimed"), true));
             }
-            if supports_fork
-                && supports_close
-                && let Some(store) = Checkpoint::for_step(params, cwd)
-            {
+            if !record.delayed_call_ids.is_empty() {
+                after_cancel = true;
+            } else if supports_fork && supports_close && let Some(store) = Checkpoint::for_step(params, cwd) {
                 store.preserve(&*connection, cwd, record, startup_timeout, cancel).await;
             }
             if cancel.is_cancelled() {
@@ -1358,7 +1404,7 @@ impl AgyHost {
             acp_incoming: started.acp_incoming,
             mcp_calls: started.mcp_calls,
             session_config,
-            after_cancel: (changing_system || matches!(start, SessionStart::Rebind(_))).then(HashMap::new),
+            after_cancel: after_cancel.then(HashMap::new),
             tools_sent_in_turn: None,
             supports_load,
             supports_fork,
@@ -1563,7 +1609,7 @@ impl AgyHost {
             reject_queued_calls(&mut self.queued_calls, "Stale tool call cancelled before delayed result delivery.");
             self.drain_buffered_mcp_calls("Stale tool call cancelled before delayed result delivery.");
             let prompt_blocks =
-                detached_prompt(MessageDelta { tool_results: delayed, steering_messages: vec![steer_blocks], prompt_messages: delta.prompt_messages });
+                format_detached_prompt(MessageDelta { tool_results: delayed, steering_messages: vec![steer_blocks], prompt_messages: delta.prompt_messages });
             check_prompt_size(&prompt_blocks).map_err(|err| (err, false))?;
             let prompt_start = Instant::now();
             let prompt_fut = match connection.prompt(&session_id, &prompt_blocks) {
@@ -2070,6 +2116,7 @@ impl AgyHost {
         message.tool_calls = calls;
         let mut ledger = Ledger::from_request(session_id, request);
         ledger.message_digests.push(message_digest(&message));
+        self.delayed_call_ids.clear();
         self.ledger = Some(ledger);
     }
 
@@ -4240,13 +4287,6 @@ async fn cancel_and_settle(connection: &dyn AcpConnection, id: &str, prompt: Pro
     mixdog_rt::time::timeout(timeout, prompt).await.ok()?.ok()
 }
 
-fn detached_prompt(delta: MessageDelta) -> Vec<AcpContentBlock> {
-    let results: Vec<_> = delta.tool_results.into_iter().map(|r| (r.tool_call_id, r.tool_name, r.blocks, r.is_error)).collect();
-    let mut blocks = format_late_tool_results_prompt(&results);
-    blocks.extend(delta.steering_messages.into_iter().chain(delta.prompt_messages).flatten());
-    blocks
-}
-
 fn reject_parked_calls(parked: &mut HashMap<String, ParkedToolCall>, reason: &str) {
     for (_, call) in parked.drain() {
         let _ = call.reply.send(McpToolReply::error(reason));
@@ -4382,6 +4422,7 @@ mod tests {
         init_result: Mutex<Value>,
         prompts_tx: mpsc::UnboundedSender<FakePromptCall>,
         session_metas: Mutex<Vec<Option<Value>>>,
+        reject_load: Mutex<Option<String>>,
         fork_calls: Mutex<Vec<(String, PathBuf, Vec<Value>)>>,
         fork_results: Mutex<VecDeque<Result<String, AcpRpcError>>>,
         fork_waiters: Mutex<VecDeque<oneshot::Receiver<Result<String, AcpRpcError>>>>,
@@ -4455,6 +4496,7 @@ mod tests {
                     init_result: Mutex::new(json!({ "protocolVersion": 1 })),
                     prompts_tx,
                     session_metas: Mutex::new(Vec::new()),
+                    reject_load: Mutex::new(None),
                     fork_calls: Mutex::new(Vec::new()),
                     fork_results: Mutex::new(VecDeque::new()),
                     fork_waiters: Mutex::new(VecDeque::new()),
@@ -4570,6 +4612,10 @@ mod tests {
             _timeout: Duration,
         ) -> Result<AgySessionConfig, AcpRpcError> {
             lock(&self.session_metas).push(meta);
+            if let Some(expected) = lock(&self.reject_load).take() {
+                assert_eq!(id, expected);
+                return Err(AcpRpcError::Rpc { code: -32001, message: "Session not found".into(), data: Value::Null });
+            }
             Ok(AgySessionConfig { session_id: id.to_owned(), ..self.session_config.clone() })
         }
 
@@ -7456,6 +7502,308 @@ mod tests {
         prompt.responder.send(Ok(PromptResult::default())).unwrap();
         step.await;
         assert!(matches!(collect_events(rx).await.last(), Some(Ok(StreamEvent::Completed { .. }))));
+    }
+
+    #[tokio::test]
+    async fn idle_eviction_after_watchdog_reloads_detached_checkpoint_without_fresh_replay() {
+        let tokens = mixdog_rt::testing::tokens();
+        let root = tempfile::tempdir().unwrap();
+
+        let (conn1, mut prompts1) = FakeAcpConnection::with_session_capabilities("sess-detached", true, true);
+        lock(&conn1.init_result)["agentCapabilities"]["loadSession"] = json!(true);
+        let (_inc1_tx, inc1_rx) = mpsc::unbounded_channel();
+        let (mcp1_tx, mcp1_rx) = mpsc::unbounded_channel();
+
+        let (conn2, mut prompts2) = FakeAcpConnection::with_session_capabilities("sess-fresh-unused", true, true);
+        lock(&conn2.init_result)["agentCapabilities"]["loadSession"] = json!(true);
+        let (inc2_tx, inc2_rx) = mpsc::unbounded_channel();
+        let (_mcp2_tx, mcp2_rx) = mpsc::unbounded_channel();
+
+        let timers = AgyHostTimers {
+            hold_limit: Duration::from_millis(40),
+            cancel_timeout: Duration::from_secs(2),
+            idle_stop: Duration::from_millis(50),
+            ..AgyHostTimers::default()
+        };
+        let transport = FakeAgyTransport::sequence(vec![
+            FakeSessionSlot { connection: Arc::clone(&conn1), incoming_rx: inc1_rx, mcp_rx: mcp1_rx },
+            FakeSessionSlot { connection: Arc::clone(&conn2), incoming_rx: inc2_rx, mcp_rx: mcp2_rx },
+        ]);
+        let pool = AgyHostPool::with_transport(timers, transport);
+
+        let initial_prompt = format!("Start long task {}", "가".repeat(49_500));
+        let mut params = make_step_params(vec![Message::new(Role::User, Content::Text(initial_prompt.into()))], sample_tools());
+        params.gemini_dir = root.path().to_owned();
+        params.io = Some(CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
+        Arc::make_mut(&mut params.request).options.session_id = Some("thread-detached".into());
+
+        let handle = pool.get_or_create("acct-a", "thread-detached").await;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let (pending, wait_call) = {
+            let mut guard = handle.lock().await;
+            let (tx, rx) = mpsc::channel(32);
+            let step = guard.run_step(params.clone(), tx, CancellationToken::new());
+            tokio::pin!(step);
+            let pending = tokio::select! {
+                () = &mut step => panic!("initial prompt failed: {:?}", collect_events(rx).await),
+                call = prompts1.recv() => call.unwrap(),
+            };
+            mcp1_tx.send(ParkedToolCall::new("call_wait".into(), "read_file".into(), json!({"path":"a.rs"}), reply_tx)).unwrap();
+            step.await;
+            let tool = collect_events(rx)
+                .await
+                .into_iter()
+                .find_map(|e| match e {
+                    Ok(StreamEvent::ToolCallDone(call)) => Some(call),
+                    _ => None,
+                })
+                .expect("parked read_file call");
+            (pending, tool)
+        };
+        assert!(wait_for_condition(&conn1.cancel_notify(), Duration::from_secs(2), || conn1.cancel_count() > 0).await);
+        pending.responder.send(Ok(PromptResult { stop_reason: Some("cancelled".into()), usage: None, raw: Value::Null })).unwrap();
+        assert!(reply_rx.await.expect("detached stub").is_error);
+        assert!(wait_for_condition(&conn1.shutdown_notify(), Duration::from_secs(3), || conn1.was_shut_down()).await);
+
+        // Now deliver the late tool result; full replay exceeds PROMPT_TEXT_LIMIT (150KB).
+        let mut assistant = Message::new(Role::Assistant, Content::Text("".into()));
+        assistant.tool_calls.push(wait_call.clone());
+        let late_output = format!("subagent completed cleanly {}", "x".repeat(3_000));
+        let mut wait_res = Message::new(Role::Tool, Content::Text(late_output.into()));
+        wait_res.tool_call_id = Some(wait_call.id);
+        Arc::make_mut(&mut params.request).messages.extend([assistant, wait_res]);
+        assert!(
+            fresh_prompt_text_bytes(&params.request.messages) > PROMPT_TEXT_LIMIT,
+            "test precondition: full fresh replay must exceed PROMPT_TEXT_LIMIT"
+        );
+
+        let events = {
+            let mut guard = handle.lock().await;
+            let (tx, rx) = mpsc::channel(32);
+            let step = guard.run_step(params, tx, CancellationToken::new());
+            tokio::pin!(step);
+            let p2 = tokio::select! {
+                () = &mut step => panic!("detached resume failed before prompting: {:?}", collect_events(rx).await),
+                call = prompts2.recv() => call.expect("resumed prompt on loaded session"),
+            };
+            assert_eq!(p2.session_id, "sess-detached");
+            let prompt_text: String = p2
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    AcpContentBlock::Text { text } => Some(text.as_str()),
+                    AcpContentBlock::Image { .. } => None,
+                })
+                .collect();
+            assert!(prompt_text.contains("subagent completed cleanly"));
+            assert!(!prompt_text.contains("Start long task"), "must send only detached delta, not full replay");
+            assert!(prompt_text.len() < PROMPT_TEXT_LIMIT);
+            inc2_tx.send(AcpIncoming::Update { session_id: p2.session_id, update: AcpNotification::TextChunk("All done after long wait".into()) }).unwrap();
+            p2.responder.send(Ok(PromptResult::default())).unwrap();
+            step.await;
+            collect_events(rx).await
+        };
+
+        assert!(
+            events.iter().any(|e| matches!(e, Ok(StreamEvent::Completed { .. }))),
+            "expected clean completion without ContextOverflow, got {events:?}"
+        );
+        assert_eq!(conn2.fork_calls().len(), 0, "mid-turn detached checkpoint must not fork into .completed");
+    }
+
+    #[tokio::test]
+    async fn detached_checkpoint_load_failure_recovers_completed_fork() {
+        let root = tempfile::tempdir().unwrap();
+        let (failed, rejected) = CheckpointPeer::rejecting_load("original");
+        let (mut fallback, next) = CheckpointPeer::new("fresh");
+        let (host, params, original) = detach_parallel_reads(root.path(), "기록".repeat(30_000), vec![rejected, next]).await;
+        let mut restarted = original.idle_evict(host).await;
+        let (id, blocks) = fallback.complete(&mut restarted, &params, "Recovered").await;
+        assert!(lock(&failed.reject_load).is_none());
+        assert_eq!(id, "fork-1");
+        assert!(blocks.contains(&AcpContentBlock::text("Continue")));
+        assert!(blocks.contains(&AcpContentBlock::text("late result")));
+    }
+
+    #[tokio::test]
+    async fn detached_checkpoint_double_load_failure_replays_fitting_transcript() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut fresh, next) = CheckpointPeer::new("fresh");
+        let (detached, first) = CheckpointPeer::rejecting_load("original");
+        let (completed, second) = CheckpointPeer::rejecting_load("fork-1");
+        let (host, params, original) = detach_parallel_reads(root.path(), "Short answer".into(), vec![first, second, next]).await;
+        let mut restarted = original.idle_evict(host).await;
+        let (id, blocks) = fresh.complete(&mut restarted, &params, "Recovered").await;
+        assert!(lock(&detached.reject_load).is_none());
+        assert!(lock(&completed.reject_load).is_none());
+        assert_eq!(id, "fresh");
+        assert!(blocks.contains(&AcpContentBlock::text("First")));
+        assert!(blocks.contains(&AcpContentBlock::text("Short answer")));
+        assert!(blocks.contains(&AcpContentBlock::text("late result")));
+    }
+
+    #[tokio::test]
+    async fn detached_checkpoint_partial_completion_survives_idle_eviction() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut next, slot) = CheckpointPeer::new("fresh");
+        let (mut host, mut params, mut original) = detach_parallel_reads(root.path(), "기록".repeat(30_000), vec![slot]).await;
+        original.complete(&mut host, &params, "Enough").await;
+        let mut restarted = original.idle_evict(host).await;
+        Arc::make_mut(&mut params.request)
+            .messages
+            .extend([Message::new(Role::Assistant, Content::Text("Enough".into())), Message::new(Role::User, Content::Text("Next".into()))]);
+        let (id, blocks) = next.complete(&mut restarted, &params, "Done").await;
+        assert_eq!(id, "original");
+        assert_eq!(blocks, [AcpContentBlock::text("Next")]);
+    }
+
+    #[tokio::test]
+    async fn detached_checkpoint_reload_requires_announced_mcp_calls() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut next, slot) = CheckpointPeer::new("fresh");
+        let (host, params, original) = detach_parallel_reads(root.path(), "기록".repeat(30_000), vec![slot]).await;
+        let mut restarted = original.idle_evict(host).await;
+        let (tx, rx) = mpsc::channel(32);
+        let step = restarted.run_step(params, tx, CancellationToken::new());
+        tokio::pin!(step);
+        let prompt = tokio::select! {
+            () = &mut step => panic!("detached reload failed: {:?}", collect_events(rx).await),
+            prompt = next.prompts.recv() => prompt.unwrap(),
+        };
+        assert_eq!(prompt.session_id, "original");
+        let stale = next.read_file("stale");
+        tokio::select! {
+            () = &mut step => panic!("unannounced call was dispatched: {:?}", collect_events(rx).await),
+            reply = stale => assert!(reply.unwrap().is_error),
+        }
+        next.incoming.send(AcpIncoming::Update {
+            session_id: prompt.session_id,
+            update: AcpNotification::ToolCall {
+                tool_call_id: "announced".into(),
+                name: "mcp_mixdog_read_file".into(),
+                mcp_server: Some(MIXDOG_MCP_SERVER_NAME.into()),
+                mcp_tool: Some("read_file".into()),
+                raw_input: json!({"path":"current"}),
+                status: None,
+            },
+        }).unwrap();
+        let current = next.read_file("current");
+        tokio::select! {
+            () = &mut step => {}
+            reply = current => panic!("announced call rejected: {reply:?}"),
+        }
+        let calls = checkpoint_calls(rx).await;
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "current");
+        drop(prompt.responder);
+    }
+
+    struct CheckpointPeer {
+        connection: Arc<FakeAcpConnection>,
+        prompts: mpsc::UnboundedReceiver<FakePromptCall>,
+        incoming: mpsc::UnboundedSender<AcpIncoming>,
+        tools: mpsc::UnboundedSender<ParkedToolCall>,
+    }
+
+    impl CheckpointPeer {
+        fn new(id: &str) -> (Self, FakeSessionSlot) {
+            let (connection, prompts) = FakeAcpConnection::with_session_capabilities(id, true, true);
+            lock(&connection.init_result)["agentCapabilities"]["loadSession"] = json!(true);
+            let (incoming, incoming_rx) = mpsc::unbounded_channel();
+            let (tools, mcp_rx) = mpsc::unbounded_channel();
+            let slot = FakeSessionSlot { connection: connection.clone(), incoming_rx, mcp_rx };
+            (Self { connection, prompts, incoming, tools }, slot)
+        }
+
+        fn rejecting_load(id: &str) -> (Arc<FakeAcpConnection>, FakeSessionSlot) {
+            let (_, slot) = Self::new("unused");
+            *lock(&slot.connection.reject_load) = Some(id.into());
+            (slot.connection.clone(), slot)
+        }
+
+        fn read_file(&self, id: &str) -> oneshot::Receiver<McpToolReply> {
+            let (tx, rx) = oneshot::channel();
+            self.tools.send(ParkedToolCall::new(id.into(), "read_file".into(), json!({"path":id}), tx)).unwrap();
+            rx
+        }
+
+        async fn complete(&mut self, host: &mut AgyHost, params: &StepParams, answer: &str) -> (String, Vec<AcpContentBlock>) {
+            let (tx, rx) = mpsc::channel(32);
+            let step = host.run_step(params.clone(), tx, CancellationToken::new());
+            tokio::pin!(step);
+            let prompt = tokio::select! {
+                () = &mut step => panic!("prompt failed: {:?}", collect_events(rx).await),
+                prompt = self.prompts.recv() => prompt.unwrap(),
+            };
+            self.incoming.send(AcpIncoming::Update { session_id: prompt.session_id.clone(), update: AcpNotification::TextChunk(answer.into()) }).unwrap();
+            prompt.responder.send(Ok(PromptResult::default())).unwrap();
+            step.await;
+            assert!(matches!(collect_events(rx).await.last(), Some(Ok(StreamEvent::Completed { .. }))));
+            (prompt.session_id, prompt.blocks)
+        }
+
+        async fn idle_evict(&self, host: AgyHostGuard) -> AgyHostGuard {
+            let handle = host.handle.clone();
+            drop(host);
+            assert!(wait_for_condition(&self.connection.shutdown_notify(), Duration::from_secs(3), || self.connection.was_shut_down()).await);
+            handle.lock().await
+        }
+    }
+
+    async fn checkpoint_calls(rx: mpsc::Receiver<Result<StreamEvent, ProviderError>>) -> Vec<ToolCall> {
+        collect_events(rx)
+            .await
+            .into_iter()
+            .filter_map(|event| match event.unwrap() {
+                StreamEvent::ToolCallDone(call) => Some(call),
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn detach_parallel_reads(root: &Path, history: String, mut slots: Vec<FakeSessionSlot>) -> (AgyHostGuard, StepParams, CheckpointPeer) {
+        let tokens = mixdog_rt::testing::tokens();
+        let (mut peer, first) = CheckpointPeer::new("original");
+        slots.insert(0, first);
+        let timers = AgyHostTimers {
+            hold_limit: Duration::from_millis(40),
+            announce_wait: Duration::from_millis(20),
+            idle_stop: Duration::from_millis(50),
+            ..AgyHostTimers::default()
+        };
+        let pool = AgyHostPool::with_transport(timers, FakeAgyTransport::sequence(slots));
+        let mut host = pool.get_or_create("account", "thread").await.lock().await;
+        let mut params = make_step_params(vec![Message::new(Role::User, Content::Text("First".into()))], sample_tools());
+        params.gemini_dir = root.to_owned();
+        params.io = Some(CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
+        Arc::make_mut(&mut params.request).options.session_id = Some("thread".into());
+        peer.complete(&mut host, &params, &history).await;
+        Arc::make_mut(&mut params.request)
+            .messages
+            .extend([Message::new(Role::Assistant, Content::Text(history.into())), Message::new(Role::User, Content::Text("Continue".into()))]);
+        let (tx, rx) = mpsc::channel(32);
+        {
+            let step = host.run_step(params.clone(), tx, CancellationToken::new());
+            tokio::pin!(step);
+            let prompt = tokio::select! {
+                () = &mut step => panic!("failed to continue: {:?}", collect_events(rx).await),
+                prompt = peer.prompts.recv() => prompt.unwrap(),
+            };
+            let replies = [peer.read_file("a"), peer.read_file("b")];
+            step.await;
+            assert!(wait_for_condition(&peer.connection.cancel_notify(), Duration::from_secs(2), || peer.connection.cancel_count() > 0).await);
+            prompt.responder.send(Ok(PromptResult { stop_reason: Some("cancelled".into()), ..Default::default() })).unwrap();
+            for reply in replies {
+                assert!(reply.await.unwrap().is_error);
+            }
+        }
+        let mut assistant = Message::new(Role::Assistant, Content::Text("".into()));
+        assistant.tool_calls = checkpoint_calls(rx).await;
+        assert_eq!(assistant.tool_calls.len(), 2);
+        let mut result = Message::new(Role::Tool, Content::Text("late result".into()));
+        result.tool_call_id = Some("a".into());
+        Arc::make_mut(&mut params.request).messages.extend([assistant, result]);
+        (host, params, peer)
     }
 
     #[tokio::test]

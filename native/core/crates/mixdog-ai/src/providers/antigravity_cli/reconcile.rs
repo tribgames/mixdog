@@ -83,6 +83,8 @@ pub struct Ledger {
     pub conversation_id: String,
     pub signature: SessionSignature,
     pub message_digests: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delayed_call_ids: Vec<String>,
 }
 
 impl Ledger {
@@ -92,7 +94,12 @@ impl Ledger {
             Some((last, rest)) if last.source == Some(MessageSource::TailReminder) => rest,
             _ => &request.messages,
         };
-        Self { conversation_id: conversation_id.into(), signature: SessionSignature::from_request(request), message_digests: non_system_digests(history) }
+        Self {
+            conversation_id: conversation_id.into(),
+            signature: SessionSignature::from_request(request),
+            message_digests: non_system_digests(history),
+            delayed_call_ids: Vec::new(),
+        }
     }
 
     pub(super) fn restore_prompt(&self, request: &ModelRequest, system_hash: &str, tools_hash: &str) -> Option<Vec<AcpContentBlock>> {
@@ -107,6 +114,16 @@ impl Ledger {
             return None;
         }
         let history: Vec<_> = request.messages.iter().filter(|m| m.role != Role::System).collect();
+        if !self.delayed_call_ids.is_empty() {
+            let delta = build_resume_delta(self, &history, true)?;
+            if delta.tool_results.is_empty()
+                || !delta.tool_results.iter().all(|r| self.delayed_call_ids.iter().any(|id| id == &r.tool_call_id))
+            {
+                return None;
+            }
+            let blocks = format_detached_prompt(delta);
+            return (!blocks.is_empty()).then_some(blocks);
+        }
         let last = history.get(held - 1)?;
         // Loading cannot revive an outstanding MCP reply. Only resume from a completed assistant turn.
         if last.role != Role::Assistant || !last.tool_calls.is_empty() || !is_input_role(history.get(held)?.role) || !matches_prefix(self, &history) {
@@ -225,6 +242,57 @@ fn matches_prefix(ledger: &Ledger, messages: &[&Message]) -> bool {
     })
 }
 
+fn build_resume_delta(ledger: &Ledger, non_system: &[&Message], same_config: bool) -> Option<MessageDelta> {
+    if non_system.len() <= ledger.message_digests.len() || !matches_prefix(ledger, non_system) {
+        return None;
+    }
+    let tail = &non_system[ledger.message_digests.len()..];
+    let can_resume = tail.iter().all(|m| matches!(m.role, Role::User | Role::Developer) || (m.role == Role::Tool && same_config));
+    let pending = non_system[..ledger.message_digests.len()].last().map_or(&[][..], |m| m.tool_calls.as_slice());
+    let mut answered = std::collections::HashSet::new();
+    if !can_resume
+        || !tail
+            .iter()
+            .filter(|m| m.role == Role::Tool)
+            .all(|m| m.tool_call_id.as_deref().is_some_and(|id| pending.iter().any(|c| c.id == id) && answered.insert(id)))
+    {
+        return None;
+    }
+    let has_tool_results = tail.iter().any(|m| m.role == Role::Tool);
+    let mut delta = MessageDelta::default();
+    for message in tail {
+        match message.role {
+            Role::Tool => {
+                let call_id = message.tool_call_id.clone().unwrap_or_default();
+                let tool_name = pending.iter().find(|c| c.id == call_id).expect("matched pending call").name.clone();
+                delta.tool_results.push(ToolResultMessage {
+                    tool_call_id: mixdog_protocol::tool_call_ids::provider_id(&call_id).into_owned(),
+                    tool_name,
+                    blocks: content_to_acp_blocks(&message.content),
+                    is_error: message.is_error,
+                });
+            }
+            Role::User | Role::Developer => {
+                let blocks = content_to_acp_blocks(&message.content);
+                if has_tool_results {
+                    delta.steering_messages.push(blocks);
+                } else {
+                    delta.prompt_messages.push(blocks);
+                }
+            }
+            Role::System | Role::Assistant => {}
+        }
+    }
+    Some(delta)
+}
+
+pub(super) fn format_detached_prompt(delta: MessageDelta) -> Vec<AcpContentBlock> {
+    let results: Vec<_> = delta.tool_results.into_iter().map(|r| (r.tool_call_id, r.tool_name, r.blocks, r.is_error)).collect();
+    let mut blocks = format_late_tool_results_prompt(&results);
+    blocks.extend(delta.steering_messages.into_iter().chain(delta.prompt_messages).flatten());
+    blocks
+}
+
 /// Decides whether `request` can resume the live session tracked by `ledger` or must start fresh.
 pub fn plan_turn(ledger: Option<&Ledger>, request: &ModelRequest) -> TurnPlan {
     let system_prompt = extract_system_prompt(&request.messages);
@@ -235,45 +303,9 @@ pub fn plan_turn(ledger: Option<&Ledger>, request: &ModelRequest) -> TurnPlan {
     if let Some(ledger) = ledger
         && ledger.signature.system_hash == system_hash
         && ledger.signature.tools_hash == tools_hash
-        && non_system.len() > ledger.message_digests.len()
-        && matches_prefix(ledger, &non_system)
     {
-        let tail = &non_system[ledger.message_digests.len()..];
         let same_config = ledger.signature.model == request.model && ledger.signature.effort == request.options.effort;
-        let can_resume = tail.iter().all(|m| matches!(m.role, Role::User | Role::Developer) || (m.role == Role::Tool && same_config));
-        let pending = non_system[..ledger.message_digests.len()].last().map_or(&[][..], |m| m.tool_calls.as_slice());
-        let mut answered = std::collections::HashSet::new();
-        if can_resume
-            && tail
-                .iter()
-                .filter(|m| m.role == Role::Tool)
-                .all(|m| m.tool_call_id.as_deref().is_some_and(|id| pending.iter().any(|c| c.id == id) && answered.insert(id)))
-        {
-            let has_tool_results = tail.iter().any(|m| m.role == Role::Tool);
-            let mut delta = MessageDelta::default();
-            for message in tail {
-                match message.role {
-                    Role::Tool => {
-                        let call_id = message.tool_call_id.clone().unwrap_or_default();
-                        let tool_name = pending.iter().find(|c| c.id == call_id).expect("matched pending call").name.clone();
-                        delta.tool_results.push(ToolResultMessage {
-                            tool_call_id: mixdog_protocol::tool_call_ids::provider_id(&call_id).into_owned(),
-                            tool_name,
-                            blocks: content_to_acp_blocks(&message.content),
-                            is_error: message.is_error,
-                        });
-                    }
-                    Role::User | Role::Developer => {
-                        let blocks = content_to_acp_blocks(&message.content);
-                        if has_tool_results {
-                            delta.steering_messages.push(blocks);
-                        } else {
-                            delta.prompt_messages.push(blocks);
-                        }
-                    }
-                    Role::System | Role::Assistant => {}
-                }
-            }
+        if let Some(delta) = build_resume_delta(ledger, &non_system, same_config) {
             return TurnPlan::Resume(delta);
         }
     }
@@ -1269,5 +1301,49 @@ mod tests {
             pos(AcpContentBlock::text("Reply in Korean")),
         ];
         assert!(order.windows(2).all(|w| w[0] < w[1]), "expected strictly increasing replay positions, got {order:?}");
+    }
+
+    #[test]
+    fn restore_prompt_resumes_detached_tool_checkpoint_and_rejects_mismatched_calls() {
+        let tools = vec![tool_def("task", json!({"type": "object"}))];
+        let mut assistant = msg(Role::Assistant, "");
+        assistant.tool_calls.push(ToolCall {
+            id: "mcp-call-42".to_owned(),
+            name: "task".to_owned(),
+            arguments: json!({"action": "wait"}),
+            native_type: None,
+        });
+        let base_req = request("gemini-4-neon", Some("high"), vec![msg(Role::User, "Run task"), assistant.clone()], tools.clone());
+        let mut ledger = Ledger::from_request("conv-detached", &base_req);
+        assert!(serde_json::to_value(&ledger).unwrap().get("delayed_call_ids").is_none());
+
+        ledger.delayed_call_ids = vec!["mcp-call-42".to_owned()];
+        let serialized = serde_json::to_string(&ledger).unwrap();
+        let decoded: Ledger = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(decoded, ledger);
+
+        let (sys_hash, tools_hash) = hash_system_and_tools("", &tools);
+        let mut suffixed_assistant = assistant;
+        suffixed_assistant.tool_calls[0].id = "mcp-call-42~2".to_owned();
+        let mut tool_res = msg(Role::Tool, "worker finished");
+        tool_res.tool_call_id = Some("mcp-call-42~2".to_owned());
+        let resume_req = request("gemini-4-neon", Some("high"), vec![msg(Role::User, "Run task"), suffixed_assistant.clone(), tool_res], tools.clone());
+        let blocks = decoded.restore_prompt(&resume_req, &sys_hash, &tools_hash).expect("detached tool result must restore");
+        let joined: String = blocks
+            .iter()
+            .filter_map(|b| match b {
+                AcpContentBlock::Text { text } => Some(text.as_str()),
+                AcpContentBlock::Image { .. } => None,
+            })
+            .collect();
+        assert!(joined.contains("mcp-call-42"), "expected provider call id in detached prompt: {joined}");
+        assert!(joined.contains("worker finished"), "expected tool output in detached prompt: {joined}");
+
+        let abandoned_req = request("gemini-4-neon", Some("high"), vec![msg(Role::User, "Run task"), suffixed_assistant, msg(Role::User, "Different task")], tools.clone());
+        assert!(decoded.restore_prompt(&abandoned_req, &sys_hash, &tools_hash).is_none());
+
+        let mut wrong_ledger = decoded;
+        wrong_ledger.delayed_call_ids = vec!["mcp-call-99".to_owned()];
+        assert!(wrong_ledger.restore_prompt(&resume_req, &sys_hash, &tools_hash).is_none());
     }
 }
