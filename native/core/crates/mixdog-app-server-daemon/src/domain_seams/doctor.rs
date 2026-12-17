@@ -812,26 +812,41 @@ mod tests {
     }
     #[cfg(windows)]
     #[allow(clippy::disallowed_types, reason = "a test asks for the file unshared to learn that the script's handle closed")]
-    fn wait_until_unlocked(held: &Path) {
+    fn wait_until_unlocked_within(held: &Path, limit: std::time::Duration) -> std::io::Result<()> {
         use std::os::windows::fs::OpenOptionsExt;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + limit;
         loop {
             match std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(held) {
-                Ok(_) => return,
+                Ok(_) => return Ok(()),
                 Err(_) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(10)),
-                Err(error) => panic!("the script's handle on {} never closed: {error}", held.display()),
+                Err(error) => return Err(error),
             }
         }
     }
 
+    #[cfg(windows)]
+    fn wait_until_unlocked(held: &Path) {
+        wait_until_unlocked_within(held, std::time::Duration::from_secs(10))
+            .unwrap_or_else(|error| panic!("the script's handle on {} never closed: {error}", held.display()));
+    }
+
     #[cfg(unix)]
-    fn wait_for_pid_file(pid_file: &Path) {
+    fn wait_for_pid_file(pid_file: &Path, limit: std::time::Duration) -> Result<(), String> {
         use crate::verdict::OsProcessTable;
         use crate::verdict::ProcessTable;
-        let pid: u64 = std::fs::read_to_string(pid_file).expect("pid file").trim().parse().expect("pid");
-        if let Some(info) = OsProcessTable.query(pid).expect("process table") {
-            crate::verdict::wait_for_exit(info.identity).expect("wait for process exit");
+        let raw = std::fs::read_to_string(pid_file).map_err(|error| format!("pid file {}: {error}", pid_file.display()))?;
+        let pid: u64 = raw.trim().parse().map_err(|error| format!("pid file content {raw:?}: {error}"))?;
+        let Some(identity) = OsProcessTable.query(pid).map_err(|error| format!("process table: {error}"))?.map(|info| info.identity) else {
+            return Ok(());
+        };
+        let deadline = std::time::Instant::now() + limit;
+        while OsProcessTable.query(pid).map_err(|error| format!("process table: {error}"))?.is_some_and(|info| info.identity == identity) {
+            if std::time::Instant::now() >= deadline {
+                return Err(format!("the descendant process {pid} did not exit within {limit:?}"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        Ok(())
     }
 
     /// A hung interpreter is killed when the check ends: the probe returns at the cancel, and the child never gets to its marker.
@@ -910,11 +925,57 @@ mod tests {
         }
         assert!(!marker.exists(), "the interpreter kept running after the check ended");
     }
-    /// An interpreter that starts a descendant holding its stdout and exits: the probe still returns the version at once (it never
-    /// waits on a pipe the descendant holds), and the descendant is ended with the probe, so it never reaches its marker.
+    /// An interpreter that starts a descendant holding its stdout and exits: the probe still returns the version without waiting
+    /// for the descendant to exit (it stays gated while `hold` exists), and the descendant is ended with the probe, so it never
+    /// reaches its marker.
     #[test]
     fn a_descendant_holding_stdout_is_ended_and_does_not_hold_the_probe() {
+        const HANG_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+        const CLEANUP_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+        struct Guard {
+            _dir: tempfile::TempDir,
+            hold: PathBuf,
+            #[cfg(windows)]
+            held: PathBuf,
+            #[cfg(unix)]
+            pid_file: PathBuf,
+            cancel: CancellationToken,
+            probe: Option<std::thread::JoinHandle<()>>,
+            exited: bool,
+        }
+
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                self.cancel.cancel();
+                // Removing a precreated hold file stays released even if `_dir` is deleted after `CLEANUP_LIMIT`.
+                if !self.exited {
+                    let _ = std::fs::remove_file(&self.hold);
+                }
+                if let Some(probe) = self.probe.take() {
+                    let deadline = std::time::Instant::now() + CLEANUP_LIMIT;
+                    while !probe.is_finished() && std::time::Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    if probe.is_finished() {
+                        let _ = probe.join();
+                    }
+                }
+                #[cfg(windows)]
+                if !self.exited && self.held.exists() {
+                    let _ = wait_until_unlocked_within(&self.held, CLEANUP_LIMIT);
+                }
+                #[cfg(unix)]
+                if !self.exited && self.pid_file.exists() {
+                    let _ = wait_for_pid_file(&self.pid_file, CLEANUP_LIMIT);
+                }
+            }
+        }
+
         let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let hold = dir.path().join("hold");
+        std::fs::write(&hold, "").unwrap();
         let marker = dir.path().join("survived");
         #[cfg(windows)]
         let held = dir.path().join("held");
@@ -922,38 +983,58 @@ mod tests {
         let pid_file = dir.path().join("pid");
         #[cfg(windows)]
         let (name, body) = {
-            let ready = dir.path().join("ready");
             let descendant = dir.path().join("descendant.cmd");
             std::fs::write(
                 &descendant,
                 format!(
-                    "@echo off\r\n(\r\necho started> \"{}\"\r\nping -n 3 127.0.0.1 >nul\r\necho x> \"{}\"\r\n) 9>\"{}\"\r\n",
+                    concat!(
+                        "@echo off\r\ncall :body 9>\"{}\"\r\nexit /b\r\n",
+                        ":body\r\necho started> \"{}\"\r\n:wait\r\nif not exist \"{}\" goto done\r\n",
+                        "ping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n:done\r\necho x> \"{}\"\r\nexit /b\r\n",
+                    ),
+                    held.display(),
                     ready.display(),
-                    marker.display(),
-                    held.display()
+                    hold.display(),
+                    marker.display()
                 ),
             )
             .unwrap();
             (
                 "node.cmd",
                 format!(
-                    "@echo off\r\nstart \"\" /b cmd /c \"\"{}\"\"\r\nset /a n=0\r\n:wait\r\nif exist \"{}\" goto ready\r\nset /a n+=1\r\nif %n% geq 150 exit /b 1\r\nping -n 1 127.0.0.1 >nul\r\ngoto wait\r\n:ready\r\necho 18.0.1\r\n",
+                    concat!(
+                        "@echo off\r\nstart \"\" /b cmd /c \"\"{}\"\"\r\n:wait\r\n",
+                        "if exist \"{}\" goto ready\r\nif not exist \"{}\" exit /b 1\r\n",
+                        "ping -n 1 127.0.0.1 >nul\r\ngoto wait\r\n:ready\r\nif exist \"{}\" echo 18.0.1\r\n",
+                    ),
                     descendant.display(),
-                    ready.display()
+                    ready.display(),
+                    hold.display(),
+                    hold.display()
                 ),
             )
         };
         #[cfg(unix)]
         let (name, body) = {
             let tmp = dir.path().join("pid.tmp");
+            let q = |p: &Path| p.display().to_string().replace('\'', "'\\''");
             (
                 "node",
                 format!(
-                    "#!/bin/sh\n(sleep 2; touch '{}') &\npid=$!\necho \"$pid\" > '{}'\nmv '{}' '{}'\necho 18.0.1\n",
-                    marker.display(),
-                    tmp.display(),
-                    tmp.display(),
-                    pid_file.display()
+                    concat!(
+                        "#!/bin/sh\n(: > '{}'; while [ -e '{}' ]; do sleep 0.05; done; : > '{}') &\n",
+                        "pid=$!\necho \"$pid\" > '{}'\nmv '{}' '{}'\n",
+                        "while [ ! -e '{}' ] && [ -e '{}' ]; do sleep 0.05; done\n[ -e '{}' ] && echo 18.0.1\n",
+                    ),
+                    q(&ready),
+                    q(&hold),
+                    q(&marker),
+                    q(&tmp),
+                    q(&tmp),
+                    q(&pid_file),
+                    q(&ready),
+                    q(&hold),
+                    q(&hold)
                 ),
             )
         };
@@ -962,13 +1043,40 @@ mod tests {
         #[cfg(unix)]
         std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let runtime = ScriptRuntime { program, electron: false };
-        let started = std::time::Instant::now();
-        assert_eq!(probe_version(&runtime, &CancellationToken::new()).as_deref(), Some("18.0.1"));
-        assert!(started.elapsed() < std::time::Duration::from_secs(3), "the probe waited for the descendant");
+        let cancel = CancellationToken::new();
+        let probe_cancel = cancel.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let probe = std::thread::spawn(move || {
+            let _ = tx.send(probe_version(&runtime, &probe_cancel));
+        });
+        let mut guard = Guard {
+            _dir: dir,
+            hold,
+            #[cfg(windows)]
+            held,
+            #[cfg(unix)]
+            pid_file,
+            cancel,
+            probe: Some(probe),
+            exited: false,
+        };
+        let version = match rx.recv_timeout(HANG_LIMIT) {
+            Ok(version) => version,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !ready.exists() => {
+                panic!("the descendant never became ready within {HANG_LIMIT:?}");
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("the probe waited for the descendant beyond {HANG_LIMIT:?}"),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("the probe thread panicked"),
+        };
+        guard.probe.take().unwrap().join().unwrap();
+        assert_eq!(version.as_deref(), Some("18.0.1"));
+        assert!(ready.exists(), "the descendant never started");
+        assert!(guard.hold.exists(), "the hold gate was removed before confirming termination");
         #[cfg(windows)]
-        wait_until_unlocked(&held);
+        wait_until_unlocked(&guard.held);
         #[cfg(unix)]
-        wait_for_pid_file(&pid_file);
+        wait_for_pid_file(&guard.pid_file, std::time::Duration::from_secs(10)).unwrap_or_else(|error| panic!("{error}"));
+        guard.exited = true;
         assert!(!marker.exists(), "the descendant outlived the probe");
     }
     #[tokio::test(flavor = "multi_thread")]
