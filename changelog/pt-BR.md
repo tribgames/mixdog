@@ -4,6 +4,8 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+## v1.5.7 - 2026-12-17
+
 Esta versão adiciona limpeza manual e automática de pontos de verificação, torna conversas longas no Antigravity ACP mais confiáveis e remove o espaço extra acima do campo de mensagem no celular.
 
 ### Novos recursos

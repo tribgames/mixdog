@@ -135,7 +135,7 @@ exclude = [
 # == root package.json version; scripts/check-release-version.mjs enforces it.
 # Only the version-bearing binaries (mixdog-cli, mixdog-entry) inherit this; library crates pin
 # `version = "0.0.0"` so a version-only release commit does not re-key and recompile the workspace.
-version = "1.5.6"
+version = "1.5.7"
 edition = "2024"
 publish = false
 

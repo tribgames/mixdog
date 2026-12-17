@@ -5,6 +5,8 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
+## v1.5.7 - 2026-12-17
+
 This release adds manual and automatic checkpoint cleanup, makes long Antigravity ACP conversations more reliable, and removes the extra space above the mobile message box.
 
 ### New features

@@ -5,6 +5,8 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
+## v1.5.7 - 2026-12-17
+
 Cette version ajoute le nettoyage manuel et automatique des points de contrôle, rend les longues conversations Antigravity ACP plus fiables et supprime l'espace superflu au-dessus de la zone de saisie sur mobile.
 
 ### Nouvelles fonctionnalités
