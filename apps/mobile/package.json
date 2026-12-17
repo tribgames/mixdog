@@ -31,10 +31,10 @@
   },
   "devDependencies": {
     "@capacitor/cli": "^7.6.11",
-    "@types/node": "^22.20.7",
+    "@types/node": "^22.20.8",
     "esbuild": "^0.28.2",
     "jsdom": "^27.0.0",
-    "tsx": "^4.20.6",
+    "tsx": "^4.23.16",
     "typescript": "^5.9.3"
   }
 }
