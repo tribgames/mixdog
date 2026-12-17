@@ -637,6 +637,13 @@ test('findCargoGateScript reads cargo config, resolveDevCoreBinary checks stalen
 
 const windows = { skip: process.platform !== 'win32' && 'Windows Job Objects and process handle waits' };
 
+function liveDescendant(pid) {
+  // The runner's signal guard sees direct spawns only. A descendant can reuse a PID it still considers retired.
+  const created = getProcessCreationTimeMs(pid);
+  assert.ok(Number.isFinite(created), `expected a live descendant at PID ${pid}`);
+  return { pid, isAlive: () => isSameProcess(pid, created) };
+}
+
 test(
   'createProcessGroup terminates child and grandchild together, supports release(pid), and watchProcessExit fires on exit',
   windows,
@@ -661,7 +668,7 @@ test(
     });
     assert.ok(Number.isInteger(grandPid) && grandPid > 0);
     assert.equal(isPidAlive(parent.pid), true);
-    assert.equal(isPidAlive(grandPid), true);
+    const grandchild = liveDescendant(grandPid);
 
     const parentExited = new Promise((resolve) => parent.once('exit', resolve));
     const exited = new Promise((resolve) => watchProcessExit(parent.pid, resolve));
@@ -669,7 +676,7 @@ test(
     await exited;
     await parentExited;
     assert.equal(isPidAlive(parent.pid), false);
-    assert.equal(isPidAlive(grandPid), false);
+    assert.equal(grandchild.isAlive(), false);
   }
 );
 
@@ -1184,20 +1191,24 @@ setInterval(() => {}, 1000);
     };
     const first = await phoneBrowser();
     const childPid = Number(first.endpoint.split('/').at(-1));
+    assert.equal(first.endpoint, `ws://127.0.0.1:4242/devtools/browser/${childPid}`);
+    const browser = liveDescendant(first.pid);
+    const child = liveDescendant(childPid);
     t.after(() => {
-      for (const pid of [first.pid, childPid]) {
+      for (const processInfo of [browser, child]) {
+        if (!processInfo.isAlive()) continue;
         try {
-          process.kill(pid, 'SIGKILL');
+          process.kill(processInfo.pid, 'SIGKILL');
         } catch {
           // Already gone.
         }
       }
     });
-    assert.equal(first.endpoint, `ws://127.0.0.1:4242/devtools/browser/${childPid}`);
-    assert.equal(isPidAlive(first.pid), true);
 
     // A later probe gets the same browser, and the browser alone is no use of the instance.
     assert.deepEqual(await phoneBrowser(), first);
+    assert.equal(browser.isAlive(), true, 'the same browser is still running');
+    assert.equal(child.isAlive(), true, "the browser's child is still running");
     const status = await fetch(`http://127.0.0.1:${ready.controlPort}/status`, {
       headers: { Authorization: `Bearer ${controlToken}` },
     }).then((r) => r.json());
@@ -1209,8 +1220,8 @@ setInterval(() => {}, 1000);
     });
     assert.equal(stopped.status, 200);
     assert.equal(await exited, 0);
-    assert.equal(isPidAlive(first.pid), false, 'the browser ends with the instance');
-    assert.equal(isPidAlive(childPid), false, "and so does the browser's own child");
+    assert.equal(browser.isAlive(), false, 'the browser ends with the instance');
+    assert.equal(child.isAlive(), false, "and so does the browser's own child");
     assertCleanedUp();
   }
 );
