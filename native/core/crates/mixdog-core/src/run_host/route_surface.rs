@@ -26,11 +26,10 @@ use mixdog_core_run::run_host::session_context_meta::ContextMeta;
 use mixdog_core_run::run_host::session_context_meta::session_context_meta;
 
 /// `AGENT_BRIDGE_FIELDS`: what a bridge surface adds, gone when an agent leaves it.
-const AGENT_BRIDGE_FIELDS: [&str; 14] = [
+const AGENT_BRIDGE_FIELDS: [&str; 13] = [
     "toolExposureMode",
     "deferredProviderMode",
     "deferredNativeTools",
-    "deferredSurfaceMode",
     "deferredToolUsage",
     "deferredDefaultTools",
     "deferredSelectedTools",
@@ -63,7 +62,7 @@ pub(super) fn load_tool_def(host: &dyn SurfaceHost) -> LoadToolDef {
 /// `applyAgentToolExposure(session, { existing: true })`: whether the exposure changed, or a retired tool the session loses at
 /// once was removed (`ToolSurface::retires_at_once`), whose roster the prompt is sent anew.
 /// `hidden_agent` is `getHiddenAgent(session.agent)`: a hidden agent honors a schema allowlist.
-fn apply_agent_tool_exposure(surface: &ToolSurface, session: &mut Value, hidden_agent: bool, blocks: &SystemBlocks) -> bool {
+fn apply_agent_tool_exposure(surface: &ToolSurface, session: &mut Value, hidden_agent: bool, blocks: &SystemBlocks, resume_mode: Option<&str>) -> bool {
     if !session.get("tools").is_some_and(Value::is_array) || !is_agent_owner(session) {
         return false;
     }
@@ -103,7 +102,7 @@ fn apply_agent_tool_exposure(surface: &ToolSurface, session: &mut Value, hidden_
             session["messages"] = Value::Array(blocks.node_messages());
         }
         let opts = options(session);
-        surface.apply(session, "full", &[], &opts);
+        surface.apply(session, resume_mode.unwrap_or("full"), &[], &opts);
         if owed && bridged {
             // The catalog that held the retired tool is gone before the surface could see it leave: the roster is rewritten here.
             surface.refresh_manifest(session, true);
@@ -116,6 +115,9 @@ fn apply_agent_tool_exposure(surface: &ToolSurface, session: &mut Value, hidden_
     } else {
         for field in AGENT_BRIDGE_FIELDS {
             map.shift_remove(field);
+        }
+        if resume_mode.is_none() {
+            map.shift_remove("deferredSurfaceMode");
         }
         // A kept prompt whose roster lists a tool retired since is not sent again: it is rebuilt as when none was kept.
         let kept = map.shift_remove(PROMPT_BEFORE_BRIDGE).filter(|kept| !kept_lists_retired(surface, kept));
@@ -229,7 +231,7 @@ pub fn route_surface_change(
     }
     filter_model_edit_surface(&mut session, &clean(header.get("model")));
     if is_agent_owner(&session) {
-        return exposure_change(surface, clock, header, session, hidden_agent);
+        return exposure_change(surface, clock, header, session, hidden_agent, None);
     }
     lead_surface_change(surface, clock, header, session)
 }
@@ -298,7 +300,8 @@ fn resumed_surface_change_with_skills_gate(
     if skills_off {
         remove_disabled_skill_loader(&mut session);
     }
-    let change = exposure_change(surface, clock, header, session.clone(), hidden_agent);
+    let mode = header.get("deferredSurfaceMode").and_then(Value::as_str).filter(|mode| !mode.is_empty());
+    let change = exposure_change(surface, clock, header, session.clone(), hidden_agent, mode);
     let mut after = session;
     for key in &change.unset {
         after.as_object_mut().expect("session object").shift_remove(key);
@@ -367,9 +370,16 @@ pub fn resume_header(scoped: &Header) -> Header {
 
 /// `applyAgentToolExposure(session, { existing: true })` over `session` (the header with its new
 /// tools), as the header change from `header`; a changed exposure is marked migrated.
-fn exposure_change(surface: &ToolSurface, clock: &dyn Clock, header: &Header, mut session: Value, hidden_agent: bool) -> HeaderChange {
+fn exposure_change(
+    surface: &ToolSurface,
+    clock: &dyn Clock,
+    header: &Header,
+    mut session: Value,
+    hidden_agent: bool,
+    resume_mode: Option<&str>,
+) -> HeaderChange {
     let blocks = SystemBlocks::from_header(header);
-    let changed = apply_agent_tool_exposure(surface, &mut session, hidden_agent, &blocks);
+    let changed = apply_agent_tool_exposure(surface, &mut session, hidden_agent, &blocks, resume_mode);
     let mut change = header_diff(header, session.as_object().expect("session object"));
     if changed {
         mark_migrated(clock, &mut change);
@@ -754,6 +764,28 @@ mod tests {
         assert_eq!(eager, ["read", "load_tool"]);
         assert_eq!(after["deferredDiscoveredTools"], json!(["computer"]));
         assert_eq!(surface.pool_tool_names(&after), vec!["mcp__gmail__search_emails".to_owned()]);
+    }
+
+    #[test]
+    fn a_resumed_agent_keeps_its_surface_mode_into_and_out_of_the_bridge() {
+        let host = Host(Vec::new());
+        let surface = ToolSurface { host: &host, clock: &Fixed };
+        for (before, provider, mode) in [(TOOL_EXPOSURE_BRIDGE, "openai-oauth", "full"), (TOOL_EXPOSURE_NATIVE, "gemini", "lead")] {
+            let header = json!({
+                "owner": "agent", "provider": provider, "model": "m", "toolExposureMode": before, "deferredSurfaceMode": mode,
+                "bp3EnvSplit": true, "promptBase": "rules", "promptStable": "skills",
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            let prepared = PreparedTools { tools: json!([{"name": "read"}, {"name": "shell"}]), tool_spec: json!("full") };
+            let change = resumed_surface_change_with_skills_gate(&surface, &Fixed, &header, prepared, false, false);
+            let after = with_change(header, change);
+            assert_eq!(after.get("deferredSurfaceMode"), Some(&json!(mode)), "{provider}");
+            if provider == "gemini" {
+                assert!(after["deferredDefaultTools"].as_array().unwrap().contains(&json!("shell")));
+            }
+        }
     }
 
     /// An agent's session that leaves a native route for a bridge one (a fallback, a model switch) is told the surface it
