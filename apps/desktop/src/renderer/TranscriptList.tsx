@@ -1451,6 +1451,9 @@ export function TranscriptList({
       if ((!wasLaidOut || measuredChanged || rowsChanged) && rows.length > 0) {
         commitWindowIfChanged(pendingIndex, wasLaidOut);
       }
+      if (followingRef.current && element.scrollHeight - element.clientHeight - element.scrollTop > 1) {
+        requestEndPin();
+      }
       syncLayoutReadiness();
       viewportBindingRef.current?.drainMutations();
       if (element.style.visibility === 'hidden') takeEntryRows();
@@ -1663,6 +1666,7 @@ export function TranscriptList({
     markFlowLayoutPending,
     measureMountedRows,
     pinEndNow,
+    requestEndPin,
     reconcileInitialWidthCache,
     releaseEndedStreamingFloors,
     syncDockInset,
@@ -1741,6 +1745,9 @@ export function TranscriptList({
             if (h.landPendingPlace()) pendingPlaceRef.current = false;
           } else h.compensateReadingAnchor(true, widthChanged);
           h.commitWindowIfChanged(h.pendingIndex, wasLaidOut);
+          if (followingRef.current && root.scrollHeight - root.clientHeight - root.scrollTop > 1) {
+            h.requestEndPin();
+          }
           h.syncLayoutReadiness();
           return;
         }

@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
-import { TRANSCRIPT_REVEAL_SETTLE_BOUND_MS, useTranscriptReveal } from './use-transcript-reveal';
+import {
+  TRANSCRIPT_REVEAL_READER_BOUND_MS,
+  TRANSCRIPT_REVEAL_SETTLE_BOUND_MS,
+  useTranscriptReveal,
+} from './use-transcript-reveal';
 
 // Longer than any settle bound: elapsed time never puts a visit up before its reader is placed.
 const LONG_MS = 60_000;
@@ -215,29 +219,30 @@ test('the same timeline put up again after its rows must lay out anew is shown o
   assert.equal(entry.revealed(), true);
 });
 
-test('a visit that follows its end is not revealed before its end pin lands, however long that takes', async (t) => {
+test('a visit that follows its end waits for its end pin inside the reader bound, then snaps to end and reveals', async (t) => {
   const entry = mount(t, { pinned: true, scrollHeight: 300 });
   await entry.settleCommit();
   entry.tick(16);
-  entry.tick(LONG_MS);
+  entry.tick(TRANSCRIPT_REVEAL_READER_BOUND_MS - 1);
   assert.equal(entry.revealed(), false, 'the end pin has not placed the tail');
   assert.deepEqual(entry.waits.current, ['reader'], 'its diagnostic names the reader');
-  entry.scrollToEnd();
-  entry.tick(LONG_MS + 16);
-  assert.equal(entry.revealed(), true, 'revealed in the frame the end is reached');
+  entry.tick(TRANSCRIPT_REVEAL_READER_BOUND_MS);
+  assert.equal(entry.revealed(), true, 'revealed once the reader bound passes');
+  const view = entry.document.getElementById('viewport');
+  assert.equal(view.scrollTop, 200, 'snapped to the end before revealing');
 });
 
-test('a visit handed a place is not revealed before its reader is on its row, however long that takes', async (t) => {
+test('a visit handed a place waits inside the reader bound, then reveals if placement never completes', async (t) => {
   const entry = mount(t);
   await entry.settleCommit();
   entry.place(false);
   entry.visit('other');
   await entry.settleCommit();
   entry.tick(16);
-  entry.tick(LONG_MS);
+  entry.tick(TRANSCRIPT_REVEAL_READER_BOUND_MS - 1);
   assert.equal(entry.revealed(), false);
   entry.place(true);
-  entry.tick(LONG_MS + 16);
+  entry.tick(TRANSCRIPT_REVEAL_READER_BOUND_MS - 1 + 16);
   assert.equal(entry.revealed(), true);
 });
 
@@ -261,13 +266,13 @@ test("a reader's scroll from an earlier visit owns nothing of this one", async (
   entry.visit('other');
   await entry.settleCommit();
   entry.tick(16);
-  entry.tick(LONG_MS);
+  entry.tick(TRANSCRIPT_REVEAL_READER_BOUND_MS - 100);
   assert.equal(entry.revealed(), false, 'the gesture under way when the visit began is not its reader');
   assert.deepEqual(entry.waits.current, ['reader']);
   gesture = false;
-  entry.tick(LONG_MS + 16);
+  entry.tick(TRANSCRIPT_REVEAL_READER_BOUND_MS - 84);
   gesture = true;
-  entry.tick(LONG_MS + 32);
+  entry.tick(TRANSCRIPT_REVEAL_READER_BOUND_MS - 68);
   assert.equal(entry.revealed(), true, 'a gesture made in this visit owns it');
 });
 
@@ -352,17 +357,16 @@ test('the settle bound counts from the first look at the rows, not from the visi
   assert.equal(entry.revealed(), true);
 });
 
-test('the settle bound never shows a visit whose reader is not placed', async (t) => {
+test('a visit stuck on reader past the reader bound reveals even when rows are still settling', async (t) => {
   const entry = mount(t);
   await entry.settleCommit();
   entry.place(false);
   entry.document.getElementById('viewport').setAttribute('data-transcript-relearn', '');
   entry.visit('other');
   await entry.settleCommit();
-  entry.tick(LONG_MS);
+  entry.tick(TRANSCRIPT_REVEAL_READER_BOUND_MS - 1);
   assert.equal(entry.revealed(), false);
   assert.deepEqual(entry.waits.current, ['reader']);
-  entry.place(true);
-  entry.tick(LONG_MS + 16);
-  assert.equal(entry.revealed(), true, 'placed past the bound, the rows still settling are shown');
+  entry.tick(TRANSCRIPT_REVEAL_READER_BOUND_MS);
+  assert.equal(entry.revealed(), true, 'past the reader bound, the visit is no longer stuck behind a spinner');
 });

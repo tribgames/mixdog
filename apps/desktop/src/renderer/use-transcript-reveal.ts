@@ -14,6 +14,8 @@ const notAsking = () => false;
  *  (use-conversation-timeline.ts `TRANSCRIPT_ENTRY_REPORT_MS`), so the waits are on file first. Where the reader is put
  *  is never given up on: shown elsewhere, the rows would jump once it lands. */
 export const TRANSCRIPT_REVEAL_SETTLE_BOUND_MS = 6_000;
+export const TRANSCRIPT_REVEAL_READER_BOUND_MS = 2_500;
+const READER_RETRY_PIN_MS = [250, 800, 1_500] as const;
 
 /** A body still to parse (a reply's Markdown), not a turn's changes read: those draw from the turn's records. */
 export const BODY_PENDING = '[data-transcript-pending]:not([data-transcript-pending="read"])';
@@ -91,6 +93,7 @@ export function useTranscriptReveal({
   hasScrollGesture,
   pinned = false,
   placed = readerPlaced,
+  retryPin,
   provisional = false,
   waits,
   reentry = null,
@@ -104,6 +107,8 @@ export function useTranscriptReveal({
   pinned?: boolean;
   /** A timeline off its end: its reader is on the row the visit puts it on. */
   placed?: () => boolean;
+  /** Re-requests the list's end pin when a pinned visit stalls on `reader`. */
+  retryPin?: () => void;
   /** True while showing a provisional stored preview: reveal stays held until the authoritative live frame arrives, also
    *  for a timeline shown before. */
   provisional?: boolean;
@@ -145,12 +150,15 @@ export function useTranscriptReveal({
   pinnedRef.current = pinned;
   const placedRef = useRef(placed);
   placedRef.current = placed;
+  const retryPinRef = useRef(retryPin);
+  retryPinRef.current = retryPin;
   const growingRef = useRef(growing);
   growingRef.current = growing;
   const askingRef = useRef(asking);
   askingRef.current = asking;
   /** When this visit's rows were first looked at: its settle bound counts from there. */
   const lookedSince = useRef({ key: '', at: 0 });
+  const pinRetries = useRef({ key: '', count: 0 });
   useLayoutEffect(() => {
     if (revealedTimeline === visitKey) return undefined;
     if (waits) waits.current = null;
@@ -161,6 +169,7 @@ export function useTranscriptReveal({
     if (!enabled || provisional) return undefined;
     const lookKey = `${visitKey}\n${reentry ?? ''}`;
     if (lookedSince.current.key !== lookKey) lookedSince.current = { key: lookKey, at: performance.now() };
+    if (pinRetries.current.key !== lookKey) pinRetries.current = { key: lookKey, count: 0 };
     let frame = 0;
     let cancelled = false;
     // A gesture still under way when the visit began was made on an earlier one (the reader scrolled, then switched
@@ -169,11 +178,25 @@ export function useTranscriptReveal({
     /** What still holds the visit, by name; null once nothing does. */
     const holding = (root: HTMLElement, space: HTMLElement): TranscriptEntryWait | null => {
       const position = transcriptScrollPosition(root);
+      const elapsed = performance.now() - lookedSince.current.at;
       const set = pinnedRef.current
         ? position.maxScrollTop - position.top <= 1 || root.scrollHeight - root.clientHeight - root.scrollTop <= 1
         : placedRef.current();
-      if (!set) return 'reader';
-      if (performance.now() - lookedSince.current.at >= TRANSCRIPT_REVEAL_SETTLE_BOUND_MS) return null;
+      if (!set) {
+        if (elapsed >= TRANSCRIPT_REVEAL_READER_BOUND_MS) {
+          if (pinnedRef.current) {
+            root.scrollTop = Math.max(0, root.scrollHeight - root.clientHeight);
+          }
+          return null;
+        }
+        const retryAt = READER_RETRY_PIN_MS[pinRetries.current.count];
+        if (pinnedRef.current && retryAt !== undefined && elapsed >= retryAt) {
+          pinRetries.current.count += 1;
+          retryPinRef.current?.();
+        }
+        return 'reader';
+      }
+      if (elapsed >= TRANSCRIPT_REVEAL_SETTLE_BOUND_MS) return null;
       if (position.maxScrollTop < 1 && (growingRef.current || askingRef.current())) return 'read-older';
       if (root.hasAttribute(TRANSCRIPT_RELEARN_ATTRIBUTE)) return 'relearn';
       if (!dockInsetMatches(root)) return 'dock-inset';

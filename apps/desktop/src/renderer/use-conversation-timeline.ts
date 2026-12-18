@@ -264,6 +264,9 @@ export function useConversationTimeline({
     hasScrollGesture,
     pinned: following,
     placed: readerPlaced,
+    retryPin: () => {
+      if (following) scrollToEndRef.current?.();
+    },
     waits: revealWaits,
     reentry: placeEntry.current.away ? timelineVisit : null,
     // The rows that fill the view come in pages above the ones in hand: the entry is shown with them.
