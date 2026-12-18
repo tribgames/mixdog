@@ -7,9 +7,9 @@ import {
   jumpButtonVisible,
   scrollMetrics,
   standsAtEnd,
+  transcriptReadingFloorHeld,
   transcriptScrollGeometryRegistered,
 } from './transcript-follow-rules';
-
 export function useJumpPin({
   viewport,
   followingRef,
@@ -107,9 +107,8 @@ export function useJumpButtonState({
         return false;
       }
       const metrics = scrollMetrics(element);
-      const standing = standsAtEnd(metrics);
+      const standing = !transcriptReadingFloorHeld(element) && standsAtEnd(metrics);
       const shown = session();
-      if (reachedEnd.current?.session !== shown) reachedEnd.current = null;
       if (followingRef.current || !arrived()) {
         reachedEnd.current = null;
       } else if (standing || reachedEnd.current === null || metrics.top > reachedEnd.current.top) {

@@ -97,6 +97,7 @@ type TranscriptListProps = {
 interface InnerReadingAnchor {
   node: HTMLElement;
   viewportOffset: number;
+  documentTop?: number;
   ratio?: number;
 }
 
@@ -148,7 +149,11 @@ const INITIAL_ENTRY_OVERSCAN_RATIO = 0.35;
 const INNER_ANCHOR_BLOCKS =
   'h1, h2, h3, h4, h5, h6, p, pre, li, blockquote, table, hr, .tool-activity-item, .reasoning-block';
 
-function captureInnerReadingAnchor(rowEl: HTMLElement, viewRect: DOMRect): InnerReadingAnchor | undefined {
+function captureInnerReadingAnchor(
+  rowEl: HTMLElement,
+  viewRect: DOMRect,
+  logicalTop: number
+): InnerReadingAnchor | undefined {
   const topLimit = viewRect.top + viewRect.height * 0.5;
   let crossingNode: HTMLElement | null = null;
   let crossingRect: DOMRect | null = null;
@@ -159,7 +164,11 @@ function captureInnerReadingAnchor(rowEl: HTMLElement, viewRect: DOMRect): Inner
     if (rect.top >= viewRect.bottom) break;
     if (rect.top >= viewRect.top - 2) {
       if (rect.top < topLimit || !crossingNode) {
-        return { node: el, viewportOffset: rect.top - viewRect.top };
+        return {
+          node: el,
+          viewportOffset: rect.top - viewRect.top,
+          documentTop: logicalTop + (rect.top - viewRect.top),
+        };
       }
       break;
     }
@@ -240,7 +249,7 @@ export function TranscriptList({
   followingRef.current = following;
   const heldEndRef = useRef(false);
   const heldContentFloorRef = useRef(0);
-
+  const readingContentFloorRef = useRef(0);
   const bottomInset = useRef(0);
   const scrollInsetRef = useRef(0);
   const scrollInsetMeasuredRef = useRef(false);
@@ -361,7 +370,30 @@ export function TranscriptList({
       if (space) {
         const heldFloor =
           heldEndRef.current && heldContentFloorRef.current > 0 ? heldContentFloorRef.current + bottomInset.current : 0;
-        const nextMin = heldFloor > 0 ? `${heldFloor}px` : '';
+        let readingFloor = 0;
+        if (!followingRef.current && !heldEndRef.current && readingContentFloorRef.current > 0) {
+          const root = viewport.current;
+          if (root?.isConnected && root.clientHeight > 0) {
+            const top = root.scrollTop + deviation.amount();
+            const inset = readScrollInset();
+            const naturalRowExtent = model.totalExtent(0);
+            const minVisible = Math.min(root.clientHeight, 80);
+            if (top <= 1 || inset + naturalRowExtent <= top + minVisible) {
+              readingContentFloorRef.current = 0;
+            } else {
+              const neededFloor = Math.max(0, Math.ceil(top + root.clientHeight - inset) - bottomInset.current);
+              if (readingContentFloorRef.current > neededFloor) {
+                readingContentFloorRef.current = neededFloor;
+              }
+              readingFloor =
+                readingContentFloorRef.current > 0 ? readingContentFloorRef.current + bottomInset.current : 0;
+            }
+          } else {
+            readingFloor = readingContentFloorRef.current + bottomInset.current;
+          }
+        }
+        const activeFloor = Math.max(heldFloor, readingFloor);
+        const nextMin = activeFloor > 0 ? `${activeFloor}px` : '';
         if (space.style.minHeight !== nextMin) space.style.minHeight = nextMin;
       }
       if (win.pinnedOutside.length > 0) {
@@ -376,7 +408,7 @@ export function TranscriptList({
         }
       }
     },
-    [model]
+    [deviation, model, readScrollInset, viewport]
   );
 
   const {
@@ -671,7 +703,7 @@ export function TranscriptList({
         if (rect.top < viewRect.top - 0.5) {
           const isStreamingRow =
             (row._tag === 'AssistantPart' && row.live) || Boolean(el.querySelector('.message.streaming'));
-          const inner = captureInnerReadingAnchor(el, viewRect);
+          const inner = captureInnerReadingAnchor(el, viewRect, logicalTop);
           if (
             holdsReaderTop(hostRef, { key: row.key, start: documentTop, end: documentTop + rect.height }, logicalTop)
           ) {
@@ -767,13 +799,22 @@ export function TranscriptList({
       const nativeTop = element.scrollTop;
       const logicalTop = nativeTop + deviation.amount();
       let drift: number;
-      const inner = preferInner ? anchor.inner : undefined;
+      const inner = preferInner
+        ? anchor.inner
+        : anchor.inner?.ratio === undefined && anchor.inner?.documentTop !== undefined
+          ? anchor.inner
+          : undefined;
       const innerRect =
         inner?.node.isConnected && rowEl.contains(inner.node) ? inner.node.getBoundingClientRect() : null;
       if (inner && innerRect && innerRect.height > 0 && innerRect.width > 0) {
         for (const el of rowElementsRef.current.values()) takeParkedGrowthAbove(el);
-        const point = inner.ratio !== undefined ? innerRect.top + inner.ratio * innerRect.height : innerRect.top;
-        drift = point - viewRect.top - inner.viewportOffset;
+        if (preferInner || inner.documentTop === undefined) {
+          const point = inner.ratio !== undefined ? innerRect.top + inner.ratio * innerRect.height : innerRect.top;
+          drift = point - viewRect.top - inner.viewportOffset;
+        } else {
+          const currentDocTop = logicalTop + (innerRect.top - viewRect.top);
+          drift = currentDocTop - inner.documentTop;
+        }
       } else {
         const currentDocEdge = logicalTop + ((anchor.edge === 'bottom' ? rowRect.bottom : rowRect.top) - viewRect.top);
         const parkedAbove = anchor.edge === 'top' ? takeParkedGrowthAbove(rowEl) : 0;
@@ -807,6 +848,11 @@ export function TranscriptList({
         flushSync(commit);
         return;
       }
+      const space = spacer.current;
+      if (space && readingContentFloorRef.current > 0) {
+        readingContentFloorRef.current = 0;
+        if (space.style.minHeight) space.style.minHeight = '';
+      }
       const before = point.getBoundingClientRect().top;
       flushSync(commit);
       const after = point.getBoundingClientRect();
@@ -820,9 +866,16 @@ export function TranscriptList({
           scrollReaderBy(element, logicalTop, target - logicalTop, false, index);
         }
       }
+      if (space && !followingRef.current && !heldEndRef.current && element.clientHeight > 0 && element.scrollTop > 1) {
+        const natural = Math.max(space.offsetHeight, model.totalExtent(bottomInset.current));
+        const needed = Math.ceil(element.scrollTop + deviation.amount() + element.clientHeight - readScrollInset());
+        readingContentFloorRef.current = Math.max(0, Math.min(needed, natural) - bottomInset.current);
+        space.style.minHeight =
+          readingContentFloorRef.current > 0 ? `${readingContentFloorRef.current + bottomInset.current}px` : '';
+      }
       captureLiveAnchor();
     },
-    [captureLiveAnchor, deviation, scrollReaderBy, viewport]
+    [captureLiveAnchor, deviation, model, readScrollInset, scrollReaderBy, viewport]
   );
 
   // Direct dock-inset measurement on `.composer-region`: updates bottomSpacer
@@ -1838,6 +1891,18 @@ export function TranscriptList({
         settleOwedPlaceRef.current();
       }
       if (!followingRef.current && !h.pendingPlace) {
+        if (!heldEndRef.current) {
+          const prevFloor = readingContentFloorRef.current + bottomInset.current;
+          const natural = model.totalExtent(bottomInset.current);
+          const needed = Math.ceil(top + root.clientHeight - readScrollInset());
+          const ceiling = needed <= prevFloor ? prevFloor : natural;
+          const nextFloor =
+            top > 1 && root.clientHeight > 0 ? Math.max(0, Math.min(needed, ceiling) - bottomInset.current) : 0;
+          if (readingContentFloorRef.current !== nextFloor) {
+            readingContentFloorRef.current = nextFloor;
+            h.applySpacers();
+          }
+        }
         h.captureLiveAnchor();
       }
       h.commitWindowIfChanged(-1, true, true);
@@ -1872,6 +1937,12 @@ export function TranscriptList({
       scrollTop: () => root.scrollTop + deviation.amount(),
       deviation: () => deviation.amount(),
       dropDeviation: () => deviation.drop(),
+      readingFloorHeld: () => {
+        if (followingRef.current || heldEndRef.current || readingContentFloorRef.current <= 0) return false;
+        const floor = readingContentFloorRef.current + bottomInset.current;
+        const space = spacer.current;
+        return Boolean(space && space.offsetHeight <= floor + 1);
+      },
     });
 
     // In normal flow, async child DOM changes (paced streaming reveal, async
@@ -2046,12 +2117,22 @@ export function TranscriptList({
       followingRef.current = bottom;
       heldEndRef.current = !bottom && held;
       const space = spacer.current;
+      const root = viewport.current;
       if (space) {
         if (heldEndRef.current) {
+          readingContentFloorRef.current = 0;
           heldContentFloorRef.current = Math.max(0, space.offsetHeight - bottomInset.current);
           space.style.minHeight = `${heldContentFloorRef.current + bottomInset.current}px`;
+        } else if (!bottom && root?.isConnected && root.clientHeight > 0 && root.scrollTop > 1) {
+          heldContentFloorRef.current = 0;
+          const natural = Math.max(space.offsetHeight, model.totalExtent(bottomInset.current));
+          const needed = Math.ceil(root.scrollTop + deviation.amount() + root.clientHeight - readScrollInset());
+          readingContentFloorRef.current = Math.max(0, Math.min(needed, natural) - bottomInset.current);
+          space.style.minHeight =
+            readingContentFloorRef.current > 0 ? `${readingContentFloorRef.current + bottomInset.current}px` : '';
         } else {
           heldContentFloorRef.current = 0;
+          readingContentFloorRef.current = 0;
           if (space.style.minHeight) space.style.minHeight = '';
         }
       }
@@ -2071,7 +2152,17 @@ export function TranscriptList({
         setAnchorBottomRef.current = () => {};
       }
     };
-  }, [cancelEndPin, captureLiveAnchor, clearAllStreamingShrinkHolds, requestEndPin, setAnchorBottomRef]);
+  }, [
+    cancelEndPin,
+    captureLiveAnchor,
+    clearAllStreamingShrinkHolds,
+    deviation,
+    model,
+    readScrollInset,
+    requestEndPin,
+    setAnchorBottomRef,
+    viewport,
+  ]);
 
   // Save width-bucketed measurements on unmount or session swap (only when laid out at a real width).
   useLayoutEffect(

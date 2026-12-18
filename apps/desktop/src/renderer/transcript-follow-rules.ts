@@ -386,8 +386,9 @@ interface TranscriptScrollGeometry {
   /** Lands nothing; a native write that targets a logical offset directly
    *  must drop the held row offset first. */
   dropDeviation?(): void;
+  /** True while a reading floor props up shrunk content below the viewport so scrollTop is not clamped upward. */
+  readingFloorHeld?(): boolean;
 }
-
 const scrollGeometries = new WeakMap<Element, TranscriptScrollGeometry>();
 
 /** Add to a native scrollTop for the timeline's logical offset. Programmatic
@@ -412,6 +413,10 @@ export function transcriptScrollGeometryRegistered(element: Element): boolean {
   return scrollGeometries.has(element);
 }
 
+/** True when the timeline is holding a temporary reading floor below shrunk content. */
+export function transcriptReadingFloorHeld(element: Element): boolean {
+  return scrollGeometries.get(element)?.readingFloorHeld?.() ?? false;
+}
 /** Reading scrollHeight/clientHeight on every scroll event or animation frame
  *  forced a synchronous layout of the whole list; a registered timeline
  *  answers from its own geometry. Anything else still asks the DOM. */

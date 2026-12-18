@@ -1198,3 +1198,197 @@ test('a paste opened from its find hint, which goes as it opens, keeps the reade
   assertKept({ before, frames }, 'opened from the hint');
   assert.deepEqual(errors, []);
 });
+
+test('reading above a shrinking tail keeps the reader’s visible rows in place instead of clamping upward', async (t) => {
+  const { page, errors } = await openPage(t);
+  const tallTail = {
+    kind: 'assistant',
+    id: 'tail-shrink',
+    text: Array.from({ length: 60 }, (_, i) => `Tail paragraph ${i} with enough words to take height.`).join('\n\n'),
+    at: 2_000,
+  };
+  await page.evaluate((s) => window.fixture.mount(s), {
+    items: [...history, tallTail],
+    busy: true,
+    liveItem: null,
+  });
+  await page.mouse.move(600, 150);
+  // Wheel up so the last history row sits at the top of the viewport while the tall tail extends well below.
+  await page.mouse.wheel({ deltaY: -2_200 });
+  await page.waitForFunction(() => !window.fixture.sample().armed);
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  const before = await page.evaluate(() => {
+    const root = document.querySelector('.transcript');
+    const viewRect = root.getBoundingClientRect();
+    const rows = [...root.querySelectorAll('.transcript-virtual-row')];
+    const target = rows.find((el) => {
+      const box = el.getBoundingClientRect();
+      return (
+        !String(el.dataset.timelineKey ?? '').endsWith('tail-shrink') &&
+        box.top >= viewRect.top + 10 &&
+        box.bottom <= viewRect.bottom
+      );
+    });
+    const tailEl = root.querySelector('.transcript-virtual-row[data-timeline-key$="tail-shrink"]');
+    return {
+      scrollTop: root.scrollTop,
+      gap: root.scrollHeight - root.clientHeight - root.scrollTop,
+      tailHeight: tailEl ? tailEl.getBoundingClientRect().height : 0,
+      key: target?.dataset.timelineKey ?? '',
+      top: target ? target.getBoundingClientRect().top : 0,
+    };
+  });
+  assert.ok(before.scrollTop > 200, 'scrolled partway above the end');
+  assert.ok(before.key, 'found a visible history row above the shrinking tail');
+  assert.ok(before.tailHeight > 1_000, `expected tall tail (>1000px), got ${before.tailHeight}px`);
+  // Shrink the tail below the viewport drastically while the reader is reading above.
+  const shortTail = { ...tallTail, text: 'Done.' };
+  await page.evaluate((s) => window.fixture.step(s, 15), {
+    items: [...history, shortTail],
+    busy: false,
+    liveItem: null,
+  });
+  const after = await page.evaluate((key) => {
+    const root = document.querySelector('.transcript');
+    const target = root.querySelector(`.transcript-virtual-row[data-timeline-key="${key}"]`);
+    const tailEl = root.querySelector('.transcript-virtual-row[data-timeline-key$="tail-shrink"]');
+    return {
+      scrollTop: root.scrollTop,
+      scrollHeight: root.scrollHeight,
+      clientHeight: root.clientHeight,
+      tailHeight: tailEl ? tailEl.getBoundingClientRect().height : 0,
+      top: target ? target.getBoundingClientRect().top : null,
+      following: window.fixture.sample().armed,
+    };
+  }, before.key);
+  assert.ok(
+    before.tailHeight - after.tailHeight > before.gap + 100,
+    `tail shrink (${before.tailHeight - after.tailHeight}px) must exceed initial gap (${before.gap}px) to exercise clamp prevention`
+  );
+  assert.equal(after.following, false, 'follow stays off');
+  assert.ok(
+    Math.abs(after.scrollTop - before.scrollTop) < 1,
+    `scrollTop clamped upward from ${before.scrollTop} to ${after.scrollTop}`
+  );
+  assert.ok(
+    after.top !== null && Math.abs(after.top - before.top) < 1,
+    `visible row shifted from ${before.top} to ${after.top}`
+  );
+  // Reducing viewport height while the reading floor is active trims the floor so no artificial whitespace remains below.
+  await page.evaluate(() => window.fixture.layout({ height: 320 }, 15));
+  const resized = await page.evaluate(() => {
+    const root = document.querySelector('.transcript');
+    const space = root.querySelector('.transcript-virtual-space');
+    const minHeight = space?.style.minHeight ? Number.parseFloat(space.style.minHeight) : 0;
+    return {
+      scrollTop: root.scrollTop,
+      clientHeight: root.clientHeight,
+      minHeight,
+    };
+  });
+  assert.ok(
+    resized.minHeight <= resized.scrollTop + resized.clientHeight + 2,
+    `shrinking viewport height must trim reading floor minHeight (${resized.minHeight}) to <= scrollTop+clientHeight (${resized.scrollTop + resized.clientHeight})`
+  );
+  assert.deepEqual(errors, []);
+});
+
+test('reading mid-way through a tall row keeps the visible paragraph steady when an earlier block in the same row changes height', async (t) => {
+  const { page, errors } = await openPage(t);
+  const paragraphs = Array.from(
+    { length: 40 },
+    (_, i) => `Paragraph ${i}: steady content line for inner block anchoring in a tall assistant reply.`
+  ).join('\n\n');
+  const tallReply = { kind: 'assistant', id: 'tall-inner', text: paragraphs, at: 2_000 };
+  await page.evaluate((s) => window.fixture.mount(s), {
+    items: [...history.slice(0, 2), tallReply],
+    busy: false,
+    liveItem: null,
+  });
+  await page.mouse.move(600, 150);
+  await page.mouse.wheel({ deltaY: -360 });
+  await page.waitForFunction(() => !window.fixture.sample().armed);
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  const before = await page.evaluate(() => {
+    const root = document.querySelector('.transcript');
+    const viewRect = root.getBoundingClientRect();
+    const row = root.querySelector('.transcript-virtual-row[data-timeline-key$="tall-inner"]');
+    if (!row) return null;
+    const ps = [...row.querySelectorAll('p')];
+    const above = ps.find((el) => el.getBoundingClientRect().bottom < viewRect.top - 40);
+    const visible = ps.find(
+      (el) => el.getBoundingClientRect().top >= viewRect.top + 8 && el.getBoundingClientRect().top < viewRect.top + 180
+    );
+    if (!above || !visible) return null;
+    above.dataset.testAbove = '1';
+    visible.dataset.testVisible = '1';
+    return {
+      text: visible.textContent,
+      visibleTop: visible.getBoundingClientRect().top,
+      separation: visible.getBoundingClientRect().top - above.getBoundingClientRect().top,
+      scrollTop: root.scrollTop,
+    };
+  });
+  assert.ok(before, 'found both an off-screen paragraph above and a visible paragraph inside the same tall-inner row');
+  // Grow the off-screen paragraph above the viewport inside the SAME tall row by 240px.
+  await page.evaluate(async () => {
+    const above = document.querySelector('[data-test-above="1"]');
+    above.style.marginBottom = '240px';
+    for (let i = 0; i < 10; i += 1) await new Promise((resolve) => requestAnimationFrame(resolve));
+  });
+  const after = await page.evaluate(() => {
+    const above = document.querySelector('[data-test-above="1"]');
+    const visible = document.querySelector('[data-test-visible="1"]');
+    const root = document.querySelector('.transcript');
+    return {
+      visibleTop: visible ? visible.getBoundingClientRect().top : null,
+      separation: above && visible ? visible.getBoundingClientRect().top - above.getBoundingClientRect().top : 0,
+      scrollTop: root.scrollTop,
+    };
+  });
+  assert.ok(
+    after.separation - before.separation >= 200,
+    `paragraph separation inside tall-inner must grow by ~226px (got ${after.separation - before.separation}px)`
+  );
+  assert.ok(
+    after.visibleTop !== null && Math.abs(after.visibleTop - before.visibleTop) <= 1.5,
+    `visible paragraph drifted from ${before.visibleTop} to ${after.visibleTop} (scrollTop ${before.scrollTop} -> ${after.scrollTop})`
+  );
+  assert.deepEqual(errors, []);
+});
+
+test('collapsing a tall final row completely past the reader’s offset drops the reading floor so the viewport never stays blank', async (t) => {
+  const { page, errors } = await openPage(t);
+  const giantFinal = {
+    kind: 'assistant',
+    id: 'giant-final',
+    text: Array.from({ length: 80 }, (_, i) => `Giant line ${i}: long final assistant content.`).join('\n\n'),
+    at: 2_000,
+  };
+  await page.evaluate((s) => window.fixture.mount(s), {
+    items: [...history.slice(0, 2), giantFinal],
+    busy: true,
+    liveItem: null,
+  });
+  await page.mouse.move(600, 150);
+  await page.mouse.wheel({ deltaY: -220 });
+  await page.waitForFunction(() => !window.fixture.sample().armed);
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  // Replace the giant final row with a 1-line reply so natural content ends far above the previous scrollTop.
+  await page.evaluate((s) => window.fixture.step(s, 15), {
+    items: [...history.slice(0, 2), { ...giantFinal, text: 'Collapsed.' }],
+    busy: false,
+    liveItem: null,
+  });
+  const after = await page.evaluate(() => {
+    const root = document.querySelector('.transcript');
+    const viewRect = root.getBoundingClientRect();
+    const visibleRows = [...root.querySelectorAll('.transcript-virtual-row')].filter((el) => {
+      const box = el.getBoundingClientRect();
+      return box.bottom > viewRect.top + 4 && box.top < viewRect.bottom - 4;
+    });
+    return { visibleCount: visibleRows.length, scrollTop: root.scrollTop };
+  });
+  assert.ok(after.visibleCount > 0, 'viewport must still show real rows rather than blank floor whitespace');
+  assert.deepEqual(errors, []);
+});
