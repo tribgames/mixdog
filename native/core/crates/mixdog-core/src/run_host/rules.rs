@@ -476,6 +476,18 @@ mod tests {
     }
 
     #[test]
+    fn a_solo_explore_call_can_defer_the_first_or_next_plan_update() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
+        let shared = |omit: &[String]| build_shared_tool_content(&LiveFiles, &root, omit, None, false);
+        let rules = shared(&[]);
+        let exception = "defer the initial `set` or any due update";
+        assert!(rules.contains("make `explore` the only tool call"));
+        assert!(rules.contains(exception), "a solo call cannot also set or advance the plan");
+        assert!(!shared(&["todo".into()]).contains(exception));
+        assert!(shared(&["explore".into()]).contains("same response as the first tool call"));
+    }
+
+    #[test]
     fn bundled_lead_splits_progress_between_coding_and_agent_modes() {
         let plugin_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
         for include_lead_brief in [true, false] {

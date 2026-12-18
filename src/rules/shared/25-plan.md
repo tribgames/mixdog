@@ -11,6 +11,8 @@
   steps open until the end. If the plan changes, set it again with nothing
   finished shown open. Keep waiting steps open. Name a dependency when it first
   blocks delivery, when it changes, or when the user asks.
+  If a tool must run alone, defer the initial `set` or any due update to
+  the next compatible call. Never add a call just to start a list.
 <!-- tools: todo -->
 - Before stopping for approval or an answer in chat with open steps, set
   `waitForUser: true` on the last `todo` update (or `view`), then ask once.
