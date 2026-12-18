@@ -256,15 +256,15 @@ impl Tool for ForeignShellTool {
         self.shell.bot_outbound_kind(args)
     }
 
-    /// `adaptBash`: only the command is required, and the keys `shell` takes are the ones passed on (the other CLI's own
-    /// extras, a description or a timeout in its unit, are not the command's).
+    /// Keep `workdir` for the shell's argument guard: dropping it would run the command in the wrong directory.
+    /// Other CLI extras such as a description or a timeout in foreign units are still ignored.
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
         let given = match args {
             JsonValue::Object(given) if given.get("command").and_then(JsonValue::as_str).is_some_and(|command| !command.is_empty()) => given,
             _ => return Err(failed(ToolErrorCode::InvalidArgs { field: "command".into(), reason: "required".into() }, self.refusal(ctx))),
         };
         let kept: serde_json::Map<String, JsonValue> =
-            given.into_iter().filter(|(key, _)| matches!(key.as_str(), "command" | "cwd" | "timeout_ms" | "wait_ms" | "background")).collect();
+            given.into_iter().filter(|(key, _)| matches!(key.as_str(), "command" | "cwd" | "workdir" | "timeout_ms" | "wait_ms" | "background")).collect();
         self.shell.call_as(ctx, JsonValue::Object(kept), self.posix).await
     }
 }

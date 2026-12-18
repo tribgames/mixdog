@@ -665,6 +665,29 @@ pub(super) fn ctx(rig: &Rig, call: &str) -> ToolContext {
         review: Some(rig.review.clone()),
     }
 }
+#[tokio::test]
+async fn foreign_shells_reject_workdir_before_spawn_and_honor_cwd() {
+    let rig = rig();
+    let tools = ForeignShellTool::of(&Arc::new(ShellTool::new(rig.runtime.clone())));
+    for tool in &tools {
+        let args = serde_json::json!({"command": "echo hi", "workdir": "sub"});
+        let err = tool.call(&ctx(&rig, "wrong-dir"), args).await.unwrap_err();
+        assert!(matches!(err.code, ToolErrorCode::InvalidArgs { .. }));
+        assert!(err.message_for_model.contains("workdir") && err.message_for_model.contains("cwd"));
+    }
+    assert!(rig.processes.seen.lock().unwrap().is_empty());
+
+    let sub = rig.dir.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    for tool in &tools {
+        let args = serde_json::json!({"command": "echo hi", "cwd": "sub", "description": "greet"});
+        let mut call = ctx(&rig, &tool.spec().name);
+        call.files = Arc::new(mixdog_workspace::localfs::LocalFileService::new());
+        tool.call(&call, args).await.unwrap();
+        assert_eq!(rig.processes.cwds.lock().unwrap().last().unwrap().as_path(), sub);
+    }
+}
+
 /// The shell and its foreign names (`bash`, `run`) classify a GitHub write the command runs with `gh` for the outbound gate of
 /// bots and runs alone (never for every session), and no other command: a read, a mention as data, a call without a command.
 #[tokio::test]
