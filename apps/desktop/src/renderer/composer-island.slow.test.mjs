@@ -300,7 +300,7 @@ test('an agent blocked on a user approval reads as needing the user, not working
   assert.equal(state('ask-b').textContent, translate('Waiting for approval'));
 });
 
-test('the pill counts the working agents, as shells; finished ones stay listed in their place; the Lead row is not listed', async (t) => {
+test('the pill counts working agents; finished agents follow them and the Lead is not listed', async (t) => {
   const { root, document, publishPool } = mount(t);
   await act(async () => root.render(React.createElement(ComposerDock, dockProps())));
   const segment = () => document.querySelector('.composer-island-seg-agents');
@@ -318,14 +318,14 @@ test('the pill counts the working agents, as shells; finished ones stay listed i
   assert.ok(segment().querySelector('.composer-island-pulse'));
   await act(async () => segment().click());
   const rows = [...document.querySelectorAll('.agent-pool-row')];
-  // In the order they were listed, work or none; a subtree (parent waiting on its running child) whole and indented.
   assert.deepEqual(
     rows.map((row) => row.dataset.agentTag),
-    ['idle-a', 'done-b', 'stop-c', 'parent-d', 'child-e']
+    ['parent-d', 'child-e', 'idle-a', 'done-b', 'stop-c']
   );
-  assert.equal(rows[4].dataset.agentDepth, String(Number(rows[3].dataset.agentDepth) + 1));
-  assert.equal(rows[3].querySelector('.agent-activity-elapsed').dataset.state, 'waiting');
-  assert.equal(rows[2].querySelector('.agent-activity-elapsed').dataset.state, 'cancelled');
+  assert.equal(rows[1].dataset.agentDepth, String(Number(rows[0].dataset.agentDepth) + 1));
+  assert.equal(rows[0].querySelector('.agent-activity-elapsed').dataset.state, 'waiting');
+  assert.equal(rows[4].querySelector('.agent-activity-elapsed').dataset.state, 'cancelled');
+  assert.ok(rows[4].querySelector('[data-glyph="dropped"]'));
   // Everything finished: the word without a number, the idle mark, no pulse.
   await publishPool([
     poolAgent('idle-a', { sessionId: 's-idle', stage: 'idle', status: 'idle' }),
@@ -367,7 +367,6 @@ test('a working agent stays listed through a transient idle/done phase and an un
     [...document.querySelectorAll('.agent-pool-row')].map((row) => row.dataset.agentTag),
     ['between-a', 'between-b', 'between-c', 'lease-d', 'settled-e']
   );
-  // An actual idle settles a row in its place.
   await publishPool([
     lead,
     poolAgent('between-a', { sessionId: 's-a', status: 'idle', stage: 'idle' }),
@@ -379,8 +378,8 @@ test('a working agent stays listed through a transient idle/done phase and an un
       row.querySelector('.agent-activity-elapsed').dataset.state,
     ]),
     [
-      ['between-a', 'idle'],
       ['between-b', 'running'],
+      ['between-a', 'idle'],
     ]
   );
 });
@@ -415,7 +414,7 @@ test('the shell segment counts running shells only; finished ones leave a muted 
   assert.equal(seg(), null);
 });
 
-test('a clean exit, like a failed one, stays past a minute while its report is coming; the shell panel has no Clean up', async (t) => {
+test('a clean exit and a failure awaiting reports stay until cleared together without hiding running shells', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 5_000_000 });
   const { root, document } = mount(t);
   const now = Date.now();
@@ -456,7 +455,13 @@ test('a clean exit, like a failed one, stays past a minute while its report is c
     ['npm run dev', 'run auto-ok', 'run auto-fail'],
     'no finished row leaves before its report is delivered'
   );
-  assert.equal(document.querySelector('.composer-island-panel-foot'), null, 'no footer, no Clean up');
+  assert.equal(document.querySelector('.composer-island-panel-foot'), null);
+  const broom = () => document.querySelector('.composer-island-phead [data-kind="clear-finished"]');
+  assert.equal(broom().getAttribute('aria-label'), translate('Clear finished'));
+  assert.equal(broom().nextElementSibling.className, 'composer-island-close');
+  await act(async () => broom().click());
+  assert.deepEqual(status().map(([command]) => command), ['npm run dev']);
+  assert.equal(broom(), null);
 });
 
 test('a finished shell stays while its report is coming, leaves once delivered, and at once when it never will be', async (t) => {

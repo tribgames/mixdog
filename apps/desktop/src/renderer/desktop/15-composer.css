@@ -941,7 +941,8 @@ html[data-mixdog-mobile-tabs] .composer-island .session-goal-panel {
   line-height: var(--mx-line-meta);
   font-variant-numeric: tabular-nums;
 }
-.composer-island-close {
+.composer-island-close,
+.composer-island-tidy {
   flex: none;
   width: 28px;
   height: 28px;
@@ -955,8 +956,14 @@ html[data-mixdog-mobile-tabs] .composer-island .session-goal-panel {
   background: transparent;
   cursor: pointer;
 }
-.composer-island-close:hover,
-.composer-island-close:focus-visible {
+.composer-island-phead > .composer-island-tidy + .composer-island-close {
+  margin-inline-start: 0;
+}
+.composer-island-phead > .composer-island-tidy > svg {
+  width: 16px;
+  height: 16px;
+}
+:is(.composer-island-close, .composer-island-tidy):is(:hover, :focus-visible) {
   color: var(--mx-text);
   background: var(--composer-island-wash);
   outline: none;
@@ -1277,11 +1284,8 @@ ul.composer-island-jobs > .composer-island-row {
    To-do list: a kind line as To-do's "Remaining 6" line, then its agents one
    to-do row each on the list's shared columns: the step ring in the column of
    a to-do's state circle (the rows' 16px mark column), the agent's name on
-   the rows' text line taking the room left, the step figure, and the state.
-   The figure and state columns are right-aligned and shared down the list;
-   the state column is as wide as its longest label (IslandColumnSizer), so a
-   clock gaining a digit or a row changing state moves no other row's
-   columns. A kind after rows starts 8px lower, no rule between them. Rows
+   the rows' text line taking the room left, and the trailing meta cluster.
+   A kind after rows starts 8px lower, no rule between them. Rows
    and kind lines wash like the left sidebar's rows, `--island-row-bleed`
    past the list's text lines (the island body's own inset; the session
    panel's rows' 8px there). */
@@ -1290,7 +1294,7 @@ ul.composer-island-jobs > .composer-island-row {
   --island-kind-row: var(--mx-control-sm);
   --island-row-bleed: min(6px, calc(var(--island-panel-inset) - var(--mx-scrollbar-gutter, 8px)));
   --island-row-bleed-end: var(--island-row-bleed);
-  grid-template-columns: var(--mx-icon-md, 16px) minmax(0, 1fr) auto;
+  grid-template-columns: var(--mx-icon-md, 16px) minmax(0, 1fr) minmax(min(48%, 10rem), auto);
   /* The rows' 6px (the left sidebar's slot-to-name gap), over the list's own. */
   column-gap: 6px;
   row-gap: 0;
@@ -1418,11 +1422,23 @@ ul.composer-island-jobs > .composer-island-row {
 .composer-island-agents .agent-row-ring > [data-state="complete"] {
   color: var(--mx-success);
 }
+.composer-island-agents .agent-row-ring > [data-state="failed"] {
+  color: var(--mx-danger);
+}
 .composer-island-agents .agent-row-ring > [data-state="dropped"] {
   color: var(--mx-text-faint);
 }
 /* The step figure and separator inside the trailing meta cluster. */
-.composer-island-agents .agent-row-steps {
+.composer-island-agents .agent-activity-status[data-finished] {
+  min-width: 0;
+  contain: inline-size;
+}
+.composer-island-agents .agent-row-model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer-island-agents :is(.agent-row-steps, .agent-row-model) {
   color: var(--mx-row-meta-ink);
   font-size: var(--mx-font-supporting);
   font-weight: var(--mx-weight-regular);
@@ -1430,7 +1446,7 @@ ul.composer-island-jobs > .composer-island-row {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.composer-island .composer-island-agents .agent-row-steps {
+.composer-island .composer-island-agents :is(.agent-row-steps, .agent-row-model) {
   font-size: var(--mx-font-meta);
 }
 .composer-island .composer-island-agents .agent-row-steps[data-active="true"] {
@@ -1438,9 +1454,15 @@ ul.composer-island-jobs > .composer-island-row {
   font-weight: var(--mx-weight-medium);
 }
 .composer-island-agents .agent-row-meta-sep {
+  flex: none;
+  white-space: nowrap;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-supporting);
   line-height: var(--mx-line-meta);
+}
+.composer-island-agents .agent-activity-elapsed[data-clock] {
+  flex: none;
+  white-space: nowrap;
 }
 .composer-island .composer-island-agents .agent-row-meta-sep {
   font-size: var(--mx-font-meta);
@@ -2235,9 +2257,12 @@ html[data-mixdog-mobile-tabs] .composer-island .composer-island-tab {
 }
 /* The header's close button: a 44px tap area, its glyph kept where the 32px
    box put it. */
+html[data-mixdog-mobile-tabs] .composer-island-phead > .composer-island-tidy,
 html[data-mixdog-mobile-tabs] .composer-island-close {
   width: 44px;
   height: 44px;
+}
+html[data-mixdog-mobile-tabs] .composer-island-close {
   margin-inline-end: -6px;
 }
 html[data-mixdog-mobile-tabs] :is(.composer-island-close, .composer-island-flash) > svg {

@@ -5,6 +5,10 @@ import { formatElapsed } from './text-format';
 import { timeMs } from './transcript-primitives';
 import { uiTimeUnit } from './ui-format';
 
+export function agentFinishedAtMs(agent: DesktopAgentPoolRow): number {
+  return timeMs(agent.settledAt) || timeMs(agent.idleSince);
+}
+
 /** The right-column text of an agent row, shared by the Agents pane and the
  *  composer island: time while running (in `format`), otherwise the state in
  *  words. */

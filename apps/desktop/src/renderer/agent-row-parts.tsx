@@ -2,6 +2,7 @@ import { Bot } from 'lucide-react';
 import type React from 'react';
 import { useMemo, useRef, useState } from 'react';
 import type { DesktopAgentPoolRow } from '../shared/contract';
+import { agentPlace } from './agent-activity-model';
 import {
   type AutoEffortState,
   cachedAutoEffortCapable,
@@ -142,10 +143,15 @@ export function AgentRouteSummary({ agent }: { agent: DesktopAgentPoolRow }) {
   return <AgentRouteLabel view={view} title={String(agent.model || '')} />;
 }
 
-/** The words of an agent's model line ("Claude Opus 4.5 High Fast"), for a row that shows no model line; empty when
- *  the line would show nothing. */
-export function useAgentRouteText(agent: DesktopAgentPoolRow): string {
-  return routeWords(useAgentRouteView(agent));
+export function rememberedRoute(sessionId: string, agent: DesktopAgentPoolRow): DesktopAgentPoolRow {
+  if (agent.provider || agent.model) return agent;
+  const { provider, model } = agentPlace(sessionId, agent);
+  return provider || model ? { ...agent, provider, model } : agent;
+}
+
+export function useAgentRouteText(agent: DesktopAgentPoolRow) {
+  const view = useAgentRouteView(agent);
+  return { model: view?.model ?? '', text: routeWords(view) };
 }
 
 /** The model line's words every one of `agents` whose route is known shows (a kind's agents on one route); empty

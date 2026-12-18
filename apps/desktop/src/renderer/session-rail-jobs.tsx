@@ -2,6 +2,7 @@
 // handlers (useSessionJobs), in the panel's sections.
 import { useEffect, useMemo, useState } from 'react';
 import type { IslandAgentRow } from './agent-activity-model';
+import { clearableAgents } from './session-jobs';
 import { type JobRow, shellFinishedLabel } from './background-jobs-model';
 import { agentStateWords } from './agent-row-meta';
 import {
@@ -17,6 +18,8 @@ import {
   widestClocks,
 } from './ComposerIsland';
 import { t } from './i18n';
+import { ClearAgentsButton } from './island-agent-list';
+import { ClearShellsButton } from './island-shell-list';
 import { RailSection } from './session-rail-parts';
 import { useShellStops } from './shell-job-controls';
 import { ShellJobOutputView } from './ShellJobOutputView';
@@ -65,6 +68,7 @@ function StateColumnSizer({
 export function AgentsSection({
   sessionId,
   agents,
+  shellKeys,
   poolRows,
   busy,
   open,
@@ -73,6 +77,7 @@ export function AgentsSection({
 }: {
   sessionId: string;
   agents: IslandAgentRow[];
+  shellKeys: ReadonlySet<string> | null;
   poolRows: Parameters<typeof useAgentsUsage>[0]['poolRows'];
   /** The session's turn runs: a settled turn asks for the usage again. */
   busy: boolean;
@@ -87,10 +92,12 @@ export function AgentsSection({
   // Only an agent at work has a clock that moves.
   const clock = useClock(shown && running > 0);
   if (agents.length === 0) return null;
+  const hasClearable = clearableAgents(agents).length > 0;
   return (
     <RailSection
       category="agents"
       title={t('Agents')}
+      action={hasClearable ? <ClearAgentsButton sessionId={sessionId} agents={agents} shellKeys={shellKeys} /> : undefined}
       // At the head's end, as To-do writes its own: the mark, then how many are in progress.
       count={
         inProgress > 0 ? (
@@ -144,10 +151,23 @@ export function ShellsSection({
     return shells.find((row) => row.taskId && row.taskId === selectedJob.taskId) ?? selectedJob;
   }, [shells, selectedJob]);
   if (shells.length === 0 && !activeJob) return null;
+  const hasClearable = shells.some((row) => row.finished);
   return (
     <RailSection
       category="shells"
       title={t('Shell')}
+      action={
+        hasClearable ? (
+          <ClearShellsButton
+            sessionId={sessionId}
+            shells={shells}
+            shellKeys={shellKeys}
+            onClear={(finished) => {
+              if (activeJob && finished.includes(activeJob)) setSelectedJob(null);
+            }}
+          />
+        ) : undefined
+      }
       // How many still run, with the mark; neither once none runs.
       count={
         running > 0 ? (

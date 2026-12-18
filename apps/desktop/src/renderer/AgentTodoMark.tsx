@@ -32,9 +32,7 @@ export function AgentTodoMark({ todo }: { todo?: AgentTodo | null }) {
   );
 }
 
-/** A step's state: the dot of a step in hand at its ring's centre; a finished one is its check and a dropped one its
- *  cross, each with no ring around it. */
-export type StepGlyph = 'active' | 'complete' | 'dropped';
+export type StepGlyph = 'active' | 'complete' | 'dropped' | 'failed';
 
 /** A step mark, `size` px: `fraction` of a ring drawn from 12 o'clock over its track, or the glyph alone once the step
  *  is over. A to-do's state mark, an agent row's ring and an agent's step list share it. */
@@ -48,7 +46,7 @@ export function StepRing({
   size?: number;
 }) {
   const stroke = { fill: 'none', stroke: 'currentColor', strokeLinecap: 'round', strokeLinejoin: 'round' } as const;
-  const over = glyph === 'complete' || glyph === 'dropped';
+  const over = glyph != null && glyph !== 'active';
   return (
     <svg
       className="step-ring"
@@ -79,6 +77,7 @@ export function StepRing({
       {glyph === 'active' && <circle data-glyph="active" cx="6" cy="6" r="1.65" fill="currentColor" />}
       {/* Each glyph's ink starts where a ring's does, so a column of marks keeps one left line. */}
       {glyph === 'complete' && <path data-glyph="complete" d="m1.5 6.5 3 3 6-6.5" {...stroke} strokeWidth="1.2" />}
+      {glyph === 'failed' && <path data-glyph="failed" d="M6 1.5v5.2M6 10v.1" {...stroke} strokeWidth="1.8" />}
       {glyph === 'dropped' && (
         <path data-glyph="dropped" d="m1.7 1.7 8.6 8.6m0-8.6-8.6 8.6" {...stroke} strokeWidth="1.2" />
       )}
@@ -86,8 +85,7 @@ export function StepRing({
   );
 }
 
-/** An agent's ring alone, `size` px: the finished share of its counted steps (none for an agent with no step list).
- *  `glyph` is the agent's own state on a row of the Agents list: a finished agent shows its check alone. */
+/** An agent's ring alone, or its outcome glyph once finished. */
 export function AgentTodoRing({
   todo,
   glyph,
