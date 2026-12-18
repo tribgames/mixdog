@@ -574,10 +574,7 @@ impl LeadSurfaceHost {
             let snap = s.feature_denied.snapshot(None).await?;
             let tools: Vec<Arc<dyn Tool>> =
                 readonly_filesystem_tools(&s.pool).into_iter().filter(|tool| tool_disabled_in(&tool.spec().name, &snap.harness).is_none()).collect();
-            return Ok(HarnessPreviewTools {
-                immediate: ToolSet::new(tools).definitions().into_iter().map(preview_tool_json).collect(),
-                deferred: Vec::new(),
-            });
+            return Ok(HarnessPreviewTools { immediate: ToolSet::new(tools).definitions().into_iter().map(preview_tool_json).collect(), deferred: Vec::new() });
         }
         let agent_owned = role == "agent";
         let agent_mode = matches!(role, "bot" | "mixy");
@@ -633,8 +630,10 @@ impl LeadSurfaceHost {
         );
         let mut docs: Vec<Value> = resolved.iter().map(|tool| session_doc(&s.pool, tool)).collect();
         let standalone = internal_tools(&s.pool);
-        let inputs = SurfaceInputs { session: Some(&header), profile_allowed: None, feature_denied: &feature_denied, delegatable_agents: &|| 0 };
-        let mut extra: Vec<Value> = model_internal_tools(&standalone, &s.agent_tools, &inputs).iter().map(tool_doc).collect();
+        let mut extra: Vec<Value> = {
+            let inputs = SurfaceInputs { session: Some(&header), profile_allowed: None, feature_denied: &feature_denied, delegatable_agents: &|| 0 };
+            model_internal_tools(&standalone, &s.agent_tools, &inputs).iter().map(tool_doc).collect()
+        };
         if agent_owned {
             docs = finalize_docs(docs, None, &denied, Some(&self.agent_defs));
             extra = finalize_docs(extra, None, &denied, Some(&self.agent_defs));
@@ -651,8 +650,8 @@ impl LeadSurfaceHost {
         let surface = self.surface();
         surface.apply(&mut session, surface_mode, &extra, &options);
         let built_header = session.as_object().cloned().ok_or_else(|| "the preview surface is not an object".to_owned())?;
-        let builder = SessionToolBuilder::new(s.pool.clone(), s.mcp.clone(), s.skills.clone())
-            .map_err(|error| format!("missing agent tool variant: {}", error.tool))?;
+        let builder =
+            SessionToolBuilder::new(s.pool.clone(), s.mcp.clone(), s.skills.clone()).map_err(|error| format!("missing agent tool variant: {}", error.tool))?;
         let session_surface = SessionSurface::from_header(&built_header, Vec::new());
         let eager = builder.tools(&built_header, &session_surface).await?;
         let immediate = ToolSet::with_builtins(eager.tools, eager.builtins).for_agent(eager.agent).definitions().into_iter().map(preview_tool_json).collect();
@@ -711,10 +710,7 @@ impl LeadSurfaceHost {
         let mut denied = Vec::new();
         let feature_denied = snap.combined();
         if header.contains_key("callerDisallowedTools") {
-            push_unique(
-                &mut denied,
-                denials_live_denied(header, summary, &feature_denied).map_err(String::from)?.into_iter().filter(|name| !name.is_empty()),
-            );
+            push_unique(&mut denied, denials_live_denied(header, summary, &feature_denied).map_err(String::from)?.into_iter().filter(|name| !name.is_empty()));
         } else {
             push_unique(
                 &mut denied,
@@ -813,12 +809,8 @@ impl LeadSurfaceHost {
         // re-enabled eager built-ins (excluded from `internal_tools`) are restored before `apply`.
         let missing = missing_definitions_with_harness(header, &snap.feature_only, &self.file_write, &snap.harness);
         if !missing.is_empty() {
-            let reopened = finalize_docs(
-                self.definition_candidates(thread, header).await?,
-                allowed.as_deref(),
-                &denied,
-                owner_is_agent.then_some(&self.agent_defs),
-            );
+            let reopened =
+                finalize_docs(self.definition_candidates(thread, header).await?, allowed.as_deref(), &denied, owner_is_agent.then_some(&self.agent_defs));
             for doc in reopened {
                 let name = tool_name(&doc);
                 if missing.iter().any(|wanted| wanted.eq_ignore_ascii_case(&name))
@@ -849,10 +841,8 @@ impl LeadSurfaceHost {
         // Stamp provenance from the unmodified header's prior denials and `snap` before staging so
         // newly disabled harness tools are owned without adopting pre-existing independent denials.
         let prior_harness = strings(header.get("harnessDisabledTools"));
-        let mut independent: Vec<String> = strings(header.get("disallowedTools"))
-            .into_iter()
-            .filter(|name| !prior_harness.iter().any(|h| h.eq_ignore_ascii_case(name)))
-            .collect();
+        let mut independent: Vec<String> =
+            strings(header.get("disallowedTools")).into_iter().filter(|name| !prior_harness.iter().any(|h| h.eq_ignore_ascii_case(name))).collect();
         push_unique(&mut independent, snap.feature_only.iter().cloned());
         push_unique(&mut independent, strings(header.get("callerDisallowedTools")));
         if workflow_disallows_agent_tool(&target.summary, session_mode_of(header) == "agent") {
@@ -1241,17 +1231,13 @@ impl TurnSettings for LeadSurfaceHost {
             (None, String::new(), None)
         };
         let key = Applied { gates: gates.clone(), settings };
-        let unchanged = self.applied_to(thread).as_ref() == Some(&key)
-            && !truthy(header.get("promptSettingsRecheck"))
-            && !truthy(header.get("harnessFoldPending"));
+        let unchanged =
+            self.applied_to(thread).as_ref() == Some(&key) && !truthy(header.get("promptSettingsRecheck")) && !truthy(header.get("harnessFoldPending"));
         let staged = self.stage(thread, !unchanged, sections.as_ref().filter(|_| !unchanged)).await.map_err(described)?;
         let harness_changed = truthy(staged.header.get("harnessFoldPending"));
         // After the gates: a tool opened since the compaction is in the catalog the fold builds from.
         if identity {
-            let point = FoldPoint::TurnStart {
-                core_memory_empty: sections.as_ref().is_some_and(|value| value.core_memory.is_empty()),
-                harness_changed,
-            };
+            let point = FoldPoint::TurnStart { core_memory_empty: sections.as_ref().is_some_and(|value| value.core_memory.is_empty()), harness_changed };
             let pre = if harness_changed { None } else { precomposed };
             self.fold_prompt_with(thread, point, pre).await.map_err(described)?;
         } else if harness_changed {
