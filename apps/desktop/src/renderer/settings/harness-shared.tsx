@@ -569,13 +569,13 @@ export function previewRoleLabel(role: HarnessPreviewRole): string {
 export function previewTierLabel(tier: HarnessPreviewTier): string {
   switch (tier) {
     case 'base':
-      return t('Base');
+      return t('Base rules');
     case 'stable':
-      return t('Stable');
+      return t('Skills and tools');
     case 'core':
-      return t('Core');
+      return t('Conversation rules');
     case 'request-end':
-      return t('Request end');
+      return t('Model rules');
   }
 }
 
