@@ -148,6 +148,10 @@ pub trait Registry: Send + Sync {
     }
     /// `Err` when a tag is ambiguous across terminals.
     async fn resolve_tag(&self, tag: &str, scope: &Scope, options: ResolveOptions) -> Result<Option<String>, String>;
+    /// Like [`Self::resolve_tag`], checking scoped tag bindings before interpreting a `sess_` value as a session id.
+    async fn resolve_tag_before_id(&self, tag: &str, scope: &Scope, options: ResolveOptions) -> Result<Option<String>, String> {
+        self.resolve_tag(tag, scope, options).await
+    }
     async fn live_session(&self, session_id: &str) -> Option<SessionFacts>;
     /// The session id a tag is bound to.
     fn tag_session(&self, tag: &str) -> Option<String>;

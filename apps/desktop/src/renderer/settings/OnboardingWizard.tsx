@@ -1,4 +1,4 @@
-import { ExternalLink, Github, Star, UserRound, X } from 'lucide-react';
+import { ExternalLink, GitBranch, Github, Star, UserRound, X } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -20,7 +20,9 @@ import { ClientManagedProviders } from './client-managed-providers';
 import { OAuthControl } from './CapabilitySettings';
 import { OnboardingFooter, OnboardingProgress } from './onboarding-wizard-chrome';
 import { useOnboardingModality, useOnboardingRun, useOnboardingSetup } from './onboarding-wizard-state';
-import { patchCachedGitPanelInfo, preloadGitPanelInfo } from './git-panel-info';
+import { readDesktopStatus } from './desktop-status-cache';
+import { installGitCli, patchCachedGitPanelInfo, preloadGitPanelInfo } from './git-panel-info';
+import { useDesktopStatus } from './use-desktop-status';
 import { GithubDeviceCodeText, useGithubDeviceCode } from './github-device-code';
 import { useGithubCliStatus, useGithubLoginPolling } from './github-login-polling';
 import { probeGithubStarred, readGithubStarred, rememberGithubStarred } from './github-star-storage';
@@ -69,7 +71,7 @@ const STEPS = [
   {
     id: 'star',
     label: () => t('Star'),
-    title: () => t('One last thing'),
+    title: () => t('You’re all set!'),
     subtitle: () => t('Mixdog is free and open source — a GitHub star genuinely helps it grow.'),
   },
 ] as const;
@@ -99,19 +101,25 @@ export function OnboardingWizard({ api, onDone }: { api: DesktopApi; onDone(): v
   useRemoteHostOpenAccess();
   const [step, setStep] = useState(savedStep);
   const [confirmSkip, setConfirmSkip] = useState(false);
+  const [starred, setStarred] = useState(readGithubStarred);
   const layerRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const skipTriggerRef = useRef<HTMLButtonElement | null>(null);
   const advanceRef = useRef<() => void>(() => {});
+  const ghReadyRef = useRef<boolean | null>(null);
+  const finishingRef = useRef(false);
+  const starAttemptedRef = useRef(false);
   // The wizard's fullscreen scrim cannot cover the NATIVE caption controls —
   // hold the titlebar dim claim while the wizard is mounted.
   useEffect(() => acquireTitleBarDim(), []);
-  // Warm the Git and Star steps while the first steps are on screen, so
-  // entering them paints the finished card instead of popping in.
+  // Warm the Git step while the first steps are on screen, and reset per-host
+  // star state when the API handle changes.
   useEffect(() => {
     void preloadGitPanelInfo(api);
-    if (!readGithubStarred()) void probeGithubStarred(api).catch(() => undefined);
+    ghReadyRef.current = null;
+    starAttemptedRef.current = false;
+    setStarred(readGithubStarred());
   }, [api]);
 
   // Resume: remember the furthest UI position; the marker clears on close.
@@ -131,8 +139,36 @@ export function OnboardingWizard({ api, onDone }: { api: DesktopApi; onDone(): v
     }
   };
 
-  const { run, pending, error, setError, capabilityPendingRef } = useOnboardingRun(api);
+  const { run, pending: capabilityPending, error, setError, capabilityPendingRef } = useOnboardingRun(api);
+  const meta = STEPS[step];
+  const git = useDesktopStatus(api, 'gitCli', meta.id === 'git' && Boolean(api.gitCliStatus));
+  const gitReady = !api.gitCliStatus || git?.installed === true;
+  const [installingGit, setInstallingGit] = useState(false);
+  const pending = installingGit ? 'install-git' : capabilityPending;
   const { loading, load, providerSetup, profile, setProfile } = useOnboardingSetup(api, setError);
+  const isFinal = meta.id === 'star';
+
+  useEffect(() => {
+    if (readGithubStarred()) {
+      setStarred(true);
+      return;
+    }
+    // Warm once on mount (null); refresh on entering the final step if gh was not ready yet.
+    if (ghReadyRef.current === true || (ghReadyRef.current === false && !isFinal)) return;
+    let live = true;
+    void probeGithubStarred(api)
+      .then((status) => {
+        if (!live) return;
+        ghReadyRef.current = status?.available === true;
+        if (status?.starred) setStarred(true);
+      })
+      .catch(() => {
+        if (live) ghReadyRef.current = false;
+      });
+    return () => {
+      live = false;
+    };
+  }, [api, isFinal]);
 
   const saveApiKey = async (event: FormEvent<HTMLFormElement>, provider: string) => {
     event.preventDefault();
@@ -146,12 +182,41 @@ export function OnboardingWizard({ api, onDone }: { api: DesktopApi; onDone(): v
   };
 
   // Every step saves as it changes (models stay untouched: the first turn picks
-  // a connected provider's model), so Finish and Skip both only mark it done.
-  const finish = async () => {
-    const result = await run('skipOnboarding', [], 'finish-onboarding');
-    if (result !== undefined) {
-      clearResume();
-      onDone();
+  // a connected provider's model), so Start and Skip both only mark it done.
+  const finish = async (withStar = false) => {
+    if (installingGit || finishingRef.current || capabilityPendingRef.current || (withStar && loading)) return;
+    finishingRef.current = true;
+    if (withStar && !starAttemptedRef.current && !starred && !readGithubStarred()) {
+      starAttemptedRef.current = true;
+      const openRepo = () => {
+        if (!api.openExternal) {
+          starAttemptedRef.current = false;
+          return;
+        }
+        void api.openExternal(MIXDOG_REPO_URL).catch(() => {
+          starAttemptedRef.current = false;
+        });
+      };
+      // Launch star/browser inside the click gesture and finish without awaiting it.
+      if (ghReadyRef.current && api.starGithub) {
+        void api
+          .starGithub()
+          .then((result) => (result?.starred === true ? setStarred(rememberGithubStarred(true)) : openRepo()))
+          .catch(openRepo);
+      } else {
+        openRepo();
+      }
+    }
+    let done = false;
+    try {
+      const result = await run('skipOnboarding', [], 'finish-onboarding');
+      if (result !== undefined) {
+        done = true;
+        clearResume();
+        onDone();
+      }
+    } finally {
+      if (!done) finishingRef.current = false;
     }
   };
 
@@ -187,14 +252,12 @@ export function OnboardingWizard({ api, onDone }: { api: DesktopApi; onDone(): v
   advanceRef.current = () => {
     // Commit the title before a keyboard shortcut unmounts its input.
     if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
-    if (loading || capabilityPendingRef.current) return;
+    if (loading || installingGit || capabilityPendingRef.current) return;
     if (step < STEPS.length - 1) goToStep(step + 1);
     else void finish();
   };
 
   useOnboardingModality({ layerRef, dialogRef, closeRef, advanceRef, requestSkip });
-
-  const meta = STEPS[step];
 
   return createPortal(
     // Scrim click-to-dismiss asks for skip confirmation; keyboard dismissal is the document Escape handler.
@@ -217,10 +280,12 @@ export function OnboardingWizard({ api, onDone }: { api: DesktopApi; onDone(): v
         tabIndex={-1}
       >
         <header>
-          <div className="onboarding-hero">
-            <h1 id="onboarding-title">{meta.title()}</h1>
-            <p>{meta.subtitle()}</p>
-          </div>
+          {!isFinal && (
+            <div className="onboarding-hero">
+              <h1 id="onboarding-title">{meta.title()}</h1>
+              <p>{meta.subtitle()}</p>
+            </div>
+          )}
           <div className="onboarding-top-actions">
             <OnboardingProgress steps={STEPS} step={step} busy={Boolean(pending)} onGo={goToStep} />
             <button
@@ -264,8 +329,16 @@ export function OnboardingWizard({ api, onDone }: { api: DesktopApi; onDone(): v
                     onReload={() => void load(true)}
                   />
                 )}
-                {meta.id === 'git' && <GitStep api={api} />}
-                {meta.id === 'star' && <StarStep api={api} />}
+                {meta.id === 'git' && !gitReady && (
+                  <GitCliCard
+                    api={api}
+                    missing={git?.installed === false}
+                    pending={pending}
+                    setInstalling={setInstallingGit}
+                  />
+                )}
+                {meta.id === 'git' && <GitStep api={api} gitReady={gitReady} />}
+                {isFinal && <CompleteStep title={meta.title()} note={meta.subtitle()} starred={starred} />}
               </div>
               {error && <ErrorNotice {...screenNoticeProps(error)} />}
             </div>
@@ -276,10 +349,12 @@ export function OnboardingWizard({ api, onDone }: { api: DesktopApi; onDone(): v
           stepCount={STEPS.length}
           busy={Boolean(pending)}
           loading={loading}
+          starred={starred}
           onSkip={requestSkip}
           onBack={() => setStep((value) => value - 1)}
           onNext={() => advanceRef.current()}
           onFinish={() => void finish()}
+          onStarAndFinish={() => void finish(true)}
         />
         {confirmSkip && (
           <OnboardingSkipConfirmation onCancel={closeSkipConfirmation} onConfirm={confirmSkipOnboarding} />
@@ -459,10 +534,69 @@ function ProviderStep({
   );
 }
 
+function GitCliCard({
+  api,
+  missing,
+  pending,
+  setInstalling,
+}: {
+  api: DesktopApi;
+  missing: boolean;
+  pending: string;
+  setInstalling(value: boolean): void;
+}) {
+  const [error, setError] = useState('');
+  const [checking, setChecking] = useState(false);
+  const actionLabel = missing ? t('Install {{name}}', { name: 'Git CLI' }) : t('Check again');
+  const busyLabel = missing ? t('Installing…') : t('Checking…');
+  const handleClick = async () => {
+    const setBusy = missing ? setInstalling : setChecking;
+    setBusy(true);
+    setError('');
+    try {
+      if (missing) await installGitCli(api);
+      else await readDesktopStatus(api, 'gitCli');
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="onboarding-card">
+      <div className="onboarding-card-head">
+        <span className="onboarding-card-icon" aria-hidden="true">
+          <GitBranch size={20} />
+        </span>
+        <div className="onboarding-card-heading">
+          <b className="onboarding-card-title">{t('Git')}</b>
+          <span className="onboarding-pill warn">{missing ? t('Not installed') : t('Not checked')}</span>
+        </div>
+      </div>
+      {missing && (
+        <p className="onboarding-card-text">
+          {api.installGitCli
+            ? t('Git was not found on PATH. Local Git and worktrees are unavailable.')
+            : t('Git installation is unavailable on this host.')}
+        </p>
+      )}
+      {(!missing || api.installGitCli) && (
+        <div className="onboarding-card-actions">
+          <button type="button" disabled={Boolean(pending) || checking} onClick={handleClick}>
+            {checking || pending === 'install-git' ? busyLabel : actionLabel}
+          </button>
+        </div>
+      )}
+      <ErrorNotice errors={[error]} />
+    </div>
+  );
+}
+
 // Extensions → Git & GitHub in onboarding clothes: GitHub CLI status, guided install, and
 // the device-flow Connect. A completed Connect adopts the account as the git
 // commit identity — the same rule the settings panel follows.
-function GitStep({ api }: { api: DesktopApi }) {
+function GitStep({ api, gitReady }: { api: DesktopApi; gitReady: boolean }) {
   const supported = typeof api.githubCliStatus === 'function';
   const [flow, setFlow] = useState<DesktopGithubCliLoginFlow | null>(null);
   const [busy, setBusy] = useState('');
@@ -510,14 +644,14 @@ function GitStep({ api }: { api: DesktopApi }) {
   }, [api, setAccount]);
 
   useEffect(() => {
-    if (flowState !== 'success' || !flowId) return;
+    if (!gitReady || flowState !== 'success' || !flowId) return;
     if (identityFlow.current === flowId) return;
     identityFlow.current = flowId;
     void syncIdentity();
-  }, [flowId, flowState, syncIdentity]);
+  }, [gitReady, flowId, flowState, syncIdentity]);
 
   useEffect(() => {
-    if (!authenticated || flowId || identityAdopted.current) return undefined;
+    if (!gitReady || !authenticated || flowId || identityAdopted.current) return undefined;
     let live = true;
     void api
       .gitGlobalConfig?.()
@@ -532,7 +666,7 @@ function GitStep({ api }: { api: DesktopApi }) {
     return () => {
       live = false;
     };
-  }, [api, authenticated, flowId, syncIdentity]);
+  }, [api, gitReady, authenticated, flowId, syncIdentity]);
 
   if (!supported) {
     return (
@@ -584,7 +718,7 @@ function GitStep({ api }: { api: DesktopApi }) {
       {flowLive && deviceCode.active ? (
         <GithubDeviceCodeText state={deviceCode} />
       ) : (
-        !(authenticated && gitError) && (
+        !(authenticated && (gitError || !gitReady)) && (
           <p className="onboarding-card-text">
             {authenticated ? t('Commits and pull requests are ready to go.') : connectHint}
           </p>
@@ -683,82 +817,99 @@ function githubPill(loading: boolean, installed: boolean, authenticated: boolean
   return authenticated ? ['ok', t('Connected')] : ['warn', t('Not connected')];
 }
 
-function starLabel(starred: boolean, busy: boolean): string {
-  if (starred) return t('Starred');
-  return busy ? t('Starring…') : t('Star');
-}
-
-// Final step: the About panel's star action (gh CLI when signed in, repo page
-// otherwise) framed as the closing ask before Finish.
-function StarStep({ api }: { api: DesktopApi }) {
-  const [ghReady, setGhReady] = useState(false);
-  // A remembered star paints at once (the About panel's rule) and skips the
-  // probe; otherwise the probe fills in gh availability.
-  const [starred, setStarred] = useState(readGithubStarred);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (readGithubStarred()) return undefined;
-    let live = true;
-    void probeGithubStarred(api)
-      .then((status) => {
-        if (!live || !status) return;
-        setGhReady(status.available);
-        setStarred(status.starred);
-      })
-      .catch(() => {
-        /* the button stays a plain repo link */
-      });
-    return () => {
-      live = false;
-    };
-  }, [api]);
-  const open = (url: string) => openExternalOn(api, url);
-  const star = () => {
-    if (starred || !ghReady || !api.starGithub) {
-      open(MIXDOG_REPO_URL);
-      return;
-    }
-    setBusy(true);
-    void api
-      .starGithub()
-      .then((result) => setStarred(rememberGithubStarred(result?.starred === true)))
-      .catch(() => open(MIXDOG_REPO_URL))
-      .finally(() => setBusy(false));
-  };
+function CompleteStep({ title: heading, note, starred }: { title: string; note: string; starred: boolean }) {
   return (
-    <div className="onboarding-card">
-      <div className="onboarding-card-head">
-        <span className="onboarding-card-icon" aria-hidden="true">
-          <Github size={20} />
-        </span>
-        <div className="onboarding-card-heading">
-          <b className="onboarding-card-title">mixdog</b>
-          <span className="onboarding-pill neutral">{t('Public')}</span>
-        </div>
-      </div>
-      <p className="onboarding-card-text">
-        {t('Standalone coding agent — multi-provider agent workflows across CLI, desktop, and phone.')}{' '}
-        {starred
-          ? t('Thank you for the star — it genuinely helps Mixdog grow!')
-          : t('Built in the open; a star helps other developers find it.')}
+    <div className="onboarding-complete">
+      <svg
+        className="onboarding-complete-mark"
+        viewBox="0 0 220 104"
+        width="220"
+        height="104"
+        fill="none"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <circle cx="110" cy="54" r="44" stroke="var(--mx-border)" strokeWidth="1.2" strokeDasharray="4 6" />
+        <circle
+          cx="110"
+          cy="54"
+          r="34"
+          fill="var(--mx-success)"
+          fillOpacity="0.1"
+          stroke="var(--mx-success)"
+          strokeOpacity="0.3"
+          strokeWidth="1"
+        />
+        <circle cx="110" cy="54" r="24" fill="var(--mx-success-bg)" stroke="var(--mx-success)" strokeWidth="1.75" />
+        <path
+          d="M99.5 54.5 106.5 61.5 121 47"
+          stroke="var(--mx-success)"
+          strokeWidth="3"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <polygon points="44,24 46.2,29.8 52,32 46.2,34.2 44,40 41.8,34.2 36,32 41.8,29.8" fill="var(--mx-warning)" />
+        <polygon points="56,70 57.5,73.5 61,75 57.5,76.5 56,80 54.5,76.5 51,75 54.5,73.5" fill="var(--mx-accent)" />
+        <rect
+          x="24"
+          y="53"
+          width="11"
+          height="3.2"
+          rx="1.6"
+          transform="rotate(-26 24 53)"
+          fill="var(--mx-text-muted)"
+          fillOpacity="0.65"
+        />
+        <circle cx="62" cy="21" r="2.6" fill="var(--mx-success)" fillOpacity="0.85" />
+        <circle cx="38" cy="70" r="2" fill="var(--mx-text-muted)" fillOpacity="0.45" />
+        <path d="M47 46 A12 12 0 0 1 53 56" stroke="var(--mx-border)" strokeWidth="1.5" strokeLinecap="round" />
+        <polygon
+          points="176,22 178.4,27.6 184,30 178.4,32.4 176,38 173.6,32.4 168,30 173.6,27.6"
+          fill="var(--mx-accent)"
+        />
+        <polygon
+          points="166,68 167.6,71.4 171,73 167.6,74.6 166,78 164.4,74.6 161,73 164.4,71.4"
+          fill="var(--mx-warning)"
+        />
+        <rect
+          x="184"
+          y="48"
+          width="11"
+          height="3.2"
+          rx="1.6"
+          transform="rotate(24 184 48)"
+          fill="var(--mx-success)"
+          fillOpacity="0.85"
+        />
+        <rect
+          x="155"
+          y="19"
+          width="8"
+          height="2.6"
+          rx="1.3"
+          transform="rotate(-38 155 19)"
+          fill="var(--mx-text-muted)"
+          fillOpacity="0.55"
+        />
+        <circle cx="182" cy="67" r="2.3" fill="var(--mx-text-muted)" fillOpacity="0.5" />
+        <circle cx="150" cy="83" r="2.4" fill="var(--mx-success)" fillOpacity="0.75" />
+        <path d="M172 52 A12 12 0 0 1 167 61" stroke="var(--mx-border)" strokeWidth="1.5" strokeLinecap="round" />
+      </svg>
+      <h1 id="onboarding-title" className="onboarding-complete-title">
+        {heading}
+      </h1>
+      <p className="onboarding-complete-desc">
+        {t('Your preferences are set. You can change them later in Settings.')}
       </p>
-      <div className="onboarding-repo-meta">
-        <span>
-          <i aria-hidden="true" /> {t('Free & open source')}
-        </span>
-        <span>{t('Runs on your machine')}</span>
-        <span>{t('No sign-up')}</span>
-      </div>
-      <div className="onboarding-card-actions">
-        <button type="button" className="ghost" disabled={busy} onClick={() => open(MIXDOG_REPO_URL)}>
-          <ExternalLink size={14} /> {t('Open on GitHub')}
-        </button>
-        {/* Star sits at the card's bottom-right — the easiest spot to hit. */}
-        <button type="button" className={starred ? 'starred' : undefined} disabled={busy || starred} onClick={star}>
-          <Star size={14} fill={starred ? 'currentColor' : 'none'} />
-          {starLabel(starred, busy)}
-        </button>
-      </div>
+      <p className="onboarding-complete-note">
+        <Star
+          className="onboarding-complete-note-star"
+          size={13}
+          fill={starred ? 'currentColor' : 'none'}
+          aria-hidden="true"
+        />
+        <span>{starred ? t('Thank you for the star — it genuinely helps Mixdog grow!') : note}</span>
+      </p>
     </div>
   );
 }

@@ -99,22 +99,48 @@ pub(crate) fn choose(config: &Map<String, Value>) -> Chosen {
     }
 }
 
+#[derive(Clone)]
+struct ExplorerPromptSources {
+    plugin_root: std::path::PathBuf,
+    data_dir: std::path::PathBuf,
+    io: mixdog_rt::InteractiveIo,
+    harness: Arc<crate::run_host::workflow_surface::HarnessMetaCache>,
+}
+
 pub struct ConfigExplorerHost {
     config: ConfigSnapshot,
     facts: Arc<dyn RouteFacts>,
     /// Bound once the pool exists: the pool holds the `explore` tool, which holds this host.
     tools: OnceLock<ToolSet>,
+    bound_tools: OnceLock<Vec<Arc<dyn Tool>>>,
+    prompt_sources: Option<ExplorerPromptSources>,
 }
 
 impl ConfigExplorerHost {
     pub fn new(config: ConfigSnapshot, facts: Arc<dyn RouteFacts>) -> Self {
-        Self { config, facts, tools: OnceLock::new() }
+        Self { config, facts, tools: OnceLock::new(), bound_tools: OnceLock::new(), prompt_sources: None }
     }
 
+    /// Configures `EXPLORER.md` overlay resolution (`data_dir/rules/agent/EXPLORER.md` over shipped)
+    /// and the in-memory `harness.json` cache refreshed on `io`.
+    pub fn with_prompt_sources(mut self, plugin_root: std::path::PathBuf, data_dir: std::path::PathBuf, io: mixdog_rt::InteractiveIo) -> Self {
+        let harness = Arc::new(crate::run_host::workflow_surface::HarnessMetaCache::new(io, data_dir.clone()));
+        self.prompt_sources = Some(ExplorerPromptSources { plugin_root, data_dir, io, harness });
+        self
+    }
+
+    /// Refreshes the cached `harness.json` snapshot on the interactive-io lane.
+    pub async fn refresh_harness(&self) {
+        if let Some(sources) = self.prompt_sources.as_ref() {
+            let _ = sources.harness.refresh().await;
+        }
+    }
     /// Takes the read-only filesystem tools out of `pool`, the registry the session tool sets
     /// are built from (`tools(Services)`). Once, before the first query.
     pub fn bind(&self, pool: &[Arc<dyn Tool>]) {
-        assert!(self.tools.set(ToolSet::new(readonly_filesystem_tools(pool))).is_ok(), "the explorer's tools are bound once");
+        let readonly = readonly_filesystem_tools(pool);
+        assert!(self.bound_tools.set(readonly.clone()).is_ok(), "the explorer's tools are bound once");
+        let _ = self.tools.set(ToolSet::new(readonly));
     }
 
     async fn resolve_provider(&self, config: &Obj, provider: &str, model: &str) -> Result<Arc<dyn ProviderAdapter>, String> {
@@ -299,6 +325,21 @@ fn request_for_explorer_route(facts: &dyn RouteFacts, fields: &Obj) -> RouteSwit
 
 #[async_trait]
 impl ExplorerHost for ConfigExplorerHost {
+    async fn system_prompt_template(&self) -> Option<String> {
+        let sources = self.prompt_sources.as_ref()?.clone();
+        let (plugin_root, data_dir) = (sources.plugin_root, sources.data_dir);
+        let seq = sources.harness.begin_refresh();
+        let (text, meta) = mixdog_core_base::support::on_lane(sources.io, &mixdog_rt::CancellationToken::new(), move |_| {
+            let files = mixdog_core_prompt::prompt::source_files::LiveFiles;
+            let text = crate::run_host::rules::build_explorer_prompt_template(&files, &plugin_root, Some(&data_dir));
+            let meta = crate::run_host::rules::read_harness_meta_files(&files, &data_dir);
+            (text, meta)
+        })
+        .await
+        .ok()?;
+        sources.harness.store(seq, meta);
+        (!text.is_empty()).then_some(text)
+    }
     async fn route(&self) -> Result<ExplorerRoute, String> {
         let config = (self.config)();
         let chosen = match choose(&config) {
@@ -359,7 +400,16 @@ impl ExplorerHost for ConfigExplorerHost {
     }
 
     fn tools(&self) -> ToolSet {
-        self.tools.get().expect("the explorer's tools are bound before a query").clone()
+        let default_set = self.tools.get().expect("the explorer's tools are bound before a query");
+        let Some(sources) = self.prompt_sources.as_ref() else {
+            return default_set.clone();
+        };
+        let meta = sources.harness.get();
+        if meta.disabled_tools.is_empty() {
+            return default_set.clone();
+        }
+        let bound = self.bound_tools.get().expect("the explorer's tools are bound before a query");
+        ToolSet::new(bound.iter().filter(|tool| !meta.is_tool_disabled(&tool.spec().name)).cloned().collect())
     }
 }
 
@@ -658,5 +708,74 @@ mod key_provider_tests {
         assert_eq!((answer.text.as_str(), answer.late), ("src/fallback.rs:7 ok", false));
         assert_eq!(*fallback.seen_models.lock().unwrap(), ["gpt-6.2-sol"]);
         assert_eq!(*fallback.seen_params.lock().unwrap(), [Some(json!({ "serviceTier": "priority" }))]);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods, reason = "test setup writes temporary harness.json")]
+    async fn explorer_tools_exclude_harness_disabled_tools() {
+        struct StubTool(mixdog_core_api::domain::tool::ToolSpec);
+        #[async_trait]
+        impl Tool for StubTool {
+            fn spec(&self) -> &mixdog_core_api::domain::tool::ToolSpec {
+                &self.0
+            }
+            async fn call(
+                &self,
+                _: &mixdog_core_api::domain::tool::ToolContext,
+                _: Value,
+            ) -> mixdog_core_api::domain::tool::ToolOutcome {
+                unreachable!("stub tool is not called")
+            }
+        }
+        let mk = |name: &str| -> Arc<dyn Tool> {
+            Arc::new(StubTool(mixdog_core_api::domain::tool::ToolSpec {
+                name: name.into(),
+                title: None,
+                trigger: None,
+                public: true,
+                aliases: Vec::new(),
+                description: String::new(),
+                input_schema: json!({ "type": "object" }),
+                annotations: mixdog_core_api::domain::tool::ToolAnnotations {
+                    read_only_hint: Some(true),
+                    ..mixdog_core_api::domain::tool::ToolAnnotations::default()
+                },
+                parallel_safe: true,
+                exclusive_with: Vec::new(),
+            }))
+        };
+        let (dir, host) = host_over(Map::new(), Arc::new(ProviderRegistry::new(Arc::new(StoredKey)))).await;
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let host = host.with_prompt_sources(dir.path().to_path_buf(), data.clone(), mixdog_rt::testing::tokens().interactive_io);
+        host.bind(&[mk("read"), mk("grep"), mk("find")]);
+
+        assert!(host.tools().get("read").is_some());
+        assert!(host.tools().get("grep").is_some());
+        assert!(host.tools().get("find").is_some());
+
+        std::fs::write(data.join("harness.json"), r#"{"disabledTools":["grep","load_tool"]}"#).unwrap();
+        // `tools()` reads only the in-memory cache without sync disk I/O until refreshed on the lane.
+        assert!(host.tools().get("grep").is_some(), "unrefreshed cache must not read disk synchronously");
+        host.system_prompt_template().await;
+        let filtered = host.tools();
+        assert!(filtered.get("read").is_some());
+        assert!(filtered.get("grep").is_none(), "harness-disabled grep must be excluded from Explorer");
+        assert!(filtered.get("find").is_some());
+
+        // Changing `harness.json` on disk without refreshing leaves the cached `tools()` snapshot intact.
+        std::fs::write(data.join("harness.json"), r#"{"disabledTools":["read"]}"#).unwrap();
+        let still_cached = host.tools();
+        assert!(still_cached.get("grep").is_none());
+        assert!(still_cached.get("read").is_some());
+
+        host.refresh_harness().await;
+        let updated = host.tools();
+        assert!(updated.get("read").is_none());
+        assert!(updated.get("grep").is_some(), "re-enabled grep returns after async refresh");
+
+        std::fs::remove_file(data.join("harness.json")).unwrap();
+        host.system_prompt_template().await;
+        assert!(host.tools().get("read").is_some());
     }
 }

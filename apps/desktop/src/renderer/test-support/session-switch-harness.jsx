@@ -90,7 +90,7 @@ function publish(t) {
   t.sub.published = { fold: t.sub.fold, requests: t.requests.length };
   emit({
     sessionId: t.id,
-    snapshot,
+    snapshot: t.revisions ? { ...snapshot, ...t.revisions } : snapshot,
     frameSource: 'live',
     streamPosition: { epoch: `e${t.resumes}`, seq: ++stamp, order: stamp },
   });
@@ -524,8 +524,9 @@ const core = {
     tell(t, ['thread/transcript/changed', { lineage: 1, change: { op: 'insert', unit: unitOf(t.records.at(-1)) } }]);
   },
   /** The reply starts streaming (a row no record holds). */
-  stream(id, delta = '') {
+  stream(id, delta = '', revisions) {
     const t = thread(id);
+    if (revisions) t.revisions = { ...t.revisions, ...revisions };
     if (!t.live) {
       t.live = { id: `${id}-r${t.turn}`, text: '' };
       tell(t, [

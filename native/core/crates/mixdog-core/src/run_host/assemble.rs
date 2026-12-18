@@ -1277,6 +1277,7 @@ impl HostRunParts {
         let switch_bus = Arc::new(RouteSwitchBus::new());
         let sink_bus = switch_bus.clone();
         let mut hop = RouteHop::new(host)
+            .with_turn(turn.as_str())
             .with_on_route_switch(move |event| {
                 sink_bus.push(event);
             })
@@ -1450,10 +1451,17 @@ impl HostRunParts {
         resolve_request_effort(header, None, &*self.services.facts)
     }
 
-    /// The source of the tail reminder the session's sends carry (`withTailReminder`): what the
-    /// turn's own assembly gives the loop, and what a cache warm adds to the request it replays.
-    pub fn tail_reminder(&self, header: &Header) -> Arc<dyn mixdog_agent::env::TailReminder> {
-        super::tail::session_tail_reminder(self.services.seams.tail_context(header))
+    /// The source of the tail reminder the session's sends carry (`withTailReminder`): loaded on the
+    /// interactive-io lane for both turn assembly and cache-warm replays.
+    pub async fn tail_reminder(&self, header: &Header) -> Arc<dyn mixdog_agent::env::TailReminder> {
+        let context = self.services.seams.tail_context(header);
+        super::tail::dynamic_session_tail_reminder_async(
+            self.services.io.interactive,
+            context,
+            self.services.seams.plugin_root(),
+            self.services.seams.data_dir(),
+        )
+        .await
     }
 }
 
@@ -1937,7 +1945,7 @@ impl RunParts for HostRunParts {
             }),
             reaction_targets: Some(s.reaction_targets.clone()),
             vision: settings.vision,
-            tail: Some(self.tail_reminder(header)),
+            tail: Some(self.tail_reminder(header).await),
             route,
             switch_bus,
         })
@@ -2173,7 +2181,7 @@ impl HostRunParts {
                 mixdog_protocol::text_class::is_internal_transcript_display_text,
             ))),
             reaction_scope: Some(ReactionScope::new(s.reaction_targets.clone(), session_id)),
-            tail: Some(self.tail_reminder(header)),
+            tail: Some(self.tail_reminder(header).await),
             side: Some(side),
             step_judge,
             artifacts: Some(artifacts),

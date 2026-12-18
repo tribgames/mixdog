@@ -904,3 +904,269 @@ async fn a_large_scanned_pdf_goes_by_reference_before_send_even_with_auto_compac
         assert_eq!(std::fs::read(copy).unwrap(), bytes);
     }
 }
+
+/// End-to-end native terminal boundary (`Run` + `SteerQueue` + `PortSink` + `SessionActor`): the
+/// ended assistant reply commits strictly before the steer's atomic dequeue+row unit, and no
+/// published feed batch clears the queue without delivering the injected steer row alongside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn native_terminal_steer_commits_answer_before_atomic_dequeue_and_row() {
+    use mixdog_store::schema::record::QueueAction;
+
+    let go_complete = Arc::new(tokio::sync::Notify::new());
+    let provider = Arc::new(HeldScripted(
+        Scripted {
+            id: ProviderId::from("scripted"),
+            policy: RetryPolicy::codex_default(),
+            keepalive: KeepaliveSchedule::SPEC,
+            codec: MockCodec,
+            script: Mutex::new(VecDeque::from([
+                vec![StreamEvent::TextDelta("first answer".into()), StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None }],
+                vec![StreamEvent::TextDelta("second answer".into()), StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None }],
+            ])),
+            requests: Mutex::new(Vec::new()),
+            fail_first: std::sync::atomic::AtomicBool::new(false),
+        },
+        go_complete.clone(),
+        0,
+    ));
+    let rig = Rig::new();
+    let workspace = tempfile::tempdir().unwrap();
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.transcript = Arc::new(mixdog_core_session::session::testing::RecordTranscript::new());
+    deps.runs = Arc::new(RunHostFactory::new(
+        mixdog_services::task_reports::runtime_state::RuntimeLiveness::new(),
+        mixdog_tools::web::NativeSearchUsageSinks::new(),
+        Arc::new(Parts { provider: provider.clone(), workspace: workspace.path().to_path_buf(), more: Vec::new(), settle: None, effort: None }),
+    ));
+    let directory = SessionDirectory::new(Arc::new(deps));
+    let reply = directory
+        .request(request("thread/start", json!({ "opId": "op-ts-0", "kind": "task", "projectPath": "/ws" }), "op-ts-0"))
+        .await
+        .expect("thread/start");
+    let Reply::Subscribe(subscribe) = reply else { panic!("thread/start subscribes") };
+    let id = ThreadId::from(subscribe.result["thread"]["id"].as_str().expect("thread id"));
+    let handle = directory.handle(&id).expect("loaded");
+    handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-ts-1", "input": { "prompt": "go" } }), "op-ts-1")).await.expect("turn/start");
+
+    eventually_on_awaiting(
+        || "first answer delta before queueing steer".to_owned(),
+        &[handle.stepped()],
+        || rig.feeds.frames(id.as_str()).iter().any(|(_, m, p)| m == "item/agentMessage/delta" && p["delta"] == "first answer").then_some(()),
+    )
+    .await;
+
+    handle
+        .request(request(
+            "turn/start",
+            json!({ "threadId": id, "opId": "op-ts-2", "input": { "prompt": "follow-up steer", "options": { "clientSubmissionId": "sub-term-1" } } }),
+            "op-ts-2",
+        ))
+        .await
+        .expect("queue steer");
+    eventually_on_awaiting(
+        || "durable queued steer".to_owned(),
+        &[handle.stepped()],
+        || rig.feeds.frames(id.as_str()).iter().any(|(_, m, p)| m == "thread/queue/changed" && p["queued"].as_array().is_some_and(|q| !q.is_empty())).then_some(()),
+    )
+    .await;
+
+    go_complete.notify_one();
+    eventually_on_awaiting(
+        || "turn end and feed completion".to_owned(),
+        &[handle.stepped()],
+        || (ended_runs(&rig, &id) == 1 && rig.feeds.frames(id.as_str()).iter().any(|(_, m, _)| m == "turn/completed")).then_some(()),
+    )
+    .await;
+
+    let records = rig.store.records(&id);
+    let mut cursor = 0;
+    let mut dequeue_batch = None;
+    for len in rig.store.batches_of(&id) {
+        let slice = &records[cursor..cursor + len];
+        if slice.iter().any(|(_, r)| matches!(r, Record::Queue(q) if q.action == QueueAction::Dequeue)) {
+            dequeue_batch = Some((cursor, slice));
+            break;
+        }
+        cursor += len;
+    }
+    let (batch_start, slice) = dequeue_batch.expect("steer dequeue batch");
+    let deq_in_batch = slice.iter().position(|(_, r)| matches!(r, Record::Queue(q) if q.action == QueueAction::Dequeue)).expect("dequeue in batch");
+    let steer_in_batch = slice.get(deq_in_batch + 1).expect("steer item must stay in the same durability batch as its dequeue");
+    assert!(
+        matches!(
+            &steer_in_batch.1,
+            Record::Item(item)
+                if item.role.as_ref().map(|r| r.as_str()) == Some("user")
+                    && matches!(&item.body, Slot::Inline(body) if body["content"] == "follow-up steer")
+        ),
+        "dequeue must be immediately followed by the steer row in the same batch: {slice:?}"
+    );
+    let dequeue_idx = batch_start + deq_in_batch;
+    let first_idx = records
+        .iter()
+        .position(|(_, r)| matches!(r, Record::Item(item) if matches!(&item.body, Slot::Inline(body) if body["role"] == "assistant" && body["content"] == "first answer")))
+        .expect("first assistant row");
+    let second_idx = records
+        .iter()
+        .position(|(_, r)| matches!(r, Record::Item(item) if matches!(&item.body, Slot::Inline(body) if body["role"] == "assistant" && body["content"] == "second answer")))
+        .expect("second assistant row");
+    assert!(first_idx < dequeue_idx && dequeue_idx + 1 < second_idx, "expected first ({first_idx}) < steer ({dequeue_idx}) < second ({second_idx})");
+
+    fn item_text(params: &Value) -> &str {
+        params["item"]["text"]
+            .as_str()
+            .or_else(|| params["item"]["content"].as_array().and_then(|arr| arr.first()).and_then(|part| part["text"].as_str()))
+            .unwrap_or_default()
+    }
+    let mut saw_queued = false;
+    let mut saw_atomic_release = false;
+    for batch in rig.feeds.batches(id.as_str()) {
+        let has_nonempty_queue = batch.iter().any(|(_, m, p)| m == "thread/queue/changed" && p["queued"].as_array().is_some_and(|q| !q.is_empty()));
+        let has_empty_queue = batch.iter().any(|(_, m, p)| m == "thread/queue/changed" && p["queued"].as_array().is_some_and(Vec::is_empty));
+        let has_steer_row = batch.iter().any(|(_, m, p)| m == "item/completed" && p["item"]["type"] == "userMessage" && item_text(p) == "follow-up steer");
+        if saw_queued && has_empty_queue && !saw_atomic_release {
+            assert!(has_steer_row, "queue cleared without steer row in the same publish batch: {batch:?}");
+            saw_atomic_release = true;
+        }
+        saw_queued |= has_nonempty_queue;
+    }
+    assert!(saw_atomic_release, "expected atomic publish batch containing empty queue and steer row");
+
+    {
+        let requests = lock(&provider.0.requests);
+        assert_eq!(requests.len(), 2);
+        let tail: Vec<(Role, String)> = requests[1]
+            .messages
+            .iter()
+            .rev()
+            .take(2)
+            .map(|m| (m.role, match &m.content { Content::Text(t) => t.to_string(), _ => String::new() }))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        assert_eq!(tail, vec![(Role::Assistant, "first answer".to_owned()), (Role::User, "follow-up steer".to_owned())]);
+    }
+    directory.shutdown().await;
+}
+
+/// If an earlier assistant row commit fails asynchronously (here `CommitUnread` when its `row-facts`
+/// lane job is refused), a queued `Job::Steers` behind it must not commit or dequeue the steer,
+/// must not append it to `sink.turn`, and must release the reservation so the entry stays queued.
+#[tokio::test]
+async fn earlier_assistant_commit_failure_prevents_steer_commit_and_keeps_queue() {
+    use crate::run_host::steer::SteerCommitter as _;
+    use mixdog_agent::env::SteerCommitError;
+    use mixdog_core_session::session::run::{DrainRequest, DrainStage, Priority};
+    use mixdog_store::schema::record::QueueAction;
+    use tokio::sync::Notify;
+
+    let req = DrainRequest { stage: DrainStage::Terminal, max_priority: Priority::Next };
+    let rig = Rig::new();
+    let workspace = tempfile::tempdir().unwrap();
+    let provider = Arc::new(Scripted {
+        id: ProviderId::from("scripted"),
+        policy: RetryPolicy::codex_default(),
+        keepalive: KeepaliveSchedule::SPEC,
+        codec: MockCodec,
+        script: Mutex::new(VecDeque::new()),
+        requests: Mutex::new(Vec::new()),
+        fail_first: AtomicBool::new(false),
+    });
+    let parts: Arc<dyn RunParts> =
+        Arc::new(Parts { provider, workspace: workspace.path().to_path_buf(), more: Vec::new(), settle: None, effort: None });
+    let ready = Arc::new(Notify::new());
+    let checked = Arc::new(Notify::new());
+    let finish = Arc::new(Notify::new());
+    let started: Arc<Mutex<Vec<String>>> = Arc::default();
+    let started_notify = Arc::new(Notify::new());
+    rig.set_script(Arc::new({
+        let (parts, ready, checked, finish, started, started_notify) =
+            (parts.clone(), ready.clone(), checked.clone(), finish.clone(), started.clone(), started_notify.clone());
+        move |run| {
+            let (parts, ready, checked, finish, started, started_notify) =
+                (parts.clone(), ready.clone(), checked.clone(), finish.clone(), started.clone(), started_notify.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                let prompt = match &run.input.prompt {
+                    mixdog_protocol::PromptContent::Text(text) => text.clone(),
+                    _ => String::new(),
+                };
+                lock(&started).push(prompt.clone());
+                started_notify.notify_waiters();
+                if prompt != "turn-1" {
+                    return RunOutcome::Completed(Default::default());
+                }
+                let (shown_tx, mut shown_rx) = mpsc::unbounded_channel::<Shown>();
+                drop(tokio::spawn(async move {
+                    while let Some(shown) = shown_rx.recv().await {
+                        if let Shown::Row(reached) = shown {
+                            let (handed_tx, handed_rx) = tokio::sync::oneshot::channel();
+                            if reached.send(handed_tx).is_ok() {
+                                let _ = handed_rx.await;
+                            }
+                        }
+                    }
+                }));
+                let sink = PortSink::spawn(
+                    run.port.clone(),
+                    Arc::new(StoredRows::new()),
+                    LiveTurnPublisher::new(run.turn_messages.clone()),
+                    (Arc::new(Mutex::new(Segments::default())), Arc::new(Mutex::new(Observed::default()))),
+                    (Arc::new(Fixed), Arc::new(NoBlobs)),
+                    (None, shown_tx),
+                    (None, AppliedSkills { parts, thread: run.thread.clone(), input: (None, run.input_item.clone()) }),
+                );
+                ready.notified().await;
+                let permit = run.port.reserve_native_steers(req).await.expect("reserve").expect("permit");
+                let steer_res = {
+                    let _refuse = mixdog_rt::testing::refuse_nth_job_on_this_thread(0);
+                    let _ = sink.commit(&AgentMessage::assistant("ended reply", vec![])).await.expect("queue assistant");
+                    sink.commit_steers(permit, vec![AgentMessage::user("must stay queued")]).await
+                };
+                assert!(matches!(steer_res, Err(SteerCommitError::Commit(CommitError::NotApplied))), "expected NotApplied, got {steer_res:?}");
+                assert!(!lock(&sink.turn).iter().any(|m| m.text() == "must stay queued"), "failed steer must not enter sink.turn");
+                let permit2 = run.port.reserve_native_steers(req).await.expect("re-reserve").expect("queued steer remains reservable");
+                drop(permit2);
+                checked.notify_one();
+                finish.notified().await;
+                RunOutcome::Completed(Default::default())
+            })
+        }
+    }));
+
+    let directory = SessionDirectory::new(rig.deps());
+    let reply = directory
+        .request(request("thread/start", json!({ "opId": "op-cf-0", "kind": "task", "projectPath": "/ws" }), "op-cf-0"))
+        .await
+        .expect("thread/start");
+    let Reply::Subscribe(subscribe) = reply else { panic!("thread/start subscribes") };
+    let id = ThreadId::from(subscribe.result["thread"]["id"].as_str().expect("thread id"));
+    let handle = directory.handle(&id).expect("loaded");
+    handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-cf-1", "input": { "prompt": "turn-1" } }), "op-cf-1")).await.expect("turn/start");
+    eventually_on_awaiting(|| "turn-1 started".to_owned(), &[started_notify.as_ref()], || (lock(&started).len() == 1).then_some(())).await;
+    handle
+        .request(request("turn/start", json!({ "threadId": id, "opId": "op-cf-2", "input": { "prompt": "must stay queued" } }), "op-cf-2"))
+        .await
+        .expect("queue steer");
+    eventually_on_awaiting(
+        || "durable queued steer".to_owned(),
+        &[handle.stepped()],
+        || rig.feeds.frames(id.as_str()).iter().any(|(_, m, p)| m == "thread/queue/changed" && p["queued"].as_array().is_some_and(|q| !q.is_empty())).then_some(()),
+    )
+    .await;
+
+    ready.notify_one();
+    checked.notified().await;
+    let records = rig.store.records(&id);
+    assert!(!records.iter().any(|(_, r)| matches!(r, Record::Queue(q) if q.action == QueueAction::Dequeue)), "steer must not be dequeued when assistant commit fails");
+    assert!(
+        !records.iter().any(|(_, r)| matches!(r, Record::Item(item) if matches!(&item.body, Slot::Inline(body) if body["content"] == "ended reply" || body["content"] == "must stay queued"))),
+        "neither failed assistant row nor gated steer row should be stored"
+    );
+
+    finish.notify_one();
+    eventually_on_awaiting(|| "preserved steer runs as turn 2".to_owned(), &[handle.stepped()], || (ended_runs(&rig, &id) == 2).then_some(())).await;
+    assert_eq!(*lock(&started), vec!["turn-1", "must stay queued"]);
+    directory.shutdown().await;
+}

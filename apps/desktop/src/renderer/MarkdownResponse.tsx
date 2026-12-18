@@ -18,6 +18,7 @@ import {
   syncMarkdownParser,
 } from './markdown-worker-client';
 import { MarkdownDocumentView } from './MarkdownDocumentView';
+import { isMobileRemoteSurface } from './mobile-surface';
 import { CopyControl } from './transcript-primitives';
 import { noteStreamCommit } from './transcript-stream-metrics';
 
@@ -123,11 +124,22 @@ export const MarkdownResponse = memo(function MarkdownResponse({
   const ended = useRef<{ text: string; root: MarkdownAstRoot } | null>(null);
   // The last replacement of the live text: it holds for the pages finished from it too.
   const replaced = useRef(NO_REPLACEMENT);
+  const initialParse = useRef<string | null>(null);
   if (streaming) {
     ended.current = null;
     state.finished = null;
+    const first = !state.live;
     state.live ??= new LiveMarkdownDocument(landed, undefined, publishKey || null);
-    pages = state.live.update(text, rewrites);
+    // The entry's worker target is fixed. Run new text on from that parse once it lands, without waiting
+    // for a parse of every extension. Outside the covered entry a new delivery never waits.
+    if (initialParse.current !== null) {
+      pages = state.live.current();
+      if (!state.live.pendingParse() || (offscreen !== 'entry' && text !== initialParse.current)) {
+        initialParse.current = null;
+      }
+    }
+    if (initialParse.current === null) pages = state.live.update(text, rewrites);
+    if (first && state.live.pendingParse() && isMobileRemoteSurface()) initialParse.current = text;
     replaced.current = state.live.replacement();
   } else if (state.finished && state.text === text) {
     pages = state.finished;
@@ -185,6 +197,7 @@ export const MarkdownResponse = memo(function MarkdownResponse({
               copyControl={CopyControl}
               replaced={replaced.current}
             />
+            {streaming && initialParse.current !== null && <span hidden data-transcript-pending="live-entry" />}
             {awaitingWhole && <span hidden data-transcript-pending />}
           </>
         ) : (

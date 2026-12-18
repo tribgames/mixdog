@@ -1,0 +1,209 @@
+/* Layout helpers for core Harness configuration panels (system, model, tools, style, mode). */
+
+.mx-segmented.harness-core-segment {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  align-items: stretch;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.mx-segmented.harness-core-segment > button {
+  min-width: 0;
+  justify-content: center;
+  padding: 0 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.harness-core-model-row .harness-row-badges {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.harness-core-model-row .harness-badge-muted {
+  display: inline-block;
+  max-width: 180px;
+  line-height: 20px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.harness-core-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  min-width: 0;
+}
+
+.harness-modal-dialog .harness-core-field-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.harness-core-field-span {
+  grid-column: 1 / -1;
+}
+
+.harness-core-picker-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.harness-core-picker-select {
+  min-width: 0;
+}
+
+.harness-core-roles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  min-height: 28px;
+}
+
+.harness-core-role-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mx-text);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+  cursor: pointer;
+}
+
+.harness-core-role-option input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--mx-accent-bg);
+}
+
+.harness-core-role-option input[type='checkbox']:disabled {
+  cursor: default;
+}
+
+.harness-core-tool-row--id .harness-row-title {
+  font-family: var(--mx-font-mono);
+  font-size: var(--mx-font-code);
+  overflow-wrap: anywhere;
+}
+
+.harness-core-tool-row .harness-row-static {
+  align-items: baseline;
+  align-content: center;
+  flex-wrap: wrap;
+  gap: 1px 7px;
+}
+
+.harness-core-tool-row .harness-row-trigger .harness-row-title {
+  order: 0;
+}
+
+.harness-core-tool-row .harness-row-trigger .harness-chevron {
+  order: 1;
+}
+
+.harness-core-tool-row .harness-row-trigger .harness-row-code {
+  order: 2;
+  margin-left: 3px;
+}
+
+.harness-core-tool-row .harness-row-trigger .harness-row-badges {
+  order: 3;
+}
+
+.harness-core-tool-details {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px;
+  border-radius: var(--mx-radius-md);
+  background: var(--mx-bg-base);
+  box-shadow: var(--mx-card-outline);
+}
+
+.harness-core-tool-note {
+  margin: 0;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
+
+.harness-core-tool-source {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.harness-core-tool-note + .harness-core-tool-source,
+.harness-core-tool-source + .harness-core-tool-source {
+  padding-top: 10px;
+  border-top: var(--mx-hairline) solid var(--mx-border-muted);
+}
+
+.harness-core-tool-source-title {
+  margin: 0;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-micro);
+  font-weight: var(--mx-weight-semibold);
+  line-height: var(--mx-line-micro);
+}
+
+.harness-core-tool-excerpt {
+  margin: 0;
+  color: var(--mx-text-soft);
+  font-size: var(--mx-font-meta);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .mx-segmented.harness-core-segment {
+    width: 100%;
+  }
+
+  .harness-core-field-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .harness-core-tool-row .harness-row-trigger {
+    flex-wrap: wrap;
+    row-gap: 1px;
+  }
+
+  .harness-core-tool-row .harness-row-trigger .harness-row-code {
+    margin-left: 0;
+  }
+}
+
+html[data-mixdog-mobile-tabs] .mx-segmented.harness-core-segment {
+  width: 100%;
+}
+
+html[data-mixdog-mobile-tabs] .mx-segmented.harness-core-segment > button {
+  min-height: 40px;
+}
+
+html[data-mixdog-mobile-tabs] .harness-core-field-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+html[data-mixdog-mobile-tabs] .harness-core-tool-row .harness-row-trigger {
+  flex-wrap: wrap;
+  row-gap: 1px;
+}
+
+html[data-mixdog-mobile-tabs] .harness-core-tool-row .harness-row-trigger .harness-row-code {
+  margin-left: 0;
+}

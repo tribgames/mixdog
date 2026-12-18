@@ -1259,6 +1259,7 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
         Ok(state) => state,
         Err(outcome) => return outcome,
     };
+    let response_watch = QuietWatch::start(state.progress.subscribe(), state.port.clone(), state.clock.clone(), Arc::new(TimerWait), None);
     let (state, outcome) = loop {
         let (begun, pre_progress) = match next_outside_turn_boxed(&mut state).await {
             Ok(pair) => pair,
@@ -1268,9 +1269,13 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
         match settle_outside_round_boxed(state, pre_progress, round_outcome).await {
             OutsideRoundStep::Continue(next) => state = next,
             OutsideRoundStep::Finish(done, outcome) => break (done, outcome),
-            OutsideRoundStep::Switch(switch) => return switch,
+            OutsideRoundStep::Switch(switch) => {
+                response_watch.finish().await;
+                return switch;
+            }
         }
     };
+    response_watch.finish().await;
     let PreparedOutside {
         parts,
         stalled_thread,

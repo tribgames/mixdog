@@ -90,9 +90,9 @@ impl NextRequestSource {
     }
 
     /// The tail reminder for `model` from `header` (`withTailReminder` reads the session object at each send).
-    pub fn tail_text_of(&self, header: &Header, model: &str) -> Result<Option<String>, String> {
+    pub async fn tail_text_of(&self, header: &Header, model: &str) -> Result<Option<String>, String> {
         let (_, parts) = self.bound.get().ok_or("the session directory is not bound")?;
-        Ok(parts.tail_reminder(header).text(model))
+        Ok(parts.tail_reminder(header).await.text(model))
     }
 
     /// The thread's header as it is now: the live one of a loaded thread, else the stored record; the thread is not loaded.

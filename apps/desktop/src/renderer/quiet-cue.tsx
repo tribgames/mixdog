@@ -30,6 +30,50 @@ export function useLaneSpinnerQuiet(sessionId: string, fallback: unknown): unkno
   return quiet === undefined ? (fallback ?? null) : quiet;
 }
 
+export type SpinnerResponsePhase = 'waiting' | 'quiet';
+
+export interface SpinnerResponseState {
+  phase: SpinnerResponsePhase;
+  since: number;
+}
+
+function parseSpinnerResponse(value: unknown): SpinnerResponseState | null {
+  const record = asRecord(value);
+  if (!record) return null;
+  const { phase } = record;
+  const since = Number(record.since);
+  if ((phase !== 'waiting' && phase !== 'quiet') || !Number.isFinite(since) || since <= 0) {
+    return null;
+  }
+  return { phase, since };
+}
+
+/** Active waiting/quiet response phase read straight from the session's lane so
+ *  updates and clears land even when the outer snapshot prop does not re-render. */
+export function useLaneSpinnerResponse(sessionId: string, fallback: unknown): SpinnerResponseState | null {
+  const cached = useRef<{ key: string; value: SpinnerResponseState | null | undefined }>({
+    key: '',
+    value: undefined,
+  });
+  const subscribe = useCallback(
+    (listener: () => void) => (sessionId ? defaultSessionLaneStore.subscribe(sessionId, listener) : () => {}),
+    [sessionId]
+  );
+  const response = useSyncExternalStore(subscribe, () => {
+    const lane = sessionId ? defaultSessionLaneStore.get(sessionId) : null;
+    let value: SpinnerResponseState | null | undefined;
+    let key = 'none';
+    if (lane) {
+      const spinner = asRecord(lane.spinner);
+      value = spinner && spinner.active !== false ? parseSpinnerResponse(spinner.response) : null;
+      key = value ? `${value.phase}|${value.since}` : 'null';
+    }
+    if (cached.current.key !== key) cached.current = { key, value };
+    return cached.current.value;
+  });
+  return response === undefined ? parseSpinnerResponse(fallback) : response;
+}
+
 function quietWaitText(parts: QuietProgressParts): string {
   if (parts.wait === 'provider') return t('waiting on provider');
   if (parts.wait === 'thinking') return t('model thinking');
@@ -63,11 +107,15 @@ export function QuietCue({
   parts,
   sessionId,
   className,
+  showText = true,
 }: {
   parts: QuietProgressParts;
   sessionId: string;
   className: string;
-}): React.ReactElement {
+  showText?: boolean;
+}): React.ReactElement | null {
+  const showStop = Boolean(parts.escalated && sessionId);
+  if (!showText && !showStop) return null;
   const stop = (event: React.SyntheticEvent): void => {
     event.preventDefault();
     event.stopPropagation();
@@ -75,8 +123,8 @@ export function QuietCue({
   };
   return (
     <span className={`quiet-cue ${className}`} data-escalated={parts.escalated ? 'true' : undefined}>
-      <span>{quietCueText(parts)}</span>
-      {parts.escalated && sessionId ? (
+      {showText ? <span>{quietCueText(parts)}</span> : null}
+      {showStop ? (
         // biome-ignore lint/a11y/useSemanticElements: agent rows are <button>s, so a nested <button> is invalid; the span carries the button role and keyboard activation
         <span
           role="button"

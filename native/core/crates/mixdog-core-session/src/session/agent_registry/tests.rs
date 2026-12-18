@@ -1017,6 +1017,13 @@ async fn tags_resolve_inside_the_callers_scope_only() {
     assert_eq!(TerminalTrace::has_terminal_trace(&registry, "rev", &lead("lead-a")).await, Ok(false), "live: reused");
     let rows: Vec<String> = registry.read_worker_rows(&lead("lead-b")).unwrap().into_iter().map(|r| r.session_id).collect();
     assert_eq!(rows, ["sess_b"]);
+
+    let mut alias = rig.live.headers.lock().unwrap()["sess_a"].clone();
+    alias.insert("agentTag".into(), json!("sess_a"));
+    rig.live.headers.lock().unwrap().insert("sess_other".into(), alias);
+    assert_eq!(registry.resolve_tag("sess_a", &lead("lead-a"), scan).await, Ok(Some("sess_a".into())));
+    assert_eq!(registry.resolve_tag_before_id("sess_a", &lead("lead-a"), scan).await, Ok(Some("sess_other".into())));
+    assert_eq!(registry.resolve_tag_before_id("sess_a", &lead("lead-b"), scan).await, Ok(None));
 }
 
 /// The owners whose shells a close cancelled.

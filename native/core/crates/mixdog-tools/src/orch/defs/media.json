@@ -24,7 +24,7 @@
           "set_board",
           "dreamina"
         ],
-        "description": "list: signed-in lanes (+kind: models, defaults, Dreamina reworks; +model: controls, edits; +voices: voice list). price: credits for a generate; for edit:translate, the languages its clip translates into. delete_assets: permanent, only when asked. delete_board keeps assets. dreamina: connection, active space, billed credits, per-run limit."
+        "description": "list: signed-in lanes (+kind: models, defaults, Dreamina reworks; +model: controls, edits; +voices: voice list). price: credits for generate (or translation languages for model ID edit:translate). delete_assets: permanent, only when asked. delete_board keeps assets. dreamina: connection, active space, billed credits, per-run limit."
       },
       "kind": {
         "type": "string",
@@ -37,19 +37,19 @@
       },
       "lane": {
         "type": "string",
-        "description": "From list, only when the user selected this generator; else omit for the user's default (if none is set, generate says so and lists available generators). A failed lane is reported, changed only with the user's approval."
+        "description": "From list, only when user selected this lane; else omit for default (if unset, generate lists available generators). Report a failed lane; switch only with user approval."
       },
       "model": {
         "type": "string",
-        "description": "From list, only when the user selected this model; else omit for the user's default (or lane default when lane is named). If no default is set, generate says so and lists available generators. Dreamina rework: model from list reworks, sources in references/clips (up to its sources at once; results map back by sourceIndex). edit:video-edit: one video clip, prompt says what to change, references are pictures it names. edit:translate: one video clip."
+        "description": "From list, only when user selected this model; else omit for default (or lane default). Dreamina reworks use model IDs from list reworks, with sources in references/clips (up to its source limit at once; results map by sourceIndex)—e.g. model IDs edit:video-edit (one video clip, prompt describes change, references=referenced pictures) and edit:translate (one video clip); pass these in model, not edit.id."
       },
       "prompt": {
         "type": "string",
-        "description": "generate: <=8,000 chars; an edit or rework defaults to its source's (a video edit needs its own)."
+        "description": "generate: <=8,000 chars; edit/rework defaults to source's (edit:video-edit needs its own)."
       },
       "options": {
         "type": "object",
-        "description": "Model controls from list: aspectRatio, resolution, size, quality, background, thinking, search, audio, format, frames, duration, count, referenceMode/videoOperation, voice (speech), voices (video); Dreamina reworks: fps, upscale mode (normal: no resolution), detail, upscaleModel (not with detail), values as list reworks names; translate: targetLanguages (codes from price), subtitles (bool). Omit for defaults."
+        "description": "Model controls from list: aspectRatio, resolution, size, quality, background, thinking, search, audio, format, frames, duration, count, referenceMode/videoOperation, voice (speech), voices (video). Dreamina reworks: fps, upscale mode (normal: no resolution), detail, upscaleModel (not with detail), values from list reworks; edit:translate: targetLanguages (codes from price), subtitles (bool). Omit for defaults."
       },
       "path": {
         "type": "string",
@@ -146,7 +146,7 @@
           "assetId"
         ],
         "additionalProperties": false,
-        "description": "generate: edit gallery image assetId: cutout, upscale (resolution; Dreamina also mode, detail, upscaleModel), area (instruction + mask, opaque pixels mark it), retouch (instruction), expand (ratio); listed in model edits."
+        "description": "generate: edit gallery image assetId (listed in model edits): cutout, upscale (resolution; Dreamina: mode, detail, upscaleModel), area (instruction + mask, opaque pixels mark region), retouch (instruction), expand (ratio)."
       },
       "boardId": {
         "type": "string",
@@ -171,7 +171,7 @@
         "type": "integer",
         "minimum": 1,
         "maximum": 200,
-        "description": "assets/jobs/boards/list(voices): page size (default 60, max 200)."
+        "description": "assets/jobs/boards/list(voices): page size (default 60)."
       },
       "offset": {
         "type": "integer",
@@ -180,7 +180,7 @@
       },
       "wait": {
         "type": "boolean",
-        "description": "generate: false returns the job at once."
+        "description": "generate: false returns job immediately."
       },
       "job": {
         "type": "string",

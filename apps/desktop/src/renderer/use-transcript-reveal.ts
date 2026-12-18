@@ -11,11 +11,11 @@ const notAsking = () => false;
 
 /** A body still to parse (a reply's Markdown), not a turn's changes read: those draw from the turn's records. */
 export const BODY_PENDING = '[data-transcript-pending]:not([data-transcript-pending="read"])';
-// A reply still streaming: its box changes for as long as it streams, and is never waited for.
+// A live reply waits only for its initial worker parse, never for the stream to settle.
 const STREAMING = '.message.streaming';
 const ROW = '.transcript-virtual-row';
 
-/** Whether a row under `space` that is not streaming still waits for its body, in view of `root`, or also below it
+/** Whether a row under `space` still waits for its initial body, in view of `root`, or also below it
  *  (`below`: rows whose growth moves where a place below can be reached). */
 export function bodyPendingInView(root: HTMLElement, space: HTMLElement, below = false): boolean {
   const markers = space.querySelectorAll(BODY_PENDING);
@@ -24,7 +24,7 @@ export function bodyPendingInView(root: HTMLElement, space: HTMLElement, below =
   const bottom = view.bottom - transcriptDockInset(root);
   for (const marker of markers) {
     const row = marker.closest<HTMLElement>(ROW);
-    if (!row || row.querySelector(STREAMING)) continue;
+    if (!row || (marker.getAttribute('data-transcript-pending') !== 'live-entry' && row.querySelector(STREAMING))) continue;
     const box = row.getBoundingClientRect();
     if (box.bottom > view.top && (below || box.top < bottom)) return true;
   }

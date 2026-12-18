@@ -10,7 +10,7 @@
     "compressible": false,
     "compressibleLossless": true
   },
-  "description": "Who calls it: callers. What it calls: callees. Where it is mentioned: references. What a file change reaches: impact. A file's declarations: outline; a named body: definition. Results are name-matched candidates in indexed code, not type-checked bindings.",
+  "description": "Indexed code graph for declarations, calls, references, imports, and file-change impact. Results are name-matched candidates in indexed code, not type-checked bindings.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -28,7 +28,7 @@
           "impact",
           "overview"
         ],
-        "description": "outline: a file's declarations. definition: an exact name's declaration and body. name_search: declarations matching part of a name. callers/callees: incoming/outgoing calls. references: every mention. imports/importers: what a file imports / who imports it. impact: importers and their matches. overview: project or directory counts, or one file's summary."
+        "description": "outline: file declarations; definition: exact name declaration+body; name_search: partial name match; callers/callees: incoming/outgoing calls; references: all mentions; imports/importers: file imports / who imports it; impact: importers and their matches; overview: project/dir counts or file summary."
       },
       "files": {
         "anyOf": [
@@ -42,7 +42,7 @@
             }
           }
         ],
-        "description": "Paths, relative to cwd or absolute. Required for outline, imports, importers, impact. definition/callers/callees: the file that declares the symbol. references: limits where mentions are searched; omit for the whole project."
+        "description": "Paths (relative to cwd or absolute). Required for outline/imports/importers/impact. definition/callers/callees: declaring file. references: search scope (omit for whole project)."
       },
       "symbols": {
         "anyOf": [
@@ -56,11 +56,11 @@
             }
           }
         ],
-        "description": "Exact names for definition, callers, callees, references (`Type/method` for a method); a name fragment for name_search; an optional filter for outline. An array keeps spaces; a string splits on commas and spaces."
+        "description": "Exact names for definition/callers/callees/references (`Type/method` for methods); fragment for name_search; optional filter for outline. Array keeps spaces; string splits on commas/spaces."
       },
       "body": {
         "type": "boolean",
-        "description": "definition: source on by default. references: also show the declaration's source, off by default."
+        "description": "definition: include source (default true). references: also include declaration source (default false)."
       },
       "limit": {
         "type": "integer",
@@ -72,17 +72,17 @@
         "type": "integer",
         "minimum": 1,
         "maximum": 5,
-        "description": "callers: hops up the call chain, 1 by default, up to 5."
+        "description": "callers: hops up call chain (default 1, max 5)."
       },
       "page": {
         "type": "integer",
         "minimum": 1,
-        "description": "Next page of outline, references or a caller chain; keep the other arguments."
+        "description": "Next page of outline/references/caller chain; keep other args."
       },
       "node_offset": {
         "type": "integer",
         "minimum": 0,
-        "description": "Continue one oversized caller entry; use the value the result gives."
+        "description": "Continue one oversized caller entry using the returned offset."
       },
       "language": {
         "type": "string",
@@ -90,7 +90,7 @@
       },
       "cwd": {
         "type": "string",
-        "description": "Another project's root folder; omit for the session project."
+        "description": "Alternate project root; omit for session project."
       }
     },
     "required": [

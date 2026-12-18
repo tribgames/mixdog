@@ -112,6 +112,7 @@ struct Owned {
     config: Value,
     session_id: String,
     cwd: String,
+    project_id: Option<String>,
     agent: Option<String>,
     owner_is_agent: bool,
     agent_mode: bool,
@@ -144,6 +145,7 @@ impl Owned {
             system_prompt: &self.system_prompt,
             profile_skip: self.profile_skip,
             cwd: Some(self.cwd.as_str()).filter(|cwd| !cwd.is_empty()),
+            project_id: self.project_id.as_deref(),
             cwd_startup_entries: None,
             config: Some(&self.config),
             workflow_context: &self.request.target.pack_context,
@@ -206,6 +208,16 @@ impl ComposedPrompt {
         let (core_memory, prompt_cwd, skill_manifest) = tokio::join!(core_memory_fut, prompt_cwd_fut, skill_manifest_fut);
         let prompt_cwd = prompt_cwd?;
         let skill_manifest = skill_manifest?;
+        let project_id = if tool_free_role || agent_mode {
+            None
+        } else {
+            let source = header.get(ISOLATED_SOURCE_CWD).and_then(Value::as_str).map(str::trim).filter(|source| !source.is_empty()).unwrap_or(&prompt_cwd);
+            if source.is_empty() {
+                None
+            } else {
+                mixdog_services::memory::project::resolve_project_scope(self.io.durability, Some(source), None).await.ok().flatten()
+            }
+        };
         let mut omit = request.denied.clone();
         omit.push(unused_model_edit_tool_name(&request.model).to_owned());
         // `summary?.name || summary?.id || null`: the workflow the notice names.
@@ -219,6 +231,7 @@ impl ComposedPrompt {
             skip_agent_rules: flag("skipAgentRules"),
             profile_skip: ProfileSkip { skills: skip("skills"), claudemd: skip("claudemd"), memory: skip("memory") },
             cwd: prompt_cwd,
+            project_id,
             agent,
             owner_is_agent,
             agent_mode,

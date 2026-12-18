@@ -29,6 +29,3 @@ Defects found (not fixed here): <issues>
 Verification: checks run and results · failures and established attribution · blocked or unverified checks with reason
 Needs your decision: <RISKY findings, defects, unresolved intent, unfinished items>
 ```
-
-Complete means every partition was reviewed and the required checks passed or
-are reported blocked; otherwise report partial with the remaining paths.

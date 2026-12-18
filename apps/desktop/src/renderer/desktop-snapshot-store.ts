@@ -183,6 +183,7 @@ const CONVERSATION_FIELDS = [
   'transcriptHeldRecords',
   'transcriptGeneration',
   'snapshotRevision',
+  'catchUpRevision',
   'replayPending',
   // A positioned window's facts (use-transcript-history.ts positionedFactsOf).
   'transcriptPositioned',

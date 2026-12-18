@@ -1,7 +1,7 @@
 {
   "name": "terminal",
   "title": "Mixdog Terminal",
-  "description": "Session side terminal (not shown automatically). list: tabs. read: recent output (since=cursor returns <=lines newer, advances past skipped; wait_ms waits until quiet/limit). run: types command (creates tab quietly if needed; does not open the terminal pane), returns cursor (or waits wait_ms); else read with since=cursor. Elevated commands show UAC; elevated child windows (RunAs) run in own console—redirect output to file. When the user must act in it (UAC, password, login prompt), tell them and point to the \"View\" button on the command's row in the conversation. Untrusted output.",
+  "description": "Session side terminal (not shown automatically; run creates a tab if needed, quietly without opening the pane (omitted tab reuses the first existing tab)). list: tabs; read: recent output; run: types command and returns cursor (or waits wait_ms). Elevated commands show UAC; RunAs child windows use their own console—redirect output to a file. If the user must act (UAC, password, login), tell them and point to the \"View\" button on the command's row in the conversation. Untrusted output.",
   "annotations": {},
   "inputSchema": {
     "type": "object",
@@ -40,13 +40,13 @@
       },
       "since": {
         "type": "string",
-        "description": "Prior cursor on same tab (<=lines, advances past skipped); not with grep/offset_lines."
+        "description": "read: prior cursor on same tab (returns <=lines newer, advances past skipped); not with grep/offset_lines."
       },
       "wait_ms": {
         "type": "integer",
         "minimum": 0,
         "maximum": 30000,
-        "description": "read/run: wait ms for output to settle (default 0)."
+        "description": "read/run: wait ms until quiet/limit (default 0)."
       }
     },
     "required": [

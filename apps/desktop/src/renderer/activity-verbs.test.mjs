@@ -61,6 +61,8 @@ test('every localized spinner key exists in all 11 locales', () => {
     'Auto-clearing conversation',
     'Resuming conversation',
     'Waiting for tasks',
+    'Waiting for response',
+    'No new response for {{duration}}',
     'Model thinking',
     'model thinking',
     'Thinking (spinner)',
@@ -174,10 +176,7 @@ test('a retry after a safety-filter refusal reads as a refusal, not a lost conne
 test('a retry with no end shows the attempt number alone', async () => {
   try {
     await switchLanguage('ko');
-    assert.equal(
-      reconnectActivityVerb('Connection interrupted · retry 7 in 60s'),
-      '다시 연결 중… 7 · 1분 후 재시도'
-    );
+    assert.equal(reconnectActivityVerb('Connection interrupted · retry 7 in 60s'), '다시 연결 중… 7 · 1분 후 재시도');
   } finally {
     await i18n.changeLanguage('en');
   }
@@ -327,4 +326,40 @@ test('every retry still waiting keeps its countdown anchor, however many are tra
   // A retry whose wait ended is dropped once another is read, so its key can anchor afresh.
   paint('kept-1', 101_000);
   assert.equal(paint('kept-0', 102_000), 'Rate limited · retry 1/5 in 1m 40s');
+});
+
+test('stalled response verbs localize approved states, keep non-stalled phases ordinary, and yield to priority modes', async () => {
+  const verb = (mode, response, extra = {}) => activityVerb({ mode, response, anchor: 1, now: 1, ...extra });
+  const waiting = { phase: 'waiting' };
+  const quiet = { phase: 'quiet', elapsedMs: 45_000 };
+  try {
+    await switchLanguage('ko');
+    assert.equal(verb('model-thinking', waiting), '응답 대기 중');
+    assert.equal(verb('requesting', waiting), '응답 대기 중');
+    assert.equal(verb('responding', quiet), '45초 동안 새 응답 없음');
+    assert.equal(verb('requesting', { phase: 'thinking', elapsedMs: 134_000 }), verb('requesting'));
+    assert.equal(verb('requesting', { phase: 'streaming', elapsedMs: 5_000 }), verb('requesting'));
+    assert.equal(verb('model-thinking', { phase: 'thinking', elapsedMs: 134_000 }), catalog('ko')['Model thinking']);
+    assert.equal(verb('model-thinking', { phase: 'streaming', elapsedMs: 5_000 }), catalog('ko')['Model thinking']);
+    for (const { value: language } of SUPPORTED_UI_LANGUAGES) {
+      if (!NON_LATIN.has(language)) continue;
+      await switchLanguage(language);
+      for (const response of [waiting, quiet]) {
+        assert.doesNotMatch(verb('requesting', response), /[A-Za-z]/, `${language}/${response.phase}`);
+      }
+    }
+    await switchLanguage('en');
+    assert.equal(verb('requesting', waiting), 'Waiting for response');
+    assert.equal(verb('responding', { phase: 'quiet', elapsedMs: 200 }), 'No new response for 0s');
+    assert.equal(verb('stopping', waiting), 'Stopping…');
+    assert.equal(verb('compacting', waiting), 'Compacting conversation');
+    assert.equal(verb('task-wait', waiting), 'Waiting for tasks');
+    assert.equal(verb('tool-use', waiting), verb('tool-use'));
+    assert.equal(
+      verb('reconnecting', waiting, { retry: { reasonClass: 'overloaded', attempt: 1, max: 5 }, retryKey: 'r1' }),
+      verb('requesting')
+    );
+  } finally {
+    await i18n.changeLanguage('en');
+  }
 });

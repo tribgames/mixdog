@@ -693,8 +693,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Large job payloads returned HTTP 502 at 100 jobs per page; use the gate proof's page size.
           gh api --paginate --slurp \
-            "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+            "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=30" \
             > /tmp/current-jobs.json &
           current_jobs=$!
           trap 'wait' EXIT
@@ -714,7 +715,7 @@ jobs:
           done
           if [[ -n "$PREVIOUS_ID" ]]; then
             gh api --paginate --slurp \
-              "repos/${GITHUB_REPOSITORY}/actions/runs/${PREVIOUS_ID}/jobs?per_page=100" \
+              "repos/${GITHUB_REPOSITORY}/actions/runs/${PREVIOUS_ID}/jobs?per_page=30" \
               > /tmp/previous-jobs.json
           else
             printf '[]\n' > /tmp/previous-jobs.json

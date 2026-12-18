@@ -84,6 +84,8 @@ interface TranscriptFollow {
   pause(): void;
   resume(): void;
   arm(): void;
+  /** Whether newer history rows lie below the rendered stretch (its bottom is not the live end). */
+  setHasNewer(hasNewer: boolean): void;
   /** Reported by the virtual timeline for every offset IT writes. */
   markProgrammaticScroll(top: number, intended?: number): void;
 }
@@ -249,6 +251,8 @@ export function useTranscriptFollow({
     [pressHeld, selectionHolds]
   );
   const settleAtEnd = useRef<() => boolean>(() => false);
+  const hasNewerRef = useRef(false);
+  const hasNewer = useCallback(() => hasNewerRef.current, []);
   const arrived = useCallback(() => signals.current.arrived, [signals]);
   const session = useCallback(() => sessionKeyRef.current, []);
   const { showJump, scheduleScrollState } = useJumpButtonState({
@@ -257,7 +261,21 @@ export function useTranscriptFollow({
     arrived,
     session,
     atEnd: settleAtEnd,
+    hasNewer,
   });
+  const setHasNewer = useCallback(
+    (next: boolean) => {
+      if (hasNewerRef.current === next) return;
+      hasNewerRef.current = next;
+      if (next) {
+        signals.current.arrived = false;
+        signals.current.heldArrival = false;
+        signals.current.arrivedTop = null;
+      }
+      if (viewport.current) scheduleScrollState(viewport.current);
+    },
+    [scheduleScrollState, signals, viewport]
+  );
   const { cancelJumpPin, startJumpPin } = useJumpPin({ viewport, followingRef, scrollToEndRef });
   const publish = useCallback(
     (next: boolean) => {
@@ -559,6 +577,16 @@ export function useTranscriptFollow({
     clearReaderGesture();
     reseedBaselines(viewport.current);
   }, [cancelJumpPin, clearReaderGesture, forgetWrites, publish, reseedBaselines, sessionKey, viewport]);
+  const publishFromScroll = useCallback(
+    (next: boolean) => {
+      if (next && hasNewerRef.current) {
+        keptTop.current = null;
+        return;
+      }
+      publish(next);
+    },
+    [keptTop, publish]
+  );
   const judge = useFollowScrollJudge({
     keptTop,
     viewport,
@@ -575,12 +603,23 @@ export function useTranscriptFollow({
     hasTouchScroll,
     hasReaderScroll,
     markReaderMotion,
-    publish,
+    publish: publishFromScroll,
     stop,
     restore,
   });
-  const handleScroll = useCallback(() => judge(true), [judge]);
-  judgeRef.current = () => judge(false);
+  const judgeScroll = useCallback(
+    (scrollEvent: boolean) => {
+      judge(scrollEvent);
+      if (hasNewerRef.current) {
+        signals.current.arrived = false;
+        signals.current.heldArrival = false;
+        signals.current.arrivedTop = null;
+      }
+    },
+    [judge, signals]
+  );
+  const handleScroll = useCallback(() => judgeScroll(true), [judgeScroll]);
+  judgeRef.current = () => judgeScroll(false);
   liftRef.current = () => {
     const element = viewport.current;
     if (!element) return;
@@ -598,7 +637,7 @@ export function useTranscriptFollow({
         writesSinceStart: lastWriteAt() !== state.touchStartWriteAt,
       })
     ) {
-      judge(false);
+      judgeScroll(false);
     }
     restore();
   };
@@ -703,7 +742,7 @@ export function useTranscriptFollow({
   const activeRef = useRef(active);
   activeRef.current = active;
   settleAtEnd.current = () => {
-    if (!activeRef.current) return false;
+    if (!activeRef.current || hasNewerRef.current) return false;
     if (
       hasReaderScroll() ||
       pressHeld() ||
@@ -720,7 +759,7 @@ export function useTranscriptFollow({
   };
   followAfterClose.current = () => {
     const rows = openedOverEnd.current;
-    if (!rows || followingRef.current || endHeld() || togglesLanding.current.size > 0) return;
+    if (!rows || followingRef.current || hasNewerRef.current || endHeld() || togglesLanding.current.size > 0) return;
     for (const [row, height] of rows) {
       if (row.isConnected && rowHeight(row) - height > END_TOLERANCE_PX) return;
     }
@@ -761,6 +800,7 @@ export function useTranscriptFollow({
     pause,
     resume,
     arm,
+    setHasNewer,
     markProgrammaticScroll,
   };
 }

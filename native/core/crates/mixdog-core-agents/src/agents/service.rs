@@ -17,6 +17,7 @@ use mixdog_core_api::Reply;
 use mixdog_core_api::ids::ConnectionId;
 use mixdog_core_api::ids::Method;
 use mixdog_core_api::service::Admit;
+use mixdog_core_base::support::OpScopes;
 use mixdog_core_config::workflow::ids::truthy;
 use mixdog_core_rooms::rooms::home::Presence;
 use serde_json::Map;
@@ -42,6 +43,7 @@ pub const METHODS: &[&str] = &[
     "agent/saveAgentDefinition",
     "agent/deleteAgentDefinition",
     "agent/restoreAgentDefinition",
+    "agent/resetAgentDefinition",
     "agent/purgeAgentDefinition",
     "agent/getAgentConnectors",
     "agent/getAgentAlwaysAllowedTools",
@@ -122,6 +124,7 @@ pub struct AgentService {
     connectors: AgentConnectors,
     permissions: AgentPermissions,
     lifecycle: AgentLifecycle,
+    ops: OpScopes,
 }
 
 fn invalid(path: &str, expected: &str) -> CoreError {
@@ -160,10 +163,10 @@ fn no_widen(params: &Value) -> bool {
 impl AgentService {
     /// Starting the domain finishes the purges a crash cut short (`finishUnfinishedPurges` at the session runtime's
     /// boot), once and off the caller's path.
-    pub fn new(agents: Arc<AgentDefinitions>, connectors: AgentConnectors, permissions: AgentPermissions, lifecycle: AgentLifecycle) -> Self {
+    pub fn new(agents: Arc<AgentDefinitions>, connectors: AgentConnectors, permissions: AgentPermissions, lifecycle: AgentLifecycle, ops: OpScopes) -> Self {
         let boot = agents.clone();
         drop(mixdog_rt::spawn("agent-finish-purges", mixdog_rt::TaskClass::Work, async move { finish_unfinished_purges(&boot).await }));
-        Self { agents, connectors, permissions, lifecycle }
+        Self { agents, connectors, permissions, lifecycle, ops }
     }
 
     /// `relay`: a paired phone's call. Node's host marked its authority writes no-widen whatever the phone sent
@@ -260,6 +263,21 @@ impl DomainService for AgentService {
     }
 
     async fn call(&self, req: CoreRequest) -> Result<Reply, CoreError> {
+        if req.method.as_str() == "agent/resetAgentDefinition" {
+            let agent_id = text(&req.params, "agentId")?.to_owned();
+            let agents = self.agents.clone();
+            let replay_agents = self.agents.clone();
+            let replay_id = agent_id.clone();
+            return self
+                .ops
+                .run(
+                    &req,
+                    None,
+                    move || async move { agents.reset(&agent_id).await.map_err(failed) },
+                    move || async move { replay_agents.get(&replay_id).await.map_err(failed) },
+                )
+                .await;
+        }
         let relay = req.ctx.origin == mixdog_protocol::Origin::Relay;
         Ok(Reply::Value(self.dispatch(req.method.as_str(), &req.params, relay).await?))
     }
@@ -297,13 +315,71 @@ mod tests {
         let tokens = mixdog_rt::testing::tokens();
         let connectors = AgentConnectors::new(agents.clone(), Arc::new(NoCatalog));
         let grants = FileGrantStore::with_clock(data.join("human-gate"), tokens.interactive_io, tokens.durability_io, Arc::new(|| 1));
-        let _service = AgentService::new(agents, connectors, AgentPermissions::new(grants), crate::agents::lifecycle_tests::quiet_lifecycle());
+        let _service = AgentService::new(
+            agents,
+            connectors,
+            AgentPermissions::new(grants),
+            crate::agents::lifecycle_tests::quiet_lifecycle(),
+            mixdog_core_base::support::testing::scopes(dir.path(), "agent").await,
+        );
         let started = std::time::Instant::now();
         while cut.exists() && started.elapsed() < std::time::Duration::from_secs(10) {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert!(!cut.exists(), "the marked folder is gone");
         assert!(live.join("AGENT.md").exists(), "a live agent is left alone");
+    }
+
+    #[tokio::test]
+    async fn reset_agent_definition_replays_same_op_without_erasing_later_edit() {
+        let (dir, agents) = writable(json!({})).await;
+        let shipped = dir.path().join("shipped/agents/worker");
+        let user = dir.path().join("data/agents/worker");
+        std::fs::create_dir_all(&shipped).unwrap();
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(shipped.join("AGENT.md"), "---\nname: Worker\n---\n\nShipped body.\n").unwrap();
+        std::fs::write(user.join("AGENT.md"), "---\nname: Worker\n---\n\nFirst override.\n").unwrap();
+        let agents = Arc::new(agents);
+        let tokens = mixdog_rt::testing::tokens();
+        let connectors = AgentConnectors::new(agents.clone(), Arc::new(NoCatalog));
+        let grants = FileGrantStore::with_clock(dir.path().join("data/human-gate"), tokens.interactive_io, tokens.durability_io, Arc::new(|| 1));
+        let service = AgentService::new(
+            agents,
+            connectors,
+            AgentPermissions::new(grants),
+            crate::agents::lifecycle_tests::quiet_lifecycle(),
+            mixdog_core_base::support::testing::scopes(dir.path(), "agent").await,
+        );
+
+        let missing_op = mixdog_core_base::support::testing::value(
+            &service,
+            mixdog_core_base::support::testing::request("agent/resetAgentDefinition", json!({ "agentId": "worker" }), None),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(missing_op, CoreError::OpIdRequired), "{missing_op:?}");
+        assert!(user.join("AGENT.md").exists());
+
+        let params = mixdog_core_base::support::testing::with_op(json!({ "agentId": "worker" }), 11);
+        let first = mixdog_core_base::support::testing::value(
+            &service,
+            mixdog_core_base::support::testing::request("agent/resetAgentDefinition", params.clone(), Some(11)),
+        )
+        .await
+        .unwrap();
+        assert!(first["body"].as_str().unwrap_or_default().contains("Shipped body."), "{first}");
+        assert!(!user.exists());
+
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(user.join("AGENT.md"), "---\nname: Worker\n---\n\nLater edit.\n").unwrap();
+        let replay = mixdog_core_base::support::testing::value(
+            &service,
+            mixdog_core_base::support::testing::request("agent/resetAgentDefinition", params, Some(11)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay, first);
+        assert!(std::fs::read_to_string(user.join("AGENT.md")).unwrap().contains("Later edit."));
     }
 
     struct NoCatalog;

@@ -11,8 +11,9 @@ test('renderTranscriptRow keeps a stable identity across unrelated Conversation 
   const settledItems = [
     { id: 'u1', kind: 'user', text: 'hello' },
     { id: 'a1', kind: 'assistant', text: 'world' },
+    { id: 'u2', kind: 'user', text: 'unanswered prompt' },
   ];
-  const settledTurnKeys = ['turn:u1', 'turn:u1'];
+  const settledTurnKeys = ['turn:u1', 'turn:u1', 'turn:u2'];
   const rows = [
     { _tag: 'UserMessage', key: 'u1', turnKey: 'turn:u1', item: settledItems[0] },
     { _tag: 'AssistantPart', key: 'a1', turnKey: 'turn:u1', item: settledItems[1] },
@@ -99,8 +100,8 @@ test('renderTranscriptRow keeps a stable identity across unrelated Conversation 
   const errorRow = {
     _tag: 'Error',
     key: 'err-1',
-    turnKey: 'turn:u1',
-    failures: [{ turnKey: 'turn:u1', item: { kind: 'error', errorKind: { kind: 'auth' }, text: '401 Unauthorized' } }],
+    turnKey: 'turn:u2',
+    failures: [{ turnKey: 'turn:u2', item: { kind: 'error', errorKind: { kind: 'auth' }, text: '401 Unauthorized' } }],
   };
   // A failed turn with no end cards to seat is its notice alone.
   const errorNode = seenRenderers[1](errorRow, 0, [errorRow]);
@@ -110,8 +111,7 @@ test('renderTranscriptRow keeps a stable identity across unrelated Conversation 
   assert.ok(typeof errorNode?.props?.onRetry === 'function');
   errorNode.props.onRetry();
   await Promise.resolve();
-  assert.equal(submitted.length, 1);
-  assert.equal(submitted[0][0], 'second');
+  assert.deepEqual(submitted, [['second', 'unanswered prompt', { retryFailedTurn: true }]]);
 
   // Row-relevant state changes (e.g. busy, readOnly, disclosureScope, agentMode) must refresh identity.
   await act(async () => {

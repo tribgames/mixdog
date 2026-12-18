@@ -3,6 +3,8 @@
 use super::super::run::AttemptId;
 use super::super::run::DeliveryOutcome;
 use super::super::run::ExpectedSteerGroup;
+use super::super::run::NativeSteerPermit;
+use super::super::run::NativeSteerReserveReply;
 use super::super::run::PermitControl;
 use super::super::run::SteerFinishReply;
 use super::super::run::SteerIntentReply;
@@ -10,8 +12,81 @@ use super::super::run::SteerPermit;
 use super::super::run::SteerReserveReply;
 use super::*;
 
+/// Reply sink for [`SessionActor::take_steers`]: either immediate dequeue (`take_steers`) or a
+/// reservation whose dequeue commits atomically with its injected transcript rows (`reserve_native_steers`).
+pub(in crate::session) enum SteerTakeReply {
+    Immediate(oneshot::Sender<Vec<SteerInput>>),
+    Reserved(NativeSteerReserveReply),
+}
+
+impl SteerTakeReply {
+    fn is_closed(&self) -> bool {
+        match self {
+            Self::Immediate(reply) => reply.is_closed(),
+            Self::Reserved(reply) => reply.is_closed(),
+        }
+    }
+
+    fn send_empty(self) {
+        match self {
+            Self::Immediate(reply) => {
+                let _ = reply.send(Vec::new());
+            }
+            Self::Reserved(reply) => {
+                let _ = reply.send(Ok(None));
+            }
+        }
+    }
+
+    fn send_cancelled(self) {
+        match self {
+            Self::Immediate(reply) => {
+                let _ = reply.send(Vec::new());
+            }
+            Self::Reserved(reply) => {
+                let _ = reply.send(Err(RunError::Cancelled));
+            }
+        }
+    }
+}
+
+struct SteeredCandidate {
+    identities: Vec<String>,
+    qid: QueuedId,
+    entry: Value,
+    input: SteerInput,
+}
+
+struct RestCandidate {
+    identities: Vec<String>,
+    qid: QueuedId,
+    entry: Value,
+    delivered: Value,
+}
+
+struct TakenSteerCandidates {
+    steered: Vec<SteeredCandidate>,
+    rest: Vec<RestCandidate>,
+    dropped: Vec<QueuedId>,
+}
+
+#[derive(Default)]
+struct FinishedSteers {
+    qids: Vec<String>,
+    submissions: Vec<String>,
+    injected_ids: Vec<String>,
+    suppressed: Vec<String>,
+    routines: Vec<(String, super::super::control::RoutineStart)>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SteerAttemptKind {
+    External,
+    Native,
+}
+
 /// Actor-owned state for one in-flight steer-delivery reservation.
 pub(super) struct SteerAttempt {
+    pub(super) kind: SteerAttemptKind,
     pub(super) turn: TurnId,
     pub(super) qids: Vec<QueuedId>,
     pub(super) delivery_ids: std::collections::HashMap<String, Vec<String>>,
@@ -25,12 +100,12 @@ pub(super) struct SteerAttempt {
     pub(super) control: PermitControl,
 }
 
-fn steer_row_body(input: &SteerInput, stage: DrainStage, now_ms: i64) -> Option<Value> {
+fn steer_entry_of(input: &SteerInput) -> mixdog_agent::env::SteerEntry {
     let content = match &input.content {
         Value::Array(_) => mixdog_agent::message_row::content_from_value(&input.content).expect("a queued prompt's parts decode as a stored row's"),
         other => mixdog_core_api::domain::provider::Content::Text(other.as_str().unwrap_or_default().to_owned().into()),
     };
-    let entry = mixdog_agent::env::SteerEntry {
+    mixdog_agent::env::SteerEntry {
         content,
         text: input.text.clone(),
         ids: input.queued_ids.iter().map(|id| id.as_str().to_owned()).collect(),
@@ -40,10 +115,23 @@ fn steer_row_body(input: &SteerInput, stage: DrainStage, now_ms: i64) -> Option<
         transcript_meta: input.transcript_meta.clone(),
         mode: input.mode,
         execution: input.execution.clone(),
-    };
-    let merged = mixdog_agent::steer::normalize(&entry)?;
+    }
+}
+
+fn steer_row_body(input: &SteerInput, stage: DrainStage, now_ms: i64) -> Option<Value> {
+    let merged = mixdog_agent::steer::normalize(&steer_entry_of(input))?;
     let (message, _) = mixdog_agent::steer::inject(merged, stage, now_ms, || uuid::Uuid::new_v4().to_string());
     Some(mixdog_agent::message_row::row_of(&message))
+}
+
+fn cut_gone_card(body: &mut Value, card: Option<String>, exists: impl FnOnce(&str) -> bool) {
+    if let Some(card) = card
+        && !exists(&card)
+        && let Some(transcript) = body.pointer_mut("/meta/transcript").and_then(Value::as_object_mut)
+    {
+        transcript.shift_remove("cardId");
+        transcript.insert("cardCut".into(), Value::Bool(true));
+    }
 }
 
 impl SteerAttempt {
@@ -163,6 +251,31 @@ impl SessionActor {
                     Err(error) => JobDone::CommitUnread { place, turn, item, ack, error },
                 });
             }
+            ProducerMsg::CommitSteerAttempt { turn, attempt_id, items, ack } => {
+                let owns_attempt = self.steer_attempts.get(&attempt_id).is_some_and(|attempt| attempt.turn == turn && attempt.kind == SteerAttemptKind::Native);
+                if !owns_attempt {
+                    let _ = ack.send(Err(RunError::Cancelled));
+                    return;
+                }
+                if !self.active(&turn) || self.end_parked() || self.run.as_ref().is_some_and(|run| run.token.is_cancelled()) {
+                    if let Some(attempt) = self.steer_attempts.get(&attempt_id) {
+                        let _ = attempt.control.try_revoke_unarmed();
+                    }
+                    self.finish_steer_attempt(attempt_id, DeliveryOutcome::NotSent, None);
+                    let _ = ack.send(Err(RunError::Cancelled));
+                    return;
+                }
+                if items.is_empty() && self.producers.places.is_empty() {
+                    self.finish_native_steer_commit(turn, attempt_id, Ok(Vec::new()), ack);
+                    return;
+                }
+                let place = self.producers.reserve();
+                if items.is_empty() {
+                    self.producers.put(place, PreparedProducer::Job(Box::new(JobDone::SteerCommitFacts { place, turn, attempt_id, prepared: Ok(Vec::new()), ack })));
+                    return;
+                }
+                self.read_commit_items_facts(items, move |prepared| JobDone::SteerCommitFacts { place, turn, attempt_id, prepared, ack });
+            }
             other if self.producers.places.is_empty() => self.apply_producer(other),
             other => {
                 let place = self.producers.reserve();
@@ -263,7 +376,9 @@ impl SessionActor {
                     self.run_shown(turn, shown);
                 }
             }
-            ProducerMsg::EarlyResult { .. } | ProducerMsg::Commit { .. } => unreachable!("rows enter in their prepared place"),
+            ProducerMsg::EarlyResult { .. } | ProducerMsg::Commit { .. } | ProducerMsg::CommitSteerAttempt { .. } => {
+                unreachable!("rows enter in their prepared place")
+            }
             ProducerMsg::Draft { turn, body, ack } => {
                 if !self.active(&turn) {
                     let _ = ack.send(Err(RunError::NotApplied));
@@ -439,7 +554,10 @@ impl SessionActor {
                 self.reshow_owner_opens(ordinal, &|turn| turn.is_some_and(|turn| taken.contains(turn)));
             }
             ProducerMsg::TakeSteers { turn, request, reply } => {
-                self.take_steers(turn, request, reply, std::collections::HashMap::new());
+                self.take_steers(turn, request, SteerTakeReply::Immediate(reply), std::collections::HashMap::new());
+            }
+            ProducerMsg::ReserveNativeSteers { turn, request, reply } => {
+                self.take_steers(turn, request, SteerTakeReply::Reserved(reply), std::collections::HashMap::new());
             }
             ProducerMsg::PeekSteers { turn, request, reply } => {
                 self.peek_steers(turn, request, reply);
@@ -475,11 +593,15 @@ impl SessionActor {
         &mut self,
         turn: TurnId,
         request: DrainRequest,
-        reply: oneshot::Sender<Vec<SteerInput>>,
+        reply: SteerTakeReply,
         checked: std::collections::HashMap<String, bool>,
     ) {
-        if !self.active(&turn) || reply.is_closed() || self.run.as_ref().is_some_and(|run| run.token.is_cancelled()) {
-            let _ = reply.send(Vec::new());
+        if !self.active(&turn) {
+            reply.send_empty();
+            return;
+        }
+        if reply.is_closed() || self.run.as_ref().is_some_and(|run| run.token.is_cancelled()) {
+            reply.send_cancelled();
             return;
         }
         let max_priority = request.max_priority;
@@ -498,9 +620,8 @@ impl SessionActor {
                 return;
             }
         }
-        let mut taken: Vec<QueuedId> = Vec::new();
+        let mut steered: Vec<SteeredCandidate> = Vec::new();
         let mut dropped: Vec<QueuedId> = Vec::new();
-        let mut out: Vec<SteerInput> = Vec::new();
         // The steered entries first, then the host's own queued prompts (`drainPendingSteering`, `session-flow/steering.mjs:204`):
         // every typed prompt within the drain's priority is its own input at every boundary, never merged.
         // Every boundary takes the most urgent first, and of one priority the queue's order (a later promotion sits ahead of
@@ -520,23 +641,17 @@ impl SessionActor {
                     continue;
                 }
             };
-            // The start gate: the run claims the entry under the lock a latch from outside the actor takes; a latched one is
-            // not injected.
-            if !self.claim_steer(&turn, qid.as_str(), &entry) {
+            let Some(identities) = self.steer_claim_identities(qid.as_str(), &entry) else {
                 continue;
-            }
-            // `raiseTurnHop(opts.session, merged.transcriptMeta)` (`steering.mjs:145`): a
-            // bot's message at a higher hop makes the running turn bot-descended at that hop.
-            self.cell.turn_chain.raise(pending::steered_meta(&entry).as_ref());
-            let entry = delivered;
-            out.push(pending::steered(qid.clone(), &entry));
-            taken.push(qid);
+            };
+            let input = pending::steered(qid.clone(), &delivered);
+            steered.push(SteeredCandidate { identities, qid, entry, input });
         }
-        self.steer_marked.retain(|qid| !taken.contains(qid));
-        self.sync_turn_chain();
+        let steered_qids: Vec<QueuedId> = steered.iter().map(|candidate| candidate.qid.clone()).collect();
+        let mut rest_candidates: Vec<RestCandidate> = Vec::new();
         // `if (turn.session?.heldRoute) return out;` (`ask-turn-steering-drain.mjs:48`).
         if !self.route_held() {
-            let rest = self.drain_rest(&taken, max_priority);
+            let rest = self.drain_rest(&steered_qids, max_priority);
             if Self::rest_deliverable_at_stage(request.stage, &rest) {
                 let durable = self.durable_rest(&rest);
                 // A Goal entry its Goal no longer wants is dequeued and never delivered.
@@ -545,14 +660,14 @@ impl SessionActor {
                 dropped.extend(gone.into_iter().map(|(qid, _)| qid));
                 // A stale user entry is delivered under its late-delivery header (`hydratePendingMessages`).
                 let mut refused: Vec<(QueuedId, Value, String)> = Vec::new();
-                let deliver: Vec<(QueuedId, Value)> = deliver
+                let deliver: Vec<(QueuedId, Value, Value)> = deliver
                     .into_iter()
                     .filter_map(|(qid, entry)| {
                         if super::super::goal_lane::is_goal_entry(&entry) {
-                            return Some((qid, entry));
+                            return Some((qid, entry.clone(), entry));
                         }
                         match self.deliverable_entry(&entry) {
-                            Ok(delivered) => Some((qid, delivered)),
+                            Ok(delivered) => Some((qid, entry, delivered)),
                             Err(why) => {
                                 refused.push((qid, entry, why));
                                 None
@@ -563,21 +678,325 @@ impl SessionActor {
                 for (qid, entry, why) in refused {
                     self.refuse_queued(qid.as_str(), &entry, &why);
                 }
-                let deliver: Vec<(QueuedId, Value)> = deliver.into_iter().filter(|(qid, entry)| self.claim_steer(&turn, qid.as_str(), entry)).collect();
-                let groups = pending::groups(&deliver);
-                // Nothing that carries content is released back to the queue.
-                if !groups.is_empty() {
-                    for meta in pending::group_metas(&deliver) {
-                        self.cell.turn_chain.raise(Some(&meta));
-                    }
-                    self.sync_turn_chain();
-                    taken.extend(deliver.into_iter().map(|(qid, _)| qid));
-                    out.extend(groups);
+                for (qid, entry, delivered) in deliver {
+                    let Some(identities) = self.steer_claim_identities(qid.as_str(), &delivered) else {
+                        continue;
+                    };
+                    rest_candidates.push(RestCandidate { identities, qid, entry, delivered });
                 }
             }
         }
-        self.finish_steers(&turn, &taken, &dropped);
-        let _ = reply.send(out);
+        // The start gate: claim all candidates under the lock a latch from outside the actor takes; a latched one is not injected.
+        let steered_count = steered.len();
+        let all_identities: Vec<Vec<String>> = steered.iter().map(|c| c.identities.clone()).chain(rest_candidates.iter().map(|c| c.identities.clone())).collect();
+        let (surviving, added) = self.cell.stop_latches.claim_surviving(&self.id, &turn, &all_identities);
+        match reply {
+            SteerTakeReply::Immediate(reply) => {
+                let mut taken: Vec<QueuedId> = Vec::new();
+                let mut out: Vec<SteerInput> = Vec::new();
+                let mut deliver: Vec<(QueuedId, Value)> = Vec::new();
+                for &idx in &surviving {
+                    if idx < steered_count {
+                        let candidate = &steered[idx];
+                        // `raiseTurnHop(opts.session, merged.transcriptMeta)` (`steering.mjs:145`): a
+                        // bot's message at a higher hop makes the running turn bot-descended at that hop.
+                        self.cell.turn_chain.raise(pending::steered_meta(&candidate.entry).as_ref());
+                        out.push(candidate.input.clone());
+                        taken.push(candidate.qid.clone());
+                    } else {
+                        let candidate = &rest_candidates[idx - steered_count];
+                        deliver.push((candidate.qid.clone(), candidate.delivered.clone()));
+                    }
+                }
+                self.steer_marked.retain(|qid| !taken.contains(qid));
+                self.sync_turn_chain();
+                if !deliver.is_empty() {
+                    let groups = pending::groups(&deliver);
+                    // Nothing that carries content is released back to the queue.
+                    if !groups.is_empty() {
+                        for meta in pending::group_metas(&deliver) {
+                            self.cell.turn_chain.raise(Some(&meta));
+                        }
+                        self.sync_turn_chain();
+                        taken.extend(deliver.into_iter().map(|(qid, _)| qid));
+                        out.extend(groups);
+                    }
+                }
+                self.finish_steers(&turn, &taken, &dropped);
+                let _ = reply.send(out);
+            }
+            SteerTakeReply::Reserved(reply) => {
+                let candidates = TakenSteerCandidates { steered, rest: rest_candidates, dropped };
+                self.reserve_taken_steers(turn, candidates, surviving, added, reply);
+            }
+        }
+    }
+
+    fn reserve_taken_steers(
+        &mut self,
+        turn: TurnId,
+        candidates: TakenSteerCandidates,
+        surviving: Vec<usize>,
+        added: Vec<String>,
+        reply: NativeSteerReserveReply,
+    ) {
+        let TakenSteerCandidates { steered, rest, mut dropped } = candidates;
+        let steered_count = steered.len();
+        let mut claimed_qids: Vec<QueuedId> = Vec::new();
+        let mut out: Vec<SteerInput> = Vec::new();
+        let mut chain_metas: Vec<Value> = Vec::new();
+        let mut delivery_ids: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+        let mut previously_uncertain: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut kept_id_set: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut kept_rest: Vec<(QueuedId, Value)> = Vec::new();
+        for &idx in &surviving {
+            if idx < steered_count {
+                let candidate = &steered[idx];
+                if mixdog_agent::steer::normalize(&steer_entry_of(&candidate.input)).is_none() {
+                    dropped.push(candidate.qid.clone());
+                    continue;
+                }
+                claimed_qids.push(candidate.qid.clone());
+                kept_id_set.extend(candidate.identities.iter().cloned());
+                delivery_ids.insert(candidate.qid.as_str().to_owned(), candidate.input.queued_ids.iter().map(|id| id.as_str().to_owned()).collect());
+                if super::super::control::is_delivery_uncertain(&candidate.entry) {
+                    previously_uncertain.insert(candidate.qid.as_str().to_owned());
+                }
+                if let Some(meta) = pending::steered_meta(&candidate.entry) {
+                    chain_metas.push(meta);
+                }
+                out.push(candidate.input.clone());
+            } else {
+                let candidate = &rest[idx - steered_count];
+                let single = pending::groups(std::slice::from_ref(&(candidate.qid.clone(), candidate.delivered.clone())));
+                let non_empty: Vec<SteerInput> = single.into_iter().filter(|input| mixdog_agent::steer::normalize(&steer_entry_of(input)).is_some()).collect();
+                if non_empty.is_empty() {
+                    dropped.push(candidate.qid.clone());
+                    continue;
+                }
+                claimed_qids.push(candidate.qid.clone());
+                kept_id_set.extend(candidate.identities.iter().cloned());
+                delivery_ids.insert(
+                    candidate.qid.as_str().to_owned(),
+                    pending::delivery_ids_of(candidate.qid.clone(), &candidate.delivered).into_iter().map(|id| id.as_str().to_owned()).collect(),
+                );
+                if super::super::control::is_delivery_uncertain(&candidate.entry) {
+                    previously_uncertain.insert(candidate.qid.as_str().to_owned());
+                }
+                kept_rest.push((candidate.qid.clone(), candidate.delivered.clone()));
+                out.extend(non_empty);
+            }
+        }
+        if !kept_rest.is_empty() {
+            chain_metas.extend(pending::group_metas(&kept_rest));
+        }
+        if !dropped.is_empty() {
+            self.steer_marked.retain(|qid| !dropped.contains(qid));
+            self.finish_steers(&turn, &[], &dropped);
+        }
+        let (kept_identities, unclaim_now): (Vec<String>, Vec<String>) = added.into_iter().partition(|id| kept_id_set.contains(id));
+        if !unclaim_now.is_empty() {
+            self.cell.stop_latches.unclaim(&self.id, &turn, &unclaim_now);
+        }
+        if claimed_qids.is_empty() {
+            self.sync_wake_pending();
+            let _ = reply.send(Ok(None));
+            return;
+        }
+        let attempt_id = AttemptId(self.next_steer_attempt);
+        self.next_steer_attempt = self.next_steer_attempt.wrapping_add(1).max(1);
+        for qid in &claimed_qids {
+            self.sending_steers.insert(qid.as_str().to_owned(), attempt_id);
+        }
+        let cancel = self.run.as_ref().filter(|run| run.turn == turn).map(|run| run.token.clone()).expect("active turn");
+        let (permit, control) = SteerPermit::new_in_actor(attempt_id, self.ch.prod_tx.clone(), out.clone());
+        self.steer_attempts.insert(
+            attempt_id,
+            SteerAttempt {
+                kind: SteerAttemptKind::Native,
+                turn: turn.clone(),
+                qids: claimed_qids,
+                delivery_ids,
+                inputs: out,
+                frozen_rows: Vec::new(),
+                before: None,
+                chain_metas,
+                identities: kept_identities,
+                previously_uncertain,
+                intent_journaled: false,
+                control,
+            },
+        );
+        self.sync_wake_pending();
+        if let Err(Ok(Some(permit))) = reply.send(Ok(Some(NativeSteerPermit::new_in_actor(permit, turn, cancel)))) {
+            permit.disarm_in_actor();
+            self.finish_steer_attempt(attempt_id, DeliveryOutcome::NotSent, None);
+        }
+    }
+
+    fn fail_native_steer_commit(&mut self, attempt_id: AttemptId, attempt: SteerAttempt, ack: oneshot::Sender<Result<(), RunError>>, error: RunError) {
+        let _ = attempt.control.try_revoke_unarmed();
+        self.steer_attempts.insert(attempt_id, attempt);
+        self.finish_steer_attempt(attempt_id, DeliveryOutcome::NotSent, None);
+        let _ = ack.send(Err(error));
+    }
+
+    /// Atomically dequeues a reserved native steer attempt's entries and commits the caller-built
+    /// transcript rows (plus any raised turn chain) in one outbox unit guarded by [`Effect::MarkAck`].
+    pub(super) fn finish_native_steer_commit(
+        &mut self,
+        turn: TurnId,
+        attempt_id: AttemptId,
+        prepared: Result<Vec<(ItemCommit, RowFacts)>, CoreError>,
+        ack: oneshot::Sender<Result<(), RunError>>,
+    ) {
+        if self.steer_attempts.get(&attempt_id).is_none_or(|attempt| attempt.turn != turn || attempt.kind != SteerAttemptKind::Native) {
+            let _ = ack.send(Err(RunError::Cancelled));
+            return;
+        }
+        let Some(attempt) = self.steer_attempts.remove(&attempt_id) else {
+            let _ = ack.send(Err(RunError::Cancelled));
+            return;
+        };
+        if !self.active(&turn) || self.end_parked() || self.run.as_ref().is_some_and(|run| run.token.is_cancelled()) || !attempt.control.try_revoke_unarmed() {
+            self.fail_native_steer_commit(attempt_id, attempt, ack, RunError::Cancelled);
+            return;
+        }
+        let prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                tracing::warn!(thread = %self.id, "steered rows were not committed: facts could not be read ({error:?})");
+                self.fail_native_steer_commit(attempt_id, attempt, ack, RunError::NotApplied);
+                return;
+            }
+        };
+        let mut records = Vec::with_capacity(prepared.len());
+        for (item, facts) in prepared {
+            let role = item.role.clone();
+            let count_model = item.model && matches!(role.as_deref(), Some("user" | "assistant"));
+            match self.item_record(&attempt.turn, item, facts, None) {
+                Ok(record) => records.push((record, role, count_model)),
+                Err(_) => {
+                    self.fail_native_steer_commit(attempt_id, attempt, ack, RunError::NotApplied);
+                    return;
+                }
+            }
+        }
+        for qid in &attempt.qids {
+            if self.sending_steers.get(qid.as_str()).is_some_and(|owner| *owner == attempt_id) {
+                self.sending_steers.remove(qid.as_str());
+            }
+        }
+        let chain_before = self.cell.turn_chain.snapshot();
+        for meta in &attempt.chain_metas {
+            self.cell.turn_chain.raise(Some(meta));
+        }
+        let removed_steer_marked: Vec<QueuedId> = self.steer_marked.iter().filter(|qid| attempt.qids.contains(qid)).cloned().collect();
+        self.steer_marked.retain(|qid| !attempt.qids.contains(qid));
+        let first = self.outbox.next_id();
+        self.outbox.begin_unit(false);
+        let mut delta = self.finish_steers_recorded(&attempt.turn, &attempt.qids, &[], true);
+        let last_model_before = self.run.as_ref().filter(|r| r.turn == attempt.turn).and_then(|r| r.last_model.clone());
+        let mut last_model_after_iid = None;
+        let mut unsaved_messages = 0u64;
+        for (record, role, count_model) in records {
+            let display = match &record {
+                Record::Item(row) => match &row.body {
+                    Slot::Inline(body) => self.row_display(role.as_deref(), body),
+                    Slot::Blob(_) => Display::None,
+                },
+                _ => Display::None,
+            };
+            if count_model {
+                unsaved_messages += 1;
+            }
+            if let (Record::Item(row), Some(run)) = (&record, self.run.as_mut().filter(|r| r.turn == attempt.turn))
+                && row.model
+            {
+                last_model_after_iid = Some(row.iid.as_str().to_owned());
+                run.last_model = Some(row.clone());
+            }
+            self.accept_record(record, Class::Normal, display, Vec::new(), Vec::new());
+        }
+        delta.suppressed.retain(|key| self.suppressed.contains(key));
+        let steer_effect = super::super::outbox::SteerCommitEffect {
+            turn: attempt.turn.clone(),
+            qids: delta.qids,
+            submissions: delta.submissions,
+            injected_ids: delta.injected_ids,
+            steer_marked: removed_steer_marked,
+            identities: attempt.identities,
+            unsaved_messages,
+            last_model_before,
+            last_model_after_iid,
+            suppressed: delta.suppressed,
+            routines: delta.routines,
+        };
+        self.commit_turn_chain(first, chain_before);
+        if let Some(entry) = self.outbox.last_durable_mut(first) {
+            entry.effects.push(Effect::SteerCommit(Box::new(steer_effect)));
+            entry.effects.push(Effect::MarkAck(ack));
+        } else {
+            self.complete_steer_commit(steer_effect);
+            let _ = ack.send(Ok(()));
+        }
+        self.outbox.end_unit();
+    }
+
+    pub(super) fn complete_steer_commit(&mut self, commit: super::super::outbox::SteerCommitEffect) {
+        if commit.unsaved_messages > 0
+            && let Some(active) = self.cell.run.load().as_ref().filter(|active| active.turn == commit.turn)
+        {
+            active.unsaved_messages.fetch_add(commit.unsaved_messages, SeqCst);
+        }
+        if let Some(run) = self.run.as_mut().filter(|r| r.turn == commit.turn) {
+            for (_, start) in commit.routines {
+                (start.on_start)();
+                run.joined.push(start.done);
+            }
+        }
+    }
+
+    pub(super) fn undo_steer_commit(&mut self, undo: super::super::outbox::SteerCommitEffect) {
+        self.cell.stop_latches.unclaim(&self.id, &undo.turn, &undo.identities);
+        if let Some(run) = self.run.as_mut().filter(|r| r.turn == undo.turn) {
+            run.work.qids.retain(|qid| !undo.qids.contains(qid));
+            run.work.submissions.retain(|sub| !undo.submissions.contains(sub));
+            run.injected.retain(|unit| !undo.injected_ids.contains(&unit.id));
+            if let Some(after_iid) = undo.last_model_after_iid.as_deref()
+                && run.last_model.as_ref().is_some_and(|row| row.iid.as_str() == after_iid)
+            {
+                run.last_model = undo.last_model_before.clone();
+            }
+        }
+        if let Some(after_iid) = undo.last_model_after_iid.as_deref() {
+            for effect in self.outbox.effects_mut() {
+                if let Effect::SteerCommit(later) = effect
+                    && later.turn == undo.turn
+                    && later.last_model_before.as_ref().is_some_and(|row| row.iid.as_str() == after_iid)
+                {
+                    later.last_model_before = undo.last_model_before.clone();
+                }
+            }
+        }
+        if self.active(&undo.turn) {
+            for qid in undo.steer_marked {
+                if !self.steer_marked.contains(&qid) {
+                    self.steer_marked.push(qid);
+                }
+            }
+        }
+        for key in undo.suppressed {
+            self.suppressed.remove(&key);
+        }
+        if !undo.routines.is_empty() {
+            let mut starts = self.cell.routine_starts.lock().unwrap_or_else(|p| p.into_inner());
+            for (submission, start) in undo.routines {
+                if !submission.is_empty() {
+                    starts.entry(submission).or_insert(start);
+                }
+            }
+        }
     }
 
     fn queued_matches_filter(q: &super::super::state::Queued, filter: Option<&[QueuedId]>) -> bool {
@@ -722,24 +1141,70 @@ impl SessionActor {
         }
     }
 
+    pub(super) fn is_native_steer_attempt(&self, attempt_id: AttemptId) -> bool {
+        self.steer_attempts.get(&attempt_id).is_some_and(|attempt| attempt.kind == SteerAttemptKind::Native)
+    }
+
+    /// Cancels a native reservation synchronously (including one already marked `Settled` by a
+    /// concurrent `Drop` whose `FinishSteerAttempt` is still queued) without starting the next
+    /// queued entry before the caller records its durable `WorkStop`.
+    pub(super) fn cancel_native_steer_attempt_for_stop(&mut self, attempt_id: AttemptId) {
+        if let Some(attempt) = self.steer_attempts.get(&attempt_id).filter(|attempt| attempt.kind == SteerAttemptKind::Native) {
+            let _ = attempt.control.try_revoke_unarmed();
+            self.finish_steer_attempt_inner(attempt_id, DeliveryOutcome::NotSent, None, false);
+        }
+    }
+
+    fn unseen_card(&self, body: &Value) -> Option<String> {
+        body.pointer(CARD_ID)
+            .and_then(Value::as_str)
+            .filter(|card| !self.projected.window.iter().any(|row| row.item.id().as_str() == *card))
+            .map(str::to_owned)
+    }
+
+    fn read_commit_items_facts(
+        &self,
+        items: Vec<ItemCommit>,
+        done: impl FnOnce(Result<Vec<(ItemCommit, RowFacts)>, CoreError>) -> JobDone + Send + 'static,
+    ) {
+        let (store, records, thread, jobs) = (self.deps.attachments.clone(), self.deps.store.clone(), self.id.clone(), self.jobs_tx.clone());
+        let rows: Vec<(ItemCommit, Option<String>)> = items
+            .into_iter()
+            .map(|item| {
+                let card = self.unseen_card(&item.body);
+                (item, card)
+            })
+            .collect();
+        mixdog_core_base::support::lane_job(
+            self.deps.lanes.io,
+            "row-facts",
+            // Never cancelled: the job fills a reserved place in `self.producers` even if the turn cancels.
+            &CancellationToken::new(),
+            move |lane| {
+                rows.into_iter()
+                    .map(|(mut item, card)| {
+                        let facts = store.facts(lane, &mut item.body);
+                        cut_gone_card(&mut item.body, card, |card| matches!(records.history_row(lane, &thread, card), Ok(Some(_))));
+                        (item, facts)
+                    })
+                    .collect()
+            },
+            move |read| drop(jobs.send(done(read))),
+        );
+    }
+
     /// The rows a steer delivery of `preview` stores, and the reply `before` it, for their facts to be read.
     fn steer_rows(&self, preview: Vec<SteerInput>, stage: DrainStage, now_ms: i64, before: Option<Box<ItemCommit>>) -> SteerRows {
-        let unseen_card = |body: &Value| {
-            body.pointer(CARD_ID)
-                .and_then(Value::as_str)
-                .filter(|card| !self.projected.window.iter().any(|row| row.item.id().as_str() == *card))
-                .map(str::to_owned)
-        };
         let rows = preview
             .into_iter()
             .filter_map(|input| {
                 let body = steer_row_body(&input, stage, now_ms)?;
-                let card = unseen_card(&body);
+                let card = self.unseen_card(&body);
                 Some((input.queued_ids, body, card))
             })
             .collect();
         let before = before.map(|item| {
-            let card = unseen_card(&item.body);
+            let card = self.unseen_card(&item.body);
             (*item, card)
         });
         SteerRows { rows, before }
@@ -762,25 +1227,17 @@ impl SessionActor {
             job,
             cancel,
             move |lane| {
-                let cut_gone_card = |body: &mut Value, card: Option<String>| {
-                    if let Some(card) = card
-                        && !matches!(records.history_row(lane, &thread, &card), Ok(Some(_)))
-                        && let Some(transcript) = body.pointer_mut("/meta/transcript").and_then(Value::as_object_mut)
-                    {
-                        transcript.shift_remove("cardId");
-                        transcript.insert("cardCut".into(), Value::Bool(true));
-                    }
-                };
+                let exists = |card: &str| matches!(records.history_row(lane, &thread, card), Ok(Some(_)));
                 let before_prepared = before.map(|(mut item, card)| {
                     let facts = store.facts(lane, &mut item.body);
-                    cut_gone_card(&mut item.body, card);
+                    cut_gone_card(&mut item.body, card, exists);
                     Box::new((item, facts))
                 });
                 let rows = rows
                     .into_iter()
                     .map(|(queued_ids, mut body, card)| {
                         let facts = store.facts(lane, &mut body);
-                        cut_gone_card(&mut body, card);
+                        cut_gone_card(&mut body, card, exists);
                         (queued_ids, body, facts)
                     })
                     .collect::<Vec<_>>();
@@ -1004,6 +1461,7 @@ impl SessionActor {
         self.steer_attempts.insert(
             attempt_id,
             SteerAttempt {
+                kind: SteerAttemptKind::External,
                 turn,
                 qids: claimed_qids,
                 delivery_ids,
@@ -1031,6 +1489,10 @@ impl SessionActor {
             let _ = reply.send(Err(RunError::NotApplied));
             return;
         };
+        if attempt.kind == SteerAttemptKind::Native {
+            let _ = reply.send(Err(RunError::NotApplied));
+            return;
+        }
         let mut updates: Vec<(String, Value)> = Vec::with_capacity(attempt.qids.len());
         for qid in &attempt.qids {
             if let Some(q) = self.projected.queue.iter().find(|q| q.qid == qid.as_str())
@@ -1122,12 +1584,23 @@ impl SessionActor {
     /// Single terminal transition for a steer reservation. A stale or duplicate finish is a no-op and
     /// cannot touch a newer attempt.
     pub(super) fn finish_steer_attempt(&mut self, attempt_id: AttemptId, outcome: DeliveryOutcome, reply: Option<SteerFinishReply>) {
-        let Some(attempt) = self.steer_attempts.remove(&attempt_id) else {
+        self.finish_steer_attempt_inner(attempt_id, outcome, reply, true);
+    }
+
+    fn finish_steer_attempt_inner(&mut self, attempt_id: AttemptId, outcome: DeliveryOutcome, reply: Option<SteerFinishReply>, start_next: bool) {
+        let Some(attempt) = self.steer_attempts.get(&attempt_id) else {
             if let Some(reply) = reply {
                 let _ = reply.send(Ok(Vec::new()));
             }
             return;
         };
+        if attempt.kind == SteerAttemptKind::Native && !matches!(outcome, DeliveryOutcome::NotSent) {
+            if let Some(reply) = reply {
+                let _ = reply.send(Err(RunError::NotApplied));
+            }
+            return;
+        }
+        let Some(attempt) = self.steer_attempts.remove(&attempt_id) else { return };
         for qid in &attempt.qids {
             if self.sending_steers.get(qid.as_str()).is_some_and(|owner| *owner == attempt_id) {
                 self.sending_steers.remove(qid.as_str());
@@ -1202,7 +1675,7 @@ impl SessionActor {
                 self.steer_marked
                     .retain(|qid| !attempt.previously_uncertain.contains(qid.as_str()) && (active || self.sending_steers.contains_key(qid.as_str())));
                 self.sync_wake_pending();
-                if self.run.is_none() {
+                if start_next && self.run.is_none() {
                     self.start_next_queued();
                     self.try_unload();
                 }
@@ -1494,6 +1967,11 @@ impl SessionActor {
     }
 
     fn finish_steers(&mut self, turn: &TurnId, taken: &[QueuedId], dropped: &[QueuedId]) {
+        let _ = self.finish_steers_recorded(turn, taken, dropped, false);
+    }
+
+    fn finish_steers_recorded(&mut self, turn: &TurnId, taken: &[QueuedId], dropped: &[QueuedId], defer_routines: bool) -> FinishedSteers {
+        let mut delta = FinishedSteers::default();
         for qid in taken {
             // A completion the listener already showed comes back as the turn's row
             // with no row of its own (`suppressDisplay`); so does a notice the Goal lane queued
@@ -1505,22 +1983,32 @@ impl SessionActor {
                 // Whatever a boundary injects (a prompt, a completion, a Goal notice) is the running turn's own work from here: its
                 // identities join the run's, so a Stop of the run, or a targeted Stop of one of them, finds it.
                 if let Some(run) = self.run.as_mut().filter(|r| &r.turn == turn) {
-                    run.work.qids.push(qid.as_str().to_owned());
+                    let qid_str = qid.as_str().to_owned();
+                    run.work.qids.push(qid_str.clone());
+                    delta.qids.push(qid_str.clone());
                     if !submission.is_empty() && !run.work.submissions.iter().any(|owned| owned == submission) {
                         run.work.submissions.push(submission.to_owned());
+                        delta.submissions.push(submission.to_owned());
                     }
                     let submissions = Some(submission.to_owned()).filter(|id| !id.is_empty()).into_iter().collect();
-                    run.injected.push(WorkRef { id: qid.as_str().to_owned(), qids: vec![qid.as_str().to_owned()], submissions, handback: None });
+                    run.injected.push(WorkRef { id: qid_str.clone(), qids: vec![qid_str.clone()], submissions, handback: None });
+                    delta.injected_ids.push(qid_str);
                 }
                 let joined = self.cell.routine_starts.lock().unwrap_or_else(|p| p.into_inner()).remove(submission);
-                if let (Some(start), Some(run)) = (joined, self.run.as_mut().filter(|r| &r.turn == turn)) {
-                    (start.on_start)();
-                    run.joined.push(start.done);
+                if let Some(start) = joined {
+                    if defer_routines {
+                        delta.routines.push((submission.to_owned(), start));
+                    } else if let Some(run) = self.run.as_mut().filter(|r| &r.turn == turn) {
+                        (start.on_start)();
+                        run.joined.push(start.done);
+                    }
                 }
-                if let Some(execution) = suppressed_execution(&q.entry) {
-                    self.suppressed.insert(execution);
-                } else if q.entry.get("suppressDisplay") == Some(&Value::Bool(true)) {
-                    self.suppressed.insert(qid.as_str().to_owned());
+                let suppressed_key = suppressed_execution(&q.entry)
+                    .or_else(|| (q.entry.get("suppressDisplay") == Some(&Value::Bool(true))).then(|| qid.as_str().to_owned()));
+                if let Some(key) = suppressed_key
+                    && self.suppressed.insert(key.clone())
+                {
+                    delta.suppressed.push(key);
                 }
             }
         }
@@ -1529,6 +2017,7 @@ impl SessionActor {
             self.accept_record(dequeue(qid.as_str()), Class::Control, Display::None, Vec::new(), Vec::new());
         }
         self.sync_wake_pending();
+        delta
     }
 
     /// Whether `rest` (the non-steered queue entries within priority) is eligible for delivery at `stage`

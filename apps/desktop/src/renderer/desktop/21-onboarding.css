@@ -9,11 +9,10 @@
    inner gutter and type. Fixed height: the card must not
    resize between steps; sparse steps fill it with taller portrait cards. */
 .onboarding-dialog {
-  /* Height follows the step (short steps no longer leave a dead band under
-     the card); the 540px floor keeps step-to-step jumps small, the layer's
-     720px cap keeps long steps scrolling inside the body. */
-  height: auto;
-  min-height: min(540px, 100%);
+  /* Fixed height across steps so the frame and footer stay pinned;
+     long steps scroll inside .onboarding-body. */
+  height: min(720px, 100%);
+  min-height: 0;
   max-height: min(720px, 100%);
   width: min(980px, calc(100vw - 48px));
   padding: 26px 34px 22px;
@@ -31,6 +30,7 @@
 .onboarding-top-actions {
   flex: none;
   margin-top: 4px;
+  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -162,10 +162,10 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   gap: 20px;
   animation: onboarding-step-in var(--mx-motion-slow) var(--mx-ease-standard);
 }
-/* Short single-card steps (profile, Git, Star) sit on the body's optical
-   centre instead of leaving a dead band under the card; the long provider
+/* Short single-block steps (profile, Git, complete) sit on the body's optical
+   centre instead of leaving a dead band under the block; the long provider
    step keeps its top start and scrolls. */
-.onboarding-step-view:has(> .onboarding-card:only-child) {
+.onboarding-step-view:has(> :is(.onboarding-card, .onboarding-complete):only-child) {
   align-content: center;
   padding-bottom: 24px;
 }
@@ -183,7 +183,7 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   grid-column: 1 / -1;
 }
 .onboarding-card:not(.onboarding-profile-card)
-  > :is(.onboarding-card-head, .onboarding-card-text, .onboarding-repo-meta, .github-device-code) {
+  > :is(.onboarding-card-head, .onboarding-card-text, .github-device-code) {
   grid-column: 1;
 }
 .onboarding-card:not(.onboarding-profile-card) > .onboarding-card-actions {
@@ -195,9 +195,6 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   flex-direction: column;
   align-items: stretch;
   justify-content: center;
-}
-.onboarding-card:has(> .onboarding-repo-meta) > .onboarding-card-actions {
-  grid-row: 1 / span 3;
 }
 .onboarding-card .onboarding-card-icon {
   width: 48px;
@@ -217,7 +214,7 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
    secondary action is an outlined ghost, so what to press is obvious. */
 /* Direct children only: the OAuth sign-in popup renders inside the row's
    action slot and keeps the dialog system's own button ladder. */
-.onboarding-card-actions > button:not(.ghost):not(.starred),
+.onboarding-card-actions > button:not(.ghost),
 .onboarding-provider-list > form > button:not(.ghost),
 .onboarding-provider-action > button:not(.ghost) {
   color: var(--mx-grey-100);
@@ -225,7 +222,7 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   box-shadow: var(--mx-button-contrast);
   font-weight: var(--mx-weight-semibold);
 }
-.onboarding-card-actions > button:not(.ghost):not(.starred):hover:not(:disabled),
+.onboarding-card-actions > button:not(.ghost):hover:not(:disabled),
 .onboarding-provider-list > form > button:not(.ghost):hover:not(:disabled),
 .onboarding-provider-action > button:not(.ghost):hover:not(:disabled) {
   color: var(--mx-grey-100);
@@ -568,33 +565,62 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   color: var(--mx-text-faint);
   font-size: var(--mx-font-meta);
 }
-/* GitHub-style meta row: product facts instead of language/license trivia. */
-.onboarding-repo-meta {
+/* Final completion step (centered milestone emblem, heading, quiet GitHub note). */
+.onboarding-complete {
+  width: 100%;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 16px;
-  color: var(--mx-text-faint);
-  font-size: var(--mx-font-minor);
+  text-align: center;
+  padding: 4px 0 8px;
 }
-.onboarding-repo-meta span {
+.onboarding-complete-mark {
+  width: 212px;
+  max-width: 100%;
+  height: auto;
+  display: block;
+  margin-bottom: 12px;
+}
+.onboarding-dialog .onboarding-complete-title {
+  max-width: 480px;
+  font-size: 24px;
+  font-weight: var(--mx-weight-semibold);
+  line-height: 1.3;
+  letter-spacing: -0.03em;
+  color: var(--mx-text);
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+.onboarding-complete-desc {
+  margin: 8px 0 0;
+  max-width: 420px;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-ui);
+  line-height: var(--mx-line-ui);
+  text-wrap: balance;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+.onboarding-complete-note {
+  margin: 18px 0 0;
+  padding-top: 13px;
+  width: min(480px, 100%);
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
+  justify-content: center;
   gap: 6px;
+  border-top: var(--mx-hairline) solid var(--mx-border-muted);
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-minor);
+  line-height: var(--mx-line-minor);
+  text-wrap: balance;
+  word-break: keep-all;
+  overflow-wrap: break-word;
 }
-.onboarding-repo-meta i {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--mx-success);
-}
-/* Starred state gets a visible amber celebration instead of a dimmed gray. */
-.onboarding-card-actions button.starred,
-.onboarding-card-actions button.starred:disabled {
+.onboarding-complete-note-star {
+  flex: none;
+  margin-top: 2px;
   color: var(--mx-warning);
-  background: color-mix(in srgb, var(--mx-warning) 10%, var(--mx-bg-base));
-  box-shadow: none;
-  opacity: 1;
-  cursor: default;
 }
 /* Profile setup card: settings-style rows (label and hint left, control
    right) under the shared card head; the last row's own padding closes the
@@ -686,12 +712,43 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
      card. */
   padding-top: 12px;
 }
-/* margin-left keeps Back/Next right-aligned on the last step, where Skip
-   is not rendered. */
+/* margin-left keeps Back/Next right-aligned on intermediate steps. */
 .onboarding-dialog > footer > div {
   margin-left: auto;
   display: flex;
   gap: 8px;
+}
+/* Final step pins Back left and the start actions right without clipping. */
+.onboarding-dialog > footer.onboarding-footer-final > div {
+  width: 100%;
+  margin-left: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.onboarding-dialog > footer.onboarding-footer-final .onboarding-footer-back {
+  margin-right: auto;
+}
+.onboarding-dialog > footer.onboarding-footer-final button {
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+}
+.onboarding-dialog > footer button.primary.onboarding-star-start {
+  color: var(--mx-grey-1100);
+  background: var(--mx-grey-50);
+  box-shadow: 0 0 0 var(--mx-hairline) var(--mx-border-strong);
+  font-weight: var(--mx-weight-semibold);
+}
+.onboarding-dialog > footer button.primary.onboarding-star-start:hover:not(:disabled) {
+  color: var(--mx-grey-1100);
+  background: var(--mx-grey-300);
+  box-shadow: 0 0 0 var(--mx-hairline) var(--mx-border-strong);
+}
+.onboarding-dialog > footer button.primary.onboarding-star-start:active:not(:disabled) {
+  color: var(--mx-grey-1100);
+  background: var(--mx-grey-400);
+  box-shadow: 0 0 0 var(--mx-hairline) var(--mx-border-strong);
 }
 .onboarding-dialog button:disabled {
   opacity: var(--mx-op-disabled);
@@ -718,6 +775,17 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   }
   .onboarding-profile-fields label {
     padding-block: 9px;
+  }
+  .onboarding-complete-mark {
+    width: 176px;
+    margin-bottom: 8px;
+  }
+  .onboarding-dialog .onboarding-complete-title {
+    font-size: 21px;
+  }
+  .onboarding-complete-note {
+    margin-top: 14px;
+    padding-top: 10px;
   }
 }
 
@@ -798,5 +866,40 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   .onboarding-provider-list form > input,
   .onboarding-provider-list input {
     width: 100%;
+  }
+  .onboarding-complete-mark {
+    width: 176px;
+  }
+  .onboarding-dialog .onboarding-complete-title {
+    font-size: 20px;
+  }
+  .onboarding-dialog > footer.onboarding-footer-final > div {
+    gap: 6px;
+  }
+  .onboarding-dialog > footer.onboarding-footer-final button,
+  html[data-mixdog-mobile-tabs] .onboarding-dialog > footer.onboarding-footer-final button {
+    padding-inline: 10px;
+  }
+}
+
+@media (max-width: 360px) {
+  .onboarding-complete-mark {
+    width: 152px;
+    margin-bottom: 8px;
+  }
+  .onboarding-dialog .onboarding-complete-title {
+    font-size: 18px;
+  }
+  .onboarding-complete-note {
+    margin-top: 12px;
+    padding-top: 10px;
+  }
+  .onboarding-dialog > footer.onboarding-footer-final button,
+  html[data-mixdog-mobile-tabs] .onboarding-dialog > footer.onboarding-footer-final button {
+    padding-inline: 8px;
+    gap: 4px;
+  }
+  .onboarding-dialog > footer.onboarding-footer-final .onboarding-footer-back svg {
+    display: none;
   }
 }

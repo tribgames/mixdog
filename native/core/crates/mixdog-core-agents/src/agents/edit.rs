@@ -39,12 +39,14 @@ use super::files::FIXED_SLOTS;
 use super::files::Folders;
 use super::files::Lane;
 use super::files::NO_FILE_EDITS_KEY;
+use super::files::STARTERS;
 use super::files::entry_file;
 use super::files::entry_path;
 use super::files::manifest_of;
 use mixdog_core_base::rooms::ids::MIXY_AGENT_ID;
 use mixdog_core_config::config::agent_routes::agent_editor_id;
 use mixdog_core_config::config::bot_migration;
+use mixdog_core_config::config::is_store_bot;
 use mixdog_core_config::workflow::ids::agent_id_from_name;
 use mixdog_core_config::workflow::ids::available_workflow_id;
 use mixdog_core_config::workflow::ids::clean;
@@ -62,6 +64,10 @@ const ARCHIVED_AGENT_FILE: &str = "AGENT.md.archived";
 
 fn is_fixed(id: &str) -> bool {
     FIXED_SLOTS.iter().any(|slot| slot.0 == id)
+}
+
+fn is_shipped_role(id: &str) -> bool {
+    is_fixed(id) || STARTERS.contains(&id)
 }
 
 /// `DEFINITION_WRITE`: every definition file is atomic, keeps the replaced copy as `.bak`.
@@ -556,10 +562,7 @@ pub(super) fn plan_delete(folders: &Folders, lane: &Lane, agent_id: &str) -> Res
 pub(super) fn delete_files(lane: &InLane<DurabilityIo>, plan: &LifecyclePlan) -> Result<(), String> {
     let dir = &plan.dir;
     if is_fixed(&plan.id) {
-        return match std::fs::remove_dir_all(dir) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
-            _ => Ok(()),
-        };
+        return purge_remove(plan);
     }
     let agent_file = dir.join("AGENT.md");
     let agent_archive = dir.join(ARCHIVED_AGENT_FILE);
@@ -577,6 +580,69 @@ pub(super) fn delete_files(lane: &InLane<DurabilityIo>, plan: &LifecyclePlan) ->
         std::fs::rename(&entry, archived_entry(&entry)).map_err(|error| error.to_string())?;
     }
     write_text(lane, &dir.join(DELETED_MARKER), "deleted\n", &state::Opts::default())
+}
+
+fn has_archived_entry(dir: &Path) -> Option<PathBuf> {
+    let agent_file = dir.join("AGENT.md");
+    let agent_archive = dir.join(ARCHIVED_AGENT_FILE);
+    if agent_archive.exists() {
+        return Some(agent_archive);
+    }
+    let entry = archivable_entry(dir, &entry_path(dir, &manifest_of(dir)));
+    if entry != agent_file {
+        let entry_archive = archived_entry(&entry);
+        if entry_archive.exists() {
+            return Some(entry_archive);
+        }
+    }
+    None
+}
+
+fn assert_resettable(id: &str, dir: &Path) -> Result<(), String> {
+    if !dir.exists() {
+        return Err(format!("agent \"{id}\" has no user override to reset"));
+    }
+    // Its routines may already be gone: only the purge can finish.
+    if dir.join(PURGING_MARKER).exists() {
+        return Err(format!("agent \"{id}\" is being deleted for good and cannot be reset; delete it again to finish"));
+    }
+    if is_archived(dir) {
+        return Err(format!("agent \"{id}\" is deleted and cannot be reset; restore it first"));
+    }
+    if let Some(archive) = has_archived_entry(dir) {
+        return Err(format!("agent \"{id}\" cannot be reset: {} exists; move or remove it first", archive.display()));
+    }
+    if !dir.join("AGENT.md").exists() {
+        return Err(format!("agent \"{id}\" has no user override to reset"));
+    }
+    Ok(())
+}
+
+/// The start of `resetAgentDefinition`: only shipped roles with a live user override may be reset.
+pub(super) fn plan_reset(folders: &Folders, lane: &Lane, agent_id: &str) -> Result<LifecyclePlan, String> {
+    let id = agent_editor_id(agent_id);
+    if id.is_empty() {
+        return Err(format!("unknown agent \"{agent_id}\""));
+    }
+    if folders.hidden.contains(&id) {
+        return Err(format!("agent \"{id}\" is internal and cannot be reset"));
+    }
+    if id == MIXY_AGENT_ID || !is_shipped_role(&id) || is_store_bot(lane, &folders.data, &id) {
+        return Err(format!("agent \"{id}\" is not a shipped role and cannot be reset"));
+    }
+    let shipped = folders.shipped_dir(&id);
+    if !shipped.join("AGENT.md").exists() {
+        return Err(format!("agent \"{id}\" has no shipped definition to restore"));
+    }
+    let dir = folders.data.join("agents").join(&id);
+    assert_resettable(&id, &dir)?;
+    Ok(LifecyclePlan { dir, shipped, id })
+}
+
+/// Removes a live user override folder without archiving or writing a deletion tombstone.
+pub(super) fn reset_files(plan: &LifecyclePlan) -> Result<(), String> {
+    assert_resettable(&plan.id, &plan.dir)?;
+    purge_remove(plan)
 }
 
 /// The start of `restoreUnlocked`: the refusals, with the folder to act on.

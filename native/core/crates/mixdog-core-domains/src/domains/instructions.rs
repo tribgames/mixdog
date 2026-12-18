@@ -1,9 +1,11 @@
-//! The `instructions` domain: the eight editable instruction texts (four orchestration modes,
-//! four output-style depths) and the instruction-files mode of the tool modules.
+//! The `instructions` domain: editable instruction texts (delegation modes, output styles,
+//! shared rules, role prompts, and model rules), harness metadata (`harness.json`), harness
+//! preview, and the instruction-files mode of the tool modules.
 //!
-//! Each text has a shipped file and a same-named user file in the data dir that replaces it.
+//! Each shipped text has a same-named user file in the data dir that replaces it; saving text
+//! equal to the shipped copy removes the user file so shipped updates keep flowing.
 
-use mixdog_core_config::config::output_style::style_slug;
+use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,9 +13,19 @@ use std::sync::OnceLock;
 use std::sync::PoisonError;
 
 use async_trait::async_trait;
+use mixdog_app_protocol::v2::params::InstructionsDeleteModelRuleParams;
+use mixdog_app_protocol::v2::params::InstructionsDeleteProjectInstructionParams;
+use mixdog_app_protocol::v2::params::InstructionsGetHarnessMetaParams;
 use mixdog_app_protocol::v2::params::InstructionsGetInstructionFileParams;
+use mixdog_app_protocol::v2::params::InstructionsListHarnessToolsParams;
+use mixdog_app_protocol::v2::params::InstructionsListInstructionFilesParams;
+use mixdog_app_protocol::v2::params::InstructionsPreviewHarnessParams;
+use mixdog_app_protocol::v2::params::InstructionsResetHarnessCategoryParams;
 use mixdog_app_protocol::v2::params::InstructionsResetInstructionFileParams;
+use mixdog_app_protocol::v2::params::InstructionsSaveHarnessMetaParams;
 use mixdog_app_protocol::v2::params::InstructionsSaveInstructionFileParams;
+use mixdog_app_protocol::v2::params::InstructionsSaveModelRuleParams;
+use mixdog_app_protocol::v2::params::InstructionsSaveProjectInstructionParams;
 use mixdog_app_protocol::v2::params::InstructionsSetInstructionFilesParams;
 use mixdog_core_api::CoreError;
 use mixdog_core_api::CoreRequest;
@@ -22,16 +34,37 @@ use mixdog_core_api::ids::ConnectionId;
 use mixdog_core_api::ids::Method;
 use mixdog_core_api::service::Admit;
 use mixdog_core_api::service::DomainService;
+use mixdog_core_config::config::harness::COMMON_PROJECT_ID;
+use mixdog_core_config::config::harness::COMMON_PROJECT_LABEL;
+use mixdog_core_config::config::harness::ModelRuleSpec;
+use mixdog_core_config::config::harness::ProjectInstructionSpec;
+use mixdog_core_config::config::harness::instruction_revision;
+use mixdog_core_config::config::harness::list_model_rule_ids;
+use mixdog_core_config::config::harness::list_project_instruction_ids;
+use mixdog_core_config::config::harness::list_shipped_model_rule_ids;
+use mixdog_core_config::config::harness::load_harness_meta;
+use mixdog_core_config::config::harness::model_rule_slug;
+use mixdog_core_config::config::harness::normalize_rule_text;
+use mixdog_core_config::config::harness::parse_model_rule;
+use mixdog_core_config::config::harness::parse_project_instruction;
+use mixdog_core_config::config::harness::project_instruction_path;
+use mixdog_core_config::config::harness::project_instruction_slug;
+use mixdog_core_config::config::harness::serialize_model_rule;
+use mixdog_core_config::config::harness::serialize_project_instruction;
+use mixdog_core_config::config::harness::shipped_model_rules_dir;
+use mixdog_core_config::config::harness::update_harness_meta;
+use mixdog_core_config::config::harness::user_model_rules_dir;
+use mixdog_core_config::config::output_style::style_slug;
 use mixdog_js::value_to_string;
 use mixdog_rt::DurabilityIo;
 use mixdog_rt::InteractiveIo;
 use mixdog_rt::LaneTokens;
 use regex::Regex;
+use serde::Deserialize;
+use serde::Serialize;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
-use sha2::Digest as _;
-use sha2::Sha256;
 
 use mixdog_core_base::support::OpScopes;
 use mixdog_core_base::support::coded;
@@ -54,8 +87,26 @@ const DOMAIN: &str = "instructions";
 const CONFLICT: &str = "INSTRUCTION_FILE_CONFLICT";
 /// The agent editor's text limit.
 const FILE_MAX_BYTES: usize = 256 * 1024;
+const GROUPS: [&str; 6] = ["delegation", "outputStyle", "shared", "role", "model", "project"];
+const HARNESS_CATEGORIES: [&str; 7] = ["system", "model", "tools", "style", "mode", "flow", "roles"];
 const MODES: [&str; 4] = ["none", "focused", "balanced", "swarm"];
-const STYLES: [(&str, &str); 4] = [("detailed", "Detailed"), ("simple", "Simple"), ("minimal", "Minimal"), ("extreme-minimal", "Extreme Minimal")];
+const STYLES: [(&str, &str); 5] = [
+    ("detailed", "Detailed"),
+    ("simple", "Simple"),
+    ("minimal", "Minimal"),
+    ("extreme-minimal", "Extreme Minimal"),
+    ("common", "Shared Output Format"),
+];
+const ROLES: [(&str, &str, &str); 8] = [
+    ("lead", "Lead", "lead/LEAD.md"),
+    ("lead-identity", "Lead Identity", "lead/identity.md"),
+    ("lead-progress", "Lead Progress", "lead/progress.md"),
+    ("bot", "Bot", "agent-mode/AGENT_MODE.md"),
+    ("bot-progress", "Bot Progress", "agent-mode/progress.md"),
+    ("mixy", "Mixy", "agent-mode/MIXY.md"),
+    ("agent", "Agent", "agent/AGENT.md"),
+    ("explorer", "Explorer", "agent/EXPLORER.md"),
+];
 
 /// Where the texts live.
 #[derive(Clone, Debug)]
@@ -64,7 +115,9 @@ pub struct InstructionPaths {
     pub shipped_orchestration: PathBuf,
     /// Shipped `<id>.md` output styles (`<install>/output-styles`).
     pub shipped_output_styles: PathBuf,
-    /// The data dir; user files are `orchestration/<mode>.md` and `output-styles/<id>.md` in it.
+    /// Shipped rule files (`<install>/rules`).
+    pub shipped_rules: PathBuf,
+    /// The data dir; user files live under `orchestration/`, `output-styles/`, and `rules/`.
     pub data_dir: PathBuf,
 }
 
@@ -73,6 +126,26 @@ pub struct InstructionPaths {
 #[async_trait]
 pub trait InstructionsChanged: Send + Sync {
     async fn changed(&self);
+}
+
+/// Parameters for [`HarnessPreview::preview`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HarnessPreviewRequest {
+    pub role: Option<String>,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub project_id: Option<String>,
+}
+
+/// Composes a preview of the effective harness prompt (`instructions/previewHarness`) and lists
+/// the live tool catalog (`instructions/listHarnessTools`).
+#[async_trait]
+pub trait HarnessPreview: Send + Sync {
+    async fn preview(&self, request: HarnessPreviewRequest) -> Result<Value, String>;
+    async fn list_tools(&self) -> Result<Value, String> {
+        Ok(Value::Array(Vec::new()))
+    }
 }
 
 /// The instruction-files mode of the tool modules (setInstructionFiles).
@@ -94,17 +167,21 @@ impl InstructionFilesMode for ToolModules {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
     Delegation,
     OutputStyle,
+    Shared,
+    Role,
+    Model,
+    Project,
 }
 
 #[derive(Clone)]
 struct Item {
     group: Group,
     id: String,
-    label: &'static str,
+    label: String,
     shipped: PathBuf,
     user: PathBuf,
 }
@@ -161,11 +238,8 @@ fn style_id_of(markdown: &str, file_id: &str) -> Option<String> {
     (!id.is_empty()).then_some(id)
 }
 
-/// `normalizeText`: LF line ends, no trailing blanks on a line or at the end.
 fn normalize_text(text: &str) -> String {
-    let lf = text.replace("\r\n", "\n");
-    let lines: Vec<&str> = lf.split('\n').map(|line| line.trim_end_matches(is_js_space)).collect();
-    lines.join("\n").trim_end_matches(is_js_space).to_owned()
+    normalize_rule_text(text)
 }
 
 /// `decodeInstructionFile`: the text, or why the bytes cannot serve.
@@ -211,35 +285,144 @@ fn read_instruction_file(path: &Path) -> Found {
     }
 }
 
+#[allow(clippy::disallowed_methods, reason = "body of the lane jobs that list shipped shared rules")]
+fn shipped_shared_ids(shipped_rules: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(shipped_rules.join("shared")) else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if let Some(stem) = name.strip_suffix(".md")
+            && !stem.is_empty()
+            && !stem.contains('/')
+            && !stem.contains('\\')
+        {
+            ids.push(stem.to_owned());
+        }
+    }
+    ids.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    ids
+}
+
+fn heading_label(path: &Path, fallback: &str) -> String {
+    if let Found::Text(text) = read_instruction_file(path) {
+        for line in text.lines() {
+            if let Some(title) = line.strip_prefix("# ") {
+                let title = js_trim(title);
+                if !title.is_empty() {
+                    return title.to_owned();
+                }
+            }
+        }
+    }
+    fallback.to_owned()
+}
+
+fn backup_path(path: &Path) -> PathBuf {
+    let mut backup = path.as_os_str().to_owned();
+    backup.push(".bak");
+    PathBuf::from(backup)
+}
+
+fn remove_with_backup(path: &Path) -> Result<(), CoreError> {
+    remove_file_forced(&backup_path(path)).map_err(|e| io_failure(DOMAIN, &e))?;
+    remove_file_forced(path).map_err(|e| io_failure(DOMAIN, &e))
+}
+
+/// Read raw: typed `Option<_>` fields fold JSON `null` into absent, while `assert_current` keeps `null` distinct.
+fn raw_expected_revision(container: Option<&Value>) -> Option<Value> {
+    container.and_then(|value| value.get("expectedRevision")).cloned()
+}
+
 impl Item {
     fn body(&self, text: &str) -> String {
         match self.group {
-            Group::Delegation => text.to_owned(),
+            Group::Delegation | Group::Shared | Group::Role => text.to_owned(),
             Group::OutputStyle => body_of_style(text),
+            Group::Model => parse_model_rule(text, &self.id).body,
+            Group::Project => parse_project_instruction(text, &self.id).body,
         }
     }
 
     fn accepts(&self, text: &str) -> bool {
         match self.group {
-            Group::Delegation => true,
+            Group::Delegation | Group::Shared | Group::Role | Group::Model | Group::Project => true,
+            Group::OutputStyle if self.id == "common" => true,
             Group::OutputStyle => style_id_of(text, &self.id).as_deref() == Some(self.id.as_str()),
         }
     }
 
-    /// The bytes written for `body`: the shipped front matter is kept for a style.
-    fn file(&self, body: &str, shipped_text: &str) -> String {
+    /// The bytes written for `body`: preserves shipped frontmatter for output styles and existing
+    /// frontmatter for model rules and project instructions.
+    fn file(&self, body: &str, shipped_text: &str, user_text: Option<&str>) -> String {
         match self.group {
-            Group::Delegation => format!("{body}\n"),
+            Group::Delegation | Group::Shared | Group::Role => format!("{body}\n"),
             Group::OutputStyle => {
-                let head = frontmatter().find(shipped_text).map_or("", |m| m.as_str());
-                format!("{}\n\n{body}\n", head.trim_end_matches(is_js_space))
+                let head = frontmatter().find(shipped_text).map_or("", |m| m.as_str()).trim_end_matches(is_js_space);
+                if head.is_empty() { format!("{body}\n") } else { format!("{head}\n\n{body}\n") }
+            }
+            Group::Model => {
+                let base = user_text.filter(|text| !text.is_empty()).unwrap_or(shipped_text);
+                let mut spec = parse_model_rule(base, &self.id);
+                spec.id = self.id.clone();
+                spec.body = body.to_owned();
+                serialize_model_rule(&spec)
+            }
+            Group::Project => {
+                let mut spec = parse_project_instruction(user_text.unwrap_or_default(), &self.id);
+                spec.id = self.id.clone();
+                spec.body = body.to_owned();
+                serialize_project_instruction(&spec)
             }
         }
     }
 
     /// `stateOf`.
     fn state(&self) -> Value {
-        let shipped_text = match read_instruction_file(&self.shipped) {
+        if self.group == Group::Project {
+            let user = read_instruction_file(&self.user);
+            let user_text = match &user {
+                Found::Text(text) if !text.is_empty() => Some(text.as_str()),
+                _ => None,
+            };
+            let mut spec = parse_project_instruction(user_text.unwrap_or_default(), &self.id);
+            spec.id = self.id.clone();
+            let usable = !spec.body.is_empty();
+            let problem: Option<&str> = match (&user, usable) {
+                (Found::Absent, _) | (_, true) => None,
+                (Found::Problem(problem), false) => Some(problem),
+                (Found::Text(_), false) => Some("empty"),
+            };
+            let digest_body = if usable { user_text.unwrap_or_default() } else { "" };
+            let revision = instruction_revision(usable, problem, digest_body);
+            let mut state = Map::new();
+            state.insert("group".into(), json!("project"));
+            state.insert("id".into(), json!(self.id));
+            state.insert("label".into(), json!(spec.label));
+            state.insert("body".into(), json!(spec.body));
+            state.insert("defaultBody".into(), json!(""));
+            state.insert("userOverride".into(), json!(!matches!(user, Found::Absent)));
+            state.insert("modified".into(), json!(usable));
+            state.insert("shipped".into(), json!(false));
+            state.insert("custom".into(), json!(self.id != COMMON_PROJECT_ID));
+            if let Some(path) = spec.path {
+                state.insert("path".into(), json!(path));
+            }
+            if let Some(problem) = problem {
+                state.insert("problem".into(), json!(problem));
+            }
+            state.insert("revision".into(), json!(revision));
+            return Value::Object(state);
+        }
+        let shipped_found = read_instruction_file(&self.shipped);
+        let shipped_exists = matches!(shipped_found, Found::Text(_));
+        let shipped_text = match shipped_found {
             Found::Text(text) => text,
             _ => String::new(),
         };
@@ -261,16 +444,43 @@ impl Item {
             (Found::Text(_), false) => Some(if accepted { "empty" } else { "invalid" }),
         };
         let body = if usable { user_body.clone() } else { default_body.clone() };
-        let digest = Sha256::digest(format!("{}\0{}\0{body}", if usable { "user" } else { "default" }, problem.unwrap_or("")).as_bytes());
-        let revision: String = digest.iter().map(|b| format!("{b:02x}")).collect::<String>()[..24].to_owned();
+        let active_model_spec = if self.group == Group::Model {
+            let active_text = if usable { user_text.unwrap_or_default() } else { shipped_text.as_str() };
+            Some(parse_model_rule(active_text, &self.id))
+        } else {
+            None
+        };
+        let label = active_model_spec.as_ref().map_or_else(|| self.label.clone(), |spec| spec.label.clone());
+        let modified = if self.group == Group::Model {
+            if shipped_exists {
+                usable && normalize_text(user_text.unwrap_or_default()) != normalize_text(&shipped_text)
+            } else {
+                usable
+            }
+        } else {
+            usable && normalize_text(&user_body) != normalize_text(&default_body)
+        };
+        let digest_body = if self.group == Group::Model {
+            if usable { user_text.unwrap_or_default() } else { shipped_text.as_str() }
+        } else {
+            body.as_str()
+        };
+        let revision = instruction_revision(usable, problem, digest_body);
         let mut state = Map::new();
         state.insert("group".into(), json!(self.group_name()));
         state.insert("id".into(), json!(self.id));
-        state.insert("label".into(), json!(self.label));
+        state.insert("label".into(), json!(label));
         state.insert("body".into(), json!(body));
         state.insert("defaultBody".into(), json!(default_body));
         state.insert("userOverride".into(), json!(!matches!(user, Found::Absent)));
-        state.insert("modified".into(), json!(usable && normalize_text(&user_body) != normalize_text(&default_body)));
+        state.insert("modified".into(), json!(modified));
+        if let Some(spec) = active_model_spec {
+            state.insert("shipped".into(), json!(shipped_exists));
+            state.insert("provider".into(), json!(spec.provider));
+            state.insert("model".into(), json!(spec.model));
+            state.insert("language".into(), json!(spec.language));
+            state.insert("role".into(), json!(spec.role));
+        }
         if let Some(problem) = problem {
             state.insert("problem".into(), json!(problem));
         }
@@ -285,7 +495,157 @@ impl Item {
         match self.group {
             Group::Delegation => "delegation",
             Group::OutputStyle => "outputStyle",
+            Group::Shared => "shared",
+            Group::Role => "role",
+            Group::Model => "model",
+            Group::Project => "project",
         }
+    }
+}
+
+fn validate_model_slug(raw: &str) -> Result<String, CoreError> {
+    let trimmed = js_trim(raw);
+    model_rule_slug(trimmed)
+        .filter(|slug| slug == trimmed)
+        .ok_or_else(|| {
+            bad_argument(
+                "model rule id must be a lowercase hyphenated slug starting with a letter or digit (letters, digits, '-', '.'; no '..' or trailing '.')".into(),
+            )
+        })
+}
+
+fn validate_project_slug(raw: &str) -> Result<String, CoreError> {
+    let trimmed = js_trim(raw);
+    project_instruction_slug(trimmed)
+        .filter(|slug| slug == trimmed)
+        .ok_or_else(|| {
+            bad_argument(
+                "project instruction id must be a lowercase hyphenated slug starting with a letter or digit (letters, digits, '-', '.'; no '..' or trailing '.')"
+                    .into(),
+            )
+        })
+}
+
+fn project_item(paths: &InstructionPaths, id: &str) -> Item {
+    Item {
+        group: Group::Project,
+        id: id.to_owned(),
+        label: if id == COMMON_PROJECT_ID { COMMON_PROJECT_LABEL.to_owned() } else { id.to_owned() },
+        shipped: PathBuf::new(),
+        user: project_instruction_path(&paths.data_dir, id),
+    }
+}
+
+fn model_item(paths: &InstructionPaths, id: &str) -> Item {
+    Item {
+        group: Group::Model,
+        id: id.to_owned(),
+        label: id.to_owned(),
+        shipped: shipped_model_rules_dir(&paths.shipped_rules).join(format!("{id}.md")),
+        user: user_model_rules_dir(&paths.data_dir).join(format!("{id}.md")),
+    }
+}
+
+#[allow(clippy::disallowed_methods, reason = "body of the lane jobs that resolve an item on disk")]
+fn resolve_item(paths: &InstructionPaths, group: &str, id: &str) -> Result<Item, CoreError> {
+    match group {
+        "delegation" => {
+            if !MODES.contains(&id) {
+                return Err(bad_argument(format!("orchestration mode must be one of {}", MODES.join(", "))));
+            }
+            Ok(Item {
+                group: Group::Delegation,
+                id: id.to_owned(),
+                label: mode_label(id).to_owned(),
+                shipped: paths.shipped_orchestration.join(format!("{id}.md")),
+                user: paths.data_dir.join("orchestration").join(format!("{id}.md")),
+            })
+        }
+        "outputStyle" => {
+            let Some((_, label)) = STYLES.iter().find(|(style, _)| *style == id) else {
+                let ids: Vec<&str> = STYLES.iter().map(|(style, _)| *style).collect();
+                return Err(bad_argument(format!("output style must be one of {}", ids.join(", "))));
+            };
+            Ok(Item {
+                group: Group::OutputStyle,
+                id: id.to_owned(),
+                label: (*label).to_owned(),
+                shipped: paths.shipped_output_styles.join(format!("{id}.md")),
+                user: paths.data_dir.join("output-styles").join(format!("{id}.md")),
+            })
+        }
+        "shared" => {
+            let ids = shipped_shared_ids(&paths.shipped_rules);
+            if !ids.iter().any(|candidate| candidate == id) {
+                return Err(bad_argument(format!("shared rule \"{id}\" not found")));
+            }
+            let shipped = paths.shipped_rules.join("shared").join(format!("{id}.md"));
+            Ok(Item {
+                group: Group::Shared,
+                id: id.to_owned(),
+                label: heading_label(&shipped, id),
+                shipped,
+                user: paths.data_dir.join("rules").join("shared").join(format!("{id}.md")),
+            })
+        }
+        "role" => {
+            let Some((_, label, rel)) = ROLES.iter().find(|(role, _, _)| *role == id) else {
+                let ids: Vec<&str> = ROLES.iter().map(|(role, _, _)| *role).collect();
+                return Err(bad_argument(format!("role instruction must be one of {}", ids.join(", "))));
+            };
+            Ok(Item {
+                group: Group::Role,
+                id: id.to_owned(),
+                label: (*label).to_owned(),
+                shipped: paths.shipped_rules.join(rel),
+                user: paths.data_dir.join("rules").join(rel),
+            })
+        }
+        "model" => {
+            let slug = validate_model_slug(id)?;
+            let item = model_item(paths, &slug);
+            if !item.shipped.is_file() && !item.user.exists() {
+                return Err(bad_argument(format!("model rule \"{slug}\" not found")));
+            }
+            Ok(item)
+        }
+        "project" => {
+            let slug = validate_project_slug(id)?;
+            let item = project_item(paths, &slug);
+            if slug != COMMON_PROJECT_ID && !item.user.exists() {
+                return Err(bad_argument(format!("project instruction \"{slug}\" not found")));
+            }
+            Ok(item)
+        }
+        _ => Err(bad_argument(format!("instruction group must be one of {}", GROUPS.join(", ")))),
+    }
+}
+
+fn collect_group_items(paths: &InstructionPaths, group: &str) -> Result<Vec<Item>, CoreError> {
+    match group {
+        "delegation" => MODES.iter().map(|mode| resolve_item(paths, "delegation", mode)).collect(),
+        "outputStyle" => STYLES.iter().map(|(style, _)| resolve_item(paths, "outputStyle", style)).collect(),
+        "shared" => Ok(shipped_shared_ids(&paths.shipped_rules)
+            .into_iter()
+            .map(|id| {
+                let shipped = paths.shipped_rules.join("shared").join(format!("{id}.md"));
+                let label = heading_label(&shipped, &id);
+                Item { group: Group::Shared, user: paths.data_dir.join("rules").join("shared").join(format!("{id}.md")), id, label, shipped }
+            })
+            .collect()),
+        "role" => Ok(ROLES
+            .iter()
+            .map(|(id, label, rel)| Item {
+                group: Group::Role,
+                id: (*id).to_owned(),
+                label: (*label).to_owned(),
+                shipped: paths.shipped_rules.join(rel),
+                user: paths.data_dir.join("rules").join(rel),
+            })
+            .collect()),
+        "model" => Ok(list_model_rule_ids(&paths.shipped_rules, &paths.data_dir).into_iter().map(|id| model_item(paths, &id)).collect()),
+        "project" => Ok(list_project_instruction_ids(&paths.data_dir).into_iter().map(|id| project_item(paths, &id)).collect()),
+        _ => Err(bad_argument(format!("instruction group must be one of {}", GROUPS.join(", ")))),
     }
 }
 
@@ -312,6 +672,7 @@ pub struct InstructionsService {
     paths: InstructionPaths,
     mode: Arc<dyn InstructionFilesMode>,
     changed: Arc<dyn InstructionsChanged>,
+    preview: Arc<dyn HarnessPreview>,
     ops: OpScopes,
     interactive: InteractiveIo,
     durability: DurabilityIo,
@@ -322,42 +683,11 @@ impl InstructionsService {
         paths: InstructionPaths,
         mode: Arc<dyn InstructionFilesMode>,
         changed: Arc<dyn InstructionsChanged>,
+        preview: Arc<dyn HarnessPreview>,
         ops: OpScopes,
         tokens: &LaneTokens,
     ) -> Arc<Self> {
-        Arc::new(Self { paths, mode, changed, ops, interactive: tokens.interactive_io, durability: tokens.durability_io })
-    }
-
-    /// `itemFor`.
-    fn item(&self, group: &str, id: &str) -> Result<Item, CoreError> {
-        match group {
-            "delegation" => {
-                if !MODES.contains(&id) {
-                    return Err(bad_argument(format!("orchestration mode must be one of {}", MODES.join(", "))));
-                }
-                Ok(Item {
-                    group: Group::Delegation,
-                    id: id.to_owned(),
-                    label: mode_label(id),
-                    shipped: self.paths.shipped_orchestration.join(format!("{id}.md")),
-                    user: self.paths.data_dir.join("orchestration").join(format!("{id}.md")),
-                })
-            }
-            "outputStyle" => {
-                let Some((_, label)) = STYLES.iter().find(|(style, _)| *style == id) else {
-                    let ids: Vec<&str> = STYLES.iter().map(|(style, _)| *style).collect();
-                    return Err(bad_argument(format!("output style must be one of {}", ids.join(", "))));
-                };
-                Ok(Item {
-                    group: Group::OutputStyle,
-                    id: id.to_owned(),
-                    label,
-                    shipped: self.paths.shipped_output_styles.join(format!("{id}.md")),
-                    user: self.paths.data_dir.join("output-styles").join(format!("{id}.md")),
-                })
-            }
-            _ => Err(bad_argument("instruction group must be one of delegation, outputStyle".into())),
-        }
+        Arc::new(Self { paths, mode, changed, preview, ops, interactive: tokens.interactive_io, durability: tokens.durability_io })
     }
 
     /// A write or reset made against a state that has moved on is refused. Only an absent
@@ -372,24 +702,55 @@ impl InstructionsService {
         Err(coded(DOMAIN, CONFLICT, format!("{CONFLICT}: \"{id}\" changed since it was loaded")))
     }
 
+    /// Empty-string `expectedRevision` requires the item not to exist yet (create-only).
+    fn assert_current_for_upsert(expected: Option<&Value>, exists: bool, before: &Value, id: &str) -> Result<(), CoreError> {
+        if matches!(expected, Some(Value::String(s)) if s.is_empty()) {
+            if !exists {
+                return Ok(());
+            }
+            return Err(coded(DOMAIN, CONFLICT, format!("{CONFLICT}: \"{id}\" already exists")));
+        }
+        Self::assert_current(expected, before, id)
+    }
+
+    async fn resolve(&self, req: &CoreRequest, group: &str, id: &str) -> Result<Item, CoreError> {
+        let paths = self.paths.clone();
+        let group = group.to_owned();
+        let id = id.to_owned();
+        on_lane(self.interactive, &req.ctx.cancel, move |_| resolve_item(&paths, &group, &id)).await?
+    }
+
     async fn state(&self, req: &CoreRequest, item: Item) -> Result<Value, CoreError> {
         on_lane(self.interactive, &req.ctx.cancel, move |_| item.state()).await
     }
 
     async fn list(&self, req: &CoreRequest) -> Result<Value, CoreError> {
-        let mut items = Vec::new();
-        for mode in MODES {
-            items.push(self.item("delegation", mode)?);
+        let params: InstructionsListInstructionFilesParams = decode(req)?;
+        if let Some(group) = params.group.as_deref()
+            && !GROUPS.contains(&group)
+        {
+            return Err(bad_argument(format!("instruction group must be one of {}", GROUPS.join(", "))));
         }
-        for (style, _) in STYLES {
-            items.push(self.item("outputStyle", style)?);
-        }
-        on_lane(self.interactive, &req.ctx.cancel, move |_| Value::Array(items.iter().map(Item::state).collect())).await
+        let paths = self.paths.clone();
+        let group = params.group;
+        on_lane(self.interactive, &req.ctx.cancel, move |_| {
+            let mut items = Vec::new();
+            match group.as_deref() {
+                Some(only) => items.extend(collect_group_items(&paths, only)?),
+                None => {
+                    for name in GROUPS {
+                        items.extend(collect_group_items(&paths, name)?);
+                    }
+                }
+            }
+            Ok(Value::Array(items.iter().map(Item::state).collect()))
+        })
+        .await?
     }
 
     async fn get(&self, req: &CoreRequest) -> Result<Value, CoreError> {
         let params: InstructionsGetInstructionFileParams = decode(req)?;
-        let item = self.item(&params.group, &params.id)?;
+        let item = self.resolve(req, &params.group, &params.id).await?;
         self.state(req, item).await
     }
 
@@ -398,7 +759,7 @@ impl InstructionsService {
         let input = &params.input;
         let group = js_string(&input["group"]);
         let id = js_string(&input["id"]);
-        let item = self.item(&group, &id)?;
+        let item = self.resolve(req, &group, &id).await?;
         let body = js_trim(&js_string(&input["body"]).replace("\r\n", "\n")).to_owned();
         if body.is_empty() {
             return Err(bad_argument("instruction text must not be empty".into()));
@@ -417,20 +778,60 @@ impl InstructionsService {
         locked(&item.user, || {
             let before = item.state();
             Self::assert_current(expected, &before, &item.id)?;
-            let default_body = before["defaultBody"].as_str().unwrap_or_default();
-            if normalize_text(body) == normalize_text(default_body) {
-                return remove_file_forced(&item.user).map_err(|e| io_failure(DOMAIN, &e));
-            }
-            let shipped_text = match read_instruction_file(&item.shipped) {
+            let shipped_found = read_instruction_file(&item.shipped);
+            let shipped_exists = matches!(shipped_found, Found::Text(_));
+            let shipped_text = match shipped_found {
                 Found::Text(text) => text,
                 _ => String::new(),
             };
-            let bytes = item.file(body, &shipped_text).into_bytes();
+            let existing_user = match read_instruction_file(&item.user) {
+                Found::Text(text) => Some(text),
+                _ => None,
+            };
+            let rendered = item.file(body, &shipped_text, existing_user.as_deref());
+            let equals_shipped = if item.group == Group::Project {
+                false
+            } else if item.group == Group::Model {
+                shipped_exists && normalize_text(&rendered) == normalize_text(&shipped_text)
+            } else {
+                let default_body = before["defaultBody"].as_str().unwrap_or_default();
+                normalize_text(body) == normalize_text(default_body)
+            };
+            if equals_shipped {
+                return remove_with_backup(&item.user);
+            }
+            let bytes = rendered.into_bytes();
             if bytes.len() > FILE_MAX_BYTES {
                 return Err(bad_argument("instruction text is larger than 256 KB".into()));
             }
             if let Err(problem) = decode_file(&bytes) {
                 return Err(bad_argument(format!("instruction text cannot be saved ({problem})")));
+            }
+            write_atomic(lane, &item.user, &bytes, true).map_err(|e| io_failure(DOMAIN, &e))
+        })
+    }
+
+    fn write_model_rule(item: &Item, spec: &ModelRuleSpec, expected: Option<&Value>, lane: &mixdog_rt::InLane<mixdog_rt::DurabilityIo>) -> Result<(), CoreError> {
+        locked(&item.user, || {
+            let before = item.state();
+            let shipped_found = read_instruction_file(&item.shipped);
+            let exists = before["userOverride"] == true || !matches!(shipped_found, Found::Absent);
+            Self::assert_current_for_upsert(expected, exists, &before, &item.id)?;
+            let shipped_exists = matches!(shipped_found, Found::Text(_));
+            let shipped_text = match shipped_found {
+                Found::Text(text) => text,
+                _ => String::new(),
+            };
+            let rendered = serialize_model_rule(spec);
+            if shipped_exists && normalize_text(&rendered) == normalize_text(&shipped_text) {
+                return remove_with_backup(&item.user);
+            }
+            let bytes = rendered.into_bytes();
+            if bytes.len() > FILE_MAX_BYTES {
+                return Err(bad_argument("model rule text is larger than 256 KB".into()));
+            }
+            if let Err(problem) = decode_file(&bytes) {
+                return Err(bad_argument(format!("model rule text cannot be saved ({problem})")));
             }
             write_atomic(lane, &item.user, &bytes, true).map_err(|e| io_failure(DOMAIN, &e))
         })
@@ -464,9 +865,8 @@ impl InstructionsService {
 
     async fn reset(&self, req: &CoreRequest) -> Result<Value, CoreError> {
         let params: InstructionsResetInstructionFileParams = decode(req)?;
-        let item = self.item(&params.group, &params.id)?;
-        // Read raw: the typed field folds `null` into absent, and `null` must stay distinct.
-        let expected = req.params.get("expectedRevision").cloned();
+        let item = self.resolve(req, &params.group, &params.id).await?;
+        let expected = raw_expected_revision(Some(&req.params));
         let target = item.clone();
         self.write_then_state(req, item, move |_| Self::remove_override(&target, expected.as_ref())).await
     }
@@ -474,14 +874,17 @@ impl InstructionsService {
     #[allow(clippy::disallowed_methods, reason = "body of a durability-io lane job")]
     fn remove_override(item: &Item, expected: Option<&Value>) -> Result<(), CoreError> {
         locked(&item.user, || {
+            if item.group == Group::Model && !item.shipped.exists() {
+                return Err(bad_argument(format!("custom model rule \"{}\" has no built-in default; delete it instead", item.id)));
+            }
+            if item.group == Group::Project {
+                return Err(bad_argument(format!("project instruction \"{}\" has no built-in default; delete it instead", item.id)));
+            }
             if !item.user.exists() {
                 return Err(bad_argument(format!("\"{}\" has no user override to reset", item.id)));
             }
             Self::assert_current(expected, &item.state(), &item.id)?;
-            remove_file_forced(&item.user).map_err(|e| io_failure(DOMAIN, &e))?;
-            let mut backup = item.user.as_os_str().to_owned();
-            backup.push(".bak");
-            remove_file_forced(Path::new(&backup)).map_err(|e| io_failure(DOMAIN, &e))
+            remove_with_backup(&item.user)
         })
     }
 
@@ -503,6 +906,235 @@ impl InstructionsService {
         .await
     }
 
+    async fn get_harness_meta(&self, req: &CoreRequest) -> Result<Value, CoreError> {
+        let _: InstructionsGetHarnessMetaParams = decode(req)?;
+        let data_dir = self.paths.data_dir.clone();
+        let meta = on_lane(self.interactive, &req.ctx.cancel, move |_| load_harness_meta(&data_dir).map_err(bad_argument)).await??;
+        Ok(serde_json::to_value(meta).expect("HarnessMeta serializes"))
+    }
+
+    async fn save_harness_meta(&self, req: &CoreRequest) -> Result<Value, CoreError> {
+        let params: InstructionsSaveHarnessMetaParams = decode(req)?;
+        let patch = params.input;
+        let data_dir = self.paths.data_dir.clone();
+        let replay_dir = data_dir.clone();
+        let changed = self.changed.clone();
+        let durability = self.durability;
+        let interactive = self.interactive;
+        let cancel = req.ctx.cancel.clone();
+        let replay_cancel = req.ctx.cancel.clone();
+        self.ops_run(
+            req,
+            move || async move {
+                let (saved, _) = on_lane(durability, &cancel, move |lane| {
+                    update_harness_meta(lane, &data_dir, |meta| meta.apply_patch(patch.disabled_blocks, patch.order, patch.disabled_tools))
+                        .map_err(bad_argument)
+                })
+                .await??;
+                changed.changed().await;
+                Ok(serde_json::to_value(saved).expect("HarnessMeta serializes"))
+            },
+            move || async move {
+                let meta = on_lane(interactive, &replay_cancel, move |_| load_harness_meta(&replay_dir).map_err(bad_argument)).await??;
+                Ok(serde_json::to_value(meta).expect("HarnessMeta serializes"))
+            },
+        )
+        .await
+    }
+
+    async fn reset_harness_category(&self, req: &CoreRequest) -> Result<Value, CoreError> {
+        let params: InstructionsResetHarnessCategoryParams = decode(req)?;
+        let category = params.category;
+        if !HARNESS_CATEGORIES.contains(&category.as_str()) {
+            return Err(bad_argument(format!("harness category must be one of {}", HARNESS_CATEGORIES.join(", "))));
+        }
+        let paths = self.paths.clone();
+        let replay_dir = self.paths.data_dir.clone();
+        let replay_category = category.clone();
+        let changed = self.changed.clone();
+        let durability = self.durability;
+        let interactive = self.interactive;
+        let cancel = req.ctx.cancel.clone();
+        let replay_cancel = req.ctx.cancel.clone();
+        self.ops_run(
+            req,
+            move || async move {
+                let outcome = on_lane(durability, &cancel, move |lane| reset_category_files(lane, &paths, &category)).await?;
+                if outcome.did_change {
+                    changed.changed().await;
+                }
+                outcome.result
+            },
+            move || async move {
+                let meta = on_lane(interactive, &replay_cancel, move |_| load_harness_meta(&replay_dir).map_err(bad_argument)).await??;
+                Ok(json!({ "category": replay_category, "removed": [], "meta": meta }))
+            },
+        )
+        .await
+    }
+
+    async fn save_model_rule(&self, req: &CoreRequest) -> Result<Value, CoreError> {
+        let params: InstructionsSaveModelRuleParams = decode(req)?;
+        let input = params.input;
+        let id = validate_model_slug(&input.id)?;
+        let body = js_trim(&input.body.replace("\r\n", "\n")).to_owned();
+        if body.is_empty() {
+            return Err(bad_argument("model rule text must not be empty".into()));
+        }
+        if body.contains('\0') {
+            return Err(bad_argument("model rule text must be plain text".into()));
+        }
+        let spec = ModelRuleSpec {
+            id: id.clone(),
+            label: input.label.unwrap_or_default(),
+            provider: input.provider.unwrap_or_default(),
+            model: input.model.unwrap_or_default(),
+            language: input.language.unwrap_or_default(),
+            role: input.role.unwrap_or_default(),
+            body,
+        }
+        .normalized();
+        let expected = raw_expected_revision(req.params.get("input"));
+        let item = model_item(&self.paths, &id);
+        let target = item.clone();
+        self.write_then_state(req, item, move |lane| Self::write_model_rule(&target, &spec, expected.as_ref(), lane)).await
+    }
+
+    async fn delete_model_rule(&self, req: &CoreRequest) -> Result<Value, CoreError> {
+        let params: InstructionsDeleteModelRuleParams = decode(req)?;
+        let id = validate_model_slug(&params.id)?;
+        let expected = raw_expected_revision(Some(&req.params));
+        let item = model_item(&self.paths, &id);
+        let replay_id = id.clone();
+        let changed = self.changed.clone();
+        let durability = self.durability;
+        let cancel = req.ctx.cancel.clone();
+        self.ops_run(
+            req,
+            move || async move {
+                on_lane(durability, &cancel, move |_| Self::remove_model_rule(&item, expected.as_ref())).await??;
+                changed.changed().await;
+                Ok(json!({ "id": id, "deleted": true }))
+            },
+            move || async move { Ok(json!({ "id": replay_id, "deleted": true })) },
+        )
+        .await
+    }
+
+    #[allow(clippy::disallowed_methods, reason = "body of a durability-io lane job")]
+    fn remove_model_rule(item: &Item, expected: Option<&Value>) -> Result<(), CoreError> {
+        locked(&item.user, || {
+            if item.shipped.exists() {
+                return Err(bad_argument(format!("built-in model rule \"{}\" cannot be deleted; reset it instead", item.id)));
+            }
+            if !item.user.exists() {
+                return Err(bad_argument(format!("model rule \"{}\" not found", item.id)));
+            }
+            Self::assert_current(expected, &item.state(), &item.id)?;
+            remove_with_backup(&item.user)
+        })
+    }
+
+    async fn save_project_instruction(&self, req: &CoreRequest) -> Result<Value, CoreError> {
+        let params: InstructionsSaveProjectInstructionParams = decode(req)?;
+        let input = params.input;
+        let id = validate_project_slug(&input.id)?;
+        let body = js_trim(&input.body.replace("\r\n", "\n")).to_owned();
+        if body.is_empty() {
+            return Err(bad_argument("project instruction text must not be empty".into()));
+        }
+        if body.contains('\0') {
+            return Err(bad_argument("project instruction text must be plain text".into()));
+        }
+        let spec = ProjectInstructionSpec {
+            id: id.clone(),
+            label: input.label.unwrap_or_default(),
+            path: input.project_path,
+            body,
+        }
+        .normalized();
+        let expected = raw_expected_revision(req.params.get("input"));
+        let item = project_item(&self.paths, &id);
+        let target = item.clone();
+        self.write_then_state(req, item, move |lane| Self::write_project_instruction(&target, &spec, expected.as_ref(), lane)).await
+    }
+
+    fn write_project_instruction(
+        item: &Item,
+        spec: &ProjectInstructionSpec,
+        expected: Option<&Value>,
+        lane: &mixdog_rt::InLane<mixdog_rt::DurabilityIo>,
+    ) -> Result<(), CoreError> {
+        locked(&item.user, || {
+            let before = item.state();
+            let exists = before["userOverride"].as_bool().unwrap_or(false);
+            Self::assert_current_for_upsert(expected, exists, &before, &item.id)?;
+            let bytes = serialize_project_instruction(spec).into_bytes();
+            if bytes.len() > FILE_MAX_BYTES {
+                return Err(bad_argument("project instruction text is larger than 256 KB".into()));
+            }
+            if let Err(problem) = decode_file(&bytes) {
+                return Err(bad_argument(format!("project instruction text cannot be saved ({problem})")));
+            }
+            write_atomic(lane, &item.user, &bytes, true).map_err(|e| io_failure(DOMAIN, &e))
+        })
+    }
+
+    async fn delete_project_instruction(&self, req: &CoreRequest) -> Result<Value, CoreError> {
+        let params: InstructionsDeleteProjectInstructionParams = decode(req)?;
+        let id = validate_project_slug(&params.id)?;
+        let expected = raw_expected_revision(Some(&req.params));
+        let item = project_item(&self.paths, &id);
+        let replay_id = id.clone();
+        let changed = self.changed.clone();
+        let durability = self.durability;
+        let cancel = req.ctx.cancel.clone();
+        self.ops_run(
+            req,
+            move || async move {
+                let removed = on_lane(durability, &cancel, move |_| Self::remove_project_instruction(&item, expected.as_ref())).await??;
+                if removed {
+                    changed.changed().await;
+                }
+                Ok(json!({ "id": id, "deleted": removed, "cleared": id == COMMON_PROJECT_ID }))
+            },
+            move || async move { Ok(json!({ "id": replay_id, "deleted": true, "cleared": replay_id == COMMON_PROJECT_ID })) },
+        )
+        .await
+    }
+
+    #[allow(clippy::disallowed_methods, reason = "body of a durability-io lane job")]
+    fn remove_project_instruction(item: &Item, expected: Option<&Value>) -> Result<bool, CoreError> {
+        locked(&item.user, || {
+            let existed = item.user.exists();
+            if item.id != COMMON_PROJECT_ID && !existed {
+                return Err(bad_argument(format!("project instruction \"{}\" not found", item.id)));
+            }
+            Self::assert_current(expected, &item.state(), &item.id)?;
+            let bak = backup_path(&item.user);
+            let had_bak = bak.exists();
+            remove_file_forced(&bak).map_err(|e| io_failure(DOMAIN, &e))?;
+            if existed {
+                remove_file_forced(&item.user).map_err(|e| io_failure(DOMAIN, &e))?;
+            }
+            Ok(existed || had_bak)
+        })
+    }
+
+    async fn list_harness_tools(&self, req: &CoreRequest) -> Result<Value, CoreError> {
+        let _: InstructionsListHarnessToolsParams = decode(req)?;
+        self.preview.list_tools().await.map_err(bad_argument)
+    }
+
+    async fn preview_harness(&self, req: &CoreRequest) -> Result<Value, CoreError> {
+        let params: InstructionsPreviewHarnessParams = decode(req)?;
+        let options = params.options.unwrap_or_default();
+        self.preview
+            .preview(HarnessPreviewRequest { role: options.role, model: options.model, provider: options.provider, project_id: options.project_id })
+            .await
+            .map_err(bad_argument)
+    }
+
     async fn ops_run<E, EF, R, RF>(&self, req: &CoreRequest, execute: E, reproduce: R) -> Result<Value, CoreError>
     where
         E: FnOnce() -> EF,
@@ -517,6 +1149,75 @@ impl InstructionsService {
     }
 }
 
+struct ResetOutcome {
+    result: Result<Value, CoreError>,
+    did_change: bool,
+}
+
+#[allow(clippy::disallowed_methods, reason = "body of a durability-io lane job")]
+fn reset_category_files(lane: &mixdog_rt::InLane<mixdog_rt::DurabilityIo>, paths: &InstructionPaths, category: &str) -> ResetOutcome {
+    let mut shipped_model_ids = HashSet::new();
+    let targets: Vec<(String, PathBuf)> = match category {
+        "system" => shipped_shared_ids(&paths.shipped_rules)
+            .into_iter()
+            .map(|id| (format!("shared/{id}"), paths.data_dir.join("rules").join("shared").join(format!("{id}.md"))))
+            .collect(),
+        "model" => {
+            let ids = list_shipped_model_rule_ids(&paths.shipped_rules);
+            shipped_model_ids = ids.iter().cloned().collect();
+            ids.into_iter().map(|id| (format!("model/{id}"), user_model_rules_dir(&paths.data_dir).join(format!("{id}.md")))).collect()
+        }
+        "tools" => Vec::new(),
+        "style" => STYLES.iter().map(|(id, _)| (format!("outputStyle/{id}"), paths.data_dir.join("output-styles").join(format!("{id}.md")))).collect(),
+        "mode" => MODES.iter().map(|id| (format!("delegation/{id}"), paths.data_dir.join("orchestration").join(format!("{id}.md")))).collect(),
+        "flow" => Vec::new(),
+        "roles" => ROLES.iter().map(|(id, _, rel)| (format!("role/{id}"), paths.data_dir.join("rules").join(rel))).collect(),
+        _ => return ResetOutcome { result: Err(bad_argument(format!("harness category must be one of {}", HARNESS_CATEGORIES.join(", ")))), did_change: false },
+    };
+    // Validate metadata before removing any override so malformed `harness.json` leaves files intact,
+    // and commit metadata only after all removals succeed so a failed removal never re-enables a disabled override.
+    if let Err(error) = load_harness_meta(&paths.data_dir) {
+        return ResetOutcome { result: Err(bad_argument(error)), did_change: false };
+    }
+    let mut removed = Vec::new();
+    let mut any_file_removed = false;
+    for (key, user_path) in targets {
+        let step = locked(&user_path, || -> Result<(), CoreError> {
+            let bak = backup_path(&user_path);
+            let had_bak = bak.exists();
+            remove_file_forced(&bak).map_err(|e| io_failure(DOMAIN, &e))?;
+            if had_bak {
+                any_file_removed = true;
+            }
+            if user_path.exists() {
+                remove_file_forced(&user_path).map_err(|e| io_failure(DOMAIN, &e))?;
+                removed.push(key.clone());
+                any_file_removed = true;
+            }
+            Ok(())
+        });
+        if let Err(error) = step {
+            return ResetOutcome { result: Err(error), did_change: any_file_removed };
+        }
+    }
+    let (meta, meta_changed) = match update_harness_meta(lane, &paths.data_dir, |meta| match category {
+        "system" => meta.clear_group("shared", |_| false),
+        "model" => meta.clear_group("model", |id| !shipped_model_ids.contains(id)),
+        "tools" => {
+            meta.disabled_tools.clear();
+            meta.clear_group("tools", |_| false);
+        }
+        "style" => meta.clear_group("outputStyle", |_| false),
+        "mode" => meta.clear_group("delegation", |_| false),
+        "roles" => meta.clear_group("role", |_| false),
+        _ => {}
+    }) {
+        Ok(updated) => updated,
+        Err(error) => return ResetOutcome { result: Err(bad_argument(error)), did_change: any_file_removed },
+    };
+    ResetOutcome { result: Ok(json!({ "category": category, "removed": removed, "meta": meta })), did_change: any_file_removed || meta_changed }
+}
+
 #[async_trait]
 impl DomainService for InstructionsService {
     async fn call(&self, req: CoreRequest) -> Result<Reply, CoreError> {
@@ -526,6 +1227,15 @@ impl DomainService for InstructionsService {
             "instructions/saveInstructionFile" => self.save(&req).await?,
             "instructions/resetInstructionFile" => self.reset(&req).await?,
             "instructions/setInstructionFiles" => self.set_files(&req).await?,
+            "instructions/getHarnessMeta" => self.get_harness_meta(&req).await?,
+            "instructions/saveHarnessMeta" => self.save_harness_meta(&req).await?,
+            "instructions/resetHarnessCategory" => self.reset_harness_category(&req).await?,
+            "instructions/saveModelRule" => self.save_model_rule(&req).await?,
+            "instructions/deleteModelRule" => self.delete_model_rule(&req).await?,
+            "instructions/saveProjectInstruction" => self.save_project_instruction(&req).await?,
+            "instructions/deleteProjectInstruction" => self.delete_project_instruction(&req).await?,
+            "instructions/listHarnessTools" => self.list_harness_tools(&req).await?,
+            "instructions/previewHarness" => self.preview_harness(&req).await?,
             other => return Err(wrong_method(DOMAIN, other)),
         };
         Ok(Reply::Value(value))
@@ -538,6 +1248,15 @@ impl DomainService for InstructionsService {
             "instructions/saveInstructionFile",
             "instructions/resetInstructionFile",
             "instructions/setInstructionFiles",
+            "instructions/getHarnessMeta",
+            "instructions/saveHarnessMeta",
+            "instructions/resetHarnessCategory",
+            "instructions/saveModelRule",
+            "instructions/deleteModelRule",
+            "instructions/saveProjectInstruction",
+            "instructions/deleteProjectInstruction",
+            "instructions/listHarnessTools",
+            "instructions/previewHarness",
         ]
     }
 

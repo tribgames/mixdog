@@ -432,6 +432,47 @@ mod tests {
         fn adopt_held(&self, _: &ThreadId, _: &Route) {}
     }
 
+    #[tokio::test]
+    async fn registered_pick_admitted_after_a_hop_restarts_the_chain_on_the_chosen_model() {
+        use crate::session::thread_state::SessionThreads;
+        use mixdog_core_ports::ports::route::SessionRoutes;
+
+        struct Main;
+        impl RouteConfig for Main {
+            fn agent_config(&self) -> Obj {
+                obj(json!({ "default": "main", "presets": [{
+                    "id": "main", "provider": "openai-oauth", "model": "astra",
+                    "fallbacks": [{ "provider": "acp-antigravity", "model": "neon" }, { "provider": "anthropic", "model": "opus" }]
+                }] }))
+            }
+            fn bots(&self) -> &(dyn BotRoutes + Send + Sync) {
+                &NoBots
+            }
+        }
+        let rig = crate::session::testing::Rig::new();
+        let directory = Arc::new(SessionDirectory::new(rig.deps()));
+        let thread = ThreadId::from("sess_switch");
+        let pick = json!({ "provider": "acp-antigravity", "model": "neon" });
+        let header = obj(json!({
+            "provider": "anthropic", "model": "opus", "agent": "lead", "pendingRoute": pick,
+            "routeFallbackPrimary": { "provider": "openai-oauth", "model": "astra" }, "routeFallbackIndex": 2,
+            "routeFallbackFailures": [{ "provider": "openai-oauth", "model": "astra", "kind": "quota_exhausted" }]
+        }));
+        directory.create_with_id(thread.clone(), header, json!({})).await.unwrap();
+        let threads = Arc::new(SessionThreads::new(directory.clone()));
+        let adapter = SessionRouteAdapter::new(
+            directory, threads.clone(), Arc::new(NullWire), Arc::new(Quiet), Arc::new(Quiet), Arc::new(Main), rig.clock.clone(),
+        );
+        let routes = SessionRoutes::new(threads.clone(), threads.clone(), Arc::new(adapter), Arc::new(Live(obj(pick.clone()))));
+        routes.apply_admitted(&thread, Some(&pick)).await.unwrap();
+        let seated = threads.header(&thread).await.unwrap();
+        assert_eq!(seated["model"], "neon");
+        assert_eq!(seated["routeFallbacks"], json!([{ "provider": "openai-oauth", "model": "astra" }, { "provider": "anthropic", "model": "opus" }]));
+        for key in ["pendingRoute", "routeFallbackPrimary", "routeFallbackIndex", "routeFallbackFailures"] {
+            assert!(!seated.contains_key(key), "{key}");
+        }
+    }
+
     #[test]
     fn an_acp_full_window_pick_is_not_an_automatic_default_on_the_next_turn() {
         let pick = obj(json!({

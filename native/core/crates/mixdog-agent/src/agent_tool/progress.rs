@@ -5,6 +5,7 @@
 //! The run host's sweep (`run_host::watchdog`) applies [`stale_report`] to an unattended run and
 //! aborts it with the sentence.
 
+use mixdog_core_api::domain::provider::AttemptPhase;
 use mixdog_js::js_trim;
 use mixdog_tools::exec::most_significant_duration;
 
@@ -42,6 +43,17 @@ pub enum SemanticKind {
     Reasoning,
 }
 
+/// What the current provider request is doing, observed from stream events (`None` outside active provider work).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ResponseActivity {
+    /// One of `"waiting"`, `"thinking"`, `"streaming"`, or `"quiet"`.
+    pub phase: &'static str,
+    /// Stable epoch ms timestamp at phase start (for `"quiet"`, the last actual semantic content).
+    pub since: i64,
+    /// Most recent observed provider frame of this submission or attempt, including transport and keepalive (`0` if never).
+    pub last_stream_activity_at: i64,
+}
+
 /// The session runtime's progress snapshot (`getSessionProgressSnapshot`). A clock of `0`
 /// is "never".
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -69,6 +81,8 @@ pub struct Snapshot {
     pub last_semantic_kind: Option<SemanticKind>,
     /// `currentTool`: the last tool call the session made (`entry.lastToolCall`).
     pub current_tool: Option<String>,
+    /// Current provider response activity, or `None` outside active provider work.
+    pub response_activity: Option<ResponseActivity>,
 }
 
 /// The session runtime record (`getSessionRuntime`).
@@ -255,7 +269,7 @@ pub fn stale_report(snapshot: &Snapshot, now: i64, policy: &WatchdogPolicy) -> O
 }
 
 /// How long an open stream may carry no new content before the status says so instead of calling it active.
-const CONTENT_QUIET_S: u64 = 30;
+pub const CONTENT_QUIET_S: u64 = 30;
 
 /// Seconds since the response's content last advanced, once a stream that had output has been quiet for long enough.
 fn content_quiet(snapshot: Option<&Snapshot>, now: i64) -> Option<u64> {
@@ -276,6 +290,14 @@ fn retry_in(snapshot: Option<&Snapshot>, now: i64) -> Option<i64> {
     snapshot.filter(|s| s.retry_at > now).map(|s| ((s.retry_at - now) + 999) / 1000)
 }
 
+fn first_semantic_wait_prefix(snapshot: Option<&Snapshot>) -> &'static str {
+    match snapshot.and_then(|s| s.attempt_phase) {
+        Some(AttemptPhase::Payload) => "response headers received",
+        Some(AttemptPhase::FirstOutput) => "protocol payload received",
+        _ => "transport activity observed",
+    }
+}
+
 fn describe_last_progress(stage: &str, input: &ProgressInput<'_>, silent: Option<u64>, last_tool_call: Option<&str>) -> String {
     let snapshot = input.snapshot;
     if let Some(secs) = retry_in(snapshot, input.now) {
@@ -283,13 +305,13 @@ fn describe_last_progress(stage: &str, input: &ProgressInput<'_>, silent: Option
     }
     let flag = |f: fn(&Snapshot) -> bool| snapshot.is_some_and(f);
     if flag(|s| s.awaiting_model_response) {
-        return "model thinking (request sent; awaiting response headers)".to_owned();
+        return "waiting for model response (request sent; headers pending)".to_owned();
     }
     if flag(|s| s.waiting_for_transport) {
         return "awaiting model transport".to_owned();
     }
     if flag(|s| s.waiting_for_first_semantic) {
-        return "transport active; awaiting first model event".to_owned();
+        return format!("{}; awaiting first model event", first_semantic_wait_prefix(snapshot));
     }
     match stage {
         "tool_running" => {
@@ -367,13 +389,13 @@ fn describe_diagnostic(stage: &str, input: &ProgressInput<'_>, silent: Option<u6
     let snapshot = input.snapshot;
     let flag = |f: fn(&Snapshot) -> bool| snapshot.is_some_and(f);
     if flag(|s| s.awaiting_model_response) {
-        return "model thinking; request sent, response headers pending".to_owned();
+        return "waiting for model response; request sent, response headers pending".to_owned();
     }
     if flag(|s| s.waiting_for_transport) {
         return "waiting for model transport".to_owned();
     }
     if flag(|s| s.waiting_for_first_semantic) {
-        return "transport healthy; waiting for first semantic model event".to_owned();
+        return format!("{}; waiting for first semantic model event", first_semantic_wait_prefix(snapshot));
     }
     if stage == "streaming" {
         if let Some(secs) = content_quiet(snapshot, input.now) {
@@ -426,11 +448,16 @@ fn describe_diagnostic(stage: &str, input: &ProgressInput<'_>, silent: Option<u6
     }
 }
 
+/// ACP can resume output without a new request boundary. Its watchdog still uses the original tool stage.
+pub(super) fn displayed_stage<'a>(stage: &'a str, snapshot: Option<&Snapshot>) -> &'a str {
+    if stage == "tool_running" && snapshot.is_some_and(|s| s.response_activity.is_some()) { "streaming" } else { stage }
+}
+
 /// `buildAgentTaskProgressFields`.
 pub fn progress_fields(input: &ProgressInput<'_>) -> Progress {
     // `runtimeStage || snapshot?.stage || sessionStatus || 'unknown'`: an empty string is skipped.
-    let stage =
-        clean_stage([input.runtime_stage, input.snapshot.and_then(|s| s.stage.as_deref()), input.session_status].into_iter().flatten().find(|s| !s.is_empty()));
+    let raw = [input.runtime_stage, input.snapshot.and_then(|s| s.stage.as_deref()), input.session_status].into_iter().flatten().find(|s| !s.is_empty());
+    let stage = clean_stage(raw.map(|stage| displayed_stage(stage, input.snapshot)));
     let silent = silent_for(input.now, input.snapshot, input.runtime);
     let watchdog = watchdog_summary(input.policy, input.snapshot, input.watchdog_state);
     let queued = input.queued_followups.filter(|n| *n > 0);
@@ -456,4 +483,45 @@ pub fn frozen_progress(task_status: &str) -> Progress {
         if lowered.is_empty() { "unknown".to_owned() } else { lowered }
     };
     progress_fields(&ProgressInput { runtime_stage: Some(&stage), task_status: Some(&stage), ..ProgressInput::default() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_response_wait_descriptions_do_not_claim_thinking_or_healthy() {
+        let cases = [
+            (
+                Snapshot { awaiting_model_response: true, waiting_for_transport: true, waiting_for_first_semantic: true, ..Snapshot::default() },
+                "waiting for model response (request sent; headers pending)",
+                "waiting for model response; request sent, response headers pending",
+            ),
+            (
+                Snapshot { waiting_for_transport: true, waiting_for_first_semantic: true, ..Snapshot::default() },
+                "awaiting model transport",
+                "waiting for model transport",
+            ),
+            (
+                Snapshot { waiting_for_first_semantic: true, attempt_phase: Some(AttemptPhase::Payload), ..Snapshot::default() },
+                "response headers received; awaiting first model event",
+                "response headers received; waiting for first semantic model event",
+            ),
+            (
+                Snapshot { waiting_for_first_semantic: true, attempt_phase: Some(AttemptPhase::FirstOutput), ..Snapshot::default() },
+                "protocol payload received; awaiting first model event",
+                "protocol payload received; waiting for first semantic model event",
+            ),
+            (
+                Snapshot { waiting_for_first_semantic: true, ..Snapshot::default() },
+                "transport activity observed; awaiting first model event",
+                "transport activity observed; waiting for first semantic model event",
+            ),
+        ];
+        for (snapshot, want_progress, want_diagnostic) in cases {
+            let input = ProgressInput { now: 10_000, runtime_stage: Some("requesting"), snapshot: Some(&snapshot), ..ProgressInput::default() };
+            let fields = progress_fields(&input);
+            assert_eq!((fields.last_progress.as_str(), fields.diagnostic.as_str()), (want_progress, want_diagnostic));
+        }
+    }
 }

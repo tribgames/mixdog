@@ -1,7 +1,7 @@
 {
   "name": "worktree",
   "title": "Worktree",
-  "trigger": "Mixdog-managed Git worktrees: separate-branch work, read-only snapshots of a commit; not ordinary git (shell).",
+  "trigger": "Mixdog-managed Git worktrees: branch work or read-only commit snapshots; not ordinary git (shell).",
   "annotations": {
     "title": "Worktree",
     "readOnlyHint": false,
@@ -9,7 +9,7 @@
     "idempotentHint": false,
     "openWorldHint": false
   },
-  "description": "Mixdog-managed Git worktrees; ordinary git runs in shell, where of git worktree only list runs. enter: create or re-enter one and move the session into it; return: back to the Project, worktree kept; add: a managed checkout of a branch, session stays; snapshot: turn-scoped read-only checkout of a commit for comparisons, gone when the turn ends; list; prune: remove clean, merged, unretained ones. merge (into the recorded target) and remove only on the user's request. WORKTREE_DIRTY_CHOICE and WORKTREE_LARGE_REPO_CONFIRM errors are the user's choice: ask, then repeat with carry or confirm_large.",
+  "description": "Mixdog-managed Git worktrees; run ordinary git in shell (shell allows only git worktree list). enter: create/re-enter and move session into it; return: back to Project (kept); add: managed branch checkout, session stays; snapshot: turn-scoped read-only commit checkout for comparisons (removed at turn end); list; prune: remove clean, merged, unretained worktrees. merge (into recorded target) and remove only on user request. On WORKTREE_DIRTY_CHOICE or WORKTREE_LARGE_REPO_CONFIRM, ask the user and retry with carry or confirm_large.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -44,7 +44,7 @@
       },
       "start_point": {
         "type": "string",
-        "description": "add with create: commit the new branch starts at; default HEAD."
+        "description": "add + create: start commit; default HEAD."
       },
       "carry": {
         "type": "string",
@@ -76,7 +76,7 @@
       },
       "repository": {
         "type": "string",
-        "description": "add/snapshot/list/prune: folder of the repository to act on; default the session's folder."
+        "description": "add/snapshot/list/prune: repo folder; default session folder."
       }
     },
     "required": [

@@ -10,6 +10,8 @@
 
 use std::sync::Arc;
 
+use mixdog_agent::agent_tool::progress::CONTENT_QUIET_S;
+use mixdog_agent::agent_tool::progress::ResponseActivity;
 use mixdog_agent::agent_tool::progress::RuntimeFacts;
 use mixdog_agent::agent_tool::progress::SemanticKind;
 use mixdog_agent::agent_tool::progress::Snapshot;
@@ -80,6 +82,12 @@ impl ToolHint {
 /// advances on this cadence.
 const ACTIVITY_HEARTBEAT_MS: i64 = 30_000;
 
+const CONTENT_QUIET_MS: i64 = CONTENT_QUIET_S as i64 * 1000;
+
+fn is_content_quiet(last_content_at: i64, now: i64) -> bool {
+    last_content_at > 0 && now.saturating_sub(last_content_at) >= CONTENT_QUIET_MS
+}
+
 /// `VALID_STAGES` of `updateSessionStage`: any other stage is ignored.
 const VALID_STAGES: [&str; 9] = ["connecting", "requesting", "streaming", "tool_running", "resource_wait", "idle", "error", "done", "cancelling"];
 
@@ -107,6 +115,38 @@ pub enum StreamKind {
 pub trait WaitedJobs: Send + Sync {
     /// `waitedJobSilence(ids, { now })`: the quietest running shell job, or `None`.
     fn silence(&self, ids: &[String], now_ms: i64) -> Option<ToolSilence>;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ActivityPhase {
+    Waiting,
+    Thinking,
+    Streaming,
+}
+
+impl ActivityPhase {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Thinking => "thinking",
+            Self::Streaming => "streaming",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct RequestActivity {
+    phase: ActivityPhase,
+    since: i64,
+    last_content_at: i64,
+    last_stream_activity_at: i64,
+    post_tool: bool,
+}
+
+impl RequestActivity {
+    const fn waiting(now: i64) -> Self {
+        Self { phase: ActivityPhase::Waiting, since: now, last_content_at: 0, last_stream_activity_at: 0, post_tool: false }
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -153,6 +193,7 @@ struct Entry {
     /// The turn's model loop is running (Node's `_api_call_with_interrupt` window around
     /// `agentLoop`): an abort now ends the ask "during call", before it "before call".
     in_call: bool,
+    activity: Option<RequestActivity>,
 }
 
 impl Entry {
@@ -165,11 +206,73 @@ impl Entry {
         !self.aborted && !terminal(&self.stage)
     }
 
+    fn is_provider_stage(&self) -> bool {
+        matches!(self.stage.as_str(), "connecting" | "requesting" | "streaming")
+    }
+
+    fn can_record_activity(&self) -> bool {
+        self.local_wait.is_none() && self.retry_at == 0 && self.is_provider_stage()
+    }
+
+    fn record_stream_frame(&mut self, now: i64) {
+        if self.can_record_activity()
+            && let Some(activity) = self.activity.as_mut()
+        {
+            activity.last_stream_activity_at = now;
+        }
+    }
+
+    fn update_activity(&mut self, next: ActivityPhase, now: i64, post_tool: bool) {
+        match self.activity.as_mut() {
+            Some(activity) => {
+                if activity.phase != next || is_content_quiet(activity.last_content_at, now) {
+                    activity.phase = next;
+                    activity.since = now;
+                }
+                activity.last_content_at = now;
+                activity.last_stream_activity_at = now;
+                activity.post_tool = post_tool;
+            }
+            None => {
+                self.activity = Some(RequestActivity { phase: next, since: now, last_content_at: now, last_stream_activity_at: now, post_tool });
+            }
+        }
+    }
+
+    fn record_semantic_activity(&mut self, kind: StreamKind, now: i64) {
+        if !self.can_record_activity() {
+            return;
+        }
+        let next = match kind {
+            StreamKind::Reasoning => ActivityPhase::Thinking,
+            StreamKind::Text | StreamKind::Tool => ActivityPhase::Streaming,
+            StreamKind::Semantic => return self.record_stream_frame(now),
+            StreamKind::Transport | StreamKind::Keepalive => return,
+        };
+        if self.activity.is_some() || ((self.attempt == 0 || self.phase.is_some()) && !self.model_response_accepted) {
+            self.update_activity(next, now, false);
+        }
+    }
+
+    fn response_activity(&self, now: i64) -> Option<ResponseActivity> {
+        if !self.live() || self.local_wait.is_some() || self.retry_at != 0 || self.approval_waits > 0 {
+            return None;
+        }
+        let activity = self.activity?;
+        if !(self.is_provider_stage() || (activity.post_tool && self.stage == "tool_running")) {
+            return None;
+        }
+        let (phase, since) =
+            if is_content_quiet(activity.last_content_at, now) { ("quiet", activity.last_content_at) } else { (activity.phase.as_str(), activity.since) };
+        Some(ResponseActivity { phase, since, last_stream_activity_at: activity.last_stream_activity_at })
+    }
+
     fn set_logical_request(&mut self, started_at: i64) {
         self.model_request_started_at = started_at;
         self.request_transport_at = 0;
         self.request_first_semantic_at = 0;
         self.model_response_accepted = false;
+        self.activity = Some(RequestActivity::waiting(started_at));
     }
 
     /// A semantic event at `now`: transport too, and the first of the ask and of the request when none came yet.
@@ -255,6 +358,10 @@ impl RunProgress {
         e.request_sent_at = 0;
         if stage == "requesting" && (e.model_request_started_at == 0 || e.model_response_accepted || terminal(&prior)) {
             e.set_logical_request(now);
+        } else if !e.is_provider_stage() {
+            e.activity = None;
+        } else if stage == "requesting" && e.activity.is_none() && e.retry_at == 0 && !matches!(prior.as_str(), "connecting" | "requesting" | "streaming") {
+            e.activity = Some(RequestActivity::waiting(now));
         }
         e.last_progress_at = now;
         if stage != "tool_running" {
@@ -282,6 +389,7 @@ impl RunProgress {
         let Some(e) = self.entry.as_mut().filter(|e| e.live()) else { return };
         e.retry_at = retry_at;
         e.phase = None;
+        e.activity = None;
         e.last_progress_at = now;
     }
 
@@ -307,10 +415,14 @@ impl RunProgress {
             // Connecting and awaiting the head are one wait for this record: both are waits for transport.
             Boundary::Connected => {}
             Boundary::HeadReceived => e.phase = Some(AttemptPhase::Payload),
-            Boundary::FirstProtocolPayload => e.phase = Some(AttemptPhase::FirstOutput),
+            Boundary::FirstProtocolPayload => {
+                e.phase = Some(AttemptPhase::FirstOutput);
+                e.record_stream_frame(now);
+            }
             Boundary::FirstSemanticOutput => e.phase = Some(AttemptPhase::Idle),
             Boundary::AttemptFailed | Boundary::AttemptEnded => {
                 e.phase = None;
+                e.activity = None;
                 // The wait of the attempt that ended is over: a retry's back-off is not part of it.
                 e.model_request_started_at = now;
             }
@@ -325,11 +437,19 @@ impl RunProgress {
     }
 
     /// `markSessionTransportActivity`.
-    fn transport(&mut self, now: i64) {
+    fn transport(&mut self, now: i64, inbound: bool) {
         if let Some(e) = self.entry.as_mut().filter(|e| e.live()) {
             e.last_transport_at = now;
             e.request_transport_at = now;
+            if inbound {
+                e.record_stream_frame(now);
+            }
         }
+    }
+
+    /// Records an outbound request flush: updates transport stamps without stamping `last_stream_activity_at` as a provider frame.
+    pub fn request_written(&mut self, now: i64) {
+        self.transport(now, false);
     }
 
     /// `markSessionStreamDelta`.
@@ -338,9 +458,9 @@ impl RunProgress {
             return;
         }
         match kind {
-            StreamKind::Transport => return self.transport(now),
+            StreamKind::Transport => return self.transport(now, true),
             StreamKind::Keepalive => {
-                self.transport(now);
+                self.transport(now, true);
                 // Before the request's first semantic event a keepalive is the first-output
                 // window's business and never progress.
                 let e = self.touch();
@@ -354,6 +474,7 @@ impl RunProgress {
         let e = self.touch();
         e.heartbeat_from = None;
         e.semantic_event(now);
+        e.record_semantic_activity(kind, now);
         e.last_semantic_kind = match kind {
             StreamKind::Tool => Some(SemanticKind::Tool),
             StreamKind::Text => Some(SemanticKind::Text),
@@ -373,6 +494,22 @@ impl RunProgress {
         }
     }
 
+    /// Like [`Self::stream_delta`], and also records `Reasoning`/`Text` `response_activity` while `stage` stays
+    /// `tool_running` (with no driven attempt, approval wait, local wait, or scheduled retry) so callers without a new
+    /// `requesting` boundary surface resumed output without changing watchdog-visible stage or stamps.
+    pub fn resumed_stream_delta(&mut self, kind: StreamKind, now: i64) {
+        self.stream_delta(kind, now);
+        let Some(e) = self.entry.as_mut().filter(|e| e.live()) else { return };
+        if e.stage == "tool_running" && e.local_wait.is_none() && e.retry_at == 0 && e.approval_waits == 0 && e.attempt == 0 {
+            let next = match kind {
+                StreamKind::Reasoning => ActivityPhase::Thinking,
+                StreamKind::Text => ActivityPhase::Streaming,
+                _ => return,
+            };
+            e.update_activity(next, now, true);
+        }
+    }
+
     /// `markSessionToolCall`.
     pub fn tool_call(&mut self, name: Option<&str>, now: i64) {
         let Some(e) = self.entry.as_mut().filter(|e| e.live()) else { return };
@@ -382,6 +519,7 @@ impl RunProgress {
         e.semantic_event(now);
         // The response whose tool call runs now was accepted: the next request is a new one.
         e.model_response_accepted = true;
+        e.activity = None;
         e.last_semantic_kind = Some(SemanticKind::Tool);
         e.last_tool_protocol_at = now;
         e.last_progress_at = now;
@@ -468,6 +606,7 @@ impl RunProgress {
         e.ask_started_at = 0;
         e.local_wait = None;
         e.retry_at = 0;
+        e.activity = None;
         e.tool_started_at = 0;
         e.last_progress_at = now;
         e.task_waits = 0;
@@ -488,6 +627,7 @@ impl RunProgress {
         e.stage = "cancelling".to_owned();
         e.local_wait = None;
         e.retry_at = 0;
+        e.activity = None;
         e.aborted = true;
         e.heartbeat_from = None;
     }
@@ -505,7 +645,7 @@ impl RunProgress {
     /// `getSessionProgressSnapshot` at `now`; `None` before the first marker.
     pub fn snapshot(&self, now: i64) -> Option<Snapshot> {
         let e = self.entry.as_ref()?;
-        let active = e.local_wait.is_none() && matches!(e.stage.as_str(), "connecting" | "requesting" | "streaming");
+        let active = e.local_wait.is_none() && e.is_provider_stage();
         let in_ask = |at: i64| at != 0 && (e.ask_started_at == 0 || at >= e.ask_started_at);
         Some(Snapshot {
             stage: self.stage(),
@@ -540,6 +680,7 @@ impl RunProgress {
             awaiting_user: e.approval_waits > 0,
             last_semantic_kind: e.last_semantic_kind,
             current_tool: e.last_tool_call.clone(),
+            response_activity: e.response_activity(now),
         })
     }
 
@@ -695,6 +836,7 @@ mod tests {
                     awaiting_user: false,
                     last_semantic_kind: None,
                     current_tool: None,
+                    response_activity: None,
                 }),
                 Some(RuntimeFacts {
                     last_progress_at: 1000,
@@ -726,6 +868,7 @@ mod tests {
                     awaiting_user: false,
                     last_semantic_kind: None,
                     current_tool: None,
+                    response_activity: Some(ResponseActivity { phase: "waiting", since: 1100, last_stream_activity_at: 0 }),
                 }),
                 Some(RuntimeFacts {
                     last_progress_at: 1100,
@@ -757,6 +900,7 @@ mod tests {
                     awaiting_user: false,
                     last_semantic_kind: None,
                     current_tool: None,
+                    response_activity: Some(ResponseActivity { phase: "waiting", since: 1100, last_stream_activity_at: 0 }),
                 }),
                 Some(RuntimeFacts {
                     last_progress_at: 1100,
@@ -788,6 +932,7 @@ mod tests {
                     awaiting_user: false,
                     last_semantic_kind: None,
                     current_tool: None,
+                    response_activity: Some(ResponseActivity { phase: "waiting", since: 1100, last_stream_activity_at: 1300 }),
                 }),
                 Some(RuntimeFacts {
                     last_progress_at: 1100,
@@ -819,6 +964,7 @@ mod tests {
                     awaiting_user: false,
                     last_semantic_kind: None,
                     current_tool: None,
+                    response_activity: Some(ResponseActivity { phase: "waiting", since: 1100, last_stream_activity_at: 1400 }),
                 }),
                 Some(RuntimeFacts {
                     last_progress_at: 1100,
@@ -850,6 +996,7 @@ mod tests {
                     awaiting_user: false,
                     last_semantic_kind: Some(SemanticKind::Reasoning),
                     current_tool: None,
+                    response_activity: Some(ResponseActivity { phase: "thinking", since: 1500, last_stream_activity_at: 1500 }),
                 }),
                 Some(RuntimeFacts {
                     last_progress_at: 1500,
@@ -881,6 +1028,7 @@ mod tests {
                     awaiting_user: false,
                     last_semantic_kind: Some(SemanticKind::Reasoning),
                     current_tool: None,
+                    response_activity: Some(ResponseActivity { phase: "thinking", since: 1500, last_stream_activity_at: 1550 }),
                 }),
                 Some(RuntimeFacts {
                     last_progress_at: 1500,
@@ -912,6 +1060,7 @@ mod tests {
                     awaiting_user: false,
                     last_semantic_kind: Some(SemanticKind::Text),
                     current_tool: None,
+                    response_activity: Some(ResponseActivity { phase: "streaming", since: 1600, last_stream_activity_at: 1600 }),
                 }),
                 Some(RuntimeFacts {
                     last_progress_at: 1600,
@@ -943,6 +1092,7 @@ mod tests {
                     awaiting_user: false,
                     last_semantic_kind: None,
                     current_tool: None,
+                    response_activity: Some(ResponseActivity { phase: "streaming", since: 1600, last_stream_activity_at: 1650 }),
                 }),
                 Some(RuntimeFacts {
                     last_progress_at: 1650,
@@ -974,6 +1124,7 @@ mod tests {
                     awaiting_user: false,
                     last_semantic_kind: Some(SemanticKind::Tool),
                     current_tool: Some("read".to_owned()),
+                    response_activity: None,
                 }),
                 Some(RuntimeFacts {
                     last_progress_at: 1700,
@@ -1005,6 +1156,7 @@ mod tests {
                     awaiting_user: true,
                     last_semantic_kind: Some(SemanticKind::Tool),
                     current_tool: Some("read".to_owned()),
+                    response_activity: None,
                 }),
                 Some(RuntimeFacts {
                     last_progress_at: 1800,
@@ -1036,6 +1188,7 @@ mod tests {
                     awaiting_user: false,
                     last_semantic_kind: Some(SemanticKind::Tool),
                     current_tool: Some("read".to_owned()),
+                    response_activity: None,
                 }),
                 Some(RuntimeFacts {
                     last_progress_at: 1900,
@@ -1067,6 +1220,7 @@ mod tests {
                     awaiting_user: false,
                     last_semantic_kind: Some(SemanticKind::Tool),
                     current_tool: Some("read".to_owned()),
+                    response_activity: Some(ResponseActivity { phase: "waiting", since: 2000, last_stream_activity_at: 0 }),
                 }),
                 Some(RuntimeFacts {
                     last_progress_at: 2000,
@@ -1098,6 +1252,7 @@ mod tests {
                     awaiting_user: false,
                     last_semantic_kind: Some(SemanticKind::Tool),
                     current_tool: Some("read".to_owned()),
+                    response_activity: Some(ResponseActivity { phase: "waiting", since: 2000, last_stream_activity_at: 0 }),
                 }),
                 Some(RuntimeFacts {
                     last_progress_at: 2000,
@@ -1129,6 +1284,7 @@ mod tests {
                     awaiting_user: false,
                     last_semantic_kind: Some(SemanticKind::Tool),
                     current_tool: Some("read".to_owned()),
+                    response_activity: None,
                 }),
                 Some(RuntimeFacts {
                     last_progress_at: 2200,
@@ -1160,6 +1316,7 @@ mod tests {
                     awaiting_user: false,
                     last_semantic_kind: Some(SemanticKind::Tool),
                     current_tool: Some("read".to_owned()),
+                    response_activity: None,
                 }),
                 Some(RuntimeFacts {
                     last_progress_at: 2200,
@@ -1191,6 +1348,7 @@ mod tests {
                     awaiting_user: false,
                     last_semantic_kind: None,
                     current_tool: None,
+                    response_activity: None,
                 }),
                 Some(RuntimeFacts {
                     last_progress_at: 3100,
@@ -1634,5 +1792,231 @@ mod tests {
         };
         assert_eq!(stretch(StreamKind::Semantic), None, "fifteen minutes of token deltas");
         assert!(stretch(StreamKind::Transport).is_some_and(|s| s.contains("task stale")), "fifteen minutes of heartbeats");
+    }
+
+    #[test]
+    fn response_activity_transitions_and_quiet_window() {
+        let ra = |phase, since, last| Some(ResponseActivity { phase, since, last_stream_activity_at: last });
+        let act = |p: &RunProgress, t| p.snapshot(t).unwrap().response_activity;
+        let mut p = RunProgress::default();
+        p.ask_start(1_000);
+        assert_eq!(act(&p, 1_000), None);
+        p.stage_change("requesting", 1_100);
+        p.stage_change("requesting", 1_200);
+        p.stage_change(MODEL_THINKING_STAGE, 1_300);
+        p.stage_change("streaming", 1_400);
+        assert_eq!(act(&p, 1_100 + CONTENT_QUIET_MS + 5_000), ra("waiting", 1_100, 0));
+        p.stream_delta(StreamKind::Transport, 2_000);
+        p.stream_delta(StreamKind::Keepalive, 2_500);
+        assert_eq!(act(&p, 2_500), ra("waiting", 1_100, 2_500));
+        p.stream_delta(StreamKind::Semantic, 2_700);
+        assert_eq!(act(&p, 2_700 + CONTENT_QUIET_MS + 5_000), ra("waiting", 1_100, 2_700));
+
+        p.stream_delta(StreamKind::Reasoning, 3_000);
+        p.stream_delta(StreamKind::Reasoning, 3_500);
+        assert_eq!(act(&p, 3_500), ra("thinking", 3_000, 3_500));
+        p.stream_delta(StreamKind::Semantic, 3_700);
+        assert_eq!(act(&p, 3_700), ra("thinking", 3_000, 3_700));
+        p.stream_delta(StreamKind::Text, 4_000);
+        p.stream_delta(StreamKind::Tool, 4_500);
+        p.stream_delta(StreamKind::Semantic, 5_000);
+        assert_eq!(act(&p, 5_000), ra("streaming", 4_000, 5_000));
+
+        p.stream_delta(StreamKind::Reasoning, 6_000);
+        p.stream_delta(StreamKind::Reasoning, 7_000);
+        let quiet_at = 7_000 + CONTENT_QUIET_MS;
+        assert_eq!(act(&p, quiet_at - 1), ra("thinking", 6_000, 7_000));
+        assert_eq!(act(&p, quiet_at), ra("quiet", 7_000, 7_000));
+        p.stream_delta(StreamKind::Keepalive, 40_000);
+        p.stream_delta(StreamKind::Transport, 41_000);
+        assert_eq!(act(&p, 41_000), ra("quiet", 7_000, 41_000));
+        p.stream_delta(StreamKind::Semantic, 42_000);
+        assert_eq!(act(&p, 42_000), ra("quiet", 7_000, 42_000));
+        p.stream_delta(StreamKind::Reasoning, 45_000);
+        assert_eq!(act(&p, 45_000), ra("thinking", 45_000, 45_000));
+
+        let mut direct = RunProgress::default();
+        direct.ask_start(50_000);
+        direct.stream_delta(StreamKind::Semantic, 50_200);
+        assert_eq!(act(&direct, 50_200), None);
+        direct.stream_delta(StreamKind::Text, 50_500);
+        assert_eq!(act(&direct, 50_500), ra("streaming", 50_500, 50_500));
+    }
+
+    #[test]
+    fn response_activity_resets_and_hides_outside_provider_work() {
+        struct Moving(std::sync::atomic::AtomicI64);
+        impl Clock for Moving {
+            fn now_ms(&self) -> i64 {
+                self.0.load(std::sync::atomic::Ordering::SeqCst)
+            }
+        }
+        let ra = |phase, since, last| Some(ResponseActivity { phase, since, last_stream_activity_at: last });
+        let (mut p, identity, _) = watched();
+        let sub1 = submit(&mut p, &identity, 1_000);
+        let first = identity.begin_attempt(Default::default(), false);
+        deliver(&mut p, &identity, 1_000);
+        p.stream_delta(StreamKind::Text, 1_500);
+        first.observe(Boundary::AttemptFailed);
+        deliver(&mut p, &identity, 2_000);
+        p.boundary(sub1, first.id(), Boundary::FirstProtocolPayload, 2_050);
+        p.stream_delta(StreamKind::Transport, 2_100);
+        p.stream_delta(StreamKind::Text, 2_200);
+        assert_eq!(p.snapshot(2_200).unwrap().response_activity, None);
+        p.retry_scheduled(10_000, 2_500);
+        assert_eq!(p.snapshot(5_000).unwrap().response_activity, None);
+        assert_eq!(p.snapshot(10_500).unwrap().response_activity, None);
+
+        let second = identity.begin_attempt(Default::default(), false);
+        deliver(&mut p, &identity, 11_000);
+        p.boundary(sub1, first.id(), Boundary::AttemptFailed, 11_500);
+        assert_eq!(p.snapshot(11_500).unwrap().response_activity, ra("waiting", 11_000, 0));
+        p.boundary(sub1, first.id(), Boundary::FirstProtocolPayload, 11_600);
+        assert_eq!(p.snapshot(11_600).unwrap().response_activity, ra("waiting", 11_000, 0));
+        second.observe(Boundary::FirstProtocolPayload);
+        deliver(&mut p, &identity, 11_800);
+        assert_eq!(p.snapshot(11_800 + CONTENT_QUIET_MS).unwrap().response_activity, ra("waiting", 11_000, 11_800));
+        p.stream_delta(StreamKind::Keepalive, 12_000);
+        second.observe(Boundary::AttemptEnded);
+        deliver(&mut p, &identity, 13_000);
+        assert_eq!(p.snapshot(13_000).unwrap().response_activity, None);
+        let sub2 = mixdog_core_api::domain::provider::next_submission_id();
+        p.submission_started(sub2, 15_000);
+        p.boundary(sub1, second.id(), Boundary::FirstProtocolPayload, 15_400);
+        p.boundary(sub2, 0, Boundary::FirstProtocolPayload, 15_450);
+        p.boundary(sub1, first.id(), Boundary::AttemptStarted, 15_500);
+        assert_eq!(p.snapshot(15_500).unwrap().response_activity, ra("waiting", 15_000, 0));
+
+        let clock = Arc::new(Moving(std::sync::atomic::AtomicI64::new(1_000)));
+        let (tx, rx) = watch::channel(RunProgress::default());
+        let publisher = ProgressPublisher::new(tx, clock.clone());
+        let set = |t| clock.0.store(t, std::sync::atomic::Ordering::SeqCst);
+        let at = |t| rx.borrow().snapshot(t).unwrap().response_activity;
+        publisher.ask_start();
+        set(1_100);
+        publisher.stage("requesting");
+        set(2_000);
+        publisher.tool_call(Some("shell"));
+        assert_eq!(at(2_000 + 95_000), None);
+        set(100_000);
+        publisher.stage("streaming");
+        assert_eq!(at(100_000), None);
+        set(101_000);
+        publisher.stage("requesting");
+        assert_eq!(at(101_000), ra("waiting", 101_000, 0));
+        set(102_000);
+        publisher.stream_delta(StreamKind::Text);
+        set(102_500);
+        publisher.stream_delta(StreamKind::Keepalive);
+        set(103_000);
+        publisher.local_wait(Some("preparing"));
+        assert_eq!(at(103_000), None);
+        set(103_500);
+        publisher.stream_delta(StreamKind::Transport);
+        set(104_000);
+        publisher.local_wait(None);
+        assert_eq!(at(104_000), ra("streaming", 102_000, 102_500));
+        set(105_000);
+        publisher.approval_wait(true);
+        assert_eq!(at(105_000), None);
+        set(106_000);
+        publisher.approval_wait(false);
+        assert_eq!(at(106_000), ra("streaming", 102_000, 102_500));
+        set(107_000);
+        publisher.stage("resource_wait");
+        assert_eq!(at(107_000), None);
+        set(108_000);
+        publisher.stage("requesting");
+        assert_eq!(at(108_000), ra("waiting", 108_000, 0));
+        publisher.stage("idle");
+        assert_eq!(at(108_000), None);
+        publisher.stage("requesting");
+        assert_eq!(at(108_000), ra("waiting", 108_000, 0));
+        publisher.cancelling();
+        set(109_000);
+        publisher.stage("requesting");
+        assert_eq!(at(109_000), None);
+        set(110_000);
+        publisher.ask_start();
+        set(111_000);
+        publisher.stage("requesting");
+        assert_eq!(at(111_000), ra("waiting", 111_000, 0));
+    }
+
+    #[test]
+    fn resumed_stream_delta_and_request_written_preserve_watchdog_snapshots() {
+        use mixdog_agent::agent_tool::progress::{WatchdogPolicy, stale_report};
+        let ra = |phase, since, last| Some(ResponseActivity { phase, since, last_stream_activity_at: last });
+        let without_activity = |p: &RunProgress, t| Snapshot { response_activity: None, ..p.snapshot(t).unwrap() };
+        let act = |p: &RunProgress, t| p.snapshot(t).unwrap().response_activity;
+        let policy = WatchdogPolicy { first_transport_ms: 10_000, first_semantic_ms: 10_000, idle_stale_ms: 60_000 };
+
+        let (mut p, mut baseline) = (RunProgress::default(), RunProgress::default());
+        for run in [&mut p, &mut baseline] {
+            run.ask_start(1_000);
+            run.stage_change("requesting", 1_100);
+        }
+        p.request_written(1_200);
+        baseline.stream_delta(StreamKind::Transport, 1_200);
+        let flushed = p.snapshot(1_200).unwrap();
+        assert_eq!((flushed.waiting_for_transport, flushed.waiting_for_first_semantic, flushed.response_activity), (false, true, ra("waiting", 1_100, 0)));
+        assert_eq!(without_activity(&p, 1_200), without_activity(&baseline, 1_200));
+        assert_eq!(p.facts(1_200), baseline.facts(1_200));
+
+        p.tool_call(Some("read"), 2_000);
+        baseline.tool_call(Some("read"), 2_000);
+        p.stream_delta(StreamKind::Reasoning, 2_500);
+        baseline.stream_delta(StreamKind::Reasoning, 2_500);
+        assert_eq!(act(&p, 2_500), None);
+        p.resumed_stream_delta(StreamKind::Reasoning, 3_000);
+        baseline.stream_delta(StreamKind::Reasoning, 3_000);
+        assert_eq!((p.snapshot(3_000).unwrap().stage.as_deref(), act(&p, 3_000)), (Some("tool_running"), ra("thinking", 3_000, 3_000)));
+        assert_eq!(without_activity(&p, 3_000), without_activity(&baseline, 3_000));
+        assert_eq!(p.facts(3_000), baseline.facts(3_000));
+        assert_eq!(stale_report(&p.snapshot(3_603_000).unwrap(), 3_603_000, &policy), None);
+
+        p.resumed_stream_delta(StreamKind::Text, 4_000);
+        p.resumed_stream_delta(StreamKind::Tool, 4_500);
+        assert_eq!(act(&p, 4_500), ra("streaming", 4_000, 4_000));
+        assert_eq!(act(&p, 4_000 + CONTENT_QUIET_MS), ra("quiet", 4_000, 4_000));
+
+        p.tool_call(Some("bash"), 5_000);
+        assert_eq!(act(&p, 5_000), None);
+        p.approval_wait(true, 5_100);
+        p.resumed_stream_delta(StreamKind::Text, 5_200);
+        assert_eq!(act(&p, 5_200), None);
+        p.approval_wait(false, 5_300);
+        assert_eq!(act(&p, 5_300), None);
+        p.resumed_stream_delta(StreamKind::Reasoning, 5_400);
+        p.approval_wait(true, 5_500);
+        assert_eq!(act(&p, 5_500), None);
+        p.approval_wait(false, 5_600);
+        assert_eq!(act(&p, 5_600), ra("thinking", 5_400, 5_400));
+
+        p.tool_call(None, 6_000);
+        p.entry.as_mut().unwrap().local_wait = Some("preparing");
+        p.resumed_stream_delta(StreamKind::Text, 6_050);
+        p.entry.as_mut().unwrap().local_wait = None;
+        assert_eq!(act(&p, 6_050), None);
+        p.resumed_stream_delta(StreamKind::Text, 6_100);
+        assert_eq!(act(&p, 6_100), ra("streaming", 6_100, 6_100));
+        p.stage_change("resource_wait", 6_200);
+        p.resumed_stream_delta(StreamKind::Text, 6_300);
+        assert_eq!(act(&p, 6_300), None);
+        p.settle("done", 6_400, false);
+        p.resumed_stream_delta(StreamKind::Text, 6_500);
+        p.request_written(6_600);
+        assert_eq!(act(&p, 6_600), None);
+
+        let (mut driven, identity, _) = watched();
+        let sub = submit(&mut driven, &identity, 1_000);
+        driven.tool_call(Some("read"), 1_500);
+        driven.submission_started(sub, 1_600);
+        assert_eq!(act(&driven, 1_600), None);
+        let _attempt = identity.begin_attempt(Default::default(), false);
+        deliver(&mut driven, &identity, 1_700);
+        driven.tool_call(Some("read"), 1_800);
+        driven.resumed_stream_delta(StreamKind::Text, 1_900);
+        assert_eq!(act(&driven, 1_900), None);
     }
 }

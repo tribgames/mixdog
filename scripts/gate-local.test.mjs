@@ -1,6 +1,7 @@
 // Runs scripts/gate-local.mjs from a stubbed checkout (every build and check
 // command is a no-op; the test runner stand-in lists one file per lane and
 // runs nothing), with its temp root pointed at a private directory.
+// @test-input ./gate-local.mjs
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
@@ -8,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { recordGatePass } from './lib/gate-pass-record.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -21,6 +23,7 @@ async function stubbedCheckout(t, { desktopScripts = {} } = {}) {
   await mkdir(join(root, 'apps', 'desktop'), { recursive: true });
   await copyFile(join(here, 'gate-local.mjs'), join(root, 'scripts', 'gate-local.mjs'));
   for (const name of [
+    'changed-tests.mjs',
     'explicit-test-files.mjs',
     'gate-pass-record.mjs',
     'gate-scheduler.mjs',
@@ -119,9 +122,11 @@ function runGate(root, tempRoot, extraArgs = [], extraEnv = {}) {
       windowsHide: true,
     });
     let stdout = '';
+    let stderr = '';
     child.stdout.on('data', (chunk) => (stdout += chunk));
+    child.stderr.on('data', (chunk) => (stderr += chunk));
     child.on('error', reject);
-    child.on('close', (code) => resolve({ code, stdout }));
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
   });
 }
 
@@ -256,19 +261,25 @@ test('a failed prerequisite fails its lanes without running them, and the other 
   assert.equal(names.filter((name) => name.startsWith('shard-root-')).length, 2, names.join(', '));
 });
 
+const git = (cwd, ...args) => {
+  const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+    cwd,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  return result.stdout.trim();
+};
+const passFile = (root) => join(root, '.git', 'mixdog-gate-passes.json');
+const passesOf = async (root) => {
+  try {
+    return Object.keys(JSON.parse(await readFile(passFile(root), 'utf8')).passes);
+  } catch {
+    return [];
+  }
+};
+
 test('a pass is recorded only for the commit that was checked out clean for the whole run', async (t) => {
-  const git = (cwd, ...args) => {
-    const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
-    assert.equal(result.status, 0, result.stderr);
-    return result.stdout.trim();
-  };
-  const passesOf = async (root) => {
-    try {
-      return Object.keys(JSON.parse(await readFile(join(root, '.git', 'mixdog-gate-passes.json'), 'utf8')).passes);
-    } catch {
-      return [];
-    }
-  };
   const tempRoot = await privateDir(t, 'mixdog-gate-local-pass-');
   for (const commitMidRun of [false, true]) {
     const root = await stubbedCheckout(t);
@@ -288,12 +299,6 @@ test('a pass is recorded only for the commit that was checked out clean for the 
 });
 
 test('a failed run of a commit withdraws the pass an earlier run recorded for it', async (t) => {
-  const git = (cwd, ...args) => {
-    const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
-    assert.equal(result.status, 0, result.stderr);
-    return result.stdout.trim();
-  };
-  const passFile = (root) => join(root, '.git', 'mixdog-gate-passes.json');
   const tempRoot = await privateDir(t, 'mixdog-gate-local-withdraw-');
   const root = await stubbedCheckout(t);
   git(root, 'init', '-q');
@@ -333,4 +338,113 @@ test('an @test-exclusive file runs while no other unit of the gate runs', async 
       `${other.files.join(', ')} ran beside the exclusive file`
     );
   }
+});
+
+test('--changed-since runs one partial preflight via scripts/test.mjs, forwards stderr verbatim, and leaves passes untouched', async (t) => {
+  const root = await stubbedCheckout(t);
+  const tempRoot = await privateDir(t, 'mixdog-gate-preflight-');
+  for (const dir of ['scripts/ci/coverage', 'src', 'docs', 'apps/desktop/src']) {
+    await mkdir(join(root, dir), { recursive: true });
+  }
+  for (const rel of [
+    'test.mjs',
+    'ci/receipt.mjs',
+    'ci/coverage/evidence.mjs',
+    'ci/coverage/ids.mjs',
+    'lib/test-summary-reporter.mjs',
+    'lib/test-spawn-ledger.mjs',
+  ])
+    await copyFile(join(here, rel), join(root, 'scripts', rel));
+  await rm(join(root, 'exclusive.test.mjs'));
+  await writeFile(join(root, 'scripts', 'test-tsx.mjs'), 'export {};\n');
+
+  const logCmd = (tag) => `node -e "require('node:fs').appendFileSync(process.env.CMD_LOG,'${tag}\\n')"`;
+  await writeFile(
+    join(root, 'package.json'),
+    JSON.stringify({
+      type: 'module',
+      scripts: {
+        'typecheck:packages': logCmd('packages'),
+        test: 'node scripts/test.mjs',
+        'test:slow': 'node scripts/test.mjs --lane slow',
+      },
+    })
+  );
+  await writeFile(
+    join(root, 'apps', 'desktop', 'package.json'),
+    JSON.stringify({
+      type: 'module',
+      scripts: {
+        pretest: logCmd('desktop-pretest'),
+        'pretest:slow': logCmd('desktop-pretest'),
+        typecheck: logCmd('desktop-typecheck'),
+        'build:fast': logCmd('desktop-build'),
+        test: 'node ../../scripts/test.mjs',
+        'test:slow': 'node ../../scripts/test.mjs --lane slow',
+      },
+    })
+  );
+
+  const makeTest = (label, dep) =>
+    `import { appendFileSync } from 'node:fs';\nimport test from 'node:test';\nimport '${dep}';\ntest('${label}', () => { appendFileSync(process.env.EXEC_LOG, '${label}\\n'); });\n`;
+  await writeFile(join(root, 'src', 'slow.mjs'), 'export const v = 1;\n');
+  await writeFile(join(root, 'src', 'other.mjs'), 'export const v = 1;\n');
+  await writeFile(join(root, 'src', 'untested.mjs'), 'export const v = 1;\n');
+  await writeFile(join(root, 'src', 'slow.slow.test.mjs'), makeTest('root-slow', './slow.mjs'));
+  await writeFile(join(root, 'src', 'other.test.mjs'), makeTest('other-fast', './other.mjs'));
+  await writeFile(join(root, 'src', 'other.slow.test.mjs'), makeTest('other-slow', './other.mjs'));
+  await writeFile(join(root, 'scripts', 'only.mjs'), 'export const v = 1;\n');
+  await writeFile(join(root, 'scripts', 'only.test.mjs'), `// @test-exclusive\n${makeTest('root-excl', './only.mjs')}`);
+  await writeFile(join(root, 'apps', 'desktop', 'src', 'desk.mjs'), 'export const v = 1;\n');
+  await writeFile(join(root, 'apps', 'desktop', 'src', 'desk-other.mjs'), 'export const v = 1;\n');
+  await writeFile(join(root, 'apps', 'desktop', 'src', 'desk.slow.test.mjs'), makeTest('desk-slow', './desk.mjs'));
+  await writeFile(join(root, 'apps', 'desktop', 'src', 'desk.test.mjs'), makeTest('desk-fast', './desk-other.mjs'));
+  await writeFile(join(root, 'docs', 'note.md'), 'v1\n');
+  git(root, 'init', '-q');
+  git(root, 'add', '-A');
+  git(root, 'commit', '-qm', 'base');
+  const base = git(root, 'rev-parse', 'HEAD');
+
+  for (const [rel, body] of [
+    ['src/slow.mjs', 'export const v = 2;\n'],
+    ['src/untested.mjs', 'export const v = 2;\n'],
+    ['scripts/only.mjs', 'export const v = 2;\n'],
+    ['apps/desktop/src/desk.mjs', 'export const v = 2;\n'],
+    ['docs/note.md', 'v2\n'],
+  ])
+    await writeFile(join(root, rel), body);
+  git(root, 'add', '-A');
+  git(root, 'commit', '-qm', 'change');
+
+  assert.equal(recordGatePass(passFile(root), base), null);
+  const passBefore = await readFile(passFile(root), 'utf8');
+  const timingsFile = join(root, '.git', 'mixdog-gate-timings.json');
+  await writeFile(timingsFile, JSON.stringify({ version: 1, ms: { 'src/other.test.mjs': 4321 } }));
+  const execLog = join(tempRoot, 'exec.log');
+  const cmdLog = join(tempRoot, 'cmd.log');
+
+  const run = await runGate(root, tempRoot, ['--test-concurrency=4', '--changed-since', 'HEAD~1..HEAD'], {
+    EXEC_LOG: execLog,
+    CMD_LOG: cmdLog,
+  });
+
+  assert.equal(run.code, 0, `${run.stdout}\n${run.stderr}`);
+  assert.deepEqual((await readFile(execLog, 'utf8')).trim().split('\n').sort(), ['desk-slow', 'root-excl', 'root-slow'], run.stdout);
+  assert.deepEqual(
+    (await readFile(cmdLog, 'utf8')).trim().split('\n').sort(),
+    ['desktop-build', 'desktop-pretest', 'desktop-typecheck', 'packages'],
+    run.stdout
+  );
+  assert.match(run.stdout, /gate:local preflight summary \(partial; NOT a full pass\)/);
+  assert.match(run.stdout, /SKIP {2}desktop-tests-fast {2}0 selected test file\(s\)/);
+  assert.match(run.stdout, /Result: PREFLIGHT PASS \(partial; NOT a full pass\)/);
+  assert.match(run.stdout, /Pass record: untouched/);
+  assert.match(run.stderr, /\[gate:local\] runtime \(--changed-since HEAD~1\.\.HEAD\):\n--changed: \d+ changed file\(s\) not accounted for/);
+  assert.match(run.stderr, / {2}docs\/note\.md \(outside this package\)/);
+  assert.match(run.stderr, / {2}src\/untested\.mjs \(no test reaches it\)/);
+  assert.match(run.stderr, /\[gate:local\] desktop-tests-fast \(--changed-since HEAD~1\.\.HEAD\):/);
+  assert.match(run.stderr, / {2}\.\.\/\.\.\/docs\/note\.md \(outside this package\)/);
+  assert.equal(await readFile(passFile(root), 'utf8'), passBefore);
+  assert.deepEqual(await passesOf(root), [base]);
+  assert.equal(JSON.parse(await readFile(timingsFile, 'utf8')).ms['src/other.test.mjs'], 4321);
 });

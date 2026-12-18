@@ -376,6 +376,19 @@ impl AgentDefinitions {
         Ok(json!({ "id": id, "deleted": true, "revertedToBuiltIn": reverted }))
     }
 
+    /// `resetAgentDefinition(agentId)`: removes a shipped role's user override directory so its
+    /// shipped definition applies again, without archiving or writing `.deleted`.
+    pub async fn reset(&self, agent_id: &str) -> Result<Value, AgentsError> {
+        let writes = self.writes()?;
+        let turn = lifecycle(&self.folders.data, &agent_editor_id(agent_id)).await;
+        let wanted = agent_id.to_owned();
+        let plan = self.job(move |folders, lane| edit::plan_reset(folders, lane, &wanted)).await?.map_err(AgentsError::Refused)?;
+        let id = plan.id.clone();
+        let (removed, _turn) = self.write_job(&writes, turn, move |_, _| edit::reset_files(&plan)).await?;
+        removed.map_err(AgentsError::Refused)?;
+        writes.effects.agents_changed().await;
+        self.get(&id).await
+    }
     /// `restoreAgentDefinition(agentId)`: an archived agent back as it was.
     pub async fn restore(&self, agent_id: &str) -> Result<Value, AgentsError> {
         let writes = self.writes()?;

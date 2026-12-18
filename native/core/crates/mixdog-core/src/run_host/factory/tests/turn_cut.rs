@@ -390,7 +390,7 @@ fn a_settle_is_queued_between_the_drafts_of_its_attempt_and_the_next() {
         order.push(match job {
             Job::Draft(_, body) => format!("draft {}", body["text"].as_str().unwrap_or_default()),
             Job::Settle(_, segments, ..) => format!("settle {}", segments[0].1),
-            Job::Commit(..) | Job::Compact(..) | Job::Rewound(..) => "other".to_owned(),
+            Job::Commit(..) | Job::Steers { .. } | Job::Compact(..) | Job::Rewound(..) => "other".to_owned(),
         });
     }
     assert_eq!(order, ["draft thinking it over", "settle thinking it over", "draft the answer"]);

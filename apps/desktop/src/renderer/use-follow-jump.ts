@@ -76,6 +76,7 @@ export function useJumpButtonState({
   arrived,
   session,
   atEnd,
+  hasNewer,
 }: {
   followingRef: RefObject<boolean>;
   /** A selection holds follow: the end is not kept while it lasts. */
@@ -87,6 +88,8 @@ export function useJumpButtonState({
   /** Follow is off and the view stands at the end (or the reader's move brought it there, nothing moving it up since):
    *  takes follow back, or answers true while the reader's input still in flight has to end first. */
   atEnd: RefObject<() => boolean>;
+  /** Newer history rows exist below the rendered stretch, so its physical bottom is not the live end. */
+  hasNewer?: () => boolean;
 }) {
   const [showJump, setShowJump] = useState(false);
   const scrollStateFrame = useRef(0);
@@ -107,10 +110,11 @@ export function useJumpButtonState({
         return false;
       }
       const metrics = scrollMetrics(element);
-      const standing = standsAtEnd(metrics);
+      const moreBelow = hasNewer?.() === true;
+      const standing = !moreBelow && standsAtEnd(metrics);
       const shown = session();
       if (reachedEnd.current?.session !== shown) reachedEnd.current = null;
-      if (followingRef.current || !arrived()) {
+      if (followingRef.current || moreBelow || !arrived()) {
         reachedEnd.current = null;
       } else if (standing || reachedEnd.current === null || metrics.top > reachedEnd.current.top) {
         reachedEnd.current = { session: shown, top: metrics.top };
@@ -119,11 +123,12 @@ export function useJumpButtonState({
       }
       const wait = !followingRef.current && (standing || reachedEnd.current !== null) && atEnd.current();
       if (!wait) reachedEnd.current = null;
-      const jump = jumpButtonVisible(metrics, followingRef.current && !holds());
+      const endKept = followingRef.current && !holds();
+      const jump = (!endKept && moreBelow) || jumpButtonVisible(metrics, endKept);
       setShowJump((current) => (current === jump ? current : jump));
       return wait;
     },
-    [arrived, atEnd, followingRef, holds, session]
+    [arrived, atEnd, followingRef, hasNewer, holds, session]
   );
 
   const scheduleScrollState = useCallback(

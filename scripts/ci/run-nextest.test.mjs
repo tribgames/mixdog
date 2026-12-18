@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -329,6 +330,7 @@ test('planPartitionThreads and buildParallelPlan cap total threads to machine co
   assert.equal(plan.parallelPasses.length, 4);
   // Every process running at once counts against the cores: the partitions and the test-group pass beside them.
   assert.equal(plan.groupPass.concurrent, true);
+  assert.equal(plan.groupPass.deferred, false);
   const concurrent = [...plan.parallelPasses, plan.groupPass];
   assert.equal(
     concurrent.reduce((sum, pass) => sum + pass.testThreads, 0),
@@ -352,6 +354,7 @@ test('planPartitionThreads and buildParallelPlan cap total threads to machine co
       parallelPartitions,
     });
     assert.equal(groupPass.concurrent, true);
+    assert.equal(groupPass.deferred, false);
     assert.equal(groupPass.testThreads, 2);
     assert.equal(parallelPasses.length, parallelPartitions);
     assert.equal(new Set(parallelPasses.map((pass) => pass.testThreads)).size, 1);
@@ -359,6 +362,30 @@ test('planPartitionThreads and buildParallelPlan cap total threads to machine co
       parallelPasses.reduce((sum, pass) => sum + pass.testThreads, groupPass.testThreads),
       totalCores
     );
+  }
+  for (const overrides of [
+    { platform: 'darwin', totalCores: 10, parallelPartitions: 2 },
+    { platform: 'darwin' },
+    { scope: ['--profile', 'ci', '-E', 'package(=mixdog-exthost-worker)'] },
+    { extra: ['--run-ignored', 'only'] },
+    { scope: ['--profile', 'default', '-E', 'all()'] },
+    { totalCores: 16 },
+  ]) {
+    const options = {
+      scope: ['--profile', 'ci', '-E', 'all()'],
+      extra: [],
+      platform: 'win32',
+      totalCores: 20,
+      parallelPartitions: 10,
+      junitPath: 'junit.xml',
+      configText: NEXTEST_TOML,
+      ...overrides,
+    };
+    const { parallelPasses, groupPass } = buildParallelPlan(options);
+    assert.equal(groupPass.concurrent, true);
+    assert.equal(groupPass.deferred, false, JSON.stringify(overrides));
+    assert.equal(parallelPasses.reduce((sum, pass) => sum + pass.testThreads, groupPass.testThreads), options.totalCores);
+    if (options.totalCores === 10) assert.deepEqual(parallelPasses.map((pass) => pass.testThreads), [4, 4]);
   }
   // One core has no second share: the test-group pass runs after the partition instead of beside it.
   const oneCore = buildParallelPlan({
@@ -844,4 +871,69 @@ test('PATH-check failure closes MIXDOG_RECEIPT with exit status 1 and the limit 
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
+});
+
+test('the full Windows gate starts groups in the first freed slot and waits for it before exclusive tests', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'mixdog-run-nextest-defer-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const active = new Map();
+  const started = [];
+  const spawnImpl = (_cmd, args) => {
+    const config = parseToml(readFileSync(args[args.indexOf('--config-file') + 1], 'utf8'));
+    const file = config.profile.ci.junit.path;
+    const id = file.slice('junit.'.length, -'.xml'.length);
+    const child = new EventEmitter();
+    started.push(id);
+    if (id !== 'serial') assert.equal(args[args.indexOf('--test-threads') + 1], '2');
+    active.set(id, (code = 0) => {
+      active.delete(id);
+      const failure = code ? '<failure type="test failure">boom</failure>' : '';
+      writeFileSync(
+        join(work, file),
+        `<testsuites tests="1"><testsuite name="pkg" tests="1" failures="${code ? 1 : 0}"><testcase name="${id}" classname="pkg">${failure}</testcase></testsuite></testsuites>`
+      );
+      child.emit('close', code, null);
+    });
+    return child;
+  };
+  const run = runParallelPlan({
+    scope: ['--profile', 'ci', '-E', 'all()'],
+    extra: ['--no-tests=fail'],
+    junitPath: join(work, 'junit.xml'),
+    configText: NEXTEST_TOML,
+    platform: 'win32',
+    totalCores: 20,
+    parallelPartitions: 10,
+    env: {},
+    checkPath: false,
+    spawnImpl,
+    stdoutWrite: () => {},
+    stderrWrite: () => {},
+  });
+  const parts = Array.from({ length: 10 }, (_, i) => `part-${i + 1}`);
+  assert.deepEqual(started, parts);
+  active.get('part-4')(100);
+  await flush();
+  assert.deepEqual(started, [...parts, 'groups']);
+  assert.equal(active.size, 10);
+  for (const [id, finish] of active) {
+    if (id !== 'groups') finish(id === 'part-2' ? 2 : 0);
+  }
+  await flush();
+  assert.deepEqual([...active.keys()], ['groups']);
+  active.get('groups')();
+  await flush();
+  assert.deepEqual([...active.keys()], ['serial']);
+  active.get('serial')();
+  const { status, mergedXml } = await run;
+  assert.equal(status, 2, 'the first failure in plan order wins');
+  const cases = parseJunit(mergedXml);
+  assert.deepEqual(cases.map((tc) => tc.name), [...parts, 'groups', 'serial']);
+  assert.deepEqual(cases.filter((tc) => tc.status === 'fail').map((tc) => tc.name), ['part-2', 'part-4']);
+  const packages = new Map([['pkg', { manifest: 'crates/pkg/Cargo.toml', targets: [{ kind: 'lib', name: 'pkg' }] }]]);
+  const receipt = invocationRecords(mergedXml, packages, ['--profile', 'ci']);
+  assert.deepEqual(receipt.problems, []);
+  assert.equal(receipt.records.length, 12);
+  for (const id of started) assert.equal(existsSync(join(work, `junit.${id}.xml`)), false);
 });

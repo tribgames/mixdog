@@ -74,6 +74,14 @@ impl Observed {
 pub(super) enum Job {
     /// A row, with whether it is the turn's final assistant reply and its place among the run's shown reports.
     Commit(u64, ItemCommit, bool, Option<RowPlace>),
+    /// A reserved native steering batch and its built user rows, ordered behind any earlier row commit.
+    Steers {
+        seq: u64,
+        permit: mixdog_core_session::session::run::NativeSteerPermit,
+        items: Vec<ItemCommit>,
+        place: Option<RowPlace>,
+        done: tokio::sync::oneshot::Sender<Result<(), RunError>>,
+    },
     Compact(u64, mixdog_core_session::session::run::Compaction),
     /// A rewrite that is not a compaction: the model context restarts at these rows, with no divider.
     Rewound(u64, Vec<(ItemId, Value)>),
@@ -253,10 +261,21 @@ impl PortSink {
         let (streaming, observed) = state;
         let (clock, blobs) = services;
         let (stamp, applied) = initial;
+        enum SaveWait {
+            Queued(Queued),
+            Shared(tokio::sync::oneshot::Receiver<Result<(), RunError>>),
+        }
+        struct SaveJob {
+            seq: u64,
+            wait: Result<SaveWait, RunError>,
+            label: &'static str,
+            is_commit: bool,
+        }
         let (jobs, mut queue) = mpsc::unbounded_channel::<Job>();
         let (accepted_tx, accepted) = watch::channel(0u64);
         let (done_tx, done) = watch::channel(0u64);
-        let (saves, mut saving) = mpsc::unbounded_channel::<(u64, Result<Queued, RunError>, &'static str)>();
+        let (save_status_tx, mut save_status_rx) = watch::channel((0u64, None::<RunError>));
+        let (saves, mut saving) = mpsc::unbounded_channel::<SaveJob>();
         let worker = port.clone();
         // A row held for its place past the run's cancel is handed over on a port whose send outlives the token: it would have
         // gone before the cancel had the forwarder not held it, and the cancelled run's flush waits for its save.
@@ -267,14 +286,70 @@ impl PortSink {
             "run-commit",
             TaskClass::Work,
             turn_task(async move {
+                let mut last_commit_seq = 0u64;
                 while let Some(job) = turn_input(queue.recv()).await {
-                    let (n, queued, failed) = match job {
+                    let (n, queued, failed, is_commit) = match job {
                         Job::Commit(n, item, turn_final, place) => {
                             let handover = row_handover(place).await;
                             let target = handover.port(&worker, &unheld);
                             let queued = if turn_final { target.queue_final_item(item).await } else { target.queue_item(item).await };
                             handover.handed();
-                            (n, queued, "[session] message save failed")
+                            last_commit_seq = n;
+                            (n, queued.map(SaveWait::Queued), "[session] message save failed", true)
+                        }
+                        Job::Steers { seq: n, permit, items, place, done } => {
+                            let handover = row_handover(place).await;
+                            let queued = match handover {
+                                Handover::Gone => {
+                                    drop(permit);
+                                    Err(RunError::Cancelled)
+                                }
+                                Handover::Reached(_) | Handover::Unplaced => {
+                                    let prior = if last_commit_seq > 0 {
+                                        tokio::select! {
+                                            biased;
+                                            () = worker.cancelled() => Err(RunError::Cancelled),
+                                            res = save_status_rx.wait_for(|(done_n, _)| *done_n >= last_commit_seq) => match res {
+                                                Ok(state) => state.1.clone().map_or(Ok(()), Err),
+                                                Err(_) => Err(RunError::Closed),
+                                            },
+                                        }
+                                    } else {
+                                        Ok(())
+                                    };
+                                    match prior {
+                                        Ok(()) => permit.queue_commit(items).await,
+                                        Err(error) => {
+                                            drop(permit);
+                                            Err(error)
+                                        }
+                                    }
+                                }
+                            };
+                            handover.handed();
+                            // Resolve `done` as soon as the actor settles this batch so cancellation does not stall behind
+                            // an earlier slow write in `run-commit-saves`, while still preserving FIFO `done_tx` progress.
+                            let wait = match queued {
+                                Ok(queued) => {
+                                    let waiter = worker.clone();
+                                    let (save_tx, save_rx) = tokio::sync::oneshot::channel();
+                                    drop(mixdog_rt::spawn(
+                                        "run-commit-steer",
+                                        TaskClass::Work,
+                                        turn_task(async move {
+                                            let saved = waiter.saved(queued).await;
+                                            let _ = done.send(saved.clone());
+                                            let _ = save_tx.send(saved);
+                                        }),
+                                    ));
+                                    Ok(SaveWait::Shared(save_rx))
+                                }
+                                Err(error) => {
+                                    let _ = done.send(Err(error.clone()));
+                                    Err(error)
+                                }
+                            };
+                            (n, wait, "[session] message save failed", false)
                         }
                         // Its write is the draft's: told once the draft no longer holds the attempt.
                         Job::Settle(n, segments, reasoning, place) => {
@@ -283,15 +358,15 @@ impl PortSink {
                             let handover = row_handover(place).await;
                             let queued = handover.port(&worker, &unheld).queue_display_settled(segments, reasoning).await;
                             handover.handed();
-                            (n, queued, "[turn-checkpoint] write failed")
+                            (n, queued.map(SaveWait::Queued), "[turn-checkpoint] write failed", false)
                         }
-                        Job::Compact(n, compaction) => (n, worker.queue_compacted(compaction).await, "[session] compaction save failed"),
-                        Job::Rewound(n, replacement) => (n, worker.queue_context_rewound(replacement).await, "[session] context save failed"),
+                        Job::Compact(n, compaction) => (n, worker.queue_compacted(compaction).await.map(SaveWait::Queued), "[session] compaction save failed", false),
+                        Job::Rewound(n, replacement) => (n, worker.queue_context_rewound(replacement).await.map(SaveWait::Queued), "[session] context save failed", false),
                         // Node reports a failed checkpoint write and goes on (`[turn-checkpoint] write failed`).
-                        Job::Draft(n, body) => (n, worker.queue_draft(body).await, "[turn-checkpoint] write failed"),
+                        Job::Draft(n, body) => (n, worker.queue_draft(body).await.map(SaveWait::Queued), "[turn-checkpoint] write failed", false),
                     };
                     accepted_tx.send_replace(n);
-                    let _ = saves.send((n, queued, failed));
+                    let _ = saves.send(SaveJob { seq: n, wait: queued, label: failed, is_commit });
                 }
             }),
         ));
@@ -300,16 +375,22 @@ impl PortSink {
             "run-commit-saves",
             TaskClass::Work,
             turn_task(async move {
-                while let Some((n, queued, failed)) = turn_input(saving.recv()).await {
+                let mut commit_err: Option<RunError> = None;
+                while let Some(job) = turn_input(saving.recv()).await {
                     // Node logs a failed session save and goes on (`ask-turn-state.mjs:107`, `session-lifecycle.mjs:522`).
-                    let saved = match queued {
-                        Ok(queued) => teller.saved(queued).await,
+                    let saved = match job.wait {
+                        Ok(SaveWait::Queued(queued)) => teller.saved(queued).await,
+                        Ok(SaveWait::Shared(rx)) => rx.await.unwrap_or(Err(RunError::Closed)),
                         Err(error) => Err(error),
                     };
-                    if let Err(error) = saved {
-                        tracing::warn!("{failed}: {error:?}");
+                    if let Err(ref error) = saved {
+                        if job.is_commit {
+                            commit_err.get_or_insert_with(|| error.clone());
+                        }
+                        tracing::warn!("{}: {error:?}", job.label);
                     }
-                    done_tx.send_replace(n);
+                    done_tx.send_replace(job.seq);
+                    save_status_tx.send_replace((job.seq, commit_err.clone()));
                 }
             }),
         ));
@@ -473,6 +554,83 @@ impl PortSink {
         let mut done = self.done.clone();
         let _ = done.wait_for(|d| *d >= last).await;
     }
+
+    async fn classify_user_row(&self, lane_row: Value) -> Result<(Value, bool, Option<String>), CommitError> {
+        // The facts read the attachment store (paste line counts, offloaded prompt bodies): the
+        // read runs on the store's lane and this task awaits its answer.
+        let read = with_blobs_if_read(&*self.blobs, move |blobs| {
+            let mut classified = lane_row.clone();
+            let facts = row_facts(&mut classified, &mut UserText::new(blobs));
+            (classified, facts)
+        })
+        .await;
+        // A read that never ran is an error of the commit, with the lane's reason: nothing is queued.
+        let (row, facts) = read.map_err(CommitError::StoreUnavailable)?;
+        let (visible, prompt) = facts.map_or((true, None), |facts| (facts.visible, facts.prompt));
+        Ok((row, visible, prompt))
+    }
+}
+
+#[async_trait]
+impl crate::run_host::steer::SteerCommitter for PortSink {
+    async fn commit_steers(
+        &self,
+        permit: mixdog_core_session::session::run::NativeSteerPermit,
+        messages: Vec<AgentMessage>,
+    ) -> Result<Option<Ticket>, mixdog_agent::env::SteerCommitError> {
+        use mixdog_agent::env::SteerCommitError;
+        if self.port.is_cancelled() {
+            return Err(SteerCommitError::Aborted);
+        }
+        let mut prepared = Vec::with_capacity(messages.len());
+        for message in messages {
+            let row = row_of(&message);
+            let (mut row, visible, prompt) = tokio::select! {
+                biased;
+                () = self.port.cancelled() => return Err(SteerCommitError::Aborted),
+                read = self.classify_user_row(row) => read.map_err(SteerCommitError::Commit)?,
+            };
+            with_shown(&mut row, serde_json::Map::new());
+            prepared.push((message, row, visible, prompt));
+        }
+        self.write_draft();
+        let mut items = Vec::with_capacity(prepared.len());
+        let mut recorded = Vec::with_capacity(prepared.len());
+        for (message, row, visible, prompt) in prepared {
+            let item = ItemCommit { iid: self.iid_of(&message), role: Some("user".to_owned()), model: true, visible, body: row.clone(), prompt };
+            items.push(item);
+            recorded.push((message, row));
+        }
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let seq = {
+            let mut observed = lock(&self.jobs.observed);
+            let place = self.jobs.place();
+            self.jobs.queue(&mut observed, |seq| Job::Steers { seq, permit, items, place, done: done_tx })
+        };
+        // Await `done_rx` without cancelling: `run-commit` and the actor settle `Cancelled` if aborted before
+        // the commit point, and `Ok(())` if the unit already entered durability and landed.
+        match done_rx.await {
+            Ok(Ok(())) => {
+                if !recorded.is_empty() {
+                    let held_rows: Vec<Arc<AgentMessage>> = recorded
+                        .into_iter()
+                        .map(|(message, row)| {
+                            let held = Arc::new(message);
+                            self.rows.record_turn(held.clone(), row);
+                            held
+                        })
+                        .collect();
+                    let mut turn = lock(&self.turn);
+                    turn.extend(held_rows);
+                    self.live.publish_stored(&turn, &self.rows);
+                }
+                Ok(Some(Ticket(seq)))
+            }
+            Ok(Err(RunError::Cancelled)) => Err(SteerCommitError::Aborted),
+            Ok(Err(RunError::Closed)) | Err(_) if self.port.is_cancelled() => Err(SteerCommitError::Aborted),
+            Ok(Err(RunError::NotApplied | RunError::Closed)) | Err(_) => Err(SteerCommitError::Commit(CommitError::NotApplied)),
+        }
+    }
 }
 
 /// The compacted record's identities from the loop's report.
@@ -495,23 +653,7 @@ impl TranscriptSink for PortSink {
         // Node hides a row by what it is: a user row the transcript shows nothing for (a hook or
         // skill note, internal text) is not visible; a card or cancel line is written into its meta.
         // and the row that counts for prompt history carries its display text.
-        let (row, visible, prompt) = if message.role() == Role::User {
-            // The facts read the attachment store (paste line counts, offloaded prompt bodies): the
-            // read runs on the store's lane and this task awaits its answer.
-            let lane_row = row.clone();
-            let read = with_blobs_if_read(&*self.blobs, move |blobs| {
-                let mut classified = lane_row.clone();
-                let facts = row_facts(&mut classified, &mut UserText::new(blobs));
-                (classified, facts)
-            })
-            .await;
-            // A read that never ran is an error of the commit, with the lane's reason: nothing is queued.
-            let (row, facts) = read.map_err(CommitError::StoreUnavailable)?;
-            let (visible, prompt) = facts.map_or((true, None), |facts| (facts.visible, facts.prompt));
-            (row, visible, prompt)
-        } else {
-            (row, true, None)
-        };
+        let (row, visible, prompt) = if message.role() == Role::User { self.classify_user_row(row).await? } else { (row, true, None) };
         // The segments the reply was shown as: its row names them, so the transcript shows the same rows, live and on reload.
         let shown = if message.role() == Role::Assistant { lock(&self.streaming).take() } else { None };
         let (shown, mut named) = match shown {

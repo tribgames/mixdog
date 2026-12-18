@@ -92,6 +92,55 @@ test('back to a session after one whose cards taught the list other sizes: every
 
 // ───────────────────────────── a return ─────────────────────────────
 
+test('phone: returning while a reply grows restores the row and offset from the first frame after redelivery', async (t) => {
+  const p = await rig(t, { width: 360, height: 800, phone: true });
+  await p.act(() => {
+    const { core, ws } = window.rig;
+    core.seed('A', 300, { tools: 1 });
+    core.prompt('A');
+    core.stream('A', 'First line. '.repeat(36));
+    core.seed('B', 12);
+    ws.open(ws.session('A'));
+  });
+  await p.run(() => window.rig.wheel('pane-1', -3000));
+  const left = await one(p);
+  assert.ok(left.first && !left.following && left.gap > 0, `reading above the end: ${describe(left)}`);
+  await p.act(() => window.rig.ws.open(window.rig.ws.session('B')));
+  assert.deepEqual(await p.run(() => window.rig.core.followed()), ['B']);
+  await p.run(() => {
+    window.rig.core.hold();
+    window.rig.core.stream('A', 'More. '.repeat(70));
+  });
+  const frames = paneFrames(await p.frames(open('A'), { at: { 8: ({ core }) => core.release() } }));
+  const arrived = frames.findIndex((view) => view.session === 'A' && view.shown !== null);
+  assert.ok(arrived >= 0, 'the session is shown again');
+  for (const view of frames.slice(arrived)) {
+    assert.equal(view.first?.key, left.first.key, `back on the same row: ${describe(view)}`);
+    assert.ok(Math.abs(view.first.offset - left.first.offset) <= 1, `left at ${left.first.offset}: ${describe(view)}`);
+    assert.equal(view.following, false, `still reading: ${describe(view)}`);
+  }
+  for (const view of frames.slice(0, arrived)) assert.equal(view.session, 'A', 'loading A is not a new task');
+});
+
+test('phone: a notification opens the latest reply instead of restoring the saved row on delayed redelivery', async (t) => {
+  const p = await rig(t, { width: 360, height: 800, phone: true });
+  const left = await leftLongSession(p, { scroll: -3000 });
+  assert.ok(left.first && !left.following && left.gap > 0, `reading above the end: ${describe(left)}`);
+  assert.deepEqual(await p.run(() => window.rig.core.followed()), ['B']);
+  await p.run(() => {
+    const { core, ws } = window.rig;
+    core.seed('A', 40, { tools: 1 });
+    core.hold();
+    ws.open(ws.session('A'));
+    window.dispatchEvent(new CustomEvent('mixdog:notification-jump-latest', { detail: 'A' }));
+  });
+  const frames = paneFrames(await p.frames(({ core }) => core.release()));
+  const arrived = frames.findIndex((view) => view.session === 'A' && view.shown !== null);
+  assert.ok(arrived >= 0, 'the notification session is shown');
+  assertAtEnd(frames.slice(arrived), 'A:A-r340', 'notification return');
+  assert.equal(await readAroundAsked(p, 'A'), false, 'the notification supersedes the saved history read');
+});
+
 for (const scroll of [0, -3000]) {
   const place = scroll ? 'read from above' : 'at its end';
   test(`back to a session the pane kept, ${place}: the frame of the switch shows it where its reader was`, async (t) => {

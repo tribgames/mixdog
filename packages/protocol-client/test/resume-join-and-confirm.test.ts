@@ -2,19 +2,21 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import type { ThreadReducer } from '../src/api.ts';
 import { connect } from '../src/client.ts';
 import { MockNetwork } from '../src/mock.ts';
 
 const options = JSON.parse(readFileSync(new URL('../conformance/options.json', import.meta.url), 'utf8'));
 const tick = () => new Promise<void>((r) => setImmediate(r));
 
-async function setup() {
+async function setup(threadReducer?: ThreadReducer) {
   const net = new MockNetwork();
   const connecting = connect({
     target: { id: 'local' },
     connector: net,
     clientInfo: options.clientInfo,
     capabilities: options.capabilities,
+    ...(threadReducer ? { threadReducer } : {}),
     clock: { sleep: () => Promise.resolve() },
     random: () => 0,
   });
@@ -643,8 +645,8 @@ test('a repeated range that a coalesced frame only partly covers is a gap', asyn
   await again.catch(() => undefined);
 });
 
-async function attachedFeeds() {
-  const { conn, client } = await setup();
+async function attachedFeeds(threadReducer?: ThreadReducer) {
+  const { conn, client } = await setup(threadReducer);
   const app = client.subscribeApp();
   conn.serverSend(reply(JSON.parse(await conn.nextSent()).id, 'snapshot', 'ae', 1));
   await app;
@@ -678,6 +680,149 @@ test('a wake checks every feed in one core request and matching positions need n
   assert.equal(await confirming, true);
   assert.equal(conn.sent.length, 0);
   await client.close();
+});
+
+async function heldWake() {
+  const { conn, client } = await attachedFeeds();
+  conn.serverSend({
+    method: 'thread/name/updated',
+    params: { threadId: 't1', title: { blob: { digest: 'd1', bytes: 4, mediaType: 'text/plain' } } },
+    feed: { id: 't1', epoch: 'te', seq: 1 },
+  });
+  const read = JSON.parse(await conn.nextSent());
+  assert.equal(read.method, 'blob/read');
+  return { conn, client, finish: () => conn.serverSend({ id: read.id, result: { bytesB64: 'dGVzdA==' } }) };
+}
+
+const resolved = (threadId: string, requestId: string) => ({
+  method: 'serverRequest/resolved',
+  params: { threadId, requestId, resolution: { kind: 'cancelled', at: 2 } },
+});
+
+test('a post-head worker resolution waits for the surface prefix, not unrelated approvals or feeds', async (t) => {
+  const { conn, client, finish } = await heldWake();
+  t.after(() => client.close());
+  const side = client.resumeThread('t2', { lastItems: 50 });
+  conn.serverSend(reply(JSON.parse(await conn.nextSent()).id, 'snapshot', 'other'));
+  await side;
+  conn.serverSend({ method: 'thread/snapshot', params: {}, feed: { id: 't2', epoch: 'other', seq: 0 } });
+  for (const [id, threadId, surfaceThreadId] of [['before', 't1', 't1'], ['held', 'worker', 't1'], ['side', 't2', 't2']]) {
+    conn.serverSend({ id, method: 'item/tool/requestApproval', params: { threadId, surfaceThreadId } });
+  }
+  const events: string[] = [];
+  const heldResolved = new Promise<void>((resolve) => {
+    client.on((event) => {
+      if (event.type !== 'serverRequestResolved') return;
+      events.push(String(event.params.requestId));
+      if (event.params.requestId === 'held') resolve();
+    });
+  });
+  const pending = () => client.pendingServerRequests().map(({ id }) => id);
+  const checking = client.confirmFeeds(['t1', 't2'], (id) => events.push(`${id}:${pending().join(',')}`));
+  const heads = JSON.parse(await conn.nextSent());
+  conn.serverSend(resolved('t1', 'before'));
+  conn.serverSend({
+    id: heads.id,
+    result: { feedIds: ['t1', 't2'], positions: [{ epoch: 'te', seq: 1 }, { epoch: 'other', seq: 0 }] },
+  });
+  conn.serverSend(resolved('worker', 'held'));
+  conn.serverSend(resolved('t2', 'side'));
+  const delivered = new Promise<void>((resolve) => {
+    const off = client.store.subscribe(() => {
+      if (client.store.thread('t2')?.feed.seq !== 1) return;
+      off();
+      resolve();
+    });
+  });
+  conn.serverSend({ method: 'thread/frame', params: {}, feed: { id: 't2', epoch: 'other', seq: 1 } });
+  await delivered;
+  assert.deepEqual(events, ['before', 't2:held,side', 'side']);
+  assert.deepEqual(pending(), ['held']);
+  finish();
+  assert.equal(await checking, true);
+  await heldResolved;
+  assert.deepEqual(events.slice(3), ['t1:held', 'held']);
+  assert.deepEqual(pending(), []);
+});
+
+test('an accepted question answer arriving after the wake head follows the held surface fold', async (t) => {
+  const { conn, client, finish } = await heldWake();
+  t.after(() => client.close());
+  conn.serverSend({
+    id: 'q',
+    method: 'item/tool/requestUserInput',
+    params: { threadId: 'worker', surfaceThreadId: 't1' },
+  });
+  const atHead: string[] = [];
+  const checking = client.confirmFeeds(['t1'], () => {
+    atHead.push(...client.pendingServerRequests().map((request) => String(request.id)));
+  });
+  await answerHeads(conn, [{ epoch: 'te', seq: 1 }], ['t1']);
+  const answering = client.call('thread/approval/answer', {
+    threadId: 'worker',
+    approvalId: 'q',
+    result: { approved: true, answers: [] },
+  });
+  conn.serverSend({ id: JSON.parse(await conn.nextSent()).id, result: { accepted: true } });
+  await answering;
+  finish();
+  assert.equal(await checking, true);
+  assert.deepEqual(atHead, ['q']);
+  assert.deepEqual(client.pendingServerRequests(), []);
+});
+
+test('closing a client with an answered wake waiting for a fold rejects without a late callback', async () => {
+  const { conn, client } = await heldWake();
+  const folded: string[] = [];
+  const checking = client.confirmFeeds(['t1'], (id) => folded.push(id));
+  await answerHeads(conn, [{ epoch: 'te', seq: 1 }], ['t1']);
+  await tick();
+  const rejected = assert.rejects(checking, { detail: { kind: 'clientClosed' } });
+  await client.close();
+  await rejected;
+  await tick();
+  assert.deepEqual(folded, []);
+});
+
+test('a failed approval prefix fails the wake without poisoning later live delivery', async (t) => {
+  const { conn, client } = await attachedFeeds({
+    initial: (snapshot) => snapshot,
+    apply: (state) => state,
+    requestBook: () => ({
+      offered() {},
+      ended(id) {
+        if (id === 'bad') throw new Error('book failure');
+      },
+      dropped() {},
+      folded: (_, state) => state,
+      shown: (_, state) => state,
+      changed: () => [],
+      forget() {},
+    }),
+  });
+  t.after(() => client.close());
+  const folded: string[] = [];
+  const checking = client.confirmFeeds(['t1'], (id) => folded.push(id));
+  conn.serverSend(resolved('t1', 'bad'));
+  await answerHeads(conn, [{ epoch: 'te', seq: 0 }], ['t1']);
+  assert.equal(await checking, false);
+  assert.deepEqual(folded, []);
+  const delivered = new Promise<void>((resolve) => {
+    client.on((event) => {
+      if (event.type === 'serverRequestResolved' && event.params.requestId === 'ok') resolve();
+    });
+  });
+  const live = new Promise<void>((resolve) => {
+    const off = client.store.subscribe(() => {
+      if (client.store.thread('t1')?.feed.seq !== 1) return;
+      off();
+      resolve();
+    });
+  });
+  conn.serverSend(resolved('t1', 'ok'));
+  conn.serverSend({ method: 'thread/frame', params: {}, feed: { id: 't1', epoch: 'te', seq: 1 } });
+  await Promise.all([delivered, live]);
+  assert.equal(client.store.thread('t1')?.feed.seq, 1);
 });
 
 test('wake cannot miss the final update on a terminal feed subscribed independently of the view', async () => {

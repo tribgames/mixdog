@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test, { after } from 'node:test';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
@@ -19,6 +20,7 @@ const [
   { LiveActivity },
   { publishAgentModeSessions },
   { resetBotOrder, setGroupHidden },
+  { default: i18n },
   { adapter: phoneSettings },
   { AutoCleanupSetting },
 ] = await Promise.all([
@@ -34,6 +36,7 @@ const [
   import('./transcript-status.tsx'),
   import('./agent-chat-mode.ts'),
   import('./bot-order-store.ts'),
+  import('./i18n.ts'),
   import('./remote-protocol-settings.ts'),
   import('./settings/auto-cleanup-setting.tsx'),
 ]);
@@ -53,7 +56,6 @@ function mount(t, host) {
   // The Agents section is hidden by default; these tests opt in like a user.
   resetBotOrder();
   setGroupHidden('agents', false);
-  t.after(resetBotOrder);
   const { dom, root } = installTestDom(t, {
     jsdom: { url: 'http://localhost/' },
     expose: [
@@ -66,14 +68,9 @@ function mount(t, host) {
       'navigator',
       'getComputedStyle',
     ],
-    globals: {
-      ResizeObserver: class {
-        observe() {}
-        disconnect() {}
-      },
-    },
     rootId: 'root',
   });
+  t.after(resetBotOrder);
   dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   dom.window.requestAnimationFrame = (callback) => dom.window.setTimeout(() => callback(Date.now()), 16);
   dom.window.cancelAnimationFrame = (id) => dom.window.clearTimeout(id);
@@ -569,4 +566,169 @@ test('the live status line picks up a quiet state that arrives alone on the lane
     await new Promise((resolve) => window.setTimeout(resolve, 50));
   });
   assert.match(document.querySelector('.live-activity-quiet')?.textContent || '', /waiting on provider/);
+});
+
+test('the live status line picks up spinner.response transitions and clearing on the lane without outer snapshot rerenders', async (t) => {
+  const aborted = [];
+  const { root, document, window } = mount(t, {
+    abortSession: async (id) => {
+      aborted.push(id);
+    },
+  });
+  i18n.addResourceBundle(
+    'ko',
+    'translation',
+    JSON.parse(readFileSync(new URL('./locales/ko.json', import.meta.url), 'utf8'))
+  );
+  await i18n.changeLanguage('ko');
+  t.after(() => i18n.changeLanguage('en'));
+
+  const now = Date.now();
+  const frame = (sessionId, response, extra = {}) => ({
+    sessionId,
+    busy: true,
+    spinner: { active: true, mode: 'model-thinking', startedAt: now - 300_000, response, ...extra },
+  });
+  const push = (sessionId, snapshot) =>
+    act(async () => {
+      defaultSessionLaneStore.apply({ sessionId, snapshot });
+      await new Promise((resolve) => window.setTimeout(resolve, 50));
+    });
+  const shimmer = () => document.querySelector('.live-activity [data-component="text-shimmer"]')?.textContent ?? '';
+  const meta = () => document.querySelector('.live-activity-meta')?.textContent ?? '';
+
+  const initial = frame('lead-r', null);
+  defaultSessionLaneStore.apply({ sessionId: 'lead-r', snapshot: initial });
+  await act(async () => root.render(React.createElement(LiveActivity, { snapshot: initial })));
+  const band = document.querySelector('.live-activity');
+  assert.equal(shimmer(), '모델 생각 중');
+  assert.match(meta(), /^5분/);
+
+  // Legacy model-thinking (no response sample) keeps the prior label, turn-total clock, and quiet cue.
+  await push(
+    'lead-r',
+    frame('lead-r', null, { quiet: { since: Date.now() - 150_100, wait: 'thinking', warnMs: 600_000 } })
+  );
+  assert.equal(shimmer(), '모델 생각 중');
+  assert.match(meta(), /^5분/);
+  assert.equal(document.querySelector('.live-activity-quiet')?.textContent, '모델 생각 중 2분째');
+  await push(
+    'lead-r',
+    frame('lead-r', null, { quiet: { since: Date.now() - 150_100, wait: 'provider', warnMs: 600_000 } })
+  );
+  assert.equal(document.querySelector('.live-activity-quiet')?.textContent, '프로바이더 대기 2분째');
+  await push(
+    'lead-r',
+    frame('lead-r', null, { quiet: { since: Date.now() - 650_100, wait: 'provider', warnMs: 600_000 } })
+  );
+  const legacyQuiet = document.querySelector('.live-activity-quiet');
+  assert.equal(legacyQuiet?.dataset.escalated, 'true');
+  assert.match(legacyQuiet?.textContent ?? '', /프로바이더 대기 10분째/);
+  assert.equal(legacyQuiet?.querySelector('.quiet-cue-stop')?.textContent, '중지');
+  await act(async () => legacyQuiet?.querySelector('.quiet-cue-stop')?.click());
+  assert.deepEqual(aborted.splice(0), ['lead-r']);
+  await push(
+    'lead-r',
+    frame('lead-r', null, { quiet: { since: Date.now() - 150_100, wait: 'slot', warnMs: 600_000 } })
+  );
+  assert.equal(shimmer(), '모델 생각 중');
+  assert.match(meta(), /^5분/);
+  assert.match(document.querySelector('.live-activity-quiet')?.textContent ?? '', /슬롯 대기/);
+
+  // Short waiting and thinking phases keep the prior label and turn-total clock without restarting.
+  await push('lead-r', frame('lead-r', { phase: 'waiting', since: Date.now() - 10_100 }, { quiet: null }));
+  assert.equal(shimmer(), '모델 생각 중');
+  assert.match(meta(), /^5분/);
+  assert.equal(document.querySelector('.live-activity-quiet'), null);
+  await push('lead-r', frame('lead-r', { phase: 'thinking', since: Date.now() - 12_100 }, { quiet: null }));
+  assert.equal(shimmer(), '모델 생각 중');
+  assert.match(meta(), /^5분/);
+
+  // Stalled waiting (once the quiet cue fires for a response wait) switches to "응답 대기 중" while keeping the turn clock and quiet cue.
+  await push(
+    'lead-r',
+    frame(
+      'lead-r',
+      { phase: 'waiting', since: Date.now() - 150_100 },
+      { quiet: { since: Date.now() - 150_100, wait: 'thinking', warnMs: 600_000 } }
+    )
+  );
+  assert.equal(document.querySelector('.live-activity'), band);
+  assert.equal(shimmer(), '응답 대기 중');
+  assert.match(meta(), /^5분/);
+  assert.equal(document.querySelector('.live-activity-quiet')?.textContent, '모델 생각 중 2분째');
+
+  await push(
+    'lead-r',
+    frame(
+      'lead-r',
+      { phase: 'waiting', since: Date.now() - 650_100 },
+      { quiet: { since: Date.now() - 650_100, wait: 'provider', warnMs: 600_000 } }
+    )
+  );
+  const waitingQuiet = document.querySelector('.live-activity-quiet');
+  assert.equal(shimmer(), '응답 대기 중');
+  assert.match(meta(), /^5분/);
+  assert.equal(waitingQuiet?.dataset.escalated, 'true');
+  assert.match(waitingQuiet?.textContent ?? '', /프로바이더 대기 10분째/);
+  assert.equal(waitingQuiet?.querySelector('.quiet-cue-stop')?.textContent, '중지');
+
+  await push(
+    'lead-r',
+    frame(
+      'lead-r',
+      { phase: 'waiting', since: Date.now() - 150_100 },
+      { quiet: { since: Date.now() - 150_100, wait: 'slot', warnMs: 600_000 } }
+    )
+  );
+  assert.equal(shimmer(), '모델 생각 중');
+  assert.match(document.querySelector('.live-activity-quiet')?.textContent ?? '', /슬롯 대기/);
+
+  // Stalled quiet embeds its own duration, dedupes covered quiet text, preserves escalated Stop, and keeps the turn-total clock.
+  await push(
+    'lead-r',
+    frame(
+      'lead-r',
+      { phase: 'quiet', since: Date.now() - 150_100 },
+      { quiet: { since: Date.now() - 150_100, wait: 'model', warnMs: 600_000 } }
+    )
+  );
+  assert.equal(shimmer(), '2분 30초 동안 새 응답 없음');
+  assert.match(meta(), /^5분/);
+  assert.equal(document.querySelector('.live-activity-quiet'), null);
+
+  await push(
+    'lead-r',
+    frame(
+      'lead-r',
+      { phase: 'quiet', since: Date.now() - 650_100 },
+      { quiet: { since: Date.now() - 650_100, wait: 'model', warnMs: 600_000 } }
+    )
+  );
+  const quietEl = document.querySelector('.live-activity-quiet');
+  assert.equal(shimmer(), '10분 50초 동안 새 응답 없음');
+  assert.match(meta(), /^5분/);
+  assert.equal(quietEl?.dataset.escalated, 'true');
+  assert.equal(quietEl?.textContent, '중지');
+  await act(async () => quietEl?.querySelector('.quiet-cue-stop')?.click());
+  assert.deepEqual(aborted, ['lead-r']);
+
+  await push('lead-r', frame('lead-r', { phase: 'streaming', since: Date.now() - 2_100 }, { quiet: null }));
+  assert.doesNotMatch(shimmer(), /응답 대기 중|새 응답 없음/);
+  assert.match(meta(), /^5분/);
+
+  // Clearing a stalled response on the lane does not fall back to a stale hint on the frozen outer snapshot.
+  const stale = frame(
+    'lead-r-clear',
+    { phase: 'quiet', since: Date.now() - 45_100 },
+    { mode: 'requesting', startedAt: now - 120_000 }
+  );
+  defaultSessionLaneStore.apply({ sessionId: 'lead-r-clear', snapshot: stale });
+  await act(async () => root.render(React.createElement(LiveActivity, { key: 'lead-r-clear', snapshot: stale })));
+  const clearBand = document.querySelector('.live-activity');
+  assert.match(shimmer(), /새 응답 없음/);
+  await push('lead-r-clear', { ...stale, spinner: { ...stale.spinner, response: null } });
+  assert.equal(document.querySelector('.live-activity'), clearBand);
+  assert.doesNotMatch(shimmer(), /새 응답 없음/);
+  assert.match(meta(), /^2분/);
 });

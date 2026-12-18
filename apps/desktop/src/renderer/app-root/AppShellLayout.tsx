@@ -179,7 +179,7 @@ export function AppShellLayout({
           </div>
           {paneUtilitySurfacePortals}
           <SideFileEditorPortals kept={views.sideFileEditorKept} />
-          {renderAppShellOverlays({ shell, nav, lifecycle, commands, tabWorkflow, hubs })}
+          {renderAppShellOverlays({ shell, nav, lifecycle, commands, tabWorkflow, hubs, navigationSelection })}
           {projectEditorHost}
           {projectAddHost}
         </div>
@@ -196,7 +196,10 @@ function renderAppShellOverlays({
   commands,
   tabWorkflow,
   hubs,
-}: Pick<AppShellLayoutProps, 'shell' | 'nav' | 'lifecycle' | 'commands' | 'tabWorkflow' | 'hubs'>) {
+  navigationSelection,
+}: Pick<AppShellLayoutProps, 'shell' | 'nav' | 'lifecycle' | 'commands' | 'tabWorkflow' | 'hubs'> & {
+  navigationSelection: AppSelectionContext['navigationSelection'];
+}) {
   const { shellPanels, quickAccessMode, setQuickAccessMode, error, connected, setError, snapshot } = shell;
   const { sessions, onboardingOpen, setOnboardingOpen } = nav;
   const { taskLifecycle, updateDialogOpen, updaterState, closeDesktopUpdate, installDesktopUpdate } = lifecycle;
@@ -240,6 +243,7 @@ function renderAppShellOverlays({
       discardAndClosePendingTab={discardAndClosePendingTab}
       cancelPendingTabClose={cancelPendingTabClose}
       openSettings={commands.openSettings}
+      activeSessionId={navigationSelection.kind === 'session' ? navigationSelection.id : ''}
       replaceWithInheritedSession={taskLifecycle.replaceWithInheritedSession}
       onboardingOpen={onboardingOpen}
       setOnboardingOpen={setOnboardingOpen}

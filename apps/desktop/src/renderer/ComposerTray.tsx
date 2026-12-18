@@ -3,11 +3,20 @@ import { useReducedMotion } from './avatar-motion';
 import { SLOT_HEIGHT, SLOT_MOTION } from './composer-island-layout';
 import { useSurfaceActive } from './surface-activity';
 
-export function ComposerTray({ scope, children }: { scope: string; children: ReactNode }) {
+export function ComposerTray({
+  scope,
+  snapKey,
+  children,
+}: {
+  scope: string;
+  /** Changing this resets the tracked height to the tray's natural size immediately without animating or remounting. */
+  snapKey?: string | number;
+  children: ReactNode;
+}) {
   const body = useRef<HTMLDivElement>(null);
   const active = useSurfaceActive();
   const reduced = useReducedMotion();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a session switch must discard the previous tray's measured height without remounting its children
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scope (session switch) and snapKey (submit/promotion) discard the previous tray's measured height without remounting its children
   useLayoutEffect(() => {
     const content = body.current;
     const box = content?.parentElement;
@@ -56,7 +65,7 @@ export function ComposerTray({ scope, children }: { scope: string; children: Rea
       box.style.removeProperty(SLOT_HEIGHT);
       box.style.removeProperty('height');
     };
-  }, [scope, active, reduced]);
+  }, [scope, snapKey, active, reduced]);
   return (
     <div className="composer-tray">
       <div ref={body} className="composer-tray-body">

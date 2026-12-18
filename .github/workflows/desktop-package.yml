@@ -457,7 +457,7 @@ jobs:
           path: ${{ steps.runtime-dependencies.outputs.npm_cache }}
           key: desktop-npm-${{ runner.os }}-${{ runner.arch }}-${{ inputs.arch }}-${{ steps.runtime-dependencies.outputs.npm_key }}
       - name: Install desktop dependencies
-        if: steps.desktop-node-modules.outputs.cache-hit != 'true'
+        if: inputs.platform != 'darwin' && steps.desktop-node-modules.outputs.cache-hit != 'true'
         shell: bash
         run: |
           for attempt in 1 2 3; do
@@ -484,6 +484,7 @@ jobs:
           digest-mismatch: error
           path: ${{ runner.temp }}/prepared-runtime
       - name: Unpack the prepared runtime
+        if: inputs.platform != 'darwin'
         shell: bash
         run: |
           rm -rf apps/desktop/.runtime
@@ -507,6 +508,7 @@ jobs:
       # second install of the whole root tree. The helper it starts every child through is built once per run
       # (mixdogd-build.yml, artifact treerun-<target>).
       - name: Put the desktop install's ws where the core smoke runner resolves it
+        if: inputs.platform != 'darwin'
         shell: bash
         run: |
           mkdir -p node_modules
@@ -562,8 +564,39 @@ jobs:
           name: server-cores-manifest
           path: server-cores-in
       - name: Stage the cores (the app's own and the manifest of the server cores)
+        if: inputs.platform != 'darwin'
         shell: bash
         run: node apps/desktop/scripts/stage-core.mjs --platform=${{ inputs.platform }} --arch=${{ inputs.arch }} --server-manifest=server-cores-in
+      # macOS overlaps `npm ci` (apps/desktop/node_modules) with unpacking `.runtime` and `stage-core.mjs` (apps/desktop/.runtime).
+      - name: Install dependencies and stage macOS runtime
+        id: mac-inputs
+        if: inputs.platform == 'darwin'
+        shell: bash
+        env:
+          DESKTOP_NODE_MODULES_HIT: ${{ steps.desktop-node-modules.outputs.cache-hit }}
+        run: |
+          set -uo pipefail
+          npm_pid=""
+          if [ "$DESKTOP_NODE_MODULES_HIT" != "true" ]; then
+            (
+              cd apps/desktop || exit 1
+              for attempt in 1 2 3; do
+                npm ci --prefer-offline --no-audit --no-fund && exit 0
+                echo "npm ci failed (attempt ${attempt}/3)" >&2
+                sleep $((attempt * 10))
+              done
+              exit 1
+            ) &
+            npm_pid=$!
+          fi
+          stage_status=0
+          { rm -rf apps/desktop/.runtime \
+            && tar -xf - -C apps/desktop < "$RUNNER_TEMP/prepared-runtime/prepared-runtime.tar" \
+            && node apps/desktop/scripts/stage-core.mjs --platform=darwin --arch=${{ inputs.arch }} --server-manifest=server-cores-in; } || stage_status=$?
+          npm_status=0
+          if [ -n "$npm_pid" ]; then wait "$npm_pid" || npm_status=$?; fi
+          test "$npm_status" -eq 0 && test "$stage_status" -eq 0 || exit 1
+          mkdir -p node_modules && cp -r apps/desktop/node_modules/ws node_modules/ws
       - name: Select the fresh unpacked package output
         id: package-output
         shell: bash
@@ -707,6 +740,7 @@ jobs:
           XZ_DEFAULTS: ${{ inputs.platform == 'linux' && '-T0' || '' }}
         run: |
           set -euo pipefail
+          builder_args=(--${{ inputs.target }} --${{ inputs.arch }} --publish never)
           signed=false
           if [ "${{ inputs.platform }}" = darwin ]; then
             # Sign and notarize only with the complete credential set: a signed
@@ -733,6 +767,10 @@ jobs:
               export CSC_KEY_PASSWORD="$MAC_CERTIFICATE_PASSWORD"
               export APPLE_API_KEY="$key_path"
               signed=true
+              # Keep ZIP compression stable so the updater can reuse blocks from older releases.
+              if [ "${{ inputs.arch }}" = x64 ]; then
+                builder_args+=(--config.dmg.format=ULFO)
+              fi
             elif [ "$present" -eq 0 ]; then
               echo "::warning title=Unsigned macOS package::Developer ID signing secrets are not configured; packaging an unsigned app."
               export CSC_IDENTITY_AUTO_DISCOVERY=false
@@ -743,7 +781,7 @@ jobs:
           fi
           unset MAC_CERTIFICATE_P12_BASE64 MAC_CERTIFICATE_PASSWORD APPLE_API_KEY_P8
           echo "signed=$signed" >> "$GITHUB_OUTPUT"
-          npx --no-install electron-builder --${{ inputs.target }} --${{ inputs.arch }} --publish never
+          npx --no-install electron-builder "${builder_args[@]}"
       - name: Clean up macOS signing material and keychain search list
         if: always() && inputs.platform == 'darwin'
         shell: bash
@@ -824,6 +862,9 @@ jobs:
           # look it up on Apple's CloudKit service again (exit 68 on a dropped connection). Gatekeeper's assessment
           # below reads the stapled ticket offline, so a missing or invalid one still fails here.
           spctl --assess --type execute --verbose=4 "$app"
+          if [ "${{ inputs.arch }}" = x64 ]; then
+            hdiutil verify dist/mixdog-desktop-mac-x64.dmg
+          fi
       - name: Verify Linux package payloads (native-tool hashes, glibc floor <= 2.31)
         if: inputs.platform == 'linux'
         shell: bash

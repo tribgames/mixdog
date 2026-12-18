@@ -134,13 +134,17 @@ pub fn latest_quota_failure(items: &[Value]) -> Option<QuotaFailure> {
     None
 }
 
-/// `failedTurnRetryPrompt`: what retrying the turn submits — its prompt when it produced no
-/// output, the continuation instruction when it did, `None` when the prompt carried no text (a
-/// media-only prompt cannot be replayed).
-pub fn failed_turn_retry_prompt(items: &[Value], turn_key: &str) -> Option<String> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum RetryPrompt {
+    Replay(String),
+    Continue,
+}
+
+/// A sampled turn continues; an unanswered prompt can only be replayed from text alone.
+pub fn failed_turn_retry_prompt(items: &[Value], turn_key: &str) -> Option<RetryPrompt> {
     const CHROME: [&str; 4] = ["user", "turndone", "statusdone", "notice"];
     let keys = transcript_turn_keys(items);
-    let (mut prompt, mut sampled, mut has_attachments) = (String::new(), false, false);
+    let (mut prompt, mut has_attachments) = (String::new(), false);
     for (index, item) in items.iter().enumerate() {
         if keys[index] != turn_key {
             continue;
@@ -153,19 +157,13 @@ pub fn failed_turn_retry_prompt(items: &[Value], turn_key: &str) -> Option<Strin
             has_attachments = item.get("images").and_then(Value::as_array).is_some_and(|images| !images.is_empty());
         }
         let kind = item.get("kind").filter(|kind| truthy(Some(kind))).map(value_to_string).unwrap_or_default();
-        if !CHROME.contains(&kind.as_str()) {
-            sampled = true;
+        if !CHROME.contains(&kind.as_str()) || (kind == "turndone" && item.get("retryContinuation") == Some(&Value::Bool(true))) {
+            return Some(RetryPrompt::Continue);
         }
-    }
-    if prompt.is_empty() {
-        return sampled.then(|| RETRY_CONTINUE_INSTRUCTION.to_owned());
     }
     // Transcript rows keep only attachment metadata, so a text-only replay would drop the
     // attachments and the rewind would delete the original row.
-    if has_attachments && !sampled {
-        return None;
-    }
-    Some(if sampled { RETRY_CONTINUE_INSTRUCTION.to_owned() } else { prompt })
+    (!prompt.is_empty() && !has_attachments).then_some(RetryPrompt::Replay(prompt))
 }
 
 pub const RETRY_CONTINUE_INSTRUCTION: &str = "Continue from where you left off.";

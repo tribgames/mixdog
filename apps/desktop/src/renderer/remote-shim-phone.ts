@@ -26,6 +26,7 @@ export function createPhoneApi(
     },
     declareLane: boot.declareLane,
     onClient: boot.onClient,
+    onCatchUp: boot.onCatchUp,
     onPairingReset: boot.onPairingReset,
   };
   const router = createProtocolRouter(adapters, {

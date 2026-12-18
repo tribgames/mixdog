@@ -98,6 +98,11 @@ export type SettingsCategory =
   | 'notifications'
   | 'context'
   | 'output-style'
+  | 'harness-system'
+  | 'harness-model'
+  | 'harness-tools'
+  | 'harness-flow'
+  | 'harness-roles'
   | 'providers'
   | 'models'
   | 'git'
@@ -115,11 +120,31 @@ export type SettingsCategory =
   | 'worktrees'
   | 'delegation';
 
+export type HarnessSettingsCategory =
+  | 'harness-system'
+  | 'harness-model'
+  | 'harness-tools'
+  | 'output-style'
+  | 'delegation'
+  | 'harness-flow'
+  | 'harness-roles';
+
+export type SettingsCategoryGroup = 'Basics' | 'AI behavior' | 'Integrations' | 'Harness configuration' | 'Support';
+
+// `label` entries let `scripts/i18n/source-keys.mjs` extract rail group headings without indexing arbitrary `group` fields.
+export const SETTINGS_GROUP_LABELS = {
+  Basics: { label: 'Basics' },
+  'AI behavior': { label: 'AI behavior' },
+  Integrations: { label: 'Integrations' },
+  'Harness configuration': { label: 'Harness configuration' },
+  Support: { label: 'Support' },
+} as const satisfies Record<SettingsCategoryGroup, { label: SettingsCategoryGroup }>;
+
 interface SettingsCategoryItem {
   value: SettingsCategory;
   label: string;
   /** The rail section heading; categories of one group stay adjacent. */
-  group: 'Basics' | 'AI behavior' | 'Integrations' | 'Support';
+  group: SettingsCategoryGroup;
   items: readonly SettingsItemValue[];
 }
 
@@ -160,12 +185,6 @@ export const SETTINGS_CATEGORIES = [
     group: 'Basics',
     items: ['link-preview'],
   },
-  {
-    value: 'output-style',
-    label: 'Output style',
-    group: 'AI behavior',
-    items: ['output-style'],
-  },
   // Context owns session lifecycle. The Memory master itself lives once in
   // General; curated memories are managed with their project.
   {
@@ -174,19 +193,12 @@ export const SETTINGS_CATEGORIES = [
     group: 'AI behavior',
     items: ['autocompact', 'autoclear'],
   },
-  // How sessions work: web search, instruction files, Auto reasoning.
+  // How sessions work: web search and session-level behavior.
   {
     value: 'work',
     label: 'Work style',
     group: 'AI behavior',
     items: ['web-search-enabled'],
-  },
-  // The full text of each orchestration mode (the mode itself is chosen in the composer).
-  {
-    value: 'delegation',
-    label: 'Delegation mode',
-    group: 'AI behavior',
-    items: [],
   },
   // Git worktrees: creation, automatic cleanup and the managed worktree list.
   {
@@ -240,6 +252,49 @@ export const SETTINGS_CATEGORIES = [
     label: 'Plugins',
     group: 'Integrations',
     items: ['plugins'],
+  },
+  {
+    value: 'harness-system',
+    label: 'System prompt',
+    group: 'Harness configuration',
+    items: [],
+  },
+  {
+    value: 'harness-model',
+    label: 'Model instructions',
+    group: 'Harness configuration',
+    items: [],
+  },
+  {
+    value: 'harness-tools',
+    label: 'Tool use',
+    group: 'Harness configuration',
+    items: [],
+  },
+  {
+    value: 'output-style',
+    label: 'Output style',
+    group: 'Harness configuration',
+    items: ['output-style'],
+  },
+  // The full text of each orchestration mode (the mode itself is chosen in the composer).
+  {
+    value: 'delegation',
+    label: 'Delegation mode',
+    group: 'Harness configuration',
+    items: [],
+  },
+  {
+    value: 'harness-flow',
+    label: 'Project workflow',
+    group: 'Harness configuration',
+    items: [],
+  },
+  {
+    value: 'harness-roles',
+    label: 'Agent roles',
+    group: 'Harness configuration',
+    items: [],
   },
   {
     value: 'system',
@@ -321,4 +376,18 @@ export function settingsCategoriesForSurface(
       ? REMOTE_OPEN_SETTINGS_CATEGORIES
       : REMOTE_LEGACY_SETTINGS_CATEGORIES
     : LOCAL_SETTINGS_CATEGORIES;
+}
+
+const HARNESS_CATEGORIES: ReadonlySet<string> = new Set<HarnessSettingsCategory>([
+  'harness-system',
+  'harness-model',
+  'harness-tools',
+  'output-style',
+  'delegation',
+  'harness-flow',
+  'harness-roles',
+]);
+
+export function isHarnessCategory(category: string): category is HarnessSettingsCategory {
+  return HARNESS_CATEGORIES.has(category);
 }

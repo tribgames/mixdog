@@ -20,7 +20,7 @@
       },
       "input": {
         "type": "object",
-        "description": "Fields for the selected action; omit when none are needed. Required: intercept add url + (abort:true|body); init_script add script; intercept/init_script remove ruleId|scriptId.",
+        "description": "Action fields (omit when none). Required: intercept add url+(abort:true|body); init_script add script; intercept/init_script remove ruleId|scriptId.",
         "properties": {
           "url": {
             "type": "string",
@@ -29,7 +29,7 @@
           },
           "fullPage": {
             "type": "boolean",
-            "description": "emulate with includeScreenshot: full-document screenshot; inspection-only."
+            "description": "emulate + includeScreenshot: full-document; inspection-only."
           },
           "format": {
             "type": "string",
@@ -37,7 +37,7 @@
               "jpeg",
               "png"
             ],
-            "description": "Post-action screenshot format."
+            "description": "Screenshot format."
           },
           "quality": {
             "type": "integer",
@@ -51,12 +51,12 @@
               "inline",
               "file"
             ],
-            "description": "inline (default) returns the image; file writes it and returns its path."
+            "description": "inline (default) returns image; file saves and returns path."
           },
           "script": {
             "type": "string",
             "maxLength": 20000,
-            "description": "init_script add: JS that runs before every page of the tab boots."
+            "description": "init_script add: JS run before every page in the tab boots."
           },
           "resourceTypes": {
             "type": "array",
@@ -85,12 +85,12 @@
               ]
             },
             "maxItems": 20,
-            "description": "intercept add: limit the rule to these CDP resource types."
+            "description": "intercept add: CDP resource types."
           },
           "operation": {
             "type": "string",
             "maxLength": 32,
-            "description": "cookies: list/set/delete/clear. storage: list/get/set/delete/clear. performance: metrics/start/stop. intercept and init_script: add/remove/list/clear, default list."
+            "description": "cookies: list/set/delete/clear; storage: list/get/set/delete/clear; performance: metrics/start/stop; intercept/init_script: add/remove/list/clear (default list)."
           },
           "storageType": {
             "type": "string",
@@ -98,7 +98,7 @@
               "local",
               "session"
             ],
-            "description": "storage only: localStorage or sessionStorage; default local."
+            "description": "storage: localStorage or sessionStorage (default local)."
           },
           "name": {
             "type": "string",
@@ -140,7 +140,7 @@
           },
           "expirationDate": {
             "type": "number",
-            "description": "cookies set: expiry in Unix seconds; omit for a session cookie."
+            "description": "cookies set: Unix seconds; omit for session cookie."
           },
           "width": {
             "type": "integer",
@@ -222,7 +222,7 @@
           },
           "reset": {
             "type": "boolean",
-            "description": "emulate only: clear all emulation overrides before applying supplied settings."
+            "description": "emulate: clear prior overrides before applying."
           },
           "latitude": {
             "type": "number",
@@ -240,14 +240,14 @@
             "type": "number",
             "minimum": 1,
             "maximum": 10000,
-            "description": "emulate geolocation accuracy in metres; default 10."
+            "description": "emulate geolocation accuracy (m); default 10."
           },
           "headers": {
             "type": "object",
             "additionalProperties": {
               "type": "string"
             },
-            "description": "emulate: extra HTTP headers on every page request, replacing the previous set; Authorization covers basic auth."
+            "description": "emulate: extra HTTP headers on every request, replacing prior set (Authorization covers basic auth)."
           },
           "abort": {
             "type": "boolean",
@@ -256,17 +256,17 @@
           "body": {
             "type": "string",
             "maxLength": 65536,
-            "description": "intercept add: payload replacing the response body; the status line stays the server's."
+            "description": "intercept add: replacement response body (status stays server's)."
           },
           "ruleId": {
             "type": "string",
             "maxLength": 100,
-            "description": "intercept remove: i1/i2 from an intercept list."
+            "description": "intercept remove: i1/i2 from intercept list."
           },
           "scriptId": {
             "type": "string",
             "maxLength": 100,
-            "description": "init_script remove: is1/is2 from an init_script list."
+            "description": "init_script remove: is1/is2 from init_script list."
           },
           "reload": {
             "type": "boolean",
@@ -274,22 +274,22 @@
           },
           "saveTrace": {
             "type": "boolean",
-            "description": "performance start only: keep a bounded, redacted trace and save its JSON when stopped."
+            "description": "performance start: save bounded, redacted trace JSON on stop."
           },
           "maxChars": {
             "type": "integer",
             "minimum": 1,
             "maximum": 30000,
-            "description": "emulate: page-text cap of the returned snapshot; default 2400."
+            "description": "emulate: returned snapshot text cap; default 2400."
           },
           "query": {
             "type": "string",
             "maxLength": 4096,
-            "description": "emulate: filters the returned snapshot, as snapshot query does."
+            "description": "emulate: filter returned snapshot (as browser snapshot query)."
           },
           "viewportOnly": {
             "type": "boolean",
-            "description": "Snapshot-bearing actions: only elements intersecting the viewport."
+            "description": "Snapshot-bearing actions: viewport-intersecting elements only."
           },
           "maxElements": {
             "type": "integer",
@@ -303,37 +303,37 @@
               "text": {
                 "type": "string",
                 "maxLength": 10000,
-                "description": "Page text substring; spaces collapsed, lines apart."
+                "description": "Page text substring (spaces collapsed, lines apart)."
               },
               "textGone": {
                 "type": "string",
                 "maxLength": 10000,
-                "description": "Page text substring that must disappear; spaces collapsed."
+                "description": "Page text substring to disappear (spaces collapsed)."
               },
               "url": {
                 "type": "string",
                 "maxLength": 10000,
-                "description": "Final URL substring; locale prefixes may change."
+                "description": "Final URL substring (locale prefixes may vary)."
               },
               "timeoutMs": {
                 "type": "integer",
                 "minimum": 500,
                 "maximum": 20000,
-                "description": "Postcondition wait ceiling; default 5000."
+                "description": "Wait max ms; default 5000."
               }
             },
             "additionalProperties": false,
-            "description": "State-changing actions only: verified once after dispatch, never replayed; failure returns a fresh snapshot. Already true beforehand = inconclusive."
+            "description": "Mutations only: checked once after dispatch, never replayed; failure returns fresh snapshot. Pre-existing match = inconclusive."
           },
           "settleMs": {
             "type": "integer",
             "minimum": 0,
             "maximum": 5000,
-            "description": "Delay before the final snapshot when a dynamic page has no firm postcondition."
+            "description": "Delay (ms) before final snapshot when no firm postcondition."
           },
           "includeScreenshot": {
             "type": "boolean",
-            "description": "State-changing actions: attach a screenshot bound to the fresh snapshotId."
+            "description": "Mutations: attach screenshot bound to fresh snapshotId."
           },
           "brief": {
             "type": "boolean",
@@ -351,11 +351,11 @@
           "tab": {
             "type": "string",
             "maxLength": 64,
-            "description": "Page ID (p1…) or tab ID (v1…) from browser list_tabs, or a background page name (background:true makes one; popups get one)."
+            "description": "Page ID (p1…), tab ID (v1…) from browser list_tabs, or background page name (background:true creates one; popups get one)."
           },
           "background": {
             "type": "boolean",
-            "description": "true: create/target a hidden support page; false: reveal it until task end; omitted never promotes a named one. open without true keeps it for handoff."
+            "description": "true: hidden support page; false: reveal until task end; omit keeps visibility (never promotes a named page)."
           }
         }
       }

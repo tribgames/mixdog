@@ -226,7 +226,13 @@ async fn service() -> (tempfile::TempDir, AgentService) {
     let connectors = AgentConnectors::new(agents.clone(), Arc::new(Catalog));
     connectors.set_tool_permission("ada", &json!("gmail"), &json!("send"), &json!("needs_approval"), false).await.unwrap();
     let grants = FileGrantStore::with_clock(data.join("human-gate"), tokens.interactive_io, tokens.durability_io, Arc::new(|| 1));
-    let service = AgentService::new(agents, connectors, AgentPermissions::new(grants), lifecycle_tests::quiet_lifecycle());
+    let service = AgentService::new(
+        agents,
+        connectors,
+        AgentPermissions::new(grants),
+        lifecycle_tests::quiet_lifecycle(),
+        mixdog_core_base::support::testing::scopes(dir.path(), "agent").await,
+    );
     (dir, service)
 }
 

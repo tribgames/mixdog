@@ -20,10 +20,12 @@ import { invalidateSkillCatalogForMutation } from '../composer-skill-mentions';
 import { announceSetupChange, subscribeSetupChanges } from '../setup-change-refresh';
 import { SettingsConfirmDialog } from './capability-controls';
 import {
+  type CapabilityCategory,
   type CapabilitySettingsProps,
   type PanelContext,
   type SettingsConfirmation,
   EXTENSION_SECTIONS,
+  HARNESS_SECTIONS,
   applySectionRefresh,
   getCachedCapabilitySettings,
   refreshCapabilitySections,
@@ -32,6 +34,7 @@ import {
 } from './capability-data';
 import { CategoryPanel } from './capability-panels';
 import { friendlyCapabilityError } from './remote-capability-guard';
+import { isHarnessCategory } from './settings-items';
 import { errorMessage } from '../editor-pane-session-errors';
 import { invokeOrHeld } from '../section-capabilities';
 import { isSshConnectionWindow } from '../desktop-connection';
@@ -53,6 +56,30 @@ function shownFailure(reason: unknown): ShownFailure {
 
 // Read-only provider probes that can run for most of a minute.
 const UNQUEUED_PROBES: ReadonlySet<DesktopCapability> = new Set(['discoverCustomProviderModels', 'testCustomProvider']);
+
+const HARNESS_MUTATIONS: ReadonlySet<DesktopCapability> = new Set([
+  'saveHarnessMeta',
+  'resetHarnessCategory',
+  'saveInstructionFile',
+  'resetInstructionFile',
+  'saveModelRule',
+  'deleteModelRule',
+  'saveProjectInstruction',
+  'deleteProjectInstruction',
+  'setInstructionFiles',
+  'setOutputStyle',
+  'setOrchestrationMode',
+  'createWorkflow',
+  'saveWorkflowPack',
+  'deleteWorkflow',
+  'saveAgentDefinition',
+  'deleteAgentDefinition',
+  'restoreAgentDefinition',
+  'resetAgentDefinition',
+  'saveLeadPersona',
+  'saveLeadAgentBody',
+  'saveLeadIdentity',
+]);
 
 /** The route for a picked model: the active route's explicit effort/fast/auto-effort when it is that model, else only the model's saved explicit choices. */
 function modelRouteRequest(model: DesktopModelOption, active: Record<string, unknown>) {
@@ -81,6 +108,7 @@ function modelRouteRequest(model: DesktopModelOption, active: Record<string, unk
 export const CapabilitySettings = memo(function CapabilitySettings({
   api,
   category,
+  sessionId,
   refreshNonce = 0,
   active = true,
   onCompose,
@@ -102,6 +130,10 @@ export const CapabilitySettings = memo(function CapabilitySettings({
   if (active && !hasOpened) setHasOpened(true);
   const activeRef = useRef(active);
   activeRef.current = active;
+  const categoryRef = useRef(category);
+  categoryRef.current = category;
+  const suppressSetupEcho = useRef(false);
+  const previousCategoryRef = useRef<CapabilityCategory | null>(null);
   const latestSnapshot = useRef(liveSnapshot);
   const latestUpdaterState = useRef(updaterState);
   useLayoutEffect(() => {
@@ -146,6 +178,12 @@ export const CapabilitySettings = memo(function CapabilitySettings({
     [api]
   );
 
+  const harnessCategory = isHarnessCategory(category);
+  const refreshHarness = useCallback(async () => {
+    const sections = await refreshCapabilitySections(api, HARNESS_SECTIONS);
+    if (Object.keys(sections).length) setData((previous) => applySectionRefresh(previous, sections));
+  }, [api]);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: api, refreshNonce and revision are re-read triggers; load itself only reads api.
   useEffect(() => {
     // Idle warmup mounts hidden panels even with a cold cache. Only an
@@ -167,11 +205,19 @@ export const CapabilitySettings = memo(function CapabilitySettings({
   useEffect(
     () =>
       subscribeSetupChanges(() => {
+        if (suppressSetupEcho.current) return;
         invalidateCapabilitySettings(api);
+        if (activeRef.current && isHarnessCategory(categoryRef.current)) void refreshHarness();
         setRevision((value) => value + 1);
       }),
-    [api]
+    [api, refreshHarness]
   );
+  useEffect(() => {
+    const previous = previousCategoryRef.current;
+    previousCategoryRef.current = category;
+    if (!active || !harnessCategory || previous === null || previous === category) return;
+    void refreshHarness();
+  }, [active, category, harnessCategory, refreshHarness]);
   useEffect(() => {
     if (!hasOpened) return;
     let live = true;
@@ -271,10 +317,19 @@ export const CapabilitySettings = memo(function CapabilitySettings({
           // The next load must re-read past the write instead of adopting a
           // cached or still-running sweep that predates it.
           invalidateCapabilitySettings(api, capability);
+          if (HARNESS_MUTATIONS.has(capability)) {
+            suppressSetupEcho.current = true;
+            try {
+              announceSetupChange('settings_changed');
+            } finally {
+              suppressSetupEcho.current = false;
+            }
+          }
           if (refresh) {
-            // Extension lists update from a section read right away; the full
-            // sweep below only reconciles the rest.
+            // Extension and harness lists update from a section read right away;
+            // the full sweep below only reconciles the rest.
             if (extensionCategory) await refreshExtensions();
+            if (harnessCategory) await refreshHarness();
             setRevision((value) => value + 1);
           }
           if (capability === 'updatePlugin' || capability === 'addPlugin') {
@@ -312,7 +367,7 @@ export const CapabilitySettings = memo(function CapabilitySettings({
       }
       return task;
     },
-    [api, extensionCategory, hydrating, refreshExtensions]
+    [api, extensionCategory, harnessCategory, hydrating, refreshExtensions, refreshHarness]
   );
 
   const checkDesktopUpdate = useCallback(async (): Promise<void> => {
@@ -399,9 +454,11 @@ export const CapabilitySettings = memo(function CapabilitySettings({
       api,
       data,
       snapshot: liveSnapshot,
+      sessionId,
       pending: effectivePending,
       run,
       refreshExtensions,
+      refreshHarness,
       route,
       setFast,
       confirm,
@@ -430,8 +487,10 @@ export const CapabilitySettings = memo(function CapabilitySettings({
       onOpenCategory,
       pushNotice,
       refreshExtensions,
+      refreshHarness,
       route,
       run,
+      sessionId,
       setFast,
       updaterState,
     ]

@@ -1,23 +1,31 @@
-import type { DesktopPromptContent, DesktopSubmitOptions } from '../shared/contract';
+import type { ConversationProps } from './conversation-pane-props';
 import type { TranscriptItem } from './desktop-types';
 import { t } from './i18n';
 import { turnPromptText, turnSampledOutput } from './transcript-rows';
 
-/** Session retry: a failed turn that produced no output resubmits its prompt
- *  and the runtime rewinds the unanswered copy, so the model sees the prompt
- *  once; a turn that already sampled output continues from where it stopped. */
+export async function resumeFailedTurn(sessionId: string, turnKey: string): Promise<boolean> {
+  const result = await window.mixdogDesktop.invokeCapability({
+    capability: 'retryFailedTurn',
+    sessionId,
+    args: [sessionId, turnKey],
+  });
+  if (result.value !== true) {
+    throw new Error(t('Unable to resume this turn. Check its status or send a new message.'));
+  }
+  return true;
+}
+
 export function useConversationRetry(
   settledItems: TranscriptItem[],
   settledTurnKeys: string[],
-  submit: (content: DesktopPromptContent, options?: DesktopSubmitOptions) => Promise<unknown>
+  submit: ConversationProps['submit'],
+  resumeTurn: (turnKey: string) => Promise<boolean | undefined>
 ) {
   const retryTurn = async (turnKey: string): Promise<boolean> => {
     const text = turnPromptText(settledItems, settledTurnKeys, turnKey);
-    if (!text) return false;
-    const prompt = turnSampledOutput(settledItems, settledTurnKeys, turnKey)
-      ? t('Continue from where you left off.')
-      : text;
-    return (await submit(prompt, { retryFailedTurn: true })) === true;
+    // A continuation can fail again without a new visible prompt. Only the latest attempt is resumable.
+    if (!text || turnSampledOutput(settledItems, settledTurnKeys, turnKey)) return (await resumeTurn(turnKey)) === true;
+    return (await submit(text, { retryFailedTurn: true })) === true;
   };
   return { retryTurn };
 }

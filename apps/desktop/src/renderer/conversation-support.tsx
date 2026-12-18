@@ -20,6 +20,7 @@ import { describeError, ErrorMarker, ErrorNotice, errorWithKind, WordedError } f
 import { localizeSessionNotice } from './session-notice';
 import { requestOpenModelPicker } from './model-picker-event';
 import { quotaResetLabel } from './quota-continue';
+import { resumeFailedTurn } from './use-conversation-retry';
 import type { CommandSurface as CommandSurfaceName, SettingsSection } from './slash-commands';
 import type { Snapshot, TranscriptItem } from './desktop-types';
 import { ImageRefusalActions } from './ImageRefusalActions';
@@ -305,6 +306,11 @@ export function useConversationComposerActions({
           return sessionId ? host.abortSession(sessionId, options) : { aborted: false };
         }),
       composerInvokeResult: <T,>(action: () => T | Promise<T>) => composerActions.current.invokeResult(action),
+      composerResumeTurn: (turnKey: string) => {
+        const sessionId = routeSessionIdRef.current;
+        armFollowOnSubmitRef.current();
+        return composerActions.current.invokeResult(() => resumeFailedTurn(sessionId, turnKey));
+      },
       composerQueuedRestored: (ids: string[]) => {
         if (ids.length === 0) return;
         const restored = new Set(ids);
@@ -516,9 +522,6 @@ function errorRowNode(
     onOpenSettings(section?: SettingsSection | null): void;
   }
 ): ReactNode {
-  const retryKey = [...row.failures]
-    .reverse()
-    .find((failure) => turnPromptText(settledItems, settledTurnKeys, failure.turnKey))?.turnKey;
   const errors = row.failures.map(({ item }) =>
     errorWithKind(
       String(item?.errorDetails || item?.detail || item?.message || item?.text || item?.label || t('Failed')),
@@ -536,6 +539,9 @@ function errorRowNode(
       ? failureNotices.map((entry) => new WordedError(entry?.text ?? ''))
       : errors;
   const lastItem = row.failures.at(-1)?.item;
+  const hasRetryInput =
+    lastItem?.retryContinuation === true ||
+    row.failures.some((failure) => turnPromptText(settledItems, settledTurnKeys, failure.turnKey));
   const reason = String(lastItem?.detail || '');
   const presentation = describeError(errors.at(-1));
   const failureKind = presentation.kind;
@@ -586,8 +592,8 @@ function errorRowNode(
         footnoteTitle={skipped?.title}
         action={errorRemedy(failureKind, { readOnly, imageRefusal, sessionId, onOpenSettings })}
         onRetry={
-          presentation.retryable && !readOnly && retryKey && !transcriptRowArchived(row)
-            ? () => onRetryTurn(retryKey)
+          presentation.retryable && !readOnly && hasRetryInput && !transcriptRowArchived(row)
+            ? () => onRetryTurn(row.turnKey)
             : undefined
         }
         retryDisabled={retryDisabled}

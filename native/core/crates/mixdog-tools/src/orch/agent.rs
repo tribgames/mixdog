@@ -65,6 +65,17 @@ pub struct JobRow {
     pub stamp: String,
 }
 
+/// Observed live model-response activity for a running agent task.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct ResponseActivityView {
+    /// Observed phase (`waiting`, `thinking`, `streaming`, `quiet`).
+    pub phase: String,
+    /// Compact elapsed duration in `phase` (e.g. `14s`, `3m12s`), when the phase start is known.
+    pub duration: Option<String>,
+    /// ISO-8601 timestamp of the last observed provider stream frame, when known.
+    pub last_stream_activity_at: Option<String>,
+}
+
 /// A background task envelope (spawn/send/status/cancel ack, with or without a result).
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct TaskView {
@@ -91,6 +102,7 @@ pub struct TaskView {
     pub watchdog: Option<String>,
     pub queued_followups: Option<u64>,
     pub diagnostic: Option<String>,
+    pub response_activity: Option<ResponseActivityView>,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
     /// `3m12s`, with `(running)` while unfinished.
@@ -339,6 +351,23 @@ fn put(lines: &mut Vec<String>, label: &str, value: &Option<String>) {
     }
 }
 
+/// Diagnostic lines for a running agent's observed live response phase and optional provider frame timestamp.
+pub fn response_activity_lines(activity: &ResponseActivityView) -> Vec<String> {
+    let phase = activity.phase.js_trim();
+    if phase.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = Vec::with_capacity(2);
+    match activity.duration.as_deref().map(|s| s.js_trim()).filter(|s| !s.is_empty()) {
+        Some(duration) => lines.push(format!("response_phase: {phase} ({duration})")),
+        None => lines.push(format!("response_phase: {phase}")),
+    }
+    if let Some(frame) = activity.last_stream_activity_at.as_deref().map(compact_iso).filter(|s| !s.is_empty()) {
+        lines.push(format!("last_provider_frame: {frame}"));
+    }
+    lines
+}
+
 fn task_diagnostic_lines(v: &TaskView) -> Vec<String> {
     let mut lines = Vec::new();
     put(&mut lines, "agent", &v.agent);
@@ -377,6 +406,9 @@ fn task_diagnostic_lines(v: &TaskView) -> Vec<String> {
             lines.push(format!("last_progress: {lp}"));
             shown_progress = Some(lp_norm);
         }
+    }
+    if let Some(activity) = v.response_activity.as_ref() {
+        lines.extend(response_activity_lines(activity));
     }
     if let Some(s) = v.silent_for_secs {
         lines.push(format!("silent_for: {s}s"));
@@ -962,5 +994,72 @@ mod tests {
         let rendered_noop = render(&AgentReply::Integrated(noop), "");
         assert!(rendered_noop.contains("no changes (copy removed)"), "{rendered_noop}");
         assert!(rendered_noop.contains("touchedPaths: (none)"), "{rendered_noop}");
+    }
+
+    #[test]
+    fn response_activity_renders_phase_duration_and_optional_frame_with_diagnostics() {
+        let base = |activity: Option<ResponseActivityView>| TaskView {
+            task_id: "t1".into(),
+            status: Some("running".into()),
+            kind: Some("spawn".into()),
+            tag: Some("scout".into()),
+            session_id: Some("sess_1".into()),
+            worker_status: Some("running".into()),
+            stage: Some("streaming".into()),
+            last_progress: Some("awaiting response".into()),
+            silent_for_secs: Some(14),
+            diagnostic: Some("existing diagnostic".into()),
+            response_activity: activity,
+            started_at: Some("2026-03-01T10:00:00.000Z".into()),
+            elapsed: Some("14s (running)".into()),
+            ..TaskView::default()
+        };
+
+        let waiting =
+            render_task(&base(Some(ResponseActivityView { phase: "waiting".into(), duration: Some("14s".into()), last_stream_activity_at: None })), true);
+        assert!(
+            waiting.contains("\nlast_progress: awaiting response\nresponse_phase: waiting (14s)\nsilent_for: 14s\ndiagnostic: existing diagnostic\n"),
+            "{waiting}"
+        );
+        assert!(!waiting.contains("last_provider_frame:"), "{waiting}");
+
+        let thinking = base(Some(ResponseActivityView {
+            phase: "thinking".into(),
+            duration: Some("3m12s".into()),
+            last_stream_activity_at: Some("2026-03-01T10:00:12.345Z".into()),
+        }));
+        let rendered_thinking = render_task(&thinking, true);
+        assert!(rendered_thinking.contains("\nresponse_phase: thinking (3m12s)\nlast_provider_frame: 2026-03-01 10:00:12Z\n"), "{rendered_thinking}");
+        assert!(!rendered_thinking.contains("response_phase: waiting"), "{rendered_thinking}");
+
+        let ack = render_task(&thinking, false);
+        assert!(!ack.contains("response_phase:") && !ack.contains("last_provider_frame:"), "{ack}");
+
+        let streaming =
+            render_task(&base(Some(ResponseActivityView { phase: "streaming".into(), duration: Some("5s".into()), last_stream_activity_at: None })), true);
+        assert!(streaming.contains("\nresponse_phase: streaming (5s)\n"), "{streaming}");
+
+        let quiet = render_task(
+            &base(Some(ResponseActivityView {
+                phase: "quiet".into(),
+                duration: Some("45s".into()),
+                last_stream_activity_at: Some("2026-03-01T10:00:12.000Z".into()),
+            })),
+            true,
+        );
+        assert!(quiet.contains("\nresponse_phase: quiet (45s)\nlast_provider_frame: 2026-03-01 10:00:12Z\n"), "{quiet}");
+
+        let no_duration = render_task(&base(Some(ResponseActivityView { phase: "waiting".into(), duration: None, last_stream_activity_at: None })), true);
+        assert!(no_duration.contains("\nresponse_phase: waiting\n"), "{no_duration}");
+
+        let blank = render_task(
+            &base(Some(ResponseActivityView {
+                phase: "  ".into(),
+                duration: Some("5s".into()),
+                last_stream_activity_at: Some("2026-03-01T10:00:12.000Z".into()),
+            })),
+            true,
+        );
+        assert!(!blank.contains("response_phase:") && !blank.contains("last_provider_frame:"), "{blank}");
     }
 }

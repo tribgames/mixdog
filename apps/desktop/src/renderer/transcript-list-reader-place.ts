@@ -194,12 +194,21 @@ export function sessionHasTab(session: string): boolean | null {
 
 /** The conversation of a pane comes to show `session`: it enters it at its end, so the place a list of the session left
  *  in the pane is let go in the render that enters it, before anything below reads it. */
-export function useSessionEntry(session: string): void {
+export function useSessionEntry(session: string, waitingForLane = false): void {
   const pane = useReaderPane();
   const entered = useRef<string | null>(null);
-  if (entered.current === session) return;
-  entered.current = session;
-  keep(pane, session, null);
+  if (entered.current !== session) {
+    entered.current = session;
+    keep(pane, session, null);
+  } else if (waitingForLane) {
+    // A new tail can start at the next record. That doesn't mean the reader's record is gone: ask for it
+    // rather than applying its offset to the next row.
+    const place = pendingReaderPlace(pane, session);
+    if (place?.next !== undefined) {
+      const { next: _next, ...exact } = place;
+      keep(pane, session, { place: exact, pending: true });
+    }
+  }
 }
 
 /** Re-renders the caller when a place is opened or voided from outside its list. */

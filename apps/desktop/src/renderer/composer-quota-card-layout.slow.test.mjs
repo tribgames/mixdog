@@ -15,6 +15,9 @@ const HARNESS = `
   import { createRoot } from 'react-dom/client';
   import i18next, { t } from './i18n.ts';
   import { ComposerQuotaCard } from './ComposerQuotaCard';
+  import { setTimeFormat } from './time-format-preference';
+  window.setTimeFormat = setTimeFormat;
+  window.resumeLabels = (time) => [t('Resume at {{time}}', { time }), t('Resume')];
   import ko from './locales/ko.json';
   import de from './locales/de.json';
   import ru from './locales/ru.json';
@@ -37,13 +40,13 @@ const HARNESS = `
     short: t('Usage cap ({{percent}}%) reached', { percent }),
   });
   let root = null;
-  window.mountCard = (card) => {
+  window.mountCard = ({ resumeNow, ...card }) => {
     if (root) root.unmount();
     root = createRoot(document.getElementById('root'));
     flushSync(() => root.render(
       <div className="conversation">
         <div className="composer-region">
-          <ComposerQuotaCard card={{ ...card, onToggleResume() {} }} />
+          <ComposerQuotaCard card={{ ...card, onToggleResume() {}, onResume: resumeNow ? () => {} : undefined }} />
           <form className="composer" />
         </div>
       </div>
@@ -132,7 +135,7 @@ after(async () => {
   if (shared) await (await shared).browser.close();
 });
 
-async function openFixture(t) {
+async function openFixture(t, { phone = false } = {}) {
   shared ??= (async () => {
     const [bundle, styles] = await Promise.all([
       build({
@@ -182,7 +185,7 @@ async function openFixture(t) {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.stack.split('\n').slice(0, 4).join(' <- ')));
   await page.setContent(
-    '<!doctype html><html data-mixdog-mobile-tabs=""><body style="margin:0"><div id="root"></div></body></html>'
+    `<!doctype html><html${phone ? ' data-mixdog-mobile-tabs' : ''}><body style="margin:0"><div id="root"></div></body></html>`
   );
   const css = bundle.outputFiles.find((file) => file.path.endsWith('.css'));
   if (css) await page.addStyleTag({ content: css.text });
@@ -205,7 +208,99 @@ const settled = (page) =>
       })
   );
 
-test('the usage-cap banner fits a 320px phone composer in every language, its title short only when the whole one has no room', async (t) => {
+test('phone quota states share a single compact row with a full touch target in every language', async (t) => {
+  const page = await openFixture(t, { phone: true });
+  await page.evaluate(() => {
+    const now = new Date(2026, 9, 12, 13, 0).getTime();
+    Date.now = () => now;
+    document.getElementById('root').style.paddingTop = '8px';
+  });
+  const problems = [];
+  for (const width of [320, 360, 412]) {
+    await page.setViewport({ width, height: 800 });
+    for (const language of LANGUAGES) {
+      const issues = await page.evaluate(async (language) => {
+        await window.setLanguage(language);
+        const resetAt = Date.now() + 24 * 60_000;
+        const issues = [];
+        const textRange = (node) => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return range;
+        };
+        const oneLine = (node) => {
+          const rects = [...textRange(node).getClientRects()];
+          return rects.length > 0 && rects.every((rect) => rect.top < rects[0].bottom && rect.bottom > rects[0].top);
+        };
+        for (const [name, state] of [
+          ['schedule', {}],
+          ['next day', { resetAt: resetAt + 86_400_000 }],
+          ['cancel', { reserved: true }],
+          ['later', { reserved: true, resumeAt: resetAt + 86_400_000 }],
+          ['resume', { resumeNow: true }],
+          ['account', { resumeNow: true, accountChanged: true }],
+          ['cap', { hold: { kind: 'cap', percent: 80 }, resetAt: resetAt + 86_400_000 }],
+          ['pinned', { hold: { kind: 'pinnedLimit' } }],
+          ['12h reservation', { reserved: true, resumeAt: new Date(2026, 11, 28, 20, 48).getTime() }],
+          ['12h cap', { hold: { kind: 'cap', percent: 80 }, resetAt: new Date(2026, 11, 28, 20, 48).getTime() }],
+        ]) {
+          const twelve = name.startsWith('12h');
+          window.setTimeFormat(twelve ? '12h' : 'system');
+          window.mountCard({ resetAt, otherAccount: false, reserved: false, busy: false, ...state });
+          await document.fonts.ready;
+          const { cut } = window.readCard();
+          const card = document.querySelector('.composer-quota-card');
+          const action = card.querySelector('button');
+          const button = action.getBoundingClientRect();
+          const block = card.querySelector('.composer-quota-card-text').getBoundingClientRect();
+          const title = card.querySelector('.composer-quota-card-title');
+          const icon = card.querySelector('.composer-quota-card-icon').getBoundingClientRect();
+          const box = card.getBoundingClientRect();
+          const style = getComputedStyle(card);
+          const left = box.left + Number.parseFloat(style.paddingLeft);
+          const right = box.right - Number.parseFloat(style.paddingRight);
+          if (Math.abs(icon.left - left) > 0.5) cut.push('warning icon drifted from left inset');
+          if (
+            Math.abs(button.right - right) > 0.5 ||
+            button.left < block.right ||
+            Math.abs(button.top + button.height / 2 - icon.top - icon.height / 2) > 0.5 ||
+            Math.abs(button.top + button.height / 2 - block.top - block.height / 2) > 0.5
+          ) {
+            cut.push('action not alongside the text at the right edge');
+          }
+          if (box.height !== 42 || button.height !== 30) cut.push(`card/action heights ${box.height}/${button.height}`);
+          const center = button.top + button.height / 2;
+          for (const dy of [-21.5, 21.5]) {
+            const hit = document.elementFromPoint(button.left + button.width / 2, center + dy);
+            if (!action.contains(hit)) cut.push(`action misses touch at ${dy}`);
+          }
+          if (!action.textContent.trim() || !oneLine(action.lastChild)) cut.push('action label not one line');
+          if (!oneLine(title) || card.querySelector('.composer-quota-card-reset')) cut.push('status not one line');
+          if (!state.resumeNow) {
+            const time = twelve
+              ? `12/28 ${new Date(2026, 11, 28, 20, 48).toLocaleTimeString(language, {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  hourCycle: 'h12',
+                })}`
+              : state.resetAt || state.resumeAt
+                ? '10/13 13:24'
+                : '13:24';
+            if (!title.textContent.includes(time) && !action.textContent.includes(time)) cut.push('missing time');
+            if (!state.reserved && !window.resumeLabels(time).includes(action.textContent)) cut.push('missing resume action');
+          }
+          if (state.hold?.kind === 'cap' && !title.textContent.includes('80')) cut.push('missing cap');
+          if (cut.length) issues.push(`${name}: ${cut.join(', ')}`);
+        }
+        return issues;
+      }, language);
+      for (const issue of issues) problems.push(`${language} ${width}px ${issue}`);
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
+test('the usage-cap banner fits a 320px desktop composer in every language, its title short only when the whole one has no room', async (t) => {
   const page = await openFixture(t);
   // A reset a day away reads the longest: a dated time on the button and days in the countdown.
   const card = {
@@ -224,7 +319,7 @@ test('the usage-cap banner fits a 320px phone composer in every language, its ti
       await page.evaluate((next) => window.mountCard(next), card);
       const shown = await settled(page);
       for (const part of shown.cut) problems.push(`${language} ${width}px: ${part}`);
-      // A phone's composer has no line that holds a whole title with its reset and resume in any language.
+      // The narrow composer has no line that holds a whole title with its reset and resume in any language.
       const expected = width === 1200 ? titles.full : titles.short;
       if (shown.title !== expected) problems.push(`${language} ${width}px: "${shown.title}", not "${expected}"`);
     }

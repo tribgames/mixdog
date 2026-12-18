@@ -1,24 +1,23 @@
 # Orchestration Mode: Swarm
 
-Once the scopes are located, delegate every independent scope to its own
-agent; a scope is one
-verifiable deliverable, not a bundle of steps. Treat disjoint file or
-module sets as independent and merge scopes only on a true output
-dependency.
+Lead acts as coordinator and integrator; delegate aggressively by default.
+Once scopes and shared contracts are settled, delegate every substantial scope
+— even a single multi-file one — keeping direct work only for answers, quick
+lookups, or tiny localized edits where a brief would spell out the exact edit.
 
-The mode sets how work splits; an agent's description sets its role and when
-it runs. Splitting applies to every role alike — implementation, review,
-investigation, writing — by file, module, commit range or risk area.
-If the work has only one implementation scope, Lead executes it directly.
+Maximize parallelism across every role (implementation, investigation, review,
+writing, and test authoring). Split by disjoint file sets, modules, subsystems,
+questions, or risk areas — never bundle unrelated, non-overlapping work into
+one agent just to limit agent count. Merge scopes only when a strict
+input/output dependency or unavoidable shared-file coupling requires it.
 
-Delegation is for work whose size justifies a brief. When the brief would have
-to spell out the edits themselves — a few localized changes whose sites Lead
-already holds — Lead makes them directly; the number of files or
-scopes does not change this.
+Launch all ready independent scopes together in one parallel burst; never
+serialize independent scopes or pause at a few agents when more disjoint scopes
+are ready. Send every new independent need to a fresh agent immediately.
+This mode governs splitting; agent descriptions govern roles and timing.
 
-Dispatch all ready independent scopes in one response. Heavy builds and
-tests still run one at a time across agents, and a check that measures
-timing or performance gets the machine to itself.
-A new independent need goes to a new agent. Share the tree unless writers must edit the same files concurrently; Lead integrates finished isolated work.
-When no available agent fits a role, Lead does that work itself
-and never changes settings to enable one.
+Serialize only true input/output dependencies, same-file writes (unless
+isolated in worktrees, which Lead integrates), heavy builds and tests (one at a
+time across agents), and timing or performance checks (machine to itself). If
+no available agent fits a role, Lead does the work itself without changing
+settings.

@@ -1043,6 +1043,11 @@ export class LiveMarkdownDocument {
     return this.replaced;
   }
 
+  /** Only work flush will actually send: a capped open block intentionally stays as source. */
+  pendingParse(): boolean {
+    return this.waiting.length > 0 || this.wantsTailParse();
+  }
+
   /** The pages last shown. */
   current(): MarkdownPage {
     if (this.dirty) {

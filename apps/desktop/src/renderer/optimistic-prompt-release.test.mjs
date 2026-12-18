@@ -712,6 +712,28 @@ test('phone follower authoritative snapshot and replay restores release zombie w
   await act(async () => root.render(React.createElement(Pane, { snapshot: snapIncremental })));
   assert.equal(latestSubmission.steerItems.length, 1, 'normal streaming frame does not drop accepted prompt');
 
+  follower.catchUp(true);
+  const buffered = new Promise((resolve) => {
+    const off = client.store.subscribe(() => {
+      if (client.store.thread(threadId)?.feed.seq !== 3) return;
+      off();
+      resolve();
+    });
+  });
+  await act(async () => {
+    conn.serverSend({
+      method: 'thread/frame',
+      params: { threadId, structureChanged: false },
+      feed: { id: threadId, epoch: 'e1', seq: 3 },
+    });
+    await buffered;
+    follower.catchUp(false);
+    root.render(React.createElement(Pane, { snapshot: updates.at(-1).snapshot }));
+  });
+  assert.ok(updates.at(-1).snapshot.catchUpRevision > 0);
+  assert.equal(updates.at(-1).snapshot.snapshotRevision, snap1.snapshotRevision);
+  assert.equal(latestSubmission.steerItems.length, 1, 'buffered busy frames cannot reconcile an absent steer');
+
   // Reconnect delivers fresh authoritative thread/snapshot on same epoch, same busy turn, same transcriptGeneration (0), no restoreOwed.
   const countBeforeSnapReconnect = updates.length;
   await act(async () => {
@@ -1385,24 +1407,26 @@ test('phone follower replayPending intermediate idle frame does not prematurely 
   assert.equal(latestSubmission.steerItems.length, 1);
   assert.equal(latestSubmission.steerItems[0].steerLocal, true);
 
-  // Reconnect in replay mode: seq 21..22 publish an intermediate historical idle frame while replayPending === true.
+  // The historical idle frame must fold without reaching the pane, even if it asks for the held state.
   resumeMode = 'replay-keep';
   const countBeforeReplay = updates.length;
+  const idle = new Promise((resolve) => {
+    const off = client.store.subscribe(() => {
+      if (client.store.thread(threadId)?.feed.seq !== 22) return;
+      off();
+      resolve();
+    });
+  });
   await act(async () => {
     conn.serverClose(1006);
     conn = await acceptNext();
+    await idle;
   });
-  await waitForUpdates(countBeforeReplay + 1);
-  const snapMid = updates.at(-1).snapshot;
-  assert.equal(snapMid.replayPending, true, 'intermediate replay frame is marked replayPending: true');
-  assert.equal(snapMid.busy, false, 'intermediate replay frame reflects historical idle state');
-  assert.deepEqual(snapMid.queued, []);
-  await act(async () => root.render(React.createElement(Pane, { snapshot: snapMid })));
-  assert.equal(
-    latestSubmission.steerItems.length,
-    1,
-    'intermediate replayPending idle frame does NOT prematurely drop accepted steer'
-  );
+  assert.equal(sessionStateOf(client, threadId).busy, false);
+  assert.equal(client.threadSubscription(threadId).replayPending, true);
+  assert.equal(follower.republish(threadId), true);
+  assert.equal(updates.length, countBeforeReplay, 'historical idle stays behind the replay boundary');
+  assert.equal(latestSubmission.steerItems.length, 1);
 
   // Replay finishes with seq 23 (queue echo for our steer) and seq 24 (replayComplete: true).
   const countBeforeFinish = updates.length;
@@ -1424,6 +1448,7 @@ test('phone follower replayPending intermediate idle frame does not prematurely 
     });
   });
   await waitForUpdates(countBeforeFinish + 1);
+  assert.equal(updates.length, countBeforeFinish + 1);
   const snapAfterReplay = updates.at(-1).snapshot;
   assert.equal(snapAfterReplay.replayPending, undefined, 'replayPending clears on replayComplete');
   assert.ok(snapAfterReplay.snapshotRevision > snap1.snapshotRevision, 'snapshotRevision advances on replayComplete');

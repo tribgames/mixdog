@@ -100,5 +100,5 @@
     ],
     "additionalProperties": false
   },
-  "trigger": "Hand the user a page or app step only they can supply (unsaved password, payment credentials, 2FA, identity, CAPTCHA); loads with the browser-use and computer-use skills."
+  "trigger": "Human-only page/app step: password, payment credentials, 2FA, ID, CAPTCHA (orders stay in chat)."
 }

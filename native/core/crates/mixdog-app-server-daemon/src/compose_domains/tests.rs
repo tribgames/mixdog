@@ -270,6 +270,17 @@ impl DoctorHost for Quiet {
     async fn notice(&self, _: Option<&ThreadId>, _: &str) {}
 }
 
+#[async_trait]
+impl crate::compose_domains::HarnessToolSource for Quiet {
+    async fn tool_ids(&self) -> (Vec<String>, Vec<String>) {
+        (Vec::new(), Vec::new())
+    }
+
+    async fn feature_blocked(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+}
+
 impl GitRunner for Quiet {
     fn run(&self, _: &[String], _: std::time::Duration) -> Result<String, String> {
         Err("no git".into())
@@ -633,7 +644,7 @@ fn every_method_of_the_domains_built_here_has_a_real_service() {
             );
             let composed = crate::compose_domains::compose_domains_post(
                 &inputs,
-                crate::compose_domains::PostSeams { session_attachments: quiet.clone(), doctor: quiet.clone(), import_sessions: quiet.clone() },
+                crate::compose_domains::PostSeams { session_attachments: quiet.clone(), doctor: quiet.clone(), import_sessions: quiet.clone(), harness_tools: quiet.clone() },
                 pre,
             )
             .await
@@ -709,4 +720,75 @@ async fn the_doctors_update_read_runs_no_check() {
     let doctor = super::adapters::ServiceDoctor::new(late, Arc::new(Quiet));
     assert!(doctor.update().await.unwrap().is_some());
     assert_eq!(*updates.0.lock().unwrap(), ["config/getUpdateSettings"]);
+}
+
+#[tokio::test]
+#[allow(clippy::disallowed_methods, reason = "test setup writes temporary fixture files")]
+async fn daemon_harness_preview_catalog_and_refresh_order() {
+    use mixdog_core_domains::domains::instructions::HarnessPreview as _;
+    use mixdog_core_domains::domains::instructions::HarnessPreviewRequest;
+
+    struct RecordingTools(Arc<std::sync::Mutex<Vec<&'static str>>>);
+    #[async_trait]
+    impl crate::compose_domains::HarnessToolSource for RecordingTools {
+        async fn tool_ids(&self) -> (Vec<String>, Vec<String>) {
+            (vec!["read".into(), "grep".into(), "web_search".into(), "load_tool".into()], vec!["mcp__demo__ping".into()])
+        }
+        async fn feature_blocked(&self) -> Result<Vec<String>, String> {
+            Ok(vec!["web_search".into()])
+        }
+        async fn refresh_harness(&self) {
+            self.0.lock().unwrap().push("refresh");
+        }
+    }
+
+    struct RecordingChanged(Arc<std::sync::Mutex<Vec<&'static str>>>);
+    #[async_trait]
+    impl InstructionsChanged for RecordingChanged {
+        async fn changed(&self) {
+            self.0.lock().unwrap().push("changed");
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(data.join("projects")).unwrap();
+    std::fs::write(data.join("harness.json"), r#"{"disabledTools":["grep","load_tool"]}"#).unwrap();
+    std::fs::write(data.join("projects/common.md"), "Common daemon rule.\n").unwrap();
+    std::fs::write(data.join("projects/acme.md"), "Acme daemon rule.\n").unwrap();
+
+    let tokens = mixdog_rt::testing::tokens();
+    let lanes = mixdog_core_config::config::ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
+    let (config, _) =
+        mixdog_core_config::config::Config::open(data.join("mixdog-config.json"), Arc::new(mixdog_core_api::mock::MockStatePublisher::default()), lanes)
+            .await
+            .unwrap();
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let tools: Arc<dyn crate::compose_domains::HarnessToolSource> = Arc::new(RecordingTools(events.clone()));
+    let plugin_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
+    let preview = super::adapters::DaemonHarnessPreview::new(plugin_root, data, config, tools.clone(), tokens.interactive_io);
+
+    let out = preview
+        .preview(HarnessPreviewRequest { role: Some("lead".into()), project_id: Some("acme".into()), ..HarnessPreviewRequest::default() })
+        .await
+        .unwrap();
+    assert!(out["blocks"].is_object(), "{out}");
+    assert!(out["tailReminders"].is_array(), "{out}");
+    let serialized = out.to_string();
+    assert!(serialized.contains("Common daemon rule.") && serialized.contains("Acme daemon rule."), "{serialized}");
+
+    let catalog = preview.list_tools().await.unwrap();
+    let rows = catalog.as_array().expect("catalog array");
+    let row = |id: &str| rows.iter().find(|entry| entry["id"] == id).unwrap_or_else(|| panic!("missing {id} in {catalog}"));
+    assert_eq!(row("grep")["disabled"], json!(true));
+    assert_eq!(row("grep")["featureBlocked"], json!(false));
+    assert_eq!(row("web_search")["disabled"], json!(false));
+    assert_eq!(row("web_search")["featureBlocked"], json!(true));
+    assert_eq!(row("load_tool")["automatic"], json!(true));
+    assert_eq!(row("load_tool")["disabled"], json!(false));
+    assert!(rows.iter().any(|entry| entry["id"] == "mcp__demo__ping"));
+
+    let wrapped = super::adapters::RefreshingInstructionsChanged::new(Arc::new(RecordingChanged(events.clone())), tools);
+    wrapped.changed().await;
+    assert_eq!(*events.lock().unwrap(), ["refresh", "changed"]);
 }

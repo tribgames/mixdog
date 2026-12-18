@@ -49,9 +49,9 @@ import {
   useEffectiveSessionCompactEpoch,
 } from './session-glance-store';
 import { localizedTurnFailureReason } from './transcript-failure-text';
-import { activityVerb, thinkingEffortLabel } from './activity-verbs';
-import { QuietCue, useLaneSpinnerQuiet } from './quiet-cue';
-import type { QuietProgressParts } from '../../../../packages/protocol-client/src/rows/quiet-progress.mjs';
+import { activityVerb, isResponsePhaseMode, type ResponsePhaseVerb, thinkingEffortLabel } from './activity-verbs';
+import { QuietCue, useLaneSpinnerQuiet, useLaneSpinnerResponse } from './quiet-cue';
+import { type QuietProgressParts, quietProgressParts } from '../../../../packages/protocol-client/src/rows/quiet-progress.mjs';
 // @ts-expect-error The shared TUI module is plain ESM and has no declaration file.
 import { buildSpinnerMeta } from '../../../../src/tui/spinner-meta.mjs';
 
@@ -60,6 +60,7 @@ const CONTEXT_USAGE_MEMORY_LIMIT = 64;
 const PHASE_SWITCH_DELAY_MS = 150;
 /** ...and the painted one has stood at least this long. */
 const PHASE_MIN_DWELL_MS = 650;
+const RESPONSE_COVERED_QUIET_WAITS = new Set(['', 'model', 'provider', 'thinking']);
 // The delegation select's labels (model-controls OrchestrationModeSelect).
 const ORCHESTRATION_MODE_LABELS: Record<string, string> = {
   none: 'Solo',
@@ -662,7 +663,8 @@ const LiveActivityIcon = memo(function LiveActivityIcon({ gradientId }: { gradie
 
 /** Forward state-machine transitions land immediately without dwell delay. */
 function isHardPhaseTransition(from: string, to: string): boolean {
-  if (from === 'requesting') return to === 'thinking' || to === 'tool-use' || to === 'responding';
+  if (from === 'requesting' || from === 'model-thinking')
+    return to === 'thinking' || to === 'tool-use' || to === 'responding';
   if (from === 'thinking') return to === 'tool-use' || to === 'responding';
   if (from === 'tool-use') return to === 'responding';
   if (from === 'responding') return to === 'tool-use';
@@ -771,6 +773,7 @@ function liveActivityMeta({
   elapsedMs,
   autoShown,
   quiet,
+  suppressThinking,
   nowMs,
   language,
 }: {
@@ -779,6 +782,7 @@ function liveActivityMeta({
   elapsedMs: number;
   autoShown: ReturnType<typeof useAutoEffortShown>;
   quiet: ReturnType<typeof useLaneSpinnerQuiet>;
+  suppressThinking: boolean;
   nowMs: number;
   language: Parameters<typeof thinkingEffortLabel>[1];
 }): { line: ReactNode; quietParts: QuietProgressParts | null } {
@@ -788,8 +792,8 @@ function liveActivityMeta({
   const meta = buildSpinnerMeta({
     elapsedMs,
     outputTokens,
-    thinking: Boolean(activityRecord.thinking || snapshot.thinking),
-    thinkingSince: Number(activityRecord.thinkingSegmentStartedAt || 0),
+    thinking: suppressThinking ? false : Boolean(activityRecord.thinking || snapshot.thinking),
+    thinkingSince: suppressThinking ? 0 : Number(activityRecord.thinkingSegmentStartedAt || 0),
     thinkingMs: Number(activityRecord.thinkingAccumulatedMs || 0),
     // What the runtime actually resolved this turn/step (Auto judge); the saved
     // level when nothing was recorded (Auto off, or a model without it).
@@ -1016,9 +1020,11 @@ export function LiveActivity({
     pauseRef.current.total = 0;
     pauseRef.current.since = 0;
   }
+  const response = useLaneSpinnerResponse(liveSessionId, spinner ? asRecord(spinner)?.response : null);
   // The readout below reads Date.now() itself; the shared clock only
-  // re-renders the band once a second while the turn's clock runs.
-  useClock(Boolean(startedAt) && !clockPaused);
+  // re-renders the band once a second while the turn's clock or a quiet
+  // no-response readout runs.
+  useClock(Boolean(startedAt || response?.phase === 'quiet') && !clockPaused);
   const quiet = useLaneSpinnerQuiet(liveSessionId, asRecord(activity)?.quiet);
   const activeTurn = Boolean(
     snapshot.busy ||
@@ -1048,6 +1054,23 @@ export function LiveActivity({
   if (!anchorRef.current || (startedAt > 0 && Math.abs(startedAt - anchorRef.current) > 5_000)) {
     anchorRef.current = startedAt || nowMs;
   }
+  const rawPhase = phase === 'compacting' && compacted ? fallbackMode : phase;
+  const responseAllowed =
+    !stopping &&
+    !clockPaused &&
+    !snapshot.toolApproval &&
+    !(command && !spinner) &&
+    isResponsePhaseMode(mode) &&
+    (!rawPhase || isResponsePhaseMode(rawPhase));
+  const quietRecord = asRecord(quiet);
+  const pendingQuiet = quietProgressParts(quietRecord, nowMs, quietRecord?.warnMs);
+  const responseQuietCovered = Boolean(pendingQuiet && RESPONSE_COVERED_QUIET_WAITS.has(pendingQuiet.wait));
+  let stalledResponse: ResponsePhaseVerb | undefined;
+  if (responseAllowed && response?.phase === 'quiet') {
+    stalledResponse = { phase: 'quiet', elapsedMs: Math.max(0, nowMs - response.since) };
+  } else if (responseAllowed && response?.phase === 'waiting' && responseQuietCovered) {
+    stalledResponse = { phase: 'waiting' };
+  }
   const retryInMs = activity?.retryInMs ?? activity?.waitMs;
   const verb = activityVerb({
     mode,
@@ -1065,6 +1088,7 @@ export function LiveActivity({
             attempt: Number(activity.attempt),
             max: activity.max == null ? null : Number(activity.max),
           },
+    response: stalledResponse,
     anchor: anchorRef.current,
     now: nowMs,
     language,
@@ -1080,9 +1104,13 @@ export function LiveActivity({
     elapsedMs,
     autoShown,
     quiet,
+    suppressThinking: Boolean(stalledResponse),
     nowMs,
     language,
   });
+  // `quiet` embeds its own silence duration; `waiting` leaves the quiet cue visible since meta holds the turn total.
+  const hideQuietText = stalledResponse?.phase === 'quiet' && responseQuietCovered;
+  const showQuietCue = Boolean(quietParts && (!hideQuietText || (quietParts.escalated && liveSessionId)));
   const reasoning = publicThinkingSummary(snapshot.thinking);
   // The same effort the meta reads: Auto never resolves to Persistent, so a judged turn is not one.
   const persistentTurn = isPersistentEffort(String(snapshot.turnEffort || (autoShown ? '' : snapshot.effort) || ''));
@@ -1103,7 +1131,14 @@ export function LiveActivity({
         )}
         <TextShimmer text={verb} />
         {activityMeta ? <span className="live-activity-meta">{activityMeta}</span> : null}
-        {quietParts ? <QuietCue parts={quietParts} sessionId={liveSessionId} className="live-activity-quiet" /> : null}
+        {showQuietCue && quietParts ? (
+          <QuietCue
+            parts={quietParts}
+            sessionId={liveSessionId}
+            className="live-activity-quiet"
+            showText={!hideQuietText}
+          />
+        ) : null}
       </div>
       {reasoning && (
         <div className="live-activity-reasoning" data-slot="live-activity-reasoning">

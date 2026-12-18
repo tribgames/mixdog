@@ -114,6 +114,9 @@ pub(crate) fn transcript_rows<'a>(items: impl Iterator<Item = &'a ThreadItem>) -
                     if let Some(attempt) = meta.ext.get("attemptId") {
                         row.insert("attemptId".into(), attempt.clone());
                     }
+                    if meta.ext.get("retryContinuation") == Some(&Value::Bool(true)) {
+                        row.insert("retryContinuation".into(), Value::Bool(true));
+                    }
                     if let Some(quota) = quota {
                         row.insert("quota".into(), Value::Object(quota.clone()));
                     }
@@ -166,6 +169,7 @@ pub(crate) struct Retained {
     pub content: Value,
     pub message_id: String,
     pub attempt_id: Option<String>,
+    pub continuation: bool,
     /// The completions the message has recorded, the failure being retried last (`retainedUserTurn`).
     pub previous_completions: Vec<Value>,
     /// The meta the message's reminders left on it, which the resent message keeps (`REMINDER_META`).
@@ -211,6 +215,7 @@ pub(crate) fn retained_retry_input(messages: &[Value]) -> Option<Retained> {
         content: message.get("content").cloned().unwrap_or(Value::Null),
         message_id: value_to_string(id),
         attempt_id: transcript.pointer("/completion/attemptId").and_then(Value::as_str).map(str::to_owned),
+        continuation: transcript.get("retryContinuation") == Some(&Value::Bool(true)),
         previous_completions: previous_completions(transcript),
         reminders: REMINDER_META.iter().filter_map(|key| message.pointer(&format!("/meta/{key}")).map(|value| ((*key).to_owned(), value.clone()))).collect(),
         typed: transcript.get(mixdog_agent::message_row::TYPED) == Some(&Value::Bool(true)),
@@ -234,12 +239,11 @@ fn previous_completions(transcript: &Value) -> Vec<Value> {
 }
 
 /// The retry a resume admits (`retryFailedTurn(key)`'s queued entry): the turn the session
-/// starts once the Goal is revived. `hidden`: the retained message is already on screen
-/// (`suppressDisplay`).
+/// starts once the Goal is revived.
 #[derive(Clone)]
 pub(crate) struct RetryTurn {
     pub input: TurnInput,
-    pub hidden: bool,
+    pub continuation: bool,
     /// `failedTurnProvenance` of the turn it retries: stored on the retry row as `meta.provenance`.
     pub provenance: Option<Value>,
     /// The failed message a retained retry resends: the row keeps its id and its recorded completions.

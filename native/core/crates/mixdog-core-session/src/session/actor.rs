@@ -1492,7 +1492,7 @@ pub(in crate::session) enum JobDone {
     SteerGoalsChecked {
         turn: TurnId,
         request: DrainRequest,
-        reply: oneshot::Sender<Vec<SteerInput>>,
+        reply: producer::SteerTakeReply,
         checked: std::collections::HashMap<String, bool>,
         seen: Vec<(String, Value, Option<GoalCheck>)>,
     },
@@ -1518,6 +1518,14 @@ pub(in crate::session) enum JobDone {
         item: ItemCommit,
         ack: oneshot::Sender<Result<(), RunError>>,
         error: CoreError,
+    },
+    /// A native steering commit with its rows' facts read.
+    SteerCommitFacts {
+        place: u64,
+        turn: TurnId,
+        attempt_id: super::run::AttemptId,
+        prepared: Result<Vec<(ItemCommit, RowFacts)>, CoreError>,
+        ack: oneshot::Sender<Result<(), RunError>>,
     },
     /// A starting turn's input row with its facts read.
     InputFacts(Box<InputStart>),
@@ -3372,7 +3380,10 @@ impl SessionActor {
 
     fn on_job(&mut self, done: JobDone) {
         let place = match &done {
-            JobDone::EarlyShown { place, .. } | JobDone::CommitFacts { place, .. } | JobDone::CommitUnread { place, .. } => Some(*place),
+            JobDone::EarlyShown { place, .. }
+            | JobDone::CommitFacts { place, .. }
+            | JobDone::CommitUnread { place, .. }
+            | JobDone::SteerCommitFacts { place, .. } => Some(*place),
             _ => None,
         };
         if let Some(place) = place {
@@ -3475,6 +3486,9 @@ impl SessionActor {
                 }
                 self.mark_committing(&turn, &item);
                 self.commit_with_facts(turn, item, turn_final, facts, ack);
+            }
+            JobDone::SteerCommitFacts { turn, attempt_id, prepared, ack, .. } => {
+                self.finish_native_steer_commit(turn, attempt_id, prepared, ack);
             }
             JobDone::RecoveryDone(done) => {
                 if let Err(error) = done {
@@ -4360,6 +4374,7 @@ impl SessionActor {
             Effect::Draft(write, ack) => self.draft_push(write, ack),
             Effect::WakeNotification { qid, task_id } => self.wake_queued_notification(&qid, task_id.as_deref()),
             Effect::ChainUndo { .. } => {}
+            Effect::SteerCommit(commit) => self.complete_steer_commit(*commit),
         }
     }
 

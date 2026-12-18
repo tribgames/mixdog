@@ -8,7 +8,7 @@
     "idempotentHint": false,
     "openWorldHint": false
   },
-  "description": "Manage standing user preferences and constraints. Save what the user asks you to remember and report its exact text and scope; an entry you propose yourself, or one whose scope is unclear, waits for the user's approval. Load memory-management for curation policy; stored history uses recall.",
+  "description": "Manage standing user preferences and constraints. Save what the user asks you to remember and report exact text and scope; self-proposed entries or unclear scope wait for user approval. Load memory-management for curation policy; past history uses recall.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -25,15 +25,15 @@
       "id": {
         "type": "integer",
         "minimum": 1,
-        "description": "Required for edit/delete: active entry's scoped id from list, with its pool and index_revision. An archived_id is not editable or deletable here."
+        "description": "edit/delete: active entry's scoped id from list (with its pool and index_revision). archived_id cannot be edited/deleted here."
       },
       "index_revision": {
         "type": "string",
-        "description": "Required for edit/delete: exact scope version returned by list. Indices compact after deletion or movement; stale versions are rejected. Read the list again, never guess."
+        "description": "edit/delete: exact scope version from list. Indices compact after delete/move; stale versions fail—re-list, never guess."
       },
       "include_inactive": {
         "type": "boolean",
-        "description": "list only: default false returns active standing memories. Set true to also inspect archived user-curated records."
+        "description": "list: include archived user-curated records (default false, active only)."
       },
       "limit": {
         "type": "integer",
@@ -48,15 +48,15 @@
       },
       "summary": {
         "type": "string",
-        "description": "Durable content; required for add and edit. The internal title is derived from its first 40 characters."
+        "description": "add/edit: durable content (internal title derived from first 40 chars)."
       },
       "project_id": {
         "type": "string",
-        "description": "Pool: omit to infer from the current folder (falls back to common), \"common\" for common memory, or a Project slug; \"*\" lists all Project pools. A Project list also includes common entries; for edits/deletes use the scope on the selected row."
+        "description": "Pool: omit to infer from current folder (else \"common\"), \"common\", Project slug, or \"*\" (list all Project pools). Project lists include common entries; edit/delete using the row's scope."
       },
       "agent_id": {
         "type": "string",
-        "description": "Agent memory instead of project_id: \"self\" is your own pool, read and injected only for you; an unattended run writes only there. The representative agent (lead) may list or delete another agent's by its id."
+        "description": "Agent memory instead of project_id: \"self\" is your private pool (unattended runs write only here). Lead may list/delete another agent's pool by id."
       }
     },
     "additionalProperties": false,

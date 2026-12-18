@@ -54,28 +54,35 @@ function mount(geometry) {
     },
   });
   let armed = 0;
+  let scrolled = 0;
   const viewport = { current: element };
-  const scrollToEndRef = { current: () => {} };
+  const scrollToEndRef = {
+    current: () => {
+      scrolled += 1;
+    },
+  };
   const armFollow = () => {
     armed += 1;
   };
-  const Probe = ({ rows }) => {
+  const Probe = ({ rows, windowGeneration, hasNewer = false }) => {
     useConversationFollowEffects({
       armFollow,
       following: false,
+      hasNewer,
       scrollToEndRef,
-      settledItems: [],
       transcriptRows: rows,
       transcriptSessionKey: 's1',
       viewport,
+      windowGeneration,
     });
     return null;
   };
   const root = createRoot(document.getElementById('root'));
   return {
-    render: (rows) => act(async () => root.render(React.createElement(Probe, { rows }))),
+    render: (rows, options = {}) => act(async () => root.render(React.createElement(Probe, { rows, ...options }))),
     reads: () => reads,
     armed: () => armed,
+    scrolled: () => scrolled,
     unmount: () => act(async () => root.unmount()),
   };
 }
@@ -101,5 +108,46 @@ test('a rows commit reads no viewport layout; the next frame re-arms follow once
   await view.render([1, 2, 3, 4]);
   await act(nextFrame);
   assert.equal(view.armed(), base + 1);
+  await view.unmount();
+});
+
+test('row count drops never re-arm follow while overflowing; only a known generation change does, and hasNewer blocks no-overflow re-arm', async () => {
+  const geometry = { content: 2_000, viewport: 800 };
+  const view = mount(geometry);
+  await view.render(Array.from({ length: 16 }, (_, i) => i));
+  await act(nextFrame);
+  const baseArmed = view.armed();
+  const baseScrolled = view.scrolled();
+
+  // Unknown generation: count drops while still overflowing do not re-arm or scroll.
+  await view.render(Array.from({ length: 15 }, (_, i) => i));
+  await act(nextFrame);
+  assert.equal(view.armed(), baseArmed);
+  assert.equal(view.scrolled(), baseScrolled);
+
+  // First known generation arriving after an unknown preview does not count as a reset.
+  await view.render(Array.from({ length: 12 }, (_, i) => i), { windowGeneration: 0 });
+  await view.render(Array.from({ length: 10 }, (_, i) => i), { windowGeneration: 0 });
+  await act(nextFrame);
+  assert.equal(view.armed(), baseArmed);
+  assert.equal(view.scrolled(), baseScrolled);
+
+  // A transient unknown generation preserves the last known generation; an actual bump resets to the end.
+  await view.render(Array.from({ length: 9 }, (_, i) => i), { windowGeneration: undefined });
+  assert.equal(view.armed(), baseArmed);
+  await view.render(Array.from({ length: 5 }, (_, i) => i), { windowGeneration: 1 });
+  assert.equal(view.armed(), baseArmed + 1);
+  assert.equal(view.scrolled(), baseScrolled + 1);
+
+  // A short past history stretch with newer rows below must not re-arm follow just because it fits.
+  geometry.content = 400;
+  await view.render([1, 2], { windowGeneration: 1, hasNewer: true });
+  await act(nextFrame);
+  assert.equal(view.armed(), baseArmed + 1);
+
+  // Once newer rows are no longer below, the next frame re-arms on the non-overflowing live tail.
+  await view.render([1, 2], { windowGeneration: 1, hasNewer: false });
+  await act(nextFrame);
+  assert.equal(view.armed(), baseArmed + 2);
   await view.unmount();
 });

@@ -7,6 +7,7 @@ use super::*;
 type FireReply = oneshot::Sender<Result<super::super::quota_resume_scheduler::FireOutcome, String>>;
 
 use super::super::quota_lane::failure_text as error_text;
+use mixdog_core_goal::quota_settlement::{RETRY_CONTINUE_INSTRUCTION, RetryPrompt};
 
 #[derive(PartialEq, Eq)]
 pub(super) enum RouteSwitchCompaction {
@@ -617,7 +618,7 @@ impl SessionActor {
     /// screen), else the prompt the failed turn replays.
     fn retry_turn(
         retained: Option<super::super::quota_lane::Retained>,
-        prompt: Option<String>,
+        prompt: Option<RetryPrompt>,
         provenance: Option<Value>,
     ) -> Result<Option<super::super::quota_lane::RetryTurn>, CoreError> {
         if let Some(retained) = retained {
@@ -633,16 +634,20 @@ impl SessionActor {
             };
             return Ok(Some(super::super::quota_lane::RetryTurn {
                 input: TurnInput { prompt, options: Some(options) },
-                hidden: true,
+                continuation: retained.continuation,
                 provenance,
                 prior: Some(prior),
             }));
         }
         Ok(prompt.map(|prompt| {
-            let options = mixdog_protocol::thread::SubmitOptions { display_text: Some(prompt.clone()), retry_failed_turn: Some(true), ..Default::default() };
+            let (prompt, display_text, continuation) = match prompt {
+                RetryPrompt::Replay(text) => (text.clone(), Some(text), false),
+                RetryPrompt::Continue => (RETRY_CONTINUE_INSTRUCTION.to_owned(), None, true),
+            };
+            let options = mixdog_protocol::thread::SubmitOptions { display_text, retry_failed_turn: Some(true), ..Default::default() };
             super::super::quota_lane::RetryTurn {
                 input: TurnInput { prompt: PromptContent::Text(prompt), options: Some(options) },
-                hidden: false,
+                continuation,
                 provenance,
                 prior: None,
             }
@@ -658,12 +663,15 @@ impl SessionActor {
             self.cell.gate_holds.fetch_add(1, SeqCst);
             return;
         }
-        self.retry_hidden = retry.hidden;
+        let mut body = self.deps.transcript.user_message(&retry.input, 0);
+        if retry.continuation {
+            body["meta"]["synthetic"] = Value::Bool(true);
+            body["meta"]["transcript"]["retryContinuation"] = Value::Bool(true);
+        }
+        self.retry_hidden = retry.prior.is_some() && !retry.continuation;
         self.retry_provenance = Some(retry.provenance);
         self.retry_prior = retry.prior;
-        // A retry is no new acceptance: a hidden one runs the visible message again and shows no row, a visible one is a
-        // fresh text prompt; neither records a missing original, and neither was typed for this turn.
-        self.start_run(retry.input, 0, None, None, None, false);
+        self.start_prompt(retry.input, body, None, None, None);
     }
 
     /// The rest of `retryFailedTurn`: the claim, then either the retry turn starts at once (and

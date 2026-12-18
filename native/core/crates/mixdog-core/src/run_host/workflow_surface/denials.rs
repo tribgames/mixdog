@@ -1,8 +1,14 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use mixdog_app_protocol::v2::thread::ToolProfile;
+use mixdog_core_api::domain::tool::Tool;
 use mixdog_core_base::rooms::ids::agent_id_of_home_session;
 use mixdog_core_base::rooms::ids::room_member_of_session;
 use mixdog_core_config::config::agent_disabled;
+use mixdog_core_config::config::harness::HarnessMeta;
+use mixdog_core_config::config::harness::is_automatic_bridge_tool;
 use mixdog_core_config::tool_modules::builtin_feature_active;
 use mixdog_core_config::tool_modules::value::Env;
 use mixdog_core_config::tool_modules::value::feature_env_override;
@@ -16,6 +22,7 @@ use mixdog_store::agent_mode::session_mode_of;
 use mixdog_store::schema::record::Header;
 use serde_json::Map;
 use serde_json::Value;
+use serde_json::json;
 
 use crate::run_host::compaction_world::is_agent_owner;
 use crate::run_host::tool_pool::model_surface::workflow_disallows_agent_tool;
@@ -117,6 +124,123 @@ pub fn setting_denied_tools(config: &Map<String, Value>, env: Env<'_>, profile: 
     feature_disallowed_tools(config, &facts, env, profile)
 }
 
+/// Appends non-automatic harness-disabled tools to `denied` without duplicates.
+/// `local_fetch` and `image_fetch` remain gated under `web_fetch`.
+pub fn extend_with_harness_disabled(denied: &mut Vec<String>, disabled_tools: &[String]) {
+    for raw in disabled_tools {
+        let name = js_trim(raw);
+        if name.is_empty() || is_automatic_bridge_tool(name) || matches!(name, "local_fetch" | "image_fetch") {
+            continue;
+        }
+        if !denied.iter().any(|existing| existing.eq_ignore_ascii_case(name)) {
+            denied.push(name.to_owned());
+        }
+    }
+}
+
+/// [`feature_disallowed_tools`] extended with `HarnessMeta::disabled_tools`.
+pub fn feature_disallowed_tools_for(
+    config: &Map<String, Value>,
+    facts: &FeatureFacts,
+    env: Env<'_>,
+    profile: ToolProfile,
+    disabled_tools: &[String],
+) -> Vec<String> {
+    let mut denied = feature_disallowed_tools(config, facts, env, profile);
+    extend_with_harness_disabled(&mut denied, disabled_tools);
+    denied
+}
+
+const HARNESS_TOOL_GROUPS: [(&str, usize, &[&str]); 5] = [
+    ("files", 0, &["find", "grep", "glob", "list", "read", "code_graph", "explore", "apply_patch", "edit"]),
+    ("execution", 1, &["shell", "task", "todo", "goal", "Skill", "setup"]),
+    ("agents", 2, &["agent", "session", "ask_user", "handoff_user", "react"]),
+    (
+        "extensions",
+        3,
+        &[
+            "memory",
+            "recall",
+            "web_search",
+            "web_fetch",
+            "worktree",
+            "browser",
+            "browser_devtools",
+            "computer",
+            "terminal",
+            "office",
+            "media",
+            "tidy",
+            "visualize",
+        ],
+    ),
+    ("bridge", 5, &["load_tool", "call_tool"]),
+];
+
+fn harness_tool_slot(id: &str) -> (&'static str, usize, usize) {
+    if id.starts_with("mcp__") {
+        return ("mcp", 4, usize::MAX);
+    }
+    for (group, group_rank, members) in HARNESS_TOOL_GROUPS {
+        if let Some(pos) = members.iter().position(|member| member.eq_ignore_ascii_case(id)) {
+            return (group, group_rank, pos);
+        }
+    }
+    ("other", 6, usize::MAX)
+}
+
+/// Collects the registered model-facing tool ids (plus automatic bridge tools) from `pool`,
+/// omitting internal transports (`local_fetch`, `image_fetch`) gated under `web_fetch`.
+pub fn collect_pool_tool_ids(pool: &[Arc<dyn Tool>]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    for tool in pool {
+        let spec = tool.spec();
+        let name = js_trim(&spec.name);
+        if name.is_empty() || matches!(name, "local_fetch" | "image_fetch" | "git_stage") {
+            continue;
+        }
+        if !spec.public && !is_automatic_bridge_tool(name) {
+            continue;
+        }
+        if seen.insert(name.to_lowercase()) {
+            ids.push(name.to_owned());
+        }
+    }
+    ids
+}
+
+/// Builds the grouped `instructions/listHarnessTools` catalog from real registered tool ids.
+pub fn harness_tool_catalog(pool_ids: &[String], mcp_ids: &[String], meta: &HarnessMeta, feature_blocked: &[String]) -> Vec<Value> {
+    let mut seen = HashSet::new();
+    let mut rows: Vec<(String, &'static str, usize, usize)> = Vec::new();
+    for raw in pool_ids.iter().chain(mcp_ids.iter()) {
+        let id = js_trim(raw);
+        if id.is_empty() || matches!(id, "local_fetch" | "image_fetch" | "git_stage") {
+            continue;
+        }
+        if seen.insert(id.to_lowercase()) {
+            let (group, group_rank, item_rank) = harness_tool_slot(id);
+            rows.push((id.to_owned(), group, group_rank, item_rank));
+        }
+    }
+    rows.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.3.cmp(&b.3)).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())).then_with(|| a.0.cmp(&b.0)));
+    rows.into_iter()
+        .map(|(id, group, _, _)| {
+            let automatic = is_automatic_bridge_tool(&id);
+            let disabled = !automatic && meta.is_tool_disabled(&id);
+            let blocked = !automatic && feature_blocked.iter().any(|name| name.eq_ignore_ascii_case(&id));
+            json!({
+                "id": id,
+                "group": group,
+                "automatic": automatic,
+                "disabled": disabled,
+                "featureBlocked": blocked,
+            })
+        })
+        .collect()
+}
+
 /// `reactionDisabled(session, ownerIsAgent)`: `react` belongs to a bot's own chat with the user,
 /// its home chat or its seat in a group room, decided by the session's id.
 pub fn reaction_disabled(session: &Header, owner_is_agent: bool) -> bool {
@@ -204,5 +328,51 @@ mod setting_tests {
         // Git & GitHub off gates the worktree tool alone; no tool named `git` or `github`, nor the shell, is denied for it.
         assert!(!git_feature_on(&denied));
         assert!(!denied.iter().any(|name| name == "git" || name == "github" || name == "shell"), "{denied:?}");
+    }
+
+    #[test]
+    fn harness_denials_and_catalog_respect_groups_flags_and_exclusions() {
+        let env = |_: &str| None;
+        let denied = feature_disallowed_tools_for(
+            &Map::new(),
+            &FeatureFacts { browser: true, computer: true, terminal: true, visualize: true, git: true },
+            &env,
+            ToolProfile::Interactive,
+            &["grep".into(), "load_tool".into(), "CALL_TOOL".into(), "local_fetch".into(), "web_fetch".into()],
+        );
+        assert!(denied.iter().any(|name| name == "grep"), "{denied:?}");
+        assert!(denied.iter().any(|name| name == "web_fetch"), "{denied:?}");
+        assert!(!denied.iter().any(|name| matches!(name.to_lowercase().as_str(), "load_tool" | "call_tool" | "local_fetch")), "{denied:?}");
+
+        // `filter_disallowed_tools` hides `grep` and maps `local_fetch`/`image_fetch` under `web_fetch`.
+        let schemas = vec![
+            json!({ "name": "grep" }),
+            json!({ "name": "read" }),
+            json!({ "name": "web_fetch" }),
+            json!({ "name": "local_fetch" }),
+            json!({ "name": "image_fetch" }),
+            json!({ "name": "load_tool" }),
+        ];
+        let filtered = crate::run_host::tool_surface::filter_disallowed_tools(&schemas, &denied);
+        let kept: Vec<&str> = filtered.iter().filter_map(|item| item["name"].as_str()).collect();
+        assert_eq!(kept, ["read", "load_tool"]);
+
+        let meta = HarnessMeta { disabled_tools: vec!["grep".into(), "load_tool".into(), "mcp__slack__post".into()], ..Default::default() };
+        let pool_ids: Vec<String> = ["call_tool", "local_fetch", "image_fetch", "git_stage", "shell", "grep", "read", "load_tool", "office", "custom_tool"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mcp_ids = vec!["mcp__slack__post".to_owned(), "mcp__github__list".to_owned()];
+        let feature_blocked = vec!["office".to_owned(), "load_tool".to_owned()];
+        let catalog = harness_tool_catalog(&pool_ids, &mcp_ids, &meta, &feature_blocked);
+        let ids: Vec<&str> = catalog.iter().filter_map(|row| row["id"].as_str()).collect();
+        assert_eq!(ids, ["grep", "read", "shell", "office", "mcp__github__list", "mcp__slack__post", "load_tool", "call_tool", "custom_tool"]);
+        let row = |id: &str| catalog.iter().find(|r| r["id"] == id).unwrap();
+        assert_eq!((row("grep")["group"].as_str(), row("grep")["disabled"].as_bool(), row("grep")["featureBlocked"].as_bool()), (Some("files"), Some(true), Some(false)));
+        assert_eq!((row("office")["group"].as_str(), row("office")["disabled"].as_bool(), row("office")["featureBlocked"].as_bool()), (Some("extensions"), Some(false), Some(true)));
+        assert_eq!((row("load_tool")["group"].as_str(), row("load_tool")["automatic"].as_bool(), row("load_tool")["disabled"].as_bool(), row("load_tool")["featureBlocked"].as_bool()), (Some("bridge"), Some(true), Some(false), Some(false)));
+        assert_eq!(row("mcp__slack__post")["group"], "mcp");
+        assert_eq!(row("mcp__slack__post")["disabled"], true);
+        assert_eq!(row("custom_tool")["group"], "other");
     }
 }

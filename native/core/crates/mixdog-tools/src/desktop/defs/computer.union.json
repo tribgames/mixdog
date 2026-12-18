@@ -1,6 +1,6 @@
 {
   "type": "object",
-  "description": "One compact Computer Use operation. Use act.actions to execute 1-6 simple actions and receive one fresh observation.",
+  "description": "One Computer Use call; act.actions runs 1-6 steps with one fresh observation.",
   "properties": {
     "action": {
       "type": "string",
@@ -17,7 +17,7 @@
         "launch",
         "saved_login"
       ],
-      "description": "Use capture to observe, act for simple input actions, and the remaining operations only for their named advanced capability."
+      "description": "capture observes; act runs input steps; other actions are for their named capability."
     },
     "input": {
       "type": "object",
@@ -32,7 +32,7 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 120000,
-              "description": "Wait for manual or host-configured idle resume; default 60000."
+              "description": "wait_for_user: manual/idle-resume wait in ms (default 60000, max 120000). verify: condition wait in ms (default 5000, max 30000)."
             }
           },
           "additionalProperties": false
@@ -49,13 +49,13 @@
                 "apps",
                 "history"
               ],
-              "description": "history returns this session's own executed commands with their verdicts, for reviewing what a run already did."
+              "description": "history returns this session's executed commands and verdicts."
             },
             "query": {
               "type": "string",
               "minLength": 1,
               "maxLength": 4096,
-              "description": "With kind=\"apps\", also lists installed apps whose name or id matches, including apps that are not running."
+              "description": "list (windows/apps): filter results (with kind=\"apps\", also matches installed non-running apps by name/id). capture: element name/value and OCR text substring filter."
             },
             "limit": {
               "type": "integer",
@@ -85,7 +85,7 @@
               "minLength": 2,
               "maxLength": 64,
               "pattern": "^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$",
-              "description": "Optional OS OCR language tag to verify, e.g. ko or en-US."
+              "description": "OS OCR language tag, e.g. ko or en-US (diagnose: verify; capture: installed tag)."
             }
           },
           "additionalProperties": false
@@ -105,7 +105,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4096,
-              "description": "Window actions: app name resolving to one exact window. launch: executable name, exact path, file, or URL."
+              "description": "Window actions: app name matching one exact window. launch: executable name, exact path, file, or URL."
             },
             "screen": {
               "type": "integer",
@@ -121,13 +121,13 @@
                 "ax",
                 "zoom"
               ],
-              "description": "state (default) is structured UI plus image; som adds marks; vision is image only; ax is accessibility only. zoom uses frame_id and region only; omit window_id, app and screen. Each element is one line: #mark [ref] Role \"name\", then value=, state=, source= (non-UIA), disabled and focused only when they apply, @x,y,width,height and its actions. OCR text reads \"text\" @x,y,width,height line=N."
+              "description": "state (default): UI+image; som: +marks; vision: image only; ax: accessibility only; zoom: frame_id+region only (omit window_id/app/screen). Element line: #mark [ref] Role \"name\" [value= state= source=(non-UIA) disabled focused] @x,y,width,height actions. OCR: \"text\" @x,y,width,height line=N."
             },
             "frame_id": {
               "type": "string",
               "minLength": 1,
               "maxLength": 4096,
-              "description": "Latest unexpired frame id; required with mode=\"zoom\" and supplies its exact target window."
+              "description": "Latest unexpired frame id; required for mode=\"zoom\" (supplies target window) and act coordinate actions."
             },
             "region": {
               "type": "array",
@@ -140,7 +140,7 @@
             },
             "include_ocr": {
               "type": "boolean",
-              "description": "State/SOM automatically use offline OS OCR when semantic targets are absent; true always runs OCR even when semantic targets exist. OCR shares max_elements. Zoom recognizes the crop itself, which is how enlarged text becomes readable."
+              "description": "state/som auto-run offline OS OCR when semantic targets are absent; true always runs it. Shares max_elements. zoom OCRs the crop directly."
             },
             "ocr_language": {
               "type": "string",
@@ -155,12 +155,12 @@
                 "inline",
                 "file"
               ],
-              "description": "inline (default) returns the frame here; file writes it beside the run and returns its path."
+              "description": "inline (default) returns the frame; file saves it beside the run and returns its path."
             },
             "query": {
               "type": "string",
               "maxLength": 4096,
-              "description": "Element name/value substring filter."
+              "description": "Element name/value and OCR text substring filter."
             },
             "role": {
               "type": "string",
@@ -210,13 +210,13 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4096,
-              "description": "Latest unexpired frame id shared by coordinate actions in this act call."
+              "description": "Latest unexpired frame id for coordinate actions in this act."
             },
             "actions": {
               "type": "array",
               "items": {
                 "type": "object",
-                "description": "One action; act.actions defines ordering and target reuse.",
+                "description": "One step; see act.actions for ordering and target reuse.",
                 "properties": {
                   "type": {
                     "type": "string",
@@ -292,7 +292,7 @@
                       ],
                       "additionalProperties": false
                     },
-                    "description": "Drag points in act.input.frame_id for a gesture that is not a straight line; replaces x/y and to_x/to_y."
+                    "description": "Non-straight drag points in act.input.frame_id; replaces x/y and to_x/to_y."
                   },
                   "button": {
                     "type": "string",
@@ -326,12 +326,12 @@
                   "text": {
                     "type": "string",
                     "maxLength": 30000,
-                    "description": "Literal text; foreground cap 4000 UTF-16 code units per action. Never a password, or a code from SMS, an authenticator app or a passkey, even one shown on screen: saved_login or handoff_user. The one exception is a one-time code e-mailed for a sign-up or sign-in you started, read from a connected mailbox: type it yourself, never echo it."
+                    "description": "Literal text (foreground cap 4000 UTF-16 units/action). Never a password or SMS/authenticator/passkey code, even if shown on screen: use saved_login or handoff_user. Exception: an e-mailed one-time code for a sign-up/sign-in you started, read from a connected mailbox—type it yourself, never echo it."
                   },
                   "value": {
                     "type": "string",
                     "maxLength": 30000,
-                    "description": "set_value replacement for an element that advertises set_value; writes the control directly, without focus or keystrokes. Never a password or a code; an e-mailed code is typed with text and delivery foreground (set_value fills only one box of a segmented code input)."
+                    "description": "set_value replacement (only if element advertises set_value); writes directly without focus/keystrokes. Never a password or code; type e-mailed codes via text with delivery=foreground (set_value fills only one box of segmented inputs)."
                   },
                   "keys": {
                     "type": "string",
@@ -344,11 +344,11 @@
                     "type": "number",
                     "minimum": 0,
                     "maximum": 5,
-                    "description": "wait: cap in seconds. act already settles after every action; use wait only for a known async delay."
+                    "description": "wait: cap in seconds (use only for a known async delay; act already settles each step)."
                   },
                   "quiet": {
                     "type": "boolean",
-                    "description": "wait: opt-in (default false, a fixed pause). true ends before duration once the window set, foreground, focused window, title and bounds stop changing (3 equal samples 200 ms apart); use it when waiting for a window or dialog to open, close or move. Content changes inside a window (canvas, text) are not seen: use verify for those."
+                    "description": "wait: default false (fixed pause). true stops early once window set, foreground, focus, title, and bounds stay unchanged (3 samples, 200 ms apart)—for windows/dialogs opening, closing, or moving. Does not watch in-window content (canvas/text): use verify."
                   }
                 },
                 "required": [
@@ -358,7 +358,7 @@
               },
               "minItems": 1,
               "maxItems": 6,
-              "description": "First: an input action. Then type/key/wait reusing focus, or click/double_click/triple_click/scroll/set_value/type/key on a ref from the same observation (no marks or coordinates). act already settles after each action; wait is a fixed pause for a known async delay (quiet:true ends it early once windows stop changing; see wait.quiet) and totals ≤10s; use verify for a real condition. Transition/failure or a changed, disabled, or off-screen ref stops the rest."
+              "description": "First: an input action; then type/key/wait reusing focus, or click/double_click/triple_click/scroll/set_value/type/key on a ref from the same observation (no marks/coords). wait totals ≤10s (see duration/quiet); use verify for a real condition. Transition, failure, or a changed/disabled/off-screen ref stops remaining steps."
             },
             "observe": {
               "type": "string",
@@ -366,7 +366,7 @@
                 "state",
                 "ax"
               ],
-              "description": "Default state (includes frame for coords/visual checks); pass ax to skip screenshot (keeps idle proof for foreground ref/key; coords need state/som/vision). Repeat same-window observations may send elements_delta (unchanged \"old=live\" ranges, added full rows, removed refs). Old refs retire: act only with live ref on right of \"=\" or added row. New window/dialog/large change or capture returns full elements."
+              "description": "Default state (with frame for coords/visuals); ax skips screenshot (keeps idle proof for foreground ref/key; coords need state/som/vision). Repeat same-window observations may return elements_delta (unchanged \"old=live\" ranges, added rows, removed refs); old refs retire—use only the live ref right of \"=\" or added rows. New window/dialog, large change, or capture returns full elements."
             },
             "delivery": {
               "type": "string",
@@ -374,7 +374,7 @@
                 "background",
                 "foreground"
               ],
-              "description": "Background by default for supported semantic/message input. Use explicit foreground for unsupported routes, real pointer/focus requirements, or demonstrations. Never replay uncertain input in another mode."
+              "description": "Default background for supported semantic/message input. Explicit foreground for unsupported routes, real pointer/focus needs, or demos. Never replay uncertain input in another mode."
             }
           },
           "required": [
@@ -416,7 +416,7 @@
               "enum": [
                 "terminate"
               ],
-              "description": "terminate only, and required for it: kills the process behind the window, losing unsaved work. Ask the user first."
+              "description": "Required for terminate only: kills the window's process, losing unsaved work. Ask the user first."
             },
             "x": {
               "type": "integer",
@@ -465,7 +465,7 @@
               },
               "minItems": 1,
               "maxItems": 8,
-              "description": "Exact labels from the bar down, e.g. [\"File\",\"Save As\"]. Missing, ambiguous, or disabled entries fail closed."
+              "description": "Exact bar-down labels, e.g. [\"File\",\"Save As\"]. Missing, ambiguous, or disabled entries fail closed."
             }
           },
           "required": [
@@ -494,7 +494,7 @@
               "type": "array",
               "minItems": 1,
               "maxItems": 8,
-              "description": "AND-combined predicates. Reads state only: no pixels, and prior refs stay valid.",
+              "description": "AND-combined predicates. Read-only (no pixels; prior refs stay valid).",
               "items": {
                 "type": "object",
                 "properties": {
@@ -521,7 +521,8 @@
             "timeout_ms": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 30000
+              "maximum": 30000,
+              "description": "Condition wait in ms; default 5000, max 30000."
             },
             "stable_samples": {
               "type": "integer",
@@ -595,7 +596,7 @@
             "savedAccount": {
               "type": "string",
               "minLength": 1,
-              "description": "Fallback sign-in in the user's own browser; prefer its existing session/SSO or Browser Use's saved sign-in. Saved login (username or masked label; a miss lists the site's labels) written after host checks into the focused field of a Chrome/Edge HTTPS page. The site receives it. A password is kept from you and its browser's pixels are withheld this turn, but a page that redisplays it can expose it, and other programs of the same Windows user are outside this protection; a username is not hidden. On refusal hand the secret to the user (handoff_user secret, surface computer)."
+              "description": "Fallback sign-in in the user's browser (prefer existing session/SSO or browser savedAccount). Saved login (username or masked label; miss lists labels) written after host checks into the focused field of a Chrome/Edge HTTPS page; the site receives it. Passwords stay hidden from you and that browser's pixels are withheld this turn, though a page that redisplays it can expose it and other processes of the same Windows user are outside this protection; usernames are not hidden. On refusal use handoff_user (secret, surface=computer)."
             },
             "field": {
               "type": "string",
@@ -603,7 +604,7 @@
                 "username",
                 "password"
               ],
-              "description": "username (text field) or password (password field). Codes from SMS or an authenticator app, passkeys, security keys and app approvals are the user's step: handoff_user takeover. An e-mailed code you can read from a connected mailbox is yours: type it."
+              "description": "username (text field) or password (password field). SMS/authenticator codes, passkeys, security keys, and app approvals belong to the user (handoff_user takeover). E-mailed codes readable from a connected mailbox: type them yourself."
             }
           },
           "required": [

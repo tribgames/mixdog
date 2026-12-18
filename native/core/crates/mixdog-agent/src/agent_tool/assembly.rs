@@ -116,6 +116,7 @@ pub fn assemble(parts: AgentParts) -> Assembled {
     let early = Arc::new(EarlyNotice::new(owner_notify, clock.clone()));
     let runner = Arc::new(TurnRunner::new(turn_sessions.clone(), turns.clone(), reviews, events, inbox, early));
     let starter = Arc::new(JobStarter::new(board.clone(), sessions.clone(), turn_sessions, admission, starts, status_changed.clone()));
+    board.set_workers(Arc::downgrade(&workers));
     let views = Arc::new(JobViews::new(board.clone(), registry.clone(), workers, clock.clone()));
     let spawn = Arc::new(
         SpawnFlowImpl::new(SpawnFlowDeps {

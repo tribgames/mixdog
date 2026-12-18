@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::goal::quota::GoalQuotaResume;
 use crate::goal::{GoalConfig, GoalEnv, GoalRuntime};
 use crate::quota_settlement::{
-    Begin, QuotaSettlement, RETRY_CONTINUE_INSTRUCTION, ResumeContext, failed_turn_retry_prompt, latest_quota_failure, transcript_turn_keys,
+    Begin, QuotaSettlement, RETRY_CONTINUE_INSTRUCTION, ResumeContext, RetryPrompt, failed_turn_retry_prompt, latest_quota_failure, transcript_turn_keys,
 };
 use mixdog_core_base::quota_resume::QuotaResumeStore;
 
@@ -120,9 +120,11 @@ fn a_turn_that_did_not_end_on_quota_or_was_overtaken_has_no_failure() {
 #[test]
 fn retrying_a_failed_turn_resubmits_its_prompt_or_asks_to_continue_when_it_produced_output() {
     let bare = vec![user("u1", "  fix it  "), failed(json!({ "provider": "p" }))];
-    assert_eq!(failed_turn_retry_prompt(&bare, "turn:u1").as_deref(), Some("fix it"));
+    assert_eq!(failed_turn_retry_prompt(&bare, "turn:u1"), Some(RetryPrompt::Replay("fix it".into())));
+    let identical = vec![user("u1", RETRY_CONTINUE_INSTRUCTION), failed(json!({ "provider": "p" }))];
+    assert_eq!(failed_turn_retry_prompt(&identical, "turn:u1"), Some(RetryPrompt::Replay(RETRY_CONTINUE_INSTRUCTION.into())));
     let sampled = vec![user("u1", "fix it"), json!({ "kind": "assistant", "id": "a1", "text": "working" }), failed(json!({ "provider": "p" }))];
-    assert_eq!(failed_turn_retry_prompt(&sampled, "turn:u1").as_deref(), Some(RETRY_CONTINUE_INSTRUCTION));
+    assert_eq!(failed_turn_retry_prompt(&sampled, "turn:u1"), Some(RetryPrompt::Continue));
     let empty = vec![user("u1", ""), failed(json!({ "provider": "p" }))];
     assert_eq!(failed_turn_retry_prompt(&empty, "turn:u1"), None, "nothing to replay");
     let media = vec![json!({ "kind": "user", "id": "u1", "text": "see", "images": [{ "name": "a.png" }] }), failed(json!({ "provider": "p" }))];

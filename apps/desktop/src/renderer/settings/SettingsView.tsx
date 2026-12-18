@@ -6,12 +6,14 @@ import {
   Brain,
   Cable,
   Code,
+  FileText,
   FolderGit2,
   GitBranch,
   Hammer,
   Heart,
   Keyboard,
   KeyRound,
+  Layers,
   ListChecks,
   Paintbrush,
   Palette,
@@ -22,6 +24,8 @@ import {
   SlidersHorizontal,
   Smartphone,
   Sparkles,
+  Users,
+  Workflow,
   Wrench,
   X,
 } from 'lucide-react';
@@ -54,6 +58,7 @@ import {
   settingsCategoriesForSurface,
   settingsCategoryForSurface,
   type SettingsCategory,
+  type SettingsCategoryGroup,
 } from './settings-items';
 import './settings.css';
 
@@ -68,6 +73,7 @@ interface SettingsViewProps {
   /** After the first open, the parent keeps the dialog mounted for reopening. */
   open?: boolean;
   initialSection?: SettingsSection | null;
+  sessionId?: string;
   onCompose?: (text: string) => void;
   onClose(): void;
 }
@@ -78,7 +84,13 @@ const CATEGORY_ICONS = {
   bots: Bot,
   notifications: Bell,
   context: Brain,
+  'harness-system': FileText,
+  'harness-model': Layers,
+  'harness-tools': Wrench,
   'output-style': PenLine,
+  delegation: ScrollText,
+  'harness-flow': Workflow,
+  'harness-roles': Users,
   providers: Cable,
   models: ListChecks,
   git: GitBranch,
@@ -94,8 +106,22 @@ const CATEGORY_ICONS = {
   display: Palette,
   work: Hammer,
   worktrees: FolderGit2,
-  delegation: ScrollText,
 } satisfies Record<SettingsCategory, typeof Settings>;
+
+function settingsGroupLabel(group: SettingsCategoryGroup): string {
+  switch (group) {
+    case 'Basics':
+      return t('Basics');
+    case 'AI behavior':
+      return t('AI behavior');
+    case 'Harness configuration':
+      return t('Harness configuration');
+    case 'Integrations':
+      return t('Integrations');
+    case 'Support':
+      return t('Support');
+  }
+}
 
 /** Warms the active tab's cache immediately and defers non-active tab IPC
  *  warmups to idle time after first paint so opening Settings stays responsive. */
@@ -218,6 +244,7 @@ export const SettingsView = memo(function SettingsView({
   api = window.mixdogDesktop,
   open = true,
   initialSection = null,
+  sessionId,
   onCompose,
   onClose,
 }: SettingsViewProps) {
@@ -481,7 +508,7 @@ export const SettingsView = memo(function SettingsView({
               {visibleCategories.map((item, index) => (
                 <Fragment key={item.value}>
                   {item.group !== visibleCategories[index - 1]?.group && (
-                    <div className="mixdog-settings__rail-section">{t(item.group)}</div>
+                    <div className="mixdog-settings__rail-section">{settingsGroupLabel(item.group)}</div>
                   )}
                   {railButton(item)}
                 </Fragment>
@@ -535,6 +562,7 @@ export const SettingsView = memo(function SettingsView({
               <CapabilitySettings
                 api={api}
                 category={category}
+                sessionId={sessionId}
                 active={open}
                 onCompose={onCompose}
                 onOpenCategory={openCategory}

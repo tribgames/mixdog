@@ -6,7 +6,7 @@ import { modelDisplayName } from './provider-display';
 import { latestQuotaFailure, quotaDismissKey, quotaPanelVisible, quotaRouteSwitchedAway } from './quota-continue';
 import { record } from './record-utils';
 import { invokeOrHeld } from './section-capabilities';
-import { t } from './i18n';
+import { resumeFailedTurn } from './use-conversation-retry';
 
 /** The account roster says the user picks the account by hand and another
  *  signed-in account is there to pick (getProviderAccounts' pool shape;
@@ -122,23 +122,12 @@ export function useConversationQuotaCard({
       kind: stopped.kind,
       ...(stopped.quota.hold ? { hold: stopped.quota.hold } : {}),
       resetAt: resettable ? resetAt : null,
+      resumeAt: resettable && waiting ? waitingResume.resetAt : undefined,
       otherAccount: otherAccount.provider === stopped.quota.provider && otherAccount.offered,
       reserved: waiting,
+      accountChanged: switchedAway && chatProvider === stopped.quota.provider && chatModel === stopped.quota.model,
       busy: toggling,
-      onResume: switchedAway
-        ? () =>
-            whileToggling(async () => {
-              const result = await window.mixdogDesktop.invokeCapability({
-                capability: 'retryFailedTurn',
-                sessionId,
-                args: [sessionId, stopped.turnKey],
-              });
-              if (result.value !== true) {
-                throw new Error(t('Unable to resume this turn. Check its status or send a new message.'));
-              }
-              return result;
-            })
-        : undefined,
+      onResume: switchedAway ? () => whileToggling(() => resumeFailedTurn(sessionId, stopped.turnKey)) : undefined,
       onToggleResume: waiting || (resettable && resetAt !== null) ? toggleResume : undefined,
     };
   }

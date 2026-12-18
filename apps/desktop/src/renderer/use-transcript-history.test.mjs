@@ -763,3 +763,49 @@ test('returning to live releases obsolete historical rows retained by place-card
     resetTurnChangesCache();
   }
 });
+
+test('useTranscriptWindow reports hasNewer for past stretches and detached rows, and false at the live tail', async () => {
+  const env = installHistoryDom();
+  const paneId = 'pane-has-newer';
+  const sessionId = 's-has-newer';
+  const live = positionedTurn(sessionId, 200, 'cp-200');
+  const past = positionedTurn(sessionId, 10, 'cp-10');
+  const root = createRoot(document.getElementById('root'));
+  let shown;
+  function Pane({ following, positioned }) {
+    shown = useTranscriptWindow(sessionId, live, true, following, undefined, 0, positioned);
+    return null;
+  }
+  const render = (props) =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          PaneKeyContext.Provider,
+          { value: paneId },
+          React.createElement(SurfaceActiveContext.Provider, { value: true }, React.createElement(Pane, props))
+        )
+      )
+    );
+  try {
+    await act(async () => openReaderPlace(paneId, sessionId, { position: `${sessionId}:u10`, top: 'center' }));
+    await render({ following: false, positioned: { views: [{ items: past, older: true, newer: true }], version: 1 } });
+    assert.equal(shown.historyActive, true);
+    assert.equal(shown.hasNewer, true, 'past stretch continuing toward newer rows');
+
+    await render({ following: false, positioned: { views: [], version: 2 } });
+    assert.equal(shown.items, past);
+    assert.equal(shown.historyActive, true);
+    assert.equal(shown.hasNewer, true, 'retained past rows stay marked hasNewer while detached from live tail');
+
+    await render({ following: false, positioned: { views: [{ items: past, older: true, newer: false }], version: 3 } });
+    assert.equal(shown.hasNewer, false, 'stretch with newer: false has reached the end');
+
+    await act(async () => voidReaderPlace(paneId, sessionId));
+    await render({ following: true, positioned: { views: [], version: 4 } });
+    assert.equal(shown.items, live);
+    assert.equal(shown.hasNewer, false, 'live tail has no newer rows');
+  } finally {
+    await restoreHistoryDom(env, root);
+    voidReaderPlace(paneId, sessionId);
+  }
+});

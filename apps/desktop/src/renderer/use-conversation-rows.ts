@@ -5,7 +5,7 @@ import type { TranscriptItem } from './desktop-types';
 import { isRoomTypingItem } from './agent-chat-place';
 import { carriedLast, keptFrom, noteCarried, sharedPrefix } from './list-carry';
 import { transcriptTurnKeys, turnKeysTakenOver } from './renderer-logic.mjs';
-import { isTakenOverTurnEnd } from './transcript-primitives';
+import { isCompactionDivider, isTakenOverTurnEnd } from './transcript-primitives';
 import {
   appendLiveTranscriptRows,
   closesReply,
@@ -109,12 +109,18 @@ function hasDistinctTurnAfter(
   return false;
 }
 
+interface CommandBaseline {
+  readonly startedAt: number;
+  readonly divider: unknown;
+}
+
 interface SessionTranscriptLifecycle {
   readonly hydrated: boolean;
   readonly idleEnd: unknown;
   readonly shownCheckpoints: ReadonlySet<string>;
   readonly knownEnds: ReadonlySet<unknown>;
   readonly activeEnds: ReadonlySet<unknown>;
+  readonly commandBaseline: CommandBaseline | null;
 }
 
 const EMPTY_SET: ReadonlySet<never> = new Set();
@@ -124,6 +130,7 @@ const EMPTY_LIFECYCLE: SessionTranscriptLifecycle = {
   shownCheckpoints: EMPTY_SET,
   knownEnds: EMPTY_SET,
   activeEnds: EMPTY_SET,
+  commandBaseline: null,
 };
 const MAX_SESSION_LIFECYCLES = 256;
 const sessionLifecycles = new Map<string, SessionTranscriptLifecycle>();
@@ -236,6 +243,22 @@ function isEndPassedByActivity(
   const endedAt = Number(end.at) || 0;
   if (commandActivityStartedAt > 0 && endedAt > 0 && commandActivityStartedAt > endedAt) return true;
   return isClosing && Boolean(liveItem) && !isLiveOfEndedTurn(end, liveItem);
+}
+
+function nextCommandBaseline(
+  prev: CommandBaseline | null,
+  commandBusy: boolean | undefined,
+  startedAt: number,
+  trailingDividerId: unknown
+): CommandBaseline | null {
+  if (!commandBusy) return null;
+  if (prev === null || (startedAt > 0 && prev.startedAt > 0 && startedAt !== prev.startedAt)) {
+    return { startedAt, divider: trailingDividerId };
+  }
+  if (startedAt > 0 && prev.startedAt === 0) {
+    return { startedAt, divider: prev.divider };
+  }
+  return prev;
 }
 
 function derivePreLifecycle(
@@ -472,6 +495,13 @@ function endAwaitsReply(items: readonly TranscriptItem[], count: number): boolea
   return true;
 }
 
+function visibleTailEnd(items: readonly TranscriptItem[], room: boolean, arriving: boolean): number {
+  let end = items.length;
+  if (room) while (end > 0 && isRoomTypingItem(items[end - 1])) end -= 1;
+  if (arriving && endAwaitsReply(items, end)) end -= 1;
+  return end;
+}
+
 /** Where a transcript's last turn's end is, carried on from the list a frame made it from. */
 const lastTurnEnd = carriedLast<TranscriptItem>((item) => item?.kind === 'turndone');
 
@@ -479,6 +509,7 @@ export function useTranscriptRows({
   identity,
   sessionKey,
   settledItems,
+  liveSettledItems,
   settledRowItems,
   failedTurnKeys,
   precomputedTurnKeys,
@@ -500,6 +531,8 @@ export function useTranscriptRows({
   identity: string;
   sessionKey: string;
   settledItems: TranscriptItem[];
+  /** Live tail items when `settledItems` shows a historical stretch; defaults to `settledItems`. */
+  liveSettledItems?: readonly TranscriptItem[];
   settledRowItems: TranscriptItem[];
   failedTurnKeys: string[] | undefined;
   precomputedTurnKeys: unknown;
@@ -562,9 +595,7 @@ export function useTranscriptRows({
     return { items, turnKeys: transcriptTurnKeys(items) as string[] };
   }, [settledRowItems, settledTurnKeys, liveItem, arriving, preLifecycle.activeEnds]);
   const projectedItems = useMemo(() => {
-    let end = shown.items.length;
-    if (room) while (end > 0 && isRoomTypingItem(shown.items[end - 1])) end -= 1;
-    if (arriving && endAwaitsReply(shown.items, end)) end -= 1;
+    const end = visibleTailEnd(shown.items, room, arriving);
     return end === shown.items.length ? shown.items : shown.items.slice(0, end);
   }, [room, shown, arriving]);
   const projectedTurnKeys = shown.turnKeys;
@@ -686,10 +717,26 @@ export function useTranscriptRows({
       visualizeCardCalls(withWorkerOpens(turn.toolItems(), settledRowItems)).length > 0;
     return carries && !turnCardsRevealed(turn, closingAt, { trailingTurnRunning, trailingCheckpointShown });
   })();
+  const commandItems = liveSettledItems ?? settledItems;
+  const trailingItem = commandItems[visibleTailEnd(commandItems, room, arriving) - 1];
+  const trailingDividerId = isCompactionDivider(trailingItem) ? itemKey(trailingItem) : null;
+  const commandBaseline =
+    commandItems.length === 0
+      ? preLifecycle.commandBaseline
+      : nextCommandBaseline(preLifecycle.commandBaseline, commandBusy, commandActivityStartedAt, trailingDividerId);
+  // Read the live tail rather than a detached historical stretch so paging past an older divider cannot falsely settle
+  // a running standalone command; a new live divider closes it ahead of `commandBusy: false` (`replacedBand`).
+  const commandSettled =
+    !busy &&
+    pendingItems.length === 0 &&
+    !steerItems?.length &&
+    trailingDividerId !== null &&
+    commandBaseline !== null &&
+    trailingDividerId !== commandBaseline.divider;
   const thinking = Boolean(
     (busy && !turnSettled) ||
       endFooterHeld ||
-      (commandBusy && commandActivityVisible) ||
+      (commandBusy && commandActivityVisible && !commandSettled) ||
       replyArriving ||
       closingRowStreaming ||
       optimisticActivityStartedAt ||
@@ -729,13 +776,15 @@ export function useTranscriptRows({
   const nextLifecycle: SessionTranscriptLifecycle =
     preLifecycle.idleEnd === nextIdleEnd &&
     preLifecycle.activeEnds === postActiveEnds &&
-    preLifecycle.shownCheckpoints === nextShownCheckpoints
+    preLifecycle.shownCheckpoints === nextShownCheckpoints &&
+    preLifecycle.commandBaseline === commandBaseline
       ? preLifecycle
       : {
           ...preLifecycle,
           idleEnd: nextIdleEnd,
           activeEnds: postActiveEnds,
           shownCheckpoints: nextShownCheckpoints,
+          commandBaseline,
         };
   useLayoutEffect(() => {
     commitTranscriptLifecycle(identity, nextLifecycle, sessionKey);

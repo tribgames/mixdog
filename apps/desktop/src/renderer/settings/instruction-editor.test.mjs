@@ -109,7 +109,7 @@ test('Delegation labels the configured default without claiming the open chat us
   await unmount();
 });
 
-test('Output style page: Edit on every row, the style in use has no Choose, Modified badge, same editor', async () => {
+test('Output style page: radio selection, Modified badge, and inline accordion editor', async () => {
   const files = [
     file('outputStyle', 'simple', 'Simple', '## Depth\n\n- Give a summary.', { modified: true, userOverride: true }),
     file('outputStyle', 'default', 'Default', '## Depth\n\n- Normal.'),
@@ -121,20 +121,15 @@ test('Output style page: Edit on every row, the style in use has no Choose, Modi
     'output-style',
     files
   );
-  const rows = [...host.querySelectorAll('.settings-resource')];
-  assert.deepEqual(
-    [...rows[0].querySelectorAll('button')].map((node) => node.textContent),
-    ['Edit']
-  );
+  const rows = [...host.querySelectorAll('.harness-row')];
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].querySelector('input[type="radio"]').checked, true);
   assert.match(rows[0].textContent, /Modified/);
-  assert.deepEqual(
-    [...rows[1].querySelectorAll('button')].map((node) => node.textContent),
-    ['Edit', 'Choose']
-  );
-  await click(rows[1].querySelector('button'));
-  assert.match(host.querySelector('.instruction-subhead h2').textContent, /Default\s*· Output style instructions/);
-  await click(host.querySelector('.instruction-back'));
-  assert.equal(host.querySelectorAll('.settings-resource').length, 2, 'back returns to the list');
+  assert.equal(rows[1].querySelector('input[type="radio"]').checked, false);
+  await click(rows[1].querySelector('.harness-row-trigger'));
+  assert.equal(host.querySelector('textarea').value, '## Depth\n\n- Normal.');
+  await click(button(host, 'Cancel'));
+  assert.equal(host.querySelector('textarea'), null, 'cancel collapses inline editor');
   await unmount();
 });
 

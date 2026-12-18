@@ -6,6 +6,8 @@ const path = require('node:path');
 const STAPLE_ATTEMPTS = 20;
 const STAPLE_PAUSE_SECONDS = 30;
 const STAPLER_NO_HOST = 68;
+const logTiming = (phase, startedAt, extra = '') =>
+  console.log(`[notarize-mac] ${phase}: ${Math.round(performance.now() - startedAt)}ms${extra}`);
 
 function run(command, args) {
   const result = spawnSync(command, args, { encoding: 'utf8' });
@@ -28,26 +30,43 @@ module.exports = async function notarizeMac(context) {
 
   const app = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
   const zip = path.join(context.appOutDir, 'notarize-upload.zip');
-  must('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', app, zip]);
+  let started = performance.now();
+  try {
+    must('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', app, zip]);
+  } finally {
+    logTiming('archive', started);
+  }
   const auth = ['--key', APPLE_API_KEY, '--key-id', APPLE_API_KEY_ID, '--issuer', APPLE_API_ISSUER];
-  const submitted = JSON.parse(
-    must('xcrun', ['notarytool', 'submit', zip, ...auth, '--wait', '--output-format', 'json']).stdout
-  );
+  let submitted;
+  started = performance.now();
+  try {
+    submitted = JSON.parse(
+      must('xcrun', ['notarytool', 'submit', zip, ...auth, '--wait', '--output-format', 'json']).stdout
+    );
+  } finally {
+    logTiming('notarize', started, submitted?.status ? ` (${submitted.status})` : '');
+  }
   must('rm', ['-f', zip]);
   if (submitted.status !== 'Accepted') {
     run('xcrun', ['notarytool', 'log', submitted.id, ...auth]);
     throw new Error(`notarization ${submitted.id} ended as ${submitted.status}`);
   }
 
-  for (let attempt = 1; ; attempt += 1) {
-    const stapled = run('xcrun', ['stapler', 'staple', '-v', app]);
-    if (stapled.status === 0) return;
-    if (stapled.status !== STAPLER_NO_HOST || attempt === STAPLE_ATTEMPTS) {
-      throw new Error(`stapler staple failed with code ${stapled.status} (attempt ${attempt})`);
+  const stapleStarted = performance.now();
+  let attempt = 1;
+  try {
+    for (; ; attempt += 1) {
+      const stapled = run('xcrun', ['stapler', 'staple', '-v', app]);
+      if (stapled.status === 0) return;
+      if (stapled.status !== STAPLER_NO_HOST || attempt === STAPLE_ATTEMPTS) {
+        throw new Error(`stapler staple failed with code ${stapled.status} (attempt ${attempt})`);
+      }
+      console.log(
+        `stapler could not reach Apple (attempt ${attempt}/${STAPLE_ATTEMPTS}); retrying in ${STAPLE_PAUSE_SECONDS}s`
+      );
+      await new Promise((resolve) => setTimeout(resolve, STAPLE_PAUSE_SECONDS * 1000));
     }
-    console.log(
-      `stapler could not reach Apple (attempt ${attempt}/${STAPLE_ATTEMPTS}); retrying in ${STAPLE_PAUSE_SECONDS}s`
-    );
-    await new Promise((resolve) => setTimeout(resolve, STAPLE_PAUSE_SECONDS * 1000));
+  } finally {
+    logTiming('staple', stapleStarted, ` (attempts=${attempt})`);
   }
 };

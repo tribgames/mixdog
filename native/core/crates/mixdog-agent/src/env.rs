@@ -99,6 +99,32 @@ pub struct SteerEntry {
     pub execution: Option<JsonValue>,
 }
 
+/// Failure while atomically dequeuing a reserved steering batch and committing its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteerCommitError {
+    /// The run was cancelled or the reservation was revoked before committing; queued entries stay queued.
+    Aborted,
+    /// The commit failed before reaching or landing in the store; queued entries stay queued.
+    Commit(CommitError),
+}
+
+/// One-shot host reservation for a drained steering batch. Dropping without calling [`Self::commit`]
+/// releases the reservation so queued entries stay queued for later delivery.
+#[async_trait]
+pub trait SteerBatch: Send + Sync {
+    /// Atomically dequeues this batch's reserved entries and commits `messages` in order.
+    /// Implementations handle cancellation internally so a batch that already crossed the actor's
+    /// commit point is never dropped and misreported as aborted.
+    async fn commit(self: Box<Self>, messages: Vec<AgentMessage>) -> Result<Option<Ticket>, SteerCommitError>;
+}
+
+/// Entries returned by [`SteerSource::take`], paired with an optional reservation handle that commits
+/// their dequeue and transcript rows together.
+pub struct DrainedSteer {
+    pub entries: Vec<SteerEntry>,
+    pub batch: Option<Box<dyn SteerBatch>>,
+}
+
 #[async_trait]
 pub trait SteerSource: Send + Sync {
     async fn wait_for_send_now(&self) {
@@ -108,6 +134,12 @@ pub trait SteerSource: Send + Sync {
     /// Takes the queued input for this boundary from the session actor, which
     /// owns the queue; the loop races the call against the run token.
     async fn drain(&self, request: DrainRequest) -> Vec<SteerEntry>;
+
+    /// Takes the queued input for this boundary, optionally keeping entries reserved until
+    /// [`SteerBatch::commit`] dequeues them and commits their transcript rows together.
+    async fn take(&self, request: DrainRequest) -> DrainedSteer {
+        DrainedSteer { entries: self.drain(request).await, batch: None }
+    }
 }
 
 /// Explicit skill selection (`prepareExplicitSkills`) for the turn's own prompt (`initial`) and for typed
@@ -586,12 +618,15 @@ pub enum CommitError {
     /// The attachment read the message's classification needs never ran, for the lane's reason: nothing
     /// was queued.
     StoreUnavailable(crate::compact::blob_reads::StoreUnavailable),
+    /// The host could not persist the commit atomically; queued input was left untouched.
+    NotApplied,
 }
 
 impl std::fmt::Display for CommitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::StoreUnavailable(unavailable) => write!(f, "{unavailable}; the message was not committed"),
+            Self::NotApplied => write!(f, "the message could not be saved, so it was not committed"),
         }
     }
 }
@@ -1345,6 +1380,10 @@ pub trait GateSession: Send + Sync {
     fn live_setting_denied(&self) -> Vec<String> {
         Vec::new()
     }
+    /// Arbitrary tools switched off by `harness.json` `disabledTools` right now.
+    fn live_harness_disabled(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// `ApprovalGate` seen from the loop: while the person decides the run is waiting on them
@@ -1432,6 +1471,7 @@ impl PolicyGate {
     fn live_surface(&self) -> mixdog_tools::policy::SessionSurface {
         let mut surface = self.session.surface();
         surface.live_feature_denied = Some(self.session.live_setting_denied());
+        surface.live_harness_disabled = Some(self.session.live_harness_disabled());
         surface
     }
 
@@ -1441,6 +1481,7 @@ impl PolicyGate {
         surface.connector_disabled = self.connectors.disabled(&self.session.connector_agent_id(), name);
         surface.project_disabled = self.connectors.project_disabled(&self.thread_id, name);
         surface.live_feature_denied = Some(self.session.live_setting_denied());
+        surface.live_harness_disabled = Some(self.session.live_harness_disabled());
         surface
     }
     /// Whether the session runs `name` with `args` from `cwd` without asking anyone

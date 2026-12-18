@@ -544,8 +544,10 @@ class Engine implements ProtocolClient<Json> {
    *  which the subscription it replaced delivered before the answer (or, `resumeFrom` being the folded position, before the request).
    *  Those frames are dropped in order, never folded twice; the first frame outside the range ends it. */
   private readonly repeated = new Map<string, { next: number; through: number }>();
-  /** Orders connection-scoped notifications. */
-  private chain: Promise<void> = Promise.resolve();
+  /** A failed delivery invalidates confirmation on this connection, not delivery of subsequent notifications. */
+  private chain = Promise.resolve(true);
+  /** A resolution affecting a held thread waits behind its wake prefix, not on the connection-wide queue. */
+  private readonly approvalTails = new Map<string, Promise<boolean>>();
   /** Orders the folds of one feed. */
   private readonly feedChains = new Map<string, Promise<void>>();
   /** Told each thread `unsubscribeThread` lets go: the waits for its transcript (`whenThreadSettled`). */
@@ -794,6 +796,8 @@ class Engine implements ProtocolClient<Json> {
     this.clearInbox();
     this.health.stop();
     this.generation++;
+    this.chain = Promise.resolve(true);
+    this.approvalTails.clear();
     this.recv.clear();
     this.detached = new WeakMap();
     this.replayable.clear();
@@ -1072,6 +1076,7 @@ class Engine implements ProtocolClient<Json> {
 
   private terminate(detail: ClientErrorDetail): void {
     this.terminal = detail;
+    this.approvalTails.clear();
     this.clearInbox();
     this.health.stop();
     for (const p of drain(this.pending)) p.reject(fail(detail));
@@ -1414,7 +1419,12 @@ class Engine implements ProtocolClient<Json> {
     const gen = this.generation;
     const f = n.feed;
     if (!f) {
-      this.chain = this.chain.then(() => this.deliverConnectionScoped(n, gen));
+      const deliver = () => this.deliverConnectionScoped(n, gen);
+      if (n.method === WIRE.serverRequestResolved && this.approvalTails.size) {
+        const { threadId, requestId } = n.params as ServerRequestResolvedParams;
+        if (this.deferApproval(threadId, this.serverRequests.get(jsonKey(requestId)), deliver)) return;
+      }
+      this.chain = this.chain.then((ok) => this.deliverOrdered(deliver, ok));
       return;
     }
     if (isScopedMethod(n.method) && f.id !== WIRE.appFeedId && !this.subs.has(f.id)) {
@@ -1519,8 +1529,36 @@ class Engine implements ProtocolClient<Json> {
         if (!this.follows(threadId)) this.book?.forget(threadId);
   }
 
+  private orderApproval(id: string, tail: Promise<boolean>): void {
+    this.approvalTails.set(id, tail);
+    void tail.then((ok) => {
+      if (ok && this.approvalTails.get(id) === tail) this.approvalTails.delete(id);
+    });
+  }
+
+  private deliverOrdered(deliver: () => void, ok: boolean): boolean {
+    try {
+      deliver();
+      return ok;
+    } catch {
+      this.diag('link-notification-failed', { linkSeq: this.connSeq });
+      return false;
+    }
+  }
+
+  private deferApproval(threadId: string, request: ServerRequest | undefined, deliver: () => void): boolean {
+    const affected = new Set([threadId, ...(request ? [surfaceOf(request)] : [])]);
+    const tails = [...affected].map((id) => this.approvalTails.get(id));
+    if (!tails.some(Boolean)) return false;
+    const delivery = Promise.all([this.chain, ...tails]).then((results) =>
+      this.deliverOrdered(deliver, !results.includes(false))
+    );
+    for (const id of affected) this.orderApproval(id, delivery);
+    return true;
+  }
+
   private deliverConnectionScoped(n: JsonRpcNotification, gen: number): void {
-    if (gen !== this.generation) return;
+    if (this.terminal || gen !== this.generation) return;
     if (n.method === WIRE.serverRequestResolved) {
       const p = n.params as ServerRequestResolvedParams;
       const gone = this.serverRequests.get(jsonKey(p.requestId));
@@ -1543,10 +1581,15 @@ class Engine implements ProtocolClient<Json> {
     for (const [key, r] of this.serverRequests) {
       if (String(r.id) !== approvalId || (r.params as { threadId?: unknown }).threadId !== threadId) continue;
       if (r.method !== 'item/tool/requestUserInput') return;
-      this.serverRequests.delete(key);
-      this.book?.ended(r.id, r, { kind: 'decided', decision: result ?? null }, true);
-      this.showBook([surfaceOf(r)]);
-      this.forgetUnfollowed([r]);
+      const accept = () => {
+        if (this.terminal || this.serverRequests.get(key) !== r) return;
+        this.serverRequests.delete(key);
+        this.book?.ended(r.id, r, { kind: 'decided', decision: result ?? null }, true);
+        this.showBook([surfaceOf(r)]);
+        this.forgetUnfollowed([r]);
+      };
+      if (typeof threadId === 'string' && this.deferApproval(threadId, r, accept)) return;
+      accept();
       return;
     }
   }
@@ -2215,25 +2258,73 @@ class Engine implements ProtocolClient<Json> {
       this.unsubscribed.delete(onLeft);
     }
   }
-  async confirmFeeds(feedIds: readonly string[]): Promise<boolean> {
+  async confirmFeeds(feedIds: readonly string[], folded?: (threadId: string) => void): Promise<boolean> {
     const generation = this.generation;
-    // Positions received while the request was out count too. A relay pong says nothing about these heads.
-    const { feedIds: active, positions } = (await this.bounded('feed/heads', undefined, null, (limit) =>
-      this.run('feed/heads', {}, INTERNAL, undefined, true, undefined, limit)
-    )) as unknown as FeedHeadsResponse;
-    if (generation !== this.generation || !active || active.length !== positions.length) return false;
-    const live = new Set(active);
-    return (
-      feedIds.every((id) => live.has(id)) &&
-      positions.every((head, i) => {
+    // Capture the prefix at the reply's place in the inbox. A received position precedes blob reads,
+    // and a positioned window can have several folds at that same position.
+    const folds = new Map<string, { done: Promise<boolean>; leave(): void }>();
+    const current = (): boolean => {
+      if (this.terminal) throw fail(this.terminal);
+      return generation === this.generation;
+    };
+    let confirmed = false;
+    const confirm = (reply: Json): void => {
+      const { feedIds: active, positions } = reply as unknown as FeedHeadsResponse;
+      if (!active || active.length !== positions.length) return;
+      const live = new Set(active);
+      if (!feedIds.every((id) => live.has(id))) return;
+      for (const [i, head] of positions.entries()) {
         const id = active[i];
-        if (id === undefined) return false;
+        if (id === undefined) return;
         const received = this.recv.get(id);
-        return (
-          head !== null && !this.awaitingSnapshot.has(id) && received?.epoch === head.epoch && received.seq >= head.seq
+        if (!head || this.awaitingSnapshot.has(id) || received?.epoch !== head.epoch || received.seq < head.seq) return;
+      }
+      confirmed = true;
+      if (!folded) return;
+      const listeners = new Set([folded]);
+      for (const id of active) {
+        if (!this.subs.has(id)) continue;
+        const token = this.subToken.get(id);
+        // Release this thread after the prefix (including approval resolutions), before any later
+        // live fold, independently of a slow blob on another thread.
+        const prefix = Promise.all([this.chain, this.approvalTails.get(id), this.feedChains.get(id)]).then(
+          ([connection, approval]) => {
+            if (!connection || approval === false || this.terminal || generation !== this.generation) return false;
+            if (this.current(id, generation, token)) isolated(listeners, id);
+            return true;
+          },
+          () => false
         );
-      })
+        let leave!: () => void;
+        const left = new Promise<boolean>((resolve) => (leave = () => resolve(true)));
+        const done = Promise.race([prefix, left]);
+        this.orderApproval(id, done);
+        this.feedChains.set(id, done.then(() => undefined));
+        folds.set(id, { done, leave });
+      }
+    };
+    await this.bounded('feed/heads', undefined, null, (limit) =>
+      this.run('feed/heads', {}, INTERNAL, confirm, true, undefined, limit)
     );
+    if (!current() || !confirmed) return false;
+    if (!folds.size) return true;
+    // A removed subscription's pending read may never be answered.
+    const leave = (id: string): void => folds.get(id)?.leave();
+    this.unsubscribed.add(leave);
+    const off = this.on((event) => {
+      if (event.type === 'subscriptionLost') leave(event.threadId);
+      if (event.type === 'status' && event.status.state !== 'ready') {
+        for (const fold of folds.values()) fold.leave();
+      }
+    });
+    try {
+      for (const id of folds.keys()) if (!this.subs.has(id)) leave(id);
+      const results = await Promise.all([...folds.values()].map((fold) => fold.done));
+      return current() && results.every(Boolean);
+    } finally {
+      this.unsubscribed.delete(leave);
+      off();
+    }
   }
   /** Whether this client follows `threadId` (a `thread/resume` it sent was answered; it resumes the thread again after each
    *  reconnect, until `unsubscribeThread` or `subscriptionLost`); whether its resume of the thread after a reconnect is in

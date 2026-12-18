@@ -548,10 +548,18 @@ export function useIslandSlotPresence(
   heldHeightRef: RefObject<number>,
   sessionIdRef: RefObject<string>,
   carriedHeightRef: RefObject<number>,
-  routeSessionId?: string
+  routeSessionId?: string,
+  closeSnapKey?: string,
+  onCloseSnap?: () => void
 ) {
-  const syncRef = useRef<((mutated?: boolean) => void) | null>(null);
+  const syncRef = useRef<((mutated?: boolean, snapClose?: boolean) => void) | null>(null);
+  const closeSnapRef = useRef<(() => boolean) | null>(null);
   const mountedRouteRef = useRef(routeSessionId);
+  const mountedCloseSnapRef = useRef(closeSnapKey);
+  const latestCloseSnapRef = useRef({ routeSessionId, closeSnapKey });
+  latestCloseSnapRef.current = { routeSessionId, closeSnapKey };
+  const onCloseSnapRef = useRef(onCloseSnap);
+  onCloseSnapRef.current = onCloseSnap;
   useLayoutEffect(() => {
     const slot = slotRef.current;
     const island = islandRef.current;
@@ -663,9 +671,28 @@ export function useIslandSlotPresence(
     // The address the island's content is routed under: it changes only when the session panel takes the island's
     // place or gives it back (ComposerDock), a change of place rather than content arriving or leaving.
     let route = sessionIdRef.current;
+    const closeNow = (
+      hasContent = Boolean(island.querySelector(ISLAND_CONTENT)),
+      hasUndecided = Boolean(island.querySelector(ISLAND_UNDECIDED))
+    ) => {
+      if (hasContent || (reserving && hasUndecided)) return false;
+      if (!hasUndecided) {
+        initialSettling = false;
+        placementSettling = false;
+      }
+      const wasClosed = slot.getAttribute('data-presence') === 'closed';
+      cancelGrace();
+      stopMotion();
+      reserve(false);
+      held = 0;
+      rememberSlotHeight(sessionIdRef.current, 0);
+      collapse();
+      if (!wasClosed) onCloseSnapRef.current?.();
+      return true;
+    };
     // `mutated`: the island's content changed in the commit not yet laid out, with the composer hidden or shown by it.
     // A size change seen by the observers is already laid out, and the transcript already rides on it.
-    const sync = (mutated = false) => {
+    const sync = (mutated = false, snapClose = false) => {
       const mode = island.getAttribute('data-mode');
       if (pane && (mode === 'pill' || mode === 'panel')) measurePanelRoom(slot, stage, pane);
       const painted = share();
@@ -725,6 +752,7 @@ export function useIslandSlotPresence(
         initialSettling = false;
         placementSettling = false;
       }
+      if (snapClose && closeNow(false, undecided)) return;
       if (reserving && !undecided) {
         cancelGrace();
         reserve(false);
@@ -766,6 +794,7 @@ export function useIslandSlotPresence(
       }, ISLAND_COLLAPSE_GRACE_MS);
     };
     syncRef.current = sync;
+    closeSnapRef.current = () => closeNow();
     mountedRouteRef.current = sessionIdRef.current;
     sync();
     // A held mount starts its grace after the first frame.
@@ -778,6 +807,7 @@ export function useIslandSlotPresence(
     const stopObserving = observeIslandSizes(slot, island, pane, sync);
     return () => {
       syncRef.current = null;
+      closeSnapRef.current = null;
       window.cancelAnimationFrame(frame);
       cancelGrace();
       stopMotion();
@@ -785,11 +815,24 @@ export function useIslandSlotPresence(
       stopObserving();
     };
   }, [slotRef, islandRef, heldHeightRef, sessionIdRef, carriedHeightRef]);
-  // Synchronously settle the slot when island ownership flips (`routeSessionId`
-  // switches between '' and the session id) before parent dock-inset effects measure.
+  // Synchronously settle the slot when island ownership flips (`routeSessionId`)
+  // or an idle submit retires goal chrome (`closeSnapKey`). Closing during the
+  // cleanup pass (mutation phase) hides an emptied slot before preceding sibling
+  // layout effects (TranscriptList) measure the dock inset.
   useLayoutEffect(() => {
-    if (mountedRouteRef.current === routeSessionId) return;
+    const routeFlipped = mountedRouteRef.current !== routeSessionId;
+    const closeSnapped = !routeFlipped && Boolean(closeSnapKey) && mountedCloseSnapRef.current !== closeSnapKey;
     mountedRouteRef.current = routeSessionId;
-    syncRef.current?.(true);
-  }, [routeSessionId]);
+    mountedCloseSnapRef.current = closeSnapKey;
+    if (routeFlipped || closeSnapped) syncRef.current?.(true, closeSnapped);
+    return () => {
+      const next = latestCloseSnapRef.current;
+      const nextRouteFlipped = mountedRouteRef.current !== next.routeSessionId;
+      const nextCloseSnapped =
+        !nextRouteFlipped && Boolean(next.closeSnapKey) && mountedCloseSnapRef.current !== next.closeSnapKey;
+      if (nextCloseSnapped && closeSnapRef.current?.()) {
+        mountedCloseSnapRef.current = next.closeSnapKey;
+      }
+    };
+  }, [routeSessionId, closeSnapKey]);
 }

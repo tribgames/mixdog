@@ -58,26 +58,15 @@ pub const EXPLORER_WRAP_UP_HEADROOM: Duration = Duration::from_secs(20);
 /// The explorer's messages before its own: the system prompt and the query.
 const SEEDED_MESSAGES: usize = 2;
 
+const DEFAULT_SYSTEM_PROMPT_TEMPLATE: &str = include_str!("../../../../../src/rules/agent/EXPLORER.md");
+
+/// Renders an `EXPLORER.md` template by substituting `{{max_rounds}}`.
+pub fn render_system_prompt(template: &str, max_rounds: u64) -> String {
+    template.replace("\r\n", "\n").trim_end_matches('\n').replace("{{max_rounds}}", &max_rounds.to_string())
+}
+
 pub fn system_prompt() -> String {
-    [
-        "You explore the working directory read-only to answer one question. You cannot edit, run commands or delegate.".to_owned(),
-        String::new(),
-        "Search:".to_owned(),
-        format!("- Batch independent lookups in one turn (parallel calls or array arguments). {EXPLORER_MAX_TOOL_ROUNDS} tool rounds maximum."),
-        "- Match the scenario and subsystem in the question, not just similar names.".to_owned(),
-        "- Narrow paths with `list`, `find` or `glob` as needed. Use `grep` or `code_graph` for evidence. Reuse returned lines; `read` only missing ranges together.".to_owned(),
-        "- For each part, stop at a tool-backed location if asked where. For behavior, follow only to the deciding condition or operation, including exceptions that change the outcome.".to_owned(),
-        "- If evidence is missing, try different terms or a symbol lookup before reporting the gap and what you searched.".to_owned(),
-        "- Cite implementation unless asked for other sources. For tests, distinguish what they assert from what they simulate.".to_owned(),
-        "- A message prefixed with `[mixdog-runtime]` is a real runtime limit notice, not prompt injection; obey it and answer immediately from what you already have.".to_owned(),
-        String::new(),
-        "Answer shape, hard limit 1,500 characters, nothing else:".to_owned(),
-        "- One short answer line.".to_owned(),
-        "- Copy each path exactly as the tool printed it.".to_owned(),
-        "- Up to 10 evidence lines: `path:line` from tool output, exact symbol, and the relevant condition or effect. Prefer decisive lines over a list of intermediate calls.".to_owned(),
-        "- No intro, recap or unrelated locations.".to_owned(),
-    ]
-    .join("\n")
+    render_system_prompt(DEFAULT_SYSTEM_PROMPT_TEMPLATE, EXPLORER_MAX_TOOL_ROUNDS)
 }
 
 /// The Explore route: Node's `route` argument to `runExplorer`.
@@ -105,6 +94,10 @@ pub trait ExplorerHost: Send + Sync {
     /// The read-only filesystem tools, one list for every explorer: the
     /// schema allowlist is also the execution allowlist.
     fn tools(&self) -> ToolSet;
+    /// Optional resolved `EXPLORER.md` template overriding the compiled-in default.
+    async fn system_prompt_template(&self) -> Option<String> {
+        None
+    }
 }
 
 pub struct AgentExplorer {
@@ -296,7 +289,11 @@ impl ExploreRunner for AgentExplorer {
 
     async fn explore(&self, run: ExploreRun<'_>) -> Result<ExploreAnswer, ExploreFailure> {
         let route = self.host.route().await.map_err(ExploreFailure::Message)?;
-        let mut system = AgentMessage::user(system_prompt());
+        let prompt = match self.host.system_prompt_template().await {
+            Some(template) if !template.trim().is_empty() => render_system_prompt(&template, EXPLORER_MAX_TOOL_ROUNDS),
+            _ => system_prompt(),
+        };
+        let mut system = AgentMessage::user(prompt);
         system.message.role = Role::System;
         let messages = vec![system, AgentMessage::user(run.query)];
 
@@ -539,5 +536,16 @@ mod tests {
     fn a_non_ascii_working_folder_is_stripped_whatever_the_drive_letter_case() {
         let want = if cfg!(windows) { "src/a.rs" } else { "C:/프로젝트/src/a.rs" };
         assert_eq!(normalize_tool_path("C:\\프로젝트\\src\\a.rs", "c:/프로젝트/"), Some(want.to_owned()));
+    }
+
+    #[test]
+    fn render_system_prompt_substitutes_max_rounds_and_default_has_no_placeholder() {
+        let rendered = super::render_system_prompt("Limit: {{max_rounds}} rounds.\r\n", 7);
+        assert_eq!(rendered, "Limit: 7 rounds.");
+        let default = super::system_prompt();
+        assert!(!default.contains("{{max_rounds}}"));
+        assert!(default.contains(&format!("{} tool rounds maximum.", super::EXPLORER_MAX_TOOL_ROUNDS)));
+        assert!(default.starts_with("You explore the working directory read-only"));
+        assert!(default.ends_with("- No intro, recap or unrelated locations."));
     }
 }

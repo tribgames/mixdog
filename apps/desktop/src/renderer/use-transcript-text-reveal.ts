@@ -29,8 +29,8 @@ const REVEAL_REJOIN_CHARS = 600;
 const REGISTRY_LIMIT = 64;
 
 /** The conversation is entering, its rows laid out unseen: what a live part received before it was shown is no
- *  arrival, and shows whole. Paced from the reveal on, from there. */
-export const TranscriptEnteringContext = createContext(false);
+ *  arrival, and shows whole. A restore brings an already visible row up to date in one commit. */
+export const TranscriptEnteringContext = createContext<boolean | 'restore'>(false);
 /** A character that paints something (not whitespace or a markdown marker). */
 const PAINTING_CHAR = /[^`*_~[\]()<>#|\\!\s]/;
 
@@ -348,7 +348,7 @@ function revealView(
   now: number,
   paced: boolean,
   live: boolean,
-  entering: boolean,
+  entering: boolean | 'restore',
   source: unknown
 ): RevealView {
   const from = entry ?? marks.get(key);
@@ -365,6 +365,15 @@ function revealView(
   const reads = grows || (entry?.source === source && text === entry?.text);
   const scan = entry && !rewritten && reads ? entry.scan : createRevealHoldScan();
   const view = { revision, rewrites, draining: false, source, scan };
+  const held = !live
+    ? text.length
+    : paced
+      ? pacedRevealCeiling(text, scan)
+      : revealHold(text, text.length, true, scan);
+  if (entering === 'restore') {
+    const shown = rewritten ? held : Math.max(held, from?.shown ?? 0);
+    return { ...view, shown, ceiling: shown, revision: revisions + 1 };
+  }
   if (!live) {
     // A row mounting again (none subscribed) shows whole what ended while no row showed it: nobody saw it arrive. However
     // much the end delivered, a shown row reveals it within REVEAL_END_MS.
@@ -379,7 +388,6 @@ function revealView(
     if (drains) return { ...view, shown: entry.shown, ceiling: text.length, draining: true };
     return { ...view, shown: text.length, ceiling: text.length };
   }
-  const held = paced ? pacedRevealCeiling(text, scan) : revealHold(text, text.length, true, scan);
   if (!from) return { ...view, shown: paced ? firstShown(text, held, scan) : held, ceiling: held };
   if (entry && text === entry.text && paced === entry.paced && !rewritten) {
     return { ...view, shown: entry.shown, ceiling: entry.ceiling };
@@ -509,7 +517,7 @@ export function useTranscriptTextReveal({
   source?: unknown;
 }): { text: string; revision: number; rewrites: number; draining: boolean; resumed: boolean } {
   const entering = useContext(TranscriptEnteringContext);
-  const mode = paced && !reducedMotion() && !entering;
+  const mode = paced && !reducedMotion() && entering !== true;
   const entry = key ? registry.get(key) : undefined;
   const view =
     key && (streaming || entry)

@@ -2971,7 +2971,7 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
   assert.equal(winRunTestsStep.env?.RUNNER_ENV, '${{ runner.environment }}');
   assert.match(
     winRunTestsStep.run,
-    /if \[\[ "\$RUNNER_ENV" == "self-hosted" \]\]; then parallel=\(--parallel-partitions 9\); fi/
+    /if \[\[ "\$RUNNER_ENV" == "self-hosted" \]\]; then\s+if \[\[ "\$FILTER" == "all\(\)" \]\]; then parallel=\(--parallel-partitions 10\); else parallel=\(--parallel-partitions 9\); fi\s+fi/
   );
   assert.match(
     winRunTestsStep.run,

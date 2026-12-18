@@ -1,7 +1,7 @@
 {
   "name": "todo",
   "title": "Todo",
-  "description": "Session step list (Lead and agents keep their own). set replaces step list; init refuses over unfinished work. advance closes active and starts next pending. done closes active (or listed); starts next if none active. drop abandons; rm removes.",
+  "description": "Session step list (Lead and agents keep their own). set replaces list; init refuses over unfinished work; advance closes active and starts next pending; done closes active (or listed), starting next if none active; drop abandons; rm removes.",
   "annotations": {
     "title": "Todo",
     "readOnlyHint": false,
@@ -29,7 +29,7 @@
       },
       "waitForUser": {
         "type": "boolean",
-        "description": "Set true before ending with a chat question that blocks work on the user's answer or approval. Use with the last update or view. Leaves steps open until user input."
+        "description": "Set true on the last update/view before ending on a blocking chat question; leaves steps open until user replies."
       },
       "items": {
         "type": "array",
@@ -171,7 +171,7 @@
             "minItems": 1
           }
         ],
-        "description": "The step's exact wording instead of index; same ops and list rule."
+        "description": "Exact step wording instead of index; same ops and list rule."
       }
     },
     "required": [

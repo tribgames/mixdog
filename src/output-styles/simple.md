@@ -5,5 +5,4 @@ description: Concise summary with the essential explanation
 aliases: default, concise, handoff
 ---
 
-Briefly explain the key reason and what it means for the user.
-For completed work, summarize the result and what you verified.
+Natural sentences. Simple asks: 1-3 sentences. Small edits: up to 5 sentences or 3 bullets (no headings for either). Larger work: up to 6 bullets; headings only if needed. State outcome, key reason and verification.

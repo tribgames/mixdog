@@ -1,10 +1,6 @@
-//! The attended turn's quiet-time cue (Node `tui/session/turn-quiet.mjs` `startQuietWatch`, started by `turn.mjs`): the
-//! turn's liveness is read every second while it runs, and its quiet state (`turnQuietState`, [`turn_quiet_state`]) is
-//! published as the runtime section's `spinner.quiet` once the turn has gone the cue window without counted progress,
-//! and cleared when progress resumes. The value is frozen for a whole silence, so a silence costs two publications.
-//! A client turns it into its cue (`src/tui/spinner-meta.mjs`). Display only.
+//! Sample the response phase and, for attended turns, the quiet-time cue. Only transitions are published:
+//! the client ticks the elapsed time from `since`. Neither signal drives the watchdog.
 
-use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -51,14 +47,9 @@ pub struct QuietWatch {
 impl QuietWatch {
     /// `warn_ms`: the lead's stall-watchdog warn point (`leadStallWarnMs`). `clock` and `waiter` are the run's: the poll
     /// is a wait of the injected waiter and every reading is at the injected clock's time.
-    pub fn start(progress: watch::Receiver<RunProgress>, port: RunPort, clock: Arc<dyn Clock>, waiter: Arc<dyn RetryWait>, warn_ms: f64) -> Self {
+    pub fn start(progress: watch::Receiver<RunProgress>, port: RunPort, clock: Arc<dyn Clock>, waiter: Arc<dyn RetryWait>, warn_ms: Option<f64>) -> Self {
         let stop = CancellationToken::new();
-        let liveness = move |now: i64| progress.borrow().snapshot(now).map(|snapshot| turn_liveness(&snapshot));
-        let publish = move |quiet: Option<Value>| {
-            let port = port.clone();
-            async move { port.section(Section::SpinnerQuiet(quiet)).await.is_ok() }
-        };
-        let task = mixdog_rt::spawn("run-quiet-watch", TaskClass::Work, watch_quiet(clock, waiter, warn_ms, stop.clone(), liveness, publish));
+        let task = mixdog_rt::spawn("run-quiet-watch", TaskClass::Work, watch_quiet(clock, waiter, warn_ms, stop.clone(), progress, port));
         Self { stop: stop.drop_guard(), task }
     }
 
@@ -68,38 +59,87 @@ impl QuietWatch {
     }
 }
 
-/// `startQuietWatch`'s interval: each poll reads the turn's liveness and publishes the quiet state it implies when it
-/// differs from the one shown, until `done` (the turn is no longer current) or a publication fails.
-async fn watch_quiet<P, F>(
+#[derive(Default)]
+struct SpinnerSample {
+    quiet: Option<Value>,
+    response: Option<(&'static str, i64)>,
+}
+
+impl SpinnerSample {
+    fn update(&mut self, run: &RunProgress, now: i64, warn_ms: Option<f64>) -> Option<Section> {
+        let snapshot = run.snapshot(now);
+        let quiet = warn_ms.and_then(|warn| turn_quiet_state(snapshot.as_ref().map(turn_liveness).as_ref(), now as f64, warn));
+        let response = snapshot.and_then(|s| s.response_activity).map(|r| (r.phase, r.since));
+        if response == self.response {
+            if quiet == self.quiet {
+                return None;
+            }
+            self.quiet = quiet.clone();
+            return Some(Section::SpinnerQuiet(quiet));
+        }
+        self.response = response;
+        let mut fields = Map::new();
+        fields.insert("response".to_owned(), response.map_or(Value::Null, |(phase, since)| json!({ "phase": phase, "since": since })));
+        if quiet != self.quiet {
+            self.quiet = quiet.clone();
+            fields.insert("quiet".to_owned(), quiet.unwrap_or(Value::Null));
+        }
+        Some(Section::Spinner(fields))
+    }
+}
+
+async fn watch_quiet(
     clock: Arc<dyn Clock>,
     waiter: Arc<dyn RetryWait>,
-    warn_ms: f64,
+    warn_ms: Option<f64>,
     done: CancellationToken,
-    mut liveness: impl FnMut(i64) -> Option<Map<String, Value>> + Send,
-    publish: P,
-) where
-    P: Fn(Option<Value>) -> F + Send,
-    F: Future<Output = bool> + Send,
-{
-    let mut shown: Option<Value> = None;
+    progress: watch::Receiver<RunProgress>,
+    port: RunPort,
+) {
+    let mut shown = SpinnerSample::default();
     loop {
         tokio::select! {
             _ = done.cancelled() => return,
             _ = waiter.wait(QUIET_POLL) => {}
         }
-        let now = clock.now_ms();
-        let next = turn_quiet_state(liveness(now).as_ref(), now as f64, warn_ms);
-        if next == shown {
-            continue;
-        }
+        let Some(section) = shown.update(&progress.borrow(), clock.now_ms(), warn_ms) else { continue };
         tokio::select! {
             _ = done.cancelled() => return,
-            sent = publish(next.clone()) => {
-                if !sent {
+            sent = port.section(section) => {
+                if sent.is_err() {
                     return;
                 }
             }
         }
-        shown = next;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mixdog_core_run::run_host::progress::StreamKind;
+
+    #[test]
+    fn spinner_response_tracks_hidden_reasoning_without_republishing_each_chunk() {
+        let mut run = RunProgress::default();
+        let mut shown = SpinnerSample::default();
+        let mut response = |run: &RunProgress, now| match shown.update(run, now, Some(0.0)) {
+            Some(Section::Spinner(mut fields)) => fields.remove("response"),
+            None => None,
+            _ => panic!("expected only response phase changes"),
+        };
+        run.ask_start(1000);
+        run.stage_change("requesting", 1100);
+        run.submission_started(1, 1200);
+        run.stream_delta(StreamKind::Keepalive, 1500);
+        assert_eq!(response(&run, 1600), Some(json!({ "phase": "waiting", "since": 1200 })));
+        run.stream_delta(StreamKind::Reasoning, 2000);
+        assert_eq!(response(&run, 2000), Some(json!({ "phase": "thinking", "since": 2000 })));
+        run.stream_delta(StreamKind::Reasoning, 3000);
+        assert_eq!(response(&run, 3000), None);
+        run.stream_delta(StreamKind::Keepalive, 47_000);
+        assert_eq!(response(&run, 48_000), Some(json!({ "phase": "quiet", "since": 3000 })));
+        run.tool_call(Some("read"), 49_000);
+        assert_eq!(response(&run, 49_000), Some(Value::Null));
     }
 }

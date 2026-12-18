@@ -539,7 +539,7 @@ impl RouteService {
 
     /// A new task's draft route, adopted as the live route of the thread-to-be before its record is
     /// composed. The pick is the task's own, as a pick in an established session is: the Lead route
-    /// stays, and its fallback chain follows the task only while the task runs on the Lead's model.
+    /// stays, and its other routes follow the task when the pick belongs to the Lead's chain.
     /// While the config holds no Lead route the pick becomes it, so a first install is not left
     /// without one. Fast mode the route cannot hold is refused.
     pub async fn adopt_draft(&self, thread: &ThreadId, draft: &Obj) -> Result<(), String> {

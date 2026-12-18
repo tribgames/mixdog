@@ -22,7 +22,7 @@ import { ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice
 import { t } from './i18n';
 import { formatCompactElapsed, formatElapsedOrZero } from './text-format';
 import { ImageLightbox } from './image-lightbox';
-import { bindCardKeys, isTypingTarget } from './question-card-keys';
+import { bindCardKeys, cardScrolledAway, isTypingTarget } from './question-card-keys';
 import { useSurfaceActive } from './surface-activity';
 import { touchPrimaryPointer } from './surface-input-focus';
 import { isComposerComposing } from './use-composer-ime';
@@ -328,11 +328,17 @@ function useApprovalInitialFocus(
   ref: RefObject<HTMLElement | null>,
   decided: boolean,
   arrival: Element | null,
-  armed: { current: boolean }
+  armed: { current: boolean },
+  disarmedOffscreen: { current: boolean }
 ) {
   useEffect(() => {
     const node = ref.current;
     if (!node || decided) return;
+    if (cardScrolledAway(node)) {
+      armed.current = false;
+      disarmedOffscreen.current = true;
+      return;
+    }
     const composer = arrivalComposer(node.closest('.conversation'), arrival);
     const typing = Boolean(composer && composerTyping(composer));
     if (composer && !typing && document.activeElement === composer) composer.blur();
@@ -348,9 +354,8 @@ function useApprovalInitialFocus(
     if (!idle() && !node.contains(document.activeElement)) return;
     const target = node.querySelector<HTMLElement>('[data-initial]') ?? node;
     target.focus({ preventScroll: true });
-    node.scrollIntoView?.({ block: 'nearest' });
     return giveBack;
-  }, [ref, decided, arrival, armed]);
+  }, [ref, decided, arrival, armed, disarmedOffscreen]);
 }
 
 /** A disarmed card takes keys again once the user comes to it on purpose: a
@@ -395,7 +400,8 @@ function useApprovalKeys(
   decided: boolean,
   mountedAt: { current: number },
   live: { current: ApprovalLiveState },
-  armed: { current: boolean }
+  armed: { current: boolean },
+  disarmedOffscreen: { current: boolean }
 ): void {
   // Off screen (retained or parked conversation) the card owns no key
   // listener; it binds again when its conversation is shown.
@@ -403,36 +409,42 @@ function useApprovalKeys(
   useEffect(() => {
     const node = ref.current;
     if (!node || decided || !surfaceActive) return;
-    return bindCardKeys(node, (event) => {
-      if (!armed.current || isTypingTarget(event.target)) return;
-      const target = event.target instanceof Node ? event.target : null;
-      const inside = Boolean(target && node.contains(target));
-      if (!document.hasFocus() || !keysOpen(node, document.activeElement)) return;
-      const state = live.current;
-      const settling = settleLeft(mountedAt.current) > 0;
-      const handled = () => {
-        event.preventDefault();
-        event.stopPropagation();
-      };
-      if (event.key === 'Escape') {
-        // Like Enter, a key meant for the previous card never lands here.
+    return bindCardKeys(
+      node,
+      (event) => {
+        if (!armed.current || isTypingTarget(event.target)) return;
+        const target = event.target instanceof Node ? event.target : null;
+        const inside = Boolean(target && node.contains(target));
+        if (!document.hasFocus() || !keysOpen(node, document.activeElement)) return;
+        const state = live.current;
+        const settling = settleLeft(mountedAt.current) > 0;
+        const handled = () => {
+          event.preventDefault();
+          event.stopPropagation();
+        };
+        if (event.key === 'Escape') {
+          // Like Enter, a key meant for the previous card never lands here.
+          if (settling) return handled();
+          handled();
+          if (state.onClose) state.onClose();
+          else if (state.denyIndex >= 0) state.press(state.buttons[state.denyIndex]);
+          return;
+        }
+        if (event.key !== 'Enter') return;
+        // A focused button answers Enter itself (native activation), except in
+        // the first moment, so a key meant for the previous card never lands here.
+        const control = event.target instanceof Element && event.target.closest('button, a');
         if (settling) return handled();
+        if (control && inside) return;
+        if (!state.enterAllows || state.primaryIndex < 0) return;
         handled();
-        if (state.onClose) state.onClose();
-        else if (state.denyIndex >= 0) state.press(state.buttons[state.denyIndex]);
-        return;
-      }
-      if (event.key !== 'Enter') return;
-      // A focused button answers Enter itself (native activation), except in
-      // the first moment, so a key meant for the previous card never lands here.
-      const control = event.target instanceof Element && event.target.closest('button, a');
-      if (settling) return handled();
-      if (control && inside) return;
-      if (!state.enterAllows || state.primaryIndex < 0) return;
-      handled();
-      state.press(state.buttons[state.primaryIndex]);
-    });
-  }, [ref, decided, surfaceActive, mountedAt, live, armed]);
+        state.press(state.buttons[state.primaryIndex]);
+      },
+      // Keep typing-disarmed cards in peer ownership so stray draft Enter never falls through to an older card;
+      // only cards disarmed because they arrived while scrolled away yield until deliberately armed.
+      () => !disarmedOffscreen.current || armed.current
+    );
+  }, [ref, decided, surfaceActive, mountedAt, live, armed, disarmedOffscreen]);
 }
 
 export function ApprovalPrompt(props: ApprovalPromptProps) {
@@ -490,9 +502,10 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
   // A static render (renderToStaticMarkup) has no document.
   const [arrival] = useState(() => (typeof document === 'undefined' ? null : document.activeElement));
   const armed = useRef(true);
-  useApprovalInitialFocus(ref, decided, arrival, armed);
+  const disarmedOffscreen = useRef(false);
+  useApprovalInitialFocus(ref, decided, arrival, armed, disarmedOffscreen);
   useDeliberateArming(ref, armed);
-  useApprovalKeys(ref, decided, mountedAt, live, armed);
+  useApprovalKeys(ref, decided, mountedAt, live, armed, disarmedOffscreen);
 
   const left = expiresAt && !status ? t('{{left}} left', { left: clock(expiresAt - now) }) : '';
   const cornerText = corner ?? left;

@@ -1,5 +1,5 @@
 import { t, uiFormatLocale, type UiLanguage } from './i18n';
-import { formatElapsed } from './text-format';
+import { formatElapsed, formatElapsedOrZero } from './text-format';
 // @ts-expect-error The shared TUI module is plain ESM and has no declaration file.
 import { SPINNER_MODE_OVERRIDE_VERBS, SPINNER_VERBS, spinnerVerbFor } from '../../../../src/tui/spinner-verbs.mjs';
 
@@ -29,6 +29,13 @@ const MODE_VERB_KEYS: Record<string, string> = {
   'model-thinking': 'Model thinking',
 };
 
+const RESPONSE_PHASE_MODES = new Set(['requesting', 'model-thinking', 'thinking', 'responding']);
+
+export function isResponsePhaseMode(mode: string): boolean {
+  return RESPONSE_PHASE_MODES.has(mode);
+}
+
+export type ResponsePhaseVerb = { phase: 'waiting' } | { phase: 'quiet'; elapsedMs: number };
 const HAS_LATIN = /[A-Za-z]/;
 
 export function activityVerbPool(language: UiLanguage = uiFormatLocale()): string[] {
@@ -178,6 +185,7 @@ export function activityVerb({
   retryKey = '',
   retryInMs,
   retry,
+  response,
   anchor,
   now,
   language = uiFormatLocale(),
@@ -190,12 +198,14 @@ export function activityVerb({
   retryInMs?: number;
   /** The retry stage's structured fields; absent from an older core. */
   retry?: RetryStage;
+  /** Stalled response state, passed only once the quiet/stall signal is active. */
+  response?: ResponsePhaseVerb;
   anchor: number;
   now: number;
   language?: UiLanguage;
 }): string {
   if (mode === 'stopping') return localizedOrFallback('Stopping…', language);
-  if (SPINNER_MODE_OVERRIDE_VERBS[mode]) {
+  if (mode !== 'model-thinking' && SPINNER_MODE_OVERRIDE_VERBS[mode]) {
     const key = MODE_VERB_KEYS[mode] || String(SPINNER_MODE_OVERRIDE_VERBS[mode]);
     return localizedOrFallback(key, language);
   }
@@ -204,6 +214,13 @@ export function activityVerb({
     const status = retryStageVerb(retry, { retryKey, retryInMs, now });
     if (status !== null) return status;
   }
+  if (isResponsePhaseMode(mode) && response) {
+    if (response.phase === 'waiting') return localizedOrFallback('Waiting for response', language);
+    if (response.phase === 'quiet') {
+      return t('No new response for {{duration}}', { duration: formatElapsedOrZero(response.elapsedMs) });
+    }
+  }
+  if (mode === 'model-thinking') return localizedOrFallback(MODE_VERB_KEYS['model-thinking'], language);
   return localizedOrFallback(String(spinnerVerbFor(anchor, now, activityVerbPool(language))), language);
 }
 

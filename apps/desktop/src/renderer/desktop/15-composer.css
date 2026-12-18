@@ -1580,7 +1580,7 @@ ul.composer-island-jobs > .composer-island-row {
 /* No part wraps inside itself; the parts wrap between them. What gives way,
    in order: the guidance (it takes only the room left on its line, and when
    that runs out it is hidden, keeping its box so the overflow measurement
-   stays stable); the title, to its short form (useShortTitle); the resume
+   stays stable); the title, to its short form (useCompactQuota); the resume
    button, to a line of its own; the reset, under the title; and last the
    title, cut. The icon and the title are one part, so the icon never stands
    on a line of its own. The text block is the button's height, so one line
@@ -2246,9 +2246,45 @@ html[data-mixdog-mobile-tabs] :is(.composer-island-close, .composer-island-flash
 }
 /* Touch targets: every panel button takes the 44px touch tier; the footer
    row grows around it with its own 7/8px. */
-html[data-mixdog-mobile-tabs] .composer-island-button {
+html[data-mixdog-mobile-tabs] .composer-island-button:where(:not(.composer-quota-card-resume)) {
   height: var(--mx-touch);
   padding-inline: 12px;
+}
+.composer-quota-card[data-inline] {
+  flex-wrap: nowrap;
+}
+.composer-quota-card[data-inline] .composer-quota-card-text {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+.composer-quota-card[data-inline] .composer-quota-card-head {
+  flex: 1;
+  align-items: center;
+}
+.composer-quota-card[data-inline] .composer-quota-card-title {
+  flex: 1;
+}
+.composer-quota-card[data-inline] .composer-quota-card-resume {
+  position: relative;
+  justify-content: center;
+  min-width: 110px;
+  padding-inline: 8px;
+}
+.composer-quota-card[data-inline] .composer-quota-card-resume::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  height: var(--mx-touch);
+}
+.composer-quota-card[data-compact],
+.composer-quota-card[data-compact] :is(.composer-quota-card-head, .composer-quota-card-resume) {
+  column-gap: 4px;
+}
+.composer-quota-card[data-compact] .composer-quota-card-title {
+  font-size: var(--mx-font-meta);
+}
+.composer-quota-card[data-compact] .composer-quota-card-resume {
+  min-width: 0;
 }
 /* A long branch name in a panel head reads over two lines before it is cut;
    the head row grows with it. */

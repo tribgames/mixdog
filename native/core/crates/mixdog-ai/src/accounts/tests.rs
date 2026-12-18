@@ -153,12 +153,24 @@ async fn blocks_cap_replace_per_model_and_a_free_reading_lifts_them() {
     let free = |used| QuotaWindowInput { label: "5H".into(), used_pct: Some(used), ..QuotaWindowInput::default() };
     s.record_usage(PROVIDER, ID_A, vec![free(100.0)]).await.unwrap();
     assert_eq!(s.accounts(PROVIDER).await.unwrap()[0].blocks().len(), 2, "a full meter lifts nothing");
+    s.record_usage(PROVIDER, ID_A, vec![free(99.74)]).await.unwrap();
+    let row = &s.accounts(PROVIDER).await.unwrap()[0];
+    assert_eq!(row.blocks().len(), 1, "a meter under 100% lifts the inferred block");
+    assert_eq!((row.blocks()[0].blocked_until, row.blocks()[0].blocked_reset), (far, Some(true)), "a refusal's named reset outlasts the lagging meter");
     s.record_usage(PROVIDER, ID_A, vec![free(10.0)]).await.unwrap();
     let row = &s.accounts(PROVIDER).await.unwrap()[0];
-    assert!(row.blocks().is_empty());
+    assert_eq!(row.blocks().len(), 1, "a reading that names no later cycle leaves the reset block");
+    let cycle = |reset_at| vec![QuotaWindowInput { label: "5H".into(), used_pct: Some(10.0), reset_at: Some(reset_at), ..QuotaWindowInput::default() }];
+    s.record_usage(PROVIDER, ID_A, cycle(far + 30_000)).await.unwrap();
+    assert_eq!(s.accounts(PROVIDER).await.unwrap()[0].blocks().len(), 1, "the same cycle read seconds apart keeps it");
+    s.record_usage(PROVIDER, ID_A, cycle(far + MAX_BLOCK_MS)).await.unwrap();
+    let row = &s.accounts(PROVIDER).await.unwrap()[0];
+    assert!(row.blocks().is_empty(), "a free reading of a later cycle lifts it");
     assert_eq!(row.usage.as_ref().unwrap().windows[0].used_pct, Some(10.0));
+    s.block(PROVIDER, ID_A, far, "", BlockOptions { reset: true, quota: true, server_scheduled: true, ..BlockOptions::default() }).await.unwrap();
     s.clear_quota_state(PROVIDER, ID_A).await.unwrap();
-    assert!(s.accounts(PROVIDER).await.unwrap()[0].usage.is_none());
+    let row = &s.accounts(PROVIDER).await.unwrap()[0];
+    assert!(row.usage.is_none() && row.blocks().is_empty(), "a hand-pick clears the reset block too");
 }
 #[tokio::test]
 async fn a_withdrawn_go_cap_frees_the_full_meter_it_measured_but_not_an_independent_refusal() {

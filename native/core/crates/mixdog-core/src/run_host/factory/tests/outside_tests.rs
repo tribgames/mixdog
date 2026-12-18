@@ -48,6 +48,7 @@ struct Agent {
     handed_over: Mutex<Vec<(bool, Result<Option<String>, String>)>>,
     /// It gives nothing and waits for the turn's stop.
     hold: bool,
+    waiting_since: Option<i64>,
     /// It ends its turn without a word.
     silent: bool,
     /// The usage it reports for each turn.
@@ -189,6 +190,12 @@ impl OutsideAgents for Agent {
             lock(&self.routes).push(liveness.request_route(turn.thread.as_str()).map(|route| Value::Object((*route).clone())));
         }
         self.handed.notify_waiters();
+        if let Some(now) = self.waiting_since {
+            turn.progress.send_modify(|progress| {
+                progress.ask_start(now);
+                progress.stage_change("requesting", now);
+            });
+        }
         if let Some(clock) = &self.stalls {
             let now = clock.now_ms();
             turn.progress.send_modify(|progress| {
@@ -659,6 +666,29 @@ async fn a_stalled_unattended_turn_on_an_agents_route_is_stopped_by_the_watchdog
     let error = ended.err().expect("the stalled turn fails");
     assert!(mixdog_agent::agent_tool::watchdog::is_watchdog_abort(&error.message), "{}", error.message);
     assert_eq!(lock(&agent.turns).len(), 1, "the agent ran the turn");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn outside_turn_shows_the_current_request_wait_on_the_live_spinner() {
+    let since = Fixed.now_ms();
+    let agent = Arc::new(Agent { hold: true, waiting_since: Some(since), ..Agent::default() });
+    let (world, id, handle) = on_agents_route(&agent, &[], json!({ "provider": "outside", "model": "default" })).await;
+    start_stoppable_turn(&id, &handle, "go", "waiting").await;
+    let response = eventually_on_awaiting(
+        || "the outside request phase on the live spinner".to_owned(),
+        &[handle.stepped()],
+        || {
+            let frames = world.rig.feeds.frames(id.as_str());
+            frames
+                .iter()
+                .filter(|(_, method, _)| method == "thread/runtime/updated")
+                .find_map(|(_, _, params)| params["value"]["spinner"].get("response").cloned())
+        },
+    )
+    .await;
+    stop_turn(&handle, "waiting").await;
+    until(&world, &handle, "outside turn stopped", || true).await;
+    assert_eq!(response, json!({ "phase": "waiting", "since": since }));
 }
 
 /// A user's stop that keeps the prompt of an outside agent's turn that produced nothing closes it as the loop closes such
@@ -4477,6 +4507,7 @@ async fn manual_compaction_on_outside_route_consumes_intent_and_later_settings_e
                 sections,
                 response_language: Value::Null,
                 profile_revision: String::new(),
+                has_project_instructions: false,
             })
         }
     }

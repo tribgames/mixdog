@@ -24,9 +24,9 @@ change timing, or diagnosing MCP, plugin, or built-in failures.
 - `set_route` — Main model route; `route.account` pins its model to one account (`null` = automatic; `status model` `saved.account`)
 - `set_agent_route` — Agent-specific route or inheritance; `route.account` as on `set_route`
 - `set_web_search_route` — Web Search model route (and its `route.fallbacks`)
-- `set_workflow` — Active workflow pack
-- `set_output_style` — Output style
-- `set_profile` — User title, language, or experience level
+- `set_workflow` — Active workflow pack (Workflows or Harness configuration → Project workflow)
+- `set_output_style` — Active output style choice only (Harness configuration → Output style; style text edits are UI-only)
+- `set_profile` — User title, language, or experience level (Response `language` is in Harness configuration → System prompt; title and experience level stay in General → Profile)
 - `set_autoclear` — Idle session clearing, per provider, including `unlimited`
 - `set_compaction` — Automatic context compaction, compaction on model change, summary model
 - `set_ai_session_titles` — Context → Let AI rename sessions
@@ -35,7 +35,7 @@ change timing, or diagnosing MCP, plugin, or built-in failures.
 - `set_memory_enabled` — Memory capability
 - `set_recap_enabled` — Background memory cycles
 - `set_web_search_enabled` — Web Search tool exposure
-- `set_instruction_files` — Which user instruction files (AGENTS.md / CLAUDE.md) new sessions load: all, agents, claude, or off
+- `set_instruction_files` — Which external repo/home instruction files (AGENTS.md / CLAUDE.md) load: `all`, `agents`, `claude`, or `off` (Harness configuration → Project workflow; separate from Common/Project instructions and Core Memory)
 - `set_auto_effort_base` — The reasoning effort Auto works around: low, medium, or high (default)
 - `set_builtin_enabled` — Git, Office, Code Tidy, Local Provider, Auto Effort, Browser, Computer, voice, Visualize, or Media generation enabled state
 - `install_builtin` — Git, Memory, Office, Code Tidy, Local Provider, Auto Effort, Browser, Computer, or voice preparation
@@ -73,19 +73,19 @@ change timing, or diagnosing MCP, plugin, or built-in failures.
 - `remove_plugin` — Remove a plugin
 - `enable_plugin_mcp` — Turn back on and reconnect every MCP server a plugin declares
 - `list_models` — Hosted model catalog: provider index, one provider's paged model rows, or one model's full options
-- `set_orchestration_mode` — Agent orchestration, independent of workflow instructions
+- `set_orchestration_mode` — Default delegation/orchestration mode (`none`/Solo, `focused`, `balanced`, `swarm`), independent of workflow instructions (Harness configuration → Delegation mode; mode text edits are UI-only)
 - `get_mcp_server` — Safe MCP edit metadata, excluding raw connection/credential values
-- `read_definition` — Read a workflow, agent, or skill definition
+- `read_definition` — Read a workflow, agent, or skill definition (workflows/agents also under Harness configuration → Project workflow / Agent roles)
 - `create_definition` — Create a workflow, agent, or machine-global user skill
 - `save_definition` — Partially edit a workflow, agent, or machine-global user skill
-- `delete_definition` — Delete a user workflow/agent definition or override
+- `delete_definition` — Delete a user workflow/agent definition or override (resetting a shipped starter agent definition to default is UI-only)
 - `save_automation` — Save a schedule/webhook; explicitly overwrite to edit. A new one belongs to the calling thread's agent (Mixy = `lead`); `entry.owner` moves it to another agent; `entry.executorAgentId` names the workflow sub-agent that carries out each run first (`null`/`""` clears it)
 - `delete_automation` — Delete an existing schedule/webhook
 - `set_automation_enabled` — Enable/disable (pause/resume) a schedule/webhook
 - `run_automation` — Run a schedule once now, or re-run a webhook on its latest received payload; the result posts into the owning agent's thread
 - `set_webhook_config` — Webhook listener enabled state, port, or domain
 - `set_desktop_settings` — Desktop keep-awake, run in background after window close, notification volume (Windows), usage pin, usage rail short + long bars, usage rail percentage (`usageRailPercent`), expanded usage accounts, usage rail slots (three / all), Computer observe-only, Browser auto sign-in, saving logins entered in chat, browser HID device connections, session auto-archive / auto-delete days, status bar Auto cleanup (`autoCleanupFinished`), or the representative bot overlay (`desktop.botOverlay`)
-- `set_appearance` — Desktop theme, imported color theme, UI/code font, UI scale, code size and ligatures, chat text size, skin transparency (outer or main panels), display language, time format, side panels and their position, markdown default view, link previews, tool activity expansion, next message suggestion, start screen, session tabs, or terminal scrollback
+- `set_appearance` — Desktop theme, imported color theme, UI/code font, UI scale, code size and ligatures, chat text size, skin transparency (outer or main panels), display language, time format, side panels and their position, markdown default view, link previews, tool activity expansion (`toolActivityExpansion`, Settings → Display), next message suggestion, start screen, session tabs, or terminal scrollback
 - `set_dictation_vocabulary` — Dictation vocabulary (the whole list)
 - `set_notification_preferences` — A paired device's notification scope, events and quiet hours
 - `add_hook_rule` — Add a before-tool hook rule
@@ -106,7 +106,7 @@ change timing, or diagnosing MCP, plugin, or built-in failures.
 - `set_agent_permission` — An agent's action permission (block/ask per action kind)
 - `set_agent_connector`, `set_project_connector` — Switch a connector off for an agent / a Project (switching it back on is done in the desktop app)
 - `set_agent_connector_tool` — One connector tool of an agent to disabled, needs_approval or auto (a widening asks the user on an approval card)
-- `restore_definition` — Bring back an archived bot or agent (`definitionKind: "agent"`)
+- `restore_definition` — Bring back an archived bot or agent (`definitionKind: "agent"`; does not reset a live shipped starter agent to default — UI-only in Harness configuration → Agent roles)
 - `set_bot_order` — Bot display order (Bots page, Sessions bot section; `status agents` `botOrder`)
 
 ## When a change applies
@@ -158,21 +158,22 @@ workflow` before changing the corresponding domain.
   (`"agent"`); omitted, the representative bot's chat creates a bot and any other chat a
   workflow agent. The kind is fixed after creation.
 - Changing orchestration does not rewrite workflow instructions or agents.
-- `set_route` is the Lead default for new sessions. A model chosen in New Task
-  changes that default only when the user actually picks one there.
+- `set_route` sets the Lead default for new sessions. A New Task pick keeps
+  that default, or seeds it if none exists.
   `route.fallbacks` (ordered models, each on a different provider from the
   primary and the others; `[]` clears) works the same on `set_route` (Lead),
   `set_agent_route` (agents and bots, Mixy included) and `set_web_search_route`.
-  Running sessions on that route read the chain at their next hop: an edit
-  applies at once, and `[]` stops further hops, so the turn ends with the
-  provider's own limit error. A session on another model follows no chain.
+  A Lead or bot picking a model in its chain tries it first, then the other
+  models in configured order. Unlisted picks and pinned workers don't inherit
+  Main. Edits apply at the next hop; `[]` stops further hops.
   `status model` returns `route.autoEffort`, `route.fallbacks`, and the
   position of this conversation (`session`) and other Lead conversations
   (`sessions`): `current` vs `primary`, `onPrimary`, `fallbackIndex`, the
-  `fallbacks` it follows now, `next`, and `failures` (why it left each model);
-  `status agents` `sessions` gives the same for bot chats and sub-agents. A
-  session that fell back stays there until `reset_route_fallback` returns it
-  to its primary from its next turn (chain restarted).
+  `fallbacks` it follows now, `next` (next untried candidate, not a live
+  availability check), and `failures` (why it left each model).
+  `status agents` gives the same for bot chats and sub-agents. A recovered
+  primary can return automatically; `reset_route_fallback` restarts the
+  chain from the session's primary on its next turn.
 - Session actions on another session need the Mixdog app or daemon to host
   it; a bot's thread reaches only its own bot's sessions. `continue_in_model`
   does not resend the stopped turn: the user resumes it there.
@@ -271,6 +272,33 @@ key's source.
   are read and changed with the `memory` tool, not setup.
 - If no supported action exposes a requested Memory interval, report it as
   unavailable rather than editing configuration.
+
+## Harness configuration
+
+`setup` has no dedicated `harness` action, `status` domain, or `open` target.
+Supported actions stay limited to `set_profile` (`language`), `set_output_style`
+(active style), `set_appearance` (`toolActivityExpansion`),
+`set_orchestration_mode` (default mode), `set_instruction_files` (external
+`AGENTS.md` / `CLAUDE.md`), `set_workflow`, and
+`read/create/save/delete/restore_definition`.
+
+- UI-only in Settings → Harness configuration (never edit `data_dir/harness.json`
+  or `data_dir/{rules,output-styles,orchestration,projects}` directly):
+  - Shared system rules (System prompt) and shared role Markdown files (Agent
+    roles): On/Off, edit, reset, plus reorder for system rules (no delete).
+  - Model instructions: On/Off, edit, reset, reorder shipped rules; add, edit,
+    or delete custom rules.
+  - Tool use: per-tool On/Off exclusions by exact built-in or MCP tool ID
+    (separate from `set_builtin_enabled`, `set_web_search_enabled`,
+    `set_memory_enabled`; `load_tool`/`call_tool` cannot be disabled;
+    `web_fetch` also governs `local_fetch`/`image_fetch`).
+  - Output style (including shared output format) and Delegation mode texts:
+    edit and reset (revision-checked).
+  - Project instructions (no built-in default): edit, toggle, or clear `common`;
+    add, edit, toggle, or delete per-project `<slug>` entries.
+  - Prompt preview, and resetting a shipped starter agent definition to default.
+- Saving override text identical to the shipped default, or resetting, removes
+  the override file so future shipped updates apply automatically.
 
 ## Built-in features
 

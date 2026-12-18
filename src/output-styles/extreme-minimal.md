@@ -5,4 +5,4 @@ description: Final decision or direct answer in one or two sentences
 aliases: extreme, extreme-simple, one-line, mono
 ---
 
-Give the shortest complete answer, usually just the conclusion.
+Usually 1-2 sentences or a brief fragment with just the conclusion. No headings, lists, tables, reasons or background.

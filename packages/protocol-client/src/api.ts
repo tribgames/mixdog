@@ -412,8 +412,10 @@ export interface ProtocolClient<S = Json> {
   whenThreadSettled(threadId: string): Promise<boolean>;
   /** Reads local subscription bookkeeping without sending a request or opening the thread. */
   threadSubscription(threadId: string): ThreadSubscription;
-  /** Checks every live subscription owned by this connection, including that it still has the expected view feeds. */
-  confirmFeeds(feedIds: readonly string[]): Promise<boolean>;
+  /** Checks every live subscription owned by this connection, including that it still has the expected view feeds.
+   *  With `folded`, a successful check also waits for each followed thread's folds through the ordered reply. It calls
+   *  `folded` at that boundary, before the thread's next live fold; dropped subscriptions are not awaited or called. */
+  confirmFeeds(feedIds: readonly string[], folded?: (threadId: string) => void): Promise<boolean>;
   /** `thread/unsubscribe`; drops the folded thread. Never stops work (X10). */
   unsubscribeThread(threadId: string, options?: Pick<CallOptions, 'sent'>): Promise<void>;
   /** `app/subscribe`, restored on reconnect with `resumeFrom`. */

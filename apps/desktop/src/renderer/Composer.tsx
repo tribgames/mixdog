@@ -184,6 +184,8 @@ export type ComposerProps = {
   steerItems?: PendingPromptItem[];
   /** Messages held for the running turn's end, in the order they run: the queue tray rides on the card. */
   heldItems?: PendingPromptItem[];
+  /** Increments when a held message leaves the tray by promotion into the transcript so the tray snaps instead of easing. */
+  heldTraySnap?: number;
   pendingSubmissionIds?: Array<string | number>;
   onQueuedRestored?: (ids: string[]) => void;
   /** A slash command sent mid-turn that the session holds for the turn's end. */
@@ -257,6 +259,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     contextBar,
     steerItems,
     heldItems,
+    heldTraySnap,
     pendingSubmissionIds,
     onQueuedRestored,
     onSlashHeld,
@@ -277,6 +280,13 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   const [draft, setDraft] = useState(() => stashedComposerDraft(identityScope));
   const [submitting, setSubmitting] = useState(false);
   const [submissionRecoveryVersion, setSubmissionRecoveryVersion] = useState(0);
+  const [attachmentTraySnap, setAttachmentTraySnap] = useState(0);
+  // External-store clears (quotes, visualize feedback) can flush in a sync lane ahead of React state updates.
+  const storeTraySnapRef = useRef(0);
+  const onTrayCleared = useCallback((kind: 'attachments' | 'store') => {
+    if (kind === 'attachments') setAttachmentTraySnap((count) => count + 1);
+    else storeTraySnapRef.current += 1;
+  }, []);
   const submittingRef = useRef(false);
   const mountedRef = useRef(true);
   // A failed transport acknowledgement may still have landed in the session.
@@ -755,6 +765,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     onQueuedRestored,
     selectedSkill: skillSelection.name,
     onSkillSubmitted: skillSelection.submitted,
+    onTrayCleared,
     sessionId,
     plainText: agentMode,
     modelMissing: !(provider && model),
@@ -819,8 +830,8 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   // Pins and picks queued from the session's visualize panel make a message
   // sendable on their own.
   // Passages quoted from a reply do the same.
-  const quotesPending = useReplyQuotes(sessionId).length > 0;
-  const feedbackPending = visualizeFeedbackPending(useVisualizeFeedback(sessionId)) || quotesPending;
+  const replyQuotes = useReplyQuotes(sessionId);
+  const feedbackPending = visualizeFeedbackPending(useVisualizeFeedback(sessionId)) || replyQuotes.length > 0;
   // A dictation in flight owns the send disc even during a running turn, so
   // the take is sent into the turn instead of the press interrupting it.
   const stopOnly =
@@ -1001,7 +1012,8 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   const layoutKey = `${surfaceActive ? 1 : 0}:${bare ? 1 : 0}:${usageReadout ? 1 : 0}:${contextBar ? 1 : 0}:${identityScope}`;
   const oneLineOverflows = useOneLineOverflow(paletteAnchor, !phone && !roomMembers && !bare, layoutKey, surfaceActive);
   const card = !roomMembers && (phone || oneLineOverflows);
-  const dockChromeKey = `${attachments.length}:${heldItems?.length ?? 0}:${btw.card ? 1 : 0}:${card ? 1 : 0}:${feedbackPending ? 1 : 0}`;
+  const inputTraySnap = attachmentTraySnap + storeTraySnapRef.current;
+  const dockChromeKey = `${attachments.length}:${heldItems?.length ?? 0}:${btw.card ? 1 : 0}:${card ? 1 : 0}:${feedbackPending ? 1 : 0}:${replyQuotes.length}:${inputTraySnap}:${heldTraySnap ?? 0}`;
   const lastDockChromeKey = useRef(dockChromeKey);
   // In-flow composer trays (attachments, queued prompts, cards) change dock height inside React's commit;
   // re-measure the transcript dock inset before paint rather than waiting for ResizeObserver on the next frame.
@@ -1048,7 +1060,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       {/* The phone's pickers line keeps its height after the first message,
           so the card below it never moves when the chat starts. */}
       {phone && !agentMode && <div className="composer-context-line">{contextBar}</div>}
-      <ComposerTray scope={held ? '' : identityScope}>
+      <ComposerTray scope={held ? '' : identityScope} snapKey={heldTraySnap}>
         {heldItems && heldItems.length > 0 && <ComposerQueueTray items={heldItems} />}
         <MessageUndoBand />
       </ComposerTray>
@@ -1124,7 +1136,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
             onOpenSkillSettings={() => onOpenSettings('skills')}
           />
         )}
-        <ComposerTray scope={identityScope}>
+        <ComposerTray scope={identityScope} snapKey={inputTraySnap}>
           {attachments.length > 0 && (
             <AttachmentChips
               attachments={attachments}

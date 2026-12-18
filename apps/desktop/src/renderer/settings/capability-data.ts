@@ -25,6 +25,8 @@ export type CapabilityApi = Partial<
     | 'invokeCapability'
     | 'readCapabilities'
     | 'listProviderModels'
+    | 'listProjects'
+    | 'sections'
     | 'setModelRoute'
     | 'setFast'
     | 'getSnapshot'
@@ -68,6 +70,7 @@ export type CapabilityApi = Partial<
 export interface CapabilitySettingsProps {
   api: CapabilityApi;
   category: CapabilityCategory;
+  sessionId?: string;
   refreshNonce?: number;
   /** False while the host keeps the panel mounted but hidden (prewarm):
    *  it adopts the shared sweep and re-reads only once shown. */
@@ -88,6 +91,7 @@ export interface PanelContext {
   api: CapabilityApi;
   data: Record<string, unknown>;
   snapshot: SessionSnapshot;
+  sessionId?: string;
   pending: string;
   run<T = unknown>(
     capability: DesktopCapability,
@@ -99,6 +103,8 @@ export interface PanelContext {
   ): Promise<T | undefined>;
   /** Re-read just the plugin/skill/MCP sections, without a full sweep. */
   refreshExtensions(): Promise<void>;
+  /** Re-read just the instruction-file and harness-meta sections, without a full sweep. */
+  refreshHarness(): Promise<void>;
   route(model: DesktopModelOption): Promise<void>;
   setFast(enabled: boolean): Promise<void>;
   confirm(options: SettingsConfirmation): void;
@@ -138,6 +144,7 @@ export const SECTION_READS: ReadonlyArray<readonly [string, DesktopCapability, u
   ['compaction', 'getCompactionSettings'],
   ['outputStyles', 'listOutputStyles'],
   ['instructionFiles', 'listInstructionFiles'],
+  ['harnessMeta', 'getHarnessMeta'],
   ['orchestrationMode', 'getConfiguredOrchestrationMode'],
   ['providerSetup', 'getProviderSetup'],
   ['recap', 'getRecapSettings'],
@@ -448,6 +455,8 @@ export function preloadCapabilitySettings(
 
 /** Sections a plugin/skill/MCP change can touch. */
 export const EXTENSION_SECTIONS = ['plugins', 'skills', 'disabledSkills', 'mcp'] as const;
+/** Sections a harness or instruction-file change can touch. */
+export const HARNESS_SECTIONS = ['instructionFiles', 'harnessMeta'] as const;
 
 /** Overlay refreshed sections onto a settings data object and mark them loaded. */
 export function applySectionRefresh(

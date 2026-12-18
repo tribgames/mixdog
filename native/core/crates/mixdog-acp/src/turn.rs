@@ -1262,6 +1262,17 @@ impl Reply<'_> {
         }
     }
 
+    fn mark_stream_activity(&self, kind: StreamKind, has_content: bool) {
+        let resume = has_content && !self.calls_open();
+        self.context.mark(|progress, now| {
+            if resume {
+                progress.resumed_stream_delta(kind, now);
+            } else {
+                progress.stream_delta(kind, now);
+            }
+        });
+    }
+
     /// An item is opened by the first chunk that shows something, so none is left open with nothing to commit.
     async fn text(&mut self, chunk: &str) -> Result<(), RunError> {
         self.said.push_str(chunk);
@@ -1274,7 +1285,7 @@ impl Reply<'_> {
             self.batch_inline_chars = 0;
         }
         self.mark_output();
-        self.context.mark(|progress, now| progress.stream_delta(StreamKind::Text, now));
+        self.mark_stream_activity(StreamKind::Text, !chunk.trim().is_empty());
         self.mark(CallMark::Streaming).await;
         self.note_chunk();
         let shown = match &mut self.text {
@@ -1312,11 +1323,12 @@ impl Reply<'_> {
     }
 
     async fn thought(&mut self, chunk: &str) -> Result<(), RunError> {
-        if !self.calls_open() && !chunk.trim().is_empty() {
+        let has_content = !chunk.trim().is_empty();
+        if !self.calls_open() && has_content {
             self.seal_appended();
             self.batch_inline_chars = 0;
         }
-        self.context.mark(|progress, now| progress.stream_delta(StreamKind::Reasoning, now));
+        self.mark_stream_activity(StreamKind::Reasoning, has_content);
         self.mark(CallMark::Streaming).await;
         self.note_chunk();
         let surface = self.surface.clone();
@@ -2856,7 +2868,7 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
                     // Written, the prompt is the agent's: what is left to wait for is its first answer.
                     mixdog_rt::turn_trace!("[acp] agent session {} holds the turn's prompt", session.session_id);
                     session.mark_handoff_sent();
-                    context.mark(|progress, now| progress.stream_delta(StreamKind::Transport, now));
+                    context.mark(|progress, now| progress.request_written(now));
                     // The agent holds the prompt: its session is the conversation's from here. A record that cannot be
                     // saved leaves the conversation naming no session, and the next turn hands it over again.
                     if let Some(change) = record {
@@ -5021,6 +5033,99 @@ mod tests {
             assert!(marks.lock().unwrap().contains(&CallMark::Streaming));
             assert_eq!(*deltas.lock().unwrap(), vec!["  \nhello".to_owned()]);
         }
+    }
+
+    #[tokio::test]
+    async fn acp_turn_routes_prompt_flush_and_post_tool_response_activity() {
+        use mixdog_agent::agent_tool::progress::{ResponseActivity, Snapshot};
+
+        let ra = |phase, since, last| Some(ResponseActivity { phase, since, last_stream_activity_at: last });
+        let thought = |s: &str| agent_says(json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": s } }));
+        let probe_surface = |rx: watch::Receiver<RunProgress>, seen: Arc<std::sync::Mutex<Vec<Snapshot>>>| -> Arc<dyn TurnSurface> {
+            Arc::new(RecordingSurface {
+                deltas: Arc::default(),
+                marks: Arc::default(),
+                usages: Arc::default(),
+                on_context_update: Arc::new(move |_: &TurnUsage| {
+                    seen.lock().unwrap().push(rx.borrow().snapshot(1_000).expect("progress snapshot"));
+                    Ok(())
+                }),
+            })
+        };
+        let take_one = |seen: &Arc<std::sync::Mutex<Vec<Snapshot>>>| {
+            let mut guard = seen.lock().unwrap();
+            assert_eq!(guard.len(), 1);
+            guard.remove(0)
+        };
+
+        let gated = gated_session().await;
+        let (tx, rx) = watch::channel(RunProgress::default());
+        let seen = Arc::default();
+        let feeder = gated.reply_to_next_prompt(vec![context_report(10), prompt_ends(1, "end_turn")]);
+        let mut ctx = test_context(CancellationToken::new());
+        ctx.progress = Some(tx);
+        assert!(matches!(run(&gated.session, probe_surface(rx, Arc::clone(&seen)), hi(), ctx).await, TurnEnd::Completed { .. }));
+        feeder.await.expect("feeder");
+        let flushed = take_one(&seen);
+        assert_eq!((flushed.stage.as_deref(), flushed.waiting_for_transport, flushed.waiting_for_first_semantic), (Some("requesting"), false, true));
+        assert_eq!(flushed.response_activity, ra("waiting", 1_000, 0));
+
+        let gated = gated_session().await;
+        gated.session.take(thought("woke"));
+        gated.session.take(context_report(10));
+        let (tx, rx) = watch::channel(RunProgress::default());
+        let seen = Arc::default();
+        let mut ctx = test_context(CancellationToken::new());
+        ctx.progress = Some(tx);
+        assert!(matches!(run(&gated.session, probe_surface(rx, Arc::clone(&seen)), Ask::Reply, ctx).await, TurnEnd::Completed { .. }));
+        let woke = take_one(&seen);
+        assert_eq!((woke.stage.as_deref(), woke.model_request_started_at, woke.response_activity), (Some("streaming"), 0, ra("thinking", 1_000, 1_000)));
+
+        let gated = gated_session().await;
+        let clock = Arc::new(std::sync::atomic::AtomicI64::new(1_000));
+        let (tx, rx) = watch::channel(RunProgress::default());
+        let snap = |t| rx.borrow().snapshot(t).expect("progress snapshot");
+        let mut ctx = timed_context(&clock);
+        ctx.progress = Some(tx.clone());
+        let (launched, _launched_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut reply = reply_with_plan(&gated.session, Arc::new(CloseProbeSurface::new(None, None)), &ctx, launched);
+        reply.running = 0;
+        reply.planning = 0;
+        tx.send_modify(|p| {
+            p.ask_start(1_000);
+            p.stage_change("requesting", 1_000);
+            p.request_written(1_000);
+        });
+        reply.call_card(&json!({ "toolCallId": "a1", "title": "Run", "kind": "execute", "status": "in_progress" })).await.expect("open a1");
+        reply.thought("open").await.expect("open thought");
+        assert_eq!((snap(1_000).stage.as_deref(), snap(1_000).response_activity), (Some("tool_running"), None));
+        reply.call_card(&json!({ "toolCallId": "a1", "status": "completed" })).await.expect("close a1");
+        reply.thought("  \n").await.expect("blank thought");
+        assert_eq!(snap(1_000).response_activity, None);
+        clock.store(2_000, std::sync::atomic::Ordering::SeqCst);
+        reply.thought("resumed").await.expect("resumed thought");
+        assert_eq!((snap(2_000).stage.as_deref(), snap(2_000).response_activity), (Some("tool_running"), ra("thinking", 2_000, 2_000)));
+        let id = reply.open_handed("read", &json!({})).await.expect("open handed");
+        reply.running = 1;
+        assert_eq!(snap(2_000).response_activity, None);
+        let (answer_tx, _answer_rx) = tokio::sync::oneshot::channel();
+        let finished = LaunchedResult {
+            row: rows::tool_result(new_item_id(), &id, "ok".into(), false, None),
+            skill_bodies: Vec::new(),
+            committed: None,
+            reply: Some(LaunchedAnswer {
+                ask: ToolAsk { name: "read".into(), arguments: json!({}), received: tokio::time::Instant::now(), answer: answer_tx },
+                answer: crate::mcp::result_text("ok".into(), false),
+                aborted: false,
+            }),
+        };
+        assert!(reply.launch_ended(finished).await.expect("end handed").is_none());
+        clock.store(3_000, std::sync::atomic::Ordering::SeqCst);
+        reply.text("done").await.expect("resumed text");
+        assert_eq!(
+            (snap(3_000).stage.as_deref(), snap(3_000).model_request_started_at, snap(3_000).response_activity),
+            (Some("tool_running"), 1_000, ra("streaming", 3_000, 3_000))
+        );
     }
 
     #[test]

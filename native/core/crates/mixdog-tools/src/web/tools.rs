@@ -785,8 +785,8 @@ fn fetch_schema(url_description: &str) -> JsonValue {
                 "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }],
                 "description": url_description,
             },
-            "startIndex": { "type": "integer", "minimum": 0, "description": "Character offset." },
-            "maxLength": { "type": "integer", "minimum": 0, "description": "Default 48000; 0 unlimited." },
+            "startIndex": { "type": "integer", "minimum": 0, "description": "UTF-16 offset." },
+            "maxLength": { "type": "integer", "minimum": 0, "description": "UTF-16 length; default 48000, 0 unlimited." },
         },
         "required": ["url"],
         "additionalProperties": false,
@@ -848,7 +848,7 @@ web_tool!(
     "web_search",
     "Mixdog Web Search",
     Some("Unfamiliar names, products, models, recent or external facts; search before answering from memory."),
-    "Search web for recent, external, or unfamiliar facts. When an answer uses search results, end with the source URLs as links.",
+    "Search the web for recent, external, or unfamiliar facts. When used, end with source URLs as links.",
     json!({
         "type": "object",
         "properties": {
@@ -858,7 +858,7 @@ web_tool!(
             },
             "site": {
                 "type": "string",
-                "description": "Domain(s); supports OR.",
+                "description": "Domain(s), e.g. \"a.com OR b.com\" (also comma/space/| or site:).",
             },
             "maxResults": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Default 10." },
             "locale": {
@@ -876,7 +876,7 @@ web_tool!(
                         "additionalProperties": false,
                     },
                 ],
-                "description": "ko-KR or location.",
+                "description": "Tag (e.g. ko-KR) or location object.",
             },
             "contextSize": {
                 "type": "string",
@@ -897,9 +897,9 @@ web_tool!(
     "web_fetch",
     "Mixdog Web Fetch",
     Some("Page or docs body from a known URL; not discovery (web_search)."),
-    "Fetch known URLs (binaries saved to session; >10 MB cut); search: web_search. Non-loopback private or sign-in-only URLs fail; use an authenticated route (gh in shell, a connected MCP server) for those.",
+    "Fetch known URLs (binaries saved to session; >10 MiB cut); discovery: web_search. Non-loopback private or sign-in-only URLs fail; use gh in shell or a connected MCP server.",
     fetch_schema(
-        "Public or loopback URL(s): <=10 public (extras dropped), <=8 all-loopback or all-image (rejected if over); separate loopback and public calls; other private addresses fail."
+        "Public or loopback URL(s): <=10 public by default (configurable; extras dropped), <=8 all-loopback or all-image (rejected if over); keep loopback and public separate; other private addresses fail."
     ),
     true,
     false,

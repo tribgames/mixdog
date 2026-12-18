@@ -490,11 +490,16 @@ impl DirectorySessionPort {
             return Err(failed(format!("session {session_id} is not available")));
         };
         let busy = self.parts.listing.live_sources().await.map_err(failed)?.working.iter().any(|id| id == thread.as_str());
+        let activity = if busy { self.parts.listing.response_activity(thread.as_str()) } else { None };
         let quota_resume = self.parts.quota.entry(thread.as_str()).map_or(Value::Null, |entry| entry.public());
         let send = self.parts.send.get().map_err(failed)?;
         let agents_working = mixdog_services::task_reports::follow::FollowHost::pending_work(&**send.tasks.host(), thread.as_str(), None).await;
         let legacy_switch_on = self.parts.ai_titles.legacy_auto_effort();
-        Ok(session_control::status(thread.as_str(), &header, busy, agents_working, quota_resume, legacy_switch_on))
+        let mut status = session_control::status(thread.as_str(), &header, busy, agents_working, quota_resume, legacy_switch_on);
+        if let Some((activity, now_ms)) = activity {
+            session_control::insert_response_activity(&mut status, activity, now_ms);
+        }
+        Ok(status)
     }
 
     /// Only the requested window, oldest first, and whether older rows exist.

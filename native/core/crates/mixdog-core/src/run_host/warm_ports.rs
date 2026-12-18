@@ -77,12 +77,12 @@ pub struct StoredSend {
 impl WarmStore for NextRequestSource {
     async fn reminder(&self, session_id: &str, model: &str) -> Result<Option<String>, String> {
         let header = self.header_now(&ThreadId::from(session_id)).await?;
-        self.tail_text_of(&header, model)
+        self.tail_text_of(&header, model).await
     }
 
     async fn last_sent(&self, session_id: &str) -> Result<Option<StoredSend>, String> {
         let Some((sent, header)) = NextRequestSource::last_sent(self, &ThreadId::from(session_id)).await else { return Ok(None) };
-        let reminder = self.tail_text_of(&header, &sent.material.request.model)?;
+        let reminder = self.tail_text_of(&header, &sent.material.request.model).await?;
         Ok(Some(StoredSend {
             request: Arc::unwrap_or_clone(sent.material.request),
             provider: sent.material.provider,

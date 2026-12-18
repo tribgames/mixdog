@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TranscriptEntryWait } from '../shared/transcript-read-diagnostics';
-import type { PendingPromptItem } from './conversation-prompt-items';
+import { itemPlacesById, type PendingPromptItem } from './conversation-prompt-items';
+import { useMobileRemoteSurface } from './mobile-surface';
 import { transcriptTurnKeys } from './renderer-logic.mjs';
 import type { Snapshot } from './desktop-types';
 import { commandActivityStartedAt, commandShowsActivity } from './transcript-status';
@@ -101,7 +102,11 @@ export function useConversationTimeline({
   onEntryStalled,
   onTranscriptHiddenChange,
 }: {
-  view: Pick<ConversationViewport, 'viewport' | 'content' | 'follow' | 'scrollToEndRef'>;
+  view: Pick<ConversationViewport, 'viewport' | 'content' | 'scrollToEndRef'> & {
+    follow: Omit<ConversationViewport['follow'], 'setHasNewer'> & {
+      setHasNewer?: ConversationViewport['follow']['setHasNewer'];
+    };
+  };
   source: Pick<
     ConversationTranscriptSource,
     | 'transcriptIdentity'
@@ -116,7 +121,12 @@ export function useConversationTimeline({
     | 'transcriptHistoryRevision'
     | 'transcriptOlderReading'
     | 'transcriptAroundReading'
-  > & { transcriptOlderCapped?: boolean; transcriptHasOlder?: boolean };
+  > & {
+    transcriptOlderCapped?: boolean;
+    transcriptHasOlder?: boolean;
+    transcriptHasNewer?: boolean;
+    transcriptHistoryFailed?: boolean;
+  };
   sessionKey: string;
   draftMode: boolean;
   snapshot: Snapshot;
@@ -129,7 +139,7 @@ export function useConversationTimeline({
   /** An agent chat or bot room: hidden tool/thinking rows take zero height, so older
    *  history paging must follow visible viewport fill rather than raw row counts. */
   agentMode?: boolean;
-  /** The list is not mounted yet (held one frame behind the cover): the
+  /** The list is not mounted yet (held behind the cover until the lane arrives): the
    *  reveal and the entry record start only once it is. */
   listHeld?: boolean;
   onEntryRevealed?: (sessionKey: string) => void;
@@ -139,17 +149,74 @@ export function useConversationTimeline({
   onTranscriptHiddenChange?: (hidden: boolean) => void;
 }) {
   const { viewport, content, follow, scrollToEndRef } = view;
-  const { settledItems, liveSettledItems, settledRowItems, requestEarlierTranscript, resetTranscriptToLive } = source;
+  const { liveSettledItems, requestEarlierTranscript, resetTranscriptToLive } = source;
   const identity = source.transcriptIdentity.current;
   const liveItem = source.activeStreamingTail;
   const showTimeline = source.showTranscriptTimeline;
-  const { following, hasScrollGesture, resume: resumeFollow, arm: armFollow } = follow;
+  const { following, hasScrollGesture, resume: resumeFollow, arm: armFollow, setHasNewer } = follow;
+  const phone = useMobileRemoteSurface();
+  const readerAt = source.transcriptReaderAt;
+  const version = typeof snapshot.transcriptWindowVersion === 'number' ? snapshot.transcriptWindowVersion : undefined;
+  const generation = snapshot.transcriptGeneration;
+  const visit = usePanePresentation().visit;
+  const frame = { items: source.settledItems, identity, visit, generation, version };
+  const shown = useRef<(typeof frame & { first: string }) | null>(null);
+  const previous = shown.current;
+  const head = idOf(frame.items[0]);
+  const tail = idOf(frame.items.at(-1));
+  // A reread may drop even the first record on screen (a page can fold into one tool row). Reuse just the
+  // missing prefix, before projecting rows, so a partly held tool group stays whole and new replies still arrive.
+  const overlap =
+    phone &&
+    following &&
+    readerAt &&
+    previous?.identity === identity &&
+    previous.visit === visit &&
+    previous.generation === generation &&
+    previous.version !== version &&
+    !listHeld &&
+    showTimeline &&
+    frame.items === liveSettledItems &&
+    source.transcriptHasOlder &&
+    !source.transcriptAroundReading &&
+    !source.transcriptHistoryFailed &&
+    !source.transcriptOlderCapped &&
+    head !== undefined &&
+    tail !== undefined &&
+    !itemPlacesById(frame.items).has(previous.first)
+      ? itemPlacesById(previous.items).get(head)
+      : undefined;
+  const gap =
+    previous !== null &&
+    overlap !== undefined &&
+    overlap > (itemPlacesById(previous.items).get(previous.first) ?? Infinity);
+  // The retained prefix fills the pane, so the ordinary extent check cannot ask for this page. Release on a
+  // refused or exhausted read (same window, no read outstanding) just as for a cold entry.
+  const [asked, setAsked] = useState('');
+  const page = `${identity}\n${visit}\n${version}`;
+  const ask = gap && !source.transcriptOlderReading && asked !== page;
+  useLayoutEffect(() => {
+    if (!ask || !readerAt || tail === undefined) return;
+    setAsked(page);
+    readerAt(tail, tail, true);
+  }, [ask, page, readerAt, tail]);
+  const retained = gap && (ask || source.transcriptOlderReading) ? previous.items : null;
+  const { settledItems, settledRowItems } = useMemo(() => {
+    if (!retained) return { settledItems: source.settledItems, settledRowItems: source.settledRowItems };
+    const prefix = retained.slice(0, overlap);
+    const items = prefix.concat(source.settledItems);
+    return {
+      settledItems: items,
+      settledRowItems: source.settledRowItems === source.settledItems ? items : prefix.concat(source.settledRowItems),
+    };
+  }, [retained, overlap, source.settledItems, source.settledRowItems]);
   // The state's own turn keys are the live rows': a history window, or rows read above the live ones, makes its own.
   const ownTurnKeys = settledItems === liveSettledItems ? snapshot.transcriptTurnKeys : undefined;
   const { settledTurnKeys, transcriptRows, turnPastEnd, pastLastEnd, trailingCheckpointShown } = useTranscriptRows({
     identity,
     sessionKey,
     settledItems,
+    liveSettledItems,
     settledRowItems,
     failedTurnKeys: snapshot.failedTurnKeys,
     precomputedTurnKeys: ownTurnKeys,
@@ -184,7 +251,8 @@ export function useConversationTimeline({
   // end. A stored preview waits for the lane, whose window may read it.
   const unreached =
     !source.transcriptReaderAt && !source.transcriptAroundReading && snapshot.transcriptPreview !== true ? 'end' : null;
-  const offRows = opening && !placedRows ? (placeOffRows(transcriptRows, settledItems, opening) ?? unreached) : null;
+  const offRows =
+    opening && !placedRows && !listHeld ? (placeOffRows(transcriptRows, settledItems, opening) ?? unreached) : null;
   useLayoutEffect(() => {
     if (offRows === 'end') voidReaderPlace(pane, sessionKey);
     else if (offRows) openReaderPlace(pane, sessionKey, offRows);
@@ -198,7 +266,7 @@ export function useConversationTimeline({
   });
   const draft = draftMode || sessionKey === 'new-task';
   const listMounted = useRef('');
-  if (!showTimeline) listMounted.current = '';
+  if (!showTimeline || listHeld) listMounted.current = '';
   else if (placedRows) listMounted.current = identity;
   const transcriptListShown = showTimeline && !listHeld && listMounted.current === identity;
   // Keep the end in place while older pages fill the pane. A complete short history starts at the top on every visit.
@@ -228,7 +296,6 @@ export function useConversationTimeline({
     const space = content.current;
     return !root || !space || !bodyPendingInView(root, space, true);
   }, [content, pane, sessionKey, viewport]);
-  const readerAt = source.transcriptReaderAt;
   const revision = source.transcriptHistoryRevision;
   const rowsRef = useRef(transcriptRows);
   rowsRef.current = transcriptRows;
@@ -278,6 +345,7 @@ export function useConversationTimeline({
     if (populated && transcriptRevealed) setShownIdentity(identity);
     else if (shownIdentity !== '') setShownIdentity('');
   }
+  // A phone entry must show the same complete Markdown constructs as the paced row that takes over.
   const transcriptEntering = !transcriptRevealed && shownIdentity !== identity;
   // No rows to show and no read out that may bring some: the visit is entered as empty. Rows a later read brings are
   // revealed as any.
@@ -308,7 +376,6 @@ export function useConversationTimeline({
   recordsRef.current = records;
   // An empty tail can wait on a history page before the first record arrives.
   const surfaceActive = useSurfaceActive();
-  const { visit } = presentation;
   const entryVisit = `${sessionKey}\n${visit}`;
   const entryUnshown = !draft && !entered && recordsInHand;
   const watchVisible = useEntryOnScreen() && surfaceActive;
@@ -358,13 +425,17 @@ export function useConversationTimeline({
     onTranscriptHiddenChange?.(!transcriptRevealed);
     return () => onTranscriptHiddenChange?.(false);
   }, [onTranscriptHiddenChange, transcriptRevealed]);
+  const followedFrame = useRef<typeof frame | null>(null);
+  followedFrame.current = phone && following && transcriptRevealed ? frame : null;
   // A positioned transcript pages by where the reader is: the pane says so on every scroll and whenever the window shown
   // changes; the window decides what that view is near.
   /** Tells the window where the reader is: the rows under the viewport as it stands when this is called, which is where a
    *  scroll arrived when its event is heard. */
   const reportReader = useCallback(() => {
+    if (retained) return;
     const root = viewport.current;
     const at = root ? readerItems(root, rowsRef.current) : null;
+    shown.current = followedFrame.current && at ? { ...followedFrame.current, first: at.first } : null;
     if (!agentMode) {
       if (at) readerAt?.(at.first, at.last);
       return;
@@ -376,7 +447,7 @@ export function useConversationTimeline({
         (!following && position.top <= Math.max(TRANSCRIPT_HISTORY_TOP_PX, position.viewportHeight)));
     if (at) readerAt?.(at.first, at.last, askOlder);
     else if (askOlder) requestEarlierTranscript();
-  }, [agentMode, following, readerAt, requestEarlierTranscript, viewport]);
+  }, [agentMode, following, readerAt, requestEarlierTranscript, viewport, retained]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the window's revision and the rows' count are the triggers
   useEffect(() => {
     if (readerAt && transcriptRevealed) reportReader();
@@ -398,9 +469,11 @@ export function useConversationTimeline({
   }, [readerAt, requestEarlierTranscript, viewport]);
   // The latest reply lives on the live tail: a history window gives way.
   const jumpToLatest = useCallback(() => {
+    wasOpening.current = false;
+    voidReaderPlace(pane, sessionKey);
     resetTranscriptToLive();
     resumeFollow();
-  }, [resetTranscriptToLive, resumeFollow]);
+  }, [pane, sessionKey, resetTranscriptToLive, resumeFollow]);
   // A tapped notification for this session lands on its latest reply.
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -410,19 +483,25 @@ export function useConversationTimeline({
     window.addEventListener(NOTIFICATION_JUMP_LATEST_EVENT, onJump);
     return () => window.removeEventListener(NOTIFICATION_JUMP_LATEST_EVENT, onJump);
   }, [jumpToLatest, sessionKey]);
-  const windowGeneration = typeof snapshot.transcriptGeneration === 'number' ? snapshot.transcriptGeneration : 0;
+  const hasNewer = Boolean(source.transcriptHasNewer);
+  useLayoutEffect(() => {
+    setHasNewer?.(hasNewer);
+  }, [hasNewer, setHasNewer]);
+  const windowGeneration =
+    typeof snapshot.transcriptGeneration === 'number' ? snapshot.transcriptGeneration : undefined;
   const shouldAnchorTranscriptBottom = useConversationFollowEffects({
     armFollow,
     following,
+    hasNewer,
+    checkOverflow: transcriptListShown && !opening,
     scrollToEndRef,
-    settledItems,
     transcriptRows,
     transcriptSessionKey: sessionKey,
     viewport,
-    windowGeneration: readerAt ? windowGeneration : undefined,
+    windowGeneration,
   });
-  // A jump the entry brings opens its place after the entry's arm, so it is called here, after it.
-  useTranscriptJump({ sessionId: draft ? '' : sessionKey, leaveTail: follow.pause });
+  // Take the jump after the entry's arm, once the pane is ready to hold its place.
+  useTranscriptJump({ sessionId: draft || listHeld ? '' : sessionKey, leaveTail: follow.pause });
   const olderHistoryCapped =
     agentMode &&
     Boolean(source.transcriptOlderCapped) &&
@@ -444,7 +523,7 @@ export function useConversationTimeline({
     transcriptRows,
     transcriptRevealed,
     /** The list has not been revealed yet: its rows are laid out unseen for the first time. */
-    transcriptEntering,
+    transcriptEntering: phone && transcriptEntering ? ('restore' as const) : transcriptEntering,
     /** The list is mounted: its rows hold the place its reader is put at. */
     transcriptListShown,
     /** Underfilled rows sit at the pane's foot while older history is available. */

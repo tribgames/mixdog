@@ -24,6 +24,7 @@ i18next.addResourceBundle('ko', 'translation', {
   Settings: '설정',
   History: '기록',
   Choose: '선택',
+  Preview: '미리보기',
   Empty: '비어 있음',
   'Custom providers': '사용자 지정 제공자',
   'Add custom provider': '사용자 지정 제공자 추가',
@@ -143,7 +144,7 @@ test('custom output style named like a catalog key stays literal', async (ctx) =
   const text = document.querySelector('main').textContent;
   assert.ok(text.includes('History') && text.includes('Settings'));
   assert.ok(!text.includes('기록') && !text.includes('설정'));
-  assert.ok([...document.querySelectorAll('button')].some((b) => b.textContent === '선택'));
+  assert.equal(document.querySelectorAll('input[type="radio"]').length, 2);
 });
 
 test('provider panels preserve status tones and custom names in English and Korean', async (ctx) => {

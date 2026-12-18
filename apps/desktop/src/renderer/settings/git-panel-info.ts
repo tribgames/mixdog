@@ -1,4 +1,12 @@
 import type { DesktopApi, DesktopGithubCliAccount, DesktopGithubCliStatus } from '../../shared/contract';
+import { t } from '../i18n';
+import { recordDesktopStatus } from './desktop-status-cache';
+
+export async function installGitCli(api: Pick<DesktopApi, 'installGitCli' | 'gitCliStatus'>) {
+  const next = await api.installGitCli?.();
+  if (!next?.installed) throw new Error(t('Git installation did not complete.'));
+  return recordDesktopStatus(api, 'gitCli', next);
+}
 
 type GitPanelApi = Partial<Pick<DesktopApi, 'githubCliStatus' | 'githubCliAccount'>>;
 

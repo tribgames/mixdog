@@ -2726,6 +2726,30 @@
     },
     {
       "class": "C2",
+      "method": "agent/resetAgentDefinition",
+      "mutation": {
+        "domain": "agent",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "agent",
+        "field": "threadId",
+        "kind": "threadOrDomain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "AgentResetAgentDefinitionParams",
+      "result": "JsonValue",
+      "scope": {
+        "field": "threadId",
+        "kind": "threadOrNone"
+      }
+    },
+    {
+      "class": "C2",
       "method": "agent/purgeAgentDefinition",
       "mutation": {
         "domain": "agent",
@@ -3410,6 +3434,210 @@
         "relay"
       ],
       "params": "InstructionsSetInstructionFilesParams",
+      "result": "JsonValue",
+      "scope": {
+        "field": "threadId",
+        "kind": "threadOrNone"
+      }
+    },
+    {
+      "class": "C1",
+      "method": "instructions/getHarnessMeta",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "InstructionsGetHarnessMetaParams",
+      "result": "JsonValue",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "instructions/saveHarnessMeta",
+      "mutation": {
+        "domain": "instructions",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "instructions",
+        "field": "threadId",
+        "kind": "threadOrDomain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "InstructionsSaveHarnessMetaParams",
+      "result": "JsonValue",
+      "scope": {
+        "field": "threadId",
+        "kind": "threadOrNone"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "instructions/resetHarnessCategory",
+      "mutation": {
+        "domain": "instructions",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "instructions",
+        "field": "threadId",
+        "kind": "threadOrDomain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "InstructionsResetHarnessCategoryParams",
+      "result": "JsonValue",
+      "scope": {
+        "field": "threadId",
+        "kind": "threadOrNone"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "instructions/saveModelRule",
+      "mutation": {
+        "domain": "instructions",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "instructions",
+        "field": "threadId",
+        "kind": "threadOrDomain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "InstructionsSaveModelRuleParams",
+      "result": "JsonValue",
+      "scope": {
+        "field": "threadId",
+        "kind": "threadOrNone"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "instructions/deleteModelRule",
+      "mutation": {
+        "domain": "instructions",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "instructions",
+        "field": "threadId",
+        "kind": "threadOrDomain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "InstructionsDeleteModelRuleParams",
+      "result": "JsonValue",
+      "scope": {
+        "field": "threadId",
+        "kind": "threadOrNone"
+      }
+    },
+    {
+      "class": "C1",
+      "method": "instructions/previewHarness",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "InstructionsPreviewHarnessParams",
+      "result": "JsonValue",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C1",
+      "method": "instructions/listHarnessTools",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "InstructionsListHarnessToolsParams",
+      "result": "JsonValue",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "instructions/saveProjectInstruction",
+      "mutation": {
+        "domain": "instructions",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "instructions",
+        "field": "threadId",
+        "kind": "threadOrDomain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "InstructionsSaveProjectInstructionParams",
+      "result": "JsonValue",
+      "scope": {
+        "field": "threadId",
+        "kind": "threadOrNone"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "instructions/deleteProjectInstruction",
+      "mutation": {
+        "domain": "instructions",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "instructions",
+        "field": "threadId",
+        "kind": "threadOrDomain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "InstructionsDeleteProjectInstructionParams",
       "result": "JsonValue",
       "scope": {
         "field": "threadId",

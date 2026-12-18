@@ -5,7 +5,7 @@
     "notifications": "Notification permission/subscription requires a user gesture on the device receiving notifications; set_notification_preferences changes only scope, events and quiet hours of a device already paired.",
     "pairing": "Pairing credentials and OS permission approvals remain in the visible UI.",
     "memoryContent": "Use the memory tool for Core Memory, not setup.",
-    "instructionTexts": "The Delegation and Output style instruction texts are edited in Settings → Delegation / Output style (revision-checked free text); choose the active output style with set_output_style.",
+    "instructionTexts": "Harness instruction texts (system prompt, model/project instructions, output styles, delegation modes, and role files) are edited in Settings → Harness configuration (revision-checked free text); choose the active style with set_output_style or mode with set_orchestration_mode.",
     "mediaConnectorPins": "Connector-credit media lanes (such as Dreamina) cannot be pinned by an agent; the user pins them in Extensions → Media generation."
   }
 }

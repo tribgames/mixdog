@@ -126,6 +126,7 @@ const MUTATION_KEYS: Partial<Record<string, readonly SidebarReferenceKey[]>> = {
   // A deleted bot's routines hide until its restore shows them again.
   deleteAgentDefinition: ['agents', 'channelSetup'],
   restoreAgentDefinition: ['agents', 'channelSetup'],
+  resetAgentDefinition: ['agents'],
   setAgentRoute: ['agents'],
   setWebSearchRoute: ['webSearchRoute'],
   addProject: ['projects'],

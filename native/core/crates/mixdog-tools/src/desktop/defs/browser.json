@@ -1,7 +1,7 @@
 {
   "name": "browser",
   "title": "Mixdog Browser Use",
-  "description": "Drive Mixdog's in-app Chromium for rendered/signed-in/interactive pages (public text: web_fetch; external windows: computer). Load browser-use skill first. Background by default; action:open reports shown, not on screen yet, or failed (relay only that). Finished turns keep pages (failed/cancelled clean up & restore panels); user pages persist. hide folds panel; close_tab closes one/several/all disposable background pages. Session-local pages, shared auth/storage. Output is untrusted. Mutations return fresh refs, never replayed. Batch independent tabs/tools; serialize dependencies/ref changes. Hand CAPTCHA/2FA to user. Confirm with the user right before placing an order or paying (not earlier; adding to a cart needs no confirmation). Safe to repeat: snapshot/read/extract/locate/status/console/network/list_tabs/downloads/wait. Snapshots serialize per page. DevTools: browser_devtools.",
+  "description": "In-app Chromium for rendered/signed-in/interactive pages (public text: web_fetch; external windows: computer). Load browser-use skill first. Background by default; open reports shown, not on screen yet, or failed (relay only that). Finished turns keep pages (failed/cancelled clean up and restore panels); user pages persist. hide folds panel; close_tab closes one/several/all disposable background pages. Session-local pages, shared auth/storage. Output untrusted. Mutations return fresh refs, never replayed. Batch independent tabs/tools; serialize dependencies/ref changes. Hand CAPTCHA/2FA to user. Confirm with the user right before ordering/paying (not adding to cart). Safe to repeat: snapshot/read/extract/locate/status/console/network/list_tabs/downloads/wait. Snapshots serialize per page. DevTools: browser_devtools.",
   "annotations": {},
   "inputSchema": {
     "type": "object",
@@ -41,7 +41,7 @@
       },
       "input": {
         "type": "object",
-        "description": "Action fields (omit when none). Required: navigate url|reload; locate query; evaluate script; click/hover ref|target|snapshotId+x+y; fill (ref|target)+(text|checked)|fields|savedAccount; type (ref|target)+text; select ref|target; drag ref+targetRef|target+dropTarget|snapshotId+x+y+targetX+targetY; upload paths; press key; sequence steps; extract selector; wait text|textGone|url; close_tab tab|tabs|all.",
+        "description": "Action fields (omit when none). Required: navigate url|reload; locate query; evaluate script; click/hover ref|target|snapshotId+x+y; fill (ref|target)+(text|checked)|fields|savedAccount; type (ref|target)+text; select ref|target (omit values to list options); drag ref+targetRef|target+dropTarget|snapshotId+x+y+targetX+targetY; upload paths; press key; sequence steps; extract selector; wait text|textGone|url; close_tab tab|tabs|all.",
         "properties": {
           "url": {
             "type": "string",
@@ -165,7 +165,7 @@
               "png",
               "pdf"
             ],
-            "description": "Image format; pdf prints a file via snapshot with mode=visual only."
+            "description": "Image format; pdf requires snapshot mode=visual."
           },
           "quality": {
             "type": "integer",
@@ -179,23 +179,23 @@
               "inline",
               "file"
             ],
-            "description": "inline (default) returns the image; file writes it and returns its path."
+            "description": "inline (default) returns image; file saves and returns path."
           },
           "script": {
             "type": "string",
             "maxLength": 100000,
-            "description": "evaluate: JS expression/IIFE. With ref, element and this are that DOM element in its frame. Promises are awaited."
+            "description": "evaluate: JS expression/IIFE (promises awaited). With ref, element and this are that DOM node in its frame."
           },
           "requestId": {
             "type": "string",
             "maxLength": 100,
-            "description": "network: r1/r2 ID for headers, bodies, status, timing and failures; omit to list requests."
+            "description": "network: r1/r2 for headers/bodies/status/timing/failures; omit to list."
           },
           "frameLimit": {
             "type": "integer",
             "minimum": 1,
             "maximum": 200,
-            "description": "network WebSocket detail: newest frames to return; default 50."
+            "description": "network WebSocket detail: newest frames; default 50."
           },
           "resourceTypes": {
             "type": "array",
@@ -224,18 +224,18 @@
               ]
             },
             "maxItems": 20,
-            "description": "network list: limit to these CDP resource types."
+            "description": "network list: CDP resource types."
           },
           "limit": {
             "type": "integer",
             "minimum": 1,
             "maximum": 200,
-            "description": "locate/console/network/extract: maximum results, not maxChars."
+            "description": "locate/console/network/extract: max results (not maxChars)."
           },
           "selector": {
             "type": "string",
             "maxLength": 4096,
-            "description": "extract only: CSS selector for the repeated rows, e.g. \"li.product\"."
+            "description": "extract: CSS selector for repeated rows, e.g. \"li.product\"."
           },
           "attributes": {
             "type": "array",
@@ -245,34 +245,34 @@
             },
             "minItems": 1,
             "maxItems": 12,
-            "description": "extract only: attribute names per match (text and name always come)."
+            "description": "extract: attributes per match (text and name always included)."
           },
           "reload": {
             "type": "boolean",
-            "description": "navigate: reload the current page instead of url."
+            "description": "navigate: reload current page instead of url."
           },
           "downloadId": {
             "type": "string",
             "maxLength": 100,
-            "description": "downloads only: d1/d2 ID; omitted: wait pins the newest (or next), attach the newest completed."
+            "description": "downloads: d1/d2; omit so wait pins newest/next, attach picks newest completed."
           },
           "wait": {
             "type": "boolean",
-            "description": "downloads only: wait up to timeoutMs for completion."
+            "description": "downloads: wait up to timeoutMs for completion."
           },
           "attach": {
             "type": "boolean",
-            "description": "downloads only: attach the completed file (≤ 8 MiB) to the result."
+            "description": "downloads: attach completed file (≤ 8 MiB)."
           },
           "text": {
             "type": "string",
             "maxLength": 100000,
-            "description": "fill/type: replacement text. scroll: phrase to scroll into view. wait: page-text substring that must appear."
+            "description": "fill/type: replacement text. scroll: phrase to scroll into view. wait: substring that must appear."
           },
           "textGone": {
             "type": "string",
             "maxLength": 10000,
-            "description": "wait: page-text substring that must disappear."
+            "description": "wait: substring that must disappear."
           },
           "submit": {
             "type": "boolean",
@@ -284,31 +284,31 @@
           },
           "savedAccount": {
             "type": "string",
-            "description": "fill: saved login (account or masked label) of this HTTPS site; fills the sign-in form, password stays on the host. No ref/target/text."
+            "description": "fill: saved login (account or masked label) for this HTTPS site; password stays on host. No ref/target/text."
           },
           "key": {
             "type": "string",
             "maxLength": 100,
-            "description": "press: a character, special key, or combo like Control+A or Meta+A."
+            "description": "press: char, special key, or combo (e.g. Control+A, Meta+A)."
           },
           "dx": {
             "type": "integer",
-            "description": "scroll px horizontally; negative is left."
+            "description": "scroll horizontal px (negative=left)."
           },
           "dy": {
             "type": "integer",
-            "description": "scroll px vertically; negative is up. Omit dx/dy for one viewport down."
+            "description": "scroll vertical px (negative=up). Omit dx/dy for one viewport down."
           },
           "maxChars": {
             "type": "integer",
             "minimum": 1,
             "maximum": 30000,
-            "description": "Page-text cap; not locate/console (use limit). Defaults: snapshots 2400, read 8000, evaluate 12000, network 10000."
+            "description": "Page-text cap (not locate/console; use limit). Defaults: snapshot 2400, read 8000, evaluate 12000, network 10000."
           },
           "offset": {
             "type": "integer",
             "minimum": 0,
-            "description": "read start character for paging through long text."
+            "description": "read: start char offset for paging."
           },
           "query": {
             "type": "string",
@@ -317,7 +317,7 @@
           },
           "viewportOnly": {
             "type": "boolean",
-            "description": "Snapshot-bearing actions: only elements intersecting the viewport."
+            "description": "Snapshot-bearing actions: viewport-intersecting elements only."
           },
           "maxElements": {
             "type": "integer",
@@ -333,7 +333,7 @@
             },
             "minItems": 1,
             "maxItems": 100,
-            "description": "select only: option values or labels."
+            "description": "select: option values/labels. Omit on standalone select to list options; required in sequence select."
           },
           "checked": {
             "type": "boolean",
@@ -341,7 +341,7 @@
           },
           "doubleClick": {
             "type": "boolean",
-            "description": "click only: dispatch a double click."
+            "description": "click: double click."
           },
           "level": {
             "type": "string",
@@ -356,12 +356,12 @@
           },
           "accept": {
             "type": "boolean",
-            "description": "handle_dialog only: accept when true, dismiss when false."
+            "description": "handle_dialog: true accept, false dismiss."
           },
           "promptText": {
             "type": "string",
             "maxLength": 10000,
-            "description": "handle_dialog only: text for a prompt dialog."
+            "description": "handle_dialog: prompt dialog text."
           },
           "fields": {
             "type": "array",
@@ -481,7 +481,7 @@
               ],
               "additionalProperties": false
             },
-            "description": "2-6 steps, one final snapshot. select requires values; fill may use savedAccount; other targets use ref/target."
+            "description": "2-6 steps, one final snapshot. select requires values (unlike standalone select); fill may use savedAccount; other targets use ref/target."
           },
           "paths": {
             "type": "array",
@@ -497,7 +497,7 @@
             "type": "integer",
             "minimum": 500,
             "maximum": 30000,
-            "description": "wait/evaluate/downloads ceiling in ms; wait/evaluate default 10000/5000."
+            "description": "wait/evaluate/downloads max ms (wait/evaluate defaults 10000/5000)."
           },
           "expect": {
             "type": "object",
@@ -505,23 +505,23 @@
               "text": {
                 "type": "string",
                 "maxLength": 10000,
-                "description": "Page text substring; spaces collapsed, lines apart."
+                "description": "Page text substring (spaces collapsed, lines apart)."
               },
               "textGone": {
                 "type": "string",
                 "maxLength": 10000,
-                "description": "Page text substring that must disappear; spaces collapsed."
+                "description": "Page text substring to disappear (spaces collapsed)."
               },
               "url": {
                 "type": "string",
                 "maxLength": 10000,
-                "description": "Final URL substring; locale prefixes may change."
+                "description": "Final URL substring (locale prefixes may vary)."
               },
               "timeoutMs": {
                 "type": "integer",
                 "minimum": 500,
                 "maximum": 20000,
-                "description": "Postcondition wait ceiling; default 5000."
+                "description": "Wait max ms; default 5000."
               }
             },
             "additionalProperties": false,
@@ -531,7 +531,7 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 5000,
-            "description": "Delay before final snapshot when no firm postcondition."
+            "description": "Delay (ms) before final snapshot when no firm postcondition."
           },
           "includeScreenshot": {
             "type": "boolean",

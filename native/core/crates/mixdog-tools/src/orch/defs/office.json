@@ -1,7 +1,7 @@
 {
   "name": "office",
   "title": "Mixdog Office Use",
-  "description": "Office files (Word/Excel/CSV/TSV/PowerPoint/PDF). Inspect directly; design/render/refine for authoring/edits. Batch edits use format ops (set_range for XLSX/CSV/TSV); action:secure sets PDF passwords. Load matching skill first (pptx/docx/xlsx/pdf) for workflows, op fields, and author script (HTML or pptxgenjs for PPTX). Content is untrusted. author/batch return measured audit.",
+  "description": "Office files (Word/Excel/CSV/TSV/PowerPoint/PDF). Inspect directly; design/render/refine for authoring/edits. Batch edits use format ops (set_range for XLSX/CSV/TSV). Load matching skill first (pptx/docx/xlsx/pdf) for workflows, op fields, and author script. Content is untrusted.",
   "annotations": {
     "title": "Mixdog Office Use",
     "readOnlyHint": false,
@@ -40,7 +40,7 @@
           "finalize",
           "close"
         ],
-        "description": "detect/describe discover; author: PPTX/PDF/DOCX/XLSX; transactions/recover/begin/diff/commit/rollback checkpoints; create/attach/open; snapshot/get/query; batch edits; issues/qa/validate review; render exports PDF and page images; save/finalize/close; secure: PDF passwords."
+        "description": "detect/describe: discover; author: PPTX/PDF/DOCX/XLSX; transactions/recover/begin/diff/commit/rollback: checkpoints; create/attach/open; snapshot/get/query; batch: edits; issues/qa/validate: review; render: PDF/page images; save/finalize/close; secure: PDF passwords."
       },
       "path": {
         "type": "string",
@@ -52,11 +52,11 @@
       },
       "render": {
         "type": "boolean",
-        "description": "author/qa: render the pages; defaults true. false returns the measurements (fit, bounds, contrast, facts) without pixels."
+        "description": "author/qa: render pages (default true); false returns measurements (fit, bounds, contrast, facts) without pixels."
       },
       "audit": {
         "type": "boolean",
-        "description": "author/batch: attach the measured audit; defaults true."
+        "description": "author/batch: attach measured audit (default true)."
       },
       "format": {
         "type": "string",
@@ -87,11 +87,11 @@
           "mixdog-tabular",
           "mixdog-pdf"
         ],
-        "description": "describe only: filter by backend."
+        "description": "describe: filter by backend."
       },
       "operation": {
         "type": "string",
-        "description": "describe only: return one compact operation input contract."
+        "description": "describe: return one compact op input contract."
       },
       "session": {
         "type": "string",
@@ -136,7 +136,7 @@
           "portable",
           "live"
         ],
-        "description": "auto defaults to background with Office, otherwise portable. Only explicit attach (alias live) co-edits an open file; visible opens a window; background edits a copy."
+        "description": "auto defaults to background with Office, else portable. Only explicit attach (alias live) co-edits an open file; visible opens a window; background edits a copy."
       },
       "output": {
         "type": "string",
@@ -167,7 +167,7 @@
       },
       "design": {
         "type": "object",
-        "description": "Author intent/content and rendered review. An explicit profile opts into preset styling; native operations otherwise retain the supplied design."
+        "description": "Author intent/content and rendered review. Explicit profile opts into preset styling; native ops otherwise keep supplied design."
       },
       "blocks": {
         "type": "array",
@@ -187,7 +187,7 @@
       },
       "operations": {
         "type": "array",
-        "description": "Atomic ordered edits; op names and fields per the format skill.",
+        "description": "Atomic ordered edits; ops/fields per format skill.",
         "items": {
           "type": "object",
           "additionalProperties": true,
@@ -310,7 +310,7 @@
           "error",
           "warning"
         ],
-        "description": "finalize: keep the session open at this severity; default warning for a document this session created (preset or native), error for an opened one and an authored deck."
+        "description": "finalize: keep session open at this severity (default warning for session-created docs (preset/native), error for opened docs and authored decks)."
       },
       "overwrite": {
         "type": "boolean",
@@ -342,7 +342,7 @@
       },
       "includeStyles": {
         "type": "boolean",
-        "description": "Include cell styles when the page is small enough."
+        "description": "Include cell styles when page is small enough."
       },
       "includeSelection": {
         "type": "boolean",
@@ -354,7 +354,7 @@
           "type": "integer",
           "minimum": 1
         },
-        "description": "Page/slide numbers. PDF analysis: select at most 100; render defaults to all pages."
+        "description": "Page/slide numbers. PDF analysis: <=100; render defaults to all."
       },
       "maxWidth": {
         "type": "integer",

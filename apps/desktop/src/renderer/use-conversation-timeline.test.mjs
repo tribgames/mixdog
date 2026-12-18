@@ -1512,3 +1512,90 @@ test('reportReader in an unfilled bot pane always reports the real reader positi
     restore();
   }
 });
+
+test('useConversationTimeline passes liveSettledItems so history jumps past an older divider keep Thinking', async (t) => {
+  const { releaseTranscriptRowLifecycle } = await import('./use-conversation-rows.ts');
+  const { root, document, window } = installTestDom(t, {
+    html: '<!doctype html><div id="root"></div><section id="scope"><div id="viewport"><div id="content"></div></div></section>',
+    rootId: 'root',
+    globals: { requestAnimationFrame: () => 0, cancelAnimationFrame() {} },
+  });
+  window.requestAnimationFrame = globalThis.requestAnimationFrame;
+  window.cancelAnimationFrame = globalThis.cancelAnimationFrame;
+  const sessionKey = 'timeline-live-divider';
+  t.after(() => {
+    forgetTranscriptVirtualSnapshot(sessionKey);
+    releaseTranscriptRowLifecycle(sessionKey);
+  });
+  const oldTurn = [{ id: 'u0', kind: 'user', text: 'earlier' }];
+  const oldDiv = { id: 'old-div', kind: 'statusdone', status: 'compacted', label: 'Conversation compacted' };
+  const newDiv = { id: 'new-div', kind: 'statusdone', status: 'compacted', label: 'Conversation compacted' };
+  const liveWithOld = [
+    { id: 'u1', kind: 'user', text: 'recent', at: 100 },
+    { id: 'a1', kind: 'assistant', text: 'reply', at: 200 },
+    oldDiv,
+  ];
+  const view = {
+    viewport: { current: document.getElementById('viewport') },
+    content: { current: document.getElementById('content') },
+    conversation: { current: document.getElementById('scope') },
+    scrollToEndRef: { current: () => {} },
+    follow: { following: false, hasScrollGesture: () => false, resume() {}, arm() {}, pause() {}, setHasNewer() {} },
+  };
+  const identity = { current: sessionKey };
+  const snapshot = {
+    sessionId: sessionKey,
+    busy: false,
+    commandBusy: true,
+    commandStatus: { active: true, mode: 'compacting', startedAt: 1_000 },
+  };
+  let rows = [];
+  function Harness({ items, liveItems }) {
+    useSessionEntry(sessionKey);
+    const timeline = useConversationTimeline({
+      view,
+      source: {
+        transcriptIdentity: identity,
+        settledItems: items,
+        liveSettledItems: liveItems,
+        settledRowItems: items,
+        activeStreamingTail: null,
+        showTranscriptTimeline: true,
+        transcriptHistoryActive: items !== liveItems,
+        transcriptHasNewer: items !== liveItems,
+        requestEarlierTranscript() {},
+        resetTranscriptToLive() {},
+      },
+      sessionKey,
+      draftMode: false,
+      snapshot,
+      pendingItems: [],
+      optimisticActivityStartedAt: 0,
+    });
+    rows = timeline.transcriptRows;
+    return null;
+  }
+  const render = (items, liveItems) =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          EntryOnScreenContext.Provider,
+          { value: true },
+          React.createElement(
+            PaneHandOverContext.Provider,
+            { value: null },
+            React.createElement(PaneKeyContext.Provider, { value: '' }, React.createElement(Harness, { items, liveItems }))
+          )
+        )
+      )
+    );
+
+  await render(oldTurn, liveWithOld);
+  assert.equal(rows.at(-1)?._tag, 'Thinking');
+  await render(liveWithOld, liveWithOld);
+  assert.equal(rows.at(-1)?._tag, 'Thinking', 'liveSettledItems baseline prevents false settle on jump to live tail');
+  const liveWithNew = [...liveWithOld, newDiv];
+  await render(liveWithNew, liveWithNew);
+  assert.equal(rows.at(-1)?.item?.id, 'new-div');
+  assert.ok(!rows.some((row) => row._tag === 'Thinking'));
+});

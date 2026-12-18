@@ -226,6 +226,99 @@ test('the page is handed each state of a thread the phone follows: its first fol
   await phone.client.close();
 });
 
+test('a surviving phone feed publishes only the folded wake head, then every live frame', async (t) => {
+  const c = core();
+  let head = 1;
+  let blob = Promise.withResolvers();
+  const phone = await realClient((request, conn) => {
+    if (request.method === 'feed/heads') {
+      conn.serverSend({ id: request.id, result: { feedIds: ['t1'], positions: [{ epoch: 'e1', seq: head }] } });
+    } else if (request.method === 'blob/read') {
+      blob.resolve(() => conn.serverSend({ id: request.id, result: { bytesB64: Buffer.from('20').toString('base64') } }));
+    } else c.serve(request, conn);
+  });
+  const { client } = phone;
+  t.after(() => client.close());
+  const adapter = phoneChatAdapter();
+  const page = pageOf(client);
+  let catchUp;
+  page.host.onCatchUp = (listener) => {
+    catchUp = listener;
+    return () => {};
+  };
+  t.after(adapter.install(page.host));
+  const folded = (seq) => new Promise((resolve) => {
+    const off = client.store.subscribe(() => {
+      if (client.store.thread('t1')?.feed.seq !== seq) return;
+      off();
+      resolve();
+    });
+  });
+  const first = folded(1);
+  await client.resumeThread('t1', { lastItems: 50 });
+  await first;
+  const original = page.seen[0].snapshot.snapshotRevision;
+  catchUp(true);
+  for (const seq of [2, 4]) {
+    const arrived = folded(seq + 1);
+    frame(phone.conn(), c, 't1', `Read ${seq}`, seq);
+    await arrived;
+    assert.equal(page.seen.length, 1);
+  }
+  await adapter.calls.refreshSessionState(['t1'], page.host);
+  assert.equal(page.seen.length, 1);
+  head = 6;
+  phone.conn().serverSend({
+    method: 'thread/name/updated',
+    params: { threadId: 't1', title: { blob: { digest: 'sha256:cc', bytes: 2, mediaType: 'text/plain' } } },
+    feed: { id: 't1', epoch: 'e1', seq: head },
+  });
+  const finish = await blob.promise;
+  const confirming = client.confirmFeeds(['t1'], (id) => catchUp(false, id));
+  await client.call('thread/read', { threadId: 't1' });
+  const live = folded(10);
+  frame(phone.conn(), c, 't1', '21', 7);
+  frame(phone.conn(), c, 't1', '22', 9);
+  finish();
+  await live;
+  assert.equal(await confirming, true);
+  catchUp(false);
+  assert.equal(page.seen[1].snapshot.desktopSessionTitle, '20', 'the last fold need not be a frame');
+  const revision = page.seen[1].snapshot.catchUpRevision;
+  assert.ok(revision > 0);
+  assert.equal(page.seen[1].snapshot.snapshotRevision, original);
+  assert.deepEqual(page.seen.slice(2).map(({ snapshot }) => [snapshot.desktopSessionTitle, snapshot.catchUpRevision]), [
+    ['21', revision],
+    ['22', revision],
+  ]);
+  catchUp(true);
+  head = 10;
+  assert.equal(await client.confirmFeeds(['t1'], (id) => catchUp(false, id)), true);
+  catchUp(false);
+  assert.equal(page.seen.length, 4, 'an empty wake reconciles nothing');
+  await adapter.calls.refreshSessionState(['t1'], page.host);
+  assert.equal(page.seen.at(-1).snapshot.snapshotRevision, original);
+  assert.equal(page.seen.at(-1).snapshot.catchUpRevision, revision);
+
+  // Losing the subscription also retires its fence, even if a pending blob never returns.
+  catchUp(true);
+  blob = Promise.withResolvers();
+  head = 11;
+  phone.conn().serverSend({
+    method: 'thread/name/updated',
+    params: { threadId: 't1', title: { blob: { digest: 'sha256:dd', bytes: 2, mediaType: 'text/plain' } } },
+    feed: { id: 't1', epoch: 'e1', seq: head },
+  });
+  await blob.promise;
+  const stopped = client.confirmFeeds(['t1'], (id) => catchUp(false, id));
+  await client.call('thread/read', { threadId: 't1' });
+  await client.unsubscribeThread('t1');
+  page.viewSettled();
+  assert.equal(await stopped, true);
+  catchUp(false);
+  assert.deepEqual(page.seen.slice(5), [UNLOADED('t1')]);
+});
+
 test('a large tool result reaches the page bounded with its truncation note, and "show full output" still returns all of it', async () => {
   const c = core();
   const whole = `${'head-'.repeat(2000)}${'x'.repeat(40_000)}-the-end`;

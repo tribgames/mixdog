@@ -3566,7 +3566,10 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     #[cfg(feature = "test-hooks")]
     let engine_tool_host = pool_host.clone(); // `test/browserEngine/run` runs over the same host commands the `browser` tools are built over
     // The explorer (flip-agent-worlds-15): `AgentExplorer::standalone` over the shared lanes; the host is bound to the finished pool below.
-    let explorer_host = Arc::new(mixdog_core::run_host::explorer_host::ConfigExplorerHost::new(config_snapshot.clone(), provider_facts.clone()));
+    let explorer_host = Arc::new(
+        mixdog_core::run_host::explorer_host::ConfigExplorerHost::new(config_snapshot.clone(), provider_facts.clone())
+            .with_prompt_sources(b.package_root.join("src"), b.data_dir.clone(), b.tokens.interactive_io),
+    );
     let explorer = Arc::new(
         mixdog_core::run_host::explorer_env::ExplorerEnv {
             clock: clock_agent.clone(),
@@ -4843,7 +4846,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             })
         },
         directory: late.clone(),
-        tool_pool,
+        tool_pool: tool_pool.clone(),
         shells: Some(b.shell_control.clone()),
         unattended: unattended.clone(),
         exclusions: exclusions.clone(),
@@ -5342,6 +5345,12 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                 config: config.clone(),
                 live: live_surface.clone(),
             }),
+            harness_tools: Arc::new(crate::compose_domains::DaemonHarnessTools::new(
+                &tool_pool,
+                hub.clone(),
+                run_workflow_surface.clone(),
+                surface_host.clone(),
+            )),
         },
         pre,
     )
@@ -6365,6 +6374,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         mixdog_core_agents::agents::AgentConnectors::new(mcp.agents.clone(), connector_catalog.clone()),
         mixdog_core_agents::agents::AgentPermissions::new(grants.clone()),
         agent_lifecycle,
+        domain_inputs.scopes.scopes("agent").map_err(ComposeError::ComposeDomains)?,
     )))?;
     builder.register(Arc::new(mixdog_core_agents::agents::DesktopLeadStatus::new(
         mixdog_core_agents::agents::LeadService::new(

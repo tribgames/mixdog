@@ -44,7 +44,9 @@ dom.window.cancelAnimationFrame = (id) => {
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 
 const { createRoot } = await import('react-dom/client');
-const { useIslandSlotPresence } = await import('./composer-island-layout.ts');
+const { ISLAND_COLLAPSE_GRACE_MS, rememberedSlotHeight, useIslandSlotPresence } = await import(
+  './composer-island-layout.ts'
+);
 
 function flushFrames() {
   const due = [...frames.values()];
@@ -413,4 +415,316 @@ test('useIslandSlotPresence synchronously collapses the slot when routeSessionId
     { routeSessionId: '', presence: 'closed', height: '0px' },
     'parent layout effect must observe the collapsed slot in the same commit that hides the island'
   );
+});
+
+test('useIslandSlotPresence snaps closed on a new closeSnapKey, cancels grace/motion, and preserves ordinary closes', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const animations = [];
+  let stageHeight = 46;
+  let slotHeight = 46;
+  const regionHeight = 140;
+  let snaps = 0;
+  const observations = [];
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    frames.clear();
+  });
+
+  function IslandChild({ sessionId, hasPill, pending = false, closeSnapKey, slotRef }) {
+    const islandRef = useRef(null);
+    const heldHeightRef = useRef(0);
+    const sessionIdRef = useRef(sessionId);
+    sessionIdRef.current = sessionId;
+    const carriedHeightRef = useRef(0);
+    useIslandSlotPresence(
+      slotRef,
+      islandRef,
+      heldHeightRef,
+      sessionIdRef,
+      carriedHeightRef,
+      sessionId,
+      closeSnapKey,
+      () => {
+        snaps += 1;
+      }
+    );
+    return React.createElement(
+      'div',
+      {
+        className: 'composer-region',
+        ref: (node) => {
+          if (node) {
+            node.getBoundingClientRect = () => ({
+              height: regionHeight,
+              width: 500,
+              top: 0,
+              left: 0,
+              right: 500,
+              bottom: regionHeight,
+            });
+          }
+        },
+      },
+      React.createElement(
+        'div',
+        {
+          className: 'composer-island-slot',
+          ref: (node) => {
+            slotRef.current = node;
+            if (node) {
+              node.getBoundingClientRect = () => ({
+                height: slotHeight,
+                width: 500,
+                top: 0,
+                left: 0,
+                right: 500,
+                bottom: slotHeight,
+              });
+              node.animate = (keyframes) => {
+                const anim = {
+                  keyframes,
+                  cancelled: false,
+                  onfinish: null,
+                  pause() {},
+                  cancel() {
+                    this.cancelled = true;
+                  },
+                };
+                animations.push(anim);
+                return anim;
+              };
+            }
+          },
+        },
+        React.createElement(
+          'div',
+          {
+            className: 'composer-island-stage',
+            ref: (node) => {
+              if (node) Object.defineProperty(node, 'offsetHeight', { configurable: true, get: () => stageHeight });
+            },
+          },
+          React.createElement(
+            'div',
+            { className: 'composer-island', 'data-mode': 'pill', ref: islandRef },
+            React.createElement(
+              'div',
+              { className: 'composer-island-pill' },
+              hasPill ? React.createElement('button', { type: 'button', className: 'composer-island-seg' }, 'Goal') : null,
+              pending ? React.createElement('span', { hidden: true, 'data-island-pending': 'files' }) : null
+            )
+          )
+        )
+      )
+    );
+  }
+
+  function Parent({ sessionId, hasPill, pending, closeSnapKey }) {
+    const slotRef = useRef(null);
+    React.useLayoutEffect(() => {
+      const slot = slotRef.current;
+      observations.push({
+        closeSnapKey,
+        presence: slot?.getAttribute('data-presence'),
+        height: slot?.style.getPropertyValue('--island-slot-height'),
+        motion: slot?.hasAttribute('data-motion'),
+        snaps,
+      });
+    });
+    return React.createElement(IslandChild, { sessionId, hasPill, pending, closeSnapKey, slotRef });
+  }
+
+  const render = (props) => act(async () => root.render(React.createElement(Parent, props)));
+
+  await render({ sessionId: 'snap-goal-1', hasPill: true, closeSnapKey: '' });
+  await act(async () => flushFrames());
+  assert.equal(observations.at(-1).presence, 'open');
+  assert.equal(rememberedSlotHeight('snap-goal-1'), 46);
+
+  // New closeSnapKey while content remains keeps the slot open.
+  await render({ sessionId: 'snap-goal-1', hasPill: true, closeSnapKey: 'sub-keep' });
+  assert.equal(observations.at(-1).presence, 'open');
+  assert.equal(snaps, 0);
+
+  // New closeSnapKey when the last segment leaves snaps closed synchronously before parent layout effects.
+  stageHeight = 0;
+  await render({ sessionId: 'snap-goal-1', hasPill: false, closeSnapKey: 'sub-1' });
+  assert.deepEqual(observations.at(-1), {
+    closeSnapKey: 'sub-1',
+    presence: 'closed',
+    height: '0px',
+    motion: false,
+    snaps: 1,
+  });
+  assert.equal(rememberedSlotHeight('snap-goal-1'), 0);
+
+  // Ordinary close without changing closeSnapKey still enters grace and does not fire onCloseSnap.
+  stageHeight = 46;
+  await render({ sessionId: 'snap-goal-1', hasPill: true, closeSnapKey: '' });
+  slotHeight = 46;
+  stageHeight = 0;
+  await render({ sessionId: 'snap-goal-1', hasPill: false, closeSnapKey: '' });
+  assert.equal(observations.at(-1).presence, 'open', 'non-submit close waits for observer/grace');
+  const slot = host.querySelector('.composer-island-slot');
+  assert.equal(slot.getAttribute('data-presence'), 'grace');
+  assert.equal(snaps, 1);
+
+  // Let grace expire into an in-flight closing animation, then retry the same closeSnapKey ('sub-1'):
+  // the animation is cancelled immediately and the slot closes synchronously.
+  animations.length = 0;
+  await act(async () => t.mock.timers.tick(ISLAND_COLLAPSE_GRACE_MS));
+  assert.equal(slot.getAttribute('data-presence'), 'closing');
+  assert.equal(animations.length, 1);
+  assert.equal(animations[0].cancelled, false);
+  await render({ sessionId: 'snap-goal-1', hasPill: false, closeSnapKey: 'sub-1' });
+  assert.equal(animations[0].cancelled, true, 'in-flight closing motion must be cancelled on snap close');
+  assert.equal(slot.getAttribute('data-presence'), 'closed');
+  assert.equal(slot.hasAttribute('data-motion'), false);
+  assert.equal(snaps, 2);
+
+  // Already-closed slot does not fire onCloseSnap again on another closeSnapKey.
+  await render({ sessionId: 'snap-goal-1', hasPill: false, closeSnapKey: 'sub-2' });
+  assert.equal(snaps, 2);
+
+  // Re-open, seed remembered height, then remount as a reserved slot with a pending late segment:
+  // closeSnapKey must not drop the reservation before the pending segment resolves.
+  stageHeight = 46;
+  await render({ sessionId: 'snap-goal-reserve', hasPill: true, closeSnapKey: '' });
+  await act(async () => flushFrames());
+  assert.equal(rememberedSlotHeight('snap-goal-reserve'), 46);
+  await act(async () => root.render(null));
+  await render({ sessionId: 'snap-goal-reserve', hasPill: false, pending: true, closeSnapKey: '' });
+  await act(async () => flushFrames());
+  const reservedSlot = host.querySelector('.composer-island-slot');
+  assert.equal(reservedSlot.getAttribute('data-presence'), 'grace');
+  assert.equal(reservedSlot.hasAttribute('data-reserved'), true);
+  await render({ sessionId: 'snap-goal-reserve', hasPill: false, pending: true, closeSnapKey: 'sub-3' });
+  assert.equal(reservedSlot.getAttribute('data-presence'), 'grace');
+  assert.equal(reservedSlot.hasAttribute('data-reserved'), true);
+});
+
+test('closeSnapKey collapses an emptied slot during cleanup before a preceding sibling layout effect runs', async (t) => {
+  const { SessionGoalHost, useGoalAfterSubmission } = await import('./session-goal-submission.ts');
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const siblingReads = [];
+  const presenceWrites = [];
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    frames.clear();
+  });
+
+  const completedGoal = { id: 'g-sibling', status: 'complete', title: 'Done' };
+  function GoalSeg({ goal }) {
+    const visible = useGoalAfterSubmission(goal, 'sib-s1');
+    return visible ? React.createElement('div', { className: 'session-goal-island' }, visible.title) : null;
+  }
+
+  function PrecedingSibling({ closeSnapKey }) {
+    React.useLayoutEffect(() => {
+      const slot = host.querySelector('.composer-island-slot');
+      siblingReads.push({
+        closeSnapKey,
+        presence: slot?.getAttribute('data-presence') ?? null,
+        height: slot?.style.getPropertyValue('--island-slot-height') ?? null,
+        motion: slot?.hasAttribute('data-motion') ?? false,
+      });
+    });
+    return React.createElement('div', { className: 'transcript-probe' });
+  }
+
+  function IslandChild({ routeSessionId, closeSnapKey, goal, hasOther, pending = false }) {
+    const slotRef = useRef(null);
+    const islandRef = useRef(null);
+    const heldHeightRef = useRef(0);
+    const sessionIdRef = useRef(routeSessionId);
+    sessionIdRef.current = routeSessionId;
+    const carriedHeightRef = useRef(0);
+    useIslandSlotPresence(slotRef, islandRef, heldHeightRef, sessionIdRef, carriedHeightRef, routeSessionId, closeSnapKey);
+    return React.createElement(
+      'div',
+      {
+        className: 'composer-island-slot',
+        ref: (node) => {
+          slotRef.current = node;
+          if (node && !node.__wrappedSetAttr) {
+            node.__wrappedSetAttr = true;
+            const orig = node.setAttribute.bind(node);
+            node.setAttribute = (name, value) => {
+              if (name === 'data-presence') presenceWrites.push(value);
+              return orig(name, value);
+            };
+          }
+        },
+      },
+      React.createElement(
+        'div',
+        {
+          className: 'composer-island-stage',
+          ref: (node) => {
+            if (node) Object.defineProperty(node, 'offsetHeight', { configurable: true, get: () => 46 });
+          },
+        },
+        React.createElement(
+          'div',
+          { className: 'composer-island', 'data-mode': 'pill', ref: islandRef },
+          React.createElement(
+            'div',
+            { className: 'composer-island-pill' },
+            React.createElement(SessionGoalHost, { submissionId: closeSnapKey }, React.createElement(GoalSeg, { goal })),
+            hasOther ? React.createElement('button', { type: 'button', className: 'composer-island-seg' }, 'main') : null,
+            pending ? React.createElement('span', { hidden: true, 'data-island-pending': 'branch' }) : null
+          )
+        )
+      )
+    );
+  }
+
+  const render = (props) =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          React.Fragment,
+          null,
+          React.createElement(PrecedingSibling, { closeSnapKey: props.closeSnapKey }),
+          React.createElement(IslandChild, props)
+        )
+      )
+    );
+
+  // When another segment remains, changing closeSnapKey must never write data-presence="closed" even momentarily.
+  await render({ routeSessionId: 'sib-s1', closeSnapKey: '', goal: completedGoal, hasOther: true });
+  await act(async () => flushFrames());
+  presenceWrites.length = 0;
+  await render({ routeSessionId: 'sib-s1', closeSnapKey: 'sub-keep', goal: completedGoal, hasOther: true });
+  assert.equal(siblingReads.at(-1).presence, 'open');
+  assert.equal(siblingReads.at(-1).height, '46px');
+  assert.equal(presenceWrites.includes('closed'), false, 'remaining segment must prevent closing during cleanup');
+
+  // When the retired completed goal is the last segment, the slot is already closed before PrecedingSibling setup runs.
+  await render({ routeSessionId: 'sib-s1', closeSnapKey: '', goal: completedGoal, hasOther: false });
+  assert.equal(siblingReads.at(-1).presence, 'open');
+  await render({ routeSessionId: 'sib-s1', closeSnapKey: 'sub-close', goal: completedGoal, hasOther: false });
+  assert.deepEqual(siblingReads.at(-1), {
+    closeSnapKey: 'sub-close',
+    presence: 'closed',
+    height: '0px',
+    motion: false,
+  });
+
+  // On a reserved slot waiting for a pending segment, cleanup leaves it reserved in grace.
+  await render({ routeSessionId: 'sib-reserve', closeSnapKey: '', goal: completedGoal, hasOther: false });
+  await act(async () => flushFrames());
+  await act(async () => root.render(null));
+  await render({ routeSessionId: 'sib-reserve', closeSnapKey: '', goal: null, hasOther: false, pending: true });
+  await act(async () => flushFrames());
+  await render({ routeSessionId: 'sib-reserve', closeSnapKey: 'sub-res', goal: null, hasOther: false, pending: true });
+  assert.equal(siblingReads.at(-1).presence, 'grace');
+  assert.equal(host.querySelector('.composer-island-slot').hasAttribute('data-reserved'), true);
 });

@@ -26,6 +26,8 @@ import { BranchIslandSegment } from './WorktreeIslandSegment';
 import { IslandGitSegment } from './IslandGitSegment';
 import { SessionGoalHost } from './session-goal-submission';
 import { requestSessionDiffFile, requestSessionDiffList } from './session-diff-focus';
+import { useSurfaceActive } from './surface-activity';
+import { syncTranscriptWidths } from './transcript-list-resize-patch';
 import { useStableEvent } from './use-stable-event';
 
 // The changed-files segment only paints for a file-touching turn, so its diff
@@ -267,6 +269,18 @@ export function ComposerDock({
   useLayoutEffect(() => {
     if (islandShown) islandSession.current = reviewSessionId;
   });
+  const surfaceActive = useSurfaceActive();
+  const islandCollapsed = useRef(false);
+  const onIslandCloseSnap = useCallback(() => {
+    islandCollapsed.current = true;
+  }, []);
+  // Run after ComposerIsland and Composer layout effects so the inset reflects both snapped heights.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: goalSubmissionId is the commit trigger that may snap-close the island
+  useLayoutEffect(() => {
+    if (!islandCollapsed.current) return;
+    islandCollapsed.current = false;
+    if (surfaceActive) syncTranscriptWidths({ dockInset: true });
+  }, [goalSubmissionId, surfaceActive]);
   const carrying = Boolean(islandSession.current) && islandSession.current !== reviewSessionId;
   const carriedHeight = carrying ? (rememberedSlotHeight(islandSession.current) ?? 0) : 0;
   const carriedAdvances = carrying ? rememberedSegmentAdvances(islandSession.current) : undefined;
@@ -305,6 +319,8 @@ export function ComposerDock({
           heldHeight={contextBarHeight.current}
           carriedHeight={carriedHeight}
           carriedAdvances={carriedAdvances}
+          closeSnapKey={islandHidden ? '' : goalSubmissionId}
+          onCloseSnap={onIslandCloseSnap}
         />
       )}
       {awaitingSlotHeight > 0 && (

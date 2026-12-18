@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Check } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Star } from 'lucide-react';
 import { t } from '../i18n';
 
 function progressBarState(index: number, step: number): string {
@@ -42,48 +42,81 @@ export function OnboardingProgress({
   );
 }
 
-/** Skip, Back, and Next — or Finish on the last step, which does exactly what
- *  Skip does: one exit only. */
+/** Skip, Back, and Next — or Back, Start, and Star + Start (until already
+ *  starred) on the last step. */
 export function OnboardingFooter({
   step,
   stepCount,
   busy,
   loading,
+  starred,
   onSkip,
   onBack,
   onNext,
   onFinish,
+  onStarAndFinish,
 }: {
   step: number;
   stepCount: number;
   busy: boolean;
   loading: boolean;
+  starred: boolean;
   onSkip(trigger: HTMLButtonElement): void;
   onBack(): void;
   onNext(): void;
   onFinish(): void;
+  onStarAndFinish(): void;
 }) {
+  const isFinal = step === stepCount - 1;
+  const starStartLabel = `${t('Star')} + ${t('Start')}`;
   return (
-    <footer>
-      {step < stepCount - 1 && (
+    <footer className={isFinal ? 'onboarding-footer-final' : undefined}>
+      {!isFinal && (
         <button type="button" className="secondary" disabled={busy} onClick={(event) => onSkip(event.currentTarget)}>
           {t('Skip setup')}
         </button>
       )}
       <div>
         {step > 0 && (
-          <button type="button" disabled={busy} onClick={onBack}>
-            <ArrowLeft size={14} /> {t('Back')}
+          <button
+            type="button"
+            className={isFinal ? 'onboarding-footer-back' : undefined}
+            disabled={busy}
+            onClick={onBack}
+          >
+            <ArrowLeft size={14} aria-hidden="true" /> {t('Back')}
           </button>
         )}
-        {step < stepCount - 1 ? (
+        {!isFinal ? (
           <button type="button" className="primary" disabled={loading || busy} onClick={onNext}>
-            {t('Next')} <ArrowRight size={14} />
+            {t('Next')} <ArrowRight size={14} aria-hidden="true" />
           </button>
         ) : (
-          <button type="button" className="primary" disabled={loading || busy} onClick={onFinish}>
-            <Check size={14} /> {t('Finish')}
-          </button>
+          <>
+            <button
+              type="button"
+              className={starred ? 'primary' : undefined}
+              disabled={loading || busy}
+              onClick={onFinish}
+            >
+              {t('Start')}
+            </button>
+            {!starred && (
+              <button
+                type="button"
+                className="primary onboarding-star-start"
+                aria-label={`${starStartLabel} (${t('GitHub')})`}
+                disabled={loading || busy}
+                onClick={(event) => {
+                  // Ignore the follow-up click of a double-click started on the previous step's Next button.
+                  if (event.detail > 1) return;
+                  onStarAndFinish();
+                }}
+              >
+                <Star size={14} fill="none" aria-hidden="true" /> {starStartLabel}
+              </button>
+            )}
+          </>
         )}
       </div>
     </footer>

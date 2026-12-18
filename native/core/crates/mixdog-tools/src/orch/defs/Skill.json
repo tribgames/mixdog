@@ -1,7 +1,7 @@
 {
   "name": "Skill",
   "title": "Skill",
-  "description": "Load an available skill's SKILL.md before task actions. An unchanged load only acknowledges the active instructions. Dependencies are checked separately: unavailable tools stay unavailable, and no permissions are changed.",
+  "description": "Load an available skill's SKILL.md before task actions. Unchanged reload only acknowledges active instructions. Dependencies check separately: unavailable tools stay unavailable; permissions stay unchanged.",
   "annotations": {
     "title": "Skill",
     "readOnlyHint": true,

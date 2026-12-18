@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::SeqCst;
 
 use mixdog_core::run_host::tool_pool::session_bots::LateBotSources;
+use mixdog_core::run_host::tool_pool::session_control::SessionListing;
 use mixdog_core::run_host::tool_pool::session_create::CreateFailure;
 use mixdog_core::run_host::tool_pool::session_create::CreateHost;
 use mixdog_core::run_host::tool_pool::session_send::AgentNames;
@@ -278,6 +279,10 @@ struct Sending {
 
 /// A bot `botty`'s home chat, a plain session `TARGET`, and the tool wired to send and create over them.
 async fn sending(configure: impl FnOnce(&mut Host)) -> Sending {
+    sending_with_listing(configure, Arc::new(Fixture::default())).await
+}
+
+async fn sending_with_listing(configure: impl FnOnce(&mut Host), listing: Arc<dyn SessionListing>) -> Sending {
     let rig = Rig::new();
     let directory = Arc::new(SessionDirectory::new(rig.deps()));
     for (id, header) in [
@@ -362,7 +367,7 @@ async fn sending(configure: impl FnOnce(&mut Host)) -> Sending {
         world: Arc::new(NoBotWorld),
         quota: rig.quota.clone(),
         clock: Arc::new(Now),
-        listing: Arc::new(Fixture::default()),
+        listing,
         send: late,
         bot_sources: Arc::new(LateBotSources::default()),
         io: mixdog_rt::testing::tokens().interactive_io,
@@ -789,4 +794,82 @@ async fn a_project_task_enters_a_worktree_by_default_only_when_the_setting_says_
     let plain = sending(|_| {}).await;
     plain.answer(json!({ "action": "create", "brief": "x", "project": "App" })).await;
     assert!(plain.host.worktrees.lock().expect("worktrees").is_empty(), "no worktree without the setting");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_reports_live_response_activity_only_while_busy_and_available() {
+    use mixdog_agent::agent_tool::progress::ResponseActivity;
+    use mixdog_core::run_host::tool_pool::session_control::{LateListing, ListedRow, ListingPage, LiveSources};
+
+    #[derive(Default)]
+    struct StatusListing {
+        working: Mutex<Vec<String>>,
+        activity: Mutex<Option<(ResponseActivity, i64)>>,
+        reads: AtomicU32,
+    }
+
+    #[async_trait]
+    impl SessionListing for StatusListing {
+        async fn page(&self, _: usize, _: Option<&str>) -> Result<ListingPage, String> {
+            Ok(ListingPage::default())
+        }
+        async fn row(&self, _: &str) -> Result<Option<ListedRow>, String> {
+            Ok(None)
+        }
+        async fn live_sources(&self) -> Result<LiveSources, String> {
+            Ok(LiveSources { working: self.working.lock().expect("working").clone(), ..LiveSources::default() })
+        }
+        fn response_activity(&self, id: &str) -> Option<(ResponseActivity, i64)> {
+            self.reads.fetch_add(1, SeqCst);
+            (id == TARGET).then(|| *self.activity.lock().expect("activity")).flatten()
+        }
+    }
+
+    let listing = Arc::new(StatusListing::default());
+    let late = Arc::new(LateListing::default());
+    late.bind(listing.clone()).expect("bind listing");
+    let world = sending_with_listing(|_| {}, late).await;
+    let query = json!({ "action": "status", "session_id": TARGET });
+    let base = |busy: bool| {
+        json!({
+            "sessionId": TARGET,
+            "title": "Target",
+            "cwd": "/ws",
+            "provider": "openai",
+            "model": "gpt-5",
+            "effort": null,
+            "effortAuto": false,
+            "autoEffort": false,
+            "fast": null,
+            "busy": busy,
+            "agentsWorking": false,
+            "quotaResume": null,
+        })
+    };
+
+    *listing.activity.lock().expect("activity") = Some((ResponseActivity { phase: "waiting", since: 10_000, last_stream_activity_at: 0 }, 12_500));
+    assert_eq!(world.answer(query.clone()).await, base(false));
+    assert_eq!(listing.reads.load(SeqCst), 0);
+
+    listing.working.lock().expect("working").push(TARGET.to_owned());
+    for (activity, now_ms, elapsed, last) in [
+        (ResponseActivity { phase: "waiting", since: 10_000, last_stream_activity_at: 0 }, 12_500, json!(2_500), Value::Null),
+        (ResponseActivity { phase: "thinking", since: 12_500, last_stream_activity_at: 13_900 }, 14_000, json!(1_500), json!(13_900)),
+        (ResponseActivity { phase: "streaming", since: 14_000, last_stream_activity_at: 14_200 }, 14_200, json!(200), json!(14_200)),
+        (ResponseActivity { phase: "quiet", since: 15_000, last_stream_activity_at: 14_200 }, 45_000, json!(30_000), json!(14_200)),
+        (ResponseActivity { phase: "streaming", since: 14_500, last_stream_activity_at: 14_200 }, 14_200, json!(0), json!(14_200)),
+        (ResponseActivity { phase: "waiting", since: 0, last_stream_activity_at: 0 }, 45_000, Value::Null, Value::Null),
+    ] {
+        *listing.activity.lock().expect("activity") = Some((activity, now_ms));
+        let mut expected = base(true);
+        expected["phase"] = json!(activity.phase);
+        expected["phaseElapsedMs"] = elapsed;
+        expected["lastStreamActivityAt"] = last;
+        assert_eq!(world.answer(query.clone()).await, expected);
+    }
+
+    *listing.activity.lock().expect("activity") = None;
+    assert_eq!(world.answer(query.clone()).await, base(true));
+
+    assert_eq!(world.call("sess_worker1", SurfaceKind::Agent, query).await, (false, "session: status belongs to the Lead session".to_owned()));
 }

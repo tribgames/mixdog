@@ -288,15 +288,13 @@ export function useSteerActions({
           window.mixdogDesktop.takeOverTurn(pressedIn, { opId: newOperationId(), turnId: seen, queuedId: id })
         );
       } finally {
-        // Only a message the core accepted reads as sent, until the queue the core publishes says so itself or drops it.
-        if (receipt?.kind !== 'accepted') markId(setPressed, press, false);
+        // Accepted or already consumed stays marked sent until the queue or durable row replaces it.
+        if (receipt?.kind !== 'accepted' && receipt?.message !== 'consumed') markId(setPressed, press, false);
       }
-      // Refused and still queued: nothing was changed, and it waits as it did.
-      if (!receipt || receipt.message === 'queued') return;
-      // The next turn's input, or already delivered: the row the core writes stands for it, under the submission it
-      // answers. Delivered, no bubble is left for it while the queue this pane holds still lists it.
-      if (receipt.message === 'consumed') markId(setHidden, id, true);
-      const submission = receipt.kind === 'accepted' ? receipt.submissionId : undefined;
+      // Refused: still queued waits as before; consumed stays visible until its durable row or queue drop lands, so the
+      // bubble never vanishes ahead of the settled row or drops its optimistic twin early.
+      if (receipt?.kind !== 'accepted') return;
+      const submission = receipt.submissionId;
       taken(submission && submission !== id ? [id, submission] : [id]);
     };
     const takeBack = async (id: string, options: DraftRestoreOptions) => {

@@ -2091,7 +2091,19 @@ impl AgentRegistry {
         out
     }
 
+    async fn resolve_target(&self, tag: &str, scope: &Scope, options: ResolveOptions, tag_first: bool) -> Result<Option<String>, String> {
+        let value = clean_str(tag);
+        let ids: Vec<&str> = if value.starts_with("sess_") { vec![value.as_str()] } else { Vec::new() };
+        let reads = self.read_index(self.listed_for(options.scan_sessions), &ids).await?;
+        let mut st = self.op(reads);
+        self.resolve_with(&mut st, tag, scope, options, tag_first)
+    }
+
     fn resolve(&self, st: &mut State, target: &str, scope: &Scope, options: ResolveOptions) -> Result<Option<String>, String> {
+        self.resolve_with(st, target, scope, options, false)
+    }
+
+    fn resolve_with(&self, st: &mut State, target: &str, scope: &Scope, options: ResolveOptions, tag_first: bool) -> Result<Option<String>, String> {
         let value = clean_str(target);
         if options.skip_released
             && let Some(id) = st.tag(&value).cloned()
@@ -2102,23 +2114,26 @@ impl AgentRegistry {
             self.remove_row(st, &id);
         }
         st.skip_released = options.skip_released;
-        let outcome = self.resolve_bound(st, target, scope, options);
+        let outcome = self.resolve_bound(st, target, scope, options, tag_first);
         st.skip_released = false;
         outcome
     }
 
-    fn resolve_bound(&self, st: &mut State, target: &str, scope: &Scope, options: ResolveOptions) -> Result<Option<String>, String> {
+    fn resolve_id(&self, st: &State, value: &str, scope: &Scope) -> Option<String> {
+        if self.live_session_row(st, value).is_some_and(|s| matches_scope(&s, scope)) {
+            return Some(value.to_owned());
+        }
+        st.rows(scope, self.now()).iter().any(|row| clean(row.get("sessionId")) == value).then(|| value.to_owned())
+    }
+
+    fn resolve_bound(&self, st: &mut State, target: &str, scope: &Scope, options: ResolveOptions, tag_first: bool) -> Result<Option<String>, String> {
         self.refresh(st, options.scan_sessions, scope);
         let value = clean_str(target);
         if value.is_empty() {
             return Ok(None);
         }
-        if value.starts_with("sess_") {
-            if self.live_session_row(st, &value).is_some_and(|s| matches_scope(&s, scope)) {
-                return Ok(Some(value));
-            }
-            let indexed = st.rows(scope, self.now()).iter().any(|row| clean(row.get("sessionId")) == value);
-            return Ok(indexed.then_some(value));
+        if !tag_first && value.starts_with("sess_") {
+            return Ok(self.resolve_id(st, &value, scope));
         }
         let found: Vec<Arc<Row>> = self
             .entries(st, options.scan_sessions, scope, options.exclude_terminal_traces)
@@ -2139,8 +2154,15 @@ impl AgentRegistry {
             [] => {}
             _ => return Err(format!("agent: tag \"{value}\" is ambiguous across terminals; use sessionId")),
         }
-        let Some(id) = st.tag(&value).cloned() else { return Ok(None) };
-        Ok(self.live_session_row(st, &id).filter(|s| matches_scope(s, scope)).map(|_| id))
+        if let Some(id) = st.tag(&value).cloned()
+            && self.live_session_row(st, &id).is_some_and(|s| matches_scope(&s, scope))
+        {
+            return Ok(Some(id));
+        }
+        if tag_first && value.starts_with("sess_") {
+            return Ok(self.resolve_id(st, &value, scope));
+        }
+        Ok(None)
     }
 
     /// `ownedTagSession`.
@@ -2513,11 +2535,11 @@ impl Registry for AgentRegistry {
     }
 
     async fn resolve_tag(&self, tag: &str, scope: &Scope, options: ResolveOptions) -> Result<Option<String>, String> {
-        let value = clean_str(tag);
-        let ids: Vec<&str> = if value.starts_with("sess_") { vec![value.as_str()] } else { Vec::new() };
-        let reads = self.read_index(self.listed_for(options.scan_sessions), &ids).await?;
-        let mut st = self.op(reads);
-        self.resolve(&mut st, tag, scope, options)
+        self.resolve_target(tag, scope, options, false).await
+    }
+
+    async fn resolve_tag_before_id(&self, tag: &str, scope: &Scope, options: ResolveOptions) -> Result<Option<String>, String> {
+        self.resolve_target(tag, scope, options, true).await
     }
 
     async fn live_session(&self, session_id: &str) -> Option<SessionFacts> {

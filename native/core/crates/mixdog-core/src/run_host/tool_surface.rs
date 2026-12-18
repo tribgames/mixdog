@@ -236,15 +236,25 @@ fn lower(value: &Value) -> String {
 
 pub(super) fn permitted_by_session_policy(session: &Value, name: &str) -> bool {
     let name = name.to_lowercase();
+    let gate = if matches!(name.as_str(), "local_fetch" | "image_fetch") { "web_fetch" } else { name.as_str() };
     let excluded = session.get("schemaAllowedTools").and_then(Value::as_array).is_some_and(|allowed| !allowed.iter().any(|a| lower(a) == name));
-    let denied = session.get("disallowedTools").and_then(Value::as_array).is_some_and(|denied| denied.iter().any(|d| lower(d) == name));
+    let denied = session.get("disallowedTools").and_then(Value::as_array).is_some_and(|denied| denied.iter().any(|d| lower(d) == gate));
     !excluded && !denied
 }
 
 /// `filterDisallowedTools`: old session catalogs must not resurrect the separate staging schema.
 pub(super) fn filter_disallowed_tools(tools: &[Value], disallowed: &[String]) -> Vec<Value> {
-    let deny: HashSet<&str> = std::iter::once("git_stage").chain(disallowed.iter().map(String::as_str)).filter(|s| !s.is_empty()).collect();
-    tools.iter().filter(|t| !deny.contains(tool_name(t).as_str())).cloned().collect()
+    let deny: HashSet<String> =
+        std::iter::once("git_stage".to_owned()).chain(disallowed.iter().map(|s| s.to_lowercase())).filter(|s| !s.is_empty()).collect();
+    tools
+        .iter()
+        .filter(|t| {
+            let name = tool_name(t).to_lowercase();
+            let gate = if matches!(name.as_str(), "local_fetch" | "image_fetch") { "web_fetch" } else { name.as_str() };
+            !deny.contains(gate)
+        })
+        .cloned()
+        .collect()
 }
 
 fn disallowed_of(session: &Value) -> Vec<String> {

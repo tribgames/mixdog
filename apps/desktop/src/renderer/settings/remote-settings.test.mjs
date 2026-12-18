@@ -82,25 +82,25 @@ test('remote settings: This device group holds Display and Theme, the PC group h
   }
 });
 
-test('main PC settings: one nav in four headed sections, no badge, display settings on the Display page', async (t) => {
+test('main PC settings: one nav in five headed sections, no badge, display settings on the Display page', async (t) => {
   const document = await renderSettings(t, { remote: false });
   assert.equal(document.querySelectorAll('.mixdog-settings__rail-group').length, 1);
   assert.equal(document.querySelector('.mixdog-settings__rail-group-label'), null);
   assert.deepEqual(
     [...document.querySelectorAll('.mixdog-settings__rail-section')].map((node) => node.textContent),
-    ['Basics', 'AI behavior', 'Integrations', 'Support']
+    ['Basics', 'AI behavior', 'Integrations', 'Harness configuration', 'Support']
   );
   assert.equal(document.querySelector('.mixdog-settings__where'), null);
   assert.ok(railLabels(document).includes('Notifications'));
   assert.equal(document.body.textContent.includes('Display language'), false, 'General no longer holds it');
   await act(async () => document.querySelector('.mixdog-settings__rail-group button[aria-label="Display"]').click());
   assert.equal(document.querySelector('#mixdog-settings-title').textContent, 'Display');
-  for (const title of ['Display language', 'Side panels', 'Link preview']) {
+  for (const title of ['Display language', 'Side panels', 'Link preview', 'Expand tool activity']) {
     assert.ok(document.body.textContent.includes(title), title);
   }
   assert.deepEqual(
     [...document.querySelectorAll('.settings-group > header h3')].map((node) => node.textContent),
-    ['Language and time', 'Windows and panels', 'Composer', 'Conversation']
+    ['Language and time', 'Windows and panels', 'Composer', 'Conversation', 'Tool activity']
   );
   for (const title of ['Confirm question answers', 'Composer style']) {
     assert.ok(document.body.textContent.includes(title), title);
@@ -109,6 +109,18 @@ test('main PC settings: one nav in four headed sections, no badge, display setti
     document.body.textContent.includes('Choose how many controls appear in the composer.'),
     'the composer style shows its description'
   );
+  const { setToolActivityExpansion, storedToolActivityExpansion } = await import('../tool-activity-expansion.ts');
+  const previousExpansion = storedToolActivityExpansion();
+  try {
+    await act(async () => document.querySelector('button[role="combobox"][aria-label="Expand tool activity"]').click());
+    const commandsOption = [...document.querySelectorAll('[role="option"]')].find((node) =>
+      node.textContent.includes('Commands and edits')
+    );
+    await act(async () => commandsOption.click());
+    assert.equal(storedToolActivityExpansion(), 'commands');
+  } finally {
+    await act(async () => setToolActivityExpansion(previousExpansion));
+  }
 });
 
 test('SSH settings hide Notifications and redirect a direct request to General', async (t) => {

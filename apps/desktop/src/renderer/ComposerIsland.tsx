@@ -202,6 +202,11 @@ interface ComposerIslandProps {
    *  dock; reserved like carriedHeight for a session with none remembered.
    *  Read once, at mount. */
   carriedAdvances?: Partial<IslandSegmentReserves>;
+  /** A new non-empty key collapses an emptied slot in the same commit without
+   *  the close grace or exit motion (an idle submit retiring goal chrome). */
+  closeSnapKey?: string;
+  /** Called in layout when `closeSnapKey` collapses a previously open slot. */
+  onCloseSnap?(): void;
 }
 
 /** The single island above a session's composer; memoised by sameIslandProps. */
@@ -220,6 +225,8 @@ export const ComposerIsland = memo(function ComposerIsland({
   carriedHeight = 0,
   carriedAdvances,
   onOpenAgentSession,
+  closeSnapKey,
+  onCloseSnap,
 }: ComposerIslandProps) {
   const { snapshot, jobRows, agentRows, poolRows, shellKeys, finishedShellCount, shellCount } =
     useSessionJobs(sessionId);
@@ -245,7 +252,16 @@ export const ComposerIsland = memo(function ComposerIsland({
   const carriedHeightRef = useRef(carriedHeight);
   const routeSessionIdRef = useRef(routeSessionId);
   routeSessionIdRef.current = routeSessionId;
-  useIslandSlotPresence(slotRef, islandRef, heldHeightRef, routeSessionIdRef, carriedHeightRef, routeSessionId);
+  useIslandSlotPresence(
+    slotRef,
+    islandRef,
+    heldHeightRef,
+    routeSessionIdRef,
+    carriedHeightRef,
+    routeSessionId,
+    closeSnapKey,
+    onCloseSnap
+  );
   // Finished background work announces nothing: a flash per job would make
   // the island pop in and out.
   const visibleFlash = useIslandFlash(flash ?? null);

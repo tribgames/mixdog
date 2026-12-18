@@ -396,3 +396,99 @@ async fn unreadable_mixy_home_does_not_abort_other_agents_migration() {
     assert!(data.join("bots/pal/AGENT.md").exists());
     assert!(data.join("bots/migration.json").exists());
 }
+
+#[tokio::test]
+async fn reset_restores_shipped_starter_without_archiving_and_refuses_others() {
+    let (dir, agents) = writable(json!({})).await;
+    let shipped = dir.path().join("shipped");
+    let data = dir.path().join("data");
+    write_files(
+        &shipped,
+        &json!({
+            "agents/worker/AGENT.md": "---\nname: Worker\n---\n\nShipped worker body.\n",
+            "agents/explore/AGENT.md": "---\nname: Explore\n---\n\nShipped explore body.\n",
+        }),
+    );
+    write_files(
+        &data,
+        &json!({
+            "agents/worker/AGENT.md": "---\nname: Worker\n---\n\nCustom worker body.\n",
+            "agents/worker/agent.json": "{\"name\":\"Worker\"}\n",
+            "agents/custom/AGENT.md": "---\nname: Custom\n---\n\nPurely custom.\n",
+            "bots/pal/AGENT.md": "---\nname: Pal\nkind: bot\n---\n\nBot.\n",
+        }),
+    );
+
+    let reset = agents.reset("worker").await.expect("starter reset succeeds");
+    assert_eq!(reset["id"], "worker");
+    assert!(reset["body"].as_str().unwrap_or_default().contains("Shipped worker body."));
+    assert!(!data.join("agents/worker").exists(), "user override dir removed without archiving");
+    assert!(!data.join("agents/worker").join(DELETED_MARKER).exists());
+
+    let again = agents.reset("worker").await.unwrap_err().to_string();
+    assert_eq!(again, "agent \"worker\" has no user override to reset");
+
+    for bad in ["unknown-role", "custom", "title-agent", "pal", "lead", ""] {
+        assert!(agents.reset(bad).await.is_err(), "expected refusal for {bad:?}");
+    }
+    assert!(data.join("agents/custom/AGENT.md").exists());
+    assert!(data.join("bots/pal/AGENT.md").exists());
+    assert!(agents.reset("explore").await.unwrap_err().to_string().contains("no user override to reset"));
+}
+
+#[tokio::test]
+async fn reset_refuses_and_preserves_archived_tombstoned_and_purging_starters() {
+    let (dir, agents) = writable(json!({})).await;
+    let shipped = dir.path().join("shipped");
+    let data = dir.path().join("data");
+    write_files(
+        &shipped,
+        &json!({
+            "agents/worker/AGENT.md": "---\nname: Worker\n---\n\nShipped worker.\n",
+            "agents/reviewer/AGENT.md": "---\nname: Reviewer\n---\n\nShipped reviewer.\n",
+            "agents/advisor/AGENT.md": "---\nname: Advisor\n---\n\nShipped advisor.\n",
+            "agents/writer/AGENT.md": "---\nname: Writer\n---\n\nShipped writer.\n",
+            "agents/security/AGENT.md": "---\nname: Security\n---\n\nShipped security.\n",
+        }),
+    );
+    write_files(
+        &data,
+        &json!({
+            "agents/worker/.deleted": "deleted\n",
+            "agents/worker/AGENT.md.archived": "---\nname: Worker\n---\n\nArchived worker.\n",
+            "agents/reviewer/.deleted": "deleted\n",
+            "agents/advisor/AGENT.md": "---\nname: Advisor\n---\n\nLive advisor.\n",
+            "agents/advisor/AGENT.md.archived": "---\nname: Advisor\n---\n\nKept archive.\n",
+            "agents/writer/.purging": "purging\n",
+            "agents/writer/.deleted": "deleted\n",
+            "agents/writer/AGENT.md.archived": "---\nname: Writer\n---\n\nPurging writer.\n",
+            "agents/security/agent.json": "{\"name\":\"Security\"}\n",
+        }),
+    );
+
+    let archived_err = agents.reset("worker").await.unwrap_err().to_string();
+    assert!(archived_err.contains("deleted"), "{archived_err}");
+    assert!(data.join("agents/worker").join(DELETED_MARKER).exists());
+    assert!(data.join("agents/worker/AGENT.md.archived").exists());
+    assert!(agents.load("worker").await.unwrap().is_none(), "deleted starter must stay deleted");
+
+    let tombstone_err = agents.reset("reviewer").await.unwrap_err().to_string();
+    assert!(tombstone_err.contains("deleted"), "{tombstone_err}");
+    assert!(data.join("agents/reviewer").join(DELETED_MARKER).exists());
+    assert!(agents.load("reviewer").await.unwrap().is_none(), "purged starter must stay deleted");
+
+    let stray_archive_err = agents.reset("advisor").await.unwrap_err().to_string();
+    assert!(stray_archive_err.contains("AGENT.md.archived"), "{stray_archive_err}");
+    assert!(data.join("agents/advisor/AGENT.md").exists());
+    assert!(data.join("agents/advisor/AGENT.md.archived").exists());
+
+    let purging_err = agents.reset("writer").await.unwrap_err().to_string();
+    assert!(purging_err.contains("being deleted for good"), "{purging_err}");
+    assert!(data.join("agents/writer/.purging").exists());
+    assert!(data.join("agents/writer").join(DELETED_MARKER).exists());
+    assert!(data.join("agents/writer/AGENT.md.archived").exists());
+
+    let no_override_err = agents.reset("security").await.unwrap_err().to_string();
+    assert_eq!(no_override_err, "agent \"security\" has no user override to reset");
+    assert!(data.join("agents/security/agent.json").exists());
+}

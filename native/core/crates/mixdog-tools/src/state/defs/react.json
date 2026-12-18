@@ -1,7 +1,7 @@
 {
   "name": "react",
   "title": "React",
-  "description": "Leave one emoji reaction under the user's message. Two uses only. Instead of a reply: when the message needs no words back (ok, got it, agreement, thanks, a done update), react alone with no reply text, when the reaction fully answers, instead of a filler reply like 'sounds good'. As emphasis: on clear good or sad news or something truly funny, react and still reply as the message needs; keep this rare. Otherwise none: never react to questions or requests needing real content, never on two messages in a row, never as a status signal, and never mention or explain a reaction. ❤️ warmth or good news, 👍 agreement or ok, ✔️ done or noted, 😆 funny, 😮 surprising, 😢 sad, 🙏 thanks. In a group room, react only to messages for you, never repeating one another member left. Reacting again replaces yours.",
+  "description": "Leave one emoji reaction under the user's message. Two uses only: (1) Instead of a reply, when the reaction alone fully answers (ok, got it, agreement, thanks, done update), react with no reply text instead of filler like 'sounds good'. (2) Rarely, as emphasis on clear good/sad news or something truly funny, paired with a reply. Otherwise omit: never on questions/requests needing content, never two messages in a row, never as status, never mention/explain it. ❤️ warmth/good news, 👍 agree/ok, ✔️ done/noted, 😆 funny, 😮 surprising, 😢 sad, 🙏 thanks. Group rooms: only messages for you; never repeat another member's reaction. Reacting again replaces yours.",
   "annotations": {
     "title": "React",
     "readOnlyHint": false,
@@ -21,7 +21,7 @@
         "type": "integer",
         "minimum": 0,
         "maximum": 20,
-        "description": "0 or omitted: the user's latest message; 1: the one before it, and so on."
+        "description": "0/omit: latest user message; 1: one prior, etc."
       },
       "remove": {
         "type": "boolean",

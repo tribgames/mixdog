@@ -13,9 +13,9 @@ or requests a setting with no mutation action.
 | `websearch`   | Web Search route                                                                             |
 | `workflow`    | Workflow packs                                                                               |
 | `agents`      | Agent definitions and routes                                                                 |
-| `outputstyle` | Output style                                                                                 |
+| `outputstyle` | Output style (Settings → Harness configuration → Output style)                               |
 | `theme`       | Theme surface where supported                                                                |
-| `profile`     | User profile                                                                                 |
+| `profile`     | User profile (Response language is in Harness configuration → System prompt)                 |
 | `autoclear`   | Session lifecycle controls                                                                   |
 | `memory`      | Memory capability surface (Built-in card on the Extensions tab)                              |
 | `mcp`         | Extensions → Connectors tab, including OAuth Connect/Reconnect/Disconnect                    |
@@ -29,20 +29,30 @@ or requests a setting with no mutation action.
 | `voice`       | Voice Built-in card on the Extensions tab                                                    |
 | `connection`  | Web-app pairing; Desktop only                                                                |
 
-An attached Desktop may navigate and return `opened:true`.
+An attached Desktop may navigate and return `opened:true`. There is no dedicated
+`harness` target; open the nearest surface (`outputstyle`, `workflow`, `agents`,
+`profile`, or `settings`) and name the exact Harness configuration page.
 
 ## Desktop map
 
-- Settings → General: profile, the Memory master, Voice transcription,
+- Settings → General: profile (title and experience level; Response language
+  moved to Settings → Harness configuration → System prompt, still backed by
+  `set_profile` `language`), the Memory master, Voice transcription,
   terminal scrollback (`set_appearance` `terminalScrollback`), session
   retention (auto-archive / auto-delete), Auto cleanup of finished commands and
   agents (`set_desktop_settings` `autoCleanupFinished`), and import
   conversations from other apps (UI-only).
 - Settings → Display: display language, time format, start screen, side panels
   and their position, session tabs, link preview, markdown default view,
-  confirm question answers and next message suggestion (`set_appearance`).
-- Settings → Work style: Web search, Load instruction files, Auto reasoning
-  base.
+  confirm question answers and next message suggestion (`set_appearance`), plus
+  desktop-only "Expand tool activity" (collapsed / commands and edits /
+  everything; `set_appearance` `toolActivityExpansion`, saved per device;
+  `Ctrl+O` toggles everything open for the current window).
+- Settings → AI behavior (rail section): Context, Work style, and Worktrees;
+  Output style and Delegation mode moved to Settings → Harness configuration.
+- Settings → Work style: Web search (Load instruction files moved to
+  Settings → Harness configuration → Project workflow; Auto reasoning base
+  lives in Extensions → Built-in → Auto reasoning).
 - Settings → Notifications: per-device scope, what to notify and quiet hours
   of this PC or a paired device (`set_notification_preferences`, read with
   `status notifications`) and the Windows notification volume
@@ -56,17 +66,47 @@ An attached Desktop may navigate and return `opened:true`.
 - Settings → System → Network proxy: how AI services are reached (system
   settings, a manual address with exceptions, or direct) and a connection check
   (`set_network_proxy`; the check itself is UI-only).
-- Settings → Delegation mode: the instruction text of each orchestration mode
-  (UI-only free text; the mode itself is `set_orchestration_mode`).
+- Settings → Harness configuration (rail section between Integrations and
+  Support): overlays read-only shipped defaults with user overrides under
+  `data_dir/{rules,output-styles,orchestration,projects}` and stores
+  `disabledBlocks`, `order`, and `disabledTools` in `data_dir/harness.json`
+  (never edit directly; saving text identical to the shipped default or
+  resetting removes the override so future shipped updates apply automatically).
+  - `System prompt`: `Response language` (moved from General → Profile; still
+    `set_profile` `language`) and shared system rule blocks (On/Off, inline
+    Markdown edit, reset to default, reorder, preview — UI-only).
+  - `Model instructions`: model/provider-scoped request-end rules (shipped:
+    On/Off, edit, reset, reorder; custom: add/edit/delete — UI-only).
+  - `Tool use`: per-tool On/Off exclusions across all registered built-in and
+    MCP tools by exact tool ID (UI-only; distinct from feature toggles
+    `set_builtin_enabled`, `set_web_search_enabled`, `set_memory_enabled`).
+    Automatic bridge tools `load_tool`/`call_tool` cannot be disabled;
+    `web_fetch` also governs `local_fetch`/`image_fetch`.
+  - `Output style` (moved from AI behavior): active style choice
+    (`set_output_style`), inline edit/reset of each style and shared output
+    format (UI-only, revision-checked). Built-in style names stay in English.
+  - `Delegation mode` (moved from AI behavior): orchestration mode selection
+    (`set_orchestration_mode`) and inline edit/reset of each mode's text
+    (`none`/Solo, `focused`, `balanced`, `swarm` — UI-only, revision-checked).
+  - `Project workflow`: `Load instruction files` (`AGENTS.md` / `CLAUDE.md` /
+    `all` / `off`, moved from Work style; still `set_instruction_files`),
+    `Project instructions` (`common` for all coding sessions: edit/toggle/clear;
+    per-project `<slug>`: add/edit/toggle/delete — no built-in default, UI-only;
+    separate from Core Memory and external `AGENTS.md` / `CLAUDE.md`), and `Workflows` (`set_workflow`,
+    `read/create/save/delete_definition`; inline edit/add/delete). No
+    new-task/current-session toggle here.
+  - `Agent roles`: four expanded groups (`Lead`, `Bots`, `Mixy`, `Sub-agents`)
+    with shared role Markdown files (On/Off, edit, reset; no delete — UI-only)
+    plus agent/bot/Mixy/sub-agent definitions (edit persona/body, reset shipped
+    starter to default — UI-only — and add/delete custom sub-agents; also
+    editable via `read/create/save/delete/restore_definition` and Workflows /
+    Agent profile).
 - Settings → Authentication (desktop only): every saved login Browser Use may
   use, with imports and the auto sign-in, save-chat-logins and HID switches.
   Passwords and authenticator keys are entered only here.
 - Settings → Context: Let AI rename sessions, auto-compact (also on model
   change, summary model), auto-clear and Anthropic cache warming.
 - Settings → Model management: "Show in /model" and favorites per model.
-- Settings → Output style: output style selection, plus the desktop-only
-  "Expand tool activity" choice (collapsed / commands and edits / everything),
-  saved per device; Ctrl+O toggles everything open for the current window.
 - Settings → Theme (one page): System / Dark / Light (`theme: "white"`) or a
   skin picture (plate, accent, photo, transparency), imported JSON color
   themes (about 26 color roles; import/export/remove are UI-only), installed
@@ -155,9 +195,15 @@ The setup tool does not mutate:
   per-device view state;
 - MCP server OAuth sign-in and sign-out (Desktop MCP list/editor; remote
   windows paste the redirect address);
-- the Delegation and Output style instruction texts (Settings → Delegation /
-  Output style; revision-checked free text — `set_output_style` only chooses
-  the active style);
+- Harness configuration UI-only controls (Settings → Harness configuration):
+  editing, toggling, reordering, or resetting shared system rules, shared role
+  files, model instructions (plus add/delete custom), and Output style /
+  Delegation mode instruction texts (revision-checked; `set_output_style` and
+  `set_orchestration_mode` only choose the active value); editing, toggling,
+  clearing `common`, or adding/deleting per-project `<slug>` instructions (no
+  built-in default); per-tool exclusions
+  (Tool use); prompt preview; and resetting a shipped starter agent definition
+  to default;
 - notification permission and subscription on the receiving device;
 - web-app pairing credentials and OS permission dialogs;
 - importing, exporting or removing a JSON color theme file, choosing a skin or

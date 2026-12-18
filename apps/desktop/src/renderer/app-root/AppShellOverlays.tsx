@@ -57,6 +57,7 @@ export interface AppShellOverlaysProps {
   setSettingsOpen: (open: boolean) => void;
   /** Routes a /doctor fix to its settings page, like the typed slash command. */
   openSettings?: (section?: SlashSettingsSection | null) => void;
+  activeSessionId?: string;
 
   commandSurface: string | null;
   commandSurfaceSessionId: string;
@@ -105,6 +106,7 @@ export function AppShellOverlays({
   settingsSection,
   setSettingsOpen,
   openSettings,
+  activeSessionId,
   commandSurface,
   commandSurfaceSessionId,
   commandSurfaceLane,
@@ -222,6 +224,7 @@ export function AppShellOverlays({
           <SettingsView
             open={settingsOpen}
             initialSection={settingsSection}
+            sessionId={activeSessionId}
             onCompose={composeFromSettings}
             onClose={closeSettings}
           />

@@ -1398,6 +1398,77 @@ async fn a_failed_turn_is_retried_once_with_its_prompt_and_its_resume_entry_fini
         "the retry's own turn is now the latest"
     );
 }
+#[tokio::test(start_paused = true)]
+async fn a_generated_retry_and_its_retry_reach_the_model_but_never_the_transcript() {
+    use super::ItemCommit;
+    use super::actor::Inbox;
+    use super::quota_resume_scheduler::FireOutcome;
+    use mixdog_core_api::ids::ItemId;
+    use mixdog_core_goal::quota_settlement::RETRY_CONTINUE_INSTRUCTION;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let rig = Rig::new();
+    let inputs: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+    let log = inputs.clone();
+    rig.set_script(Arc::new(move |run| {
+        let log = log.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let attempt = {
+                let mut seen = super::testing::lock(&log);
+                seen.push(run.input_body);
+                seen.len()
+            };
+            if attempt == 1 {
+                let body = json!({ "role": "assistant", "content": "Partial answer" });
+                run.port
+                    .commit_item(ItemCommit { iid: ItemId::from("partial"), role: Some("assistant".into()), model: true, visible: true, body, prompt: None })
+                    .await
+                    .expect("commit");
+            }
+            if attempt < 3 { RunOutcome::Failed(super::testing::quota_error(5000)) } else { RunOutcome::Completed(Default::default()) }
+        })
+    }));
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.transcript = Arc::new(super::testing::RecordTranscript::new());
+    let directory = SessionDirectory::new(Arc::new(deps));
+    let handle = start_routed_thread(&directory).await;
+    let id = handle.id.as_str();
+    turn(&handle, "write the report", "op-1").await;
+    let first = eventually_on!(&[&rig.quota_changed, &handle.cell.stepped], || rig.quota.entry(id)).await;
+    eventually_on!(&[&handle.cell.stepped], || (!handle.cell.retry_blocked.load(SeqCst)).then_some(())).await;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    handle.inbox.send(Inbox::QuotaResumeFire { generation: first.generation, tx }).await.expect("fire sent");
+    assert_eq!(rx.await.expect("fire answered"), Ok(FireOutcome::Fired));
+
+    let second = eventually_on!(&[&rig.quota_changed, &handle.cell.stepped], || rig.quota.entry(id).filter(|entry| entry.turn_key != first.turn_key)).await;
+    let history = directory.history_items(&handle.id).await.expect("history");
+    let rows = super::quota_lane::transcript_rows(history.iter());
+    assert_eq!(super::quota_lane::latest_failed_turn_key(&rows), second.turn_key);
+    assert_eq!(rows.iter().rfind(|row| row["kind"] == "turndone").unwrap()["retryContinuation"], true);
+    assert_eq!(rows.iter().filter(|row| row["kind"] == "user").count(), 1, "{rows:?}");
+    assert_eq!(rows.iter().filter(|row| row["kind"] == "turndone").count(), 2, "{rows:?}");
+    retry_when_settled(&handle, &second.turn_key, "retry-second").await;
+    eventually_on!(&[&handle.cell.stepped], || (super::testing::lock(&inputs).len() == 3 && super::tests::settled_idle(&handle)).then_some(())).await;
+
+    let inputs = super::testing::lock(&inputs).clone();
+    for input in &inputs[1..] {
+        assert_eq!(input["content"], RETRY_CONTINUE_INSTRUCTION);
+        assert_eq!(input["meta"]["synthetic"], true);
+        assert!(input.pointer("/meta/transcript/displayText").is_none());
+    }
+    assert_eq!(inputs[2]["meta"]["transcript"]["messageId"], inputs[1]["meta"]["transcript"]["messageId"]);
+    assert_eq!(inputs[2]["meta"]["transcript"]["previousCompletions"][0]["status"], "failed");
+    assert_eq!(user_rows(&handle), 1);
+    let feed = rig.feeds.frames(id);
+    assert_eq!(feed.iter().filter(|(_, method, params)| method == "item/completed" && params["item"]["type"] == "userMessage").count(), 1);
+    let restored = directory.history_items(&handle.id).await.expect("history");
+    assert_eq!(restored.iter().filter(|item| matches!(item, mixdog_protocol::ThreadItem::UserMessage { .. })).count(), 1);
+    turn(&handle, RETRY_CONTINUE_INSTRUCTION, "human").await;
+    eventually_on!(&[&handle.cell.stepped], || super::tests::settled_idle(&handle).then_some(())).await;
+    assert_eq!(user_rows(&handle), 2, "a person can still send the identical words");
+}
+
 async fn quota_failed_thread(
     rig: &Rig,
     with_message: bool,
@@ -3602,7 +3673,7 @@ async fn a_pending_retry_does_not_start_ahead_of_the_message_sent_now() {
     // The retry is pending when the taken-over turn's end drains the queue.
     let retry = super::quota_lane::RetryTurn {
         input: TurnInput { prompt: PromptContent::Text("again".into()), options: None },
-        hidden: false,
+        continuation: false,
         provenance: None,
         prior: None,
     };

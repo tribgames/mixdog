@@ -531,3 +531,250 @@ for (const [name, frame] of [
     }
   });
 }
+
+test('a standalone compaction divider arriving before commandBusy clears drops Thinking in the same commit', async (t) => {
+  const { installTestDom } = await import('./test-support/test-dom.mjs');
+  const { releaseTranscriptRowLifecycle, useTranscriptRows } = await import('./use-conversation-rows.ts');
+  const { useLiveArrivals } = await import('./transcript-list-arrivals.ts');
+  const { root } = installTestDom(t, { html: '<div id="root"></div>', rootId: 'root' });
+  const identity = 'split-compaction-handoff';
+  t.after(() => releaseTranscriptRowLifecycle(identity));
+
+  const doneTurn = [
+    { kind: 'user', id: 'u1', text: 'question', at: 100 },
+    { kind: 'assistant', id: 'a1', text: 'answer', at: 200 },
+    { kind: 'turndone', id: 't1', status: 'done', verb: 'Completed', elapsedMs: 100, finalAssistantId: 'a1', at: 200 },
+  ];
+  const cmp1 = { kind: 'statusdone', id: 'cmp1', status: 'compacted', label: 'Conversation compacted' };
+  const cmp2 = { kind: 'statusdone', id: 'cmp2', status: 'compacted', label: 'Conversation compacted' };
+
+  let last = { rows: [], replacedBand: undefined, arrivals: new Set() };
+  function Probe({
+    items,
+    busy = false,
+    commandBusy = false,
+    commandActivityVisible = false,
+    commandActivityStartedAt = 0,
+    pendingItems = [],
+    steerItems = [],
+    id = identity,
+  }) {
+    const { transcriptRows } = useTranscriptRows({
+      identity: id,
+      sessionKey: id,
+      settledItems: items,
+      settledRowItems: items,
+      failedTurnKeys: [],
+      precomputedTurnKeys: null,
+      pendingItems,
+      steerItems,
+      liveItem: null,
+      busy,
+      commandBusy,
+      commandActivityVisible,
+      commandActivityStartedAt,
+      optimisticActivityStartedAt: 0,
+    });
+    const model = { indexOfKey: (key) => transcriptRows.findIndex((row) => row.key === key) };
+    const { arrivalsRef, replacedBand } = useLiveArrivals(model, transcriptRows, id, false);
+    last = { rows: transcriptRows, replacedBand, arrivals: new Set(arrivalsRef.current) };
+    return null;
+  }
+  const render = (props) =>
+    act(async () => root.render(React.createElement(React.StrictMode, null, React.createElement(Probe, props))));
+
+  // 1. Standalone compaction: divider arrives while commandBusy is still true (no `at` on divider).
+  await render({ items: doneTurn, busy: false });
+  await render({ items: doneTurn, commandBusy: true, commandActivityVisible: true, commandActivityStartedAt: 1_000 });
+  const thinkingKey1 = last.rows.at(-1)?.key;
+  assert.equal(last.rows.at(-1)?._tag, 'Thinking');
+
+  await render({
+    items: [...doneTurn, cmp1],
+    commandBusy: true,
+    commandActivityVisible: true,
+    commandActivityStartedAt: 1_000,
+  });
+  assert.equal(last.rows.at(-1)?._tag, 'AssistantPart', 'divider takes the last slot immediately');
+  assert.equal(last.rows.at(-1)?.item?.id, 'cmp1');
+  assert.ok(!last.rows.some((row) => row._tag === 'Thinking'), 'no stale Thinking row beside the divider');
+  assert.equal(last.replacedBand, thinkingKey1, 'divider inherits the replaced Thinking band height');
+  assert.ok(
+    last.arrivals.has(last.rows.at(-1).key) && ![...last.arrivals].some((key) => String(key).includes(':gap:')),
+    'preceding TurnGap is inherited instead of eased in'
+  );
+
+  // Command clears on a later frame: row list stays unchanged.
+  const splitKeys = last.rows.map((row) => row.key);
+  await render({ items: [...doneTurn, cmp1], commandBusy: false, commandActivityVisible: false });
+  assert.deepEqual(last.rows.map((row) => row.key), splitKeys);
+
+  // 2. Subsequent command after idle shows Thinking again while cmp1 still trails, then settles on cmp2.
+  await render({
+    items: [...doneTurn, cmp1],
+    commandBusy: true,
+    commandActivityVisible: true,
+    commandActivityStartedAt: 2_000,
+  });
+  const thinkingKey2 = last.rows.at(-1)?.key;
+  assert.equal(last.rows.at(-1)?._tag, 'Thinking', 'second command keeps its working band');
+
+  await render({
+    items: [...doneTurn, cmp1, cmp2],
+    commandBusy: true,
+    commandActivityVisible: true,
+    commandActivityStartedAt: 2_000,
+  });
+  assert.equal(last.rows.at(-1)?.item?.id, 'cmp2');
+  assert.equal(last.replacedBand, thinkingKey2);
+
+  // 3. Back-to-back command restart without an idle frame (new startedAt) restores Thinking.
+  await render({
+    items: [...doneTurn, cmp1, cmp2],
+    commandBusy: true,
+    commandActivityVisible: true,
+    commandActivityStartedAt: 3_000,
+  });
+  assert.equal(last.rows.at(-1)?._tag, 'Thinking', 'newer command startedAt restores Thinking');
+  await render({ items: [...doneTurn, cmp1, cmp2], commandBusy: false });
+
+  // 4. Mid-turn auto-compaction (busy: true) and queued follow-ups keep Thinking mounted.
+  const midId = 'midturn-compaction-handoff';
+  t.after(() => releaseTranscriptRowLifecycle(midId));
+  const running = [{ kind: 'user', id: 'u2', text: 'go', at: 4_000 }];
+  await render({
+    id: midId,
+    items: running,
+    busy: true,
+    commandBusy: true,
+    commandActivityVisible: true,
+    commandActivityStartedAt: 4_000,
+  });
+  await render({
+    id: midId,
+    items: [...running, cmp1],
+    busy: true,
+    commandBusy: true,
+    commandActivityVisible: true,
+    commandActivityStartedAt: 4_000,
+  });
+  assert.equal(last.rows.at(-1)?._tag, 'Thinking', 'mid-turn compaction keeps Thinking while busy');
+
+  const queuedId = 'queued-compaction-handoff';
+  t.after(() => releaseTranscriptRowLifecycle(queuedId));
+  await render({
+    id: queuedId,
+    items: doneTurn,
+    commandBusy: true,
+    commandActivityVisible: true,
+    commandActivityStartedAt: 5_000,
+    steerItems: [{ ...pendingTwin, id: 's1', queuedBehindTurn: true, steer: 'pending' }],
+  });
+  await render({
+    id: queuedId,
+    items: [...doneTurn, cmp1],
+    commandBusy: true,
+    commandActivityVisible: true,
+    commandActivityStartedAt: 5_000,
+    steerItems: [{ ...pendingTwin, id: 's1', queuedBehindTurn: true, steer: 'pending' }],
+  });
+  assert.equal(last.rows.at(-1)?._tag, 'Thinking', 'queued follow-up behind standalone compaction keeps Thinking');
+});
+
+test('historical-window switches past older compaction dividers do not settle a running standalone command', async (t) => {
+  const { installTestDom } = await import('./test-support/test-dom.mjs');
+  const { releaseTranscriptRowLifecycle, useTranscriptRows } = await import('./use-conversation-rows.ts');
+  const { useLiveArrivals } = await import('./transcript-list-arrivals.ts');
+  const { root } = installTestDom(t, { html: '<div id="root"></div>', rootId: 'root' });
+
+  const oldTurn = [
+    { kind: 'user', id: 'u0', text: 'earlier', at: 10 },
+    { kind: 'assistant', id: 'a0', text: 'older reply', at: 20 },
+  ];
+  const oldDiv = { kind: 'statusdone', id: 'old-div', status: 'compacted', label: 'Conversation compacted' };
+  const newDiv = { kind: 'statusdone', id: 'new-div', status: 'compacted', label: 'Conversation compacted' };
+  const liveTurn = [
+    { kind: 'user', id: 'u1', text: 'recent', at: 100 },
+    { kind: 'assistant', id: 'a1', text: 'reply', at: 200 },
+    { kind: 'turndone', id: 't1', status: 'done', verb: 'Completed', elapsedMs: 100, finalAssistantId: 'a1', at: 200 },
+  ];
+
+  let last = { rows: [], replacedBand: undefined };
+  function Probe({ id, items, liveItems, commandBusy = false, commandActivityStartedAt = 0 }) {
+    const { transcriptRows } = useTranscriptRows({
+      identity: id,
+      sessionKey: id,
+      settledItems: items,
+      liveSettledItems: liveItems,
+      settledRowItems: items,
+      failedTurnKeys: [],
+      precomputedTurnKeys: null,
+      pendingItems: [],
+      steerItems: [],
+      liveItem: null,
+      busy: false,
+      commandBusy,
+      commandActivityVisible: commandBusy,
+      commandActivityStartedAt,
+      optimisticActivityStartedAt: 0,
+    });
+    const model = { indexOfKey: (key) => transcriptRows.findIndex((row) => row.key === key) };
+    const { replacedBand } = useLiveArrivals(model, transcriptRows, id, false);
+    last = { rows: transcriptRows, replacedBand };
+    return null;
+  }
+  const render = (props) =>
+    act(async () => root.render(React.createElement(React.StrictMode, null, React.createElement(Probe, props))));
+
+  // (a) Start command while viewing a historical stretch without a divider; live tail already ends in old-div.
+  const idA = 'history-to-live-compaction';
+  t.after(() => releaseTranscriptRowLifecycle(idA));
+  const liveWithOld = [...liveTurn, oldDiv];
+  await render({ id: idA, items: oldTurn, liveItems: liveWithOld, commandBusy: true, commandActivityStartedAt: 1_000 });
+  assert.equal(last.rows.at(-1)?._tag, 'Thinking');
+  await render({
+    id: idA,
+    items: liveWithOld,
+    liveItems: liveWithOld,
+    commandBusy: true,
+    commandActivityStartedAt: 1_000,
+  });
+  const thinkingKeyA = last.rows.at(-1)?.key;
+  assert.equal(last.rows.at(-1)?._tag, 'Thinking', 'jumping to live tail ending in old-div must keep Thinking');
+  // (c) Appending a genuinely new divider to liveSettledItems drops Thinking in the same commit.
+  const liveWithNew = [...liveWithOld, newDiv];
+  await render({
+    id: idA,
+    items: liveWithNew,
+    liveItems: liveWithNew,
+    commandBusy: true,
+    commandActivityStartedAt: 1_000,
+  });
+  assert.equal(last.rows.at(-1)?.item?.id, 'new-div');
+  assert.ok(!last.rows.some((row) => row._tag === 'Thinking'));
+  assert.equal(last.replacedBand, thinkingKeyA);
+
+  // (b) Start command on live tail (no divider), then scroll into history ending with old-div while live tail stays flat.
+  const idB = 'live-to-history-compaction';
+  t.after(() => releaseTranscriptRowLifecycle(idB));
+  await render({ id: idB, items: liveTurn, liveItems: liveTurn, commandBusy: true, commandActivityStartedAt: 2_000 });
+  assert.equal(last.rows.at(-1)?._tag, 'Thinking');
+  await render({
+    id: idB,
+    items: [...oldTurn, oldDiv],
+    liveItems: liveTurn,
+    commandBusy: true,
+    commandActivityStartedAt: 2_000,
+  });
+  assert.equal(last.rows.at(-1)?._tag, 'Thinking', 'scrolling into history ending in old-div must keep Thinking');
+  // Once liveSettledItems appends new-div, Thinking drops in that commit.
+  await render({
+    id: idB,
+    items: [...liveTurn, newDiv],
+    liveItems: [...liveTurn, newDiv],
+    commandBusy: true,
+    commandActivityStartedAt: 2_000,
+  });
+  assert.equal(last.rows.at(-1)?.item?.id, 'new-div');
+  assert.ok(!last.rows.some((row) => row._tag === 'Thinking'));
+});

@@ -25,6 +25,7 @@ use crate::session::SessionDirectory;
 
 const SEPARATOR: &str = "\n\n---\n\n";
 const CORE_MEMORY_HEADING: &str = "# Core Memory\n";
+const PROJECT_INSTRUCTIONS_HEADING: &str = "# Project Instructions\n";
 const INSTRUCTION_FILES_HEADING: &str = "# Instruction Files";
 
 /// `session.workspaceReroot`: the workspace change staged on a session that has a conversation.
@@ -89,8 +90,18 @@ fn slice_at(text: &str, heading: &str) -> Option<(usize, usize)> {
     Some((at, at + SEPARATOR.len()))
 }
 
-/// A BP3 core's `(head, instructionFiles, memory)`, each empty when absent.
-fn split_core(core: &str) -> (String, String, String) {
+/// Where the last heading-led slice starts in a BP3 join: `(cut, start)`.
+/// Trailing slices use `rfind` so an identical heading inside an earlier repository instruction
+/// body is not mistaken for the harness-appended section.
+fn last_slice_at(text: &str, heading: &str) -> Option<(usize, usize)> {
+    if let Some(at) = text.rfind(&format!("{SEPARATOR}{heading}")) {
+        return Some((at, at + SEPARATOR.len()));
+    }
+    text.starts_with(heading).then_some((0, 0))
+}
+
+/// A BP3 core's `(head, instructionFiles, projectInstructions, memory)`, each empty when absent.
+fn split_core(core: &str, has_project_instructions: bool) -> (String, String, String, String) {
     let mut head = core.to_owned();
     let mut memory = String::new();
     if let Some((cut, start)) = slice_at(&head, CORE_MEMORY_HEADING) {
@@ -102,17 +113,22 @@ fn split_core(core: &str) -> (String, String, String) {
             head = if head.is_empty() { instructions } else { format!("{head}{SEPARATOR}{instructions}") };
         }
     }
+    let mut project_instructions = String::new();
+    if has_project_instructions && let Some((cut, start)) = last_slice_at(&head, PROJECT_INSTRUCTIONS_HEADING) {
+        project_instructions = head[start..].to_owned();
+        head.truncate(cut);
+    }
     let mut instruction_files = String::new();
     if let Some((cut, start)) = slice_at(&head, INSTRUCTION_FILES_HEADING) {
         instruction_files = head[start..].to_owned();
         head.truncate(cut);
     }
-    (head, instruction_files, memory)
+    (head, instruction_files, project_instructions, memory)
 }
 
 /// `replaceWorkspaceCoreSlices`: `None` keeps a slice, an empty string drops it.
-fn replace_core_slices(core: &str, memory_slice: Option<&str>, instruction_slice: Option<&str>) -> String {
-    let (head, mut instruction_files, mut memory) = split_core(core);
+fn replace_core_slices(core: &str, memory_slice: Option<&str>, instruction_slice: Option<&str>, has_project_instructions: bool) -> String {
+    let (head, mut instruction_files, project_instructions, mut memory) = split_core(core, has_project_instructions);
     if let Some(value) = memory_slice {
         let value = js_trim(value);
         memory = if value.is_empty() { String::new() } else { format!("{CORE_MEMORY_HEADING}{value}") };
@@ -120,7 +136,7 @@ fn replace_core_slices(core: &str, memory_slice: Option<&str>, instruction_slice
     if let Some(value) = instruction_slice {
         instruction_files = js_trim(value).to_owned();
     }
-    joined(&[&head, &instruction_files, &memory])
+    joined(&[&head, &instruction_files, &project_instructions, &memory])
 }
 
 /// `replaceWorkspaceEnvironment`: the facts that lead the environment tail; `None` keeps them.
@@ -201,6 +217,7 @@ struct Working {
     tier3: Option<String>,
     env: Option<String>,
     split: bool,
+    has_project_instructions: bool,
     change: HeaderChange,
     injected: bool,
 }
@@ -214,6 +231,7 @@ impl Working {
             tier3: view.tier3.map(str::to_owned),
             env: view.env.map(str::to_owned),
             split: view.header.get("bp3EnvSplit") == Some(&Value::Bool(true)),
+            has_project_instructions: view.header.get("bp3HasProjectInstructions") == Some(&Value::Bool(true)),
             change: HeaderChange { set: Map::new(), unset: Vec::new(), patch: Default::default() },
             injected: false,
         }
@@ -228,15 +246,14 @@ impl Working {
         let (memory, instructions) = (slice("coreMemoryContext"), slice("instructionFilesContext"));
         if self.split {
             if let Some(tier3) = &self.tier3 {
-                let next = replace_core_slices(tier3, memory.as_deref(), instructions.as_deref());
+                let next = replace_core_slices(tier3, memory.as_deref(), instructions.as_deref(), self.has_project_instructions);
                 self.tier3 = Some(next.clone());
                 self.core = Some(next);
             }
         } else if let Some(core) = &self.core {
-            self.core = Some(replace_core_slices(core, memory.as_deref(), instructions.as_deref()));
+            self.core = Some(replace_core_slices(core, memory.as_deref(), instructions.as_deref(), self.has_project_instructions));
         }
     }
-
     /// `refreshSessionBp3Environment(session, requestedCwd)`.
     fn refresh(&mut self, header: &Header, cwd: &str) {
         if self.split {
@@ -306,9 +323,10 @@ pub fn presented_workspace(view: &PromptView) -> Value {
     let worker_cwd = WORKER_CWD.get_or_init(|| regex::Regex::new(r"(?:^|\n)- Cwd: ([^\n]+?) — the active Project root").expect("static regex"));
 
     let split = view.header.get("bp3EnvSplit") == Some(&Value::Bool(true));
+    let has_project_instructions = view.header.get("bp3HasProjectInstructions") == Some(&Value::Bool(true));
     let core = if split { view.tier3.unwrap_or_default() } else { text_of(view.header, "bp3CoreContext") };
-    let (_, instruction_files, memory) = split_core(core);
     let facts = text_of(view.header, "bp3EnvironmentContext").split(SEPARATOR).next().unwrap_or_default();
+    let (_, instruction_files, _, memory) = split_core(core, has_project_instructions);
     let prompt_text = [view.env.unwrap_or_default(), view.tier3.unwrap_or_default()].join("\n");
     let cwd = session_cwd.captures(&prompt_text).or_else(|| worker_cwd.captures(facts)).map(|found| js_trim(&found[1]).to_owned());
     let mut presented = Map::new();
@@ -392,6 +410,30 @@ mod tests {
         assert_eq!(model_display("gpt-5.4-2026-01-02"), "GPT-5.4");
         assert_eq!(model_display("claude-opus-4-1"), "Claude-Opus-4-1");
         assert_eq!(model_display("  "), "");
+    }
+
+    #[test]
+    fn reroot_preserves_project_instructions_when_replacing_workspace_slices() {
+        let core = "# Lead\n\n---\n\n# Instruction Files\nold repo\n\n---\n\n# Project Instructions\n\ncommon + proj\n\n---\n\n# Core Memory\nold mem";
+        let updated = replace_core_slices(core, Some("new mem"), Some("# Instruction Files\nnew repo"), true);
+        assert_eq!(updated, "# Lead\n\n---\n\n# Instruction Files\nnew repo\n\n---\n\n# Project Instructions\n\ncommon + proj\n\n---\n\n# Core Memory\nnew mem");
+        let cleared = replace_core_slices(core, Some(""), Some(""), true);
+        assert_eq!(cleared, "# Lead\n\n---\n\n# Project Instructions\n\ncommon + proj");
+
+        let colliding = "# Lead\n\n---\n\n# Instruction Files\nold repo\n\n---\n\n# Project Instructions\ninside agents md\n\n---\n\n# Project Instructions\n\nreal harness proj\n\n---\n\n# Core Memory\nold mem";
+        let replaced = replace_core_slices(colliding, Some("new mem"), Some("# Instruction Files\nnew repo"), true);
+        assert_eq!(
+            replaced,
+            "# Lead\n\n---\n\n# Instruction Files\nnew repo\n\n---\n\n# Project Instructions\n\nreal harness proj\n\n---\n\n# Core Memory\nnew mem"
+        );
+
+        let fake_only = "# Lead\n\n---\n\n# Instruction Files\nold repo\n\n---\n\n# Project Instructions\ninside agents md\n\n---\n\n# Core Memory\nold mem";
+        let without_harness = replace_core_slices(fake_only, Some("new mem"), Some("# Instruction Files\nnew repo"), false);
+        assert_eq!(without_harness, "# Lead\n\n---\n\n# Instruction Files\nnew repo\n\n---\n\n# Core Memory\nnew mem");
+
+        let header = serde_json::json!({ "bp3CoreContext": fake_only }).as_object().cloned().unwrap();
+        let presented = presented_workspace(&PromptView { header: &header, tier3: None, env: None });
+        assert_eq!(presented["instructionFilesContext"], "# Instruction Files\nold repo\n\n---\n\n# Project Instructions\ninside agents md");
     }
 }
 

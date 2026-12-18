@@ -96,6 +96,16 @@ pub fn setting_disabled_in(name: &str, denied: &[String]) -> Option<&'static str
     setting_gated(name).filter(|gated| denied.iter().any(|tool| tool == gated))
 }
 
+/// Canonical disabled name when `name` is turned off in `disabled` (`local_fetch` and `image_fetch`
+/// follow `web_fetch`; `load_tool` and `call_tool` cannot be disabled).
+pub fn tool_disabled_in<'a>(name: &'a str, disabled: &[String]) -> Option<&'a str> {
+    let canonical = if matches!(name, "local_fetch" | "image_fetch") { "web_fetch" } else { name };
+    if BRIDGE_DISCOVERY_TOOLS.iter().any(|tool| tool.eq_ignore_ascii_case(canonical)) || canonical.eq_ignore_ascii_case(BRIDGE_CALL_TOOL) {
+        return None;
+    }
+    disabled.iter().any(|tool| tool.eq_ignore_ascii_case(canonical)).then_some(canonical)
+}
+
 /// The session's tool policy as the session actor holds it.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct SessionSurface {
@@ -109,6 +119,8 @@ pub struct SessionSurface {
     pub disallowed: Vec<String>,
     /// Tools a settings gate denies to the session.
     pub feature_denied: Vec<String>,
+    /// Arbitrary tools turned off by `harness.json` `disabledTools` as staged on the session header.
+    pub harness_disabled: Vec<String>,
     /// The agent's connector policy sets the tool to `disabled`.
     pub connector_disabled: bool,
     /// The project switched the connector tool off.
@@ -144,6 +156,9 @@ pub struct SessionSurface {
     /// desktop bridge is up is decided at turn start for the surface, not at dispatch). The header's `featureDeniedTools` moves
     /// only at a turn start; this covers a turn already running when a setting changed. Set per call by the gate; `None`: none read.
     pub live_feature_denied: Option<Vec<String>>,
+    /// Live `harness.json` `disabledTools` read per call by the gate; overrides `harness_disabled`
+    /// when `Some` so stale sessions and running turns enforce updates immediately.
+    pub live_harness_disabled: Option<Vec<String>>,
 }
 
 const COMPACTED_PATCH_REFUSAL: &str = "Error: [tool-input-validation] apply_patch received a compacted-history placeholder, not executable patch content. Re-read the current target files and submit a fresh full patch; do not replay or reconstruct the stored marker.";
@@ -217,17 +232,18 @@ impl SessionSurface {
             ));
         }
         if let Some(denied) = std::iter::once(schema).chain(tool.map(|spec| spec.name.as_str())).find(|candidate| listed(&self.disallowed, candidate)) {
-            // No setting switches a file-writing tool off: a session without one runs as an agent whose definition
-            // allows no file edits.
+            let harness_off = tool_disabled_in(denied, self.active_harness_disabled()).is_some()
+                || tool_disabled_in(denied, &self.harness_disabled).is_some();
+            // A file-writing tool denied outside `harness.json` is an agent whose definition allows no file edits.
             let writes_files = tool.is_some_and(|spec| spec.name == denied && writes_files(spec));
-            return Some(if writes_files {
+            return Some(if writes_files && !harness_off {
                 refused(
                     "agent-no-file-edits",
                     format!(
                         "Error: tool \"{denied}\" is not available to this agent: its definition allows no file edits. Do not write the files another way; report what should change."
                     ),
                 )
-            } else if listed(&self.feature_denied, denied) {
+            } else if listed(&self.feature_denied, denied) || harness_off {
                 refused(
                     "disabled-in-settings",
                     format!("Error: tool \"{denied}\" is disabled in settings by the user. Do not retry unless the user turns it back on."),
@@ -253,15 +269,30 @@ impl SessionSurface {
         }
         // Node's dispatch check (`tool-exec/dispatch.mjs:125`) runs after `preDispatchDenyForSession` has passed the call: a tool
         // the session does not hold at all is refused above as "not available in this session", never as a user's setting.
-        self.live_refusal(name, schema)
+        self.live_refusal(name, schema, tool)
     }
 
-    /// `settingDisabledTool`: the refusal for a tool the live gate list reports as switched off by a setting.
-    fn live_refusal(&self, name: &str, schema: &str) -> Option<ToolError> {
-        let denied = self.live_feature_denied.as_ref()?;
-        setting_disabled_in(name, denied).or_else(|| setting_disabled_in(schema, denied)).map(|off| {
-            refused("disabled-in-settings", format!("Error: tool \"{off}\" is disabled in settings by the user; do not retry unless the user turns it back on"))
-        })
+    fn active_harness_disabled(&self) -> &[String] {
+        self.live_harness_disabled.as_deref().unwrap_or(&self.harness_disabled)
+    }
+
+    /// `settingDisabledTool`: the refusal for a tool the live gate list or `harness.json` `disabledTools` switches off.
+    fn live_refusal(&self, name: &str, schema: &str, tool: Option<&ToolSpec>) -> Option<ToolError> {
+        let off = self
+            .live_feature_denied
+            .as_ref()
+            .and_then(|denied| setting_disabled_in(name, denied).or_else(|| setting_disabled_in(schema, denied)))
+            .or_else(|| {
+                let disabled = self.active_harness_disabled();
+                std::iter::once(name)
+                    .chain(std::iter::once(schema))
+                    .chain(tool.map(|spec| spec.name.as_str()))
+                    .find_map(|candidate| tool_disabled_in(candidate, disabled))
+            })?;
+        Some(refused(
+            "disabled-in-settings",
+            format!("Error: tool \"{off}\" is disabled in settings by the user; do not retry unless the user turns it back on"),
+        ))
     }
 
     /// The session's surface from its persisted header (`schemaAllowedTools`,
@@ -292,6 +323,7 @@ impl SessionSurface {
             schema_allowed: names("schemaAllowedTools"),
             disallowed,
             feature_denied: names("featureDeniedTools").unwrap_or_default(),
+            harness_disabled: names("harnessDisabledTools").unwrap_or_default(),
             readonly: readonly_tool_spec(header.get("toolSpec")),
             mode_readonly: mixdog_js::js_trim(text("toolMode")).to_lowercase() == "readonly",
             deferred_readonly: text("deferredSurfaceMode") == "readonly",
@@ -309,6 +341,7 @@ impl SessionSurface {
             connector_disabled: false,
             project_disabled: false,
             live_feature_denied: None,
+            live_harness_disabled: None,
             mcp_scope: Some(mixdog_js::js_trim(text("mcpScopeId")).to_owned()).filter(|scope| !scope.is_empty()),
         }
     }
@@ -560,5 +593,46 @@ mod tests {
         assert!(!readonly_selectable("shell", &ToolAnnotations::default()));
         assert!(readonly_selectable("recall", &ToolAnnotations::default()));
         assert!(readonly_selectable("Skill", &destructive));
+    }
+
+    #[test]
+    fn harness_disabled_tools_refuse_dispatch_and_exempt_bridge_tools() {
+        let surface = SessionSurface {
+            live_harness_disabled: Some(names(&["grep", "web_fetch", "load_tool", "call_tool"])),
+            ..SessionSurface::default()
+        };
+        let grep_err = text(surface.refusal("grep", None));
+        assert!(grep_err.contains("\"grep\" is disabled in settings"), "{grep_err}");
+        // Routed fetch transports follow `web_fetch`.
+        let local_err = text(surface.refusal("local_fetch", None));
+        assert!(local_err.contains("\"web_fetch\" is disabled in settings"), "{local_err}");
+        let image_err = text(surface.refusal("image_fetch", None));
+        assert!(image_err.contains("\"web_fetch\" is disabled in settings"), "{image_err}");
+        // Automatic bridge tools stay callable even if listed.
+        assert!(surface.refusal("load_tool", None).is_none());
+        assert!(surface.refusal("call_tool", None).is_none());
+        // Unrelated tools stay permitted.
+        assert!(surface.refusal("read", None).is_none());
+        // Persisted `harnessDisabledTools` applies when `live_harness_disabled` is `None`.
+        let staged = SessionSurface::from_header(
+            &header(serde_json::json!({ "disallowedTools": ["shell"], "harnessDisabledTools": ["shell"] })),
+            vec![],
+        );
+        assert!(text(staged.refusal("shell", None)).contains("disabled in settings"));
+        // File-writing tool denied via `harnessDisabledTools` is reported as disabled-in-settings, not `agent-no-file-edits`.
+        let edit_spec = ToolSpec {
+            name: "edit".into(),
+            title: None,
+            trigger: None,
+            public: true,
+            aliases: Vec::new(),
+            description: String::new(),
+            input_schema: serde_json::json!({ "type": "object" }),
+            annotations: ToolAnnotations { read_only_hint: Some(false), ..ToolAnnotations::default() },
+            parallel_safe: false,
+            exclusive_with: vec![mixdog_core_api::domain::tool::ToolGroup(FILE_WRITE_GROUP.into())],
+        };
+        let staged_edit = SessionSurface { disallowed: names(&["edit"]), harness_disabled: names(&["edit"]), ..SessionSurface::default() };
+        assert!(text(staged_edit.refusal_for_tool("edit", None, &Value::Null, Some(&edit_spec))).contains("disabled in settings"));
     }
 }

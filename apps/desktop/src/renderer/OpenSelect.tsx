@@ -15,6 +15,8 @@ interface OpenSelectOption {
   disabled?: boolean;
   /** A rule above this option, setting it (and those after it) apart. */
   separatorBefore?: boolean;
+  /** Section heading shown above this option inside the menu. */
+  groupLabel?: string;
   /** Shown before the label (an agent's face). */
   leading?: React.ReactNode;
 }
@@ -135,9 +137,10 @@ export function OpenSelect({
     // context pills sit at the bottom of the screen ON TOP of the input, so
     // they open above (the whole pill is the anchor) and fall below only
     // when above cannot hold the menu.
+    const groupCount = tiles ? 0 : options.reduce((sum, option) => sum + (option.groupLabel ? 1 : 0), 0);
     const estimatedHeight = tiles
       ? Math.ceil(options.length / tiles) * TILE_ROW_HEIGHT + 8
-      : Math.min(240, options.length * 30 + 8);
+      : Math.min(240, options.length * 30 + groupCount * 24 + 8);
     const rowWide = menuWidth === 'anchor';
     const geometry = anchoredPanelGeometry({
       trigger: anchorRect,
@@ -150,7 +153,7 @@ export function OpenSelect({
     const style = anchoredPanelStyle(geometry, anchorRect);
     const placed = { ...style, width: geometry.width, maxHeight: Math.min(tiles ? 320 : 240, style.maxHeight) };
     return rowWide ? onAnchorEdges(placed, anchorRect) : placed;
-  }, [contextPillStyle, menuMinWidth, menuWidth, options.length, settingsStyle, tiles]);
+  }, [contextPillStyle, menuMinWidth, menuWidth, options, settingsStyle, tiles]);
   const rememberPosition = useCallback(() => {
     const next = readPosition();
     if (next) preparedPosition.current = next;
@@ -432,6 +435,11 @@ export function OpenSelect({
               <React.Fragment key={option.value}>
                 {/* biome-ignore lint/a11y/useSemanticElements: <hr> default border/margin would change the styling. */}
                 {option.separatorBefore && <div className="usage-menu-separator" role="separator" />}
+                {option.groupLabel && (
+                  <div className="usage-menu-group" role="presentation">
+                    {option.groupLabel}
+                  </div>
+                )}
                 <button
                   type="button"
                   role="option"

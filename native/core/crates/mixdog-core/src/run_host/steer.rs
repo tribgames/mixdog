@@ -1,23 +1,52 @@
-//! Steering at model-call boundaries: a read through the session actor's `RunPort::take_steers`,
-//! which owns the queue and hands over only entries whose enqueue is durable.
+//! Steering at model-call boundaries: reserves entries through the session actor's
+//! `RunPort::reserve_native_steers` (only entries whose enqueue is durable) and commits their
+//! dequeue together with their injected transcript rows through `SteerCommitter`.
+
+use std::sync::Arc;
 
 use mixdog_agent::env::DrainRequest;
+use mixdog_agent::env::DrainedSteer;
+use mixdog_agent::env::SteerBatch;
+use mixdog_agent::env::SteerCommitError;
 use mixdog_agent::env::SteerEntry;
 use mixdog_agent::env::SteerSource;
+use mixdog_agent::env::Ticket;
+use mixdog_agent::message::AgentMessage;
 use mixdog_core_api::domain::provider::Content;
 
 use mixdog_core_session::session::RunPort;
 use mixdog_core_session::session::SteerInput;
+use mixdog_core_session::session::run::NativeSteerPermit;
+
+/// Ordered commit seam (backed by `PortSink`) that hands a reserved native steering batch and its
+/// built transcript rows to the session actor behind any earlier row commits.
+#[async_trait::async_trait]
+pub(crate) trait SteerCommitter: Send + Sync {
+    async fn commit_steers(&self, permit: NativeSteerPermit, messages: Vec<AgentMessage>) -> Result<Option<Ticket>, SteerCommitError>;
+}
+
+struct PendingSteerBatch {
+    committer: Arc<dyn SteerCommitter>,
+    permit: NativeSteerPermit,
+}
+
+#[async_trait::async_trait]
+impl SteerBatch for PendingSteerBatch {
+    async fn commit(self: Box<Self>, messages: Vec<AgentMessage>) -> Result<Option<Ticket>, SteerCommitError> {
+        self.committer.commit_steers(self.permit, messages).await
+    }
+}
 
 /// `SteerSource` over the run's port. The drain's priority ceiling picks the entries: a `next`
 /// drain leaves `later` entries (queued behind a Sleep) queued, a `later` drain takes all.
 pub struct SteerQueue {
     port: RunPort,
+    committer: Arc<dyn SteerCommitter>,
 }
 
 impl SteerQueue {
-    pub fn new(port: RunPort) -> Self {
-        Self { port }
+    pub(crate) fn new(port: RunPort, committer: Arc<dyn SteerCommitter>) -> Self {
+        Self { port, committer }
     }
 }
 
@@ -61,6 +90,17 @@ impl SteerSource for SteerQueue {
             Ok(inputs) => inputs.into_iter().map(entry_of).collect(),
             // A closed run has nothing left to inject.
             Err(_) => Vec::new(),
+        }
+    }
+
+    async fn take(&self, request: DrainRequest) -> DrainedSteer {
+        match self.port.reserve_native_steers(request).await {
+            Ok(Some(permit)) => {
+                let entries = permit.inputs().iter().cloned().map(entry_of).collect();
+                DrainedSteer { entries, batch: Some(Box::new(PendingSteerBatch { committer: Arc::clone(&self.committer), permit })) }
+            }
+            // Nothing ready, cancelled, or a closed run has nothing left to inject.
+            Ok(None) | Err(_) => DrainedSteer { entries: Vec::new(), batch: None },
         }
     }
 }

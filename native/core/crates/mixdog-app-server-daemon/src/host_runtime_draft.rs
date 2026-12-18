@@ -67,8 +67,8 @@ fn memory_agent_id(id: &str, header: &Map<String, Value>) -> String {
 /// Whether a workspace refresh composes the startup Git facts: the Git feature as the settings gates read now, never the
 /// `featureDeniedTools` the header staged (absent before the first turn, and naming `git` in a header written before 1.5.6).
 async fn git_context_of(gates: &dyn mixdog_core::run_host::surface_host::FeatureDenied, header: &Map<String, Value>) -> Result<bool, ScmFailure> {
-    let denied = gates.denied(Some(header)).await.map_err(ScmFailure::git)?;
-    Ok(mixdog_core::run_host::workflow_surface::denials::git_feature_on(&denied))
+    let snap = gates.snapshot(Some(header)).await.map_err(ScmFailure::git)?;
+    Ok(mixdog_core::run_host::workflow_surface::denials::git_feature_on(&snap.feature_only))
 }
 
 fn text(row: &Map<String, Value>, key: &str) -> Option<String> {

@@ -133,6 +133,10 @@ impl SessionActor {
         if typed {
             pending::record_typed(&mut body);
         }
+        self.start_prompt(input, body, op_ref, reply, prompt);
+    }
+
+    pub(super) fn start_prompt(&mut self, input: TurnInput, body: Value, op_ref: Option<OpRef>, reply: Option<Effect>, prompt: Option<String>) {
         // A direct start's identity is allocated here, at its admission, not when its input row is read.
         let submissions = submission_id(&input).map(str::to_owned).into_iter().collect();
         let work = self.work_of(new_id(), Vec::new(), submissions, &input, false);
@@ -568,7 +572,9 @@ impl SessionActor {
         let review = super::super::turn_snapshot::TurnSnapshot::new(self.deps.turn_review.clone(), self.id.as_str(), checkpoint);
         self.stamp_retry(&mut body);
         let input_body = body.clone();
-        let hidden = std::mem::take(&mut self.retry_hidden);
+        // A generated retry has no prompt row, but publishes busy immediately like any new attempt.
+        let hold_runtime = std::mem::take(&mut self.retry_hidden);
+        let hidden = hold_runtime || input_body.pointer("/meta/transcript/retryContinuation") == Some(&Value::Bool(true));
         let prompt = if hidden { None } else { prompt };
         let answer = match reply {
             Some(Effect::Reply { op, tx, .. }) => Some(Effect::Reply { op, tx, value }),
@@ -667,7 +673,7 @@ impl SessionActor {
             input_item: input_iid.clone(),
             automatic: super::super::goal_lane::automatic(&input_body),
             wake,
-            hidden,
+            hidden: hold_runtime,
             tool_calls: 0,
             cancel: cancel.clone(),
             token: token.clone(),

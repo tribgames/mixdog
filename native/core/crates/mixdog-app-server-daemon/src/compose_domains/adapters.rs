@@ -488,3 +488,172 @@ impl ExtensionConfig for ConfigExtensions {
         });
     }
 }
+
+/// Live tool catalog and preview-surface inputs for `instructions/listHarnessTools` and `instructions/previewHarness`.
+#[async_trait]
+pub trait HarnessToolSource: Send + Sync {
+    /// Returns `(registered_pool_ids, connected_mcp_ids)` without filtering by `harness.json`.
+    async fn tool_ids(&self) -> (Vec<String>, Vec<String>);
+    /// Returns feature-only denials excluding `harness.json` `disabledTools` and `noFileEdits`.
+    async fn feature_blocked(&self) -> Result<Vec<String>, String>;
+    /// The active default `(provider, model)` route when a preview omits both.
+    fn default_route(&self) -> Option<(String, String)> {
+        None
+    }
+    /// Request tool definitions for `role` on `(provider, model)`, grouped immediate vs deferred.
+    async fn preview_tools(&self, _role: &str, _provider: &str, _model: &str) -> Result<mixdog_core::run_host::rules::HarnessPreviewTools, String> {
+        Ok(Default::default())
+    }
+    /// Refreshes the in-memory harness metadata cache on the interactive-io lane.
+    async fn refresh_harness(&self) {}
+}
+
+/// [`HarnessToolSource`] backed by the composed tool pool, [`mixdog_mcp::hub::McpHub`], [`mixdog_core::run_host::workflow_surface::RunWorkflowSurface`], and [`mixdog_core::run_host::surface_host::LeadSurfaceHost`].
+pub struct DaemonHarnessTools {
+    pool_ids: Vec<String>,
+    hub: Arc<mixdog_mcp::hub::McpHub>,
+    surface: Arc<mixdog_core::run_host::workflow_surface::RunWorkflowSurface>,
+    surface_host: Arc<mixdog_core::run_host::surface_host::LeadSurfaceHost>,
+}
+
+impl DaemonHarnessTools {
+    pub fn new(
+        pool: &[Arc<dyn mixdog_core_api::domain::tool::Tool>],
+        hub: Arc<mixdog_mcp::hub::McpHub>,
+        surface: Arc<mixdog_core::run_host::workflow_surface::RunWorkflowSurface>,
+        surface_host: Arc<mixdog_core::run_host::surface_host::LeadSurfaceHost>,
+    ) -> Self {
+        Self { pool_ids: mixdog_core::run_host::workflow_surface::denials::collect_pool_tool_ids(pool), hub, surface, surface_host }
+    }
+}
+
+#[async_trait]
+impl HarnessToolSource for DaemonHarnessTools {
+    async fn tool_ids(&self) -> (Vec<String>, Vec<String>) {
+        let mcp_ids = self.hub.tools().into_iter().map(|tool| tool.spec().name.clone()).collect();
+        (self.pool_ids.clone(), mcp_ids)
+    }
+
+    async fn feature_blocked(&self) -> Result<Vec<String>, String> {
+        self.surface.feature_only_denied().await.map_err(String::from)
+    }
+
+    fn default_route(&self) -> Option<(String, String)> {
+        Some(self.surface_host.default_preview_route())
+    }
+
+    async fn preview_tools(&self, role: &str, provider: &str, model: &str) -> Result<mixdog_core::run_host::rules::HarnessPreviewTools, String> {
+        self.surface_host.preview_harness_tools(role, provider, model).await
+    }
+
+    async fn refresh_harness(&self) {
+        if let Err(error) = self.surface.harness_disabled_async().await {
+            let message = String::from(error);
+            tracing::warn!(error = %message, "could not refresh harness metadata cache");
+        }
+    }
+}
+
+/// Refreshes the in-memory harness metadata cache on `instructions` mutations before forwarding
+/// the change notification.
+pub(super) struct RefreshingInstructionsChanged {
+    inner: Arc<dyn mixdog_core_domains::domains::instructions::InstructionsChanged>,
+    tools: Arc<dyn HarnessToolSource>,
+}
+
+impl RefreshingInstructionsChanged {
+    pub(super) fn new(
+        inner: Arc<dyn mixdog_core_domains::domains::instructions::InstructionsChanged>,
+        tools: Arc<dyn HarnessToolSource>,
+    ) -> Self {
+        Self { inner, tools }
+    }
+}
+
+#[async_trait]
+impl mixdog_core_domains::domains::instructions::InstructionsChanged for RefreshingInstructionsChanged {
+    async fn changed(&self) {
+        self.tools.refresh_harness().await;
+        self.inner.changed().await;
+    }
+}
+
+/// `instructions/previewHarness` and `instructions/listHarnessTools`: composes the real harness
+/// rules, sections, tail reminders, and tool catalog on the interactive-io lane.
+pub(super) struct DaemonHarnessPreview {
+    plugin_root: std::path::PathBuf,
+    data_dir: std::path::PathBuf,
+    config: Config,
+    tools: Arc<dyn HarnessToolSource>,
+    interactive: mixdog_rt::InteractiveIo,
+}
+
+impl DaemonHarnessPreview {
+    pub(super) fn new(
+        plugin_root: std::path::PathBuf,
+        data_dir: std::path::PathBuf,
+        config: Config,
+        tools: Arc<dyn HarnessToolSource>,
+        interactive: mixdog_rt::InteractiveIo,
+    ) -> Self {
+        Self { plugin_root, data_dir, config, tools, interactive }
+    }
+}
+
+#[async_trait]
+impl mixdog_core_domains::domains::instructions::HarnessPreview for DaemonHarnessPreview {
+    async fn preview(&self, request: mixdog_core_domains::domains::instructions::HarnessPreviewRequest) -> Result<Value, String> {
+        let plugin_root = self.plugin_root.clone();
+        let data_dir = self.data_dir.clone();
+        let role = request.role.as_deref().map(str::trim).filter(|role| !role.is_empty()).unwrap_or("lead").to_owned();
+        let mut provider = request.provider.as_deref().map(str::trim).unwrap_or_default().to_owned();
+        let mut model = request.model.as_deref().map(str::trim).unwrap_or_default().to_owned();
+        if provider.is_empty()
+            && model.is_empty()
+            && let Some((default_provider, default_model)) = self.tools.default_route()
+        {
+            provider = default_provider;
+            model = default_model;
+        }
+        let tools = if mixdog_core::run_host::rules::is_valid_preview_role(&role) {
+            Some(self.tools.preview_tools(&role, &provider, &model).await?)
+        } else {
+            None
+        };
+        let project_id = request.project_id;
+        let whole = Value::Object((*self.config.full()).clone());
+        let locale = mixdog_js::default_locale_tag();
+        mixdog_core_base::support::on_lane(self.interactive, &mixdog_rt::CancellationToken::new(), move |_| {
+            let files = mixdog_core_prompt::prompt::source_files::LiveFiles;
+            let options = mixdog_core::run_host::rules::HarnessPreviewOptions {
+                role: &role,
+                provider: &provider,
+                model: &model,
+                project_id: project_id.as_deref(),
+                config: Some(&whole),
+                system_locale: Some(&locale),
+                tools: tools.as_ref(),
+            };
+            mixdog_core::run_host::rules::preview_harness_prompt(&files, &plugin_root, &data_dir, &options)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    async fn list_tools(&self) -> Result<Value, String> {
+        let (pool_ids, mcp_ids) = self.tools.tool_ids().await;
+        let feature_blocked = self.tools.feature_blocked().await?;
+        let data_dir = self.data_dir.clone();
+        let meta = mixdog_core_base::support::on_lane(self.interactive, &mixdog_rt::CancellationToken::new(), move |_| {
+            mixdog_core_config::config::harness::read_harness_meta(&data_dir)
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+        Ok(Value::Array(mixdog_core::run_host::workflow_surface::denials::harness_tool_catalog(
+            &pool_ids,
+            &mcp_ids,
+            &meta,
+            &feature_blocked,
+        )))
+    }
+}

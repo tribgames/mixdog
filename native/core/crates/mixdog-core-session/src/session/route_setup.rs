@@ -33,9 +33,7 @@ use mixdog_core_run::run_host::route_chain::primary_route;
 use mixdog_core_run::run_host::route_chain::resolve_session_mode;
 use mixdog_core_run::run_host::route_chain::route_fallback_hopped;
 use mixdog_core_run::run_host::route_chain::route_fallback_position;
-use mixdog_core_run::run_host::route_chain::same_route_model;
 use mixdog_core_run::run_host::route_chain::session_chain_source;
-use mixdog_core_run::run_host::route_chain::session_route_primary;
 
 /// One core method on another thread (the session protocol's configure lane): the
 /// composition answers it over the core's own method table.
@@ -135,8 +133,7 @@ impl RouteSetupSessions for SessionRouteSetup {
         }
         let position = route_fallback_position(&caller, config, &*self.bots).await.map_err(unavailable)?;
         let source = session_chain_source(&caller, config, &*self.bots).await.map_err(unavailable)?;
-        let primary = session_route_primary(&caller);
-        Ok(Some(CallerChain { position, source_is_primary: same_route_model(source.as_ref(), Some(&primary)) }))
+        Ok(Some(CallerChain { position, source }))
     }
 
     async fn session(&self, id: &str, config: &Obj) -> Result<Option<SessionFacts>, PortError> {

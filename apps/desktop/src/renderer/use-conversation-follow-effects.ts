@@ -1,25 +1,13 @@
 import { useLayoutEffect, useRef } from 'react';
-import { isRoomTypingItem } from './agent-chat-place';
-import type { TranscriptItem } from './desktop-types';
-import { carriedSum } from './list-carry';
 
-/** The settled rows that count toward a shrink: a group room's typing row is a
- *  transient overlay that comes and goes at every turn boundary, so it is
- *  neither history nor a removal. */
-export function settledRowCount(items: readonly TranscriptItem[]): number {
-  return settledRows(items).count;
-}
-
-/** Counted per list, and carried on from the list a frame made it from. */
-const settledRows = carriedSum((item: TranscriptItem) => (isRoomTypingItem(item) ? undefined : 0));
-
-/** Follow re-arming around session entry, transcript shrink and no-overflow
- *  commits. Returns whether the virtual timeline should anchor to the bottom. */
+/** Follow re-arming around session entry, explicit history resets and
+ *  no-overflow commits. Returns whether the virtual timeline should anchor to the bottom. */
 export function useConversationFollowEffects({
   armFollow,
   following,
+  hasNewer = false,
+  checkOverflow = true,
   scrollToEndRef,
-  settledItems,
   transcriptRows,
   transcriptSessionKey,
   viewport,
@@ -27,10 +15,13 @@ export function useConversationFollowEffects({
 }: {
   armFollow: () => void;
   following: boolean;
+  /** Newer history rows exist below the shown stretch, so fitting the viewport does not mean standing at the live end. */
+  hasNewer?: boolean;
+  /** An unmounted list or a reader still being placed cannot tell us the transcript fits. */
+  checkOverflow?: boolean;
   scrollToEndRef: { current: (behavior?: ScrollBehavior) => void };
-  /** A positioned transcript's generation (`transcriptGeneration`); undefined for a window whose rows are the transcript's. */
+  /** The transcript's generation (`transcriptGeneration`), when known. */
   windowGeneration?: number;
-  settledItems: readonly TranscriptItem[];
   transcriptRows: unknown;
   transcriptSessionKey: string;
   viewport: { current: HTMLDivElement | null };
@@ -46,40 +37,38 @@ export function useConversationFollowEffects({
     // different offsets across the first frames (re-entry jump/flicker).
     armFollow();
   }, [armFollow, transcriptSessionKey]);
-  const transcriptSwapRef = useRef({ sessionKey: '', count: 0, generation: windowGeneration });
+  const transcriptSwapRef = useRef({ sessionKey: '', generation: windowGeneration });
   useLayoutEffect(() => {
-    const count = settledRowCount(settledItems);
     const previous = transcriptSwapRef.current;
-    transcriptSwapRef.current = { sessionKey: transcriptSessionKey, count, generation: windowGeneration };
-    // Session entry owns its own arm. A same-length head-id change is a lane
-    // republish, not compaction.
-    if (previous.sessionKey !== transcriptSessionKey) return;
-    // A positioned window lets go of rows far from the reader, so fewer rows are no shrink of the transcript: a history
-    // reset (a rewind, a clear) is one, and names itself.
-    const shrank =
-      windowGeneration === undefined
-        ? Boolean(previous.count && count && count < previous.count)
-        : previous.generation !== undefined && previous.generation !== windowGeneration;
-    if (!shrank) return;
+    // Session entry owns its own arm.
+    if (previous.sessionKey !== transcriptSessionKey) {
+      transcriptSwapRef.current = { sessionKey: transcriptSessionKey, generation: windowGeneration };
+      return;
+    }
+    if (windowGeneration === undefined) return;
+    transcriptSwapRef.current = { sessionKey: transcriptSessionKey, generation: windowGeneration };
+    // Fewer rows alone can be a transient or partial snapshot; only a generation change names a history reset.
+    if (previous.generation === undefined || previous.generation === windowGeneration) return;
     armFollow();
     scrollToEndRef.current();
-  }, [armFollow, scrollToEndRef, settledItems, transcriptSessionKey, windowGeneration]);
+  }, [armFollow, scrollToEndRef, transcriptSessionKey, windowGeneration]);
   const overflowCheck = useRef(0);
-  const latest = useRef({ armFollow, following });
-  latest.current = { armFollow, following };
+  const rearmIfFits = checkOverflow && !following && !hasNewer ? armFollow : null;
+  const latest = useRef(rearmIfFits);
+  latest.current = rearmIfFits;
   // biome-ignore lint/correctness/useExhaustiveDependencies: a rows commit is the trigger; the body only measures the viewport.
   useLayoutEffect(() => {
-    if (following || overflowCheck.current) return;
+    if (!rearmIfFits || overflowCheck.current) return;
     overflowCheck.current = window.requestAnimationFrame(() => {
       overflowCheck.current = 0;
       const element = viewport.current;
-      if (latest.current.following || !element) return;
+      if (!latest.current || !element) return;
       if (element.querySelector('.transcript-virtual-space[data-flow-layout="pending"]')) return;
       const clientHeight = element.clientHeight;
       if (clientHeight <= 0 || element.scrollHeight - clientHeight > 1) return;
-      latest.current.armFollow();
+      latest.current();
     });
-  }, [armFollow, following, transcriptRows, viewport]);
+  }, [rearmIfFits, transcriptRows, viewport]);
   useLayoutEffect(
     () => () => {
       if (overflowCheck.current) window.cancelAnimationFrame(overflowCheck.current);

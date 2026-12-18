@@ -2298,3 +2298,100 @@ async fn aborted_batch_returns_at_once_while_in_flight_tools_tracks_open_write()
     tokio::time::timeout(Duration::from_secs(5), in_flight.settled()).await.expect("settled() wakes as soon as the open tool write ends");
     assert!(in_flight.is_empty());
 }
+
+/// A reserved terminal steering batch is dropped (released) without committing if `keep_ended_answer`
+/// fails, and a batch whose entries all normalize away commits empty instead of leaking.
+#[tokio::test]
+async fn terminal_steer_batch_drops_on_answer_commit_failure_and_commits_empty_when_blank() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use mixdog_agent::env::{CommitError, DrainRequest, DrainStage, DrainedSteer, SteerBatch, SteerCommitError, SteerEntry, SteerMode, SteerSource, Ticket};
+    use mixdog_core_api::domain::provider::Content;
+
+    #[derive(Default)]
+    struct BatchState {
+        committed: AtomicUsize,
+        committed_msgs: AtomicUsize,
+        dropped: AtomicUsize,
+    }
+
+    struct RecordingBatch(Arc<BatchState>);
+
+    impl Drop for RecordingBatch {
+        fn drop(&mut self) {
+            self.0.dropped.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl SteerBatch for RecordingBatch {
+        async fn commit(self: Box<Self>, messages: Vec<AgentMessage>) -> Result<Option<Ticket>, SteerCommitError> {
+            self.0.committed.fetch_add(1, Ordering::SeqCst);
+            self.0.committed_msgs.fetch_add(messages.len(), Ordering::SeqCst);
+            Ok(Some(Ticket(99)))
+        }
+    }
+
+    struct OnceSteer {
+        entry: Mutex<Option<SteerEntry>>,
+        state: Arc<BatchState>,
+    }
+
+    #[async_trait::async_trait]
+    impl SteerSource for OnceSteer {
+        async fn drain(&self, _request: DrainRequest) -> Vec<SteerEntry> {
+            Vec::new()
+        }
+
+        async fn take(&self, request: DrainRequest) -> DrainedSteer {
+            if request.stage == DrainStage::Terminal
+                && let Some(entry) = self.entry.lock().unwrap().take()
+            {
+                return DrainedSteer { entries: vec![entry], batch: Some(Box::new(RecordingBatch(self.state.clone()))) };
+            }
+            DrainedSteer { entries: Vec::new(), batch: None }
+        }
+    }
+
+    let make_entry = |raw: &str| SteerEntry {
+        content: Content::Text(raw.into()),
+        text: None,
+        ids: vec!["q1".into()],
+        submitted_at: None,
+        message_id: None,
+        originals_missing: 0,
+        transcript_meta: None,
+        mode: SteerMode::Prompt,
+        execution: None,
+    };
+
+    // 1. Failing `keep_ended_answer` drops the reserved batch without calling `commit`.
+    let fail_state = Arc::new(BatchState::default());
+    let h = Harness::new(vec![turn(vec![text("ended"), done(StopReason::EndTurn)])]);
+    h.sink.refused.store(true, Ordering::Relaxed);
+    let mut env = h.run_env();
+    env.steer = Arc::new(OnceSteer { entry: Mutex::new(Some(make_entry("follow up"))), state: fail_state.clone() });
+    let failure = Run::new(env, h.cancel.clone(), h.provider.clone(), ToolSet::new(Vec::new()), h.tool_env(), config(), vec![AgentMessage::user("go")], RunCarry::default())
+        .run()
+        .await
+        .expect_err("answer commit failure must fail the run");
+    assert!(matches!(failure.error, AgentError::Commit(CommitError::StoreUnavailable(_))), "{:?}", failure.error);
+    assert_eq!(fail_state.committed.load(Ordering::SeqCst), 0);
+    assert_eq!(fail_state.dropped.load(Ordering::SeqCst), 1);
+    assert_eq!(dump(&failure.transcript), ["user:go"]);
+
+    // 2. A batch containing only blank entries commits empty and does not trigger a second send.
+    let blank_state = Arc::new(BatchState::default());
+    let h = Harness::new(vec![turn(vec![text("ended"), done(StopReason::EndTurn)])]);
+    let mut env = h.run_env();
+    env.steer = Arc::new(OnceSteer { entry: Mutex::new(Some(make_entry("   \n"))), state: blank_state.clone() });
+    let output = Run::new(env, h.cancel.clone(), h.provider.clone(), ToolSet::new(Vec::new()), h.tool_env(), config(), vec![AgentMessage::user("go")], RunCarry::default())
+        .run()
+        .await
+        .expect("blank steer batch completes cleanly");
+    assert_eq!(report_of(&output), "ended");
+    assert_eq!(h.provider.requests().len(), 1);
+    assert_eq!(blank_state.committed.load(Ordering::SeqCst), 1);
+    assert_eq!(blank_state.committed_msgs.load(Ordering::SeqCst), 0);
+    assert!(h.sink.committed.lock().unwrap().is_empty());
+}

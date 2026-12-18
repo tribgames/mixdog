@@ -57,6 +57,8 @@ export interface RelayConnectorDeps {
   closed?(code: number, reason: string, info: CloseInfo): void;
   /** The desktop's authenticated `e2ee-ready` (host name, open access, routing caps), once per ready session. */
   ready?(hello: Readonly<Record<string, unknown>>, media?: { sid: string; key: CryptoKey }): void;
+  /** The current leg ended without closing the client. Invalidate its wake check before the next leg can deliver. */
+  kept?(): void;
   /** A session kept across the end of its relay leg was taken up again on a new one (the PC proved it is the same session): the
    *  client saw no close, nothing was re-requested, and what either side had not acknowledged is being sent again. */
   resumed?(): void;

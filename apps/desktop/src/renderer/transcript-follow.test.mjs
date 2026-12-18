@@ -1482,19 +1482,42 @@ test('a delayed upward event on the exact written offset stays pinned', async ()
   }
 });
 
-test('a question card brought into view as it takes focus moves a followed transcript as the app, not as its reader', async () => {
+test('focusCardWhenIdle focuses the card without scrolling the transcript while following or scrolled up', async () => {
   const { focusCardWhenIdle } = await import('./question-card-keys.ts');
   const harness = await tailHarness('card-into-view');
   const { state, row: card } = harness;
   try {
-    card.scrollIntoView = () => (state.native = 1700);
+    card.tabIndex = -1;
+    let scrolledIntoView = 0;
+    const focusCalls = [];
+    const realFocus = card.focus.bind(card);
+    card.scrollIntoView = () => {
+      scrolledIntoView += 1;
+      state.native = 1700;
+    };
+    card.focus = (options) => {
+      focusCalls.push(options);
+      realFocus(options);
+    };
     const before = state.restores;
     await harness.act(async () => {
       focusCardWhenIdle(card);
       state.hook.handleScroll();
     });
-    assert.equal(state.hook.followingRef.current, true, 'the card scrolled into view keeps follow');
-    assert.equal(state.restores, before + 1, 'and the end is put back');
+    assert.equal(scrolledIntoView, 0, 'the card leaves scrolling to the transcript owner');
+    assert.deepEqual(focusCalls, [{ preventScroll: true }]);
+    assert.equal(state.hook.followingRef.current, true);
+    assert.equal(state.restores, before);
+
+    await harness.pauseAt(1600);
+    card.blur();
+    await harness.act(async () => {
+      focusCardWhenIdle(card);
+      state.hook.handleScroll();
+    });
+    assert.equal(scrolledIntoView, 0, 'a scrolled-up reader is never pulled to the card');
+    assert.equal(state.native, 1600);
+    assert.equal(state.hook.followingRef.current, false);
   } finally {
     await harness.dispose();
   }
@@ -1899,6 +1922,59 @@ test('the jump control shows only while follow is off and the end is more than 2
     await frame();
     assert.equal(state.hook.followingRef.current, true, 'reaching the bottom follows again');
     assert.equal(state.hook.showJump, false, 'reaching the bottom hides the jump control');
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test('reaching the bottom of a past history stretch with newer rows keeps follow off and the jump control visible', async () => {
+  const harness = await tailHarness('past-stretch-bottom');
+  const { state } = harness;
+  try {
+    await harness.pauseAt(1600);
+    await harness.act(async () => state.hook.setHasNewer(true));
+    await harness.frame();
+    assert.equal(state.hook.followingRef.current, false);
+    assert.equal(state.hook.showJump, true);
+
+    // Wheel all the way to the physical bottom of the detached stretch.
+    state.now += 1_000;
+    harness.wheel({ deltaY: 500 });
+    await harness.scroll(2000);
+    await harness.frame();
+    await harness.frame();
+    assert.equal(state.hook.followingRef.current, false, 'physical bottom of a past stretch is not the live end');
+    assert.equal(state.hook.showJump, true, 'jump control remains visible while newer history lies below');
+
+    // A held arrival at the past stretch bottom must not re-arm once newer rows extend the viewport.
+    await harness.pressBar();
+    await harness.scroll(1990);
+    await harness.scroll(2000);
+    state.content = 4000;
+    await harness.act(async () => state.hook.setHasNewer(false));
+    await harness.act(async () => state.hook.handlePointerUp());
+    await harness.frame();
+    assert.equal(state.hook.followingRef.current, false, 'extending rows below leaves the reader above the live end');
+
+    // Standing at the bottom when hasNewer clears back to the live tail resumes follow.
+    await harness.act(async () => state.hook.setHasNewer(true));
+    await harness.scroll(3600);
+    state.now += 1_000;
+    await harness.frame();
+    assert.equal(state.hook.followingRef.current, false);
+    assert.equal(state.hook.showJump, true);
+    await harness.act(async () => state.hook.setHasNewer(false));
+    await harness.frame();
+    assert.equal(state.hook.followingRef.current, true, 'standing at the bottom with no newer rows follows again');
+    assert.equal(state.hook.showJump, false);
+
+    // Explicit jump-to-latest (resume) still re-arms even before hasNewer flips back.
+    await harness.pauseAt(1200);
+    await harness.act(async () => state.hook.setHasNewer(true));
+    await harness.act(async () => state.hook.resume());
+    await harness.frame();
+    assert.equal(state.hook.followingRef.current, true);
+    assert.equal(state.hook.showJump, false);
   } finally {
     await harness.dispose();
   }

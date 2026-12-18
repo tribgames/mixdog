@@ -208,6 +208,8 @@ export type Snapshot = RecordValue & {
   transcriptGeneration?: number;
   /** Monotonic authoritative sync revision (fresh `thread/snapshot` or reconnect replay completion). */
   snapshotRevision?: number;
+  /** A retained phone feed caught up visually, without replacing the authoritative snapshot. */
+  catchUpRevision?: number;
   /** Intermediate phone reconnect replay frame before `replayComplete`: not yet authoritative. */
   replayPending?: true;
   /** A provisional stored tail, not a live lane or a completed recovery. */

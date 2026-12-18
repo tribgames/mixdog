@@ -18,10 +18,12 @@ use std::sync::atomic::Ordering;
 use std::task::Context;
 use std::task::Poll;
 use std::time::Duration;
+use std::time::SystemTime;
 
 use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::ErrorKind;
 use mixdog_core_api::domain::provider::ProviderError;
+use mixdog_core_api::domain::provider::QuotaScope;
 use mixdog_core_api::domain::provider::Usage;
 use regex::Regex;
 use serde::Deserialize;
@@ -88,6 +90,9 @@ static RE_INBAND_QUOTA_DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .expect("valid regex")
 });
+static RE_PLAN_QUOTA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:individual|model)\s+quota\s+(?:reached|exhausted)\b").expect("valid regex"));
+static RE_RESET_IN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bresets?\s+in\s+([^.\n]+)").expect("valid regex"));
+static RE_RESET_PART: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([0-9]+)\s*(days?|hours?|minutes?|seconds?|d|h|m|s)").expect("valid regex"));
 static RE_INBAND_CONTEXT_OVERFLOW_DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)^(?:(?:(?:(?:http|api|provider|upstream)\s+)?error|invalid_argument|invalid_request_error|bad_request|failed_precondition|request failed)(?:\s*\([^)\n]*\))?\s*:\s*)*",
@@ -734,32 +739,40 @@ pub enum AcpNotification {
 /// Inspects `_meta.mcp.{server,tool}`, `rawInput.{ServerName,ToolName}`, and
 /// `mcp_<server>_<tool>` naming conventions (including `mcp_mixdog_<tool>`).
 pub fn extract_mcp_tool(value: &Value) -> (Option<String>, Option<String>) {
-    if let Some(mcp) = value.pointer("/_meta/mcp").and_then(Value::as_object) {
-        let server = mcp.get("server").or_else(|| mcp.get("serverName")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
-        let tool =
-            mcp.get("tool").or_else(|| mcp.get("toolName")).or_else(|| mcp.get("name")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
-        if server.is_some() || tool.is_some() {
-            return (server, tool);
+    checked_mcp_tool(value).unwrap_or_default()
+}
+
+// A conflict must not fall back to a prefixed name as if MCP identity were absent.
+fn checked_mcp_tool(value: &Value) -> Option<(Option<String>, Option<String>)> {
+    fn agree(field: &mut Option<String>, candidate: &str) -> Option<()> {
+        if !candidate.is_empty() && field.get_or_insert_with(|| candidate.to_owned()) != candidate {
+            return None;
         }
+        Some(())
     }
 
-    if let Some(raw_input) = value.get("rawInput").and_then(Value::as_object) {
-        let server = raw_input.get("ServerName").or_else(|| raw_input.get("serverName")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
-        let tool = raw_input.get("ToolName").or_else(|| raw_input.get("toolName")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
-        if server.is_some() || tool.is_some() {
-            return (server, tool);
+    let (mut server, mut tool) = (None, None);
+    for call in value.get("toolCall").into_iter().chain(std::iter::once(value)) {
+        let meta = &call["_meta"]["mcp"];
+        let raw = &call["rawInput"];
+        for key in [&meta["server"], &meta["serverName"], &raw["ServerName"], &raw["serverName"]] {
+            if let Some(name) = key.as_str() {
+                agree(&mut server, name)?;
+            }
+        }
+        for key in [&meta["tool"], &meta["toolName"], &meta["name"], &raw["ToolName"], &raw["toolName"]] {
+            if let Some(name) = key.as_str() {
+                agree(&mut tool, name)?;
+            }
+        }
+        for key in ["name", "tool", "title"] {
+            if let Some((s, t)) = call[key].as_str().and_then(parse_mcp_prefixed_name) {
+                agree(&mut server, &s)?;
+                agree(&mut tool, &t)?;
+            }
         }
     }
-
-    for key in ["name", "tool", "title"] {
-        if let Some(candidate) = value.get(key).and_then(Value::as_str)
-            && let Some(parsed) = parse_mcp_prefixed_name(candidate)
-        {
-            return (Some(parsed.0), Some(parsed.1));
-        }
-    }
-
-    (None, None)
+    Some((server, tool))
 }
 
 fn parse_mcp_prefixed_name(text: &str) -> Option<(String, String)> {
@@ -835,7 +848,9 @@ fn tool_id(update: &Value) -> String {
 
 fn tool_header(update: &Value) -> AcpNotification {
     let tool_call_id = tool_id(update);
-    let (mcp_server, mcp_tool) = extract_mcp_tool(update);
+    let Some((mcp_server, mcp_tool)) = checked_mcp_tool(update) else {
+        return AcpNotification::RestrictedTool(tool_call_id);
+    };
     if mcp_server.is_none() && restricted_tool(update) {
         return AcpNotification::RestrictedTool(tool_call_id);
     }
@@ -917,9 +932,9 @@ pub enum AcpIncoming {
 pub fn parse_permission_request(rpc_id: Value, params: &Value) -> PermissionRequest {
     let tool_call = params.get("toolCall").unwrap_or(params);
     let tool_call_id = tool_call.get("toolCallId").or_else(|| params.get("toolCallId")).and_then(Value::as_str).map(str::to_owned);
-    let (mcp_server, mcp_tool) = {
-        let primary = extract_mcp_tool(tool_call);
-        if primary.0.is_some() || primary.1.is_some() { primary } else { extract_mcp_tool(params) }
+    let options = params.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
+    let Some((mcp_server, mcp_tool)) = checked_mcp_tool(params) else {
+        return PermissionRequest { rpc_id, restricted: true, tool_call_id, tool_name: String::new(), mcp_server: None, raw_input: Value::Null, options };
     };
     let tool_name = mcp_tool
         .or_else(|| {
@@ -933,7 +948,6 @@ pub fn parse_permission_request(rpc_id: Value, params: &Value) -> PermissionRequ
         })
         .unwrap_or_default();
     let raw_input = tool_call.get("rawInput").or_else(|| params.get("rawInput")).cloned().unwrap_or(Value::Null);
-    let options = params.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
 
     PermissionRequest { rpc_id, restricted: restricted_tool(tool_call), tool_call_id, tool_name, mcp_server, raw_input, options }
 }
@@ -2106,6 +2120,17 @@ pub fn classify_acp_error(message: &str, rpc_code: Option<i64>) -> AcpSessionErr
         return AcpSessionError::Provider(err);
     }
 
+    if is_plan_quota_text(message) {
+        let mut err = ProviderError::new(ErrorKind::QuotaExhausted, DeliveryState::Accepted);
+        err.status = Some(429);
+        err.code = Some("QUOTA_EXHAUSTED".to_owned());
+        err.quota_scope = Some(QuotaScope::Plan);
+        err.reset_at = quota_reset_in(message).map(|wait| SystemTime::now() + wait);
+        err.should_retry = Some(false);
+        err.message = safe_message;
+        return AcpSessionError::Provider(err);
+    }
+
     if is_rate_limit_text(message) {
         let mut err = ProviderError::new(ErrorKind::RateLimited, DeliveryState::Accepted);
         err.status = Some(429);
@@ -2153,12 +2178,31 @@ fn is_context_overflow_text(text: &str) -> bool {
 
 fn is_rate_limit_text(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    is_inband_quota_diagnostic(text)
-        || lower.contains("resource_exhausted")
-        || lower.contains("code 429")
-        || lower.contains("too many requests")
-        || lower.contains("quota reached")
-        || lower.contains("usage limit reached")
+    is_inband_quota_diagnostic(text) || lower.contains("resource_exhausted") || lower.contains("code 429") || lower.contains("too many requests")
+}
+
+/// The plan's own allowance ran out (`Individual quota reached`, `Usage Limit Reached`), as opposed to a per-minute
+/// throttle: retrying on the same sign-in cannot help before its reset.
+fn is_plan_quota_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    RE_PLAN_QUOTA.is_match(&lower) || lower.contains("usage limit reached")
+}
+
+/// The countdown a plan-quota notice names: `Resets in 4h10m37s`, `Your limit will reset in 3 days`.
+fn quota_reset_in(text: &str) -> Option<Duration> {
+    let lower = text.to_ascii_lowercase();
+    let span = RE_RESET_IN.captures(&lower)?.get(1)?.as_str();
+    let mut seconds = 0u64;
+    for part in RE_RESET_PART.captures_iter(span) {
+        let n: u64 = part[1].parse().ok()?;
+        seconds += n * match &part[2] {
+            unit if unit.starts_with('d') => 86_400,
+            unit if unit.starts_with('h') => 3_600,
+            unit if unit.starts_with('m') => 60,
+            _ => 1,
+        };
+    }
+    (seconds > 0).then(|| Duration::from_secs(seconds))
 }
 
 fn is_auth_error_text(text: &str) -> bool {
@@ -2811,13 +2855,7 @@ mod tests {
 
     #[test]
     fn classify_acp_error_maps_rate_limit_auth_and_lost_session() {
-        for msg in [
-            "RESOURCE_EXHAUSTED: rate limit exceeded",
-            "HTTP error (code 429) from upstream",
-            "429 Too Many Requests",
-            "Individual quota reached. Resets in 10m.",
-            "Usage Limit Reached\n\nYou have reached your current quota for this period.",
-        ] {
+        for msg in ["RESOURCE_EXHAUSTED: rate limit exceeded", "HTTP error (code 429) from upstream", "429 Too Many Requests"] {
             match classify_acp_error(msg, None) {
                 AcpSessionError::Provider(err) => {
                     assert_eq!(err.kind, ErrorKind::RateLimited, "msg={msg}");
@@ -2825,6 +2863,31 @@ mod tests {
                     assert_eq!(err.should_retry, Some(true), "msg={msg}");
                 }
                 other => panic!("expected RateLimited for {msg}, got {other:?}"),
+            }
+        }
+
+        let before = SystemTime::now();
+        for (msg, reset) in [
+            ("Individual quota reached. Resets in 4h10m37s.", Some(Duration::from_secs(4 * 3600 + 10 * 60 + 37))),
+            ("Individual quota reached. Resets in 10m.", Some(Duration::from_secs(600))),
+            (
+                "Usage Limit Reached\n\nYou have reached your current quota for this period. Your limit will reset in 3 days.",
+                Some(Duration::from_secs(3 * 86_400)),
+            ),
+            ("Usage Limit Reached\n\nYou have reached your current quota for this period.", None),
+        ] {
+            match classify_acp_error(msg, None) {
+                AcpSessionError::Provider(err) => {
+                    assert_eq!((err.kind, err.quota_scope, err.should_retry), (ErrorKind::QuotaExhausted, Some(QuotaScope::Plan), Some(false)), "msg={msg}");
+                    let named = err.reset_at.map(|at| at.duration_since(before).unwrap());
+                    match reset {
+                        Some(reset) => {
+                            assert!(named.is_some_and(|named| named >= reset && named < reset + Duration::from_secs(5)), "msg={msg} named={named:?}")
+                        }
+                        None => assert_eq!(named, None, "msg={msg}"),
+                    }
+                }
+                other => panic!("expected QuotaExhausted for {msg}, got {other:?}"),
             }
         }
 
@@ -3235,9 +3298,10 @@ mod tests {
                 TrailingNoticeEnd::ErrorNotice(expected_detail.to_owned()),
                 "clear final quota warning must not leak as text when usage is present"
             );
+            let expected_kind = if expected_detail.starts_with("Individual quota") { ErrorKind::QuotaExhausted } else { ErrorKind::RateLimited };
             assert!(
-                matches!(classify_acp_error(expected_detail, None), AcpSessionError::Provider(err) if err.kind == ErrorKind::RateLimited),
-                "expected RateLimited for {expected_detail}"
+                matches!(classify_acp_error(expected_detail, None), AcpSessionError::Provider(err) if err.kind == expected_kind),
+                "expected {expected_kind:?} for {expected_detail}"
             );
         }
 

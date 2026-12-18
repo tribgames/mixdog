@@ -146,17 +146,17 @@ async fn set_route_from_a_bot_chat_targets_pre_session_and_leaves_the_bot_route_
 
 #[tokio::test]
 async fn a_saved_chain_is_reported_as_applied_only_when_the_caller_follows_it_from_settings() {
-    let position = json!({ "kind": "lead", "chainFrom": "settings", "fallbacks": [{ "provider": "anthropic", "model": "b" }] });
+    let position = json!({
+        "kind": "lead", "chainFrom": "settings", "primary": { "provider": "openai", "model": "a" },
+        "fallbacks": [{ "provider": "anthropic", "model": "b" }]
+    });
     let route = json!({ "provider": "openai", "model": "a", "fallbacks": [{ "provider": "anthropic", "model": "b" }] });
     let mut following = sessions(vec![]);
-    following.chain = Some(CallerChain { position: position.clone(), source_is_primary: true });
+    following.chain = Some(CallerChain { position: position.clone(), source: Some(route.clone()) });
     let (actions, _, _) = rig(CallerScope::Human, following);
     let answer = run(&actions, "t", json!({ "action": "set_route", "route": route })).await.unwrap();
     assert_eq!((answer["appliedToCurrentSession"].clone(), answer["currentSession"].clone()), (json!(true), position.clone()));
 
-    let mut other_chain = sessions(vec![]);
-    other_chain.chain = Some(CallerChain { position, source_is_primary: true });
-    let (actions, _, _) = rig(CallerScope::Human, other_chain);
     let changed = json!({ "provider": "openai", "model": "a", "fallbacks": [{ "provider": "anthropic", "model": "other" }] });
     assert_eq!(
         run(&actions, "t", json!({ "action": "set_route", "route": changed })).await.unwrap()["appliedToCurrentSession"],
@@ -164,15 +164,46 @@ async fn a_saved_chain_is_reported_as_applied_only_when_the_caller_follows_it_fr
         "the caller follows a different chain"
     );
 
-    let mut not_primary = sessions(vec![]);
-    not_primary.chain = Some(CallerChain { position: json!({ "kind": "lead", "chainFrom": "settings", "fallbacks": [] }), source_is_primary: false });
-    let (actions, _, _) = rig(CallerScope::Human, not_primary);
     let empty = json!({ "provider": "openai", "model": "a", "fallbacks": [] });
-    assert_eq!(
-        run(&actions, "t", json!({ "action": "set_route", "route": empty })).await.unwrap()["appliedToCurrentSession"],
-        false,
-        "its chain does not start from the saved primary"
-    );
+    for (chain_from, source, model) in [("settings", Some(empty.clone()), "pinned"), ("session", None, "a")] {
+        let mut unrelated = sessions(vec![]);
+        unrelated.chain = Some(CallerChain {
+            position: json!({ "kind": "lead", "chainFrom": chain_from, "primary": { "provider": "openai", "model": model }, "fallbacks": [] }),
+            source,
+        });
+        let (actions, _, _) = rig(CallerScope::Human, unrelated);
+        assert_eq!(run(&actions, "t", json!({ "action": "set_route", "route": empty })).await.unwrap()["appliedToCurrentSession"], false);
+    }
+}
+
+#[tokio::test]
+async fn a_registered_selection_follows_its_owners_saved_chain_in_session_order() {
+    let astra = json!({ "provider": "openai", "model": "astra" });
+    let neon = json!({ "provider": "gemini", "model": "neon" });
+    let opus = json!({ "provider": "anthropic", "model": "opus" });
+    let route = json!({ "provider": "openai", "model": "astra", "fallbacks": [neon, opus] });
+    for (kind, args) in
+        [("lead", json!({ "action": "set_route", "route": route })), ("bot", json!({ "action": "set_agent_route", "agent": "scout", "route": route }))]
+    {
+        let position = json!({
+            "kind": kind, "agent": if kind == "bot" { "scout" } else { "mixy" }, "chainFrom": "settings",
+            "primary": { "provider": "gemini-api", "model": "neon" }, "fallbacks": [astra, opus]
+        });
+        let mut following = sessions(vec![]);
+        following.chain = Some(CallerChain { position: position.clone(), source: Some(route.clone()) });
+        let (actions, _, _) = rig(CallerScope::Human, following);
+        let answer = run(&actions, "t", args.clone()).await.unwrap();
+        assert_eq!(answer["currentSession"], position);
+        assert_eq!(answer["appliedToCurrentSession"], true, "{kind} follows the saved chain with Neon first");
+
+        let mut other = args;
+        other["route"]["fallbacks"] = json!([opus, neon]);
+        assert_eq!(run(&actions, "t", other).await.unwrap()["appliedToCurrentSession"], false);
+        if kind == "bot" {
+            let wrong_owner = json!({ "action": "set_agent_route", "agent": "worker", "route": route });
+            assert_eq!(run(&actions, "t", wrong_owner).await.unwrap()["appliedToCurrentSession"], false);
+        }
+    }
 }
 
 #[tokio::test]

@@ -344,7 +344,7 @@ async fn prepare_runtime(ctx: &AgyEphemeralCtx, cancel: &CancellationToken) -> R
                     AgyEphemeralError::Auth(sanitized)
                 }
             }
-            ErrorKind::RateLimited => AgyEphemeralError::RateLimited(sanitized),
+            ErrorKind::RateLimited | ErrorKind::QuotaExhausted => AgyEphemeralError::RateLimited(sanitized),
             ErrorKind::Overloaded => AgyEphemeralError::Unavailable(sanitized),
             _ => AgyEphemeralError::Failed(sanitized),
         }
@@ -2356,7 +2356,7 @@ fn map_classified_error(message: &str, rpc_code: Option<i64>) -> AgyEphemeralErr
         AcpSessionError::Provider(err) => {
             let sanitized = credentials::sanitize_diagnostic(&err.message);
             match err.kind {
-                ErrorKind::RateLimited => AgyEphemeralError::RateLimited(sanitized),
+                ErrorKind::RateLimited | ErrorKind::QuotaExhausted => AgyEphemeralError::RateLimited(sanitized),
                 ErrorKind::Auth => AgyEphemeralError::Auth(sanitized),
                 ErrorKind::Permission | ErrorKind::Policy => AgyEphemeralError::Refused(sanitized),
                 ErrorKind::Overloaded => AgyEphemeralError::Unavailable(sanitized),

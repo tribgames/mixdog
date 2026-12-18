@@ -149,3 +149,69 @@ test('a single-choice pick answers at once, or waits for Send when this device a
     await confirm.ui.done();
   }
 });
+
+test('a QuestionCard inside a scrolled-away transcript neither steals focus nor answers document shortcuts until focused or followed', async () => {
+  const doc = dom.window.document;
+  const rootEl = doc.getElementById('root');
+  rootEl.className = 'transcript';
+  rootEl.setAttribute('data-following', 'false');
+  doc.activeElement?.blur();
+  const decisions = [];
+  const single = [questions[1]];
+  const ui = await mount(
+    React.createElement(QuestionCard, {
+      questions: single,
+      resolve: async (d) => {
+        decisions.push(d);
+        return true;
+      },
+    })
+  );
+  const press = (target, key) =>
+    act(async () => {
+      target.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    });
+  try {
+    assert.equal(doc.activeElement, doc.body, 'scrolled-away QuestionCard does not steal idle focus');
+    await press(doc.body, 'Enter');
+    await press(doc.body, '1');
+    await press(doc.body, 'Escape');
+    assert.deepEqual(decisions, [], 'shortcuts from body do not answer an off-screen QuestionCard');
+
+    // Focusing the card (click/Tab) lets it answer even while scrolled away.
+    const card = doc.querySelector('.question-card');
+    await act(async () => card.focus());
+    await press(card, '1');
+    assert.deepEqual(decisions, [{ approved: true, answers: [{ selected: ['Yes'] }] }]);
+  } finally {
+    await ui.done();
+    rootEl.removeAttribute('class');
+    rootEl.removeAttribute('data-following');
+  }
+
+  // While following the tail, the card takes focus on mount and answers Enter from body.
+  rootEl.className = 'transcript';
+  rootEl.setAttribute('data-following', 'true');
+  doc.activeElement?.blur();
+  const followedDecisions = [];
+  const followed = await mount(
+    React.createElement(QuestionCard, {
+      questions: single,
+      resolve: async (d) => {
+        followedDecisions.push(d);
+        return true;
+      },
+    })
+  );
+  try {
+    const card = doc.querySelector('.question-card');
+    assert.equal(doc.activeElement, card, 'followed QuestionCard takes focus on mount');
+    card.blur();
+    await press(doc.body, 'Enter');
+    assert.deepEqual(followedDecisions, [{ approved: false, reason: 'dismissed by user' }]);
+  } finally {
+    await followed.done();
+    rootEl.removeAttribute('class');
+    rootEl.removeAttribute('data-following');
+  }
+});

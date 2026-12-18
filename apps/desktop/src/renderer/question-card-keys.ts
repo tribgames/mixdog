@@ -1,7 +1,7 @@
-import { ownScrollWrites } from './own-scroll-writes';
 import { modalDialogPresented } from './surface-input-focus';
 
 const cards = new Set<HTMLElement>();
+const cardEligible = new WeakMap<HTMLElement, () => boolean>();
 let lastPane: Element | null = null;
 const paneOf = (node: EventTarget | null): Element | null =>
   node instanceof Element ? node.closest('.pane-leaf') : null;
@@ -9,8 +9,16 @@ const rememberPane = (event: Event) => {
   lastPane = paneOf(event.target) ?? lastPane;
 };
 
+/** Whether `card` sits inside a transcript whose reader has scrolled away from the tail. */
+export const cardScrolledAway = (card: Element): boolean =>
+  Boolean(card.closest('.transcript[data-following="false"]'));
+
+const cardReachable = (card: HTMLElement, active: Element | null): boolean =>
+  (!cardScrolledAway(card) || Boolean(active && card.contains(active))) && (cardEligible.get(card)?.() ?? true);
+
 /** Whether `card` is the one card that answers keys, with focus on `active`. */
 export function ownsKeyboard(card: HTMLElement, active: Element | null = document.activeElement): boolean {
+  if (!cardReachable(card, active)) return false;
   // Focus in a dialog or anywhere outside the card's conversation (and outside
   // every pane) belongs to that surface. A single-pane layout has no pane
   // element, so the conversation is the scope there.
@@ -20,9 +28,10 @@ export function ownsKeyboard(card: HTMLElement, active: Element | null = documen
   // while closed; only a presented dialog owns the keyboard.
   if (modalDialogPresented() || document.querySelector('dialog[open]')) return false;
   const cardPane = paneOf(card);
-  const peers = [...cards].filter((other) => paneOf(other) === cardPane);
+  const reachable = [...cards].filter((other) => cardReachable(other, active));
+  const peers = reachable.filter((other) => paneOf(other) === cardPane);
   const pane = lastPane ?? paneOf(active);
-  if (pane ? pane !== cardPane : peers.length !== cards.size) return false;
+  if (pane ? pane !== cardPane : peers.length !== reachable.length) return false;
   return peers.at(-1) === card;
 }
 
@@ -36,8 +45,13 @@ export const isTypingTarget = (target: EventTarget | null): boolean =>
 
 /** Route the card's shortcuts to `onKeyDown` while it owns the keyboard;
  *  returns the cleanup. */
-export function bindCardKeys(card: HTMLElement, onKeyDown: (event: globalThis.KeyboardEvent) => void): () => void {
+export function bindCardKeys(
+  card: HTMLElement,
+  onKeyDown: (event: globalThis.KeyboardEvent) => void,
+  isEligible?: () => boolean
+): () => void {
   cards.add(card);
+  if (isEligible) cardEligible.set(card, isEligible);
   if (!lastPane) lastPane = paneOf(document.activeElement);
   document.addEventListener('pointerdown', rememberPane, true);
   document.addEventListener('focusin', rememberPane, true);
@@ -58,6 +72,7 @@ export function bindCardKeys(card: HTMLElement, onKeyDown: (event: globalThis.Ke
   document.addEventListener('keydown', listener, true);
   return () => {
     cards.delete(card);
+    cardEligible.delete(card);
     document.removeEventListener('keydown', listener, true);
     if (cards.size === 0) {
       document.removeEventListener('pointerdown', rememberPane, true);
@@ -70,9 +85,8 @@ export function bindCardKeys(card: HTMLElement, onKeyDown: (event: globalThis.Ke
 /** Focus a new card when nothing else holds focus, so its shortcuts work at
  *  once; a user typing in the composer keeps the caret. */
 export function focusCardWhenIdle(card: HTMLElement): void {
+  if (cardScrolledAway(card)) return;
   const active = document.activeElement;
   if (active && active !== document.body) return;
   card.focus({ preventScroll: true });
-  // Long tool output above can leave the new card below the fold.
-  ownScrollWrites(card, () => card.scrollIntoView({ block: 'nearest' }));
 }

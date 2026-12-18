@@ -76,7 +76,9 @@ use tokio_util::sync::CancellationToken;
 
 pub use adapters::AudienceDevices;
 pub use adapters::ConfigExtensions;
+pub use adapters::DaemonHarnessTools;
 pub use adapters::DoctorHost;
+pub use adapters::HarnessToolSource;
 pub use adapters::LateDomains;
 use adapters::RosterAccounts;
 use adapters::ServiceDoctor;
@@ -226,6 +228,8 @@ pub struct PostSeams {
     /// `DirectoryImportSessions` over the session directory (WP-SESSION): the import service is built in this stage, after the
     /// directory, so it is plain build order (it reads nothing the pool needs, and the pool reads nothing of it).
     pub import_sessions: Arc<dyn mixdog_services::import::ImportSessions>,
+    /// Live tool pool, MCP hub, and feature-only denials for `instructions/listHarnessTools`.
+    pub harness_tools: Arc<dyn HarnessToolSource>,
 }
 
 /// What `PluginsService` runs on that no crate implements yet.
@@ -442,7 +446,7 @@ pub async fn compose_domains_pre(inputs: &DomainInputs) -> Result<PreDomains, Co
 /// system, diagnostics).
 pub async fn compose_domains_post(inputs: &DomainInputs, post: PostSeams, pre: PreDomains) -> Result<ComposedDomains, ComposeDomainsError> {
     let PreDomains { mut services, mut transfer_sources, state, config, tool_modules, watcher, late, extensions, setup_requests, update_cell, .. } = pre;
-    let rows = rows::build(inputs, &config, state.publisher.clone(), tool_modules.clone(), post.session_attachments).await?;
+    let rows = rows::build(inputs, &config, state.publisher.clone(), tool_modules.clone(), post.session_attachments, post.harness_tools).await?;
     update_cell.bind(rows.update.clone());
     // Node starts its self-update controller's boot check with the runtime (`wireSelfUpdate`).
     drop(rows.update.start_boot_check());

@@ -110,10 +110,10 @@ test('a message sent while the reply streams is a bubble right away, below the r
 
 async function mountSendPane(t, { queuedAtSubmit = false } = {}) {
   const { root } = mount(t);
-  const view = { rows: [], actions: null };
+  const view = { rows: [], actions: null, followed: 0 };
   const host = { reply: null };
   const refs = {
-    armFollowOnSubmitRef: { current: () => {} },
+    armFollowOnSubmitRef: { current: () => { view.followed += 1; } },
     composerActions: {
       current: {
         invokeResult: (action) => action(),
@@ -171,6 +171,15 @@ async function mountSendPane(t, { queuedAtSubmit = false } = {}) {
   const bubble = (id) => view.rows.find((row) => row._tag === 'UserMessage' && String(row.item.id) === id);
   return { view, host, show, shape, banded, bubble };
 }
+
+test('continuing a failed response follows the live tail without an optimistic prompt', async (t) => {
+  const pane = await mountSendPane(t);
+  await pane.show({ settledItems: [] });
+  window.mixdogDesktop = { invokeCapability: async () => ({ value: true }) };
+  await act(async () => { await pane.view.actions.composerResumeTurn('attempt:failed'); });
+  assert.equal(pane.view.followed, 1);
+  assert.deepEqual(pane.shape(), []);
+});
 
 const finished = [prompt, { kind: 'assistant', id: 'a0', text: 'Done.' }];
 const sentRow = { kind: 'user', id: 'sub-1', text: 'next step' };
@@ -965,16 +974,72 @@ test('a takeover the core refuses with the message still queued leaves it waitin
   assert.deepEqual(shown(), ['a:pending', 'b:pending'], 'nothing lost, nothing moved');
 });
 
-test('a takeover the core refuses with the message already delivered leaves no bubble: its row stands for it', async (t) => {
+test('a takeover refused as consumed keeps the bubble until its durable row lands, then deduplicates to one', async (t) => {
   const { view, show, flush, shown } = mountShownSteer(t, { takeover: refusedTakeover('tooLate', 'consumed') });
   const rows = carriedRows([], { kind: 'user', id: 'u1', text: 'first' });
-  // The queue this pane holds still lists the message the core already delivered.
+  // The receipt arrives before the durable row lands while the queue still lists the entry.
   await show([queueEntry('a'), queueEntry('b')], rows);
   await act(async () => view.steer.context.actions.sendNow('b'));
   await flush();
+  assert.deepEqual(shown(), ['b:sending', 'a:pending'], 'stays visible as sending instead of flickering out');
+  // Once the durable row lands, even before the stale queue entry drops, only the durable row stands.
+  const settled = carriedRows(rows, { kind: 'user', id: 'b', text: 'message b', steered: true });
+  await show([queueEntry('a'), queueEntry('b')], settled);
+  assert.deepEqual(shown(), ['a:pending'], 'deduplicated while stale queue still lists b');
+  await show([queueEntry('a')], settled);
   assert.deepEqual(shown(), ['a:pending']);
-  await show([queueEntry('a')], carriedRows(rows, { kind: 'user', id: 'b', text: 'message b', steered: true }));
-  assert.deepEqual(shown(), ['a:pending']);
+});
+
+test('a consumed takeover keeps its optimistic twin across a dequeue frame ahead of the durable row', async (t) => {
+  const { root } = mount(t);
+  window.mixdogDesktop = {
+    invokeCapability: async () => ({ value: null }),
+    takeOverTurn: async (sessionId, sent) => refusedTakeover('tooLate', 'consumed')(sessionId, sent),
+  };
+  const view = { steer: null, taken: [] };
+  function Harness({ queued, items, optimistic }) {
+    const { steerItems } = useConversationSteering(optimistic, items, queued);
+    view.steer = useSteerActions({
+      steerItems,
+      turnId: 'turn-a',
+      sessionId: 's1',
+      invokeResult: (action) => Promise.resolve().then(action),
+      applySnapshot() {},
+      submit: async () => true,
+      answerQuestion: { current: null },
+      onTaken: (ids) => view.taken.push(...ids),
+    });
+    return null;
+  }
+  const show = (queued, items, optimistic) =>
+    act(async () => root.render(React.createElement(Harness, { queued, items, optimistic })));
+  const flush = () => act(async () => new Promise((resolve) => setImmediate(resolve)));
+  const countB = (items) =>
+    items.filter((item) => item.id === 'b').length +
+    view.steer.visibleSteerItems.filter((item) => item.id === 'b').length;
+
+  const rows = carriedRows([], { kind: 'user', id: 'u1', text: 'first' });
+  const optimistic = [queuedItem('b', { queueEntry: undefined })];
+  await show([queueEntry('a'), queueEntry('b')], rows, optimistic);
+  await act(async () => view.steer.context.actions.sendNow('b'));
+  await flush();
+  assert.deepEqual(view.taken, [], 'consumed receipt does not drop the optimistic twin prematurely');
+  assert.equal(countB(rows), 1);
+
+  // Queue drops b before its durable row arrives: optimistic twin prevents a 1 -> 0 -> 1 gap.
+  await show([queueEntry('a')], rows, optimistic);
+  assert.equal(countB(rows), 1);
+  assert.equal(view.steer.visibleSteerItems[0]?.id, 'b');
+  assert.equal(view.steer.visibleSteerItems[0]?.steer, 'sending');
+
+  // Durable row lands: exactly one bubble remains (even before optimistic state is pruned by effect).
+  const settled = carriedRows(rows, { kind: 'user', id: 'b', text: 'message b', steered: true });
+  await show([queueEntry('a')], settled, optimistic);
+  assert.equal(countB(settled), 1);
+  assert.deepEqual(
+    view.steer.visibleSteerItems.map((item) => item.id),
+    ['a']
+  );
 });
 
 test('a takeover that fails to reach the core leaves the message as the core has it', async (t) => {

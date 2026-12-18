@@ -1,7 +1,7 @@
 {
   "name": "worktree",
   "title": "Worktree",
-  "trigger": "Lead-managed Git worktrees: list them, or a read-only snapshot of a commit; not ordinary git (shell).",
+  "trigger": "Lead-managed Git worktrees: list or read-only commit snapshot; not ordinary git (shell).",
   "annotations": {
     "title": "Worktree",
     "readOnlyHint": false,
@@ -9,7 +9,7 @@
     "idempotentHint": false,
     "openWorldHint": false
   },
-  "description": "The Lead's managed Git worktrees; ordinary git runs in shell, where of git worktree only list runs. list: the managed worktrees; snapshot: turn-scoped read-only checkout of a commit for before/after comparisons, gone when the turn ends. The Lead does every other worktree operation.",
+  "description": "Lead-managed Git worktrees; run ordinary git in shell (shell allows only git worktree list). list: managed worktrees; snapshot: turn-scoped read-only commit checkout for before/after comparisons (removed at turn end). Lead handles all other worktree actions.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -30,7 +30,7 @@
       },
       "repository": {
         "type": "string",
-        "description": "snapshot/list: folder of the repository to act on; default the session's folder."
+        "description": "snapshot/list: repo folder; default session folder."
       }
     },
     "required": [

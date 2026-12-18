@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use mixdog_js::JsRegex;
 use mixdog_js::js_trim;
 use mixdog_tools::orch::agent::JobRow;
+use mixdog_tools::orch::agent::ResponseActivityView;
 use mixdog_tools::orch::agent::TaskResult;
 use mixdog_tools::orch::agent::TaskView;
 use mixdog_tools::orch::agent::WorkerRow;
@@ -23,6 +24,7 @@ use super::flow::stages::TurnStage;
 use super::host::Job;
 use super::host::ListOptions;
 use super::host::Registry;
+use super::host::ResolveOptions;
 use super::host::Views;
 use super::progress::Progress;
 use super::progress::ProgressInput;
@@ -220,10 +222,11 @@ struct JobData {
     result: Option<TaskResult>,
     meta: JobMeta,
     turn_stage: Option<(TurnStage, i64)>,
+    live_allowed: bool,
 }
 
-impl From<JobSnapshot> for JobData {
-    fn from(s: JobSnapshot) -> Self {
+impl JobData {
+    fn from_snapshot(s: JobSnapshot, live_allowed: bool) -> Self {
         Self {
             task_id: Some(s.task_id),
             operation: s.operation,
@@ -234,6 +237,7 @@ impl From<JobSnapshot> for JobData {
             result: s.result,
             meta: s.meta,
             turn_stage: s.turn_stage,
+            live_allowed,
         }
     }
 }
@@ -258,20 +262,40 @@ fn apply_turn_stage(now_ms: i64, turn_stage: Option<(TurnStage, i64)>, progress:
     true
 }
 
+/// Projects live response activity of an authorized, currently running agent's active turn.
+pub(super) fn project_response_activity(live: &WorkerLive, effective_stage: Option<&str>, now: i64) -> Option<ResponseActivityView> {
+    let stage = effective_stage
+        .filter(|s| !s.is_empty())
+        .or_else(|| live.runtime_stage.as_deref().filter(|s| !s.is_empty()))
+        .or_else(|| live.snapshot.as_ref().and_then(|s| s.stage.as_deref()).filter(|s| !s.is_empty()));
+    let stage = super::progress::displayed_stage(stage?, live.snapshot.as_ref());
+    if !matches!(stage, "connecting" | "requesting" | "streaming" | "running") {
+        return None;
+    }
+    let activity = live.snapshot.as_ref()?.response_activity?;
+    let phase = js_trim(activity.phase);
+    if phase.is_empty() {
+        return None;
+    }
+    let duration = (activity.since > 0).then(|| elapsed_from_stamps(&iso_from_ms(activity.since), &iso_from_ms(now.max(activity.since)), now)).flatten();
+    let last_stream_activity_at = (activity.last_stream_activity_at > 0).then(|| iso_from_ms(activity.last_stream_activity_at));
+    Some(ResponseActivityView { phase: phase.to_owned(), duration, last_stream_activity_at })
+}
+
 impl JobViews {
     pub fn new(board: JobBoard, registry: Arc<dyn Registry>, workers: Arc<dyn Workers>, clock: Arc<dyn Clock>) -> Self {
         Self { board, registry, workers, clock }
     }
 
     /// `sessionProgressExtras`.
-    async fn progress_of(
+    async fn progress_with_live(
         &self,
         session_id: &str,
         task_status: Option<&str>,
         fallback_status: Option<&str>,
         fallback_stage: Option<&str>,
         turn_stage: Option<(TurnStage, i64)>,
-    ) -> Progress {
+    ) -> (Progress, WorkerLive, i64) {
         let now = self.clock.now_ms();
         let facts = self.workers.session_status(session_id).await;
         let live = self.workers.live(session_id);
@@ -298,7 +322,18 @@ impl JobViews {
         {
             progress = build(Some(fallback));
         }
-        progress
+        (progress, live, now)
+    }
+
+    async fn progress_of(
+        &self,
+        session_id: &str,
+        task_status: Option<&str>,
+        fallback_status: Option<&str>,
+        fallback_stage: Option<&str>,
+        turn_stage: Option<(TurnStage, i64)>,
+    ) -> Progress {
+        self.progress_with_live(session_id, task_status, fallback_status, fallback_stage, turn_stage).await.0
     }
 
     async fn apply_job_progress(&self, view: &mut TaskView, job: &JobData) {
@@ -332,10 +367,10 @@ impl JobViews {
                 view.worker_status = Some(worker_status(&facts));
                 view.stage = Some(self.progress_of(session_id, None, None, None, None).await.worker_stage);
             }
-            let mut live = self.progress_of(session_id, Some(&job.status), None, None, None).await;
+            let (mut live, snapshot_live, now) = self.progress_with_live(session_id, Some(&job.status), None, None, None).await;
             // Until the session started the job's turn, what it reports is of an earlier turn: the card names the stage
             // the job's own turn waits in. Once started, the stage stands in only where the session reports none.
-            if apply_turn_stage(self.clock.now_ms(), job.turn_stage, &mut live) {
+            if apply_turn_stage(now, job.turn_stage, &mut live) {
                 view.stage = Some(live.worker_stage.clone());
             }
             if !closed && is_active_stage(&live.worker_stage) {
@@ -345,6 +380,9 @@ impl JobViews {
                 }
             } else if view.stage.as_deref() == Some("unknown") && live.worker_stage != "unknown" {
                 view.stage = Some(live.worker_stage.clone());
+            }
+            if job.live_allowed && !closed && lowered(&job.status) == "running" {
+                view.response_activity = project_response_activity(&snapshot_live, Some(&live.worker_stage), now);
             }
             apply(view, live);
         } else {
@@ -402,31 +440,31 @@ impl JobViews {
 
     /// The job `task_id` as its status card (the answer to a spawn or send).
     pub async fn card(&self, task_id: &str, scope: &Scope, include_result: bool) -> Option<Job> {
-        let snapshot = self.board.get(task_id, scope)?;
-        Some(self.render(snapshot.into(), include_result).await)
+        let (snapshot, owned) = self.board.get_scoped(task_id, scope)?;
+        Some(self.render(JobData::from_snapshot(snapshot, owned), include_result).await)
     }
 
     /// `getJob`.
-    fn find(&self, args: &Value, scope: &Scope) -> Result<JobSnapshot, String> {
+    fn find(&self, args: &Value, scope: &Scope) -> Result<(JobSnapshot, bool), String> {
         let task_id = clean(args.get("task_id"));
         if !task_id.is_empty() {
-            return self.board.get(&task_id, scope).ok_or_else(|| format!("agent read/status: task \"{task_id}\" not found"));
+            return self.board.get_scoped(&task_id, scope).ok_or_else(|| format!("agent read/status: task \"{task_id}\" not found"));
         }
         let target = first_truthy(&[args.get("tag"), args.get("sessionId")]);
         if target.is_empty() {
             return Err("agent read/status: task_id, tag, or sessionId is required".to_owned());
         }
-        let mut candidates: Vec<JobSnapshot> = self
+        let mut candidates: Vec<(JobSnapshot, bool)> = self
             .board
-            .list_jobs(scope)
+            .list_jobs_scoped(scope)
             .into_iter()
-            .filter(|t| t.meta.tag.as_deref() == Some(target.as_str()) || t.meta.session_id.as_deref() == Some(target.as_str()))
+            .filter(|(t, _)| t.meta.tag.as_deref() == Some(target.as_str()) || t.meta.session_id.as_deref() == Some(target.as_str()))
             .collect();
         if candidates.is_empty() {
             return Err(format!("agent read/status: no task found for tag/sessionId \"{target}\""));
         }
         // The newest when several match one tag.
-        candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.started_ms));
+        candidates.sort_by_key(|(candidate, _)| std::cmp::Reverse(candidate.started_ms));
         Ok(candidates.swap_remove(0))
     }
 
@@ -435,14 +473,8 @@ impl JobViews {
     async fn worker_fallback(&self, target: &str, scope: &Scope) -> Result<Option<JobData>, String> {
         // "No such worker" is an answer only from the worker rows read whole.
         self.registry.refresh_tags_from_sessions(true, scope).await?;
-        let bound = self.registry.tag_session(target);
-        let session_id = match bound.clone() {
-            Some(bound) => bound,
-            None => match self.workers.session(target).await {
-                Some(_) => target.to_owned(),
-                None => return Ok(None),
-            },
-        };
+        let opts = ResolveOptions { scan_sessions: true, exclude_terminal_traces: false, skip_released: false };
+        let Some(session_id) = self.registry.resolve_tag_before_id(target, scope, opts).await? else { return Ok(None) };
         let Some(session) = self.workers.session(&session_id).await else { return Ok(None) };
         let status = worker_status(&session);
         Ok(Some(JobData {
@@ -455,7 +487,7 @@ impl JobViews {
             error: None,
             result: Some(TaskResult::Content(session.result_text.clone())),
             meta: JobMeta {
-                tag: if bound.is_some() { Some(target.to_owned()) } else { session.tag.clone() },
+                tag: if session_id != target { Some(target.to_owned()) } else { session.tag.clone() },
                 session_id: Some(session_id),
                 agent: session.agent.clone(),
                 preset: session.preset.clone(),
@@ -466,6 +498,7 @@ impl JobViews {
                 ..JobMeta::default()
             },
             turn_stage: None,
+            live_allowed: true,
         }))
     }
 }
@@ -474,7 +507,7 @@ impl JobViews {
 impl Views for JobViews {
     async fn get_job_or_worker(&self, args: &Value, scope: &Scope, include_result: bool) -> Result<Job, String> {
         let error = match self.find(args, scope) {
-            Ok(snapshot) => return Ok(self.render(snapshot.into(), include_result).await),
+            Ok((snapshot, owned)) => return Ok(self.render(JobData::from_snapshot(snapshot, owned), include_result).await),
             Err(error) => error,
         };
         let target = first_truthy(&[args.get("tag"), args.get("sessionId")]);
@@ -573,27 +606,52 @@ impl Views for JobViews {
 #[cfg(test)]
 mod route_sync_tests {
     use super::*;
-    use crate::agent_tool::board::NewJob;
-    use crate::agent_tool::host::{Released, ResolveOptions, Resumable, TurnMark};
+    use crate::agent_tool::board::{Completion, JobOwner, NewJob};
+    use crate::agent_tool::host::{Released, Resumable, TurnMark};
+    use crate::agent_tool::progress::ResponseActivity;
     use crate::agent_tool::scope::{SessionFacts, TagRecord};
+    use mixdog_protocol::ThreadId;
+    use mixdog_tools::exec::AgentTasks;
+    use mixdog_tools::orch::agent::render_task;
+    use serde_json::json;
     use std::collections::HashMap;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const NOW: i64 = 1_700_000_000_000;
 
     struct FixedClock;
     impl Clock for FixedClock {
         fn now_ms(&self) -> i64 {
-            1_700_000_000_000
+            NOW
         }
     }
 
-    struct StubRegistry;
+    #[derive(Default)]
+    struct StubRegistry(Vec<(&'static str, &'static str, &'static str)>);
     #[async_trait]
     impl Registry for StubRegistry {
         async fn resolve_tombstone_owners(&self) {}
         async fn refresh_tags_from_sessions(&self, _: bool, _: &Scope) -> Result<(), String> {
             Ok(())
         }
-        async fn resolve_tag(&self, _: &str, _: &Scope, _: ResolveOptions) -> Result<Option<String>, String> {
+        async fn resolve_tag(&self, target: &str, scope: &Scope, _: ResolveOptions) -> Result<Option<String>, String> {
+            Ok(self.0.iter().find_map(|&(tag, sid, owner)| {
+                let hit = if target.starts_with("sess_") { sid == target } else { tag == target };
+                (hit && scope.caller_session_id.as_deref().is_none_or(|c| c == owner)).then(|| sid.to_owned())
+            }))
+        }
+        async fn resolve_tag_before_id(&self, target: &str, scope: &Scope, opts: ResolveOptions) -> Result<Option<String>, String> {
+            if let Some(sid) = self
+                .0
+                .iter()
+                .find_map(|&(tag, sid, owner)| (tag == target && scope.caller_session_id.as_deref().is_none_or(|c| c == owner)).then(|| sid.to_owned()))
+            {
+                return Ok(Some(sid));
+            }
+            if target.starts_with("sess_") {
+                return self.resolve_tag(target, scope, opts).await;
+            }
             Ok(None)
         }
         async fn live_session(&self, _: &str) -> Option<SessionFacts> {
@@ -637,14 +695,25 @@ mod route_sync_tests {
         }
     }
 
-    struct StubWorkers(Mutex<WorkerFacts>);
+    struct StubWorkers {
+        facts: Mutex<WorkerFacts>,
+        live: Mutex<WorkerLive>,
+        calls: AtomicUsize,
+    }
+    impl StubWorkers {
+        fn new(facts: WorkerFacts) -> Self {
+            Self { facts: Mutex::new(facts), live: Mutex::new(WorkerLive::default()), calls: AtomicUsize::new(0) }
+        }
+    }
     #[async_trait]
     impl Workers for StubWorkers {
         async fn session(&self, _: &str) -> Option<WorkerFacts> {
-            Some(self.0.lock().unwrap().clone())
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Some(self.facts.lock().unwrap().clone())
         }
         fn live(&self, _: &str) -> WorkerLive {
-            WorkerLive::default()
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.live.lock().unwrap().clone()
         }
         async fn entries(&self, _: bool, _: &Scope) -> Vec<(String, WorkerFacts)> {
             Vec::new()
@@ -671,7 +740,7 @@ mod route_sync_tests {
                 ..NewJob::default()
             })
             .unwrap();
-        let workers = Arc::new(StubWorkers(Mutex::new(WorkerFacts {
+        let workers = Arc::new(StubWorkers::new(WorkerFacts {
             id: "sess_w1".into(),
             provider: Some("anthropic".into()),
             model: Some("sonnet-4".into()),
@@ -679,8 +748,8 @@ mod route_sync_tests {
             fast: true,
             status: Some("running".into()),
             ..WorkerFacts::default()
-        })));
-        let views = JobViews::new(board, Arc::new(StubRegistry), workers, clock);
+        }));
+        let views = JobViews::new(board, Arc::new(StubRegistry::default()), workers, clock);
         let card = views.card(&task_id, &Scope::default(), false).await.expect("card");
         assert_eq!(
             (card.view.provider.as_deref(), card.view.model.as_deref(), card.view.effort.as_deref(), card.view.fast),
@@ -708,7 +777,7 @@ mod route_sync_tests {
                 ..NewJob::default()
             })
             .unwrap();
-        let workers = Arc::new(StubWorkers(Mutex::new(WorkerFacts {
+        let workers = Arc::new(StubWorkers::new(WorkerFacts {
             id: "sess_w1".into(),
             provider: Some("openai".into()),
             model: Some("gpt-5".into()),
@@ -716,8 +785,8 @@ mod route_sync_tests {
             fast: false,
             status: Some("running".into()),
             ..WorkerFacts::default()
-        })));
-        let views = JobViews::new(board, Arc::new(StubRegistry), workers, clock);
+        }));
+        let views = JobViews::new(board, Arc::new(StubRegistry::default()), workers, clock);
         let card = views.card(&task_id, &Scope::default(), false).await.expect("card");
         assert_eq!(
             (card.view.provider.as_deref(), card.view.model.as_deref(), card.view.effort.as_deref(), card.view.fast),
@@ -770,7 +839,7 @@ mod route_sync_tests {
                 },
             ),
         ]));
-        let views = JobViews::new(board, Arc::new(StubRegistry), workers, clock);
+        let views = JobViews::new(board, Arc::new(StubRegistry::default()), workers, clock);
         let rows = views
             .list(&Scope::default(), ListOptions { scan_sessions: false, include_idle: true, include_closed: true, include_terminal: false })
             .await
@@ -796,11 +865,199 @@ mod route_sync_tests {
             })
             .unwrap();
         board.set_turn_stage(&task_id, TurnStage::Opening);
-        let workers = Arc::new(StubWorkers(Mutex::new(WorkerFacts { id: "sess_w1".into(), status: Some("idle".into()), ..WorkerFacts::default() })));
-        let views = JobViews::new(board, Arc::new(StubRegistry), workers, clock);
+        let workers = Arc::new(StubWorkers::new(WorkerFacts { id: "sess_w1".into(), status: Some("idle".into()), ..WorkerFacts::default() }));
+        let views = JobViews::new(board, Arc::new(StubRegistry::default()), workers, clock);
         let card = views.card(&task_id, &Scope::default(), false).await.expect("card");
         assert_eq!(card.view.worker_status.as_deref(), Some("running"));
         assert_eq!(card.view.stage.as_deref(), Some("opening"));
         assert_eq!(card.view.worker_stage.as_deref(), Some("opening"));
+    }
+
+    fn lead(id: &str) -> Scope {
+        Scope { caller_session_id: Some(id.into()), host_pid: None }
+    }
+
+    fn live(stage: &str, activity: Option<ResponseActivity>) -> WorkerLive {
+        WorkerLive {
+            runtime_stage: Some(stage.into()),
+            snapshot: Some(Snapshot { stage: Some(stage.into()), response_activity: activity, ..Snapshot::default() }),
+            ..WorkerLive::default()
+        }
+    }
+
+    fn add_job(board: &JobBoard, owner: Option<&str>, tag: Option<&str>, session_id: Option<&str>) -> String {
+        board
+            .register(NewJob {
+                operation: "spawn".into(),
+                owner: JobOwner { caller_session_id: owner.map(str::to_owned), ..JobOwner::default() },
+                meta: JobMeta { tag: tag.map(str::to_owned), session_id: session_id.map(str::to_owned), ..JobMeta::default() },
+                ..NewJob::default()
+            })
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn response_activity_renders_live_phases_on_agent_status_views() {
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock);
+        let board = JobBoard::new(clock.clone(), None, None);
+        let task_id = add_job(&board, Some("lead"), Some("scout"), Some("sess_w1"));
+        board.set_turn_stage(&task_id, TurnStage::Started);
+        let workers = Arc::new(StubWorkers::new(WorkerFacts { id: "sess_w1".into(), status: Some("running".into()), ..WorkerFacts::default() }));
+        let registry = Arc::new(StubRegistry(vec![
+            ("fallback", "sess_fb", "lead"),
+            ("colliding", "sess_reviewer", "lead"),
+            ("sess_reviewer", "sess_lead_rev", "lead"),
+            ("sess_reviewer", "sess_other_rev", "other"),
+        ]));
+        let views = JobViews::new(board, registry, workers.clone(), clock);
+        let show = |query: Value| {
+            let views = &views;
+            async move { render_task(&views.get_job_or_worker(&query, &lead("lead"), false).await.unwrap().view, true) }
+        };
+        let act = |phase, since, last| Some(ResponseActivity { phase, since, last_stream_activity_at: last });
+
+        for (stage, activity, want, forbid) in [
+            ("requesting", act("waiting", NOW - 14_000, 0), "response_phase: waiting (14s)", Some("last_provider_frame:")),
+            ("tool_running", act("thinking", NOW - 3_000, NOW), "response_phase: thinking (3s)", Some("tool running")),
+            ("streaming", act("thinking", NOW - 192_000, NOW - 2_000), "response_phase: thinking (3m12s)\nlast_provider_frame: 2023-11-14 22:13:18Z", None),
+            ("streaming", act("streaming", NOW + 5_000, NOW), "response_phase: streaming (0s)", None),
+            ("streaming", act("quiet", 0, 0), "response_phase: quiet\n", Some("response_phase: quiet (")),
+        ] {
+            *workers.live.lock().unwrap() = live(stage, activity);
+            let text = show(json!({ "task_id": task_id })).await;
+            assert!(text.contains(want), "missing {want:?} in:\n{text}");
+            assert!(forbid.is_none_or(|f| !text.contains(f)), "unexpected {forbid:?} in:\n{text}");
+        }
+        *workers.live.lock().unwrap() = live("streaming", None);
+        assert!(!show(json!({ "task_id": task_id })).await.contains("response_phase:"));
+
+        *workers.live.lock().unwrap() = live("streaming", act("thinking", NOW - 14_000, 0));
+        assert!(show(json!({ "tag": "fallback" })).await.contains("response_phase: thinking (14s)"));
+        let rev = views.get_job_or_worker(&json!({ "tag": "sess_reviewer" }), &lead("lead"), false).await.unwrap();
+        assert_eq!((rev.session_id.as_deref(), rev.view.tag.as_deref()), (Some("sess_lead_rev"), Some("sess_reviewer")));
+        assert!(render_task(&rev.view, true).contains("response_phase: thinking (14s)"));
+        assert_eq!(views.get_job_or_worker(&json!({ "sessionId": "sess_fb" }), &lead("lead"), false).await.unwrap().session_id.as_deref(), Some("sess_fb"));
+        workers.calls.store(0, Ordering::SeqCst);
+        assert!(views.get_job_or_worker(&json!({ "tag": "sess_reviewer" }), &lead("third"), false).await.is_err());
+        assert_eq!(workers.calls.load(Ordering::SeqCst), 0);
+        workers.facts.lock().unwrap().status = Some("idle".into());
+        assert!(!show(json!({ "tag": "fallback" })).await.contains("response_phase:"));
+    }
+
+    #[tokio::test]
+    async fn response_activity_omitted_for_inactive_unowned_and_unauthorized_agent_views() {
+        mixdog_rt::testing::tokens();
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock);
+        let board = JobBoard::new(clock.clone(), None, None);
+        let task_id = add_job(&board, Some("lead"), Some("scout"), Some("sess_w1"));
+        let spawning_id = add_job(&board, Some("lead"), Some("fresh"), None);
+        let unowned_id = add_job(&board, None, None, Some("sess_unowned"));
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let pre_admit_id = board
+            .start(
+                NewJob {
+                    operation: "send".into(),
+                    owner: JobOwner { caller_session_id: Some("lead".into()), ..JobOwner::default() },
+                    meta: JobMeta { session_id: Some("sess_w1".into()), ..JobMeta::default() },
+                    ..NewJob::default()
+                },
+                |_| async move {
+                    let _ = release_rx.await;
+                    Ok(None)
+                },
+            )
+            .unwrap();
+        let thinking = Some(ResponseActivity { phase: "thinking", since: NOW - 14_000, last_stream_activity_at: NOW - 2_000 });
+        let workers = Arc::new(StubWorkers::new(WorkerFacts { id: "sess_w1".into(), status: Some("running".into()), ..WorkerFacts::default() }));
+        *workers.live.lock().unwrap() = live("streaming", thinking);
+        let handle: Arc<dyn Workers> = workers.clone();
+        board.set_workers(Arc::downgrade(&handle));
+        let registry = Arc::new(StubRegistry(vec![("scout", "sess_w1", "lead"), ("pruned", "sess_p", "lead")]));
+        let views = JobViews::new(board.clone(), registry, workers.clone(), clock);
+        workers.calls.store(0, Ordering::SeqCst);
+        for query in [
+            json!({ "task_id": task_id }),
+            json!({ "tag": "scout" }),
+            json!({ "sessionId": "sess_w1" }),
+            json!({ "tag": "pruned" }),
+            json!({ "sessionId": "sess_p" }),
+        ] {
+            assert!(views.get_job_or_worker(&query, &lead("other"), false).await.is_err(), "{query}");
+        }
+        assert_eq!(workers.calls.load(Ordering::SeqCst), 0);
+
+        // Stage-less `register` (e.g. drained queued follow-up) shows live activity; pre-admission `start` does not until Started.
+        assert!(views.card(&task_id, &lead("lead"), false).await.unwrap().view.response_activity.is_some());
+        assert!(AgentTasks::view(&board, &ThreadId::from("lead"), &task_id).unwrap().text.contains("response_phase: thinking"));
+        assert_eq!(views.card(&pre_admit_id, &lead("lead"), false).await.unwrap().view.response_activity, None);
+        workers.calls.store(0, Ordering::SeqCst);
+        assert!(!AgentTasks::view(&board, &ThreadId::from("lead"), &pre_admit_id).unwrap().text.contains("response_phase:"));
+        assert_eq!(workers.calls.load(Ordering::SeqCst), 0);
+        board.set_turn_stage(&pre_admit_id, TurnStage::Started);
+        assert!(views.card(&pre_admit_id, &lead("lead"), false).await.unwrap().view.response_activity.is_some());
+        drop(release_tx);
+
+        board.set_turn_stage(&task_id, TurnStage::Waiting);
+        assert_eq!(views.card(&task_id, &lead("lead"), false).await.unwrap().view.response_activity, None);
+        board.set_turn_stage(&task_id, TurnStage::Started);
+        for state in [live("tool_running", None), live("resource_wait", thinking), live("idle", thinking), WorkerLive::default()] {
+            *workers.live.lock().unwrap() = state;
+            assert_eq!(views.card(&task_id, &lead("lead"), false).await.unwrap().view.response_activity, None);
+        }
+        *workers.live.lock().unwrap() = live("streaming", thinking);
+        workers.facts.lock().unwrap().closed = true;
+        assert_eq!(views.card(&task_id, &lead("lead"), false).await.unwrap().view.response_activity, None);
+        workers.facts.lock().unwrap().closed = false;
+        assert_eq!(views.card(&unowned_id, &lead("lead"), false).await.unwrap().view.response_activity, None);
+
+        assert!(board.complete(&task_id, Completion::new("completed")));
+        workers.calls.store(0, Ordering::SeqCst);
+        assert_eq!(views.card(&spawning_id, &lead("lead"), false).await.unwrap().view.response_activity, None);
+        assert_eq!(views.card(&task_id, &lead("lead"), false).await.unwrap().view.response_activity, None);
+        assert_eq!(workers.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn agent_board_task_view_is_scoped_non_owning_and_agent_only() {
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock);
+        let board = JobBoard::new(clock.clone(), None, None);
+        let task_id = add_job(&board, Some("lead"), Some("scout"), Some("sess_w1"));
+        let unowned_id = add_job(&board, None, None, Some("sess_w1"));
+        let text = |b: &JobBoard, who: &str, id: &str| AgentTasks::view(b, &ThreadId::from(who), id).map(|v| v.text);
+        board.set_turn_stage(&task_id, TurnStage::Started);
+        assert!(!text(&board, "lead", &task_id).unwrap().contains("response_phase:"));
+
+        let workers = Arc::new(StubWorkers::new(WorkerFacts::default()));
+        *workers.live.lock().unwrap() =
+            live("streaming", Some(ResponseActivity { phase: "thinking", since: NOW - 14_000, last_stream_activity_at: NOW - 2_000 }));
+        let handle: Arc<dyn Workers> = workers.clone();
+        board.set_workers(Arc::downgrade(&handle));
+
+        let owned = text(&board, "lead", &task_id).unwrap();
+        assert!(owned.contains("\nstatus: running\nresponse_phase: thinking (14s)\nlast_provider_frame: 2023-11-14 22:13:18Z\nstarted: "), "{owned}");
+
+        workers.calls.store(0, Ordering::SeqCst);
+        assert!(text(&board, "other", &task_id).is_none());
+        assert!(!text(&board, "lead", &unowned_id).unwrap().contains("response_phase:"));
+        assert_eq!(workers.calls.load(Ordering::SeqCst), 0);
+
+        board.set_turn_stage(&task_id, TurnStage::Waiting);
+        assert!(!text(&board, "lead", &task_id).unwrap().contains("response_phase:"));
+        assert!(board.complete(&task_id, Completion::new("completed")));
+
+        let tool_board = JobBoard::of_tool_calls(clock, None);
+        tool_board.set_workers(Arc::downgrade(&handle));
+        let call_id = add_job(&tool_board, Some("lead"), None, Some("sess_w1"));
+        workers.calls.store(0, Ordering::SeqCst);
+        assert!(!text(&board, "lead", &task_id).unwrap().contains("response_phase:"));
+        assert!(!text(&tool_board, "lead", &call_id).unwrap().contains("response_phase:"));
+        assert_eq!(workers.calls.load(Ordering::SeqCst), 0);
+
+        drop(handle);
+        assert_eq!(Arc::strong_count(&workers), 1);
+        drop(workers);
+        let after_id = add_job(&board, Some("lead"), None, Some("sess_w1"));
+        board.set_turn_stage(&after_id, TurnStage::Started);
+        assert!(!text(&board, "lead", &after_id).unwrap().contains("response_phase:"));
     }
 }

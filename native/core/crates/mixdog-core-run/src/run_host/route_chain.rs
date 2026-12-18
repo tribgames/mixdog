@@ -104,6 +104,31 @@ pub fn route_leaf(route: Option<&Value>) -> Obj {
     leaf
 }
 
+/// A manual window cap must survive the round trip to an outside runner.
+fn primary_snapshot(session: &Value) -> Value {
+    let mut leaf = route_leaf(Some(session));
+    if let Some(window) = session.get("selectedContextWindow").filter(|v| !v.is_null()) {
+        leaf.insert("selectedContextWindow".into(), window.clone());
+    }
+    Value::Object(leaf)
+}
+
+/// Main can move the selected model to first after a hop. Keep the conversation's rescan policy until a new pick.
+pub(super) fn hop_primary(session: &Value, promoted: bool) -> Option<Value> {
+    let mut primary = if route_fallback_hopped(session) {
+        if !promoted {
+            return None;
+        }
+        session_route_primary(session)
+    } else {
+        primary_snapshot(session)
+    };
+    if promoted {
+        primary["promoted"] = Value::Bool(true);
+    }
+    Some(primary)
+}
+
 /// `sessionRoutePrimary`: the route the session ran on before its first hop; its own while it
 /// has not hopped.
 pub fn session_route_primary(session: &Value) -> Value {
@@ -203,7 +228,22 @@ pub async fn owner_configured_route(mode: &str, agent_id: &str, config: &Obj, bo
     Ok(stored.as_ref().and_then(normalized_or_null))
 }
 
-/// `ownerRouteFallbacks`: the owner's chain while the session runs on its configured primary.
+/// A selected member leads this conversation only. An unrelated selection stays pinned.
+fn owner_chain(route: &Value, selected: &Value) -> Vec<Value> {
+    let mut chain = execution_fallbacks(route).unwrap_or_default();
+    if !same_route_model(Some(route), Some(selected)) {
+        let Some(index) = chain.iter().position(|entry| same_route_model(Some(entry), Some(selected))) else {
+            return Vec::new();
+        };
+        chain.remove(index);
+        let mut demoted = route_leaf(Some(route));
+        demoted.shift_remove("account");
+        chain.insert(0, Value::Object(demoted));
+    }
+    chain
+}
+
+/// `ownerRouteFallbacks`: the owner's remaining routes for a deliberate model pick.
 pub async fn owner_route_fallbacks(
     mode: &str,
     agent_id: &str,
@@ -213,19 +253,11 @@ pub async fn owner_route_fallbacks(
     bots: &dyn BotRoutes,
 ) -> Result<Vec<Value>, RouteReadUnavailable> {
     let Some(route) = owner_configured_route(mode, agent_id, config, bots).await? else { return Ok(Vec::new()) };
-    if !route.get("fallbacks").and_then(Value::as_array).is_some_and(|f| !f.is_empty()) {
-        return Ok(Vec::new());
-    }
-    Ok(if same_route_model(Some(&route), Some(&json!({ "provider": provider, "model": model }))) {
-        execution_fallbacks(&route).unwrap_or_default()
-    } else {
-        Vec::new()
-    })
+    Ok(owner_chain(&route, &json!({ "provider": provider, "model": model })))
 }
 
 enum ChainSource {
-    /// Owner route for Lead/Bot sessions: only applies while the session stays on that primary, so
-    /// manual per-session model overrides do not inherit settings fallbacks.
+    /// Lead/Bot settings apply only while the conversation's primary belongs to the owner's order.
     Owner(Value),
     /// Explicit `routeFallbackSource` (`agent` or `preset`) on a delegated session.
     Bound(Value),
@@ -273,43 +305,58 @@ pub async fn session_chain_source(session: &Value, config: &Obj, bots: &dyn BotR
     Ok(session_chain_source_kind(session, config, bots).await?.map(ChainSource::into_value))
 }
 
-fn bound_fallback_chain(source: &Value, session_primary: &Value) -> Vec<Value> {
-    let mut chain = Vec::new();
-    let mut push_unique = |route: Value| {
-        if truthy(route.get("provider")).is_none() || truthy(route.get("model")).is_none() {
-            return;
-        }
-        if same_route_model(Some(&route), Some(session_primary)) {
-            return;
-        }
-        if chain.iter().any(|existing| same_route_model(Some(existing), Some(&route))) {
-            return;
-        }
-        chain.push(route);
-    };
-    push_unique(Value::Object(route_leaf(Some(source))));
-    for fallback in execution_fallbacks(source).unwrap_or_default() {
-        push_unique(fallback);
-    }
-    chain
+pub(super) struct LiveChain {
+    pub fallbacks: Vec<Value>,
+    /// Only a delegated worker whose binding moved loses its original recovery target.
+    pub primary: Option<Value>,
+    from_settings: bool,
+    pub from_start: bool,
 }
 
-/// `liveRouteFallbacksInfo`: `(chain, fromSettings, primaryChanged)`, the fallback routes the
-/// session follows now and whether a bound settings source changed its primary away from the
-/// session's primary.
-pub async fn live_route_fallbacks_info(session: &Value, config: &Obj, bots: &dyn BotRoutes) -> Result<(Vec<Value>, bool, bool), RouteReadUnavailable> {
-    let Some(source) = session_chain_source_kind(session, config, bots).await? else {
-        return Ok((session.get("routeFallbacks").and_then(Value::as_array).cloned().unwrap_or_default(), false, false));
-    };
-    let primary = session_route_primary(session);
-    let (chain, primary_changed) = match source {
-        ChainSource::Owner(route) | ChainSource::Bound(route) if same_route_model(Some(&route), Some(&primary)) => {
-            (execution_fallbacks(&route).unwrap_or_default(), false)
+impl LiveChain {
+    pub fn promoted(&self) -> bool {
+        self.from_start && self.primary.is_some()
+    }
+
+    pub fn order(&self) -> Vec<Value> {
+        self.primary.iter().chain(&self.fallbacks).cloned().collect()
+    }
+}
+
+pub(super) async fn live_route_chain(session: &Value, config: &Obj, bots: &dyn BotRoutes) -> Result<LiveChain, RouteReadUnavailable> {
+    let selected = session_route_primary(session);
+    let source = session_chain_source_kind(session, config, bots).await?;
+    let from_settings = source.is_some();
+    let (fallbacks, primary, from_start) = match source {
+        None => {
+            let saved = session.get("routeFallbacks").and_then(Value::as_array).cloned().unwrap_or_default();
+            (saved, Some(Value::Object(route_leaf(Some(&selected)))), false)
         }
-        ChainSource::Owner(_) => (Vec::new(), false),
-        ChainSource::Bound(route) => (bound_fallback_chain(&route, &primary), true),
+        Some(ChainSource::Owner(route)) if selected.get("promoted") == Some(&Value::Bool(true)) && same_route_model(Some(&route), Some(&selected)) => {
+            (execution_fallbacks(&route).unwrap_or_default(), Some(primary_snapshot(&selected)), true)
+        }
+        Some(ChainSource::Owner(route) | ChainSource::Bound(route)) if same_route_model(Some(&route), Some(&selected)) => {
+            (execution_fallbacks(&route).unwrap_or_default(), Some(Value::Object(route_leaf(Some(&route)))), false)
+        }
+        Some(ChainSource::Owner(route)) => {
+            let chain = owner_chain(&route, &selected);
+            let promoted = !chain.is_empty();
+            (chain, Some(primary_snapshot(&selected)), promoted)
+        }
+        Some(ChainSource::Bound(route)) => {
+            let mut chain = execution_fallbacks(&route).unwrap_or_default();
+            chain.retain(|entry| !same_route_model(Some(entry), Some(&selected)));
+            chain.insert(0, Value::Object(route_leaf(Some(&route))));
+            (chain, None, true)
+        }
     };
-    Ok((chain, true, primary_changed))
+    Ok(LiveChain { fallbacks, primary, from_settings, from_start })
+}
+
+/// `(chain, fromSettings, fromStart)`: rescan a reordered settings chain for untried earlier entries.
+pub async fn live_route_fallbacks_info(session: &Value, config: &Obj, bots: &dyn BotRoutes) -> Result<(Vec<Value>, bool, bool), RouteReadUnavailable> {
+    let live = live_route_chain(session, config, bots).await?;
+    Ok((live.fallbacks, live.from_settings, live.from_start))
 }
 
 /// `liveRouteFallbacks`: `(chain, fromSettings)`, the fallback routes the session follows now.
@@ -337,8 +384,9 @@ pub fn next_route_fallback_index(session: &Value, chain: &[Value]) -> usize {
 
 /// `routeFallbackPosition`: the public fallback position of one session.
 pub async fn route_fallback_position(session: &Value, config: &Obj, bots: &dyn BotRoutes) -> Result<Value, RouteReadUnavailable> {
-    let (chain, from_settings, primary_changed) = live_route_fallbacks_info(session, config, bots).await?;
-    let next = chain.get(next_route_fallback_index_from_start(session, &chain, primary_changed));
+    let live = live_route_chain(session, config, bots).await?;
+    let chain = &live.fallbacks;
+    let next = chain.get(next_route_fallback_index_from_start(session, chain, live.from_start));
     let primary = session_route_primary(session);
     let (mode, agent_id) = resolve_session_mode(session);
     let kind = if agent_id.is_empty() {
@@ -366,7 +414,11 @@ pub async fn route_fallback_position(session: &Value, config: &Obj, bots: &dyn B
                 .collect()
         })
         .unwrap_or_default();
-    let index = js_number(session.get("routeFallbackIndex"));
+    let index = if live.promoted() && let Some(at) = chain.iter().position(|entry| same_route_model(Some(entry), Some(session))) {
+        (at + 1) as f64
+    } else {
+        js_number(session.get("routeFallbackIndex"))
+    };
     Ok(json!({
         "sessionId": session.get("id").cloned().unwrap_or(Value::Null),
         "kind": kind,
@@ -376,7 +428,7 @@ pub async fn route_fallback_position(session: &Value, config: &Obj, bots: &dyn B
         "onPrimary": same_route_model(Some(&primary), Some(session)),
         "fallbackIndex": number_value(if index.is_nan() { 0.0 } else { index }),
         "fallbacks": chain.iter().map(model_of).collect::<Vec<_>>(),
-        "chainFrom": if from_settings { "settings" } else { "session" },
+        "chainFrom": if live.from_settings { "settings" } else { "session" },
         "next": next.map(model_of),
         "failures": failures,
     }))
@@ -615,6 +667,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn registered_pick_uses_the_owners_live_order_once_per_model() {
+        let mut config = json!({
+            "default": "main",
+            "presets": [{ "id": "main", "provider": "p", "model": "unrelated" }],
+            "agents": { "botty": {
+                "provider": "openai", "model": "astra", "effort": "high", "account": "main-pin",
+                "fallbacks": [
+                    { "provider": "acp-antigravity", "model": "neon" },
+                    { "provider": "openai-api", "model": "astra" },
+                    { "provider": "anthropic", "model": "opus" },
+                    { "provider": "acp-antigravity-cli", "model": "neon" }
+                ]
+            } }
+        });
+        let bot = json!({
+            "id": "sess_home_botty", "agent": "botty", "provider": "openai", "model": "astra",
+            "routeFallbackIndex": 1, "routeFallbackPrimary": { "provider": "p", "model": "old" },
+            "pendingRoute": { "provider": "acp-antigravity-cli", "model": "neon" }
+        });
+        let picked = next_turn_header(&bot);
+        let settings = config.as_object().unwrap();
+        let chain = owner_route_fallbacks(AGENT_MODE, "botty", "acp-antigravity-cli", "neon", settings, &NoBots).await.unwrap();
+        assert_eq!(chain, [
+            json!({ "provider": "openai", "model": "astra", "effort": "high" }),
+            json!({ "provider": "anthropic", "model": "opus" })
+        ]);
+        assert_eq!(live_route_fallbacks(&picked, settings, &NoBots).await.unwrap(), (chain, true));
+
+        config["agents"]["botty"]["fallbacks"] = json!([]);
+        assert!(live_route_fallbacks(&picked, config.as_object().unwrap(), &NoBots).await.unwrap().0.is_empty());
+    }
+
+    #[tokio::test]
     async fn manual_model_overrides_without_bound_source_do_not_inherit_settings_chain() {
         let config: Obj = serde_json::from_value(json!({
             "default": "workflow-lead",
@@ -650,6 +735,8 @@ mod tests {
         let (worker_chain, worker_from_settings) = live_route_fallbacks(&pinned_worker, &config, &NoBots).await.unwrap();
         assert!(!worker_from_settings);
         assert_eq!(worker_chain, vec![json!({ "provider": "google", "model": "own-fb" })]);
+        let registered_worker = json!({ "owner": "agent", "agent": "worker", "provider": "openai-oauth", "model": "gpt-6" });
+        assert_eq!(live_route_fallbacks(&registered_worker, &config, &NoBots).await.unwrap(), (Vec::new(), false));
 
         let manual_lead = json!({
             "id": "sess_lead_custom",

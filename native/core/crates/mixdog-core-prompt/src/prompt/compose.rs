@@ -8,6 +8,9 @@ use mixdog_js::js_trim;
 use super::sources::PromptSources;
 
 pub const PART_SEPARATOR: &str = "\n\n---\n\n";
+/// Heading marking user-authored harness project instructions inside BP3 `core` (after
+/// `# Instruction Files`, before `# Core Memory`), so workspace re-root preserves it.
+pub const PROJECT_INSTRUCTIONS_HEADING: &str = "# Project Instructions";
 
 /// `profile.skip`: buckets a profile leaves out.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -40,6 +43,7 @@ pub struct Slices<'a> {
     pub identity_context: &'a str,
     pub user_prompt: &'a str,
     pub instruction_files_context: &'a str,
+    pub project_instructions_context: &'a str,
     pub core_memory_context: &'a str,
     pub session_start_context: &'a str,
     pub environment_context: &'a str,
@@ -103,6 +107,14 @@ pub fn compose_system_prompt(slices: &Slices, sources: &dyn PromptSources) -> Co
     let persona = persona_agent(slices.skip_persona, slices.agent).map(|agent| sources.persona_section(agent)).unwrap_or_default();
     let memory = if slices.skip.memory { "" } else { trimmed(slices.core_memory_context) };
     let instruction_files = if slices.skip.claudemd { "" } else { trimmed(slices.instruction_files_context) };
+    let project_instructions = trimmed(slices.project_instructions_context);
+    let project_block = if project_instructions.is_empty() {
+        String::new()
+    } else if project_instructions.strip_prefix(PROJECT_INSTRUCTIONS_HEADING).is_some_and(|rest| rest.is_empty() || rest.starts_with('\n')) {
+        project_instructions.to_owned()
+    } else {
+        format!("{PROJECT_INSTRUCTIONS_HEADING}\n\n{project_instructions}")
+    };
     let memory_block = if memory.is_empty() { String::new() } else { format!("# Core Memory\n{memory}") };
     let core = join(&[
         trimmed(slices.workflow_context),
@@ -118,6 +130,7 @@ pub fn compose_system_prompt(slices: &Slices, sources: &dyn PromptSources) -> Co
         &role_instructions,
         &persona,
         instruction_files,
+        &project_block,
         &memory_block,
     ]);
     let environment = join(&[trimmed(slices.session_start_context), trimmed(slices.environment_context), trimmed(slices.language_context)]);
@@ -197,5 +210,21 @@ mod tests {
     fn the_lead_reads_mixys_section_not_the_catalog() {
         let slices = Slices { agent: Some("lead"), ..Slices::default() };
         assert_eq!(compose_system_prompt(&slices, &Files).session_marker_core, "mixy\n\n---\n\npersona:lead");
+    }
+
+    #[test]
+    fn project_instructions_sit_after_instruction_files_and_before_core_memory() {
+        let slices = Slices {
+            skip_role_catalog: true,
+            instruction_files_context: "# Instruction Files\nrepo rule",
+            project_instructions_context: "common rule\n\nproject rule",
+            core_memory_context: "remember me",
+            ..Slices::default()
+        };
+        let core = compose_system_prompt(&slices, &Files).session_marker_core;
+        assert_eq!(core, "# Instruction Files\nrepo rule\n\n---\n\n# Project Instructions\n\ncommon rule\n\nproject rule\n\n---\n\n# Core Memory\nremember me");
+        let already_headed = Slices { project_instructions_context: "# Project Instructions\n\nalready", ..slices };
+        assert!(compose_system_prompt(&already_headed, &Files).session_marker_core.contains("# Project Instructions\n\nalready"));
+        assert!(!compose_system_prompt(&already_headed, &Files).session_marker_core.contains("# Project Instructions\n\n# Project Instructions"));
     }
 }

@@ -77,6 +77,22 @@ after one fails. Local file timings take precedence over CI weights when
 planning desktop shards. Shards share a renderer bundle cache for this gate
 only, removed when all shards finish. Each runner still has private test data.
 
+`npm run gate:local -- --changed-since <ref>` runs a partial changed-scope
+preflight using `scripts/test.mjs --changed-since <ref>` (pass `HEAD` to include
+uncommitted working-tree edits and untracked files, or a range such as
+`origin/main..HEAD` or `origin/main...HEAD` for commits only). Pre-checks,
+builds, and type checks still run; only matching fast and slow test files
+(including `@test-exclusive` files) execute, and timing history for unselected
+files is preserved. Output is labeled `partial; NOT a full pass`, skipped lanes
+are printed, and each lane's selector diagnostics (unaccounted paths and preload
+notices) are forwarded verbatim on stderr. A partial run **never touches**
+`.git/mixdog-gate-passes.json`—it neither writes a pass nor modifies or
+withdraws an existing one, even on failure. Reachability is limited to relative
+imports, literal file URLs, and `// @test-input` (`import type` is erased);
+`live`/`electron` lanes and CI-only jobs are not run. Run `npm run gate:local`
+or `npm run gate:local:clean` without `--changed-since` for a full local pass;
+CI remains the complete gate.
+
 ## The Rust core's committed suite
 
 The tests in git say what the product does, with the expectation written in the test (or derived from a stated rule). Comparisons

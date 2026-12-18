@@ -230,6 +230,7 @@ export function laneUpdateIsUrgent(previous: Snapshot | null, next: Snapshot | n
   return (
     previous.sessionId !== next.sessionId ||
     previous.snapshotRevision !== next.snapshotRevision ||
+    previous.catchUpRevision !== next.catchUpRevision ||
     previous.replayPending !== next.replayPending ||
     previous.busy !== next.busy ||
     previous.commandBusy !== next.commandBusy ||

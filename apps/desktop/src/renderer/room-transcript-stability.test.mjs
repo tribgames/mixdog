@@ -20,7 +20,7 @@ window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventL
 
 const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
-const { useConversationFollowEffects, settledRowCount } = await import('./use-conversation-follow-effects.ts');
+const { useConversationFollowEffects } = await import('./use-conversation-follow-effects.ts');
 const { agentChatPlace, roomPassIsQuiet } = await import('./agent-chat-place.ts');
 const { createTranscriptRowHeightStore, transcriptRowShape } = await import('./transcript-row-estimates.ts');
 
@@ -40,19 +40,20 @@ function mountFollow(items, onScrollToEnd, onArm) {
   const root = createRoot(host);
   const scrollToEndRef = { current: onScrollToEnd };
   const viewport = { current: null };
-  const Probe = ({ settledItems }) => {
+  const Probe = ({ settledItems, windowGeneration }) => {
     useConversationFollowEffects({
       armFollow: onArm,
       following: false,
       scrollToEndRef,
-      settledItems,
       transcriptRows: settledItems,
       transcriptSessionKey: 'room:1',
       viewport,
+      windowGeneration,
     });
     return null;
   };
-  const render = (settledItems) => act(async () => root.render(React.createElement(Probe, { settledItems })));
+  const render = (settledItems, windowGeneration) =>
+    act(async () => root.render(React.createElement(Probe, { settledItems, windowGeneration })));
   return { render, unmount: () => act(async () => root.unmount()), items };
 }
 
@@ -81,7 +82,7 @@ test('the room typing row appearing and vanishing never re-arms follow or scroll
   await view.unmount();
 });
 
-test('a real shrink of the settled transcript still returns to the live tail', async () => {
+test('fewer room rows without a generation change keep the reader paused; a history reset returns to the live tail', async () => {
   let scrolled = 0;
   let armed = 0;
   const full = [userItem('u1'), speechItem('s1'), speechItem('s2'), typingItem('room-typing-a')];
@@ -90,16 +91,15 @@ test('a real shrink of the settled transcript still returns to the live tail', a
     () => (scrolled += 1),
     () => (armed += 1)
   );
-  await view.render(full);
+  await view.render(full, 0);
   armed = 0;
-  await view.render([userItem('u1'), speechItem('s2')]);
+  await view.render([userItem('u1'), speechItem('s2')], 0);
+  assert.equal(scrolled, 0);
+  assert.equal(armed, 0);
+  await view.render([userItem('u1')], 1);
   assert.equal(scrolled, 1);
   assert.equal(armed, 1);
   await view.unmount();
-});
-
-test('settledRowCount leaves out only the typing overlay', () => {
-  assert.equal(settledRowCount([userItem('u'), typingItem('t'), passItem('p'), speechItem('s')]), 3);
 });
 
 test('a quiet pass neither breaks nor adds a bubble run; a failed pass still does', () => {

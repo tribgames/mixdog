@@ -255,6 +255,7 @@ function phone(far: Awaited<ReturnType<typeof pc>>, sockets: Socket[]) {
   const closed: Array<{ code: number; reason: string }> = [];
   const sinkClosed = counted<{ code: number; reason: string }>();
   const resumes = counted<number>();
+  const legs: string[] = [];
   let dials = 0;
   const deps: RelayConnectorDeps = {
     pairing: () => relayE2EEPairingMaterial(far.identity),
@@ -266,7 +267,11 @@ function phone(far: Awaited<ReturnType<typeof pc>>, sockets: Socket[]) {
       return next;
     },
     closed: (code, reason) => closed.push({ code, reason }),
-    resumed: () => resumes.push(performance.now()),
+    kept: () => legs.push('held'),
+    resumed: () => {
+      legs.push('resumed');
+      resumes.push(performance.now());
+    },
     webrtc: {
       createPeer: () => {
         throw new Error('no direct path in this test');
@@ -295,6 +300,7 @@ function phone(far: Awaited<ReturnType<typeof pc>>, sockets: Socket[]) {
   return {
     state,
     ready,
+    legs,
     messages: messages.items,
     /** Settles once `n` messages reached the client. */
     received: messages.reach,
@@ -304,13 +310,35 @@ function phone(far: Awaited<ReturnType<typeof pc>>, sockets: Socket[]) {
     sinkEnded: () => sinkClosed.reach(1),
     resumed: () => resumes.items.length,
     /** Settles once the session was taken up on a new leg. */
-    taken: () => resumes.reach(1),
+    taken: (count = 1) => resumes.reach(count),
     resumedAt: () => resumes.items[0] ?? 0,
     dials: () => dials,
   };
 }
 
 const request = (id: number) => JSON.stringify({ id, method: 'thread/list', params: {} });
+
+test('each foreground leg loss holds the session again before the next resume', async (t) => {
+  const far = await pc({ resume: true, binaryRecords: true });
+  const first = far.socket();
+  const second = far.socket();
+  const third = far.socket();
+  const me = phone(far, [first, second, third]);
+  far.challenge(first);
+  const writer = await me.ready;
+  t.after(() => writer.close(1000, 'done'));
+  first.onclose?.({ code: 1006, reason: '' });
+  assert.deepEqual(me.legs, ['held']);
+  far.challenge(second);
+  await me.taken();
+  second.onclose?.({ code: 1006, reason: '' });
+  assert.deepEqual(me.legs, ['held', 'resumed', 'held']);
+  far.challenge(third);
+  await me.taken(2);
+  await far.send(third, { method: 'item/completed', params: { n: 3 } });
+  await me.received(1);
+  assert.deepEqual(me.legs, ['held', 'resumed', 'held', 'resumed']);
+});
 
 test('a lost leg of a resumable session is taken up on the next leg with one proof: no hello, no close, each message once', async (t) => {
   const far = await pc({ resume: true, binaryRecords: true });

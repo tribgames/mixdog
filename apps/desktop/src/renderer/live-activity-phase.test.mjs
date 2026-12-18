@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test, { after, mock } from 'node:test';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
@@ -8,6 +9,7 @@ after(restore);
 const { createRoot } = await import('react-dom/client');
 const { ENTERED_ACTIVITY_TURN_LIMIT, LiveActivity } = await import('./transcript-status.tsx');
 const { BandDividerContext } = await import('./transcript-primitives.tsx');
+const { default: i18n } = await import('./i18n.ts');
 const { appendLiveTranscriptRows, projectSettledTranscriptRows, submissionIdentity } = await import(
   './transcript-rows.ts'
 );
@@ -382,4 +384,190 @@ test('the submit-time head start applies within one turn only and resets for a l
     turnKey: 'm2',
   });
   assert.match(meta(), /^3s\b/, 'Turn 2 counts from Turn 2 submit only, never Turn 1');
+});
+
+test('response phases preserve the turn-total clock and normal verbs until stalled, keeping priority overrides', async (t) => {
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 2_000_000 });
+  const { setInterval: prevSet, clearInterval: prevClear } = window;
+  window.setInterval = (...args) => globalThis.setInterval(...args);
+  window.clearInterval = (id) => globalThis.clearInterval(id);
+  i18n.addResourceBundle(
+    'ko',
+    'translation',
+    JSON.parse(readFileSync(new URL('./locales/ko.json', import.meta.url), 'utf8'))
+  );
+  await i18n.changeLanguage('ko');
+  t.after(async () => {
+    window.setInterval = prevSet;
+    window.clearInterval = prevClear;
+    mock.timers.reset();
+    await i18n.changeLanguage('en');
+  });
+
+  const { host, render } = mount(t);
+  const shimmer = (el = host) => el.querySelector('.live-activity [data-component="text-shimmer"]')?.textContent ?? '';
+  const meta = (el = host) => el.querySelector('.live-activity-meta')?.textContent ?? '';
+  const status = (el = host) => el.querySelector('.live-activity-status')?.textContent ?? '';
+  const quiet = (el = host) => el.querySelector('.live-activity-quiet')?.textContent ?? '';
+  const turnStart = Date.now() - 300_000;
+  const show = (fields, extra = {}) =>
+    render({
+      snapshot: { busy: true, ...extra, spinner: { active: true, startedAt: turnStart, ...fields } },
+    });
+
+  // Short waiting keeps the ordinary progress verb and turn-total clock.
+  await show({ mode: 'requesting', response: { phase: 'waiting', since: Date.now() - 2_000 } });
+  const band = host.querySelector('.live-activity');
+  const normalVerb = shimmer();
+  assert.notEqual(normalVerb, '응답 대기 중');
+  assert.equal(meta(), '5분');
+  await act(async () => sleep(1_000));
+  assert.equal(meta(), '5분 01초');
+
+  // Normal reasoning keeps the ordinary verb, full meta, turn-total clock, and isolated summary.
+  await show(
+    {
+      mode: 'thinking',
+      thinking: true,
+      outputTokens: 420,
+      response: { phase: 'thinking', since: Date.now() - 500 },
+    },
+    { effort: 'high', thinking: { publicSummary: 'Comparing two branches' } }
+  );
+  assert.equal(host.querySelector('.live-activity'), band);
+  assert.equal(shimmer(), normalVerb);
+  assert.equal(meta(), '5분 01초 · 토큰 420개 · 생각 중(High)');
+  assert.doesNotMatch(status(), /Comparing two branches/);
+  assert.ok(host.querySelector('.live-activity-reasoning details.thinking-disclosure'));
+  await act(async () => sleep(2_000));
+  assert.equal(meta(), '5분 03초 · 토큰 420개 · 생각 중(High)');
+
+  // A new model request after a tool call never restarts the clock or flips to "응답 대기 중".
+  await show({ mode: 'tool-use', response: null });
+  await act(async () => sleep(10_000));
+  assert.equal(meta(), '5분 13초');
+  await show({ mode: 'requesting', response: { phase: 'waiting', since: Date.now() - 100 } });
+  await act(async () => sleep(1_000));
+  assert.equal(host.querySelector('.live-activity')?.getAttribute('data-mode'), 'requesting');
+  assert.equal(shimmer(), normalVerb);
+  assert.equal(meta(), '5분 14초');
+
+  // Approval pauses still freeze the turn-total clock across a response phase.
+  await show({ mode: 'requesting', response: { phase: 'waiting', since: Date.now() - 1_100 } }, { toolApproval: { id: 'a1' } });
+  await act(async () => sleep(5_000));
+  assert.equal(meta(), '5분 14초');
+  await show({ mode: 'requesting', response: { phase: 'waiting', since: Date.now() - 6_100 } });
+  await act(async () => sleep(1_000));
+  assert.equal(meta(), '5분 15초');
+
+  // model-thinking (with or without response) keeps its prior label and the turn-total clock when not stalled.
+  await show({ mode: 'model-thinking', response: { phase: 'waiting', since: Date.now() - 1_000 } });
+  await act(async () => sleep(1_000));
+  assert.deepEqual([shimmer(), meta()], ['모델 생각 중', '5분 16초']);
+  await show({ mode: 'model-thinking', response: null });
+  assert.deepEqual([shimmer(), meta()], ['모델 생각 중', '5분 16초']);
+
+  // Stalled quiet phase shows the ticking no-response wording while keeping the turn-total clock and tokens.
+  await show({ mode: 'responding', response: { phase: 'quiet', since: Date.now() - 45_000 } });
+  assert.deepEqual([shimmer(), meta()], ['45초 동안 새 응답 없음', '5분 16초']);
+  await act(async () => sleep(1_000));
+  assert.deepEqual([shimmer(), meta()], ['46초 동안 새 응답 없음', '5분 17초']);
+  await show({ mode: 'responding', outputTokens: 1_200, thinking: true, response: { phase: 'quiet', since: Date.now() - 45_000 } });
+  assert.deepEqual([shimmer(), meta()], ['45초 동안 새 응답 없음', '5분 17초 · 토큰 1.2k개']);
+  assert.doesNotMatch(status(), /생각 중/);
+
+  // Stalled waiting (quiet cue active) shows "응답 대기 중", keeps turn-total clock and quiet cue, and suppresses stale thinking.
+  await show(
+    {
+      mode: 'requesting',
+      response: { phase: 'waiting', since: Date.now() - 150_000 },
+      quiet: { since: Date.now() - 150_000, wait: 'provider', warnMs: 600_000 },
+    },
+    { thinking: { publicSummary: 'Prior summary' } }
+  );
+  await act(async () => sleep(1_000));
+  assert.deepEqual([shimmer(), meta(), quiet()], ['응답 대기 중', '5분 18초', '프로바이더 대기 2분째']);
+  assert.doesNotMatch(status(), /생각 중/);
+  assert.ok(host.querySelector('.live-activity-reasoning details.thinking-disclosure'));
+
+  // Without startedAt, a short wait never fabricates a clock from response.since; quiet still ticks its own wording.
+  const noStart = mount(t);
+  await noStart.render({
+    snapshot: {
+      busy: true,
+      spinner: { active: true, mode: 'requesting', response: { phase: 'waiting', since: Date.now() - 10_000 } },
+    },
+  });
+  await act(async () => sleep(1_000));
+  assert.notEqual(shimmer(noStart.host), '응답 대기 중');
+  assert.equal(meta(noStart.host), '');
+  await noStart.render({
+    snapshot: {
+      busy: true,
+      spinner: { active: true, mode: 'responding', response: { phase: 'quiet', since: Date.now() - 10_000 } },
+    },
+  });
+  await act(async () => sleep(1_000));
+  assert.equal(shimmer(noStart.host), '11초 동안 새 응답 없음');
+  assert.equal(meta(noStart.host), '');
+
+  // English equivalents, legacy dispatch-only model-thinking, malformed payload, compaction clock, and priority modes.
+  await act(async () => i18n.changeLanguage('en'));
+  const stalledQuiet = { phase: 'quiet', since: Date.now() - 45_000 };
+  const shortWaiting = { phase: 'waiting', since: Date.now() - 32_000 };
+  for (const [label, fields, extra, wantVerb, wantMeta, wantQuiet = ''] of [
+    ['en-short-waiting', { mode: 'requesting', response: shortWaiting }, {}, /^(?!Waiting for response$)/, '5m'],
+    [
+      'en-stalled-waiting',
+      {
+        mode: 'requesting',
+        response: { phase: 'waiting', since: Date.now() - 150_000 },
+        quiet: { since: Date.now() - 150_000, wait: 'provider', warnMs: 600_000 },
+      },
+      {},
+      /^Waiting for response$/,
+      '5m',
+      'waiting on provider for 2m',
+    ],
+    ['en-quiet', { mode: 'responding', response: stalledQuiet }, {}, /^No new response for 45s$/, '5m'],
+    ['legacy-dispatch', { mode: 'model-thinking', startedAt: Date.now() - 15_000 }, {}, /^Model thinking$/, '15s'],
+    [
+      'malformed',
+      { mode: 'responding', startedAt: Date.now() - 15_000, response: { phase: 'bad', since: 0 } },
+      {},
+      /^(?!Waiting for response$)/,
+      '15s',
+    ],
+    ['stopping', { mode: 'requesting', stopping: true, response: stalledQuiet }, {}, /Stopping…/, '5m'],
+    ['tool-use', { mode: 'tool-use', response: stalledQuiet }, {}, /^(?!No new response)/, '5m'],
+    [
+      'approval',
+      { mode: 'requesting', response: stalledQuiet },
+      { toolApproval: { id: 'a1' } },
+      /^(?!No new response)/,
+      '5m',
+    ],
+    [
+      'compacting',
+      { mode: 'compacting', compactingStartedAt: Date.now() - 8_000, response: stalledQuiet },
+      {},
+      /Compacting conversation/,
+      '8s',
+    ],
+    [
+      'reconnecting',
+      { mode: 'reconnecting', attempt: 2, max: 5, reasonClass: 'overloaded', retryInMs: 5_000, response: stalledQuiet },
+      {},
+      /Provider overloaded/,
+      '5m',
+    ],
+  ]) {
+    const m = mount(t);
+    await m.render({
+      snapshot: { busy: true, ...extra, spinner: { active: true, startedAt: Date.now() - 300_000, ...fields } },
+    });
+    assert.match(shimmer(m.host), wantVerb, label);
+    assert.equal(meta(m.host), wantMeta, label);
+    assert.equal(quiet(m.host), wantQuiet, label);
+  }
 });

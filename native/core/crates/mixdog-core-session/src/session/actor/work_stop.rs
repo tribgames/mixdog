@@ -275,6 +275,7 @@ impl SessionActor {
 
     pub(super) fn stop_submissions(&mut self, submissions: &[String]) -> Vec<StopWait> {
         let mut waits = Vec::new();
+        let mut revoked_native = false;
         for id in submissions.iter().filter(|id| !id.is_empty()) {
             let owns = |work: &WorkRef| work.submissions.iter().any(|owned| owned == id);
             if self.run.as_ref().is_some_and(|run| owns(&run.work)) && !self.end_parked() {
@@ -295,11 +296,28 @@ impl SessionActor {
                 waits.push(wait);
                 continue;
             }
-            let sending_match = self.projected.queue.iter().any(|queued| {
-                self.sending_steers.contains_key(&queued.qid)
-                    && queued.entry.pointer("/options/clientSubmissionId").and_then(Value::as_str) == Some(id.as_str())
-            });
-            if sending_match {
+            let mut native_attempts = Vec::new();
+            let mut external_sending = false;
+            for queued in &self.projected.queue {
+                if queued.entry.pointer("/options/clientSubmissionId").and_then(Value::as_str) != Some(id.as_str()) {
+                    continue;
+                }
+                let Some(&attempt_id) = self.sending_steers.get(&queued.qid) else { continue };
+                if self.is_native_steer_attempt(attempt_id) {
+                    if !native_attempts.contains(&attempt_id) {
+                        native_attempts.push(attempt_id);
+                    }
+                } else {
+                    external_sending = true;
+                }
+            }
+            if !native_attempts.is_empty() {
+                for attempt_id in native_attempts {
+                    self.cancel_native_steer_attempt_for_stop(attempt_id);
+                }
+                revoked_native = true;
+            }
+            if external_sending {
                 if self.run.is_some() && !self.end_parked() {
                     let (_, run_waits, _) = self.stop_active_run(Some(false), "", false);
                     waits.extend(run_waits);
@@ -322,6 +340,10 @@ impl SessionActor {
             waits.push(wait);
             // Nothing of it runs: the cancelled outcome is final with the record.
             self.advance_stop(&sid);
+        }
+        if revoked_native && self.run.is_none() {
+            self.start_next_queued();
+            self.try_unload();
         }
         // A repeat that joined an already durable Stop releases what that record protects (the latch it set just now).
         self.release_protected_latches();
@@ -364,21 +386,12 @@ impl SessionActor {
         Some(identities)
     }
 
-    /// Read-only check matching [`Self::claim_steer`] without registering the entry on the running turn.
+    /// Read-only check matching `StopLatches::claim_surviving` without registering the entry on the running turn.
     pub(super) fn can_claim_steer(&self, qid: &str, entry: &Value) -> bool {
         let Some(identities) = self.steer_claim_identities(qid, entry) else {
             return false;
         };
         self.cell.stop_latches.can_claim(&self.id, &identities)
-    }
-
-    /// Running `turn` claims the entry `qid` it is about to take at a boundary in the start gate (its queue id and submission);
-    /// false when a Stop from outside the actor latched it, or a takeover reserved it for the next turn: it is not injected.
-    pub(super) fn claim_steer(&self, turn: &TurnId, qid: &str, entry: &Value) -> bool {
-        let Some(identities) = self.steer_claim_identities(qid, entry) else {
-            return false;
-        };
-        self.cell.stop_latches.claim(&self.id, turn, &identities)
     }
 
     /// The latches of this thread that its folded `stoppedWork` now protects are released: the durable mark took over.

@@ -1,5 +1,4 @@
-import { Fragment, type ReactNode } from 'react';
-import { ErrorNotice } from '../ErrorNotice';
+import { Fragment } from 'react';
 
 import type { DesktopApi } from '../../shared/contract';
 import { PANE_SPLIT_SHORTCUT, WORKSPACE_SHORTCUT_SPECS, type WorkspaceShortcutGroup } from '../app-workspace-shortcuts';
@@ -10,11 +9,6 @@ import { record } from '../record-utils';
 import { isSshConnectionWindow } from '../desktop-connection';
 import { isRemoteHostRenderer } from '../remote-ui-projection';
 import { updaterBusyNotice } from '../use-desktop-updater';
-import {
-  setToolActivityExpansion,
-  useStoredToolActivityExpansion,
-  type ToolActivityExpansion,
-} from '../tool-activity-expansion';
 import { AboutPanel } from './about-panel';
 import { AuthPanel } from './auth-panel';
 import { BuiltInFeaturesPanel } from './built-in-features-panel';
@@ -23,24 +17,20 @@ import { DeveloperPanel } from './developer-panel';
 import { writeDesktopStatus } from './desktop-status-cache';
 import { useDesktopStatus } from './use-desktop-status';
 import { DisplayPanel, GeneralPanel, WorkPanel } from './general-panel';
-import { DelegationPanel, InstructionBadges, useInstructionEditor } from './instruction-editor';
+import { HarnessFlowPanel } from './harness-flow-panel';
+import { HarnessModelPanel } from './harness-model-panel';
+import { HarnessRolesPanel } from './harness-roles-panel';
+import { HarnessDelegationPanel, HarnessOutputStylePanel } from './harness-style-mode-panels';
+import { HarnessSystemPanel } from './harness-system-panel';
+import { HarnessToolsPanel } from './harness-tools-panel';
 import { SkinPanel } from './skin-panel';
 import { BotsPanel } from './desktop-pet-toggle';
 import { NotificationsPanel } from './notification-panel';
 import { NetworkProxyGroup } from './network-proxy-settings';
 import { WorktreesPanel } from './worktrees-panel';
 
-import { ActionButton, AutoSaveRow, Group, ListEmpty, ResourceRow, SelectRow, ToggleRow } from './capability-controls';
-import {
-  durationTextInput,
-  label,
-  rows,
-  sectionError,
-  sectionLoaded,
-  type CapabilityCategory,
-  type PanelContext,
-  type RecordValue,
-} from './capability-data';
+import { ActionButton, AutoSaveRow, Group, ResourceRow, SelectRow, ToggleRow } from './capability-controls';
+import { durationTextInput, rows, type CapabilityCategory, type PanelContext } from './capability-data';
 import { formatElapsed } from '../text-format';
 import { McpPanel, PluginExtensionsPanel, SkillsPanel } from './extension-panels';
 import { ConnectorsPanel } from './connectors-panel';
@@ -53,7 +43,13 @@ export { OAuthControl } from './provider-panel';
 
 export function CategoryPanel({ category, context }: { category: CapabilityCategory; context: PanelContext }) {
   if (category === 'builtins') return <BuiltInFeaturesPanel {...context} />;
-  if (category === 'output-style') return <OutputStylePanel {...context} />;
+  if (category === 'harness-system') return <HarnessSystemPanel {...context} />;
+  if (category === 'harness-model') return <HarnessModelPanel {...context} />;
+  if (category === 'harness-tools') return <HarnessToolsPanel {...context} />;
+  if (category === 'output-style') return <HarnessOutputStylePanel {...context} />;
+  if (category === 'delegation') return <HarnessDelegationPanel {...context} />;
+  if (category === 'harness-flow') return <HarnessFlowPanel {...context} />;
+  if (category === 'harness-roles') return <HarnessRolesPanel {...context} />;
   if (category === 'providers') return <ProvidersPanel {...context} />;
   if (category === 'models') return <ModelManagementPanel {...context} />;
   if (category === 'git') return <BuiltInFeaturesPanel {...context} initialFeature="git" />;
@@ -74,7 +70,6 @@ export function CategoryPanel({ category, context }: { category: CapabilityCateg
   if (category === 'bots') return <BotsPanel {...context} />;
   if (category === 'work') return <WorkPanel {...context} />;
   if (category === 'worktrees') return <WorktreesPanel active={context.active} />;
-  if (category === 'delegation') return <DelegationPanel {...context} />;
   return <GeneralPanel {...context} />;
 }
 
@@ -154,138 +149,6 @@ function ShortcutsPanel() {
   );
 }
 
-function ChoicePanel({
-  title,
-  values,
-  active,
-  pending,
-  emptyText,
-  loadingRows = 0,
-  onChoose,
-  description,
-  badges,
-  editAction,
-}: {
-  title: string;
-  description?: string;
-  /** Extra badges and an Edit button per row (the instruction editor). */
-  badges?(id: string): ReactNode;
-  editAction?(id: string): ReactNode;
-  values: RecordValue[];
-  active: string;
-  pending: string;
-  emptyText: string;
-  /** Placeholder rows to hold the list's height while it loads. */
-  loadingRows?: number;
-  onChoose(id: string): void;
-}) {
-  return (
-    <Group title={title} description={description}>
-      {values.length ? (
-        values.map((entry) => {
-          const id = String(entry.id);
-          return (
-            <ResourceRow
-              key={id}
-              title={label(entry)}
-              meta={
-                String(entry.description || entry.source || '')
-                  ? t(String(entry.description || entry.source))
-                  : undefined
-              }
-              selected={id === active || entry.active === true}
-              badges={badges?.(id)}
-              actions={
-                <>
-                  {editAction?.(id)}
-                  {id !== active && !entry.active && (
-                    <ActionButton disabled={Boolean(pending)} onClick={() => onChoose(id)}>
-                      {t('Choose')}
-                    </ActionButton>
-                  )}
-                </>
-              }
-            />
-          );
-        })
-      ) : loadingRows ? (
-        <div role="status" aria-busy="true" aria-label={emptyText}>
-          {Array.from({ length: loadingRows }, (_, index) => (
-            <ResourceRow
-              // biome-ignore lint/suspicious/noArrayIndexKey: identical static placeholders.
-              key={index}
-              className="is-skeleton"
-              title={'\u00a0'}
-              actions={
-                <ActionButton disabled onClick={() => undefined}>
-                  {t('Choose')}
-                </ActionButton>
-              }
-            />
-          ))}
-        </div>
-      ) : (
-        <ListEmpty text={emptyText} />
-      )}
-    </Group>
-  );
-}
-
-// Rows the output-style list showed the last time it loaded: the placeholder
-// reserves that many so the loaded list replaces it in place.
-let lastOutputStyleRows = 4;
-
-function OutputStylePanel(context: PanelContext) {
-  const { data, pending, run } = context;
-  const { fileFor, editButton, editor } = useInstructionEditor(context, 'outputStyle');
-  if (editor) return editor;
-  const output = record(data.outputStyles);
-  const failure = sectionError(data, 'outputStyles');
-  const styleRows = rows(output, 'styles');
-  const loaded = sectionLoaded(data, 'outputStyles');
-  if (loaded && styleRows.length) lastOutputStyleRows = styleRows.length;
-  return (
-    <>
-      {failure ? (
-        <ErrorNotice failed={t("Couldn't load output styles.")} error={failure} role="status" />
-      ) : (
-        <ChoicePanel
-          title={t('Response style')}
-          description={t('Choose answer detail, or edit each style’s instructions.')}
-          badges={(id) => <InstructionBadges file={fileFor(id)} />}
-          editAction={editButton}
-          values={styleRows}
-          active={String(record(output.current).id || output.configured || 'default')}
-          pending={pending}
-          emptyText={loaded ? t('No output styles available.') : t('Loading output styles…')}
-          loadingRows={loaded ? 0 : lastOutputStyleRows}
-          onChoose={(id) => void run('setOutputStyle', [id])}
-        />
-      )}
-      <ToolActivityExpansionGroup />
-    </>
-  );
-}
-
-const TOOL_ACTIVITY_EXPANSION_OPTIONS: ReadonlyArray<{ value: ToolActivityExpansion; label: string }> = [
-  { value: 'collapsed', label: 'Collapsed' },
-  { value: 'commands', label: 'Commands and edits' },
-  { value: 'all', label: 'Everything' },
-];
-
-function ToolActivityExpansionGroup() {
-  const value = useStoredToolActivityExpansion();
-  return (
-    <Group title={t('Tool activity')}>
-      <SelectRow
-        title={t('Expand tool activity')}
-        value={value}
-        options={TOOL_ACTIVITY_EXPANSION_OPTIONS.map((option) => ({ value: option.value, label: t(option.label) }))}
-        onChange={(next) => setToolActivityExpansion(next as ToolActivityExpansion)}
-      />
-    </Group>
-  );
-}
 
 function updaterInstallLabel(state: PanelContext['updaterState']): string {
   switch (state.status) {

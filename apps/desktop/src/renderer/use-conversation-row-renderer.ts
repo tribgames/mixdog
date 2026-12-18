@@ -433,6 +433,7 @@ export function useConversationRowRenderer({
   liveItems = settledItems,
   optimisticActivityStartedAt,
   submit,
+  resumeTurn,
   questionCard,
   agentMode = false,
   historyStart = false,
@@ -456,10 +457,11 @@ export function useConversationRowRenderer({
   liveItems?: TranscriptItem[];
   optimisticActivityStartedAt: number;
   submit: (content: DesktopPromptContent, options?: DesktopSubmitOptions) => Promise<unknown>;
+  resumeTurn: (turnKey: string) => Promise<boolean | undefined>;
   /** The pending ask_user card; it renders in place of its tool call. */
   questionCard: ReactNode;
 }) {
-  const { retryTurn } = useConversationRetry(settledItems, settledTurnKeys, submit);
+  const { retryTurn } = useConversationRetry(settledItems, settledTurnKeys, submit, resumeTurn);
   const latestCompletion = liveItems[lastTurnEnd(liveItems)];
   const snapshotBusy = Boolean(snapshot.busy);
   const snapshotSessionId = String(snapshot.sessionId || '').trim();

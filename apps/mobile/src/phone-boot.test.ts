@@ -1226,6 +1226,8 @@ test('a probe the relay answers while the core is silent never makes a return us
     timeline: rig.timeline,
     updateRequired() {},
   });
+  const holds: boolean[] = [];
+  boot.onCatchUp((holding) => holds.push(holding));
   try {
     await boot.synced();
     rig.timeline.coverHidden();
@@ -1237,12 +1239,14 @@ test('a probe the relay answers while the core is silent never makes a return us
     doc.visibilityState = 'visible';
     emit(documentListeners, 'visibilitychange');
     assert.equal(sockets[0].pings, 1, 'the return probed the socket it kept');
-    await new Promise((r) => setTimeout(r, 30));
+    await sockets[0].asked('feed/heads');
+    assert.deepEqual(holds, [true], 'a pong cannot release historical session frames');
     assert.equal(rig.pendingFrames(), 0, 'the relay’s pong alone asks for no frame');
     assert.equal(rig.timeline.records().length, 1, 'the return still waits for the core');
 
     sockets[0].releaseCore();
     await rig.framed();
+    assert.deepEqual(holds, [true, false], 'the core confirmation releases the hold');
     rig.paint();
     assert.deepEqual(rig.summary()[0], { path: 'return', ended: undefined, phases: ['probe', 'synced', 'usable'] });
     assert.equal(sockets.length, 1, 'the kept socket served the return');

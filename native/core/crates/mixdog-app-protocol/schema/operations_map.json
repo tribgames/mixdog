@@ -3540,6 +3540,30 @@
     },
     {
       "list": "actions",
+      "name": "getHarnessMeta",
+      "target": {
+        "kind": "method",
+        "target": "instructions/getHarnessMeta"
+      }
+    },
+    {
+      "list": "actions",
+      "name": "previewHarness",
+      "target": {
+        "kind": "method",
+        "target": "instructions/previewHarness"
+      }
+    },
+    {
+      "list": "actions",
+      "name": "listHarnessTools",
+      "target": {
+        "kind": "method",
+        "target": "instructions/listHarnessTools"
+      }
+    },
+    {
+      "list": "actions",
       "name": "getAgentAvatarImage",
       "target": {
         "kind": "method",
@@ -4580,6 +4604,14 @@
     },
     {
       "list": "actions",
+      "name": "resetAgentDefinition",
+      "target": {
+        "kind": "method",
+        "target": "agent/resetAgentDefinition"
+      }
+    },
+    {
+      "list": "actions",
       "name": "purgeAgentDefinition",
       "target": {
         "kind": "method",
@@ -4600,6 +4632,54 @@
       "target": {
         "kind": "method",
         "target": "instructions/resetInstructionFile"
+      }
+    },
+    {
+      "list": "actions",
+      "name": "saveHarnessMeta",
+      "target": {
+        "kind": "method",
+        "target": "instructions/saveHarnessMeta"
+      }
+    },
+    {
+      "list": "actions",
+      "name": "resetHarnessCategory",
+      "target": {
+        "kind": "method",
+        "target": "instructions/resetHarnessCategory"
+      }
+    },
+    {
+      "list": "actions",
+      "name": "saveModelRule",
+      "target": {
+        "kind": "method",
+        "target": "instructions/saveModelRule"
+      }
+    },
+    {
+      "list": "actions",
+      "name": "deleteModelRule",
+      "target": {
+        "kind": "method",
+        "target": "instructions/deleteModelRule"
+      }
+    },
+    {
+      "list": "actions",
+      "name": "saveProjectInstruction",
+      "target": {
+        "kind": "method",
+        "target": "instructions/saveProjectInstruction"
+      }
+    },
+    {
+      "list": "actions",
+      "name": "deleteProjectInstruction",
+      "target": {
+        "kind": "method",
+        "target": "instructions/deleteProjectInstruction"
       }
     },
     {

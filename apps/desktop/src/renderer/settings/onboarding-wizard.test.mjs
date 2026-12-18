@@ -23,7 +23,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 const { createRoot } = await import('react-dom/client');
 const { OnboardingWizard } = await import('./OnboardingWizard.tsx');
-const { readGithubStarred } = await import('./github-star-storage.ts');
+const { readGithubStarred, rememberGithubStarred } = await import('./github-star-storage.ts');
 
 test.after(() => dom.window.close());
 
@@ -37,9 +37,10 @@ const profile = {
   ],
 };
 
-async function mount(t, { step = 0, reads = {}, ...overrides } = {}) {
+async function mount(t, { step = 0, reads = {}, starred = false, unmountOnDone = false, ...overrides } = {}) {
   window.localStorage.clear();
   window.localStorage.setItem('mixdog.onboarding.step', String(step));
+  if (starred) rememberGithubStarred(true);
   const calls = [];
   const values = {
     getProviderSetup: { api: [], oauth: [] },
@@ -57,19 +58,26 @@ async function mount(t, { step = 0, reads = {}, ...overrides } = {}) {
   window.mixdogDesktop = api;
   let completed = 0;
   const root = createRoot(document.querySelector('main'));
+  let mounted = true;
+  const render = () =>
+    root.render(
+      mounted
+        ? React.createElement(OnboardingWizard, {
+            api,
+            onDone: () => {
+              completed += 1;
+              if (unmountOnDone) {
+                mounted = false;
+                render();
+              }
+            },
+          })
+        : null
+    );
   t.after(async () => {
     await act(async () => root.unmount());
   });
-  await act(async () =>
-    root.render(
-      React.createElement(OnboardingWizard, {
-        api,
-        onDone: () => {
-          completed += 1;
-        },
-      })
-    )
-  );
+  await act(async () => render());
   return { api, calls, completed: () => completed };
 }
 
@@ -156,14 +164,33 @@ test('Ctrl+Enter commits the focused profile title before leaving the step', asy
   assert.equal(document.querySelector('input[name="title"]').value, 'After');
 });
 
-test('the wizard is profile, appearance, providers, Git, and star, and Finish marks onboarding done', async (t) => {
-  const { calls, completed } = await mount(t);
+test('the wizard is profile, appearance, providers, Git, and star, and plain Start finishes without starring', async (t) => {
+  const opened = [];
+  let starCalls = 0;
+  const { calls, completed } = await mount(t, {
+    githubStarStatus: async () => ({ available: true, starred: false }),
+    starGithub: async () => {
+      starCalls += 1;
+      return { starred: true };
+    },
+    openExternal: async (url) => void opened.push(url),
+  });
   assert.equal(document.querySelectorAll('.onboarding-progress-bar').length, 5);
   await go(4);
-  assert.match(document.querySelector('h1').textContent, /One last thing/);
-  await click(button('Finish'));
+  assert.equal(document.querySelector('h1').textContent.trim(), 'You’re all set!');
+  assert.equal(
+    document.querySelector('.onboarding-complete-desc').textContent.trim(),
+    'Your preferences are set. You can change them later in Settings.'
+  );
+  assert.ok(document.querySelector('.onboarding-complete-mark'));
+  assert.equal(document.querySelector('.onboarding-card-actions'), null);
+  await click(button('Start'));
   assert.deepEqual(calls.at(-1), { capability: 'skipOnboarding', args: [] });
   assert.equal(completed(), 1);
+  assert.equal(window.localStorage.getItem('mixdog.onboarding.step'), null);
+  assert.equal(starCalls, 0);
+  assert.deepEqual(opened, []);
+  assert.equal(readGithubStarred(), false);
 });
 
 test('the Theme step follows the profile step and applies the picked tile at once', async (t) => {
@@ -180,15 +207,30 @@ test('the Theme step follows the profile step and applies the picked tile at onc
   assert.equal(document.querySelector('input[aria-label="UI font"]'), null, 'no fonts in onboarding');
 });
 
-test('a star given from the wizard is remembered like the About panel does', async (t) => {
-  await mount(t, {
+test('Star + Start finishes while starring is pending and remembers only a confirmed star', async (t) => {
+  const starring = Promise.withResolvers();
+  const opened = [];
+  let starCalls = 0;
+  const { completed } = await mount(t, {
     step: 4,
+    unmountOnDone: true,
     githubStarStatus: async () => ({ available: true, starred: false }),
-    starGithub: async () => ({ starred: true }),
+    starGithub: () => {
+      starCalls += 1;
+      return starring.promise;
+    },
+    openExternal: async (url) => void opened.push(url),
   });
-  const actions = document.querySelectorAll('.onboarding-card-actions button');
-  await click(actions[actions.length - 1]);
+  await click(button('Star + Start'));
+  assert.equal(starCalls, 1);
+  assert.equal(completed(), 1);
+  assert.equal(document.querySelector('.onboarding-dialog'), null);
+  assert.equal(readGithubStarred(), false);
+  assert.deepEqual(opened, []);
+  await act(async () => starring.resolve({ starred: true }));
+  await settle();
   assert.equal(readGithubStarred(), true);
+  assert.deepEqual(opened, []);
 });
 
 test('providers explain the supported local-model installation path', async (t) => {
@@ -241,11 +283,12 @@ async function settle() {
   });
 }
 
-async function mountSignedInGit(t, { config, fail = false }) {
+async function mountSignedInGit(t, { config, fail = false, gitCliStatus }) {
   const writes = [];
   const account = { login: 'tester', name: 'Test User', email: 'test@example.com' };
   await mount(t, {
     step: 3,
+    gitCliStatus,
     githubCliStatus: async () => ({ installed: true, authenticated: true, login: 'tester' }),
     githubCliAccount: async () => account,
     gitGlobalConfig: async () => config,
@@ -291,6 +334,64 @@ test('a failed automatic identity is visible and never reports ready', async (t)
   assert.doesNotMatch(document.body.textContent, /Commits and pull requests are ready to go/);
 });
 
+test('checking Git again after a failed probe resumes commit identity setup', async (t) => {
+  let available = false;
+  const writes = await mountSignedInGit(t, {
+    config: { name: '', email: '', defaultBranch: '' },
+    gitCliStatus: async () => {
+      if (!available) throw new Error('Git probe failed');
+      return { installed: true };
+    },
+  });
+  assert.deepEqual(writes, []);
+  assert.doesNotMatch(document.body.textContent, /Commits and pull requests are ready to go/);
+  available = true;
+  await click(button('Check again'));
+  assert.deepEqual(writes, [
+    ['user.name', 'Test User'],
+    ['user.email', 'test@example.com'],
+  ]);
+  assert.match(document.body.textContent, /Commits and pull requests are ready to go/);
+});
+
+test('the Git step installs missing Git separately from a connected GitHub account', async (t) => {
+  const installation = Promise.withResolvers();
+  let installed = false;
+  let attempts = 0;
+  const { calls } = await mount(t, {
+    step: 3,
+    githubCliStatus: async () => ({ installed: true, authenticated: true, login: 'tester' }),
+    gitCliStatus: async () => ({ installed }),
+    gitGlobalConfig: async () => ({ name: 'Me', email: 'me@example.com' }),
+    installGitCli: async () => {
+      if (++attempts === 1) return { installed: false };
+      await installation.promise;
+      installed = true;
+      return { installed };
+    },
+  });
+  assert.equal(attempts, 0);
+  assert.doesNotMatch(document.body.textContent, /Commits and pull requests are ready to go/);
+  await click(button('Install Git CLI'));
+  assert.ok(document.querySelector('.error-notice'));
+  await go(2);
+  assert.equal(document.querySelector('.error-notice'), null);
+  await go(3);
+  const install = button('Install Git CLI');
+  await click(install);
+  assert.equal(install.disabled, true);
+  assert.equal(button('Next').disabled, true);
+  await act(async () => installation.resolve());
+  assert.equal(install.isConnected, false);
+  assert.equal(document.querySelector('.error-notice'), null);
+  assert.match(document.body.textContent, /Commits and pull requests are ready to go/);
+  await click(button('Next'));
+  assert.deepEqual(
+    calls.filter((call) => call.capability === 'setBuiltinToolEnabled').map((call) => call.args),
+    [['git', true]]
+  );
+});
+
 for (const [name, github, git, installs] of [
   ['GitHub connected and system Git present', { installed: true, authenticated: true }, { installed: true }, true],
   ['GitHub signed out', { installed: true, authenticated: false }, { installed: true }, false],
@@ -315,19 +416,45 @@ for (const [name, github, git, installs] of [
   });
 }
 
-test('a star confirmed while earlier steps are open shows Starred at once on the last step', async (t) => {
-  let probes = 0;
-  await mount(t, {
-    githubStarStatus: async () => {
-      probes += 1;
-      return { available: true, starred: true };
-    },
+for (const [label, step, starred, expectedProbes] of [
+  ['confirmed while earlier steps are open', 0, false, 1],
+  ['already remembered in storage', 4, true, 0],
+]) {
+  test(`a star ${label} shows only a primary Start action without re-starring`, async (t) => {
+    let probes = 0;
+    let starCalls = 0;
+    const opened = [];
+    const { completed } = await mount(t, {
+      step,
+      starred,
+      githubStarStatus: async () => {
+        probes += 1;
+        return { available: true, starred: true };
+      },
+      starGithub: async () => {
+        starCalls += 1;
+        return { starred: true };
+      },
+      openExternal: async (url) => void opened.push(url),
+    });
+    if (step !== 4) {
+      await settle();
+      await go(4);
+    }
+    const footer = [...document.querySelectorAll('.onboarding-dialog > footer button')];
+    assert.deepEqual(
+      footer.map((entry) => entry.textContent.trim()),
+      ['Back', 'Start']
+    );
+    assert.equal(footer[1].classList.contains('primary'), true);
+    assert.match(document.body.textContent, /Thank you for the star/);
+    assert.equal(probes, expectedProbes);
+    await click(footer[1]);
+    assert.equal(completed(), 1);
+    assert.equal(starCalls, 0);
+    assert.deepEqual(opened, []);
   });
-  await settle();
-  await go(4);
-  assert.ok(button('Starred').disabled);
-  assert.equal(probes, 1);
-});
+}
 
 test('Escape closes the skip confirmation when its close label is translated', async (t) => {
   const { default: i18next } = await import('../i18n.ts');
@@ -448,3 +575,263 @@ for (const event of ['focus', 'mixdog:remote-reconnected', 'poll']) {
     assert.equal(document.querySelector('input[type="password"]'), null);
   });
 }
+
+const REPO_URL = 'https://github.com/tribgames/mixdog';
+const footerButtons = () => [...document.querySelectorAll('.onboarding-dialog > footer button')];
+
+test('Star + Start finishes immediately when signed out while opening the repository stays unresolved', async (t) => {
+  const opened = [];
+  let starCalls = 0;
+  const { calls, completed } = await mount(t, {
+    step: 4,
+    githubStarStatus: async () => ({ available: false, starred: false }),
+    starGithub: async () => ({ starred: Boolean(++starCalls) }),
+    openExternal: (url) => {
+      opened.push(url);
+      return new Promise(() => {});
+    },
+  });
+  const buttons = footerButtons();
+  assert.deepEqual(
+    buttons.map((entry) => entry.textContent.trim()),
+    ['Back', 'Start', 'Star + Start']
+  );
+  assert.equal(buttons[1].classList.contains('primary'), false);
+  assert.equal(buttons[2].classList.contains('primary'), true);
+  assert.equal(buttons[2].classList.contains('onboarding-star-start'), true);
+  assert.equal(buttons[2].getAttribute('aria-label'), 'Star + Start (GitHub)');
+  assert.equal(buttons[2].querySelector('svg')?.getAttribute('fill'), 'none');
+  assert.ok(![...document.querySelectorAll('button')].some((entry) => entry.textContent.trim() === 'Open on GitHub'));
+
+  await click(buttons[2]);
+  assert.deepEqual(opened, [REPO_URL]);
+  assert.equal(starCalls, 0);
+  assert.deepEqual(calls.at(-1), { capability: 'skipOnboarding', args: [] });
+  assert.equal(completed(), 1);
+  assert.equal(window.localStorage.getItem('mixdog.onboarding.step'), null);
+  assert.equal(readGithubStarred(), false);
+});
+
+for (const [label, overrides, expectOpen] of [
+  ['offline probe failure', { githubStarStatus: () => Promise.reject(new Error('offline')) }, true],
+  ['probe still pending', { githubStarStatus: () => new Promise(() => {}) }, true],
+  ['missing bridge', { githubStarStatus: undefined, starGithub: undefined, openExternal: undefined }, false],
+  [
+    'openExternal rejected',
+    { githubStarStatus: async () => ({ available: false, starred: false }), reject: true },
+    true,
+  ],
+]) {
+  test(`Star + Start finishes immediately on ${label}`, async (t) => {
+    const opened = [];
+    let starCalls = 0;
+    const { reject, ...rest } = overrides;
+    const { completed } = await mount(t, {
+      step: 4,
+      starGithub: async () => ({ starred: Boolean(++starCalls) }),
+      openExternal: async (url) => {
+        opened.push(url);
+        if (reject) throw new Error('blocked');
+      },
+      ...rest,
+    });
+    await click(button('Star + Start'));
+    await settle();
+    assert.equal(completed(), 1);
+    assert.equal(starCalls, 0);
+    assert.equal(readGithubStarred(), false);
+    assert.deepEqual(opened, expectOpen ? [REPO_URL] : []);
+  });
+}
+
+for (const [label, settleStar] of [
+  ['returns starred false', (deferred) => deferred.resolve({ starred: false })],
+  ['rejects', (deferred) => deferred.reject(new Error('gh failed'))],
+]) {
+  test(`Star + Start finishes immediately and opens the repository when starGithub ${label}`, async (t) => {
+    const starring = Promise.withResolvers();
+    const opened = [];
+    const { completed } = await mount(t, {
+      step: 4,
+      unmountOnDone: true,
+      githubStarStatus: async () => ({ available: true, starred: false }),
+      starGithub: () => starring.promise,
+      openExternal: async (url) => void opened.push(url),
+    });
+    await click(button('Star + Start'));
+    assert.equal(completed(), 1);
+    assert.deepEqual(opened, []);
+    await act(async () => settleStar(starring));
+    await settle();
+    assert.equal(readGithubStarred(), false);
+    assert.deepEqual(opened, [REPO_URL]);
+  });
+}
+
+for (const [label, openBehavior, expectedOpens] of [
+  ['when openExternal succeeded', () => Promise.resolve(), 1],
+  ['while openExternal is pending', () => new Promise(() => {}), 1],
+  [
+    'after openExternal rejected',
+    (attempt) => (attempt === 1 ? Promise.reject(new Error('blocked')) : Promise.resolve()),
+    2,
+  ],
+]) {
+  test(`completion failure keeps resume and retry yields ${expectedOpens} launch (${label})`, async (t) => {
+    let skipAttempts = 0;
+    const opened = [];
+    const { completed } = await mount(t, {
+      step: 4,
+      githubStarStatus: async () => ({ available: false, starred: false }),
+      openExternal: (url) => {
+        opened.push(url);
+        return openBehavior(opened.length);
+      },
+      invokeCapability: async ({ capability }) => {
+        if (capability === 'skipOnboarding' && ++skipAttempts === 1) throw new Error('daemon busy');
+        return { value: {} };
+      },
+    });
+    await click(button('Star + Start'));
+    assert.equal(completed(), 0);
+    assert.equal(window.localStorage.getItem('mixdog.onboarding.step'), '4');
+    assert.ok(document.querySelector('.error-notice'));
+    await click(button('Star + Start'));
+    assert.equal(completed(), 1);
+    assert.equal(window.localStorage.getItem('mixdog.onboarding.step'), null);
+    assert.equal(opened.length, expectedOpens);
+  });
+}
+
+test('retry re-attempts starGithub after star, fallback launch, and completion all fail', async (t) => {
+  let starAttempts = 0;
+  let openAttempts = 0;
+  let skipAttempts = 0;
+  const { completed } = await mount(t, {
+    step: 4,
+    githubStarStatus: async () => ({ available: true, starred: false }),
+    starGithub: async () => {
+      if (++starAttempts === 1) throw new Error('gh failed');
+      return { starred: true };
+    },
+    openExternal: () => (++openAttempts === 1 ? Promise.reject(new Error('blocked')) : Promise.resolve()),
+    invokeCapability: async ({ capability }) => {
+      if (capability === 'skipOnboarding' && ++skipAttempts === 1) throw new Error('daemon busy');
+      return { value: {} };
+    },
+  });
+  await click(button('Star + Start'));
+  await settle();
+  assert.equal(completed(), 0);
+  await click(button('Star + Start'));
+  await settle();
+  assert.equal(completed(), 1);
+  assert.equal(starAttempts, 2);
+  assert.equal(openAttempts, 1);
+  assert.equal(readGithubStarred(), true);
+});
+
+for (const [label, detail] of [
+  ['keyboard', 0],
+  ['intentional single click', 1],
+]) {
+  test(`double-clicking Git Next does not trigger Star + Start, while ${label} does`, async (t) => {
+    let starCalls = 0;
+    const opened = [];
+    const { completed } = await mount(t, {
+      step: 3,
+      githubStarStatus: async () => ({ available: true, starred: false }),
+      starGithub: async () => ({ starred: Boolean(++starCalls) }),
+      openExternal: async (url) => void opened.push(url),
+    });
+    await settle();
+    const fire = (target, count) =>
+      act(async () => target.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: count })));
+    await fire(button('Next'), 1);
+    await fire(button('Star + Start'), 2);
+    assert.equal(completed(), 0);
+    assert.equal(starCalls, 0);
+    assert.deepEqual(opened, []);
+    await fire(button('Star + Start'), detail);
+    assert.equal(completed(), 1);
+    assert.equal(starCalls, 1);
+  });
+}
+
+for (const [label, order, expectedStars] of [
+  ['Star + Start first', (start, starStart) => [starStart, starStart, start], 1],
+  ['Start first', (start, starStart) => [start, starStart], 0],
+]) {
+  test(`rapid final-footer clicks (${label}) avoid duplicate completion or star effects`, async (t) => {
+    const skip = Promise.withResolvers();
+    let skipCalls = 0;
+    let starCalls = 0;
+    const { completed } = await mount(t, {
+      step: 4,
+      githubStarStatus: async () => ({ available: true, starred: false }),
+      starGithub: async () => ({ starred: Boolean(++starCalls) }),
+      invokeCapability: ({ capability }) =>
+        capability === 'skipOnboarding' && ++skipCalls ? skip.promise : Promise.resolve({ value: {} }),
+    });
+    const start = button('Start');
+    const starStart = button('Star + Start');
+    await act(async () => {
+      for (const target of order(start, starStart)) target.click();
+    });
+    await act(async () => skip.resolve({ value: {} }));
+    await click(starStart);
+    assert.equal(skipCalls, 1);
+    assert.equal(starCalls, expectedStars);
+    assert.equal(completed(), 1);
+  });
+}
+
+test('entering the final step after signing in refreshes gh availability for Star + Start', async (t) => {
+  let probes = 0;
+  let starCalls = 0;
+  const opened = [];
+  await mount(t, {
+    step: 3,
+    githubStarStatus: async () => ({ available: ++probes > 1, starred: false }),
+    starGithub: async () => ({ starred: Boolean(++starCalls) }),
+    openExternal: async (url) => void opened.push(url),
+  });
+  await settle();
+  await go(4);
+  await settle();
+  await click(button('Star + Start'));
+  assert.equal(probes, 2);
+  assert.equal(starCalls, 1);
+  assert.deepEqual(opened, []);
+});
+
+test('final step renders translated copy and composed Star + Start label', async (t) => {
+  const { default: i18next } = await import('../i18n.ts');
+  i18next.addResourceBundle(
+    'ko',
+    'translation',
+    {
+      'You’re all set!': '준비가 모두 끝났습니다!',
+      'Your preferences are set. You can change them later in Settings.':
+        '기본 설정을 마쳤습니다. 나중에 설정에서 바꿀 수 있습니다.',
+      Back: '뒤로',
+      Star: '스타',
+      Start: '시작',
+    },
+    true,
+    true
+  );
+  await i18next.changeLanguage('ko');
+  t.after(() => i18next.changeLanguage('en'));
+  await mount(t, { step: 4 });
+  assert.equal(document.querySelector('h1').textContent.trim(), '준비가 모두 끝났습니다!');
+  assert.equal(
+    document.querySelector('.onboarding-complete-desc').textContent.trim(),
+    '기본 설정을 마쳤습니다. 나중에 설정에서 바꿀 수 있습니다.'
+  );
+  assert.deepEqual(
+    footerButtons().map((entry) => entry.textContent.trim()),
+    ['뒤로', '시작', '스타 + 시작']
+  );
+  assert.equal(footerButtons()[2].getAttribute('aria-label'), '스타 + 시작 (GitHub)');
+});

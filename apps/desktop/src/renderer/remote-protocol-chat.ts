@@ -652,6 +652,7 @@ export function createChatAdapter(options: {
         shells.delete(host.ctx);
       };
       const offReset = host.onPairingReset?.(retire);
+      const offCatchUp = host.onCatchUp?.((holding, id) => followerOf(host)?.catchUp(holding, id));
       if (!host.onClient) {
         void host.ctx.phone.start().then(() => {
           if (!stopped) off = feedFor(host).attach(host.client());
@@ -681,6 +682,7 @@ export function createChatAdapter(options: {
         stopped = true;
         retire();
         offReset?.();
+        offCatchUp?.();
         offClients?.();
         if (offClients) host.ctx.viewSettledListeners.delete(sweep);
         followers.get(host.ctx)?.stop();

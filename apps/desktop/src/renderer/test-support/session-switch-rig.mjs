@@ -76,7 +76,7 @@ export function launchSwitchBrowser() {
 /** A fresh renderer showing one pane with a New Task draft. `run(fn, ...args)` evaluates in the page, where `rig` is
  *  the harness (`core`, `ws`, `view`, `frames`, `settle`, `wheel`). The Markdown body and the page's parser are loaded
  *  before it returns, as the app has them before it shows a transcript. */
-export async function openSwitchPage(browser, { width = 1180, height = 820 } = {}) {
+export async function openSwitchPage(browser, { width = 1180, height = 820, phone = false } = {}) {
   // A profile of its own: what the app keeps across windows (the chat text size a case set) is not what an earlier case
   // left.
   const profile = await browser.createBrowserContext();
@@ -90,11 +90,13 @@ export async function openSwitchPage(browser, { width = 1180, height = 820 } = {
         .join(' <- ')
     )
   );
-  await page.setViewport({ width, height });
+  if (phone) await page.setUserAgent('Mozilla/5.0 (Linux; Android 14) Mobile Safari/537.36');
+  await page.setViewport({ width, height, hasTouch: phone });
   // A real origin: stores that persist (font settings, panel state) refuse an opaque one.
   await page.setRequestInterception(true);
   page.on('request', (request) => request.respond({ contentType: 'text/html', body: PAGE }));
   await page.goto('http://mixdog.test/');
+  if (phone) await page.evaluate(() => document.documentElement.setAttribute('data-mixdog-mobile-tabs', ''));
   await installAssets(page);
   await page.waitForSelector('.pane-cell', { timeout: 10_000 }).catch((error) => {
     throw new Error(`the workspace did not mount: ${errors.join('\n') || error.message}`);

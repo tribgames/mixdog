@@ -467,6 +467,82 @@ function quotaProps(overrides = {}) {
   };
 }
 
+function quotaReservation(t) {
+  const now = new Date(2026, 9, 12, 13, 0).getTime();
+  t.mock.method(Date, 'now', () => now);
+  const { root, document } = mount(t);
+  const host = quotaHost(document);
+  const resetAt = now + 10 * 60_000;
+  const waiting = {
+    state: 'waiting',
+    turnKey: 'turn:u2',
+    provider: 'anthropic-oauth',
+    model: 'claude-opus',
+    resetAt: now + 24 * 60_000,
+  };
+  const render = (quotaResume, chatProvider = 'anthropic-oauth', stoppedAt = resetAt) =>
+    act(async () => {
+      root.render(
+        React.createElement(
+          QuotaHarness,
+          quotaProps({
+            chatProvider,
+            settledItems: quotaStop(stoppedAt),
+            snapshot: { sessionId: 's1', quotaResume },
+          })
+        )
+      );
+    });
+  return { document, host, waiting, render };
+}
+
+test('a desktop reservation keeps the original quota countdown and leaves an unknown reset blank', async (t) => {
+  const { document, waiting, render } = quotaReservation(t);
+  await render(waiting);
+  const known = banner(document).querySelector('.composer-quota-card-reset')?.textContent;
+  await render(waiting, 'anthropic-oauth', null);
+  const unknown = banner(document).querySelector('.composer-quota-card-reset')?.textContent;
+  assert.deepEqual({ known, unknown }, { known: '· 10m left', unknown: undefined });
+  assert.equal(banner(document).querySelector('button').textContent, translate('Cancel resume'));
+});
+
+test('phone quota actions distinguish reset time, the actual reservation and a usable model', async (t) => {
+  const { document, host, waiting, render } = quotaReservation(t);
+  document.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
+  const check = (heading, label, pressed) => {
+    const section = banner(document);
+    const button = section.querySelector('button');
+    assert.equal(section.querySelector('.composer-quota-card-title').textContent, heading);
+    assert.equal(section.querySelector('.composer-quota-card-reset'), null);
+    assert.equal(button.textContent, label);
+    assert.equal(button.getAttribute('aria-pressed'), pressed);
+    assert.equal(
+      document.getElementById(button.getAttribute('aria-describedby')),
+      section.querySelector('.composer-quota-card-text')
+    );
+    return button;
+  };
+  await render(null);
+  const schedule = check('Quota reached', 'Resume at 13:10', 'false');
+  const section = banner(document);
+  assert.equal(document.getElementById(section.getAttribute('aria-describedby')).textContent, guidanceText());
+  await act(async () => schedule.click());
+  assert.deepEqual(host.schedules, ['s1']);
+
+  await render(waiting);
+  const cancel = check('Auto-resume at 13:24', 'Cancel reservation', 'true');
+  await act(async () => cancel.click());
+  assert.deepEqual(host.cancels, ['s1']);
+  await render(waiting, 'anthropic-oauth', null);
+  check('Auto-resume at 13:24', 'Cancel reservation', 'true');
+
+  await render(waiting, 'openai-oauth');
+  const resume = check('Model changed', 'Resume now', null);
+  assert.equal(resume.dataset.reserved, undefined);
+  await act(async () => resume.click());
+  assert.deepEqual(host.retries, [{ sessionId: 's1', args: ['s1', 'turn:u2'] }]);
+});
+
 test('a changed model offers immediate resume only outside the stop limit without automatically submitting', async (t) => {
   const { root, document } = mount(t);
   const host = quotaHost(document);
@@ -775,6 +851,11 @@ test('a pinned account’s own stop is escaped by changing or clearing the pin o
   const { account: _, ...unpinned } = pinnedStop(undefined);
   await render('acct-a', unpinned);
   assert.equal(banner(document).querySelector('button'), null);
+
+  document.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
+  await render('acct-a', pinnedStop({ kind: 'pinnedLimit' }));
+  assert.equal(banner(document).querySelector('.composer-quota-card-title').textContent, 'Account changed');
+  assert.equal(banner(document).querySelector('button').textContent, 'Resume now');
 });
 
 test('a usable route offers one-click immediate resume even with a timed reservation', async (t) => {

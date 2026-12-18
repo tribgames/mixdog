@@ -304,6 +304,9 @@ interface ComposerSubmissionOptions {
   onQueuedRestored?(ids: string[]): void;
   selectedSkill?: string;
   onSkillSubmitted?(name: string): void;
+  /** Called right after submission clears input-tray items (`attachments` for React state, `store` for external
+   *  stores) so the tray snaps closed in the matching commit rather than easing. */
+  onTrayCleared?(kind: 'attachments' | 'store'): void;
   /** The pane's session: its queued visualize feedback rides with the send. */
   sessionId?: string;
   /** The conversation the composer shows (`draft:<id>` for a new-task draft,
@@ -349,6 +352,7 @@ export function useComposerSubmission({
   onQueuedRestored,
   selectedSkill = '',
   onSkillSubmitted,
+  onTrayCleared,
   sessionId,
   identityScope = '',
   plainText = false,
@@ -422,7 +426,9 @@ export function useComposerSubmission({
       }
       const origin = routeRef.current;
       setDraft((current) => (current === editorDraft ? '' : current));
-      removeAttachments(new Set(submittedAttachments.map((attachment) => attachment.id)));
+      const removedAttachments = new Set(submittedAttachments.map((attachment) => attachment.id));
+      removeAttachments(removedAttachments);
+      if (removedAttachments.size > 0) onTrayCleared?.('attachments');
       cleared?.();
       leavePromptHistory(historyNavigation, attachmentsRef.current);
       const accepted = await executeSlash(text);
@@ -454,6 +460,7 @@ export function useComposerSubmission({
       mountedRef,
       recoveryScope,
       rememberPrompt,
+      onTrayCleared,
       removeAttachments,
       setAttachmentError,
       setDraft,
@@ -635,17 +642,21 @@ export function useComposerSubmission({
           sessionId
         );
         setDraft((current) => (current === editorDraft ? '' : current));
-        if (quotes.length && sessionId) consumeReplyQuotes(sessionId, quotes);
+        if (quotes.length && sessionId) {
+          const beforeCount = replyQuotesFor(sessionId).length;
+          consumeReplyQuotes(sessionId, quotes);
+          if (replyQuotesFor(sessionId).length !== beforeCount) onTrayCleared?.('store');
+        }
         // Only the chips that went out: same id and the same content as was
         // sent (one edited meanwhile stays in the editor).
         const sentContent = new Map(committedAttachments.map((sent) => [sent.id, sent.data]));
-        removeAttachments(
-          new Set(
-            attachmentsRef.current
-              .filter((live) => sentContent.has(live.id) && live.data === sentContent.get(live.id))
-              .map((live) => live.id)
-          )
+        const removedAttachments = new Set(
+          attachmentsRef.current
+            .filter((live) => sentContent.has(live.id) && live.data === sentContent.get(live.id))
+            .map((live) => live.id)
         );
+        removeAttachments(removedAttachments);
+        if (removedAttachments.size > 0) onTrayCleared?.('attachments');
         submitted?.settle(true);
         leavePromptHistory(historyNavigation, attachmentsRef.current);
         const restoreSubmitted = () => {
@@ -676,7 +687,15 @@ export function useComposerSubmission({
         }
         if (accepted === true) {
           // Sent: the chips go, and the pages drop their markers.
-          if (hasFeedback && sessionId) consumeVisualizeFeedback(sessionId, feedback);
+          if (hasFeedback && sessionId) {
+            const countOf = (value: ReturnType<typeof visualizeFeedbackFor>) =>
+              value.pins.length + value.choices.length + value.tweaks.length;
+            const beforeCount = countOf(visualizeFeedbackFor(sessionId));
+            consumeVisualizeFeedback(sessionId, feedback);
+            if (routeRef.current === origin && countOf(visualizeFeedbackFor(sessionId)) !== beforeCount) {
+              onTrayCleared?.('store');
+            }
+          }
           registerSentAttachments(submissionId, sentAttachmentData(committedAttachments));
           if (selectedSkill) onSkillSubmitted?.(selectedSkill);
           resolveComposerSubmissionRecovery(submissionId);
@@ -730,6 +749,7 @@ export function useComposerSubmission({
       turnBusy,
       selectedSkill,
       onSkillSubmitted,
+      onTrayCleared,
       sessionId,
       plainText,
       modelMissing,

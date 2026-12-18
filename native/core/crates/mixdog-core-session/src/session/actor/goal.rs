@@ -306,7 +306,7 @@ impl SessionActor {
         &mut self,
         turn: TurnId,
         request: DrainRequest,
-        reply: oneshot::Sender<Vec<SteerInput>>,
+        reply: producer::SteerTakeReply,
         checked: std::collections::HashMap<String, bool>,
         entries: Vec<(String, Value)>,
     ) {

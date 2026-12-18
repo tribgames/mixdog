@@ -478,6 +478,11 @@ impl SessionHandle {
         self.cell.run.load().is_some()
     }
 
+    /// The running turn's current model-request activity at `now`, when published.
+    pub fn response_activity(&self, now: i64) -> Option<mixdog_agent::agent_tool::progress::ResponseActivity> {
+        self.cell.progress.borrow().snapshot(now)?.response_activity
+    }
+
     /// The session's "Allow for this session" grants (`SessionGate`'s `session_grants`).
     pub fn grants(&self) -> Arc<mixdog_tools::policy::SessionGrants> {
         self.cell.grants.clone()

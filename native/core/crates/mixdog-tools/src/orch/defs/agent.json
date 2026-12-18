@@ -9,7 +9,7 @@
     "openWorldHint": true,
     "agentHidden": false
   },
-  "description": "Scoped background agents. First spawn: {\"action\":\"spawn\",\"agent\":\"<role-id>\",\"prompt\":\"<brief>\"}. spawn/send returns task_id (or queued target+depth). One tag/scope; never mint a new tag on expiry/loss (same-tag spawn resumes/respawns; close first for fresh). No heartbeat spawn/send.",
+  "description": "Scoped background agents. First spawn: {\"action\":\"spawn\",\"agent\":\"<role-id>\",\"prompt\":\"<brief>\"}. spawn/send return task_id (or queued target+depth). One tag/scope; never mint a new tag on expiry/loss (same-tag spawn resumes/respawns; close first for fresh). No heartbeat spawn/send.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -26,7 +26,7 @@
           "cleanup",
           "integrate"
         ],
-        "description": "spawn: agent + prompt/file; send: tag/sessionId + message/file, resumes idle. integrate/read/close/cancel: target (tag/sessionId/task_id; read: missed notice; cancel closes+cancels; integrate applies copy unstaged, then removes it unless work remains); status: target's progress, or none=list; cleanup closes delivered idle agents; list: tag filters inactive."
+        "description": "spawn: agent + prompt/file; send: tag/sessionId + message/file (resumes idle); integrate/read/close/cancel: tag/sessionId/task_id (read: missed notice; cancel cancels+closes; integrate applies copy unstaged and removes it unless work remains); status: target progress (omit=list); cleanup: closes delivered idle agents; list: tag filters inactive."
       },
       "task_id": {
         "type": "string"
@@ -44,7 +44,7 @@
       },
       "prompt": {
         "type": "string",
-        "description": "Spawn brief: goal and why, scope/out-of-scope, done-when; the target and result, never the steps."
+        "description": "Spawn brief: goal/why, scope/out-of-scope, done-when; target and result, not steps."
       },
       "message": {
         "type": "string",
@@ -67,7 +67,7 @@
       },
       "context": {
         "type": "string",
-        "description": "spawn/send: the user's decisions and verified facts (path:line); constraints go in prompt."
+        "description": "spawn/send: user decisions and verified facts (path:line); constraints go in prompt."
       },
       "attachments": {
         "type": "array",
@@ -79,7 +79,7 @@
       },
       "model": {
         "type": "string",
-        "description": "spawn/send, only when user names a model: pins the agent's model from its next turn until another is named (id/name; unknown fails with candidates; no role fallbacks on fresh spawn); keeps role/permissions; provider/fast need it."
+        "description": "spawn/send (only when user names a model): pins model from next turn until changed (id/name; unknown fails with candidates; no role fallbacks on fresh spawn); keeps role/permissions. Required for provider/fast."
       },
       "provider": {
         "type": "string",
@@ -87,10 +87,11 @@
       },
       "effort": {
         "type": "string",
-        "description": "spawn/send: reasoning effort override (level or \"auto\"); works without model while keeping the role's route and fallbacks."
+        "description": "spawn/send: reasoning effort override (level or \"auto\"); works without model, keeping role route and fallbacks."
       },
       "fast": {
-        "type": "boolean"
+        "type": "boolean",
+        "description": "spawn/send (needs model): fast mode; true fails if unsupported."
       },
       "force": {
         "type": "boolean",

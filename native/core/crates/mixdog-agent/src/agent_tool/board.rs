@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::OnceLock;
+use std::sync::Weak;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -23,6 +24,7 @@ use mixdog_protocol::ThreadId;
 use mixdog_rt::TaskClass;
 use mixdog_rt::ticker::TimerHandle;
 use mixdog_tools::exec::TaskNotifier;
+use mixdog_tools::orch::agent::ResponseActivityView;
 use mixdog_tools::orch::agent::TaskResult;
 use serde_json::Value;
 
@@ -33,6 +35,8 @@ use super::host::Cleaned;
 use super::host::TaskFacts;
 use super::host::Tasks;
 use super::scope::Scope;
+use super::views::Workers;
+use super::views::project_response_activity;
 use crate::env::Clock;
 
 mod render;
@@ -257,6 +261,8 @@ struct Record {
     terminal_reason: Option<String>,
     render: Option<RenderFn>,
     turn_stage: Option<(TurnStage, i64)>,
+    /// Set by `JobBoard::start` so a pre-admission row (`turn_stage: None`) cannot adopt an earlier turn's activity.
+    requires_turn_start: bool,
     /// A later job of its owner's tag started: the tag is that job's, and this one no longer speaks for it.
     tag_superseded: bool,
 }
@@ -427,6 +433,7 @@ struct Inner {
     on_change: Option<NameListener>,
     command_settled: OnceLock<NameListener>,
     error_text: OnceLock<Arc<dyn ErrorText>>,
+    workers: OnceLock<Weak<dyn Workers>>,
     provenance: Mutex<Option<Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>>>,
     /// Woken after every row change, for [`JobBoard::wait_terminal`] and [`JobBoard::wait_settled`].
     changed: tokio::sync::Notify,
@@ -519,6 +526,7 @@ impl JobBoard {
                 on_change,
                 command_settled: OnceLock::new(),
                 error_text: OnceLock::new(),
+                workers: OnceLock::new(),
                 provenance: Mutex::new(None),
                 changed: tokio::sync::Notify::new(),
                 state: Mutex::new(State::default()),
@@ -574,6 +582,24 @@ impl JobBoard {
     /// rules by default. Set once, before jobs run.
     pub fn set_error_text(&self, text: Arc<dyn ErrorText>) {
         let _ = self.inner.error_text.set(text);
+    }
+
+    /// Non-owning live worker reader used by `AgentTasks::view` for an authorized running agent task.
+    /// Set once, before jobs run; ignored on non-agent boards so board holders never retain the session graph.
+    pub fn set_workers(&self, workers: Weak<dyn Workers>) {
+        if self.inner.kind == JobKind::Agent {
+            let _ = self.inner.workers.set(workers);
+        }
+    }
+
+    fn live_response_activity(&self, task: &JobSnapshot) -> Option<ResponseActivityView> {
+        if self.inner.kind != JobKind::Agent || task.status != "running" {
+            return None;
+        }
+        let session_id = task.meta.session_id.as_deref().map(js_trim).filter(|s| !s.is_empty())?;
+        let workers = self.inner.workers.get().and_then(Weak::upgrade)?;
+        let live = workers.live(session_id);
+        project_response_activity(&live, None, self.now())
     }
 
     fn present(&self, message: &str) -> String {
@@ -852,6 +878,7 @@ impl JobBoard {
             terminal_reason: None,
             render: job.render,
             turn_stage: None,
+            requires_turn_start: run_active,
             tag_superseded: false,
         });
         claim_tag(&mut state, &id);
@@ -910,18 +937,42 @@ impl JobBoard {
         }
     }
 
-    /// `getBackgroundTask(id, { surface: 'agent', context })`.
-    pub fn get(&self, task_id: &str, scope: &Scope) -> Option<JobSnapshot> {
+    fn live_allowed(task: &Record, scope: &Scope) -> bool {
+        let started = match task.turn_stage {
+            Some((stage, _)) => stage == TurnStage::Started,
+            None => !task.requires_turn_start,
+        };
+        matches_scope(task, scope, false) && started
+    }
+
+    /// Like [`Self::get`], pairing the row with whether `scope` may attach live response activity
+    /// (explicitly owned and its own turn has started).
+    pub(super) fn get_scoped(&self, task_id: &str, scope: &Scope) -> Option<(JobSnapshot, bool)> {
         let mut state = self.lock();
         self.prune(&mut state, &Scope::default(), false);
-        state.tasks.iter().find(|t| t.task_id == js_trim(task_id)).filter(|t| matches_scope(t, scope, true)).map(Self::snapshot)
+        state
+            .tasks
+            .iter()
+            .find(|t| t.task_id == js_trim(task_id))
+            .filter(|t| matches_scope(t, scope, true))
+            .map(|t| (Self::snapshot(t), Self::live_allowed(t, scope)))
+    }
+
+    /// `getBackgroundTask(id, { surface: 'agent', context })`.
+    pub fn get(&self, task_id: &str, scope: &Scope) -> Option<JobSnapshot> {
+        self.get_scoped(task_id, scope).map(|(task, _)| task)
+    }
+
+    /// Like [`Self::list_jobs`], pairing each row with whether `scope` may attach live response activity.
+    pub(super) fn list_jobs_scoped(&self, scope: &Scope) -> Vec<(JobSnapshot, bool)> {
+        let mut state = self.lock();
+        self.prune(&mut state, scope, false);
+        state.tasks.iter().filter(|t| matches_scope(t, scope, true)).map(|t| (Self::snapshot(t), Self::live_allowed(t, scope))).collect()
     }
 
     /// `listBackgroundTasks({ surface: 'agent', context })`, oldest first.
     pub fn list_jobs(&self, scope: &Scope) -> Vec<JobSnapshot> {
-        let mut state = self.lock();
-        self.prune(&mut state, scope, false);
-        state.tasks.iter().filter(|t| matches_scope(t, scope, true)).map(Self::snapshot).collect()
+        self.list_jobs_scoped(scope).into_iter().map(|(task, _)| task).collect()
     }
 
     /// The task ids of the jobs on the board whose completion `session_id` can still be told: its own and those that
@@ -1533,7 +1584,7 @@ impl Tasks for JobBoard {
 
 /// `renderBackgroundTask(task, { includeResult: true })` of a row of a `kind` board: the header (a tool call's names its
 /// tool), the identity meta the row carries (`publicTaskMeta`: unset values are left out) and the run's report.
-fn render_task(kind: JobKind, task: &JobSnapshot) -> String {
+fn render_task(kind: JobKind, task: &JobSnapshot, activity: Option<&ResponseActivityView>) -> String {
     use super::stamp::iso_from_ms;
     let mut lines = vec!["background task".to_owned(), format!("task_id: {}", task.task_id), format!("surface: {}", kind.surface())];
     match kind {
@@ -1545,6 +1596,9 @@ fn render_task(kind: JobKind, task: &JobSnapshot) -> String {
         lines.push(format!("label: {label}"));
     }
     lines.push(format!("status: {}", task.status));
+    if let Some(activity) = activity {
+        lines.extend(mixdog_tools::orch::agent::response_activity_lines(activity));
+    }
     lines.push(format!("started: {}", iso_from_ms(task.started_ms)));
     if let Some(finished) = task.finished_ms {
         lines.push(format!("finished: {}", iso_from_ms(finished)));
@@ -1620,9 +1674,15 @@ impl mixdog_tools::exec::AgentTasks for JobBoard {
 
     fn view(&self, owner: &ThreadId, task_id: &str) -> Option<mixdog_tools::exec::AgentTaskView> {
         let scope = Scope { caller_session_id: Some(owner.as_str().to_owned()), host_pid: None };
-        let task = JobBoard::get(self, task_id, &scope)?;
+        let (task, allow_live) = self.get_scoped(task_id, &scope)?;
+        let activity = allow_live.then(|| self.live_response_activity(&task)).flatten();
         let images = images_of(&task);
-        Some(mixdog_tools::exec::AgentTaskView { text: render_task(self.inner.kind, &task), operation: task.operation, status: task.status, images })
+        Some(mixdog_tools::exec::AgentTaskView {
+            text: render_task(self.inner.kind, &task, activity.as_ref()),
+            operation: task.operation,
+            status: task.status,
+            images,
+        })
     }
 
     async fn settled(&self, task_id: &str) {

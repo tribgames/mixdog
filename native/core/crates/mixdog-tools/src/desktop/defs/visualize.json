@@ -1,7 +1,7 @@
 {
   "name": "visualize",
   "title": "Mixdog Visualize",
-  "description": "Show files, inline diagrams/charts/HTML/Markdown, or a web URL in the desktop side panel. File tabs reload on edits: do not re-open a file within a turn; after a later turn's edits, open it once again. open: input.targets or input.content ({kind, source, title?}, max 512 KiB; mermaid/svg/markdown static, chart ECharts JSON, html runs scripts), optional label, version, verify; off-screen HTML opens already report load problems and layout findings. Finished deliverables: save a file and open via targets; content is for previews. close: optional tab. annotate: tab + add | remove | clear; HTML only, never edits the file. capture: tab, optional output. export: tab + format (png|pdf) + output (project path), optional version and overwrite (design/ only); single HTML renders whole off screen (PDF: HTML only; PNG has a pixel cap). check: tab; page runtime problems and layout findings. inspect: tab, optional viewport and selector; off-screen rendered DOM landmarks, interactive elements and layout findings. act: tab + steps (15 s total), optional pane, viewport, output or capture (inline); runs off screen in a fresh page with synthetic DOM events. Any result about a tab reports page problems when present; fix them and re-check before reporting done. Outside network is blocked in HTML tabs unless the user allows it.",
+  "description": "Show files, inline diagrams/charts/HTML/Markdown, or a web URL in the desktop side panel. File tabs reload on edits (don't re-open within a turn; re-open once after a later turn's edits). open: targets or content (max 512 KiB; mermaid/svg/markdown static, chart=ECharts JSON, html runs scripts); off-screen HTML opens report load/layout issues. Save finished deliverables as files (targets); content is for previews. Required input: annotate/capture/check/inspect need tab; act needs tab+steps; export needs tab+format(png|pdf)+output(.<format>); capture output must end in .png. annotate: HTML only, never edits the file. export: single HTML renders whole off screen (PDF: HTML only; PNG has a pixel cap). check: runtime/layout issues. inspect: off-screen DOM landmarks, interactive elements, and layout findings. act: synthetic DOM events in a fresh off-screen page (15 s total). Any tab result includes page problems when present—fix and re-check before done. External network is blocked in HTML tabs unless the user allows it.",
   "annotations": {},
   "inputSchema": {
     "type": "object",
@@ -29,7 +29,7 @@
             },
             "minItems": 1,
             "maxItems": 3,
-            "description": "open: 1-3 file paths (side by side), relative to the working directory or absolute in any folder, or exactly one http(s) URL as the only target."
+            "description": "open: 1-3 file paths (side by side; cwd-relative or absolute) or one http(s) URL alone."
           },
           "content": {
             "type": "object",
@@ -47,11 +47,11 @@
               "source": {
                 "type": "string",
                 "maxLength": 524288,
-                "description": "Diagram text, SVG/HTML/Markdown source, or an ECharts option as JSON (chart)."
+                "description": "Diagram text, SVG/HTML/Markdown, or ECharts option JSON (chart)."
               },
               "title": {
                 "type": "string",
-                "description": "Tab title; re-opening the same title adds a version."
+                "description": "Tab title; re-opening same title adds a version."
               }
             },
             "required": [
@@ -59,7 +59,7 @@
               "source"
             ],
             "additionalProperties": false,
-            "description": "open: render this directly instead of files. Exclusive with targets."
+            "description": "open: inline render instead of files; exclusive with targets."
           },
           "label": {
             "type": "string",
@@ -68,11 +68,11 @@
           "version": {
             "type": "integer",
             "minimum": 1,
-            "description": "open (file tabs): kept version number to show read-only instead of the live files. export: kept version number to render instead of the live page."
+            "description": "open (file tabs)/export: kept version number instead of live files/page."
           },
           "verify": {
             "type": "boolean",
-            "description": "open (files or content): true to check your own work only; the user is not shown the tab and it closes when the turn ends."
+            "description": "open: true to check privately (hidden from user; closes at turn end)."
           },
           "tab": {
             "type": "string",
@@ -110,11 +110,11 @@
           },
           "output": {
             "type": "string",
-            "description": "capture: optional project or session-scratch path ending .png (omit to return the image inline). export: project path ending .png or .pdf (matching format). act: optional project or session-scratch path ending .png for a capture of the final state."
+            "description": "capture/act: optional project/scratch .png path (omit in capture for inline). export: project .png/.pdf path matching format."
           },
           "capture": {
             "type": "boolean",
-            "description": "act: true to return a capture of the final state inline (ignored when output is set)."
+            "description": "act: true returns final-state image inline (ignored if output is set)."
           },
           "steps": {
             "type": "array",
@@ -137,25 +137,25 @@
                 "selector": {
                   "type": "string",
                   "maxLength": 500,
-                  "description": "CSS selector of the target element."
+                  "description": "Target CSS selector."
                 },
                 "text": {
                   "type": "string",
                   "maxLength": 10000,
-                  "description": "type: the new field value."
+                  "description": "type: new field value."
                 },
                 "key": {
                   "type": "string",
                   "maxLength": 40,
-                  "description": "key: a key or chord, e.g. Enter, Shift+Tab."
+                  "description": "key: key/chord (e.g. Enter, Shift+Tab)."
                 },
                 "x": {
                   "type": "integer",
-                  "description": "scroll: pixels to the right (negative = left)."
+                  "description": "scroll: px right (negative=left)."
                 },
                 "y": {
                   "type": "integer",
-                  "description": "scroll: pixels down (negative = up)."
+                  "description": "scroll: px down (negative=up)."
                 },
                 "ms": {
                   "type": "integer",
@@ -167,12 +167,12 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 10000,
-                  "description": "wait with selector: longest wait for it to be shown (default 5000)."
+                  "description": "wait + selector: max ms until shown (default 5000)."
                 },
                 "script": {
                   "type": "string",
                   "maxLength": 20000,
-                  "description": "evaluate: one JS expression or IIFE; its JSON-serializable result is returned."
+                  "description": "evaluate: JS expression/IIFE; returns JSON-serializable result."
                 }
               },
               "required": [
@@ -180,13 +180,13 @@
               ],
               "additionalProperties": false
             },
-            "description": "act: the steps, run in order; the first failure stops the rest. Runs off screen from a fresh page on each call, so put dependent steps in one call."
+            "description": "act: ordered steps (stops on first failure). Each call uses a fresh off-screen page—keep dependent steps together."
           },
           "pane": {
             "type": "integer",
             "minimum": 1,
             "maximum": 6,
-            "description": "act: the pane (1-based position in the tab) to operate; default the first HTML page."
+            "description": "act: 1-based pane in tab (default first HTML page)."
           },
           "format": {
             "type": "string",
@@ -198,7 +198,7 @@
           },
           "overwrite": {
             "type": "boolean",
-            "description": "export: replace an existing output file; honored only for paths under design/."
+            "description": "export: replace existing file (design/ paths only)."
           },
           "viewport": {
             "type": "object",
@@ -218,12 +218,12 @@
               "width"
             ],
             "additionalProperties": false,
-            "description": "inspect, act: size to lay the page out off screen (height defaults to 800); omit for the panel's current size."
+            "description": "inspect, act: off-screen layout size (height default 800); omit for panel size."
           },
           "selector": {
             "type": "string",
             "maxLength": 500,
-            "description": "inspect: CSS selector scoping the read-out to one subtree."
+            "description": "inspect: CSS selector scoping readout to one subtree."
           }
         },
         "additionalProperties": false

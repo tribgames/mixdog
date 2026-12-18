@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { paneComposerRouteView } from './desktop-snapshot-store';
 import { HandoffQuestionsContext } from './agent-task-line';
 import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
@@ -59,8 +59,13 @@ export function Conversation(props: ConversationProps) {
   // A deleted bot's chat stays to read: no composer, cards or retries.
   const botDeleted = useDeletedBotSession(draftMode ? '' : routeSessionId);
   const readOnly = readOnlyView || botDeleted;
-  const transcriptSessionKey = draftMode ? 'new-task' : String(routeSnapshot.sessionId || 'new-task');
-  useSessionEntry(draftMode ? '' : routeSessionId);
+  const phone = useMobileRemoteSurface();
+  // A phone hands over before the lane arrives. The transcript still belongs to its pane's session, but the
+  // composer must wait for the real route before treating it as loaded.
+  const waitingForLane = phone && transcriptPending;
+  const transcriptSessionId = draftMode ? '' : waitingForLane ? props.sessionAddress || routeSessionId : routeSessionId;
+  const transcriptSessionKey = transcriptSessionId || 'new-task';
+  useSessionEntry(transcriptSessionId, waitingForLane);
   const view = useConversationViewport({ transcriptSessionKey, transcriptPending });
   // Pane-local session runtime addressing: abort and tool approvals always target the
   // session THIS surface renders, never the globally active route.
@@ -134,7 +139,7 @@ export function Conversation(props: ConversationProps) {
     // A group room's band is its typing slot (use-conversation-row-renderer.ts).
     room: Boolean(roomIdOfSession(routeSessionId)),
     agentMode,
-    listHeld: props.transcriptListHeld,
+    listHeld: waitingForLane || props.transcriptListHeld,
     onEntryRevealed,
     onEntryStalled,
     onTranscriptHiddenChange,
@@ -149,6 +154,7 @@ export function Conversation(props: ConversationProps) {
     ...timeline.rowItems,
     optimisticActivityStartedAt,
     submit: actions.composerSubmit,
+    resumeTurn: actions.composerResumeTurn,
     questionCard: readOnly ? null : approvals.questionCard,
     agentMode,
     historyStart: source.transcriptHistoryStart,
@@ -166,7 +172,16 @@ export function Conversation(props: ConversationProps) {
         : null,
     offered: surfaceVisible,
   });
-  const phone = useMobileRemoteSurface();
+  const revision =
+    phone && (snapshot.snapshotRevision !== undefined || snapshot.catchUpRevision !== undefined)
+      ? `${snapshot.snapshotRevision}:${snapshot.catchUpRevision}`
+      : undefined;
+  const [paintedRevision, setPaintedRevision] = useState(revision);
+  const restoring = revision !== undefined && revision !== paintedRevision;
+  // The live row also subscribes on its own. End the restore on commit, not on the shell's next update.
+  useLayoutEffect(() => {
+    if (revision !== paintedRevision) setPaintedRevision(revision);
+  }, [revision, paintedRevision]);
   const reveal = turnRowsRevealOf(timeline.transcriptRows);
   const links = useConversationLinkSurfaces(props, {
     // Per-turn changed-files cards. A read-only view mounts none: their
@@ -240,7 +255,7 @@ export function Conversation(props: ConversationProps) {
         <HandoffQuestionsContext.Provider value={handoffQuestionsContext}>
           <ConversationFindQueryContext.Provider value={find.open ? find.query : ''}>
             <TurnLoopContext.Provider value={turnLoop}>
-              <TranscriptEnteringContext.Provider value={timeline.transcriptEntering}>
+              <TranscriptEnteringContext.Provider value={restoring ? 'restore' : timeline.transcriptEntering}>
                 <ConversationTranscript
                   view={view}
                   source={source}

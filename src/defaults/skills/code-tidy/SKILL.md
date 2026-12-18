@@ -12,6 +12,11 @@ dependencies:
 
 # Code tidy (tidy tool)
 
+**Follow every applicable step in §§1–7 in order.** A clean tool result does
+not replace agent review, verification, or the final report. Report **complete**
+only when every required step is done and every required check has passed.
+Otherwise report **partial**, naming the affected paths and what remains.
+
 Layers, cheapest and safest first: project formatters and linters through
 `tidy`, structural rule packs, then agent-level cleanup. Every layer preserves
 behavior and public API; this is not a bug hunt. The `tidy` schema owns action

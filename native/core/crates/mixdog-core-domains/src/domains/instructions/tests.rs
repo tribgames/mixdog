@@ -45,17 +45,38 @@ impl InstructionsChanged for Announced {
     }
 }
 
+struct StubPreview;
+
+#[async_trait]
+impl HarnessPreview for StubPreview {
+    async fn preview(&self, request: HarnessPreviewRequest) -> Result<Value, String> {
+        Ok(json!({
+            "role": request.role.unwrap_or_else(|| "lead".into()),
+            "model": request.model,
+            "projectId": request.project_id,
+            "text": "preview",
+            "sections": [],
+            "tailReminders": [],
+        }))
+    }
+
+    async fn list_tools(&self) -> Result<Value, String> {
+        Ok(json!([{ "id": "read", "group": "files", "automatic": false, "disabled": false, "featureBlocked": false }]))
+    }
+}
+
 struct Rig {
     service: Arc<InstructionsService>,
     announced: Arc<Announced>,
     modes: Arc<Modes>,
     data: tempfile::TempDir,
+    _shipped: Option<tempfile::TempDir>,
     next_op: u64,
 }
 
 impl Rig {
     async fn call(&mut self, method: &'static str, params: Value) -> Result<Value, CoreError> {
-        let mutating = !method.contains("list") && !method.contains("get");
+        let mutating = !method.contains("list") && !method.contains("get") && !method.contains("preview");
         let (params, op) = if mutating {
             self.next_op += 1;
             (with_op(params, self.next_op), Some(self.next_op))
@@ -161,7 +182,9 @@ fn a_failed_write_reads_as_the_node_error_of_the_same_step() {
     assert_eq!(said(FsStep::Rename(p(), "/d/b".into())), "ENOENT: no such file or directory, rename '/d/none.md' -> '/d/b'");
 }
 
-async fn rig() -> Rig {
+const SAMPLE_SHIPPED_MODEL_RULE: &str = "---\nid: sample-shipped\nlabel: Sample Shipped\nmodel: sample-model\nrole: lead, bot\n---\n\nKeep replies concise.\n";
+
+async fn rig_with_shipped_rules(shipped_rules: std::path::PathBuf, _shipped: Option<tempfile::TempDir>) -> Rig {
     let data = tempfile::tempdir().unwrap();
     let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
     let announced = Arc::new(Announced::default());
@@ -170,14 +193,29 @@ async fn rig() -> Rig {
         InstructionPaths {
             shipped_orchestration: shipped.join("orchestration"),
             shipped_output_styles: shipped.join("output-styles"),
+            shipped_rules,
             data_dir: data.path().to_owned(),
         },
         modes.clone(),
         announced.clone(),
+        Arc::new(StubPreview),
         scopes(data.path(), "instructions").await,
         &mixdog_rt::testing::tokens(),
     );
-    Rig { service, announced, modes, data, next_op: 1 }
+    Rig { service, announced, modes, data, _shipped, next_op: 1 }
+}
+
+async fn rig() -> Rig {
+    let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src/rules");
+    rig_with_shipped_rules(shipped, None).await
+}
+
+async fn rig_with_shipped_model_rule(id: &str, markdown: &str) -> Rig {
+    let shipped = tempfile::tempdir().unwrap();
+    let rules = shipped.path().join("rules");
+    std::fs::create_dir_all(rules.join("models")).unwrap();
+    std::fs::write(rules.join(format!("models/{id}.md")), markdown).unwrap();
+    rig_with_shipped_rules(rules, Some(shipped)).await
 }
 #[tokio::test(flavor = "multi_thread")]
 async fn a_mutation_waits_for_the_lock_of_its_file() {
@@ -233,4 +271,425 @@ async fn the_mode_is_validated_and_stored_by_the_tool_modules() {
     assert_eq!(*rig.modes.0.lock().unwrap(), "claude");
     let refused = rig.call("instructions/setInstructionFiles", json!({ "mode": "everything" })).await.unwrap_err();
     assert_eq!(refusal(refused).1, "Instruction files must be one of all, agents, claude, off.");
+}
+
+#[tokio::test]
+async fn new_groups_model_rule_crud_and_category_reset_work() {
+    let mut rig = rig().await;
+    let all = rig.call("instructions/listInstructionFiles", json!({})).await.unwrap();
+    let entries = all.as_array().unwrap();
+    assert!(entries.iter().any(|item| item["group"] == "outputStyle" && item["id"] == "common"));
+    assert!(entries.iter().any(|item| item["group"] == "shared" && item["id"] == "05-tool-calls"));
+    assert!(entries.iter().any(|item| item["group"] == "role" && item["id"] == "lead-progress"));
+    assert!(entries.iter().any(|item| item["group"] == "role" && item["id"] == "explorer"));
+    assert_eq!(entries.iter().filter(|item| item["group"] == "model").count(), 0, "shipped model rules start empty");
+
+    let roles_only = rig.call("instructions/listInstructionFiles", json!({ "group": "role" })).await.unwrap();
+    assert_eq!(roles_only.as_array().unwrap().len(), 8);
+
+    // Output style `common` override round-trips and removes user file when equal to shipped.
+    let common_default = rig.call("instructions/getInstructionFile", json!({ "group": "outputStyle", "id": "common" })).await.unwrap();
+    let common_saved = rig
+        .call(
+            "instructions/saveInstructionFile",
+            json!({ "input": { "group": "outputStyle", "id": "common", "body": "Custom shared format.", "expectedRevision": common_default["revision"] } }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(common_saved["modified"], true);
+    assert_eq!(common_saved["userOverride"], true);
+    assert!(common_saved.get("problem").is_none());
+    let common_reverted = rig
+        .call(
+            "instructions/saveInstructionFile",
+            json!({ "input": { "group": "outputStyle", "id": "common", "body": common_default["defaultBody"] } }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(common_reverted["userOverride"], false);
+
+    // Custom model rule CRUD and shipped refusal (using a temporary shipped-rule fixture).
+    let mut shipped_rig = rig_with_shipped_model_rule("sample-shipped", SAMPLE_SHIPPED_MODEL_RULE).await;
+    let listed = shipped_rig.call("instructions/listInstructionFiles", json!({ "group": "model" })).await.unwrap();
+    let sample = listed.as_array().unwrap().iter().find(|item| item["id"] == "sample-shipped").expect("fixture shipped rule");
+    assert_eq!(sample["shipped"], true);
+    assert_eq!(sample["model"], json!(["sample-model"]));
+
+    let created = shipped_rig
+        .call(
+            "instructions/saveModelRule",
+            json!({ "input": { "id": "custom-gpt", "label": "Custom GPT", "model": ["gpt-5"], "body": "Keep answers short." } }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created["shipped"], false);
+    assert_eq!(created["label"], "Custom GPT");
+    assert!(shipped_rig.call("instructions/saveModelRule", json!({ "input": { "id": "../bad", "body": "x" } })).await.is_err());
+    assert!(shipped_rig.call("instructions/deleteModelRule", json!({ "id": "sample-shipped" })).await.is_err());
+
+    // Override shipped model rule + harness meta, then reset `model` category preserving custom rule.
+    let _ = shipped_rig
+        .call(
+            "instructions/saveModelRule",
+            json!({ "input": { "id": "sample-shipped", "label": "Sample Shipped", "model": ["sample-model"], "body": "Override." } }),
+        )
+        .await
+        .unwrap();
+    std::fs::write(shipped_rig.data.path().join("rules/models/sample-shipped.md.bak"), "bak").unwrap();
+    let meta = shipped_rig
+        .call(
+            "instructions/saveHarnessMeta",
+            json!({ "input": { "disabledBlocks": ["model/sample-shipped", "model/custom-gpt", "shared/05-tool-calls"], "order": { "model": ["custom-gpt"] }, "disabledTools": ["shell"] } }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(meta["disabledTools"], json!(["shell"]));
+
+    let reset_model = shipped_rig.call("instructions/resetHarnessCategory", json!({ "category": "model" })).await.unwrap();
+    assert_eq!(reset_model["removed"], json!(["model/sample-shipped"]));
+    assert!(!shipped_rig.data.path().join("rules/models/sample-shipped.md").exists());
+    assert!(!shipped_rig.data.path().join("rules/models/sample-shipped.md.bak").exists());
+    assert!(shipped_rig.data.path().join("rules/models/custom-gpt.md").exists(), "custom model rule preserved");
+    assert_eq!(reset_model["meta"]["disabledBlocks"], json!(["model/custom-gpt", "shared/05-tool-calls"]));
+    assert!(reset_model["meta"]["order"].as_object().unwrap().is_empty());
+
+    // Idempotent second reset succeeds with empty `removed`.
+    let reset_again = shipped_rig.call("instructions/resetHarnessCategory", json!({ "category": "model" })).await.unwrap();
+    assert_eq!(reset_again["removed"], json!([]));
+
+    let deleted = shipped_rig.call("instructions/deleteModelRule", json!({ "id": "custom-gpt" })).await.unwrap();
+    assert_eq!(deleted, json!({ "id": "custom-gpt", "deleted": true }));
+    assert!(!shipped_rig.data.path().join("rules/models/custom-gpt.md").exists());
+
+    let preview = rig.call("instructions/previewHarness", json!({ "options": { "role": "explorer", "model": "claude-opus-5-5" } })).await.unwrap();
+    assert_eq!(preview["role"], "explorer");
+}
+
+#[tokio::test]
+async fn project_instructions_crud_bridge_strip_catalog_and_reset_preservation() {
+    let mut rig = rig().await;
+
+    // `listInstructionFiles` lists `common` even before any file exists on disk.
+    let initial = rig.call("instructions/listInstructionFiles", json!({ "group": "project" })).await.unwrap();
+    let rows = initial.as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], "common");
+    assert_eq!(rows[0]["shipped"], false);
+    assert_eq!(rows[0]["custom"], false);
+    assert_eq!(rows[0]["body"], "");
+    let initial_rev = rows[0]["revision"].as_str().unwrap().to_owned();
+
+    // Save `common`, enforce optimistic-concurrency revision conflict, and save custom project.
+    let saved_common = rig
+        .call(
+            "instructions/saveProjectInstruction",
+            json!({ "input": { "id": "common", "body": "Shared coding rule.", "expectedRevision": initial_rev } }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved_common["body"], "Shared coding rule.");
+    assert_eq!(saved_common["modified"], true);
+    assert!(*rig.announced.0.lock().unwrap() >= 1);
+
+    let conflict = rig
+        .call(
+            "instructions/saveProjectInstruction",
+            json!({ "input": { "id": "common", "body": "Stale.", "expectedRevision": initial_rev } }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refusal(conflict).0.as_deref(), Some("INSTRUCTION_FILE_CONFLICT"));
+
+    let saved_alpha = rig
+        .call(
+            "instructions/saveProjectInstruction",
+            json!({ "input": { "id": "alpha", "label": "Alpha", "projectPath": "C:\\work\\alpha", "body": "Alpha rule." } }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved_alpha["custom"], true);
+    assert_eq!(saved_alpha["path"], "C:\\work\\alpha");
+    assert!(rig.call("instructions/saveProjectInstruction", json!({ "input": { "id": "../bad", "body": "x" } })).await.is_err());
+    assert!(rig.call("instructions/saveProjectInstruction", json!({ "input": { "id": "alpha", "body": "   " } })).await.is_err());
+    assert!(rig.call("instructions/resetInstructionFile", json!({ "group": "project", "id": "alpha" })).await.is_err());
+
+    // `saveHarnessMeta` strips automatic bridge tools; `project/*` disabled blocks survive category resets.
+    let meta = rig
+        .call(
+            "instructions/saveHarnessMeta",
+            json!({ "input": { "disabledBlocks": ["project/alpha"], "disabledTools": ["load_tool", "CALL_TOOL", "grep"] } }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(meta["disabledTools"], json!(["grep"]));
+
+    // Every accepted reset category (including `flow`) leaves user project instructions and `project/*` intact.
+    for category in ["system", "model", "tools", "style", "mode", "flow", "roles"] {
+        let res = rig.call("instructions/resetHarnessCategory", json!({ "category": category })).await.unwrap();
+        assert_eq!(res["category"], category);
+        assert!(rig.data.path().join("projects/common.md").is_file(), "category {category} deleted common.md");
+        assert!(rig.data.path().join("projects/alpha.md").is_file(), "category {category} deleted alpha.md");
+        assert_eq!(res["meta"]["disabledBlocks"], json!(["project/alpha"]), "category {category} touched project/alpha");
+    }
+
+    // `listHarnessTools` and `previewHarness` `projectId` route through `HarnessPreview`.
+    let tools = rig.call("instructions/listHarnessTools", json!({})).await.unwrap();
+    assert_eq!(tools.as_array().unwrap().len(), 1);
+    let preview = rig.call("instructions/previewHarness", json!({ "options": { "projectId": "alpha" } })).await.unwrap();
+    assert_eq!(preview["projectId"], "alpha");
+
+    // Delete custom project and clear `common`; `common` stays listed.
+    let del_alpha = rig.call("instructions/deleteProjectInstruction", json!({ "id": "alpha" })).await.unwrap();
+    assert_eq!(del_alpha, json!({ "id": "alpha", "deleted": true, "cleared": false }));
+    assert!(rig.call("instructions/deleteProjectInstruction", json!({ "id": "alpha" })).await.is_err());
+
+    let del_common = rig.call("instructions/deleteProjectInstruction", json!({ "id": "common" })).await.unwrap();
+    assert_eq!(del_common, json!({ "id": "common", "deleted": true, "cleared": true }));
+    let del_common_again = rig.call("instructions/deleteProjectInstruction", json!({ "id": "common" })).await.unwrap();
+    assert_eq!(del_common_again, json!({ "id": "common", "deleted": false, "cleared": true }));
+    let after = rig.call("instructions/listInstructionFiles", json!({ "group": "project" })).await.unwrap();
+    assert_eq!(after.as_array().unwrap().len(), 1);
+    assert_eq!(after[0]["body"], "");
+}
+
+#[tokio::test]
+async fn concurrent_create_only_model_and_project_saves_keep_one_winner() {
+    for (method, group) in [("instructions/saveModelRule", "model"), ("instructions/saveProjectInstruction", "project")] {
+        let mut rig = rig().await;
+        let create = |body: &str, op| {
+            let params = with_op(json!({ "input": { "id": "race", "body": body, "expectedRevision": "" } }), op);
+            value(&*rig.service, request(method, params, Some(op)))
+        };
+        let (first, second) = tokio::join!(create("First", 21), create("Second", 22));
+        let (winner, conflict) = match (first, second) {
+            (Ok(_), Err(error)) => ("First", error),
+            (Err(error), Ok(_)) => ("Second", error),
+            other => panic!("{method}: expected exactly one create, got {other:?}"),
+        };
+        assert_eq!(refusal(conflict).0.as_deref(), Some(CONFLICT));
+        assert_eq!(*rig.announced.0.lock().unwrap(), 1);
+        let saved = rig.call("instructions/getInstructionFile", json!({ "group": group, "id": "race" })).await.unwrap();
+        assert_eq!(saved["body"], winner, "{method}");
+        let legacy = rig.call(method, json!({ "input": { "id": "race", "body": "Legacy update" } })).await.unwrap();
+        assert_eq!(legacy["body"], "Legacy update");
+    }
+}
+
+#[tokio::test]
+async fn create_only_model_save_cannot_override_a_shipped_id() {
+    let mut rig = rig_with_shipped_model_rule("sample-shipped", SAMPLE_SHIPPED_MODEL_RULE).await;
+    let id = "sample-shipped";
+    let method = "instructions/saveModelRule";
+    let error = rig.call(method, json!({ "input": { "id": id, "body": "Collision", "expectedRevision": "" } })).await.unwrap_err();
+    assert_eq!(refusal(error).0.as_deref(), Some(CONFLICT));
+    let shipped = rig.call("instructions/getInstructionFile", json!({ "group": "model", "id": id })).await.unwrap();
+    assert_eq!(shipped["userOverride"], false);
+    let edited = rig.call(method, json!({ "input": { "id": id, "body": "Override", "expectedRevision": shipped["revision"] } })).await.unwrap();
+    assert_eq!(edited["body"], "Override");
+}
+
+#[tokio::test]
+async fn model_and_project_mutations_reject_stale_explicit_null_and_underscore_slugs() {
+    let mut rig = rig().await;
+
+    let bad_model = rig.call("instructions/saveModelRule", json!({ "input": { "id": "bad_slug", "body": "x" } })).await.unwrap_err();
+    assert!(!refusal(bad_model).1.contains('_'));
+    let bad_proj = rig.call("instructions/saveProjectInstruction", json!({ "input": { "id": "bad_slug", "body": "x" } })).await.unwrap_err();
+    assert!(!refusal(bad_proj).1.contains('_'));
+
+    let model = rig
+        .call("instructions/saveModelRule", json!({ "input": { "id": "rev-model", "body": "Initial model." } }))
+        .await
+        .unwrap();
+    let model_rev = model["revision"].as_str().unwrap().to_owned();
+    let stale = "000000000000000000000000";
+
+    for (method, params) in [
+        ("instructions/saveModelRule", json!({ "input": { "id": "rev-model", "body": "Stale.", "expectedRevision": stale } })),
+        ("instructions/deleteModelRule", json!({ "id": "rev-model", "expectedRevision": stale })),
+        ("instructions/saveModelRule", json!({ "input": { "id": "rev-model", "body": "Null.", "expectedRevision": Value::Null } })),
+        ("instructions/deleteModelRule", json!({ "id": "rev-model", "expectedRevision": Value::Null })),
+    ] {
+        let err = rig.call(method, params).await.unwrap_err();
+        assert_eq!(refusal(err).0.as_deref(), Some("INSTRUCTION_FILE_CONFLICT"), "{method}");
+    }
+    assert_eq!(
+        rig.call("instructions/getInstructionFile", json!({ "group": "model", "id": "rev-model" })).await.unwrap()["body"],
+        "Initial model."
+    );
+    rig.call("instructions/deleteModelRule", json!({ "id": "rev-model", "expectedRevision": model_rev })).await.unwrap();
+
+    let proj = rig
+        .call("instructions/saveProjectInstruction", json!({ "input": { "id": "rev-proj", "body": "Initial project." } }))
+        .await
+        .unwrap();
+    let proj_rev = proj["revision"].as_str().unwrap().to_owned();
+    for (method, params) in [
+        ("instructions/saveProjectInstruction", json!({ "input": { "id": "rev-proj", "body": "Null.", "expectedRevision": Value::Null } })),
+        ("instructions/deleteProjectInstruction", json!({ "id": "rev-proj", "expectedRevision": Value::Null })),
+        ("instructions/deleteProjectInstruction", json!({ "id": "rev-proj", "expectedRevision": stale })),
+    ] {
+        let err = rig.call(method, params).await.unwrap_err();
+        assert_eq!(refusal(err).0.as_deref(), Some("INSTRUCTION_FILE_CONFLICT"), "{method}");
+    }
+    assert_eq!(
+        rig.call("instructions/getInstructionFile", json!({ "group": "project", "id": "rev-proj" })).await.unwrap()["body"],
+        "Initial project."
+    );
+    rig.call("instructions/deleteProjectInstruction", json!({ "id": "rev-proj", "expectedRevision": proj_rev })).await.unwrap();
+}
+
+#[tokio::test]
+async fn reset_harness_category_with_malformed_meta_preserves_overrides_and_notifies_on_partial_failure() {
+    let mut rig = rig().await;
+    rig.call("instructions/saveInstructionFile", json!({ "input": { "group": "shared", "id": "05-tool-calls", "body": "Override 1." } }))
+        .await
+        .unwrap();
+    let user = rig.data.path().join("rules/shared/05-tool-calls.md");
+    let bak = rig.data.path().join("rules/shared/05-tool-calls.md.bak");
+    std::fs::write(&bak, "backup").unwrap();
+    let meta_path = rig.data.path().join("harness.json");
+    std::fs::write(&meta_path, "{malformed").unwrap();
+
+    let announced_before = *rig.announced.0.lock().unwrap();
+    assert!(rig.call("instructions/resetHarnessCategory", json!({ "category": "system" })).await.is_err());
+    assert!(user.is_file(), "override must stay intact when harness.json is malformed");
+    assert!(bak.is_file(), "backup must stay intact when harness.json is malformed");
+    assert_eq!(*rig.announced.0.lock().unwrap(), announced_before);
+
+    // Valid metadata is validated first and committed only after all file removals succeed:
+    // if the first `.bak` fails, nothing changes, the disabled override stays disabled, and `changed()` does not fire.
+    std::fs::write(&meta_path, r#"{"disabledBlocks":["shared/05-tool-calls","shared/10-tool-workflow"]}"#).unwrap();
+    std::fs::remove_file(&bak).unwrap();
+    std::fs::create_dir_all(&bak).unwrap();
+    std::fs::write(bak.join("keep"), "x").unwrap();
+
+    assert!(rig.call("instructions/resetHarnessCategory", json!({ "category": "system" })).await.is_err());
+    assert!(user.is_file(), "primary must stay intact when removing .bak fails");
+    let meta_after_fail = rig.call("instructions/getHarnessMeta", json!({})).await.unwrap();
+    assert_eq!(meta_after_fail["disabledBlocks"], json!(["shared/05-tool-calls", "shared/10-tool-workflow"]));
+    assert_eq!(*rig.announced.0.lock().unwrap(), announced_before);
+
+    // Partial failure (first override removed, later `.bak` fails) notifies listeners while keeping metadata intact.
+    std::fs::remove_dir_all(&bak).unwrap();
+    rig.call("instructions/saveInstructionFile", json!({ "input": { "group": "shared", "id": "10-tool-workflow", "body": "Override 2." } }))
+        .await
+        .unwrap();
+    let user2 = rig.data.path().join("rules/shared/10-tool-workflow.md");
+    let bak2 = rig.data.path().join("rules/shared/10-tool-workflow.md.bak");
+    std::fs::create_dir_all(&bak2).unwrap();
+    std::fs::write(bak2.join("keep"), "x").unwrap();
+    let announced_before_partial = *rig.announced.0.lock().unwrap();
+
+    assert!(rig.call("instructions/resetHarnessCategory", json!({ "category": "system" })).await.is_err());
+    assert!(!user.exists(), "first override was removed before later failure");
+    assert!(user2.is_file(), "second override stays intact when its .bak fails");
+    let meta_after_partial = rig.call("instructions/getHarnessMeta", json!({})).await.unwrap();
+    assert_eq!(meta_after_partial["disabledBlocks"], json!(["shared/05-tool-calls", "shared/10-tool-workflow"]));
+    assert_eq!(*rig.announced.0.lock().unwrap(), announced_before_partial + 1);
+
+    std::fs::remove_dir_all(&bak2).unwrap();
+    let retried = rig.call("instructions/resetHarnessCategory", json!({ "category": "system" })).await.unwrap();
+    assert_eq!(retried["removed"], json!(["shared/10-tool-workflow"]));
+    assert!(!user2.exists());
+    assert!(!meta_path.exists());
+}
+
+#[tokio::test]
+async fn equal_to_shipped_save_removes_stale_backup() {
+    let mut rig = rig().await;
+
+    let orig = rig.call("instructions/getInstructionFile", json!({ "group": "delegation", "id": "none" })).await.unwrap();
+    rig.call("instructions/saveInstructionFile", json!({ "input": { "group": "delegation", "id": "none", "body": "Edit 1." } }))
+        .await
+        .unwrap();
+    rig.call("instructions/saveInstructionFile", json!({ "input": { "group": "delegation", "id": "none", "body": "Edit 2." } }))
+        .await
+        .unwrap();
+    let none = rig.data.path().join("orchestration/none.md");
+    let none_bak = rig.data.path().join("orchestration/none.md.bak");
+    assert!(none.is_file() && none_bak.is_file());
+    rig.call("instructions/saveInstructionFile", json!({ "input": { "group": "delegation", "id": "none", "body": orig["defaultBody"] } }))
+        .await
+        .unwrap();
+    assert!(!none.exists());
+    assert!(!none_bak.exists(), "stale .bak must be removed on equal-to-shipped save");
+
+    let mut model_rig = rig_with_shipped_model_rule("sample-shipped", SAMPLE_SHIPPED_MODEL_RULE).await;
+    let orig_model = model_rig.call("instructions/getInstructionFile", json!({ "group": "model", "id": "sample-shipped" })).await.unwrap();
+    model_rig
+        .call(
+            "instructions/saveModelRule",
+            json!({ "input": { "id": "sample-shipped", "label": orig_model["label"], "body": "Edit 1." } }),
+        )
+        .await
+        .unwrap();
+    let sample = model_rig.data.path().join("rules/models/sample-shipped.md");
+    let sample_bak = model_rig.data.path().join("rules/models/sample-shipped.md.bak");
+    std::fs::write(&sample_bak, "stale").unwrap();
+    model_rig
+        .call(
+            "instructions/saveModelRule",
+            json!({
+                "input": {
+                    "id": "sample-shipped",
+                    "label": orig_model["label"],
+                    "provider": orig_model["provider"],
+                    "model": orig_model["model"],
+                    "language": orig_model["language"],
+                    "role": orig_model["role"],
+                    "body": orig_model["defaultBody"],
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(!sample.exists());
+    assert!(!sample_bak.exists(), "stale model .bak must be removed on equal-to-shipped save");
+}
+
+#[tokio::test]
+async fn delete_and_reset_remove_backup_before_primary_for_retryability() {
+    let mut rig = rig().await;
+    let block_bak = |bak: &std::path::Path| {
+        let _ = std::fs::remove_file(bak);
+        std::fs::create_dir_all(bak).unwrap();
+        std::fs::write(bak.join("keep"), "x").unwrap();
+    };
+
+    rig.call("instructions/saveModelRule", json!({ "input": { "id": "retry-model", "body": "Keep." } }))
+        .await
+        .unwrap();
+    let model = rig.data.path().join("rules/models/retry-model.md");
+    let model_bak = rig.data.path().join("rules/models/retry-model.md.bak");
+    block_bak(&model_bak);
+    assert!(rig.call("instructions/deleteModelRule", json!({ "id": "retry-model" })).await.is_err());
+    assert!(model.is_file(), "model file must stay intact if .bak removal fails");
+    std::fs::remove_dir_all(&model_bak).unwrap();
+    rig.call("instructions/deleteModelRule", json!({ "id": "retry-model" })).await.unwrap();
+    assert!(!model.exists());
+
+    rig.call("instructions/saveProjectInstruction", json!({ "input": { "id": "retry-proj", "body": "Keep." } }))
+        .await
+        .unwrap();
+    let proj = rig.data.path().join("projects/retry-proj.md");
+    let proj_bak = rig.data.path().join("projects/retry-proj.md.bak");
+    block_bak(&proj_bak);
+    assert!(rig.call("instructions/deleteProjectInstruction", json!({ "id": "retry-proj" })).await.is_err());
+    assert!(proj.is_file(), "project file must stay intact if .bak removal fails");
+    std::fs::remove_dir_all(&proj_bak).unwrap();
+    rig.call("instructions/deleteProjectInstruction", json!({ "id": "retry-proj" })).await.unwrap();
+    assert!(!proj.exists());
+
+    rig.call("instructions/saveInstructionFile", json!({ "input": { "group": "delegation", "id": "none", "body": "Override." } }))
+        .await
+        .unwrap();
+    let none = rig.data.path().join("orchestration/none.md");
+    let none_bak = rig.data.path().join("orchestration/none.md.bak");
+    block_bak(&none_bak);
+    assert!(rig.call("instructions/resetInstructionFile", json!({ "group": "delegation", "id": "none" })).await.is_err());
+    assert!(none.is_file(), "override must stay intact if .bak removal fails during reset");
+    std::fs::remove_dir_all(&none_bak).unwrap();
+    rig.call("instructions/resetInstructionFile", json!({ "group": "delegation", "id": "none" })).await.unwrap();
+    assert!(!none.exists());
 }

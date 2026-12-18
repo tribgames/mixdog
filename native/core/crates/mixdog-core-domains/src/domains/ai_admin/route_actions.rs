@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use mixdog_ai::service::admin_route::{Obj, clean, truthy};
+use mixdog_ai::service::routes::route_identity;
 use mixdog_core_api::domain::tool::ToolErrorCode;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_tools::orch::util::PortError;
@@ -134,23 +135,9 @@ fn model_of(route: &Obj) -> Value {
     json!({ "provider": text("provider"), "model": text("model") })
 }
 
-/// JS template interpolation of a route entry's provider or model.
-fn js_text(value: Option<&Value>) -> String {
-    match value {
-        None => "undefined".into(),
-        Some(Value::Null) => "null".into(),
-        Some(Value::String(s)) => s.clone(),
-        Some(other) => other.to_string(),
-    }
-}
-
-fn pair(entry: &Value) -> String {
-    format!("{}/{}", js_text(entry.get("provider")), js_text(entry.get("model")))
-}
-
 impl RouteActions {
     /// `chainReceipt`: whether the calling conversation now follows the saved chain.
-    async fn receipt(&self, thread: &ThreadId, route: &Value, owner_kind: &str, owner_agent: Option<&str>) -> Obj {
+    async fn receipt(&self, thread: &ThreadId, route: &Value, written: &Value, owner_kind: &str, owner_agent: Option<&str>) -> Obj {
         let mut out = Obj::new();
         let Some(saved) = route.get("fallbacks").and_then(Value::as_array) else { return out };
         let config = self.writes.config();
@@ -159,10 +146,16 @@ impl RouteActions {
         let Ok(Some(chain)) = self.sessions.caller_chain(thread, &config).await else { return out };
         let position = &chain.position;
         let kind_matches = position["kind"] == json!(owner_kind) && (owner_kind != "bot" || position.get("agent").and_then(Value::as_str) == owner_agent);
-        let follows = position["chainFrom"] == json!("settings") && chain.source_is_primary && kind_matches;
-        let followed: Vec<String> = position["fallbacks"].as_array().map(|l| l.iter().map(pair).collect()).unwrap_or_default();
-        let saved: Vec<String> = saved.iter().map(pair).collect();
-        out.insert("appliedToCurrentSession".into(), json!(follows && saved == followed));
+        let follows = kind_matches
+            && position["chainFrom"] == "settings"
+            && chain.source.as_ref().is_some_and(|source| {
+                let fallbacks = source["fallbacks"].as_array().map(Vec::as_slice).unwrap_or_default();
+                let selected = route_identity(&position["primary"]);
+                route_identity(source) == route_identity(written)
+                    && fallbacks.iter().map(route_identity).eq(saved.iter().map(route_identity))
+                    && std::iter::once(source).chain(fallbacks).any(|entry| route_identity(entry) == selected)
+            });
+        out.insert("appliedToCurrentSession".into(), json!(follows));
         out.insert("currentSession".into(), position.clone());
         out
     }
@@ -272,8 +265,8 @@ impl SetupActions for RouteActions {
                 let target = ThreadId::from(super::route_set_service::PRE_SESSION);
                 let next = self.writes.set_route(&target, &route_input(source), &options).await.map_err(fail)?;
                 let mut out = Obj::new();
+                out.extend(self.receipt(thread, source, &next, "lead", None).await);
                 out.insert("route".into(), next);
-                out.extend(self.receipt(thread, source, "lead", None).await);
                 Ok(Value::Object(out))
             }
             "set_agent_route" => {
@@ -283,8 +276,8 @@ impl SetupActions for RouteActions {
                 let route = self.writes.set_agent_route(&agent, &route_input(source)).await.map_err(fail)?;
                 let mut out = Obj::new();
                 out.insert("agent".into(), json!(agent));
+                out.extend(self.receipt(thread, source, &route, "bot", Some(&agent)).await);
                 out.insert("route".into(), route);
-                out.extend(self.receipt(thread, source, "bot", Some(&agent)).await);
                 Ok(Value::Object(out))
             }
             "reset_route_fallback" => self.reset_route_fallback(thread, args).await,

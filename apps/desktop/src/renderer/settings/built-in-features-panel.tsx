@@ -39,6 +39,7 @@ import {
 import { useLocalProviderActions } from './local-provider-actions';
 import type { LocalProviderActions } from './local-provider-actions';
 import { GitPanel } from './git-panel';
+import { installGitCli } from './git-panel-info';
 import {
   type DesktopStatus,
   getCachedDesktopStatus,
@@ -81,9 +82,7 @@ function localGitUnavailableMessage(code: unknown, fallbackReason: unknown, enab
   switch (code) {
     case 'notFound':
       // A card that is off already reads Disabled.
-      return enabled
-        ? t('Git was not found on PATH. Local Git and worktrees are unavailable.')
-        : '';
+      return enabled ? t('Git was not found on PATH. Local Git and worktrees are unavailable.') : '';
     case 'envDisabled':
       return t('Disabled by {{name}}.', { name: 'MIXDOG_FEATURE_GIT' });
     default:
@@ -732,9 +731,7 @@ export function BuiltInFeaturesPanel({
       .finally(() => setOptimistic(null));
   };
   const installGitDependency = async () => {
-    const next = await api.installGitCli?.();
-    if (!next?.installed) throw new Error(t('Git installation did not complete.'));
-    setGitStatus(recordDesktopStatus(api, 'gitCli', next));
+    setGitStatus(await installGitCli(api));
   };
   const installOfficeDependency = async () => {
     const dependency = await api.installLibreOffice?.();

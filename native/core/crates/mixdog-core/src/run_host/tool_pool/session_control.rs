@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use mixdog_agent::agent_tool::progress::ResponseActivity;
 use mixdog_core_agents::agents::AgentPool;
 use mixdog_core_base::rooms::ids::MIXY_AGENT_ID;
 use mixdog_core_base::rooms::ids::agent_home_session_id;
@@ -116,6 +117,10 @@ pub trait SessionListing: Send + Sync {
     /// `readStoredSessionCatalogRow(id)`: the row the catalog would list, else `None`.
     async fn row(&self, id: &str) -> Result<Option<ListedRow>, String>;
     async fn live_sources(&self) -> Result<LiveSources, String>;
+    /// The running hosted session's current model-request activity and the `now_ms` it was read at.
+    fn response_activity(&self, _id: &str) -> Option<(ResponseActivity, i64)> {
+        None
+    }
 }
 
 /// The addressed session and transcript paging of a request (`targetRequest`).
@@ -227,6 +232,16 @@ pub fn status(session_id: &str, header: &Map<String, Value>, busy: bool, agents_
         "agentsWorking": agents_working,
         "quotaResume": quota_resume,
     })
+}
+
+pub(super) fn insert_response_activity(status: &mut Value, activity: ResponseActivity, now_ms: i64) {
+    let Some(map) = status.as_object_mut() else { return };
+    // Progress clocks use 0 for "never", so keep an unset start out of elapsed ms.
+    let elapsed = (activity.since > 0).then(|| now_ms.saturating_sub(activity.since).max(0));
+    let last = (activity.last_stream_activity_at > 0).then_some(activity.last_stream_activity_at);
+    map.insert("phase".into(), json!(activity.phase));
+    map.insert("phaseElapsedMs".into(), json!(elapsed));
+    map.insert("lastStreamActivityAt".into(), json!(last));
 }
 
 /// `quotedText(value, max)` (`bot-status.mjs`): one line, tag-shaped text escaped, bounded.
@@ -685,6 +700,10 @@ impl SessionListing for LateListing {
     async fn live_sources(&self) -> Result<LiveSources, String> {
         self.listing()?.live_sources().await
     }
+
+    fn response_activity(&self, id: &str) -> Option<(ResponseActivity, i64)> {
+        self.0.get()?.response_activity(id)
+    }
 }
 
 impl crate::run_host::late::Bound for LateListing {
@@ -754,6 +773,16 @@ impl SessionListing for StoreListing {
         let (working, agent_working) = self.directory.in_flight();
         let pool = self.pool.list().await.map_err(|error| error.to_string())?;
         Ok(LiveSources { working: working.into_iter().map(|id| id.as_str().to_owned()).collect(), agent_working, pool, now: (self.now_ms)() })
+    }
+
+    fn response_activity(&self, id: &str) -> Option<(ResponseActivity, i64)> {
+        let handle = self.directory.handle(&mixdog_core_api::ids::ThreadId::from(id))?;
+        // Non-terminal progress can linger after a turn unwinds; only report while a run is held.
+        if !handle.run_held() {
+            return None;
+        }
+        let now = (self.now_ms)();
+        handle.response_activity(now).map(|activity| (activity, now))
     }
 }
 

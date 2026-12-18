@@ -87,6 +87,10 @@ pub struct Block {
     pub blocked_quota: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_with_credits: Option<bool>,
+    /// The refusal named its quota reset and `blocked_until` is that reset: the window it ran out stays out until then,
+    /// whatever a meter of the same window reads before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reset: Option<bool>,
 }
 
 /// One account row. The latest block's fields sit on the row; earlier blocks
@@ -114,6 +118,8 @@ pub struct Account {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_with_credits: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reset: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_buckets: Option<Vec<Block>>,
     /// The user's own ceiling on every percentage window of the account: a window at or past it serves no model it
     /// gates. `None`: no cap.
@@ -139,6 +145,7 @@ impl Account {
                 blocked_source: self.blocked_source.clone(),
                 blocked_quota: self.blocked_quota,
                 blocked_with_credits: self.blocked_with_credits,
+                blocked_reset: self.blocked_reset,
             });
         }
         blocks
@@ -151,6 +158,7 @@ impl Account {
         self.blocked_source = None;
         self.blocked_quota = None;
         self.blocked_with_credits = None;
+        self.blocked_reset = None;
         self.blocked_buckets = None;
     }
 
@@ -163,6 +171,7 @@ impl Account {
         self.blocked_source = latest.blocked_source;
         self.blocked_quota = latest.blocked_quota;
         self.blocked_with_credits = latest.blocked_with_credits;
+        self.blocked_reset = latest.blocked_reset;
         if !blocks.is_empty() {
             self.blocked_buckets = Some(blocks);
         }

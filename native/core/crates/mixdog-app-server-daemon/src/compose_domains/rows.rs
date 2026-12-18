@@ -17,6 +17,8 @@ use mixdog_core_domains::domains::feedback::RelayUrl;
 use mixdog_core_domains::domains::host::HostService;
 use mixdog_core_domains::domains::instructions::InstructionPaths;
 use mixdog_core_domains::domains::instructions::InstructionsService;
+use super::adapters::DaemonHarnessPreview;
+use super::adapters::RefreshingInstructionsChanged;
 use mixdog_core_domains::domains::update::REGISTRY_URL;
 use mixdog_core_domains::domains::update::UpdateConfig;
 use mixdog_core_domains::domains::update::UpdateService;
@@ -74,6 +76,7 @@ pub(super) async fn build(
     publisher: Arc<dyn mixdog_core_api::state::StatePublisher>,
     tool_modules: Arc<ToolModules>,
     session_attachments: Arc<dyn mixdog_core_ports::ports::domain_sessions::SessionAttachments>,
+    harness_tools: Arc<dyn super::HarnessToolSource>,
 ) -> Result<Rows, ComposeDomainsError> {
     let tokens = &inputs.tokens;
     let seams = &inputs.seams;
@@ -104,14 +107,26 @@ pub(super) async fn build(
     );
     services.push(host.clone());
 
+    harness_tools.refresh_harness().await;
+    let instructions_changed = Arc::new(RefreshingInstructionsChanged::new(seams.instructions_changed.clone(), harness_tools.clone()));
+    let shipped_rules = inputs.paths.package_root.join("src").join("rules");
+    let harness_preview = Arc::new(DaemonHarnessPreview::new(
+        inputs.paths.package_root.join("src"),
+        inputs.paths.data_dir.clone(),
+        config.clone(),
+        harness_tools,
+        tokens.interactive_io,
+    ));
     services.push(InstructionsService::new(
         InstructionPaths {
             shipped_orchestration: inputs.paths.package_root.join("src").join("orchestration"),
             shipped_output_styles: inputs.paths.package_root.join("src").join("output-styles"),
+            shipped_rules,
             data_dir: inputs.paths.data_dir.clone(),
         },
         tool_modules,
-        seams.instructions_changed.clone(),
+        instructions_changed,
+        harness_preview,
         inputs.scopes.scopes("instructions")?,
         tokens,
     ));

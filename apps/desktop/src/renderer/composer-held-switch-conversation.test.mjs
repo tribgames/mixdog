@@ -439,6 +439,59 @@ test('Retry on the outgoing transcript’s failed turn while the lane is held re
   assert.equal(input().value, 'for b', 'and the picked draft is left alone');
 });
 
+test('Retry after partial output continues the failed turn without submitting another user message', async (t) => {
+  const { document, show, frame, click, ran, submits, sessionSubmits } = await mountConversation(t, {
+    rows: true,
+    capability: ({ capability }) => (capability === 'retryFailedTurn' ? true : undefined),
+  });
+  const items = [
+    { kind: 'user', id: 'u12', text: 'Continue from where you left off.' },
+    { kind: 'assistant', id: 'a12', text: 'I started looking.' },
+    { kind: 'turndone', id: 'd12', attemptId: 'run12', status: 'failed', message: 'The model stopped.' },
+  ];
+  const lane = { items, failedTurnKeys: ['attempt:run12'] };
+  await show({ shown: 'sess_a12', selected: 'sess_a12', lane });
+  await frame();
+  await show({ shown: 'sess_a12', selected: 'sess_b12', lane });
+  const retry = [...document.querySelectorAll('.transcript-error-notice button')].find((entry) =>
+    entry.textContent.includes('Retry')
+  );
+  assert.ok(retry);
+  await click(retry);
+  assert.deepEqual([...submits, ...sessionSubmits], []);
+  assert.deepEqual(ran('retryFailedTurn', 'sess_a12').map((request) => request.args), [['sess_a12', 'attempt:run12']]);
+  assert.equal(document.querySelector('.transcript').textContent.split(items[0].text).length - 1, 1);
+
+  const failedAgain = {
+    items: [...items, { kind: 'turndone', id: 'd13', attemptId: 'run13', status: 'failed', message: 'Failed again.' }],
+    failedTurnKeys: ['attempt:run12', 'attempt:run13'],
+  };
+  await show({ shown: 'sess_a12', selected: 'sess_a12', lane: failedAgain });
+  await frame();
+  const again = [...document.querySelectorAll('.transcript-error-notice button')].find((entry) =>
+    entry.textContent.includes('Retry')
+  );
+  assert.ok(again);
+  await click(again);
+  assert.deepEqual(ran('retryFailedTurn', 'sess_a12').at(-1).args, ['sess_a12', 'attempt:run13']);
+  const separateFailure = {
+    items: [
+      ...failedAgain.items,
+      { kind: 'assistant', id: 'a14', text: 'Continuing the investigation.' },
+      { kind: 'turndone', id: 'd14', attemptId: 'run14', status: 'failed', retryContinuation: true, message: 'Failed.' },
+    ],
+    failedTurnKeys: [...failedAgain.failedTurnKeys, 'attempt:run14'],
+  };
+  await show({ shown: 'sess_a12', selected: 'sess_a12', lane: separateFailure });
+  await frame();
+  const lastError = [...document.querySelectorAll('.transcript-error-notice')].at(-1);
+  const resume = [...lastError.querySelectorAll('button')].find((entry) => entry.textContent.includes('Retry'));
+  assert.ok(resume, 'a failed continuation can be retried without a visible prompt in its error group');
+  await click(resume);
+  assert.deepEqual(ran('retryFailedTurn', 'sess_a12').at(-1).args, ['sess_a12', 'attempt:run14']);
+  assert.deepEqual([...submits, ...sessionSubmits], []);
+});
+
 test('a waiting send is dropped when the picked lane cannot be read, and the draft stays editable', async (t) => {
   const pane = await mountConversation(t);
   const { show, input, type, press, submits } = pane;

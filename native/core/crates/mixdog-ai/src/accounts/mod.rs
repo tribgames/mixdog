@@ -69,6 +69,9 @@ pub const MAX_ACCOUNTS: usize = 20;
 /// A refusal block is an avoidance hint for the roster, not the retry
 /// schedule: capped so a header asking for days cannot idle an account.
 pub const MAX_BLOCK_MS: i64 = 6 * 60 * 60_000;
+/// How far a meter's reset may sit past a refusal's named reset and still be the same cycle: the refusal states its
+/// reset as a countdown read at the refusal, the meter as a time read at the measurement.
+const RESET_MATCH_MS: i64 = 60_000;
 const MAX_LABEL: usize = 80;
 
 #[derive(Debug, thiserror::Error)]
@@ -779,6 +782,7 @@ impl AccountStore {
             row.usage = Some(usage);
             row.has_credits = has_credits;
             let usage = row.usage.clone();
+            let now = clock_ms(&*clock);
             let kept: Vec<Block> = row
                 .blocks()
                 .into_iter()
@@ -787,6 +791,14 @@ impl AccountStore {
                         return false;
                     }
                     let measured: Vec<&Window> = policy::block_evidence_windows(&usage, block).into_iter().filter(|w| w.used_pct.is_some()).collect();
+                    // A refusal that named its reset is lifted only by a reading of a later cycle: within the cycle it
+                    // ran out, the meter lags it and reads just under 100%.
+                    if block.blocked_reset == Some(true)
+                        && block.blocked_until > now
+                        && !measured.iter().any(|w| w.reset_at.is_some_and(|reset| reset > block.blocked_until + RESET_MATCH_MS))
+                    {
+                        return true;
+                    }
                     // Lifted: some measured window and every one below 100%.
                     measured.is_empty() || !measured.iter().all(|w| w.used_pct.is_some_and(|p| p < 100.0))
                 })
@@ -846,6 +858,7 @@ impl AccountStore {
                 blocked_source: options.server_scheduled.then(|| "retry-after".to_owned()),
                 blocked_quota: options.quota.then_some(true),
                 blocked_with_credits: with_credits.then_some(true),
+                blocked_reset: options.reset.then_some(true),
             };
             let mut blocks: Vec<Block> =
                 row.blocks().into_iter().filter(|b| b.blocked_until > now && b.blocked_model.as_deref().unwrap_or("") != scope).collect();

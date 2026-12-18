@@ -212,7 +212,11 @@ fn finalize(mut tools: Tools, request: &Resolve<'_>) -> Tools {
     if let Some(allowed) = request.schema_allowed {
         tools.retain(|t| allowed.iter().any(|a| a.to_lowercase() == name(t).to_lowercase()));
     }
-    tools.retain(|t| !request.disallowed.iter().any(|d| d.to_lowercase() == name(t).to_lowercase()));
+    tools.retain(|t| {
+        let lower = name(t).to_lowercase();
+        let gate = if matches!(lower.as_str(), "local_fetch" | "image_fetch") { "web_fetch" } else { lower.as_str() };
+        !request.disallowed.iter().any(|d| d.eq_ignore_ascii_case(gate))
+    });
     if request.agent_owned {
         tools.retain(|t| !AGENT_DENIED_TOOLS.contains(&name(t).to_lowercase().as_str()));
         tools = ordered(tools);
@@ -386,6 +390,7 @@ impl SessionToolBuilder {
         let fixed = fixed_surface_mode(header.get("deferredProviderMode"), header.get("toolExposureMode"));
         let held_edit = holds_edit_tool(header, model);
         let excluded: HashSet<&str> = surface.route_excluded.iter().map(|(name, _)| name.as_str()).collect();
+        let harness_disabled = surface.live_harness_disabled.as_deref().unwrap_or(&surface.harness_disabled);
         // First occurrence wins across resolved -> bridge -> standalone, matching `.chain().find()`.
         let mut live_by_name: HashMap<&str, &Arc<dyn Tool>> = HashMap::with_capacity(resolved.len() + bridge.len() + standalone.len());
         for tool in resolved.iter().chain(&bridge).chain(&standalone) {
@@ -400,7 +405,7 @@ impl SessionToolBuilder {
         let tools: Tools = surface
             .active_tools
             .iter()
-            .filter(|active| !excluded.contains(active.as_str()))
+            .filter(|active| !excluded.contains(active.as_str()) && mixdog_tools::policy::surface::tool_disabled_in(active, harness_disabled).is_none())
             .filter_map(|active| {
                 let live = live_by_name.get(active.as_str()).copied().cloned();
                 // Fixed surfaces keep the stored MCP definition even on reconnect. Bind it here, before any request

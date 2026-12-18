@@ -161,7 +161,7 @@ const OPEN_TARGETS: [(&str, &str); 21] = [
     ("websearch", "Desktop: Workflows → Web Search · TUI: /websearch"),
     ("workflow", "Desktop: Workflows · TUI: /workflow"),
     ("agents", "Desktop: Workflows → Agents · TUI: /agents"),
-    ("outputstyle", "Desktop: Settings → Output style · TUI: /OutputStyle"),
+    ("outputstyle", "Desktop: Settings → Harness configuration → Output style · TUI: /OutputStyle"),
     ("theme", "Desktop: Settings → Theme · TUI: /theme"),
     ("profile", "Desktop: Settings → General → Profile · TUI: /profile"),
     ("autoclear", "Desktop: Settings → Context · TUI: /autoclear"),

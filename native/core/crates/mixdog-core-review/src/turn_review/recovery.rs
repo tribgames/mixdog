@@ -868,34 +868,6 @@ fn excluded_path_entry(rel_path: String, reason: RecoveryExcludedReason, detail:
     }
 }
 
-/// The turn-end state the sealed `end_tree` holds: the live file's own fingerprint and mode while
-/// its bytes match the sealed ones, else the sealed bytes, so Undo leaves a post-seal edit or
-/// deletion untouched.
-fn sealed_end_state(
-    live: Option<&recovery_fs::LiveInspectMeta>,
-    end_raw: Option<&Vec<u8>>,
-    end_filt: Option<&Vec<u8>>,
-    git_oid: Option<String>,
-    end_git_mode: u32,
-) -> Option<RecoveryPathState> {
-    if let Some(recovery_fs::LiveInspectMeta::RegularFile { sha256, lf_sha256, size, mode, .. }) = live {
-        let matches_raw = end_raw.is_some_and(|b| b.len() as u64 == *size && recovery_fs::sha256_hex(b) == *sha256);
-        let matches_filt = end_filt.is_some_and(|b| b.len() as u64 == *size && recovery_fs::sha256_hex(b) == *sha256);
-        let eol_active = end_raw.is_some() && end_filt.is_some() && end_raw != end_filt;
-        let matches_lf_norm = eol_active && end_raw.is_some_and(|b| recovery_fs::sha256_lf_normalized_hex(b) == *lf_sha256);
-        if matches_raw || matches_filt || matches_lf_norm {
-            return Some(RecoveryPathState::Present { sha256: sha256.clone(), size: *size, mode: Some(*mode), git_oid, blob_stored: false });
-        }
-    }
-    end_filt.or(end_raw).map(|sealed_bytes| RecoveryPathState::Present {
-        sha256: recovery_fs::sha256_hex(sealed_bytes),
-        size: sealed_bytes.len() as u64,
-        mode: Some(end_git_mode),
-        git_oid,
-        blob_stored: false,
-    })
-}
-
 /// The turn-start states the baseline's raw and checkout-filtered blobs give (the filtered one
 /// only when it differs).
 fn shadow_start_candidates(raw: Option<&Vec<u8>>, filtered: Option<&Vec<u8>>, mode: u32, git_oid: Option<String>) -> Vec<RecoveryPathState> {
@@ -1785,6 +1757,40 @@ impl Inner {
         })
     }
 
+    /// Use the live fingerprint and mode only for a match, so Undo leaves a post-seal edit or deletion untouched.
+    async fn sealed_end_state(
+        &self,
+        root: &str,
+        tree: &str,
+        path: &str,
+        limit: u64,
+        live: Option<&recovery_fs::LiveInspectMeta>,
+        diff: Option<&ShadowDiffEntry>,
+    ) -> Option<RecoveryPathState> {
+        let raw = self.worktrees.read_shadow_blob_raw(root, tree, path, limit).await;
+        let matches_live = |bytes: &[u8]| {
+            matches!(live, Some(recovery_fs::LiveInspectMeta::RegularFile { size, sha256, .. })
+                if bytes.len() as u64 == *size && recovery_fs::sha256_hex(bytes) == *sha256)
+        };
+        let matches_raw = raw.as_deref().is_some_and(matches_live);
+        let filtered = if matches_raw { None } else { self.worktrees.read_shadow_blob_filtered(root, tree, path, limit).await };
+        let git_oid = diff.and_then(|d| d.new_oid.clone());
+        if let Some(recovery_fs::LiveInspectMeta::RegularFile { sha256, lf_sha256, size, mode, .. }) = live {
+            let eol_active = filtered.is_some() && raw != filtered;
+            let matches_lf_norm = eol_active && raw.as_deref().is_some_and(|b| recovery_fs::sha256_lf_normalized_hex(b) == *lf_sha256);
+            if matches_raw || filtered.as_deref().is_some_and(matches_live) || matches_lf_norm {
+                return Some(RecoveryPathState::Present { sha256: sha256.clone(), size: *size, mode: Some(*mode), git_oid, blob_stored: false });
+            }
+        }
+        filtered.or(raw).map(|bytes| RecoveryPathState::Present {
+            sha256: recovery_fs::sha256_hex(&bytes),
+            size: bytes.len() as u64,
+            mode: Some(parse_git_mode(diff.and_then(|d| d.new_mode.as_deref()))),
+            git_oid,
+            blob_stored: false,
+        })
+    }
+
     /// Compare turn-start and turn-end snapshots at seal and build the turn's `TurnRecoveryRecord`,
     /// returning GC pins for any newly written recovery blobs so the caller holds them until
     /// after the turn change record is durably persisted.
@@ -2232,12 +2238,7 @@ impl Inner {
             if !old_absent_at_end || !new_absent_at_start {
                 continue;
             }
-            let end_git_mode = parse_git_mode(diff_new.and_then(|d| d.new_mode.as_deref()));
-            let end_raw = self.worktrees.read_shadow_blob_raw(&snap_root, &end_tree, new_path, tool_max_bytes).await;
-            let end_filt = self.worktrees.read_shadow_blob_filtered(&snap_root, &end_tree, new_path, tool_max_bytes).await;
-            let Some(new_end_state) =
-                sealed_end_state(live_map.get(&new_key), end_raw.as_ref(), end_filt.as_ref(), diff_new.and_then(|d| d.new_oid.clone()), end_git_mode)
-            else {
+            let Some(new_end_state) = self.sealed_end_state(&snap_root, &end_tree, new_path, tool_max_bytes, live_map.get(&new_key), diff_new).await else {
                 continue;
             };
             let old_git_mode = parse_git_mode(diff_old.and_then(|d| d.old_mode.as_deref()));
@@ -2364,18 +2365,12 @@ impl Inner {
             // Resolve the sealed end state against `end_tree` so post-seal edits or recreations
             // are NEVER adopted as the turn's expected end state.
             let blob_read_limit = if tool_idx.is_some() { tool_max_bytes } else { max_file_bytes };
-            let end_git_mode = parse_git_mode(diff.and_then(|d| d.new_mode.as_deref()));
             let present_in_end_tree = match diff {
                 Some(d) => d.status != "D" && d.new_oid.is_some(),
                 None => !became_ignored && end_ex.is_none() && (is_eol_cand || !matches!(live, None | Some(recovery_fs::LiveInspectMeta::Absent))),
             };
-            let sealed_end_present: Option<RecoveryPathState> = if present_in_end_tree {
-                let end_raw = self.worktrees.read_shadow_blob_raw(&snap_root, &end_tree, rel, blob_read_limit).await;
-                let end_filt = self.worktrees.read_shadow_blob_filtered(&snap_root, &end_tree, rel, blob_read_limit).await;
-                sealed_end_state(live, end_raw.as_ref(), end_filt.as_ref(), diff.and_then(|d| d.new_oid.clone()), end_git_mode)
-            } else {
-                None
-            };
+            let sealed_end_present: Option<RecoveryPathState> =
+                if present_in_end_tree { self.sealed_end_state(&snap_root, &end_tree, rel, blob_read_limit, live, diff).await } else { None };
 
             let end_state_for_tool = tool_check_end_state(sealed_end_present.as_ref(), diff, end_ex, became_ignored, live);
 

@@ -519,6 +519,7 @@ function usePositionedTranscriptWindow<T extends { readonly id?: unknown }>(
     if (loose) move({ kind: 'follow' });
   }, [loose, move, facts?.version]);
   const hasOlder = inView ? inView.older : !historyActive && liveHasOlder;
+  const hasNewer = historyActive && (inView ? inView.newer : items.length > 0);
   // Rows kept on screen while their stretch is away are of no stretch held: what lies above them is not known.
   const atStart = inView ? inView.older === false : !historyActive && liveHasOlder === false;
   const lastId = items.at(-1)?.id;
@@ -776,6 +777,7 @@ function usePositionedTranscriptWindow<T extends { readonly id?: unknown }>(
   return {
     items,
     hasOlder,
+    hasNewer,
     /** The rows shown begin with the conversation's first item. */
     atStart,
     // A read's end is a change too: a pane that still does not fill asks again once the read it waited on is answered.
@@ -898,9 +900,11 @@ function useLegacyTranscriptWindow<T extends { readonly id?: unknown }>(
   const items = held ? held.items : tail.items;
   const tailHasOlder = tail.items === liveItems ? liveHasOlder : tail.hasOlder;
   const hasOlder = held ? held.hasOlder : tailHasOlder;
+  const hasNewer = held?.hasNewer === true;
   return {
     items,
     hasOlder,
+    hasNewer,
     atStart: hasOlder === false,
     /** Changes whenever what a paging decision reads does: the rows shown, where the live window begins, whether older rows
      *  exist, a positional page (useTranscriptHistoryFill decides again at each). */

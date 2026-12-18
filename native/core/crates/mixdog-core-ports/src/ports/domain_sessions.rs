@@ -71,8 +71,8 @@ pub struct SessionFacts {
 pub struct CallerChain {
     /// `routeFallbackPosition(caller, config)`.
     pub position: Value,
-    /// `sameRouteModel(sessionChainSource(caller, config), sessionRoutePrimary(caller))`.
-    pub source_is_primary: bool,
+    /// The configured route before the caller's selection reorders it.
+    pub source: Option<Value>,
 }
 
 /// The live sessions of this process and the lane that reaches another one.

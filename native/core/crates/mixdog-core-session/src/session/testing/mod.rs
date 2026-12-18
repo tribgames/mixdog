@@ -1915,6 +1915,7 @@ impl RunFactory for ScriptRuns {
 pub struct RecFeed {
     inner: MockFeed,
     pub frames: Mutex<Vec<(u64, Value)>>,
+    pub batches: Mutex<Vec<Vec<(u64, Value)>>>,
     /// How many times the producer told the feed it rests ([`Feed::rest`]).
     pub rested: std::sync::atomic::AtomicUsize,
     published: Arc<tokio::sync::Notify>,
@@ -1986,6 +1987,9 @@ impl Feed for RecFeed {
                     }
                 }
             }
+        }
+        if !decoded.is_empty() {
+            lock(&self.batches).push(decoded.clone());
         }
         lock(&self.frames).extend(decoded);
         let published = self.inner.publish(frames, view);
@@ -2079,6 +2083,17 @@ impl RecFeeds {
         };
         lock(&feed.frames).iter().map(|(seq, frame)| (*seq, frame["method"].as_str().unwrap_or_default().to_owned(), frame["params"].clone())).collect()
     }
+    /// Frames of the newest feed instance of `id`, grouped by each `Feed::publish` call.
+    pub fn batches(&self, id: &str) -> Vec<Vec<(u64, String, Value)>> {
+        let feeds = lock(&self.feeds);
+        let Some(feed) = feeds.get(&FeedId::from(id)).and_then(|all| all.last()) else {
+            return Vec::new();
+        };
+        lock(&feed.batches)
+            .iter()
+            .map(|batch| batch.iter().map(|(seq, frame)| (*seq, frame["method"].as_str().unwrap_or_default().to_owned(), frame["params"].clone())).collect())
+            .collect()
+    }
 }
 
 impl FeedFactory for RecFeeds {
@@ -2090,6 +2105,7 @@ impl FeedFactory for RecFeeds {
             shown: Mutex::default(),
             inner: MockFeed::new(id.clone(), epoch, view, MockLimits::default()),
             frames: Mutex::new(Vec::new()),
+            batches: Mutex::new(Vec::new()),
             rested: Default::default(),
             published: self.published.clone(),
             gate: self.publish_gate.clone(),

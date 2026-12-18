@@ -15,18 +15,21 @@ use crate::env::TailReminder;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TailRole {
     Lead,
-    /// Agent mode.
+    Mixy,
+    /// Agent mode (non-Mixy bot).
     Bot,
-    /// Agent-owned session.
-    Worker,
+    /// Agent-owned session (sub-agent / worker).
+    Agent,
 }
 
 impl TailRole {
-    fn name(self) -> &'static str {
+    /// Whether a rule's `role` tag matches this session role; legacy `"worker"` maps to `Agent`.
+    pub fn matches_tag(self, tag: &str) -> bool {
         match self {
-            Self::Lead => "lead",
-            Self::Bot => "bot",
-            Self::Worker => "worker",
+            Self::Lead => tag == "lead",
+            Self::Mixy => tag == "mixy",
+            Self::Bot => tag == "bot",
+            Self::Agent => matches!(tag, "agent" | "worker"),
         }
     }
 }
@@ -50,18 +53,7 @@ pub struct TailRule {
 }
 
 /// The built-in rules every session's requests are matched against.
-///
-/// Claude Opus 5.5 drifts into English in long agentic turns, where English tool results sit between the user's
-/// message and its answer. Naming user-facing text alone, conditionally or not, did not reach the short notes between
-/// tool calls, which stayed English: the rule names them.
-pub const TAIL_REMINDER_RULES: &[TailRule] = &[TailRule {
-    id: "opus-5-5-language",
-    provider: &[],
-    model: &["claude-opus-5-5"],
-    language: &["ko", "ja", "zh-Hans", "zh-Hant", "es", "fr", "de", "pt", "ru", "it", "vi", "th", "id", "hi", "ar", "tr", "pl", "nl", "uk"],
-    role: &["lead", "bot"],
-    text: "Write all user-facing text in {language}, including the short notes between tool calls.",
-}];
+pub const TAIL_REMINDER_RULES: &[TailRule] = &[];
 
 /// A provider id's family, for rules written against the family.
 fn provider_family(provider: &str) -> Option<&'static str> {
@@ -114,18 +106,66 @@ pub struct TailContext {
     pub role: TailRole,
 }
 
-fn rule_matches(rule: &TailRule, context: &TailContext, model: &str) -> bool {
+/// Owned variant of [`TailRule`] for rules loaded dynamically from `rules/models/*.md`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnedTailRule {
+    pub id: String,
+    pub label: String,
+    pub provider: Vec<String>,
+    pub model: Vec<String>,
+    pub language: Vec<String>,
+    pub role: Vec<String>,
+    /// May use `{language}`.
+    pub text: String,
+}
+
+impl From<&TailRule> for OwnedTailRule {
+    fn from(rule: &TailRule) -> Self {
+        Self {
+            id: rule.id.to_owned(),
+            label: rule.id.to_owned(),
+            provider: rule.provider.iter().map(|s| (*s).to_owned()).collect(),
+            model: rule.model.iter().map(|s| (*s).to_owned()).collect(),
+            language: rule.language.iter().map(|s| (*s).to_owned()).collect(),
+            role: rule.role.iter().map(|s| (*s).to_owned()).collect(),
+            text: rule.text.to_owned(),
+        }
+    }
+}
+
+/// A matched tail rule with `{language}` substituted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchedTailReminder {
+    pub id: String,
+    pub label: String,
+    pub text: String,
+}
+
+fn matches_tags<S: AsRef<str>>(provider: &[S], model_tags: &[S], language: &[S], role: &[S], context: &TailContext, model: &str) -> bool {
     let family = provider_family(&context.provider);
-    if !rule.provider.is_empty() && !rule.provider.iter().any(|p| *p == context.provider || family == Some(*p)) {
+    if !provider.is_empty() && !provider.iter().any(|p| p.as_ref() == context.provider || family == Some(p.as_ref())) {
         return false;
     }
-    if !rule.model.is_empty() && !rule.model.contains(&model_family_id(model).as_str()) {
+    if !model_tags.is_empty() {
+        let model_family = model_family_id(model);
+        if !model_tags.iter().any(|m| {
+            let tag = m.as_ref();
+            tag == model_family || {
+                let tag_family = model_family_id(tag);
+                !tag_family.is_empty() && tag_family == model_family
+            }
+        }) {
+            return false;
+        }
+    }
+    if !language.is_empty() && !context.language.as_ref().is_some_and(|l| language.iter().any(|tag| tag.as_ref() == l.id)) {
         return false;
     }
-    if !rule.language.is_empty() && !context.language.as_ref().is_some_and(|l| rule.language.contains(&l.id.as_str())) {
-        return false;
-    }
-    rule.role.is_empty() || rule.role.contains(&context.role.name())
+    role.is_empty() || role.iter().any(|tag| context.role.matches_tag(tag.as_ref()))
+}
+
+fn rule_matches(rule: &TailRule, context: &TailContext, model: &str) -> bool {
+    matches_tags(rule.provider, rule.model, rule.language, rule.role, context, model)
 }
 
 /// The joined text of every matching rule wrapped as one system-reminder, or
@@ -134,6 +174,34 @@ pub fn match_tail_reminder(context: &TailContext, model: &str, rules: &[TailRule
     let name = context.language.as_ref().map_or("", |l| l.name.as_str());
     let texts: Vec<String> = rules.iter().filter(|rule| rule_matches(rule, context, model)).map(|rule| rule.text.replace("{language}", name)).collect();
     (!texts.is_empty()).then(|| format!("<system-reminder>{}</system-reminder>", texts.join("\n")))
+}
+
+/// Every matching owned rule in input order with `{language}` substituted.
+pub fn match_owned_tail_reminders(context: &TailContext, model: &str, rules: &[OwnedTailRule]) -> Vec<MatchedTailReminder> {
+    let name = context.language.as_ref().map_or("", |l| l.name.as_str());
+    rules
+        .iter()
+        .filter(|rule| !rule.text.is_empty() && matches_tags(&rule.provider, &rule.model, &rule.language, &rule.role, context, model))
+        .map(|rule| MatchedTailReminder {
+            id: rule.id.clone(),
+            label: if rule.label.is_empty() { rule.id.clone() } else { rule.label.clone() },
+            text: rule.text.replace("{language}", name),
+        })
+        .collect()
+}
+
+/// Wraps matched reminders in one `<system-reminder>` block, or `None` when empty.
+pub fn format_tail_reminders(matched: &[MatchedTailReminder]) -> Option<String> {
+    if matched.is_empty() {
+        return None;
+    }
+    let texts: Vec<&str> = matched.iter().map(|item| item.text.as_str()).collect();
+    Some(format!("<system-reminder>{}</system-reminder>", texts.join("\n")))
+}
+
+/// The joined text of every matching owned rule wrapped as one system-reminder, or `None`.
+pub fn match_owned_tail_reminder(context: &TailContext, model: &str, rules: &[OwnedTailRule]) -> Option<String> {
+    format_tail_reminders(&match_owned_tail_reminders(context, model, rules))
 }
 
 /// The session's tail reminder source: `rules` ([`TAIL_REMINDER_RULES`] for a
@@ -146,5 +214,17 @@ pub struct RuleTailReminder {
 impl TailReminder for RuleTailReminder {
     fn text(&self, model: &str) -> Option<String> {
         match_tail_reminder(&self.context, model, self.rules)
+    }
+}
+
+/// Tail reminder source backed by dynamically loaded [`OwnedTailRule`]s.
+pub struct DynamicTailReminder {
+    pub context: TailContext,
+    pub rules: Vec<OwnedTailRule>,
+}
+
+impl TailReminder for DynamicTailReminder {
+    fn text(&self, model: &str) -> Option<String> {
+        match_owned_tail_reminder(&self.context, model, &self.rules)
     }
 }

@@ -316,6 +316,7 @@ export class RelaySession {
   private keep(code: number, reason: string): boolean {
     if (!this.resumable()) return false;
     this.kept = true;
+    this.deps.kept?.();
     this.clearWakeTimer();
     this.awaitingPong = false;
     this.unproven = false;

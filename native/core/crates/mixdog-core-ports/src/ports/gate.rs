@@ -56,6 +56,10 @@ pub trait GateEnv: Send + Sync {
     fn live_setting_denied(&self) -> Vec<String> {
         Vec::new()
     }
+    /// Arbitrary tools switched off by `harness.json` `disabledTools` right now.
+    fn live_harness_disabled(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 pub struct SessionGate {
@@ -151,6 +155,10 @@ impl GateSession for SessionGate {
 
     fn live_setting_denied(&self) -> Vec<String> {
         self.env.live_setting_denied()
+    }
+
+    fn live_harness_disabled(&self) -> Vec<String> {
+        self.env.live_harness_disabled()
     }
 }
 

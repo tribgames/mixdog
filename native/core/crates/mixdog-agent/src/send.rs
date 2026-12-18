@@ -392,7 +392,7 @@ impl Run {
         }
         // One identity per send, shared by its attempts: the run's options would hand every send of the run the same one.
         options.send_identity = self.send_identity.clone();
-        options.send_identity.turn_cancel = Some(self.cancel.clone());
+        options.send_identity.turn_cancel = Some(self.provider_turn.token().clone());
         options.provider_state = self.provider_state.clone();
         let provider = Arc::clone(&self.provider);
         options.send_group = Some(self.send_group.get_or_insert_with(|| SendGroup::new(provider)).id.clone());

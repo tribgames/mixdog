@@ -19,10 +19,12 @@ use mixdog_core_api::CoreError;
 use mixdog_core_api::Reply;
 use mixdog_core_api::domain::approval::ApprovalId;
 use mixdog_core_api::ids::OpId;
+use mixdog_core_api::ids::QueuedId;
 use mixdog_core_api::ids::TurnId;
 use mixdog_core_api::server_request::PendingServerRequest;
 use mixdog_protocol::ApprovalResolution;
 use mixdog_store::schema::record::Record;
+use mixdog_store::schema::record::ItemRecord;
 use mixdog_store::schema::record::{ApprovalPhase, QueueAction, RunPhase};
 use serde_json::Value;
 use tokio::sync::oneshot;
@@ -102,6 +104,23 @@ pub(crate) struct HandedUnit {
     pub records: Vec<(u64, CommitRecord, usize)>,
 }
 
+/// Pre-durability run-state delta and deferred routine starts for an atomic native steering commit.
+/// On durable release, routines start and join `turn` and `unsaved_messages` is added; on unit
+/// withdrawal, the pre-durability run mutations and latch claims are undone and routines return.
+pub(crate) struct SteerCommitEffect {
+    pub turn: TurnId,
+    pub qids: Vec<String>,
+    pub submissions: Vec<String>,
+    pub injected_ids: Vec<String>,
+    pub steer_marked: Vec<QueuedId>,
+    pub identities: Vec<String>,
+    pub unsaved_messages: u64,
+    pub last_model_before: Option<ItemRecord>,
+    pub last_model_after_iid: Option<String>,
+    pub suppressed: Vec<String>,
+    pub routines: Vec<(String, super::control::RoutineStart)>,
+}
+
 /// What happens when an entry is released, or fails.
 pub(crate) enum Effect {
     Reply {
@@ -166,6 +185,8 @@ pub(crate) enum Effect {
         before: super::delegation::TurnChain,
         after: super::delegation::TurnChain,
     },
+    /// Deferred routine settlement and rollback state for an atomic native steering unit.
+    SteerCommit(Box<SteerCommitEffect>),
 }
 
 pub(crate) struct Entry {
@@ -514,6 +535,10 @@ impl Outbox {
     /// The last entry holding a record, if it was pushed at `from` or after.
     pub fn last_durable_mut(&mut self, from: u64) -> Option<&mut Entry> {
         self.entries.iter_mut().rev().take_while(|entry| entry.id >= from).find(|entry| entry.durable.is_some())
+    }
+
+    pub fn effects_mut(&mut self) -> impl Iterator<Item = &mut Effect> {
+        self.entries.iter_mut().flat_map(|entry| entry.effects.iter_mut())
     }
 
     pub fn get_mut(&mut self, id: u64) -> Option<&mut Entry> {

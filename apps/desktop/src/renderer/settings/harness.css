@@ -1,0 +1,531 @@
+/* Harness configuration shell, accordion rows, inline markdown editor, preview pane, and modal. */
+
+.harness-page,
+.harness-page-editor {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.harness-page-editor[hidden] {
+  display: none;
+}
+
+.harness-page .settings-group-head {
+  align-items: center;
+}
+
+.harness-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.harness-add-btn:focus-visible,
+.harness-row-trigger:focus-visible,
+.harness-input:focus-visible,
+.harness-textarea:focus-visible {
+  outline: 1.5px solid var(--mx-focus);
+  outline-offset: -1px;
+}
+
+.harness-page-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.harness-add-btn {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  flex: 0 0 28px;
+  display: grid;
+  place-items: center;
+  margin: -2px -4px -2px 0;
+  padding: 0;
+  color: var(--mx-icon-muted);
+  background: transparent;
+  box-shadow: none;
+}
+
+.harness-add-btn:hover:not(:disabled) {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+
+.harness-block {
+  min-width: 0;
+  border-bottom: var(--mx-hairline) solid var(--mx-border-muted);
+}
+
+.harness-block:last-child {
+  border-bottom: 0;
+}
+
+.harness-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+}
+
+.harness-row + .harness-row {
+  border-top: var(--mx-hairline) solid var(--mx-border-muted);
+}
+
+.harness-row-trigger,
+.harness-row-static {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  margin-inline: -8px;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  background: transparent;
+  color: var(--mx-text);
+  font: inherit;
+  font-size: var(--mx-font-ui);
+  font-weight: var(--mx-weight-label);
+  line-height: var(--mx-line-ui);
+  text-align: left;
+}
+
+.harness-row-trigger {
+  cursor: pointer;
+  transition:
+    background-color var(--mx-motion-ink),
+    color var(--mx-motion-ink);
+}
+
+.harness-row-trigger:hover:not(:disabled) {
+  background: var(--mx-surface-plate);
+}
+
+.harness-row-trigger:hover:not(:disabled) .harness-chevron {
+  color: var(--mx-icon);
+}
+
+.harness-row-trigger:disabled {
+  margin-inline: 0;
+  padding-inline: 0;
+  cursor: default;
+}
+
+.harness-row-title {
+  min-width: 0;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
+.harness-row-code {
+  flex: 0 1 auto;
+  min-width: 0;
+  font: var(--mx-font-micro) / var(--mx-line-micro) var(--mx-font-mono);
+  color: var(--mx-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.harness-chevron {
+  flex: 0 0 auto;
+  color: var(--mx-icon-muted);
+  transition:
+    transform var(--mx-motion-chrome),
+    color var(--mx-motion-ink);
+}
+
+.harness-row-trigger[aria-expanded='true'] .harness-chevron {
+  transform: rotate(90deg);
+  color: var(--mx-icon);
+}
+
+.harness-row-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.harness-block.is-disabled > .harness-row .harness-row-title {
+  color: var(--mx-text-muted);
+}
+
+.harness-choice {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+  margin: 0 0 0 -11px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.harness-choice::before,
+.harness-choice::after {
+  content: '';
+  grid-area: 1 / 1;
+  border-radius: 50%;
+}
+
+.harness-choice::before {
+  width: 18px;
+  height: 18px;
+  background: var(--mx-bg-base);
+  box-shadow: inset 0 0 0 1.5px var(--mx-bg-contrast);
+  transition:
+    background-color var(--mx-motion-ink),
+    box-shadow var(--mx-motion-ink);
+}
+
+.harness-choice::after {
+  width: 7px;
+  height: 7px;
+  background: var(--mx-grey-100);
+  transform: scale(0);
+  transition: transform var(--mx-motion-ink);
+}
+
+.harness-choice:hover:not(:disabled)::before {
+  background: var(--mx-bg-layer-2);
+  box-shadow: inset 0 0 0 1.5px var(--mx-text-muted);
+}
+
+.harness-choice:checked::before {
+  background: linear-gradient(180deg, transparent, var(--mx-alpha-light-10)), var(--mx-accent-bg);
+  box-shadow: var(--mx-switch-on);
+}
+
+.harness-choice:checked::after {
+  transform: scale(1);
+}
+
+.harness-choice:focus-visible {
+  outline: none;
+}
+
+.harness-choice:focus-visible::before {
+  outline: 2px solid var(--mx-focus);
+  outline-offset: 2px;
+}
+
+.harness-choice:disabled {
+  cursor: default;
+}
+
+.harness-choice:disabled::before {
+  opacity: 0.48;
+}
+
+.harness-block-body {
+  min-width: 0;
+  padding: 2px 0 14px;
+  animation: harness-reveal var(--mx-motion-base) var(--mx-ease-standard);
+}
+
+@keyframes harness-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.harness-nested-list {
+  min-width: 0;
+  padding-left: 16px;
+  border-left: var(--mx-hairline) solid var(--mx-border-muted);
+}
+
+.harness-editor {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.harness-editor-header {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.harness-editor-field textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: clamp(200px, 32dvh, 300px);
+  white-space: pre-wrap;
+}
+
+.harness-nested-list .harness-editor-field textarea {
+  min-height: clamp(140px, 22dvh, 220px);
+}
+
+.harness-block.is-disabled .harness-editor-field textarea {
+  color: var(--mx-text-soft);
+}
+
+.harness-editor-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.harness-editor-foot-left,
+.harness-editor-foot-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.harness-editor-foot-right {
+  margin-left: auto;
+}
+
+.harness-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-top: 12px;
+  border-top: var(--mx-hairline) solid var(--mx-border-muted);
+}
+
+/* Modal dialog & shared form controls */
+.harness-modal-dialog {
+  width: min(460px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+}
+
+.harness-modal-body {
+  min-height: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 20px 18px;
+  overflow-y: auto;
+}
+
+.harness-field {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.harness-field-label {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-medium);
+  line-height: var(--mx-line-meta);
+}
+
+.harness-field-error {
+  margin: 0;
+  color: var(--mx-danger);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
+
+.harness-input,
+.harness-textarea {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text);
+  background: var(--mx-bg-layer-1);
+  box-shadow: var(--mx-button);
+  font: inherit;
+  transition:
+    background-color var(--mx-motion-ink),
+    box-shadow var(--mx-motion-ink);
+}
+
+.harness-input {
+  height: 34px;
+  padding: 0 11px;
+  font-size: var(--mx-font-meta);
+  line-height: 1.25;
+}
+
+.harness-textarea {
+  min-height: 112px;
+  padding: 10px 12px;
+  font-family: var(--mx-font-mono);
+  font-size: var(--mx-font-code);
+  line-height: 1.55;
+  resize: vertical;
+  white-space: pre-wrap;
+}
+
+.harness-input::placeholder,
+.harness-textarea::placeholder {
+  color: var(--mx-text-muted);
+}
+
+.harness-input:hover:not(:disabled):not(:focus-visible),
+.harness-textarea:hover:not(:disabled):not(:focus-visible) {
+  box-shadow: var(--mx-button-contrast);
+}
+
+.harness-input:disabled,
+.harness-textarea:disabled {
+  opacity: var(--mx-op-disabled);
+}
+
+/* Preview pane */
+.harness-preview {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.harness-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.harness-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.harness-preview-meta {
+  margin: 0;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.harness-preview-copy-fallback {
+  min-height: 160px;
+}
+
+.harness-preview-code {
+  margin: 0;
+  padding: 14px 16px;
+  color: var(--mx-text);
+  font-family: var(--mx-font-mono);
+  font-size: var(--mx-font-code);
+  line-height: 1.62;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.harness-preview-token {
+  display: inline;
+  padding: 1px 4px;
+  border-radius: var(--mx-radius-sm);
+  color: var(--mx-md-code, var(--mx-accent));
+  background: color-mix(in srgb, var(--mx-accent) 13%, transparent);
+}
+
+.harness-preview-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 16px;
+  border-radius: var(--mx-radius-lg);
+  box-shadow: var(--mx-card-outline);
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+}
+
+.harness-preview-empty p {
+  margin: 0;
+}
+
+.harness-preview-status {
+  margin: 0;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+}
+
+.harness-badge-muted {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--mx-radius-pill);
+  background: var(--mx-hover);
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-micro);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+html[data-mixdog-mobile-tabs] .harness-add-btn {
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  flex-basis: 36px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .harness-block-body {
+    animation: none;
+  }
+  .harness-row-trigger,
+  .harness-chevron,
+  .harness-choice::before,
+  .harness-choice::after,
+  .harness-input,
+  .harness-textarea {
+    transition: none;
+  }
+}
+
+.harness-row-hint {
+  margin-left: auto;
+  padding-left: 10px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+  font-weight: var(--mx-weight-regular);
+  color: var(--mx-text-muted);
+  text-align: right;
+}
+
+.harness-row-hint + .harness-row-badges {
+  margin-left: 8px;
+}
+
+.harness-row > .harness-choice:last-child {
+  margin: 0 -11px 0 auto;
+}

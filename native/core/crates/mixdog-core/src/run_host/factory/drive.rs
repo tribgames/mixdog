@@ -1205,12 +1205,11 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
     } else {
         None
     };
-    // The quiet-time cue of a turn a person watches (`startQuietWatch` in the lead turn, `turn.mjs:781`), against the lead's warn point.
-    let quiet_watch = (!unattended).then(|| {
-        let warn_ms =
-            mixdog_agent::agent_tool::watchdog::stall_warn_ms(AgentKind { name: Some("lead"), ..AgentKind::default() }, &|name: &str| std::env::var(name).ok());
-        QuietWatch::start(quiet_changes, port.clone(), clock.clone(), Arc::new(TimerWait), warn_ms as f64)
+    let warn_ms = (!unattended).then(|| {
+        mixdog_agent::agent_tool::watchdog::stall_warn_ms(AgentKind { name: Some("lead"), ..AgentKind::default() }, &|name: &str| std::env::var(name).ok())
+            as f64
     });
+    let quiet_watch = QuietWatch::start(quiet_changes, port.clone(), clock.clone(), Arc::new(TimerWait), warn_ms);
     flush_buffered_switches(switch_bus.as_ref(), port).await;
     if let Some(bus) = &switch_bus {
         bus.attach(shown_tx.clone());
@@ -1271,7 +1270,7 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
         jitter: Arc::new(RandomJitter),
         waiter: Arc::new(TimerWait),
         decider,
-        steer: Arc::new(SteerQueue::new(port.clone())),
+        steer: Arc::new(SteerQueue::new(port.clone(), sink.clone())),
         observer,
         sink: sink.clone(),
         gate,
@@ -1309,9 +1308,7 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
     closing.end_reasoning();
     // No hint is published once the run's outcome is on its way: the run owns the runtime section.
     hints.finish().await;
-    if let Some(quiet_watch) = quiet_watch {
-        quiet_watch.finish().await;
-    }
+    quiet_watch.finish().await;
     // The guard state that outlives one ask lives on the session record (`session.todoCheck`, `session._repeat*`).
     // The run is over: what it leaves is saved whenever its token fires, before or after now (Node saves after the abort,
     // `finalizeCancelledTurn`, and settles a finished ask whatever a later stop does).

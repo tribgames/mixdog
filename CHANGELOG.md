@@ -5,6 +5,36 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
+You can now customize how agents work in Settings, return to your reading position on phones, and retry interrupted replies without extra messages.
+
+### New features
+
+- **Harness configuration** — Added a section in Settings to edit system prompts, workflows, and agent roles alongside Output style and Delegation mode.
+- **Custom instructions** — Added rules for specific providers or models, plus instructions for one project or all projects.
+- **Tool controls** — Added switches under Harness configuration › Tool use to disable individual tools. Choose Reset to restore the defaults.
+
+### Changes
+
+- Changed two settings under Harness configuration. You’ll find the response language under System prompt and Load instruction files under Project workflow.
+- Changed setup to offer Git installation if needed. Start and the optional GitHub Star + Start both open Mixdog immediately.
+- Changed model selection so choosing a fallback model puts it first for that chat. The other configured models remain available as fallbacks.
+- Changed the activity indicator to distinguish waiting for a response from thinking and show how long it’s been since the last update.
+- Adjusted the quota notice on phones to show the scheduled resume time and cancel button on one line.
+- Adjusted the message box to clear attachments and quotes immediately after sending and remove queued messages as soon as they start.
+
+### Bug fixes
+
+- Fixed Antigravity ACP rejecting valid tool calls after you canceled a task or reconnected a session (#615, #619, thanks @oneulddu).
+- Fixed Antigravity shutting down while a tool was still running in the background (#616).
+- Fixed Antigravity CLI storing sign-in tokens in the macOS login Keychain instead of separate files (#617).
+- Fixed a misleading restart notice on resume. The model now knows it applies only to Antigravity, not Mixdog agents or background tasks (#620).
+- Fixed Undo failing to remove just the selected message from a busy agent’s queue (#579, thanks @22nsuk).
+- Fixed resumed sub-agents loading all tools at once instead of continuing to load them on demand (#581, thanks @jiisq).
+- Fixed queued messages disappearing if delivery failed while the agent was replying.
+- Fixed Retry showing the automatic continuation instruction as your own message after a partial reply.
+- Fixed new questions and approval requests taking keyboard focus or scrolling you to the bottom while you were reading earlier messages.
+- Fixed chats replaying old replies and losing your scroll position when you reopened Mixdog on your phone or reconnected.
+
 ## v1.5.7 - 2026-12-17
 
 This release adds manual and automatic checkpoint cleanup, makes long Antigravity ACP conversations more reliable, and removes the extra space above the mobile message box.
