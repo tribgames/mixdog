@@ -452,6 +452,19 @@ mod tests {
         assert!(!ConfigRulesPolicy.hidden_agent(None));
     }
 
+    #[test]
+    fn editing_guidance_requires_either_edit_tool() {
+        let plugin_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
+        let shared = |omit: &[String]| build_shared_tool_content(&LiveFiles, &plugin_root, omit, None, true);
+        let read_only = shared(&["edit".into(), "apply_patch".into()]);
+        let edit = shared(&["apply_patch".into()]);
+        let patch = shared(&["edit".into()]);
+        for rule in ["# Editing", "Target text comes", "A reported success", "Write no comment"] {
+            assert!(!read_only.contains(rule), "read-only agent still sees {rule}");
+            assert!(edit.contains(rule) && patch.contains(rule), "missing editing guidance: {rule}");
+        }
+    }
+
     /// The bundled worktree rule is marked `<!-- tools: worktree -->`: a marker is judged by what the session may call (its
     /// denials and allowlist), never by what is eager, so a session that holds the deferred `worktree` tool reads it, and one
     /// whose Git feature is off (the tool denied) or whose allowlist leaves it out does not. No rule is marked for `git`.
