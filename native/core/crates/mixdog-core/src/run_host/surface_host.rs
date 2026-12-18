@@ -371,6 +371,11 @@ fn deferred_mode(mode: &str) -> &'static str {
     if mode == "readonly" { "readonly" } else { "lead" }
 }
 
+fn reapplied_mode(header: &Header, agent_owned: bool) -> &str {
+    let stored = header.get("deferredSurfaceMode").and_then(Value::as_str);
+    stored.filter(|mode| agent_owned && !mode.is_empty()).unwrap_or_else(|| deferred_mode(thread_mode(header)))
+}
+
 /// A thread's tool mode: the `toolMode` its start or `thread/setToolMode` wrote; a thread from
 /// before that key is `readonly` or `full` by its spec.
 pub(super) fn thread_mode(header: &Header) -> &'static str {
@@ -830,7 +835,7 @@ impl LeadSurfaceHost {
             session["messages"] = Value::Array(composed.blocks.node_messages());
         }
         let options = ApplyOptions { provider: Some(provider), model: None, disallowed: Vec::new() };
-        surface.apply(&mut session, deferred_mode(thread_mode(header)), &standalone, &options);
+        surface.apply(&mut session, reapplied_mode(header, owner_is_agent), &standalone, &options);
         if let Some(composed) = prompt {
             // `applyInitialDeferredToolManifestToBp2(session, pool, { rebuild: true })`.
             let pool = surface.pool_tool_names(&session);
@@ -1578,7 +1583,7 @@ impl ResumedSurface for LeadSurfaceHost {
             &strings(session.get("disallowedTools")),
             agent_owned.then_some(&self.agent_defs),
         );
-        let mode = deferred_mode(thread_mode(session));
+        let mode = reapplied_mode(session, agent_owned);
         let options = ApplyOptions { provider: Some(clean(session.get("provider"))), model: Some(clean(session.get("model"))), disallowed: Vec::new() };
         let load_tool = load_tool_def(s.tool_host.as_ref());
         let (mut next, migrating) = self.over_system_blocks(session, |surface, target| {

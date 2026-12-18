@@ -486,6 +486,29 @@ mod unloading {
         assert!(after.get("pendingCacheBreakIntent").is_some(), "{case}: the moved prefix is a migration");
     }
 
+    #[tokio::test]
+    async fn only_an_agent_keeps_its_stored_surface_mode_on_resume_and_empty_reconcile() {
+        for (owner, stored, expected) in [("agent", Some("full"), "full"), ("agent", None, "lead"), ("cli", Some("full"), "lead")] {
+            let mut header = json!({
+                "owner": owner, "provider": "openai-oauth", "model": "m", "toolSpec": "full", "tools": [entry("read"), entry("shell")],
+                "bp3EnvSplit": true, "promptBase": "rules", "promptStable": "skills",
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            if let Some(mode) = stored {
+                header.insert("deferredSurfaceMode".into(), json!(mode));
+            }
+            let host = host_with(Arc::new(Store(Mutex::new(header.clone()))), Arc::new(NoPrompt), Arc::new(PlainWorkflow));
+            let restored = host.restored(&header).await.expect("resume");
+            let (change, _) = host.empty_surface_change(&ThreadId::from("t"), &header).await.expect("empty reconcile");
+            for after in [restored, with_change(header, change)] {
+                assert_eq!(after["deferredSurfaceMode"], expected, "{owner} {stored:?}");
+                assert_eq!(names(&after, "tools").contains(&"shell".to_owned()), expected == "lead", "{owner} {stored:?}");
+            }
+        }
+    }
+
     /// An agent's conversation resumed on the route it was on keeps its exposure; the `git` its stored header holds is still
     /// traded on that resume, before any step drops it: the prompt it is sent lists `worktree` in its place.
     #[tokio::test]

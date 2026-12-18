@@ -73,9 +73,10 @@ struct InstallRecord {
 
 /// Environment variables applied exclusively to `agy` subprocesses:
 /// - `AGY_CLI_DISABLE_AUTO_UPDATE="true"` prevents detached `--bg-updater` spawning.
-/// - `SSH_TTY="mixdog-agy-file-auth"` selects isolated file-only OAuth storage.
+/// - `AGY_CLI_FORCE_FILE_TOKEN_STORAGE="1"` forces isolated file-only OAuth storage even when macOS Keychain is unlocked (`agy` >= 1.5.16).
+/// - `SSH_TTY="mixdog-agy-file-auth"` preserves isolated file-only OAuth storage on older `agy` versions.
 pub fn agy_base_env() -> Vec<(&'static str, &'static str)> {
-    vec![("AGY_CLI_DISABLE_AUTO_UPDATE", "true"), ("SSH_TTY", "mixdog-agy-file-auth")]
+    vec![("AGY_CLI_DISABLE_AUTO_UPDATE", "true"), ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"), ("SSH_TTY", "mixdog-agy-file-auth")]
 }
 
 /// Root directory for managed `agy` binary versions under `data_dir`.
@@ -826,7 +827,10 @@ mod tests {
 
     #[test]
     fn base_env_disables_auto_update_and_sets_file_auth_marker() {
-        assert_eq!(agy_base_env(), vec![("AGY_CLI_DISABLE_AUTO_UPDATE", "true"), ("SSH_TTY", "mixdog-agy-file-auth")]);
+        assert_eq!(
+            agy_base_env(),
+            vec![("AGY_CLI_DISABLE_AUTO_UPDATE", "true"), ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"), ("SSH_TTY", "mixdog-agy-file-auth")]
+        );
     }
 
     #[test]
