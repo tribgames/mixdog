@@ -37,6 +37,32 @@ export function transcriptThreadInset(thread: Element): number {
   return Number.parseFloat(window.getComputedStyle(thread).paddingTop) || 0;
 }
 
+export interface ShiftedReadingAnchor {
+  index: number;
+  documentEdge: number;
+  edge: 'top' | 'bottom';
+  inner?: { documentTop?: number };
+}
+
+/** Keeps sibling anchors and inner block anchors aligned with rows shifted by a height-motion frame so the next
+ *  compensation pass does not re-apply the motion's own shift. */
+export function shiftReadingAnchors(
+  candidates: readonly ShiftedReadingAnchor[],
+  shifts: readonly { index: number; delta: number }[],
+  held: ShiftedReadingAnchor
+): void {
+  for (const candidate of candidates) {
+    let above = 0;
+    let own = 0;
+    for (const moved of shifts) {
+      if (moved.index < candidate.index) above += moved.delta;
+      else if (moved.index === candidate.index) own += moved.delta;
+    }
+    if (candidate.inner?.documentTop !== undefined) candidate.inner.documentTop += above;
+    if (candidate !== held) candidate.documentEdge += above + (candidate.edge === 'bottom' ? own : 0);
+  }
+}
+
 /** Native reader motion is the only scroll authority until idle. */
 export function shouldDeferTranscriptScrollAdjustment(hasReaderGesture: boolean): boolean {
   return hasReaderGesture;

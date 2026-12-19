@@ -22,7 +22,12 @@ import {
 import { dockInsetMatches, useDockInset } from './transcript-list-dock-inset';
 import type { MarkdownParseOffscreenMode } from './markdown-parse-offscreen';
 import { useTranscriptRowEstimates } from './transcript-list-estimates';
-import { ceilRowHeight, rememberRowHeight, transcriptThreadInset } from './transcript-list-geometry';
+import {
+  ceilRowHeight,
+  rememberRowHeight,
+  shiftReadingAnchors,
+  transcriptThreadInset,
+} from './transcript-list-geometry';
 import { takeParkedGrowthAbove } from './markdown-block-parking';
 import { TRANSCRIPT_DISCLOSURE_TOGGLE_EVENT } from './transcript-disclosure-toggle';
 import {
@@ -179,6 +184,7 @@ function captureInnerReadingAnchor(
     return {
       node: crossingNode,
       viewportOffset: 0,
+      documentTop: logicalTop + (crossingRect.top - viewRect.top),
       ratio: Math.max(0, Math.min(1, (viewRect.top - crossingRect.top) / crossingRect.height)),
     };
   }
@@ -742,6 +748,22 @@ export function TranscriptList({
     (element: HTMLElement, logicalTop: number, drift: number, forceNative: boolean, index: number) => {
       const nativeTop = element.scrollTop;
       const held = deviation.amount();
+      // Raise an active reading floor before clamping so downward compensation for growth above is not swallowed.
+      const space = spacer.current;
+      if (
+        drift > 0 &&
+        space &&
+        readingContentFloorRef.current > 0 &&
+        !followingRef.current &&
+        !heldEndRef.current &&
+        element.clientHeight > 0
+      ) {
+        const needed = Math.ceil(logicalTop + drift + element.clientHeight - readScrollInset()) - bottomInset.current;
+        if (needed > readingContentFloorRef.current) {
+          readingContentFloorRef.current = needed;
+          space.style.minHeight = `${needed + bottomInset.current}px`;
+        }
+      }
       const maxTop = Math.max(0, element.scrollHeight + Math.max(0, held) - element.clientHeight);
       const target = Math.max(0, Math.min(logicalTop + drift, maxTop));
       if (!forceNative && deviation.hold(target)) {
@@ -762,7 +784,7 @@ export function TranscriptList({
         markProgrammaticScrollRef.current?.(landed, target);
       }
     },
-    [deviation]
+    [deviation, readScrollInset]
   );
 
   // Restores the first surviving in-flow reading anchor row when content above it
@@ -801,7 +823,7 @@ export function TranscriptList({
       let drift: number;
       const inner = preferInner
         ? anchor.inner
-        : anchor.inner?.ratio === undefined && anchor.inner?.documentTop !== undefined
+        : anchor.inner?.documentTop !== undefined
           ? anchor.inner
           : undefined;
       const innerRect =
@@ -1637,20 +1659,8 @@ export function TranscriptList({
     if (followingRef.current) {
       pinEndNow(false);
     } else if (reading) {
-      // Rows below a moved row move by its growth: the anchor's drift comes from what was read, the others' from that.
-      const shiftOf = (candidate: LiveAnchor): number => {
-        let shift = 0;
-        for (const moved of shifts) {
-          if (moved.index < candidate.index || (candidate.edge === 'bottom' && moved.index === candidate.index)) {
-            shift += moved.delta;
-          }
-        }
-        return shift;
-      };
       const { anchor, edge, logicalTop } = reading;
-      for (const candidate of anchorRef.current) {
-        if (candidate !== anchor) candidate.documentEdge += shiftOf(candidate);
-      }
+      shiftReadingAnchors(anchorRef.current, shifts, anchor);
       // A drift too small to correct stays owed: the frames of a slowing motion add up to one that is corrected.
       const drift = edge - anchor.documentEdge;
       if (Math.abs(drift) >= 0.5) {
@@ -1891,19 +1901,22 @@ export function TranscriptList({
         settleOwedPlaceRef.current();
       }
       if (!followingRef.current && !h.pendingPlace) {
+        // Compensate same-frame non-mutation growth above (e.g., image/font load) before recapturing the anchor.
+        if (!owedPlaceRef.current) h.compensateReadingAnchor();
+        h.captureLiveAnchor();
         if (!heldEndRef.current) {
+          const readTop = root.scrollTop + deviation.amount();
           const prevFloor = readingContentFloorRef.current + bottomInset.current;
           const natural = model.totalExtent(bottomInset.current);
-          const needed = Math.ceil(top + root.clientHeight - readScrollInset());
+          const needed = Math.ceil(readTop + root.clientHeight - readScrollInset());
           const ceiling = needed <= prevFloor ? prevFloor : natural;
           const nextFloor =
-            top > 1 && root.clientHeight > 0 ? Math.max(0, Math.min(needed, ceiling) - bottomInset.current) : 0;
+            readTop > 1 && root.clientHeight > 0 ? Math.max(0, Math.min(needed, ceiling) - bottomInset.current) : 0;
           if (readingContentFloorRef.current !== nextFloor) {
             readingContentFloorRef.current = nextFloor;
             h.applySpacers();
           }
         }
-        h.captureLiveAnchor();
       }
       h.commitWindowIfChanged(-1, true, true);
     };
