@@ -162,6 +162,39 @@ test('a snapshot while a read is on its second page abandons that read: the row 
   assert.equal(r.published.at(-1).includes('c:c'), false, 'no publication carried the superseded read');
 });
 
+test('a snapshot announced while the page\'s first read has had no answer is answered by that read: one walk', async () => {
+  const r = rig([row('a', 30)]);
+  const listed = r.feed.listFirst(r.client);
+  r.store({ type: 'appSnapshot' });
+  assert.deepEqual(await listed, ['a:a']);
+  await settle();
+  assert.equal(r.requests.length, 1, 'listFirst then the snapshot walk the list once');
+  assert.deepEqual(r.feed.current(), ['a:a']);
+});
+
+test('a read that already stands for a snapshot, or has a page answered, is read afresh on the next snapshot', async () => {
+  const twice = rig([row('a', 30)]);
+  void twice.feed.listFirst(twice.client).catch(() => undefined);
+  twice.store({ type: 'appSnapshot' });
+  twice.setListing([row('b', 20)]);
+  twice.store({ type: 'appSnapshot' });
+  await settle();
+  assert.equal(twice.requests.length, 2, 'the second snapshot starts a read of its own');
+  assert.deepEqual(twice.feed.current(), ['b:b']);
+
+  const r = rig([row('a', 30), row('b', 20), row('c', 10)]);
+  const release = r.holdPageTwo();
+  void r.feed.listFirst(r.client).catch(() => undefined);
+  await settle(); // page one is in, page two is pending
+  r.setListing([row('a', 30), row('b', 20)]);
+  r.store({ type: 'appSnapshot' });
+  release();
+  await settle();
+  await settle();
+  assert.equal(r.requests.filter((q) => !q.params.cursor).length, 2, 'the snapshot starts a fresh read');
+  assert.deepEqual(r.feed.current(), ['a:a', 'b:b']);
+});
+
 test('a retired roster serves nothing of the old list', async () => {
   const r = rig([row('a', 30)]);
   await attached(r, [row('a', 30)]);

@@ -15,9 +15,18 @@ export function outputCutByCore(state: unknown, itemId: string): boolean {
   return typeof held?.[REMOTE_OUTPUT_TRUNCATED_FIELD] === 'number';
 }
 
-async function textOf(reader: WholeOutputReader, value: unknown): Promise<unknown> {
+/** `value`, or the text of the blob it is stored as; `reads` holds this call's blob reads by digest, so fields that store the same
+ *  text (`rawResult` repeats `result` on most rows) read it once. */
+async function textOf(reader: WholeOutputReader, value: unknown, reads: Map<unknown, Promise<Uint8Array>>): Promise<unknown> {
   const stub = record(value);
-  return stub.blob !== undefined && reader.readBlob ? new TextDecoder().decode(await reader.readBlob(stub as { blob: unknown })) : value;
+  if (stub.blob === undefined || !reader.readBlob) return value;
+  const digest = record(stub.blob).digest;
+  let read = digest === undefined ? undefined : reads.get(digest);
+  if (!read) {
+    read = reader.readBlob(stub as { blob: unknown });
+    if (digest !== undefined) reads.set(digest, read);
+  }
+  return new TextDecoder().decode(await read);
 }
 
 /** The uncut output of one tool row, read from the core: what "show full output" shows. Null when the core no longer has the row. */
@@ -32,16 +41,17 @@ export async function readWholeToolOutput(
   const item = (Array.isArray(reply.items) ? reply.items : []).map(record).find((candidate) => candidate.id === coreItemId);
   if (!item) return null;
   const run = record(item.run);
+  const reads = new Map<unknown, Promise<Uint8Array>>();
   const whole = {
     ...item,
-    ...(item.output === undefined ? {} : { output: await textOf(reader, item.output) }),
+    ...(item.output === undefined ? {} : { output: await textOf(reader, item.output, reads) }),
     run: {
       ...run,
       ...Object.fromEntries(
         await Promise.all(
           (['result', 'rawResult', 'uiDiff'] as const)
             .filter((field) => run[field] !== undefined)
-            .map(async (field) => [field, await textOf(reader, run[field])] as const)
+            .map(async (field) => [field, await textOf(reader, run[field], reads)] as const)
         )
       ),
     },

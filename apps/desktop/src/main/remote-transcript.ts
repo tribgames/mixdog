@@ -266,10 +266,22 @@ function oversizedRow(row: Record<string, unknown>): Record<string, unknown> {
   return cutAt(low);
 }
 
+/** `row` whose serialized size is measured on its first read: only a window's byte budget reads it. */
+function measuredOnRead(row: unknown): RemoteTranscriptRow {
+  let bytes: number | undefined;
+  return {
+    row,
+    get bytes() {
+      bytes ??= serializedBytes(row);
+      return bytes;
+    },
+  };
+}
+
 /** A row's phone copy as tail (`history` false: the rows a phone opened on and
  *  every later one) or as revealed history, and its serialized size. */
 export function remoteTranscriptRow(item: unknown, history: boolean): RemoteTranscriptRow {
-  if (!item || typeof item !== 'object') return { row: item, bytes: serializedBytes(item) };
+  if (!item || typeof item !== 'object') return measuredOnRead(item);
   let cached = projectedTranscriptItems.get(item);
   if (!cached) {
     cached = {};
@@ -285,13 +297,16 @@ export function remoteTranscriptRow(item: unknown, history: boolean): RemoteTran
     delete projected[field];
   }
   const base = projected ?? (item as Record<string, unknown>);
-  let row = base.kind === 'tool' ? cappedToolItem(base, history) : base;
-  let bytes = serializedBytes(row);
-  if (base.kind === 'tool' && bytes > REMOTE_TRANSCRIPT_ROW_MAX_BYTES) {
-    row = oversizedRow(row);
-    bytes = serializedBytes(row);
-  }
-  const result = { row, bytes };
+  let result: RemoteTranscriptRow;
+  if (base.kind === 'tool') {
+    let row = cappedToolItem(base, history);
+    let bytes = serializedBytes(row);
+    if (bytes > REMOTE_TRANSCRIPT_ROW_MAX_BYTES) {
+      row = oversizedRow(row);
+      bytes = serializedBytes(row);
+    }
+    result = { row, bytes };
+  } else result = measuredOnRead(base);
   cached[role] = result;
   return result;
 }

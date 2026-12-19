@@ -42,6 +42,29 @@ test('the whole output is fetched from the core by item id, and a stored large f
   assert.equal(output.rawResult, 'raw body');
 });
 
+for (const [what, rawDigest, reads] of [
+  ['the same stored text', 'd1', 1],
+  ['different stored texts', 'd2', 2],
+]) {
+  test(`result and rawResult stored as ${what} take ${reads} blob read(s)`, async () => {
+    const stub = (digest) => ({ blob: { digest, bytes: 8, mediaType: 'text/plain' } });
+    let count = 0;
+    const reader = {
+      call: async () => ({
+        items: [{ ...wireItem, output: stub('d1'), run: { ...wireItem.run, result: stub('d1'), rawResult: stub(rawDigest) } }],
+      }),
+      readBlob: async (ref) => {
+        count += 1;
+        return new TextEncoder().encode(`body ${ref.blob.digest}`);
+      },
+    };
+    const output = await readWholeToolOutput(reader, 't1', 'i1');
+    assert.equal(count, reads);
+    assert.equal(output.result, 'body d1');
+    assert.equal(output.rawResult, `body ${rawDigest}`);
+  });
+}
+
 test('a row the core no longer has reads as nothing', async () => {
   assert.equal(await readWholeToolOutput({ call: async () => ({ items: [] }) }, 't1', 'i1'), null);
 });

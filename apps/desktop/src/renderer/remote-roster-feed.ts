@@ -122,6 +122,9 @@ export function createRosterFeed<S>(options: {
   // Whether the page was ever handed a whole list by this feed: only before that does it have nothing to lose by a first page.
   let everKnown = false;
   let reading: Promise<S[]> | null = null;
+  // Whether the read under way can stand for a snapshot announced now: it has had no page answered and stands for no snapshot yet,
+  // so every page it brings is answered after the announcement.
+  let readingClean: { clean: boolean } | null = null;
   // The current read's first page (resolved only while the page has no list from this feed, and a later page is still to come).
   let firstPage: Promise<S[]> | null = null;
   // A first page was (or is about to be) handed to a caller: it is handed once, so every other read, a retry after a failed walk
@@ -170,6 +173,7 @@ export function createRosterFeed<S>(options: {
     };
     const first: { show?: (rows: S[]) => void; shown?: boolean } = {};
     firstPage = everKnown ? null : new Promise<S[]>((resolve) => (first.show = resolve));
+    const clean = { clean: !afresh };
     const read = (async () => {
       const listed = new Map<string, ThreadRow>();
       for (let cursor: string | undefined; ; ) {
@@ -177,6 +181,7 @@ export function createRosterFeed<S>(options: {
           data?: ThreadRow[];
           nextCursor?: string;
         };
+        clean.clean = false;
         if (mine !== generation) return superseded();
         for (const row of page.data ?? []) listed.set(idOf(row), row);
         if (!page.nextCursor) break;
@@ -204,6 +209,7 @@ export function createRosterFeed<S>(options: {
       return rows;
     })();
     reading = read;
+    readingClean = clean;
     const done = (): void => {
       if (reading === read) reading = null;
     };
@@ -319,7 +325,13 @@ export function createRosterFeed<S>(options: {
         // the list is read, in pages, and what arrives meanwhile is laid over it. A replay is the changes since, and needs no read.
         else if (change.type === 'appSnapshot') {
           known = false;
-          void list(client, true).catch(() => undefined); // a connection that ends mid-read is read again by the next reconnect
+          if (reading && readingClean?.clean) {
+            // listFirst's read went out for this snapshot and has had no answer: it is the new listing, and only what was seen
+            // before the gap is dropped (as a fresh read would).
+            readingClean.clean = false;
+            edges.clear();
+            pendingArchive.clear();
+          } else void list(client, true).catch(() => undefined); // a connection that ends mid-read is read again by the next reconnect
         } else if (change.type === 'subscription' && change.state === 'restored' && !known) {
           void list(client).catch(() => undefined);
         }
