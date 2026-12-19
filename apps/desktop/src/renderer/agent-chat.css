@@ -180,7 +180,7 @@ html[data-mixdog-mobile-tabs] .conversation[data-chat-mode="agent"] {
 /* A reply's Copy response (AgentChatRow copyText): the coding transcript's copy control, ending the time's line under
    the bubble, or beside the bubble's foot when no time line is under it. In flow, so the line or the bubble beside it
    gives the box its room and nothing hangs over a neighbour. A mouse reveals it on the row's hover or focus; touch
-   rests it shown, on a phone at the row tier a sent message's actions take (07-mobile-chrome.css). */
+   rests it shown, on a phone at the compact tier a sent message's actions take (07-mobile-chrome.css). */
 .mx-chat-foot {
   display: flex;
   align-items: center;
@@ -205,8 +205,8 @@ html[data-mixdog-mobile-tabs] .conversation[data-chat-mode="agent"] {
   }
 }
 html[data-mixdog-mobile-tabs] .mx-chat-row .mx-chat-copy {
-  width: var(--mx-touch-row-main);
-  height: var(--mx-touch-row-main);
+  width: var(--mx-touch-fixed-main);
+  height: var(--mx-touch-fixed-main);
   opacity: 1;
   pointer-events: auto;
   transition: none;
@@ -248,7 +248,7 @@ html[data-mixdog-mobile-tabs] .mx-chat-row .mx-chat-copy {
   transition: margin-right var(--mx-motion-ink);
 }
 /* The room follows the actions shown: two 24px icons on hover, or resting shown under a touch pointer, on a phone two
-   row-tier boxes (07-mobile-chrome.css), whatever its pointer. A tap leaves the touch room as it is. */
+   compact-tier boxes (07-mobile-chrome.css), whatever its pointer. A tap leaves the touch room as it is. */
 @media (hover: hover) and (pointer: fine) {
   html:not([data-mixdog-mobile-tabs])
     .mx-chat-row[data-side="user"][data-last]:has(.message.user:is(:hover, :focus-within) .message-user-actions)
@@ -272,12 +272,12 @@ html[data-mixdog-mobile-tabs] .mx-chat-row .mx-chat-copy {
   }
 }
 html[data-mixdog-mobile-tabs] .mx-chat-row[data-side="user"][data-last]:has(.message-user-actions) .mx-chat-time {
-  margin-right: calc(var(--mx-touch-row-main) + 6px);
+  margin-right: calc(var(--mx-touch-fixed-main) + 6px);
 }
 html[data-mixdog-mobile-tabs]
   .mx-chat-row[data-side="user"][data-last]:has(.message-actions ~ .message-actions)
   .mx-chat-time {
-  margin-right: calc(2 * var(--mx-touch-row-main) + 8px);
+  margin-right: calc(2 * var(--mx-touch-fixed-main) + 8px);
 }
 .transcript-virtual-row-content[data-tag="UserMessage"]:has(.mx-chat-row):not(:has(.message-steer)) {
   padding-bottom: 24px;

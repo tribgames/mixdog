@@ -146,6 +146,28 @@ test('a user message keeps one 24px line and 12px of room under its bubble for i
         shown: getComputedStyle(control).opacity === '1',
       };
     }, id);
+  // A phone's actions take the compact tier (07-mobile-chrome.css): 28px boxes 2px apart, so the glyphs sit 30px apart
+  // and 13px from the time, no box over a neighbour or the time, each glyph tapping its own action.
+  const taps = (id) =>
+    page.evaluate((id) => {
+      const content = document.getElementById(id);
+      const round = (value) => Math.round(value * 10) / 10;
+      const buttons = [...content.querySelectorAll('.message-user-actions .message-actions')];
+      const boxes = buttons.map((button) => button.getBoundingClientRect());
+      const glyphs = buttons.map((button) => button.querySelector('svg').getBoundingClientRect());
+      const time = content.querySelector('.message-time')?.getBoundingClientRect();
+      const middle = (rect) => [rect.left + rect.width / 2, rect.top + rect.height / 2];
+      const hit = (x, y) => document.elementFromPoint(x, y)?.closest('button');
+      return {
+        targets: boxes.map((rect) => `${rect.width}x${rect.height}`),
+        glyphsApart: glyphs.slice(1).map((rect, index) => round(middle(rect)[0] - middle(glyphs[index])[0])),
+        timeFromGlyph: time ? round(time.left - glyphs.at(-1).right) : null,
+        glyphTaps: buttons.every((button, index) => hit(...middle(glyphs[index])) === button),
+        clear:
+          boxes.every((rect, index) => index === 0 || boxes[index - 1].right <= rect.left + 0.5) &&
+          (!time || boxes.at(-1).right <= time.left + 0.5),
+      };
+    }, id);
 
   for (const phone of [false, true]) {
     const markup = await rowsMarkup(phone);
@@ -168,6 +190,22 @@ test('a user message keeps one 24px line and 12px of room under its bubble for i
       assert.equal(idle.time?.replace(/\s/g, ' ') ?? null, expectTime?.replace(/\s/g, ' ') ?? null, `${where}: time`);
       if (expectTime) assert.equal(idle.beside, true, `${where}: the actions sit right beside the time`);
       assert.equal(idle.shown, expectShown, `${where}: the actions rest ${expectShown ? 'shown' : 'hidden'}`);
+      if (phone) {
+        const seen = await taps(id);
+        const count = seen.targets.length;
+        assert.deepEqual(
+          seen,
+          {
+            targets: Array(count).fill('28x28'),
+            glyphsApart: Array(count - 1).fill(30),
+            timeFromGlyph: expectTime ? 13 : null,
+            glyphTaps: true,
+            clear: true,
+          },
+          `${where}: compact boxes, each tappable, clear of each other and the time`
+        );
+        if (id === 'prompt') assert.equal(count, 2, `${where}: copy and undo`);
+      }
 
       await page.hover(`#${id} .message-body`);
       const hovered = await measure(id);
@@ -216,31 +254,43 @@ test('a bot chat’s sent bubble keeps its time clear of its copy and undo on a 
       const content = document.getElementById(id);
       const time = content.querySelector('.mx-chat-time').getBoundingClientRect();
       const actions = [...content.querySelectorAll('.message-actions')];
-      const first = actions[0].getBoundingClientRect();
-      const last = actions.at(-1).getBoundingClientRect();
+      const boxes = actions.map((action) => action.getBoundingClientRect());
+      const glyphs = actions.map((action) => action.querySelector('svg').getBoundingClientRect());
+      const first = boxes[0];
+      const last = boxes.at(-1);
       const centre = (rect) => rect.top + rect.height / 2;
+      const middle = (rect) => rect.left + rect.width / 2;
+      const round = (value) => Math.round(value * 10) / 10;
+      const hit = (x, y) => document.elementFromPoint(x, y)?.closest('button');
       return {
         actions: actions.length,
         shown: actions.every((action) => getComputedStyle(action).opacity === '1'),
         // Each action's tap target, width by height.
-        targets: actions.map((action) => {
-          const box = action.getBoundingClientRect();
-          return `${box.width}x${box.height}`;
-        }),
+        targets: boxes.map((box) => `${box.width}x${box.height}`),
         oneLine: Math.abs(centre(time) - centre(first)) < 1,
-        // The time ends at least 4px short of the first action's box.
-        clear: first.left - time.right >= 4,
+        // The time ends at least 4px short of the first action's box, and no box reaches over the next.
+        clear:
+          first.left - time.right >= 4 &&
+          boxes.every((box, index) => index === 0 || boxes[index - 1].right <= box.left + 0.5),
+        glyphsApart: glyphs.slice(1).map((glyph, index) => round(middle(glyph) - middle(glyphs[index]))),
+        timeFromGlyph: round(glyphs[0].left - time.right),
+        // A tap on each glyph reaches its own action.
+        taps: actions.every((action, index) => hit(middle(glyphs[index]), centre(glyphs[index])) === action),
         onScreen: time.left >= 0 && last.right <= innerWidth,
       };
     }, id);
-  // A phone's actions take the touch row tier (07-mobile-chrome.css PHONE CONTROL SPEC: --mx-touch-row, 36dp, "a
-  // secondary action sitting beside content … copy"); a mouse keeps the desktop's 24px icons.
+  // A phone's actions take the compact tier (07-mobile-chrome.css: --mx-touch-fixed, 28dp), the tier of the other marks
+  // beside a line of text, so their glyphs sit 30px apart and 13px from the time; a mouse keeps the desktop's 24px icons,
+  // 26px apart and 11px from the time.
   const expected = (count, size) => ({
     actions: count,
     shown: true,
     targets: Array(count).fill(`${size}x${size}`),
     oneLine: true,
     clear: true,
+    glyphsApart: Array(count - 1).fill(size + 2),
+    timeFromGlyph: 6 + (size - 14) / 2,
+    taps: true,
     onScreen: true,
   });
 
@@ -261,10 +311,10 @@ test('a bot chat’s sent bubble keeps its time clear of its copy and undo on a 
         ['copyOnly', 1],
       ]) {
         const where = `${screen}px ${scale ? 'large' : 'default'} text, ${id}`;
-        assert.deepEqual(await measure(id), expected(count, 36), `${where}: at rest`);
+        assert.deepEqual(await measure(id), expected(count, 28), `${where}: at rest`);
         // A tap leaves the row hovered and focused.
         await page.focus(`#${id} .message-actions`);
-        assert.deepEqual(await measure(id), expected(count, 36), `${where}: tapped`);
+        assert.deepEqual(await measure(id), expected(count, 28), `${where}: tapped`);
         await page.evaluate(() => document.activeElement.blur());
       }
     }

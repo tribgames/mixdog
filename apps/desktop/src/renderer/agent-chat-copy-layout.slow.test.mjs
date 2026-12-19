@@ -1,4 +1,4 @@
-// A bot chat's Copy response in real Chrome: the desktop's 24px icon revealed on hover, a phone's 36px row-tier box
+// A bot chat's Copy response in real Chrome: the desktop's 24px icon revealed on hover, a phone's 28px compact-tier box
 // resting shown, and on the narrowest screens at large text it overlaps neither its bubble, the time, nor a neighbour.
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -139,7 +139,7 @@ const measure = (page) =>
     return out;
   });
 
-test('a bot chat’s Copy response: 36px resting shown on a phone, 24px on hover on the desktop, clear of everything', async (t) => {
+test('a bot chat’s Copy response: 28px resting shown on a phone, 24px on hover on the desktop, clear of everything', async (t) => {
   await preloadSyncMarkdownParser();
   const css = await appStyles();
   const browser = await launchPuppeteerBrowser(puppeteer, {
@@ -166,9 +166,9 @@ test('a bot chat’s Copy response: 36px resting shown on a phone, 24px on hover
       );
       await page.addStyleTag({ content: css });
       const where = `${screen}px ${scale ? 'large' : 'default'} text`;
-      assert.deepEqual(await measure(page), expected(36, true), `${where}: at rest`);
+      assert.deepEqual(await measure(page), expected(28, true), `${where}: at rest`);
       await page.focus('#footed .mx-chat-copy');
-      assert.deepEqual(await measure(page), expected(36, true), `${where}: tapped`);
+      assert.deepEqual(await measure(page), expected(28, true), `${where}: tapped`);
     }
   }
 
