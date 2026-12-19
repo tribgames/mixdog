@@ -616,6 +616,145 @@ async fn a_running_turns_spinner_carries_its_loop_start() {
     assert_eq!(shown(&handle, 2).await, [end(1_000, None), end(1_000, Some(3_000))], "the queued message held the loop open");
 }
 
+/// A turn's wait on the person stops its clock: 10 s of work, a minute's approval, 5 s more read 15 s on its end, and the spinner
+/// names the open wait's start while it lasts, so a band mounted mid-wait reads the paused figure.
+#[tokio::test(start_paused = true)]
+async fn a_wait_on_the_person_is_left_out_of_the_turns_time() {
+    use mixdog_core_api::RunControl;
+    use mixdog_core_api::domain::approval::ApprovalAsk;
+    use mixdog_core_api::domain::approval::ApprovalGate;
+    use mixdog_core_api::domain::approval::ApprovalKind;
+    use mixdog_core_api::ids::ConnectionId;
+    use mixdog_core_api::mock::ServerRequestEvent;
+    use mixdog_core_api::thread::Decision;
+    use mixdog_protocol::ConnectionKind;
+
+    use super::spinner::PAUSED_MS;
+    use super::spinner::PAUSED_SINCE;
+
+    let (rig, directory, _provenance) = rigged();
+    let clock = rig.clock.clone();
+    rig.set_script(Arc::new(move |run| {
+        let clock = clock.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            clock.0.store(11_000, SeqCst);
+            let ask = ApprovalAsk {
+                kind: ApprovalKind::Tool,
+                call_id: None,
+                tool: Some("shell".into()),
+                action_kind: None,
+                reason: None,
+                payload: json!({ "kind": "shell", "tool": "shell", "request": { "target": "make" } }),
+                remember: Vec::new(),
+                expires_after: None,
+            };
+            run.port.request(ask).await;
+            clock.0.store(76_000, SeqCst);
+            answer()
+        })
+    }));
+    let handle = start_thread(&directory).await;
+    at(&rig, 1_000);
+    turn(&handle, "build it", "op-1").await;
+    let published = eventually_on!(&[&handle.cell.stepped], || {
+        rig.sink.events().into_iter().find_map(|event| match event {
+            ServerRequestEvent::Published(request) => Some(request),
+            _ => None,
+        })
+    })
+    .await;
+    let spinner_of = || handle.cell.view.load_full().state.runtime.as_ref().and_then(|runtime| runtime.spinner.clone());
+    let waiting = eventually_on!(&[&handle.cell.stepped], || spinner_of().filter(|spinner| spinner.get(PAUSED_SINCE).is_some())).await;
+    assert_eq!((waiting[PAUSED_SINCE].clone(), waiting[PAUSED_MS].clone()), (json!(11_000), json!(0)), "the open wait's start");
+    assert_eq!(super::tests::attached_spinner(&handle, 7).await[PAUSED_SINCE], json!(11_000), "a client attaching mid-wait reads it too");
+
+    at(&rig, 71_000);
+    let decision = Decision {
+        request: published.id.clone(),
+        connection: ConnectionId(7),
+        device: "desktop-7".into(),
+        connection_kind: ConnectionKind::Desktop,
+        origin: mixdog_protocol::Origin::Local,
+        result: json!({ "approved": true }),
+    };
+    handle.decide(decision).expect("routed");
+    assert_eq!(shown(&handle, 1).await, [end(1_000, Some(76_000))]);
+    let elapsed = handle.cell.view.load_full().items.iter().find_map(|item| match item.as_ref() {
+        ThreadItem::TurnEnd { elapsed_ms, .. } => Some(*elapsed_ms),
+        _ => None,
+    });
+    assert_eq!(elapsed, Some(15_000), "the turn's time leaves the minute's wait out");
+}
+
+/// A request of a call an earlier run let go of, still open past that run, blocks no later run: the next turn's 25 s read 25 s.
+#[tokio::test(start_paused = true)]
+async fn a_request_left_open_by_an_earlier_runs_call_pauses_no_later_turn() {
+    use mixdog_core_api::domain::approval::ApprovalAsk;
+    use mixdog_core_api::domain::approval::ApprovalKind;
+    use mixdog_core_api::mock::ServerRequestEvent;
+    use mixdog_protocol::ApprovalResolution;
+
+    use crate::session::control::Ctl;
+
+    let (rig, directory, _provenance) = rigged();
+    let (clock, runs) = (rig.clock.clone(), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+    let waiters: Arc<Mutex<Vec<tokio::sync::oneshot::Receiver<ApprovalResolution>>>> = Arc::default();
+    let kept = waiters.clone();
+    rig.set_script(Arc::new(move |run| {
+        let (clock, runs, kept) = (clock.clone(), runs.clone(), kept.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            if runs.fetch_add(1, SeqCst) == 0 {
+                run.port.ctl.send(Ctl::Detach { call_id: "bg-1".into() }).await.expect("detached");
+                let ask = ApprovalAsk {
+                    kind: ApprovalKind::Tool,
+                    call_id: Some("bg-1".into()),
+                    tool: Some("shell".into()),
+                    action_kind: None,
+                    reason: None,
+                    payload: json!({ "kind": "shell", "tool": "shell", "request": { "target": "make" } }),
+                    remember: Vec::new(),
+                    expires_after: None,
+                };
+                let (reply, waiter) = tokio::sync::oneshot::channel();
+                lock(&kept).push(waiter);
+                run.port.ctl.send(Ctl::Approval { turn: run.turn.clone(), ask, reply }).await.expect("asked");
+            } else {
+                clock.0.store(125_000, SeqCst);
+            }
+            answer()
+        })
+    }));
+    let handle = start_thread(&directory).await;
+    let ends = || -> Vec<u64> {
+        handle
+            .cell
+            .view
+            .load_full()
+            .items
+            .iter()
+            .filter_map(|item| match item.as_ref() {
+                ThreadItem::TurnEnd { elapsed_ms, .. } => Some(*elapsed_ms),
+                _ => None,
+            })
+            .collect()
+    };
+    at(&rig, 1_000);
+    turn(&handle, "start it in the background", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || {
+        rig.sink.events().iter().any(|event| matches!(event, ServerRequestEvent::Published(_))).then_some(())
+    })
+    .await;
+    eventually_on!(&[&handle.cell.stepped], || (ends().len() == 1).then_some(())).await;
+
+    at(&rig, 100_000);
+    turn(&handle, "go on", "op-2").await;
+    let ends = eventually_on!(&[&handle.cell.stepped], || (ends().len() == 2).then(|| ends())).await;
+    assert_eq!(ends[1], 25_000, "the earlier call's open request paused nothing");
+    assert_eq!(lock(&waiters).len(), 1, "the request stays open past its run");
+}
+
 /// Durable provenance at a path, and the sessions of a process over it.
 async fn process(rig: &Rig, path: &std::path::Path) -> (SessionDirectory, Arc<WorkProvenanceStore>, Plan) {
     let provenance = WorkProvenanceStore::open(path.to_owned(), mixdog_rt::testing::tokens().durability_io).await.expect("provenance");

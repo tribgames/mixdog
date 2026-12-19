@@ -21,10 +21,10 @@ use mixdog_mcp::permissions::parse_mcp_tool_name;
 use serde_json::{Value, json};
 
 use super::deferred_manifest::{apply_initial_manifest, listed_deferred_tool_names};
-use super::tool_exposure::native_provider_family;
+use super::tool_exposure::{is_bridge_tool_definition, native_provider_family};
 use super::tool_surface::{
     ToolSurface, clean, clean_list, filter_disallowed_tools, fixed_surface_session, map_mut, names_value, parse_tool_selection, permitted_by_session_policy,
-    rendered_manifest, roster_permits, sorted_catalog_by_measured_usage, tool_name, tools_of, unique,
+    rendered_manifest, roster_permits, sorted_catalog_by_measured_usage, sorted_names_by_measured_usage, tool_name, tools_of, unique,
 };
 
 /// `isMcpToolName` of `tool-catalog.mjs`.
@@ -144,6 +144,31 @@ fn relink_promoted_mcp_tools(session: &mut Value, live_by_name: &ByName) {
 }
 
 impl ToolSurface<'_> {
+    /// The connected servers' tools the session's seeded loading makes eager (`classToolLoading`): on the first-turn surface,
+    /// before anything was sent, they join the eager definitions where a seed with those servers connected holds them (ahead
+    /// of the bridge's own), and the selection lists name them.
+    fn install_eager_mcp(session: &mut Value) {
+        let mode = session.get("deferredSurfaceMode").and_then(Value::as_str).filter(|mode| !mode.is_empty()).unwrap_or("lead").to_owned();
+        let catalog = list(session, "deferredToolCatalog").to_vec();
+        let held: HashSet<String> = tools_of(session).iter().map(tool_name).collect();
+        let eager: Vec<String> =
+            Self::surface_default_names(session, &catalog, &mode).into_iter().filter(|name| is_mcp(name) && !held.contains(name)).collect();
+        if eager.is_empty() {
+            return;
+        }
+        let definitions: Vec<Value> = eager.iter().filter_map(|name| catalog.iter().find(|tool| tool_name(tool) == *name).cloned()).collect();
+        if let Some(tools) = session.get_mut("tools").and_then(Value::as_array_mut) {
+            let at = tools.iter().position(is_bridge_tool_definition).unwrap_or(tools.len());
+            tools.splice(at..at, definitions);
+        }
+        for key in ["deferredSelectedTools", "deferredCallableTools", "deferredDefaultTools"] {
+            if session.get(key).is_some_and(Value::is_array) {
+                let names = unique(clean_list(session, key).into_iter().chain(eager.iter().cloned()));
+                session[key] = names_value(&sorted_names_by_measured_usage(names));
+            }
+        }
+    }
+
     fn refresh_mcp_instructions(&self, session: &mut Value) {
         let scope = session.get("mcpScopeId").and_then(Value::as_str).map(str::to_owned);
         session["mcpServerInstructions"] = self.host.mcp_server_instructions(scope.as_deref());
@@ -189,6 +214,7 @@ impl ToolSurface<'_> {
             map_mut(session).insert("updatedAt".into(), json!(now));
             return true;
         }
+        Self::install_eager_mcp(session);
         // A newly connected server's block belongs in the prompt block rebuilt below.
         self.refresh_mcp_instructions(session);
         let pool = self.pool_tool_names(session);

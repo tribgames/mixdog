@@ -7368,6 +7368,19 @@
             "null"
           ]
         },
+        "classToolLoading": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "$ref": "#/definitions/InstructionsHarnessToolLoading"
+            },
+            "type": "object"
+          },
+          "description": "The whole per-class map of tool loading overrides (tool id to `eager` or `deferred`), replacing the stored one; unknown classes and entries equal to the default are dropped.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "disabledBlocks": {
           "items": {
             "type": "string"
@@ -7431,6 +7444,14 @@
         }
       },
       "type": "object"
+    },
+    "InstructionsHarnessToolLoading": {
+      "description": "How a tool is offered to a new session: its full definition from the first request, or listed and loaded on request.",
+      "enum": [
+        "eager",
+        "deferred"
+      ],
+      "type": "string"
     },
     "InstructionsListHarnessToolsParams": {
       "additionalProperties": false,

@@ -17,6 +17,7 @@ use mixdog_app_protocol::v2::params::InstructionsDeleteModelRuleParams;
 use mixdog_app_protocol::v2::params::InstructionsDeleteProjectInstructionParams;
 use mixdog_app_protocol::v2::params::InstructionsGetHarnessMetaParams;
 use mixdog_app_protocol::v2::params::InstructionsGetInstructionFileParams;
+use mixdog_app_protocol::v2::params::InstructionsHarnessToolLoading;
 use mixdog_app_protocol::v2::params::InstructionsListHarnessToolsParams;
 use mixdog_app_protocol::v2::params::InstructionsListInstructionFilesParams;
 use mixdog_app_protocol::v2::params::InstructionsPreviewHarnessParams;
@@ -62,6 +63,12 @@ use mixdog_js::value_to_string;
 use mixdog_rt::DurabilityIo;
 use mixdog_rt::InteractiveIo;
 use mixdog_rt::LaneTokens;
+use mixdog_services::memory::project::MarkerRead;
+use mixdog_services::memory::project::resolve_project_id_with;
+use mixdog_store::registry::ensure_project_id_marker;
+use mixdog_tools::policy::surface::ToolLoading;
+use mixdog_workspace::catalog::canonical_directory;
+use mixdog_workspace::pathguard::canonical;
 use regex::Regex;
 use serde::Deserialize;
 use serde::Serialize;
@@ -664,6 +671,43 @@ fn validate_project_slug(raw: &str) -> Result<String, CoreError> {
     })
 }
 
+/// A project folder as `Catalog::add` takes it (an existing directory, canonical), never a drive root or the home
+/// folder, whose markers every folder below would inherit; with the id its own `.mixdog/project.id` holds, `None`
+/// when it has none yet. An ancestor's marker is never taken.
+#[allow(clippy::disallowed_methods, reason = "body of a lane job")]
+fn project_folder(project_path: &str) -> Result<(PathBuf, Option<String>), CoreError> {
+    if !Path::new(project_path).is_absolute() {
+        return Err(bad_argument(format!("project path \"{project_path}\" must be absolute")));
+    }
+    let folder =
+        canonical_directory(Path::new(project_path), project_path).map_err(|error| bad_argument(format!("project path \"{project_path}\": {error}")))?;
+    let home = std::env::home_dir().and_then(|home| canonical(&home).ok());
+    if too_broad(&folder, home.as_deref()) {
+        return Err(bad_argument(format!("\"{}\" is a drive root or the home folder, not a project", folder.display())));
+    }
+    let own = folder.join(".mixdog").join("project.id");
+    let bytes = match std::fs::read(&own) {
+        Ok(bytes) if !holds_no_data(&bytes) => bytes,
+        Ok(_) => return Ok((folder, None)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((folder, None)),
+        Err(error) => return Err(bad_argument(format!("\"{}\" cannot be read: {error}", own.display()))),
+    };
+    // Parsed as a turn's prompt parses it; the walk ends at the folder itself.
+    let held = resolve_project_id_with(&folder, |path| if path == own { MarkerRead::Present(bytes.clone()) } else { MarkerRead::Unreadable })
+        .ok_or_else(|| bad_argument(format!("\"{}\" is marked as belonging to no project", folder.display())))?;
+    Ok((folder, Some(held)))
+}
+
+fn too_broad(folder: &Path, home: Option<&Path>) -> bool {
+    folder.parent().is_none() || home == Some(folder)
+}
+
+fn project_id_slug(held: &str, folder: &Path) -> Result<String, CoreError> {
+    project_instruction_slug(held)
+        .filter(|slug| slug != COMMON_PROJECT_ID)
+        .ok_or_else(|| bad_argument(format!("the project id \"{held}\" of \"{}\" cannot name an instruction", folder.display())))
+}
+
 fn project_item(paths: &InstructionPaths, id: &str) -> Item {
     Item {
         group: Group::Project,
@@ -1005,7 +1049,7 @@ impl InstructionsService {
             if item.group == Group::Model && !item.shipped.exists() {
                 return Err(bad_argument(format!("custom model rule \"{}\" has no built-in default; delete it instead", item.id)));
             }
-            if item.group == Group::Project {
+            if item.group == Group::Project && item.id != COMMON_PROJECT_ID {
                 return Err(bad_argument(format!("project instruction \"{}\" has no built-in default; delete it instead", item.id)));
             }
             if !item.user.exists() {
@@ -1043,7 +1087,36 @@ impl InstructionsService {
 
     async fn save_harness_meta(&self, req: &CoreRequest) -> Result<Value, CoreError> {
         let params: InstructionsSaveHarnessMetaParams = decode(req)?;
-        let patch = params.input;
+        let mut patch = params.input;
+        // A key the harness catalog knows takes the catalog's own tool id (matched exactly from then on); any other key (a
+        // server's tool while it is offline or project-scoped) is kept as given, as `classDisabledTools` keeps its names.
+        let class_tool_loading = match patch.class_tool_loading.take() {
+            Some(classes) => {
+                let catalog = self.preview.list_tools().await.map_err(bad_argument)?;
+                let ids: Vec<&str> = catalog.as_array().into_iter().flatten().filter_map(|row| row.get("id").and_then(Value::as_str)).collect();
+                let canonical =
+                    |tool: &str| ids.iter().find(|id| id.eq_ignore_ascii_case(js_trim(tool))).map_or_else(|| tool.to_owned(), |id| (*id).to_owned());
+                Some(
+                    classes
+                        .into_iter()
+                        .map(|(class, tools)| {
+                            let tools = tools
+                                .into_iter()
+                                .map(|(tool, loading)| {
+                                    let loading = match loading {
+                                        InstructionsHarnessToolLoading::Eager => ToolLoading::Eager,
+                                        InstructionsHarnessToolLoading::Deferred => ToolLoading::Deferred,
+                                    };
+                                    (canonical(&tool), loading)
+                                })
+                                .collect();
+                            (class, tools)
+                        })
+                        .collect(),
+                )
+            }
+            None => None,
+        };
         let data_dir = self.paths.data_dir.clone();
         let replay_dir = data_dir.clone();
         let changed = self.changed.clone();
@@ -1056,7 +1129,7 @@ impl InstructionsService {
             move || async move {
                 let (saved, _) = on_lane(durability, &cancel, move |lane| {
                     update_harness_meta(lane, &data_dir, |meta| {
-                        meta.apply_patch(patch.disabled_blocks, patch.order, patch.disabled_tools, patch.class_disabled_tools)
+                        meta.apply_patch(patch.disabled_blocks, patch.order, patch.disabled_tools, patch.class_disabled_tools, class_tool_loading)
                     })
                     .map_err(bad_argument)
                 })
@@ -1168,7 +1241,7 @@ impl InstructionsService {
     async fn save_project_instruction(&self, req: &CoreRequest) -> Result<Value, CoreError> {
         let params: InstructionsSaveProjectInstructionParams = decode(req)?;
         let input = params.input;
-        let id = validate_project_slug(&input.id)?;
+        let requested = validate_project_slug(&input.id)?;
         let body = js_trim(&input.body.replace("\r\n", "\n")).to_owned();
         if body.is_empty() {
             return Err(bad_argument("project instruction text must not be empty".into()));
@@ -1176,17 +1249,33 @@ impl InstructionsService {
         if body.contains('\0') {
             return Err(bad_argument("project instruction text must be plain text".into()));
         }
+        let (id, new_marker) = match input.project_path.as_deref().map(js_trim).filter(|path| !path.is_empty()) {
+            Some(_) if requested == COMMON_PROJECT_ID => {
+                return Err(bad_argument("the all-projects instruction \"common\" takes no project path".into()));
+            }
+            Some(path) => {
+                let path = path.to_owned();
+                let (folder, held) = on_lane(self.interactive, &req.ctx.cancel, move |_| project_folder(&path)).await??;
+                match held {
+                    Some(held) => (project_id_slug(&held, &folder)?, None),
+                    None => (requested, Some(folder)),
+                }
+            }
+            None => (requested, None),
+        };
         let spec = ProjectInstructionSpec { id: id.clone(), label: input.label.unwrap_or_default(), path: input.project_path, body }.normalized();
         let expected = raw_expected_revision(req.params.get("input"));
         let item = project_item(&self.paths, &id);
         let target = item.clone();
-        self.write_then_state(req, item, move |lane| Self::write_project_instruction(&target, &spec, expected.as_ref(), lane)).await
+        self.write_then_state(req, item, move |lane| Self::write_project_instruction(&target, &spec, expected.as_ref(), new_marker.as_deref(), lane)).await
     }
 
+    /// `new_marker`: the project folder that gets `item.id` as its `.mixdog/project.id`, once the save is accepted.
     fn write_project_instruction(
         item: &Item,
         spec: &ProjectInstructionSpec,
         expected: Option<&Value>,
+        new_marker: Option<&Path>,
         lane: &mixdog_rt::InLane<mixdog_rt::DurabilityIo>,
     ) -> Result<(), CoreError> {
         locked(&item.user, || {
@@ -1199,6 +1288,14 @@ impl InstructionsService {
             }
             if let Err(problem) = decode_file(&bytes) {
                 return Err(bad_argument(format!("project instruction text cannot be saved ({problem})")));
+            }
+            if let Some(folder) = new_marker {
+                ensure_project_id_marker(lane, &folder.to_string_lossy(), &item.id);
+                // A marker written meanwhile by another writer wins, as in `ensure_project_id_marker`.
+                let held = project_folder(&folder.to_string_lossy())?.1;
+                if held.as_deref().map(|held| project_id_slug(held, folder)).transpose()?.as_deref() != Some(item.id.as_str()) {
+                    return Err(bad_argument(format!("\"{}\" could not be given the project id \"{}\"", folder.display(), item.id)));
+                }
             }
             write_atomic(lane, &item.user, &bytes, true).map_err(|e| io_failure(DOMAIN, &e))
         })
@@ -1337,6 +1434,7 @@ fn reset_category_files(lane: &mixdog_rt::InLane<mixdog_rt::DurabilityIo>, paths
         "tools" => {
             meta.disabled_tools.clear();
             meta.class_disabled_tools.clear();
+            meta.class_tool_loading.clear();
             meta.clear_group("tools", |_| false);
         }
         "style" => meta.clear_group("outputStyle", |_| false),

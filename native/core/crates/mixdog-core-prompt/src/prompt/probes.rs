@@ -76,6 +76,23 @@ impl StartupObservations {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// A private copy of the observations for a composition that must leave these alone: every copied answer is served
+    /// as fresh, so only what was never observed asks for a probe, and its requests and records stay in the copy.
+    pub fn detached(&self) -> Self {
+        let state = self.state();
+        let change = state.change.iter().map(|(root, entry)| (root.clone(), ChangeEntry { value: entry.value.clone(), unserved: true, pending: false })).collect();
+        let ignore = state
+            .ignore
+            .iter()
+            .map(|(directory, entry)| {
+                let copy = IgnoreEntry { names: entry.names.clone(), ignored: entry.ignored.clone(), unserved: true, generation: 0, refresh: None };
+                (directory.clone(), copy)
+            })
+            .collect();
+        let state = State { shell_tools: state.shell_tools.clone(), git_present: state.git_present.clone(), change, ignore, requests: Vec::new() };
+        Self { clock: self.clock.clone(), state: Mutex::new(state) }
+    }
+
     /// The probes waiting for the host, each once.
     pub fn take_requests(&self) -> Vec<ProbeRequest> {
         std::mem::take(&mut self.state().requests)
@@ -215,6 +232,21 @@ mod tests {
     fn observations() -> (StartupObservations, Arc<Ticking>) {
         let clock = Arc::new(Ticking(AtomicI64::new(0)));
         (StartupObservations::new(clock.clone()), clock)
+    }
+
+    #[test]
+    fn a_detached_copy_serves_the_observations_and_keeps_its_requests_and_records_to_itself() {
+        let (probes, _) = observations();
+        probes.record_change_state("/repo", Some("clean".into()), false);
+        let copy = probes.detached();
+        assert_eq!(copy.change_state("/repo").as_deref(), Some("clean"));
+        assert_eq!(copy.change_state("/other"), None);
+        assert_eq!(copy.take_requests(), [ProbeRequest::ChangeState { root: "/other".into() }], "only the unobserved root is asked for");
+        copy.record_change_state("/other", Some("changes present".into()), true);
+        assert!(probes.take_requests().is_empty(), "the original's queue is untouched");
+        assert!(!probes.answers(&ProbeRequest::ChangeState { root: "/other".into() }), "the copy's record stays in the copy");
+        assert_eq!(probes.change_state("/repo").as_deref(), Some("clean"));
+        assert_eq!(probes.take_requests(), [ProbeRequest::ChangeState { root: "/repo".into() }], "the original's own use still asks its refresh");
     }
 
     #[test]

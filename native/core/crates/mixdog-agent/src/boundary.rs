@@ -1022,7 +1022,7 @@ impl Run {
     /// run's own unbinds it, and only that is written.
     pub(crate) fn adopt_reloaded(&mut self, mut conversation: Vec<AgentMessage>, generation: u64) {
         let leading = self.messages.iter().take_while(|m| m.role() == Role::System).count();
-        let rebound = crate::recovery::rebind_thinking(&self.messages[leading..], &mut conversation);
+        let rebound = crate::recovery::rebind_thinking(&self.messages[leading..], &mut conversation, crate::recovery::RoundEnd::Continue);
         self.messages.truncate(leading);
         self.messages.extend(conversation);
         if rebound {

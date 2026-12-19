@@ -61,7 +61,8 @@ impl HarnessPreview for StubPreview {
     }
 
     async fn list_tools(&self) -> Result<Value, String> {
-        Ok(json!([{ "id": "read", "group": "files", "automatic": false, "disabled": false, "featureBlocked": false }]))
+        let row = |id: &str| json!({ "id": id, "group": "files", "automatic": false, "disabled": false, "featureBlocked": false });
+        Ok(json!([row("read"), row("shell"), row("memory"), row("mcp__srv__x")]))
     }
 }
 
@@ -396,15 +397,14 @@ async fn project_instructions_crud_bridge_strip_catalog_and_reset_preservation()
         .unwrap_err();
     assert_eq!(refusal(conflict).0.as_deref(), Some("INSTRUCTION_FILE_CONFLICT"));
 
+    let alpha_dir = tempfile::tempdir().unwrap();
+    let alpha_path = alpha_dir.path().to_str().unwrap().to_owned();
     let saved_alpha = rig
-        .call(
-            "instructions/saveProjectInstruction",
-            json!({ "input": { "id": "alpha", "label": "Alpha", "projectPath": "C:\\work\\alpha", "body": "Alpha rule." } }),
-        )
+        .call("instructions/saveProjectInstruction", json!({ "input": { "id": "alpha", "label": "Alpha", "projectPath": alpha_path, "body": "Alpha rule." } }))
         .await
         .unwrap();
     assert_eq!(saved_alpha["custom"], true);
-    assert_eq!(saved_alpha["path"], "C:\\work\\alpha");
+    assert_eq!(saved_alpha["path"], alpha_path);
     assert!(rig.call("instructions/saveProjectInstruction", json!({ "input": { "id": "../bad", "body": "x" } })).await.is_err());
     assert!(rig.call("instructions/saveProjectInstruction", json!({ "input": { "id": "alpha", "body": "   " } })).await.is_err());
     assert!(rig.call("instructions/resetInstructionFile", json!({ "group": "project", "id": "alpha" })).await.is_err());
@@ -423,12 +423,41 @@ async fn project_instructions_crud_bridge_strip_catalog_and_reset_preservation()
         .unwrap();
     assert_eq!(meta["classDisabledTools"], json!({ "agent": ["shell"], "bot": [] }));
     assert_eq!(meta["disabledTools"], json!(["grep"]));
+    // `classToolLoading` round-trips as a whole object holding only overrides: a key the catalog knows takes its exact tool
+    // id, one it does not (a server's tool while offline) is kept as given, as `classDisabledTools` keeps names; an unknown
+    // class, a bridge tool and an entry equal to the class default are dropped; a value other than `eager`/`deferred` is refused.
+    let meta = rig
+        .call(
+            "instructions/saveHarnessMeta",
+            json!({ "input": { "classToolLoading": {
+                "lead": { "Memory": "eager", "read": "eager", "load_tool": "deferred", "mcp__srv__x": "eager", "mcp__offline__tool": "eager" },
+                "bot": { "react": "deferred" },
+                "agent": { " SHELL ": "deferred" },
+                "worker": { "read": "deferred" },
+            } } }),
+        )
+        .await
+        .unwrap();
+    let lead = json!({ "mcp__offline__tool": "eager", "mcp__srv__x": "eager", "memory": "eager" });
+    assert_eq!(meta["classToolLoading"], json!({ "agent": { "shell": "deferred" }, "lead": lead }));
+    assert_eq!(meta["classDisabledTools"], json!({ "agent": ["shell"], "bot": [] }));
+    let read_back = rig.call("instructions/getHarnessMeta", json!({})).await.unwrap();
+    assert_eq!(read_back["classToolLoading"], meta["classToolLoading"]);
+    // Another class's change saved while that server is still disconnected keeps its override.
+    let mut whole = meta["classToolLoading"].clone();
+    whole["bot"] = json!({ "shell": "deferred" });
+    let meta = rig.call("instructions/saveHarnessMeta", json!({ "input": { "classToolLoading": whole } })).await.unwrap();
+    assert_eq!(meta["classToolLoading"]["lead"], lead, "the offline server's override survives");
+    assert_eq!(meta["classToolLoading"]["bot"], json!({ "shell": "deferred" }));
+    assert!(rig.call("instructions/saveHarnessMeta", json!({ "input": { "classToolLoading": { "lead": { "read": "lazy" } } } })).await.is_err());
+    assert!(rig.call("instructions/saveHarnessMeta", json!({ "input": { "classToolLoading": { "lead": ["read"] } } })).await.is_err());
 
     // Every accepted reset category (including `flow`) leaves user project instructions and `project/*` intact.
     for category in ["system", "model", "tools", "style", "mode", "flow", "roles"] {
         let res = rig.call("instructions/resetHarnessCategory", json!({ "category": category })).await.unwrap();
         if category == "tools" {
             assert!(res["meta"].get("classDisabledTools").is_none(), "the tools reset clears classDisabledTools: {}", res["meta"]);
+            assert!(res["meta"].get("classToolLoading").is_none(), "the tools reset clears classToolLoading: {}", res["meta"]);
         }
         assert_eq!(res["category"], category);
         assert!(rig.data.path().join("projects/common.md").is_file(), "category {category} deleted common.md");
@@ -438,7 +467,7 @@ async fn project_instructions_crud_bridge_strip_catalog_and_reset_preservation()
 
     // `listHarnessTools` and `previewHarness` `projectId` route through `HarnessPreview`.
     let tools = rig.call("instructions/listHarnessTools", json!({})).await.unwrap();
-    assert_eq!(tools.as_array().unwrap().len(), 1);
+    assert_eq!(tools.as_array().unwrap().len(), 4);
     let preview = rig.call("instructions/previewHarness", json!({ "options": { "projectId": "alpha" } })).await.unwrap();
     assert_eq!(preview["projectId"], "alpha");
 
@@ -454,6 +483,84 @@ async fn project_instructions_crud_bridge_strip_catalog_and_reset_preservation()
     let after = rig.call("instructions/listInstructionFiles", json!({ "group": "project" })).await.unwrap();
     assert_eq!(after.as_array().unwrap().len(), 1);
     assert_eq!(after[0]["body"], "");
+}
+
+#[tokio::test]
+async fn a_project_instruction_for_a_folder_is_saved_under_the_id_its_turns_read() {
+    let mut rig = rig().await;
+    let work = tempfile::tempdir().unwrap();
+    let save = |id: &str, path: &std::path::Path| json!({ "input": { "id": id, "projectPath": path.to_str().unwrap(), "body": "Only here." } });
+
+    // A folder with an id: the file takes the slug of that id, whatever the caller named it.
+    let marked = work.path().join("marked");
+    std::fs::create_dir_all(marked.join(".mixdog")).unwrap();
+    std::fs::write(marked.join(".mixdog/project.id"), "Beta App\n").unwrap();
+    let saved = rig.call("instructions/saveProjectInstruction", save("other", &marked)).await.unwrap();
+    assert_eq!(saved["id"], "beta-app");
+    assert!(rig.data.path().join("projects/beta-app.md").is_file());
+    assert!(!rig.data.path().join("projects/other.md").exists());
+
+    // A folder without one gets the requested id as its marker, which is what its turns then resolve.
+    let bare = work.path().join("bare");
+    std::fs::create_dir_all(&bare).unwrap();
+    let saved = rig.call("instructions/saveProjectInstruction", save("gamma", &bare)).await.unwrap();
+    assert_eq!(saved["id"], "gamma");
+    let lane = mixdog_rt::testing::tokens().durability_io;
+    assert_eq!(mixdog_services::memory::project::resolve_project_id(lane, &bare).await.unwrap().as_deref(), Some("gamma"));
+
+    // A folder that cannot hold an id is refused rather than saved under a key no turn reads.
+    assert!(rig.call("instructions/saveProjectInstruction", save("delta", &work.path().join("missing"))).await.is_err());
+    assert!(rig.call("instructions/saveProjectInstruction", save("delta", std::path::Path::new("relative"))).await.is_err());
+    assert!(!rig.data.path().join("projects/delta.md").exists());
+
+    // A missing folder or a file inside a marked project never borrows that project's id.
+    let repo = work.path().join("repo");
+    std::fs::create_dir_all(repo.join(".mixdog")).unwrap();
+    std::fs::write(repo.join(".mixdog/project.id"), "repo\n").unwrap();
+    std::fs::write(repo.join("notes.txt"), "text").unwrap();
+    assert!(rig.call("instructions/saveProjectInstruction", save("delta", &repo.join("missing"))).await.is_err());
+    assert!(rig.call("instructions/saveProjectInstruction", save("delta", &repo.join("notes.txt"))).await.is_err());
+    assert!(!rig.data.path().join("projects/repo.md").exists());
+
+    // An unmarked folder inside a marked one becomes a project of its own, as adding it to the catalog does.
+    let subapp = repo.join("subapp");
+    std::fs::create_dir_all(&subapp).unwrap();
+    let saved = rig.call("instructions/saveProjectInstruction", save("subapp", &subapp)).await.unwrap();
+    assert_eq!(saved["id"], "subapp");
+    assert_eq!(std::fs::read_to_string(subapp.join(".mixdog/project.id")).unwrap(), "subapp\n");
+    assert!(!rig.data.path().join("projects/repo.md").exists());
+
+    // The all-projects instruction takes no folder.
+    assert!(rig.call("instructions/saveProjectInstruction", save("common", &marked)).await.is_err());
+    assert!(!rig.data.path().join("projects/common.md").exists());
+    assert_eq!(rig.call("instructions/getInstructionFile", json!({ "group": "project", "id": "beta-app" })).await.unwrap()["body"], "Only here.");
+
+    // A refused save leaves no marker behind.
+    let refused = work.path().join("refused");
+    std::fs::create_dir_all(&refused).unwrap();
+    let oversized = json!({ "input": { "id": "refused", "projectPath": refused.to_str().unwrap(), "body": "x".repeat(300_000) } });
+    assert!(rig.call("instructions/saveProjectInstruction", oversized).await.is_err());
+    assert!(!refused.join(".mixdog").exists());
+}
+
+#[test]
+fn a_drive_root_or_the_home_folder_is_no_project_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().ancestors().last().unwrap();
+    assert!(too_broad(root, None));
+    assert!(too_broad(dir.path(), Some(dir.path())));
+    assert!(!too_broad(&dir.path().join("app"), Some(dir.path())));
+}
+
+#[tokio::test]
+async fn resetting_the_all_projects_instruction_clears_it() {
+    let mut rig = rig().await;
+    rig.call("instructions/saveProjectInstruction", json!({ "input": { "id": "common", "body": "Everywhere." } })).await.unwrap();
+    let reset = rig.call("instructions/resetInstructionFile", json!({ "group": "project", "id": "common" })).await.unwrap();
+    assert_eq!(reset["body"], "");
+    assert_eq!(reset["userOverride"], false);
+    assert!(!rig.data.path().join("projects/common.md").exists());
+    assert!(rig.call("instructions/resetInstructionFile", json!({ "group": "project", "id": "common" })).await.is_err());
 }
 
 #[tokio::test]
@@ -748,6 +855,7 @@ async fn a_renumbered_shared_rule_keeps_the_users_edit_switch_and_order() {
         order: [("shared".to_owned(), vec!["72-bot-mode".to_owned(), "10-tool-workflow".to_owned(), "15-skills".to_owned()])].into(),
         disabled_tools: Vec::new(),
         class_disabled_tools: Default::default(),
+        class_tool_loading: Default::default(),
     };
     rename_shared_ids(&mut meta);
     assert_eq!(meta.disabled_blocks, ["shared/72-memory", "shared/05-tool-calls", "model/80-memory", "shared/90-bot-mode"]);

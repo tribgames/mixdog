@@ -462,7 +462,8 @@ fn has_candidate_parts(input: &Value, images: bool) -> bool {
 }
 
 /// Formats a single queued [`SteerInput`] as ACP prompt blocks for `_session/steering`: never truncates
-/// typed text, preserves attachment blocks, and keeps runtime notices / task notifications labelled.
+/// typed text, preserves attachment blocks, keeps runtime notices / task notifications labelled, and ends
+/// with the turn's tail reminder (as a wake turn's prompt does) so the steered input is not the last thing read.
 /// Returns `None` when `_session/steering` cannot carry the entry in full (e.g. an image for an agent
 /// without image support, an unreadable file, or a linked attachment path requiring session allow-listing),
 /// so the entry stays queued for turn-end `session/prompt` delivery instead.
@@ -470,6 +471,7 @@ pub(crate) async fn steer_prompt_blocks(
     steer: &mixdog_core_session::session::SteerInput,
     capabilities: (bool, bool),
     attachments: &dyn Attachments,
+    tail_reminder: Option<&str>,
 ) -> Option<Vec<Value>> {
     let is_typed = steer.mode == mixdog_agent::env::SteerMode::Prompt
         && steer.transcript_meta.as_ref().and_then(|meta| meta.get(mixdog_agent::message_row::TYPED)) == Some(&Value::Bool(true));
@@ -492,9 +494,12 @@ pub(crate) async fn steer_prompt_blocks(
         (Value::Array(items), None) => json!({ "role": "user", "content": items }),
         _ => json!({ "role": "user", "content": "" }),
     };
-    let (blocks, left_out, attached) = prompt_blocks(&input, capabilities, attachments).await;
+    let (mut blocks, left_out, attached) = prompt_blocks(&input, capabilities, attachments).await;
     if blocks.is_empty() || left_out.images > 0 || !left_out.files.is_empty() || !attached.is_empty() {
         return None;
+    }
+    if let Some(tail) = tail_reminder.filter(|tail| !tail.trim().is_empty()) {
+        blocks.push(json!({ "type": "text", "text": tail }));
     }
     Some(blocks)
 }

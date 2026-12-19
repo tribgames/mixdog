@@ -214,6 +214,26 @@ pub(crate) fn started(turn: u64, started_at: i64) -> Value {
     })
 }
 
+/// The key of the running turn's spinner for the time its closed waits on the person (an approval, a question it asked) took,
+/// which its elapsed time leaves out.
+pub(crate) const PAUSED_MS: &str = "pausedMs";
+/// The key of the running turn's spinner for when the wait on the person that is open now began (0: none is).
+pub(crate) const PAUSED_SINCE: &str = "pausedSince";
+
+/// A run's waits on the person: the closed ones' total, and when the open one began.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Paused {
+    pub total: i64,
+    pub since: Option<i64>,
+}
+
+impl Paused {
+    /// The open wait closes at `at`, into the total.
+    pub(crate) fn close(&mut self, at: i64) {
+        self.total += self.since.take().map_or(0, |since| (at - since).max(0));
+    }
+}
+
 /// Wall-clock milliseconds on the core's clock, the one `retryAt` is stamped on.
 pub(crate) fn core_now_ms() -> i64 {
     super::Clock::now_ms(&super::SystemClock)

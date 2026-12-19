@@ -1414,6 +1414,18 @@ pub struct InstructionsHarnessMetaPatch {
     /// The whole per-class map (`lead`, `bot`, `agent`, `readonlyAgent`), replacing the stored one; other keys are dropped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class_disabled_tools: Option<std::collections::BTreeMap<String, Vec<String>>>,
+    /// The whole per-class map of tool loading overrides (tool id to `eager` or `deferred`), replacing the stored one; unknown classes and entries equal to the default are dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class_tool_loading: Option<std::collections::BTreeMap<String, std::collections::BTreeMap<String, InstructionsHarnessToolLoading>>>,
+}
+
+/// How a tool is offered to a new session: its full definition from the first request, or listed and loaded on request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum InstructionsHarnessToolLoading {
+    Eager,
+    Deferred,
 }
 
 /// Params of `instructions/saveHarnessMeta`.

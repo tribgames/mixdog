@@ -504,8 +504,15 @@ pub trait HarnessToolSource: Send + Sync {
     fn default_route(&self) -> Option<(String, String)> {
         None
     }
-    /// Request tool definitions for `role` on `(provider, model)`, grouped immediate vs deferred.
-    async fn preview_tools(&self, _role: &str, _provider: &str, _model: &str) -> Result<mixdog_core::run_host::rules::HarnessPreviewTools, String> {
+    /// The session a new thread of `role` on `(provider, model)` is seeded with, never stored, and the tool definitions its
+    /// first request sends, grouped immediate vs deferred; `project` names the project whose instructions it carries.
+    async fn preview_session(
+        &self,
+        _role: &str,
+        _provider: &str,
+        _model: &str,
+        _project: Option<&str>,
+    ) -> Result<mixdog_core::run_host::rules::HarnessPreviewSession, String> {
         Ok(Default::default())
     }
     /// Refreshes the in-memory harness metadata cache on the interactive-io lane.
@@ -557,8 +564,14 @@ impl HarnessToolSource for DaemonHarnessTools {
         Some(self.surface_host.default_preview_route())
     }
 
-    async fn preview_tools(&self, role: &str, provider: &str, model: &str) -> Result<mixdog_core::run_host::rules::HarnessPreviewTools, String> {
-        self.surface_host.preview_harness_tools(role, provider, model).await
+    async fn preview_session(
+        &self,
+        role: &str,
+        provider: &str,
+        model: &str,
+        project: Option<&str>,
+    ) -> Result<mixdog_core::run_host::rules::HarnessPreviewSession, String> {
+        self.surface_host.preview_harness(role, provider, model, project).await
     }
 
     async fn refresh_harness(&self) {
@@ -631,11 +644,13 @@ impl mixdog_core_domains::domains::instructions::HarnessPreview for DaemonHarnes
             provider = default_provider;
             model = default_model;
         }
-        let tools =
-            if mixdog_core::run_host::rules::is_valid_preview_role(&role) { Some(self.tools.preview_tools(&role, &provider, &model).await?) } else { None };
         let project_id = request.project_id;
-        let whole = Value::Object((*self.config.full()).clone());
-        let locale = mixdog_js::default_locale_tag();
+        let session = if mixdog_core::run_host::rules::is_valid_preview_role(&role) {
+            let project = mixdog_core::run_host::rules::preview_project_slug(project_id.as_deref())?;
+            Some(self.tools.preview_session(&role, &provider, &model, project.as_deref()).await?)
+        } else {
+            None
+        };
         mixdog_core_base::support::on_lane(self.interactive, &mixdog_rt::CancellationToken::new(), move |_| {
             let files = mixdog_core_prompt::prompt::source_files::LiveFiles;
             let options = mixdog_core::run_host::rules::HarnessPreviewOptions {
@@ -643,9 +658,8 @@ impl mixdog_core_domains::domains::instructions::HarnessPreview for DaemonHarnes
                 provider: &provider,
                 model: &model,
                 project_id: project_id.as_deref(),
-                config: Some(&whole),
-                system_locale: Some(&locale),
-                tools: tools.as_ref(),
+                session: session.as_ref().and_then(|session| session.header.as_ref()),
+                tools: session.as_ref().map(|session| &session.tools),
             };
             mixdog_core::run_host::rules::preview_harness_prompt(&files, &plugin_root, &data_dir, &options)
         })

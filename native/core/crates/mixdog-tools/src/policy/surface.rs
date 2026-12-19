@@ -4,6 +4,7 @@
 //! read-only session, and the Lead-only control tools of an agent worker).
 //! The lists are today's, exactly.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::LazyLock;
 
@@ -58,30 +59,153 @@ pub enum SessionClass {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct SessionClassPolicy {
     pub class: SessionClass,
-    /// The class's key in `harness.json` `classDisabledTools` and in the harness tool catalog's `classLocked`.
+    /// The class's key in `harness.json` `classDisabledTools`/`classToolLoading` and in the harness tool catalog's `classLocked`.
     pub harness_key: &'static str,
     pub denied_tools: &'static [&'static str],
     pub denied_groups: &'static [&'static str],
     /// Whether `SessionToolBuilder` includes standalone internal tools as live dispatch candidates.
     pub standalone_internal: bool,
+    /// The tools a new session of the class is sent in full from its first request (in this order); every other tool,
+    /// each connector's among them, is listed as deferred and loaded on request. `harness.json` `classToolLoading` overrides it.
+    pub eager_tools: &'static [&'static str],
 }
+
+/// Lead and Bot eager defaults. `agent` stays deferred in solo mode and `edit`/`apply_patch` follow the model's dialect,
+/// both decided where the surface is built.
+pub const LEAD_EAGER_TOOLS: [&str; 19] = [
+    "explore",
+    "find",
+    "glob",
+    "list",
+    "grep",
+    "code_graph",
+    "read",
+    "edit",
+    "apply_patch",
+    "shell",
+    "task",
+    "agent",
+    "ask_user",
+    "web_search",
+    "web_fetch",
+    "todo",
+    "Skill",
+    "load_tool",
+    "call_tool",
+];
+
+/// Sub-agent eager defaults.
+pub const AGENT_EAGER_TOOLS: [&str; 17] = [
+    "explore",
+    "find",
+    "glob",
+    "list",
+    "grep",
+    "code_graph",
+    "read",
+    "edit",
+    "apply_patch",
+    "shell",
+    "task",
+    "web_search",
+    "web_fetch",
+    "todo",
+    "Skill",
+    "load_tool",
+    "call_tool",
+];
 
 /// Single declared table of per-class tool differences.
 pub const SESSION_CLASS_POLICIES: [SessionClassPolicy; 4] = [
-    SessionClassPolicy { class: SessionClass::Lead, harness_key: "lead", denied_tools: &[], denied_groups: &[], standalone_internal: true },
-    SessionClassPolicy { class: SessionClass::Bot, harness_key: "bot", denied_tools: &[], denied_groups: &[], standalone_internal: true },
-    SessionClassPolicy { class: SessionClass::Agent, harness_key: "agent", denied_tools: &AGENT_DENIED_TOOLS, denied_groups: &[], standalone_internal: false },
+    SessionClassPolicy {
+        class: SessionClass::Lead,
+        harness_key: "lead",
+        denied_tools: &[],
+        denied_groups: &[],
+        standalone_internal: true,
+        eager_tools: &LEAD_EAGER_TOOLS,
+    },
+    SessionClassPolicy {
+        class: SessionClass::Bot,
+        harness_key: "bot",
+        denied_tools: &[],
+        denied_groups: &[],
+        standalone_internal: true,
+        eager_tools: &LEAD_EAGER_TOOLS,
+    },
+    SessionClassPolicy {
+        class: SessionClass::Agent,
+        harness_key: "agent",
+        denied_tools: &AGENT_DENIED_TOOLS,
+        denied_groups: &[],
+        standalone_internal: false,
+        eager_tools: &AGENT_EAGER_TOOLS,
+    },
     SessionClassPolicy {
         class: SessionClass::ReadOnlyAgent,
         harness_key: "readonlyAgent",
         denied_tools: &AGENT_DENIED_TOOLS,
         denied_groups: &READ_ONLY_AGENT_DENIED_GROUPS,
         standalone_internal: false,
+        eager_tools: &AGENT_EAGER_TOOLS,
     },
 ];
 
 /// The session header key the turn start stamps the session's [`SessionClass::harness_key`] under.
 pub const SESSION_CLASS_HEADER_KEY: &str = "toolClass";
+
+/// The session header key holding the class's `harness.json` `classToolLoading` overrides as they stood when the session was
+/// seeded (an empty object when there were none): the surface reads them there, so a saved setting reaches new sessions and
+/// never moves a live one's tool list. A session seeded before the key existed has none and keeps the eager set it had.
+pub const TOOL_LOADING_HEADER_KEY: &str = "toolLoadingOverrides";
+
+/// How a tool is offered to a session: its full definition from the first request, or listed and loaded on request.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolLoading {
+    Eager,
+    Deferred,
+}
+
+/// Whether `name` is a bridge tool (`load_tool`, `call_tool`), always offered whatever the loading settings say.
+pub fn is_bridge_tool_name(name: &str) -> bool {
+    BRIDGE_DISCOVERY_TOOLS.iter().any(|tool| tool.eq_ignore_ascii_case(name)) || name.eq_ignore_ascii_case(BRIDGE_CALL_TOOL)
+}
+
+/// The overrides a session header holds under [`TOOL_LOADING_HEADER_KEY`]; `None` for a session seeded before the key existed.
+/// An entry that is not `eager` or `deferred` is dropped.
+pub fn header_tool_loading(header: &Map<String, Value>) -> Option<BTreeMap<String, ToolLoading>> {
+    let stamped = header.get(TOOL_LOADING_HEADER_KEY)?;
+    Some(lenient_tool_loading(stamped))
+}
+
+/// The `tool -> eager|deferred` entries of `value`, an entry of any other shape dropped.
+pub fn lenient_tool_loading(value: &Value) -> BTreeMap<String, ToolLoading> {
+    value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(tool, loading)| serde_json::from_value(loading.clone()).ok().map(|loading| (tool.clone(), loading)))
+        .collect()
+}
+
+/// The session class a header names: its [`SESSION_CLASS_HEADER_KEY`] stamp, kept consistent with its ownership.
+pub fn header_session_class(header: &Map<String, Value>) -> SessionClass {
+    SessionSurface {
+        class: SessionClass::from_harness_key(header_text(header, SESSION_CLASS_HEADER_KEY)).unwrap_or_default(),
+        agent_owned: header_agent_owned(header),
+        ..SessionSurface::default()
+    }
+    .session_class()
+}
+
+fn header_text<'a>(header: &'a Map<String, Value>, key: &str) -> &'a str {
+    header.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+fn header_agent_owned(header: &Map<String, Value>) -> bool {
+    header_text(header, "scope").starts_with("agent:") || mixdog_store::agent_mode::is_agent_owner(header)
+}
 
 /// Tools only a bot's own chat (its home chat or a room seat) is given (`reaction_disabled`): every other class never holds them.
 pub const BOT_CHAT_ONLY_TOOLS: [&str; 1] = ["react"];
@@ -125,6 +249,24 @@ impl SessionClass {
             i += 1;
         }
         unreachable!()
+    }
+
+    /// How a new session of this class is offered `name` by default ([`SessionClassPolicy::eager_tools`]).
+    pub fn default_loading(self, name: &str) -> ToolLoading {
+        if is_bridge_tool_name(name) || self.policy().eager_tools.iter().any(|tool| tool.eq_ignore_ascii_case(name)) {
+            ToolLoading::Eager
+        } else {
+            ToolLoading::Deferred
+        }
+    }
+
+    /// How a session of this class holding `overrides` is offered `name`: its override, else the default. The bridge tools
+    /// are always eager.
+    pub fn loading(self, name: &str, overrides: &BTreeMap<String, ToolLoading>) -> ToolLoading {
+        if is_bridge_tool_name(name) {
+            return ToolLoading::Eager;
+        }
+        overrides.get(name).copied().unwrap_or_else(|| self.default_loading(name))
     }
 
     /// Whether `name` is denied by name for this class (ASCII case-insensitive).
@@ -468,7 +610,7 @@ impl SessionSurface {
             catalog_tools,
             bridge: text("toolExposureMode") == BRIDGE_EXPOSURE,
             class: SessionClass::from_harness_key(text(SESSION_CLASS_HEADER_KEY)).unwrap_or_default(),
-            agent_owned: text("scope").starts_with("agent:") || mixdog_store::agent_mode::is_agent_owner(header),
+            agent_owned: header_agent_owned(header),
             workflow_name: overlay.and_then(|o| o.pointer("/workflow/name")).and_then(Value::as_str).unwrap_or_default().to_owned(),
             workflow_denied: overlay
                 .and_then(|o| o.get("deniedTools"))
@@ -827,5 +969,53 @@ mod tests {
         };
         let staged_edit = SessionSurface { disallowed: names(&["edit"]), harness_disabled: names(&["edit"]), ..SessionSurface::default() };
         assert!(text(staged_edit.refusal_for_tool("edit", None, &Value::Null, Some(&edit_spec))).contains("disabled in settings"));
+    }
+
+    /// The approved defaults: Lead and Bot hold the coding core with `web_fetch` eager and `react` deferred; a sub-agent adds
+    /// `shell`, `task`, `explore` and `web_fetch` to its earlier core; everything else, connectors included, is deferred.
+    #[test]
+    fn the_default_loading_table_yields_the_approved_sets_per_class() {
+        let lead = "read edit apply_patch shell task grep glob find list code_graph agent todo Skill ask_user web_search web_fetch explore load_tool call_tool";
+        let agent = "read edit apply_patch shell task grep glob find list code_graph todo Skill web_search web_fetch explore load_tool call_tool";
+        let deferred = "session goal memory recall media office visualize setup terminal handoff_user worktree tidy browser computer browser_devtools react mcp__srv__tool";
+        for (class, expected) in [(SessionClass::Lead, lead), (SessionClass::Bot, lead), (SessionClass::Agent, agent), (SessionClass::ReadOnlyAgent, agent)] {
+            let mut got = class.policy().eager_tools.to_vec();
+            let mut want: Vec<&str> = expected.split_whitespace().collect();
+            got.sort_unstable();
+            want.sort_unstable();
+            assert_eq!(got, want, "{class:?}");
+            for name in expected.split_whitespace() {
+                assert_eq!(class.default_loading(name), ToolLoading::Eager, "{class:?} {name}");
+            }
+            for name in deferred.split_whitespace() {
+                assert_eq!(class.default_loading(name), ToolLoading::Deferred, "{class:?} {name}");
+            }
+        }
+    }
+
+    /// An override wins over the default either way, matched on the exact tool id; the bridge tools stay eager whatever an
+    /// override says.
+    #[test]
+    fn an_override_replaces_the_default_and_never_defers_the_bridge() {
+        let overrides: BTreeMap<String, ToolLoading> = [
+            ("memory".to_owned(), ToolLoading::Eager),
+            ("read".to_owned(), ToolLoading::Deferred),
+            ("Grep".to_owned(), ToolLoading::Deferred),
+            ("mcp__srv__tool".to_owned(), ToolLoading::Eager),
+            ("load_tool".to_owned(), ToolLoading::Deferred),
+        ]
+        .into();
+        let lead = SessionClass::Lead;
+        assert_eq!(lead.loading("memory", &overrides), ToolLoading::Eager);
+        assert_eq!(lead.loading("read", &overrides), ToolLoading::Deferred);
+        assert_eq!(lead.loading("grep", &overrides), ToolLoading::Eager, "a key in another case is no override of grep");
+        assert_eq!(lead.loading("mcp__srv__tool", &overrides), ToolLoading::Eager);
+        assert_eq!(lead.loading("load_tool", &overrides), ToolLoading::Eager);
+        assert_eq!(lead.loading("office", &overrides), ToolLoading::Deferred);
+        let stamped = header(serde_json::json!({ "toolLoadingOverrides": { "memory": "eager", "read": "lazy" }, "owner": "agent" }));
+        assert_eq!(header_tool_loading(&stamped), Some([("memory".to_owned(), ToolLoading::Eager)].into()), "an invalid entry alone is dropped");
+        assert_eq!(header_session_class(&stamped), SessionClass::Agent);
+        assert_eq!(header_tool_loading(&header(serde_json::json!({ "toolLoadingOverrides": {} }))), Some(BTreeMap::new()));
+        assert_eq!(header_tool_loading(&header(serde_json::json!({}))), None, "a session seeded before the stamp has none");
     }
 }

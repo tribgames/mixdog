@@ -112,11 +112,24 @@ fn open_round(messages: &[AgentMessage]) -> Option<(usize, usize)> {
     Some((start, latest))
 }
 
-pub(crate) fn rebind_thinking(original: &[AgentMessage], messages: &mut Vec<AgentMessage>) -> bool {
+/// How a rebuilt transcript's trailing tool round is closed once its signed thinking no longer binds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RoundEnd {
+    /// More messages follow the list (a held summary's head): the round stays open for them.
+    Open,
+    /// The user's next prompt follows: the ack alone closes the round.
+    Close,
+    /// The turn goes on from the list: a round closed at its end is followed by the active-turn continuation.
+    Continue,
+}
+
+pub(crate) fn rebind_thinking(original: &[AgentMessage], messages: &mut Vec<AgentMessage>, end: RoundEnd) -> bool {
     let from = messages.iter().zip(original).position(|(kept, was)| visible(kept) != visible(was)).unwrap_or(messages.len().min(original.len()));
     // Up to `from` the result is the original message for message; a signed step from there on is gone or changed.
     let round_lost = open_round(original).is_some_and(|(start, latest)| (start.max(from)..=latest).any(|i| has_signed_thinking(&original[i])));
-    drop_stale_thinking(messages, from, round_lost, false)
+    let (changed, stripped) = strip_stale_thinking(messages, from, false);
+    let ended = end != RoundEnd::Open && end_open_round(messages, round_lost, &stripped, end == RoundEnd::Continue);
+    changed || ended
 }
 
 pub(crate) fn repair_rejected_thinking(messages: &mut Vec<AgentMessage>) -> bool {
@@ -125,6 +138,13 @@ pub(crate) fn repair_rejected_thinking(messages: &mut Vec<AgentMessage>) -> bool
 }
 
 pub(crate) fn drop_stale_thinking(messages: &mut Vec<AgentMessage>, from: usize, end_round: bool, repair: bool) -> bool {
+    let (changed, stripped) = strip_stale_thinking(messages, from, repair);
+    let ended = end_open_round(messages, end_round, &stripped, repair);
+    changed || ended
+}
+
+/// Strips signed thinking from `from` on (every replay when `repair`); whether anything changed, and the stripped indexes.
+fn strip_stale_thinking(messages: &mut [AgentMessage], from: usize, repair: bool) -> (bool, Vec<usize>) {
     let mut stripped = Vec::new();
     let mut changed = false;
     for (index, message) in messages.iter_mut().enumerate().skip(from) {
@@ -140,8 +160,7 @@ pub(crate) fn drop_stale_thinking(messages: &mut Vec<AgentMessage>, from: usize,
             }
         }
     }
-    let ended = end_open_round(messages, end_round, &stripped, repair);
-    changed || ended
+    (changed, stripped)
 }
 
 pub(crate) fn end_open_round(messages: &mut Vec<AgentMessage>, force: bool, stripped: &[usize], continue_round: bool) -> bool {

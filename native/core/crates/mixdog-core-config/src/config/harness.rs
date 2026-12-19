@@ -18,6 +18,8 @@ use mixdog_js::js_trim;
 use mixdog_rt::DurabilityIo;
 use mixdog_rt::InLane;
 use mixdog_tools::policy::surface::SessionClass;
+use mixdog_tools::policy::surface::ToolLoading;
+use mixdog_tools::policy::surface::lenient_tool_loading;
 use serde::Deserialize;
 use serde::Serialize;
 use sha2::Digest as _;
@@ -90,6 +92,16 @@ pub struct HarnessMeta {
     /// [`Self::disabled_tools`]: a class without a key uses `disabled_tools`; a present key, even an empty list, replaces it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub class_disabled_tools: BTreeMap<String, Vec<String>>,
+    /// Per session class (keyed by [`SessionClass::harness_key`]), the tools whose loading differs from the class's default
+    /// ([`SessionClass::default_loading`]): only overrides are kept; the bridge tools are never listed. New sessions only.
+    /// Read leniently: an entry that is not `eager`/`deferred` is dropped alone, the rest of the file still read.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "lenient_class_tool_loading")]
+    pub class_tool_loading: BTreeMap<String, BTreeMap<String, ToolLoading>>,
+}
+
+fn lenient_class_tool_loading<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<String, BTreeMap<String, ToolLoading>>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_object().into_iter().flatten().map(|(class, tools)| (class.clone(), lenient_tool_loading(tools))).collect())
 }
 
 fn dedup_trimmed(values: impl IntoIterator<Item = String>) -> Vec<String> {
@@ -136,6 +148,18 @@ impl HarnessMeta {
             .into_iter()
             .filter_map(|(key, tools)| SessionClass::from_harness_key(js_trim(&key)).map(|class| (class.harness_key().to_owned(), normalized_tool_list(tools))))
             .collect();
+        self.class_tool_loading = std::mem::take(&mut self.class_tool_loading)
+            .into_iter()
+            .filter_map(|(key, tools)| {
+                let class = SessionClass::from_harness_key(js_trim(&key))?;
+                let overrides: BTreeMap<String, ToolLoading> = tools
+                    .into_iter()
+                    .map(|(tool, loading)| (js_trim(&tool).to_owned(), loading))
+                    .filter(|(tool, loading)| !tool.is_empty() && !is_automatic_bridge_tool(tool) && class.default_loading(tool) != *loading)
+                    .collect();
+                (!overrides.is_empty()).then(|| (class.harness_key().to_owned(), overrides))
+            })
+            .collect();
     }
 
     pub fn normalized(&self) -> Self {
@@ -145,7 +169,11 @@ impl HarnessMeta {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.disabled_blocks.is_empty() && self.disabled_tools.is_empty() && self.order.values().all(Vec::is_empty) && self.class_disabled_tools.is_empty()
+        self.disabled_blocks.is_empty()
+            && self.disabled_tools.is_empty()
+            && self.order.values().all(Vec::is_empty)
+            && self.class_disabled_tools.is_empty()
+            && self.class_tool_loading.is_empty()
     }
 
     pub fn is_block_disabled(&self, group: &str, id: &str) -> bool {
@@ -168,13 +196,20 @@ impl HarnessMeta {
         tool_listed(self.disabled_tools_for(class), name)
     }
 
-    /// Replaces only the fields present in the patch and normalizes. `class_disabled_tools` replaces the whole map.
+    /// The `classToolLoading` overrides of sessions of `class`.
+    pub fn tool_loading_for(&self, class: SessionClass) -> BTreeMap<String, ToolLoading> {
+        self.class_tool_loading.get(class.harness_key()).cloned().unwrap_or_default()
+    }
+
+    /// Replaces only the fields present in the patch and normalizes. `class_disabled_tools` and `class_tool_loading` replace
+    /// their whole maps.
     pub fn apply_patch(
         &mut self,
         disabled_blocks: Option<Vec<String>>,
         order: Option<BTreeMap<String, Vec<String>>>,
         disabled_tools: Option<Vec<String>>,
         class_disabled_tools: Option<BTreeMap<String, Vec<String>>>,
+        class_tool_loading: Option<BTreeMap<String, BTreeMap<String, ToolLoading>>>,
     ) {
         if let Some(disabled_blocks) = disabled_blocks {
             self.disabled_blocks = disabled_blocks;
@@ -187,6 +222,9 @@ impl HarnessMeta {
         }
         if let Some(class_disabled_tools) = class_disabled_tools {
             self.class_disabled_tools = class_disabled_tools;
+        }
+        if let Some(class_tool_loading) = class_tool_loading {
+            self.class_tool_loading = class_tool_loading;
         }
         self.normalize();
     }
@@ -742,6 +780,7 @@ mod tests {
             ]),
             disabled_tools: vec!["web_search".into(), "web_search".into()],
             class_disabled_tools: BTreeMap::new(),
+            class_tool_loading: BTreeMap::new(),
         };
         let saved = on_durability({
             let data = data.clone();
@@ -787,6 +826,7 @@ mod tests {
                 ("readonlyAgent".into(), vec!["web_fetch".into()]),
                 ("worker".into(), vec!["read".into()]),
             ])),
+            None,
         );
         assert_eq!(
             meta.class_disabled_tools,
@@ -807,6 +847,61 @@ mod tests {
         assert!(!only_class.is_empty(), "a present class key keeps harness.json");
         let unknown = parse_harness_meta(br#"{"classDisabledTools":{"worker":["read"]}}"#);
         assert!(unknown.is_empty());
+    }
+
+    /// `classToolLoading`: only overrides are kept (an entry equal to the class default, a bridge tool, an empty name or an
+    /// unknown class is dropped), the map round-trips through `harness.json`, an empty map is not written, and a value
+    /// other than `eager`/`deferred` is refused.
+    #[test]
+    fn class_tool_loading_keeps_only_overrides_and_round_trips() {
+        let mut meta = HarnessMeta::default();
+        let loading = |entries: &[(&str, ToolLoading)]| -> BTreeMap<String, ToolLoading> { entries.iter().map(|(t, l)| ((*t).to_owned(), *l)).collect() };
+        meta.apply_patch(
+            None,
+            None,
+            None,
+            None,
+            Some(BTreeMap::from([
+                (
+                    " lead ".into(),
+                    loading(&[
+                        (" memory ", ToolLoading::Eager),
+                        ("read", ToolLoading::Eager),
+                        ("call_tool", ToolLoading::Deferred),
+                        ("", ToolLoading::Eager),
+                        ("mcp__srv__x", ToolLoading::Eager),
+                    ]),
+                ),
+                ("bot".into(), loading(&[("react", ToolLoading::Deferred)])),
+                ("agent".into(), loading(&[("web_fetch", ToolLoading::Deferred)])),
+                ("worker".into(), loading(&[("read", ToolLoading::Deferred)])),
+            ])),
+        );
+        assert_eq!(
+            meta.class_tool_loading,
+            BTreeMap::from([
+                ("agent".into(), loading(&[("web_fetch", ToolLoading::Deferred)])),
+                ("lead".into(), loading(&[("mcp__srv__x", ToolLoading::Eager), ("memory", ToolLoading::Eager)])),
+            ])
+        );
+        assert_eq!(meta.tool_loading_for(SessionClass::Lead).get("memory"), Some(&ToolLoading::Eager));
+        assert!(meta.tool_loading_for(SessionClass::Bot).is_empty());
+        let json = serde_json::to_value(&meta).unwrap();
+        assert_eq!(
+            json["classToolLoading"],
+            serde_json::json!({ "agent": { "web_fetch": "deferred" }, "lead": { "mcp__srv__x": "eager", "memory": "eager" } })
+        );
+        assert_eq!(parse_harness_meta(&serde_json::to_vec(&json).unwrap()), meta);
+        assert!(!meta.is_empty());
+        assert!(serde_json::to_value(HarnessMeta::default()).unwrap().get("classToolLoading").is_none(), "empty map omitted");
+        // One invalid loading value drops that entry alone: the rest of harness.json (its disabled tools above all) still reads.
+        let mixed = parse_harness_meta_strict(
+            br#"{"disabledTools":["grep"],"classToolLoading":{"lead":{"read":"lazy","memory":"eager"},"bot":["x"],"agent":{"shell":7}}}"#,
+        )
+        .expect("an invalid loading entry leaves the file readable");
+        assert_eq!(mixed.disabled_tools, ["grep"]);
+        assert_eq!(mixed.class_tool_loading, BTreeMap::from([("lead".into(), loading(&[("memory", ToolLoading::Eager)]))]));
+        assert!(parse_harness_meta(br#"{"classToolLoading":{"lead":{"read":"eager"}}}"#).is_empty(), "a default-equal entry is no override");
     }
 
     #[test]
@@ -836,7 +931,7 @@ mod tests {
         assert_eq!(spec.role, ["lead", "bot"]);
         assert!(spec.provider.is_empty());
         assert_eq!(spec.language, ["ko", "ja", "zh-Hans", "zh-Hant", "es", "fr", "de", "pt", "ru", "it", "vi", "th", "id", "hi", "ar", "tr", "pl", "nl", "uk"]);
-        assert_eq!(spec.body, "Write all user-facing text in {language}, including the short notes between tool calls.");
+        assert_eq!(spec.body, "Write all user-facing text in {language}; this sets the language only, not how often to write.");
     }
 
     #[test]
@@ -894,7 +989,7 @@ mod tests {
         assert!(!is_automatic_bridge_tool("grep"));
 
         let mut meta = HarnessMeta::default();
-        meta.apply_patch(None, None, Some(vec!["load_tool".into(), "CALL_TOOL".into(), " web_fetch ".into(), "local_fetch".into(), "grep".into()]), None);
+        meta.apply_patch(None, None, Some(vec!["load_tool".into(), "CALL_TOOL".into(), " web_fetch ".into(), "local_fetch".into(), "grep".into()]), None, None);
         assert!(!meta.disabled_tools.iter().any(|name| is_automatic_bridge_tool(name)));
         assert!(!meta.is_tool_disabled("load_tool"));
         assert!(!meta.is_tool_disabled("call_tool"));

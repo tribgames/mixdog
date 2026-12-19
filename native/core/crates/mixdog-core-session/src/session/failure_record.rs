@@ -878,6 +878,8 @@ pub(crate) struct Facts<'a> {
     pub raw: &'a Value,
     /// When the turn actually began (`RunSlot.started_at`); elapsed duration counts from here.
     pub started_at: i64,
+    /// The turn's waits on the person (approvals, questions), which its elapsed duration leaves out.
+    pub paused_ms: i64,
     pub now: i64,
     pub attempt_id: String,
     pub route: Route<'a>,
@@ -904,9 +906,9 @@ impl Facts<'_> {
         self.raw.get("at").and_then(Value::as_f64).filter(|at| *at != 0.0 && at.is_finite()).map_or(self.started_at, |at| at as i64)
     }
 
-    /// Elapsed turn duration in milliseconds, counted from the turn's real start (`started_at`).
+    /// Elapsed turn duration in milliseconds, counted from the turn's real start (`started_at`), less its waits on the person.
     pub(crate) fn elapsed_ms(&self) -> i64 {
-        (self.now - self.started_at).max(0)
+        (self.now - self.started_at - self.paused_ms).max(0)
     }
 }
 
@@ -1191,7 +1193,7 @@ mod tests {
         assert_eq!(record["errorKind"]["providerName"], json!("Anthropic OAuth"));
         assert_eq!(record["skippedFallbacks"], serde_json::to_value(&skipped).unwrap());
         let raw = json!({ "attemptId": "a1", "at": 100, "provider": "anthropic-oauth", "modelId": "claude" });
-        let facts = Facts { raw: &raw, started_at: 5, now: 160, attempt_id: "fresh".into(), route };
+        let facts = Facts { raw: &raw, started_at: 5, paused_ms: 0, now: 160, attempt_id: "fresh".into(), route };
         let done = failed_completion(&record, &facts);
         assert_eq!(done["skippedFallbacks"], serde_json::to_value(&skipped).unwrap());
     }
@@ -1212,7 +1214,7 @@ mod tests {
     fn the_completion_takes_the_turns_identity_and_the_failure() {
         let error = TurnError { message: "boom".into(), data: json!({}), provider_error: None };
         let raw = json!({ "attemptId": "a1", "at": 100, "checkpointId": "c1", "provider": "p", "modelId": "m" });
-        let facts = Facts { raw: &raw, started_at: 5, now: 160, attempt_id: "fresh".into(), route: Route { provider: "p", model: "m" } };
+        let facts = Facts { raw: &raw, started_at: 5, paused_ms: 0, now: 160, attempt_id: "fresh".into(), route: Route { provider: "p", model: "m" } };
         assert_eq!(
             failed_completion(&failure_record(&error, &facts.route).unwrap(), &facts),
             json!({
@@ -1221,7 +1223,7 @@ mod tests {
                 "errorKind": { "kind": "unknown", "code": "", "status": 0, "retryAfterMs": null, "resetAt": null, "providerName": "p" },
             })
         );
-        let bare = Facts { raw: &Value::Null, started_at: 5, now: 4, attempt_id: "fresh".into(), route: Route { provider: "p", model: "m" } };
+        let bare = Facts { raw: &Value::Null, started_at: 5, paused_ms: 0, now: 4, attempt_id: "fresh".into(), route: Route { provider: "p", model: "m" } };
         let done = failed_completion(&failure_record(&error, &bare.route).unwrap(), &bare);
         assert_eq!((done["attemptId"].clone(), done["at"].clone(), done["elapsedMs"].clone()), (json!("fresh"), json!(5), json!(0)));
     }
@@ -1230,7 +1232,7 @@ mod tests {
     fn failed_completion_counts_elapsed_from_turn_start_while_keeping_message_at() {
         let error = TurnError { message: "boom".into(), data: json!({}), provider_error: None };
         let raw = json!({ "attemptId": "a2", "at": 1_000, "provider": "p", "modelId": "m" });
-        let facts = Facts { raw: &raw, started_at: 151_000, now: 154_000, attempt_id: "fresh".into(), route: Route { provider: "p", model: "m" } };
+        let facts = Facts { raw: &raw, started_at: 151_000, paused_ms: 0, now: 154_000, attempt_id: "fresh".into(), route: Route { provider: "p", model: "m" } };
         let done = failed_completion(&failure_record(&error, &facts.route).unwrap(), &facts);
         assert_eq!(done["at"], json!(1_000));
         assert_eq!(done["elapsedMs"], json!(3_000));
@@ -1327,6 +1329,7 @@ mod tests {
             &Facts {
                 raw: &json!({}),
                 started_at: 100,
+                paused_ms: 0,
                 now: 200,
                 attempt_id: "t1".into(),
                 route: Route { provider: "anthropic-oauth", model: "claude-sonnet-4-6" },

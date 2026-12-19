@@ -742,6 +742,23 @@ async fn daemon_harness_preview_catalog_and_refresh_order() {
         async fn feature_blocked(&self) -> Result<Vec<String>, String> {
             Ok(vec!["web_search".into()])
         }
+        async fn preview_session(
+            &self,
+            role: &str,
+            _: &str,
+            _: &str,
+            project: Option<&str>,
+        ) -> Result<mixdog_core::run_host::rules::HarnessPreviewSession, String> {
+            let mut header = json!({ "bp3EnvSplit": true }).as_object().unwrap().clone();
+            mixdog_core_prompt::prompt::blocks::SystemBlocks {
+                base: Some(format!("# Rules of {role}")),
+                core: Some(format!("# Project Instructions\n\nRules of {}.", project.unwrap_or("none"))),
+                env: Some("# Session\nCwd: /w".into()),
+                ..Default::default()
+            }
+            .write(&mut header);
+            Ok(mixdog_core::run_host::rules::HarnessPreviewSession { header: Some(header), tools: Default::default() })
+        }
         async fn refresh_harness(&self) {
             self.0.lock().unwrap().push("refresh");
         }
@@ -798,8 +815,11 @@ async fn daemon_harness_preview_catalog_and_refresh_order() {
         .unwrap();
     assert!(out["blocks"].is_object(), "{out}");
     assert!(out["tailReminders"].is_array(), "{out}");
-    let serialized = out.to_string();
-    assert!(serialized.contains("Common daemon rule.") && serialized.contains("Acme daemon rule."), "{serialized}");
+    assert_eq!(out["projectId"], json!("acme"));
+    let text = out["text"].as_str().unwrap();
+    assert!(text.starts_with("# Rules of lead\n\n---\n\n# Project Instructions\n\nRules of acme.\n\n---\n\n# Session\nCwd: /w"), "the seeded session's messages: {text}");
+    let invalid = preview.preview(HarnessPreviewRequest { role: Some("lead".into()), project_id: Some("../x".into()), ..HarnessPreviewRequest::default() }).await;
+    assert!(invalid.is_err(), "an invalid project is refused before a session is seeded");
 
     let catalog = preview.list_tools().await.unwrap();
     let rows = catalog.as_array().expect("catalog array");

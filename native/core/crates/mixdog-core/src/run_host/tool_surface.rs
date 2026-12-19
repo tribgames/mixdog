@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 
 use mixdog_tools::policy::Withdrawal;
+use mixdog_tools::policy::surface::{SessionClass, ToolLoading, header_session_class, header_tool_loading};
 
 use mixdog_agent::env::Clock;
 use mixdog_core_api::domain::tool::StoredTool;
@@ -36,29 +37,37 @@ const MEASURED_TOOL_USAGE: [(&str, u64); 14] = [
     ("web_fetch", 2),
 ];
 
-const DEFAULT_FULL_TOOLS: [&str; 12] =
-    ["find", "glob", "list", "grep", "code_graph", "read", "edit", "apply_patch", "web_search", "todo", "Skill", "load_tool"];
-const DEFAULT_READONLY_TOOLS: [&str; 10] = ["find", "glob", "list", "grep", "code_graph", "read", "web_search", "todo", "Skill", "load_tool"];
-pub(crate) const DEFAULT_LEAD_TOOLS: [&str; 18] = [
-    "explore",
-    "find",
-    "glob",
-    "list",
-    "grep",
-    "code_graph",
-    "read",
-    "edit",
-    "apply_patch",
-    "shell",
-    "task",
-    "agent",
-    "ask_user",
-    "react",
-    "web_search",
-    "todo",
-    "Skill",
-    "load_tool",
-];
+/// The eager sets by surface mode a session seeded before `toolLoadingOverrides` was built with: such a session keeps
+/// them for its life, so its request prefix never moves for the per-class loading setting.
+fn legacy_eager_tools(mode: &str) -> &'static [&'static str] {
+    const FULL: [&str; 12] = ["find", "glob", "list", "grep", "code_graph", "read", "edit", "apply_patch", "web_search", "todo", "Skill", "load_tool"];
+    const READONLY: [&str; 10] = ["find", "glob", "list", "grep", "code_graph", "read", "web_search", "todo", "Skill", "load_tool"];
+    const LEAD: [&str; 18] = [
+        "explore",
+        "find",
+        "glob",
+        "list",
+        "grep",
+        "code_graph",
+        "read",
+        "edit",
+        "apply_patch",
+        "shell",
+        "task",
+        "agent",
+        "ask_user",
+        "react",
+        "web_search",
+        "todo",
+        "Skill",
+        "load_tool",
+    ];
+    match mode {
+        "lead" => &LEAD,
+        "readonly" => &READONLY,
+        _ => &FULL,
+    }
+}
 
 /// Tools a read-only session may call by name, whatever their annotations.
 const READONLY_TOOL_NAMES: [&str; 10] = ["read", "list", "grep", "find", "glob", "code_graph", "web_search", "web_fetch", "recall", "Skill"];
@@ -757,15 +766,40 @@ impl ToolSurface<'_> {
         sorted_catalog_by_measured_usage(by_name.collect())
     }
 
-    /// The mode's eager tools in `catalog`, less those the session keeps loadable.
-    fn surface_default_names(session: &Value, catalog: &[Value], mode: &str) -> Vec<String> {
-        let available: HashSet<String> = catalog.iter().map(tool_name).filter(|n| !n.is_empty()).collect();
-        let defaults: &[&str] = match mode {
-            "lead" => &DEFAULT_LEAD_TOOLS,
-            "readonly" => &DEFAULT_READONLY_TOOLS,
-            _ => &DEFAULT_FULL_TOOLS,
+    /// The session's eager tools in `catalog`, less those the session keeps loadable. A session stamped at its seed takes its
+    /// class's ([`SessionClass::loading`] over the stamped overrides), a read-only surface only the read-only selectable ones;
+    /// one seeded before the stamp keeps the eager set of its surface mode it was built with ([`legacy_eager_tools`]).
+    pub(super) fn surface_default_names(session: &Value, catalog: &[Value], mode: &str) -> Vec<String> {
+        let header = session.as_object();
+        let mut names: Vec<String> = match header.and_then(header_tool_loading) {
+            Some(overrides) => {
+                let class = header.map_or_else(SessionClass::default, header_session_class);
+                let eager = |tool: &Value| {
+                    let name = tool_name(tool);
+                    !name.is_empty() && class.loading(&name, &overrides) == ToolLoading::Eager && (mode != "readonly" || readonly_selectable(tool))
+                };
+                // The class's own order first, then the tools an override makes eager in catalog order.
+                let mut names: Vec<String> = class
+                    .policy()
+                    .eager_tools
+                    .iter()
+                    .filter_map(|default| catalog.iter().find(|tool| tool_name(tool) == *default))
+                    .filter(|tool| eager(tool))
+                    .map(tool_name)
+                    .collect();
+                for tool in catalog {
+                    let name = tool_name(tool);
+                    if eager(tool) && !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+                names
+            }
+            None => {
+                let available: HashSet<String> = catalog.iter().map(tool_name).filter(|n| !n.is_empty()).collect();
+                legacy_eager_tools(mode).iter().filter(|n| available.contains(**n)).map(|n| (*n).to_owned()).collect()
+            }
         };
-        let mut names: Vec<String> = defaults.iter().filter(|n| available.contains(**n)).map(|n| (*n).to_owned()).collect();
         // The mode the prompt was built with: a mid-conversation switch never reshapes the surface.
         let orchestration = if truthy(session.get("workflowOverlay")) {
             session["workflowOverlay"].get("promptOrchestrationMode")
@@ -1462,6 +1496,82 @@ mod tests {
             expected.sort_unstable();
             assert_eq!(core, expected, "{provider}: the tools a new Lead session's request defines");
         }
+    }
+
+    /// A session seeded before the loading stamp keeps, on every rebuild, the eager set of the surface mode it was built with
+    /// (a bot's `react` eager and `web_fetch` deferred, a read-only surface's narrow core, a worker's `full` core); a stamped
+    /// one takes its class's.
+    #[test]
+    fn an_unstamped_session_keeps_its_modes_eager_set_and_a_stamped_one_takes_its_classs() {
+        let host = lead_host();
+        let surface = ToolSurface { host: &host, clock: &Fixed };
+        let schema = json!({ "type": "object", "properties": {} });
+        let tool = |name: &str| json!({ "name": name, "description": format!("{name}."), "inputSchema": schema, "annotations": { "readOnlyHint": true } });
+        let held: Vec<Value> = ["read", "shell", "task", "react", "web_fetch", "explore", "ask_user"].iter().map(|name| tool(name)).collect();
+        let eager = |mode: &str, marks: Value| -> Vec<String> {
+            let mut session = json!({ "provider": "anthropic", "model": "smoke", "toolSpec": "full", "tools": held.clone() });
+            map_mut(&mut session).extend(marks.as_object().expect("marks").clone());
+            surface.apply(&mut session, mode, &[], &ApplyOptions::default());
+            let mut names = tool_names_of(&session, "tools");
+            names.sort_unstable();
+            names
+        };
+        let sorted = |names: &[&str]| -> Vec<String> {
+            let mut names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+            names.sort_unstable();
+            names
+        };
+        assert_eq!(eager("lead", json!({ "toolClass": "bot" })), sorted(&["ask_user", "explore", "react", "read", "shell", "task"]), "unstamped bot");
+        assert_eq!(eager("readonly", json!({})), sorted(&["read"]), "unstamped read-only lead");
+        assert_eq!(eager("full", json!({ "owner": "agent" })), sorted(&["read"]), "unstamped worker");
+        assert_eq!(
+            eager("lead", json!({ "toolClass": "bot", "toolLoadingOverrides": {} })),
+            sorted(&["ask_user", "explore", "read", "shell", "task", "web_fetch"]),
+            "stamped bot"
+        );
+        assert_eq!(
+            eager("full", json!({ "owner": "agent", "toolLoadingOverrides": {} })),
+            sorted(&["explore", "read", "shell", "task", "web_fetch"]),
+            "stamped worker"
+        );
+    }
+
+    /// A server that connects after the seed: the first turn's MCP fold makes the tool a stamped override makes eager
+    /// eager, out of the roster, as a seed with the server connected holds it; without the override it stays deferred.
+    #[test]
+    fn the_first_turn_mcp_fold_honours_an_eager_override() {
+        let host = lead_host();
+        let surface = ToolSurface { host: &host, clock: &Fixed };
+        let schema = json!({ "type": "object", "properties": {} });
+        let tool = |name: &str| json!({ "name": name, "description": format!("{name}."), "inputSchema": schema });
+        let live = vec![tool("mcp__srv__tool"), tool("mcp__srv__other")];
+        let seeded = |overrides: Value, extra: &[Value]| -> Value {
+            let mut session = json!({
+                "provider": "anthropic", "model": "smoke", "toolSpec": "full", "tools": [tool("read"), tool("load_tool")],
+                "toolLoadingOverrides": overrides,
+                "messages": [{ "role": "system", "content": "rules" }, { "role": "system", "content": "skills" }],
+            });
+            surface.apply(&mut session, "lead", extra, &ApplyOptions::default());
+            session
+        };
+        let sorted = |mut names: Vec<String>| {
+            names.sort_unstable();
+            names
+        };
+        let mut session = seeded(json!({ "mcp__srv__tool": "eager" }), &[]);
+        assert!(!tool_names_of(&session, "tools").contains(&"mcp__srv__tool".to_owned()), "not connected at the seed");
+        assert!(surface.refresh_initial_mcp_surface(&mut session, &live));
+        let eager = tool_names_of(&session, "tools");
+        assert!(eager.contains(&"mcp__srv__tool".to_owned()) && !eager.contains(&"mcp__srv__other".to_owned()), "{eager:?}");
+        let roster = surface.pool_tool_names(&session);
+        assert!(!roster.contains(&"mcp__srv__tool".to_owned()) && roster.contains(&"mcp__srv__other".to_owned()), "{roster:?}");
+        assert!(session["deferredCallableTools"].to_string().contains("mcp__srv__tool"));
+        let connected = seeded(json!({ "mcp__srv__tool": "eager" }), &live);
+        assert_eq!(sorted(eager), sorted(tool_names_of(&connected, "tools")), "the seed with the server connected agrees");
+
+        let mut plain = seeded(json!({}), &[]);
+        assert!(surface.refresh_initial_mcp_surface(&mut plain, &live));
+        assert!(!tool_names_of(&plain, "tools").iter().any(|name| name.starts_with("mcp__")));
     }
 
     /// A host whose registry lacks `git`, the tool 1.5.6 retired (`worktree` and `shell` are registered).

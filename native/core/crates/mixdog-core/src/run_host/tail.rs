@@ -480,7 +480,7 @@ mod tests {
         let korean = dynamic_session_tail_reminder_async(lane, session("ko", "한국어", TailRole::Lead), plugin.clone(), data.path().to_path_buf()).await;
         assert_eq!(
             korean.text("claude-opus-5-5").as_deref(),
-            Some("<system-reminder>Write all user-facing text in 한국어, including the short notes between tool calls.</system-reminder>")
+            Some("<system-reminder>Write all user-facing text in 한국어; this sets the language only, not how often to write.</system-reminder>")
         );
         assert!(korean.text("claude-opus-5-5-20260101").is_some(), "a dated snapshot is the same family");
         assert!(korean.text("claude-sonnet-5").is_none());

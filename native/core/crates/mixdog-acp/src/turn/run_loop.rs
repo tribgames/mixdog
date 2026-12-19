@@ -39,6 +39,7 @@ pub(super) fn spawn_acp_steering(
 ) -> tokio::task::JoinHandle<SteeringStep> {
     let cancel = context.cancel.clone();
     let now_ms = context.now_ms.clone();
+    let tail_reminder = context.tail_reminder.clone();
     let attachments = context.attachments.clone();
     let transcript = context.transcript.clone();
     tokio::spawn(async move {
@@ -60,7 +61,7 @@ pub(super) fn spawn_acp_steering(
         };
         let fallback_attachments = crate::runs::NoAttachments;
         let attachments_ref: &dyn crate::runs::Attachments = attachments.as_deref().unwrap_or(&fallback_attachments);
-        if crate::runs::steer_prompt_blocks(first, (session.images, session.embedded), attachments_ref).await.is_none() {
+        if crate::runs::steer_prompt_blocks(first, (session.images, session.embedded), attachments_ref, None).await.is_none() {
             return SteeringStep::Idle;
         }
         let Some(qid) = first.queued_ids.first().cloned() else {
@@ -75,7 +76,7 @@ pub(super) fn spawn_acp_steering(
             }
             return SteeringStep::Idle;
         };
-        let Some(blocks) = crate::runs::steer_prompt_blocks(&entry, (session.images, session.embedded), attachments_ref).await else {
+        let Some(blocks) = crate::runs::steer_prompt_blocks(&entry, (session.images, session.embedded), attachments_ref, tail_reminder.as_deref()).await else {
             if let Ok(armed) = permit.try_arm(vec![cancel.clone(), session.gone().clone(), turn_end.clone()]) {
                 let _ = armed.finish(DeliveryOutcome::NotSent).await;
             }

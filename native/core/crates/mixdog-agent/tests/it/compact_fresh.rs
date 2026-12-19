@@ -353,6 +353,30 @@ async fn a_compacted_round_with_signed_thinking_is_a_request_anthropic_accepts()
     assert_pairs(&body);
 }
 
+/// Between turns (`/compact`, auto-clear before a submit, a heir's compaction) a transcript a stopped turn left on a signed
+/// round has the round ended, and no active-turn continuation is put ahead of the user's own prompt.
+#[tokio::test]
+async fn a_compaction_between_turns_ends_a_signed_round_without_a_continuation() {
+    let mut rows = signed_round();
+    rows[4]["content"] = serde_json::json!("second ".repeat(20_000));
+    let messages: Vec<_> = rows.iter().map(|row| mixdog_agent::message_row::message_of(row).unwrap()).collect();
+    let owner = replay_owner();
+    let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
+    let archive = PreviewArchive { session: "thinking".into() };
+    let ctx = FreshContext {
+        tail: TailContext { meter: &meter, rows: &Rows, archive: &archive, redactor: &compact_support::NoRedaction, preview: true },
+        attachments: &NoAttachments,
+    };
+    let options = FreshOptions { context_window: 40_000, force: true, active_turn: false, ..Default::default() };
+    let compacted = fresh_context_compact_messages(&ctx, &messages, 100_000, &options).await.unwrap().messages;
+    assert!(compacted.iter().all(|m| m.source != Some(mixdog_agent::message::Source::ActiveTurnContinuation)), "{compacted:#?}");
+    let body = wire_of(&compacted);
+    assert!(!body.to_string().contains("signature"), "{body}");
+    let sent = body["messages"].as_array().unwrap();
+    assert_eq!(sent[sent.len() - 1]["content"][0]["text"], ".", "the round is ended: {body}");
+    assert_pairs(&body);
+}
+
 /// The prefix a compaction leaves as it was keeps its thinking, and nothing is ended or added.
 #[tokio::test]
 async fn a_compaction_that_keeps_the_prefix_keeps_signed_thinking() {

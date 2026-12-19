@@ -673,6 +673,8 @@ struct RunSlot {
     started_at: i64,
     /// The start of the loop the run belongs to ([`super::turn_loop`]).
     loop_started_at: i64,
+    /// The run's waits on the person, which its elapsed time leaves out ([`SessionActor::follow_person_wait`]).
+    paused: super::spinner::Paused,
     transcript: Value,
     /// The turn's review: its end names the checkpoint the review records under.
     review: super::turn_snapshot::TurnSnapshot,
@@ -703,6 +705,8 @@ struct FailedClose<'a> {
     /// The turn's last model row, which the completion is recorded on.
     last: Option<&'a ItemRecord>,
     started_at: i64,
+    /// The turn's waits on the person, which its elapsed time leaves out.
+    paused_ms: i64,
     /// How the turn's end leaves its loop.
     turn_loop: super::turn_loop::LoopEnd,
     /// The input row's `meta.transcript` (`transcriptMeta`).
@@ -741,6 +745,8 @@ struct DoneClose<'a> {
     /// The turn's last model row: the final reply, whose completion names the turn's verb.
     last: Option<&'a ItemRecord>,
     started_at: i64,
+    /// The turn's waits on the person, which its elapsed time leaves out.
+    paused_ms: i64,
     /// How the turn's end leaves its loop.
     turn_loop: super::turn_loop::LoopEnd,
     /// The input row's `meta.transcript` (`transcriptMeta`).
@@ -2756,6 +2762,9 @@ impl SessionActor {
                 self.pump();
             }
             if self.settle_idle_loop() {
+                self.pump();
+            }
+            if self.follow_person_wait() {
                 self.pump();
             }
             let flushed = if self.outbox.is_empty() { self.frames.chain_end() } else { None };

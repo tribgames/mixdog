@@ -69,24 +69,37 @@ impl CoreMemoryContext {
     /// `loadCoreMemoryContext()` for the session working in `cwd` as agent `agent_id` (empty for
     /// none). Empty when opted out, when there is no usable snapshot, and on any read failure.
     pub async fn load(&self, cwd: &str, agent_id: &str) -> String {
+        self.load_in(Some(cwd), None, agent_id).await
+    }
+
+    /// [`Self::load`] for the project `project_id` named outright, not found from a folder.
+    pub async fn load_project(&self, project_id: &str, agent_id: &str) -> String {
+        self.load_in(None, Some(project_id), agent_id).await
+    }
+
+    async fn load_in(&self, cwd: Option<&str>, project_id: Option<&str>, agent_id: &str) -> String {
         if (self.opted_out)() {
             boot_profile("core-memory:skipped", None);
             return String::new();
         }
         let started = std::time::Instant::now();
-        let text = self.read(cwd, agent_id).await;
+        let text = self.read(cwd, project_id, agent_id).await;
         // `finally { bootProfile('core-memory:done', { ms }) }` (`core-memory-context.mjs:68`).
         boot_profile("core-memory:done", Some(started.elapsed().as_secs_f64() * 1000.0));
         text
     }
 
-    async fn read(&self, cwd: &str, agent_id: &str) -> String {
+    async fn read(&self, cwd: Option<&str>, project_id: Option<&str>, agent_id: &str) -> String {
         let Some(snapshot) = snapshot::read(self.lane, &self.data_dir).await else {
             boot_profile("core-memory:file-missing", None);
             return String::new();
         };
-        let Ok(project_id) = resolve_project_scope(self.lane, Some(cwd), None).await else {
-            return String::new();
+        let project_id = match project_id {
+            Some(project_id) => Some(project_id.to_owned()),
+            None => match resolve_project_scope(self.lane, cwd, None).await {
+                Ok(project_id) => project_id,
+                Err(_) => return String::new(),
+            },
         };
         let payload = snapshot::session_payload(&snapshot, project_id.as_deref(), agent_id);
         format_core_memory_lines(&payload.user_lines)

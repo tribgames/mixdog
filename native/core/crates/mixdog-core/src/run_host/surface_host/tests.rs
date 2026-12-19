@@ -502,11 +502,17 @@ mod unloading {
             }
             let host = host_with(Arc::new(Store(Mutex::new(header.clone()))), Arc::new(NoPrompt), Arc::new(PlainWorkflow));
             let restored = host.restored(&header).await.expect("resume");
-            let (change, _) = host.empty_surface_change(&ThreadId::from("t"), &header).await.expect("empty reconcile");
-            for after in [restored, with_change(header, change)] {
+            let (change, _) = host.empty_surface_change(&ThreadId::from("t"), &header, None).await.expect("empty reconcile");
+            let settled = with_change(header, change);
+            for after in [&restored, &settled] {
                 assert_eq!(after["deferredSurfaceMode"], expected, "{owner} {stored:?}");
-                assert_eq!(names(&after, "tools").contains(&"shell".to_owned()), expected == "lead", "{owner} {stored:?}");
             }
+            // A resumed thread seeded before the loading stamp keeps its mode's eager set: `shell` only in the lead mode.
+            assert!(restored.get("toolLoadingOverrides").is_none(), "{owner} {stored:?}: a resume never stamps");
+            assert_eq!(names(&restored, "tools").contains(&"shell".to_owned()), expected == "lead", "{owner} {stored:?}");
+            // An empty thread has sent nothing: it is stamped and takes its class's set, which holds `shell` for both classes.
+            assert_eq!(settled["toolLoadingOverrides"], json!({}), "{owner} {stored:?}");
+            assert!(names(&settled, "tools").contains(&"shell".to_owned()), "{owner} {stored:?}");
         }
     }
 
@@ -1218,6 +1224,72 @@ mod unloading {
         }
     }
 
+    /// `classToolLoading`: a new session is seeded with its class's overrides (a deferred tool made eager, an eager one made
+    /// deferred) and keeps them stamped; a later change of the setting leaves a live session's tool list as seeded, even
+    /// through a re-apply, while the next new session follows it.
+    #[tokio::test]
+    async fn tool_loading_overrides_reach_new_sessions_and_never_move_a_live_one() {
+        let store = Arc::new(Store(Mutex::new(Header::new())));
+        let overrides: BTreeMap<String, ToolLoading> = [("memory".to_owned(), ToolLoading::Eager), ("grep".to_owned(), ToolLoading::Deferred)].into();
+        let gates = ScriptedGates::new(GateSnapshot { loading: overrides, ..GateSnapshot::default() });
+        let pool = vec![stub_tool("read"), stub_tool("grep"), stub_tool("memory"), stub_tool("office")];
+        let host = host_with_harness(store.clone(), RecordingPrompt::new(), gates.clone(), pool);
+        let lead_header: Header = json!({ "toolMode": "lead", "callerDisallowedTools": [] }).as_object().cloned().unwrap();
+        let thread = ThreadId::from("t-loading");
+        let seeded = host.seed_imported(&thread, &lead_header).await.unwrap();
+        let eager = header_tool_names(&seeded, "tools");
+        assert!(eager.iter().any(|n| n == "memory") && eager.iter().any(|n| n == "read"), "{eager:?}");
+        assert!(!eager.iter().any(|n| n == "grep" || n == "office"), "{eager:?}");
+        assert!(header_tool_names(&seeded, "deferredToolCatalog").iter().any(|n| n == "grep"));
+        assert_eq!(seeded["toolLoadingOverrides"], json!({ "grep": "deferred", "memory": "eager" }));
+
+        // The overrides are cleared and another tool switched off: the live session is re-applied and keeps its loading.
+        *store.0.lock().unwrap() = seeded;
+        gates.set(GateSnapshot { harness: vec!["office".into()], ..GateSnapshot::default() });
+        host.reconcile(&thread, true).await.unwrap();
+        let live = store.0.lock().unwrap().clone();
+        let eager = header_tool_names(&live, "tools");
+        assert!(eager.iter().any(|n| n == "memory") && !eager.iter().any(|n| n == "grep"), "a live session keeps its seeded loading: {eager:?}");
+        assert_eq!(live["toolLoadingOverrides"], json!({ "grep": "deferred", "memory": "eager" }));
+
+        // A new session takes the defaults now in force.
+        let fresh = host.seed_imported(&ThreadId::from("t-loading-2"), &lead_header).await.unwrap();
+        let eager = header_tool_names(&fresh, "tools");
+        assert!(eager.iter().any(|n| n == "grep") && !eager.iter().any(|n| n == "memory"), "{eager:?}");
+        assert_eq!(fresh["toolLoadingOverrides"], json!({}), "a seed without overrides is stamped too");
+
+        // A sub-agent's seed stamps its class's overrides too, and its empty thread's surface follows them.
+        let agent_loading: BTreeMap<String, ToolLoading> = [("read".to_owned(), ToolLoading::Deferred)].into();
+        gates.set(GateSnapshot { loading: agent_loading, ..GateSnapshot::default() });
+        let agent_header: Header = json!({ "id": "t-agent", "owner": "agent", "callerDisallowedTools": [] }).as_object().cloned().unwrap();
+        let seeded_agent = host.seed_agent(&ThreadId::from("t-agent"), &agent_header).await.unwrap();
+        assert_eq!(seeded_agent["toolLoadingOverrides"], json!({ "read": "deferred" }));
+        let (change, _) = host.empty_surface_change(&ThreadId::from("t-agent"), &seeded_agent, None).await.unwrap();
+        let settled = with_change(seeded_agent, change);
+        let eager = header_tool_names(&settled, "tools");
+        assert!(!eager.iter().any(|n| n == "read") && eager.iter().any(|n| n == "grep"), "{eager:?}");
+    }
+
+    /// A `classToolLoading` save reaches a thread still open and empty (nothing sent): its settle is keyed on the loading as it
+    /// is on the disabled tools, so the surface is rebuilt with the new stamp instead of being skipped as already settled.
+    #[tokio::test]
+    async fn a_saved_loading_change_reaches_an_open_empty_thread() {
+        let store = Arc::new(Store(Mutex::new(Header::new())));
+        let gates = ScriptedGates::new(GateSnapshot::default());
+        let pool = vec![stub_tool("read"), stub_tool("grep"), stub_tool("memory")];
+        let host = host_with_harness(store.clone(), RecordingPrompt::new(), gates.clone(), pool);
+        let thread = ThreadId::from("t-empty-loading");
+        let lead_header: Header = json!({ "toolMode": "lead", "callerDisallowedTools": [] }).as_object().cloned().unwrap();
+        let seeded = host.seed_imported(&thread, &lead_header).await.unwrap();
+        assert!(!header_tool_names(&seeded, "tools").iter().any(|n| n == "memory"));
+        *store.0.lock().unwrap() = seeded;
+        gates.set(GateSnapshot { loading: [("memory".to_owned(), ToolLoading::Eager)].into(), ..GateSnapshot::default() });
+        host.reconcile_empty(&thread).await.unwrap();
+        let after = store.0.lock().unwrap().clone();
+        assert_eq!(after["toolLoadingOverrides"], json!({ "memory": "eager" }));
+        assert!(header_tool_names(&after, "tools").iter().any(|n| n == "memory"), "{:?}", after["tools"]);
+    }
+
     #[tokio::test]
     async fn warm_turn_harness_toggle_updates_tools_and_prompt_while_unchanged_skips_rebuild() {
         let schema = json!({ "type": "object", "properties": {} });
@@ -1397,6 +1469,7 @@ mod unloading {
             assert_eq!(restored["deferredSurfaceMode"], "full", "identity={identity}");
             let tools = header_tool_names(&restored, "tools");
             assert!(tools.iter().any(|n| n == "grep") && !tools.iter().any(|n| n == "shell"), "identity={identity}: {tools:?}");
+            // A thread seeded before the loading stamp keeps the `full` mode's eager set through every re-apply.
             let defaults = names(&restored, "deferredDefaultTools");
             assert!(!defaults.iter().any(|n| n == "shell"), "identity={identity}: {defaults:?}");
         }
@@ -1776,6 +1849,282 @@ mod unloading {
         host.refresh_mcp(&thread).await.expect("no deferredProviderMode refresh");
         assert_eq!(mcp.tools_calls.load(Ordering::SeqCst), 2);
         assert_eq!(stored_calls.load(Ordering::SeqCst), 3);
+    }
+
+    /// The route every thread of [`preview_host`] takes, the pre-session one included.
+    struct OpusRoutes;
+    impl LiveRoute for OpusRoutes {
+        fn route(&self, _: &ThreadId) -> Route {
+            let mut route = Route::new();
+            route.insert("provider".into(), json!("anthropic"));
+            route.insert("model".into(), json!("claude-opus-5-5"));
+            route
+        }
+        fn adopt_held(&self, _: &ThreadId, _: &Route) {}
+    }
+
+    /// The settings gates switch off `.0`.
+    struct Denied(&'static [&'static str]);
+    #[async_trait]
+    impl FeatureDenied for Denied {
+        async fn denied(&self, _: Option<&Header>) -> Result<Vec<String>, String> {
+            Ok(self.0.iter().map(|name| (*name).to_owned()).collect())
+        }
+    }
+
+    /// The config makes the Review workflow and the Swarm orchestration mode active.
+    struct ReviewWorkflow;
+    #[async_trait]
+    impl WorkflowSurface for ReviewWorkflow {
+        async fn target(&self, _: &Header, _: &str, _: Option<&str>) -> Result<WorkflowTarget, SurfaceFailure> {
+            Ok(WorkflowTarget {
+                summary: json!({ "id": "review", "name": "Review" }),
+                orchestration_mode: "swarm".to_owned(),
+                pack_context: "# Active Workflow: Review\n\nRead twice.".to_owned(),
+                orchestration_context: "# Orchestration Mode: Swarm\n\nDelegate every scope.".to_owned(),
+                agent_catalog_context: String::new(),
+                contact_catalog_context: String::new(),
+            })
+        }
+        async fn live_denied_tools(&self, _: &Header, _: &Value) -> Result<Vec<String>, SurfaceFailure> {
+            Ok(Vec::new())
+        }
+        async fn internal_tools(&self, _: &Header) -> Result<Vec<Value>, SurfaceFailure> {
+            Ok(Vec::new())
+        }
+        async fn orchestration_instructions(&self, _: &str) -> Result<String, SurfaceFailure> {
+            Ok(String::new())
+        }
+    }
+
+    /// A host in `cwd` whose prompts are composed by the real composition over the shipped rules and `data`, with Korean
+    /// as the response language and `denied` switched off by the settings gates.
+    fn preview_host(cwd: &std::path::Path, data: &std::path::Path, denied: &'static [&'static str]) -> Arc<LeadSurfaceHost> {
+        preview_host_with(cwd, data, Arc::new(ReviewWorkflow), Arc::new(Denied(denied)), Arc::new(RuntimeMcp(Vec::new())))
+    }
+
+    /// The scope the runtime's Lead runs in, the only one whose servers' tools [`RuntimeMcp`] lists.
+    const RUNTIME_SCOPE: &str = "runtime-scope";
+
+    /// The runtime's MCP scope and the connected servers' tools `.0` listed in it.
+    struct RuntimeMcp(Vec<Arc<dyn Tool>>);
+    impl SessionMcp for RuntimeMcp {
+        fn tools(&self, scope: Option<&str>, _: &std::path::Path) -> Vec<Arc<dyn Tool>> {
+            if scope == Some(RUNTIME_SCOPE) { self.0.clone() } else { Vec::new() }
+        }
+    }
+    #[async_trait]
+    impl McpScopes for RuntimeMcp {
+        async fn open(&self, _: &str, _: &str, _: &std::path::Path) -> Result<(), ScopeReleased> {
+            Ok(())
+        }
+        fn start(&self, _: &str, _: &str, _: &std::path::Path) -> Result<(), ScopeReleased> {
+            Ok(())
+        }
+        fn release(&self, _: &str) {}
+        fn start_runtime(&self, _: &std::path::Path) -> Result<String, ScopeReleased> {
+            Ok(RUNTIME_SCOPE.to_owned())
+        }
+    }
+
+    /// A connected server's tool.
+    struct McpPing(mixdog_core_api::domain::tool::ToolSpec);
+    #[async_trait]
+    impl Tool for McpPing {
+        fn spec(&self) -> &mixdog_core_api::domain::tool::ToolSpec {
+            &self.0
+        }
+        async fn call(&self, _: &mixdog_core_api::domain::tool::ToolContext, _: Value) -> mixdog_core_api::domain::tool::ToolOutcome {
+            Ok(mixdog_core_api::domain::tool::ToolOutput::default())
+        }
+    }
+
+    fn mcp_ping() -> Arc<dyn Tool> {
+        Arc::new(McpPing(mixdog_core_api::domain::tool::ToolSpec {
+            name: "mcp__demo__ping".into(),
+            title: None,
+            trigger: None,
+            public: true,
+            aliases: Vec::new(),
+            description: "Ping the demo server.".into(),
+            input_schema: json!({ "type": "object", "properties": {} }),
+            annotations: mixdog_core_api::domain::tool::ToolAnnotations::default(),
+            parallel_safe: true,
+            exclusive_with: Vec::new(),
+        }))
+    }
+
+    /// [`preview_host`] over the workflow surface `workflow`, the settings gates `gates` and the MCP servers `mcp`.
+    fn preview_host_with(
+        cwd: &std::path::Path,
+        data: &std::path::Path,
+        workflow: Arc<dyn WorkflowSurface>,
+        gates: Arc<dyn FeatureDenied>,
+        mcp: Arc<RuntimeMcp>,
+    ) -> Arc<LeadSurfaceHost> {
+        let config = json!({ "agent": { "profile": { "language": "ko" } } });
+        let sources = SurfaceSources {
+            mode: "lead".to_owned(),
+            pool: Vec::new(),
+            agent_tools: HashSet::new(),
+            mcp: mcp.clone(),
+            scopes: mcp,
+            cwd: cwd.to_path_buf(),
+            routes: Arc::new(OpusRoutes),
+            feature_denied: gates,
+            connectors: Arc::new(NoConnectors),
+            orchestration_mode: Arc::new(|| "swarm".to_owned()),
+            hidden_agent: Arc::new(|_| false),
+            prompt: Arc::new(crate::run_host::prompt_rebuild::tests::composer_with(data, config)),
+            skills: Arc::new(NoSkills),
+            tool_host: Arc::new(NoHost),
+            clock: Arc::new(Now),
+            threads: Arc::new(Store(Mutex::new(Header::new()))),
+            messages: Arc::new(NoMessages),
+            live: Arc::new(NoneLive),
+            workflow,
+            config_revision: Arc::new(|| 1),
+            surface_generation: SurfaceGeneration::default(),
+        };
+        Arc::new(LeadSurfaceHost::new(sources).expect("host"))
+    }
+
+    /// The `instructions/previewHarness` payload of the Lead session `header`.
+    fn preview_payload(data: &std::path::Path, header: &Header) -> Value {
+        let plugin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
+        let options = crate::run_host::rules::HarnessPreviewOptions {
+            role: "lead",
+            provider: "anthropic",
+            model: "claude-opus-5-5",
+            session: Some(header),
+            ..Default::default()
+        };
+        crate::run_host::rules::preview_harness_prompt(&mixdog_core_prompt::prompt::source_files::LiveFiles, &plugin, data, &options).expect("the payload")
+    }
+
+    /// What the preview shows of a Lead is what its turn composes: the response language, the active workflow and the
+    /// orchestration mode are there, and the explore rules leave with the explore tool the settings switch off.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_harness_preview_carries_the_language_workflow_and_mode_and_drops_a_switched_off_tools_rules() {
+        let (data, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let previewed = |denied: &'static [&'static str]| {
+            let host = preview_host(cwd.path(), data.path(), denied);
+            let data = data.path().to_path_buf();
+            async move {
+                let session = host.preview_harness("lead", "", "", None).await.expect("the preview");
+                let header = session.header.expect("a Lead preview seeds a session");
+                preview_payload(&data, &header)["text"].as_str().expect("text").to_owned()
+            }
+        };
+        let off = previewed(&["explore"]).await;
+        for section in ["# Active Workflow: Review", "# Orchestration Mode: Swarm", "# Language", "# Session", "# Core Memory"] {
+            assert!(off.contains(section), "{section}: {off}");
+        }
+        assert!(!off.contains("# Explore Calls") && !off.contains("# Explore Scope"), "{off}");
+        let on = previewed(&[]).await;
+        assert!(on.contains("# Explore Calls") && on.contains("# Explore Scope"), "{on}");
+    }
+
+    /// The preview is the thread a new Lead is seeded with: the same system messages and tools as a thread seeded under
+    /// the same id, route and settings, and its text is those messages in request order, then the request end.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_harness_preview_is_the_prompt_and_tools_a_new_lead_thread_is_seeded_with() {
+        let (data, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let host = preview_host(cwd.path(), data.path(), &["explore"]);
+        let preview = host.preview_harness("lead", "anthropic", "claude-opus-5-5", None).await.expect("the preview");
+        let previewed = preview.header.expect("a Lead preview seeds a session");
+        let header = preview_header("lead", ("anthropic", "claude-opus-5-5"), "lead", "", cwd.path()).expect("the header");
+        let seeded = host.seed_control(&ThreadId::from(PREVIEW_THREAD), &header).await.expect("the seed");
+        let blocks = SystemBlocks::from_header(&seeded);
+        assert_eq!(SystemBlocks::from_header(&previewed), blocks);
+        for key in ["tools", "deferredToolCatalog", "disallowedTools"] {
+            assert_eq!(previewed.get(key), seeded.get(key), "{key}");
+        }
+
+        let payload = preview_payload(data.path(), &previewed);
+        let system = [blocks.base, blocks.stable, blocks.core, blocks.env]
+            .into_iter()
+            .flatten()
+            .filter(|block| !block.is_empty())
+            .collect::<Vec<_>>()
+            .join(mixdog_core_prompt::prompt::compose::PART_SEPARATOR);
+        let request_end = payload["blocks"]["requestEnd"].as_str().expect("request end");
+        let expected = if request_end.is_empty() {
+            system
+        } else {
+            format!("{system}{}# Request End\n\n{request_end}", mixdog_core_prompt::prompt::compose::PART_SEPARATOR)
+        };
+        assert_eq!(payload["text"], json!(expected));
+    }
+
+    struct NoEvidence;
+    #[async_trait]
+    impl mixdog_core_agents::agents::AgentEvidence for NoEvidence {
+        async fn home_greeted(&self, _: &str) -> bool {
+            false
+        }
+        async fn home_chatted(&self, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+        async fn mixy_owns_routines(&self) -> Result<bool, String> {
+            Ok(false)
+        }
+    }
+
+    struct NoBridges;
+    #[async_trait]
+    impl crate::run_host::workflow_surface::FeatureProbes for NoBridges {
+        async fn read(&self) -> Result<crate::run_host::workflow_surface::FeatureFacts, SurfaceFailure> {
+            Ok(Default::default())
+        }
+    }
+
+    /// A delegated worker's preview is seeded as a dispatch seeds a worker and settled through the daemon's own workflow
+    /// surface: it has its session id (so its Scratch line) and refuses a route without a model as a dispatch does.
+    #[tokio::test(flavor = "multi_thread")]
+    #[allow(clippy::disallowed_methods, reason = "test setup writes the config file")]
+    async fn a_delegated_workers_preview_is_seeded_as_a_dispatched_worker_through_the_real_workflow_surface() {
+        let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
+        let tokens = mixdog_rt::testing::tokens();
+        let lanes = mixdog_core_config::config::ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
+        let path = dir.path().join("mixdog-config.json");
+        std::fs::write(&path, "{}").unwrap();
+        let (config, _) =
+            mixdog_core_config::config::Config::open(path, Arc::new(mixdog_core_api::mock::MockStatePublisher::default()), lanes).await.unwrap();
+        let agents = Arc::new(mixdog_core_agents::agents::AgentDefinitions::new(
+            root.clone(),
+            &data,
+            tokens.interactive_io,
+            mixdog_core_config::config::AgentRoutes::new(config.clone(), &data),
+            Arc::new(NoEvidence),
+            Arc::new(|| Value::Null),
+            dir.path().join("task"),
+        ));
+        let surface = Arc::new(crate::run_host::workflow_surface::RunWorkflowSurface::new(crate::run_host::workflow_surface::SurfaceParts {
+            lane: tokens.interactive_io,
+            paths: mixdog_core_config::workflow::WorkflowPaths { root, data: data.clone() },
+            config,
+            agents,
+            probes: Arc::new(NoBridges),
+            env: Arc::new(|_| None),
+            tool_profile: mixdog_app_protocol::v2::thread::ToolProfile::Interactive,
+            standalone: Vec::new(),
+            agent_tools: Vec::new(),
+            file_write_tools: Vec::new(),
+        }));
+        let host = preview_host_with(cwd.path(), &data, surface.clone(), surface, Arc::new(RuntimeMcp(vec![mcp_ping()])));
+        let preview = host.preview_harness("agent", "anthropic", "claude-opus-5-5", None).await.expect("the worker's preview");
+        let tools: Vec<&str> = preview.tools.immediate.iter().chain(&preview.tools.deferred).filter_map(|tool| tool["name"].as_str()).collect();
+        assert!(tools.contains(&"mcp__demo__ping"), "the worker inherits the runtime Lead's MCP scope: {tools:?}");
+        let header = preview.header.expect("a worker preview seeds a session");
+        assert_eq!((header.get("id"), header.get("owner")), (Some(&json!(PREVIEW_THREAD)), Some(&json!("agent"))));
+        assert_eq!(header.get("mcpScopeId"), Some(&json!(RUNTIME_SCOPE)));
+        let env = SystemBlocks::from_header(&header).env.unwrap_or_default();
+        assert!(env.contains("- Scratch:"), "{env}");
+        assert!(host.preview_harness("agent", "anthropic", "", None).await.is_err(), "a worker route without a model is refused");
     }
 }
 

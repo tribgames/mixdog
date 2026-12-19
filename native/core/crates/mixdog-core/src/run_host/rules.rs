@@ -3,9 +3,6 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use mixdog_agent::explorer::EXPLORER_MAX_TOOL_ROUNDS;
-use mixdog_agent::tail_rules::TailContext;
-use mixdog_agent::tail_rules::TailLanguage;
-use mixdog_agent::tail_rules::TailRole;
 use mixdog_agent::tail_rules::format_tail_reminders;
 use mixdog_agent::tail_rules::match_owned_tail_reminders;
 use mixdog_core_config::config::harness::COMMON_PROJECT_ID;
@@ -21,22 +18,20 @@ use mixdog_core_domains::domains::instructions::SharedRuleCondition;
 use mixdog_core_domains::domains::instructions::decode_file;
 use mixdog_core_domains::domains::instructions::shared_rule_body;
 use mixdog_core_domains::domains::instructions::shared_rule_condition;
+use mixdog_core_prompt::prompt::blocks::SystemBlocks;
 use mixdog_core_prompt::prompt::compose::PART_SEPARATOR;
-use mixdog_core_prompt::prompt::compose::PROJECT_INSTRUCTIONS_HEADING;
 use mixdog_core_prompt::prompt::source_files::LiveFiles;
 use mixdog_core_prompt::prompt::source_files::PromptFiles;
 use mixdog_js::{JsRegex, js_trim};
 use mixdog_services::memory::project::MarkerRead;
 use mixdog_services::memory::project::resolve_project_id_with;
 use mixdog_store::agent_mode::session_mode_of;
+use mixdog_store::schema::record::Header;
 use mixdog_tools::policy::surface::SessionClass;
 use serde_json::Value;
 use serde_json::json;
 
 use super::route_surface::is_agent_owner;
-use super::rules_lead::LeadPaths;
-use super::rules_lead::build_lead_language;
-use super::rules_lead::build_lead_meta_content;
 use super::tool_pool::model_surface::workflow_disallows_agent_tool;
 use super::tool_surface::unused_model_edit_tool_name;
 use super::workflow_surface::denials::extend_with_harness_disabled;
@@ -115,18 +110,6 @@ pub fn builtin_agent_user_text(files: &dyn PromptFiles, data_dir: &Path, agent_r
     let body = read_user_rule(files, data_dir, Path::new(agent_rel)).unwrap_or_default();
     let persona = read_user_rule(files, data_dir, Path::new(persona_rel)).unwrap_or_default();
     (body, mixdog_core_prompt::prompt::real_sources::persona_block(&persona))
-}
-
-fn heading_or_fallback(text: &str, fallback: &str) -> String {
-    for line in split_lines(text) {
-        if let Some(title) = line.strip_prefix("# ") {
-            let title = js_trim(title);
-            if !title.is_empty() {
-                return title.to_owned();
-            }
-        }
-    }
-    fallback.to_owned()
 }
 
 /// Reads, through `files`, `harness.json` and the shipped/user rule files [`build_base_rules`] asks for.
@@ -296,8 +279,6 @@ pub fn omit_tool_routes(text: &str, omit_tools: &[String], allow_tools: Option<&
 }
 
 struct SharedRuleEntry {
-    stem: String,
-    label: String,
     body: String,
     condition: SharedRuleCondition,
 }
@@ -316,7 +297,7 @@ fn shared_rule_entries(files: &dyn PromptFiles, plugin_root: &Path, data_dir: Op
     let ordered = apply_block_order(enabled, meta.order.get("shared").map(Vec::as_slice), |(stem, _)| stem.as_str());
     ordered
         .into_iter()
-        .filter_map(|(stem, name)| {
+        .filter_map(|(_, name)| {
             let rel = Path::new("shared").join(&name);
             let body = data_dir
                 .and_then(|data| read_user_rule(files, data, &rel))
@@ -325,8 +306,7 @@ fn shared_rule_entries(files: &dyn PromptFiles, plugin_root: &Path, data_dir: Op
                 return None;
             }
             let condition = shared_rule_condition(&read_optional(files, &dir.join(&name)));
-            let label = heading_or_fallback(&body, &stem);
-            Some(SharedRuleEntry { stem, label, body, condition })
+            Some(SharedRuleEntry { body, condition })
         })
         .collect()
 }
@@ -635,9 +615,25 @@ pub struct HarnessPreviewTools {
     pub deferred: Vec<Value>,
 }
 
+/// What `instructions/previewHarness` is read from: the header a new session of the role is seeded with, never stored
+/// (`None` for the explorer, whose prompt is its template), and the tool definitions its first request sends.
+#[derive(Clone, Debug, Default)]
+pub struct HarnessPreviewSession {
+    pub header: Option<Header>,
+    pub tools: HarnessPreviewTools,
+}
+
 /// Whether `role` is a valid target for `instructions/previewHarness`.
 pub fn is_valid_preview_role(role: &str) -> bool {
     matches!(role, "lead" | "bot" | "mixy" | "agent" | "explorer")
+}
+
+/// The project a preview names, as its instruction slug; `None` when it names none.
+pub fn preview_project_slug(project_id: Option<&str>) -> Result<Option<String>, String> {
+    match project_id.map(js_trim).filter(|id| !id.is_empty()) {
+        Some(raw) => Ok(Some(project_instruction_slug(raw).ok_or_else(|| format!("invalid project id \"{raw}\""))?)),
+        None => Ok(None),
+    }
 }
 
 fn preview_tools_json(tools: Option<&HarnessPreviewTools>) -> Value {
@@ -652,12 +648,11 @@ pub struct HarnessPreviewOptions<'a> {
     pub provider: &'a str,
     pub model: &'a str,
     pub project_id: Option<&'a str>,
-    pub config: Option<&'a Value>,
-    pub system_locale: Option<&'a str>,
+    /// [`HarnessPreviewSession::header`].
+    pub session: Option<&'a Header>,
     pub tools: Option<&'a HarnessPreviewTools>,
 }
 
-/// Builds a preview payload (`text`, `totalChars`, `blocks`, `sections`, `tailReminders`, `tools`) for `instructions/previewHarness`.
 /// The explorer's preview: its one system prompt, the shipped template rendered or the built-in one.
 fn preview_explorer_prompt(
     files: &dyn PromptFiles,
@@ -681,118 +676,64 @@ fn preview_explorer_prompt(
         "projectId": project_slug,
         "text": text,
         "totalChars": text.chars().count(),
-        "blocks": { "base": "", "stable": "", "core": text, "requestEnd": "" },
+        "blocks": { "base": "", "stable": "", "core": text, "environment": "", "requestEnd": "" },
         "sections": sections,
         "tailReminders": [],
         "tools": preview_tools_json(options.tools),
     })
 }
 
+/// `block` cut at its top-level `# ` headings outside code fences, each part labelled by its heading (`untitled` for
+/// text before the first) and without the separator that ends it.
+fn heading_sections<'a>(block: &'a str, untitled: &'a str) -> Vec<(&'a str, &'a str)> {
+    let mut starts = vec![0];
+    let mut fenced = false;
+    let mut offset = 0;
+    for line in block.split_inclusive('\n') {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        } else if !fenced && offset > 0 && line.starts_with("# ") {
+            starts.push(offset);
+        }
+        offset += line.len();
+    }
+    starts.push(block.len());
+    starts
+        .windows(2)
+        .filter_map(|pair| {
+            let part = block[pair[0]..pair[1]].trim_end().trim_end_matches("---").trim_end();
+            let label = part.lines().next().and_then(|line| line.strip_prefix("# ")).map_or(untitled, str::trim);
+            (!part.trim().is_empty()).then_some((label, part))
+        })
+        .collect()
+}
+
+/// Builds the `instructions/previewHarness` payload (`text`, `totalChars`, `blocks`, `sections`, `tailReminders`, `tools`)
+/// from the session a new thread of the role is seeded with: its system messages as the request sends them, cut at
+/// their headings for the sections, and the request-end reminders its sends carry.
 pub fn preview_harness_prompt(files: &dyn PromptFiles, plugin_root: &Path, data_dir: &Path, options: &HarnessPreviewOptions<'_>) -> Result<Value, String> {
     let (role, provider, model) = (options.role, options.provider, options.model);
     if !is_valid_preview_role(role) {
         return Err("role must be one of lead, bot, mixy, agent, explorer".into());
     }
-    let project_slug = match options.project_id.map(js_trim).filter(|id| !id.is_empty()) {
-        Some(raw) => Some(project_instruction_slug(raw).ok_or_else(|| format!("invalid project id \"{raw}\""))?),
-        None => None,
-    };
+    let project_slug = preview_project_slug(options.project_id)?;
     if role == "explorer" {
         return Ok(preview_explorer_prompt(files, plugin_root, data_dir, options, project_slug));
     }
-    let owner_is_agent = role == "agent";
-    let agent_mode = matches!(role, "bot" | "mixy");
-    let mixy = role == "mixy";
-    let meta = read_harness_meta_files(files, data_dir);
-    // The previewed role's class: an agent preview is a writable sub-agent, a bot or Mixy preview a bot chat.
-    let class = SessionClass::from_flags(owner_is_agent, agent_mode, false);
-    let mut omit_tools = Vec::new();
-    extend_with_harness_disabled(&mut omit_tools, meta.disabled_tools_for(class));
-    let unused_edit = unused_model_edit_tool_name(model);
-    if !omit_tools.iter().any(|tool| tool.eq_ignore_ascii_case(unused_edit)) {
-        omit_tools.push(unused_edit.to_owned());
-    }
+    let header = options.session.ok_or_else(|| format!("no {role} session was seeded for the preview"))?;
+    let blocks = SystemBlocks::from_header(header);
+    let text_of = |block: Option<String>| block.unwrap_or_default();
+    let (base, stable, core, environment) = (text_of(blocks.base), text_of(blocks.stable), text_of(blocks.core), text_of(blocks.env));
     let mut sections = Vec::new();
-    let mut shared_parts = Vec::new();
-    let permit = ToolPermit::new(&omit_tools, None, owner_is_agent);
-    for entry in shared_rule_entries(files, plugin_root, Some(data_dir), &meta) {
-        if !permit.condition(&entry.condition, agent_mode) {
-            continue;
-        }
-        let rendered = omit_tool_routes(&entry.body, &omit_tools, None, owner_is_agent);
-        if !rendered.is_empty() {
-            push_section(&mut sections, format!("shared/{}", entry.stem), "shared", entry.label, "base", &rendered);
-            shared_parts.push(rendered);
+    for (group, tier, untitled, block) in
+        [("base", "base", "Base Rules", &base), ("stable", "stable", "Stable Context", &stable), ("core", "core", "Core", &core), ("environment", "core", "Environment", &environment)]
+    {
+        for (index, (label, content)) in heading_sections(block, untitled).into_iter().enumerate() {
+            push_section(&mut sections, format!("{group}/{index}"), group, label.to_owned(), tier, content);
         }
     }
-    let routes = build_route_rules_content(files, plugin_root, Some(data_dir), provider, model, &omit_tools, None);
-    push_section(&mut sections, "routes".into(), "routes", "Route Rules".into(), "base", &routes);
-    let shared_joined = shared_parts.join("\n\n");
-    let base = [shared_joined.as_str(), routes.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(PART_SEPARATOR);
-
-    let lead_paths = LeadPaths { plugin_root, data_dir, config: options.config, files };
-    let stable = if !owner_is_agent {
-        let content = build_lead_meta_content(&lead_paths, !agent_mode);
-        push_section(&mut sections, "outputStyle/meta".into(), "outputStyle", "Output Style".into(), "stable", &content);
-        content
-    } else {
-        String::new()
-    };
-
-    let mut role_slots: Vec<(&'static str, &'static str, String)> = if owner_is_agent {
-        vec![("agent", "Agent", build_agent_role_content(files, plugin_root, Some(data_dir)))]
-    } else {
-        let mut slots = vec![(
-            "lead",
-            "Lead",
-            omit_tool_routes(&build_lead_role_content(files, plugin_root, Some(data_dir), true, LeadPart::Common, class), &omit_tools, None, false),
-        )];
-        if mixy {
-            slots.push(("mixy", "Mixy", build_mixy_role_content(files, plugin_root, Some(data_dir), &omit_tools, None, false)));
-        } else if !agent_mode {
-            let identity = build_lead_role_content(files, plugin_root, Some(data_dir), true, LeadPart::Identity, class);
-            let identity_block = if identity.is_empty() { String::new() } else { format!("# Identity\n\n{identity}") };
-            slots.push(("lead-identity", "Lead Identity", identity_block));
-        }
-        slots
-    };
-    role_slots = apply_block_order(role_slots, meta.order.get("role").map(Vec::as_slice), |(id, _, _)| id);
-    let mut core_parts = Vec::new();
-    for (id, label, content) in role_slots {
-        if !content.is_empty() {
-            push_section(&mut sections, format!("role/{id}"), "role", label.into(), "core", &content);
-            core_parts.push(content);
-        }
-    }
-    if !agent_mode {
-        let project_parts = build_project_instruction_parts(files, data_dir, project_slug.as_deref(), None, &meta);
-        if !project_parts.is_empty() {
-            for part in &project_parts {
-                push_section(&mut sections, format!("project/{}", part.id), "project", part.label.clone(), "core", &part.content);
-            }
-            let body = format_project_instructions(&project_parts);
-            let block = if body.strip_prefix(PROJECT_INSTRUCTIONS_HEADING).is_some_and(|rest| rest.is_empty() || rest.starts_with('\n')) {
-                body
-            } else {
-                format!("{PROJECT_INSTRUCTIONS_HEADING}\n\n{body}")
-            };
-            core_parts.push(block);
-        }
-    }
-    let core = core_parts.join(PART_SEPARATOR);
-
-    let tail_role = if owner_is_agent {
-        TailRole::Agent
-    } else if mixy {
-        TailRole::Mixy
-    } else if agent_mode {
-        TailRole::Bot
-    } else {
-        TailRole::Lead
-    };
-    let locale = options.system_locale.filter(|locale| !locale.is_empty()).map(str::to_owned).unwrap_or_else(mixdog_js::default_locale_tag);
-    let language = if owner_is_agent { None } else { build_lead_language(&lead_paths, &locale).map(|(id, name)| TailLanguage { id, name }) };
-    let tail_ctx = TailContext { provider: provider.to_owned(), language, role: tail_role };
+    // The reminder the session's sends carry (`tail_reminder`): its role and language as the seeded header records them.
+    let tail_ctx = super::tail::tail_context(header, || None);
     let tail_rules = super::tail::load_tail_rules_files(files, &plugin_root.join("rules"), data_dir);
     let matched_tail = match_owned_tail_reminders(&tail_ctx, model, &tail_rules);
     for item in &matched_tail {
@@ -802,7 +743,7 @@ pub fn preview_harness_prompt(files: &dyn PromptFiles, plugin_root: &Path, data_
     let request_end = format_tail_reminders(&matched_tail).unwrap_or_default();
     let request_end_preview = if request_end.is_empty() { String::new() } else { format!("# Request End\n\n{request_end}") };
 
-    let text = [base.as_str(), stable.as_str(), core.as_str(), request_end_preview.as_str()]
+    let text = [base.as_str(), stable.as_str(), core.as_str(), environment.as_str(), request_end_preview.as_str()]
         .into_iter()
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
@@ -814,7 +755,7 @@ pub fn preview_harness_prompt(files: &dyn PromptFiles, plugin_root: &Path, data_
         "projectId": project_slug,
         "text": text,
         "totalChars": text.chars().count(),
-        "blocks": { "base": base, "stable": stable, "core": core, "requestEnd": request_end },
+        "blocks": { "base": base, "stable": stable, "core": core, "environment": environment, "requestEnd": request_end },
         "sections": sections,
         "tailReminders": tail_reminders,
         "tools": preview_tools_json(options.tools),
@@ -978,8 +919,9 @@ mod tests {
         assert!(!shared(&["worktree"], None).contains(rule), "Git feature off: the tool is denied, the rule goes");
         assert!(!shared(&[], Some(&["read", "shell"])).contains(rule), "an allowlist without worktree drops the rule");
         for entry in shared_rule_entries(&LiveFiles, &plugin_root, None, &HarnessMeta::default()) {
-            assert!(!entry.condition.tools.iter().any(|tool| tool.eq_ignore_ascii_case("git")), "{} is marked for git", entry.stem);
-            assert!(split_lines(&entry.body).iter().all(|line| marker_tools(line).is_none()), "{} keeps an inline marker", entry.stem);
+            let title = entry.body.lines().next().unwrap_or_default().to_owned();
+            assert!(!entry.condition.tools.iter().any(|tool| tool.eq_ignore_ascii_case("git")), "{title} is marked for git");
+            assert!(split_lines(&entry.body).iter().all(|line| marker_tools(line).is_none()), "{title} keeps an inline marker");
         }
     }
 
@@ -1022,7 +964,7 @@ mod tests {
         let identity = build_lead_role_content(&LiveFiles, &plugin_root, None, true, LeadPart::Identity, SessionClass::Lead);
         assert_eq!(identity, "You are Mixdog, a coding agent.");
         let common = build_lead_role_content(&LiveFiles, &plugin_root, None, true, LeadPart::Common, SessionClass::Lead);
-        assert!(common.contains("Before longer work"), "{common}");
+        assert!(common.contains("Before your first tool call on a user request"), "{common}");
         assert!(!common.contains("You are Mixdog, a coding agent."));
         assert!(!common.contains("Brief in English"), "delegation moved to the agents rule");
 
@@ -1093,77 +1035,71 @@ mod tests {
         assert_eq!(build_lead_role_content(&LiveFiles, &plugin, Some(&data), true, LeadPart::Identity, SessionClass::Lead), "You are Mixdog.");
     }
 
+    /// A seeded Lead session's header: its four system messages and the language it records.
+    fn seeded_lead_header() -> Header {
+        let mut header = json!({ "provider": "anthropic", "model": "claude-opus-5-5", "sessionMode": "coding", "bp3EnvSplit": true,
+            "responseLanguage": { "id": "ko", "name": "Korean" } })
+        .as_object()
+        .unwrap()
+        .clone();
+        SystemBlocks {
+            base: Some("# Tool Calls\n\nCall tools.\n\n```md\n# not a heading\n```\n\n# Plan\n\nKeep a list.".into()),
+            stable: Some("# Output Style\n\nBrief.".into()),
+            core: Some(format!("# Active Workflow: Default\n\nAct.{PART_SEPARATOR}# Orchestration Mode\n\nBalanced.")),
+            env: Some(format!("# Session\nCwd: /w\nModel: Opus{PART_SEPARATOR}# Language\n\n- Write in Korean.")),
+            combined: false,
+        }
+        .write(&mut header);
+        header
+    }
+
     #[test]
-    fn preview_harness_prompt_applies_disabled_tools_project_and_tail_reminders() {
+    fn preview_harness_prompt_sends_the_seeded_blocks_and_the_sessions_tail_reminders() {
         let dir = tempfile::tempdir().unwrap();
         let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
         let data = dir.path().join("data");
-        std::fs::create_dir_all(data.join("projects")).unwrap();
         std::fs::create_dir_all(data.join("rules/models")).unwrap();
-        std::fs::write(data.join("projects/common.md"), "Common project instruction.\n").unwrap();
-        std::fs::write(data.join("projects/demo.md"), "---\nid: demo\nlabel: Demo Repo\n---\n\nDemo project instruction.\n").unwrap();
         std::fs::write(
             data.join("rules/models/z-custom.md"),
             "---\nid: z-custom\nlabel: Custom Reminder\nmodel: claude-opus-5-5\nrole: lead\n---\n\nStay crisp in {language}.\n",
         )
         .unwrap();
-        std::fs::write(data.join("harness.json"), r#"{"disabledTools":["worktree","load_tool"],"order":{"model":["z-custom"]}}"#).unwrap();
+        std::fs::write(data.join("harness.json"), r#"{"order":{"model":["z-custom"]}}"#).unwrap();
+        let header = seeded_lead_header();
+        let options = HarnessPreviewOptions { role: "lead", provider: "anthropic", model: "claude-opus-5-5", session: Some(&header), ..Default::default() };
+        let preview = preview_harness_prompt(&LiveFiles, &plugin, &data, &options).unwrap();
 
-        let config = json!({ "agent": { "profile": { "language": "ko" } } });
-        let preview = preview_harness_prompt(
-            &LiveFiles,
-            &plugin,
-            &data,
-            &HarnessPreviewOptions {
-                role: "lead",
-                provider: "anthropic",
-                model: "claude-opus-5-5",
-                project_id: Some("demo"),
-                config: Some(&config),
-                system_locale: Some("ko-KR"),
-                tools: None,
-            },
-        )
-        .unwrap();
+        let blocks = SystemBlocks::from_header(&header);
+        let request_end = preview["blocks"]["requestEnd"].as_str().unwrap();
+        assert!(!request_end.is_empty());
+        let sent = [blocks.base.unwrap(), blocks.stable.unwrap(), blocks.core.unwrap(), blocks.env.unwrap(), format!("# Request End\n\n{request_end}")];
+        assert_eq!(preview["text"], json!(sent.join(PART_SEPARATOR)), "the seeded system messages, in request order, then the request end");
 
-        let base = preview["blocks"]["base"].as_str().unwrap();
-        assert!(!base.contains("Separate-branch work goes into a managed worktree"), "disabled tool block omitted");
-        let core = preview["blocks"]["core"].as_str().unwrap();
-        let pos_common = core.find("Common project instruction.").expect("common project injected");
-        let pos_demo = core.find("Demo project instruction.").expect("demo project injected");
-        assert!(pos_common < pos_demo, "common precedes project: {core}");
+        let sections = preview["sections"].as_array().unwrap();
+        let labelled: Vec<(&str, &str)> =
+            sections.iter().filter(|section| section["group"] != "model").map(|section| (section["label"].as_str().unwrap(), section["tier"].as_str().unwrap())).collect();
+        assert_eq!(
+            labelled,
+            [
+                ("Tool Calls", "base"),
+                ("Plan", "base"),
+                ("Output Style", "stable"),
+                ("Active Workflow: Default", "core"),
+                ("Orchestration Mode", "core"),
+                ("Session", "core"),
+                ("Language", "core")
+            ]
+        );
+        assert!(!sections.iter().any(|section| section["content"].as_str().unwrap().ends_with("---")), "no part keeps its separator");
 
         let tails = preview["tailReminders"].as_array().unwrap();
         let ids: Vec<&str> = tails.iter().map(|tail| tail["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["z-custom", "opus-5-5-language"], "the ordered custom rule, then the shipped one: {tails:?}");
-        assert!(tails[0]["text"].as_str().unwrap().contains("Korean") || tails[0]["text"].as_str().unwrap().contains("한국어"));
-        assert!(preview["text"].as_str().unwrap().contains("# Request End"));
-        assert!(!preview["blocks"]["requestEnd"].as_str().unwrap().is_empty());
-
-        // Bot role omits project instructions.
-        let bot_preview = preview_harness_prompt(
-            &LiveFiles,
-            &plugin,
-            &data,
-            &HarnessPreviewOptions {
-                role: "bot",
-                provider: "anthropic",
-                model: "claude-opus-5-5",
-                project_id: Some("demo"),
-                config: Some(&config),
-                system_locale: Some("ko-KR"),
-                tools: None,
-            },
-        )
-        .unwrap();
-        assert!(!bot_preview["blocks"]["core"].as_str().unwrap().contains("Common project instruction."));
-        assert!(!bot_preview["blocks"]["core"].as_str().unwrap().contains("Demo project instruction."));
-        assert_eq!(preview["tools"], json!({ "immediate": [], "deferred": [] }));
-        assert_eq!(bot_preview["tools"], json!({ "immediate": [], "deferred": [] }));
+        assert!(tails[0]["text"].as_str().unwrap().contains("Korean"));
     }
 
     #[test]
-    fn preview_harness_prompt_includes_supplied_tools_for_lead_and_explorer() {
+    fn preview_harness_prompt_includes_supplied_tools_and_needs_a_seeded_session() {
         let dir = tempfile::tempdir().unwrap();
         let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
         let data = dir.path().join("data");
@@ -1172,16 +1108,16 @@ mod tests {
             immediate: vec![json!({ "name": "read", "description": "Read a file.", "inputSchema": { "type": "object" } })],
             deferred: vec![json!({ "name": "recall", "description": "Search memory.", "inputSchema": { "type": "object" } })],
         };
-        for role in ["lead", "explorer"] {
-            let preview = preview_harness_prompt(
-                &LiveFiles,
-                &plugin,
-                &data,
-                &HarnessPreviewOptions { role, provider: "anthropic", model: "claude-opus-5-5", tools: Some(&tools), ..Default::default() },
-            )
-            .unwrap();
+        let header = seeded_lead_header();
+        for (role, session) in [("lead", Some(&header)), ("explorer", None)] {
+            let options = HarnessPreviewOptions { role, provider: "anthropic", model: "claude-opus-5-5", session, tools: Some(&tools), ..Default::default() };
+            let preview = preview_harness_prompt(&LiveFiles, &plugin, &data, &options).unwrap();
             assert_eq!(preview["tools"]["immediate"], json!(tools.immediate), "{role}");
             assert_eq!(preview["tools"]["deferred"], json!(tools.deferred), "{role}");
         }
+        let unseeded = HarnessPreviewOptions { role: "lead", provider: "anthropic", model: "claude-opus-5-5", ..Default::default() };
+        assert!(preview_harness_prompt(&LiveFiles, &plugin, &data, &unseeded).is_err());
+        let bad_project = HarnessPreviewOptions { project_id: Some("../x"), session: Some(&header), ..unseeded };
+        assert!(preview_harness_prompt(&LiveFiles, &plugin, &data, &bad_project).is_err());
     }
 }

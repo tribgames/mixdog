@@ -230,7 +230,8 @@ async fn a_hooks_transcript_export_is_rewritten_only_after_the_session_changes()
     };
 
     turn(&handle, "hello", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    // The export renders the stored header and rows, which the turn's end and its acks still change after `run` clears.
+    eventually_on!(&[&handle.cell.stepped], || settled_idle(&handle).then_some(())).await;
     assert_eq!(files.transcript_path(&id).await, json!(log.to_string_lossy()));
     let first = read(log.clone()).await;
     assert!(first.contains("hello"), "{first}");
@@ -248,7 +249,7 @@ async fn a_hooks_transcript_export_is_rewritten_only_after_the_session_changes()
     assert_eq!(read(log.clone()).await, marker, "an unchanged session is not written again");
 
     turn(&handle, "again", "op-2").await;
-    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && rows(&handle).len() == 4).then_some(())).await;
+    eventually_on!(&[&handle.cell.stepped], || (settled_idle(&handle) && rows(&handle).len() == 4).then_some(())).await;
     assert_eq!(files.transcript_path(&id).await, json!(log.to_string_lossy()));
     let second = read(log.clone()).await;
     assert!(second.contains("hello") && second.contains("again"), "a changed session is written again: {second}");

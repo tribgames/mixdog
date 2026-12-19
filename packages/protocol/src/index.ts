@@ -3466,12 +3466,21 @@ export type InstructionsHarnessMetaPatch = { disabledBlocks?: Array<string>, ord
 /**
  * The whole per-class map (`lead`, `bot`, `agent`, `readonlyAgent`), replacing the stored one; other keys are dropped.
  */
-classDisabledTools?: { [key in string]?: Array<string> }, };
+classDisabledTools?: { [key in string]?: Array<string> },
+/**
+ * The whole per-class map of tool loading overrides (tool id to `eager` or `deferred`), replacing the stored one; unknown classes and entries equal to the default are dropped.
+ */
+classToolLoading?: { [key in string]?: { [key in string]?: InstructionsHarnessToolLoading } }, };
 
 /**
  * Options payload for `instructions/previewHarness`.
  */
 export type InstructionsHarnessPreviewOptions = { role?: string, model?: string, provider?: string, projectId?: string, };
+
+/**
+ * How a tool is offered to a new session: its full definition from the first request, or listed and loaded on request.
+ */
+export type InstructionsHarnessToolLoading = "eager" | "deferred";
 
 /**
  * Params of `instructions/listHarnessTools`.

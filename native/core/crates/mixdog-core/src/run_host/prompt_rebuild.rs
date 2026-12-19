@@ -56,6 +56,10 @@ pub struct RebuildRequest {
     pub model: String,
     /// The Git feature is on for the thread (`workflow_surface::denials::git_feature_on`): the startup Git facts are given.
     pub git_context: bool,
+    /// The project whose instructions the prompt carries; `None` resolves it from the thread's folder.
+    pub project: Option<String>,
+    /// A harness preview's composition, which must not move the shared startup observations.
+    pub preview: bool,
 }
 
 /// Composes a thread's prompt from the settings as they stand.
@@ -168,9 +172,24 @@ pub const ISOLATED_SOURCE_CWD: &str = "isolatedSourceCwd";
 /// The Core Memory a session's prompt carries at `cwd`, `None` when it carries none (a tool-free role, a profile that
 /// skips memory). The prompt composition and a workspace move both take it from here.
 pub async fn session_core_memory(memory: &CoreMemoryContext, header: &Header, cwd: &str, agent_id: &str, tool_free_role: bool) -> Option<String> {
+    session_core_memory_of(memory, header, cwd, None, agent_id, tool_free_role).await
+}
+
+/// [`session_core_memory`] of the project `project` when one is named, else of the project at `cwd`.
+async fn session_core_memory_of(
+    memory: &CoreMemoryContext,
+    header: &Header,
+    cwd: &str,
+    project: Option<&str>,
+    agent_id: &str,
+    tool_free_role: bool,
+) -> Option<String> {
     let skipped = header.get("promptIdentity").and_then(|identity| identity.pointer("/profileSkip/memory")).and_then(Value::as_bool).unwrap_or(false);
     if tool_free_role || skipped {
         return None;
+    }
+    if let Some(project) = project {
+        return Some(memory.load_project(project, agent_id).await);
     }
     // An isolated copy holds no project marker: its project is the one it was copied from.
     let source = header.get(ISOLATED_SOURCE_CWD).and_then(Value::as_str).map(str::trim).filter(|source| !source.is_empty());
@@ -195,7 +214,10 @@ impl ComposedPrompt {
         let delegation_free = !owner_is_agent && header.get("workflow").is_some_and(|workflow| workflow_disallows_agent_tool(workflow, agent_mode));
         // A delegated worker acts as no agent (`resolveSessionMode`): it carries the common and project entries, never an agent's own pool.
         let memory_agent = if owner_is_agent { "" } else { agent.as_deref().unwrap_or_default() };
-        let core_memory_fut = async { session_core_memory(&self.core_memory, header, &cwd, memory_agent, tool_free_role).await.unwrap_or_default() };
+        // A named project is the one the project instructions are read for (none in agent mode), and so the memory's.
+        let memory_project = request.project.as_deref().filter(|_| !agent_mode);
+        let core_memory_fut =
+            async { session_core_memory_of(&self.core_memory, header, &cwd, memory_project, memory_agent, tool_free_role).await.unwrap_or_default() };
         // `opts.cwd || captureOriginalUserCwd()`.
         let prompt_cwd_fut = async {
             if cwd.is_empty() {
@@ -210,6 +232,8 @@ impl ComposedPrompt {
         let skill_manifest = skill_manifest?;
         let project_id = if tool_free_role || agent_mode {
             None
+        } else if let Some(project) = request.project.clone() {
+            Some(project)
         } else {
             let source = header.get(ISOLATED_SOURCE_CWD).and_then(Value::as_str).map(str::trim).filter(|source| !source.is_empty()).unwrap_or(&prompt_cwd);
             if source.is_empty() {
@@ -246,11 +270,18 @@ impl ComposedPrompt {
         });
         Ok((owned, workflow_name))
     }
+
+    /// The startup observations a composition for `request` reads and records: a preview's is a private copy, so it
+    /// neither moves the shared cache nor drains the probes a live thread is waiting on.
+    fn observations(&self, request: &RebuildRequest) -> Arc<StartupObservations> {
+        if request.preview { Arc::new(self.observed.detached()) } else { self.observed.clone() }
+    }
 }
 
 #[async_trait]
 impl PromptRebuild for ComposedPrompt {
     async fn rebuild(&self, request: RebuildRequest) -> Result<SessionPrompt, String> {
+        let observed = self.observations(&request);
         let (owned, workflow_name) = self.prepare_owned(request).await?;
         let reads = {
             let owned = owned.clone();
@@ -266,12 +297,13 @@ impl PromptRebuild for ComposedPrompt {
             prompt
         });
         let job: ComposeJob<SessionPrompt> = ComposeJob { wants, reads, assemble };
-        let mut composed = compose(&self.io, &self.probes, &self.observed, self.facts.clone(), &turn_cancel(), job).await?;
+        let mut composed = compose(&self.io, &self.probes, &observed, self.facts.clone(), &turn_cancel(), job).await?;
         composed.sections.workflow_name = workflow_name;
         Ok(composed)
     }
 
     async fn sections(&self, request: &RebuildRequest) -> Result<Option<OwnedSections>, String> {
+        let observed = self.observations(request);
         let (owned, workflow_name) = self.prepare_owned(request.clone()).await?;
         let reads = {
             let owned = owned.clone();
@@ -280,14 +312,14 @@ impl PromptRebuild for ComposedPrompt {
         let wants = session_prompt_sections_wants(&owned.input());
         let assemble = Arc::new(move |paths: PromptPaths<'_>, sources: &RealSources<'_>| compose_session_prompt_sections(&owned.input(), &paths, sources));
         let job: ComposeJob<OwnedSections> = ComposeJob { wants, reads, assemble };
-        let mut sections = compose(&self.io, &self.probes, &self.observed, self.facts.clone(), &turn_cancel(), job).await?;
+        let mut sections = compose(&self.io, &self.probes, &observed, self.facts.clone(), &turn_cancel(), job).await?;
         sections.workflow_name = workflow_name;
         Ok(Some(sections))
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
 
     use mixdog_mcp::skill_deps::SkillToolDependencies;
@@ -348,8 +380,13 @@ mod tests {
     }
 
     /// A prompt composer over the data folder `data`, whose core-memory snapshot holds a common entry and one of project `alpha`.
-    #[allow(clippy::disallowed_methods, reason = "the test writes its snapshot on the test thread")]
     fn composer(data: &Path) -> ComposedPrompt {
+        composer_with(data, serde_json::json!({}))
+    }
+
+    /// [`composer`] reading `config` as the runtime's prompt config.
+    #[allow(clippy::disallowed_methods, reason = "the test writes its snapshot on the test thread")]
+    pub(crate) fn composer_with(data: &Path, config: Value) -> ComposedPrompt {
         std::fs::write(
             data.join("core-memory.json"),
             serde_json::json!({ "version": 1, "revision": 1, "updatedAt": 0, "curated": [
@@ -369,7 +406,7 @@ mod tests {
             probes: Arc::new(StartupProbes::new(io, tokens.cpu_interactive, processes)),
             observed: Arc::new(StartupObservations::new(Arc::new(Fixed))),
             facts: Arc::new(PromptFacts::from_process(plugin, data.to_path_buf(), None)),
-            config: Arc::new(|| serde_json::json!({})),
+            config: Arc::new(move || config.clone()),
             core_memory: CoreMemoryContext::new(tokens.durability_io, data.to_path_buf(), Arc::new(|| false)),
             skills: Arc::new(NoSkills),
             user_cwd: UserCwd::new(data, tokens.interactive_io),
@@ -407,6 +444,8 @@ mod tests {
             provider: "anthropic".to_owned(),
             model: "claude-sonnet-4-5".to_owned(),
             git_context: false,
+            project: None,
+            preview: false,
         }
     }
 
@@ -414,6 +453,32 @@ mod tests {
     fn mark_project(dir: &Path, id: &str) {
         std::fs::create_dir_all(dir.join(".mixdog")).unwrap();
         std::fs::write(dir.join(".mixdog").join("project.id"), id).unwrap();
+    }
+
+    /// A prompt composed for a named project carries that project's Core Memory with its instructions, whatever the
+    /// project of its folder; composed as a preview it leaves the shared startup observations alone.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_named_project_brings_its_own_core_memory() {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        mark_project(folder.path(), "beta");
+        let composer = composer(data.path());
+        let lead = serde_json::json!({
+            "id": "lead-1",
+            "cwd": folder.path().to_string_lossy(),
+            "promptIdentity": { "systemPrompt": "", "skipAgentRules": false, "profileSkip": {}, "agent": null },
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let mut named = request(lead.clone(), None);
+        named.project = Some("alpha".to_owned());
+        named.preview = true;
+        let core = composer.rebuild(named).await.unwrap().blocks.core.unwrap_or_default();
+        assert!(core.contains("- prefers tabs\n- alpha builds with make"), "{core}");
+        assert!(composer.observed.take_requests().is_empty(), "a preview queues no probe on the shared observations");
+        let own = composer.rebuild(request(lead, None)).await.unwrap().blocks.core.unwrap_or_default();
+        assert!(own.contains("- prefers tabs") && !own.contains("alpha builds with make"), "{own}");
     }
 
     /// A delegated worker's prompt carries the project's Core Memory as the Lead's does; a tool-free role still carries none.

@@ -679,6 +679,7 @@ impl SessionActor {
             typed_input: None,
             started_at,
             loop_started_at,
+            paused: Default::default(),
             transcript: input_body.pointer("/meta/transcript").cloned().unwrap_or(Value::Null),
             review: review.clone(),
             live: Default::default(),

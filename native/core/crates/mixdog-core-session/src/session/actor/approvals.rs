@@ -74,6 +74,33 @@ impl SessionActor {
         self.accept_record(record, Class::Control, Display::None, Vec::new(), vec![Effect::Resolved(aid, resolution)]);
     }
 
+    /// The running turn's clock stops while it waits on the person (an approval, a question it asked), and its spinner shows the
+    /// waits it leaves out. A request of an earlier run, or of a call that left the run and goes on past it, blocks no run. True
+    /// when it changed the spinner.
+    pub(super) fn follow_person_wait(&mut self) -> bool {
+        let Some(run) = self.run.as_ref() else { return false };
+        let detached = &self.detached;
+        let waiting = self
+            .book
+            .waits_on(|rid, ask| *rid == run.turn && !ask.call_id.as_ref().is_some_and(|call| detached.contains(call.as_str())));
+        if waiting == run.paused.since.is_some() {
+            return false;
+        }
+        let now = self.deps.clock.now_ms();
+        let Some(run) = self.run.as_mut() else { return false };
+        if waiting {
+            run.paused.since = Some(now);
+        } else {
+            run.paused.close(now);
+        }
+        let paused = run.paused;
+        self.patch_spinner([
+            (super::super::spinner::PAUSED_MS, json!(paused.total)),
+            (super::super::spinner::PAUSED_SINCE, json!(paused.since.unwrap_or(0))),
+        ]);
+        true
+    }
+
     /// The id comes from the durable allocator off the actor, and a sub-agent's surface (`approvalSurface`, read by the
     /// queue's `delegationSurface`) from its record and the agents' names; the request continues in [`Self::approval_id`].
     /// Only a request of a delegated kind looks its surface up: a question's card never carries one, so it does not wait on it.

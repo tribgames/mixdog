@@ -3559,8 +3559,32 @@ async fn acp_steering_does_not_block_turn_events_and_skips_unsteerable_entries()
         transcript_meta: Some(json!({ mixdog_agent::message_row::TYPED: true })),
         redelivery: false,
     };
-    let blocks = crate::runs::steer_prompt_blocks(&steer, (false, false), &crate::runs::NoAttachments).await;
+    let blocks = crate::runs::steer_prompt_blocks(&steer, (false, false), &crate::runs::NoAttachments, None).await;
     assert!(blocks.is_none(), "image-only entry for agent without image support must not be steered: {blocks:?}");
+}
+
+/// Defect caught: a steered task notification was sent without the turn's tail reminder, so it (not the reminder and
+/// its language rule) was the last thing the agent read.
+#[tokio::test]
+async fn steered_task_notification_ends_with_the_tail_reminder_when_there_is_one() {
+    let steer = mixdog_core_session::session::SteerInput {
+        queued_ids: vec![mixdog_core_api::ids::QueuedId::from("q-task")],
+        content: json!("<task-notification>done</task-notification>"),
+        text: None,
+        mode: mixdog_agent::env::SteerMode::TaskNotification,
+        execution: None,
+        submitted_at: None,
+        message_id: None,
+        originals_missing: 0,
+        transcript_meta: None,
+        redelivery: false,
+    };
+    let tail = "<system-reminder>Answer in Korean.</system-reminder>";
+    let bare = crate::runs::steer_prompt_blocks(&steer, (false, false), &crate::runs::NoAttachments, None).await.expect("steerable");
+    let with_tail = crate::runs::steer_prompt_blocks(&steer, (false, false), &crate::runs::NoAttachments, Some(tail)).await.expect("steerable");
+    assert_eq!(with_tail.last(), Some(&json!({ "type": "text", "text": tail })), "{with_tail:?}");
+    assert_eq!(&with_tail[..with_tail.len() - 1], bare.as_slice());
+    assert!(bare.iter().all(|block| block["text"].as_str().is_none_or(|text| !text.contains("system-reminder"))), "{bare:?}");
 }
 
 /// Defect caught: passing raw `ask.name` (`"call_tool"`) instead of the wrapped target tool name caused

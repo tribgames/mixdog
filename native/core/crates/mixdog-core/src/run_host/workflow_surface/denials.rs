@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -21,13 +22,13 @@ use mixdog_js::value_to_string;
 use mixdog_store::agent_mode::session_mode_of;
 use mixdog_store::schema::record::Header;
 use mixdog_tools::policy::surface::SessionClass;
+use mixdog_tools::policy::surface::ToolLoading;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 
 use crate::run_host::compaction_world::is_agent_owner;
 use crate::run_host::tool_pool::model_surface::workflow_disallows_agent_tool;
-use crate::run_host::tool_surface::DEFAULT_LEAD_TOOLS;
 
 /// `REACTION_TOOL_NAME`.
 const REACTION_TOOL: &str = "react";
@@ -76,8 +77,9 @@ fn explore_route_configured(config: &Map<String, Value>) -> bool {
 }
 
 /// `featureDisallowedToolsFor(config, ...)` over the config as the runtime holds it (builtins
-/// stamped), the process environment `env`, the machine `facts` and the runtime's tool profile.
-pub fn feature_disallowed_tools(config: &Map<String, Value>, facts: &FeatureFacts, env: Env<'_>, profile: ToolProfile) -> Vec<String> {
+/// stamped), the process environment `env` and the machine `facts`. A headless profile's `load_tool` is
+/// [`deny_headless_loader`]'s, which needs the loading settings too.
+pub fn feature_disallowed_tools(config: &Map<String, Value>, facts: &FeatureFacts, env: Env<'_>) -> Vec<String> {
     let var = |name: &str| feature_env_override(env, name);
     let active = |id: &str| builtin_feature_active(config, id, env, false);
     let browser = var("MIXDOG_FEATURE_BROWSER").unwrap_or(facts.browser);
@@ -107,22 +109,26 @@ pub fn feature_disallowed_tools(config: &Map<String, Value>, facts: &FeatureFact
     if config.get("reactions") == Some(&Value::Bool(false)) {
         denied.push(REACTION_TOOL.to_owned());
     }
-    // Headless exec uses the Lead surface: when only its eager defaults remain, neither schemas nor
-    // loader guidance help.
+    denied
+}
+
+/// Headless exec uses the Lead surface: when only the tools it holds eager remain (the Lead class's loading with the user's
+/// `classToolLoading` overrides `lead_loading`), neither schemas nor loader guidance help, and `load_tool` joins `denied`.
+pub fn deny_headless_loader(denied: &mut Vec<String>, profile: ToolProfile, lead_loading: &BTreeMap<String, ToolLoading>) {
     if profile == ToolProfile::Headless
-        && model_tool_allowlist(profile)
-            .is_some_and(|listed| listed.iter().all(|name| denied.iter().any(|d| d.as_str() == *name) || DEFAULT_LEAD_TOOLS.contains(name)))
+        && model_tool_allowlist(profile).is_some_and(|listed| {
+            listed.iter().all(|name| denied.iter().any(|d| d.as_str() == *name) || SessionClass::Lead.loading(name, lead_loading) == ToolLoading::Eager)
+        })
     {
         denied.push("load_tool".to_owned());
     }
-    denied
 }
 
 /// The gates the user's settings alone close: [`feature_disallowed_tools`] with every machine fact (git on PATH, a desktop bridge)
 /// taken as present. It reads the config and the environment only, so a dispatch-time check built on it cannot wait on a lane or fail.
-pub fn setting_denied_tools(config: &Map<String, Value>, env: Env<'_>, profile: ToolProfile) -> Vec<String> {
+pub fn setting_denied_tools(config: &Map<String, Value>, env: Env<'_>) -> Vec<String> {
     let facts = FeatureFacts { browser: true, computer: true, terminal: true, visualize: true, git: true };
-    feature_disallowed_tools(config, &facts, env, profile)
+    feature_disallowed_tools(config, &facts, env)
 }
 
 /// Appends non-automatic harness-disabled tools to `denied` without duplicates.
@@ -140,14 +146,8 @@ pub fn extend_with_harness_disabled(denied: &mut Vec<String>, disabled_tools: &[
 }
 
 /// [`feature_disallowed_tools`] extended with `HarnessMeta::disabled_tools`.
-pub fn feature_disallowed_tools_for(
-    config: &Map<String, Value>,
-    facts: &FeatureFacts,
-    env: Env<'_>,
-    profile: ToolProfile,
-    disabled_tools: &[String],
-) -> Vec<String> {
-    let mut denied = feature_disallowed_tools(config, facts, env, profile);
+pub fn feature_disallowed_tools_for(config: &Map<String, Value>, facts: &FeatureFacts, env: Env<'_>, disabled_tools: &[String]) -> Vec<String> {
+    let mut denied = feature_disallowed_tools(config, facts, env);
     extend_with_harness_disabled(&mut denied, disabled_tools);
     denied
 }
@@ -213,7 +213,9 @@ pub fn collect_pool_tool_ids(pool: &[Arc<dyn Tool>]) -> Vec<String> {
 
 /// Builds the grouped `instructions/listHarnessTools` catalog from real registered tool ids. `file_write` names the pool's
 /// file-writing tools (`file_write_tool_names`). A row's `classLocked` lists the session classes (their harness keys) that
-/// code keeps the tool off whatever the settings say (`SessionClass::locks_tool`); it is left out when none does.
+/// code keeps the tool off whatever the settings say (`SessionClass::locks_tool`); it is left out when none does. A row's
+/// `defaultLoading` gives, per class the tool is offered to, whether a new session holds it eager or deferred before any
+/// `classToolLoading` override (`SessionClass::default_loading`); the automatic bridge tools carry none.
 pub fn harness_tool_catalog(pool_ids: &[String], mcp_ids: &[String], meta: &HarnessMeta, feature_blocked: &[String], file_write: &[String]) -> Vec<Value> {
     let mut seen = HashSet::new();
     let mut rows: Vec<(String, &'static str, usize, usize)> = Vec::new();
@@ -244,6 +246,14 @@ pub fn harness_tool_catalog(pool_ids: &[String], mcp_ids: &[String], meta: &Harn
             });
             if !locked.is_empty() {
                 row["classLocked"] = json!(locked);
+            }
+            if !automatic {
+                let loading: Map<String, Value> = SessionClass::ALL
+                    .into_iter()
+                    .filter(|class| !locked.contains(&class.harness_key()))
+                    .map(|class| (class.harness_key().to_owned(), json!(class.default_loading(&id))))
+                    .collect();
+                row["defaultLoading"] = Value::Object(loading);
             }
             row
         })
@@ -295,7 +305,7 @@ mod tests {
     fn global_skills_off_withholds_the_loader_from_an_agent() {
         let pool: Vec<Arc<dyn mixdog_core_api::domain::tool::Tool>> = vec![Arc::new(SkillTool::new(Arc::new(NoSkills)))];
         let env = |var: &str| (var == "MIXDOG_DISABLE_SKILLS").then(|| "yes".to_owned());
-        let disallowed = feature_disallowed_tools(&Map::new(), &FeatureFacts::default(), &env, ToolProfile::Headless);
+        let disallowed = feature_disallowed_tools(&Map::new(), &FeatureFacts::default(), &env);
         let request = Resolve { tool_spec: None, model: "", skills_listed: false, agent_owned: true, schema_allowed: None, disallowed: &disallowed };
         assert!(resolve(&pool, Vec::new(), &request).is_empty());
     }
@@ -324,13 +334,13 @@ mod setting_tests {
     fn only_the_users_settings_close_a_gate_at_dispatch() {
         let env = |_: &str| None;
         let on = json!({"modules": {}, "builtins": {"memory": {"installed": true}, "office": {"installed": true}}});
-        let denied = setting_denied_tools(on.as_object().unwrap(), &env, ToolProfile::Interactive);
+        let denied = setting_denied_tools(on.as_object().unwrap(), &env);
         for enabled in ["web_search", "web_fetch", "memory", "recall", "worktree", "office", "visualize"] {
             assert!(!denied.iter().any(|name| name == enabled), "{enabled} is on");
         }
         assert!(git_feature_on(&denied));
         let off = json!({"modules": {"webSearch": {"enabled": false}, "git": {"enabled": false}, "visualize": {"enabled": false}}});
-        let denied = setting_denied_tools(off.as_object().unwrap(), &env, ToolProfile::Interactive);
+        let denied = setting_denied_tools(off.as_object().unwrap(), &env);
         for switched in ["web_search", "web_fetch", "worktree", "visualize"] {
             assert!(denied.iter().any(|name| name == switched), "{switched} is off");
         }
@@ -346,7 +356,6 @@ mod setting_tests {
             &Map::new(),
             &FeatureFacts { browser: true, computer: true, terminal: true, visualize: true, git: true },
             &env,
-            ToolProfile::Interactive,
             &["grep".into(), "load_tool".into(), "CALL_TOOL".into(), "local_fetch".into(), "web_fetch".into()],
         );
         assert!(denied.iter().any(|name| name == "grep"), "{denied:?}");
@@ -418,5 +427,44 @@ mod setting_tests {
         assert_eq!(locked("react"), Some(json!(["lead", "agent", "readonlyAgent"])));
         assert_eq!(locked("recall"), None);
         assert_eq!(locked("shell"), None);
+    }
+
+    /// A headless run whose allowlist holds only eager tools loses `load_tool`; one where the user deferred a tool keeps it, so
+    /// that tool stays reachable.
+    #[test]
+    fn the_headless_loader_follows_the_effective_loading() {
+        let off = || -> Vec<String> { ["worktree", "office", "tidy"].into_iter().map(str::to_owned).collect() };
+        let mut denied = off();
+        deny_headless_loader(&mut denied, ToolProfile::Headless, &BTreeMap::new());
+        assert!(denied.iter().any(|name| name == "load_tool"), "{denied:?}");
+        for deferred in ["web_fetch", "shell", "grep"] {
+            let mut denied = off();
+            deny_headless_loader(&mut denied, ToolProfile::Headless, &BTreeMap::from([(deferred.to_owned(), ToolLoading::Deferred)]));
+            assert!(!denied.iter().any(|name| name == "load_tool"), "{deferred} deferred by the user: {denied:?}");
+        }
+        let mut interactive = off();
+        deny_headless_loader(&mut interactive, ToolProfile::Interactive, &BTreeMap::new());
+        assert_eq!(interactive, off());
+    }
+
+    /// `defaultLoading`: each class the tool is offered to, with the class table's default; locked classes and the automatic
+    /// bridge tools carry none, and a connector's tool is deferred everywhere.
+    #[test]
+    fn the_harness_catalog_carries_each_classs_default_loading() {
+        let pool_ids: Vec<String> =
+            ["shell", "web_fetch", "memory", "agent", "edit", "react", "load_tool", "call_tool"].into_iter().map(str::to_owned).collect();
+        let file_write = vec!["edit".to_owned()];
+        let catalog = harness_tool_catalog(&pool_ids, &["mcp__srv__tool".to_owned()], &HarnessMeta::default(), &[], &file_write);
+        let loading = |id: &str| catalog.iter().find(|r| r["id"] == id).unwrap().get("defaultLoading").cloned();
+        let all = |mode: &str| json!({ "lead": mode, "bot": mode, "agent": mode, "readonlyAgent": mode });
+        assert_eq!(loading("shell"), Some(all("eager")));
+        assert_eq!(loading("web_fetch"), Some(all("eager")));
+        assert_eq!(loading("memory"), Some(json!({ "lead": "deferred", "bot": "deferred" })));
+        assert_eq!(loading("agent"), Some(json!({ "lead": "eager", "bot": "eager" })));
+        assert_eq!(loading("edit"), Some(json!({ "lead": "eager", "bot": "eager", "agent": "eager" })));
+        assert_eq!(loading("react"), Some(json!({ "bot": "deferred" })));
+        assert_eq!(loading("mcp__srv__tool"), Some(all("deferred")));
+        assert_eq!(loading("load_tool"), None);
+        assert_eq!(loading("call_tool"), None);
     }
 }

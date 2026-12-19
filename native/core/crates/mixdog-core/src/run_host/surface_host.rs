@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -49,6 +50,8 @@ use mixdog_tools::policy::SessionSurface;
 use mixdog_tools::policy::Withdrawal;
 use mixdog_tools::policy::surface::SESSION_CLASS_HEADER_KEY;
 use mixdog_tools::policy::surface::SessionClass;
+use mixdog_tools::policy::surface::TOOL_LOADING_HEADER_KEY;
+use mixdog_tools::policy::surface::ToolLoading;
 use mixdog_tools::policy::surface::tool_disabled_in;
 use serde_json::Map;
 use serde_json::Value;
@@ -60,7 +63,9 @@ use super::agent_variants::VariantError;
 use super::agent_variants::agent_definitions;
 use super::agent_variants::bind_agent_docs;
 use super::agent_variants::check_pool;
+use super::agent_dispatch::PrepareSpec;
 use super::deferred_manifest::apply_initial_manifest;
+use super::dispatch_sessions::stamped_header;
 use super::prompt_rebuild::PromptRebuild;
 use super::prompt_rebuild::RebuildRequest;
 use super::prompt_session::SessionPrompt;
@@ -70,6 +75,7 @@ use super::route_surface::ResumedSurface;
 use super::route_surface::header_diff;
 use super::route_surface::is_agent_owner;
 use super::route_surface::load_tool_def;
+use super::rules::HarnessPreviewSession;
 use super::rules::HarnessPreviewTools;
 use super::rules::is_valid_preview_role;
 use super::session_tools::BRIDGE;
@@ -214,12 +220,13 @@ impl ToolSurfaceHost for HubSurfaceHost {
 /// Single consistent snapshot of gate denials: `feature_only` excludes `harness.json`
 /// `disabledTools` (keeping `git_feature_on` and provenance subtraction independent of harness
 /// toggles); `harness` holds the `harness.json` list of the session's `class` from the same read
-/// (`HarnessMeta::disabled_tools_for`).
+/// (`HarnessMeta::disabled_tools_for`), and `loading` that class's `classToolLoading` overrides.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GateSnapshot {
     pub feature_only: Vec<String>,
     pub harness: Vec<String>,
     pub class: SessionClass,
+    pub loading: BTreeMap<String, ToolLoading>,
 }
 
 impl GateSnapshot {
@@ -245,7 +252,7 @@ pub trait FeatureDenied: Send + Sync + 'static {
         let feature_only = self.denied(session).await?;
         let class = session_class(session, false);
         let harness = self.harness_disabled(class).await?;
-        Ok(GateSnapshot { feature_only, harness, class })
+        Ok(GateSnapshot { feature_only, harness, class, loading: BTreeMap::new() })
     }
 }
 
@@ -261,7 +268,7 @@ impl FeatureDenied for RunWorkflowSurface {
 
     async fn snapshot(&self, session: Option<&Header>) -> Result<GateSnapshot, String> {
         let (feature_only, harness, class) = self.feature_denied_parts(session).await.map_err(String::from)?;
-        Ok(GateSnapshot { feature_only, harness, class })
+        Ok(GateSnapshot { feature_only, harness, class, loading: self.harness_loading(class) })
     }
 }
 
@@ -269,6 +276,13 @@ impl FeatureDenied for RunWorkflowSurface {
 /// `harness.json` list, since a sub-agent's `noFileEdits` is known only at a turn start.
 fn stamp_class(map: &mut Header, class: SessionClass) {
     map.insert(SESSION_CLASS_HEADER_KEY.to_owned(), json!(class.harness_key()));
+}
+
+/// Stamps the class's `classToolLoading` overrides on a header being seeded (`TOOL_LOADING_HEADER_KEY`), an empty object when
+/// there are none: the surface reads them there for the session's life, so a setting saved later reaches new sessions only,
+/// and a header without the stamp is one seeded before it, which keeps the eager set it was built with.
+fn stamp_tool_loading(map: &mut Header, loading: &BTreeMap<String, ToolLoading>) {
+    map.insert(TOOL_LOADING_HEADER_KEY.to_owned(), json!(loading));
 }
 
 /// What the Lead's surface is built from.
@@ -487,32 +501,66 @@ fn reconciled_independent_denials(header: &Header, feature_only: &[String], clas
     independent
 }
 
-/// The header a harness preview resolves its tools on: the previewed role's session on the runtime's route and scope.
-fn preview_header(role: &str, (provider, model): (&str, &str), spec: &Value, runtime_scope: &str, cwd: &std::path::Path) -> Header {
-    let mut header = Header::new();
-    header.insert("provider".to_owned(), json!(provider));
-    header.insert("model".to_owned(), json!(model));
-    header.insert("toolSpec".to_owned(), spec.clone());
-    header.insert("mcpScopeId".to_owned(), json!(runtime_scope));
-    header.insert("cwd".to_owned(), json!(cwd.to_string_lossy()));
-    if role == "agent" {
-        header.insert("owner".to_owned(), json!("agent"));
-        header.insert("sessionMode".to_owned(), json!("coding"));
-        return header;
-    }
-    header.insert("sessionMode".to_owned(), json!(if matches!(role, "bot" | "mixy") { "agent" } else { "coding" }));
-    header.insert("disallowedTools".to_owned(), json!(LEAD_DISALLOWED_TOOLS));
-    if role == "mixy" {
-        header.insert("agent".to_owned(), json!(MIXY_AGENT_ID));
-        if let Some(id) = agent_home_session_id(MIXY_AGENT_ID) {
+/// The id of a previewed session that names no home of its own: it is never stored.
+const PREVIEW_THREAD: &str = "harness-preview";
+
+/// What a harness preview asks of the composition it shares with a new thread: the project whose instructions and
+/// memory the prompt carries (`None`: its folder's), composed without moving the shared startup observations.
+#[derive(Clone, Copy)]
+struct PreviewScope<'a> {
+    project: Option<&'a str>,
+}
+
+/// The header a harness preview seeds: the previewed role's new session on the runtime's route, scope and folder. A
+/// delegated worker's is the one a dispatch stamps (`stamped_header`), which refuses a route without a model, in the scope
+/// it inherits from the Lead of this runtime that asks for it.
+fn preview_header(role: &str, (provider, model): (&str, &str), mode: &str, runtime_scope: &str, cwd: &std::path::Path) -> Result<Header, String> {
+    let mut header = if role == "agent" {
+        let spec = PrepareSpec {
+            agent: String::new(),
+            preset_name: String::new(),
+            preset: json!({ "provider": provider, "model": model }),
+            runtime_spec: json!({}),
+            context: Map::new(),
+            permission: None,
+            cwd: Some(cwd.to_string_lossy().into_owned()),
+            source_type: None,
+            source_name: None,
+            task_type: None,
+            parent_session_id: None,
+            owner_session_id: None,
+            skip_role_reminder: false,
+            schema_allowed_tools: None,
+        };
+        let mut header = stamped_header(&spec, |_| Ok(()))?;
+        header.insert("mcpScopeId".to_owned(), json!(runtime_scope));
+        header
+    } else {
+        let mut header = Header::new();
+        header.insert("provider".to_owned(), json!(provider));
+        header.insert("model".to_owned(), json!(model));
+        header.insert("toolSpec".to_owned(), tool_spec_for_mode(mode));
+        header.insert("mcpScopeId".to_owned(), json!(runtime_scope));
+        header.insert("cwd".to_owned(), json!(cwd.to_string_lossy()));
+        header.insert("sessionMode".to_owned(), json!(if matches!(role, "bot" | "mixy") { "agent" } else { "coding" }));
+        header.insert("disallowedTools".to_owned(), json!(LEAD_DISALLOWED_TOOLS));
+        if role == "mixy" {
+            header.insert("agent".to_owned(), json!(MIXY_AGENT_ID));
+            if let Some(id) = agent_home_session_id(MIXY_AGENT_ID) {
+                header.insert("id".to_owned(), json!(id));
+            }
+        } else if role == "bot"
+            && let Some(id) = agent_home_session_id("bot")
+        {
+            header.insert("agent".to_owned(), json!("bot"));
             header.insert("id".to_owned(), json!(id));
         }
-    } else if role == "bot"
-        && let Some(id) = agent_home_session_id("bot")
-    {
-        header.insert("id".to_owned(), json!(id));
+        header
+    };
+    if !header.contains_key("id") {
+        header.insert("id".to_owned(), json!(PREVIEW_THREAD));
     }
-    header
+    Ok(header)
 }
 
 fn rule_omissions(header: &Header, denied: &[String]) -> Vec<String> {
@@ -560,13 +608,14 @@ impl LeadSurfaceHost {
         })
     }
 
-    /// `availabilityKey()`: the config installed, the surface generation and the gate list.
-    fn gates(&self, feature_denied: &[String]) -> String {
-        self.gates_at((self.sources.config_revision)(), feature_denied)
+    /// `availabilityKey()`: the config installed, the surface generation, the gate list and the class's loading overrides (a
+    /// saved `classToolLoading` re-applies an empty thread as a disabled tool does).
+    fn gates(&self, snap: &GateSnapshot) -> String {
+        self.gates_at((self.sources.config_revision)(), snap)
     }
 
-    fn gates_at(&self, revision: u64, feature_denied: &[String]) -> String {
-        format!("{revision}|{}|{}", self.sources.surface_generation.get(), feature_denied.join(","))
+    fn gates_at(&self, revision: u64, snap: &GateSnapshot) -> String {
+        format!("{revision}|{}|{}|{}", self.sources.surface_generation.get(), snap.combined().join(","), json!(snap.loading))
     }
 
     /// `appliedKeys.get(session)`.
@@ -618,9 +667,11 @@ impl LeadSurfaceHost {
         (clean(route.get("provider")), clean(route.get("model")))
     }
 
-    /// Request tool definitions for `instructions/previewHarness`, reusing the session's tool
-    /// resolution, deferred surface split, and `ToolSet` projection.
-    pub async fn preview_harness_tools(&self, role: &str, provider: &str, model: &str) -> Result<HarnessPreviewTools, String> {
+    /// `instructions/previewHarness`: a new session of `role` on `(provider, model)` (the default route when both are empty),
+    /// seeded and composed by the code a new thread of that kind runs and never stored, and the tool definitions its first
+    /// request sends. The explorer has no session, only its tools. `project` names the project whose instructions the prompt
+    /// carries, else the runtime folder's.
+    pub async fn preview_harness(&self, role: &str, provider: &str, model: &str, project: Option<&str>) -> Result<HarnessPreviewSession, String> {
         if !is_valid_preview_role(role) {
             return Err("role must be one of lead, bot, mixy, agent, explorer".into());
         }
@@ -631,71 +682,45 @@ impl LeadSurfaceHost {
             let harness = s.feature_denied.harness_disabled(super::explorer_host::EXPLORER_CLASS).await?;
             let tools: Vec<Arc<dyn Tool>> =
                 readonly_filesystem_tools(&s.pool).into_iter().filter(|tool| tool_disabled_in(&tool.spec().name, &harness).is_none()).collect();
-            return Ok(HarnessPreviewTools { immediate: ToolSet::new(tools).definitions().into_iter().map(preview_tool_json).collect(), deferred: Vec::new() });
+            let immediate = ToolSet::new(tools).definitions().into_iter().map(preview_tool_json).collect();
+            return Ok(HarnessPreviewSession { header: None, tools: HarnessPreviewTools { immediate, deferred: Vec::new() } });
         }
-        let agent_owned = role == "agent";
-        let agent_mode = matches!(role, "bot" | "mixy");
         let runtime_scope = s.scopes.start_runtime(&s.cwd).map_err(|error| format!("mcp scope of the runtime: {error}"))?;
-        let spec = tool_spec_for_mode(if agent_owned { "full" } else { self.mode });
-        let skills_listed = s.skills.any_for(&s.cwd).await?;
-        let mcp_tools = s.mcp.tools(Some(&runtime_scope), &s.cwd);
-        let mut header = preview_header(role, (&provider, &model), &spec, &runtime_scope, &s.cwd);
-        let snap = s.feature_denied.snapshot(Some(&header)).await?;
-        let feature_denied = snap.combined();
-        let denied = if agent_owned {
-            let mut denied = snap.feature_only.clone();
-            if reaction_disabled(&header, true) && !denied.iter().any(|name| name == REACTION_TOOL_NAME) {
-                denied.push(REACTION_TOOL_NAME.to_owned());
-            }
-            extend_with_harness_disabled(&mut denied, &snap.harness);
-            header.insert("orchestrationMode".to_owned(), json!((s.orchestration_mode)()));
-            denied
+        let header = preview_header(role, (&provider, &model), self.mode, &runtime_scope, &s.cwd)?;
+        let thread = ThreadId::from(clean(header.get("id")).as_str());
+        let preview = Some(PreviewScope { project });
+        let session = if role == "agent" {
+            // A delegated worker's prompt is composed when its empty thread settles after the seed.
+            let mut seeded = self.seed_agent(&thread, &header).await?;
+            let (change, _) = self.empty_surface_change(&thread, &seeded, preview).await?;
+            apply_change(&mut seeded, change);
+            seeded
         } else {
-            let target = s.workflow.target(&header, "", None).await.map_err(String::from)?;
-            let mut denied = lead_denials(&header, &header, &target.summary, agent_mode, &snap.feature_only);
-            extend_with_harness_disabled(&mut denied, &snap.harness);
-            header.insert("workflow".to_owned(), workflow_meta(&target.summary));
-            header.insert("orchestrationMode".to_owned(), json!(target.orchestration_mode));
-            denied
+            let SeededSurface { mut session, composed, .. } =
+                self.seeded_surface(&thread, &header, Some(runtime_scope.as_str()), (provider, model.clone()), preview).await?;
+            land_prompt(&mut session, composed, &model)?;
+            let mut seeded = session.as_object().cloned().ok_or_else(|| "the previewed session is not an object".to_owned())?;
+            seeded.shift_remove("messages");
+            seeded
         };
-        let resolved = resolve(
-            &s.pool,
-            mcp_tools.clone(),
-            &Resolve { tool_spec: Some(&spec), model: &model, skills_listed, agent_owned, schema_allowed: None, disallowed: &denied },
-        );
-        let mut docs: Vec<Value> = resolved.iter().map(|tool| session_doc(&s.pool, tool)).collect();
-        let standalone = internal_tools(&s.pool);
-        let mut extra: Vec<Value> = {
-            let inputs = SurfaceInputs { session: Some(&header), profile_allowed: None, feature_denied: &feature_denied, delegatable_agents: &|| 0 };
-            model_internal_tools(&standalone, &s.agent_tools, &inputs).iter().map(tool_doc).collect()
-        };
-        if agent_owned {
-            docs = finalize_docs(docs, None, &denied, Some(&self.agent_defs));
-            extra = finalize_docs(extra, None, &denied, Some(&self.agent_defs));
-        }
-        extra.extend(mcp_tools.iter().map(tool_doc));
-        let mut session = Value::Object(header);
-        session["tools"] = Value::Array(docs);
-        session["disallowedTools"] = json!(denied);
-        if !snap.harness.is_empty() {
-            session["harnessDisabledTools"] = json!(snap.harness);
-        }
-        session[SESSION_CLASS_HEADER_KEY] = json!(snap.class.harness_key());
-        let surface_mode = if agent_owned { "lead" } else { deferred_mode(self.mode) };
-        let options = ApplyOptions { provider: Some(provider), model: Some(model), disallowed: Vec::new() };
-        let surface = self.surface();
-        surface.apply(&mut session, surface_mode, &extra, &options);
-        let built_header = session.as_object().cloned().ok_or_else(|| "the preview surface is not an object".to_owned())?;
+        let tools = self.request_tools(&session).await?;
+        Ok(HarnessPreviewSession { header: Some(session), tools })
+    }
+
+    /// The tool definitions the first request of the thread `header` sends: those it is given at once and those its
+    /// deferred surface loads when needed.
+    async fn request_tools(&self, header: &Header) -> Result<HarnessPreviewTools, String> {
+        let s = &self.sources;
         let builder =
             SessionToolBuilder::new(s.pool.clone(), s.mcp.clone(), s.skills.clone()).map_err(|error| format!("missing agent tool variant: {}", error.tool))?;
-        let session_surface = SessionSurface::from_header(&built_header, Vec::new());
-        let eager = builder.tools(&built_header, &session_surface).await?;
+        let session_surface = SessionSurface::from_header(header, Vec::new());
+        let eager = builder.tools(header, &session_surface).await?;
         let immediate = ToolSet::with_builtins(eager.tools, eager.builtins).for_agent(eager.agent).definitions().into_iter().map(preview_tool_json).collect();
         let mut deferred_surface = session_surface;
-        deferred_surface.active_tools = surface.pool_tool_names(&session);
+        deferred_surface.active_tools = self.surface().pool_tool_names(&Value::Object(header.clone()));
         deferred_surface.bridge = false;
-        let mut deferred_header = built_header;
-        if let Some(catalog) = session.get("deferredToolCatalog") {
+        let mut deferred_header = header.clone();
+        if let Some(catalog) = header.get("deferredToolCatalog") {
             deferred_header.insert("tools".to_owned(), catalog.clone());
         }
         let pooled = builder.tools(&deferred_header, &deferred_surface).await?;
@@ -717,7 +742,8 @@ impl LeadSurfaceHost {
             s.mcp.tools(Some(&runtime_scope), &s.cwd),
             &Resolve { tool_spec: Some(&spec), model: &model, skills_listed: false, agent_owned: false, schema_allowed: None, disallowed: &[] },
         );
-        let feature_denied = s.feature_denied.denied(None).await?;
+        let snap = s.feature_denied.snapshot(None).await?;
+        let feature_denied = snap.combined();
         // With no session the Lead is a coding Lead (`agentMode` false), so the delegatable agents
         // are never counted.
         let inputs = SurfaceInputs { session: None, profile_allowed: None, feature_denied: &feature_denied, delegatable_agents: &|| 0 };
@@ -737,6 +763,7 @@ impl LeadSurfaceHost {
             "cwd": s.cwd.to_string_lossy(),
             "orchestrationMode": (s.orchestration_mode)(),
         });
+        stamp_tool_loading(surface.as_object_mut().expect("surface object"), &snap.loading);
         let options = ApplyOptions { provider: Some(provider), model: Some(model), disallowed: denied };
         self.surface().apply(&mut surface, deferred_mode(self.mode), &extra, &options);
         Ok(surface.as_object().cloned().expect("surface object"))
@@ -772,7 +799,12 @@ impl LeadSurfaceHost {
         Ok(denied)
     }
 
-    async fn empty_surface_change(&self, thread: &ThreadId, header: &Header) -> Result<(HeaderChange, Option<Applied>), String> {
+    async fn empty_surface_change(
+        &self,
+        thread: &ThreadId,
+        header: &Header,
+        preview: Option<PreviewScope<'_>>,
+    ) -> Result<(HeaderChange, Option<Applied>), String> {
         let s = &self.sources;
         let mut session = Value::Object(header.clone());
         // `stageConnectorAvailability` first, on the session as it was (Node's order in `reconcileSession`).
@@ -786,7 +818,6 @@ impl LeadSurfaceHost {
         // `activeWorkflowContext(config)`: the workflow the config makes active, not the session's.
         let target = s.workflow.target(header, "", None).await.map_err(String::from)?;
         let snap = s.feature_denied.snapshot(Some(header)).await?;
-        let feature_denied = snap.combined();
         let denied = self.live_denied_for(header, &target.summary, &snap).await?;
         let allowed = self.honored_allowlist(header);
         let map = session.as_object_mut().expect("session object");
@@ -809,7 +840,7 @@ impl LeadSurfaceHost {
         }
         // The prompt is composed first so the deferred surface's own manifest step finds its blocks.
         let surface = self.surface();
-        let gates = self.gates(&feature_denied);
+        let gates = self.gates(&snap);
         let recheck = truthy(header.get("promptSettingsRecheck"));
         let mut prompt = None;
         let mut pending_request = None;
@@ -823,6 +854,8 @@ impl LeadSurfaceHost {
                 provider: provider.clone(),
                 model: model.clone(),
                 git_context,
+                project: preview.and_then(|preview| preview.project).map(str::to_owned),
+                preview: preview.is_some(),
             };
             if let Some(sections) = s.prompt.sections(&request).await? {
                 pending_request = Some(request);
@@ -863,6 +896,10 @@ impl LeadSurfaceHost {
             session["messages"] = Value::Array(composed.blocks.node_messages());
         }
         let options = ApplyOptions { provider: Some(provider), model: None, disallowed: Vec::new() };
+        // An empty thread has sent nothing yet: it takes the class and loading settings as they stand now.
+        let map = session.as_object_mut().expect("session object");
+        stamp_class(map, snap.class);
+        stamp_tool_loading(map, &snap.loading);
         surface.apply(&mut session, reapplied_mode(header, owner_is_agent), &standalone, &options);
         if let Some(composed) = prompt {
             // `applyInitialDeferredToolManifestToBp2(session, pool, { rebuild: true })`.
@@ -878,7 +915,6 @@ impl LeadSurfaceHost {
         // newly disabled harness tools are owned without adopting pre-existing independent denials.
         let independent = reconciled_independent_denials(header, &snap.feature_only, snap.class, &target.summary, owner_is_agent);
         stamp_harness_provenance(map, &owned_harness_tools(&snap.harness, &independent));
-        stamp_class(map, snap.class);
         let candidates = if missing_definitions_with_harness(map, &snap.feature_only, &self.file_write, &snap.harness).is_empty() {
             Vec::new()
         } else {
@@ -925,7 +961,7 @@ impl LeadSurfaceHost {
         let work = self.work(thread);
         loop {
             let header = s.threads.header(thread).await.map_err(|error| port(thread, error))?;
-            let (change, applied) = self.empty_surface_change(thread, &header).await.map_err(|message| failed("tools", message))?;
+            let (change, applied) = self.empty_surface_change(thread, &header, None).await.map_err(|message| failed("tools", message))?;
             if change.set.is_empty() && change.unset.is_empty() {
                 self.note_applied_key(&work, applied);
                 return Ok(());
@@ -974,7 +1010,17 @@ impl LeadSurfaceHost {
         let denied = self.live_denied_for(header, &target.summary, &snap).await?;
         let allowed = self.honored_allowlist(header);
         let git_context = git_feature_on(&snap.feature_only);
-        let request = RebuildRequest { header: header.clone(), target, denied: rule_omissions(header, &denied), allow: allowed, provider, model, git_context };
+        let request = RebuildRequest {
+            header: header.clone(),
+            target,
+            denied: rule_omissions(header, &denied),
+            allow: allowed,
+            provider,
+            model,
+            git_context,
+            project: None,
+            preview: false,
+        };
         Ok((request, denied))
     }
 
@@ -1237,7 +1283,7 @@ impl TurnSettings for LeadSurfaceHost {
         // The connector switches the turn's surface and its calls are judged by, as saved.
         s.connectors.refresh(&connector_policy_agent(&header), None).await;
         let snap = s.feature_denied.snapshot(Some(&header)).await?;
-        let gates = self.gates(&snap.combined());
+        let gates = self.gates(&snap);
         let identity = header.get("promptIdentity").is_some_and(Value::is_object);
         if !conversation && identity {
             self.settle_empty(thread).await.map_err(described)?;
@@ -1709,6 +1755,7 @@ impl NewThreadTools for LeadSurfaceHost {
         seeded.insert("disallowedTools".to_owned(), json!(denied));
         stamp_harness_provenance(&mut seeded, &harness_disabled);
         stamp_class(&mut seeded, snap.class);
+        stamp_tool_loading(&mut seeded, &snap.loading);
         seeded.insert(
             "promptIdentity".to_owned(),
             json!({ "systemPrompt": "", "skipAgentRules": false, "profileSkip": {}, "agent": if agent.is_empty() { Value::Null } else { json!(agent) } }),
@@ -1739,6 +1786,15 @@ impl NewThreadTools for LeadSurfaceHost {
     }
 }
 
+/// A new Lead thread's surface and prompt before the prompt lands: the session with its prompt's system messages, the
+/// composed prompt, the settings gates it was composed under and the bot roster it lists.
+struct SeededSurface {
+    session: Value,
+    composed: SessionPrompt,
+    snap: GateSnapshot,
+    roster: String,
+}
+
 impl LeadSurfaceHost {
     /// `seed` in the MCP scope `scope`, which is open and which the header already names; `None`: the header names none
     /// (an imported conversation) and the default scope's servers are read.
@@ -1749,6 +1805,38 @@ impl LeadSurfaceHost {
         s.surface_generation.bump();
         let route = s.routes.route(thread);
         let (provider, model) = (clean(route.get("provider")), clean(route.get("model")));
+        let SeededSurface { mut session, composed, snap, roster } = self.seeded_surface(thread, header, scope, (provider, model.clone()), None).await?;
+        let profile_revision = composed.profile_revision.clone();
+        // `noteToolAvailability`: built from the settings as they stand, its first turn need not rebuild it.
+        let settings = composed.prompt_settings.get("revision").and_then(Value::as_str).unwrap_or_default().to_owned();
+        // The key of the config the thread is created against: a route the draft saved meanwhile is a change the first turn finds.
+        let created_against = self.creating.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(thread.as_str());
+        let gates = created_against.map_or_else(|| self.gates(&snap), |revision| self.gates_at(revision, &snap));
+        // The seed's key, before the thread exists: no reconcile of it is under way.
+        self.applied.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(thread.as_str().to_owned(), Applied { gates, settings });
+        land_prompt(&mut session, composed, &model)?;
+        let mut seeded = session.as_object().cloned().ok_or_else(|| "the seeded session is not an object".to_owned())?;
+        seeded.shift_remove("messages");
+        // `buildSessionRecord`'s remaining fields, and the stamps of the profile and bot roster the prompt was composed from.
+        write_lead_record(&mut seeded, s.clock.now_ms(), std::process::id());
+        // The stamp of the profile files the prompt was composed from (`agentProfileRevision`): Mixy's own thread and a
+        // bot's home thread change with their `agent.json`, `AGENT.md` and `PERSONA.md`; a coding Lead's is a constant.
+        stamp_profile_revisions(&mut seeded, &profile_revision, roster);
+        Ok(seeded)
+    }
+
+    /// The surface and prompt a new Lead thread `thread` is seeded with from `header` on `(provider, model)` in `scope`;
+    /// `project` names the project whose instructions the prompt carries, else its folder's. Changes nothing: the seed
+    /// stores it and a harness preview shows it.
+    async fn seeded_surface(
+        &self,
+        thread: &ThreadId,
+        header: &Header,
+        scope: Option<&str>,
+        (provider, model): (String, String),
+        preview: Option<PreviewScope<'_>>,
+    ) -> Result<SeededSurface, String> {
+        let s = &self.sources;
         let cwd = self.cwd_of(header);
         let skills_listed = s.skills.any_for(&cwd).await?;
         // The record with the id it is created under (`sessionOptions`' `resolveSessionMode({ sessionId: rt.reservedSessionId })`):
@@ -1791,6 +1879,7 @@ impl LeadSurfaceHost {
             session["harnessDisabledTools"] = json!(harness_disabled);
         }
         session[SESSION_CLASS_HEADER_KEY] = json!(snap.class.harness_key());
+        stamp_tool_loading(session.as_object_mut().expect("session object"), &snap.loading);
         session["workflow"] = workflow_meta(&target.summary);
         session["orchestrationMode"] = json!(target.orchestration_mode);
         session["sessionMode"] = json!(mode);
@@ -1823,33 +1912,19 @@ impl LeadSurfaceHost {
             provider: provider.clone(),
             model: model.clone(),
             git_context: git_feature_on(&snap.feature_only),
+            project: preview.and_then(|preview| preview.project).map(str::to_owned),
+            preview: preview.is_some(),
         };
         let composed = s.prompt.rebuild(request).await?;
-        let profile_revision = composed.profile_revision.clone();
         session["messages"] = Value::Array(composed.blocks.node_messages());
         // `deferredSurfaceModeForLead(mode)` of the mode the spec was made from.
         let mode = if header.get("toolSpec") == Some(&tool_spec_for_mode("readonly")) { "readonly" } else { "lead" };
-        let options = ApplyOptions { provider: Some(provider), model: Some(model.clone()), disallowed: Vec::new() };
+        let options = ApplyOptions { provider: Some(provider), model: Some(model), disallowed: Vec::new() };
         self.surface().apply(&mut session, mode, &extra, &options);
         // `seedToolSurface`: a fresh session (never a resumed one) is eligible for the first turn's MCP fold, which
         // re-folds a server that finished its handshake between creation and that turn.
         session["deferredInitialRefreshPending"] = json!(true);
-        // `noteToolAvailability`: built from the settings as they stand, its first turn need not rebuild it.
-        let settings = composed.prompt_settings.get("revision").and_then(Value::as_str).unwrap_or_default().to_owned();
-        // The key of the config the thread is created against: a route the draft saved meanwhile is a change the first turn finds.
-        let created_against = self.creating.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(thread.as_str());
-        let gates = created_against.map_or_else(|| self.gates(&feature_denied), |revision| self.gates_at(revision, &feature_denied));
-        // The seed's key, before the thread exists: no reconcile of it is under way.
-        self.applied.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(thread.as_str().to_owned(), Applied { gates, settings });
-        land_prompt(&mut session, composed, &model)?;
-        let mut seeded = session.as_object().cloned().ok_or_else(|| "the seeded session is not an object".to_owned())?;
-        seeded.shift_remove("messages");
-        // `buildSessionRecord`'s remaining fields, and the stamps of the profile and bot roster the prompt was composed from.
-        write_lead_record(&mut seeded, s.clock.now_ms(), std::process::id());
-        // The stamp of the profile files the prompt was composed from (`agentProfileRevision`): Mixy's own thread and a
-        // bot's home thread change with their `agent.json`, `AGENT.md` and `PERSONA.md`; a coding Lead's is a constant.
-        stamp_profile_revisions(&mut seeded, &profile_revision, roster);
-        Ok(seeded)
+        Ok(SeededSurface { session, composed, snap, roster })
     }
 }
 

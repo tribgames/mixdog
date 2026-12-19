@@ -261,7 +261,10 @@ impl SessionActor {
             self.late_turn_changes.clear();
         }
         let changes = changes.or(late);
-        let turn_loop = self.close_loop(&turn, self.deps.clock.now_ms());
+        // A wait on the person the run ended in (its requests were just taken) closes with it.
+        let ended_at = self.deps.clock.now_ms();
+        slot.paused.close(ended_at);
+        let turn_loop = self.close_loop(&turn, ended_at);
         match error {
             Some(error) => {
                 // `transcriptMeta` carries the turn's `completionVerb` (`beginTurn`), which the failure's end and completion name.
@@ -278,6 +281,7 @@ impl SessionActor {
                         .filter(|typed| slot.last_model.as_ref().is_some_and(|last| last.iid == typed.iid))
                         .or(slot.last_model.as_ref()),
                     started_at: slot.started_at,
+                    paused_ms: slot.paused.total,
                     turn_loop,
                     transcript: &transcript,
                     live: &mut slot.live,
@@ -312,6 +316,7 @@ impl SessionActor {
                         route_meta: &slot.route_meta,
                         last: slot.last_model.as_ref(),
                         started_at: slot.started_at,
+                        paused_ms: slot.paused.total,
                         turn_loop,
                         transcript: &slot.transcript,
                         live: &mut slot.live,
@@ -457,6 +462,7 @@ impl SessionActor {
         let facts = super::super::failure_record::Facts {
             raw: failed.transcript,
             started_at: failed.started_at,
+            paused_ms: failed.paused_ms,
             now,
             attempt_id: new_id(),
             route: super::super::failure_record::Route { provider: &provider, model: &model },
@@ -567,6 +573,7 @@ impl SessionActor {
         let facts = super::super::failure_record::Facts {
             raw: &raw,
             started_at: done.started_at,
+            paused_ms: done.paused_ms,
             now,
             attempt_id: new_id(),
             route: super::super::failure_record::Route { provider: "", model: "" },

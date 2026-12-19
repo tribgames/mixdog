@@ -37,6 +37,7 @@ use crate::offload::Artifact;
 use crate::project::is_summary_message;
 use crate::project::strip_runtime_user_context;
 use crate::project::stripped_content;
+use crate::recovery::RoundEnd;
 use crate::repair::sanitize_tool_pairs;
 
 pub const SUMMARY_PREFIX: &str = "A previous model worked on this task and produced the compacted handoff summary below. Build on the work already done and avoid duplicating it. The summary covers the session; retained requests and execution records follow it. Actual tool outcomes take precedence over plans or older claims in the summary.";
@@ -336,6 +337,19 @@ pub struct FreshOptions {
     /// Ephemeral per-request tail reminder (`send.rs` `TailReminder`) appended on the next send,
     /// when known (`None` for manual/between-turns compaction).
     pub tail_reminder: Option<String>,
+    /// More messages follow the compacted list (a held summary's head): its trailing tool round is left open.
+    pub open_end: bool,
+}
+
+/// How the compacted list's trailing tool round closes when its signed thinking no longer binds.
+fn round_end(opts: &FreshOptions) -> RoundEnd {
+    if opts.open_end {
+        RoundEnd::Open
+    } else if opts.active_turn {
+        RoundEnd::Continue
+    } else {
+        RoundEnd::Close
+    }
 }
 
 #[derive(Debug)]
@@ -689,11 +703,12 @@ fn build_layout(
     summary_body_tokens: u64,
     extra_room_bytes: usize,
     tail: Tail,
+    end: RoundEnd,
 ) -> Layout {
     let stable_head = make_stable_head(&source.protected_prefix, &summary, tail.turn_input, &source.previous_ack, &tail.volatile);
     let mut assembled = stable_head.clone();
     assembled.extend(tail.volatile.iter().cloned());
-    let finalized = finalize_assembled(messages, base, &assembled);
+    let finalized = finalize_assembled(messages, base, &assembled, end);
     let summary_cost = summary.as_ref().map_or(0, |s| ctx.tail.meter.compact_message(s));
     let mandatory_cost = ctx.tail.meter.compact_messages(&finalized).saturating_sub(summary_cost);
     Layout { summary, summary_cost, summary_body_bytes, summary_body_tokens, extra_room_bytes, tail, stable_head, finalized, mandatory_cost }
@@ -816,14 +831,14 @@ fn prepend_latest_user_context(message: &AgentMessage, prefix: &str) -> AgentMes
     out
 }
 
-fn finalize_assembled(messages: &[AgentMessage], base: &[AgentMessage], assembled: &[AgentMessage]) -> Vec<AgentMessage> {
+fn finalize_assembled(messages: &[AgentMessage], base: &[AgentMessage], assembled: &[AgentMessage], end: RoundEnd) -> Vec<AgentMessage> {
     let mut result = sanitized(assembled);
     if let Some(at) = result.iter().rposition(|m| m.source == Some(Source::CompactSkillWindow)) {
         result[at] = window_marker(result.len() - at - 1);
     }
     // Signatures cover what the model saw before them: compared against the request this result
     // becomes, after every edit (a Goal prefix, a referenced attachment, a shortened result).
-    crate::recovery::rebind_thinking(messages, &mut result);
+    crate::recovery::rebind_thinking(messages, &mut result, end);
     rebase_effort(base, result)
 }
 
@@ -864,7 +879,7 @@ async fn fresh_layout(
             let volatile = post_process_tail(execution_messages.to_vec(), skills, latest_user, continuation, opts);
             let mut assembled = make_stable_head(&source.protected_prefix, summary, turn_input, &source.previous_ack, &volatile);
             assembled.extend(volatile);
-            let finalized = finalize_assembled(messages, base, &assembled);
+            let finalized = finalize_assembled(messages, base, &assembled, round_end(opts));
             projected_fresh_replay_bytes(&finalized, tail_reminder).saturating_add(extra_room_bytes)
         }
     });
@@ -872,7 +887,7 @@ async fn fresh_layout(
     let execution = build_execution_tail_fitting(&ctx.tail, &source.live, &tail_options, replay_fit).await?;
     let volatile = post_process_tail(execution.messages, skills, &latest_user, &continuation, opts);
     let tail = Tail { latest_user, turn_input, volatile, omitted_groups: execution.omitted_groups };
-    Ok(build_layout(ctx, messages, base, source, summary, summary_body_bytes, summary_body_tokens, extra_room_bytes, tail))
+    Ok(build_layout(ctx, messages, base, source, summary, summary_body_bytes, summary_body_tokens, extra_room_bytes, tail, round_end(opts)))
 }
 
 /// The preview carries the real summary envelope but no invented AI text.
@@ -992,10 +1007,13 @@ pub(super) async fn fresh_context_compact_anchored(
 ) -> Result<FreshResult, FreshError> {
     let (covered, verbatim) = messages.split_at(anchor.min(messages.len()));
     let head_budget = budget_tokens.saturating_sub(ctx.tail.meter.compact_messages(verbatim)).max(1);
-    let head = fresh_context_compact_messages_with_skills(ctx, covered, head_budget, opts, resolver, file_restorer).await?;
+    // The turn goes on in the verbatim messages: the head takes no active-turn continuation and leaves its last round open;
+    // the round the whole request ends on is closed once, over the assembled list.
+    let head_opts = FreshOptions { active_turn: false, open_end: true, ..opts.clone() };
+    let head = fresh_context_compact_messages_with_skills(ctx, covered, head_budget, &head_opts, resolver, file_restorer).await?;
     let mut assembled = head.messages;
     assembled.extend_from_slice(verbatim);
-    Ok(FreshResult { messages: finalize_assembled(messages, messages, &assembled), fresh_context: head.fresh_context })
+    Ok(FreshResult { messages: finalize_assembled(messages, messages, &assembled, round_end(opts)), fresh_context: head.fresh_context })
 }
 
 /// The handoff's fresh replay must leave the room its summary needs within the Antigravity CLI byte `limit`.
@@ -1087,7 +1105,7 @@ pub(super) async fn fresh_context_compact_messages_with_skills_and_room(
         let mut with_marker = layout.stable_head.clone();
         with_marker.push(marker.clone());
         with_marker.extend(layout.tail.volatile.iter().cloned());
-        let with_marker_cost = meter.compact_messages(&finalize_assembled(messages, &base, &with_marker));
+        let with_marker_cost = meter.compact_messages(&finalize_assembled(messages, &base, &with_marker, round_end(opts)));
         // An existing skill window at `split` can let restored skills match `messages` verbatim,
         // keeping signed thinking that `with_marker` stripped.
         let base_with_window = if messages.get(split).is_some_and(|m| m.source == Some(Source::CompactSkillWindow) || m.text() == marker.text()) {
@@ -1105,7 +1123,7 @@ pub(super) async fn fresh_context_compact_messages_with_skills_and_room(
         stable.push(marker.clone());
         stable.extend(items.iter().cloned());
         stable.extend(layout.tail.volatile.iter().cloned());
-        finalize_assembled(messages, &base, &stable)
+        finalize_assembled(messages, &base, &stable, round_end(opts))
     };
     let after_skills = if restored.is_empty() {
         layout.finalized
@@ -1150,7 +1168,7 @@ pub(super) async fn fresh_context_compact_messages_with_skills_and_room(
             }
             stable.push(file_msg);
             stable.extend(layout.tail.volatile.iter().cloned());
-            let candidate = finalize_assembled(messages, &base, &stable);
+            let candidate = finalize_assembled(messages, &base, &stable, round_end(opts));
             let candidate_tokens = meter.compact_messages(&candidate);
             let within_reduction = !opts.require_reduction || candidate_tokens < before_tokens;
             (candidate_tokens <= budget && within_reduction && !replay_overflows(&candidate)).then_some(candidate)

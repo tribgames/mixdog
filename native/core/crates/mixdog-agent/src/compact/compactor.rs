@@ -287,6 +287,7 @@ impl FreshCompactor {
             require_reduction: request.require_reduction,
             latest_user_prefix: request.latest_user_prefix.to_owned(),
             tail_reminder: request.tail_reminder.map(str::to_owned),
+            open_end: false,
         }
     }
 
@@ -539,8 +540,7 @@ impl Compactor for FreshCompactor {
         self.prepare(request.messages).await;
         let started = tokio::time::Instant::now();
         let ctx = self.parts.context(&meter, false);
-        // The turn goes on in the verbatim messages: the head takes no active-turn continuation.
-        let options = FreshOptions { active_turn: false, ..self.options(&request, prepared.text.clone(), false, false) };
+        let options = self.options(&request, prepared.text.clone(), false, false);
         let result = super::fresh::fresh_context_compact_anchored(
             &ctx,
             request.messages,

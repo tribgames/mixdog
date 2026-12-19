@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -23,6 +24,7 @@ use mixdog_store::agent_mode::is_agent_owner;
 use mixdog_store::agent_mode::session_mode_of;
 use mixdog_store::schema::record::Header;
 use mixdog_tools::policy::surface::SessionClass;
+use mixdog_tools::policy::surface::ToolLoading;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
@@ -31,6 +33,7 @@ use super::cache::HarnessMetaCache;
 use super::catalog::LeadPrompt;
 use super::context::WorkflowPacks;
 use super::denials::FeatureProbes;
+use super::denials::deny_headless_loader;
 use super::denials::extend_with_harness_disabled;
 use super::denials::feature_disallowed_tools;
 use super::denials::live_denied_tools;
@@ -146,11 +149,20 @@ impl RunWorkflowSurface {
         self.harness.get().disabled_tools_for(class).to_vec()
     }
 
+    /// The `classToolLoading` overrides of sessions of `class` from the cached metadata (zero filesystem I/O); a seed reads
+    /// them right after [`Self::feature_denied_parts`] refreshed the cache.
+    pub fn harness_loading(&self, class: SessionClass) -> BTreeMap<String, ToolLoading> {
+        self.harness.get().tool_loading_for(class)
+    }
+
     /// Feature-only gate denials for the runtime profile, excluding `harness.json` `disabledTools` and `noFileEdits`.
     pub async fn feature_only_denied(&self) -> Result<Vec<String>, SurfaceFailure> {
         let facts = self.probes.read().await?;
         let config = adopted_stored_agent(&self.config.agent());
-        Ok(feature_disallowed_tools(&config, &facts, &*self.env, self.tool_profile))
+        let meta = self.harness_meta_async().await?;
+        let mut denied = feature_disallowed_tools(&config, &facts, &*self.env);
+        deny_headless_loader(&mut denied, self.tool_profile, &meta.tool_loading_for(SessionClass::Lead));
+        Ok(denied)
     }
 
     /// Reads `(feature_only_with_file_edits, harness_disabled, class)` from one consistent pass over probes,
@@ -160,13 +172,15 @@ impl RunWorkflowSurface {
         let facts = self.probes.read().await?;
         let config = adopted_stored_agent(&self.config.agent());
         let profile = session.and_then(header_tool_profile).unwrap_or(self.tool_profile);
-        let mut feature_only = feature_disallowed_tools(&config, &facts, &*self.env, profile);
+        let meta = self.harness_meta_async().await?;
+        let mut feature_only = feature_disallowed_tools(&config, &facts, &*self.env);
+        deny_headless_loader(&mut feature_only, profile, &meta.tool_loading_for(SessionClass::Lead));
         let no_file_edits = self.file_edits_denied(session).await?;
         if no_file_edits {
             feature_only.extend(self.file_write_tools.iter().cloned());
         }
         let class = session_class(session, no_file_edits);
-        let harness = self.harness_disabled_async(class).await?;
+        let harness = meta.disabled_tools_for(class).to_vec();
         Ok((feature_only, harness, class))
     }
 
@@ -193,7 +207,9 @@ impl RunWorkflowSurface {
     /// a desktop bridge) taken as present: those are the surface's question at a turn start, not a dispatch's.
     pub fn setting_denied(&self) -> Vec<String> {
         let config = adopted_stored_agent(&self.config.agent());
-        super::denials::setting_denied_tools(&config, &*self.env, self.tool_profile)
+        let mut denied = super::denials::setting_denied_tools(&config, &*self.env);
+        deny_headless_loader(&mut denied, self.tool_profile, &self.harness_loading(SessionClass::Lead));
+        denied
     }
 
     /// `modelStandaloneTools()` for `session` with `features` as the denied gates.

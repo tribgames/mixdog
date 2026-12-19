@@ -1,7 +1,6 @@
 //! Which tools a session is denied: the feature gates (what is installed, configured and present on the machine) and the live
 //! denials a session's caller, mode and workflow add.
 
-use mixdog_app_protocol::v2::thread::ToolProfile;
 use mixdog_core::run_host::workflow_surface::denials::FeatureFacts;
 use mixdog_core::run_host::workflow_surface::denials::feature_disallowed_tools;
 use mixdog_core::run_host::workflow_surface::denials::live_denied_tools;
@@ -15,7 +14,7 @@ const NOTHING_PRESENT: FeatureFacts = FeatureFacts { browser: false, computer: f
 fn denied_by_features(config: Value, present: &FeatureFacts) -> Vec<String> {
     let stored = mixdog_core_config::config::agent_routes::stored_file_of(&config);
     let config = adopt(stored["agent"].as_object().expect("config"), Origin::Given);
-    feature_disallowed_tools(&config, present, &|_: &str| None, ToolProfile::Interactive)
+    feature_disallowed_tools(&config, present, &|_: &str| None)
 }
 
 #[test]
