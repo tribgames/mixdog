@@ -49,10 +49,12 @@ export function routeEffortState({
   autoOn: boolean;
 }): RouteEffortState {
   if (notApplicable.has('effort')) return { values: [], effort: '', autoOn };
+  // A live route with no level of its own (a fallback entry saved without one) runs at the level the core resolves,
+  // which never reads the model's saved setting.
+  const unset = preferredModelEffort(known, { includeSaved: route.draft || route.preview === true }) || '';
   return {
     values: (known?.effortOptions || []).map((option) => option.value),
-    effort:
-      route.effort || agentTier?.effort || (route.draft || route.preview ? preferredModelEffort(known) || '' : ''),
+    effort: route.effort || agentTier?.effort || unset,
     autoOn,
   };
 }

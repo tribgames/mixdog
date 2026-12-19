@@ -1399,6 +1399,54 @@ test('an explicit effort pick on an Auto route turns its Auto effort off, in a s
   }
 });
 
+test('a live session whose route records no effort shows the level its requests resolve to, not the saved one', async () => {
+  const astra = {
+    ...model,
+    model: 'gpt-unset-effort-test',
+    display: 'Unset effort test',
+    effortOptions: [
+      { value: 'low', label: 'Low' },
+      { value: 'high', label: 'High' },
+      { value: 'xhigh', label: 'Extra high' },
+    ],
+    fastCapable: false,
+    fastEfforts: [],
+    savedEffort: 'xhigh',
+  };
+  availableModels = [astra];
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () =>
+      root.render(
+        React.createElement(ModelSelector, {
+          provider: astra.provider,
+          model: astra.model,
+          effort: '',
+          fast: false,
+          fastCapable: false,
+          effortAuto: false,
+          modelDisabled: false,
+          tuningDisabled: false,
+          invokeResult: (work) => work(),
+          applySnapshot() {},
+          onOpenSettings() {},
+        })
+      )
+    );
+    await act(async () => host.querySelector('.model-trigger').click());
+    const effort = [...document.querySelectorAll('.route-sheet-row')].find((row) =>
+      row.textContent.includes('Reasoning effort')
+    );
+    assert.match(effort.textContent, /High/);
+    assert.doesNotMatch(effort.textContent, /Extra high/);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
 test('a route picker that opts out of Auto shows only the effort levels', async () => {
   const { ModelRouteEditor } = await import('./ModelRouteEditor.tsx');
   const { publishAutoEffort } = await import('./auto-effort-store.ts');
