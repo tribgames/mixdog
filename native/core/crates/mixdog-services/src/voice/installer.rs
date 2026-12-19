@@ -38,7 +38,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
-use super::runtime::has_data;
+use super::runtime::{VadPin, has_data};
 use super::setup::{Missing, VoiceInstaller};
 use crate::lane::on_lane;
 use crate::model_install::{DownloadError, Progress, ProgressSink, Spec, download_once, run_on_lane, sha256_file};
@@ -48,6 +48,8 @@ const LOCK_MAX_AGE_MS: i64 = 30 * 60 * 1000;
 const LOCK_POLL: Duration = Duration::from_millis(250);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(180);
 const MODEL_TIMEOUT: Duration = Duration::from_secs(1200);
+/// The optional VAD weight (under 1 MB): a slow fetch gives up early and the next take retries it.
+const VAD_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The CUDA toolkit and driver facts a variant's `requires` is matched against.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -176,6 +178,10 @@ impl VoiceInstaller for ManagedVoiceInstaller {
         }
         Ok(())
     }
+
+    async fn install_vad(&self) -> Result<(), String> {
+        self.ensure_vad().await
+    }
 }
 
 /// `pickVariant`: the highest CUDA major present, else the NVIDIA-driver variant, else the
@@ -281,8 +287,9 @@ fn gc_staging_partials(dir: &Path) {
 #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
 fn gc_unknown_model_files(manifest: &Value, dir: &Path) {
     let mut keep: BTreeSet<&str> = BTreeSet::new();
-    let declared =
-        std::iter::once(manifest.get("model")).chain(manifest.get("models").and_then(Value::as_object).map(|m| m.values()).into_iter().flatten().map(Some));
+    let declared = [manifest.get("model"), manifest.get("vad")]
+        .into_iter()
+        .chain(manifest.get("models").and_then(Value::as_object).map(|m| m.values()).into_iter().flatten().map(Some));
     for entry in declared.flatten() {
         if let Some(filename) = entry.get("filename").and_then(Value::as_str).filter(|f| !f.is_empty()) {
             keep.insert(filename);
@@ -572,9 +579,10 @@ trait Steps {
     ) -> Result<(), String>;
     async fn extras(&self, progress: Option<ProgressSink>, extras: Option<&Value>, staging: &Path) -> Result<(), String>;
     async fn ensure_model(&self, progress: Option<ProgressSink>) -> Result<(), String>;
+    async fn ensure_vad(&self) -> Result<(), String>;
     async fn matches_or_removed(&self, path: &Path, expected: &str) -> Result<bool, String>;
-    async fn stage_model(&self, progress: Option<ProgressSink>, model: &Value, dir: &Path, path: &Path) -> Result<(), String>;
-    async fn fill_model(&self, progress: Option<ProgressSink>, model: &Value, dir: &Path, path: &Path, staging: &Path) -> Result<(), String>;
+    async fn stage_model(&self, progress: Option<ProgressSink>, model: &Value, dir: &Path, path: &Path, timeout: Duration) -> Result<(), String>;
+    async fn fill_model(&self, progress: Option<ProgressSink>, model: &Value, at: (&Path, &Path, &Path), timeout: Duration) -> Result<(), String>;
     async fn ensure_ffmpeg(&self, progress: Option<ProgressSink>) -> Result<(), String>;
     async fn stage_ffmpeg(
         &self,
@@ -838,7 +846,25 @@ impl Steps for ManagedVoiceInstaller {
             return Ok(());
         }
         let lock = self.acquire(&dir, "install").await?;
-        let outcome = self.stage_model(progress.clone(), model, &dir, &path).await;
+        let outcome = self.stage_model(progress.clone(), model, &dir, &path, MODEL_TIMEOUT).await;
+        self.release(lock).await;
+        outcome
+    }
+
+    /// The manifest's `vad` weight beside the model, fetched and verified as the model is; a manifest
+    /// without one has nothing to fetch.
+    async fn ensure_vad(&self) -> Result<(), String> {
+        let Some(vad) = self.parts.manifest.get("vad").filter(|v| !v.is_null()) else { return Ok(()) };
+        let Some(pin) = VadPin::from_json(vad) else {
+            return Err("[voice-runtime] manifest vad entry needs a plain filename, a size and a sha256".to_owned());
+        };
+        let dir = self.parts.data_dir.join("voice").join("models");
+        let path = dir.join(&pin.filename);
+        if self.matches_or_removed(&path, &pin.sha256).await? {
+            return Ok(());
+        }
+        let lock = self.acquire(&dir, "install").await?;
+        let outcome = self.stage_model(None, vad, &dir, &path, VAD_TIMEOUT).await;
         self.release(lock).await;
         outcome
     }
@@ -865,7 +891,7 @@ impl Steps for ManagedVoiceInstaller {
         Ok(false)
     }
 
-    async fn stage_model(&self, progress: Option<ProgressSink>, model: &Value, dir: &Path, path: &Path) -> Result<(), String> {
+    async fn stage_model(&self, progress: Option<ProgressSink>, model: &Value, dir: &Path, path: &Path, timeout: Duration) -> Result<(), String> {
         if self.matches_or_removed(path, text(model, "sha256")).await? {
             let (manifest, dir) = (self.parts.manifest.clone(), dir.to_owned());
             return fs(self.parts.durability, move || gc_unknown_model_files(&manifest, &dir)).await;
@@ -873,13 +899,14 @@ impl Steps for ManagedVoiceInstaller {
         let (partials, now) = (dir.to_owned(), self.now());
         fs(self.parts.durability, move || gc_staging_partials(&partials)).await?;
         let staging = dir.join(format!(".staging-{}-{now}-{}", self.parts.pid, text(model, "filename")));
-        let outcome = self.fill_model(progress.clone(), model, dir, path, &staging).await;
+        let outcome = self.fill_model(progress.clone(), model, (dir, path, &staging), timeout).await;
         discard_failed(self.parts.durability, outcome, staging).await
     }
 
-    async fn fill_model(&self, progress: Option<ProgressSink>, model: &Value, dir: &Path, path: &Path, staging: &Path) -> Result<(), String> {
+    async fn fill_model(&self, progress: Option<ProgressSink>, model: &Value, at: (&Path, &Path, &Path), timeout: Duration) -> Result<(), String> {
+        let (dir, path, staging) = at;
         mixdog_rt::node_stderr!("[voice-runtime] fetching model {} ({} MB) from {} ...", text(model, "id"), megabytes(size(model)), text(model, "url"));
-        self.download(progress.clone(), text(model, "url"), staging, size(model), MODEL_TIMEOUT, "model").await?;
+        self.download(progress.clone(), text(model, "url"), staging, size(model), timeout, "model").await?;
         self.verify(staging, text(model, "sha256")).await?;
         let (from, to) = (staging.to_owned(), path.to_owned());
         with_proof!(self, move |proof| rename_with_retry(proof, &from, &to))?.map_err(|e| e.to_string())?;

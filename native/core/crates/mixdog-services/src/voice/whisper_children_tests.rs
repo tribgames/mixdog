@@ -31,6 +31,7 @@ fn install(root: &std::path::Path) -> RuntimeManifest {
     put(&format!("voice-runtime/whisper-1.7.0-vulkan/Release/whisper-cli{}", ext()), b"x");
     put(&format!("voice-runtime/whisper-1.7.0-vulkan/Release/{SERVER_NAME}"), b"x");
     put("voice/models/ggml-small.bin", b"model");
+    put("voice/models/ggml-silero.bin", b"silero");
     put("ffmpeg-runtime/active-version", b"ffmpeg-6");
     put(&format!("ffmpeg-runtime/ffmpeg-6/ffmpeg{}", ext()), b"x");
     put("in/clip.ogg", b"ogg");
@@ -42,6 +43,7 @@ fn install(root: &std::path::Path) -> RuntimeManifest {
         model_filename: "ggml-small.bin".into(),
         model_size: 5,
         ffmpeg_executable: Some(format!("ffmpeg{}", ext())),
+        vad: Some(super::runtime::tests::silero_pin("ggml-silero.bin")),
     }
 }
 
@@ -90,7 +92,10 @@ async fn one_transcription_converts_the_audio_starts_the_server_and_posts_the_wa
     assert_eq!(args[0], "--model");
     assert!(args[1].ends_with("ggml-small.bin"));
     assert_eq!((&args[2..4], args[6], args[7]), (&["--host", "127.0.0.1"][..], "-t", "3"));
-    assert_eq!(&args[8..], &["-bs", "5", "-bo", "5", "-sns", "-nlp", "-pp", "-nfa"]);
+    assert_eq!(&args[8..16], &["-bs", "5", "-bo", "5", "-sns", "-nlp", "-pp", "-nfa"]);
+    assert_eq!((args[16], args[17]), ("--vad", "-vm"));
+    assert!(args[18].ends_with("ggml-silero.bin"), "{args:?}");
+    assert_eq!(&args[19..], &["-vt", "0.5", "-vspd", "250", "-vsd", "100", "-vp", "30"]);
 
     let requests = manager.requests_shared.lock().unwrap().clone();
     // The first request is the warm-up the start runs; the transcription is the second.
@@ -142,6 +147,7 @@ fn vulkan_runtime_disables_flash_attention_and_skips_language_probs() {
         thread_count: 5,
         host: "127.0.0.1".into(),
         backend: backend.map(str::to_owned),
+        vad_model: None,
     };
     // Manifest backend controls `-nfa`, even when the directory name does not end in `-vulkan`.
     let vulkan = server_args(&contract("voice-runtime/custom-dir/whisper-server.exe", Some("vulkan")), 8771);
@@ -150,6 +156,23 @@ fn vulkan_runtime_disables_flash_attention_and_skips_language_probs() {
     // Directory name `whisper-*-vulkan` alone must not toggle `-nfa` when manifest backend is not vulkan.
     let metal = server_args(&contract("voice-runtime/whisper-1.10.2-vulkan/whisper-server", Some("metal")), 8771);
     assert_eq!(&metal[8..], &["-bs", "5", "-bo", "5", "-sns", "-nlp", "-pp"]);
+}
+
+/// Defect caught: the server decoded silence and noise whole (phantom subtitle credits) because Silero VAD was never
+/// enabled, or VAD flags were passed without an installed weight (the server refuses to start).
+#[test]
+fn the_server_runs_silero_vad_only_with_an_installed_weight() {
+    let contract = |vad: Option<&str>| ServerContract {
+        server_cmd: "whisper-server".into(),
+        model_path: "m.bin".into(),
+        thread_count: 1,
+        host: "127.0.0.1".into(),
+        backend: Some("metal".into()),
+        vad_model: vad.map(Into::into),
+    };
+    let with = server_args(&contract(Some("voice/models/ggml-silero-v5.1.2.bin")), 8771);
+    assert_eq!(&with[15..], &["--vad", "-vm", "voice/models/ggml-silero-v5.1.2.bin", "-vt", "0.5", "-vspd", "250", "-vsd", "100", "-vp", "30"]);
+    assert!(!server_args(&contract(None), 8771).iter().any(|arg| arg.starts_with("--vad") || arg.starts_with("-v")));
 }
 
 #[tokio::test]
@@ -251,7 +274,7 @@ async fn a_saved_vocabulary_reaches_the_inference_prompt_of_a_session_without_co
     let requests = manager.requests_shared.lock().unwrap().clone();
     let inference = requests.iter().rev().find(|r| r["url"] == "/inference").expect("an /inference request");
     let prompt = inference["fields"].as_array().unwrap().iter().find(|f| f["name"] == "prompt").and_then(|f| f["value"].as_str());
-    assert_eq!(prompt, Some("네, 오늘 작업을 이어서 진행할게요. 김서연, Kubernetes."));
+    assert_eq!(prompt, Some("네, 오후 3시까지 PR 2개를 리뷰하고 작업을 이어서 진행할게요. 김서연, Kubernetes."));
     server.stop().await;
 }
 

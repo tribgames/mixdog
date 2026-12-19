@@ -27,6 +27,27 @@ pub struct RuntimeManifest {
     pub model_filename: String,
     pub model_size: u64,
     pub ffmpeg_executable: Option<String>,
+    /// The manifest's `vad` entry: the Silero weight the server cuts non-speech with.
+    pub vad: Option<VadPin>,
+}
+
+/// The pinned Silero VAD weight: a file under `voice/models` the server may load only when it matches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VadPin {
+    pub filename: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+impl VadPin {
+    /// A plain file name with its size and digest, or nothing: a pin that cannot be checked is never loaded.
+    pub(crate) fn from_json(entry: &Value) -> Option<Self> {
+        let filename = entry.get("filename")?.as_str()?;
+        let plain = !filename.is_empty() && filename != "." && filename != ".." && !filename.contains(['/', '\\', ':']);
+        let sha256 = entry.get("sha256")?.as_str()?;
+        let size = entry.get("size")?.as_u64()?;
+        (plain && sha256.len() == 64 && size > 0).then(|| Self { filename: filename.to_owned(), size, sha256: sha256.to_ascii_lowercase() })
+    }
 }
 
 impl RuntimeManifest {
@@ -46,6 +67,7 @@ impl RuntimeManifest {
             model_filename: model_entry.get("filename")?.as_str()?.to_owned(),
             model_size: model_entry.get("size").and_then(Value::as_u64).unwrap_or(0),
             ffmpeg_executable: manifest.pointer(&format!("/ffmpeg/platforms/{platform_key}/executable")).and_then(Value::as_str).map(str::to_owned),
+            vad: manifest.get("vad").and_then(VadPin::from_json),
         })
     }
 }
@@ -66,6 +88,8 @@ pub struct VoiceRuntime {
     pub model_id: String,
     pub model_name: String,
     pub ffmpeg_path: Option<PathBuf>,
+    /// The Silero VAD weight, when installed; optional: without it takes are decoded whole.
+    pub vad_model_path: Option<PathBuf>,
 }
 
 impl VoiceRuntime {
@@ -84,6 +108,7 @@ impl VoiceRuntime {
             model_id: manifest.model_key.clone(),
             model_name: String::new(),
             ffmpeg_path: None,
+            vad_model_path: None,
         }
     }
 }
@@ -100,6 +125,17 @@ pub(super) fn has_data(path: &Path) -> bool {
     }
 }
 
+#[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+fn file_len(path: &Path) -> Option<u64> {
+    std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file).map(|m| m.len())
+}
+
+/// Whether the file's sha256 is `expected` (lowercase hex); an unreadable file is not.
+#[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+pub(super) fn digest_matches(path: &Path, expected: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    std::fs::read(path).is_ok_and(|bytes| Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>() == expected)
+}
 #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
 fn active_name(root: &Path) -> Option<String> {
     let name = std::fs::read_to_string(root.join("active-version")).ok()?;
@@ -146,7 +182,10 @@ pub fn resolve_voice_runtime(data_dir: &Path, manifest: &RuntimeManifest) -> Voi
         Some((path, backend)) => (Some(path), backend),
         None => (None, None),
     };
-    let model_path = Some(data_dir.join("voice").join("models").join(&manifest.model_filename)).filter(|path| has_data(path));
+    let models = data_dir.join("voice").join("models");
+    let model_path = Some(models.join(&manifest.model_filename)).filter(|path| has_data(path));
+    let vad_model_path =
+        manifest.vad.as_ref().map(|pin| (models.join(&pin.filename), pin.size)).filter(|(path, size)| file_len(path) == Some(*size)).map(|(path, _)| path);
     let ffmpeg_root = data_dir.join("ffmpeg-runtime");
     let ffmpeg_path = active_name(&ffmpeg_root).and_then(|name| {
         let path = ffmpeg_root.join(name).join(manifest.ffmpeg_executable.as_deref()?);
@@ -166,6 +205,7 @@ pub fn resolve_voice_runtime(data_dir: &Path, manifest: &RuntimeManifest) -> Voi
         model_path,
         model_id: manifest.model_key.clone(),
         ffmpeg_path,
+        vad_model_path,
     }
 }
 
@@ -205,7 +245,7 @@ pub fn voice_runtime_info(runtime: &VoiceRuntime, manifest: &RuntimeManifest) ->
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn manifest() -> RuntimeManifest {
@@ -217,7 +257,17 @@ mod tests {
             model_filename: "ggml.bin".into(),
             model_size: 9,
             ffmpeg_executable: Some("ffmpeg".into()),
+            vad: Some(silero_pin("vad.bin")),
         }
+    }
+
+    /// What the tests' VAD weight file holds.
+    pub(crate) const SILERO: &[u8] = b"silero";
+
+    /// A pin that [`SILERO`] written as `filename` matches.
+    pub(crate) fn silero_pin(filename: &str) -> VadPin {
+        use sha2::{Digest, Sha256};
+        VadPin { filename: filename.into(), size: SILERO.len() as u64, sha256: Sha256::digest(SILERO).iter().map(|b| format!("{b:02x}")).collect() }
     }
 
     fn put(path: &Path, bytes: &[u8]) {
@@ -267,6 +317,38 @@ mod tests {
         assert_eq!(info.model, "ggml.bin");
         assert_eq!(info.model_bytes, 6);
         assert_eq!(info.ffmpeg_version, "6.1.1-mixdog.1");
+    }
+
+    /// Defect caught: the Silero VAD weight was not found under `voice/models`, a runtime without it read as not
+    /// installed, a truncated file was offered to the server, or a pin naming a path was accepted.
+    #[test]
+    fn the_vad_weight_is_optional_and_resolved_beside_the_model_at_its_pinned_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        put(&d.join("voice-runtime/active-version"), b"whisper-1.10.1-vulkan\n");
+        put(&d.join("voice-runtime/whisper-1.10.1-vulkan/Release/whisper-cli"), b"x");
+        put(&d.join("voice-runtime/whisper-1.10.1-vulkan/Release").join(SERVER_NAME), b"x");
+        put(&d.join("voice/models/ggml.bin"), b"123456");
+        put(&d.join("ffmpeg-runtime/active-version"), b"ffmpeg-6.1.1-mixdog.1");
+        put(&d.join("ffmpeg-runtime/ffmpeg-6.1.1-mixdog.1/ffmpeg"), b"x");
+        let rt = resolve_voice_runtime(d, &manifest());
+        assert!(rt.installed && rt.vad_model_path.is_none());
+        put(&d.join("voice/models/vad.bin"), b"sil");
+        assert_eq!(resolve_voice_runtime(d, &manifest()).vad_model_path, None, "a truncated weight is not offered");
+        put(&d.join("voice/models/vad.bin"), SILERO);
+        assert_eq!(resolve_voice_runtime(d, &manifest()).vad_model_path, Some(d.join("voice/models/vad.bin")));
+        assert!(digest_matches(&d.join("voice/models/vad.bin"), &silero_pin("vad.bin").sha256));
+        assert!(!digest_matches(&d.join("voice/models/ggml.bin"), &silero_pin("vad.bin").sha256));
+
+        let pin = |filename: &str| {
+            let manifest = serde_json::json!({"version": "1", "model": {"id": "m", "filename": "m.bin"},
+                "vad": {"filename": filename, "size": 6, "sha256": "a".repeat(64)}});
+            RuntimeManifest::from_json(&manifest, "win32-x64", "standard").unwrap().vad.map(|pin| pin.filename)
+        };
+        assert_eq!(pin("ggml-silero-v5.1.2.bin").as_deref(), Some("ggml-silero-v5.1.2.bin"));
+        for bad in ["../escape.bin", "sub/vad.bin", "..", "", "C:vad.bin"] {
+            assert_eq!(pin(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

@@ -1090,11 +1090,13 @@ impl VoiceService {
                 }
                 let _forget = ForgetOnDrop(&self.pipeline, &attachment);
                 let result = match self.require_dictation_enabled(generation) {
-                    Ok(()) => self
-                        .pipeline
-                        .transcribe_with_prompt_and_liveness(&path, Some(&attachment), prompt.as_deref(), &cancel, &liveness)
-                        .await
-                        .map_err(voice_error),
+                    Ok(()) => {
+                        self.setup.fetch_missing_vad().await;
+                        self.pipeline
+                            .transcribe_with_prompt_and_liveness(&path, Some(&attachment), prompt.as_deref(), &cancel, &liveness)
+                            .await
+                            .map_err(voice_error)
+                    }
                     Err(error) => Err(error),
                 };
                 let remove_path = path.clone();

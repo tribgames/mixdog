@@ -15,27 +15,26 @@ const MAX_MESSAGE_SCAN_CHARS: usize = 2_000;
 
 /// A plain spoken sentence per Whisper language code. Whisper continues the prompt's language and
 /// punctuation, so a list of English identifiers alone pulls a Korean take toward English spelling.
+/// Each sentence writes a number in digits and a Latin-script term as such, so the take's numbers and
+/// English terms are written that way rather than spelled out or transliterated.
 const LEAD_SENTENCES: &[(&str, &str)] = &[
-    ("ko", "네, 오늘 작업을 이어서 진행할게요."),
-    ("en", "Okay, let's continue with today's work."),
-    ("ja", "はい、今日の作業を続けましょう。"),
-    ("zh", "好的，我们继续今天的工作。"),
-    ("de", "Okay, machen wir mit der Arbeit von heute weiter."),
-    ("fr", "D'accord, continuons le travail d'aujourd'hui."),
-    ("es", "Bien, sigamos con el trabajo de hoy."),
-    ("it", "Bene, continuiamo con il lavoro di oggi."),
-    ("pt", "Certo, vamos continuar o trabalho de hoje."),
-    ("ru", "Хорошо, продолжим сегодняшнюю работу."),
+    ("ko", "네, 오후 3시까지 PR 2개를 리뷰하고 작업을 이어서 진행할게요."),
+    ("en", "Okay, I'll review 2 PRs by 3 PM and continue with today's work."),
+    ("ja", "はい、午後3時までにPRを2件レビューして作業を続けます。"),
+    ("zh", "好的，下午3点前我会审查2个PR，然后继续今天的工作。"),
+    ("de", "Okay, ich prüfe bis 15 Uhr 2 PRs und arbeite dann weiter."),
+    ("fr", "D'accord, je relis 2 PR avant 15 h et je continue le travail."),
+    ("es", "Bien, reviso 2 PR antes de las 3 y sigo con el trabajo de hoy."),
+    ("it", "Bene, rivedo 2 PR entro le 15 e continuo con il lavoro di oggi."),
+    ("pt", "Certo, vou revisar 2 PRs até as 15h e continuar o trabalho de hoje."),
+    ("ru", "Хорошо, до 15:00 проверю 2 PR и продолжу работу."),
 ];
 
 /// The prompt's lead sentence, when it opens with one, and its terms after it. The sentence only guides decoding and is
 /// never vocabulary.
 pub(crate) fn split_lead_sentence(prompt: &str) -> (Option<&'static str>, &str) {
     let prompt = prompt.trim_start();
-    LEAD_SENTENCES
-        .iter()
-        .find_map(|(_, sentence)| prompt.strip_prefix(sentence).map(|terms| (Some(*sentence), terms)))
-        .unwrap_or((None, prompt))
+    LEAD_SENTENCES.iter().find_map(|(_, sentence)| prompt.strip_prefix(sentence).map(|terms| (Some(*sentence), terms))).unwrap_or((None, prompt))
 }
 
 const GENERIC_FOLDER_NAMES: &[&str] = &["src", "app", "home", "users", "user", "desktop", "documents", "tmp", "temp", "unclassified"];
@@ -473,7 +472,7 @@ mod tests {
     #[test]
     fn a_known_language_leads_the_hint_with_a_sentence_in_that_language() {
         let ko = build_prompt_hint(&PromptContext::default(), &lines(&["김서연", "Mixdog"]), Some("ko")).expect("hint");
-        assert_eq!(ko, "네, 오늘 작업을 이어서 진행할게요. Mixdog, 김서연.");
+        assert_eq!(ko, "네, 오후 3시까지 PR 2개를 리뷰하고 작업을 이어서 진행할게요. Mixdog, 김서연.");
         assert_eq!(build_prompt_hint(&PromptContext::default(), &lines(&["Kubernetes"]), Some("auto")).as_deref(), Some("Kubernetes."));
         assert_eq!(build_prompt_hint(&PromptContext::default(), &lines(&["Kubernetes"]), Some("sv")).as_deref(), Some("Kubernetes."));
 
@@ -485,7 +484,17 @@ mod tests {
         // The sentence counts against the budget session terms fill.
         let busy = PromptContext { recent_texts: vec![(0..80).map(|i| format!("ComponentAlpha{i}")).collect::<Vec<_>>().join(" ")], ..Default::default() };
         let hint = build_prompt_hint(&busy, &[], Some("ko")).expect("hint");
-        assert!(hint.starts_with("네, 오늘 작업을 이어서 진행할게요. ") && hint.len() <= MAX_PROMPT_BYTES, "{hint}");
+        assert!(hint.starts_with("네, 오후 3시까지 PR 2개를 리뷰하고 작업을 이어서 진행할게요. ") && hint.len() <= MAX_PROMPT_BYTES, "{hint}");
+    }
+
+    /// Defect caught: with a lead sentence of words alone, English terms in Korean takes came out in Hangul or
+    /// translated; each sentence must show a number in digits and a Latin-script term.
+    #[test]
+    fn every_lead_sentence_writes_a_digit_and_a_latin_term() {
+        for (code, sentence) in LEAD_SENTENCES {
+            assert!(sentence.chars().any(|c| c.is_ascii_digit()), "{code}: {sentence}");
+            assert!(sentence.contains("PR"), "{code}: {sentence}");
+        }
     }
 
     fn lines(terms: &[&str]) -> Vec<String> {

@@ -85,8 +85,14 @@ async fn world(model_sha: Option<&str>) -> World {
     let whisper = zip_of(SERVER_NAME, b"server bytes");
     let ffmpeg = gz_of(b"ffmpeg bytes");
     let model = b"model weights".to_vec();
-    let routes: BTreeMap<String, Vec<u8>> =
-        [("/whisper.zip".to_owned(), whisper.clone()), ("/ffmpeg.gz".to_owned(), ffmpeg.clone()), ("/model.bin".to_owned(), model.clone())].into();
+    let vad = b"silero weights".to_vec();
+    let routes: BTreeMap<String, Vec<u8>> = [
+        ("/whisper.zip".to_owned(), whisper.clone()),
+        ("/ffmpeg.gz".to_owned(), ffmpeg.clone()),
+        ("/model.bin".to_owned(), model.clone()),
+        ("/vad.bin".to_owned(), vad.clone()),
+    ]
+    .into();
     let (base, log) = serve(routes).await;
     let model_entry = json!({
         "id": "m", "filename": "m.bin", "url": format!("{base}/model.bin"),
@@ -96,6 +102,7 @@ async fn world(model_sha: Option<&str>) -> World {
         "version": "1.0.0",
         "model": model_entry,
         "models": { "standard": model_entry },
+        "vad": { "id": "v", "filename": "v.bin", "url": format!("{base}/vad.bin"), "sha256": hex(&vad), "size": vad.len() },
         "ffmpeg": { "version": "2.0", "platforms": { "test-x64": {
             "url": format!("{base}/ffmpeg.gz"), "sha256": hex(&ffmpeg), "size": ffmpeg.len(), "format": "gz", "executable": "ffmpeg",
         } } },
@@ -174,6 +181,38 @@ async fn a_toggle_on_installs_every_missing_piece_and_cleans_up_after_itself() {
     let before = world.log.lock().unwrap().len();
     installer(data, &world.manifest, "test-x64").install(ALL, None).await.unwrap();
     assert_eq!(world.log.lock().unwrap().len(), before, "an installed component is never re-fetched ({})", world.base);
+}
+
+/// Defect caught: the VAD weight was not fetched and verified beside the model, a model install swept it away as an
+/// undeclared file, or a failed fetch left a partial file.
+#[tokio::test]
+async fn the_vad_weight_is_fetched_verified_and_kept_beside_the_model() {
+    let world = world(None).await;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let installer = installer(data, &world.manifest, "test-x64");
+    installer.install(ALL, None).await.unwrap();
+    installer.install_vad().await.unwrap();
+    assert_eq!(std::fs::read(data.join("voice/models/v.bin")).unwrap(), b"silero weights");
+    let manifest = RuntimeManifest::from_json(&world.manifest, "test-x64", "standard").unwrap();
+    assert_eq!(resolve_voice_runtime(data, &manifest).vad_model_path, Some(data.join("voice/models/v.bin")));
+
+    // A model re-fetch keeps the declared VAD weight.
+    std::fs::remove_file(data.join("voice/models/m.bin")).unwrap();
+    installer.install(Missing { whisper: false, model: true, ffmpeg: false }, None).await.unwrap();
+    assert_eq!(names(&data.join("voice/models")), ["m.bin", "v.bin"]);
+
+    // A VAD weight the server no longer has fails the fetch and leaves nothing behind.
+    let mut gone = world.manifest.clone();
+    gone["vad"]["url"] = json!(format!("{}/gone.bin", world.base));
+    std::fs::remove_file(data.join("voice/models/v.bin")).unwrap();
+    let error = installer_for(data, &gone).install_vad().await.unwrap_err();
+    assert!(error.contains("404"), "{error}");
+    assert_eq!(names(&data.join("voice/models")), ["m.bin"]);
+}
+
+fn installer_for(data: &Path, manifest: &Value) -> ManagedVoiceInstaller {
+    installer(data, manifest, "test-x64")
 }
 #[tokio::test]
 async fn a_digest_that_does_not_match_fails_the_install_and_removes_the_partial_file() {

@@ -13,9 +13,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::cleanup::clean_transcript;
 use super::language::{device_language, resolve_whisper_language};
-use super::runtime::{RuntimeManifest, VoiceRuntime, VoiceRuntimeInfo, resolve_voice_runtime, voice_runtime_info};
+use super::runtime::{RuntimeManifest, VoiceRuntime, VoiceRuntimeInfo, digest_matches, resolve_voice_runtime, voice_runtime_info};
 use super::single_flight::SingleFlight;
-use super::wav::{NoPcmData, ONSET_SILENCE_SECONDS, keep_speech, prepend_wav_silence};
+use super::wav::{NoPcmData, ONSET_SILENCE_SECONDS, has_samples, prepend_wav_silence};
 use crate::lane::on_lane;
 
 /// Closed set of voice failure codes reported to clients.
@@ -154,6 +154,8 @@ pub struct ServerContract {
     pub thread_count: usize,
     pub host: String,
     pub backend: Option<String>,
+    /// The Silero VAD weight the server cuts non-speech with; `None` decodes takes whole.
+    pub vad_model: Option<PathBuf>,
 }
 
 /// Real-work liveness pulse channel: producers call [`Liveness::pulse`] only when
@@ -329,16 +331,15 @@ fn file_exists(path: &Path) -> bool {
     path.exists()
 }
 
-/// Cuts the converted WAV to its speech and prepends the onset silence, in place; `false` when it
-/// holds no speech worth recognising.
+/// Prepends the onset silence to the converted WAV in place; `false` when it holds no samples at all.
 #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
 fn prepare_wav(wav: &Path) -> Result<bool, VoiceError> {
     let bytes = std::fs::read(wav).map_err(|e| VoiceError::conversion_failed(e.to_string()))?;
     let unreadable = |e: NoPcmData| VoiceError::conversion_failed(format!("{e}: {}", wav.display()));
-    let Some(speech) = keep_speech(&bytes).map_err(unreadable)? else {
+    if !has_samples(&bytes).map_err(unreadable)? {
         return Ok(false);
-    };
-    let padded = prepend_wav_silence(&speech, ONSET_SILENCE_SECONDS).map_err(unreadable)?;
+    }
+    let padded = prepend_wav_silence(&bytes, ONSET_SILENCE_SECONDS).map_err(unreadable)?;
     std::fs::write(wav, padded).map_err(|e| VoiceError::conversion_failed(e.to_string()))?;
     Ok(true)
 }
@@ -471,6 +472,16 @@ impl VoicePipeline {
         on_lane(self.lane, move || voice_runtime_info(&runtime, &manifest)).await.unwrap_or_default()
     }
 
+    /// The VAD weight the server may load: at its pinned digest, read on each take (the weight is under a megabyte), so
+    /// a weight that changed since is never trusted; one that does not match is left out while the background repair
+    /// replaces it.
+    pub(super) async fn verified_vad(&self, runtime: &VoiceRuntime) -> Option<PathBuf> {
+        let path = runtime.vad_model_path.clone()?;
+        let expected = self.manifest.vad.as_ref()?.sha256.clone();
+        let probe = path.clone();
+        on_lane(self.lane, move || digest_matches(&probe, &expected)).await.unwrap_or(false).then_some(path)
+    }
+
     async fn contract(&self, settings: &VoiceSettings) -> Result<(VoiceRuntime, ServerContract), VoiceError> {
         let runtime = self.runtime().await?;
         if !runtime.installed {
@@ -490,6 +501,7 @@ impl VoicePipeline {
             thread_count: settings.whisper_threads(),
             host: "127.0.0.1".to_owned(),
             backend: runtime.backend.clone(),
+            vad_model: self.verified_vad(&runtime).await,
         };
         Ok((runtime, contract))
     }
@@ -720,24 +732,12 @@ pub(crate) mod tests {
         pub converts: AtomicUsize,
         pub probes: AtomicUsize,
         pub duration: Option<f64>,
-        /// Converts to a take of digital silence.
-        pub silent: bool,
+        /// The samples the conversion leaves, instead of [`write_fake_wav`]'s tone.
+        pub samples: Option<Vec<i16>>,
     }
 
-    /// A 16-bit mono WAV at `rate`, as a conversion leaves it: half a second of silence, then half a second of
-    /// a loud tone unless `silent`.
-    fn write_wav(wav: &Path, rate: u32, silent: bool) {
-        let samples: Vec<i16> = (0..rate as usize)
-            .map(|i| {
-                if silent || i < rate as usize / 2 {
-                    0
-                } else if (i / 40) % 2 == 0 {
-                    8000
-                } else {
-                    -8000
-                }
-            })
-            .collect();
+    /// A 16-bit mono WAV of `samples` at `rate`.
+    fn write_samples(wav: &Path, rate: u32, samples: &[i16]) {
         let mut w = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
         w.extend(16u32.to_le_bytes());
         w.extend([1, 0, 1, 0]);
@@ -750,15 +750,31 @@ pub(crate) mod tests {
         std::fs::write(wav, w).unwrap();
     }
 
+    /// What a conversion leaves: half a second of silence, then half a second of a loud tone.
     fn write_fake_wav(wav: &Path, rate: u32) {
-        write_wav(wav, rate, false);
+        let half = rate as usize / 2;
+        let samples: Vec<i16> = (0..2 * half)
+            .map(|i| {
+                if i < half {
+                    0
+                } else if (i / 40) % 2 == 0 {
+                    8000
+                } else {
+                    -8000
+                }
+            })
+            .collect();
+        write_samples(wav, rate, &samples);
     }
 
     #[async_trait]
     impl AudioTools for FakeTools {
         async fn convert_to_wav(&self, _: &Path, _: &Path, wav: &Path, spec: WavSpec, _: &CancellationToken) -> Result<(), VoiceError> {
             self.converts.fetch_add(1, Ordering::SeqCst);
-            write_wav(wav, spec.sample_rate, self.silent);
+            match &self.samples {
+                Some(samples) => write_samples(wav, spec.sample_rate, samples),
+                None => write_fake_wav(wav, spec.sample_rate),
+            }
             Ok(())
         }
         async fn probe_duration_sec(&self, _: &Path, _: &CancellationToken) -> Option<f64> {
@@ -774,12 +790,14 @@ pub(crate) mod tests {
         pub text: String,
         pub last_prompt: Mutex<Option<String>>,
         pub last_language: Mutex<Option<String>>,
+        pub last_contract: Mutex<Option<ServerContract>>,
     }
 
     #[async_trait]
     impl WhisperEngine for FakeEngine {
-        async fn ensure_ready(&self, _: &ServerContract) -> Result<(), VoiceError> {
+        async fn ensure_ready(&self, contract: &ServerContract) -> Result<(), VoiceError> {
             self.ready.fetch_add(1, Ordering::SeqCst);
+            *self.last_contract.lock().unwrap() = Some(contract.clone());
             Ok(())
         }
         async fn transcribe(&self, wav: &Path, language: Option<&str>, prompt: Option<&str>) -> Result<String, VoiceError> {
@@ -820,6 +838,7 @@ pub(crate) mod tests {
             model_filename: "ggml.bin".into(),
             model_size: 5,
             ffmpeg_executable: Some("ffmpeg".into()),
+            vad: Some(super::super::runtime::tests::silero_pin("vad.bin")),
         }
     }
 
@@ -1327,9 +1346,9 @@ pub(crate) mod tests {
         assert_eq!(out.as_deref(), Some("빌드 돌려줘."));
     }
 
-    /// Defect caught: a take with no speech was sent to Whisper, which answered with a phantom subtitle credit.
+    /// Defect caught: a take of no samples at all was sent to Whisper, which answered with a phantom subtitle credit.
     #[tokio::test]
-    async fn a_take_without_speech_is_none_and_never_reaches_the_engine() {
+    async fn a_take_without_samples_is_none_and_never_reaches_the_engine() {
         let dir = tempfile::tempdir().unwrap();
         install(dir.path());
         let audio = dir.path().join("a.ogg");
@@ -1337,12 +1356,55 @@ pub(crate) mod tests {
         let (p, _, engine) = pipeline(
             dir.path(),
             json!({}),
-            FakeTools { silent: true, ..Default::default() },
+            FakeTools { samples: Some(Vec::new()), ..Default::default() },
             FakeEngine { text: "Субтитры создавал DimaTorzok".into(), ..Default::default() },
         );
         assert_eq!(p.transcribe_with_prompt(&audio, Some("att"), None, &CancellationToken::new()).await.unwrap(), None);
         assert_eq!((engine.ready.load(Ordering::SeqCst), engine.runs.load(Ordering::SeqCst)), (0, 0));
         assert_eq!(p.cache_counts(), (0, 0));
+    }
+
+    /// Defect caught: a quick quiet "네" (0.2 s) was dropped by the energy gate as no speech; the server's VAD
+    /// judges speech now, and its weight reaches the server contract once installed.
+    #[tokio::test]
+    async fn a_quick_quiet_word_reaches_the_engine_with_the_vad_weight() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path());
+        std::fs::write(dir.path().join("voice/models/vad.bin"), b"silero").unwrap();
+        let audio = dir.path().join("a.ogg");
+        std::fs::write(&audio, b"audio").unwrap();
+        let mut word = vec![0i16; 12_800];
+        word.extend((0..3_200).map(|i| if (i / 40) % 2 == 0 { 82 } else { -82 }));
+        word.extend(vec![0i16; 16_000]);
+        let (p, _, engine) =
+            pipeline(dir.path(), json!({}), FakeTools { samples: Some(word), ..Default::default() }, FakeEngine { text: "네.".into(), ..Default::default() });
+        assert_eq!(p.transcribe(&audio, None, &CancellationToken::new()).await.unwrap().as_deref(), Some("네."));
+        let contract = engine.last_contract.lock().unwrap().clone().expect("a contract");
+        assert_eq!(contract.vad_model, Some(dir.path().join("voice/models/vad.bin")));
+    }
+
+    /// Defect caught: a VAD weight of the right size but the wrong bytes (a corrupt download) reached the server,
+    /// which then failed every inference instead of running without VAD.
+    #[tokio::test]
+    async fn a_vad_weight_that_does_not_match_its_digest_is_left_out_of_the_contract() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path());
+        let weight = dir.path().join("voice/models/vad.bin");
+        std::fs::write(&weight, b"SILERO").unwrap();
+        let audio = dir.path().join("a.ogg");
+        std::fs::write(&audio, b"audio").unwrap();
+        let (p, _, engine) = pipeline(dir.path(), json!({}), FakeTools::default(), FakeEngine { text: "ok".into(), ..Default::default() });
+        assert_eq!(p.transcribe(&audio, None, &CancellationToken::new()).await.unwrap().as_deref(), Some("ok"));
+        assert_eq!(engine.last_contract.lock().unwrap().clone().unwrap().vad_model, None);
+        // Once repaired, the next take loads it.
+        std::fs::write(&weight, b"silero").unwrap();
+        let runtime = p.runtime().await.unwrap();
+        assert_eq!(p.verified_vad(&runtime).await, Some(weight.clone()));
+        // A weight that changes afterwards at the same length and time is not trusted on a past match.
+        let modified = std::fs::metadata(&weight).unwrap().modified().unwrap();
+        std::fs::write(&weight, b"SILERO").unwrap();
+        std::fs::File::options().write(true).open(&weight).unwrap().set_modified(modified).unwrap();
+        assert_eq!(p.verified_vad(&runtime).await, None);
     }
 
     /// Defect caught: with `voice.language` unset the take went out as `auto` (Windows sets no locale variable),

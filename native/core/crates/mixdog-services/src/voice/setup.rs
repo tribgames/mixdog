@@ -27,6 +27,11 @@ pub trait VoiceInstaller: Send + Sync {
     /// `progress` is the byte progress of each download (`label`: `runtime`, `extra`, `model`,
     /// `ffmpeg`); `None` when the caller shows none.
     async fn install(&self, missing: Missing, progress: Option<ProgressSink>) -> Result<(), String>;
+    /// Fetches the voice-activity weight the server cuts non-speech with. Optional: transcription
+    /// runs without it, so callers log a failure instead of failing.
+    async fn install_vad(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The input hint line of the client that asked (Node's `setProgressHint`).
@@ -130,6 +135,8 @@ pub struct VoiceSetup {
     /// Bumped by every accepted OFF; an install that started earlier must not enable voice once
     /// a later OFF superseded it.
     off_generation: Arc<AtomicU64>,
+    /// A background fetch of the VAD weight is running.
+    vad_fetching: Arc<AtomicBool>,
 }
 
 struct BusyGuard<'a>(&'a AtomicBool);
@@ -142,7 +149,27 @@ impl Drop for BusyGuard<'_> {
 
 impl VoiceSetup {
     pub fn new(pipeline: Arc<VoicePipeline>, store: Arc<dyn VoiceEnabledStore>, installer: Arc<dyn VoiceInstaller>) -> Self {
-        Self { pipeline, store, installer, busy: AtomicBool::new(false), off_generation: Arc::default() }
+        Self { pipeline, store, installer, busy: AtomicBool::new(false), off_generation: Arc::default(), vad_fetching: Arc::default() }
+    }
+
+    /// An install without a VAD weight that matches its pin (one from before the weight, or a corrupt or
+    /// truncated file) fetches it in the background; takes meanwhile, and while the fetch fails (offline),
+    /// are decoded without it. Returns the fetch, if one was started.
+    pub(super) async fn fetch_missing_vad(&self) -> Option<tokio::task::JoinHandle<()>> {
+        let runtime = self.pipeline.runtime().await.ok()?;
+        if !runtime.installed || self.pipeline.manifest().vad.is_none() || self.pipeline.verified_vad(&runtime).await.is_some() {
+            return None;
+        }
+        if self.vad_fetching.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let (installer, fetching) = (self.installer.clone(), self.vad_fetching.clone());
+        Some(mixdog_rt::spawn("services.voice.vad-fetch", mixdog_rt::TaskClass::Work, async move {
+            if let Err(error) = installer.install_vad().await {
+                tracing::warn!("mixdog voice: the VAD weight could not be fetched, takes are decoded without it: {error}");
+            }
+            fetching.store(false, Ordering::SeqCst);
+        }))
     }
 
     /// Reads the managed runtime state without installing or cleaning up anything.
@@ -221,7 +248,13 @@ impl VoiceSetup {
             let generation = self.off_generation.clone();
             let proceed = move || generation.load(Ordering::SeqCst) == requested_at;
             match self.store.write_enabled(true, &proceed).await {
-                Ok(wrote) => ToggleResult::Enabled(wrote),
+                Ok(wrote) => {
+                    // An Off that superseded this On wrote nothing: the weight is not fetched for a voice left off.
+                    if wrote {
+                        self.fetch_missing_vad().await;
+                    }
+                    ToggleResult::Enabled(wrote)
+                }
                 Err(error) => ToggleResult::Failed(format!("Voice setup failed: {error}")),
             }
         }
@@ -316,6 +349,88 @@ mod tests {
         assert_eq!(setup.status().await.unwrap()["installed"], true);
         assert_eq!(setup.toggle(Some(true)).await, ToggleResult::Enabled(true));
         assert_eq!(*installer.seen.lock().unwrap(), vec![Missing { whisper: true, model: false, ffmpeg: false }]);
+    }
+
+    /// Defect caught: an install from before the VAD weight never got it, or a failed fetch (offline) stopped
+    /// later takes from trying again.
+    #[tokio::test]
+    async fn a_take_on_an_install_without_the_vad_weight_fetches_it_in_the_background() {
+        struct Vad {
+            dir: std::path::PathBuf,
+            online: std::sync::atomic::AtomicBool,
+            calls: AtomicU64,
+        }
+        #[async_trait]
+        impl VoiceInstaller for Vad {
+            async fn install(&self, _: Missing, _: Option<ProgressSink>) -> Result<(), String> {
+                Ok(())
+            }
+            async fn install_vad(&self) -> Result<(), String> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if !self.online.load(Ordering::SeqCst) {
+                    return Err("fetch failed".into());
+                }
+                std::fs::write(self.dir.join("voice/models/vad.bin"), b"silero").map_err(|e| e.to_string())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path());
+        let pipeline = Arc::new(VoicePipeline::new(
+            dir.path().to_owned(),
+            manifest(),
+            Arc::new(Fixed(json!({ "enabled": true }))),
+            Arc::new(FakeEngine::default()),
+            Arc::new(FakeTools::default()),
+            mixdog_rt::testing::tokens().durability_io,
+        ));
+        let vad = Arc::new(Vad { dir: dir.path().to_owned(), online: false.into(), calls: AtomicU64::new(0) });
+        let setup = VoiceSetup::new(pipeline.clone(), Arc::new(Store(Mutex::default())), vad.clone());
+
+        setup.fetch_missing_vad().await.expect("a fetch starts").await.unwrap();
+        assert!(pipeline.runtime().await.unwrap().vad_model_path.is_none(), "offline: still without the weight");
+        vad.online.store(true, Ordering::SeqCst);
+        setup.fetch_missing_vad().await.expect("the next take tries again").await.unwrap();
+        assert!(pipeline.runtime().await.unwrap().vad_model_path.is_some());
+        assert!(setup.fetch_missing_vad().await.is_none(), "an installed weight is not fetched again");
+        // A weight of the right size but the wrong bytes is repaired, not trusted. It is stamped apart from the good
+        // one: a rewrite within the file system's clock resolution would keep its time.
+        let weight = dir.path().join("voice/models/vad.bin");
+        std::fs::write(&weight, b"SILERO").unwrap();
+        std::fs::File::options().write(true).open(&weight).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)).unwrap();
+        setup.fetch_missing_vad().await.expect("a corrupt weight is fetched again").await.unwrap();
+        assert!(pipeline.verified_vad(&pipeline.runtime().await.unwrap()).await.is_some());
+        assert_eq!(vad.calls.load(Ordering::SeqCst), 3);
+    }
+
+    /// Defect caught: turning voice on waited for the optional VAD download (up to the model's 20-minute budget)
+    /// before it persisted the enabled state.
+    #[tokio::test]
+    async fn turning_on_does_not_wait_for_the_vad_weight() {
+        struct Stalled(std::path::PathBuf);
+        #[async_trait]
+        impl VoiceInstaller for Stalled {
+            async fn install(&self, _: Missing, _: Option<ProgressSink>) -> Result<(), String> {
+                install(&self.0);
+                Ok(())
+            }
+            async fn install_vad(&self) -> Result<(), String> {
+                std::future::pending().await
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let pipeline = Arc::new(VoicePipeline::new(
+            dir.path().to_owned(),
+            manifest(),
+            Arc::new(Fixed(json!({}))),
+            Arc::new(FakeEngine::default()),
+            Arc::new(FakeTools::default()),
+            mixdog_rt::testing::tokens().durability_io,
+        ));
+        let store = Arc::new(Store(Mutex::default()));
+        let setup = VoiceSetup::new(pipeline, store.clone(), Arc::new(Stalled(dir.path().to_owned())));
+        let toggled = mixdog_rt::time::timeout(std::time::Duration::from_secs(30), setup.toggle(Some(true))).await;
+        assert_eq!(toggled.expect("the toggle waited for the VAD download"), ToggleResult::Enabled(true));
+        assert_eq!(*store.0.lock().unwrap(), vec![true]);
     }
 
     #[tokio::test]

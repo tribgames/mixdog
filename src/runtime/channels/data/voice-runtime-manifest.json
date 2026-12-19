@@ -17,6 +17,13 @@
       "size": 874188075
     }
   },
+  "vad": {
+    "id": "silero-v5.1.2",
+    "filename": "ggml-silero-v5.1.2.bin",
+    "url": "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin",
+    "sha256": "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf",
+    "size": 885098
+  },
   "ffmpeg": {
     "version": "6.1.1-mixdog.1",
     "source": "FFmpeg n6.1.1 minimal audio-transcode build",

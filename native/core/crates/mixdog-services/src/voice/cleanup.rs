@@ -443,12 +443,12 @@ mod tests {
     /// with some background noise was dropped as a prompt echo.
     #[test]
     fn the_lead_sentence_is_never_echo_vocabulary() {
-        let ko = Some("네, 오늘 작업을 이어서 진행할게요. 김서연, Kubernetes.");
-        for spoken in ["네.", "네", "오늘 작업을 진행할게요."] {
+        let ko = Some("네, 오후 3시까지 PR 2개를 리뷰하고 작업을 이어서 진행할게요. 김서연, Kubernetes.");
+        for spoken in ["네.", "네", "작업을 진행할게요.", "PR 2개"] {
             assert!(!is_phantom_or_prompt_echo(spoken, ko), "{spoken:?}");
         }
         assert!(is_phantom_or_prompt_echo("김서연, Kubernetes.", ko));
-        let en = Some("Okay, let's continue with today's work. Kubernetes.");
+        let en = Some("Okay, I'll review 2 PRs by 3 PM and continue with today's work. Kubernetes.");
         assert!(!is_phantom_or_prompt_echo("Okay.", en));
         assert!(is_phantom_or_prompt_echo("Kubernetes.", en));
     }
@@ -457,14 +457,18 @@ mod tests {
     /// near-silent take (a cough past the speech gate) was typed into the composer.
     #[test]
     fn a_read_back_of_the_lead_sentence_is_an_echo() {
-        let ko = Some("네, 오늘 작업을 이어서 진행할게요. 김서연, Kubernetes.");
-        for echo in ["네, 오늘 작업을 이어서 진행할게요.", "네 오늘 작업을 이어서 진행할게요", "오늘 작업을 이어서 진행할게요."] {
+        let ko = Some("네, 오후 3시까지 PR 2개를 리뷰하고 작업을 이어서 진행할게요. 김서연, Kubernetes.");
+        for echo in [
+            "네, 오후 3시까지 PR 2개를 리뷰하고 작업을 이어서 진행할게요.",
+            "네 오후 3시까지 PR 2개를 리뷰하고 작업을 이어서 진행할게요",
+            "오후 3시까지 PR 2개를 리뷰하고 작업을 이어서 진행할게요.",
+        ] {
             assert!(is_phantom_or_prompt_echo(echo, ko), "{echo:?}");
         }
-        assert!(!is_phantom_or_prompt_echo("네, 오늘 작업을 이어서 진행할게요. 빌드도 돌려줘.", ko));
-        let en = Some("Okay, let's continue with today's work. Kubernetes.");
-        assert!(is_phantom_or_prompt_echo("Okay, let's continue with today's work.", en));
-        assert!(!is_phantom_or_prompt_echo("Okay, let's continue.", en));
-        assert!(!is_phantom_or_prompt_echo("네, 오늘 작업을 이어서 진행할게요.", None));
+        assert!(!is_phantom_or_prompt_echo("네, 오후 3시까지 PR 2개를 리뷰하고 작업을 이어서 진행할게요. 빌드도 돌려줘.", ko));
+        let en = Some("Okay, I'll review 2 PRs by 3 PM and continue with today's work. Kubernetes.");
+        assert!(is_phantom_or_prompt_echo("Okay, I'll review 2 PRs by 3 PM and continue with today's work.", en));
+        assert!(!is_phantom_or_prompt_echo("Okay, I'll review it.", en));
+        assert!(!is_phantom_or_prompt_echo("네, 오후 3시까지 PR 2개를 리뷰하고 작업을 이어서 진행할게요.", None));
     }
 }
