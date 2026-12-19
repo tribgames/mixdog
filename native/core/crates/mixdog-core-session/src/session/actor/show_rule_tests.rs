@@ -531,6 +531,70 @@ async fn a_text_settled_while_its_reply_fails_to_encode_stays_shown() {
     drop(directory);
 }
 
+/// A call that begins streaming after text, while a row written before them both still encodes: the frames that tell the call's
+/// streaming arguments wait with the call's own start, behind the text's start and settle, so no client is told the call first.
+#[tokio::test(start_paused = true)]
+async fn a_streaming_calls_preview_is_not_told_before_the_text_ahead_of_it() {
+    let rig = Rig::new();
+    let (sent_tx, mut sent) = mpsc::unbounded_channel();
+    let (go, go_rx) = mpsc::unbounded_channel::<()>();
+    let steps = Arc::new(Mutex::new(Some((sent_tx, go_rx))));
+    rig.set_script(Arc::new(move |run| {
+        let steps = steps.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let Some((sent, mut go)) = steps.lock().unwrap().take() else { return RunOutcome::Completed(Default::default()) };
+            let _ = sent.send(());
+            go.recv().await;
+            let queued = run.port.queue_item(row("before", "assistant", json!({ "text": "Earlier." }))).await.expect("the row before");
+            let id = ItemId::from("seg");
+            run.port.item_started(agent_message(&id)).await.expect("the text starts");
+            run.port.delta(id.clone(), "Let me look.".into()).await.expect("the text streams");
+            run.port.text_settled(id).await.expect("the call starts");
+            let call = ThreadItem::ToolCall {
+                id: ItemId::from("call:c1"),
+                name: "read".into(),
+                input: json!({}),
+                output: None,
+                run: Box::new(mixdog_protocol::ToolRun { call_id: Some("c1".into()), live: Some(true), ..Default::default() }),
+                meta: Default::default(),
+            };
+            run.port.item_started(call).await.expect("the call starts");
+            run.port.tool_args(ItemId::from("call:c1"), json!({ "path": "a.rs" })).await.expect("its arguments stream");
+            let _ = sent.send(());
+            run.port.saved(queued).await.expect("the row before is saved");
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "first task", "op-1").await;
+    crate::session::testing::awaiting(|| "the run starts".to_owned(), sent.recv()).await;
+    caught_up(&handle).await;
+    // The row before them encodes on the held lane while the text, the call and its arguments arrive, and frames pass.
+    let cpu = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::CpuInteractive);
+    go.send(()).expect("the run waits");
+    crate::session::testing::awaiting(|| "the call's arguments sent".to_owned(), sent.recv()).await;
+    cpu.met_by_a_submit().await;
+    caught_up(&handle).await;
+    tokio::time::sleep(crate::session::phone_frame::FRAME * 2).await;
+    caught_up(&handle).await;
+    drop(cpu);
+    crate::eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+    let told: Vec<(String, String)> = rig
+        .feeds
+        .frames(handle.id.as_str())
+        .into_iter()
+        .filter(|(_, method, params)| method.starts_with("item/") && ["seg", "call:c1"].contains(&params["item"]["id"].as_str().unwrap_or_default()))
+        .map(|(_, method, params)| (method, params["item"]["id"].as_str().unwrap_or_default().to_owned()))
+        .collect();
+    let first = |method: &str, id: &str| told.iter().position(|(m, i)| m == method && i == id);
+    let call = first("item/started", "call:c1").expect("the call is told");
+    assert!(first("item/started", "seg").is_some_and(|text| text < call), "the text starts before the call is told: {told:?}");
+    assert!(first("item/completed", "seg").is_some_and(|text| text < call), "the text settles before the call is told: {told:?}");
+    drop(directory);
+}
+
 /// Where the reply of a turn that ends with its text shown stands when the turn ends (`settleStreamingTailAtClose`).
 #[derive(Clone, Copy, PartialEq)]
 enum AtEnd {

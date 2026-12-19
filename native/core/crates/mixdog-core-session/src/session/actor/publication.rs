@@ -372,14 +372,15 @@ impl SessionActor {
     }
 
     /// The provisional cards whose streamed arguments changed since the last frame, each as its `item/started` with a bounded
-    /// preview of them for input. Display only: the card the session keeps, stores and replays has none of them.
+    /// preview of them for input. Display only: the card the session keeps, stores and replays has none of them. A card whose
+    /// own start is still in the outbox waits for it: told first, it would stand above the text released before it.
     pub(super) fn tool_args_shown(&mut self) -> Vec<Note> {
-        let live = &self.projected.live;
-        let changed = self.tool_args.take_changed(|item| provisional_card(live, item).is_some());
+        let (live, told) = (&self.projected.live, &self.acked.live);
+        let changed = self.tool_args.take_changed(|item| provisional_card(live, item).is_some(), |item| provisional_card(told, item).is_some());
         changed
             .into_iter()
             .filter_map(|(item, preview)| {
-                let card = provisional_card(live, &item)?;
+                let card = provisional_card(told, &item)?;
                 let mut shown = card.item.clone();
                 if let ThreadItem::ToolCall { input, .. } = &mut shown {
                     *input = preview;

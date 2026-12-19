@@ -916,7 +916,8 @@ export function appendLiveTranscriptRows({
    *  output, where their durable rows land once the model reads them. */
   steerItems?: readonly TranscriptItem[];
   liveItem?: TranscriptItem | null;
-  /** The calls the live reply announced after its text, left out of `settled`: they follow it, as they will settle. */
+  /** What came after the calls a reply still arriving or revealing announced after its text, left out of `settled`: the
+   *  calls are not drawn until that text is done. */
   callsAfterLive?: readonly TranscriptItem[];
   /** The turn key each of `callsAfterLive` settles under, by index. */
   afterLiveTurnKeys?: readonly string[];
@@ -945,23 +946,20 @@ export function appendLiveTranscriptRows({
   const openingKey = (pendingItems.length === 0 && settled.afterEndTurnKey) || `${sessionKey}:active`;
   const activeTurnKey = (!opening && (openTurnKey || builder.currentTurnKey)) || openingKey;
   if (liveItem) pushLiveAssistantRow(builder, sessionKey, settled, liveItem, activeTurnKey);
-  // The calls group as they will settle; anything else that came after them (a steered prompt, a notice, the turn's end)
-  // keeps a row of its own, under the turn it will settle in.
-  let calls: PendingToolActivityItem[] = [];
+  // The calls are held until the text before them is done, and join below it then; anything else that came after them (a
+  // steered prompt, a notice, the turn's end) keeps a row of its own, under the turn it will settle in.
   let shown = 0;
   callsAfterLive.forEach((item, at) => {
-    if (!isVisibleTranscriptItem(item)) return;
-    const index = itemCount + pendingItems.length + shown;
+    if (item.kind === 'tool' || !isVisibleTranscriptItem(item)) return;
+    pushBuilderItem(
+      builder,
+      sessionKey,
+      item,
+      itemCount + pendingItems.length + shown,
+      afterLiveTurnKeys?.[at] ?? activeTurnKey
+    );
     shown += 1;
-    if (item.kind === 'tool') {
-      calls.push({ item, index, turnKey: activeTurnKey });
-      return;
-    }
-    pushToolActivity(builder, sessionKey, calls);
-    calls = [];
-    pushBuilderItem(builder, sessionKey, item, index, afterLiveTurnKeys?.[at] ?? activeTurnKey);
   });
-  pushToolActivity(builder, sessionKey, calls);
 
   // Unread prompts are not output of the running turn.
   const opened = turnRunning && !opening ? openTailToolActivity(builder.rows) : -1;

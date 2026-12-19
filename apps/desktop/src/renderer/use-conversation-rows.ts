@@ -98,6 +98,15 @@ function callsAfterLiveText(items: readonly TranscriptItem[], follows: unknown):
   return items.length;
 }
 
+/** The reply `items` close with a run of calls after: where its text is, when it paints (-1: they close otherwise). */
+function textBeforeTrailingCalls(items: readonly TranscriptItem[]): number {
+  let at = items.length - 1;
+  while (at >= 0 && items[at]?.kind === 'tool') at -= 1;
+  const text = items[at];
+  if (at === items.length - 1 || text?.kind !== 'assistant' || text.id == null) return -1;
+  return streamingTextPaints(String(text.text || '')) ? at : -1;
+}
+
 export function useStreamingTail(streamingTail: TranscriptItem | null | undefined, settledItems: TranscriptItem[]) {
   const streamingTailId = streamingTail?.id;
   const tailSettledIndex = useMemo(() => {
@@ -238,13 +247,23 @@ export function useTranscriptRows({
     liveItem,
     commandActivityStartedAt
   );
-  // The calls a reply still arriving announced after its text: its message settles that text before them, so they
-  // show after it now instead of above it, and the rows do not change places when it settles. The feed names the row
-  // the text began after, so any view of the turn, opened at its start or in its middle, places them alike. A text that
+  // The calls a reply announced after its text are held until that text is done: while it arrives, and after it settles
+  // while its row still reveals it. They join below it then, so no frame shows them above or beside it. The feed names the
+  // row the text began after, so any view of the turn, opened at its start or in its middle, places them alike. A text that
   // paints nothing yet has no row for them to follow.
-  const callsFrom =
-    liveItem?.kind === 'assistant' && streamingTextPaints(String(liveItem.text || ''))
-      ? callsAfterLiveText(settledRowItems, liveItem.follows)
+  const liveTextPaints = liveItem?.kind === 'assistant' && streamingTextPaints(String(liveItem.text || ''));
+  const revealing = liveTextPaints ? -1 : textBeforeTrailingCalls(settledRowItems);
+  const revealingKey = revealing >= 0 ? `${identity}:${String(settledRowItems[revealing]?.id)}` : '';
+  const subscribeRevealing = useCallback(
+    (listener: () => void) => (revealingKey ? subscribeRowStreaming(revealingKey, listener) : () => {}),
+    [revealingKey]
+  );
+  const getRevealing = useCallback(() => isRowVisuallyStreaming(revealingKey), [revealingKey]);
+  const textRevealing = useSyncExternalStore(subscribeRevealing, getRevealing, () => false);
+  const callsFrom = liveTextPaints
+    ? callsAfterLiveText(settledRowItems, liveItem?.follows)
+    : textRevealing
+      ? revealing + 1
       : settledRowItems.length;
   const heldRowItems = useRef<{ from: readonly TranscriptItem[]; items: TranscriptItem[] } | null>(null);
   const rowItems = useMemo(() => {

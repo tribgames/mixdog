@@ -29,13 +29,21 @@ impl ToolArgsPreviews {
         self.0.is_empty()
     }
 
-    /// Each preview changed since the last take, with its item; a preview whose call `shown` no longer shows is dropped.
-    pub(crate) fn take_changed(&mut self, mut shown: impl FnMut(&ItemId) -> bool) -> Vec<(ItemId, Value)> {
+    /// Each preview changed since the last take whose call `told` says clients were shown, with its item; one waiting for its
+    /// call to be told stays changed for a later take, and a preview whose call `shown` no longer shows is dropped.
+    pub(crate) fn take_changed(&mut self, mut shown: impl FnMut(&ItemId) -> bool, mut told: impl FnMut(&ItemId) -> bool) -> Vec<(ItemId, Value)> {
         if self.0.is_empty() {
             return Vec::new();
         }
         self.0.retain(|item, _| shown(item));
-        self.0.iter_mut().filter_map(|(item, (preview, changed))| std::mem::take(changed).then(|| (item.clone(), preview.clone()))).collect()
+        self.0
+            .iter_mut()
+            .filter(|(item, (_, changed))| *changed && told(item))
+            .map(|(item, (preview, changed))| {
+                *changed = false;
+                (item.clone(), preview.clone())
+            })
+            .collect()
     }
 }
 
@@ -50,13 +58,16 @@ mod tests {
         let (a, b) = (ItemId::from("call:a"), ItemId::from("call:b"));
         previews.set(a.clone(), json!({ "path": "x" }));
         previews.set(b.clone(), json!({ "command": "ls" }));
-        let mut taken = previews.take_changed(|_| true);
+        let mut taken = previews.take_changed(|_| true, |_| true);
         taken.sort_by(|l, r| l.0.cmp(&r.0));
         assert_eq!(taken, vec![(a.clone(), json!({ "path": "x" })), (b.clone(), json!({ "command": "ls" }))]);
-        assert!(previews.take_changed(|_| true).is_empty(), "nothing changed since");
+        assert!(previews.take_changed(|_| true, |_| true).is_empty(), "nothing changed since");
         assert_eq!(previews.current(&a), Some(&json!({ "path": "x" })), "a told preview stays current");
+        previews.set(b.clone(), json!({ "command": "ls -l" }));
+        assert!(previews.take_changed(|_| true, |item| item != &b).is_empty(), "a call not told yet waits");
+        assert_eq!(previews.take_changed(|_| true, |_| true), vec![(b.clone(), json!({ "command": "ls -l" }))], "and is told once it is");
         previews.set(a.clone(), json!({ "path": "xy" }));
-        assert!(previews.take_changed(|item| item != &a).is_empty(), "a withdrawn call's preview is dropped");
+        assert!(previews.take_changed(|item| item != &a, |_| true).is_empty(), "a withdrawn call's preview is dropped");
         assert_eq!(previews.current(&a), None);
         previews.forget(&b);
         assert!(previews.is_empty(), "a completed call's preview is not kept");
