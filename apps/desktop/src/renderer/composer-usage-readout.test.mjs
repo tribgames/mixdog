@@ -272,14 +272,14 @@ test('tok/s is timed output over request time; cache hit is read over the whole 
   assert.equal(cacheHitShare(null), null);
 });
 
-test('tok/s is the request-time rate (first-token wait included); a record without it falls back to the older speed', () => {
+test('tok/s is the generation-time rate (first-token wait left out); older records fall back to their sums', () => {
   const base = { input: 1200, cacheRead: 38000, cacheWrite: 2100, output: 800 };
   // Saved before the request-time sums: the first-token speed still reads.
   assert.equal(
     outputTokensPerSecond(sessionUsageTotals({ usageReadout: { ...base, speedOutputTokens: 720, speedMs: 4000 } })),
     180
   );
-  // Request-time sums take over, ignoring the older pair: 720 tokens over 8 s.
+  // Saved before the generation sums: the request-time sums read, ignoring the older pair: 720 tokens over 8 s.
   const both = {
     ...base,
     speedOutputTokens: 720,
@@ -292,6 +292,20 @@ test('tok/s is the request-time rate (first-token wait included); a record witho
     outputTokensPerSecond(sessionUsageTotals({ usageReadout: { ...base, requestOutputTokens: 500, requestMs: 5000 } })),
     100
   );
+});
+
+// Two calls that each waited 3 s for the first token and streamed 120 tokens in 2 s: the live figure read 60 tok/s while
+// they streamed, and the figure after the turn reads the same, not 24 over request time.
+test('the settled tok/s leaves out the first-token wait, matching the live figure of the turn', () => {
+  const usageReadout = {
+    input: 2000,
+    output: 240,
+    requestOutputTokens: 240,
+    requestMs: 10_000,
+    generationOutputTokens: 240,
+    generationMs: 4000,
+  };
+  assert.equal(outputTokensPerSecond(sessionUsageTotals({ usageReadout })), 60);
 });
 
 test('total tokens sum input, cache read, cache write and output; compact like 12.3k / 1.2M', () => {

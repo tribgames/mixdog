@@ -474,6 +474,45 @@ async fn a_usage_event_reports_the_ledgers_time_and_each_reasoning_figure_as_nod
     assert_eq!((deltas[2].reasoning_tokens, deltas[2].reasoning_tokens_complete), (Some(0), true));
 }
 
+/// The generation window covers the same work as the output it is divided into: a Responses stream opens its reasoning item
+/// (`OutputStarted`), reasons unseen for 15 s and then answers for 8 s, and its usage counts all of that, so the window is
+/// the 23 s from the item's opening, not the 8 s from the first text. A response delivered whole (a non-streaming
+/// fallback) and a provider whose first streamed token may follow unseen reasoning have no window: their request time
+/// stands.
+#[tokio::test]
+async fn the_generation_window_opens_at_the_first_item_and_only_on_a_timed_stream() {
+    let clock = Arc::new(FixedClock(AtomicI64::new(1_000)));
+    let usage = || Step::Event(StreamEvent::Usage(mixdog_core_api::domain::provider::Usage { input_tokens: 10, output_tokens: 2_000, ..Default::default() }));
+    let streamed = |clock: &Arc<FixedClock>| {
+        turn(vec![
+            elapse(clock, 2_000),
+            Step::Event(StreamEvent::OutputStarted),
+            elapse(clock, 15_000),
+            text("answer"),
+            elapse(clock, 8_000),
+            usage(),
+            call("c1", "echo", json!({})),
+            done(StopReason::ToolUse),
+        ])
+    };
+    let whole = turn(vec![elapse(&clock, 3_000), text("ok"), usage(), done(StopReason::EndTurn)]);
+    let generation = |id: &'static str, script: Vec<Attempt>| {
+        let clock = Arc::clone(&clock);
+        async move {
+            let scripted = Arc::into_inner(Scripted::new(script)).expect("one owner");
+            let h = Harness { clock, provider: Arc::new(Scripted { id: ProviderId::from(id), ..scripted }), ..Harness::new(Vec::new()) };
+            finish(h.run(config(), vec![Echo::tool()], vec![AgentMessage::user("go")])).await;
+            h.observer
+                .events()
+                .into_iter()
+                .filter_map(|e| if let RunEvent::Usage { delta, .. } = e { Some(delta.generation_ms) } else { None })
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(generation("openai-oauth", vec![streamed(&clock), whole]).await, [Some(23_000), None]);
+    assert_eq!(generation("scripted", vec![streamed(&clock), turn(vec![text("ok"), done(StopReason::EndTurn)])]).await, [None, None]);
+}
+
 #[tokio::test]
 async fn a_context_overflow_compacts_reactively_and_replays_once() {
     let mut h = Harness::new(vec![

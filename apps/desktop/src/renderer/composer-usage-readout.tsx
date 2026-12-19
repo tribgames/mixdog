@@ -28,7 +28,8 @@ interface SessionUsageTotals {
   output: number | null;
   /** Output of the timed calls (positive output and positive duration). */
   speedOutputTokens: number;
-  /** Request time of those calls: request start → end of response. */
+  /** Generation time of those calls: first output → end of response, the wait for the first token left out (request
+   *  time on a record saved before the generation sums). */
   speedMs: number;
 }
 
@@ -44,18 +45,25 @@ function count(value: unknown): number {
 export function sessionUsageTotals(stats: unknown): SessionUsageTotals | null {
   const totals = asRecord(asRecord(stats)?.usageReadout);
   if (!totals) return null;
+  const generationMs = count(totals.generationMs);
   const requestMs = count(totals.requestMs);
+  const [speedOutputTokens, speedMs] =
+    generationMs > 0
+      ? [count(totals.generationOutputTokens), generationMs]
+      : requestMs > 0
+        ? [count(totals.requestOutputTokens), requestMs]
+        : [count(totals.speedOutputTokens), count(totals.speedMs)];
   return {
     input: count(totals.input),
     cacheRead: count(totals.cacheRead),
     cacheWrite: count(totals.cacheWrite),
     output: totals.output == null ? null : count(totals.output),
-    speedOutputTokens: requestMs > 0 ? count(totals.requestOutputTokens) : count(totals.speedOutputTokens),
-    speedMs: requestMs > 0 ? requestMs : count(totals.speedMs),
+    speedOutputTokens,
+    speedMs,
   };
 }
 
-/** Timed output tokens per second of request time; null with no timed call. */
+/** Timed output tokens per second of generation time; null with no timed call. */
 export function outputTokensPerSecond(totals: SessionUsageTotals | null): number | null {
   if (!totals || totals.speedMs <= 0 || totals.speedOutputTokens <= 0) return null;
   return (totals.speedOutputTokens * 1000) / totals.speedMs;

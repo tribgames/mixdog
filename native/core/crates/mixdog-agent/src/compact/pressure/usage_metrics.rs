@@ -65,13 +65,15 @@ fn positive(value: Option<&Value>) -> f64 {
 }
 
 /// `foldUsageReadout(totals, delta, requestMs)`: the session-cumulative cache hit and speed, one fold
-/// per model call; a new record, `totals` untouched.
+/// per model call; a new record, `totals` untouched. The speed is read over generation time (`generationMs`, the wait for
+/// the first token left out), or the request time of a call that states none; a record saved before the generation sums
+/// starts them from its request sums.
 pub fn fold_usage_readout(totals: Option<&Value>, delta: &Value, request_ms: Option<&Value>) -> Value {
     let base: Map<String, Value> = match totals.and_then(Value::as_object) {
         Some(record) => record.clone(),
         None => {
             let mut empty = Map::new();
-            for key in ["input", "cacheRead", "cacheWrite", "output", "requestOutputTokens", "requestMs"] {
+            for key in ["input", "cacheRead", "cacheWrite", "output", "requestOutputTokens", "requestMs", "generationOutputTokens", "generationMs"] {
                 empty.insert(key.to_owned(), json!(0));
             }
             empty
@@ -96,6 +98,11 @@ pub fn fold_usage_readout(totals: Option<&Value>, delta: &Value, request_ms: Opt
     if ms > 0.0 && output > 0.0 {
         next.insert("requestOutputTokens".into(), num(positive(base.get("requestOutputTokens")) + output));
         next.insert("requestMs".into(), num(positive(base.get("requestMs")) + ms));
+        let (tokens_key, ms_key) =
+            if base.contains_key("generationMs") { ("generationOutputTokens", "generationMs") } else { ("requestOutputTokens", "requestMs") };
+        let generation = positive(delta.get("generationMs"));
+        next.insert("generationOutputTokens".into(), num(positive(base.get(tokens_key)) + output));
+        next.insert("generationMs".into(), num(positive(base.get(ms_key)) + if generation > 0.0 { generation } else { ms }));
     }
     Value::Object(next)
 }

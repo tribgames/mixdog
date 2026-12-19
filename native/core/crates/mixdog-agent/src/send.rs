@@ -1039,6 +1039,7 @@ impl Run {
         // This exchange is a submission of its own, for a provider outside the driver as for one inside it: the run's record of
         // an earlier submission's attempt stops being current before any provider work begins.
         self.emit(RunEvent::SubmissionStarted { id: identity.begin_submission() });
+        self.output_window = None;
         let deliver = |stage: &'static str, payload: Option<serde_json::Value>| self.deliver_raised(stage, payload);
         let send = self.start_attempt(provider.as_ref(), request, reissued);
         let attempt = identity.deliver_stages(or_cancelled(&self.cancel, send), deliver).await;
@@ -1130,6 +1131,16 @@ impl Run {
             }
             if is_semantic_output(&event) {
                 identity.observe(mixdog_core_api::domain::provider::Boundary::FirstSemanticOutput);
+            }
+            // The generation window: from the first output a timed provider stamps (its first item or block, reasoning
+            // included) to the stream's last event before its end. A response delivered whole stamps none.
+            if !matches!(event, StreamEvent::Completed { .. }) {
+                let now = self.env.clock.now_ms();
+                if let Some((_, end)) = &mut self.output_window {
+                    *end = now;
+                } else if matches!(event, StreamEvent::OutputStarted) && mixdog_ai::registry::accounting::times_first_output(provider.id().as_str()) {
+                    self.output_window = Some((now, now));
+                }
             }
             identity.deliver_pending(|stage, payload| self.deliver_raised(stage, payload));
             self.show_stream_event(&event, &mut shown, &mut cards);

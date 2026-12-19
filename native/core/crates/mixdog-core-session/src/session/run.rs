@@ -453,6 +453,8 @@ pub struct UsageReport {
     pub delta_tool_calls: u64,
     /// `requestMs`.
     pub request_ms: u64,
+    /// `generationMs`: the request time less the wait for the first output; `None` when not measured.
+    pub generation_ms: Option<u64>,
     /// `deltaPrompt`.
     pub delta_prompt: u64,
     /// `sendTools`.
@@ -1258,6 +1260,7 @@ impl UsageReport {
             requested_model: delta.requested_model,
             delta_tool_calls: delta.delta_tool_calls,
             request_ms: delta.request_ms,
+            generation_ms: delta.generation_ms,
             delta_prompt: delta.delta_prompt,
             send_tools: delta.send_tools,
             reasoning_tokens: delta.reasoning_tokens,

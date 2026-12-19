@@ -541,6 +541,8 @@ pub struct Run {
     /// when the transcript it sent is still equal to it, instead of copying the transcript a second time.
     pub(crate) checked_transcript: Option<Arc<[AgentMessage]>>,
     pub(crate) request_started_ms: i64,
+    /// The exchange in progress's generation window on the run's clock: its timed first output to its last streamed event.
+    pub(crate) output_window: Option<(i64, i64)>,
     /// Start of the attempt whose usage may be used by the cache diagnostic.
     pub(crate) cache_attempt_started_ms: i64,
     pub(crate) cache_dispatches: crate::cache_observation::Dispatches,
@@ -749,6 +751,7 @@ impl Run {
             last_request: None,
             checked_transcript: None,
             request_started_ms: 0,
+            output_window: None,
             cache_attempt_started_ms: 0,
             cache_dispatches: Default::default(),
             iteration_started_ms: 0,
@@ -1124,6 +1127,7 @@ impl Run {
             requested_model: self.model.clone(),
             delta_tool_calls: response.tool_calls.len() as u64,
             request_ms: response.request_ms.unwrap_or_else(|| (self.env.clock.now_ms() - self.request_started_ms).max(0) as u64),
+            generation_ms: self.output_window.map(|(start, end)| (end - start).max(0) as u64),
             delta_prompt: crate::boundary::prompt_tokens(&response.usage, input_excludes_cache),
             input_excludes_cache,
             send_tools: self.sent_tools(),

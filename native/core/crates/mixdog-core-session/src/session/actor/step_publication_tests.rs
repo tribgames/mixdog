@@ -108,6 +108,7 @@ fn usage() -> crate::session::UsageReport {
         requested_model: "m".into(),
         delta_tool_calls: 2,
         request_ms: 0,
+        generation_ms: None,
         delta_prompt: 10,
         send_tools: Default::default(),
         reasoning_tokens: None,
