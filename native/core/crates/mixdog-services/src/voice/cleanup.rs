@@ -52,6 +52,9 @@ const PHANTOM_PHRASES: &[&str] = &[
     "ご視聴ありがとうございました",
     "チャンネル登録よろしくお願いします",
     "продолжение следует",
+    "субтитры создавал dimatorzok",
+    "субтитры сделал dimatorzok",
+    "редактор субтитров а.синецкая корректор а.егорова",
     "sous-titres",
     "sous-titres réalisés par la communauté d'amara.org",
     "sottotitoli creati dalla comunità amara.org",
@@ -298,13 +301,27 @@ fn collapse_word_loops(text: &str) -> String {
 struct PromptVocab {
     terms: HashSet<String>,
     words: HashSet<String>,
+    /// The lead sentence read back: whole, or its part after the opening reply word ("네," / "Okay,"), which alone is
+    /// an ordinary answer and stays.
+    lead: Vec<Vec<String>>,
+}
+
+fn words_of(text: &str) -> Vec<String> {
+    text.split_whitespace().map(normalize_word).filter(|word| !word.is_empty()).collect()
 }
 
 impl PromptVocab {
     fn from_prompt(prompt: &str) -> Self {
         let mut terms = HashSet::new();
         let mut words = HashSet::new();
-        for part in prompt.split([',', ';', '、', '\n']) {
+        let (lead_sentence, rest) = super::prompt::split_lead_sentence(prompt);
+        let lead = lead_sentence
+            .map(|sentence| {
+                let tail = sentence.split_once([',', '，', '、']).map(|(_, tail)| words_of(tail));
+                [Some(words_of(sentence)), tail].into_iter().flatten().filter(|seq| !seq.is_empty()).collect()
+            })
+            .unwrap_or_default();
+        for part in rest.split([',', ';', '、', '\n']) {
             let term = normalize_phrase(part);
             if term.is_empty() {
                 continue;
@@ -312,11 +329,16 @@ impl PromptVocab {
             words.extend(term.split_whitespace().map(normalize_word).filter(|word| !word.is_empty()));
             terms.insert(term);
         }
-        Self { terms, words }
+        Self { terms, words, lead }
     }
 
-    /// Whether `clause` holds nothing but the hint's terms: a list of them, or a run of their words.
+    /// Whether `clause` holds nothing but the hint's terms (a list of them, or a run of their words) or reads back the
+    /// lead sentence.
     fn is_echo(&self, clause: &str) -> bool {
+        let spoken = words_of(clause);
+        if self.lead.contains(&spoken) {
+            return true;
+        }
         let items: Vec<String> = clause.split([',', ';', '、']).map(normalize_phrase).filter(|item| !item.is_empty()).collect();
         if !items.is_empty() && items.iter().all(|item| self.terms.contains(item)) {
             return true;
@@ -360,6 +382,7 @@ mod tests {
             "MBC 뉴스 이덕영입니다.",
             "자막 제공 배달의민족",
             "ご視聴ありがとうございました。",
+            "Субтитры создавал DimaTorzok",
             "Thank you. Thank you. Thank you.",
             "감사합니다. 감사합니다. 감사합니다.",
         ] {
@@ -414,5 +437,34 @@ mod tests {
         }
         assert!(!is_phantom_or_prompt_echo("VoicePipeline 확인해줘", prompt));
         assert!(!is_phantom_or_prompt_echo("정확도 개선. 이거 다시 해봐.", prompt));
+    }
+
+    /// Defect caught: the lead sentence's words became echo vocabulary, so a spoken "네." or "Okay." on a take
+    /// with some background noise was dropped as a prompt echo.
+    #[test]
+    fn the_lead_sentence_is_never_echo_vocabulary() {
+        let ko = Some("네, 오늘 작업을 이어서 진행할게요. 김서연, Kubernetes.");
+        for spoken in ["네.", "네", "오늘 작업을 진행할게요."] {
+            assert!(!is_phantom_or_prompt_echo(spoken, ko), "{spoken:?}");
+        }
+        assert!(is_phantom_or_prompt_echo("김서연, Kubernetes.", ko));
+        let en = Some("Okay, let's continue with today's work. Kubernetes.");
+        assert!(!is_phantom_or_prompt_echo("Okay.", en));
+        assert!(is_phantom_or_prompt_echo("Kubernetes.", en));
+    }
+
+    /// Defect caught: with the lead sentence kept out of the vocabulary, Whisper reading the whole sentence back on a
+    /// near-silent take (a cough past the speech gate) was typed into the composer.
+    #[test]
+    fn a_read_back_of_the_lead_sentence_is_an_echo() {
+        let ko = Some("네, 오늘 작업을 이어서 진행할게요. 김서연, Kubernetes.");
+        for echo in ["네, 오늘 작업을 이어서 진행할게요.", "네 오늘 작업을 이어서 진행할게요", "오늘 작업을 이어서 진행할게요."] {
+            assert!(is_phantom_or_prompt_echo(echo, ko), "{echo:?}");
+        }
+        assert!(!is_phantom_or_prompt_echo("네, 오늘 작업을 이어서 진행할게요. 빌드도 돌려줘.", ko));
+        let en = Some("Okay, let's continue with today's work. Kubernetes.");
+        assert!(is_phantom_or_prompt_echo("Okay, let's continue with today's work.", en));
+        assert!(!is_phantom_or_prompt_echo("Okay, let's continue.", en));
+        assert!(!is_phantom_or_prompt_echo("네, 오늘 작업을 이어서 진행할게요.", None));
     }
 }

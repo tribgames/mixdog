@@ -27,8 +27,20 @@ fn stem(program: &str) -> String {
     name.strip_suffix(".exe").unwrap_or(name).to_owned()
 }
 
+/// What the ffmpeg stand-in converts to: a quarter second of silence, then half a second of a loud tone.
 fn wav_bytes() -> Vec<u8> {
-    let data = [1u8; 32];
+    let data: Vec<u8> = (0..12_000usize)
+        .flat_map(|i| {
+            (if i < 4_000 {
+                0i16
+            } else if (i / 40) % 2 == 0 {
+                8000
+            } else {
+                -8000
+            })
+            .to_le_bytes()
+        })
+        .collect();
     let mut wav = Vec::new();
     wav.extend(b"RIFF");
     wav.extend((36 + data.len() as u32).to_le_bytes());

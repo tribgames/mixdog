@@ -101,7 +101,20 @@ async fn one_transcription_converts_the_audio_starts_the_server_and_posts_the_wa
     );
     let fields: Vec<(&str, Option<&str>)> =
         requests[1]["fields"].as_array().unwrap().iter().map(|f| (f["name"].as_str().unwrap(), f["value"].as_str())).collect();
-    assert_eq!(fields, vec![("file", None), ("response_format", Some("verbose_json")), ("language", Some("ko")), ("prompt", Some("Mixdog, TypeScript."))]);
+    assert_eq!(
+        fields,
+        vec![
+            ("file", None),
+            ("response_format", Some("verbose_json")),
+            ("temperature", Some("0.0")),
+            ("temperature_inc", Some("0.2")),
+            ("entropy_thold", Some("2.4")),
+            ("logprob_thold", Some("-1.0")),
+            ("no_speech_thold", Some("0.6")),
+            ("language", Some("ko")),
+            ("prompt", Some("Mixdog, TypeScript."))
+        ]
+    );
 
     // The pid file records the child while it runs and goes with it when it dies on its own.
     let pid_path = dir.path().join("voice-runtime").join("whisper-server.pid.json");
@@ -238,7 +251,7 @@ async fn a_saved_vocabulary_reaches_the_inference_prompt_of_a_session_without_co
     let requests = manager.requests_shared.lock().unwrap().clone();
     let inference = requests.iter().rev().find(|r| r["url"] == "/inference").expect("an /inference request");
     let prompt = inference["fields"].as_array().unwrap().iter().find(|f| f["name"] == "prompt").and_then(|f| f["value"].as_str());
-    assert_eq!(prompt, Some("김서연, Kubernetes."));
+    assert_eq!(prompt, Some("네, 오늘 작업을 이어서 진행할게요. 김서연, Kubernetes."));
     server.stop().await;
 }
 

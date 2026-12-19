@@ -6579,7 +6579,6 @@ impl mixdog_services::voice::SessionPromptSource for DirectoryVoicePromptSource 
         let mut context = mixdog_services::voice::PromptContext {
             project_path: header.as_ref().and_then(|h| h.get("cwd")).and_then(serde_json::Value::as_str).map(str::to_owned),
             session_title: header.as_ref().and_then(|h| h.get("title")).and_then(serde_json::Value::as_str).map(str::to_owned),
-            recent_files: Vec::new(),
             recent_texts: Vec::new(),
         };
         if let Ok(items) = directory.transcript_tail_items(thread, 32).await {
@@ -6595,32 +6594,10 @@ impl mixdog_services::voice::SessionPromptSource for DirectoryVoicePromptSource 
                             context.recent_texts.push(text.clone());
                         }
                     }
-                    mixdog_protocol::ThreadItem::ToolCall { input, .. } if context.recent_files.len() < 24 => {
-                        collect_tool_input_paths(input, &mut context.recent_files);
-                    }
                     _ => {}
                 }
             }
         }
         context
-    }
-}
-
-fn collect_tool_input_paths(input: &serde_json::Value, out: &mut Vec<String>) {
-    let Some(map) = input.as_object() else { return };
-    for key in ["file_path", "filePath", "path", "target_file", "files", "paths"] {
-        match map.get(key) {
-            Some(serde_json::Value::String(s)) if !s.trim().is_empty() => out.push(s.clone()),
-            Some(serde_json::Value::Array(arr)) => {
-                for entry in arr {
-                    if let Some(s) = entry.as_str().filter(|s| !s.trim().is_empty()) {
-                        out.push(s.to_owned());
-                    } else if let Some(s) = entry.get("file_path").or_else(|| entry.get("path")).and_then(serde_json::Value::as_str) {
-                        out.push(s.to_owned());
-                    }
-                }
-            }
-            _ => {}
-        }
     }
 }

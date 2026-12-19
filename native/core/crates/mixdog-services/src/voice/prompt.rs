@@ -1,5 +1,5 @@
-//! Builds a bounded per-request Whisper `initial_prompt` vocabulary hint from
-//! session context (project folder, session title, active files, recent messages).
+//! Builds a bounded per-request Whisper `initial_prompt` from the user's vocabulary and session context
+//! (project folder, session title, recent messages), led by a sentence in the take's language.
 
 use std::collections::HashSet;
 
@@ -13,27 +13,30 @@ const MAX_PROMPT_BYTES: usize = 220;
 const MAX_RECENT_MESSAGES: usize = 10;
 const MAX_MESSAGE_SCAN_CHARS: usize = 2_000;
 
-const GENERIC_FILE_STEMS: &[&str] = &[
-    "index",
-    "mod",
-    "lib",
-    "main",
-    "app",
-    "src",
-    "test",
-    "tests",
-    "spec",
-    "utils",
-    "util",
-    "types",
-    "helpers",
-    "common",
-    "constants",
-    "config",
-    "readme",
-    "package",
-    "cargo",
+/// A plain spoken sentence per Whisper language code. Whisper continues the prompt's language and
+/// punctuation, so a list of English identifiers alone pulls a Korean take toward English spelling.
+const LEAD_SENTENCES: &[(&str, &str)] = &[
+    ("ko", "네, 오늘 작업을 이어서 진행할게요."),
+    ("en", "Okay, let's continue with today's work."),
+    ("ja", "はい、今日の作業を続けましょう。"),
+    ("zh", "好的，我们继续今天的工作。"),
+    ("de", "Okay, machen wir mit der Arbeit von heute weiter."),
+    ("fr", "D'accord, continuons le travail d'aujourd'hui."),
+    ("es", "Bien, sigamos con el trabajo de hoy."),
+    ("it", "Bene, continuiamo con il lavoro di oggi."),
+    ("pt", "Certo, vamos continuar o trabalho de hoje."),
+    ("ru", "Хорошо, продолжим сегодняшнюю работу."),
 ];
+
+/// The prompt's lead sentence, when it opens with one, and its terms after it. The sentence only guides decoding and is
+/// never vocabulary.
+pub(crate) fn split_lead_sentence(prompt: &str) -> (Option<&'static str>, &str) {
+    let prompt = prompt.trim_start();
+    LEAD_SENTENCES
+        .iter()
+        .find_map(|(_, sentence)| prompt.strip_prefix(sentence).map(|terms| (Some(*sentence), terms)))
+        .unwrap_or((None, prompt))
+}
 
 const GENERIC_FOLDER_NAMES: &[&str] = &["src", "app", "home", "users", "user", "desktop", "documents", "tmp", "temp", "unclassified"];
 
@@ -52,8 +55,6 @@ const ENGLISH_STOPWORDS: &[&str] = &[
 pub struct PromptContext {
     pub project_path: Option<String>,
     pub session_title: Option<String>,
-    /// File paths recently touched or mentioned in tool calls, newest first.
-    pub recent_files: Vec<String>,
     /// Recent user/assistant message texts, newest first.
     pub recent_texts: Vec<String>,
 }
@@ -148,27 +149,30 @@ pub fn fit_vocabulary(lines: &[String]) -> VocabularyFit {
 
 /// Builds a plain comma-separated vocabulary hint ending with a period. The
 /// user's `vocabulary` comes first, whole terms in entered order while they
-/// fit; session terms fill only the room left. Terms are placed lowest
-/// priority first, so the top vocabulary term ends the hint, because Whisper
-/// keeps the tail of `initial_prompt` when truncating and weights recency
-/// strongest. Returns `None` when there is no vocabulary and the session has
-/// no grounded terms (avoids prompting on unrelated takes and eliminates
-/// always-on prompt-echo risk).
-pub fn build_prompt_hint(context: &PromptContext, vocabulary: &[String]) -> Option<String> {
+/// fit; then, when `language` is a Whisper code with a lead sentence, that
+/// sentence opens the hint if it fits; session terms fill only the room left.
+/// Terms are placed lowest priority first, so the top vocabulary term ends the
+/// hint, because Whisper keeps the tail of `initial_prompt` when truncating and
+/// weights recency strongest. Returns `None` when there is no vocabulary and
+/// the session has no grounded terms (avoids prompting on unrelated takes and
+/// eliminates always-on prompt-echo risk).
+pub fn build_prompt_hint(context: &PromptContext, vocabulary: &[String], language: Option<&str>) -> Option<String> {
     let mut collector = TermCollector::new();
     collector.take_vocabulary(vocabulary);
+    let lead = LEAD_SENTENCES
+        .iter()
+        .find(|(code, _)| Some(*code) == language)
+        .map(|(_, sentence)| *sentence)
+        .filter(|sentence| collector.bytes + sentence.len() + 1 <= MAX_PROMPT_BYTES);
+    if let Some(sentence) = lead {
+        collector.bytes += sentence.len() + 1;
+    }
 
     if let Some(path) = context.project_path.as_deref() {
         collect_project_terms(path, &mut collector);
     }
     if let Some(title) = context.session_title.as_deref() {
         collect_title_terms(title, &mut collector);
-    }
-    for file in &context.recent_files {
-        if collector.is_full() {
-            break;
-        }
-        collect_file_terms(file, &mut collector);
     }
     for text in context.recent_texts.iter().take(MAX_RECENT_MESSAGES) {
         if collector.is_full() {
@@ -183,7 +187,10 @@ pub fn build_prompt_hint(context: &PromptContext, vocabulary: &[String]) -> Opti
     collector.terms.reverse();
     let mut prompt = collector.terms.join(", ");
     prompt.push('.');
-    Some(prompt)
+    Some(match lead {
+        Some(sentence) => format!("{sentence} {prompt}"),
+        None => prompt,
+    })
 }
 
 fn path_basename(path: &str) -> &str {
@@ -208,34 +215,26 @@ fn is_stopword(word: &str) -> bool {
     ENGLISH_STOPWORDS.contains(&lower.as_str())
 }
 
-fn split_identifier(name: &str) -> Vec<String> {
-    let mut parts = Vec::new();
-    for segment in name.split(|c: char| matches!(c, '-' | '_' | '.' | '/' | '\\' | ':') || c.is_whitespace()) {
-        if segment.is_empty() {
-            continue;
-        }
-        let chars: Vec<char> = segment.chars().collect();
-        let mut start = 0;
-        for i in 1..chars.len() {
-            let prev = chars[i - 1];
-            let curr = chars[i];
-            let next = chars.get(i + 1).copied();
-            let camel = prev.is_ascii_lowercase() && curr.is_ascii_uppercase();
-            let acronym_end = prev.is_ascii_uppercase() && curr.is_ascii_uppercase() && next.is_some_and(|n| n.is_ascii_lowercase());
-            if camel || acronym_end {
-                parts.push(chars[start..i].iter().collect::<String>());
-                start = i;
-            }
-        }
-        parts.push(chars[start..].iter().collect::<String>());
-    }
-    parts
-        .into_iter()
-        .filter(|part| {
-            let len = part.chars().count();
-            (3..=24).contains(&len) || is_acronym(part)
-        })
-        .collect()
+/// Extensions of files people read rather than say. `js` and `io` are left out: they end product names
+/// (`next.js`, `socket.io`) as often as file names.
+const FILE_EXTENSIONS: &[&str] = &[
+    "rs", "ts", "tsx", "jsx", "mjs", "cjs", "json", "toml", "yaml", "yml", "md", "txt", "py", "go", "java", "kt", "c", "h", "cpp", "hpp", "cs", "rb", "sh",
+    "ps1", "lock", "html", "css", "scss", "sql", "xml", "log", "csv", "ini", "cfg", "bat", "exe", "dll", "wav", "png", "jpg", "svg",
+];
+
+/// A file name (`whisper_server.rs`, `package.json`): spoken as words, if at all, never as the name.
+fn is_file_name(token: &str) -> bool {
+    token.rsplit_once('.').is_some_and(|(stem, extension)| !stem.is_empty() && FILE_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()))
+}
+
+/// A file path or URL (`src/voice/prompt.rs`, `C:\dev`, `./run`), as opposed to a spoken pairing such as `CI/CD`.
+fn is_path(raw: &str) -> bool {
+    let raw = raw.trim_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '/' | '\\' | '.' | '~'));
+    raw.contains('\\')
+        || raw.contains("://")
+        || raw.starts_with(['/', '.', '~'])
+        || raw.matches('/').count() >= 2
+        || (raw.contains('/') && raw.split('/').any(|segment| is_file_name(segment.trim_end_matches(|c: char| !c.is_ascii_alphanumeric()))))
 }
 
 fn collect_project_terms(path: &str, collector: &mut TermCollector) {
@@ -243,54 +242,29 @@ fn collect_project_terms(path: &str, collector: &mut TermCollector) {
     if base.is_empty() || base.starts_with('.') {
         return;
     }
-    let lower = base.to_ascii_lowercase();
-    if !GENERIC_FOLDER_NAMES.contains(&lower.as_str()) {
+    if !GENERIC_FOLDER_NAMES.contains(&base.to_ascii_lowercase().as_str()) {
         collector.push(base);
-    }
-    for word in split_identifier(base) {
-        if !is_stopword(&word) && !GENERIC_FOLDER_NAMES.contains(&word.to_ascii_lowercase().as_str()) {
-            collector.push(&word);
-        }
-    }
-}
-
-fn collect_file_terms(path: &str, collector: &mut TermCollector) {
-    let base = path_basename(path);
-    if base.is_empty() || base.starts_with('.') {
-        return;
-    }
-    // Strip trailing extensions (e.g. `.rs`, `.test.mjs` -> stem).
-    let stem = base.split('.').next().unwrap_or(base);
-    if stem.is_empty() {
-        return;
-    }
-    let lower = stem.to_ascii_lowercase();
-    let is_generic = GENERIC_FILE_STEMS.contains(&lower.as_str());
-    let has_case_mix = stem.bytes().any(|b| b.is_ascii_uppercase()) && stem.bytes().any(|b| b.is_ascii_lowercase());
-    if !is_generic && (has_case_mix || (!stem.contains(['-', '_']) && stem.len() >= 3 && stem.len() <= 24)) {
-        collector.push(stem);
-    }
-    for word in split_identifier(stem) {
-        let w_lower = word.to_ascii_lowercase();
-        if !GENERIC_FILE_STEMS.contains(&w_lower.as_str()) && !is_stopword(&word) {
-            collector.push(&word);
-        }
     }
 }
 
 fn collect_title_terms(title: &str, collector: &mut TermCollector) {
-    for raw in title.split_whitespace() {
+    for word in title.split_whitespace() {
         if collector.is_full() {
             break;
         }
-        if let Some(ascii) = leading_ascii_tech_token(raw) {
-            push_tech_token(ascii, collector);
+        if is_path(word) {
             continue;
         }
-        let cleaned = raw.trim_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_'));
-        let len = cleaned.chars().count();
-        if (2..=24).contains(&len) && !cleaned.is_ascii() {
-            collector.push(cleaned);
+        for raw in word.split('/') {
+            if let Some(ascii) = leading_ascii_tech_token(raw) {
+                push_tech_token(ascii, collector);
+                continue;
+            }
+            let cleaned = raw.trim_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_'));
+            let len = cleaned.chars().count();
+            if (2..=24).contains(&len) && !cleaned.is_ascii() {
+                collector.push(cleaned);
+            }
         }
     }
 }
@@ -317,12 +291,7 @@ fn leading_ascii_tech_token(raw: &str) -> Option<&str> {
 
 fn push_tech_token(token: &str, collector: &mut TermCollector) {
     let lower = token.to_ascii_lowercase();
-    if lower.starts_with("http") || lower.starts_with("www.") || is_hex_hash(token) || is_stopword(token) {
-        return;
-    }
-    // Path-like tokens contribute their file stem instead of raw directory chains.
-    if token.contains('/') || token.contains('\\') {
-        collect_file_terms(token, collector);
+    if lower.starts_with("http") || lower.starts_with("www.") || is_hex_hash(token) || is_stopword(token) || is_file_name(token) {
         return;
     }
     let len = token.len();
@@ -334,13 +303,6 @@ fn push_tech_token(token: &str, collector: &mut TermCollector) {
     let has_sep = token.contains(['-', '_']);
     if is_acronym(token) || (has_upper && has_lower) || has_sep || len >= 3 {
         collector.push(token);
-        if has_sep {
-            for part in split_identifier(token) {
-                if !is_stopword(&part) && !is_hex_hash(&part) {
-                    collector.push(&part);
-                }
-            }
-        }
     }
 }
 
@@ -361,10 +323,9 @@ fn collect_backticked_terms(window: &str, collector: &mut TermCollector) {
         if inside.is_empty() || inside.contains('\n') || inside.len() > 48 {
             continue;
         }
-        if inside.contains(['/', '\\']) {
-            collect_file_terms(inside, collector);
-        } else {
-            for word in inside.split_whitespace().take(3) {
+        // Paths are read, not said.
+        if !is_path(inside) {
+            for word in inside.split(|c: char| c.is_whitespace() || c == '/').filter(|w| !w.is_empty()).take(3) {
                 if let Some(token) = leading_ascii_tech_token(word) {
                     push_tech_token(token, collector);
                 }
@@ -388,23 +349,25 @@ fn collect_prose_terms(window: &str, collector: &mut TermCollector) {
         if in_code_fence {
             continue;
         }
-        for raw in line.split_whitespace() {
+        for word in line.split_whitespace() {
             if collector.is_full() {
                 return;
             }
-            if raw.contains("://") {
+            if is_path(word) {
                 continue;
             }
-            let Some(token) = leading_ascii_tech_token(raw) else { continue };
-            let is_mixed_with_non_ascii = !raw.is_ascii();
-            let is_structured = is_acronym(token)
-                || (token.bytes().any(|b| b.is_ascii_uppercase()) && token.bytes().any(|b| b.is_ascii_lowercase()))
-                || token.contains(['-', '_']);
-            // In Korean/mixed prose, even plain lowercase ASCII words ("nextest", "ffmpeg")
-            // are technical terms; in pure English prose, keep structured identifiers/acronyms
-            // to avoid flooding the prompt with ordinary vocabulary.
-            if is_structured || is_mixed_with_non_ascii {
-                push_tech_token(token, collector);
+            for raw in word.split('/') {
+                let Some(token) = leading_ascii_tech_token(raw) else { continue };
+                let is_mixed_with_non_ascii = !raw.is_ascii();
+                let is_structured = is_acronym(token)
+                    || (token.bytes().any(|b| b.is_ascii_uppercase()) && token.bytes().any(|b| b.is_ascii_lowercase()))
+                    || token.contains(['-', '_']);
+                // In Korean/mixed prose, even plain lowercase ASCII words ("nextest", "ffmpeg")
+                // are technical terms; in pure English prose, keep structured identifiers/acronyms
+                // to avoid flooding the prompt with ordinary vocabulary.
+                if is_structured || is_mixed_with_non_ascii {
+                    push_tech_token(token, collector);
+                }
             }
         }
     }
@@ -421,10 +384,10 @@ mod tests {
             &PromptContext {
                 project_path: Some(r"C:\dev\mixdog-core".into()),
                 session_title: Some("whisper-server 정확도 개선".into()),
-                recent_files: vec!["native/core/crates/mixdog-services/src/voice/whisper_server.rs".into()],
                 recent_texts: vec!["TypeScript랑 Rust에서 nextest로 `VoicePipeline` 확인하고 ffmpeg도 봐줘".into()],
             },
             &[],
+            None,
         )
         .expect("prompt");
         for expected in ["mixdog-core", "whisper-server", "VoicePipeline", "nextest", "ffmpeg", "TypeScript", "Rust"] {
@@ -436,15 +399,14 @@ mod tests {
     /// Defect caught: oversized or Korean-heavy session context exceeds Whisper's 224-token prompt ceiling or drops highest-priority terms.
     #[test]
     fn bounds_prompt_size_and_places_highest_priority_session_terms_last() {
-        let many_files: Vec<String> = (0..60).map(|i| format!("src/feature_module_{i}/ComponentAlpha{i}.tsx")).collect();
         let prompt = build_prompt_hint(
             &PromptContext {
                 project_path: Some("/workspace/trib-audio-engine".into()),
                 session_title: Some("DictationFix".into()),
-                recent_files: many_files,
-                recent_texts: vec!["SomeVeryLongConversationTerm ".repeat(100)],
+                recent_texts: vec![(0..80).map(|i| format!("ComponentAlpha{i}")).collect::<Vec<_>>().join(" ")],
             },
             &[],
+            None,
         )
         .expect("prompt");
         assert!(prompt.len() <= MAX_PROMPT_BYTES, "prompt exceeded UTF-8 byte bound: {}", prompt.len());
@@ -455,33 +417,75 @@ mod tests {
 
         // Korean-heavy titles use 3 UTF-8 bytes per Hangul syllable and must still stay under the 224-token byte ceiling.
         let korean_title = (0..40).map(|i| format!("음성인식정확도개선작업{i}")).collect::<Vec<_>>().join(" ");
-        let ko_prompt = build_prompt_hint(&PromptContext { session_title: Some(korean_title), ..Default::default() }, &[]).expect("ko prompt");
+        let ko_prompt = build_prompt_hint(&PromptContext { session_title: Some(korean_title), ..Default::default() }, &[], Some("ko")).expect("ko prompt");
         assert!(ko_prompt.len() <= MAX_PROMPT_BYTES, "Korean prompt exceeded UTF-8 byte bound: {}", ko_prompt.len());
     }
 
-    /// Defect caught: generic filenames, URLs, and commit hashes pollute the finite prompt slots.
+    /// Defect caught: URLs, commit hashes, file paths and file names fill the finite prompt slots with text nobody says.
     #[test]
-    fn filters_urls_hex_hashes_and_generic_file_stems() {
+    fn filters_urls_hex_hashes_paths_and_file_names() {
         let prompt = build_prompt_hint(
             &PromptContext {
                 project_path: None,
-                session_title: None,
-                recent_files: vec!["src/index.ts".into(), "src/mod.rs".into(), "src/VoicePipeline.rs".into()],
-                recent_texts: vec!["see https://example.com/foo/bar commit 9518ed619a and `VoicePipeline`".into()],
+                session_title: Some("native/core/voice/whisper_server.rs 고치기".into()),
+                recent_texts: vec![
+                    "see https://example.com/foo/bar commit 9518ed619a and `VoicePipeline` in `src/voice/prompt.rs`, then package.json 확인".into(),
+                ],
             },
             &[],
+            None,
         )
         .expect("prompt");
         assert!(prompt.contains("VoicePipeline"), "{prompt}");
-        assert!(!prompt.contains("https"), "{prompt}");
-        assert!(!prompt.contains("9518ed619a"), "{prompt}");
-        assert!(!prompt.split(", ").any(|t| t.trim_end_matches('.') == "index"), "{prompt}");
+        for absent in ["https", "9518ed619a", "native", "whisper_server", "prompt", "package"] {
+            assert!(!prompt.contains(absent), "{absent} in {prompt}");
+        }
+    }
+
+    /// Defect caught: spoken product names (`next.js`, `socket.io`) were dropped as file names, and a title word
+    /// with a slash (`CI/CD`) was skipped as a path.
+    #[test]
+    fn keeps_dotted_product_names_and_slash_pairs_but_not_paths() {
+        let prompt = build_prompt_hint(
+            &PromptContext { session_title: Some("next.js랑 socket.io CI/CD 정리, src/main.rs 수정".into()), ..Default::default() },
+            &[],
+            None,
+        )
+        .expect("prompt");
+        let terms: Vec<&str> = prompt.trim_end_matches('.').split(", ").collect();
+        for kept in ["next.js", "socket.io", "CI", "CD"] {
+            assert!(terms.contains(&kept), "{kept} missing from {prompt}");
+        }
+        for dropped in ["src", "main", "main.rs"] {
+            assert!(!terms.contains(&dropped), "{dropped} in {prompt}");
+        }
     }
 
     /// Defect caught: an empty session injects an always-on global prompt that risks prompt-echo hallucinations.
     #[test]
     fn empty_context_returns_none_to_avoid_unnecessary_prompt_echo() {
-        assert_eq!(build_prompt_hint(&PromptContext::default(), &[]), None);
+        assert_eq!(build_prompt_hint(&PromptContext::default(), &[], None), None);
+        assert_eq!(build_prompt_hint(&PromptContext::default(), &[], Some("ko")), None);
+    }
+
+    /// Defect caught: a Korean take was prompted with a bare list of English identifiers, pulling the decoder toward
+    /// English; or the lead sentence took room from the user's vocabulary.
+    #[test]
+    fn a_known_language_leads_the_hint_with_a_sentence_in_that_language() {
+        let ko = build_prompt_hint(&PromptContext::default(), &lines(&["김서연", "Mixdog"]), Some("ko")).expect("hint");
+        assert_eq!(ko, "네, 오늘 작업을 이어서 진행할게요. Mixdog, 김서연.");
+        assert_eq!(build_prompt_hint(&PromptContext::default(), &lines(&["Kubernetes"]), Some("auto")).as_deref(), Some("Kubernetes."));
+        assert_eq!(build_prompt_hint(&PromptContext::default(), &lines(&["Kubernetes"]), Some("sv")).as_deref(), Some("Kubernetes."));
+
+        // A vocabulary that fills the budget keeps every term it fits and goes without the sentence.
+        let entered: Vec<String> = (0..18).map(|i| format!("vocab-{i:04}")).collect();
+        let full = build_prompt_hint(&PromptContext::default(), &entered, Some("ko")).expect("hint");
+        assert_eq!(full, build_prompt_hint(&PromptContext::default(), &entered, None).expect("hint"));
+
+        // The sentence counts against the budget session terms fill.
+        let busy = PromptContext { recent_texts: vec![(0..80).map(|i| format!("ComponentAlpha{i}")).collect::<Vec<_>>().join(" ")], ..Default::default() };
+        let hint = build_prompt_hint(&busy, &[], Some("ko")).expect("hint");
+        assert!(hint.starts_with("네, 오늘 작업을 이어서 진행할게요. ") && hint.len() <= MAX_PROMPT_BYTES, "{hint}");
     }
 
     fn lines(terms: &[&str]) -> Vec<String> {
@@ -495,18 +499,17 @@ mod tests {
     /// Defect caught: an empty (or blank-only) vocabulary changes the session hint dictation sent before vocabularies existed.
     #[test]
     fn empty_vocabulary_leaves_the_session_hint_unchanged() {
-        // "/repo/mixdog-voice" yields its basename, then its words; the hint lists them lowest priority first.
-        let today = "voice, mixdog, mixdog-voice.";
-        assert_eq!(build_prompt_hint(&project("/repo/mixdog-voice"), &[]).as_deref(), Some(today));
-        assert_eq!(build_prompt_hint(&project("/repo/mixdog-voice"), &lines(&["", "   "])).as_deref(), Some(today));
-        assert_eq!(build_prompt_hint(&PromptContext::default(), &lines(&["", " "])), None);
+        let today = "mixdog-voice.";
+        assert_eq!(build_prompt_hint(&project("/repo/mixdog-voice"), &[], None).as_deref(), Some(today));
+        assert_eq!(build_prompt_hint(&project("/repo/mixdog-voice"), &lines(&["", "   "]), None).as_deref(), Some(today));
+        assert_eq!(build_prompt_hint(&PromptContext::default(), &lines(&["", " "]), None), None);
     }
 
     /// Defect caught: a saved vocabulary is not sent when the session has no context of its own.
     #[test]
     fn vocabulary_alone_makes_a_hint_with_the_top_term_last() {
-        assert_eq!(build_prompt_hint(&PromptContext::default(), &lines(&["Kubernetes"])).as_deref(), Some("Kubernetes."));
-        assert_eq!(build_prompt_hint(&PromptContext::default(), &lines(&["김서연", "Mixdog"])).as_deref(), Some("Mixdog, 김서연."));
+        assert_eq!(build_prompt_hint(&PromptContext::default(), &lines(&["Kubernetes"]), None).as_deref(), Some("Kubernetes."));
+        assert_eq!(build_prompt_hint(&PromptContext::default(), &lines(&["김서연", "Mixdog"]), None).as_deref(), Some("Mixdog, 김서연."));
     }
 
     /// Defect caught: an oversized vocabulary is cut mid-term, keeps lower lines over higher ones, or overruns the hint budget.
@@ -518,7 +521,7 @@ mod tests {
         assert_eq!(fit.used, entered[..18].to_vec());
         assert_eq!(fit.dropped, entered[18..].to_vec());
 
-        let hint = build_prompt_hint(&PromptContext::default(), &entered).expect("hint");
+        let hint = build_prompt_hint(&PromptContext::default(), &entered, None).expect("hint");
         let mut sent: Vec<&str> = hint.trim_end_matches('.').split(", ").collect();
         sent.reverse();
         assert_eq!(sent, entered[..18].iter().map(String::as_str).collect::<Vec<_>>());
@@ -538,14 +541,14 @@ mod tests {
     /// Defect caught: session terms take room the vocabulary needs, or are not added where room is left.
     #[test]
     fn session_terms_fill_only_the_room_the_vocabulary_leaves() {
-        // 18 ten-byte terms leave 5 bytes: no session term of "/repo/mixdog-voice" (12, 6 and 5 bytes, plus ", ") fits.
+        // 18 ten-byte terms leave 5 bytes: the 12-byte "mixdog-voice" (plus ", ") does not fit.
         let entered: Vec<String> = (0..18).map(|i| format!("vocab-{i:04}")).collect();
-        let full = build_prompt_hint(&project("/repo/mixdog-voice"), &entered).expect("hint");
-        assert_eq!(full, build_prompt_hint(&PromptContext::default(), &entered).expect("hint"));
+        let full = build_prompt_hint(&project("/repo/mixdog-voice"), &entered, None).expect("hint");
+        assert_eq!(full, build_prompt_hint(&PromptContext::default(), &entered, None).expect("hint"));
 
-        assert_eq!(build_prompt_hint(&project("/repo/mixdog-voice"), &lines(&["Kubernetes"])).as_deref(), Some("voice, mixdog, mixdog-voice, Kubernetes."));
+        assert_eq!(build_prompt_hint(&project("/repo/mixdog-voice"), &lines(&["Kubernetes"]), None).as_deref(), Some("mixdog-voice, Kubernetes."));
         // A session term the vocabulary already holds (any case) is not repeated.
-        assert_eq!(build_prompt_hint(&project("/repo/mixdog-voice"), &lines(&["Mixdog-Voice"])).as_deref(), Some("voice, mixdog, Mixdog-Voice."));
+        assert_eq!(build_prompt_hint(&project("/repo/mixdog-voice"), &lines(&["Mixdog-Voice"]), None).as_deref(), Some("Mixdog-Voice."));
     }
 
     /// Defect caught: blank lines or repeated terms spend the hint budget or show as unused terms.
@@ -553,7 +556,7 @@ mod tests {
     fn duplicate_and_blank_vocabulary_lines_are_ignored() {
         let entered = lines(&["", "Kubernetes", "  ", "kubernetes", " Mixdog ", "Kubernetes"]);
         assert_eq!(fit_vocabulary(&entered), VocabularyFit { used: lines(&["Kubernetes", "Mixdog"]), dropped: vec![] });
-        assert_eq!(build_prompt_hint(&PromptContext::default(), &entered).as_deref(), Some("Mixdog, Kubernetes."));
+        assert_eq!(build_prompt_hint(&PromptContext::default(), &entered, None).as_deref(), Some("Mixdog, Kubernetes."));
 
         let mut over: Vec<String> = (0..20).map(|i| format!("vocab-{i:04}")).collect();
         over.push("VOCAB-0019".into());

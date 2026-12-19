@@ -85,6 +85,10 @@ impl VoiceSettingsSource for ConfigVoiceSettings {
     fn voice_section(&self) -> Value {
         self.config.get("voice").unwrap_or_else(|| Value::Object(Map::new()))
     }
+
+    fn profile_language(&self) -> Option<String> {
+        self.config.agent().get("profile").and_then(|profile| profile.get("language")).and_then(Value::as_str).map(str::to_owned)
+    }
 }
 
 #[async_trait]

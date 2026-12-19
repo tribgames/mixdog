@@ -346,7 +346,6 @@ mod tests {
         let service = VoiceService::new(pipeline, setup, Arc::new(NoHints)).with_prompt_source(Arc::new(FixedPrompt(PromptContext {
             project_path: Some("/repo/mixdog-voice".into()),
             session_title: Some("Whisper 정확도".into()),
-            recent_files: vec!["src/voice/whisper_server.rs".into()],
             recent_texts: vec!["`VoicePipeline`에서 beam_size 확인".into()],
         })));
 
@@ -1081,7 +1080,7 @@ impl VoiceService {
                 if prompt_context.project_path.is_none() {
                     prompt_context.project_path = fallback_project;
                 }
-                let prompt = build_prompt_hint(&prompt_context, &self.pipeline.settings().vocabulary);
+                let prompt = build_prompt_hint(&prompt_context, &self.pipeline.settings().vocabulary, Some(&self.pipeline.whisper_language()));
                 let attachment = format!("dictation-{}", uuid::Uuid::new_v4());
                 struct ForgetOnDrop<'a>(&'a VoicePipeline, &'a str);
                 impl Drop for ForgetOnDrop<'_> {

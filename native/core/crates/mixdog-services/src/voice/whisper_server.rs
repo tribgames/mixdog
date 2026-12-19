@@ -55,6 +55,12 @@ const WHISPER_BEAM_SIZE: &str = "5";
 const WHISPER_BEST_OF: &str = "5";
 const NO_SPEECH_PROB_THRESHOLD: f64 = 0.6;
 const AVG_LOGPROB_THRESHOLD: f64 = -1.0;
+/// Decoding sent with every request, so a server default changing under a pinned build bump cannot move it:
+/// greedy-certain first pass, a retry 0.2 hotter while the output is repetitive (entropy) or unsure (log
+/// probability), and a window skipped as silence when both its no-speech probability and log probability say so.
+/// The server takes temperature only per request.
+const DECODING_FIELDS: [(&str, &str); 5] =
+    [("temperature", "0.0"), ("temperature_inc", "0.2"), ("entropy_thold", "2.4"), ("logprob_thold", "-1.0"), ("no_speech_thold", "0.6")];
 const PHANTOM_NO_SPEECH_PROB_THRESHOLD: f64 = 0.4;
 
 /// Vulkan builds of `whisper.cpp@306c88f4` default to `--flash-attn`, which stalls on
@@ -339,7 +345,7 @@ fn read_wav(path: &Path) -> std::io::Result<Vec<u8>> {
     std::fs::read(path)
 }
 
-/// `file`, `response_format=verbose_json`, optional `language`, and optional `prompt`.
+/// `file`, `response_format=verbose_json`, the decoding fields, optional `language`, and optional `prompt`.
 pub(crate) fn multipart_body(boundary: &str, filename: &str, wav: &[u8], language: Option<&str>, prompt: Option<&str>) -> Vec<u8> {
     let mut body = Vec::with_capacity(wav.len() + 512 + prompt.map_or(0, str::len));
     // `file` carries the wav as `audio/wav` under its file name; the others are plain text.
@@ -355,6 +361,9 @@ pub(crate) fn multipart_body(boundary: &str, filename: &str, wav: &[u8], languag
     };
     field("file", filename, Some(wav));
     field("response_format", "verbose_json", None);
+    for (name, value) in DECODING_FIELDS {
+        field(name, value, None);
+    }
     if let Some(language) = language {
         field("language", language, None);
     }
@@ -543,6 +552,11 @@ mod tests {
         let body = multipart_body("B", "a.wav", b"RIFF", Some("ko"), Some("TypeScript, Mixdog."));
         let text = String::from_utf8(body).unwrap();
         assert!(text.contains("name=\"response_format\"\r\n\r\nverbose_json\r\n"));
+        for (name, value) in
+            [("temperature", "0.0"), ("temperature_inc", "0.2"), ("entropy_thold", "2.4"), ("logprob_thold", "-1.0"), ("no_speech_thold", "0.6")]
+        {
+            assert!(text.contains(&format!("name=\"{name}\"\r\n\r\n{value}\r\n")), "{name} missing");
+        }
         assert!(text.contains("name=\"language\"\r\n\r\nko\r\n"));
         assert!(text.ends_with("name=\"prompt\"\r\n\r\nTypeScript, Mixdog.\r\n--B--\r\n"));
         assert!(!text.contains("carry_initial_prompt"));
@@ -621,7 +635,7 @@ mod tests {
     #[test]
     fn a_vocabulary_read_back_on_silence_is_dropped_and_kept_when_spoken() {
         let vocabulary = vec!["김서연".to_owned(), "Kubernetes".to_owned()];
-        let hint = super::super::prompt::build_prompt_hint(&super::super::prompt::PromptContext::default(), &vocabulary);
+        let hint = super::super::prompt::build_prompt_hint(&super::super::prompt::PromptContext::default(), &vocabulary, None);
         let take = |no_speech: f64| {
             serde_json::json!({"text": "김서연, Kubernetes.", "segments": [{"text": "김서연, Kubernetes.", "no_speech_prob": no_speech, "avg_logprob": -0.3}]})
                 .to_string()
