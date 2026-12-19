@@ -6,4 +6,4 @@ language: ko, ja, zh-Hans, zh-Hant, es, fr, de, pt, ru, it, vi, th, id, hi, ar, 
 role: lead, bot
 ---
 
-Write all user-facing text in {language}, including the short notes between tool calls.
+Write all user-facing text in {language}; this sets the language only, not how often to write.
