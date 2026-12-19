@@ -327,7 +327,8 @@ mod tests {
 
         // The cap stopped the answer inside a character, which the provider sent as U+FFFD, or a finished answer holds
         // one: no title is made of it, and the next configured route is asked.
-        for cut in [("깔끔한 대시보드와 \u{FFFD}", "max_tokens"), ("Ship the launch 🚀 \u{FFFD}", "max_tokens"), ("깔끔한 \u{FFFD} 대시보드", "end_turn")] {
+        for cut in [("깔끔한 대시보드와 \u{FFFD}", "max_tokens"), ("Ship the launch 🚀 \u{FFFD}", "max_tokens"), ("깔끔한 \u{FFFD} 대시보드", "end_turn")]
+        {
             *agent.1.lock().unwrap() = Some(cut);
             *active_cfg.lock().unwrap() = config(json!({ "agents": { "maintainer": { "provider": "acp-agent", "model": "capped" } } }));
             let out = title.generate("깔끔한 대시보드를 만들어 주세요 🚀", "sess_cut", "ko", &CancellationToken::new()).await;

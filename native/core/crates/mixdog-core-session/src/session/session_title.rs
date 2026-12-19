@@ -1185,7 +1185,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_third_title_with_no_usable_answer_is_not_asked_again_for_the_same_exchanges() {
-        let rig = Rig::new(Err(TitleError::Unusable("Session title answer was cut off before it ended".into())), json!({ "title": "Parser crash fix", "generatedTitleStage": "first" }));
+        let rig = Rig::new(
+            Err(TitleError::Unusable("Session title answer was cut off before it ended".into())),
+            json!({ "title": "Parser crash fix", "generatedTitleStage": "first" }),
+        );
         assert_eq!(rig.turn_end(exchanges(3)), Some(true));
         rig.until("the failure", |rig| !rig.lines("failed").is_empty()).await;
         assert_eq!(rig.turn_end(exchanges(4)), Some(false), "the next turn holds the same first three exchanges");
