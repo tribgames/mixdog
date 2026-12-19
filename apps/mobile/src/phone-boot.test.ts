@@ -278,6 +278,64 @@ test('going to background or screen lock suspends cleanly at once without a 30 s
   }
 });
 
+test('each stay in the background runs the renderer caches registered for idle reclaim once', async () => {
+  resetPage();
+  const { bootPhone } = await import('./phone-boot.ts');
+  const { registerIdleReclaim } = await import('../../desktop/src/renderer/idle-reclaim.ts');
+  let reclaims = 0;
+  const unregister = registerIdleReclaim(() => {
+    reclaims += 1;
+  });
+  const identity = await generateRelayE2EEServerIdentity();
+  const sockets: Array<ReturnType<typeof readyRelaySocket>> = [];
+  const dialed: Array<{ n: number; resolve(): void }> = [];
+  const dial = (n: number) =>
+    new Promise<void>((resolve) => (sockets.length >= n ? resolve() : dialed.push({ n, resolve })));
+  const ctx = makeCtx(identity);
+  const boot = bootPhone(ctx, {
+    version: conformanceOptions.clientInfo.version,
+    createSocket: () => {
+      const far = readyRelaySocket(identity);
+      sockets.push(far);
+      for (const waiter of dialed.filter((w) => w.n <= sockets.length)) {
+        dialed.splice(dialed.indexOf(waiter), 1);
+        waiter.resolve();
+      }
+      far.start();
+      return far.ws;
+    },
+    suspendApplies: () => true,
+    visualizePanels: () => [],
+    random: () => 0.5,
+    updateRequired() {},
+  });
+  await boot.synced();
+  try {
+    assert.equal(reclaims, 0, 'a page in front reclaims nothing');
+    // One stay in the background tells it three ways: the page hides, leaves, and the app is backgrounded.
+    doc.visibilityState = 'hidden';
+    emit(documentListeners, 'visibilitychange');
+    emit(windowListeners, 'pagehide');
+    emit(windowListeners, NATIVE_BACKGROUND_EVENT);
+    assert.equal(reclaims, 1, 'the stay reclaims once');
+
+    doc.visibilityState = 'visible';
+    emit(documentListeners, 'visibilitychange');
+    await dial(2);
+    await boot.synced();
+    assert.equal(reclaims, 1, 'the return reclaims nothing');
+
+    doc.visibilityState = 'hidden';
+    emit(documentListeners, 'visibilitychange');
+    emit(windowListeners, 'pagehide');
+    assert.equal(reclaims, 2, 'the next stay reclaims again');
+  } finally {
+    unregister();
+    boot.resetPairing();
+    resetPage();
+  }
+});
+
 test('a media session that replaces another tells mounted previews to resolve their lane URLs again', async () => {
   resetPage();
   const { bootPhone } = await import('./phone-boot.ts');

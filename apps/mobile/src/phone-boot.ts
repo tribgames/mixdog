@@ -3,6 +3,7 @@
 // banner and the gates) is driven from the client's status.
 import { ladderDelay, type ProtocolClient, type SessionFold } from '../../../packages/protocol-client/src/index.ts';
 import { earlyUiT } from '../../desktop/src/renderer/early-ui-i18n.ts';
+import { runIdleReclaim } from '../../desktop/src/renderer/idle-reclaim.ts';
 import { deviceTakenMessage } from '../../desktop/src/renderer/remote-pairing-recovery.ts';
 import {
   REMOTE_CONNECTION_READY_EVENT,
@@ -662,10 +663,13 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
     if (phone?.client.status.state === 'ready') catchUp(true);
   };
   const enterBackground = (immediate: boolean): void => {
+    const leaving = !wasHidden;
     wasHidden = true;
     holdSessions();
     currentLink()?.hidden();
     note((t) => t.away('background'));
+    // The phone's idle window: the renderer's recomputable caches drop once per stay in the background.
+    if (leaving) runIdleReclaim();
     if (!env.suspendApplies() || ctx.backgroundSuspended) return;
     if (!background) {
       background = true;

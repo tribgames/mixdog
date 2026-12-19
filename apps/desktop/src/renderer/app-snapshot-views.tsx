@@ -83,13 +83,14 @@ export function useDesktopSnapshotSelector<T>(
   isEqual: (left: T, right: T) => boolean = Object.is,
   enabled = true
 ): T {
-  const cached = useRef<{ value: T } | null>(null);
+  const cached = useRef<{ value: T; enabled: boolean } | null>(null);
+  // Disabled, the selection is read from the empty snapshot, never compared with a live one: the last live snapshot is
+  // not kept for a later enable, which reads the store anew.
   const getSelection = useCallback(() => {
-    if (!enabled && cached.current) return cached.current.value;
-    const next = selector(store.getSnapshot());
+    const next = selector(enabled ? store.getSnapshot() : EMPTY_SNAPSHOT);
     const previous = cached.current;
-    if (previous && isEqual(previous.value, next)) return previous.value;
-    cached.current = { value: next };
+    if (previous?.enabled === enabled && isEqual(previous.value, next)) return previous.value;
+    cached.current = { value: next, enabled };
     return next;
   }, [enabled, isEqual, selector, store]);
   const subscribe = useCallback(
@@ -855,6 +856,21 @@ type SnapshotUtilityDockProps = Omit<
   hidden: boolean;
 };
 
+/** The dock's snapshot, followed only while shown. Hidden, the dock keeps only the project it showed, not the snapshot:
+ *  its tree and git state are keyed by it, so a return presents them as they were in its first commit. A hook of its own
+ *  so the dock's long-lived callbacks share no closure context with the snapshot. */
+function useUtilityDockSnapshot(store: DesktopSnapshotStore, hidden: boolean): Snapshot {
+  const hostSnapshot = useDesktopSnapshotSelector(store, selectDesktopSnapshot, desktopDockSnapshotsEqual, !hidden);
+  const shownProjectRef = useRef<Snapshot>(EMPTY_SNAPSHOT);
+  useLayoutEffect(() => {
+    if (hidden) return;
+    const held = shownProjectRef.current;
+    if (held.currentProject === hostSnapshot.currentProject && held.project === hostSnapshot.project) return;
+    shownProjectRef.current = { currentProject: hostSnapshot.currentProject, project: hostSnapshot.project };
+  }, [hidden, hostSnapshot]);
+  return hidden ? shownProjectRef.current : hostSnapshot;
+}
+
 export const SnapshotUtilityDock = memo(function SnapshotUtilityDock({
   snapshotStore,
   hidden,
@@ -867,12 +883,7 @@ export const SnapshotUtilityDock = memo(function SnapshotUtilityDock({
   useEffect(() => {
     if ((!hidden || prewarm) && !activated) setActivated(true);
   }, [activated, hidden, prewarm]);
-  const hostSnapshot = useDesktopSnapshotSelector(
-    snapshotStore,
-    selectDesktopSnapshot,
-    desktopDockSnapshotsEqual,
-    activated || !hidden
-  );
+  const snapshot = useUtilityDockSnapshot(snapshotStore, hidden);
   // Read at the moment of use: the dock's snapshot slice skips model changes.
   const readComposerModel = useCallback(
     // A focused session owns the engine snapshot's model; a draft composer
@@ -888,7 +899,7 @@ export const SnapshotUtilityDock = memo(function SnapshotUtilityDock({
     <UtilityDock
       {...props}
       prewarm={prewarm}
-      snapshot={hidden ? EMPTY_SNAPSHOT : hostSnapshot}
+      snapshot={snapshot}
       readComposerModel={readComposerModel}
     />
   );
