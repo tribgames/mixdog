@@ -148,7 +148,7 @@ pub(crate) struct RequestFork {
 impl ForkSender for RequestFork {
     async fn send(&self, route: &SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
         if self.provider_name != route.provider_name || self.request.model != route.model {
-            return Err(SummaryFailure::Failed("saved compaction request is on a different route".to_owned()));
+            return Err(SummaryFailure::ForkUnavailable("saved compaction request is on a different route".to_owned()));
         }
         self.send_fork().await
     }
@@ -162,7 +162,7 @@ impl RequestFork {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-            .ok_or_else(|| SummaryFailure::Failed("saved compaction request has no settled reply".to_owned()))?;
+            .ok_or_else(|| SummaryFailure::ForkUnavailable("saved compaction request has no settled reply".to_owned()))?;
         let mut fork = forked_request(&self.request, Some(&reply), &forked_compaction_prompt());
         // The ledger source, and a transport scope of its own: no pooled socket or response chain of the
         // main session is touched (`forkTransportScope(sessionId, 'compact')`).
@@ -192,6 +192,7 @@ impl RequestFork {
                 })
             }
             Ok(None) => Err(SummaryFailure::Aborted),
+            Err(error) if error.tail_refusal.is_some() => Err(SummaryFailure::ForkUnavailable(error.into_message())),
             Err(error) => {
                 mixdog_ai::service::error_text::trace_compaction_error(self.thread.as_str(), &self.provider_name, &self.request.model, "fork", &error);
                 Err(SummaryFailure::Failed(mixdog_ai::service::error_text::provider_cause_text(&error)))
@@ -320,6 +321,71 @@ mod tests {
             .collect();
         assert_eq!(phases, ["attempt-started", "attempt-failed"]);
         assert!(lines.iter().all(|(_, _, line)| !line.contains("private")));
+    }
+
+    /// A fork the saved request cannot make reaches no provider: the summary route is still unasked.
+    #[tokio::test]
+    async fn a_fork_the_saved_request_cannot_make_is_unavailable_without_a_send() {
+        let fork = RequestFork {
+            thread: ThreadId::from("t"),
+            provider_name: "mock".into(),
+            provider: Arc::new(MockProvider::new([])),
+            request: Arc::new(request("hi")),
+            reply: Arc::new(Mutex::new(None)),
+        };
+        let route = |provider_name: &str| SummaryRoute {
+            step: RouteStep::Session,
+            provider_name: provider_name.into(),
+            model: "mock-model".into(),
+            context_window: 100_000,
+            calibration: 1.0,
+            fast: false,
+            effort: None,
+            sender: Arc::new(Quiet),
+        };
+        assert!(matches!(fork.send(&route("mock-next")).await, Err(SummaryFailure::ForkUnavailable(_))), "a different route");
+        assert!(matches!(fork.send(&route("mock")).await, Err(SummaryFailure::ForkUnavailable(_))), "no settled reply");
+    }
+
+    /// A fork the session's cache owner refuses before transport reaches no provider: the summary route is still unasked.
+    #[tokio::test]
+    async fn a_fork_the_cache_owner_refuses_before_transport_is_unavailable() {
+        use mixdog_core_api::domain::cache_tail::{Cold, TailRefusal};
+        use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
+        use mixdog_core_api::domain::provider::{ModelStream, ProviderError, WireCodec};
+        use mixdog_core_api::domain::retry::RetryPolicy;
+
+        struct Refusing(MockProvider, TailRefusal);
+        #[async_trait]
+        impl ProviderAdapter for Refusing {
+            fn release_send(&self, _group: &str) {}
+            fn id(&self) -> &ProviderId {
+                self.0.id()
+            }
+            fn codec(&self) -> &dyn WireCodec {
+                self.0.codec()
+            }
+            fn retry_policy(&self) -> &RetryPolicy {
+                self.0.retry_policy()
+            }
+            fn keepalive(&self) -> &KeepaliveSchedule {
+                self.0.keepalive()
+            }
+            async fn attempt(&self, _: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
+                Err(ProviderError::tail_refused(self.1))
+            }
+        }
+
+        for refusal in [TailRefusal::Skip(Cold::Expired), TailRefusal::Stale] {
+            let fork = RequestFork {
+                thread: ThreadId::from("t"),
+                provider_name: "mock".into(),
+                provider: Arc::new(Refusing(MockProvider::new([]), refusal)),
+                request: Arc::new(request("hi")),
+                reply: Arc::new(Mutex::new(Some(reply("ok")))),
+            };
+            assert!(matches!(fork.send_fork().await, Err(SummaryFailure::ForkUnavailable(_))), "{refusal:?}");
+        }
     }
 
     /// After a model fallback the run's next send is captured on the destination: its saved request names the destination's

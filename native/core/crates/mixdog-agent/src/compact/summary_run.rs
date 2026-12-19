@@ -70,6 +70,8 @@ pub enum SummaryFailure {
     /// The call was cancelled: the abort propagates, no route is tried after it.
     Aborted,
     Failed(String),
+    /// The saved request could not be forked: nothing reached the provider, so the route is still unasked.
+    ForkUnavailable(String),
 }
 
 /// Node `fallsToNextRoute`: a failure out of quota, unavailable to the account or naming a model
@@ -89,7 +91,7 @@ impl From<SummaryFailure> for CompactError {
         match failure {
             SummaryFailure::Overflow(text) => Self::Overflow(text),
             SummaryFailure::Aborted => Self::Aborted,
-            SummaryFailure::NextRoute(text) | SummaryFailure::Failed(text) => Self::Failed(text),
+            SummaryFailure::NextRoute(text) | SummaryFailure::Failed(text) | SummaryFailure::ForkUnavailable(text) => Self::Failed(text),
         }
     }
 }
@@ -311,6 +313,7 @@ enum FailureReason {
     ProviderUnavailable,
     ProviderError,
     Aborted,
+    ForkUnavailable,
 }
 
 impl FailureReason {
@@ -320,6 +323,7 @@ impl FailureReason {
             SummaryFailure::NextRoute(_) => Self::ProviderUnavailable,
             SummaryFailure::Failed(_) => Self::ProviderError,
             SummaryFailure::Aborted => Self::Aborted,
+            SummaryFailure::ForkUnavailable(_) => Self::ForkUnavailable,
         }
     }
 
@@ -334,6 +338,7 @@ impl FailureReason {
             Self::ProviderUnavailable => "provider_unavailable",
             Self::ProviderError => "provider_error",
             Self::Aborted => "aborted",
+            Self::ForkUnavailable => "fork_unavailable",
         }
     }
 }
@@ -1445,11 +1450,14 @@ async fn summarize_on_shared_prefix_inner(
                 RequestKind::Fork,
                 FailureReason::from_sender(&error).as_str(),
             );
+            let sent = !matches!(error, SummaryFailure::ForkUnavailable(_));
             let message = match error {
-                SummaryFailure::NextRoute(text) | SummaryFailure::Failed(text) | SummaryFailure::Overflow(text) => Some(text),
+                SummaryFailure::NextRoute(text) | SummaryFailure::Failed(text) | SummaryFailure::Overflow(text) | SummaryFailure::ForkUnavailable(text) => {
+                    Some(text)
+                }
                 SummaryFailure::Aborted => None,
             };
-            return Ok(Forked::Fallback { reason: "error", spent: None, sent: true, message });
+            return Ok(Forked::Fallback { reason: "error", spent: None, sent, message });
         }
     };
     log_spend(spent, &response, (route.step.name(), &route.provider_name, &route.model, true), route.fast, None, request.cache_strategy.clone(), started);
@@ -2872,5 +2880,145 @@ mod tests {
             "window 2 must be able to exceed window 1's halved retry ceiling when provider budget permits"
         );
         assert!(accepted[0].contains("GROW_MSG_00") && accepted.last().expect("final window").contains("GROW_MSG_15"));
+    }
+
+    /// A warm fork of the session's `p-main`/`main-m` request whose send fails with `failure`.
+    struct FailingFork {
+        failure: fn() -> SummaryFailure,
+        sends: Mutex<usize>,
+    }
+
+    impl FailingFork {
+        fn new(failure: fn() -> SummaryFailure) -> Self {
+            Self { failure, sends: Mutex::new(0) }
+        }
+
+        fn sends(&self) -> usize {
+            *self.sends.lock().unwrap()
+        }
+    }
+
+    #[async_trait]
+    impl ForkSource for FailingFork {
+        fn warm(&self) -> bool {
+            true
+        }
+        fn request(&self) -> Option<ForkRequest> {
+            Some(ForkRequest { provider_name: "p-main".into(), model: "main-m".into(), prompt_tokens: 1_000, shared_prefix_messages: 1, cache_strategy: None })
+        }
+        async fn send(&self, _: &SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
+            *self.sends.lock().unwrap() += 1;
+            Err((self.failure)())
+        }
+    }
+
+    const STALE_FORK: &str = "saved compaction request is no longer current";
+    const PROVIDER_DENIED: &str = "Access denied by the provider.";
+
+    fn stale_fork() -> SummaryFailure {
+        SummaryFailure::ForkUnavailable(STALE_FORK.into())
+    }
+
+    fn provider_denied() -> SummaryFailure {
+        SummaryFailure::Failed(PROVIDER_DENIED.into())
+    }
+
+    fn main_route(sender: Arc<dyn SummarySender>) -> RouteEntry {
+        RouteEntry { step: RouteStep::Session, provider: "p-main", model: "main-m", context_window: 20_000, sender }
+    }
+
+    #[tokio::test]
+    async fn only_a_fork_that_reached_the_provider_was_the_routes_request() {
+        let messages = six_records();
+        let route = main_route(Arc::new(QueueSender::new(vec![]))).route();
+        for (fork, reached, text) in [(FailingFork::new(stale_fork), false, STALE_FORK), (FailingFork::new(provider_denied), true, PROVIDER_DENIED)] {
+            match summarize_on_shared_prefix(&fork, &route, &messages).await {
+                Ok(Forked::Fallback { reason, spent, sent, message }) => {
+                    assert_eq!((reason, sent, spent.is_none()), ("error", reached, true));
+                    assert_eq!(message.as_deref(), Some(text));
+                }
+                _ => panic!("a failed fork falls back"),
+            }
+            assert_eq!(fork.sends(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_fork_that_never_left_the_process_is_followed_by_the_isolated_request_on_that_route() {
+        let owner = ProviderId::from("test");
+        let meter = MessageMeter { media: &NoMedia, replay_owner: &owner };
+        let fresh = FreshContext {
+            tail: TailContext { meter: &meter, rows: &RawRows, archive: &NoArchive, redactor: &NoRedaction, preview: true },
+            attachments: &NoAttachments,
+        };
+        let messages = six_records();
+        let session = Arc::new(QueueSender::new(vec![ok_response(valid_summary("ISOLATED_AFTER_UNSENT_FORK"), 400, 50)]));
+        let resolver = StaticResolver { session: Some("sess-unsent-fork"), routes: vec![main_route(session.clone())] };
+        let fork = FailingFork::new(stale_fork);
+        let cx = SummarizeContext { fork: &fork, ..plan_context(&fresh, &resolver, &messages) };
+
+        let (step, got) = summarize_on_plan(&cx, &plan(SummaryMode::Session, true)).await.expect("the isolated request summarizes");
+
+        assert_eq!(step, RouteStep::Session);
+        assert_eq!(got.summary, valid_summary("ISOLATED_AFTER_UNSENT_FORK"));
+        assert_eq!((got.mode, got.shared_prefix_fallback), ("isolated", Some("error")));
+        assert_eq!((fork.sends(), session.prompts().len()), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_session_fork_the_provider_failed_was_that_routes_request_and_no_isolated_one_follows_on_it() {
+        let owner = ProviderId::from("test");
+        let meter = MessageMeter { media: &NoMedia, replay_owner: &owner };
+        let fresh = FreshContext {
+            tail: TailContext { meter: &meter, rows: &RawRows, archive: &NoArchive, redactor: &NoRedaction, preview: true },
+            attachments: &NoAttachments,
+        };
+        let messages = six_records();
+        let session = Arc::new(QueueSender::new(vec![]));
+        let resolver = StaticResolver { session: Some("sess-denied-fork"), routes: vec![main_route(session.clone())] };
+        let fork = FailingFork::new(provider_denied);
+        let cx = SummarizeContext { fork: &fork, ..plan_context(&fresh, &resolver, &messages) };
+
+        let err = summarize_on_plan(&cx, &plan(SummaryMode::Session, true)).await.expect_err("the route had its request");
+
+        assert_eq!((fork.sends(), session.prompts().len()), (1, 0));
+        match err {
+            CompactError::RouteFailed(message, route) => {
+                assert_eq!(message, PROVIDER_DENIED);
+                assert_eq!(route.model, "main-m");
+            }
+            other => panic!("expected the fork's route failure, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_smart_fork_first_that_never_left_the_process_leaves_the_session_route_to_the_isolated_fallback() {
+        let owner = ProviderId::from("test");
+        let meter = MessageMeter { media: &NoMedia, replay_owner: &owner };
+        let fresh = FreshContext {
+            tail: TailContext { meter: &meter, rows: &RawRows, archive: &NoArchive, redactor: &NoRedaction, preview: true },
+            attachments: &NoAttachments,
+        };
+        let messages = six_records();
+        let maint = Arc::new(QueueSender::new(vec![StepReply::Err(SummaryFailure::NextRoute("quota exhausted".into()))]));
+        let session = Arc::new(QueueSender::new(vec![ok_response(valid_summary("SESSION_AFTER_UNSENT_FORK"), 400, 50)]));
+        let resolver = StaticResolver {
+            session: Some("sess-smart-unsent-fork"),
+            routes: vec![
+                RouteEntry { step: RouteStep::Maintainer, provider: "p-cheap", model: "cheap-m", context_window: 20_000, sender: maint.clone() },
+                main_route(session.clone()),
+            ],
+        };
+        let fork = FailingFork::new(stale_fork);
+        let cx = SummarizeContext { fork: &fork, ..plan_context(&fresh, &resolver, &messages) };
+        let smart = plan(SummaryMode::Smart, true);
+        assert!(smart.fork_first);
+
+        let (step, got) = summarize_on_plan(&cx, &smart).await.expect("the session route summarizes");
+
+        assert_eq!(step, RouteStep::Session);
+        assert_eq!(got.summary, valid_summary("SESSION_AFTER_UNSENT_FORK"));
+        assert_eq!((got.mode, got.shared_prefix_fallback), ("isolated", Some("error")));
+        assert_eq!((fork.sends(), maint.prompts().len(), session.prompts().len()), (1, 1, 1));
     }
 }

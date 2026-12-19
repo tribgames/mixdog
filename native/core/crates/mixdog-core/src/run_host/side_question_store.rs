@@ -75,7 +75,7 @@ impl ForkSender for StoredFork {
     async fn send(&self, route: &SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
         let request = stored_request(&self.thread, &self.identity, &self.store)
             .await
-            .ok_or_else(|| SummaryFailure::Failed("saved compaction request is no longer stored".to_owned()))?;
+            .ok_or_else(|| SummaryFailure::ForkUnavailable("saved compaction request is no longer stored".to_owned()))?;
         let fork = RequestFork {
             thread: self.thread.clone(),
             provider_name: self.provider_name.clone(),
@@ -165,7 +165,7 @@ pub(crate) struct NoSavedRequest;
 #[async_trait]
 impl ForkSender for NoSavedRequest {
     async fn send(&self, _: &SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
-        Err(SummaryFailure::Failed("no saved request to fork".to_owned()))
+        Err(SummaryFailure::ForkUnavailable("no saved request to fork".to_owned()))
     }
 }
 
@@ -184,7 +184,7 @@ impl ForkSender for CompactionFork {
             let requests = self.store.requests();
             let entry = lock(&self.slot);
             if requests.get(self.thread.as_str()).is_none_or(|current| !Arc::ptr_eq(current, &self.slot)) || !entry.request.settled || entry.request.compacted {
-                return Err(SummaryFailure::Failed("saved compaction request is no longer current".to_owned()));
+                return Err(SummaryFailure::ForkUnavailable("saved compaction request is no longer current".to_owned()));
             }
             entry.sender(&self.thread)
         };
@@ -1234,8 +1234,8 @@ mod tests {
         }
     }
 
-    async fn tag(store: &SideQuestionStore) -> String {
-        let route = SummaryRoute {
+    fn route() -> SummaryRoute {
+        SummaryRoute {
             step: RouteStep::Session,
             provider_name: String::new(),
             model: String::new(),
@@ -1244,10 +1244,28 @@ mod tests {
             fast: false,
             effort: None,
             sender: Arc::new(Quiet),
-        };
-        match store.fork_sender(&thread()).send(&route).await {
+        }
+    }
+
+    async fn tag(store: &SideQuestionStore) -> String {
+        match store.fork_sender(&thread()).send(&route()).await {
             Err(SummaryFailure::Failed(tag)) => tag,
+            Err(SummaryFailure::ForkUnavailable(text)) => format!("unavailable: {text}"),
             _ => unreachable!(),
+        }
+    }
+
+    /// A compaction fork of a request a compaction retired since reaches no provider: the route is still unasked.
+    #[tokio::test]
+    async fn a_compaction_fork_of_a_retired_request_is_unavailable_without_a_send() {
+        let store = Arc::new(SideQuestionStore::new());
+        let lead = store.capture(&thread(), request(1), Arc::new(Tagged("sent")), idle_material(), false);
+        store.settle(&lead, Some(ModelResponse::default()));
+        let (_, fork) = store.compaction_fork(&thread()).expect("the settled request is forkable");
+        store.retire_compaction_fork(&thread());
+        match fork.send(&route()).await {
+            Err(SummaryFailure::ForkUnavailable(text)) => assert_eq!(text, "saved compaction request is no longer current"),
+            _ => panic!("a retired request is not sent"),
         }
     }
 
@@ -1257,7 +1275,7 @@ mod tests {
     async fn a_request_is_kept_unsettled_settles_and_a_failed_send_restores_the_previous() {
         let store = SideQuestionStore::new();
         assert_eq!(store.saved_request(&thread()), None);
-        assert_eq!(tag(&store).await, "no saved request to fork");
+        assert_eq!(tag(&store).await, "unavailable: no saved request to fork");
 
         let first = store.capture(&thread(), request(1), Arc::new(Tagged("first")), idle_material(), false);
         let kept = store.saved_request(&thread()).unwrap();

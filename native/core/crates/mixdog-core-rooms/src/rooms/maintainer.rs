@@ -54,7 +54,7 @@ fn outcome(decision: Option<&Decision>, reply: &str) -> String {
 /// The failure's message, as the room's `supervisor failed: …` line shows Node's `error.message`.
 fn failure_text(failure: SummaryFailure) -> String {
     match failure {
-        SummaryFailure::Overflow(text) | SummaryFailure::NextRoute(text) | SummaryFailure::Failed(text) => text,
+        SummaryFailure::Overflow(text) | SummaryFailure::NextRoute(text) | SummaryFailure::Failed(text) | SummaryFailure::ForkUnavailable(text) => text,
         SummaryFailure::Aborted => TIMED_OUT.into(),
     }
 }
