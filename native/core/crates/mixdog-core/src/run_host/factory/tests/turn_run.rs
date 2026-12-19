@@ -1194,3 +1194,60 @@ async fn earlier_assistant_commit_failure_prevents_steer_commit_and_keeps_queue(
     assert_eq!(*lock(&started), vec!["turn-1", "must stay queued"]);
     directory.shutdown().await;
 }
+
+/// Streamed text is drafted at most once a second (each draft write syncs the file); a boundary is written at once.
+#[tokio::test(start_paused = true)]
+async fn streamed_text_is_drafted_once_a_second_and_a_boundary_at_once() {
+    let rig = Rig::new();
+    let workspace = tempfile::tempdir().unwrap();
+    let provider = Arc::new(Scripted {
+        id: ProviderId::from("scripted"),
+        policy: RetryPolicy::codex_default(),
+        keepalive: KeepaliveSchedule::SPEC,
+        codec: MockCodec,
+        script: Mutex::new(VecDeque::new()),
+        requests: Mutex::new(Vec::new()),
+        fail_first: AtomicBool::new(false),
+    });
+    let parts: Arc<dyn RunParts> = Arc::new(Parts { provider, workspace: workspace.path().to_path_buf(), more: Vec::new(), settle: None, effort: None });
+    let writes: Arc<Mutex<Vec<u64>>> = Arc::default();
+    rig.set_script(Arc::new({
+        let (parts, writes) = (parts.clone(), writes.clone());
+        move |run| {
+            let (parts, writes) = (parts.clone(), writes.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                let (shown_tx, _shown_rx) = mpsc::unbounded_channel::<Shown>();
+                let sink = PortSink::spawn(
+                    run.port.clone(),
+                    Arc::new(StoredRows::new()),
+                    LiveTurnPublisher::new(run.turn_messages.clone()),
+                    (Arc::new(Mutex::new(Segments::default())), Arc::new(Mutex::new(Observed { started: true, ..Observed::default() }))),
+                    (Arc::new(Fixed), Arc::new(NoBlobs)),
+                    (None, shown_tx),
+                    (None, AppliedSkills { parts, thread: run.thread.clone(), input: (None, run.input_item.clone()) }),
+                );
+                let written = || sink.jobs.seq.load(Ordering::SeqCst);
+                for text in ["one", "two", "three"] {
+                    lock(&sink.jobs.observed).text.push_str(text);
+                    sink.draft(false);
+                    lock(&writes).push(written());
+                    tokio::time::advance(std::time::Duration::from_millis(200)).await;
+                }
+                sink.draft(true);
+                lock(&writes).push(written());
+                RunOutcome::Completed(Default::default())
+            })
+        }
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let reply =
+        directory.request(request("thread/start", json!({ "opId": "op-d-0", "kind": "task", "projectPath": "/ws" }), "op-d-0")).await.expect("thread/start");
+    let Reply::Subscribe(subscribe) = reply else { panic!("thread/start subscribes") };
+    let id = ThreadId::from(subscribe.result["thread"]["id"].as_str().expect("thread id"));
+    let handle = directory.handle(&id).expect("loaded");
+    handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-d-1", "input": { "prompt": "go" } }), "op-d-1")).await.expect("turn/start");
+    eventually_on_awaiting(|| "the turn ended".to_owned(), &[handle.stepped()], || (ended_runs(&rig, &id) == 1).then_some(())).await;
+    assert_eq!(*lock(&writes), [1, 1, 1, 2], "text within a second is one draft write, the boundary one more at once");
+    directory.shutdown().await;
+}

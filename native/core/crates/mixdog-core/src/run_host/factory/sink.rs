@@ -112,9 +112,9 @@ async fn settle_held(segments: &[(ItemId, String)]) {
     }
 }
 
-/// `TURN_CHECKPOINT_THROTTLE_MS` (`ask-turn-state.mjs:14`): streamed text is drafted at most this often; every other
-/// change of the draft is written at once (`checkpoint.schedule(true)`).
-pub(super) const DRAFT_THROTTLE: std::time::Duration = std::time::Duration::from_millis(150);
+/// Streamed text is drafted at most this often (each draft write syncs its file); every other change of the draft is
+/// written at once (`checkpoint.schedule(true)`).
+pub(super) const DRAFT_THROTTLE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// When the draft was last written, and whether a throttled write is armed.
 #[derive(Default)]
