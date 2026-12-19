@@ -21,9 +21,6 @@ pub mod whisper_owner;
 pub mod whisper_server;
 #[cfg(test)]
 mod whisper_test_support;
-#[cfg(test)]
-#[path = r"C:\Users\tempe\.mixdog\data\scratch\s.723fffd6931bbe8d\voice-measure\rs\measure.rs"]
-mod zz_measure_tmp;
 
 pub use cleanup::clean_transcript;
 pub use installer::{InstallerParts, ManagedVoiceInstaller, VariantEnv, detect_variant_env, release_held_locks};
