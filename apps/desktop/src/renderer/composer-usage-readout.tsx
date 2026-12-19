@@ -104,18 +104,16 @@ const LIVE_SHOW_MS = 1000;
 export interface LiveSpeed {
   /** The streaming call's request start, which tells one call from the next. */
   startedAt: number;
-  /** The call's first sample seen: the rate is timed from it. */
-  firstAt: number;
-  firstTokens: number;
   /** The sample time of the shown figure. */
   shownAt: number;
   /** The figure shown; null until a call of the turn passed MIN_LIVE_MS / MIN_LIVE_TOKENS. */
   speed: number | null;
 }
 
-/** The live rate after the spinner's newest sample: the call's output since its first chunk over the time since (the
- *  wait for the first token is no output), replaced at most every LIVE_SHOW_MS, held between the turn's calls (tools,
- *  approvals) until the next call has a figure, and gone once the turn ends. */
+/** The live rate after the spinner's newest sample: the call's reply text over the time it streamed (`replyTokens` over
+ *  `replyMs`, which leave out the wait for the first token and the hidden thinking a summary stands for), replaced at most
+ *  every LIVE_SHOW_MS, held between the turn's calls (tools, approvals) until the next call has a figure, and gone once the
+ *  turn ends. */
 export function nextLiveSpeed(last: LiveSpeed | null, spinner: unknown): LiveSpeed | null {
   const record = asRecord(spinner);
   if (!record || record.active === false) return null;
@@ -123,15 +121,12 @@ export function nextLiveSpeed(last: LiveSpeed | null, spinner: unknown): LiveSpe
   if (!call) return last;
   const startedAt = count(call.startedAt);
   const at = count(call.at);
-  const tokens = count(call.outputTokens);
-  if (!last || last.startedAt !== startedAt || at < last.firstAt || tokens < last.firstTokens) {
-    return { startedAt, firstAt: at, firstTokens: tokens, shownAt: at, speed: last?.speed ?? null };
-  }
-  const ms = at - last.firstAt;
-  const output = tokens - last.firstTokens;
-  if (ms < MIN_LIVE_MS || output < MIN_LIVE_TOKENS) return last;
-  if (last.speed !== null && at - last.shownAt < LIVE_SHOW_MS) return last;
-  return { ...last, shownAt: at, speed: (output * 1000) / ms };
+  const ms = count(call.replyMs);
+  const output = count(call.replyTokens);
+  const held = last && last.startedAt === startedAt ? last : { startedAt, shownAt: at, speed: last?.speed ?? null };
+  if (ms < MIN_LIVE_MS || output < MIN_LIVE_TOKENS) return held;
+  if (held === last && last.speed !== null && at - last.shownAt < LIVE_SHOW_MS) return last;
+  return { ...held, shownAt: at, speed: (output * 1000) / ms };
 }
 
 /** The live rate of a session's spinner (nextLiveSpeed) as its readout renders; another session starts afresh. */

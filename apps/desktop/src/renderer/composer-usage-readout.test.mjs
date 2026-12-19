@@ -342,7 +342,12 @@ test('the figures are the session sums, not a mean of per-turn rates', () => {
   assert.equal(usageReadoutText(sum), '4.3k 38/s 75.0%');
 });
 
-const liveSample = (startedAt, at, outputTokens) => ({ active: true, liveCall: { startedAt, at, outputTokens } });
+/** A sample as the runtime publishes it: the call's streamed output, and its reply text after each segment's first chunk
+ *  over the time those segments streamed. */
+const liveSample = (startedAt, at, outputTokens, replyTokens = 0, replyMs = 0) => ({
+  active: true,
+  liveCall: { startedAt, at, outputTokens, replyTokens, replyMs },
+});
 const liveFigures = (spinners) => {
   let live = null;
   return spinners.map((spinner) => {
@@ -353,9 +358,10 @@ const liveFigures = (spinners) => {
 
 // A call asked at 0 whose first chunk lands at 3 s, then streams 100 tok/s in bursts: 50 tokens every other 250 ms sample.
 const burstyCall = (startedAt = 0, first = 3000, samples = 24) =>
-  Array.from({ length: samples + 1 }, (_, k) =>
-    liveSample(startedAt, first + 250 * k, 10 + 50 * Math.floor((k + 1) / 2))
-  );
+  Array.from({ length: samples + 1 }, (_, k) => {
+    const reply = 50 * Math.floor((k + 1) / 2);
+    return liveSample(startedAt, first + 250 * k, 10 + reply, reply, 250 * k);
+  });
 
 test('the live rate is timed from the first chunk and changes at most once a second, however bursty the chunks', () => {
   const call = burstyCall();
@@ -364,7 +370,10 @@ test('the live rate is timed from the first chunk and changes at most once a sec
   assert.deepEqual(figures.slice(0, 6), [null, null, null, null, null, null]);
   assert.deepEqual([...new Set(figures.slice(6))], [100], 'bursts do not move the figure');
   // A smooth call speeding up: each change of the figure stands for a second of samples.
-  const steady = Array.from({ length: 40 }, (_, k) => liveSample(0, 1000 + 250 * k, 20 * k + (k * k) / 2));
+  const steady = Array.from({ length: 40 }, (_, k) => {
+    const reply = 20 * k + (k * k) / 2;
+    return liveSample(0, 1000 + 250 * k, reply, reply, 250 * k);
+  });
   const shown = liveFigures(steady);
   let changedAt = null;
   shown.forEach((figure, k) => {
@@ -380,7 +389,7 @@ test('the live rate is timed from the first chunk and changes at most once a sec
 test('between calls the last figure holds; the next call replaces it once it has one; the turn ending drops it', () => {
   const first = burstyCall();
   // The next call (asked at 20 s, first chunk at 21 s) streams 60 tok/s.
-  const next = Array.from({ length: 9 }, (_, k) => liveSample(20_000, 21_000 + 250 * k, 5 + 15 * k));
+  const next = Array.from({ length: 9 }, (_, k) => liveSample(20_000, 21_000 + 250 * k, 5 + 15 * k, 15 * k, 250 * k));
   const figures = liveFigures([
     ...first,
     { active: true, liveCall: null },
@@ -399,6 +408,22 @@ test('between calls the last figure holds; the next call replaces it once it has
   assert.equal(after.at(-1), null, 'the turn ended');
   assert.equal(nextLiveSpeed(null, null), null);
   assert.equal(nextLiveSpeed(null, { active: true }), null);
+});
+
+// A call with summarized thinking, as the runtime publishes it: asked at 0, a thinking summary at 2 s, another burst at 8 s
+// (the hidden thinking between is no visible text), then the reply from 12 s at 60 tok/s. The reply alone times the rate.
+test('the live rate is the reply text over its own streaming time, not over hidden thinking between summary bursts', () => {
+  const summary = [liveSample(0, 2000, 10), liveSample(0, 8000, 40), liveSample(0, 8250, 60)];
+  const reply = Array.from({ length: 25 }, (_, k) => liveSample(0, 12_000 + 250 * k, 65 + 15 * k, 15 * k, 250 * k));
+  const figures = liveFigures([...summary, ...reply]).filter((figure) => figure !== null);
+  assert.ok(figures.length > 0, 'the reply has a figure');
+  assert.deepEqual([...new Set(figures)], [60]);
+  // A reply that pauses mid-call (a tool's arguments, a reconnect) and goes on as a new segment keeps its rate.
+  const resumed = [
+    ...reply,
+    ...Array.from({ length: 9 }, (_, k) => liveSample(0, 40_000 + 250 * k, 500 + 15 * k, 360 + 15 * k, 6000 + 250 * k)),
+  ];
+  assert.deepEqual([...new Set(liveFigures(resumed).filter((figure) => figure !== null))], [60]);
 });
 
 test('a spinner is a new live sample only when the call, its time or its output moves', () => {

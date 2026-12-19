@@ -325,7 +325,7 @@ impl SessionActor {
                 }
             }
             super::super::run::CallMark::ToolPhaseCompleted => {
-                // The model takes the turn back: what it streams next is timed afresh, from now, as a call after a usage report
+                // The model takes the turn back: what it streams next is a new call, started now, as a call after a usage report
                 // is from its request. A run whose model reports its usage once, at the turn's end (an agent outside the loop),
                 // has no report in between.
                 let now = self.deps.clock.now_ms();

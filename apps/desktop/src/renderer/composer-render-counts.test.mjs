@@ -62,6 +62,7 @@ const { Composer } = await import('./Composer.tsx');
 const { SendButton } = await import('./composer-surfaces.tsx');
 const { SteerContext } = await import('./steer-actions.ts');
 const { setVisualizeChoice } = await import('./visualize-feedback-store.ts');
+const { _setDictationClockForTest } = await import('./use-composer-dictation.ts');
 
 const CONTROLS = ['ComposerAddMenu', 'ComposerModelControls', 'ComposerModelLine'];
 const count = (name) => renders.get(name) || 0;
@@ -428,7 +429,11 @@ test('a streaming call’s samples reach the session panel’s Usage row, not th
         sessionId,
         busy,
         stats: { usageReadout: { input: 1200, output: 300 } },
-        spinner: { active: true, label, liveCall: { startedAt: 1000, at, outputTokens } },
+        spinner: {
+          active: true,
+          label,
+          liveCall: { startedAt: 1000, at, outputTokens, replyTokens: outputTokens - 50, replyMs: at - 1000 },
+        },
       },
       frameSource: 'live',
     });
@@ -654,6 +659,8 @@ test('stop and the + menu run the latest props after the parent passes new handl
 
 test('the send disc ends a live dictation take and sends the transcript', async () => {
   window.mixdogDesktop = capabilities(true);
+  let clock = 0;
+  _setDictationClockForTest(() => (clock += 1_000));
   const track = { muted: false, stop() {}, addEventListener() {}, removeEventListener() {} };
   const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
   let resolveMic;
@@ -714,5 +721,6 @@ test('the send disc ends a live dictation take and sends the transcript', async 
   } finally {
     await mounted.cleanup();
     delete globalThis.MediaRecorder;
+    _setDictationClockForTest();
   }
 });
