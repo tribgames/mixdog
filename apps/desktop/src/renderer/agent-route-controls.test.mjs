@@ -168,10 +168,11 @@ test("the composer's trigger and the session panel's Info row name an agent's mo
     }
     return trigger()?.textContent;
   };
-  assert.equal(await settled('gemini-3.8-flash', '', 'Gemini 3.8 Flash'), 'Gemini 3.8 Flash');
-  assert.equal(await settled('gpt-oss-120b', '', 'GPT-OSS 120B'), 'GPT-OSS 120B');
-  assert.equal(await settled('gemini-3.8-flash', 'Model', 'Gemini 3.8 Flash'), 'Gemini 3.8 Flash');
-  assert.equal(await settled('gpt-oss-120b', 'Model', 'GPT-OSS 120B'), 'GPT-OSS 120B');
+  // With no effort of its own the route runs at the core default clamped to the agent's one tier, shown beside the name.
+  assert.equal(await settled('gemini-3.8-flash', '', 'Gemini 3.8 Flash Medium'), 'Gemini 3.8 Flash Medium');
+  assert.equal(await settled('gpt-oss-120b', '', 'GPT-OSS 120B Medium'), 'GPT-OSS 120B Medium');
+  assert.equal(await settled('gemini-3.8-flash', 'Model', 'Gemini 3.8 Flash Medium'), 'Gemini 3.8 Flash Medium');
+  assert.equal(await settled('gpt-oss-120b', 'Model', 'GPT-OSS 120B Medium'), 'GPT-OSS 120B Medium');
 });
 
 test("with no row of the agent's listed, its model keeps the agent's own name from the first render, never one built from its id", async (t) => {
