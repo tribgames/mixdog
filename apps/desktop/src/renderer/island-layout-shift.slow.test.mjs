@@ -140,17 +140,23 @@ const PANELS_PAGE = `
   import { ComposerDock } from './ComposerDock.tsx';
   import { SessionGoalIsland } from './SessionGoalIsland.tsx';
   import { defaultSessionLaneStore } from './session-lane-store.ts';
+  import { requestDockGitState } from './utility-dock-git-state.ts';
   const id = 'panels';
   const cwd = '/repo/wt';
-  const status = { repository: true, root: cwd, branch: 'feature/panels', detached: false, unborn: false, upstream: true,
-    upstreamName: 'o/m', remote: true, ahead: 0, behind: 0, operation: '',
-    files: ['a.ts', 'b.ts', 'c.ts'].map((path) => ({ path, status: 'M', additions: 11, deletions: 2 })) };
+  const base = { repository: true, branch: 'feature/panels', detached: false, unborn: false, upstream: true,
+    upstreamName: 'o/m', remote: true, ahead: 0, behind: 0, operation: '' };
+  const changed = (paths) => paths.map((path) => ({ path, status: 'M', additions: 11, deletions: 2 }));
+  // Each checkout's status by folder; a folder not listed is a clean one.
+  const statuses = { [cwd]: { ...base, root: cwd, files: changed(['a.ts', 'b.ts', 'c.ts']) } };
+  const statusOf = (path) => statuses[path] ?? { ...base, root: path, files: [] };
+  let statusLatency = 0;
   const workspace = { projectPath: '/repo', repoCommonDir: '/repo/.git', cwd, worktreeId: null, branch: 'feature/panels',
     baseCommit: 'abc', mergeTarget: null, revision: 1, transition: { state: 'idle', txId: null } };
   window.mixdogDesktop = new Proxy({
     sections: { core: async () => false, snapshot: async () => ({ status: 'ready', entries: [{ section: 'agentPool', key: null, revision: 1, value: [] }] }), subscribe: () => () => {} },
-    gitStatus: async () => status,
-    gitReview: async () => ({ repository: true, root: cwd, base: 'HEAD', files: status.files.map((f) => ({ ...f, untracked: false })) }),
+    // A status read answers what the checkout was when it started, after the time a real git status takes.
+    gitStatus: async (path) => { const read = statusOf(path); if (statusLatency) await new Promise((resolve) => setTimeout(resolve, statusLatency)); return read; },
+    gitReview: async (path) => ({ repository: true, root: path, base: 'HEAD', files: statusOf(path).files.map((f) => ({ ...f, untracked: false })) }),
     invokeCapability: async (request) => request.capability === 'getBranchMenu'
       ? { value: { workspace, branches: [], occupancy: [], retainedWorktree: null } }
       : { value: { supported: true, authoritative: true, files: [], patch: '', historyTurns: 1 } },
@@ -162,14 +168,17 @@ const PANELS_PAGE = `
     status: 'active', timeUsedMs: 76 * 60_000, startedAt: Date.now() - 76 * 60_000 };
   defaultSessionLaneStore.apply({ sessionId: id, snapshot: { sessionId: id, goal, todo,
     shellJobs: { count: 2, jobs: ['npm test', 'npm run watch'].map((command, index) => ({ taskId: 'j' + index, command, startedAt: Date.now() })) } } });
-  flushSync(() => createRoot(document.getElementById('dock')).render(
+  const root = createRoot(document.getElementById('dock'));
+  // The session's checkout (its workspace folder), which the Git segment reads.
+  window.__checkout = (folder) => flushSync(() => root.render(
     React.createElement(ComposerDock, {
       sessionId: id, reviewSessionId: id, goalSubmissionId: '', showProjectSelector: false,
       goalIsland: React.createElement(SessionGoalIsland, { snapshot: { sessionId: id, goal, todo } }),
       reviewItems: [{ kind: 'turndone', id: 'done' }], reviewActive: true, reviewBusy: false,
-      reviewCwd: cwd, workspace, onOpenSessionDiff: () => {},
+      reviewCwd: cwd, workspace: { ...workspace, cwd: folder }, onOpenSessionDiff: () => {},
       children: React.createElement('form', { className: 'composer', style: { height: '96px' } }),
     })));
+  window.__checkout(cwd);
   const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
   const box = (node) => { const b = node.getBoundingClientRect(); return { left: b.left, top: b.top, right: b.right, bottom: b.bottom, width: b.width, height: b.height }; };
   const shown = (selector) => [...document.querySelectorAll(selector)].find((node) => node.getClientRects().length > 0);
@@ -197,6 +206,48 @@ const PANELS_PAGE = `
     shown('.composer-island-close').click();
     for (let i = 0; i < 20; i += 1) await frame();
     return { pill, frames, back: box(island), room: parseFloat(island.closest('.composer-island-slot').style.getPropertyValue('--island-panel-room')) };
+  };
+  // The checkout changes on disk (Git evidence); status reads from then on take latency ms.
+  window.__gitChange = (patch, latency = 120) => {
+    statusLatency = latency;
+    statuses[cwd] = { ...statusOf(cwd), ...patch };
+    window.dispatchEvent(new Event('mixdog:git-changed'));
+  };
+  // A status read of the checkout already under way (another view's).
+  window.__statusReadUnderWay = (latency) => {
+    statusLatency = latency;
+    void requestDockGitState(cwd);
+  };
+  window.__statusLatency = (latency) => { statusLatency = latency; };
+  // Another checkout's status as git reads it.
+  window.__folderStatus = (folder, patch) => { statuses[folder] = { ...statusOf(folder), ...patch }; };
+  // Every frame as it is about to be painted (read in its animation frame), from before act() until settled() has
+  // held for 40 frames.
+  window.__watch = async (act, settled) => {
+    for (let i = 0; i < 10; i += 1) await frame();
+    const read = () => ({
+      island: box(document.querySelector('.composer-island')),
+      git: Boolean(document.querySelector('.composer-island-pill > .composer-island-git')),
+      files: Boolean(document.querySelector('.composer-island-pill > .turn-review-segment')),
+      panel: Boolean(shown('.composer-island-git-panel')),
+      // The segment, or the room it keeps while it is undecided.
+      gitRoom: Boolean(document.querySelector('.composer-island-pill > :is(.composer-island-git, [data-island-pending="git"])')),
+    });
+    const frames = [read()];
+    let rest = 0;
+    let stop = false;
+    const painted = () => requestAnimationFrame(() => {
+      const at = read();
+      frames.push(at);
+      rest = settled(at) ? rest + 1 : 0;
+      if (!stop) painted();
+    });
+    painted();
+    act();
+    const start = performance.now();
+    while (rest < 40 && performance.now() - start < 15_000) await frame();
+    stop = true;
+    return frames;
   };
 `;
 
@@ -305,6 +356,34 @@ for (const surface of SURFACES) {
         `${label}: the island stays anchored above the composer`
       );
     }
+  });
+
+  test(`bar (${surface.name}): a commit that leaves a commit to push keeps the Git segment in every frame and moves the pill once; the push takes it away once`, async (t) => {
+    const page = await islandPage(t, surface, 'panelsJs');
+    await page.waitForSelector('.composer-island-pill > .composer-island-git');
+    await page.waitForSelector('.composer-island-pill > .turn-review-segment');
+    const frames = await page.evaluate(() =>
+      window.__watch(
+        () => window.__gitChange({ files: [], ahead: 1 }),
+        (at) => !at.files
+      )
+    );
+    assert.ok(frames[0].git && frames[0].files, 'Git and the changed files are shown before the commit');
+    assert.ok(!frames.at(-1).files, 'the changed files have left');
+    const gone = frames.filter((frame) => !frame.git).length;
+    assert.equal(gone, 0, `the Git segment left for ${gone} of ${frames.length} frames`);
+    const widths = frames
+      .map((frame) => Math.round(frame.island.width * 2) / 2)
+      .filter((w, i, all) => i === 0 || w !== all[i - 1]);
+    assert.ok(widths.length <= 2, `the pill moved more than once: ${widths.join(' -> ')}`);
+    const pushed = await page.evaluate(() =>
+      window.__watch(
+        () => window.__gitChange({ ahead: 0 }),
+        (at) => !at.git
+      )
+    );
+    const presence = pushed.map((frame) => frame.git).filter((git, i, all) => i === 0 || git !== all[i - 1]);
+    assert.deepEqual(presence, [true, false], 'the push takes the Git segment away once');
   });
 
   test(`agents panel (${surface.name}): rows arriving or leaving resize immediately without glide animations while a failing row stays in place`, async (t) => {
@@ -452,6 +531,115 @@ for (const surface of SURFACES) {
     }
   });
 }
+
+test('Git segment: a switch to a clean folder never shows the Git segment of the folder left', async (t) => {
+  const page = await islandPage(t, SURFACES[0], 'panelsJs');
+  await page.waitForSelector('.composer-island-pill > .composer-island-git');
+  const clean = '/repo/wt-clean';
+  // There and back once, so the clean folder's changes (none) are known when the switch is made again.
+  await page.evaluate(
+    (folder) =>
+      window.__watch(
+        () => window.__checkout(folder),
+        (at) => !at.git
+      ),
+    clean
+  );
+  await page.evaluate(() =>
+    window.__watch(
+      () => window.__checkout('/repo/wt'),
+      (at) => at.git
+    )
+  );
+  const frames = await page.evaluate(
+    (folder) =>
+      window.__watch(
+        () => {
+          window.__statusLatency(120);
+          window.__checkout(folder);
+        },
+        (at) => !at.git
+      ),
+    clean
+  );
+  assert.ok(frames[0].git, 'the Git segment is shown in the folder with changes');
+  const kept = frames.slice(1).filter((frame) => frame.git).length;
+  assert.equal(kept, 0, `the clean folder showed a Git segment for ${kept} frames`);
+});
+
+test('Git segment: a switch to a folder with only commits to push keeps its room until its Git segment shows', async (t) => {
+  const page = await islandPage(t, SURFACES[0], 'panelsJs');
+  await page.waitForSelector('.composer-island-pill > .composer-island-git');
+  const ahead = '/repo/wt-ahead';
+  await page.evaluate((folder) => window.__folderStatus(folder, { ahead: 1 }), ahead);
+  // There and back once, so the folder's changes (none) and its status are known when the switch is made again.
+  await page.evaluate(
+    (folder) =>
+      window.__watch(
+        () => window.__checkout(folder),
+        (at) => at.git && !at.files
+      ),
+    ahead
+  );
+  await page.evaluate(() =>
+    window.__watch(
+      () => window.__checkout('/repo/wt'),
+      (at) => at.git && at.files
+    )
+  );
+  const frames = await page.evaluate(
+    (folder) =>
+      window.__watch(
+        () => {
+          window.__statusLatency(120);
+          window.__checkout(folder);
+        },
+        (at) => at.git && !at.files
+      ),
+    ahead
+  );
+  assert.ok(frames.at(-1).git, 'the folder with a commit to push shows the Git segment');
+  const lost = frames.filter((frame) => !frame.gitRoom).length;
+  assert.equal(lost, 0, `the Git segment and its room left for ${lost} of ${frames.length} frames`);
+});
+
+test('Git segment: a commit while the Git tab is open keeps the segment and its tab in every frame', async (t) => {
+  const page = await islandPage(t, SURFACES[0], 'panelsJs');
+  await page.waitForSelector('.composer-island-pill > .composer-island-git');
+  await page.waitForSelector('.composer-island-pill > .turn-review-segment');
+  await page.click('.composer-island-git-main');
+  await page.waitForSelector('.composer-island-git-panel');
+  // The changes answer at once; the status read that says a commit waits takes a real read's time.
+  const frames = await page.evaluate(() =>
+    window.__watch(
+      () => window.__gitChange({ files: [], ahead: 1 }),
+      (at) => !at.files
+    )
+  );
+  assert.ok(frames[0].panel, 'the Git tab is open before the commit');
+  assert.ok(!frames.at(-1).files, 'the changed files have left');
+  const lost = frames.filter((frame) => !frame.git || !frame.panel).length;
+  assert.equal(lost, 0, `the Git segment or its tab left for ${lost} of ${frames.length} frames`);
+});
+
+test('Git segment: a status read already under way when the commit lands does not decide it', async (t) => {
+  const page = await islandPage(t, SURFACES[0], 'panelsJs');
+  await page.waitForSelector('.composer-island-pill > .composer-island-git');
+  await page.waitForSelector('.composer-island-pill > .turn-review-segment');
+  const frames = await page.evaluate(() =>
+    window.__watch(
+      () => {
+        // Started before the commit: it answers the checkout as it was (nothing to push).
+        window.__statusReadUnderWay(300);
+        window.__gitChange({ files: [], ahead: 1 }, 300);
+      },
+      (at) => !at.files
+    )
+  );
+  assert.ok(!frames.at(-1).files, 'the changed files have left');
+  const gone = frames.filter((frame) => !frame.git).length;
+  assert.equal(gone, 0, `the Git segment left for ${gone} of ${frames.length} frames`);
+});
 
 test("the island's one-line rows stand on the 32px pitch, agents' and shells' alike, and a shell's Stop (12px) or Dismiss (16px) is a mark in the strong ink", async (t) => {
   const agents = await islandPage(t, SURFACES[0]);

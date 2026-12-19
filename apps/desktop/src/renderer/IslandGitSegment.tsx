@@ -11,17 +11,35 @@ import { IslandPanelFoot, IslandPanelHead } from './IslandPanelFoot';
 import { useMobileBack } from './mobile-back';
 import { readCachedDockGitState, requestDockGitState, retainDockGitState } from './utility-dock-git-state';
 
+type IslandGitStatusRead = {
+  cwd: string;
+  since: number | undefined;
+  status: DesktopGitStatus | null;
+  answered: boolean;
+};
+
 /** The checkout's status (branch, commits ahead of upstream), re-read on Git
- *  evidence; null without a folder or before the first read. */
-export function useIslandGitStatus(cwd: string): DesktopGitStatus | null {
-  const [status, setStatus] = useState(() => readCachedDockGitState(cwd).status);
+ *  evidence; null without a folder or before the first read. With `since`, a
+ *  new value of it asks for a read that starts after it (never one already
+ *  under way): `fresh` once such a read of this `cwd` has answered, and no
+ *  status of another folder is returned meanwhile. */
+export function useIslandGitStatusRead(
+  cwd: string,
+  since?: number
+): { status: DesktopGitStatus | null; fresh: boolean } {
+  const [read, setRead] = useState<IslandGitStatusRead>(() => ({
+    cwd,
+    since,
+    status: readCachedDockGitState(cwd).status,
+    answered: false,
+  }));
   useEffect(() => {
-    setStatus(readCachedDockGitState(cwd).status);
+    setRead({ cwd, since, status: readCachedDockGitState(cwd).status, answered: false });
     if (!cwd) return undefined;
     let active = true;
     const scheduler = createGitRefreshScheduler(async () => {
-      const state = await requestDockGitState(cwd);
-      if (active) setStatus(state.status);
+      const state = await requestDockGitState(cwd, { fresh: since !== undefined });
+      if (active) setRead({ cwd, since, status: state.status, answered: true });
     });
     const stop = watchGitRefreshEvidence(cwd, scheduler);
     const release = retainDockGitState(cwd);
@@ -30,8 +48,15 @@ export function useIslandGitStatus(cwd: string): DesktopGitStatus | null {
       stop();
       release();
     };
-  }, [cwd]);
-  return cwd ? status : null;
+  }, [cwd, since]);
+  if (!cwd) return { status: null, fresh: false };
+  const current = read.cwd === cwd && read.since === since;
+  if (current) return { status: read.status, fresh: read.answered };
+  return { status: since === undefined ? read.status : null, fresh: false };
+}
+
+export function useIslandGitStatus(cwd: string): DesktopGitStatus | null {
+  return useIslandGitStatusRead(cwd).status;
 }
 
 export const GIT_ROWS: { action: IslandGitAction; label: () => string; icon: typeof GitPullRequest }[] = [
@@ -52,8 +77,16 @@ export function IslandGitSegment({
   const { changes, ...git } = useIslandGitRequest({ sessionId, cwd });
   const files = changes.summary.files.size + changes.untrackedOmitted;
   const [open, setOpen] = useComposerIslandTab('git');
+  const zero = git.ready && files === 0;
+  // Each time the folder's changes reach none (or the folder changes), the status is read again from then on.
+  const [change, setChange] = useState({ cwd, zero, count: 0 });
+  const changed = change.cwd !== cwd || change.zero !== zero;
+  if (changed) setChange({ cwd, zero, count: change.count + 1 });
   // A changed file already decides visibility. Only the open tab needs the branch then.
-  const status = useIslandGitStatus(git.ready && (open || !files) ? cwd : '');
+  const { status, fresh } = useIslandGitStatusRead(
+    git.ready && (open || !files) ? cwd : '',
+    changed ? change.count + 1 : change.count
+  );
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLElement>(null);
   const panelId = useId();
@@ -61,7 +94,17 @@ export function IslandGitSegment({
   // hidden while the tab is open, so focus moves once the tab has closed.
   const refocus = useRef(false);
   const ahead = status?.repository ? status.ahead : 0;
-  const shown = git.ready && (files > 0 || ahead > 0);
+  const decidedShown = git.ready && (files > 0 || ahead > 0);
+  // With no changed file left (a commit), only the commits waiting to be pushed keep the action: until a read of this
+  // folder started since then answers, the segment keeps the presence it had in this folder instead of leaving the
+  // pill and coming back. Only a presence decided once the changes were known counts; without one it is undecided.
+  const awaitingAhead = zero && !fresh;
+  const [held, setHeld] = useState({ cwd: git.ready ? cwd : '', shown: decidedShown });
+  if (git.ready && !awaitingAhead && (held.cwd !== cwd || held.shown !== decidedShown)) {
+    setHeld({ cwd, shown: decidedShown });
+  }
+  const heldHere = held.cwd === cwd;
+  const shown = awaitingAhead ? heldHere && held.shown : decidedShown;
   const close = () => {
     refocus.current = true;
     setOpen(false);
@@ -83,7 +126,10 @@ export function IslandGitSegment({
   if (!shown) {
     // Undecided while the changes read (or, with nothing to commit, the
     // ahead count) is out: the segment keeps its room in the pill.
-    const decided = !sessionId || !cwd || (changes.ready && (!changes.repository || status !== null));
+    const decided =
+      !sessionId ||
+      !cwd ||
+      (changes.ready && (!changes.repository || status !== null) && !(awaitingAhead && !heldHere));
     return decided ? null : <IslandSegmentPending kind="git" />;
   }
 

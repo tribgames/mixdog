@@ -115,8 +115,10 @@ function loadDockGitState(projectPath: string): Promise<DockGitState> {
   );
 }
 
-export function requestDockGitState(projectPath: string): Promise<DockGitState> {
-  const pending = dockGitRequests.get(projectPath);
+/** `fresh`: a read that starts now, never one already under way (which may
+ *  predate the change the caller decides on); it supersedes that one. */
+export function requestDockGitState(projectPath: string, { fresh = false } = {}): Promise<DockGitState> {
+  const pending = fresh ? undefined : dockGitRequests.get(projectPath);
   if (pending) return pending;
   const request = loadDockGitState(projectPath).then((state) => {
     if (dockGitRequests.get(projectPath) === request) {
