@@ -2,7 +2,8 @@
 //! checkpoint (`turn-checkpoint.mjs`: a header file and a journal beside the session). One JSON body per line, appended while
 //! the run streams; a value marked sensitive replaces the whole file with one redacted body (a published tmp renamed over it,
 //! so a kill leaves the old file or the new one, never a mix); the file goes once the run's end record is durable. The log
-//! never holds the draft, so nothing of a redacted draft outlives its rewrite. A torn last line (a kill mid-append) is not read.
+//! never holds the draft, so nothing of a redacted draft outlives its rewrite. A read ends at the first line that is not a
+//! whole body (a kill mid-append), so what it returns is always a prefix of what was appended.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "store file I/O runs only in lane jobs (lane proof arguments)")]
 
 use std::io::Write;
@@ -123,7 +124,9 @@ pub fn list<L: IoLane>(_lane: &InLane<L>, dir: &Path) -> Result<Vec<String>, IoE
     Ok(rids)
 }
 
-/// The bodies of run `rid`'s draft in order; none for no file. A last line without its newline (a kill mid-append) is left out.
+/// The bodies of run `rid`'s draft in order; none for no file. A last line without its newline (a kill mid-append) is left out,
+/// and the read ends at the first line that is not a JSON object: nothing after damage is read, so a kill never yields a
+/// draft with a gap in it.
 pub fn read<L: IoLane>(_lane: &InLane<L>, dir: &Path, rid: &str) -> Result<Vec<Value>, IoError> {
     let path = path(dir, rid);
     let bytes = match std::fs::read(&path) {
@@ -132,7 +135,14 @@ pub fn read<L: IoLane>(_lane: &InLane<L>, dir: &Path, rid: &str) -> Result<Vec<V
         Err(e) => return Err(err(IoOp::Read, &path)(e)),
     };
     let whole = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |at| at + 1);
-    Ok(bytes[..whole].split(|b| *b == b'\n').filter(|line| !line.is_empty()).filter_map(|line| serde_json::from_slice(line).ok()).collect())
+    let mut bodies = Vec::new();
+    for line in bytes[..whole].split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
+        match serde_json::from_slice::<Value>(line) {
+            Ok(body) if body.is_object() => bodies.push(body),
+            _ => break,
+        }
+    }
+    Ok(bodies)
 }
 
 #[cfg(test)]
@@ -157,9 +167,58 @@ mod tests {
             remove(lane, &root, "r1").unwrap();
             assert!(list(lane, &root).unwrap().is_empty());
         };
+        on_lane(job);
+    }
+
+    fn on_lane(job: impl FnOnce(&InLane<mixdog_rt::DurabilityIo>) + Send + 'static) {
         use mixdog_rt::LaneToken;
         tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
             mixdog_rt::testing::tokens().durability_io.submit(&mixdog_rt::CancellationToken::new(), job).expect("lane").await.expect("job ran");
+        });
+    }
+
+    /// A kill can leave damage that is not the last line (a file grown before its bytes reached the disk reads back as
+    /// zeros, with a later append after it): the read ends there, and no body after a gap is ever read.
+    #[test]
+    fn a_damaged_line_ends_the_read_and_nothing_after_it_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        on_lane(move |lane| {
+            let (a, b, c) = (serde_json::json!({ "text": "a" }), serde_json::json!({ "text": "b" }), serde_json::json!({ "text": "c" }));
+            for damage in [&b"\0\0\0\0\n"[..], &b"{\"text\":\"half\n"[..], &b"42\n"[..]] {
+                remove(lane, &root, "r1").unwrap();
+                append(lane, &root, "r1", &a).unwrap();
+                append(lane, &root, "r1", &b).unwrap();
+                let mut file = std::fs::OpenOptions::new().append(true).open(path(&root, "r1")).unwrap();
+                file.write_all(damage).unwrap();
+                drop(file);
+                append(lane, &root, "r1", &c).unwrap();
+                assert_eq!(read(lane, &root, "r1").unwrap(), [a.clone(), b.clone()], "damage {:?}", String::from_utf8_lossy(damage));
+            }
+        });
+    }
+
+    /// A body that streamed text for a while is one line: a kill part way through writing it leaves every body before it
+    /// and none of it, never a part of its text.
+    #[test]
+    fn a_body_cut_part_way_is_not_read_and_the_bodies_before_it_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        on_lane(move |lane| {
+            let acked = [serde_json::json!({ "open": true }), serde_json::json!({ "text": "first second of text " })];
+            for body in &acked {
+                append(lane, &root, "r1", body).unwrap();
+            }
+            let batch = serde_json::to_vec(&serde_json::json!({ "text": "a whole second of streamed text, many deltas long" })).unwrap();
+            for cut in [1, batch.len() / 2, batch.len()] {
+                let file_path = path(&root, "r1");
+                let before = std::fs::read(&file_path).unwrap();
+                let mut file = std::fs::OpenOptions::new().append(true).open(&file_path).unwrap();
+                file.write_all(&batch[..cut]).unwrap();
+                drop(file);
+                assert_eq!(read(lane, &root, "r1").unwrap(), acked, "cut at {cut} of {}", batch.len());
+                std::fs::write(&file_path, before).unwrap();
+            }
         });
     }
 }

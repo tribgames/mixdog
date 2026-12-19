@@ -412,4 +412,60 @@ mod tests {
         // One body may hold both: the result follows the withdrawal.
         assert_eq!(read(&[json!({ "results": [result("r", "one")] }), json!({ "withdrawn": ["r"], "results": [result("r", "two")] })]), [result("r", "two")]);
     }
+
+    /// A kill at any point of a draft write leaves, on the real draft file, the draft as its last acknowledged write left it:
+    /// a body of coalesced text cut part way is not read in part, and damage ahead of a later line hides that line too.
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods, reason = "test oracle: cuts the draft file as a kill would")]
+    async fn a_recovery_after_a_kill_reads_the_last_acknowledged_draft() {
+        use mixdog_store::draft_file;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let job = move |lane: &mixdog_rt::InLane<mixdog_rt::DurabilityIo>| {
+            let marks = super::super::store::SensitiveMarksOf::new(std::sync::Arc::new(mixdog_services::memory::sensitive::SensitiveStore::default()));
+            let thread = ThreadId::from("draft-kill-test");
+            let fold = |bodies: &[Value]| {
+                let mut draft = RunDraft::default();
+                draft.apply_file(bodies, |_| false, |_| false);
+                draft
+            };
+            let mut journal = DraftJournal::default();
+            let open = journal.open(7);
+            draft_file::append(lane, &root, "run", &open).unwrap();
+            let mut acked = vec![open];
+            for chunk in [json!({ "text": "a second of streamed text, " }), json!({ "reasoning": "a thought " }), json!({ "text": "the next second" })] {
+                let (body, whole) = journal.chunk(&chunk, &marks, &thread).expect("a body to write");
+                assert!(!whole);
+                draft_file::append(lane, &root, "run", &body).unwrap();
+                acked.push(body);
+            }
+            // A rewrite of the whole draft (a value marked sensitive) is never cut: the old file or the new one.
+            let whole = journal.reset(&marks, &thread);
+            draft_file::replace(lane, &root, "run", &whole).unwrap();
+            acked = vec![whole];
+            let (body, _) = journal.chunk(&json!({ "text": " and more" }), &marks, &thread).expect("a body to write");
+            draft_file::append(lane, &root, "run", &body).unwrap();
+            acked.push(body);
+            let expected = fold(&acked);
+            assert_eq!(expected.text, "a second of streamed text, the next second and more");
+            assert_eq!(fold(&draft_file::read(lane, &root, "run").unwrap()), expected);
+            let (next, _) = journal.chunk(&json!({ "text": " and a second never acknowledged" }), &marks, &thread).expect("a body to write");
+            let mut line = serde_json::to_vec(&next).unwrap();
+            line.push(b'\n');
+            let path = draft_file::path(&root, "run");
+            let kept = std::fs::read(&path).unwrap();
+            for cut in [1, line.len() / 2, line.len() - 1] {
+                std::fs::write(&path, [&kept[..], &line[..cut]].concat()).unwrap();
+                assert_eq!(fold(&draft_file::read(lane, &root, "run").unwrap()), expected, "the batch cut at {cut} of {}", line.len());
+            }
+            std::fs::write(&path, [&kept[..], &b"\0\0\0\0\n"[..], &line[..]].concat()).unwrap();
+            assert_eq!(fold(&draft_file::read(lane, &root, "run").unwrap()), expected, "nothing after damage is read");
+            std::fs::write(&path, [&kept[..], &line[..]].concat()).unwrap();
+            assert_eq!(fold(&draft_file::read(lane, &root, "run").unwrap()).text, format!("{} and a second never acknowledged", expected.text));
+        };
+        mixdog_rt::LaneToken::submit(mixdog_rt::testing::tokens().durability_io, &mixdog_rt::CancellationToken::new(), job)
+            .expect("lane")
+            .await
+            .expect("job ran");
+    }
 }

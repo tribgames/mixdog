@@ -104,15 +104,52 @@ async fn settle_held(segments: &[(ItemId, String)]) {
     }
 }
 
-/// `TURN_CHECKPOINT_THROTTLE_MS` (`ask-turn-state.mjs:14`): streamed text is drafted at most this often; every other
-/// change of the draft is written at once (`checkpoint.schedule(true)`).
-pub(super) const DRAFT_THROTTLE: std::time::Duration = std::time::Duration::from_millis(150);
+/// Streamed text is drafted at most this often; every other change of the draft is written at once, with the text that
+/// waits (`checkpoint.schedule(true)`). Each write is an fsync of the draft file: Node's 150 ms
+/// (`TURN_CHECKPOINT_THROTTLE_MS`, `ask-turn-state.mjs:14`) cost about seven a second for as long as a reply streamed; a kill
+/// now loses at most the last second of streamed text that no row holds yet.
+pub(super) const DRAFT_THROTTLE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// When the draft was last written, and whether a throttled write is armed.
 #[derive(Default)]
 pub(super) struct DraftClock {
     pub(super) last: Option<tokio::time::Instant>,
     pub(super) armed: bool,
+}
+
+/// When a change of the draft is written ([`DraftClock::due`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum DraftDue {
+    Now,
+    /// After this wait, by the one timer this arms.
+    After(std::time::Duration),
+    /// With the write a timer is already armed for.
+    Armed,
+}
+
+impl DraftClock {
+    /// The draft changed at `at`: written now when `now` (a boundary) or when the last write is `every` old, else once it is.
+    pub(super) fn due(&mut self, at: tokio::time::Instant, now: bool, every: std::time::Duration) -> DraftDue {
+        match self.last {
+            Some(last) if !now && at < last + every => {
+                if std::mem::replace(&mut self.armed, true) {
+                    DraftDue::Armed
+                } else {
+                    DraftDue::After(last + every - at)
+                }
+            }
+            _ => {
+                self.last = Some(at);
+                DraftDue::Now
+            }
+        }
+    }
+
+    /// The armed timer fired at `at`: its write is the last one.
+    pub(super) fn fired(&mut self, at: tokio::time::Instant) {
+        self.armed = false;
+        self.last = Some(at);
+    }
 }
 
 /// `TranscriptSink` over the run's port: commits go to the actor in order on one task, which waits for no save (the actor
@@ -361,32 +398,16 @@ impl PortSink {
     /// The run's draft changed (`checkpoint.schedule`): written now when `now` (a boundary) or when the last write is
     /// older than [`DRAFT_THROTTLE`], else once that much time has passed.
     pub(super) fn draft(self: &Arc<Self>, now: bool) {
-        let wait = {
-            let mut clock = lock(&self.drafted);
-            let at = tokio::time::Instant::now();
-            match clock.last {
-                Some(last) if !now && at < last + DRAFT_THROTTLE => {
-                    if std::mem::replace(&mut clock.armed, true) {
-                        return;
-                    }
-                    last + DRAFT_THROTTLE - at
-                }
-                _ => {
-                    clock.last = Some(at);
-                    drop(clock);
-                    self.write_draft();
-                    return;
-                }
-            }
+        let due = lock(&self.drafted).due(tokio::time::Instant::now(), now, DRAFT_THROTTLE);
+        let wait = match due {
+            DraftDue::Now => return self.write_draft(),
+            DraftDue::Armed => return,
+            DraftDue::After(wait) => wait,
         };
         let sink = self.clone();
         drop(tokio::spawn(async move {
             mixdog_rt::time::sleep(wait).await;
-            {
-                let mut clock = lock(&sink.drafted);
-                clock.armed = false;
-                clock.last = Some(tokio::time::Instant::now());
-            }
+            lock(&sink.drafted).fired(tokio::time::Instant::now());
             sink.write_draft();
         }));
     }
@@ -653,5 +674,115 @@ impl TranscriptSink for PortSink {
         }
         let mut accepted = self.accepted.clone();
         accepted.wait_for(|a| *a >= job).await.is_ok() && self.port.writes_landed().await.is_ok()
+    }
+}
+
+#[cfg(test)]
+mod draft_cadence_tests {
+    use std::time::Duration;
+
+    use mixdog_core_session::session::turn_draft::RunDraft;
+    use mixdog_store::draft_file;
+
+    use super::*;
+
+    /// Node's checkpoint throttle (`TURN_CHECKPOINT_THROTTLE_MS`), the cadence drafts were written at before.
+    const NODE_THROTTLE: Duration = Duration::from_millis(150);
+
+    struct Streamed {
+        /// The draft file's writes: its opening body, the text, the reply's seal and its committed mark.
+        writes: usize,
+        text_writes: usize,
+        /// What a recovery reads of the file before the reply's row landed, and the text the reply streamed.
+        recovered: RunDraft,
+        streamed: String,
+    }
+
+    async fn on_lane<R: Send + 'static>(job: impl FnOnce(&mixdog_rt::InLane<mixdog_rt::DurabilityIo>) -> R + Send + 'static) -> R {
+        mixdog_rt::LaneToken::submit(mixdog_rt::testing::tokens().durability_io, &mixdog_rt::CancellationToken::new(), job)
+            .expect("lane")
+            .await
+            .expect("job ran")
+    }
+
+    /// A reply streamed as `deltas` text deltas `gap` apart, drafted as the sink drafts it at cadence `every` (on the clock's
+    /// timeline, not the test's) onto a real draft file. Then the reply commits: its save writes the text that waits, the seal
+    /// goes before the row, the session marks the message committed, and the run's end removes the file.
+    async fn streamed(every: Duration, deltas: u32, gap: Duration) -> Streamed {
+        let start = tokio::time::Instant::now();
+        let (mut clock, mut observed) = (DraftClock::default(), Observed::default());
+        let mut bodies = vec![json!({ "open": true, "loopStartedAt": 0 })];
+        let mut timer: Option<tokio::time::Instant> = None;
+        let mut streamed = String::new();
+        for n in 0..deltas {
+            let at = start + gap * n;
+            if let Some(due) = timer.filter(|due| *due <= at) {
+                timer = None;
+                clock.fired(due);
+                bodies.extend(observed.undrafted());
+            }
+            let delta = format!("token{n} ");
+            streamed.push_str(&delta);
+            observed.started = true;
+            observed.text.push_str(&delta);
+            match clock.due(at, false, every) {
+                DraftDue::Now => bodies.extend(observed.undrafted()),
+                DraftDue::After(wait) => timer = Some(at + wait),
+                DraftDue::Armed => {}
+            }
+        }
+        bodies.extend(observed.undrafted());
+        observed.message_committed();
+        let text_writes = bodies.len() - 1;
+        bodies.push(json!({ "sealed": { "role": "assistant", "content": streamed } }));
+        bodies.push(json!({ "committed": "reply" }));
+        let writes = bodies.len();
+        let dir = tempfile::tempdir().expect("session dir");
+        let root = dir.path().to_path_buf();
+        let read = on_lane(move |lane| {
+            for body in &bodies {
+                draft_file::append(lane, &root, "run", body).expect("append");
+            }
+            let read = draft_file::read(lane, &root, "run").expect("read");
+            draft_file::remove(lane, &root, "run").expect("remove");
+            read
+        })
+        .await;
+        let mut recovered = RunDraft::default();
+        recovered.apply_file(&read, |_| false, |_| false);
+        Streamed { writes, text_writes, recovered, streamed }
+    }
+
+    /// A reply streams for about ten seconds, thirty text deltas a second. Each draft write is one fsync: at Node's 150 ms the
+    /// text alone took about seven a second, now at most one a second besides the boundaries, and a recovery reads the whole
+    /// streamed text either way.
+    #[tokio::test]
+    async fn a_streamed_reply_is_drafted_at_most_once_a_second() {
+        let (deltas, gap) = (300, Duration::from_millis(33));
+        let span = gap * (deltas - 1);
+        let before = streamed(NODE_THROTTLE, deltas, gap).await;
+        let after = streamed(DRAFT_THROTTLE, deltas, gap).await;
+        for run in [&before, &after] {
+            assert_eq!(run.recovered.text, run.streamed, "every streamed delta is recovered once, in order");
+            assert!(run.recovered.sealed.is_some(), "the seal is read");
+        }
+        // The first delta's write, one for each second that passed, and the text the reply's save writes first.
+        assert!(after.text_writes as u64 <= span.as_secs() + 2, "{} text writes in {span:?}", after.text_writes);
+        assert!(after.writes * 4 <= before.writes, "{} draft writes, {} at 150 ms", after.writes, before.writes);
+    }
+
+    /// A boundary (a call, a result, a send, a seal) is drafted at once, whatever text waits for an armed timer; text alone
+    /// waits for the throttle, by one timer.
+    #[test]
+    fn a_boundary_is_drafted_at_once_and_text_waits_for_one_timer() {
+        let mut clock = DraftClock::default();
+        let start = tokio::time::Instant::now();
+        assert_eq!(clock.due(start, false, DRAFT_THROTTLE), DraftDue::Now);
+        let soon = start + Duration::from_millis(10);
+        assert_eq!(clock.due(soon, false, DRAFT_THROTTLE), DraftDue::After(DRAFT_THROTTLE - Duration::from_millis(10)));
+        assert_eq!(clock.due(soon, false, DRAFT_THROTTLE), DraftDue::Armed);
+        assert_eq!(clock.due(soon, true, DRAFT_THROTTLE), DraftDue::Now);
+        clock.fired(start + DRAFT_THROTTLE);
+        assert_eq!(clock.due(start + DRAFT_THROTTLE * 2, false, DRAFT_THROTTLE), DraftDue::Now);
     }
 }
