@@ -5,19 +5,12 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
-import android.media.MediaCodec;
-import android.media.MediaCodecInfo;
-import android.media.MediaFormat;
-import android.media.MediaMuxer;
 import android.media.MediaRecorder;
 import android.util.Base64;
 import androidx.core.content.ContextCompat;
 import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.IOException;
-import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -29,8 +22,8 @@ import org.json.JSONObject;
  * to seconds, and every word said meanwhile was lost; an AudioRecord captures from the tap.
  *
  * <p>Calls (JSON replies): `startDictation {take}` → true once capturing (false: no permission or
- * no mic; the page then uses getUserMedia), `stopDictation {take}` → `{data, mimeType}` (AAC in
- * MP4, base64) or null without audio, `cancelDictation {take}` → true. While capturing,
+ * no mic; the page then uses getUserMedia), `stopDictation {take}` → `{data, mimeType}` (16 kHz
+ * mono PCM16 WAV, base64) or null without audio, `cancelDictation {take}` → true. While capturing,
  * `mixdognativedictation` events carry `{take, type: "level", level}` per captured block (the
  * first one means audio is flowing) and `{take, type: "ended"}` when the mic stops on its own.
  */
@@ -187,17 +180,10 @@ final class MixdogDictation {
     active = null;
     byte[] pcm = finish(take);
     if (pcm.length < 2) return "null";
-    File out = File.createTempFile("dictation-", ".m4a", context.getCacheDir());
-    try {
-      encodeAac(pcm, out);
-      return new JSONObject()
-          .put("data", Base64.encodeToString(readAll(out), Base64.NO_WRAP))
-          .put("mimeType", "audio/mp4")
-          .toString();
-    } finally {
-      //noinspection ResultOfMethodCallIgnored
-      out.delete();
-    }
+    return new JSONObject()
+        .put("data", Base64.encodeToString(wav(pcm), Base64.NO_WRAP))
+        .put("mimeType", "audio/wav")
+        .toString();
   }
 
   private boolean cancel(int id) {
@@ -245,81 +231,19 @@ final class MixdogDictation {
     return Math.sqrt(sum / samples);
   }
 
-  /** 16 kHz mono PCM16 to AAC-LC in MP4, a container the host's transcription already reads. */
-  private static void encodeAac(byte[] pcm, File out) throws IOException {
-    MediaFormat format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, RATE, 1);
-    format.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
-    format.setInteger(MediaFormat.KEY_BIT_RATE, 32_000);
-    format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16_384);
-    MediaCodec codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
-    MediaMuxer muxer = null;
-    try {
-      codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-      codec.start();
-      muxer = new MediaMuxer(out.getPath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-      MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-      int track = -1;
-      int offset = 0;
-      boolean inputDone = false;
-      // Waits only after a pass that moved nothing, so encoding runs at codec speed.
-      long waitUs = 0;
-      while (true) {
-        boolean progressed = false;
-        if (!inputDone) {
-          int input = codec.dequeueInputBuffer(0);
-          if (input >= 0) {
-            progressed = true;
-            ByteBuffer buffer = codec.getInputBuffer(input);
-            buffer.clear();
-            int size = Math.min(buffer.remaining(), pcm.length - offset) & ~1;
-            buffer.put(pcm, offset, size);
-            long presentationUs = (offset / 2) * 1_000_000L / RATE;
-            offset += size;
-            inputDone = offset >= pcm.length - 1;
-            codec.queueInputBuffer(
-                input,
-                0,
-                size,
-                presentationUs,
-                inputDone ? MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
-          }
-        }
-        for (int output;
-            (output = codec.dequeueOutputBuffer(info, waitUs)) != MediaCodec.INFO_TRY_AGAIN_LATER;
-            waitUs = 0) {
-          progressed = true;
-          if (output == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-            track = muxer.addTrack(codec.getOutputFormat());
-            muxer.start();
-          } else if (output >= 0) {
-            ByteBuffer encoded = codec.getOutputBuffer(output);
-            boolean config = (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
-            if (!config && info.size > 0 && track >= 0) {
-              encoded.position(info.offset);
-              encoded.limit(info.offset + info.size);
-              muxer.writeSampleData(track, encoded, info);
-            }
-            codec.releaseOutputBuffer(output, false);
-            if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-              muxer.stop();
-              return;
-            }
-          }
-        }
-        waitUs = progressed ? 0 : 10_000;
-      }
-    } finally {
-      codec.release();
-      if (muxer != null) muxer.release();
-    }
-  }
-
-  private static byte[] readAll(File file) throws IOException {
-    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-    try (InputStream in = new FileInputStream(file)) {
-      byte[] chunk = new byte[16_384];
-      for (int read; (read = in.read(chunk)) > 0; ) bytes.write(chunk, 0, read);
-    }
-    return bytes.toByteArray();
+  /**
+   * 16 kHz mono PCM16 in a WAV container, lossless for the host's local speech model: a codec's
+   * artifacts cost it words, and 120 s is still under 4 MB.
+   */
+  private static byte[] wav(byte[] pcm) {
+    int length = pcm.length & ~1;
+    ByteBuffer out = ByteBuffer.allocate(44 + length).order(ByteOrder.LITTLE_ENDIAN);
+    out.put(new byte[] {'R', 'I', 'F', 'F'}).putInt(36 + length);
+    out.put(new byte[] {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '}).putInt(16);
+    out.putShort((short) 1).putShort((short) 1).putInt(RATE).putInt(RATE * 2);
+    out.putShort((short) 2).putShort((short) 16);
+    out.put(new byte[] {'d', 'a', 't', 'a'}).putInt(length);
+    out.put(pcm, 0, length);
+    return out.array();
   }
 }

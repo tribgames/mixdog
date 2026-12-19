@@ -1,5 +1,10 @@
-/** A microphone whose recorder captures one chunk at start and hands it over when stopped. */
-export function installMicrophone(t, window) {
+/** A microphone whose recorder captures one chunk at start and hands it over when stopped. Every take
+ *  reads as a second long, past the hook's too-short floor. */
+export async function installMicrophone(t, window) {
+  const { _setDictationClockForTest } = await import('../use-composer-dictation.ts');
+  let clock = 0;
+  _setDictationClockForTest(() => (clock += 1_000));
+  t.after(() => _setDictationClockForTest());
   const track = { muted: false, stop() {}, addEventListener() {}, removeEventListener() {} };
   const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
   Object.defineProperty(window.navigator, 'mediaDevices', {

@@ -27,7 +27,7 @@ async function composerStates(t, mobile) {
       failTranscription = () => reject(new Error('engine down'));
     });
   };
-  installMicrophone(t, pane.window);
+  await installMicrophone(t, pane.window);
   const { window, document, show, frame, type, click, toasts } = pane;
   const settle = async (done, what) => {
     for (let round = 0; round < 50 && !done(); round += 1) {

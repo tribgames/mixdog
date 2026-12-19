@@ -42,7 +42,7 @@ async function mountVoicePane(t) {
     if (request.capability === 'transcribeAudio') asked.lastTranscription = promise;
     return promise;
   };
-  installMicrophone(t, pane.window);
+  await installMicrophone(t, pane.window);
   const settle = async (done) => {
     for (let round = 0; round < 50 && !done(); round += 1) {
       await act(async () => {
