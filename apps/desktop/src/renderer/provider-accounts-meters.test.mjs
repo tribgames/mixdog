@@ -8,7 +8,6 @@ import {
   _runIdleReclaimForTest,
   harness,
   publishUsageDashboard,
-  readFileSync,
   useUsageAccountPools,
 } from './provider-accounts-fixtures.mjs';
 
@@ -407,7 +406,7 @@ test('a roster saved before switching policies shows auto off as Manual', async 
   assert.equal(document.querySelector('.provider-accounts-policy').textContent, 'SwitchManual');
 });
 
-test('an account has one usage cap: every window’s handle moves together, the far right clears it, and the cap shows where reached', async (t) => {
+test('an account has one usage cap: one dropdown under its read-only meters sets it, no cap clears it, and the cap shows where reached', async (t) => {
   const render = harness(t);
   const changes = [];
   const pool = {
@@ -448,12 +447,11 @@ test('an account has one usage cap: every window’s handle moves together, the 
   };
   await render(React.createElement(ProviderAccountsList, { api, provider: 'openai-oauth', title: 'OpenAI' }));
   const row = (id) => document.querySelector(`[data-account-id="${id}"]`);
-  const handles = (id) => [...row(id).querySelectorAll('.provider-account-cap input[type="range"]')];
-  assert.deepEqual(
-    handles('a').map((handle) => handle.value),
-    ['100', '100'],
-    'no cap: every handle at the far right'
-  );
+  const caps = (id) => [...row(id).querySelectorAll('.provider-account-cap .mx-select-trigger')];
+  const shown = (id) => caps(id).map((trigger) => trigger.querySelector('.mx-select-value').textContent);
+  assert.equal(row('a').querySelector('input[type="range"]'), null, 'the meters carry no handle');
+  assert.deepEqual(shown('a'), ['No cap'], 'one cap per account, none set');
+  assert.deepEqual(shown('b'), ['Max 80%']);
   assert.equal(document.querySelector('.provider-accounts-cap-note').textContent.length > 0, true);
   // The capped account: a warning in place of the provider's limit, its window marked at the cap.
   assert.deepEqual(
@@ -462,34 +460,28 @@ test('an account has one usage cap: every window’s handle moves together, the 
   );
   assert.ok(row('b').querySelector('.provider-account-usage > span[data-at-cap]'));
 
-  const drag = async (handle, value) => {
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(handle, String(value));
-      handle.dispatchEvent(new window.Event('input', { bubbles: true }));
-      handle.dispatchEvent(new window.Event('change', { bubbles: true }));
-    });
+  const pick = async (id, label) => {
+    await act(async () =>
+      caps(id)[0].dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+    );
+    const options = [...document.querySelectorAll('.mx-menu [role="option"]')];
+    assert.deepEqual(
+      options.map((node) => node.textContent),
+      ['No cap', ...[90, 80, 70, 60, 50, 40, 30, 20, 10].map((step) => `Max ${step}%`)],
+      'no cap, then 90% down to the least cap, 10%'
+    );
+    await act(async () => options.find((node) => node.textContent === label).click());
   };
-  await drag(handles('a')[0], 70);
-  assert.deepEqual(
-    handles('a').map((handle) => handle.value),
-    ['70', '70'],
-    'one cap per account'
-  );
-  assert.deepEqual(changes, [], 'nothing is saved while dragging');
-  await act(async () => handles('a')[0].dispatchEvent(new window.Event('pointerup', { bubbles: true })));
+  await pick('a', 'Max 70%');
   assert.deepEqual(changes, [{ usageCap: { id: 'a', percent: 70 } }]);
+  assert.deepEqual(shown('a'), ['Max 70%']);
 
-  await drag(handles('a')[1], 100);
-  await act(async () => handles('a')[1].dispatchEvent(new window.KeyboardEvent('keyup', { bubbles: true })));
-  assert.deepEqual(changes.at(-1), { usageCap: { id: 'a', percent: null } }, 'the far right is no cap');
+  await pick('a', 'No cap');
+  assert.deepEqual(changes.at(-1), { usageCap: { id: 'a', percent: null } }, 'no cap clears it');
 });
 
-test('the usage-cap handle, its hatch and its label sit at the stored cap of the meter, in RTL too', async (t) => {
+test('a usage cap hatches each meter past it, at the stored cap', async (t) => {
   const render = harness(t);
-  const style = document.createElement('style');
-  style.textContent = readFileSync(new URL('./provider-accounts.css', import.meta.url), 'utf8');
-  document.head.append(style);
-  document.documentElement.dir = 'rtl';
   const pool = {
     selectedId: 'a',
     auto: true,
@@ -504,20 +496,14 @@ test('the usage-cap handle, its hatch and its label sit at the stored cap of the
     },
   };
   await render(React.createElement(ProviderAccountsList, { api, provider: 'openai-oauth', title: 'OpenAI' }));
-  const handle = document.querySelector('.provider-account-cap input[type="range"]');
-  // A native range puts its thumb at (value - min) / (max - min) of the track, which spans the meter.
-  const thumbAt = () => ((Number(handle.value) - Number(handle.min)) / (Number(handle.max) - Number(handle.min))) * 100;
-  assert.equal(thumbAt(), 50, 'the thumb at 50% of the meter');
-  const cap = document.querySelector('.provider-account-cap');
-  assert.equal(cap.style.getPropertyValue('--cap'), '50', 'the hatch and the label are placed at --cap% of the meter');
-  assert.equal(window.getComputedStyle(handle).direction, 'ltr', 'the handle runs left to right like the meter in RTL');
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(handle, '0');
-    handle.dispatchEvent(new window.Event('input', { bubbles: true }));
-    handle.dispatchEvent(new window.Event('change', { bubbles: true }));
-  });
-  assert.equal(handle.value, '10', 'the least cap is 10%');
-  assert.equal(thumbAt(), 10);
+  const track = document.querySelector('.provider-account-usage > span > i');
+  assert.equal(track.style.getPropertyValue('--cap'), '50', 'the hatch starts at --cap% of the meter');
+  assert.ok(track.querySelector('.provider-account-cap-unused'));
+  assert.equal(
+    document.querySelector('.provider-account-cap .mx-select-value').textContent,
+    'Max 50%',
+    'the dropdown names the stored cap'
+  );
 });
 
 test('credit line renders only with credits, formats Codex count vs Claude USD, and the switch persists', async (t) => {

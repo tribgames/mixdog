@@ -113,6 +113,14 @@ test('statistics open with the last 24 hours, four cards, and no sessions or inf
   assert.equal(document.querySelector('.stats-period-arrow'), null);
   assert.equal(document.querySelectorAll('.stats-trend-bar').length, 24);
   assert.ok(document.querySelector('.stats-trend .stats-grains'), 'metric switches stay');
+  // The metric switch is the app's segmented control: the chosen metric pressed, not an inverted chip.
+  const grains = document.querySelector('.stats-trend .stats-grains');
+  assert.ok(grains.matches('.mx-segmented.mx-segmented-compact'));
+  assert.deepEqual(
+    [...grains.querySelectorAll('button[aria-pressed="true"]')].map((node) => node.textContent),
+    [t('Tokens')]
+  );
+  assert.equal(grains.querySelector('.stats-range, .is-active'), null);
   assert.equal(document.querySelector('.stats-trend h4'), null, 'only the visible Trend heading is gone');
   assert.equal(
     [...document.querySelectorAll('.stats-trend header *')].some((node) => node.textContent === t('Trend')),
@@ -354,4 +362,17 @@ test('partial totals keep their amounts and price tooltip without trailing plus 
   );
   assert.equal(document.querySelector('.stats-surface').textContent.includes('+'), false);
   assert.equal(document.querySelector('.stats-trend-legend').textContent.includes(`Grok · ${t('OAuth')}`), true);
+});
+
+test('on a phone the token table reads as two lines and names its API cost cells Cost, as the header does', async (context) => {
+  const render = harness(context);
+  window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+  const stats = snapshot();
+  await render({ data: { getUsageStats: stats }, request: async () => stats });
+  assert.ok(document.querySelector('.stats-table.usage-two-line'));
+  const costCells = [...document.querySelectorAll('.stats-provider .stats-cost-cell')];
+  assert.ok(costCells.length > 0);
+  for (const cell of costCells) {
+    assert.equal(cell.getAttribute('aria-label'), `${t('Cost')} ${cell.textContent}`);
+  }
 });

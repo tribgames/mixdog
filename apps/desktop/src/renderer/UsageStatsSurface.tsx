@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { ChevronDown, Gauge, Hash, type LucideIcon } from 'lucide-react';
+import { ChartPie, ChevronDown, Gauge, Hash, type LucideIcon } from 'lucide-react';
 import { Coin } from './composer-usage-readout';
 import { ErrorNotice } from './ErrorNotice';
 import { t } from './i18n';
@@ -185,11 +185,14 @@ export function figureName(figures: boolean | undefined, label: string, value: s
 export function RouteCells({
   route,
   costValue,
+  costLabel,
   speed,
   figures,
 }: {
   route: Row;
   costValue?: string;
+  /** Names the value column as its header does; the subscription tables' is the estimate. */
+  costLabel?: string;
   speed?: boolean;
   /** The row reads as two lines: each figure carries its mark and names itself. */
   figures?: boolean;
@@ -230,7 +233,7 @@ export function RouteCells({
         className="stats-cost-cell"
         data-price={priceUnavailable ? 'unavailable' : undefined}
         title={priceTitle}
-        aria-label={figureName(figures, t('Est. value'), cost)}
+        aria-label={figureName(figures, costLabel ?? t('Est. value'), cost)}
       >
         {cost}
       </td>
@@ -259,16 +262,20 @@ function SortHeader({
   sort,
   onSort,
   className,
+  mark,
 }: {
   label: string;
   column: SortKey;
   sort: SortKey;
   onSort: (next: SortKey) => void;
   className?: string;
+  /** The column's mark on a two-line table's header band. */
+  mark?: FigureMarkKind;
 }) {
   const active = sort === column;
   return (
     <th scope="col" className={className} aria-sort={active ? 'descending' : 'none'}>
+      {mark && <FigureMark mark={mark} label={label} />}
       <button
         type="button"
         className="stats-sort"
@@ -321,17 +328,21 @@ function ProviderRows({
   open,
   share,
   providerNames,
+  figures,
   onToggle,
 }: {
   provider: Row;
   open: boolean;
   share: number | null;
   providerNames: ReturnType<typeof customProviderDisplayNames>;
+  /** Two-line rows (a phone): each figure carries its mark and names itself. */
+  figures: boolean;
   onToggle: (id: string) => void;
 }) {
   const id = String(provider.provider || '');
   const models = rows(provider.models);
   const plan = statsPlan(id, String(provider.providerKind || ''));
+  const shareText = share === null ? '—' : `${share}%`;
   return (
     <tbody className="stats-provider" data-usage-provider={id} data-open={open ? 'true' : 'false'}>
       <tr className="stats-provider-row">
@@ -357,15 +368,18 @@ function ProviderRows({
             </i>
           </div>
         </td>
-        <td className="stats-share-cell">{share === null ? '—' : `${share}%`}</td>
-        <RouteCells route={provider} speed />
+        <td className="stats-share-cell" aria-label={figureName(figures, t('Share'), shareText)}>
+          {figures && <FigureMark mark={ChartPie} label={t('Share')} />}
+          {shareText}
+        </td>
+        <RouteCells route={provider} costLabel={t('Cost')} speed figures={figures} />
       </tr>
       {open &&
         models.map((model) => (
           <tr className="stats-model-row" key={usageModelKey(model)}>
             <ModelNameCell row={model} provider={id} />
             <td className="stats-share-cell" />
-            <RouteCells route={model} speed />
+            <RouteCells route={model} costLabel={t('Cost')} speed figures={figures} />
           </tr>
         ))}
     </tbody>
@@ -391,6 +405,8 @@ export function UsageStatsBody({
     return { fromMs: toMs - 24 * 60 * 60 * 1000, toMs };
   }, []);
   const [sort, setSort] = useState<SortKey>('tokens');
+  // On a phone each row reads as two lines, as the subscription tables do.
+  const figures = useMediaBand(PHONE_TABLE_QUERY);
   // Models start visible, including providers arriving with a new period.
   // Only explicit collapses are retained.
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set<string>());
@@ -493,15 +509,28 @@ export function UsageStatsBody({
       />
       {error && <ErrorNotice error={error} failed={t("Couldn't load usage.")} className="stats-error" />}
       <div className="usage-table-shell">
-        <table className="usage-table stats-table" aria-label={t('Token usage')} inert={loading ? true : undefined}>
+        <table
+          className={`usage-table stats-table${figures ? ' usage-two-line' : ''}`}
+          aria-label={t('Token usage')}
+          inert={loading ? true : undefined}
+        >
+          {/* The sort buttons stay reachable, so the header band is never hidden from assistive technology. */}
           <thead>
             <tr>
               <th scope="col">{t('Provider')}</th>
               <th scope="col" className="stats-share-col">
+                {figures && <FigureMark mark={ChartPie} label={t('Share')} />}
                 {t('Share')}
               </th>
-              <SortHeader label={t('Requests')} column="turns" sort={sort} onSort={setSort} />
+              <SortHeader
+                label={t('Requests')}
+                column="turns"
+                sort={sort}
+                onSort={setSort}
+                mark={figures ? Hash : undefined}
+              />
               <th scope="col" className="stats-optional" title={t('Speed')}>
+                {figures && <FigureMark mark={Gauge} label="tok/s" />}
                 tok/s
               </th>
               <th scope="col" className="stats-breakdown" title={t('Fresh input plus cache writes')}>
@@ -522,6 +551,7 @@ export function UsageStatsBody({
                 sort={sort}
                 onSort={setSort}
                 className="stats-total-cell"
+                mark={figures ? Coin : undefined}
               />
               <SortHeader label={t('Cost')} column="costUsd" sort={sort} onSort={setSort} className="stats-cost-cell" />
             </tr>
@@ -536,6 +566,7 @@ export function UsageStatsBody({
                 open={!collapsed.has(id)}
                 share={shareValue === null ? null : Math.round(shareValue * 100)}
                 providerNames={providerNames}
+                figures={figures}
                 onToggle={toggleExpanded}
               />
             );

@@ -59,6 +59,7 @@ import {
   supportsProviderAccounts,
   useUsageAccountPools,
   type UsageAccount,
+  type UsageAccountPool,
 } from './usage-account-pools';
 import { useCodexResetCredit } from './use-codex-reset-credit';
 import { CompactSwitch } from './settings/capability-controls';
@@ -82,6 +83,22 @@ function resetExpiryText(value: unknown): string {
 
 function creditsOf(row: UsageRecord): UsageRecord | null {
   return row.credits && typeof row.credits === 'object' ? record(row.credits) : null;
+}
+
+/** The account picker names the account in use; with several, their count
+ *  follows. Expanded accounts are named on their own rows, so it keeps its glyph. */
+function pickerLabel(
+  pool: UsageAccountPool | undefined,
+  listed: readonly UsageAccount[],
+  expanded: boolean
+): string | undefined {
+  if (listed.length > 0) {
+    if (expanded) return undefined;
+    const name = usageAccountName(listed.find((account) => account.id === pool?.selectedId) ?? listed[0]);
+    return t('{{name}} · {{n}} accounts', { name, n: listed.length });
+  }
+  const only = pool?.accounts[0];
+  return only ? usageAccountName(only) : undefined;
 }
 
 const MONEY = { minimumFractionDigits: 2, maximumFractionDigits: 2 };
@@ -551,16 +568,7 @@ export function SidebarUsage({
                       <ProviderAccountPicker
                         api={api}
                         provider={subscription.provider}
-                        label={
-                          listedAccounts.length > 0 && !accountsExpanded
-                            ? t('{{name}} · {{n}} accounts', {
-                                name: usageAccountName(
-                                  listedAccounts.find((account) => account.id === pool?.selectedId) ?? listedAccounts[0]
-                                ),
-                                n: listedAccounts.length,
-                              })
-                            : undefined
-                        }
+                        label={pickerLabel(pool, listedAccounts, accountsExpanded)}
                       />
                     )}
                     {windows.length === 0 && !checking && <small>{t('Connected')}</small>}

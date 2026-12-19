@@ -457,7 +457,7 @@ test('theme palettes, panel surfaces and italic labels remain readable in dark a
       assert.equal(items.popup, items.base, 'popup plate');
     }
   });
-  await t.test('windows share one grammar in both themes: framed cards, unbanded tables, filled controls', async () => {
+  await t.test('windows share one grammar in both themes: framed cards, unbanded tables, bare controls', async () => {
     await page.evaluate(() => {
       document.body.insertAdjacentHTML(
         'beforeend',
@@ -472,10 +472,8 @@ test('theme palettes, panel surfaces and italic labels remain readable in dark a
             </table>
             <nav class="quota-history-pager" id="paper-pager"></nav>
           </div>
-          <section class="stats-trend" id="paper-chart"></section>
-          <button class="stats-range" id="paper-range" style="transition:none">7D</button>
-          <button class="stats-range is-active" id="paper-range-active" style="transition:none">30D</button>
-          <button class="stats-period-arrow" id="paper-arrow" style="transition:none">‹</button>
+          <section class="stats-surface"><div class="stats-trend" id="paper-chart"></div></section>
+          <button class="mx-icon-button stats-period-arrow" id="paper-arrow" style="transition:none">‹</button>
           <div class="tool-panel" id="paper-tool"><div class="tool-section-header" id="paper-tool-head"></div></div>
           <div class="notice" id="paper-notice"></div>
           <div class="markdown"><table><tr><th id="paper-md-th">C</th></tr></table></div>
@@ -500,8 +498,6 @@ test('theme palettes, panel surfaces and italic labels remain readable in dark a
             'paper-group-row',
             'paper-pager',
             'paper-chart',
-            'paper-range',
-            'paper-range-active',
             'paper-arrow',
             'paper-tool',
             'paper-tool-head',
@@ -524,9 +520,10 @@ test('theme palettes, panel surfaces and italic labels remain readable in dark a
         return {
           elements,
           tones: Object.fromEntries(
-            ['bg-base', 'window-band', 'workspace-sheet', 'hover', 'text', 'border-muted', 'surface-plate'].map(
-              (name) => [name, tone(name)]
-            )
+            ['bg-base', 'window-band', 'workspace-sheet', 'border-muted', 'surface-plate'].map((name) => [
+              name,
+              tone(name),
+            ])
           ),
         };
       }, theme);
@@ -534,10 +531,13 @@ test('theme palettes, panel surfaces and italic labels remain readable in dark a
     for (const theme of ['light', 'dark']) {
       const { elements: paper, tones } = await read(theme);
       // Containers: no plate, one hairline frame.
-      for (const id of ['paper-group', 'paper-chart', 'paper-notice']) {
+      for (const id of ['paper-group', 'paper-notice']) {
         assert.equal(paper[id].bg, clear, `${theme}: ${id}`);
         assert.match(paper[id].shadow, /0px 0px 0px 1px/, `${theme}: ${id}`);
       }
+      // The usage dialog's blocks part by space alone: its chart wears no card.
+      assert.equal(paper['paper-chart'].bg, clear, theme);
+      assert.equal(paper['paper-chart'].shadow, 'none', theme);
       // Tool output sits bare inside its list card, which is the one frame.
       assert.equal(paper['paper-tool'].bg, clear, theme);
       assert.equal(paper['paper-tool'].shadow, 'none', theme);
@@ -558,13 +558,9 @@ test('theme palettes, panel surfaces and italic labels remain readable in dark a
       assert.equal(paper['paper-rail'].right, `1px ${tones['border-muted']}`, theme);
       // Sticky tool header takes the canvas tone, not a grey band.
       assert.equal(paper['paper-tool-head'].bg, tones['workspace-sheet'], theme);
-      // Controls: flat fills without an outline; the chosen chip inverts.
-      for (const id of ['paper-range', 'paper-arrow']) {
-        assert.equal(paper[id].bg, tones.hover, `${theme}: ${id}`);
-        assert.equal(paper[id].border, '1px rgba(0, 0, 0, 0)', `${theme}: ${id}`);
-      }
-      assert.equal(paper['paper-range-active'].bg, tones.text, theme);
-      assert.equal(paper['paper-range-active'].color, tones['bg-base'], theme);
+      // The period stepper's arrows are the app's bare icon button.
+      assert.equal(paper['paper-arrow'].bg, clear, theme);
+      assert.match(paper['paper-arrow'].border, /^0px /, theme);
     }
     await page.evaluate(() => document.getElementById('paper-window').remove());
   });

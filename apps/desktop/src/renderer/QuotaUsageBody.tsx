@@ -551,7 +551,7 @@ function QuotaHistory({
         <nav className="quota-history-pager" aria-label={t('Window history')}>
           <button
             type="button"
-            className="stats-period-arrow"
+            className="mx-icon-button is-sm stats-period-arrow"
             aria-label={t('Previous')}
             title={t('Previous')}
             disabled={page <= 0}
@@ -562,7 +562,7 @@ function QuotaHistory({
           <span>{`${page + 1} / ${pageCount}`}</span>
           <button
             type="button"
-            className="stats-period-arrow"
+            className="mx-icon-button is-sm stats-period-arrow"
             aria-label={t('Next')}
             title={t('Next')}
             disabled={page >= pageCount - 1}
@@ -800,6 +800,9 @@ export function QuotaUsageBody({ api }: { api: QuotaApi }) {
     .flatMap((row) => (Array.isArray(row.windows) ? row.windows.map(String) : []));
 
   const { cards, used, runsOutAt } = quotaCards(loaded, windowView, now, summary);
+  // A note two figures share (not enough measured usage) reads once, under the row.
+  const notes = cards.flatMap((card) => (card.note ? [card.note] : []));
+  const sharedNote = notes.find((note, index) => notes.indexOf(note) !== index) ?? '';
   const selectors = (
     <div className="quota-selectors">
       {subscriptionOptions.length > 0 && (
@@ -829,7 +832,7 @@ export function QuotaUsageBody({ api }: { api: QuotaApi }) {
         />
       )}
       {/* biome-ignore lint/a11y/useSemanticElements: tag must stay a div; <fieldset> brings its own border and padding. */}
-      <div className="quota-windows" role="group" aria-label={t('Limit window')}>
+      <div className="mx-segmented mx-segmented-compact quota-windows" role="group" aria-label={t('Limit window')}>
         {windowLabels.map((option) => (
           <button
             key={option}
@@ -884,9 +887,15 @@ export function QuotaUsageBody({ api }: { api: QuotaApi }) {
           />
           <div className="stats-cards">
             {cards.map((card) => (
-              <StatCard key={card.label} {...card} loading={loading} />
+              <StatCard
+                key={card.label}
+                {...card}
+                note={card.note === sharedNote ? undefined : card.note}
+                loading={loading}
+              />
             ))}
           </div>
+          {sharedNote && !loading && <p className="stats-note">{sharedNote}</p>}
           <QuotaMix
             models={models}
             outside={outside}

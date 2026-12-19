@@ -103,7 +103,7 @@ async function mountPanel(t, props = {}) {
   return root;
 }
 
-test('collapsed: the picker trigger reads "name · N accounts" and single-account providers stay unchanged', async (t) => {
+test('collapsed: the picker trigger reads "name · N accounts", and a single-account provider names its account', async (t) => {
   await mountPanel(t);
   await waitFor(() => claudeRow().querySelector('.provider-account-picker-trigger.has-label'));
   assert.equal(text(claudeRow().querySelector('.provider-account-picker-trigger.has-label')), 'Personal · 3 accounts');
@@ -112,7 +112,8 @@ test('collapsed: the picker trigger reads "name · N accounts" and single-accoun
   assert.equal(claudeRow().querySelectorAll('.sidebar-usage-meter').length, 2);
   const codex = document.querySelector('[data-usage-provider="codex"]');
   assert.equal(codex.querySelector('.sidebar-usage-account-count'), null);
-  assert.equal(codex.querySelector('.provider-account-picker-trigger.has-label'), null);
+  await waitFor(() => codex.querySelector('.provider-account-picker-trigger.has-label'));
+  assert.equal(text(codex.querySelector('.provider-account-picker-trigger.has-label')), 'Default');
 });
 
 test('expanded: one block per account with no index badge, name, email, in-use dot and red reset', async (t) => {

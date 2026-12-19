@@ -90,18 +90,17 @@
 /* The roster is ONE grid whose columns the credit and reset-credit lines
    subgrid (label | value | value | control). Quota windows do not use it:
    they are self-contained two-line blocks. The side inset lives here, not on
-   the rows: a subgrid's own padding would eat into its edge columns.
-   Groups sit on borderless plates: each provider row paints its plate 8px past the
-   columns, so the 14px inset leaves the plate 6px off the popup edge and
-   the text 8px inside it; the reset band takes the same plate and edges. */
+   the rows: a subgrid's own padding would eat into its edge columns. It
+   matches the title's own 12px, so names, windows and bars share the title's
+   left edge; providers part by a hairline, not a plate. */
 .sidebar-usage-list {
   display: grid;
   grid-template-columns: fit-content(84px) minmax(64px, 1fr) 38px minmax(52px, max-content);
   column-gap: 6px;
-  row-gap: 6px;
+  row-gap: 0;
   min-width: 0;
   overflow: hidden;
-  padding: 0 14px 6px;
+  padding: 0 12px 6px;
   border: 0;
   isolation: isolate;
 }
@@ -135,30 +134,29 @@
   display: grid;
   grid-template-columns: subgrid;
   row-gap: 0;
-  padding: 8px 0;
+  padding: 10px 0 12px;
   border: 0;
   border-radius: 0;
   color: var(--mx-text);
   background: transparent;
   text-align: left;
 }
+/* The hairline above each provider spans the popup edge to edge, past the
+   list's 12px inset. */
 .sidebar-usage-row::before {
   content: "";
   position: absolute;
-  z-index: -1;
-  inset: 0 -8px;
-  border-radius: var(--mx-radius-md);
-  /* A faint plate, no frame: hairline frames and thick meter tracks make the
-     flyout look heavy. */
-  background: color-mix(in srgb, var(--mx-text) 4%, transparent);
+  inset: 0 -12px auto;
+  height: 1px;
+  background: var(--mx-border-muted);
   pointer-events: none;
 }
 .sidebar-usage-provider-icon {
   display: grid;
   place-items: center;
-  width: 20px;
+  width: var(--mx-icon-md);
   height: 20px;
-  flex: 0 0 20px;
+  flex: 0 0 var(--mx-icon-md);
   border-radius: 50%;
   color: var(--mx-text);
   background: transparent;
@@ -173,7 +171,7 @@
   min-height: 20px;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 .sidebar-usage-line > b {
   min-width: 0;
@@ -310,6 +308,9 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  /* The name's chevron ends on the percent column's edge; the padding is
+     only the hover wash's. */
+  margin-right: -6px;
   padding: 0 6px;
   color: var(--mx-text-muted);
   font-size: 12px;

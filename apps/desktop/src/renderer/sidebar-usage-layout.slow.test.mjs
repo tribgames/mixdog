@@ -255,8 +255,21 @@ test('quota windows are two lines: label, reset and percent over a full-width 3p
         return range.getBoundingClientRect();
       };
       const popup = document.querySelector('.rail-usage-popup');
+      const popupLeft = popup.getBoundingClientRect().left;
       return {
         overflow: popup.scrollWidth - popup.clientWidth,
+        // The title, each provider's mark and every window start on one edge, 12px in;
+        // providers part by a 1px hairline across the popup, not a plate.
+        titleInset: textRect(document.querySelector('.sidebar-usage-heading .session-panel-title')).left - popupLeft,
+        providers: [...document.querySelectorAll('.sidebar-usage-row')].map((row) => {
+          const rule = getComputedStyle(row, '::before');
+          return {
+            iconInset: row.querySelector('.sidebar-usage-provider-icon svg').getBoundingClientRect().left - popupLeft,
+            ruleHeight: Number.parseFloat(rule.height),
+            ruleWidth: Number.parseFloat(rule.width),
+          };
+        }),
+        popupWidth: popup.clientWidth,
         rows: [...document.querySelectorAll('.sidebar-usage-meter')].map((row) => {
           const [label, reset, percent, track] = row.children;
           const meter = row.getBoundingClientRect();
@@ -269,6 +282,7 @@ test('quota windows are two lines: label, reset and percent over a full-width 3p
             label: label.textContent,
             first: row === row.parentElement.firstElementChild,
             meterLeft: meter.left,
+            meterInset: meter.left - popupLeft,
             meterRight: meter.right,
             trackLeft: bar.left,
             trackWidth: bar.width,
@@ -290,6 +304,18 @@ test('quota windows are two lines: label, reset and percent over a full-width 3p
       };
     });
     assert.equal(layout.overflow, 0, `popup fits at viewport ${width}`);
+    assert.ok(Math.abs(layout.titleInset - 12) <= 1, `title 12px in at viewport ${width}: ${layout.titleInset}`);
+    for (const provider of layout.providers) {
+      assert.ok(
+        Math.abs(provider.iconInset - layout.titleInset) <= 1,
+        `provider mark on the title's edge at viewport ${width}: ${provider.iconInset}`
+      );
+      assert.equal(provider.ruleHeight, 1, `a hairline, not a plate, at viewport ${width}`);
+      assert.ok(
+        Math.abs(provider.ruleWidth - layout.popupWidth) <= 1,
+        `the hairline spans the popup at viewport ${width}`
+      );
+    }
     assert.deepEqual(
       layout.rows.map((row) => row.label),
       ['7D', '5H', '7D', '7D FABLE', '7D SONNET', 'BASIC', 'API', 'FLASH', 'PRO']
@@ -297,6 +323,7 @@ test('quota windows are two lines: label, reset and percent over a full-width 3p
     for (const row of layout.rows) {
       const context = `${row.label} at viewport ${width}`;
       assert.equal(row.trackLeft, row.meterLeft, `full-width track start: ${context}`);
+      assert.ok(Math.abs(row.meterInset - layout.titleInset) <= 1, `window on the title's edge: ${context}`);
       assert.equal(row.trackWidth, row.meterRight - row.meterLeft, `full-width track: ${context}`);
       assert.ok(Math.abs(row.trackHeight - 3) < 0.5, `3px track: ${context}`);
       assert.ok(Math.abs(row.trackGap - 5) <= 1, `5px between the two lines: ${context}`);

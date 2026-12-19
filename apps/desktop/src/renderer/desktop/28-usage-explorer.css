@@ -67,24 +67,18 @@
   font-size: var(--mx-font-meta);
   line-height: var(--mx-line-meta);
 }
+/* A small tag, not a pill: the plan (OAuth / API) and a window in progress. */
 .usage-plan {
   display: inline-flex;
   align-items: center;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: var(--mx-radius-pill);
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--mx-radius-sm);
   color: var(--mx-text-muted);
-  font-size: var(--mx-font-micro);
-  font-weight: var(--mx-weight-semibold);
-  letter-spacing: var(--mx-tracking-wide);
-  line-height: var(--mx-line-meta);
-}
-.usage-plan[data-plan="subscription"] {
-  color: var(--mx-text);
-  background: var(--mx-bg-layer-2);
-}
-.usage-plan[data-plan="api"] {
   background: var(--mx-hover);
+  font-size: var(--mx-font-micro);
+  font-weight: var(--mx-weight-medium);
+  line-height: var(--mx-line-meta);
 }
 /* An empty table stays a table: its one body row takes the card's height
    under the header (the extra height goes to the body, not the header), and
@@ -185,8 +179,12 @@
   flex-direction: column;
   flex: 0 0 auto;
   min-height: 0;
-  gap: 12px;
+  /* Blocks part by space alone: no block carries a card of its own. */
+  gap: 20px;
 }
+/* One toolbar row of the app's own controls: the period dropdown (the
+   secondary plate), a segmented switch where a window is picked, and the
+   period stepper's icon buttons. */
 .stats-controls {
   display: flex;
   flex-wrap: wrap;
@@ -202,102 +200,48 @@
 .stats-period {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  min-width: 0;
   margin-inline-start: auto;
 }
 .stats-period-label {
-  color: var(--mx-text);
+  color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
   font-variant-numeric: tabular-nums;
 }
-.stats-period-arrow {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: var(--mx-hairline) solid var(--mx-border);
-  border-radius: var(--mx-radius-pill);
-  color: var(--mx-text-muted);
-  background: transparent;
-  cursor: pointer;
-}
 .stats-period-arrow svg {
-  width: 14px;
-  height: 14px;
-}
-.stats-period-arrow:hover:not(:disabled) {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-}
-.stats-period-arrow:disabled {
-  opacity: var(--mx-op-dim);
-  cursor: default;
-}
-.stats-range {
-  height: 26px;
-  padding: 0 12px;
-  border: var(--mx-hairline) solid var(--mx-border);
-  border-radius: var(--mx-radius-pill);
-  color: var(--mx-text-muted);
-  background: transparent;
-  font-size: var(--mx-font-meta);
-  line-height: var(--mx-line-meta);
-  cursor: pointer;
-}
-.stats-range:hover:not(:disabled) {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-}
-/* Chips are flat pills without an outline, and the chosen chip inverts to
-   the ink colour. The limit-window switch uses the same chips, so one row
-   never shows two selection styles. */
-:root :is(.stats-range, .stats-period-arrow, .quota-window) {
-  border-color: transparent;
-  background: var(--mx-hover);
-}
-:root
-  :is(.stats-range:not(.is-active), .stats-period-arrow, .quota-window:not([aria-pressed="true"])):hover:not(
-    :disabled
-  ) {
-  background: var(--mx-pressed);
-}
-:root :is(.stats-range.is-active, .quota-window[aria-pressed="true"]) {
-  border-color: transparent;
-  color: var(--mx-bg-base);
-  background: var(--mx-text);
-  box-shadow: none;
-}
-:root .quota-windows {
-  gap: 6px;
-  padding: 0;
-  background: transparent;
-}
-:root .quota-window {
-  height: 26px;
-  padding: 0 12px;
-  font-weight: var(--mx-weight-regular);
-}
-.stats-range.is-active {
-  color: var(--mx-text);
-  background: var(--mx-bg-layer-2);
-  border-color: var(--mx-border-strong);
-}
-.stats-range:disabled {
-  cursor: default;
+  width: var(--mx-icon-md);
+  height: var(--mx-icon-md);
 }
 .stats-custom {
   position: relative;
   display: inline-flex;
+  min-width: 0;
 }
 .stats-period-select {
   flex: none;
-  width: 140px;
+  min-width: 0;
 }
 .stats-period-select .mx-select-trigger {
+  height: var(--mx-control-sm);
   padding: 0 6px 0 10px;
   font-size: var(--mx-font-meta);
+}
+/* Between the stepper's arrows the dropdown names the served period: no plate,
+   only the hover wash, like the arrows beside it. */
+.stats-period[data-merged] .stats-period-select .mx-select-trigger {
+  box-shadow: none;
+  background: transparent;
+  font-variant-numeric: tabular-nums;
+}
+.stats-period[data-merged] .stats-period-select .mx-select-trigger:hover:not(:disabled) {
+  background: var(--mx-hover);
+}
+.stats-period[data-merged] .stats-period-select .mx-select-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* The editor hangs off the period dropdown instead of pushing the cards down a row. */
 .stats-custom-range {
@@ -318,7 +262,17 @@
 }
 .stats-custom-range > button {
   justify-self: end;
-  height: 30px;
+}
+/* Beside a leading control the period ends the row, so the editor hangs from
+   the stepper's end edge and opens inward. */
+html:not([data-mixdog-mobile-tabs]) .stats-period[data-merged] {
+  position: relative;
+}
+html:not([data-mixdog-mobile-tabs]) .stats-period[data-merged] .stats-custom {
+  position: static;
+}
+html:not([data-mixdog-mobile-tabs]) .stats-period[data-merged] .stats-custom-range {
+  inset-inline: auto 0;
 }
 /* Phone: the finger-sized calendar is wider than the dropdown, so the editor
    hangs off the whole controls row instead and spans it edge to edge. */
@@ -336,10 +290,12 @@ html[data-mixdog-mobile-tabs] .stats-custom-range {
 html[data-mixdog-mobile-tabs] .stats-custom-range > button {
   height: var(--mx-touch-min);
 }
+/* Summary figures: type carries them, no card. A label over its figure, the
+   figures one row 40px apart, wrapping on a narrow shell. */
 .stats-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
-  gap: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 40px;
 }
 .stats-value-skeleton {
   width: 6ch;
@@ -356,17 +312,15 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  padding: 10px 12px;
+  padding: 0;
   border: 0;
-  border-radius: var(--mx-radius-lg);
-  background: var(--mx-bg-layer-1);
-  box-shadow: var(--mx-card-outline);
+  background: none;
+  box-shadow: none;
 }
-/* Card ramp: caption 13 (the app's meta tier — 11px uppercase sat two steps
-   under it), figure at the page-title tier so it leads the table's 14px
-   numbers. */
+/* Ramp: caption 13 (the app's meta tier), figure at the page-title tier so it
+   leads the table's 14px numbers. */
 .stats-card small {
-  color: var(--mx-text-faint);
+  color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
   line-height: var(--mx-line-meta);
   overflow: hidden;
@@ -380,6 +334,13 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
   font-variant-numeric: tabular-nums;
   line-height: var(--mx-line-page-title);
   letter-spacing: var(--mx-tracking-tight);
+}
+/* A note several figures share reads once, under the row. */
+.stats-note {
+  margin: -12px 0 0;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
 }
 .stats-table {
   min-width: 760px;
@@ -463,6 +424,40 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
 }
 :root :is(.stats-provider-row td, .quota-history-pager, .quota-history-table tr[data-active="true"] td) {
   background: transparent;
+}
+/* The usage dialog's tables wear no card: the header names its columns over a
+   hairline, every row ends on one, and the first and last columns meet the
+   body's edges like the figures above. The header stays opaque over the rows
+   scrolling under it with the dialog's own surface. */
+:root .stats-surface .usage-table-shell {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+:where(.stats-surface) .usage-table:not(.usage-two-line) th {
+  height: 32px;
+  padding: 0 8px;
+  border-bottom: var(--mx-hairline) solid var(--mx-border-muted);
+  color: var(--mx-text-muted);
+  background: var(--mx-bg-base);
+  font-weight: var(--mx-weight-medium);
+  letter-spacing: 0;
+  text-transform: none;
+}
+:where(.stats-surface) .usage-table:not(.usage-two-line) td {
+  height: 40px;
+  padding: 6px 8px;
+  border-top: 0;
+}
+:where(.stats-surface) .usage-table:not(.usage-two-line) td,
+:where(.stats-surface) .usage-table:not(.usage-two-line) tbody tr:last-child td {
+  border-bottom: var(--mx-hairline) solid var(--mx-border-muted);
+}
+:where(.stats-surface) .usage-table:not(.usage-two-line) :is(th, td):first-child {
+  padding-inline-start: 0;
+}
+:where(.stats-surface) .usage-table:not(.usage-two-line) :is(th, td):last-child {
+  padding-inline-end: 0;
 }
 .stats-provider:first-of-type .stats-provider-row td {
   border-top: 0;
@@ -575,11 +570,11 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 14px;
+  padding: 0;
   border: 0;
-  border-radius: var(--mx-radius-lg);
-  background: var(--mx-bg-layer-1);
-  box-shadow: var(--mx-card-outline);
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
 }
 .stats-mix header,
 .stats-trend header {
@@ -606,27 +601,23 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-/* The period controls own grouping; the chart only switches its metric. */
+/* The period controls own grouping; the chart only switches its metric. Its
+   peak and metric switch close the row at its end. */
 .stats-trend header {
   flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  column-gap: 10px;
   row-gap: 6px;
 }
 .stats-trend header .stats-grains {
   flex: 0 0 auto;
-  align-self: center;
-}
-.stats-trend header > span {
-  margin-inline-start: auto;
-}
-.stats-grains .stats-range {
-  height: 22px;
-  padding: 0 10px;
 }
 .stats-mix-bar {
   display: flex;
-  height: 8px;
-  border-radius: var(--mx-radius-pill);
-  background: var(--mx-bg-layer-2);
+  height: 6px;
+  border-radius: 3px;
+  background: var(--mx-meter-track);
   overflow: hidden;
 }
 .stats-mix-bar > i {
@@ -958,8 +949,12 @@ html[data-mixdog-mobile-tabs] .stats-trend-detail-heading button {
 .request-log-table .request-log-col-duration {
   width: 92px;
 }
-.request-log-table :is(.request-log-col-cost, .request-log-col-status) {
+.request-log-table .request-log-col-cost {
   width: 76px;
+}
+/* The last column meets the body's edge, so "Substituted" needs its full width. */
+.request-log-table .request-log-col-status {
+  width: 88px;
 }
 .request-log-table td {
   overflow: hidden;
@@ -1171,11 +1166,12 @@ html[data-mixdog-mobile-tabs] .stats-trend-detail-heading button {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 /* The subscription picker, and beside it the account picker of a
-   subscription with several accounts, sit in the chip row at chip height.
-   The shared trigger sets line-height 1, which clipped descenders under its
-   overflow. */
+   subscription with several accounts, wear the period dropdown's secondary
+   plate at its height. The shared trigger sets line-height 1, which clipped
+   descenders under its overflow. */
 .quota-subscription.mx-select-root {
   min-width: 150px;
 }
@@ -1183,12 +1179,10 @@ html[data-mixdog-mobile-tabs] .stats-trend-detail-heading button {
   min-width: 110px;
 }
 :is(.quota-subscription, .quota-account).mx-select-root .mx-select-trigger {
-  height: 26px;
+  height: var(--mx-control-sm);
   gap: 6px;
   padding: 0 6px 0 10px;
-  border-radius: var(--mx-radius-pill);
   font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-semibold);
 }
 :is(.quota-subscription, .quota-account).mx-select-root .mx-select-value {
   line-height: var(--mx-line-meta);
@@ -1203,37 +1197,32 @@ html[data-mixdog-mobile-tabs] .stats-trend-detail-heading button {
   color: var(--mx-text);
   transform: none;
 }
-/* Limit windows: one segmented control, a step below the dialog's tabs and a
-   step above the period chips. */
+/* Limit windows: the app's segmented switch (.mx-segmented), at the compact step. */
 .quota-windows {
-  display: inline-flex;
-  gap: 2px;
-  padding: 2px;
-  border-radius: var(--mx-radius-pill);
-  background: var(--mx-bg-layer-2);
+  flex: none;
 }
-.quota-window {
-  height: 22px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--mx-radius-pill);
-  color: var(--mx-text-muted);
-  background: transparent;
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-semibold);
-  line-height: var(--mx-line-meta);
-  cursor: pointer;
-}
-.quota-window:hover:not(:disabled) {
-  color: var(--mx-text);
-}
-.quota-window[aria-pressed="true"] {
-  color: var(--mx-text);
-  background: var(--mx-bg-base);
-  box-shadow: var(--mx-button);
-}
-.quota-window:disabled {
-  cursor: default;
+/* A phone: the pickers and the window switch share the first row, the period
+   stepper takes the second with its period centred between the arrows. */
+@media (max-width: 680px) {
+  .quota-selectors {
+    flex: 1 1 100%;
+    flex-wrap: nowrap;
+  }
+  .quota-selectors > .mx-select-root {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .stats-period[data-merged] {
+    flex: 1 1 100%;
+    margin-inline-start: 0;
+  }
+  .stats-period[data-merged] > .stats-custom {
+    flex: 1 1 0;
+    justify-content: center;
+  }
+  .stats-period[data-merged] .stats-period-select {
+    flex: 0 1 auto;
+  }
 }
 .quota-empty {
   border: var(--mx-hairline) dashed var(--mx-border);
@@ -1466,10 +1455,6 @@ button.quota-chart-slot[aria-expanded="true"] {
   font-size: var(--mx-font-meta);
   font-variant-numeric: tabular-nums;
 }
-.quota-history-pager .stats-period-arrow {
-  width: 22px;
-  height: 22px;
-}
 /* The rows still belong to the page before the one asked for. */
 .quota-history[aria-busy="true"] tbody {
   opacity: 0.6;
@@ -1500,8 +1485,6 @@ button.quota-chart-slot[aria-expanded="true"] {
 }
 .quota-history-open .usage-plan {
   flex: none;
-  color: var(--mx-text);
-  background: var(--mx-bg-layer-2);
 }
 .quota-history-open:hover {
   text-decoration: underline;
@@ -1590,7 +1573,9 @@ button.quota-chart-slot[aria-expanded="true"] {
     flex-wrap: wrap;
   }
   .stats-cards {
+    display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px 16px;
   }
   /* TOK/S (the fourth column in the token and subscription tables) stays;
      the other optional columns fold away. */
@@ -1652,7 +1637,8 @@ button.quota-chart-slot[aria-expanded="true"] {
     min-width: 0;
   }
   /* Six columns share a phone: the numbers take the smaller body size and
-     tighter gutters, and a provider's plan badge may drop under its name. */
+     tighter gutters. A provider's name gives way before its plan badge does,
+     so the badge never drops to a line of its own. */
   .stats-table th:not(:first-child),
   .stats-table td:not(:first-child) {
     padding-inline: 3px;
@@ -1671,8 +1657,8 @@ button.quota-chart-slot[aria-expanded="true"] {
   .stats-table:not(.usage-two-line) :is(th, td):last-child {
     padding-inline-end: 8px;
   }
-  .stats-provider-toggle {
-    flex-wrap: wrap;
+  .stats-provider-toggle b {
+    flex: 0 1 auto;
   }
 }
 
@@ -1697,15 +1683,17 @@ button.quota-chart-slot[aria-expanded="true"] {
   flex-wrap: wrap;
   align-items: baseline;
   column-gap: 6px;
-  padding: 8px 10px;
+  padding: 10px 0;
 }
+/* Rows part by hairlines and meet the body's edges: no header plate. */
 .usage-table.usage-two-line thead tr {
   row-gap: 2px;
-  border-bottom: var(--mx-hairline) solid var(--mx-border);
-  background: var(--mx-bg-layer-1);
+  border-bottom: var(--mx-hairline) solid var(--mx-border-muted);
+  background: var(--mx-bg-base);
 }
-.usage-table.usage-two-line tbody tr + tr {
-  border-top: var(--mx-hairline) solid var(--mx-border);
+.usage-table.usage-two-line tbody tr + tr,
+.usage-table.usage-two-line tbody + tbody > tr:first-child {
+  border-top: var(--mx-hairline) solid var(--mx-border-muted);
 }
 .usage-table.usage-two-line :is(th, td) {
   position: static;
@@ -1737,27 +1725,23 @@ button.quota-chart-slot[aria-expanded="true"] {
   order: 2;
   flex-basis: 100%;
 }
-.usage-table.usage-two-line.quota-table :is(th, td).stats-cost-cell,
+.usage-table.usage-two-line.stats-table:not(.quota-history-table) :is(th, td).stats-cost-cell,
 .usage-table.usage-two-line.quota-history-table :is(th, td):nth-child(2) {
   order: 1;
   flex: none;
   margin-top: 0;
   text-align: right;
 }
-.usage-table.usage-two-line.quota-table td.stats-cost-cell,
+.usage-table.usage-two-line.stats-table:not(.quota-history-table) td.stats-cost-cell,
 .usage-table.usage-two-line.quota-history-table td:nth-child(2) {
   font-size: var(--mx-font-minor);
 }
 .usage-table.usage-two-line td[colspan] {
   flex: 1 1 100%;
 }
-.usage-two-line.quota-table .stats-provider-row,
-.usage-two-line.quota-history-table tr[data-active="true"] {
-  background: var(--mx-bg-layer-1);
-}
 /* A plain label or a window's range never breaks inside a word: its cell is at
    least its longest word wide, and it wraps only between words. */
-.usage-table.usage-two-line.quota-table .stats-model-cell:not([data-expanded]),
+.usage-table.usage-two-line.stats-table:not(.quota-history-table) .stats-model-cell:not([data-expanded]),
 .usage-table.usage-two-line.quota-history-table td:first-child {
   min-width: auto;
   overflow-wrap: normal;

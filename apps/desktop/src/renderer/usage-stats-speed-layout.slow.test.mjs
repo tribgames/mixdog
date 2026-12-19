@@ -139,14 +139,16 @@ function buildSurface() {
           // and get measured in place of the new render.
           let generation = 0;
           // A history question names its page and no view; the second page is
-          // the answer's olderPage.
+          // the answer's olderPage. All answers with its own view and no dates.
           window.renderQuota = (value) => {
             focusQuotaUsage("anthropic-oauth");
+            const answer = (question) => {
+              if (question.page === 1 && !question.view) return { ...value, ...value.olderPage };
+              if (question.view === "year") return { ...value, view: "year", period: {} };
+              return value;
+            };
             const api = {
-              invokeCapability: ({ args: [question = {}] = [] }) =>
-                Promise.resolve({
-                  value: question.page === 1 && !question.view ? { ...value, ...value.olderPage } : value,
-                }),
+              invokeCapability: ({ args: [question = {}] = [] }) => Promise.resolve({ value: answer(question) }),
             };
             flushSync(() =>
               root.render(<CommandSurface key={"quota" + generation++} surface="stats" open onClose={() => {}} api={api} />)
@@ -281,6 +283,8 @@ test('TOK/S, Share and every kept column fit 375px and 390px in both usage table
             fastInside: fast ? rect(fast).width > 0 && rect(fast).right <= rect(name).right + 0.5 : null,
             fastText: fast?.textContent ?? null,
             shown: [...row.cells].map((cell) => rect(cell).width > 0),
+            // Token usage keeps no per-model share: that cell stays empty, and a two-line row drops it.
+            emptyShare: row.cells[1].textContent === '',
             speed: row.cells[3].textContent,
             right: rect(row.cells[row.cells.length - 1]).right,
           };
@@ -338,7 +342,9 @@ test('TOK/S, Share and every kept column fit 375px and 390px in both usage table
         `the title keeps the full name ${label}`
       );
       assert.ok(
-        layout.rows.every((row) => row.shown[1] && row.shown[2] && row.shown[3] && row.shown[row.shown.length - 1]),
+        layout.rows.every(
+          (row) => (row.shown[1] || row.emptyShare) && row.shown[2] && row.shown[3] && row.shown[row.shown.length - 1]
+        ),
         `Share, requests, TOK/S and value cells are all shown ${label}`
       );
       if (speeds)
@@ -739,6 +745,81 @@ test('on a phone each request log row reads as its model and cost over the rest,
         );
       }
     }
+  }
+  assert.deepEqual(errors, [], 'no renderer errors');
+});
+
+// The subscription period sits at the row's end, so its calendar must open
+// inward: nothing past the dialog body, nothing scrolling sideways.
+test('the subscription custom calendar opens inside the dialog body on a wide window and a phone', async (t) => {
+  const { page, errors } = await openSurface(t);
+  for (const width of [1160, 760, 412]) {
+    const label = `at ${width}px`;
+    await page.setViewport({ width, height: 900 });
+    await page.evaluate((mobile) => {
+      document.documentElement.toggleAttribute('data-mixdog-mobile-tabs', mobile);
+    }, width < 681);
+    await page.evaluate((value) => window.renderQuota(value), quotaAnswer());
+    await page.waitForSelector('.stats-period[data-merged] .stats-period-select .mx-select-trigger:not(:disabled)', {
+      timeout: 5000,
+    });
+    // All has no arrows, so the dropdown, short to begin with, ends at the body's edge.
+    for (const option of ['All', 'Custom']) {
+      await page.click('.stats-period[data-merged] .stats-period-select .mx-select-trigger');
+      await page.waitForSelector('.mx-menu [role="option"]', { timeout: 5000 });
+      await page.evaluate(
+        (text) =>
+          [...document.querySelectorAll('.mx-menu [role="option"]')]
+            .find((node) => node.textContent.trim() === text)
+            .click(),
+        option
+      );
+      await page.waitForFunction(
+        () =>
+          !document.querySelector('.mx-menu [role="option"]') &&
+          !document.querySelector('.stats-period-select .mx-select-trigger:disabled'),
+        { timeout: 5000 }
+      );
+    }
+    await page.waitForSelector('.stats-custom-range', { timeout: 5000 });
+    const layout = await page.evaluate(() => {
+      const body = document.querySelector('.command-surface[data-surface="stats"] .mixdog-settings__body');
+      const range = document.querySelector('.stats-custom-range').getBoundingClientRect();
+      const box = body.getBoundingClientRect();
+      return {
+        left: range.left - box.left,
+        right: box.right - range.right,
+        sideways: body.scrollWidth - body.clientWidth,
+      };
+    });
+    assert.ok(
+      layout.left >= -0.5 && layout.right >= -0.5,
+      `the calendar stays inside the body ${label}: ${JSON.stringify(layout)}`
+    );
+    assert.ok(layout.sideways <= 0, `the body does not scroll sideways ${label}: ${layout.sideways}px`);
+  }
+  assert.deepEqual(errors, [], 'no renderer errors');
+});
+
+test('on a phone the four summary figures stand two by two, however short they are', async (t) => {
+  const { page, errors } = await openSurface(t);
+  for (const width of [320, 412, 680]) {
+    await page.setViewport({ width, height: 900 });
+    await page.evaluate(() => document.documentElement.toggleAttribute('data-mixdog-mobile-tabs', true));
+    await page.evaluate(() => window.renderStats());
+    await page.waitForFunction(() => document.querySelectorAll('.stats-card > b').length === 4, { timeout: 5000 });
+    const cards = await page.evaluate(() =>
+      [...document.querySelectorAll('.stats-card')].map((card) => {
+        const rect = card.getBoundingClientRect();
+        return { left: Math.round(rect.left), top: Math.round(rect.top) };
+      })
+    );
+    const label = `at ${width}px: ${JSON.stringify(cards)}`;
+    assert.equal(cards[0].top, cards[1].top, `the first two share a row ${label}`);
+    assert.equal(cards[2].top, cards[3].top, `the last two share a row ${label}`);
+    assert.ok(cards[2].top > cards[0].top, `the last two sit under the first two ${label}`);
+    assert.equal(cards[0].left, cards[2].left, `the columns line up ${label}`);
+    assert.equal(cards[1].left, cards[3].left, `the columns line up ${label}`);
   }
   assert.deepEqual(errors, [], 'no renderer errors');
 });

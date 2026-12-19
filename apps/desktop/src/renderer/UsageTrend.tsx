@@ -141,24 +141,6 @@ export function UsageTrend({
   return (
     <section className="stats-trend" aria-label={t('Trend')}>
       <header>
-        {/* biome-ignore lint/a11y/useSemanticElements: chip group is a div styled by .stats-ranges; a fieldset would change the DOM */}
-        <div className="stats-ranges stats-grains" role="group" aria-label={t('Metric')}>
-          {metrics.map((option) => (
-            <button
-              key={option.key}
-              type="button"
-              className={`stats-range ${option.key === metric ? 'is-active' : ''}`}
-              aria-pressed={option.key === metric}
-              disabled={loading}
-              onClick={() => {
-                detail.popover.close();
-                setMetric(option.key);
-              }}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
         {(peak > 0 || loading) && (
           <span>
             {peakLabel}{' '}
@@ -172,6 +154,23 @@ export function UsageTrend({
             />
           </span>
         )}
+        {/* biome-ignore lint/a11y/useSemanticElements: the app's segmented switch is a div group; a fieldset would change the DOM */}
+        <div className="mx-segmented mx-segmented-compact stats-grains" role="group" aria-label={t('Metric')}>
+          {metrics.map((option) => (
+            <button
+              key={option.key}
+              type="button"
+              aria-pressed={option.key === metric}
+              disabled={loading}
+              onClick={() => {
+                detail.popover.close();
+                setMetric(option.key);
+              }}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
       </header>
       {/* A period with nothing in it says so. A row of hairlines under
         "Peak 0" read as a chart that failed to draw. */}

@@ -35,8 +35,9 @@ test('the five-hour window reads its used share, allowance and unvalued cost', a
   const notEnough = t('Not enough measured usage to estimate.');
   for (const index of [2, 3]) {
     assert.equal(document.querySelectorAll('.stats-card > b')[index].textContent, '—');
-    assert.equal(document.querySelectorAll('.stats-card')[index].querySelector('em').textContent, notEnough);
+    assert.equal(document.querySelectorAll('.stats-card')[index].querySelector('em'), null, 'no note per figure');
   }
+  assert.deepEqual(texts('.stats-note'), [notEnough], 'the note both figures share reads once, under the row');
   assert.equal(document.querySelectorAll('.stats-card')[0].dataset.tone, 'danger');
 });
 

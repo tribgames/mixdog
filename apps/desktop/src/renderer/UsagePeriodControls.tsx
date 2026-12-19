@@ -147,6 +147,10 @@ export function UsagePeriodControls({
     ...(customStartTime ? { startTime: customStartTime } : {}),
     ...(customEndTime ? { endTime: customEndTime } : {}),
   };
+  // Beside a leading control (the subscription tab) the period dropdown names
+  // the served period itself and sits between the arrows: one row, one control.
+  const merged = Boolean(leading);
+  const viewLabel = views.find((option) => option.key === activeView)?.label || '';
   const chips = (
     <div className="stats-ranges stats-custom" ref={customHost}>
       <OpenSelect
@@ -154,6 +158,7 @@ export function UsagePeriodControls({
         ariaLabel={t('Period')}
         value={activeView}
         options={views.map((option) => ({ value: option.key, label: option.label }))}
+        displayValue={merged && periodText ? `${viewLabel} · ${periodText}` : undefined}
         disabled={waiting}
         onChange={(next) => {
           if (next === 'custom') {
@@ -174,57 +179,47 @@ export function UsagePeriodControls({
           }}
         >
           <DateRangePicker value={customRange} maxDay={today} disabled={waiting} onChange={seedCustomRange} />
-          <button className="stats-range" type="submit" disabled={waiting || customInvalid}>
+          <button className="mx-button is-sm" type="submit" disabled={waiting || customInvalid}>
             {t('Apply')}
           </button>
         </form>
       )}
     </div>
   );
-  const pager = (
-    <div className="stats-period">
-      {paged && (
-        <button
-          type="button"
-          className="stats-period-arrow"
-          aria-label={t('Previous period')}
-          title={t('Previous period')}
-          disabled={waiting || !canPrevious}
-          onClick={() => page(-1)}
-        >
-          <ChevronLeft aria-hidden="true" />
-        </button>
-      )}
-      <span className="stats-period-label">{periodText}</span>
-      {paged && (
-        <button
-          type="button"
-          className="stats-period-arrow"
-          aria-label={t('Next period')}
-          title={t('Next period')}
-          disabled={waiting || !canNext}
-          onClick={() => page(1)}
-        >
-          <ChevronRight aria-hidden="true" />
-        </button>
-      )}
-    </div>
+  const arrow = (direction: 1 | -1) => (
+    <button
+      type="button"
+      className="mx-icon-button stats-period-arrow"
+      aria-label={direction === -1 ? t('Previous period') : t('Next period')}
+      title={direction === -1 ? t('Previous period') : t('Next period')}
+      disabled={waiting || !(direction === -1 ? canPrevious : canNext)}
+      onClick={() => page(direction)}
+    >
+      {direction === -1 ? <ChevronLeft aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+    </button>
   );
-  if (!leading) {
+  if (!merged) {
     return (
       <div className="stats-controls">
         {chips}
-        {trailing ?? pager}
+        {trailing ?? (
+          <div className="stats-period">
+            {paged && arrow(-1)}
+            <span className="stats-period-label">{periodText}</span>
+            {paged && arrow(1)}
+          </div>
+        )}
       </div>
     );
   }
   return (
-    <>
-      <div className="stats-controls">
-        {leading}
-        {pager}
+    <div className="stats-controls">
+      {leading}
+      <div className="stats-period" data-merged="true">
+        {paged && arrow(-1)}
+        {chips}
+        {paged && arrow(1)}
       </div>
-      <div className="stats-controls">{chips}</div>
-    </>
+    </div>
   );
 }

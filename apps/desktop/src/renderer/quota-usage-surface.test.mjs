@@ -309,13 +309,25 @@ test('the usage dialog header switches to subscription usage and opens there nex
   assert.equal(tab('OAuth usage').getAttribute('aria-selected'), 'true', 'the last choice reopens');
 });
 
-test('subscription usage opens on the weekly window beside its selectors', async (context) => {
+test('subscription usage opens on the weekly window beside its selectors, every control on one row', async (context) => {
   seoulZone(context);
   const render = harness(context);
   const { api } = quotaApi(context);
   window.localStorage.setItem('mixdog.desktop.usage-surface-mode.v1', 'quota');
   await render({ surface: 'stats', open: true, onClose() {}, api });
   assert.ok(document.querySelector('.stats-controls > .quota-selectors + .stats-period'));
+  assert.equal(document.querySelectorAll('.stats-controls').length, 1, 'one row of controls');
+  // The limit windows are the app's segmented switch, and the period dropdown names the
+  // served period between the stepper's arrows instead of a label of its own.
+  assert.ok(document.querySelector('.quota-selectors > .mx-segmented.quota-windows'));
+  const period = document.querySelector('.stats-period[data-merged]');
+  assert.equal(period.querySelector('.stats-period-label'), null);
+  assert.ok(period.querySelector('.stats-period-select'));
+  assert.match(
+    period.querySelector('.stats-period-select .mx-select-value').textContent,
+    new RegExp(`^${t('Since last reset')} · \\S`)
+  );
+  assert.ok([...period.querySelectorAll('.stats-period-arrow')].every((node) => node.matches('.mx-icon-button')));
   assert.equal(document.querySelector('.quota-subscription .mx-select-value').textContent, 'Claude');
   await act(async () => document.querySelector('.quota-subscription [role="combobox"]').click());
   assert.deepEqual(texts('.mx-menu [role="option"]'), ['Claude', 'Codex'], 'the one shown, then the flyout order');
