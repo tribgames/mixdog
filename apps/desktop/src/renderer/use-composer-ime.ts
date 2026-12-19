@@ -2,7 +2,7 @@
 // report `KeyboardEvent.isComposing` consistently across every IME event
 // ordering, so the explicit composition events are tracked too.
 import { useEffect, useRef, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from 'react';
-import { isMobileRemoteSurface } from './mobile-surface';
+import { isMobileDeviceSurface, isMobileRemoteSurface } from './mobile-surface';
 
 const composingElements = new WeakSet<Element>();
 
@@ -91,7 +91,7 @@ export function useComposerIme({
       const newline = event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph';
       if (
         newline &&
-        !isMobileRemoteSurface() &&
+        !(isMobileRemoteSurface() || isMobileDeviceSurface()) &&
         (composingRef.current || event.isComposing || suppressImeLineBreakRef.current)
       ) {
         event.preventDefault();

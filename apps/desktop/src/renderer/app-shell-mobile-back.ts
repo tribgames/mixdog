@@ -15,6 +15,7 @@ interface MobileBackProps {
   nonConversationTabOpen?: boolean;
   returnFromNonConversationTab?: MobileBackCloseHandler;
   sidebarOpen: boolean;
+  sidebarDocked?: boolean;
   applySidebarOpen: (open: boolean, motion?: 'animated' | 'instant') => void;
   sidebarSubPanelOpen?: boolean;
   closeSidebarSubPanel?: () => void;
@@ -41,6 +42,7 @@ export function useAppMobileBack({
   nonConversationTabOpen = false,
   returnFromNonConversationTab,
   sidebarOpen,
+  sidebarDocked = false,
   applySidebarOpen,
   sidebarSubPanelOpen = false,
   closeSidebarSubPanel,
@@ -82,7 +84,7 @@ export function useAppMobileBack({
     return registerMobileBack(() => returnFromTabRef.current?.(), 'tab');
   }, [nonConversationTabOpen]);
 
-  useMobileBack(sidebarOpen, () => applySidebarOpen(false), 'shell');
+  useMobileBack(sidebarOpen && !sidebarDocked, () => applySidebarOpen(false), 'shell');
   useMobileBack(Boolean(sidebarOpen && sidebarSubPanelOpen), () => closeSidebarSubPanel?.(), 'shell-sub');
   useMobileBack(bottomPanelOpen, () => setBottomPanelOpen(false), 'shell');
   useMobileBack(focusedPaneDockOpen, closeFocusedPaneDock, 'shell');

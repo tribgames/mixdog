@@ -18,6 +18,7 @@
 // them once to land directly on the prior page.
 import { useEffect, useRef } from 'react';
 import { nativeAppInfo } from '../shared/native-app';
+import { isMobileDeviceSurface } from './mobile-surface';
 import { useSurfaceActive } from './surface-activity';
 
 export type MobileBackPriority = 'tab' | 'shell' | 'shell-sub' | 'overlay' | 'modal';
@@ -642,8 +643,10 @@ function onPopState(): void {
 function mobileBackSurface(): boolean {
   return (
     typeof document !== 'undefined' &&
-    document.documentElement.hasAttribute('data-mixdog-mobile-tabs') &&
-    typeof history !== 'undefined'
+    typeof history !== 'undefined' &&
+    (document.documentElement.hasAttribute('data-mixdog-mobile-tabs') ||
+      Boolean(nativeAppInfo()) ||
+      isMobileDeviceSurface())
   );
 }
 

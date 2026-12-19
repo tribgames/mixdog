@@ -77,6 +77,16 @@ export function useMobileRemoteSurface(): boolean {
   return useSyncExternalStore(subscribeMobileSurface, isMobileRemoteSurface, () => false);
 }
 
+/** Wide touch remote surface (e.g. unfolded foldable / tablet >= 640px): desktop
+ *  chrome rather than phone tabs, while still a touch mobile device. */
+export function isWideTouchRemoteSurface(): boolean {
+  return isMobileDeviceSurface() && !isMobileRemoteSurface();
+}
+
+export function useWideTouchRemoteSurface(): boolean {
+  return useSyncExternalStore(subscribeMobileSurface, isWideTouchRemoteSurface, () => false);
+}
+
 export function isInstalledWebAppSurface(): boolean {
   return inRemoteBrowser(
     () =>

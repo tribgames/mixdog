@@ -11,7 +11,7 @@ import {
 } from 'react';
 
 import { t } from './i18n';
-import { isMobileRemoteSurface, usePhoneSurfaceMarked } from './mobile-surface';
+import { isMobileDeviceSurface, isMobileRemoteSurface, usePhoneSurfaceMarked } from './mobile-surface';
 import { isComposerNewlineChord } from './renderer-logic.mjs';
 import type { StudioModelEntry, StudioOptionRow, StudioSliderRow } from './studio-route-menu-model';
 import { StudioModelSelect } from './studio-model-select';
@@ -369,9 +369,9 @@ function StudioPromptTextarea({
         void onFiles(files);
       }}
       onKeyDown={(event) => {
-        // Phone keyboards have no Shift+Enter, so Enter keeps its native line
+        // Touch/mobile keyboards have no Shift+Enter, so Enter keeps its native line
         // break there and the send button submits.
-        const mobile = isMobileRemoteSurface();
+        const mobile = isMobileRemoteSurface() || isMobileDeviceSurface();
         const composing = event.nativeEvent.isComposing || composingRef.current || event.nativeEvent.keyCode === 229;
         // Windows names a key the IME takes `Process`; its code still says Enter.
         const imeEnter = composing && (event.code === 'Enter' || event.code === 'NumpadEnter');
