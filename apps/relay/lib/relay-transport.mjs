@@ -522,7 +522,8 @@ export function noteIngressDelivery(socket) {
   const state = socket.ingress;
   if (!state) return false;
   state.progressAt = Date.now();
-  releaseIngressReservation(socket);
+  // A large frame already arriving behind this delivery still needs the pool.
+  if (state.pending <= state.window) releaseIngressReservation(socket);
   return state.announcedQueue.length > 0 ? state.announcedQueue.shift() : false;
 }
 

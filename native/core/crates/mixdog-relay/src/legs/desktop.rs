@@ -126,7 +126,13 @@ fn seat_conn(state: &mut HubState, device_id: &str, conn: Conn, timing: Handshak
             }
             let superseded = entry.conn.as_ref().is_some_and(|old| old.socket.is_open());
             if let Some(old) = &entry.conn {
-                old.socket.close(SUPERSEDED, SUPERSEDED_REASON.as_bytes());
+                // A half-open leg would hold the phones' queued uploads until the close timeout; destroying it fails their flush
+                // callbacks now, which releases each phone's uplink.
+                if old.socket.buffered_amount() > 0 {
+                    old.socket.terminate();
+                } else {
+                    old.socket.close(SUPERSEDED, SUPERSEDED_REASON.as_bytes());
+                }
             }
             let superseded_media = entry.media.take_all();
             // A desktop/VPS redial is a transport event, not a browser-session event: phone sockets stay attached and are
@@ -145,7 +151,9 @@ fn seat_conn(state: &mut HubState, device_id: &str, conn: Conn, timing: Handshak
 
 impl Hub {
     /// `attachDesktop` and the start of `runDesktopLeg`: a desktop leg connected as `device_id`. A redial reuses the previous entry:
-    /// its phones stay attached, the old socket is closed 4000 `superseded`, its pending media is failed and the media lane reset. The
+    /// its phones stay attached, the old socket is terminated when it still holds unflushed output (failing its flush callbacks so
+    /// each phone's uplink is released at once) and otherwise closed 4000 `superseded`, its pending media is failed and the media
+    /// lane reset. The
     /// new connection starts from the floor of its own declaration; it is told what this relay publishes, then what the registered
     /// areas send on connect, and then every phone still attached is announced to it (a fresh challenge re-arms each phone's timer on
     /// the socket it already has).

@@ -125,6 +125,8 @@ struct LegShared {
     socket: Mutex<Option<WebSocket>>,
     /// One entry per message that completed on the wire, in delivery order.
     announced: Mutex<VecDeque<bool>>,
+    /// Application bytes committed to the message on the wire, as the meter last declared them; 0 once it completed.
+    pending: AtomicU64,
     holding: AtomicBool,
     waiting: AtomicBool,
     progress_ms: AtomicU64,
@@ -146,6 +148,7 @@ impl LegShared {
 
     /// `evaluateLegIngress`: the decision for the message now declared.
     fn evaluate(self: &Arc<Self>, pending: u64) {
+        self.pending.store(pending, Ordering::SeqCst);
         if !self.is_open() {
             return;
         }
@@ -201,6 +204,7 @@ impl MeterEvents for LegEvents<'_> {
     }
 
     fn completed(&mut self, announced: bool) {
+        self.leg.pending.store(0, Ordering::SeqCst);
         let mut queue = lock(&self.leg.announced);
         queue.push_back(announced);
         if queue.len() > MAX_ANNOUNCED_QUEUE {
@@ -244,6 +248,7 @@ impl IngressLeg {
             gate: socket.gate().clone(),
             socket: Mutex::new(Some(socket.clone())),
             announced: Mutex::new(VecDeque::new()),
+            pending: AtomicU64::new(0),
             holding: AtomicBool::new(false),
             waiting: AtomicBool::new(false),
             progress_ms: AtomicU64::new(pool.now_ms()),
@@ -255,14 +260,23 @@ impl IngressLeg {
     }
 
     /// `noteIngressDelivery`: the parser delivered a message, so this leg's reservation goes back (the wire meter has already
-    /// retired the bytes). Returns whether THIS message was already refused while it was arriving: one queued answer per
-    /// completed message, taken in delivery order, so the delivery path never sends a second notice for it.
+    /// retired the bytes) unless another message is still arriving on it past the window, or completed and awaits delivery. Returns whether THIS
+    /// message was already refused while it was arriving: one queued answer per completed message, taken in delivery order, so the
+    /// delivery path never sends a second notice for it.
     pub fn note_delivery(&self) -> bool {
         let shared = &self.shared;
         let now = shared.pool.now_ms();
         shared.progress_ms.store(now, Ordering::SeqCst);
-        shared.pool.lock().release_reservation(shared, now);
-        lock(&shared.announced).pop_front().unwrap_or(false)
+        let (announced, more_completed) = {
+            let mut queue = lock(&shared.announced);
+            let announced = queue.pop_front().unwrap_or(false);
+            (announced, !queue.is_empty())
+        };
+        // A message that completed on the wire but is not delivered yet still holds its bytes in the socket's event queue.
+        if !more_completed && usize::try_from(shared.pending.load(Ordering::SeqCst)).unwrap_or(usize::MAX) <= shared.limits.window {
+            shared.pool.lock().release_reservation(shared, now);
+        }
+        announced
     }
 
     /// `releaseIngressLeg`: a leg that goes away (or is cut) hands its slice of the pool back, and the next waiter takes it.

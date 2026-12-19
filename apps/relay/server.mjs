@@ -571,7 +571,10 @@ function attachDesktop(relay, deviceId, socket) {
     const superseded = Boolean(previous.socket && previous.socket.readyState === previous.socket.OPEN);
     if (previous.socket) {
       try {
-        previous.socket.close(4000, 'superseded');
+        // A half-open leg would hold its queued phone uploads until ws's close
+        // timeout; destroying it settles their send callbacks now.
+        if (previous.socket.bufferedAmount > 0) previous.socket.terminate();
+        else previous.socket.close(4000, 'superseded');
       } catch {
         /* already gone */
       }

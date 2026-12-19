@@ -12,7 +12,7 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::OwnedReadHalf;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinHandle;
 
 mod support;
@@ -146,14 +146,19 @@ impl Harness {
 
     async fn phone(&self, limits: IngressLimits) -> Peer {
         let limit = limits.limit;
-        self.connect(LegKind::Phone { limit_for: Arc::new(move |_| limit) }, limits).await
+        self.connect(LegKind::Phone { limit_for: Arc::new(move |_| limit) }, limits, None).await
     }
 
     async fn desktop(&self, limits: IngressLimits) -> Peer {
-        self.connect(LegKind::Desktop, limits).await
+        self.connect(LegKind::Desktop, limits, None).await
     }
 
-    async fn connect(&self, kind: LegKind, limits: IngressLimits) -> Peer {
+    /// A desktop leg that handles each delivered message only once `paced` grants a permit, as a leg busy with its last one does.
+    async fn desktop_paced(&self, limits: IngressLimits, paced: Arc<Semaphore>) -> Peer {
+        self.connect(LegKind::Desktop, limits, Some(paced)).await
+    }
+
+    async fn connect(&self, kind: LegKind, limits: IngressLimits, paced: Option<Arc<Semaphore>>) -> Peer {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("address").port();
         let mut client = TcpStream::connect(("127.0.0.1", port)).await.expect("connect");
@@ -190,6 +195,9 @@ impl Harness {
             while let Some(event) = events.next().await {
                 match event {
                     WsEvent::Message { data, is_binary } => {
+                        if let Some(paced) = &paced {
+                            paced.acquire().await.expect("the pacing semaphore stays open").forget();
+                        }
                         let announced = own.note_delivery();
                         let verdict = check_oversize(data.len(), limit, announced);
                         if verdict == (Oversize::Refused { announce: true }) {
@@ -499,6 +507,53 @@ async fn a_parked_leg_waits_instead_of_losing_its_frame() {
 }
 
 #[tokio::test]
+async fn delivering_a_small_message_keeps_the_reservation_of_a_large_one_read_in_the_same_chunk() {
+    let harness = Harness::new(MAX_WS_PAYLOAD_BYTES as u64);
+    let reservation = 256 * 1024;
+    let limits = IngressLimits { ceiling: reservation, reservation, window: 16 * 1024, ..IngressLimits::default() };
+    let peer = harness.desktop(limits).await;
+    let payload = "w".repeat(512 * 1024);
+    let large = text(&payload);
+    let split = 64 * 1024;
+    // A small message and the head of one past the window, in one write.
+    let mut wire = text("small");
+    wire.extend_from_slice(&large[..split]);
+    peer.send(wire);
+    eventually("the small message", || peer.delivered_count() == 1).await;
+    assert!(peer.leg.is_holding(), "the large message still arriving keeps its reservation");
+    assert_eq!(harness.pool.stats().reserved, reservation);
+    peer.send(large[split..].to_vec());
+    eventually("the large message", || peer.delivered_count() == 2).await;
+    assert_eq!(locked(&peer.delivered)[1].data, payload.as_bytes());
+    eventually("the pool to empty", || harness.pool.stats().reserved == 0).await;
+    assert!(!peer.leg.is_holding());
+}
+
+#[tokio::test]
+async fn delivering_a_small_message_keeps_the_reservation_of_a_large_one_completed_but_not_yet_delivered() {
+    let harness = Harness::new(MAX_WS_PAYLOAD_BYTES as u64);
+    let reservation = 256 * 1024;
+    let limits = IngressLimits { ceiling: reservation, reservation, window: 4 * 1024, ..IngressLimits::default() };
+    let paced = Arc::new(Semaphore::new(0));
+    let peer = harness.desktop_paced(limits, Arc::clone(&paced)).await;
+    // Past the window yet inside one read of the socket, so both messages complete on the wire before the leg handles the first.
+    let payload = "w".repeat(32 * 1024);
+    let mut wire = text("small");
+    wire.extend(text(&payload));
+    peer.send(wire);
+    eventually("the reservation", || harness.pool.stats().reserved == reservation).await;
+    sleep(Duration::from_millis(200)).await;
+    paced.add_permits(1);
+    eventually("the small message", || peer.delivered_count() == 1).await;
+    assert!(peer.leg.is_holding(), "the large message waiting in the event queue keeps its reservation");
+    assert_eq!(harness.pool.stats().reserved, reservation);
+    paced.add_permits(1);
+    eventually("the large message", || peer.delivered_count() == 2).await;
+    assert_eq!(locked(&peer.delivered)[1].data, payload.as_bytes());
+    eventually("the pool to empty", || harness.pool.stats().reserved == 0).await;
+}
+
+#[tokio::test]
 async fn fragmented_and_whole_messages_measure_identically() {
     let harness = Harness::new(MAX_WS_PAYLOAD_BYTES as u64);
     let payload = "y".repeat(5000);
@@ -592,7 +647,7 @@ async fn the_sweep_cuts_a_stalled_holder_and_a_long_waiter_and_never_pings_a_par
 #[tokio::test]
 async fn a_hook_leg_is_metered_with_its_1_mib_limit_through_the_same_pool_and_nobody_is_told() {
     let harness = Harness::new(MAX_WS_PAYLOAD_BYTES as u64);
-    let hook = harness.connect(LegKind::Hook, IngressLimits::hook()).await;
+    let hook = harness.connect(LegKind::Hook, IngressLimits::hook(), None).await;
     harness.pool.reset_stats();
     // 300 KiB is past the free window, so it takes a reservation out of the box pool and gives it back on delivery.
     let big = vec![b'k'; INGRESS_FREE_WINDOW_BYTES + 44 * 1024];

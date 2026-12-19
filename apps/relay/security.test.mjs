@@ -1726,6 +1726,43 @@ const shimCleartextBranch = (frame) => {
   return 'decrypt';
 };
 
+test('a desktop superseded with unflushed uplink releases the phone at once', async () => {
+  const dir = tempDir(join(tmpdir(), 'mixdog-relay-supersede-uplink-'));
+  const relay = await startRelay({ port: 0, dataDir: join(dir, 'data') });
+  const sockets = [];
+  try {
+    const deviceId = randomUUID();
+    relay.store.authenticate(deviceId, '0123456789abcdef');
+    const registered = relay.store.registerClient(deviceId, 'bbbbbbbb', {});
+    const stale = await openDesktopLeg(relay, deviceId, sockets);
+    const phone = await openPhoneSocket(relay, registered.token, sockets);
+    // Half-open: the old desktop stops reading, so the relay's writes to it
+    // never flush and the phone's upload stays charged to its uplink.
+    stale.pause();
+    const before = relayInflightBytes();
+    const chunk = Buffer.alloc(32 * 1024, 7);
+    for (let index = 0; index < 256; index += 1) phone.send(chunk);
+    // Past 2 MiB unflushed toward the stale desktop the phone is no longer read.
+    assert.ok(await eventually(() => relayInflightBytes() - before > 2 * 1024 * 1024, 5000));
+
+    const fresh = await openDesktopLeg(relay, deviceId, sockets);
+    let marker = false;
+    fresh.on('message', (raw) => {
+      if (Buffer.from(raw).includes('supersede-marker')) marker = true;
+    });
+    let phoneClose = null;
+    phone.on('close', (code) => {
+      phoneClose = code;
+    });
+    phone.send(Buffer.from('supersede-marker'));
+    assert.ok(await eventually(() => marker, 3000));
+    assert.equal(phoneClose, null);
+  } finally {
+    terminateAll(sockets);
+    await relay.close();
+  }
+});
+
 test('an oversize frame is a payload error both phone kinds surface', async () => {
   // The default ceiling matches the desktop leg's own budget, so gallery
   // originals still cross as single RPC frames while its media lane is off.

@@ -199,8 +199,19 @@ impl LegSocket for Fake {
         self.inner().closed = Some((code, String::from_utf8_lossy(reason).into_owned()));
     }
 
+    /// As the real socket's writer does on destroy: every held frame fails its flush callback.
     fn terminate(&self) {
-        self.inner().open = false;
+        let held = {
+            let mut inner = self.inner();
+            inner.open = false;
+            inner.buffered = 0;
+            std::mem::take(&mut inner.held)
+        };
+        for (_, callback) in held {
+            if let Some(callback) = callback {
+                callback(Err(mixdog_relay::ws::SendError::Destroyed));
+            }
+        }
     }
 
     fn hold_uplink(&self, hold: bool) {
@@ -573,6 +584,24 @@ async fn a_superseded_pc_leg_closing_does_not_tell_phones_the_pc_is_gone() {
     old_handle.closed();
     assert!(phone_socket.texts().is_empty());
     assert_eq!(rig.hub.client_count("dev"), 1);
+}
+#[tokio::test]
+async fn a_superseded_pc_leg_with_unflushed_uplink_is_destroyed_and_the_phone_is_read_again_at_once() {
+    let route = routed(0, 128 * 1024, 0).await;
+    route.desktop.hold_flushes();
+    let mut n: u16 = 0;
+    while !route.phone.uplink_held() && n < 100 {
+        n += 1;
+        route.phone_handle.frame(Bytes::from(numbered(n, 60_000)), true);
+    }
+    assert!(route.phone.uplink_held(), "past 2 MiB outstanding the phone stops being read");
+    let (replacement, _replacement_handle) = desktop(route.hub(), "dev");
+    // Destroyed, not closed: a close would wait out its timeout behind a peer that no longer reads.
+    assert_eq!(route.desktop.closed(), None);
+    assert!(!route.desktop.is_open());
+    assert!(!route.phone.uplink_held());
+    assert_eq!(route.phone.closed(), None);
+    assert_eq!(uplink_of(&route.phone_handle, &replacement, 1000), [1000]);
 }
 #[tokio::test]
 async fn a_transport_frame_marked_droppable_is_still_delivered_to_a_phone_past_the_push_skip_mark() {
