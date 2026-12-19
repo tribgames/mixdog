@@ -4,7 +4,8 @@ import test from 'node:test';
 
 import { decodeRelayBinaryFrame, encodeRelayBinaryFrame } from './relay-binary-frame.mjs';
 import { DESKTOP_HANDSHAKE_STALLED_CLOSE, isTransportFrame, runClientLeg, runDesktopLeg } from './relay-legs.mjs';
-import { newUplinkLeg } from './relay-transport.mjs';
+import { newUplinkLeg, relayInflightBytes, sendUplink } from './relay-transport.mjs';
+import { attachDesktop } from '../server.mjs';
 
 function fakeSocket() {
   const socket = new EventEmitter();
@@ -109,6 +110,38 @@ function desktopLeg(entry, socket, options = {}) {
 }
 
 const sentTypes = (socket) => socket.sent.map((raw) => JSON.parse(raw).type);
+
+test('a replacement desktop starts a fresh uplink independent of old flush callbacks', (t) => {
+  const old = fakeSocket();
+  const next = fakeSocket();
+  const phone = fakeSocket();
+  phone.pause = () => {};
+  phone.resume = t.mock.fn();
+  const entry = { socket: old, clients: new Map([['phone', phone]]), media: new Map() };
+  desktopLeg(entry, old);
+  let oldFlush;
+  old.send = (_, callback) => { oldFlush = callback; };
+  assert.ok(sendUplink(phone, old, Buffer.alloc(8 * 1024 * 1024 + 1)));
+  assert.equal(phone.legPausedUplink, true);
+  old.bufferedAmount = old.pendingBytes;
+  old.terminate = t.mock.fn();
+  const relay = { liveDesktops: new Map([['dev', entry]]), uplinkCapacityCeiling: 64 * 1024 };
+  desktopLeg(entry, next, { liveDesktops: relay.liveDesktops, attachDesktop: attachDesktop.bind(null, relay) });
+  assert.equal(old.terminate.mock.callCount(), 1);
+  assert.equal(relayInflightBytes(), 0);
+  assert.equal(phone.uplinkBytes, 0);
+  assert.equal(phone.resume.mock.callCount(), 1);
+  let nextFlush;
+  next.send = (_, callback) => { nextFlush = callback; };
+  assert.ok(sendUplink(phone, next, Buffer.from('hello')));
+  oldFlush();
+  assert.equal(phone.uplinkBytes, 5);
+  nextFlush();
+  assert.equal(phone.uplinkBytes, 0);
+  assert.equal(phone.closed, null);
+  attachDesktop(relay, 'dev', fakeSocket());
+  assert.deepEqual(next.closed, { code: 4000, reason: 'superseded' });
+});
 
 test('a phone the PC rejected never holds the PC to a handshake turn, even if it withholds its close', async () => {
   const desktop = fakeSocket();

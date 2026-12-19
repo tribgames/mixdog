@@ -50,6 +50,7 @@ import {
   boundedCapacity,
   newUplinkLeg,
   releaseIngressLeg,
+  releaseLeg,
 } from './lib/relay-transport.mjs';
 import {
   MAX_PHONE_CONNECTIONS_PER_MINUTE,
@@ -561,7 +562,7 @@ function createDesktopEntry(deviceId, socket = null) {
   };
 }
 
-function attachDesktop(relay, deviceId, socket) {
+export function attachDesktop(relay, deviceId, socket) {
   const { liveDesktops } = relay;
   socket.uplinkLeg = newUplinkLeg(relay.uplinkCapacityCeiling);
   const previous = liveDesktops.get(deviceId);
@@ -570,8 +571,10 @@ function attachDesktop(relay, deviceId, socket) {
     previous.offlineTimer = null;
     const superseded = Boolean(previous.socket && previous.socket.readyState === previous.socket.OPEN);
     if (previous.socket) {
+      releaseLeg(previous.socket);
       try {
-        previous.socket.close(4000, 'superseded');
+        if (previous.socket.bufferedAmount > 0) previous.socket.terminate();
+        else previous.socket.close(4000, 'superseded');
       } catch {
         /* already gone */
       }

@@ -27,6 +27,7 @@ import {
   relayCapabilities,
   releaseIngressLeg,
   releaseLeg,
+  resetPhoneUplink,
   sendToPhone,
   sendUplink,
   signalDesktopOversize,
@@ -378,7 +379,10 @@ function releaseDesktopLeg(liveDesktops, deviceId, entry, socket, nativeBindings
   failMediaPending(entry);
   // Parked phones keep answering their own pings, so without a word from here
   // they look connected while every call goes nowhere.
-  for (const phone of entry.clients.values()) signalPhoneDesktopGone(phone);
+  for (const phone of entry.clients.values()) {
+    resetPhoneUplink(phone);
+    signalPhoneDesktopGone(phone);
+  }
   // Keep browser legs parked at the relay during transient desktop/VPS
   // outages. New RPCs cannot reach a closed desktop socket, but the next
   // desktop leg rekeys and resumes all existing clients in place.
@@ -471,6 +475,7 @@ export function runDesktopLeg(context, deviceId, socket) {
   // client-open makes the replacement desktop build fresh E2EE channels for
   // those same sockets without waiting for backgrounded tabs to reconnect.
   for (const [clientId, phone] of entry.clients) {
+    resetPhoneUplink(phone);
     announcePhone(entry, sendJson, clientId, phone);
   }
   listenDesktopFrames(leg, liveDesktops, maxFrameBytes);

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import test from 'node:test';
 
 import { sweepLegs } from '../server.mjs';
+import { INGRESS_STALL_TIMEOUT_MS, noteIngressDelivery, relayIngressStats, releaseIngressLeg, trackLegIngress } from './relay-transport.mjs';
 
 function leg(extra = {}) {
   const socket = {
@@ -19,6 +21,42 @@ function leg(extra = {}) {
   };
   return socket;
 }
+
+test('delivery retains the reservation needed by another message until completion or eviction', (t) => {
+  function reader() {
+    const socket = leg({ OPEN: 1, readyState: 1, close: t.mock.fn(), pause() {}, resume() {} });
+    const raw = new EventEmitter();
+    trackLegIngress(socket, raw, { ceiling: 8, reservation: 8, window: 2 });
+    t.after(() => releaseIngressLeg(socket));
+    return { raw, socket };
+  }
+  for (const stalled of [false, true]) {
+    const first = reader();
+    const second = reader();
+    first.raw.emit('data', Buffer.from([0x82, 0]));
+    const partial = Buffer.from([0x82, 4, 1]);
+    first.raw.emit('data', partial);
+    noteIngressDelivery(first.socket);
+    assert.equal(first.socket.ingress.holding, true);
+    assert.equal(relayIngressStats().reserved, 8);
+    second.raw.emit('data', partial);
+    assert.equal(second.socket.ingress.waiting, true);
+    if (stalled) {
+      first.socket.ingress.progressAt = Date.now() - INGRESS_STALL_TIMEOUT_MS - 1;
+      sweepLegs({ clients: [first.socket] });
+      assert.deepEqual(first.socket.close.mock.calls[0].arguments, [4008, 'slow producer']);
+    } else {
+      first.raw.emit('data', Buffer.alloc(3));
+      assert.equal(first.socket.ingress.holding, true);
+      noteIngressDelivery(first.socket);
+    }
+    assert.equal(first.socket.ingress.holding, false);
+    assert.equal(second.socket.ingress.holding, true);
+    second.raw.emit('data', Buffer.alloc(3));
+    noteIngressDelivery(second.socket);
+    assert.equal(relayIngressStats().reserved, 0);
+  }
+});
 
 test('a leg that never answers its ping is terminated on the next sweep', () => {
   const dead = leg();
