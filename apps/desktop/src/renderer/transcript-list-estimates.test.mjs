@@ -295,3 +295,19 @@ test('coding live rows use deterministic priors without enqueueing fallbackEstim
   );
   await coding.unmount();
 });
+
+test('the estimates name what moves an estimate already given: the width, estimates let go', async () => {
+  const coding = await mountEstimates([reply('e1'), reply('e2')], 'coding');
+  const { estimateRow, timelineWidth, clearHeldEstimates } = coding.estimates;
+  const first = estimateRow.epoch();
+  estimateRow(0);
+  assert.equal(estimateRow.epoch(), first, 'an estimate taken moves nothing');
+  timelineWidth.current = WIDTH + 40;
+  const widened = estimateRow.epoch();
+  assert.notEqual(widened, first, 'a new width');
+  clearHeldEstimates();
+  assert.notEqual(estimateRow.epoch(), widened, 'estimates let go');
+  const rows = [reply('e1'), reply('e2')];
+  assert.equal(estimateRow.changedBefore(rows, rows.slice(0, 1), 1), 1, 'no hand-off moved: no variant before the rows kept');
+  await coding.unmount();
+});

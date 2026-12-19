@@ -1,9 +1,10 @@
-import { type MutableRefObject, type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
-import { handoffLinesAt, roomPassIsQuiet, routineReplyIsQuiet, taskReportHidden } from './agent-chat-place';
+import { type MutableRefObject, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { handoffLinesAt, handoffPlaces, roomPassIsQuiet, routineReplyIsQuiet, taskReportHidden } from './agent-chat-place';
 import { holdsAskUser } from './ask-user-record';
 import { browserOpenedPage, savedSignInSites } from './browser-peek-line';
 import { connectorCardIds } from './connectors-model';
 import type { TranscriptItem } from './desktop-types';
+import type { TranscriptRowEstimate } from './transcript-flow-virtualizer';
 import { desktopToolActivityTerminalRuns } from './transcript-tool-core';
 import {
   type TranscriptRowSurface,
@@ -32,6 +33,29 @@ export function transcriptRowVariant(
   if (taskReportHidden(rows, index, waiting)) return 'hidden';
   const lines = handoffLinesAt(rows, index).length;
   return lines ? `lines:${lines}` : '';
+}
+
+/** The first of the first `kept` rows, which `rows` shares with `prior`, whose variant (transcriptRowVariant) may differ
+ *  between the two lists; `kept` when none. A row's variant is read from rows after it: a later wait hides a report, a
+ *  turn's lines move to its newest reply. */
+export function transcriptVariantsChangedBefore(
+  rows: readonly TranscriptRowModel[],
+  prior: readonly TranscriptRowModel[],
+  kept: number
+): number {
+  const before = handoffPlaces(prior);
+  const after = handoffPlaces(rows);
+  if (before === after) return kept;
+  let first = kept;
+  for (const [at, lines] of after.lines) {
+    if (at < first && (before.lines.get(at)?.length ?? 0) !== lines.length) first = at;
+  }
+  for (const [at, lines] of before.lines) {
+    if (at < first && (after.lines.get(at)?.length ?? 0) !== lines.length) first = at;
+  }
+  for (const at of after.hiddenReports) if (at < first && !before.hiddenReports.has(at)) first = at;
+  for (const at of before.hiddenReports) if (at < first && !after.hiddenReports.has(at)) first = at;
+  return first;
 }
 
 const paintsNothing = (row: TranscriptRowModel, variant: string, surface: TranscriptRowSurface) =>
@@ -75,46 +99,68 @@ export function useTranscriptRowEstimates({
   // changed since is estimated again, not held at its old size.
   const heldVariants = useRef(new Map<unknown, string>());
   const fallbackEstimates = useRef(new Set<unknown>());
-  const estimateRow = useCallback(
-    (index: number) => {
-      const row = rowsRef.current[index];
-      if (!row) return TRANSCRIPT_ROW_ESTIMATE;
-      const held = heldEstimates.current.get(row.key);
-      if (held !== undefined && !variesWithContext(row)) return held;
-      const variant = transcriptRowVariant(rowsRef.current, index, waitingRef.current);
-      if (held !== undefined && (heldVariants.current.get(row.key) ?? '') === variant) return held;
-      heldEstimates.current.delete(row.key);
-      fallbackEstimates.current.delete(row.key);
-      if (variant) heldVariants.current.set(row.key, variant);
-      else heldVariants.current.delete(row.key);
-      const surface = surfaceRef.current;
-      // Before the viewport's first observation only: one width read at mount.
-      if (!timelineWidth.current) timelineWidth.current = viewport.current?.clientWidth ?? 0;
-      // A row measured before is as tall as it was: what other rows seated under it (a turn's cards, a member's
-      // questions, a child's line) is in that height and in nothing the row says.
-      if (paintsNothing(row, variant, surface) && !transcriptRowHeightStore().remembers(row, timelineWidth.current, surface, variant)) {
-        heldEstimates.current.set(row.key, 0);
-        return 0;
-      }
-      const prior = transcriptRowInitialPrior(rowsRef.current, index, surface);
-      if (!timelineWidth.current) return prior ?? TRANSCRIPT_ROW_ESTIMATE;
-      const store = transcriptRowHeightStore();
-      // Deterministic priors (Thinking, newly mounted live AssistantPart, collapsed ToolActivity)
-      // hold their layout-exact size without enqueueing fallbackEstimates -> relearnEstimates().
-      if (store.knows(row, timelineWidth.current, surface, variant)) {
-        const estimate = store.estimate(row, timelineWidth.current, surface, variant);
-        heldEstimates.current.set(row.key, estimate);
-        return estimate;
-      }
-      if (prior !== null) {
-        heldEstimates.current.set(row.key, prior);
-        return prior;
-      }
-      fallbackEstimates.current.add(row.key);
-      const estimate = store.estimate(row, timelineWidth.current, surface, variant);
-      heldEstimates.current.set(row.key, estimate);
-      return estimate;
-    },
+  // An estimate given stays the row's (held) until estimates are let go, the row's variant changes or the width or
+  // surface it was taken at does: the virtualizer asks again only for the rows that changed and for the variants
+  // (transcriptVariantsChangedBefore), and for every row when this moves.
+  const estimates = useRef({ epoch: 0, width: 0, surface: surfaceRef.current });
+  const estimateRow = useMemo<TranscriptRowEstimate>(
+    () =>
+      Object.assign(
+        (index: number) => {
+          const row = rowsRef.current[index];
+          if (!row) return TRANSCRIPT_ROW_ESTIMATE;
+          const held = heldEstimates.current.get(row.key);
+          if (held !== undefined && !variesWithContext(row)) return held;
+          const variant = transcriptRowVariant(rowsRef.current, index, waitingRef.current);
+          if (held !== undefined && (heldVariants.current.get(row.key) ?? '') === variant) return held;
+          heldEstimates.current.delete(row.key);
+          fallbackEstimates.current.delete(row.key);
+          if (variant) heldVariants.current.set(row.key, variant);
+          else heldVariants.current.delete(row.key);
+          const surface = surfaceRef.current;
+          // Before the viewport's first observation only: one width read at mount.
+          if (!timelineWidth.current) timelineWidth.current = viewport.current?.clientWidth ?? 0;
+          // A row measured before is as tall as it was: what other rows seated under it (a turn's cards, a member's
+          // questions, a child's line) is in that height and in nothing the row says.
+          if (
+            paintsNothing(row, variant, surface) &&
+            !transcriptRowHeightStore().remembers(row, timelineWidth.current, surface, variant)
+          ) {
+            heldEstimates.current.set(row.key, 0);
+            return 0;
+          }
+          const prior = transcriptRowInitialPrior(rowsRef.current, index, surface);
+          if (!timelineWidth.current) return prior ?? TRANSCRIPT_ROW_ESTIMATE;
+          const store = transcriptRowHeightStore();
+          // Deterministic priors (Thinking, newly mounted live AssistantPart, collapsed ToolActivity)
+          // hold their layout-exact size without enqueueing fallbackEstimates -> relearnEstimates().
+          if (store.knows(row, timelineWidth.current, surface, variant)) {
+            const estimate = store.estimate(row, timelineWidth.current, surface, variant);
+            heldEstimates.current.set(row.key, estimate);
+            return estimate;
+          }
+          if (prior !== null) {
+            heldEstimates.current.set(row.key, prior);
+            return prior;
+          }
+          fallbackEstimates.current.add(row.key);
+          const estimate = store.estimate(row, timelineWidth.current, surface, variant);
+          heldEstimates.current.set(row.key, estimate);
+          return estimate;
+        },
+        {
+          epoch: () => {
+            const taken = estimates.current;
+            if (taken.width !== timelineWidth.current || taken.surface !== surfaceRef.current) {
+              taken.width = timelineWidth.current;
+              taken.surface = surfaceRef.current;
+              taken.epoch += 1;
+            }
+            return taken.epoch;
+          },
+          changedBefore: transcriptVariantsChangedBefore,
+        }
+      ),
     [rowsRef, viewport, surfaceRef]
   );
   // The sizes kept are those of the rows the list holds: once they outnumber the rows (the window let rows go), a row
@@ -140,6 +186,7 @@ export function useTranscriptRowEstimates({
   const clearHeldEstimates = useCallback(() => {
     heldEstimates.current.clear();
     fallbackEstimates.current.clear();
+    estimates.current.epoch += 1;
   }, []);
   const relearnEstimates = useCallback(() => {
     if (relearnFrame.current || fallbackEstimates.current.size === 0) return;
@@ -150,6 +197,7 @@ export function useTranscriptRowEstimates({
       if (hasScrollGestureRef.current()) return;
       for (const key of fallbackEstimates.current) heldEstimates.current.delete(key);
       fallbackEstimates.current.clear();
+      estimates.current.epoch += 1;
       onRelearnRef.current?.();
     });
   }, [hasScrollGestureRef, viewport]);

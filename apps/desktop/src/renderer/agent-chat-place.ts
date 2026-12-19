@@ -559,6 +559,15 @@ export function handoffLinesAt(rows: readonly TranscriptRowModel[], index: numbe
   return handoffIndexOf(rows).lines.get(index) ?? NO_HANDOFFS;
 }
 
+/** The rows of a list that paint hand-off lines (`lines`) and the task reports that paint nothing (`hiddenReports`), by
+ *  index: the same object for a list carried on from one whose lines and reports none of its rows moved. */
+export function handoffPlaces(rows: readonly TranscriptRowModel[]): {
+  readonly lines: ReadonlyMap<number, readonly Handoff[]>;
+  readonly hiddenReports: ReadonlySet<number>;
+} {
+  return handoffIndexOf(rows);
+}
+
 /** A hand-off line and the open hand-offs it stands for. */
 export type HandoffGroup = {
   /** The target and kind: stable while the group's members come and go, so
@@ -660,7 +669,7 @@ function rowSender(rows: readonly TranscriptRowModel[], index: number, cardKey?:
     // A quiet pass or a task report that paints nothing (a start, a wait its
     // hand-off line shows) neither groups nor breaks a run.
     if (roomPassIsQuiet(item) || taskReportHidden(rows, index)) return null;
-    // No turn status in a chat: "Response complete", "Thought for…",
+    // No turn status in a chat: "Worked for…",
     // compaction (agent mode compacts silently) — none of it shows.
     if (item.kind === 'statusdone' || item.kind === 'turndone') return { side: 'hidden', speaker: '' };
   }

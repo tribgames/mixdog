@@ -57,6 +57,19 @@ function markdownFeatures(text: string): string {
   return `${Math.min(fences, 3)}${bucket(tableRows)}${bucket(listItems)}${bucket(headings)}${bucket(paragraphs)}`;
 }
 
+/** markdownFeatures of an item's text, by the item, read again only when its text is another: a width or an estimate
+ *  let go reads every reply's shape, twice. */
+const featuresOfItem = new WeakMap<TranscriptItem, { text: string; features: string }>();
+function itemMarkdownFeatures(item: TranscriptItem | undefined): string {
+  const text = textOf(item);
+  if (!item) return markdownFeatures(text);
+  const known = featuresOfItem.get(item);
+  if (known?.text === text) return known.features;
+  const features = markdownFeatures(text);
+  featuresOfItem.set(item, { text, features });
+  return features;
+}
+
 /** Coarse content signature: rows with one shape render to similar heights. */
 export function transcriptRowShape(row: TranscriptRowModel): string {
   switch (row._tag) {
@@ -74,7 +87,7 @@ export function transcriptRowShape(row: TranscriptRowModel): string {
       const text = textOf(row.item);
       // A room's typing bubble, quiet pass and speech are all empty-or-short
       // notices of very different heights: one shape would blend them.
-      return `reply:${row.item?.kind ?? ''}${row.item?.room?.kind ? `/${row.item.room.kind}` : ''}:${lengthBucket(text)}:${markdownFeatures(text)}:${row.completion ? 1 : 0}:${row.turnChanges ? 1 : 0}`;
+      return `reply:${row.item?.kind ?? ''}${row.item?.room?.kind ? `/${row.item.room.kind}` : ''}:${lengthBucket(text)}:${itemMarkdownFeatures(row.item)}:${row.completion ? 1 : 0}:${row.turnChanges ? 1 : 0}`;
     }
     case 'ToolActivity': {
       const count = row.items.length;
