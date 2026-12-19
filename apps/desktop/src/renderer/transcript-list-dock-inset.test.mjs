@@ -74,7 +74,8 @@ test('TranscriptList syncs dock inset on rowsChanged before pinning, skipping ov
   const totalHeight = () => {
     const space = viewport.querySelector('.transcript-virtual-space');
     if (!space) return 0;
-    const topSpacer = Number.parseFloat(space.querySelector('.transcript-virtual-spacer-top')?.style.height || '0') || 0;
+    const topSpacer =
+      Number.parseFloat(space.querySelector('.transcript-virtual-spacer-top')?.style.height || '0') || 0;
     const bottomSpacer =
       Number.parseFloat(space.querySelector('.transcript-virtual-spacer-bottom')?.style.height || '0') || 0;
     let cursor = topSpacer;
@@ -223,7 +224,13 @@ test('TranscriptList syncs dock inset on rowsChanged before pinning, skipping ov
       for (const observer of [...observers]) {
         if (observer.targets.has(dock)) {
           observer.callback(
-            [{ target: dock, borderBoxSize: [{ blockSize: dockHeight, inlineSize: 600 }], contentRect: { height: dockHeight, width: 600 } }],
+            [
+              {
+                target: dock,
+                borderBoxSize: [{ blockSize: dockHeight, inlineSize: 600 }],
+                contentRect: { height: dockHeight, width: 600 },
+              },
+            ],
             observer
           );
         }
@@ -245,7 +252,11 @@ test('TranscriptList syncs dock inset on rowsChanged before pinning, skipping ov
   await render(nextRows, true);
   const expectedTop = beforeTop + 228 - (206 - 112);
   assert.equal(transcriptDockInset(viewport), 112, 'dock inset updates before paint on rowsChanged');
-  assert.deepEqual(writes, [expectedTop], 'pins once to the final offset without overshooting via the stale 206px inset');
+  assert.deepEqual(
+    writes,
+    [expectedTop],
+    'pins once to the final offset without overshooting via the stale 206px inset'
+  );
   assert.equal(viewport.scrollTop, expectedTop);
 
   // Subsequent ResizeObserver notification for the collapsed dock is a no-op with no second scrollTop write.

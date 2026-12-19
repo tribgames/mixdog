@@ -1,4 +1,5 @@
 import type { DesktopApi, DesktopUpdaterState } from '../shared/contract';
+import { type MixdogNativeInfo, nativeAppInfo } from '../shared/native-app';
 import { saveUrlOnDevice } from './file-download-transfer';
 import { openImageLightbox } from './image-lightbox-host';
 import { normalizeRemoteExternalUrl } from './remote-pairing-recovery';
@@ -18,6 +19,56 @@ export const LEGACY_HOST_FALLBACKS = {
   trashProjectEntry: (): Promise<void> => Promise.reject(new Error(DESKTOP_ONLY_TRASH)),
   browserReleasePage: (): Promise<void> => Promise.resolve(),
 };
+
+interface NativeExternalOpen {
+  info: MixdogNativeInfo;
+  /** `capable` holds the shell's answer once this is true. */
+  settled: boolean;
+  capable: boolean;
+  probe: Promise<boolean>;
+}
+
+let nativeExternalOpen: NativeExternalOpen | null = null;
+
+/** Asks the phone app's shell once whether it opens web pages itself. Asked
+ *  ahead of any tap: a shell without it must still get window.open inside the
+ *  tap, so its answer has to be known when the tap lands. */
+export function probeNativeExternalOpen(): NativeExternalOpen | null {
+  const info = nativeAppInfo();
+  const call = info?.call;
+  if (!info || !call) return null;
+  if (nativeExternalOpen?.info === info) return nativeExternalOpen;
+  const probe = call('getNativeCapabilities').then(
+    (capabilities) => capabilities?.openExternal === 1,
+    () => false
+  );
+  const state: NativeExternalOpen = { info, settled: false, capable: false, probe };
+  void probe.then((capable) => {
+    state.capable = capable;
+    state.settled = true;
+  });
+  nativeExternalOpen = state;
+  return state;
+}
+
+function openInBrowser(target: string): void {
+  try {
+    window.open(target, '_blank', 'noopener');
+  } catch {
+    /* popup blocked */
+  }
+}
+
+async function openNatively(native: NativeExternalOpen, target: string): Promise<void> {
+  if (await native.probe) {
+    try {
+      if (await native.info.call?.('openExternalUrl', { url: target })) return;
+    } catch {
+      /* bridge failed: the browser path below */
+    }
+  }
+  openInBrowser(target);
+}
 
 type RemoteBrowserFallbacks = Pick<
   DesktopApi,
@@ -46,11 +97,11 @@ export const REMOTE_BROWSER_FALLBACKS: RemoteBrowserFallbacks = {
   openExternal: (url) => {
     const target = normalizeRemoteExternalUrl(url);
     if (!target) return Promise.reject(new TypeError('url protocol is unsupported.'));
-    try {
-      window.open(target, '_blank', 'noopener');
-    } catch {
-      /* popup blocked */
-    }
+    // The app's shell opens it natively, so a sign-in link that opens after an
+    // await still opens; elsewhere window.open runs within the tap.
+    const native = probeNativeExternalOpen();
+    if (native && (!native.settled || native.capable)) return openNatively(native, target);
+    openInBrowser(target);
     return Promise.resolve();
   },
   // Only Electron's webUtils can name an OS-dropped file. A browser drop

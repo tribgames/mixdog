@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { preloadAgentPool } from './agent-activity-model';
 import { loadOnboardingWizardModule } from './app-shell-components';
 import { prewarmUtilityDockGitState } from './utility-dock-git-state';
@@ -234,7 +234,9 @@ export function useAppAgentRailPreload() {
 }
 
 export function useAppThemePreference() {
-  useEffect(() => {
+  // Before the first paint: a theme boot.js could not paint (no boot snapshot)
+  // never shows the default one first.
+  useLayoutEffect(() => {
     let live = true;
     const systemTheme =
       typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;

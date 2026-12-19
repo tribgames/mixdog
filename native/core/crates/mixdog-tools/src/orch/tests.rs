@@ -93,7 +93,7 @@ impl SessionPort for Stub {
     async fn sidebar(&self, _: &ThreadId, _: SidebarFlag, _: bool) -> Result<(), PortError> {
         Ok(())
     }
-    async fn suggest(&self, _: &str, _: &str, _: bool) -> Result<Value, PortError> {
+    async fn suggest(&self, _: &ThreadId, _: &str, _: &str, _: bool) -> Result<Value, PortError> {
         Ok(json!({}))
     }
 }

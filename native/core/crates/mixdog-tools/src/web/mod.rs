@@ -58,6 +58,7 @@ pub use hosted_search::HostedSearchSender;
 pub use hosted_search::HostedWebSearch;
 pub use hosted_search::SearchCandidate;
 pub use hosted_search::SearchFamily;
+pub use hosted_search::SearchInstructions;
 pub use hosted_search::SearchRouteResolution;
 pub use hosted_search::SearchRoutes;
 pub use hosted_sender::ProviderSearchSender;

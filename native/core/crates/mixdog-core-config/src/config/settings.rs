@@ -72,7 +72,7 @@ pub struct Settings {
 }
 
 const HEARTBEAT_INTERVAL_CHOICES: [i64; 4] = [30, 60, 120, 240];
-const DEFAULT_HEARTBEAT_INTERVAL_MINUTES: i64 = 60;
+pub(super) const DEFAULT_HEARTBEAT_INTERVAL_MINUTES: i64 = 60;
 const MAX_BOT_ORDER_IDS: usize = 500;
 const STARTER_GUIDE_STEPS: [&str; 5] = ["provider", "project", "workflow", "extensions", "remote"];
 const OAUTH_RISK_WARNING: &str = "Using this provider through OAuth carries a high risk of penalties such as account restrictions.";
@@ -113,6 +113,7 @@ impl Settings {
 
     // heartbeat
 
+    /// Mixy's check-ins (`agent.heartbeat`, `agent.heartbeatIntervalMinutes`).
     pub fn heartbeat(&self) -> Value {
         let agent = self.config.agent();
         json!({
@@ -130,15 +131,77 @@ impl Settings {
     }
 
     pub async fn set_heartbeat_interval(&self, minutes: &Value) -> Result<Value, ToolModulesError> {
-        let choice = minutes.as_f64().filter(|m| HEARTBEAT_INTERVAL_CHOICES.iter().any(|c| *c as f64 == *m)).ok_or_else(|| {
-            let list: Vec<String> = HEARTBEAT_INTERVAL_CHOICES.iter().map(i64::to_string).collect();
-            failed(format!("heartbeat interval must be one of {} minutes", list.join(", ")))
-        })?;
+        let choice = heartbeat_choice(minutes)?;
         let before = self.config.agent();
         let mut after = before.clone();
-        after.insert("heartbeatIntervalMinutes".into(), Value::from(choice as i64));
+        after.insert("heartbeatIntervalMinutes".into(), Value::from(choice));
         self.save(&before, &after).await?;
         Ok(self.heartbeat())
+    }
+
+    /// A store bot's own check-ins (`agent.heartbeatBots.<id>`): off at the default interval until set.
+    pub fn bot_heartbeat(&self, id: &str) -> Value {
+        let agent = self.config.agent();
+        let entry = agent.get(HEARTBEAT_BOTS).and_then(|bots| bots.get(id));
+        json!({
+            "heartbeat": entry.and_then(|e| e.get("heartbeat")) == Some(&Value::Bool(true)),
+            "intervalMinutes": heartbeat_minutes(entry.and_then(|e| e.get("intervalMinutes"))),
+        })
+    }
+
+    /// The store bots whose check-ins are on, in the config's order.
+    pub fn heartbeat_bot_ids(&self) -> Vec<String> {
+        let agent = self.config.agent();
+        let Some(bots) = agent.get(HEARTBEAT_BOTS).and_then(Value::as_object) else { return Vec::new() };
+        bots.iter().filter(|(_, entry)| entry.get("heartbeat") == Some(&Value::Bool(true))).map(|(id, _)| id.clone()).collect()
+    }
+
+    /// The check-ins of `agent_id` (Mixy when none or `lead`); any other id must be a store bot.
+    pub async fn heartbeat_of(&self, agent_id: Option<&str>) -> Result<Value, ToolModulesError> {
+        match self.heartbeat_bot(agent_id).await? {
+            None => Ok(self.heartbeat()),
+            Some(id) => Ok(self.bot_heartbeat(&id)),
+        }
+    }
+
+    pub async fn set_heartbeat_enabled_of(&self, agent_id: Option<&str>, enabled: &Value) -> Result<Value, ToolModulesError> {
+        let Some(id) = self.heartbeat_bot(agent_id).await? else { return self.set_heartbeat_enabled(enabled).await };
+        self.save_bot_heartbeat(&id, "heartbeat", Value::Bool(enabled == &Value::Bool(true))).await
+    }
+
+    pub async fn set_heartbeat_interval_of(&self, agent_id: Option<&str>, minutes: &Value) -> Result<Value, ToolModulesError> {
+        let Some(id) = self.heartbeat_bot(agent_id).await? else { return self.set_heartbeat_interval(minutes).await };
+        let choice = heartbeat_choice(minutes)?;
+        self.save_bot_heartbeat(&id, "intervalMinutes", Value::from(choice)).await
+    }
+
+    /// `None` for Mixy; the store bot's id otherwise, refused for an id that is no store bot.
+    async fn heartbeat_bot(&self, agent_id: Option<&str>) -> Result<Option<String>, ToolModulesError> {
+        let id = agent_id.map(mixdog_js::js_trim).unwrap_or_default();
+        if id.is_empty() || id == mixdog_core_base::rooms::ids::MIXY_AGENT_ID {
+            return Ok(None);
+        }
+        let routes = crate::config::AgentRoutes::new(self.config.clone(), self.data_dir.clone());
+        match routes.home(id).await.map_err(ToolModulesError::Config)? {
+            crate::config::RouteHome::StoreBot => Ok(Some(id.to_owned())),
+            _ => Err(failed(format!("{id} is not a bot with its own check-ins"))),
+        }
+    }
+
+    async fn save_bot_heartbeat(&self, id: &str, key: &str, value: Value) -> Result<Value, ToolModulesError> {
+        let before = self.config.agent();
+        let mut after = before.clone();
+        let bots = after.entry(HEARTBEAT_BOTS).or_insert_with(|| Value::Object(Map::new()));
+        if !bots.is_object() {
+            *bots = Value::Object(Map::new());
+        }
+        let entry = bots.as_object_mut().expect("an object").entry(id).or_insert_with(|| Value::Object(Map::new()));
+        if !entry.is_object() {
+            *entry = Value::Object(Map::new());
+        }
+        entry.as_object_mut().expect("an object").insert(key.into(), value);
+        self.save(&before, &after).await?;
+        Ok(self.bot_heartbeat(id))
     }
 
     // reactions, AI session titles, cache warming
@@ -495,7 +558,17 @@ fn resolve_theme(id: Option<&Value>) -> (&'static str, &'static str, &'static st
     THEMES.iter().find(|(id, ..)| *id == key).copied().unwrap_or(THEMES[0])
 }
 
-fn heartbeat_minutes(value: Option<&Value>) -> i64 {
+/// Where store bots keep their own check-ins: `{ <id>: { heartbeat, intervalMinutes } }`.
+const HEARTBEAT_BOTS: &str = "heartbeatBots";
+
+fn heartbeat_choice(minutes: &Value) -> Result<i64, ToolModulesError> {
+    minutes.as_f64().filter(|m| HEARTBEAT_INTERVAL_CHOICES.iter().any(|c| *c as f64 == *m)).map(|m| m as i64).ok_or_else(|| {
+        let list: Vec<String> = HEARTBEAT_INTERVAL_CHOICES.iter().map(i64::to_string).collect();
+        failed(format!("heartbeat interval must be one of {} minutes", list.join(", ")))
+    })
+}
+
+pub(super) fn heartbeat_minutes(value: Option<&Value>) -> i64 {
     value
         .and_then(Value::as_f64)
         .filter(|m| HEARTBEAT_INTERVAL_CHOICES.iter().any(|c| *c as f64 == *m))

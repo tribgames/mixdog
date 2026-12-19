@@ -32,7 +32,7 @@ fn publish_agent_route(
     thread: &ThreadId,
     header: &mixdog_store::schema::record::Header,
 ) {
-    if header.get("owner").and_then(Value::as_str) == Some("agent") {
+    if mixdog_store::agent_mode::is_agent_owner(header) {
         let route = ["provider", "model", "effort", "fast"].into_iter().filter_map(|key| Some((key.to_owned(), header.get(key)?.clone()))).collect();
         liveness.publish_request_route(thread.as_str(), route);
     }
@@ -506,6 +506,94 @@ enum PhaseOutcome {
 
 type PreparedDrive = Pin<Box<dyn Future<Output = Result<(DriveContext, NextPhase), RunOutcome>> + Send>>;
 
+/// What a phase of the turn hands an outside agent's run, beside the turn's own [`DriveContext`].
+struct OutsideStart {
+    header: mixdog_store::schema::record::Header,
+    hints: ToolHints,
+    input_body: Value,
+    stored_ids: Vec<ItemId>,
+    prior: Vec<Value>,
+    goal_reminder: Option<mixdog_core_session::session::goal_reminder::GoalReminder>,
+    notice: mixdog_core_session::session::prompt_notice::CarriedNotice,
+    rebound: bool,
+    rebind_owed: bool,
+    taken_over: Option<Vec<(ItemId, Value)>>,
+    loop_produced: bool,
+    guards: Option<Arc<dyn TurnGuards>>,
+    committed_after_input: Vec<(ItemId, Value)>,
+    already_carried: bool,
+    stop_continuations: u32,
+}
+
+impl DriveContext {
+    fn outside(&self, agents: Arc<dyn OutsideAgents>, start: OutsideStart) -> Box<Outside> {
+        let OutsideStart {
+            header,
+            hints,
+            input_body,
+            stored_ids,
+            prior,
+            goal_reminder,
+            notice,
+            rebound,
+            rebind_owed,
+            taken_over,
+            loop_produced,
+            guards,
+            committed_after_input,
+            already_carried,
+            stop_continuations,
+        } = start;
+        Box::new(Outside {
+            parts: self.parts.clone(),
+            agents,
+            thread: self.thread.clone(),
+            turn: self.turn.clone(),
+            header,
+            port: self.port.clone(),
+            context: self.context.clone(),
+            surface: self.surface.clone(),
+            progress: self.progress.clone(),
+            tool_progress: self.tool_progress.clone(),
+            hints,
+            cancel: self.cancel.clone(),
+            signal: self.signal.clone(),
+            review: self.review.clone(),
+            input_body,
+            input_item: self.input_item.clone(),
+            stored_ids,
+            prior,
+            injected: self.injected,
+            goal_reminder,
+            notice,
+            transcript: self.turn_transcript.clone(),
+            turn_context: self.turn_context.clone(),
+            unattended: self.unattended,
+            generation: self.generation,
+            request: self.request.clone(),
+            asked: self.asked.clone(),
+            handover: self.handover.clone(),
+            rebound,
+            rebind_owed,
+            slot: self.slot.clone(),
+            notify: self.notify.clone(),
+            on_tool_result: self.on_tool_result.clone(),
+            taken_over,
+            loop_produced,
+            guards,
+            skill_selection: self.skill_selection.clone(),
+            committed_after_input,
+            already_carried,
+            compaction_guard: self.compaction_guard.clone(),
+            stop_continuations,
+        })
+    }
+
+    fn fresh_hints(&self) -> ToolHints {
+        ToolHints::start(self.progress.subscribe(), self.port.clone())
+    }
+}
+
 #[inline(never)]
 fn prepare_drive_boxed(
     parts: Arc<dyn RunParts>,
@@ -749,72 +837,6 @@ async fn prepare_drive(
         }
         Err(error) => return Err(RunOutcome::Failed(error)),
     };
-    let phase = match start {
-        Start::Outside(agents, header) => {
-            publish_agent_route(&liveness, &thread, &header);
-            NextPhase::Outside(Box::new(Outside {
-                parts: parts.clone(),
-                agents,
-                thread: thread.clone(),
-                turn: turn.clone(),
-                header,
-                port: port.clone(),
-                context: context.clone(),
-                surface: surface.clone(),
-                progress: progress.clone(),
-                tool_progress: tool_progress.clone(),
-                hints,
-                cancel: cancel.clone(),
-                signal: signal.clone(),
-                review: review.clone(),
-                input_body,
-                input_item: input_item.clone(),
-                stored_ids,
-                prior,
-                injected,
-                goal_reminder,
-                notice: carried_notice,
-                transcript: turn_transcript.clone(),
-                turn_context: turn_context.clone(),
-                unattended,
-                generation,
-                request: request.clone(),
-                asked: asked.clone(),
-                handover: handover.clone(),
-                rebound,
-                rebind_owed,
-                slot: slot.clone(),
-                notify: notify.clone(),
-                on_tool_result: on_tool_result.clone(),
-                taken_over: None,
-                loop_produced: false,
-                guards: None,
-                skill_selection: skill_selection.clone(),
-                committed_after_input: Vec::new(),
-                already_carried: false,
-                compaction_guard: compaction_guard.clone(),
-                stop_continuations: 0,
-            }))
-        }
-        Start::Loop { header, preflight, agent_refusal } => NextPhase::Loop(Box::new(LoopState {
-            header,
-            input_body,
-            stored_ids,
-            prior,
-            goal_reminder,
-            carried_notice,
-            hints,
-            rebound,
-            rebind_owed,
-            preflight_loop: preflight,
-            agent_refusal,
-            already_carried: false,
-            committed_after_input: Vec::new(),
-            carried_guards: None,
-            switch_notice: None,
-            stop_continuations: 0,
-        })),
-    };
     let ctx = DriveContext {
         parts,
         liveness,
@@ -849,6 +871,49 @@ async fn prepare_drive(
         turn_context,
         _live,
     };
+    let phase = match start {
+        Start::Outside(agents, header) => {
+            publish_agent_route(&ctx.liveness, &ctx.thread, &header);
+            NextPhase::Outside(ctx.outside(
+                agents,
+                OutsideStart {
+                    header,
+                    hints,
+                    input_body,
+                    stored_ids,
+                    prior,
+                    goal_reminder,
+                    notice: carried_notice,
+                    rebound,
+                    rebind_owed,
+                    taken_over: None,
+                    loop_produced: false,
+                    guards: None,
+                    committed_after_input: Vec::new(),
+                    already_carried: false,
+                    stop_continuations: 0,
+                },
+            ))
+        }
+        Start::Loop { header, preflight, agent_refusal } => NextPhase::Loop(Box::new(LoopState {
+            header,
+            input_body,
+            stored_ids,
+            prior,
+            goal_reminder,
+            carried_notice,
+            hints,
+            rebound,
+            rebind_owed,
+            preflight_loop: preflight,
+            agent_refusal,
+            already_carried: false,
+            committed_after_input: Vec::new(),
+            carried_guards: None,
+            switch_notice: None,
+            stop_continuations: 0,
+        })),
+    };
     Ok((ctx, phase))
 }
 
@@ -873,49 +938,26 @@ async fn handle_outside_outcome(ctx: &DriveContext, outcome: super::outside::Out
             }
             post_switch_notice(&ctx.port, notice).await;
             publish_agent_route(&ctx.liveness, &ctx.thread, &next_header);
-            PhaseOutcome::Next(NextPhase::Outside(Box::new(Outside {
-                parts: ctx.parts.clone(),
+            PhaseOutcome::Next(NextPhase::Outside(ctx.outside(
                 agents,
-                thread: ctx.thread.clone(),
-                turn: ctx.turn.clone(),
-                header: next_header,
-                port: ctx.port.clone(),
-                context: ctx.context.clone(),
-                surface: ctx.surface.clone(),
-                progress: ctx.progress.clone(),
-                tool_progress: ctx.tool_progress.clone(),
-                hints: ToolHints::start(ctx.progress.subscribe(), ctx.port.clone()),
-                cancel: ctx.cancel.clone(),
-                signal: ctx.signal.clone(),
-                review: ctx.review.clone(),
-                input_body: state.input_body,
-                input_item: ctx.input_item.clone(),
-                stored_ids: state.stored_ids,
-                prior: state.prior,
-                injected: ctx.injected,
-                goal_reminder: state.goal_reminder,
-                notice: state.notice,
-                transcript: ctx.turn_transcript.clone(),
-                turn_context: ctx.turn_context.clone(),
-                unattended: ctx.unattended,
-                generation: ctx.generation,
-                request: ctx.request.clone(),
-                asked: ctx.asked.clone(),
-                handover: ctx.handover.clone(),
-                rebound: false,
-                rebind_owed: false,
-                slot: ctx.slot.clone(),
-                notify: ctx.notify.clone(),
-                on_tool_result: ctx.on_tool_result.clone(),
-                loop_produced: state.taken_over.is_some(),
-                taken_over: state.taken_over,
-                guards: Some(state.guards),
-                skill_selection: ctx.skill_selection.clone(),
-                committed_after_input: state.committed_after_input,
-                already_carried: true,
-                compaction_guard: ctx.compaction_guard.clone(),
-                stop_continuations: state.stop_continuations,
-            })))
+                OutsideStart {
+                    header: next_header,
+                    hints: ctx.fresh_hints(),
+                    input_body: state.input_body,
+                    stored_ids: state.stored_ids,
+                    prior: state.prior,
+                    goal_reminder: state.goal_reminder,
+                    notice: state.notice,
+                    rebound: false,
+                    rebind_owed: false,
+                    loop_produced: state.taken_over.is_some(),
+                    taken_over: state.taken_over,
+                    guards: Some(state.guards),
+                    committed_after_input: state.committed_after_input,
+                    already_carried: true,
+                    stop_continuations: state.stop_continuations,
+                },
+            )))
         }
         super::outside::OutsideOutcome::SwitchLoop { preflight, notice, state } => {
             if ctx.cancel.is_cancelled() || ctx.signal.is_aborted() {
@@ -935,7 +977,7 @@ async fn handle_outside_outcome(ctx: &DriveContext, outcome: super::outside::Out
                 prior: state.prior,
                 goal_reminder: state.goal_reminder,
                 carried_notice: state.notice,
-                hints: ToolHints::start(ctx.progress.subscribe(), ctx.port.clone()),
+                hints: ctx.fresh_hints(),
                 rebound: false,
                 rebind_owed: false,
                 preflight_loop: Some(*preflight),
@@ -950,6 +992,98 @@ async fn handle_outside_outcome(ctx: &DriveContext, outcome: super::outside::Out
     }
 }
 
+/// The route the loop phase is assembled on, as the turn's start or the hop that led here left it.
+struct LoopRoute {
+    header: mixdog_store::schema::record::Header,
+    preflight: Option<super::PreflightLoop>,
+    agent_refusal: Option<String>,
+    guards: Option<Arc<dyn TurnGuards>>,
+    switch_notice: Option<(String, Option<mixdog_agent::env::NoticePayload>)>,
+}
+
+/// Assembles the loop's run on its route. A route that hops off an agent leaves it once the hop is made: with no fallback
+/// the turn fails, and the session keeps the agent's own session for the turn the agent can run.
+async fn assemble_on_route(
+    ctx: &DriveContext,
+    route: LoopRoute,
+    prior: &[Value],
+    switch_bus: Option<&Arc<RouteSwitchBus>>,
+    input_body: &Value,
+) -> Result<Assembled, PhaseOutcome> {
+    let LoopRoute { mut header, preflight, agent_refusal, guards, switch_notice } = route;
+    let port = &ctx.port;
+    let leave_after_assemble = preflight.as_ref().map_or_else(|| agent_refusal.is_some(), |p| p.leave_old_agent);
+    if let Some(agents) = &ctx.outside
+        && !leave_after_assemble
+    {
+        match leave_agent(agents.as_ref(), &ctx.thread, &header, port, &ctx.handover).await {
+            Ok(Some(change)) => apply_header_change(&mut header, change),
+            Ok(None) => {}
+            Err(()) => {
+                flush_buffered_switches(switch_bus, port).await;
+                return Err(PhaseOutcome::Done(failed(LEAVE_FAILED, Value::Null)));
+            }
+        }
+    }
+    let assemble_input = AssembleInput {
+        thread: &ctx.thread,
+        turn: &ctx.turn,
+        header: &header,
+        surface: ctx.surface.borrow().clone(),
+        port,
+        surface_rx: ctx.surface.clone(),
+        slot: ctx.slot.clone(),
+        skill_selection: ctx.skill_selection.clone(),
+        prior,
+        generation: ctx.generation,
+        request: &ctx.request,
+        injected: ctx.injected,
+        cancel: &ctx.cancel,
+        unattended: ctx.unattended,
+        notify: ctx.notify.clone(),
+        progress: ctx.tool_progress.clone(),
+        agent_refusal: agent_refusal.as_deref(),
+        guards,
+    };
+    let landed_leave = preflight.as_ref().is_some_and(|p| p.landed && p.leave_old_agent);
+    let assembled = match preflight {
+        Some(preflight) => ctx.parts.assemble_preflight(assemble_input, preflight).await,
+        None => ctx.parts.assemble(assemble_input).await,
+    };
+    let mut assembled = match assembled {
+        Ok(assembled) => assembled,
+        Err(error) => {
+            let closing = port.closing();
+            if let Some(agents) = &ctx.outside
+                && landed_leave
+            {
+                let _ = leave_agent(agents.as_ref(), &ctx.thread, &header, &closing, &ctx.handover).await;
+            }
+            flush_buffered_switches(switch_bus, &closing).await;
+            return Err(PhaseOutcome::Done(RunOutcome::Failed(error)));
+        }
+    };
+    if let Some(agents) = &ctx.outside
+        && leave_after_assemble
+    {
+        let closing = port.closing();
+        match leave_agent(agents.as_ref(), &ctx.thread, &header, &closing, &ctx.handover).await {
+            Ok(Some(change)) => apply_header_change(&mut assembled.header, change),
+            Ok(None) => {}
+            Err(()) => {
+                flush_buffered_switches(switch_bus, &closing).await;
+                return Err(PhaseOutcome::Done(failed(LEAVE_FAILED, Value::Null)));
+            }
+        }
+        if ctx.cancel.is_cancelled() || ctx.signal.is_aborted() {
+            flush_buffered_switches(switch_bus, &closing).await;
+            return Err(PhaseOutcome::Done(hop_stopped(&ctx.signal, &closing, &ctx.input_item, input_body).await));
+        }
+    }
+    post_switch_notice(port, switch_notice).await;
+    Ok(assembled)
+}
+
 async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
     let DriveContext {
         parts,
@@ -962,7 +1096,6 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
         context,
         surface,
         progress,
-        tool_progress,
         turn_messages,
         cancel,
         signal,
@@ -971,23 +1104,15 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
         verb,
         input_item,
         asked,
-        handover,
         compaction_guard,
-        outside,
-        slot,
-        skill_selection,
         on_tool_result,
-        notify,
-        generation,
-        request,
         injected,
         turn_transcript,
         turn_context,
-        _live: _,
+        ..
     } = ctx;
     let unattended = *unattended;
     let verb = *verb;
-    let generation = *generation;
     let injected = *injected;
     let LoopState {
         header,
@@ -1010,79 +1135,11 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
     let quiet_changes = progress.subscribe();
     let watched = progress.subscribe();
     let switch_bus = preflight_loop.as_ref().map(|p| p.switch_bus.clone());
-    // A route that hops off an agent leaves it once the hop is made: with no fallback the turn fails, and the session
-    // keeps the agent's own session for the turn the agent can run.
-    let mut header = header;
-    let leave_after_assemble = preflight_loop.as_ref().map_or_else(|| agent_refusal.is_some(), |p| p.leave_old_agent);
-    if let Some(agents) = &outside
-        && !leave_after_assemble
-    {
-        match leave_agent(agents.as_ref(), thread, &header, port, handover).await {
-            Ok(Some(change)) => apply_header_change(&mut header, change),
-            Ok(None) => {}
-            Err(()) => {
-                flush_buffered_switches(switch_bus.as_ref(), port).await;
-                return PhaseOutcome::Done(failed(LEAVE_FAILED, Value::Null));
-            }
-        }
-    }
-    let surface_now = surface.borrow().clone();
-    let assemble_input = AssembleInput {
-        thread,
-        turn,
-        header: &header,
-        surface: surface_now,
-        port,
-        surface_rx: surface.clone(),
-        slot: slot.clone(),
-        skill_selection: skill_selection.clone(),
-        prior: &prior,
-        generation,
-        request,
-        injected,
-        cancel,
-        unattended,
-        notify: notify.clone(),
-        progress: tool_progress.clone(),
-        agent_refusal: agent_refusal.as_deref(),
-        guards: carried_guards,
-    };
-    let landed_leave = preflight_loop.as_ref().is_some_and(|p| p.landed && p.leave_old_agent);
-    let assembled = match preflight_loop {
-        Some(preflight) => parts.assemble_preflight(assemble_input, preflight).await,
-        None => parts.assemble(assemble_input).await,
-    };
-    let mut assembled = match assembled {
+    let route = LoopRoute { header, preflight: preflight_loop, agent_refusal, guards: carried_guards, switch_notice };
+    let assembled = match assemble_on_route(ctx, route, &prior, switch_bus.as_ref(), &input_body).await {
         Ok(assembled) => assembled,
-        Err(error) => {
-            let closing = port.closing();
-            if let Some(agents) = &outside
-                && landed_leave
-            {
-                let _ = leave_agent(agents.as_ref(), thread, &header, &closing, handover).await;
-            }
-            flush_buffered_switches(switch_bus.as_ref(), &closing).await;
-            return PhaseOutcome::Done(RunOutcome::Failed(error));
-        }
+        Err(done) => return done,
     };
-    if let Some(agents) = &outside
-        && leave_after_assemble
-    {
-        let closing = port.closing();
-        match leave_agent(agents.as_ref(), thread, &header, &closing, handover).await {
-            Ok(Some(change)) => apply_header_change(&mut assembled.header, change),
-            Ok(None) => {}
-            Err(()) => {
-                flush_buffered_switches(switch_bus.as_ref(), &closing).await;
-                return PhaseOutcome::Done(failed(LEAVE_FAILED, Value::Null));
-            }
-        }
-        if cancel.is_cancelled() || signal.is_aborted() {
-            flush_buffered_switches(switch_bus.as_ref(), &closing).await;
-            return PhaseOutcome::Done(hop_stopped(signal, &closing, input_item, &input_body).await);
-        }
-    }
-    post_switch_notice(port, switch_notice).await;
     // From here the turn is on the header it was assembled on: a preflight fallback landed it on another route.
     let Assembled {
         header,
@@ -1224,7 +1281,7 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
             let _ = search_tx.send(Shown::SearchUsage(delta));
         }),
     );
-    let agent_route = (header.get("owner").and_then(Value::as_str) == Some("agent")).then(|| (liveness.clone(), thread.clone()));
+    let agent_route = mixdog_store::agent_mode::is_agent_owner(&header).then(|| (liveness.clone(), thread.clone()));
     let observer = Arc::new(PortObserver {
         observed: observed.clone(),
         progress: progress_pub.clone(),
@@ -1309,198 +1366,209 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
     // No hint is published once the run's outcome is on its way: the run owns the runtime section.
     hints.finish().await;
     quiet_watch.finish().await;
-    // The guard state that outlives one ask lives on the session record (`session.todoCheck`, `session._repeat*`).
-    // The run is over: what it leaves is saved whenever its token fires, before or after now (Node saves after the abort,
-    // `finalizeCancelledTurn`, and settles a finished ask whatever a later stop does).
     let end_port = port.closing();
+    let saved = record_run_end(ctx, &result, guard_state.as_ref(), &end_port).await;
+    let end = RunEnd { sink, rows, observed, closing, switch_bus, progress: progress_pub, end_port, asked_at };
+    match result {
+        Ok(output) => end.completed(ctx, output, forwarder).await,
+        Err(failure) => {
+            let left = LoopLeft { saved, guards: guard_state, preloaded_after_input, input_text, goal_reminder, notice: carried_notice };
+            end.failed(ctx, failure, forwarder, left).await
+        }
+    }
+}
+
+/// Saves what the run leaves, whenever its token fires, before or after now (Node saves after the abort,
+/// `finalizeCancelledTurn`, and settles a finished ask whatever a later stop does), and returns the header change saved.
+/// The guard state that outlives one ask lives on the session record (`session.todoCheck`, `session._repeat*`).
+async fn record_run_end(
+    ctx: &DriveContext,
+    result: &Result<mixdog_agent::run::RunOutput, mixdog_agent::run::RunFailure>,
+    guards: &dyn TurnGuards,
+    end_port: &RunPort,
+) -> mixdog_store::schema::record::HeaderChange {
     // The run's billed summary requests reach the usage log however it ended: a cancelled or failed turn settles nothing.
-    let spends = match &result {
+    let spends = match result {
         Ok(output) => output.summaries.clone(),
         Err(failure) => failure.summaries.clone(),
     };
     let _ = end_port.summaries_spent(spends).await;
-    let saved = {
-        let carry = match &result {
-            Ok(output) => &output.carry,
-            Err(failure) => &failure.carry,
-        };
-        let mut set = carry.to_saved();
-        if let Some(check) = guard_state.saved() {
-            set.insert("todoCheck".into(), check);
-        }
-        // The turn's result as its owner gets it, whether or not its last reply has text: what the stored readers return.
-        // A turn that did not finish leaves none, so they fall back to its rows.
-        let mut unset = Vec::new();
-        match &result {
-            Ok(output) => {
-                let report = output.response.report_content.as_deref().unwrap_or(&output.response.content);
-                set.insert("lastHandoff".into(), Value::String(context.redact_text(report)));
-                set.insert("lastHandoffTurn".into(), Value::String(turn.as_str().to_owned()));
-            }
-            Err(_) => unset.extend(["lastHandoff".to_owned(), "lastHandoffTurn".to_owned()]),
-        }
-        let saved = mixdog_store::schema::record::HeaderChange { set, unset, patch: Default::default() };
-        let _ = end_port.save_header(saved.clone()).await;
-        let kept = match &result {
-            Ok(output) => output.carry.prefix_guard.clone(),
-            Err(_) => None,
-        };
-        prefix_guard.keep(kept);
-        saved
+    let carry = match result {
+        Ok(output) => &output.carry,
+        Err(failure) => &failure.carry,
     };
+    let mut set = carry.to_saved();
+    if let Some(check) = guards.saved() {
+        set.insert("todoCheck".into(), check);
+    }
+    // The turn's result as its owner gets it, whether or not its last reply has text: what the stored readers return.
+    // A turn that did not finish leaves none, so they fall back to its rows.
+    let mut unset = Vec::new();
     match result {
         Ok(output) => {
-            // The loop ends on the terminal answer without committing it (Node's turn commit does):
-            // history keeps only the terminal segment.
-            let mut terminal = output.response.clone();
-            if let Some(segment) = &output.response.history_content {
-                terminal.content.clone_from(segment);
-            }
-            let mut transcript = output.transcript.clone();
-            if let Some(mut message) = mixdog_agent::response::intermediate_message(&terminal) {
-                message.message_id = Some(sink.message_id());
-                message.turn_reminder.clone_from(&output.last_reminder);
-                *lock(&sink.terminal) = Some((output.iterations, output.tool_calls_total));
-                if let Err(error) = sink.commit(&message).await {
-                    sink.flush().await;
-                    // The turn ends once what it produced is forwarded, its media preparations done ([`Preparation`]).
-                    let _ = closing.barrier().await;
-                    if cancel.is_cancelled() {
-                        let _ = forwarder.await;
-                    }
-                    flush_buffered_switches(switch_bus.as_ref(), port).await;
-                    sink.live.clear();
-                    progress_pub.error();
-                    return PhaseOutcome::Done(failed(error.to_string(), Value::Null));
-                }
-                transcript.push(message);
-            }
-            sink.flush().await;
-            // `settleAskTurn`: the ask's usage and transcript reach the header once every call's report
-            // has (the port's lane keeps their order). Every media preparation of the turn is done by then ([`Preparation`]).
-            let _ = closing.barrier().await;
-            if cancel.is_cancelled() {
-                let _ = forwarder.await;
-            }
-            flush_buffered_switches(switch_bus.as_ref(), port).await;
-            let settled = mixdog_core_session::session::run::Settled {
-                transcript,
-                usage: output.usage.clone(),
-                chat_usage: output.chat_usage.clone(),
-                last_turn_usage: output.last_turn_usage.clone(),
-                tool_calls_total: output.tool_calls_total,
-                send_tools: lock(&closing.last_send_tools).clone(),
-                response_model: output.response.model.clone(),
-                asked_at_ms: asked_at,
-                input_excludes_cache: output.input_excludes_cache,
-            };
-            let _ = end_port.settled(settled).await;
-            // `transcript.appendFinalAssistant(result)` (`turn-settle.mjs:44`): `historyContent ?? content`.
-            if let Some(turn_transcript) = &turn_transcript {
-                turn_transcript.final_text(output.response.history_content.as_deref().unwrap_or(&output.response.content));
-            }
-            // The `Stop` hook is not asked here: the agent loop asks it when the model ends its turn, so a block can
-            // continue the turn (owner-approved difference from Node's `completeTurn`).
-            sink.live.clear();
-            progress_pub.done(output.response.content.trim().is_empty());
-            if let Some(state) = output.provider_state.clone() {
-                let _ = end_port.save_provider_state(Some(state)).await;
-            }
-            PhaseOutcome::Done(RunOutcome::Completed(Box::new(mixdog_agent::agent_tool::flow::seams::TurnResult {
-                content: output.response.content.clone(),
-                report_content: output.response.report_content.clone(),
-                termination: output.termination,
-                iterations: output.iterations,
-                tool_calls_total: output.tool_calls_total,
-                stop_reason: output.response.stop.as_ref().map(super::super::message_row::stop_name),
-            })))
+            let report = output.response.report_content.as_deref().unwrap_or(&output.response.content);
+            set.insert("lastHandoff".into(), Value::String(ctx.context.redact_text(report)));
+            set.insert("lastHandoffTurn".into(), Value::String(ctx.turn.as_str().to_owned()));
         }
-        Err(failure) => {
-            sink.flush().await;
-            // The turn ends once what it produced is forwarded, its media preparations done ([`Preparation`]); a cancelled run's
-            // forwarder is gone already, and this answers at once.
-            let _ = closing.barrier().await;
-            if cancel.is_cancelled() {
-                let _ = forwarder.await;
+        Err(_) => unset.extend(["lastHandoff".to_owned(), "lastHandoffTurn".to_owned()]),
+    }
+    let saved = mixdog_store::schema::record::HeaderChange { set, unset, patch: Default::default() };
+    let _ = end_port.save_header(saved.clone()).await;
+    let kept = match result {
+        Ok(output) => output.carry.prefix_guard.clone(),
+        Err(_) => None,
+    };
+    ctx.prefix_guard.keep(kept);
+    saved
+}
+
+/// The pieces of a finished loop run its outcome is settled with.
+struct RunEnd {
+    sink: Arc<PortSink>,
+    rows: Arc<StoredRows>,
+    observed: Arc<Mutex<Observed>>,
+    closing: Arc<PortObserver>,
+    switch_bus: Option<Arc<RouteSwitchBus>>,
+    progress: Arc<ProgressPublisher>,
+    end_port: RunPort,
+    asked_at: i64,
+}
+
+/// What a failed loop run hands the outside agent a route hop moved the turn onto.
+struct LoopLeft {
+    saved: mixdog_store::schema::record::HeaderChange,
+    guards: Arc<dyn TurnGuards>,
+    preloaded_after_input: Vec<(ItemId, Value)>,
+    input_text: String,
+    goal_reminder: Option<mixdog_core_session::session::goal_reminder::GoalReminder>,
+    notice: mixdog_core_session::session::prompt_notice::CarriedNotice,
+}
+
+impl RunEnd {
+    /// Waits until what the run produced is forwarded and its media preparations are done ([`Preparation`]); a cancelled
+    /// run's forwarder is gone already, and this answers at once.
+    async fn drain(&self, ctx: &DriveContext, forwarder: tokio::task::JoinHandle<()>) {
+        self.sink.flush().await;
+        let _ = self.closing.barrier().await;
+        if ctx.cancel.is_cancelled() {
+            let _ = forwarder.await;
+        }
+        flush_buffered_switches(self.switch_bus.as_ref(), &ctx.port).await;
+    }
+
+    async fn completed(self, ctx: &DriveContext, output: mixdog_agent::run::RunOutput, forwarder: tokio::task::JoinHandle<()>) -> PhaseOutcome {
+        let sink = &self.sink;
+        // The loop ends on the terminal answer without committing it (Node's turn commit does):
+        // history keeps only the terminal segment.
+        let mut terminal = output.response.clone();
+        if let Some(segment) = &output.response.history_content {
+            terminal.content.clone_from(segment);
+        }
+        let mut transcript = output.transcript.clone();
+        if let Some(mut message) = mixdog_agent::response::intermediate_message(&terminal) {
+            message.message_id = Some(sink.message_id());
+            message.turn_reminder.clone_from(&output.last_reminder);
+            *lock(&sink.terminal) = Some((output.iterations, output.tool_calls_total));
+            if let Err(error) = sink.commit(&message).await {
+                self.drain(ctx, forwarder).await;
+                sink.live.clear();
+                self.progress.error();
+                return PhaseOutcome::Done(failed(error.to_string(), Value::Null));
             }
-            flush_buffered_switches(switch_bus.as_ref(), port).await;
-            sink.live.clear();
-            // The watchdog's abort is a stalled failure, not a user's interrupt: its sentence is
-            // the error, and the partial output the sink just flushed goes to the owner.
-            if signal.is_aborted() && is_watchdog_abort(&signal.reason()) {
-                // The turn has unwound: sweep what it registered while stopping (`reapTurnShellJobs`).
-                parts.reap_turn_shells(thread, asked_at);
-                close_stalled(&end_port, &sink, &rows, &observed).await;
-                progress_pub.error();
-                return PhaseOutcome::Done(failed(signal.reason(), Value::Null));
-            }
-            if matches!(failure.error, AgentError::Aborted) || cancel.is_cancelled() {
-                progress_pub.cancelling();
-                close_cancelled(&end_port, &sink, &rows, (input_item, &input_text), &observed, signal.close_reason()).await;
-                return PhaseOutcome::Done(RunOutcome::Interrupted);
-            }
-            // A route hop moved the session onto an outside agent's route: the turn goes on on that agent, from what the run
-            // left of it, as a provider's fallback goes on from it.
-            if let AgentError::Outside(moved) = &failure.error
-                && let Some(agents) = outside.clone().filter(|agents| agents.serves(&moved.header))
-            {
-                let mut header = moved.header.clone();
-                apply_header_change(&mut header, saved);
-                publish_agent_route(liveness, thread, &header);
-                let left = left_turn(&sink, &rows, input_item, &preloaded_after_input);
-                let (stored_ids, prior) = left.ahead.into_iter().unzip();
-                return PhaseOutcome::Next(NextPhase::Outside(Box::new(Outside {
-                    parts: parts.clone(),
-                    agents,
-                    thread: thread.clone(),
-                    turn: turn.clone(),
+            transcript.push(message);
+        }
+        // `settleAskTurn`: the ask's usage and transcript reach the header once every call's report
+        // has (the port's lane keeps their order).
+        self.drain(ctx, forwarder).await;
+        let settled = mixdog_core_session::session::run::Settled {
+            transcript,
+            usage: output.usage.clone(),
+            chat_usage: output.chat_usage.clone(),
+            last_turn_usage: output.last_turn_usage.clone(),
+            tool_calls_total: output.tool_calls_total,
+            send_tools: lock(&self.closing.last_send_tools).clone(),
+            response_model: output.response.model.clone(),
+            asked_at_ms: self.asked_at,
+            input_excludes_cache: output.input_excludes_cache,
+        };
+        let _ = self.end_port.settled(settled).await;
+        // `transcript.appendFinalAssistant(result)` (`turn-settle.mjs:44`): `historyContent ?? content`.
+        if let Some(turn_transcript) = &ctx.turn_transcript {
+            turn_transcript.final_text(output.response.history_content.as_deref().unwrap_or(&output.response.content));
+        }
+        // The `Stop` hook is not asked here: the agent loop asks it when the model ends its turn, so a block can
+        // continue the turn (owner-approved difference from Node's `completeTurn`).
+        sink.live.clear();
+        self.progress.done(output.response.content.trim().is_empty());
+        if let Some(state) = output.provider_state.clone() {
+            let _ = self.end_port.save_provider_state(Some(state)).await;
+        }
+        PhaseOutcome::Done(RunOutcome::Completed(Box::new(mixdog_agent::agent_tool::flow::seams::TurnResult {
+            content: output.response.content.clone(),
+            report_content: output.response.report_content.clone(),
+            termination: output.termination,
+            iterations: output.iterations,
+            tool_calls_total: output.tool_calls_total,
+            stop_reason: output.response.stop.as_ref().map(super::super::message_row::stop_name),
+        })))
+    }
+
+    async fn failed(self, ctx: &DriveContext, failure: mixdog_agent::run::RunFailure, forwarder: tokio::task::JoinHandle<()>, left: LoopLeft) -> PhaseOutcome {
+        let signal = &ctx.signal;
+        self.drain(ctx, forwarder).await;
+        self.sink.live.clear();
+        // The watchdog's abort is a stalled failure, not a user's interrupt: its sentence is
+        // the error, and the partial output the sink just flushed goes to the owner.
+        if signal.is_aborted() && is_watchdog_abort(&signal.reason()) {
+            // The turn has unwound: sweep what it registered while stopping (`reapTurnShellJobs`).
+            ctx.parts.reap_turn_shells(&ctx.thread, self.asked_at);
+            close_stalled(&self.end_port, &self.sink, &self.rows, &self.observed).await;
+            self.progress.error();
+            return PhaseOutcome::Done(failed(signal.reason(), Value::Null));
+        }
+        if matches!(failure.error, AgentError::Aborted) || ctx.cancel.is_cancelled() {
+            self.progress.cancelling();
+            close_cancelled(&self.end_port, &self.sink, &self.rows, (&ctx.input_item, &left.input_text), &self.observed, signal.close_reason()).await;
+            return PhaseOutcome::Done(RunOutcome::Interrupted);
+        }
+        // A route hop moved the session onto an outside agent's route: the turn goes on on that agent, from what the run
+        // left of it, as a provider's fallback goes on from it.
+        if let AgentError::Outside(moved) = &failure.error
+            && let Some(agents) = ctx.outside.clone().filter(|agents| agents.serves(&moved.header))
+        {
+            let mut header = moved.header.clone();
+            apply_header_change(&mut header, left.saved);
+            publish_agent_route(&ctx.liveness, &ctx.thread, &header);
+            let turn_left = left_turn(&self.sink, &self.rows, &ctx.input_item, &left.preloaded_after_input);
+            let (stored_ids, prior) = turn_left.ahead.into_iter().unzip();
+            return PhaseOutcome::Next(NextPhase::Outside(ctx.outside(
+                agents,
+                OutsideStart {
                     header,
-                    port: port.clone(),
-                    context: context.clone(),
-                    surface: surface.clone(),
-                    hints: ToolHints::start(progress.subscribe(), port.clone()),
-                    progress: progress.clone(),
-                    tool_progress: tool_progress.clone(),
-                    cancel: cancel.clone(),
-                    signal: signal.clone(),
-                    review: review.clone(),
-                    input_body: left.input,
-                    input_item: input_item.clone(),
+                    hints: ctx.fresh_hints(),
+                    input_body: turn_left.input,
                     stored_ids,
                     prior,
-                    injected,
-                    goal_reminder,
-                    notice: carried_notice,
-                    transcript: turn_transcript.clone(),
-                    turn_context: turn_context.clone(),
-                    unattended,
-                    generation,
-                    request: request.clone(),
-                    asked: asked.clone(),
-                    handover: handover.clone(),
+                    goal_reminder: left.goal_reminder,
+                    notice: left.notice,
                     rebound: false,
                     rebind_owed: false,
-                    slot: slot.clone(),
-                    notify: notify.clone(),
-                    on_tool_result: on_tool_result.clone(),
-                    taken_over: Some(left.taken_over),
-                    loop_produced: left.produced,
-                    guards: Some(guard_state),
-                    skill_selection: skill_selection.clone(),
-                    committed_after_input: left.committed_after_input,
+                    taken_over: Some(turn_left.taken_over),
+                    loop_produced: turn_left.produced,
+                    guards: Some(left.guards),
+                    committed_after_input: turn_left.committed_after_input,
                     already_carried: true,
-                    compaction_guard: compaction_guard.clone(),
                     stop_continuations: failure.stop_continuations,
-                })));
-            }
-            // The turn's terminal error: a provider timeout or stall that ended it (a retry the turn recovered from never
-            // reaches here) stops its shell work, while nothing else stopped the turn first
-            // (`armTurnTimeoutOnProviderError` then `reapTurnShellJobs`, `ask-session.mjs`).
-            if !signal.is_aborted() && matches!(&failure.error, AgentError::Provider(error) if provider_timeout_or_stall(error)) {
-                parts.reap_turn_shells(thread, asked_at);
-            }
-            progress_pub.error();
-            PhaseOutcome::Done(run_failed(failure))
+                },
+            )));
         }
+        // The turn's terminal error: a provider timeout or stall that ended it (a retry the turn recovered from never
+        // reaches here) stops its shell work, while nothing else stopped the turn first
+        // (`armTurnTimeoutOnProviderError` then `reapTurnShellJobs`, `ask-session.mjs`).
+        if !signal.is_aborted() && matches!(&failure.error, AgentError::Provider(error) if provider_timeout_or_stall(error)) {
+            ctx.parts.reap_turn_shells(&ctx.thread, self.asked_at);
+        }
+        self.progress.error();
+        PhaseOutcome::Done(run_failed(failure))
     }
 }

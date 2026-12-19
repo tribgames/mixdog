@@ -613,12 +613,10 @@
   border-radius: var(--mx-radius-sm);
   background: transparent;
 }
-/* Same lucide mark as the strip's +: 18px @ stroke 2 draws a 10.5px cross on
-   a 1.5px line in ONE ink, and it sits on the cell centre with no optical
-   lift. */
+/* The tab close is the small tier: 20px box, 14px cross, 3px radius. */
 .workspace-tab-close svg {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
 }
 .workspace-tab-close > :is(.codicon, .workspace-tab-dirty-glyph) {
   position: relative;

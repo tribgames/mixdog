@@ -25,6 +25,13 @@ fn record() -> RetentionRecord {
     RetentionRecord { enabled_at: NOW - days(200.0), restored: HashMap::new() }
 }
 
+#[test]
+fn a_padded_agent_owner_is_no_task_row() {
+    let row = |owner: &str| serde_json::json!({ "sourceType": "lead", "sourceName": "agent:scout@run", "owner": owner }).as_object().unwrap().clone();
+    assert_eq!(task_from(&row("user")), ("scout".to_owned(), "run".to_owned()));
+    assert_eq!(task_from(&row(" Agent")), (String::new(), String::new()));
+}
+
 #[derive(Default)]
 struct State {
     sessions: Vec<Session>,

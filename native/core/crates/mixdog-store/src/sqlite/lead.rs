@@ -63,7 +63,8 @@ pub fn decode_catalog_cursor(cursor: Option<&str>) -> Result<Option<CatalogCurso
 pub fn is_lead_visible_row(row: &Map<String, Value>) -> bool {
     let lower = |key: &str| clean(Some(&get(row, key).filter(|v| truthy(Some(v))).cloned().unwrap_or(Value::Null))).to_lowercase();
     let owner = clean(Some(&get(row, "owner").filter(|v| truthy(Some(v))).cloned().unwrap_or_else(|| json!("user")))).to_lowercase();
-    let agent_session = session_visibility(row) == "agent-only" || owner == "agent";
+    let agent_owner = crate::agent_mode::is_agent_owner(row);
+    let agent_session = session_visibility(row) == "agent-only" || agent_owner;
     if !agent_session && !is_root_lead_session(row) && !owner.is_empty() && !["cli", "user", "mixdog"].contains(&owner.as_str()) {
         return false;
     }
@@ -78,7 +79,7 @@ pub fn is_lead_visible_row(row: &Map<String, Value>) -> bool {
     agent_session
         || lower("agent") == "lead"
         || ["lead", "cli", "schedule", "webhook"].contains(&source_type.as_str())
-        || (source_type.is_empty() && lower("sourceName").is_empty() && owner != "agent")
+        || (source_type.is_empty() && lower("sourceName").is_empty() && !agent_owner)
 }
 
 /// One listed session: its list row, the archived flag the index keeps beside it, and the name the user gave it (none while

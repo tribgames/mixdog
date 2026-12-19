@@ -106,6 +106,14 @@ test('paced: only a bare list or heading marker and a closing fence being typed 
   assert.equal(paced('Use **bo'), 'Use **bo');
 });
 
+test('paced: a table header waits for its delimiter row, never painting as a pipe paragraph first', () => {
+  const head = 'Intro\n\n| a | b |\n';
+  assert.equal(paced(head), 'Intro\n\n', 'the header waits for the line after it');
+  assert.equal(paced(`${head}|--`), 'Intro\n\n', 'and while its delimiter row is typed');
+  assert.equal(paced(`${head}|---|---|\n`), `${head}|---|---|\n`, 'both show once the delimiter row is whole');
+  assert.equal(paced(`${head}More prose`), `${head}More prose`, 'a line that is no delimiter row lets it show');
+});
+
 test('paced step: the plain cut, character by character; never stop on a bare marker', () => {
   const text = 'alpha beta gamma delta epsilon zeta';
   assert.equal(text.slice(0, pacedRevealStep(text, 0, text.length, 3)), 'alp', 'mid-word');

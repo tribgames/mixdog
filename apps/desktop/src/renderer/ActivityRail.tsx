@@ -221,7 +221,7 @@ function useDismissOnOutsidePress(open: boolean, dismiss: () => void) {
       const target = event.target instanceof Element ? event.target : null;
       if (
         target?.closest(
-          '.rail-usage-popup, .sidebar-usage-toggle, [data-provider-account-overlay], [data-usage-menu-overlay]'
+          '.rail-usage-popup, .sidebar-usage-toggle, [data-provider-account-overlay], [data-usage-menu-overlay], .usage-limits-menu'
         )
       )
         return;
@@ -339,6 +339,8 @@ export const ActivityRail = memo(function ActivityRail({
     setRailSlots,
     railPercent,
     setRailPercent,
+    hiddenUsageRows,
+    toggleUsageRow,
     usagePinRows,
     usagePinScroll,
     loading: usagePinLoading,
@@ -492,6 +494,8 @@ export const ActivityRail = memo(function ActivityRail({
               onRailSlotsChange={setRailSlots}
               railPercent={railPercent}
               onRailPercentChange={setRailPercent}
+              hiddenRows={hiddenUsageRows}
+              onToggleRow={toggleUsageRow}
             />
           ) : (
             <InitialSurface />

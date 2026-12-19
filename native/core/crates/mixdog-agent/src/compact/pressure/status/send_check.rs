@@ -55,7 +55,9 @@ pub struct StageMeta<'a> {
 /// 'post_compact' })` of a pass that changed the transcript: `input` carries the compacted
 /// transcript, `used_tokens` the gauge's post-compaction figure.
 pub fn post_compact_snapshot(input: &StatusInput<'_>, used_tokens: f64, shown_ratio: Option<f64>, now: f64) -> Option<HeaderPatch> {
-    let Some(Worker::Policy(policy)) = worker_policy(input.env, input.session, &input.request_tools, input.agent_mode) else { return None };
+    let Some(Worker::Policy(policy)) = worker_policy(input.env, input.session, &input.request_tools, input.agent_mode, input.route.model_window) else {
+        return None;
+    };
     let estimate = input.meter.messages(input.messages) as f64;
     let args = UsageSnapshotArgs { used_tokens, shown_ratio, message_tokens_est: Some(estimate), source: "post_compact", updated_at: Some(now), now };
     record_context_usage_snapshot(input.session, &super::commit::policy_header(&policy), input.messages, input.signer, &args)
@@ -71,7 +73,9 @@ pub fn pre_send_check(input: &StatusInput<'_>, now: f64, reactive: bool) -> Opti
 /// describes its prefix plus the growth after it (`provider`), else an unanchored session's last actual
 /// reading (`provider_resume`). `None` when the session has no worker policy that compacts or the estimate prices it.
 pub fn provider_pressure(input: &StatusInput<'_>) -> Option<f64> {
-    let Some(Worker::Policy(policy)) = worker_policy(input.env, input.session, &input.request_tools, input.agent_mode) else { return None };
+    let Some(Worker::Policy(policy)) = worker_policy(input.env, input.session, &input.request_tools, input.agent_mode, input.route.model_window) else {
+        return None;
+    };
     baseline_pressure_tokens(input.session, input.messages, &policy, input).or_else(|| resume_tokens(input.session))
 }
 
@@ -80,7 +84,7 @@ pub fn provider_pressure(input: &StatusInput<'_>) -> Option<f64> {
 /// compacts. `reactive`: a context-overflow retry is pending, which floors the pressure at the trigger.
 pub fn compact_telemetry(input: &StatusInput<'_>, now: f64, reactive: bool, stage: &str, meta: &StageMeta<'_>) -> Option<HeaderPatch> {
     let session = input.session;
-    let Some(Worker::Policy(policy)) = worker_policy(input.env, session, &input.request_tools, input.agent_mode) else { return None };
+    let Some(Worker::Policy(policy)) = worker_policy(input.env, session, &input.request_tools, input.agent_mode, input.route.model_window) else { return None };
     let messages = input.messages;
     let estimate = input.meter.messages(messages) as f64;
     let mut pressure = resolve_tokens(session, estimate, &policy, messages, input).0;

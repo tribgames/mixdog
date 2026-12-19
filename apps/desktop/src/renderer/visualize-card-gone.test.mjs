@@ -3,7 +3,7 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { flushSync } from 'react-dom';
 import { installTestDom } from './test-support/test-dom.mjs';
-import { easedAt, installHeightMotion } from './test-support/height-motion.mjs';
+import { easedAt, installHeightMotion, MOTION_MS } from './test-support/height-motion.mjs';
 import { TurnChangesContext, TurnRowsContext } from './TurnChangesCard.tsx';
 import {
   ToolVisualizeCards,
@@ -274,7 +274,7 @@ test('a card a later open of its tab in the same turn takes eases out of its row
   assert.equal(seat('o-first'), 100, 'its row starts at the card’s height');
   await act(async () => motion.frame(90));
   assert.ok(Math.abs(seat('o-first') - easedAt(100, 0, 90)) < 0.01, 'halfway it is where the curve puts it');
-  await act(async () => motion.frame(90));
+  await act(async () => motion.frame(MOTION_MS - 90));
   assert.equal(seat('o-first'), 0, 'it ends shut');
   assert.equal(seat('o-again'), 100, 'the later open holds the card');
   assert.equal(motion.queued(), 0);
@@ -830,11 +830,7 @@ test('cold start: before any subscriber starts hydration, an existing tab commit
     root.render(h(ToolVisualizeCards, { items: [keptOpen], sessionId }));
   });
   recordTile();
-  assert.deepEqual(
-    seenStates[0],
-    ['open', false],
-    'very first commit draws tile as open (unknown), never closed'
-  );
+  assert.deepEqual(seenStates[0], ['open', false], 'very first commit draws tile as open (unknown), never closed');
 
   // Flush effects so useSyncExternalStore subscribes and starts initial visualizeState().
   await act(async () => {});

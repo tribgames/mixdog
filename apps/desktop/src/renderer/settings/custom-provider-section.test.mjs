@@ -1157,7 +1157,7 @@ test('HTTP headers: a folded section below the models list; added headers go wit
   await type(name, 'originator');
   await type(value, 'codex_cli_rs');
   assert.equal(summary.textContent, 'HTTP headers · 1');
-  await click(button('+ Add'));
+  await click(button('Add'));
   assert.equal(headerRows().length, 2);
   await type(headerRows()[1].querySelectorAll('input')[0], 'X-Team');
   await type(headerRows()[1].querySelectorAll('input')[1], 'blue');
@@ -1198,7 +1198,7 @@ test('HTTP headers: editing shows the stored headers open and saves changed, add
   // Change one value, add one header, remove another.
   await edit();
   await type(headerRows()[1].querySelectorAll('input')[1], 'green');
-  await click(button('+ Add'));
+  await click(button('Add'));
   await type(headerRows()[2].querySelectorAll('input')[0], 'X-Extra');
   await type(headerRows()[2].querySelectorAll('input')[1], '1');
   await click(button('Remove originator'));
@@ -1257,7 +1257,7 @@ test('HTTP headers: a credential header is flagged inline and blocks save, test 
     );
     assert.equal(name.getAttribute('aria-invalid'), 'true');
     // The message sits between the rows and the add button.
-    assert.equal(inline.nextElementSibling, button('+ Add'));
+    assert.equal(inline.nextElementSibling, button('Add'));
   }
   calls.length = 0;
   await submit();

@@ -171,7 +171,10 @@ impl HomeDeps for SessionHomeDeps {
             self.request(&thread, "thread/fork", json!({ "intoThreadId": archive_as })).await.map_err(|error| core(&error))?;
             self.sessions.set_archived(archive_as, true).await.map_err(room)?;
         }
-        self.request(&thread, "thread/clear", json!({})).await.map(|_| ()).map_err(|error| core(&error))
+        // A home with no session yet has no prompt to rebuild, and `rebuildPrompt` would refuse its clear.
+        let rebuild = self.directory.holds_session(&thread).await.map_err(|error| core(&error))?;
+        let params = if rebuild { json!({ "rebuildPrompt": true }) } else { json!({}) };
+        self.request(&thread, "thread/clear", params).await.map(|_| ()).map_err(|error| core(&error))
     }
 
     /// `sess_<pid>_<ms>_<uuid>`: unused by any other session.

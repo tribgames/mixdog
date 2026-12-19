@@ -50,6 +50,8 @@ interface OpenSelectProps {
   /** Lays the options out as a grid of this many columns, each its `leading` above its label (the
    *  shapes of the aspect ratios); the arrows move along its rows and columns. */
   tiles?: number;
+  /** Rendered after the options inside the menu (an inline entry row). */
+  footer?: React.ReactNode;
 }
 
 type MenuPosition = CSSProperties & { transformOrigin?: string };
@@ -81,6 +83,7 @@ export function OpenSelect({
   tiles,
   multiple = false,
   values = [],
+  footer,
   onChange,
 }: OpenSelectProps) {
   const isChosen = (option: string) => (multiple ? values.includes(option) : option === current);
@@ -111,6 +114,7 @@ export function OpenSelect({
   const restoreFocusAfterDisabled = useRef(false);
   const justSelected = useRef(false);
   const justSelectedTimer = useRef(0);
+  const focusInMenu = useRef(false);
   const enabledIndexes = useMemo(() => options.flatMap((option, index) => (option.disabled ? [] : [index])), [options]);
   const selected = options.find((option) => option.value === current);
   const routeStyle = variant === 'route';
@@ -213,6 +217,12 @@ export function OpenSelect({
   useEffect(() => {
     if (!menuOpen) preparedPosition.current = null;
   }, [menuOpen]);
+  // A menu that closes while its footer field holds focus hands focus back to the trigger.
+  useEffect(() => {
+    if (menuOpen || !focusInMenu.current) return;
+    focusInMenu.current = false;
+    if (focusLost()) trigger.current?.focus();
+  }, [menuOpen]);
   useEffect(() => {
     if (!menuOpen) return undefined;
     return registerMobileBack(() => {
@@ -310,6 +320,13 @@ export function OpenSelect({
     window.setTimeout(() => next?.focus(), 0);
   };
 
+  /** The menu's own `footer` field: typing, Space, Enter, Home/End and Left/Right are the field's. */
+  const footerField = (target: EventTarget | null): HTMLElement | null => {
+    const element = target as HTMLElement | null;
+    if (!element?.closest || !menu.current?.contains(element) || element.closest('.mx-menu-item')) return null;
+    return element.closest<HTMLElement>('input, textarea, [contenteditable]:not([contenteditable="false"])');
+  };
+
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === 'Escape') {
       // A closed select leaves Escape to whatever holds it (a dialog, a selection).
@@ -324,6 +341,9 @@ export function OpenSelect({
       moveFocusAfterTrigger(event.shiftKey);
       return;
     }
+    const field = footerField(event.target);
+    // A one-line input has no use for Up/Down, so they still walk the options; a multi-line field keeps them.
+    if (field && !(field.tagName === 'INPUT' && (event.key === 'ArrowDown' || event.key === 'ArrowUp'))) return;
     if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey && event.key !== ' ') {
       const nextQuery = `${typeahead.current.value}${event.key}`.toLocaleLowerCase();
       typeahead.current.value = nextQuery;
@@ -429,6 +449,12 @@ export function OpenSelect({
             aria-multiselectable={multiple || undefined}
             style={tiles ? ({ ...menuPosition, '--mx-menu-columns': tiles } as CSSProperties) : menuPosition}
             onKeyDown={onKeyDown}
+            onFocus={() => {
+              focusInMenu.current = true;
+            }}
+            onBlur={(event) => {
+              if (!menu.current?.contains(event.relatedTarget as Node | null)) focusInMenu.current = false;
+            }}
           >
             {phoneSheet && <PhoneSheetHead title={tooltip || ariaLabel} />}
             {options.map((option, index) => (
@@ -468,6 +494,7 @@ export function OpenSelect({
                 </button>
               </React.Fragment>
             ))}
+            {footer}
           </div>,
           document.body
         )}

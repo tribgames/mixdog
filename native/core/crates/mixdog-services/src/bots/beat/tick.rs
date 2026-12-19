@@ -57,19 +57,21 @@ const NOTE_LIMIT: usize = 300;
 pub const FIRST_TICK: Duration = Duration::from_secs(60);
 pub const TICK: Duration = Duration::from_secs(5 * 60);
 
-/// The settings the heartbeat reads live at every tick.
+/// The settings the heartbeat reads live at every tick, for the bot whose check it is.
 #[async_trait]
 pub trait HeartbeatSettings: Send + Sync {
-    /// `getConfigSnapshot().heartbeat === true` (setup `set_heartbeat_enabled`).
-    async fn is_enabled(&self) -> Result<bool, String>;
+    /// Whether `agent_id`'s check-ins are on: Mixy's `heartbeat === true`, a bot's own switch.
+    async fn is_enabled(&self, agent_id: &str) -> Result<bool, String>;
 
-    /// Whether the representative bot exists (mixy-presence.mjs, the rule the desktop and her
-    /// routines follow): without it no check runs at all.
-    async fn mixy_exists(&self) -> Result<bool, String>;
+    /// Whether the bot exists and is not switched off; for Mixy the representative bot's
+    /// presence (mixy-presence.mjs). Without it no check runs at all.
+    async fn exists(&self, agent_id: &str) -> Result<bool, String>;
 
-    /// Milliseconds between checks: `normalizeHeartbeatIntervalMinutes(heartbeatIntervalMinutes)`
-    /// in ms.
-    async fn interval_ms(&self) -> Result<i64, String>;
+    /// Milliseconds between `agent_id`'s checks.
+    async fn interval_ms(&self, agent_id: &str) -> Result<i64, String>;
+
+    /// The bots besides Mixy whose check-ins are on.
+    async fn bot_ids(&self) -> Result<Vec<String>, String>;
 }
 
 /// What a tick did (`runTick`'s return).
@@ -129,6 +131,8 @@ enum Failure {
 }
 
 pub struct Heartbeat {
+    /// The bot whose check this is.
+    agent_id: String,
     clock: Arc<dyn Clock>,
     store: Arc<HeartbeatStore>,
     activity: Arc<UserActivity>,
@@ -143,7 +147,9 @@ pub struct Heartbeat {
 }
 
 pub struct HeartbeatParts {
+    pub agent_id: String,
     pub clock: Arc<dyn Clock>,
+    /// This bot's state file.
     pub store: Arc<HeartbeatStore>,
     pub activity: Arc<UserActivity>,
     pub settings: Arc<dyn HeartbeatSettings>,
@@ -166,6 +172,7 @@ impl Drop for RunningGuard<'_> {
 impl Heartbeat {
     pub fn new(parts: HeartbeatParts) -> Arc<Self> {
         Arc::new(Self {
+            agent_id: parts.agent_id,
             clock: parts.clock,
             store: parts.store,
             activity: parts.activity,
@@ -182,6 +189,10 @@ impl Heartbeat {
 
     fn now(&self) -> i64 {
         self.clock.now().timestamp_millis()
+    }
+
+    pub fn agent_id(&self) -> &str {
+        &self.agent_id
     }
 
     fn breaker(&self) -> std::sync::MutexGuard<'_, Breaker> {
@@ -223,8 +234,9 @@ impl Heartbeat {
             (count, label, word)
         };
         mixdog_rt::node_stderr!("mixdog heartbeat: Maintainer gate off after {count} {why} in a row, until a restart or a Maintainer model change");
+        let who = if self.agent_id == MIXY_AGENT_ID { "Mixy" } else { "this bot" };
         let text = format!(
-            "Heartbeat: the Maintainer model gave {count} {why} in a row, so heartbeat checks no longer ask it until Mixdog restarts or its model changes. Only failing routines wake Mixy meanwhile."
+            "Heartbeat: the Maintainer model gave {count} {why} in a row, so heartbeat checks no longer ask it until Mixdog restarts or its model changes. Only failing routines wake {who} meanwhile."
         );
         let mut payload = json!({
             "text": text,
@@ -241,7 +253,7 @@ impl Heartbeat {
         }
         let this = Arc::clone(self);
         mixdog_rt::spawn("services.heartbeat.breaker-notice", TaskClass::Work, async move {
-            let home = agent_home_session_id(MIXY_AGENT_ID).unwrap_or_default();
+            let home = agent_home_session_id(&this.agent_id).unwrap_or_default();
             if let Err(error) = this.live.notice(&home, payload).await {
                 mixdog_rt::node_stderr!("mixdog heartbeat: breaker notice failed: {error}");
             }
@@ -349,7 +361,7 @@ impl Heartbeat {
             return Ok(Outcome::Blocked);
         }
         // A collection that fails ends the check with nothing committed.
-        let facts = self.facts.collect(state.last_beat_at).await?;
+        let facts = self.facts.collect(state.last_beat_at, &self.agent_id).await?;
         let digest = compose_digest(&facts, &state, at);
         let hash = hex(&Sha256::digest(digest.lines.join("\n").as_bytes()));
         let commit = |reported: &[super::digest::ReportedRoutine], seen: bool, report: String, cursors: Vec<(String, String, String)>| {
@@ -441,12 +453,12 @@ impl Heartbeat {
 
     async fn run_tick(self: &Arc<Self>) -> Result<Outcome, String> {
         self.retry_releases().await?;
-        if !self.settings.is_enabled().await? {
+        if !self.settings.is_enabled(&self.agent_id).await? {
             return Ok(Outcome::Off);
         }
-        // No Maintainer call, hidden turn or queued report for a Mixy the user never created
-        // (issue #243); the first check after she is made arms anew.
-        if !self.settings.mixy_exists().await? {
+        // No Maintainer call, hidden turn or queued report for a bot that does not exist (for
+        // Mixy, one the user never created, issue #243); the first check after it is made arms anew.
+        if !self.settings.exists(&self.agent_id).await? {
             if self.store.state().await.last_beat_at != 0 {
                 self.store.update(Change::ClearWatermark).await?;
             }
@@ -460,18 +472,17 @@ impl Heartbeat {
         }
         // Checks are due by the last one begun; a check left unhandled keeps its watermark, so
         // the next one collects its changes again.
-        if at - state.last_beat_at.max(state.last_attempt_at) < self.settings.interval_ms().await? {
+        if at - state.last_beat_at.max(state.last_attempt_at) < self.settings.interval_ms(&self.agent_id).await? {
             return Ok(Outcome::Waiting);
         }
-        // The user's latest operation: a turn they sent or an input in the desktop app, as this
-        // process saw it or the state file kept it (it survives a crash or restart).
-        let user_at = self.activity.user_turn_at().max(self.activity.app_input_at()).max(state.last_user_input_at).max(state.last_app_input_at);
+        // The user's latest operation: a turn they sent or an input in the desktop app.
+        let user_at = self.activity.latest_at().await.max(state.last_user_input_at).max(state.last_app_input_at);
         if at - user_at < IDLE_MS {
             return Ok(Outcome::Deferred);
         }
         self.store.update(Change::Attempt { at }).await?;
         let outcome = self.beat(at).await?;
-        mixdog_rt::node_stderr!("mixdog heartbeat: check {}", outcome.word());
+        mixdog_rt::node_stderr!("mixdog heartbeat: {} check {}", self.agent_id, outcome.word());
         Ok(outcome)
     }
 
@@ -493,9 +504,68 @@ enum Verdict {
 
 use mixdog_js::hex_encode as hex;
 
-/// The heartbeat on its timers; [`stop`](Self::stop) ends them.
+/// Builds the heartbeat of a bot's check, the first time that bot's check-ins are on.
+pub type HeartbeatMaker = Box<dyn Fn(&str) -> Arc<Heartbeat> + Send + Sync>;
+
+/// Mixy's heartbeat and one per bot whose check-ins are on, all on one timer. A bot keeps its
+/// heartbeat (breaker, running mark) once made; one switched off or gone is no longer ticked.
+pub struct HeartbeatFleet {
+    mixy: Arc<Heartbeat>,
+    make: Option<HeartbeatMaker>,
+    bots: Mutex<std::collections::HashMap<String, Arc<Heartbeat>>>,
+}
+
+impl HeartbeatFleet {
+    /// Mixy's check alone.
+    pub fn solo(mixy: Arc<Heartbeat>) -> Arc<Self> {
+        Arc::new(Self { mixy, make: None, bots: Mutex::default() })
+    }
+
+    /// Mixy's check and every bot's, `make` building a bot's heartbeat.
+    pub fn new(mixy: Arc<Heartbeat>, make: HeartbeatMaker) -> Arc<Self> {
+        Arc::new(Self { mixy, make: Some(make), bots: Mutex::default() })
+    }
+
+    fn bots(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, Arc<Heartbeat>>> {
+        self.bots.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The heartbeats this tick checks: Mixy's, then each bot whose check-ins are on now.
+    async fn members(&self) -> Vec<Arc<Heartbeat>> {
+        let mut members = vec![Arc::clone(&self.mixy)];
+        let Some(make) = &self.make else { return members };
+        let ids = match self.mixy.settings.bot_ids().await {
+            Ok(ids) => ids,
+            Err(error) => {
+                mixdog_rt::node_stderr!("mixdog heartbeat: the bots' check-ins could not be read: {error}");
+                return members;
+            }
+        };
+        let mut bots = self.bots();
+        for id in ids.into_iter().filter(|id| id != MIXY_AGENT_ID) {
+            members.push(Arc::clone(bots.entry(id.clone()).or_insert_with(|| make(&id))));
+        }
+        members
+    }
+
+    /// One timer step: every member's check, side by side.
+    pub async fn tick(&self) {
+        let checks: Vec<_> = self.members().await.into_iter().map(|heartbeat| async move { heartbeat.tick().await }).collect();
+        futures::future::join_all(checks).await;
+    }
+
+    /// Resolves once no member's check runs.
+    pub async fn idle(&self) {
+        let all: Vec<Arc<Heartbeat>> = std::iter::once(Arc::clone(&self.mixy)).chain(self.bots().values().cloned()).collect();
+        for heartbeat in all {
+            heartbeat.idle().await;
+        }
+    }
+}
+
+/// The heartbeats on their timers; [`stop`](Self::stop) ends them.
 pub struct RunningHeartbeat {
-    heartbeat: Arc<Heartbeat>,
+    fleet: Arc<HeartbeatFleet>,
     cancel: CancellationToken,
     /// The one task that holds both timers and the checks they began; taken by the first wait for it.
     timers: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -511,26 +581,27 @@ async fn until(heartbeat: &Heartbeat, due: i64) {
     }
 }
 
-/// One check begun by a timer (`const tick = () => void heartbeat.tick()`).
-fn check(heartbeat: &Arc<Heartbeat>) -> BoxFuture<'static, ()> {
-    let heartbeat = Arc::clone(heartbeat);
+/// One check round begun by a timer (`const tick = () => void heartbeat.tick()`).
+fn check(fleet: &Arc<HeartbeatFleet>) -> BoxFuture<'static, ()> {
+    let fleet = Arc::clone(fleet);
     async move {
-        heartbeat.tick().await;
+        fleet.tick().await;
     }
     .boxed()
 }
 
-/// Daemon start (`startMixyHeartbeat`): tick the heartbeat `first` after start, then every `every`
+/// Daemon start (`startMixyHeartbeat`): tick the heartbeats `first` after start, then every `every`
 /// (`setTimeout` and `setInterval`, whose next step is a full `every` after the one that ran), all
-/// read off the heartbeat's clock. The timers do not wait for a check to end; a tick that finds
-/// one running answers [`Outcome::Running`].
-pub fn start_mixy_heartbeat(heartbeat: Arc<Heartbeat>, first: Duration, every: Duration) -> RunningHeartbeat {
+/// read off Mixy's heartbeat clock. The timers do not wait for a check to end; a tick that finds
+/// one running answers [`Outcome::Running`] for that bot.
+pub fn start_mixy_heartbeat(fleet: Arc<HeartbeatFleet>, first: Duration, every: Duration) -> RunningHeartbeat {
     let cancel = CancellationToken::new();
     let timers = {
-        let (heartbeat, cancel) = (Arc::clone(&heartbeat), cancel.clone());
+        let (fleet, cancel) = (Arc::clone(&fleet), cancel.clone());
         mixdog_rt::spawn("services.heartbeat.timers", TaskClass::Work, async move {
+            let clock = Arc::clone(&fleet.mixy);
             let millis = |wait: Duration| i64::try_from(wait.as_millis()).unwrap_or(i64::MAX);
-            let began = heartbeat.now();
+            let began = clock.now();
             let mut first_at = Some(began.saturating_add(millis(first)));
             let mut every_at = began.saturating_add(millis(every));
             let mut checks: FuturesUnordered<BoxFuture<'static, ()>> = FuturesUnordered::new();
@@ -541,15 +612,15 @@ pub fn start_mixy_heartbeat(heartbeat: Arc<Heartbeat>, first: Duration, every: D
                     biased;
                     () = cancel.cancelled() => break,
                     Some(()) = checks.next(), if !checks.is_empty() => {}
-                    () = until(&heartbeat, next) => {
-                        let now = heartbeat.now();
+                    () = until(&clock, next) => {
+                        let now = clock.now();
                         if first_at.is_some_and(|at| now >= at) {
                             first_at = None;
-                            checks.push(check(&heartbeat));
+                            checks.push(check(&fleet));
                         }
                         if now >= every_at {
                             every_at = now.saturating_add(millis(every));
-                            checks.push(check(&heartbeat));
+                            checks.push(check(&fleet));
                         }
                     }
                 }
@@ -558,7 +629,7 @@ pub fn start_mixy_heartbeat(heartbeat: Arc<Heartbeat>, first: Duration, every: D
             while checks.next().await.is_some() {}
         })
     };
-    RunningHeartbeat { heartbeat, cancel, timers: Mutex::new(Some(timers)) }
+    RunningHeartbeat { fleet, cancel, timers: Mutex::new(Some(timers)) }
 }
 
 impl RunningHeartbeat {
@@ -567,7 +638,7 @@ impl RunningHeartbeat {
         self.cancel.cancel();
     }
 
-    /// Resolves when the check in progress has ended (`heartbeat.idle()`), however the timers
+    /// Resolves when the checks in progress have ended (`heartbeat.idle()`), however the timers
     /// were halted; it waits for the timers' task, which holds the checks they began.
     pub async fn ended(&self) {
         let timers = self.timers.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -576,10 +647,10 @@ impl RunningHeartbeat {
         {
             tracing::warn!("mixdog heartbeat: timers ended abnormally: {error}");
         }
-        self.heartbeat.idle().await;
+        self.fleet.idle().await;
     }
 
-    /// Node's `stopHeartbeat()`: stops scheduling at once; resolves when the check in progress ends.
+    /// Node's `stopHeartbeat()`: stops scheduling at once; resolves when the checks in progress end.
     pub async fn stop(&self) {
         self.halt();
         self.ended().await;

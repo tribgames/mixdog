@@ -227,6 +227,7 @@ const VALUES: &[(&str, &str, Verdict)] = &[
     ("providers/grok/auth.rs", "DISCOVERED", Reset("providers::grok::reset_process_state()")),
     ("providers/custom/responses.rs", "REJECTED", Reset("providers::custom::responses::reset_rejected()")),
     ("providers/openai/cache_key/lanes.rs", "ASSIGNMENTS", Reset("providers::openai::cache_key::reset_lane_assignments()")),
+    ("providers/openai/cache_key/lanes.rs", "ROLE_WORKERS_SEEN", Reset("providers::openai::cache_key::reset_lane_assignments()")),
     ("random.rs", "NEXT", Reset("random::script(Vec::new())")),
     ("random.rs", "JITTER", Reset("random::script_jitter(Vec::new())")),
     ("random.rs", "SCOPES", NotState("the source of fresh scope ids: a replay's scope is a new one each run")),

@@ -62,7 +62,10 @@ class Socket implements RelaySocket {
   }
   /** Bytes the phone wrote, strings by their UTF-8 length. */
   bytes(): number {
-    return this.sent.reduce((n, d) => n + (typeof d === 'string' ? new TextEncoder().encode(d).byteLength : d.byteLength), 0);
+    return this.sent.reduce(
+      (n, d) => n + (typeof d === 'string' ? new TextEncoder().encode(d).byteLength : d.byteLength),
+      0
+    );
   }
   words(): Array<Record<string, unknown>> {
     return this.sent.filter((d): d is string => typeof d === 'string').map((d) => JSON.parse(d));
@@ -132,7 +135,10 @@ async function pc(offer: { resume: boolean; binaryRecords: boolean }) {
     }
     const decoded = decodeRemoteTransportMessage(data);
     if (decoded.kind === 'control') {
-      const control = readRemoteTransportControl(await server!.openControl(decoded.box, RELAY_E2EE_RELAY_LANE), 'client');
+      const control = readRemoteTransportControl(
+        await server!.openControl(decoded.box, RELAY_E2EE_RELAY_LANE),
+        'client'
+      );
       if (control) controls.push(control);
       return;
     }
@@ -159,7 +165,9 @@ async function pc(offer: { resume: boolean; binaryRecords: boolean }) {
     if (through !== before) await acknowledge(socket);
   };
   const acknowledge = async (socket: Socket): Promise<void> => {
-    const ack = encodeRemoteTransportControl(await server!.sealControl(remoteTransportAck(through), RELAY_E2EE_RELAY_LANE));
+    const ack = encodeRemoteTransportControl(
+      await server!.sealControl(remoteTransportAck(through), RELAY_E2EE_RELAY_LANE)
+    );
     if (!lost.has(socket)) put(socket, ack.slice().buffer);
   };
   const issued = new Map<Socket, ReturnType<typeof createRelayE2EEChallenge>>();
@@ -183,7 +191,11 @@ async function pc(offer: { resume: boolean; binaryRecords: boolean }) {
     } else {
       const { records, deflate } = remoteTransportRecords(value);
       for (const record of records) {
-        messages.push(...encodeRemoteTransportRecord(await server!.encryptPacked(await packRelayE2EEPlaintext(record, deflate && server!.compressionEnabled))));
+        messages.push(
+          ...encodeRemoteTransportRecord(
+            await server!.encryptPacked(await packRelayE2EEPlaintext(record, deflate && server!.compressionEnabled))
+          )
+        );
         ends.push(messages.length);
       }
     }
@@ -348,7 +360,12 @@ test('a lost leg of a resumable session is taken up on the next leg with one pro
   const dialedAt = performance.now();
   far.challenge(first);
   const writer = await me.ready;
-  const handshake = { ms: performance.now() - dialedAt, up: first.bytes(), down: far.written(first), words: first.sent.length };
+  const handshake = {
+    ms: performance.now() - dialedAt,
+    up: first.bytes(),
+    down: far.written(first),
+    words: first.sent.length,
+  };
   await far.send(first, { method: 'item/completed', params: { n: 1 } });
   writer.send(request(1));
   await me.received(1);
@@ -380,7 +397,10 @@ test('a lost leg of a resumable session is taken up on the next leg with one pro
   };
   // The E2EE leg alone: a full handshake is followed by the client's initialize, subscriptions and snapshots, a resume by nothing.
   t.diagnostic(`full handshake: ${JSON.stringify(handshake)}; resume: ${JSON.stringify(resume)}`);
-  assert.ok(resume.up + resume.down < handshake.up + handshake.down, 'the resume costs less than the handshake it replaces');
+  assert.ok(
+    resume.up + resume.down < handshake.up + handshake.down,
+    'the resume costs less than the handshake it replaces'
+  );
   const words = second.words();
   assert.deepEqual(
     words.map((w) => w.type),
@@ -399,7 +419,10 @@ test('a lost leg of a resumable session is taken up on the next leg with one pro
   ]);
   assert.deepEqual(far.delivered, [JSON.parse(request(1)), JSON.parse(request(2))], 'the send of the gap arrived once');
   const resumeWord = typeof second.sent[0] === 'string' ? new TextEncoder().encode(second.sent[0]).byteLength : 0;
-  assert.ok(resumeWord < 400, `the resume costs one small word (${resumeWord} bytes; the handshake leg wrote ${fullBytes})`);
+  assert.ok(
+    resumeWord < 400,
+    `the resume costs one small word (${resumeWord} bytes; the handshake leg wrote ${fullBytes})`
+  );
   writer.close(1000, 'done');
 });
 
@@ -515,7 +538,10 @@ test('a large message cut off mid-assembly by the lost leg is completed on the r
   const large = { method: 'item/completed', params: { text: 'x'.repeat(5 * REMOTE_TRANSPORT_PART_BYTES) } };
   const { records } = remoteTransportRecords(large);
   assert.ok(records.length > 2, `the message spans more binary parts (${records.length}) than arrive`);
-  assert.ok(records.every((record) => record[0] === REMOTE_TRANSPORT_PART_TAG), 'each record is a binary part');
+  assert.ok(
+    records.every((record) => record[0] === REMOTE_TRANSPORT_PART_TAG),
+    'each record is a binary part'
+  );
   // Only its first two parts reach the phone before the leg dies: the part assembler holds them, partly filled.
   await far.send(first, large, { records: 2 });
   await handled(far, writer);

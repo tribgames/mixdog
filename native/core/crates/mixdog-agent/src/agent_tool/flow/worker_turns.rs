@@ -47,9 +47,9 @@ pub const PROCESS_RESTART_FAILURE: &str = "process-restart";
 /// The row's `failureReason` for a turn whose compaction failed.
 pub const COMPACT_FAILED_FAILURE: &str = "compact-failed";
 
-/// Context for a follow-up queued behind a running worker turn: if the follow-up is not absorbed
-/// as steering and runs as its own later turn, [`WorkerTurns`] tracks it on the job board and
-/// delivers its completion or failure notification to the owner.
+/// Context for a follow-up queued behind a running worker turn: whichever turn runs it, as its own later turn or as steering,
+/// [`WorkerTurns`] delivers that turn's completion or failure notification to the owner unless the turn's own notice reaches
+/// the owner's session already.
 #[derive(Clone)]
 pub struct QueuedFollowup {
     pub board: JobBoard,
@@ -65,20 +65,32 @@ pub struct QueuedFollowup {
     /// The queued send's lease ([`mixdog_core_api::work_provenance::WorkLease`]): it holds its loops for as long as the
     /// follow-up is watched, through the turn that runs it, and ends where the follow-up does.
     pub lease: Option<Arc<mixdog_core_api::work_provenance::WorkLease>>,
+    /// The client submission id its prompt is queued under, which the turn that runs it reports; `None` from a queue that
+    /// reports none.
+    pub submission: Option<String>,
 }
 
 /// Disarms a pending [`QueuedFollowup`] watch unless [`Self::commit`] is called after enqueue succeeds.
 pub struct QueuedGuard {
     disarm: Option<Box<dyn FnOnce() + Send>>,
+    on_commit: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl QueuedGuard {
     pub fn noop() -> Self {
-        Self { disarm: None }
+        Self { disarm: None, on_commit: None }
+    }
+
+    /// Whether the follow-up is watched: its turn's completion reaches the owner.
+    pub fn armed(&self) -> bool {
+        self.disarm.is_some()
     }
 
     pub fn commit(mut self) {
         self.disarm = None;
+        if let Some(on_commit) = self.on_commit.take() {
+            on_commit();
+        }
     }
 }
 
@@ -96,13 +108,38 @@ struct Current {
     queued: Option<(QueuedFollowup, String)>,
 }
 
-/// A turn whose row settled at its ending, with the follow-up job it carried, settled once the turn has.
+/// A turn's outcome as its row settled at its ending, with the follow-up job it carried, settled once the turn has.
 struct Ending {
     turn_id: String,
-    queued: (QueuedFollowup, String),
+    queued: Option<(QueuedFollowup, String)>,
+    /// The session the turn's own notice reaches (its job's, or its follow-up's).
+    notified: Option<String>,
     agent: String,
     stalled: bool,
     cancelled: bool,
+}
+
+/// A follow-up waiting in a session's queue for the turn that runs it.
+struct Watched {
+    id: u64,
+    followup: QueuedFollowup,
+    /// Its send was accepted into the worker's queue.
+    committed: bool,
+}
+
+impl Watched {
+    fn ran_in(&self, submissions: &[String]) -> bool {
+        self.followup.submission.as_ref().is_some_and(|submission| submissions.contains(submission))
+    }
+}
+
+/// A follow-up a settled turn took as steering before its send's acceptance returned: reported once the send commits.
+struct Absorbed {
+    followup: QueuedFollowup,
+    outcome: TurnOutcome,
+    agent: String,
+    stalled: bool,
+    at_ms: i64,
 }
 
 #[derive(Default)]
@@ -112,7 +149,8 @@ struct OwnerState {
     /// Submission id → the job it submits.
     claims: HashMap<String, Option<Arc<JobHandle>>>,
     /// Follow-ups queued behind an in-flight turn, waiting in case they start as their own later turn.
-    queued: VecDeque<(u64, QueuedFollowup)>,
+    queued: VecDeque<Watched>,
+    absorbed: HashMap<u64, Absorbed>,
     next_queued_id: u64,
     started: u64,
 }
@@ -326,6 +364,22 @@ fn settle_queued_job(followup: &QueuedFollowup, task_id: &str, outcome: &TurnOut
     );
 }
 
+/// A follow-up a bare turn took as steering is reported to its owner with that turn's outcome.
+fn settle_absorbed(followup: QueuedFollowup, session_id: &str, outcome: &TurnOutcome, agent: &str, stalled: bool, at_ms: i64) {
+    let Some(task_id) = register_queued_job(&followup, at_ms) else { return };
+    let Some((prov, queued)) = followup.board.provenance().zip(followup.queued_task_id.clone()) else {
+        settle_queued_job(&followup, &task_id, outcome, agent, stalled, false);
+        return;
+    };
+    let (session_id, outcome, agent) = (session_id.to_owned(), outcome.clone(), agent.to_owned());
+    // The settle marks the board task's record, which the link creates; the send's lease holds the loop until then.
+    drop(mixdog_rt::spawn("agent-absorbed-followup", mixdog_rt::TaskClass::Work, async move {
+        prov.link_queued_task(&queued, &task_id).await;
+        prov.bind_worker_turn(&task_id, &session_id, &outcome.turn_id).await;
+        settle_queued_job(&followup, &task_id, &outcome, &agent, stalled, false);
+    }));
+}
+
 impl WorkerTurns {
     pub fn new(
         source: Arc<dyn TurnSource>,
@@ -377,11 +431,17 @@ impl WorkerTurns {
             let claim = start.submission_ids.iter().find(|id| state.claims.contains_key(*id)).cloned();
             let job = claim.and_then(|id| state.claims.remove(&id)).flatten();
             let queued_followup = if job.is_some() {
-                // A claimed turn (new idle send or completion wake) started: any earlier queued follow-up was already absorbed.
-                state.queued.clear();
+                // A claimed turn (new idle send or completion wake) started: an earlier follow-up its queue does not name was
+                // already absorbed; one it names is found by the turn that runs it.
+                state.queued.retain(|watched| watched.followup.submission.is_some());
                 None
             } else {
-                state.queued.pop_front().map(|(_, mut followup)| {
+                let carried = state
+                    .queued
+                    .iter()
+                    .position(|watched| watched.ran_in(&start.submission_ids))
+                    .or_else(|| state.queued.iter().position(|watched| watched.followup.submission.is_none()));
+                carried.and_then(|at| state.queued.remove(at)).map(|Watched { mut followup, .. }| {
                     take_turn_route(&mut followup.meta, Some(&mut followup.identity), &start.route);
                     followup
                 })
@@ -434,28 +494,59 @@ impl WorkerTurns {
         let (status, stalled, compact_failed) =
             if queued_cancelled { (FinalStatus::Cancelled, false, false) } else { settled_turn_status(outcome, &agent, job.as_deref()) };
         self.settle_row(&owner.session_id, status, stalled, compact_failed, job.as_deref());
-        if let Some(queued) = queued {
-            if let Some(prov) = queued.0.board.provenance() {
-                prov.unbind_live_turn(&owner.session_id, &outcome.turn_id, &queued.1);
-            }
-            owner.state().ending = Some(Ending { turn_id: outcome.turn_id.clone(), queued, agent, stalled, cancelled: queued_cancelled });
+        if let Some(queued) = &queued
+            && let Some(prov) = queued.0.board.provenance()
+        {
+            prov.unbind_live_turn(&owner.session_id, &outcome.turn_id, &queued.1);
         }
+        let notified = match &job {
+            Some(job) => job.board().notify_session(job.task_id()),
+            None => queued.as_ref().and_then(|(followup, _)| followup.owner.notify_session()),
+        };
+        owner.state().ending = Some(Ending { turn_id: outcome.turn_id.clone(), queued, notified, agent, stalled, cancelled: queued_cancelled });
     }
 
     fn turn_settled(&self, owner: &Owner, outcome: TurnOutcome) {
-        let (ending, absorbed) = {
+        let at_ms = self.inner.clock.now_ms();
+        let (ending, taken, released, leases) = {
             let mut state = owner.state();
             let ending = state.ending.take_if(|ending| ending.turn_id == outcome.turn_id);
-            // A follow-up still waiting when no turn starts after this one unasked was taken into it as steering, or waits for a
-            // decision: its lease ends with this turn, and a turn that runs it later holds again.
-            let absorbed: Vec<_> =
-                if outcome.queued { Vec::new() } else { state.queued.iter_mut().filter_map(|(_, followup)| followup.lease.take()).collect() };
-            (ending, absorbed)
+            let (mut taken, mut released) = (Vec::new(), Vec::new());
+            if let Some(ending) = &ending {
+                // A follow-up the turn took as steering is answered by it: a session the turn's own notice reaches hears it
+                // once, any other gets the turn's outcome as its follow-up's report.
+                let mut notified: Vec<String> = ending.notified.iter().cloned().collect();
+                let (ran, waiting): (VecDeque<_>, VecDeque<_>) = state.queued.drain(..).partition(|watched| watched.ran_in(&outcome.submissions));
+                state.queued = waiting;
+                for Watched { id, followup, committed } in ran {
+                    let session = followup.owner.notify_session();
+                    if session.as_ref().is_some_and(|session| notified.contains(session)) {
+                        released.push(followup);
+                        continue;
+                    }
+                    notified.extend(session);
+                    if committed {
+                        taken.push(followup);
+                    } else {
+                        let absorbed = Absorbed { followup, outcome: outcome.clone(), agent: ending.agent.clone(), stalled: ending.stalled, at_ms };
+                        state.absorbed.insert(id, absorbed);
+                    }
+                }
+            }
+            // A follow-up still waiting when no turn starts after this one unasked waits for a decision (or, from a queue that
+            // names none, was taken as steering): its lease ends with this turn, and a turn that runs it later holds again.
+            let leases: Vec<_> =
+                if outcome.queued { Vec::new() } else { state.queued.iter_mut().filter_map(|watched| watched.followup.lease.take()).collect() };
+            (ending, taken, released, leases)
         };
-        if let Some(Ending { queued: (followup, task_id), agent, stalled, cancelled, .. }) = ending {
+        drop((released, leases));
+        let Some(Ending { queued, agent, stalled, cancelled, .. }) = ending else { return };
+        if let Some((followup, task_id)) = queued {
             settle_queued_job(&followup, &task_id, &outcome, &agent, stalled, cancelled);
         }
-        drop(absorbed);
+        for followup in taken {
+            settle_absorbed(followup, &owner.session_id, &outcome, &agent, stalled, at_ms);
+        }
     }
 
     /// What the row writes of `session_id`'s turns read of the session stays at hand until the guard drops
@@ -479,14 +570,30 @@ impl WorkerTurns {
             let mut state = owner.state();
             state.next_queued_id += 1;
             let id = state.next_queued_id;
-            state.queued.push_back((id, followup));
+            state.queued.push_back(Watched { id, followup, committed: false });
             id
         };
         let owner = Arc::downgrade(&owner);
+        let committed = owner.clone();
         QueuedGuard {
             disarm: Some(Box::new(move || {
                 if let Some(owner) = owner.upgrade() {
-                    owner.state().queued.retain(|(entry_id, _)| *entry_id != id);
+                    let mut state = owner.state();
+                    state.queued.retain(|watched| watched.id != id);
+                    state.absorbed.remove(&id);
+                }
+            })),
+            on_commit: Some(Box::new(move || {
+                let Some(owner) = committed.upgrade() else { return };
+                let absorbed = {
+                    let mut state = owner.state();
+                    if let Some(watched) = state.queued.iter_mut().find(|watched| watched.id == id) {
+                        watched.committed = true;
+                    }
+                    state.absorbed.remove(&id)
+                };
+                if let Some(Absorbed { followup, outcome, agent, stalled, at_ms }) = absorbed {
+                    settle_absorbed(followup, &owner.session_id, &outcome, &agent, stalled, at_ms);
                 }
             })),
         }
@@ -499,9 +606,10 @@ impl WorkerTurns {
             return false;
         };
         let mut state = owner.state();
-        let before = state.queued.len();
-        state.queued.retain(|(_, followup)| followup.queued_task_id.as_deref() != Some(queued_task_id));
-        state.queued.len() != before
+        let before = state.queued.len() + state.absorbed.len();
+        state.queued.retain(|watched| watched.followup.queued_task_id.as_deref() != Some(queued_task_id));
+        state.absorbed.retain(|_, absorbed| absorbed.followup.queued_task_id.as_deref() != Some(queued_task_id));
+        state.queued.len() + state.absorbed.len() != before
     }
 
     /// Returns `(worker_turn_id, board_task_id)` if the queued follow-up identified by
@@ -517,9 +625,10 @@ impl WorkerTurns {
             return Some((current.turn_id.clone(), board_task_id.clone()));
         }
         if let Some(ending) = state.ending.as_ref()
-            && ending.queued.0.queued_task_id.as_deref() == Some(queued_task_id)
+            && let Some((followup, board_task_id)) = ending.queued.as_ref()
+            && followup.queued_task_id.as_deref() == Some(queued_task_id)
         {
-            return Some((ending.turn_id.clone(), ending.queued.1.clone()));
+            return Some((ending.turn_id.clone(), board_task_id.clone()));
         }
         None
     }

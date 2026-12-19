@@ -356,6 +356,25 @@
   font-weight: var(--mx-weight-regular);
   line-height: var(--mx-line-meta);
 }
+/* The switch's structure loads with the shell, not the lazy settings sheet:
+   CompactSwitch also renders in the usage flyout, where a late sheet let the
+   native checkbox flash. Layered so the unlayered visuals keep outranking it. */
+@layer settings-base {
+  .mixdog-settings__switch {
+    position: relative;
+    display: inline-flex;
+    flex: 0 0 auto;
+  }
+  .mixdog-settings__switch input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .mixdog-settings__switch span::after {
+    display: block;
+    content: "";
+  }
+}
 .mixdog-settings__switch span {
   box-sizing: border-box;
   width: 32px;
@@ -959,32 +978,10 @@ html[data-mixdog-mobile-tabs] .model-mgmt-dialog-body {
   width: 100%;
   padding-left: 30px;
 }
-.model-mgmt-chips {
-  min-width: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-.model-mgmt-chips > button {
-  height: 24px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--mx-radius-pill, 999px);
-  background: var(--mx-hover);
-  color: var(--mx-text-soft, var(--mx-text));
-  font-size: 13px;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.model-mgmt-chips > button:hover {
-  background: var(--mx-pressed);
-}
-.model-mgmt-chips > button[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--mx-accent) 18%, transparent);
-  color: var(--mx-accent);
+.model-mgmt-filter.settings-select.mx-select-root {
+  flex: none;
+  width: 120px;
+  min-width: 120px;
 }
 .model-mgmt-bulk > span {
   flex: 1 1 120px;
@@ -1134,10 +1131,6 @@ html[data-mixdog-mobile-tabs] .model-mgmt-dialog-body {
     width: 44px;
     height: 44px;
   }
-  .model-mgmt-chips > button {
-    height: 44px;
-    padding: 0 14px;
-  }
 }
 
 /* 설정 › 인증 관리 (auth-panel.tsx): the login list with its search, filter
@@ -1147,13 +1140,38 @@ html[data-mixdog-mobile-tabs] .model-mgmt-dialog-body {
   align-items: center;
   gap: 8px;
 }
+/* Save/Cancel footers wear the shared text-button spec (--mx-btn-*,
+   ui/tokens.css). A destructive action keeps its neutral-until-intent plate. */
+.harness-editor-foot .settings-action,
 .settings-action.primary {
-  color: var(--mx-bg-base);
-  background: var(--mx-accent);
+  min-height: var(--mx-btn-height);
+  padding: 0 var(--mx-btn-pad);
+}
+.harness-editor-foot .settings-action:not(.primary, .danger) {
+  background: var(--mx-btn-bg);
+  box-shadow: var(--mx-btn-ring);
+}
+.harness-editor-foot .settings-action:not(.primary, .danger):hover:not(:disabled) {
+  background: var(--mx-btn-bg-hover);
+}
+.harness-editor-foot .settings-action:not(.primary, .danger):active:not(:disabled) {
+  background: var(--mx-btn-bg-press);
+  box-shadow: var(--mx-btn-ring);
+}
+.settings-action.primary {
+  color: var(--mx-btn-primary-fg);
+  background: var(--mx-btn-primary-bg);
+  box-shadow: none;
+  font-weight: var(--mx-btn-primary-weight);
 }
 .settings-action.primary:hover:not(:disabled) {
-  color: var(--mx-bg-base);
-  filter: brightness(1.1);
+  color: var(--mx-btn-primary-fg);
+  background: var(--mx-btn-primary-bg-hover);
+}
+.settings-action.primary:active:not(:disabled) {
+  color: var(--mx-btn-primary-fg);
+  background: var(--mx-btn-primary-bg-press);
+  box-shadow: none;
 }
 .auth-search {
   position: relative;

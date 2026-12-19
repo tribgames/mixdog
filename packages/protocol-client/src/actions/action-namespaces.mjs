@@ -137,6 +137,7 @@ export const ACTION_NAMESPACES = Object.freeze({
     'saveModelRule',
     'deleteModelRule',
     'previewHarness',
+    'previewModelRuleMatches',
     'listHarnessTools',
     'saveProjectInstruction',
     'deleteProjectInstruction',

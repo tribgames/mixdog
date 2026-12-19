@@ -365,6 +365,18 @@ final class MixdogNativeBridge: NSObject, WKScriptMessageHandlerWithReply, UNUse
         }
     }
 
+    /// An http(s) page in the system browser. A native open needs no user
+    /// gesture, unlike the page's window.open after an await; any other scheme
+    /// is refused.
+    private func openExternalUrl(_ text: String?, _ done: @escaping (Bool) -> Void) {
+        guard let text, let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http", let host = url.host, !host.isEmpty
+        else { return done(false) }
+        DispatchQueue.main.async {
+            UIApplication.shared.open(url, options: [:]) { done($0) }
+        }
+    }
+
     // MARK: - APNs token
 
     func didRegister(deviceToken: Data) {
@@ -429,7 +441,10 @@ final class MixdogNativeBridge: NSObject, WKScriptMessageHandlerWithReply, UNUse
             openHostPicker()
             replyHandler(true, nil)
         case "getNativeCapabilities":
-            replyHandler(["fileSave": 1], nil)
+            replyHandler(["fileSave": 1, "openExternal": 1], nil)
+        case "openExternalUrl":
+            let args = body?["args"] as? [String: Any]
+            openExternalUrl(args?["url"] as? String) { replyHandler($0, nil) }
         case "fileSaveBegin":
             let args = body?["args"] as? [String: Any]
             MixdogFileSave.shared.begin(owner: message.webView, args: args) { replyHandler($0, nil) }

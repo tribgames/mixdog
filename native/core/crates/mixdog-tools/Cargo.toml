@@ -26,6 +26,7 @@ mixdog-workspace = { workspace = true }
 mixdog-scm = { workspace = true }
 mixdog-protocol = { workspace = true }
 mixdog-core-api = { workspace = true }
+mixdog-store = { workspace = true }
 mixdog-app-protocol = { workspace = true }
 # s4-tool-adapter: the browser engine runs the Browser Use actions when the claimed desktop serves `browserEngine`.
 mixdog-browser-engine = { workspace = true }

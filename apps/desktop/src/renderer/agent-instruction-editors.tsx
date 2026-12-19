@@ -22,6 +22,7 @@ function InstructionEditor({
   disabled,
   ariaLabel,
   onChange,
+  onReset,
 }: {
   label: string;
   hint: string;
@@ -31,6 +32,7 @@ function InstructionEditor({
   disabled: boolean;
   ariaLabel: string;
   onChange(next: string): void;
+  onReset?(): void;
 }) {
   const id = useId();
   const picker = useRef<HTMLInputElement>(null);
@@ -40,6 +42,11 @@ function InstructionEditor({
       <div className="agent-instruction-head">
         <label htmlFor={id}>{label}</label>
         <code>{hint}</code>
+        {onReset && (
+          <button type="button" disabled={disabled} onClick={onReset}>
+            {t('Reset to default')}
+          </button>
+        )}
         <button type="button" disabled={disabled} onClick={() => picker.current?.click()}>
           {t('Load file')}
         </button>
@@ -82,17 +89,25 @@ export function AgentInstructionEditors({
   persona,
   body,
   disabled,
+  bodyDisabled = false,
   mixy = false,
+  bodyPlaceholder,
   onPersona,
   onBody,
+  onResetBody,
 }: {
   persona: string;
   body: string;
   disabled: boolean;
-  /** Mixy: its AGENT.md left empty means its default way of working. */
+  bodyDisabled?: boolean;
+  /** Mixy: its AGENT.md starts prefilled with the shipped default rules. */
   mixy?: boolean;
+  /** Overrides the AGENT.md placeholder (a built-in agent's own wording). */
+  bodyPlaceholder?: string;
   onPersona(next: string): void;
   onBody(next: string): void;
+  /** Shown as a reset button beside Load file in the AGENT.md header when set. */
+  onResetBody?(): void;
 }) {
   return (
     <div className="agent-instruction-editors">
@@ -112,14 +127,16 @@ export function AgentInstructionEditors({
         ariaLabel="AGENT.md"
         value={body}
         placeholder={
-          mixy
-            ? t('Write how the representative bot works. Left empty, it works the default way.')
+          bodyPlaceholder ??
+          (mixy
+            ? t('Write how the representative bot works.')
             : t(
                 'Write what it handles, the rules it keeps, and how it leaves results. Left empty, it is filled from the name and what it does.'
-              )
+              ))
         }
-        disabled={disabled}
+        disabled={disabled || bodyDisabled}
         onChange={onBody}
+        onReset={onResetBody}
       />
     </div>
   );

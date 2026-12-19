@@ -485,7 +485,9 @@ test('composer: a skill toggled elsewhere updates palette, highlight and off not
   assert.equal(view.reads.length, readsBefore, 'unrelated mutations do not re-read skills');
 
   const toggled = (name, enabled) => ({
-    skills: STATUS.skills.map((skill) => (skill.name === name ? { ...skill, state: enabled ? 'inUse' : 'off' } : skill)),
+    skills: STATUS.skills.map((skill) =>
+      skill.name === name ? { ...skill, state: enabled ? 'inUse' : 'off' } : skill
+    ),
   });
   view.catalog.status = toggled('api-review', false);
   assert.equal(document.activeElement, view.input);
@@ -680,4 +682,32 @@ test('@ palette keeps the previous rows while the next query searches, and Enter
     await act(async () => root.unmount());
     host.remove();
   }
+});
+
+test('the highlight layer rests on its field floor as the textarea does, so an easing field moves neither', async () => {
+  const { mirrorTextareaBox } = await import('./composer-skill-mentions.tsx');
+  const field = document.createElement('div');
+  const source = document.createElement('textarea');
+  const layer = document.createElement('div');
+  field.append(layer, source);
+  document.body.append(field);
+  const geometry = { fieldHeight: 40, offsetTop: -24, offsetHeight: 64 };
+  Object.defineProperty(field, 'clientHeight', { configurable: true, get: () => geometry.fieldHeight });
+  const reads = {
+    offsetParent: () => field,
+    offsetTop: () => geometry.offsetTop,
+    offsetHeight: () => geometry.offsetHeight,
+  };
+  for (const [name, get] of Object.entries(reads)) Object.defineProperty(source, name, { configurable: true, get });
+  // Mid-ease: a 64px text in a 40px field, clipped at its top.
+  mirrorTextareaBox(source, layer);
+  assert.equal(layer.style.bottom, '0px');
+  assert.equal(layer.style.top, '');
+  assert.equal(layer.style.height, '64px');
+  // Landed: the field is the text's height and nothing is rewritten.
+  geometry.fieldHeight = 64;
+  geometry.offsetTop = 0;
+  mirrorTextareaBox(source, layer);
+  assert.equal(layer.style.bottom, '0px');
+  field.remove();
 });

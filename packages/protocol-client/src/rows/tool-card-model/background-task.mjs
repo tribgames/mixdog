@@ -6,7 +6,7 @@ import { parseTaskNotification } from '../../shared/task-notification-envelope.m
 
 // Surfaces whose background task renders as a Shell job.
 const SHELL_TASK_SURFACES = new Set(['shell', 'bash', 'bash_session', 'shell_command', 'task']);
-const BACKGROUND_TASK_TOOL_NAMES = new Set(['web_search', ...SHELL_TASK_SURFACES]);
+const BACKGROUND_TASK_TOOL_NAMES = new Set(['web_search', 'web_fetch', 'explore', ...SHELL_TASK_SURFACES]);
 
 export function isBackgroundTaskTool(normalizedName) {
   return BACKGROUND_TASK_TOOL_NAMES.has(String(normalizedName || '').toLowerCase());
@@ -108,20 +108,28 @@ export function backgroundTaskElapsed(meta = {}, fallback = '', format = formatE
   return fallback || '';
 }
 
+// The tools whose call new user input moves to the background, as their own cards name them.
+const BACKGROUND_CALL_DISPLAY_NAMES = new Map([
+  ['web_search', 'Web Search'],
+  ['web_fetch', 'Fetch'],
+  ['explore', 'Explore'],
+]);
+
 function backgroundTaskDisplayName(normalizedName, meta = {}) {
   const surface = String(meta.surface || normalizedName || '').toLowerCase();
-  if (surface === 'web_search') return 'Web Search';
+  // A call moved to the background is a row of the `tool` surface: its card names the tool.
+  const called = surface === 'tool' ? String(normalizedName || '').toLowerCase() : surface;
+  if (BACKGROUND_CALL_DISPLAY_NAMES.has(called)) return BACKGROUND_CALL_DISPLAY_NAMES.get(called);
   if (SHELL_TASK_SURFACES.has(surface)) return 'Shell';
   return titleizeAgentName(surface || normalizedName || 'Task');
 }
 
-// Task control keeps its own verb: list/read/wait/cancel act on a task, whatever
+// Task control keeps its own verb: list/read/cancel act on a task, whatever
 // surface (shell, web search, agent) the task belongs to.
 const TASK_CONTROL_TITLES = new Map([
   ['list', 'List tasks'],
   ['read', 'Read task'],
   ['status', 'Read task'],
-  ['wait', 'Wait for task'],
   ['cancel', 'Cancel task'],
 ]);
 

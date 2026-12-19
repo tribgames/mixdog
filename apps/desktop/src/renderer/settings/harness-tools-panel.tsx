@@ -1,17 +1,37 @@
-import { useMemo } from 'react';
+import { Lock } from 'lucide-react';
+import { useMemo, useState } from 'react';
 
 import { t } from '../i18n';
+import { OpenSelect } from '../OpenSelect';
 import { Group, ListEmpty } from './capability-controls';
 import type { PanelContext } from './capability-data';
 import { HarnessAccordionRow, HarnessPageShell } from './harness-shared';
 import { useHarnessController } from './harness-state';
+import { sharedRuleTitle } from './harness-system-panel';
 import {
+  HARNESS_TOOL_CLASSES,
   HARNESS_TOOL_GROUPS,
   type HarnessTool,
+  type HarnessToolClass,
   type HarnessToolGroup,
   type InstructionFile,
+  isToolDisabled,
+  isToolDisabledForClass,
 } from './harness-types';
 import './harness-panels-core.css';
+
+function toolClassLabel(toolClass: HarnessToolClass): string {
+  switch (toolClass) {
+    case 'lead':
+      return t('Leads');
+    case 'bot':
+      return t('Bots');
+    case 'agent':
+      return t('Agents');
+    case 'readonlyAgent':
+      return t('Read-only agents');
+  }
+}
 
 function toolGroupTitle(group: HarnessToolGroup): string {
   switch (group) {
@@ -109,92 +129,47 @@ function builtinToolTitle(id: string): string | undefined {
   }
 }
 
-const TOOL_MARKER_PATTERN = /^[ \t]*<!--[ \t]*tools:[ \t]*([^>]*?)[ \t]*-->[ \t]*$/;
 const HTML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g;
 const OMIT_DIRECTIVE_PATTERN = /\bomit:/i;
-const HEADING_ONLY_PATTERN = /^#{1,6}\s+.*$/;
+const HEADING_PATTERN = /^#{1,6}\s+/;
 
 interface LinkedToolRuleExcerpt {
   fileId: string;
   title: string;
-  blocks: string[];
+  text: string;
 }
 
-function markerTools(line: string): string[] | null {
-  const match = TOOL_MARKER_PATTERN.exec(line);
-  if (!match) return null;
-  return match[1]
-    .split(',')
-    .map((entry) => entry.trim().toLowerCase())
-    .filter(Boolean);
-}
-
-function markedBlockEnd(lines: readonly string[], start: number): number {
-  const indent = lines[start].search(/\S/);
-  if (indent < 0) return start + 1;
-  let end = start + 1;
-  while (end < lines.length) {
-    const line = lines[end];
-    const lineIndent = line.search(/\S/);
-    if (lineIndent < 0 || TOOL_MARKER_PATTERN.test(line) || lineIndent <= indent) break;
-    end += 1;
-  }
-  return end;
-}
-
-function sanitizeExcerptBlock(lines: readonly string[]): string {
-  const cleaned = lines
+function ruleExcerpt(body: string): string {
+  return body
+    .split(/\r?\n/)
+    .filter((line) => !HEADING_PATTERN.test(line) && !OMIT_DIRECTIVE_PATTERN.test(line))
     .map((line) => line.replace(HTML_COMMENT_PATTERN, ''))
-    .filter((line) => !OMIT_DIRECTIVE_PATTERN.test(line))
     .join('\n')
     .trim();
-  if (!cleaned) return '';
-  if (!cleaned.includes('\n') && HEADING_ONLY_PATTERN.test(cleaned)) return '';
-  return cleaned;
 }
 
-function extractLinkedToolExcerpts(sharedFiles: readonly InstructionFile[]): Map<string, LinkedToolRuleExcerpt[]> {
-  const byTool = new Map<string, Map<string, LinkedToolRuleExcerpt>>();
+function linkedToolExcerpts(sharedFiles: readonly InstructionFile[]): Map<string, LinkedToolRuleExcerpt[]> {
+  const byTool = new Map<string, LinkedToolRuleExcerpt[]>();
   for (const file of sharedFiles) {
-    const lines = file.body.split(/\r?\n/);
-    let index = 0;
-    while (index < lines.length) {
-      const tools = markerTools(lines[index]);
-      if (!tools) {
-        index += 1;
-        continue;
-      }
-      index += 1;
-      if (index >= lines.length) break;
-      const end = markedBlockEnd(lines, index);
-      const excerpt = sanitizeExcerptBlock(lines.slice(index, end));
-      if (excerpt) {
-        for (const toolId of new Set(tools)) {
-          let perFile = byTool.get(toolId);
-          if (!perFile) {
-            perFile = new Map();
-            byTool.set(toolId, perFile);
-          }
-          let entry = perFile.get(file.id);
-          if (!entry) {
-            entry = { fileId: file.id, title: file.label || file.id, blocks: [] };
-            perFile.set(file.id, entry);
-          }
-          entry.blocks.push(excerpt);
-        }
-      }
-      index = end;
+    if (!file.tools?.length) continue;
+    const text = ruleExcerpt(file.body);
+    if (!text) continue;
+    for (const tool of new Set(file.tools.map((name) => name.toLowerCase()))) {
+      const entry = { fileId: file.id, title: sharedRuleTitle(file), text };
+      const list = byTool.get(tool);
+      if (list) list.push(entry);
+      else byTool.set(tool, [entry]);
     }
   }
-  const result = new Map<string, LinkedToolRuleExcerpt[]>();
-  for (const [toolId, perFile] of byTool) {
-    result.set(toolId, [...perFile.values()]);
-  }
-  return result;
+  return byTool;
 }
 
 export function HarnessToolsPanel(context: PanelContext) {
   const controller = useHarnessController(context, { loadTools: true });
+  const [toolClass, setToolClass] = useState<HarnessToolClass>('lead');
+  const classLabel = toolClassLabel(toolClass);
+  const classOptions = HARNESS_TOOL_CLASSES.map((value) => ({ value, label: toolClassLabel(value) }));
+  const classHasOwnList = controller.meta.classDisabledTools[toolClass] !== undefined;
 
   const groupedTools = useMemo(() => {
     const byGroup = new Map<HarnessToolGroup, HarnessTool[]>();
@@ -210,15 +185,17 @@ export function HarnessToolsPanel(context: PanelContext) {
   }, [controller.tools]);
 
   const sharedFiles = controller.filesFor('shared');
-  const linkedExcerpts = useMemo(() => extractLinkedToolExcerpts(sharedFiles), [sharedFiles]);
+  const linkedExcerpts = useMemo(() => linkedToolExcerpts(sharedFiles), [sharedFiles]);
 
   const canReset =
     controller.meta.disabledTools.length > 0 ||
+    Object.keys(controller.meta.classDisabledTools).length > 0 ||
     controller.meta.disabledBlocks.some((key) => key.startsWith('tools/'));
 
   return (
     <HarnessPageShell
       category="tools"
+      className="harness-core-tools-page"
       canReset={canReset}
       busy={controller.busy}
       resetTitle={t('Reset {{label}}', { label: t('Tool use') })}
@@ -228,10 +205,36 @@ export function HarnessToolsPanel(context: PanelContext) {
       }}
       error={controller.error}
       onRetry={() => void controller.reload()}
+      leadingActions={
+        <>
+          <OpenSelect
+            className="settings-select"
+            ariaLabel={t('Session type')}
+            value={toolClass}
+            options={classOptions}
+            onChange={(next) => {
+              const picked = HARNESS_TOOL_CLASSES.find((value) => value === next);
+              if (picked) setToolClass(picked);
+            }}
+          />
+          {classHasOwnList && (
+            <button
+              type="button"
+              className="settings-action"
+              aria-label={t('Reset {{label}} to defaults', { label: classLabel })}
+              disabled={controller.busy}
+              onClick={() => void controller.resetClassTools(toolClass)}
+            >
+              {t('Reset to defaults')}
+            </button>
+          )}
+        </>
+      }
     >
       {groupedTools.length === 0 ? (
         <Group>
           <ListEmpty
+            loading={controller.loadingTools || controller.loading}
             text={controller.loadingTools || controller.loading ? t('Loading tools…') : t('No tools available.')}
           />
         </Group>
@@ -243,28 +246,58 @@ export function HarnessToolsPanel(context: PanelContext) {
               const excerpts = linkedExcerpts.get(tool.id.toLowerCase()) ?? [];
               const hasDetails = isWebFetch || excerpts.length > 0;
               const localizedTitle = group !== 'mcp' && group !== 'other' ? builtinToolTitle(tool.id) : undefined;
-              const badges = tool.featureBlocked ? (
-                <span className="settings-status settings-status--warning">{t('Feature off')}</span>
-              ) : undefined;
+              const featureBlocked = tool.featureBlocked;
+              const classLocked = Boolean(tool.classLocked?.includes(toolClass));
+              const locked = featureBlocked || classLocked;
+              const disabled = !tool.automatic && isToolDisabledForClass(controller.meta, toolClass, tool.id);
+              const changed = !locked && !tool.automatic && disabled !== isToolDisabled(controller.meta, tool.id);
+              const checked = locked ? false : !disabled;
+              const badges =
+                locked || changed ? (
+                  <>
+                    {featureBlocked && (
+                      <span className="settings-status settings-status--warning">{t('Feature off')}</span>
+                    )}
+                    {classLocked && (
+                      <span className="settings-status" title={t('Always off for {{label}}.', { label: classLabel })}>
+                        <Lock aria-hidden="true" size={12} />
+                        {t('Locked')}
+                      </span>
+                    )}
+                    {changed && (
+                      <span className="settings-status harness-core-tool-changed">
+                        <i aria-hidden="true" />
+                        {t('Changed')}
+                      </span>
+                    )}
+                  </>
+                ) : undefined;
+              const toolLabel = localizedTitle ? `${localizedTitle} · ${tool.id}` : tool.id;
               return (
                 <HarnessAccordionRow
                   key={tool.id}
                   title={localizedTitle ?? tool.id}
                   code={localizedTitle ? tool.id : undefined}
-                  className={localizedTitle ? 'harness-core-tool-row' : 'harness-core-tool-row harness-core-tool-row--id'}
+                  className={
+                    localizedTitle ? 'harness-core-tool-row' : 'harness-core-tool-row harness-core-tool-row--id'
+                  }
                   badges={badges}
-                  disabled={tool.disabled}
+                  disabled={locked || disabled}
                   collapsible={hasDetails}
                   trailing={tool.automatic ? <span className="harness-badge-muted">{t('Automatic')}</span> : undefined}
                   toggle={
                     tool.automatic
                       ? undefined
                       : {
-                          label: localizedTitle ? `${localizedTitle} · ${tool.id}` : tool.id,
-                          checked: !tool.disabled,
-                          disabled: controller.busy,
+                          label: classLocked
+                            ? `${classLabel} · ${toolLabel} · ${t('Locked')}`
+                            : `${classLabel} · ${toolLabel}`,
+                          checked,
+                          disabled:
+                            controller.busy || locked || controller.loadingTools || Boolean(controller.toolsError),
+                          hideInactive: locked,
                           optimistic: false,
-                          onChange: (enabled) => void controller.toggleTool(tool.id, enabled),
+                          onChange: (enabled) => void controller.toggleClassTool(toolClass, tool.id, enabled),
                         }
                   }
                 >
@@ -276,12 +309,7 @@ export function HarnessToolsPanel(context: PanelContext) {
                       {excerpts.map((source) => (
                         <div key={source.fileId} className="harness-core-tool-source">
                           <p className="harness-core-tool-source-title">{source.title}</p>
-                          {source.blocks.map((block, blockIndex) => (
-                            // biome-ignore lint/suspicious/noArrayIndexKey: read-only static excerpts from one rule file that never reorder.
-                            <p key={blockIndex} className="harness-core-tool-excerpt">
-                              {block}
-                            </p>
-                          ))}
+                          <p className="harness-core-tool-excerpt">{source.text}</p>
                         </div>
                       ))}
                     </div>

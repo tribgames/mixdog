@@ -247,6 +247,81 @@ impl Jobs {
     }
 }
 
+enum SaveWait {
+    Queued(Queued),
+    Shared(tokio::sync::oneshot::Receiver<Result<(), RunError>>),
+}
+
+struct SaveJob {
+    seq: u64,
+    wait: Result<SaveWait, RunError>,
+    label: &'static str,
+    is_commit: bool,
+}
+
+/// Queues a batch of steers once the turn's last commit is saved: a commit that failed to save fails the batch, and a row
+/// place the run's cancel left gone drops it.
+async fn queue_steers(
+    worker: &RunPort,
+    save_status_rx: &mut watch::Receiver<(u64, Option<RunError>)>,
+    last_commit_seq: u64,
+    (permit, items): (mixdog_core_session::session::run::NativeSteerPermit, Vec<ItemCommit>),
+    place: Option<RowPlace>,
+    done: tokio::sync::oneshot::Sender<Result<(), RunError>>,
+) -> Result<SaveWait, RunError> {
+    let handover = row_handover(place).await;
+    let queued = match handover {
+        Handover::Gone => {
+            drop(permit);
+            Err(RunError::Cancelled)
+        }
+        Handover::Reached(_) | Handover::Unplaced => {
+            let prior = if last_commit_seq > 0 {
+                tokio::select! {
+                    biased;
+                    () = worker.cancelled() => Err(RunError::Cancelled),
+                    res = save_status_rx.wait_for(|(done_n, _)| *done_n >= last_commit_seq) => match res {
+                        Ok(state) => state.1.clone().map_or(Ok(()), Err),
+                        Err(_) => Err(RunError::Closed),
+                    },
+                }
+            } else {
+                Ok(())
+            };
+            match prior {
+                Ok(()) => permit.queue_commit(items).await,
+                Err(error) => {
+                    drop(permit);
+                    Err(error)
+                }
+            }
+        }
+    };
+    handover.handed();
+    // Resolve `done` as soon as the actor settles this batch so cancellation does not stall behind
+    // an earlier slow write in `run-commit-saves`, while still preserving FIFO `done_tx` progress.
+    match queued {
+        Ok(queued) => {
+            let waiter = worker.clone();
+            let (save_tx, save_rx) = tokio::sync::oneshot::channel();
+            drop(mixdog_rt::spawn(
+                "run-commit-steer",
+                TaskClass::Work,
+                turn_task(async move {
+                    let saved = waiter.saved(queued).await;
+                    let _ = done.send(saved.clone());
+                    let _ = save_tx.send(saved);
+                }),
+            ));
+            Ok(SaveWait::Shared(save_rx))
+        }
+        Err(error) => {
+            let _ = done.send(Err(error.clone()));
+            Err(error)
+        }
+    }
+}
+
 impl PortSink {
     pub(super) fn spawn(
         port: RunPort,
@@ -261,16 +336,6 @@ impl PortSink {
         let (streaming, observed) = state;
         let (clock, blobs) = services;
         let (stamp, applied) = initial;
-        enum SaveWait {
-            Queued(Queued),
-            Shared(tokio::sync::oneshot::Receiver<Result<(), RunError>>),
-        }
-        struct SaveJob {
-            seq: u64,
-            wait: Result<SaveWait, RunError>,
-            label: &'static str,
-            is_commit: bool,
-        }
         let (jobs, mut queue) = mpsc::unbounded_channel::<Job>();
         let (accepted_tx, accepted) = watch::channel(0u64);
         let (done_tx, done) = watch::channel(0u64);
@@ -298,57 +363,7 @@ impl PortSink {
                             (n, queued.map(SaveWait::Queued), "[session] message save failed", true)
                         }
                         Job::Steers { seq: n, permit, items, place, done } => {
-                            let handover = row_handover(place).await;
-                            let queued = match handover {
-                                Handover::Gone => {
-                                    drop(permit);
-                                    Err(RunError::Cancelled)
-                                }
-                                Handover::Reached(_) | Handover::Unplaced => {
-                                    let prior = if last_commit_seq > 0 {
-                                        tokio::select! {
-                                            biased;
-                                            () = worker.cancelled() => Err(RunError::Cancelled),
-                                            res = save_status_rx.wait_for(|(done_n, _)| *done_n >= last_commit_seq) => match res {
-                                                Ok(state) => state.1.clone().map_or(Ok(()), Err),
-                                                Err(_) => Err(RunError::Closed),
-                                            },
-                                        }
-                                    } else {
-                                        Ok(())
-                                    };
-                                    match prior {
-                                        Ok(()) => permit.queue_commit(items).await,
-                                        Err(error) => {
-                                            drop(permit);
-                                            Err(error)
-                                        }
-                                    }
-                                }
-                            };
-                            handover.handed();
-                            // Resolve `done` as soon as the actor settles this batch so cancellation does not stall behind
-                            // an earlier slow write in `run-commit-saves`, while still preserving FIFO `done_tx` progress.
-                            let wait = match queued {
-                                Ok(queued) => {
-                                    let waiter = worker.clone();
-                                    let (save_tx, save_rx) = tokio::sync::oneshot::channel();
-                                    drop(mixdog_rt::spawn(
-                                        "run-commit-steer",
-                                        TaskClass::Work,
-                                        turn_task(async move {
-                                            let saved = waiter.saved(queued).await;
-                                            let _ = done.send(saved.clone());
-                                            let _ = save_tx.send(saved);
-                                        }),
-                                    ));
-                                    Ok(SaveWait::Shared(save_rx))
-                                }
-                                Err(error) => {
-                                    let _ = done.send(Err(error.clone()));
-                                    Err(error)
-                                }
-                            };
+                            let wait = queue_steers(&worker, &mut save_status_rx, last_commit_seq, (permit, items), place, done).await;
                             (n, wait, "[session] message save failed", false)
                         }
                         // Its write is the draft's: told once the draft no longer holds the attempt.
@@ -360,8 +375,12 @@ impl PortSink {
                             handover.handed();
                             (n, queued.map(SaveWait::Queued), "[turn-checkpoint] write failed", false)
                         }
-                        Job::Compact(n, compaction) => (n, worker.queue_compacted(compaction).await.map(SaveWait::Queued), "[session] compaction save failed", false),
-                        Job::Rewound(n, replacement) => (n, worker.queue_context_rewound(replacement).await.map(SaveWait::Queued), "[session] context save failed", false),
+                        Job::Compact(n, compaction) => {
+                            (n, worker.queue_compacted(compaction).await.map(SaveWait::Queued), "[session] compaction save failed", false)
+                        }
+                        Job::Rewound(n, replacement) => {
+                            (n, worker.queue_context_rewound(replacement).await.map(SaveWait::Queued), "[session] context save failed", false)
+                        }
                         // Node reports a failed checkpoint write and goes on (`[turn-checkpoint] write failed`).
                         Job::Draft(n, body) => (n, worker.queue_draft(body).await.map(SaveWait::Queued), "[turn-checkpoint] write failed", false),
                     };

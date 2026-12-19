@@ -605,7 +605,8 @@ test('a thread no listener is interested in is not projected, on its own changes
   const { tail, ...partial } = frames[2].snapshot.streamingPartial;
   const { textEpoch, ...identity } = tail;
   assert.deepEqual(partial, { id: 'a1', from: 0, text: 'hi' });
-  assert.deepEqual(identity, { id: 'a1', kind: 'assistant', streaming: true });
+  // `follows`: the row the text began after, none in a thread with no rows.
+  assert.deepEqual(identity, { id: 'a1', kind: 'assistant', streaming: true, follows: null });
   // Its live text's word, new for each live text begun (renderer reveal: a rewrite from growth).
   assert.equal(typeof textEpoch, 'number');
 });

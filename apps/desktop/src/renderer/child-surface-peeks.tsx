@@ -182,7 +182,7 @@ function ChildSurfacePeekLine({ sessionId, peek }: { sessionId: string; peek: Ch
   if (peek.failed) {
     return (
       <div className="transcript-surface-open-failed" role="status">
-        <CircleX size={13} aria-hidden="true" />
+        <CircleX size={14} aria-hidden="true" />
         <span>{t('Could not open · {{reason}}', { reason: peek.failed })}</span>
       </div>
     );

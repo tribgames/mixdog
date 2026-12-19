@@ -342,7 +342,7 @@ function AgentsSection({
                   onClick={() => onOpenRoom?.(row)}
                 >
                   <span className="session-agent-avatar session-row-slot-room">
-                    <Users size={13} aria-hidden="true" />
+                    <Users size={14} aria-hidden="true" />
                   </span>
                   <span className="session-row-copy">
                     <b>{row.name}</b>

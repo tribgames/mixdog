@@ -12,6 +12,7 @@ use mixdog_core_api::domain::provider::ErrorKind;
 use mixdog_core_api::domain::provider::ErrorResponse;
 use mixdog_core_api::domain::provider::ModelRequest;
 use mixdog_core_api::domain::provider::ProviderError;
+use mixdog_core_api::domain::provider::RequestOptions;
 use mixdog_core_api::domain::provider::WireCodec;
 use mixdog_core_api::domain::provider::WireDecoder;
 use mixdog_core_api::domain::provider::WireRequest;
@@ -121,15 +122,21 @@ fn uuid_v4() -> String {
     format!("{}-{}-{}-{}-{}", hex[0..4].concat(), hex[4..6].concat(), hex[6..8].concat(), hex[8..10].concat(), hex[10..16].concat())
 }
 
-/// `-<n>` where `n` is the first eight bytes of SHA-256 over the first user
-/// text, modulo 2^63−1; a random id when the conversation opens with no text.
-fn session_id(contents: &[Value]) -> String {
-    let text: String = contents
-        .iter()
-        .find(|c| c["role"] == "user")
-        .and_then(|c| c["parts"].as_array())
-        .map(|parts| parts.iter().filter_map(|p| p["text"].as_str()).collect())
-        .unwrap_or_default();
+/// `-<n>` where `n` is the first eight bytes of SHA-256 over the session's cache identity (an agent-owned session's
+/// owner and role, else its own id), modulo 2^63−1. A request with no session hashes its first user text instead, and
+/// one that opens with no text gets a random id. The session's id outlives a compaction's rewrite of the first message
+/// and is shared by a new sub-agent's same-role siblings, so the backend's cache routing stays put.
+fn session_id(options: &RequestOptions, contents: &[Value]) -> String {
+    let session = [options.cache_session_id.as_deref(), options.session_id.as_deref()].into_iter().flatten().map(str::trim).find(|id| !id.is_empty());
+    let text: String = match session {
+        Some(id) => id.to_owned(),
+        None => contents
+            .iter()
+            .find(|c| c["role"] == "user")
+            .and_then(|c| c["parts"].as_array())
+            .map(|parts| parts.iter().filter_map(|p| p["text"].as_str()).collect())
+            .unwrap_or_default(),
+    };
     if text.trim().is_empty() {
         return format!("-{}", uuid_v4());
     }
@@ -430,7 +437,7 @@ pub struct Attach<'a> {
 
 fn antigravity_envelope(request: &ModelRequest, id: &str, project: &str, mut inner: Value) -> Value {
     let contents = inner["contents"].as_array().cloned().unwrap_or_default();
-    inner["sessionId"] = json!(session_id(&contents));
+    inner["sessionId"] = json!(session_id(&request.options, &contents));
     let mut envelope = json!({
             "project": project,
             "model": id,

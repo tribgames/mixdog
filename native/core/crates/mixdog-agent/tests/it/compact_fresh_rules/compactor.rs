@@ -1,0 +1,204 @@
+//! The compactor.
+
+use super::*;
+
+#[tokio::test]
+async fn compaction_keeps_the_current_used_skill_and_retires_an_unavailable_load() {
+    use mixdog_agent::compact::skills::{CurrentSkill, CurrentSkillResult, CurrentSkills};
+
+    struct Skills;
+    #[async_trait]
+    impl CurrentSkills for Skills {
+        async fn resolve(&self, name: &str, _: bool) -> Result<Option<CurrentSkill>, String> {
+            Ok((name == "active").then(|| CurrentSkill {
+                body: "<skill>\n<name>active</name>\ncurrent instructions\n</skill>".to_owned(),
+                tools: Vec::new(),
+                result: Some(CurrentSkillResult { summary: "Loaded skill: active".to_owned(), native: None }),
+            }))
+        }
+    }
+
+    let mut compactor = compactor(None);
+    Arc::get_mut(&mut compactor.parts).unwrap().skills = Some(Arc::new(Skills));
+    let mut unavailable = AgentMessage::tool_text("retired", "Loaded skill: retired", ToolKind::Normal);
+    unavailable.message.native_tool_search = Some(json!({"provider": "openai", "toolReferences": ["retired-tool"], "openaiTools": []}));
+    let messages = [
+        system("Rules"),
+        AgentMessage::user("Continue the task."),
+        AgentMessage::sourced(Source::Skill, "<skill>\n<name>active</name>\nold instructions\n</skill>"),
+        AgentMessage::assistant("", vec![call("retired", "skill_view", json!({"name": "retired"}))]),
+        unavailable,
+        AgentMessage::sourced(Source::Skill, "<skill>\n<name>retired</name>\nunavailable instructions\n</skill>"),
+    ];
+    let first = compactor.compact(request(&messages, false)).await.unwrap();
+    let bodies = mixdog_agent::skill_update::latest_skill_bodies(&first.messages);
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0].body, "<skill>\n<name>active</name>\ncurrent instructions\n</skill>");
+    let result = first.messages.iter().find(|m| m.tool_call_id() == Some("retired")).unwrap();
+    assert!(result.text().contains("no longer available"));
+    assert!(result.message.native_tool_search.is_none());
+
+    let second = compactor.compact(request(&first.messages, false)).await.unwrap();
+    let second_bodies = mixdog_agent::skill_update::latest_skill_bodies(&second.messages);
+    assert_eq!(second_bodies.len(), 1);
+    assert_eq!(second_bodies[0].body, "<skill>\n<name>active</name>\ncurrent instructions\n</skill>");
+    assert!(second.messages.iter().all(|m| m.source != Some(Source::CompactSkillReload)));
+}
+
+#[tokio::test]
+async fn an_instruction_only_skill_survives_two_compactions_within_budget_without_a_reload_line() {
+    use mixdog_agent::compact::skills::{CurrentSkill, CurrentSkillResult, CurrentSkills};
+
+    struct InstructionOnlySkill;
+    #[async_trait]
+    impl CurrentSkills for InstructionOnlySkill {
+        async fn resolve(&self, name: &str, _: bool) -> Result<Option<CurrentSkill>, String> {
+            Ok((name == "mixdog-tests").then(|| CurrentSkill {
+                body: "<skill>\n<name>mixdog-tests</name>\nRun cargo only through cargo-gate.\n</skill>".to_owned(),
+                tools: Vec::new(),
+                result: Some(CurrentSkillResult { summary: "Loaded skill: mixdog-tests".to_owned(), native: None }),
+            }))
+        }
+    }
+
+    let mut compactor = compactor(None);
+    Arc::get_mut(&mut compactor.parts).unwrap().skills = Some(Arc::new(InstructionOnlySkill));
+    let messages = [
+        system("Rules"),
+        AgentMessage::user("First request."),
+        AgentMessage::sourced(Source::Skill, "<skill>\n<name>mixdog-tests</name>\nRun cargo only through cargo-gate.\n</skill>"),
+        AgentMessage::assistant("Done.", Vec::new()),
+        AgentMessage::user("Second request."),
+    ];
+    let first = compactor.compact(request(&messages, false)).await.unwrap();
+    let mut after_first = first.messages;
+    after_first.push(AgentMessage::assistant("More work.", Vec::new()));
+    after_first.push(AgentMessage::user("Third request."));
+    let second = compactor.compact(request(&after_first, false)).await.unwrap();
+    let bodies = mixdog_agent::skill_update::latest_skill_bodies(&second.messages);
+    assert_eq!(bodies.len(), 1, "instruction-only skill body must remain after two compactions within budget");
+    assert_eq!(bodies[0].name, "mixdog-tests");
+    assert!(
+        second.messages.iter().all(|m| m.source != Some(Source::CompactSkillReload)),
+        "no reload line should appear when the skill body fits the skill budget"
+    );
+}
+
+#[tokio::test]
+async fn a_restored_skill_reminder_carries_no_native_schema_and_activates_no_tool() {
+    let (compactor, skills) = linked_tool_compactor();
+    let messages = [
+        system("Rules"),
+        AgentMessage::user("Continue the task."),
+        AgentMessage::sourced(Source::Skill, "<skill>\n<name>alpha</name>\nUse the linked tool.\n</skill>"),
+    ];
+    let candidate = compactor.compact(request(&messages, true)).await.unwrap();
+    assert!(candidate.skipped);
+    let output = compactor.compact(request(&messages, false)).await.unwrap();
+    assert!(output.messages.iter().any(|m| m.source == Some(Source::CompactSkillReload) && m.text().contains("\"alpha\"")));
+    assert!(output.messages.iter().all(|m| m.message.native_tool_search.is_none()));
+    compactor.adopted(&output.messages).await;
+    assert!(skills.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_mandatory_skill_loader_pair_counts_its_restored_native_schema_against_the_whole_window() {
+    let (compactor, skills) = linked_tool_compactor();
+    let messages = [
+        system("Rules"),
+        AgentMessage::user("Continue the task."),
+        AgentMessage::sourced(Source::Skill, "<skill>\n<name>alpha</name>\nUse the linked tool.\n</skill>"),
+    ];
+    let retained = [
+        messages[0].clone(),
+        messages[1].clone(),
+        AgentMessage::assistant("", vec![call("load", "Skill", json!({"name": "alpha"}))]),
+        AgentMessage::tool_text("load", "Loaded skill: alpha", ToolKind::Normal),
+        messages[2].clone(),
+    ];
+    let tight = CompactRequest { budget_tokens: 2_000, ..request(&retained, false) };
+    assert!(compactor.compact(tight).await.is_err());
+    assert!(skills.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn compaction_restores_missing_skill_schemas_once_across_retained_loads() {
+    use mixdog_agent::compact::skills::{CurrentSkill, CurrentSkillResult, CurrentSkills};
+    let native = json!({"provider": "openai", "toolReferences": ["read"], "openaiTools": [{"name": "read"}]});
+    struct Skills(Value);
+    #[async_trait]
+    impl CurrentSkills for Skills {
+        async fn resolve(&self, _: &str, _: bool) -> Result<Option<CurrentSkill>, String> {
+            Ok(Some(CurrentSkill {
+                body: "<skill>\n<name>alpha</name>\nInstructions.\n</skill>".to_owned(),
+                tools: vec!["read".to_owned()],
+                result: Some(CurrentSkillResult {
+                    summary: "Loaded skill: alpha\nRequired tools unavailable: search".to_owned(),
+                    native: Some(self.0.clone()),
+                }),
+            }))
+        }
+    }
+    let mut compactor = compactor(None);
+    Arc::get_mut(&mut compactor.parts).unwrap().skills = Some(Arc::new(Skills(native.clone())));
+    let mut result = AgentMessage::tool_text("repeat", "Loaded skill: alpha", ToolKind::Normal);
+    result.message.native_tool_search = Some(native.clone());
+    let mut tool_load = AgentMessage::tool_text("load-tool", "Loaded read", ToolKind::Normal);
+    tool_load.message.native_tool_search = Some(native.clone());
+    let messages = [
+        system("Rules"),
+        AgentMessage::user("Continue the task."),
+        AgentMessage::assistant("", vec![call("load", "Skill", json!({"name": "alpha"}))]),
+        AgentMessage::tool_text("load", "Loaded skill: alpha", ToolKind::Normal),
+        AgentMessage::assistant("", vec![call("repeat", "Skill", json!({"name": "alpha"}))]),
+        result,
+        AgentMessage::sourced(Source::Skill, "<skill>\n<name>alpha</name>\nInstructions.\n</skill>"),
+        AgentMessage::assistant("", vec![call("load-tool", "load_tool", json!({"names": ["read"]}))]),
+        tool_load,
+    ];
+    let output = compactor.compact(request(&messages, false)).await.unwrap();
+    let updated = output.messages.iter().find(|m| m.tool_call_id() == Some("load")).unwrap();
+    assert!(updated.text().contains("Required tools unavailable: search"));
+    assert_eq!(updated.message.native_tool_search.as_ref(), Some(&native));
+    let repeat = output.messages.iter().find(|m| m.tool_call_id() == Some("repeat")).unwrap();
+    assert!(repeat.text().contains("Required tools unavailable: search"));
+    assert!(repeat.message.native_tool_search.is_none(), "only the first retained load carries the schema");
+    let explicit = output.messages.iter().find(|m| m.tool_call_id() == Some("load-tool")).unwrap();
+    assert_eq!(explicit.text(), "Loaded read");
+    assert!(explicit.message.native_tool_search.is_none(), "the restored Skill already provides the identical schema");
+}
+
+#[tokio::test]
+async fn a_compaction_reports_the_summarys_usage_and_the_ids_that_left_the_context() {
+    let messages = with_ids(conversation());
+    let output = compactor(Some(Writes { text: valid_summary("g"), delay_ms: 0 })).compact(request(&messages, false)).await.expect("compacted");
+    assert!(!output.skipped);
+    assert_eq!(output.usage.map(|u| (u.input_tokens, u.output_tokens)), Some((10, 5)));
+    assert_eq!(output.summary_ms, Some(33.0));
+    assert_eq!(output.dropped_count, 2);
+    let dropped = output.dropped.expect("the transcript showed those rows");
+    assert_eq!(dropped.message_ids, ["m1", "m2"], "the old question and its answer left; the rest stayed");
+    assert!(dropped.call_ids.is_empty());
+}
+
+#[tokio::test]
+async fn a_required_reduction_that_the_summary_does_not_deliver_leaves_the_conversation_as_it_was() {
+    let messages = vec![AgentMessage::user("hi"), AgentMessage::assistant("hello", Vec::new()), AgentMessage::user("thanks")];
+    let output = compactor(Some(Writes { text: valid_summary("g"), delay_ms: 0 })).compact(request(&messages, true)).await.expect("no failure");
+    assert!(output.skipped, "the rebuilt conversation is not smaller");
+    assert_eq!(output.messages, messages);
+    assert_eq!(output.dropped_count, 0);
+    assert_eq!(output.usage.map(|u| u.output_tokens), Some(5), "the summary was still paid for");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_pipeline_time_spans_the_summary_request_and_the_summary_time_is_the_requests_own() {
+    let messages = conversation();
+    let with_summary = compactor(Some(Writes { text: valid_summary("g"), delay_ms: 40 })).compact(request(&messages, false)).await.unwrap();
+    assert_eq!(with_summary.summary_ms, Some(33.0), "reported by the summary request itself");
+    assert_eq!(with_summary.pipeline_ms.fract(), 0.0, "whole milliseconds");
+    assert!(with_summary.pipeline_ms >= 40.0, "the pipeline covers the request: {}", with_summary.pipeline_ms);
+    let without = compactor(None).compact(request(&messages, false)).await.unwrap();
+    assert_eq!(without.summary_ms, None);
+    assert!(without.pipeline_ms < 40.0, "{}", without.pipeline_ms);
+}

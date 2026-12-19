@@ -1,6 +1,8 @@
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
+use mixdog_core_api::domain::provider::SendIdentity;
+
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
@@ -10,7 +12,7 @@ use sha2::Sha256;
 const HASH_CHARS: usize = 12;
 const MAX_SESSIONS: usize = 256;
 
-/// One request's fingerprint. `chain` (the hash after every message) is kept in memory only.
+/// One request's fingerprint. `chain` (the hash after every message) and `settings` are kept in memory only.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fingerprint {
     tools: String,
@@ -20,11 +22,29 @@ pub struct Fingerprint {
     markers: Vec<String>,
     message_marks: Option<Vec<(u64, String)>>,
     chain: Option<Vec<String>>,
+    /// A hash of each top-level body field outside the prompt itself (`model`, `thinking`, `output_config`, `speed`, …).
+    settings: Option<Vec<(String, String)>>,
 }
 
 struct Entry {
     previous: Option<Fingerprint>,
     current: Fingerprint,
+    /// The fingerprint each send awaiting its answer went out with (its last attempt's), the oldest first. A fork of the
+    /// session's request records under the same session with a send of its own, so a send settles with its own print.
+    sent: Vec<(SendIdentity, Fingerprint)>,
+    /// The request the session last settled with reported cache counters, for the next one's miss check.
+    settled: Option<(Fingerprint, Settled)>,
+}
+
+/// Sends of one session kept awaiting their answer: the loop's own plus the forks running beside it.
+const SENDS_IN_FLIGHT: usize = 8;
+
+#[derive(Clone, Debug)]
+struct Settled {
+    at_ms: i64,
+    prefix: u64,
+    account: Option<String>,
+    wire: String,
 }
 
 /// Sessions in insertion order, the oldest first (`bySession`, a `Map` whose first key is evicted).
@@ -273,7 +293,15 @@ pub fn fingerprint(body: &Map<String, Value>) -> Fingerprint {
         markers,
         message_marks: Some(message_marks),
         chain: Some(chain),
+        settings: Some(settings(body)),
     }
+}
+
+/// The fields the prompt's own components (`messages`, `system`, `tools`, `tool_choice`) and the per-request knobs that
+/// never reach the cached prefix (`max_tokens`, `stream`, `metadata`) leave over.
+fn settings(body: &Map<String, Value>) -> Vec<(String, String)> {
+    const PROMPT: [&str; 7] = ["messages", "system", "tools", "tool_choice", "max_tokens", "stream", "metadata"];
+    body.iter().filter(|(key, _)| !PROMPT.contains(&key.as_str())).map(|(key, value)| (key.clone(), hash(value))).collect()
 }
 
 impl Fingerprint {
@@ -308,6 +336,7 @@ impl Fingerprint {
                 marks.iter().map(|mark| (mark.get("i").and_then(Value::as_u64).unwrap_or(u64::MAX), mark.get("h").map(js_string).unwrap_or_default())).collect()
             }),
             chain: None,
+            settings: None,
         })
     }
 }
@@ -332,15 +361,48 @@ pub fn seed(session: &str, persisted: Option<&Value>) {
     if map.iter().any(|(k, _)| k == session) {
         return;
     }
-    insert(&mut map, session.to_owned(), Entry { previous: None, current: print });
+    insert(&mut map, session.to_owned(), Entry { previous: None, current: print, sent: Vec::new(), settled: None });
 }
 
 /// `recordAnthropicPrefix(sessionId, fingerprint)`: `print` becomes the session's latest request, the one before it the previous.
 pub fn record(session: Option<&str>, print: Fingerprint) {
+    record_attempt(session, None, print);
+}
+
+/// [`record`] of an attempt of `send`, which [`settle`] later finds by its send.
+pub fn record_send(session: Option<&str>, send: &SendIdentity, print: Fingerprint) {
+    record_attempt(session, Some(send), print);
+}
+
+/// `send`'s attempt was replayed without the body field `key` (a refused fast request resent at standard speed): its
+/// recorded print loses that setting, so the request settles as it went out.
+pub fn drop_setting(session: Option<&str>, send: &SendIdentity, key: &str) {
     let Some(session) = session.filter(|s| !s.is_empty()) else { return };
     let mut map = sessions();
-    let previous = map.iter().find(|(k, _)| k == session).map(|(_, entry)| entry.current.clone());
-    insert(&mut map, session.to_owned(), Entry { previous, current: print });
+    let Some((_, entry)) = map.iter_mut().find(|(k, _)| k == session) else { return };
+    if let Some((_, print)) = entry.sent.iter_mut().find(|(earlier, _)| earlier.same_send(send))
+        && let Some(settings) = &mut print.settings
+    {
+        settings.retain(|(name, _)| name != key);
+    }
+}
+
+fn record_attempt(session: Option<&str>, send: Option<&SendIdentity>, print: Fingerprint) {
+    let Some(session) = session.filter(|s| !s.is_empty()) else { return };
+    let mut map = sessions();
+    let (previous, mut sent, settled) = map
+        .iter_mut()
+        .find(|(k, _)| k == session)
+        .map(|(_, entry)| (Some(entry.current.clone()), std::mem::take(&mut entry.sent), entry.settled.take()))
+        .unwrap_or_default();
+    if let Some(send) = send {
+        sent.retain(|(earlier, _)| !earlier.same_send(send));
+        sent.push((send.clone(), print.clone()));
+        if sent.len() > SENDS_IN_FLIGHT {
+            sent.remove(0);
+        }
+    }
+    insert(&mut map, session.to_owned(), Entry { previous, current: print, sent, settled });
 }
 
 /// `persistableAnthropicPrefix(latestAnthropicPrefix(sessionId))`.
@@ -382,6 +444,147 @@ pub fn changes(session: &str) -> Option<Map<String, Value>> {
         out.insert("lostMessageBreakpoints".into(), json!(if lost.is_empty() { "none".to_owned() } else { lost.join(",") }));
     }
     Some(out)
+}
+
+/// Whether a cache read falls short of the prefix the session had cached: under half of it, and by at least 4096 tokens.
+pub fn read_short_of(read: u64, cached_prefix: u64) -> bool {
+    read < cached_prefix.div_ceil(2) && cached_prefix.saturating_sub(read) >= 4096
+}
+
+/// Whether a cache read broke the prefix the previous request cached, for the `[cache-miss]` line: more than 5% of it
+/// missing, and at least 2,000 tokens. Looser than [`read_short_of`], so a partial break (one changed tool schema) is named.
+fn read_broke(read: u64, cached_prefix: u64) -> bool {
+    let missing = cached_prefix.saturating_sub(read);
+    missing >= 2_000 && u128::from(missing) * 20 > u128::from(cached_prefix)
+}
+
+/// What an answered request's usage and route said, for [`settle`].
+pub struct Served<'a> {
+    /// When the request was dispatched.
+    pub at_ms: i64,
+    pub read: Option<u64>,
+    pub written: Option<u64>,
+    /// The roster account it went out on; compared, never logged.
+    pub account: Option<&'a str>,
+    pub wire: &'a str,
+    /// The session announced a change of its prefix (a compaction, a route switch): a miss is expected.
+    pub expected_change: bool,
+}
+
+/// The shortest TTL of a fingerprint's breakpoints in milliseconds: the time the whole cached prefix is kept unread. Later
+/// breakpoints never outlive earlier ones, so it is the last breakpoint's. `None` with no breakpoint or an unknown TTL.
+fn prefix_ttl_ms(print: &Fingerprint) -> Option<i64> {
+    print
+        .markers
+        .iter()
+        .map(|marker| {
+            let ttl = marker.split_once(':').map_or("", |(_, ttl)| ttl);
+            let (count, unit_ms) =
+                [('h', 3_600_000), ('m', 60_000), ('s', 1_000)].into_iter().find_map(|(unit, unit_ms)| ttl.strip_suffix(unit).map(|count| (count, unit_ms)))?;
+            count.parse::<i64>().ok().map(|count| count.saturating_mul(unit_ms))
+        })
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .min()
+}
+
+/// Settles `send` (the fingerprint its last attempt recorded) with its usage. When the previous settled send's cached prefix
+/// (read plus written) should still be warm (inside its breakpoints' TTL, no announced change) and this read falls short of
+/// it, returns the one-line summary of what changed between the two requests: hashes and positions only, never content or
+/// identities. The send becomes the baseline once it reports both counters; a send that recorded nothing settles nothing.
+pub fn settle(session: &str, send: &SendIdentity, served: Served<'_>) -> Option<String> {
+    let mut map = sessions();
+    let entry = &mut map.iter_mut().find(|(k, _)| k == session)?.1;
+    let at = entry.sent.iter().position(|(earlier, _)| earlier.same_send(send))?;
+    let (_, sent) = entry.sent.remove(at);
+    let account = served.account.filter(|account| !account.is_empty());
+    let summary = entry.settled.as_ref().and_then(|(old, settled)| {
+        let ttl = prefix_ttl_ms(old)?;
+        let idle = served.at_ms.saturating_sub(settled.at_ms);
+        let read = served.read?;
+        if served.expected_change || idle < 0 || idle >= ttl || !read_broke(read, settled.prefix) {
+            return None;
+        }
+        let mut changed = differences(old, &sent);
+        if settled.account.as_deref() != account {
+            changed.push("account".into());
+        }
+        if settled.wire != served.wire {
+            changed.push("wire".into());
+        }
+        Some(format!(
+            "read={read} expected={} idle_ms={idle} ttl_ms={ttl} changed={} markers={}>{} history={}",
+            settled.prefix,
+            if changed.is_empty() { "none".to_owned() } else { changed.join(",") },
+            old.markers.join(","),
+            sent.markers.join(","),
+            history(old, &sent),
+        ))
+    });
+    if let (Some(read), Some(written)) = (served.read, served.written) {
+        let settled = Settled { at_ms: served.at_ms, prefix: read.saturating_add(written), account: account.map(str::to_owned), wire: served.wire.to_owned() };
+        entry.settled = Some((sent, settled));
+    }
+    summary
+}
+
+/// The prompt components that differ between two requests: `tools`, `tool_choice`, each system block `s<i>`, `markers`
+/// (the system breakpoints or the message breakpoints' TTLs), and each body setting by name (`model`, `thinking`,
+/// `output_config`, `speed`, …; `params` when either side has no names).
+fn differences(old: &Fingerprint, new: &Fingerprint) -> Vec<String> {
+    let mut changed = Vec::new();
+    if old.tools != new.tools {
+        changed.push("tools".to_owned());
+    }
+    if old.tool_choice != new.tool_choice {
+        changed.push("tool_choice".to_owned());
+    }
+    for index in 0..old.system.len().max(new.system.len()) {
+        if old.system.get(index) != new.system.get(index) {
+            changed.push(format!("s{index}"));
+        }
+    }
+    // The message breakpoint moves with the tail every turn; only its TTL is part of the layout.
+    let layout = |print: &Fingerprint| {
+        let mut ttls: Vec<&str> = print.markers.iter().filter(|m| m.starts_with('m')).map(|m| m.split_once(':').map_or("", |(_, ttl)| ttl)).collect();
+        ttls.sort_unstable();
+        ttls.dedup();
+        (print.markers.iter().filter(|m| m.starts_with('s')).cloned().collect::<Vec<_>>(), ttls.into_iter().map(str::to_owned).collect::<Vec<_>>())
+    };
+    if layout(old) != layout(new) {
+        changed.push("markers".to_owned());
+    }
+    match (&old.settings, &new.settings) {
+        (Some(before), Some(after)) => {
+            let value = |list: &[(String, String)], key: &str| list.iter().find(|(k, _)| k == key).map(|(_, hash)| hash.clone());
+            let mut keys: Vec<&str> = Vec::new();
+            for (key, _) in before.iter().chain(after) {
+                if !keys.contains(&key.as_str()) {
+                    keys.push(key);
+                }
+            }
+            for key in keys {
+                if value(before, key) != value(after, key) {
+                    changed.push(key.to_owned());
+                }
+            }
+        }
+        _ if old.params != new.params => changed.push("params".to_owned()),
+        _ => {}
+    }
+    changed
+}
+
+/// Where the message history stopped matching: `same` (the earlier request's messages are this one's first), `m<i>/<n>`
+/// (message `i` of the earlier `n` differs), `shorter` (fewer messages than before), or `unknown` (a fingerprint read back
+/// from the session record carries no chain).
+fn history(old: &Fingerprint, new: &Fingerprint) -> String {
+    let (Some(before), Some(after)) = (&old.chain, &new.chain) else { return "unknown".into() };
+    match before.iter().zip(after).position(|(a, b)| a != b) {
+        Some(index) => format!("m{index}/{}", before.len()),
+        None if after.len() < before.len() => "shorter".into(),
+        None => "same".into(),
+    }
 }
 
 #[cfg(test)]
@@ -448,7 +651,159 @@ mod tests {
             markers,
             message_marks: Some(message_marks),
             chain: Some(chain),
+            settings: Some(settings(body)),
         }
+    }
+
+    /// A body with a `1h` breakpoint on both system blocks and on its last message.
+    fn marked_body(tier3: &str, messages: &[&str], extra: Value) -> Map<String, Value> {
+        let mut turns: Vec<Value> = messages
+            .iter()
+            .enumerate()
+            .map(|(i, text)| {
+                let role = if i % 2 == 0 { "user" } else { "assistant" };
+                json!({ "role": role, "content": [{ "type": "text", "text": text }] })
+            })
+            .collect();
+        if let Some(last) = turns.last_mut() {
+            last["content"][0]["cache_control"] = json!({ "type": "ephemeral", "ttl": "1h" });
+        }
+        let marker = json!({ "type": "ephemeral", "ttl": "1h" });
+        let mut body = json!({
+            "model": "claude-x",
+            "max_tokens": 1000,
+            "tools": [{ "name": "read" }],
+            "system": [{ "type": "text", "text": "base", "cache_control": marker }, { "type": "text", "text": tier3, "cache_control": marker }],
+            "thinking": { "type": "adaptive" },
+            "messages": turns,
+        });
+        body.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap_or_default());
+        body.as_object().unwrap().clone()
+    }
+
+    fn served(at_ms: i64, read: u64, written: u64, account: &str) -> Served<'_> {
+        Served { at_ms, read: Some(read), written: Some(written), account: Some(account), wire: "messages", expected_change: false }
+    }
+
+    /// A send of its own that went out with `body`.
+    fn send(session: &str, body: &Map<String, Value>) -> SendIdentity {
+        let send = SendIdentity::default();
+        record_send(Some(session), &send, fingerprint(body));
+        send
+    }
+
+    /// A read far below the previous request's cached prefix inside its TTL is a miss, reported with the components that
+    /// changed (system block, body setting) and where the history stopped matching; nothing of the prompt's text is in it.
+    #[test]
+    fn a_cold_read_inside_the_ttl_reports_what_changed_and_where() {
+        let session = "miss-detect-changed";
+        let first = send(session, &marked_body("tier3 v1", &["secret question", "answer"], json!({})));
+        assert_eq!(settle(session, &first, served(0, 1_000, 50_000, "acct-1")), None, "no baseline yet");
+
+        let second = send(session, &marked_body("tier3 v2", &["secret question", "answer", "next"], json!({ "speed": "fast" })));
+        let line = settle(session, &second, served(60_000, 0, 52_000, "acct-1")).expect("a miss");
+        assert_eq!(line, "read=0 expected=51000 idle_ms=60000 ttl_ms=3600000 changed=s1,speed markers=s0:1h,s1:1h,m1:1h>s0:1h,s1:1h,m2:1h history=same");
+        assert!(!line.contains("secret") && !line.contains("tier3") && !line.contains("acct"), "{line}");
+
+        // The cold request became the baseline: the same prefix read back warm is no miss.
+        let third = send(session, &marked_body("tier3 v2", &["secret question", "answer", "next", "more"], json!({ "speed": "fast" })));
+        assert_eq!(settle(session, &third, served(120_000, 52_000, 900, "acct-1")), None);
+        assert_eq!(settle(session, &third, served(130_000, 0, 52_000, "acct-1")), None, "a send settles once");
+        assert_eq!(settle(session, &SendIdentity::default(), served(130_000, 0, 52_000, "acct-1")), None, "a send that recorded nothing");
+    }
+
+    /// A fork of the session's request (a side question, a background summary) recorded while the loop's send is in flight
+    /// is not what that send settles with, and never becomes the baseline: the miss names the loop's own change.
+    #[test]
+    fn a_fork_recorded_mid_send_is_neither_diffed_nor_kept_as_the_baseline() {
+        let session = "miss-detect-fork";
+        let first = send(session, &marked_body("t", &["a", "b", "c"], json!({})));
+        settle(session, &first, served(0, 40_000, 2_000, "acct-1"));
+        let second = send(session, &marked_body("t2", &["a", "X"], json!({})));
+        let _fork = send(session, &marked_body("t", &["a", "b", "c", "d", "e", "side question"], json!({ "model": "claude-fork" })));
+        // The loop's retry of its send, recorded after the fork, replaces that send's print.
+        record_send(Some(session), &second, fingerprint(&marked_body("t2", &["a", "b", "c", "d", "e"], json!({}))));
+        let line = settle(session, &second, served(1_000, 0, 44_000, "acct-1")).expect("a miss");
+        assert!(line.contains(" changed=s1 ") && line.ends_with("m2:1h>s0:1h,s1:1h,m4:1h history=same"), "{line}");
+
+        let third = send(session, &marked_body("t2", &["a", "b", "c", "d", "e", "f", "g"], json!({})));
+        let line = settle(session, &third, served(2_000, 0, 46_000, "acct-1")).expect("a miss");
+        assert!(line.contains(" expected=44000 ") && line.contains(" changed=none ") && line.contains(" markers=s0:1h,s1:1h,m4:1h>"), "{line}");
+    }
+
+    /// A history rewrite and an account change are named; a model or thinking change is named by its field.
+    #[test]
+    fn the_summary_names_a_history_rewrite_the_account_and_the_model() {
+        let session = "miss-detect-history";
+        let first = send(session, &marked_body("t", &["a", "b", "c"], json!({})));
+        settle(session, &first, served(0, 40_000, 2_000, "acct-1"));
+        let second = send(session, &marked_body("t", &["a", "B", "c", "d"], json!({ "model": "claude-y", "thinking": { "type": "disabled" } })));
+        let line = settle(session, &second, served(1_000, 11_000, 30_000, "acct-2")).expect("a miss");
+        assert!(line.contains(" changed=model,thinking,account ") && line.ends_with(" history=m0/3"), "{line}");
+
+        let session = "miss-detect-rewrite";
+        let first = send(session, &marked_body("t", &["a", "b", "c"], json!({})));
+        settle(session, &first, served(0, 40_000, 2_000, "acct-1"));
+        let second = send(session, &marked_body("t", &["a", "B", "c", "d"], json!({})));
+        let line = settle(session, &second, served(1_000, 11_000, 30_000, "acct-1")).expect("a miss");
+        assert!(line.contains(" changed=none ") && line.ends_with(" history=m1/3"), "{line}");
+    }
+
+    /// No miss: a read near the cached prefix, a gap of at least the TTL, an announced change, a small shortfall, or
+    /// usage without a read count; the warm read still becomes the next baseline.
+    #[test]
+    fn an_expected_or_small_shortfall_is_no_miss() {
+        let session = "miss-detect-expected";
+        let next = |messages: &[&str]| send(session, &marked_body("t", messages, json!({})));
+        let s = next(&["a"]);
+        settle(session, &s, served(0, 0, 50_000, "acct-1"));
+        let s = next(&["a", "b"]);
+        assert_eq!(settle(session, &s, served(1_000, 50_000, 500, "acct-1")), None, "warm");
+        let s = next(&["a", "b", "c"]);
+        assert_eq!(settle(session, &s, served(1_000 + 3_600_000, 0, 51_000, "acct-1")), None, "the TTL ran out");
+        let s = next(&["a", "b", "c", "d"]);
+        let announced = Served { expected_change: true, ..served(2_000 + 3_600_000, 0, 51_000, "acct-1") };
+        assert_eq!(settle(session, &s, announced), None, "a compaction or route switch was announced");
+        let s = next(&["a", "b", "c", "d", "e"]);
+        let unreported = Served { read: None, ..served(3_000 + 3_600_000, 0, 51_000, "acct-1") };
+        assert_eq!(settle(session, &s, unreported), None);
+        assert!(!read_short_of(4_000, 7_000), "under 4096 tokens short");
+        assert!(read_short_of(11_000, 51_000));
+        assert_eq!(prefix_ttl_ms(&fingerprint(&marked_body("t", &[], json!({})))), Some(3_600_000));
+    }
+
+    /// A partial break (more than 5% and at least 2,000 tokens of the cached prefix unread) is logged, with each part that
+    /// changed named: a tool schema, a breakpoint's TTL, the speed. A 5% or 1,999-token shortfall is not, and a fast
+    /// request replayed at standard speed settles as it went out.
+    #[test]
+    fn a_partial_break_is_logged_with_the_part_that_changed() {
+        assert!(read_broke(40_000, 50_000) && !read_short_of(40_000, 50_000), "a fifth unread");
+        assert!(!read_broke(47_500, 50_000), "exactly 5% unread");
+        assert!(read_broke(47_499, 50_000));
+        assert!(!read_broke(8_001, 10_000), "1,999 tokens unread");
+        assert!(read_broke(8_000, 10_000));
+
+        let session = "miss-detect-partial";
+        let base = send(session, &marked_body("t", &["a", "b"], json!({})));
+        settle(session, &base, served(0, 0, 50_000, "acct-1"));
+        let tools = send(session, &marked_body("t", &["a", "b", "c"], json!({ "tools": [{ "name": "read", "description": "v2" }] })));
+        let line = settle(session, &tools, served(1_000, 40_000, 10_500, "acct-1")).expect("a partial miss");
+        assert!(line.starts_with("read=40000 expected=50000 ") && line.contains(" changed=tools "), "{line}");
+
+        let mut five_minutes = marked_body("t", &["a", "b", "c", "d"], json!({ "tools": [{ "name": "read", "description": "v2" }] }));
+        five_minutes["system"][1]["cache_control"] = json!({ "type": "ephemeral" });
+        let markers = send(session, &five_minutes);
+        let line = settle(session, &markers, served(2_000, 45_000, 6_000, "acct-1")).expect("a partial miss");
+        assert!(line.contains(" changed=markers markers=s0:1h,s1:1h,m2:1h>s0:1h,s1:5m,m3:1h "), "{line}");
+
+        let mut fast = five_minutes.clone();
+        fast.insert("speed".into(), json!("fast"));
+        let replayed = send(session, &fast);
+        drop_setting(Some(session), &replayed, "speed");
+        assert_eq!(settle(session, &replayed, served(3_000, 51_000, 1_000, "acct-1")), None, "warm, and no speed recorded");
+        let faster = send(session, &fast);
+        let line = settle(session, &faster, served(4_000, 0, 52_000, "acct-1")).expect("a miss");
+        assert!(line.contains(" changed=speed "), "{line}");
     }
 
     #[test]

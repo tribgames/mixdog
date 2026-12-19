@@ -856,14 +856,13 @@ fn the_first_party_head_of_the_public_api_and_of_the_codex_route_is_nodes_whole_
     });
     assert_eq!(text_of(&sent), want.to_string(), "public API");
 
-    // The Codex route sends the session's own cache namespace and the reasoning-summary delivery option.
+    // The Codex route sends the session's own cache namespace without sequential_cutoff.
     let mut req = request("gpt-5.5", head_history(), vec![], Some("sess-1"));
     req.options.session_id = Some("sess-1".into());
     let want = json!({
         "model": "gpt-5.5", "instructions": "You are a helpful assistant.", "input": codex_input(), "tool_choice": "auto",
         "parallel_tool_calls": true, "reasoning": {"effort": "high", "summary": "auto"}, "store": false, "stream": true,
-        "stream_options": {"reasoning_summary_delivery": "sequential_cutoff"}, "include": ["reasoning.encrypted_content"],
-        "prompt_cache_key": "sess-1", "text": {"verbosity": "low"}
+        "include": ["reasoning.encrypted_content"], "prompt_cache_key": "sess-1", "text": {"verbosity": "low"}
     });
     assert_eq!(text_of(&build(&codex, &req).map), want.to_string(), "Codex route");
 }

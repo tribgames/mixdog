@@ -63,17 +63,18 @@ test('explicit effortAuto helpers and single legacy conversion never mistake leg
   assert.equal(mergeEffortAuto(undefined, undefined), undefined);
   assert.deepEqual([effortAutoKey(true), effortAutoKey(false), effortAutoKey(undefined)], ['1', '0', '']);
 
-  // One-time legacy conversion: absent or `autoEffort: true` follows the switch; explicit `false` stays Manual.
+  // One-time legacy conversion: only `autoEffort: true` with switch on becomes Auto; absent or `false` stays Manual.
   assert.equal(convertLegacyAutoEffort(true, true), true);
   assert.equal(convertLegacyAutoEffort(true, false), false);
-  assert.equal(convertLegacyAutoEffort(undefined, true), true);
+  assert.equal(convertLegacyAutoEffort(undefined, true), false);
   assert.equal(convertLegacyAutoEffort(undefined, false), false);
+  assert.equal(convertLegacyAutoEffort(null, true), false);
   assert.equal(convertLegacyAutoEffort(false, true), false);
   assert.equal(resolveEffortAuto({ effortAuto: true, autoEffort: false }, false), true);
   assert.equal(resolveEffortAuto({ effortAuto: false, autoEffort: true }, true), false);
   assert.equal(resolveEffortAuto({ autoEffort: true }, false), false);
   assert.equal(resolveEffortAuto({ autoEffort: true }, true), true);
-  assert.equal(resolveEffortAuto({}, true), true);
+  assert.equal(resolveEffortAuto({}, true), false);
   assert.equal(resolveEffortAuto({}, false), false);
 
   // Master switch gates Auto: explicit effortAuto === true + switch on + installed judge activates Auto.
@@ -121,6 +122,9 @@ test('update regression: legacy localStorage prefs with autoEffort: true convert
   assert.equal(Object.hasOwn(convertedOn.modelSelection, 'autoEffort'), false);
   assert.equal(needsLegacyAutoEffortConversion(convertedOn.modelSelection), false);
   assert.equal(await labelFor(convertedOn.modelSelection), 'Opus Auto');
+  const unflaggedOn = convertLegacyModelSelection({ provider: 'anthropic', model: 'opus', effort: 'high' }, true);
+  assert.equal(unflaggedOn.effortAuto, false);
+  assert.equal(await labelFor(unflaggedOn), 'Opus High');
 
   // 2. Switch OFF + judge installed -> Manual (legacy autoEffort: true is NOT Auto!)
   await setSwitch(false, true);

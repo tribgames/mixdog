@@ -99,6 +99,39 @@ fn a_main_session_never_triggers_inside_the_target_it_just_compacted_to() {
     assert_eq!(policy(&at_top).trigger_tokens, 100_000);
 }
 
+/// A chosen window that reaches into the model's headroom (the larger of 5% of its whole window and 30,000 tokens; 5% alone
+/// when 30,000 would take half of it) triggers before it, for Lead and agents alike; a reduced window triggers at its own
+/// boundary, and a larger buffer or a lower limit the user set still wins.
+#[test]
+fn a_full_window_keeps_the_models_headroom_free() {
+    let on_model = |max: u64, settings: CompactSettings| CompactSettings { model_window: Some(max), ..settings };
+    assert_eq!(policy(&on_model(200_000, agent(200_000))).trigger_tokens, 170_000, "an agent on a 200k model keeps 30k free");
+    assert_eq!(policy(&on_model(200_000, main_session(200_000))).trigger_tokens, 170_000, "Lead on a 200k model keeps 30k free");
+    assert_eq!(policy(&on_model(200_000, main_session(180_000))).trigger_tokens, 170_000, "a window inside the headroom");
+    assert_eq!(policy(&on_model(1_000_000, agent(1_000_000))).trigger_tokens, 950_000, "a 1M model keeps its 5%, 50k");
+    assert_eq!(policy(&on_model(50_000, agent(50_000))).trigger_tokens, 47_500, "a window the floor would halve keeps 5%");
+    assert_eq!(policy(&on_model(60_000, agent(60_000))).trigger_tokens, 57_000, "30k of a 60k window is half: 5%");
+    assert_eq!(policy(&on_model(200_000, agent(120_000))).trigger_tokens, 120_000, "a 60% window keeps its own trigger");
+    assert_eq!(policy(&on_model(200_000, main_session(60_000))).trigger_tokens, 60_000, "a 30% window keeps its own trigger");
+    let buffered = CompactSettings { buffer_tokens: 40_000, ..agent(200_000) };
+    assert_eq!(policy(&on_model(200_000, buffered)).trigger_tokens, 160_000, "a larger buffer wins");
+    let limited = CompactSettings { auto_limit: Some(150_000), ..agent(200_000) };
+    assert_eq!(policy(&on_model(200_000, limited)).trigger_tokens, 150_000, "a lower limit wins");
+    assert_eq!(policy(&agent(200_000)).trigger_tokens, 200_000, "an unknown model window adds no headroom");
+}
+
+/// The headroom cap never sits below what a compaction leaves plus its gap (a lower trigger compacts on every send), never
+/// follows a stated window smaller than the session's own, and wins over the floor a small buffer keeps above the target.
+#[test]
+fn the_headroom_cap_stays_above_the_target_and_wins_over_the_buffer_floor() {
+    let on_model = |max: u64, settings: CompactSettings| CompactSettings { model_window: Some(max), ..settings };
+    let big_target = CompactSettings { target_tokens: Some(180_000), ..agent(200_000) };
+    assert_eq!(policy(&on_model(200_000, big_target)).trigger_tokens, 181_024, "the target plus the 1% gap, not 170k");
+    assert_eq!(policy(&on_model(128_000, agent(400_000))).trigger_tokens, 370_000, "a stated window below the session's is stale");
+    let floored = CompactSettings { target_tokens: Some(175_000), request_reserve_tokens: 5_000, ..main_session(200_000) };
+    assert_eq!(policy(&on_model(200_000, floored)).trigger_tokens, 176_024, "the cap wins over the target-plus-reserve floor");
+}
+
 #[test]
 fn the_reserve_is_the_request_reserve_plus_the_operators_headroom_and_the_headroom_lowers_the_trigger() {
     let settings = CompactSettings { buffer_tokens: 20_000, request_reserve_tokens: 3_000, configured_reserve_tokens: 2_000, ..agent(100_000) };

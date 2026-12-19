@@ -72,10 +72,7 @@ fn text(header: &Header, key: &str) -> String {
     }
 }
 
-/// `isAgentOwner(session)`: a delegated worker.
-fn is_agent_owner(header: &Header) -> bool {
-    text(header, "owner").trim().to_lowercase() == "agent"
-}
+use mixdog_store::agent_mode::is_agent_owner;
 
 /// `resolveSessionMode({ session }).mode === "agent"` for a record with no stored mode.
 fn resolves_to_agent_mode(header: &Header) -> bool {
@@ -179,18 +176,46 @@ pub fn stamp_cache_opts_with_env(header: &mut Header, env_ttl: &str) {
     header.insert("providerCacheOptsOverride".into(), Value::Bool(false));
 }
 
-pub fn refreshed_cache_opts(header: &Header) -> Option<Value> {
-    refreshed_with_env(header, env_messages_ttl().trim())
+/// The policy to write over the header's, when it differs. `warmed_at`: when the session's warm chain last read the cache
+/// of the header's route (epoch ms), which keeps the written cache readable past the last send.
+pub fn refreshed_cache_opts(header: &Header, warmed_at: Option<u64>) -> Option<Value> {
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+    refreshed_at(header, env_messages_ttl().trim(), now_ms, warmed_at)
 }
 
-/// [`refreshed_cache_opts`] with `MIXDOG_CACHE_MESSAGES_TTL` stated (it overrides every non-one-shot tail). A policy
-/// the route no longer takes (a wire that moved off Messages) is cleared to `null`, as a header stamped on such a route holds.
+/// [`refreshed_cache_opts`] with `MIXDOG_CACHE_MESSAGES_TTL` stated (it overrides every non-one-shot tail) and no live cache.
+/// A policy the route no longer takes (a wire that moved off Messages) is cleared to `null`, as a header stamped on such a
+/// route holds.
+#[cfg(test)]
 fn refreshed_with_env(header: &Header, env_ttl: &str) -> Option<Value> {
+    refreshed_at(header, env_ttl, 0, None)
+}
+
+/// The policy at `now_ms`. The lifetimes stay what the session's last request wrote while the cache it wrote is still
+/// readable (`should1hCacheTTL`'s latch): a changed lifetime is a new cache key, so it would rewrite the whole prefix. A
+/// route that no longer writes breakpoints still clears them.
+fn refreshed_at(header: &Header, env_ttl: &str, now_ms: u64, warmed_at: Option<u64>) -> Option<Value> {
     if header.get("providerCacheOptsOverride") == Some(&Value::Bool(true)) {
         return None;
     }
-    let next = header_opts(header, env_ttl).unwrap_or(Value::Null);
-    (header.get("providerCacheOpts").unwrap_or(&Value::Null) != &next).then_some(next)
+    let stored = header.get("providerCacheOpts").unwrap_or(&Value::Null);
+    let mut next = header_opts(header, env_ttl).unwrap_or(Value::Null);
+    let held = stored.get("cacheStrategy").filter(|strategy| strategy.is_object());
+    if let (Some(held), Some(strategy)) = (held, next.get_mut("cacheStrategy"))
+        && written_cache_live(header, held, now_ms, warmed_at)
+    {
+        *strategy = held.clone();
+    }
+    (stored != &next).then_some(next)
+}
+
+/// Whether the cache written under `strategy` is still readable at `now_ms`: its lifetime runs from the later of the
+/// session's last send and the warm chain's last read of it.
+fn written_cache_live(header: &Header, strategy: &Value, now_ms: u64, warmed_at: Option<u64>) -> bool {
+    let sent_at = header.get("lastProviderSendAt").and_then(Value::as_f64).filter(|at| at.is_finite() && *at > 0.0);
+    let read_at = sent_at.into_iter().chain(warmed_at.filter(|at| *at > 0).map(|at| at as f64)).reduce(f64::max);
+    let lifetime = mixdog_ai::service::routes::tail_cache_lifetime_ms(&text(header, "provider"), Some(strategy));
+    matches!((read_at, lifetime), (Some(read_at), Some(lifetime)) if (now_ms as f64) < read_at + lifetime as f64)
 }
 
 #[cfg(test)]
@@ -218,6 +243,43 @@ mod tests {
         assert_eq!(messages_of(&on_1h), None, "a header already on 1h is left alone");
     }
 
+    /// The lifetimes are latched while the cache the last request wrote is readable: neither the `5m` → `1h` move nor a
+    /// changed `MIXDOG_CACHE_MESSAGES_TTL` rewrites a live prefix; once it has lapsed the refresh applies, and a route
+    /// that no longer writes breakpoints still clears them.
+    #[test]
+    fn the_lifetimes_are_latched_while_the_written_cache_is_readable() {
+        const SENT: u64 = 1_800_000_000_000;
+        let five_minutes = json!({ "cacheStrategy": { "tools": "none", "system": "1h", "tier3": "1h", "messages": "5m" } });
+        let mut on_5m = lead(five_minutes.clone());
+        on_5m.insert("lastProviderSendAt".into(), json!(SENT));
+        assert_eq!(refreshed_at(&on_5m, "", SENT + 4 * 60_000, None), None, "the live 5m tail is kept");
+        assert_eq!(refreshed_at(&on_5m, "", SENT + 5 * 60_000, None).map(|opts| opts["cacheStrategy"]["messages"].clone()), Some(json!("1h")));
+
+        let mut on_1h = lead(refreshed_at(&on_5m, "", SENT + 5 * 60_000, None).unwrap());
+        on_1h.insert("lastProviderSendAt".into(), json!(SENT));
+        assert_eq!(refreshed_at(&on_1h, "5m", SENT + 50 * 60_000, None), None, "an env change waits for the live 1h tail");
+        assert_eq!(refreshed_at(&on_1h, "5m", SENT + 60 * 60_000, None).map(|opts| opts["cacheStrategy"]["messages"].clone()), Some(json!("5m")));
+
+        on_1h.insert("provider".into(), json!("xai"));
+        assert_eq!(refreshed_at(&on_1h, "", SENT + 60_000, None), Some(Value::Null), "a route without breakpoints clears them");
+    }
+
+    /// A cache the warm chain kept reading past the last send is still live: its lifetime runs from the chain's last read.
+    #[test]
+    fn a_cache_the_warmer_kept_alive_keeps_its_lifetimes() {
+        const SENT: u64 = 1_800_000_000_000;
+        let mut on_5m = lead(json!({ "cacheStrategy": { "tools": "none", "system": "1h", "tier3": "1h", "messages": "5m" } }));
+        on_5m.insert("lastProviderSendAt".into(), json!(SENT));
+        let warmed = Some(SENT + 4 * 60_000);
+        assert_eq!(refreshed_at(&on_5m, "", SENT + 6 * 60_000, warmed), None, "read by the warm 2 min ago: still live");
+        assert_eq!(
+            refreshed_at(&on_5m, "", SENT + 9 * 60_000, warmed).map(|opts| opts["cacheStrategy"]["messages"].clone()),
+            Some(json!("1h")),
+            "lapsed since the warm's read"
+        );
+        assert_eq!(refreshed_at(&on_5m, "", SENT + 4 * 60_000, Some(SENT - 60 * 60_000)), None, "an older warm read changes nothing");
+    }
+
     /// An explicit policy keeps what it holds; a stamped one on a provider that takes no policy is cleared; a delegated
     /// worker, like any other session, picks up `1h` for its message tail.
     #[test]
@@ -225,10 +287,10 @@ mod tests {
         let held = json!({ "cacheStrategy": { "messages": "5m" } });
         let mut overridden = lead(held.clone());
         overridden.insert("providerCacheOptsOverride".into(), json!(true));
-        assert_eq!(refreshed_cache_opts(&overridden), None);
+        assert_eq!(refreshed_cache_opts(&overridden, None), None);
         let mut other = lead(held.clone());
         other.insert("provider".into(), json!("xai"));
-        assert_eq!(refreshed_cache_opts(&other), Some(Value::Null));
+        assert_eq!(refreshed_cache_opts(&other, None), Some(Value::Null));
 
         let mut worker = lead(held.clone());
         worker.insert("owner".into(), json!("agent"));

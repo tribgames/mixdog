@@ -49,13 +49,14 @@ export function patchCachedGitPanelInfo(host: GitPanelApi | undefined, patch: Pa
 }
 
 export function preloadGitPanelInfo(host: GitPanelApi | undefined): Promise<GitPanelInfo | null> {
-  if (!host?.githubCliStatus) return Promise.resolve(null);
+  const githubCliStatus = host?.githubCliStatus;
+  if (!host || !githubCliStatus) return Promise.resolve(null);
   const entry = cacheEntry(host);
   if (entry.promise) return entry.promise;
   entry.promise = (async (): Promise<GitPanelInfo> => {
     // A failed probe keeps the last known value — a transient gh/IPC hiccup
     // must not blank an already-painted card.
-    const status = await host.githubCliStatus!().catch(() => entry.value?.status ?? null);
+    const status = await githubCliStatus.call(host).catch(() => entry.value?.status ?? null);
     let account: DesktopGithubCliAccount | null = null;
     if (status?.authenticated && host.githubCliAccount) {
       account = await host.githubCliAccount().catch(() => entry.value?.account ?? null);

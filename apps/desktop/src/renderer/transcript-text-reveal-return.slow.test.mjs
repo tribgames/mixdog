@@ -162,20 +162,36 @@ async function leaveRevealing(p, after, { frames = 6, back = 0 } = {}) {
     async (painted, more, away, key, whole, frames, back) => {
       const read = new Function(`return (${painted})`)();
       const { core, ws } = window.rig;
-      const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
-      core.stream('A', more);
-      for (let at = 0; at < frames; at += 1) await frame();
-      const left = read(key);
-      ws.open(ws.session(away));
-      const out = [];
-      if (back === 0) return { left, frames: out };
-      for (let at = 0; at < back; at += 1) await frame();
-      ws.open(ws.session('A'));
-      for (let at = 0; at < 600 && !(out.at(-1) >= whole); at += 1) {
-        await frame();
-        out.push(read(key));
+      // The reveal paces by the page clock, the case counts frames: the clock moves a 60 Hz frame each frame, so a slow
+      // runner's long frames do not run the reveal ahead of them.
+      const clock = performance.now;
+      let time = clock();
+      performance.now = () => time;
+      const frame = () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => {
+            time += 1000 / 60;
+            resolve();
+          })
+        );
+      try {
+        core.stream('A', more);
+        for (let at = 0; at < frames; at += 1) await frame();
+        const left = read(key);
+        ws.open(ws.session(away));
+        const out = [];
+        if (back === 0) return { left, frames: out };
+        for (let at = 0; at < back; at += 1) await frame();
+        ws.open(ws.session('A'));
+        for (let at = 0; at < 600 && !(out.at(-1) >= whole); at += 1) {
+          await frame();
+          out.push(read(key));
+        }
+        return { left, frames: out };
+      } finally {
+        const ahead = Math.max(0, time - clock());
+        performance.now = () => clock() + ahead;
       }
-      return { left, frames: out };
     },
     PAINTED,
     more,

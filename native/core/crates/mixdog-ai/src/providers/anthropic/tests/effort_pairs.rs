@@ -165,7 +165,7 @@ fn a_route_that_takes_no_effort_update_sends_each_requests_own_effort_as_before(
             let body: Value = serde_json::from_slice(&sent.body).expect("json");
             assert_eq!(body["output_config"]["effort"], json!(plain.options.effort), "{name}");
             assert!(messages(&body).iter().all(|message| message["role"] != "system"), "{name}: no control message");
-            assert!(!beta_names(&sent).iter().any(|beta| beta.starts_with("mid-conversation-output-config")), "{name}");
+            assert!(!beta_names(&sent).iter().any(|beta| beta.starts_with("mid-conversation-output-config") || beta.starts_with("per-turn-control")), "{name}");
         }
     }
 }

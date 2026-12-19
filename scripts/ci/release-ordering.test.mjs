@@ -98,7 +98,10 @@ test('the branch and the tag move only once the hidden draft holds the whole rel
   const feed = at(/upload-release-assets\.sh latest-mac\.yml/);
   const archives = at(/publish-npm\.mjs upload-runtime /);
   const verify = at(/release-assets\.mjs verify-desktop/);
-  assert.ok(feed >= 0 && archives >= 0 && feed < verify && archives < verify, 'the feed and the archives are in the draft it verifies');
+  assert.ok(
+    feed >= 0 && archives >= 0 && feed < verify && archives < verify,
+    'the feed and the archives are in the draft it verifies'
+  );
   assert.ok(!ancestors(release.jobs, 'seal-release').has('push-release-refs'));
 });
 
@@ -123,18 +126,26 @@ test('the job that pushes the refs reads the complete draft itself, right before
   const push = at(/git push --atomic/);
   assert.ok(verify >= 0 && verify < push, 'the draft is verified before the push');
   assert.equal(job.steps[verify].if, undefined, 'a rehearsal verifies its draft too');
-  assert.ok(!job.steps.slice(verify + 1, push).some((step) => step.uses || /release-assets|upload/.test(step.run ?? '')));
+  assert.ok(
+    !job.steps.slice(verify + 1, push).some((step) => step.uses || /release-assets|upload/.test(step.run ?? ''))
+  );
   const env = job.steps[verify].env;
   // The verifier runs on a stub draft with only this step's variables: each one it reads must be one the step sets.
   const stub = Object.fromEntries(Object.keys(env).map((key) => [key, '[]']));
   Object.assign(stub, { RELEASE_ID: '1', RELEASE_TAG: 'v0.0.0', RELEASE_REF: 'a'.repeat(40) });
   if (process.env.SystemRoot) stub.SystemRoot = process.env.SystemRoot;
-  const child = spawnSync(process.execPath, ['--input-type=module', '-e', VERIFY_READS], { env: stub, encoding: 'utf8' });
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', VERIFY_READS], {
+    env: stub,
+    encoding: 'utf8',
+  });
   assert.equal(child.status, 0, child.stderr);
   const reads = JSON.parse(child.stdout);
   for (const key of reads.filter((key) => !key.startsWith('GITHUB_')))
     assert.ok(env[key], `the verification reads ${key}`);
-  assert.ok(['SERVER_BUNDLES_MANIFEST', 'RELEASE_VERSION'].every((key) => reads.includes(key)), 'the verifier reached its records');
+  assert.ok(
+    ['SERVER_BUNDLES_MANIFEST', 'RELEASE_VERSION'].every((key) => reads.includes(key)),
+    'the verifier reached its records'
+  );
   // a job's outputs reach only the jobs that need it directly
   for (const value of Object.values(env))
     for (const [, dep] of String(value).matchAll(/needs\.([\w-]+)\.outputs/g))
@@ -175,7 +186,9 @@ test('publish-npm downloads only the npm tarball artifact into staged-npm/npm-ta
   const upload = pack.steps.find((s) => s.id === 'tarball-only');
   assert.equal(upload.with.path, 'npm-tarballs/*.tgz');
   const download = pub.steps.find(
-    (s) => s.uses?.startsWith('actions/download-artifact@') && s.with?.['artifact-ids'] === '${{ needs.pack-npm.outputs.tarball_artifact_id }}'
+    (s) =>
+      s.uses?.startsWith('actions/download-artifact@') &&
+      s.with?.['artifact-ids'] === '${{ needs.pack-npm.outputs.tarball_artifact_id }}'
   );
   assert.ok(download, 'publish-npm downloads tarball_artifact_id');
   assert.equal(download.with['digest-mismatch'], 'error');
@@ -196,7 +209,10 @@ test('macOS packaging overlaps npm ci with runtime staging after artifact downlo
     assert.ok(i >= 0, `missing step: ${label}`);
     return i;
   };
-  const reqId = mustIdx((s) => s.name === 'Require the prepared runtime artifact ID', 'Require the prepared runtime artifact ID');
+  const reqId = mustIdx(
+    (s) => s.name === 'Require the prepared runtime artifact ID',
+    'Require the prepared runtime artifact ID'
+  );
   const dlRt = mustIdx((s) => s.name === 'Download the prepared runtime', 'Download the prepared runtime');
   const macIn = mustIdx((s) => s.id === 'mac-inputs', 'mac-inputs');
   const selectOut = mustIdx((s) => s.id === 'package-output', 'package-output');
@@ -205,13 +221,18 @@ test('macOS packaging overlaps npm ci with runtime staging after artifact downlo
     (s) => s.name === 'Clean up macOS signing material and keychain search list',
     'Clean up macOS signing material and keychain search list'
   );
-  const verifySig = mustIdx((s) => s.name === 'Verify macOS signature and notarization', 'Verify macOS signature and notarization');
+  const verifySig = mustIdx(
+    (s) => s.name === 'Verify macOS signature and notarization',
+    'Verify macOS signature and notarization'
+  );
   const macAssets = mustIdx((s) => s.id === 'mac-assets', 'mac-assets');
   assert.ok(reqId < dlRt && dlRt < macIn);
   for (const name of ['Download common desktop output', 'Take the process-tree helper', 'Download the server manifest'])
     assert.ok(mustIdx((s) => s.name === name, name) < macIn, name);
   assert.ok(mustIdx((s) => s.uses === './.github/actions/stage-mixdogd', 'stage-mixdogd') < macIn);
-  assert.ok(macIn < selectOut && selectOut < unixPkg && unixPkg < cleanup && cleanup < verifySig && cleanup < macAssets);
+  assert.ok(
+    macIn < selectOut && selectOut < unixPkg && unixPkg < cleanup && cleanup < verifySig && cleanup < macAssets
+  );
   assert.equal(steps[dlRt].with['artifact-ids'], '${{ inputs.prepared_runtime_id }}');
   assert.equal(steps[dlRt].with['digest-mismatch'], 'error');
   assert.equal(steps[macIn].if, "inputs.platform == 'darwin'");
@@ -224,7 +245,8 @@ test('macOS packaging overlaps npm ci with runtime staging after artifact downlo
   ])
     assert.match(String(steps[mustIdx((s) => s.name === name, name)].if ?? ''), /inputs\.platform != 'darwin'/, name);
 
-  const bash = process.platform === 'win32' ? `${process.env.ProgramFiles || 'C:/Program Files'}/Git/bin/bash.exe` : 'bash';
+  const bash =
+    process.platform === 'win32' ? `${process.env.ProgramFiles || 'C:/Program Files'}/Git/bin/bash.exe` : 'bash';
   const rendered = steps[macIn].run.replaceAll('${{ inputs.arch }}', 'x64');
   assert.equal(spawnSync(bash, ['--noprofile', '--norc', '-n'], { input: rendered, encoding: 'utf8' }).status, 0);
   const runCase = (mode) =>
@@ -289,7 +311,11 @@ test('macOS packaging overlaps npm ci with runtime staging after artifact downlo
 
 test('notarize-mac reports archive, notarize, and staple timings and keeps retry, rejection, skip, and secret hygiene', () => {
   const script = JSON.stringify(fileURLToPath(new URL('../../apps/desktop/scripts/notarize-mac.cjs', import.meta.url)));
-  const secrets = { APPLE_API_KEY: '/tmp/secret-key.p8', APPLE_API_KEY_ID: 'SECRETKID', APPLE_API_ISSUER: 'secret-issuer' };
+  const secrets = {
+    APPLE_API_KEY: '/tmp/secret-key.p8',
+    APPLE_API_KEY_ID: 'SECRETKID',
+    APPLE_API_ISSUER: 'secret-issuer',
+  };
   const probe = (mode, env = secrets) => {
     const code = `
       const cp = require('node:child_process');
@@ -337,7 +363,13 @@ test('notarize-mac reports archive, notarize, and staple timings and keeps retry
   assert.match(ok.out, /\[notarize-mac\] archive: 10ms/);
   assert.match(ok.out, /\[notarize-mac\] notarize: 20ms \(Accepted\)/);
   assert.match(ok.out, /\[notarize-mac\] staple: 30010ms \(attempts=2\)/);
-  assert.deepEqual(ok.result.calls, ['ditto -c', 'xcrun notarytool submit', 'rm -f', 'xcrun stapler staple', 'xcrun stapler staple']);
+  assert.deepEqual(ok.result.calls, [
+    'ditto -c',
+    'xcrun notarytool submit',
+    'rm -f',
+    'xcrun stapler staple',
+    'xcrun stapler staple',
+  ]);
   const rej = probe('rejected');
   assert.match(rej.result.msg, /notarization sub-1 ended as Invalid/);
   assert.ok(rej.result.calls.includes('xcrun notarytool log') && rej.result.calls.includes('rm -f'));

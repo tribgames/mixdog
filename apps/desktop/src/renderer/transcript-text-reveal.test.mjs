@@ -126,7 +126,7 @@ test('coding: later text reveals on animation frames, fading in', async (t) => {
   await step(view, tick, 5);
   await view.render([prompt('u1'), live('steps', 's1', `Hi ${'word '.repeat(40)}`)]);
   assert.equal(painted(view.host), 2, 'nothing before the next frame');
-  for (let i = 0; i < 3; i += 1) await step(view, tick, 200);
+  for (let i = 0; i < 3; i += 1) await step(view, tick, 50);
   const shown = painted(view.host);
   assert.ok(shown > 2 && shown < 200, `paced (${shown})`);
   assert.ok(fading(view.host).length > 0);
@@ -191,12 +191,34 @@ test('coding: a still-streaming reply drops its fade wrappers even when the time
   await view.cleanup();
 });
 
+test('coding: a long first text reveals over the following frames, fading in, not at once', async (t) => {
+  const { view, tick } = await pane(t, 'long-first');
+  await view.render([prompt('u1'), live('long-first', 'l1', BIG)]);
+  assert.equal(painted(view.host), 1, 'its first character');
+  const grew = [];
+  for (let i = 0; i < 40 && painted(view.host) < BIG.trim().length; i += 1) {
+    const before = painted(view.host);
+    await step(view, tick, 16);
+    grew.push(painted(view.host) - before);
+  }
+  assert.equal(view.host.querySelector('.markdown').textContent, BIG.trim(), 'all of it showed');
+  assert.ok(grew.length >= 6, `over frames: ${grew}`);
+  assert.ok(Math.max(...grew) < BIG.length / 3, `no frame takes most of it: ${grew}`);
+  assert.ok(fading(view.host).length > 0, 'fading in');
+  await view.cleanup();
+});
+
 test('coding: a reply that showed unfaded settles the moment it ends, with no fade to wait for', async (t) => {
   const { view } = await pane(t, 'unfaded');
   const article = () => view.host.querySelector('.message.assistant');
-  // Past 400 characters the first text shows at once, unfaded.
+  // Hidden, the first text shows at once, unfaded.
+  let hidden = true;
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+  t.after(() => delete document.hidden);
   await view.render([prompt('u1'), live('unfaded', 'n1', BIG)]);
+  assert.equal(painted(view.host), BIG.trim().length);
   assert.deepEqual(fading(view.host), []);
+  hidden = false;
   await view.render([prompt('u1'), live('unfaded', 'n1', BIG, false)]);
   assert.ok(article().classList.contains('settled'), 'nothing fades, so nothing holds it live');
   await view.cleanup();
@@ -302,7 +324,7 @@ test('coding: a settled render React never commits leaves the committed reveal w
   await view.render([prompt('u1'), live('abandon', 'a1', 'Hi ')]);
   await step(view, tick, 5);
   await view.render([prompt('u1'), live('abandon', 'a1', full)]);
-  for (let i = 0; i < 10 && painted(view.host) <= 2; i += 1) await step(view, tick, 200);
+  for (let i = 0; i < 10 && painted(view.host) <= 2; i += 1) await step(view, tick, 50);
   const cursor = painted(view.host);
   assert.ok(cursor > 2 && cursor < full.trim().length / 2, `mid-backlog (${cursor} of ${full.trim().length})`);
   // The same reply renders settled, but a sibling throws: React discards
@@ -323,7 +345,7 @@ test('coding: a settled render React never commits leaves the committed reveal w
   await act(async () => discarded.unmount());
   await view.render([prompt('u1'), live('abandon', 'a1', full)]);
   assert.equal(painted(view.host), cursor, 'the committed row keeps its cursor');
-  for (let i = 0; i < 5 && painted(view.host) === cursor; i += 1) await step(view, tick, 200);
+  for (let i = 0; i < 5 && painted(view.host) === cursor; i += 1) await step(view, tick, 50);
   const next = painted(view.host);
   assert.ok(next > cursor && next < full.trim().length, `it goes on in steps (${next})`);
   assert.equal(fading(view.host).at(-1).style.getPropertyValue('--mx-fade-ms'), FADE, 'still fading in');
@@ -333,7 +355,9 @@ test('coding: a settled render React never commits leaves the committed reveal w
 test('coding: a table row waits for its newline, a code line streams within its line', async (t) => {
   const { view } = await pane(t, 'rows');
   const table = '| a | b |\n| - | - |\n| c | d';
-  // Over 400 characters: the first text shows at once.
+  // Hidden, the first text shows at once.
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+  t.after(() => delete document.hidden);
   const lead = `${'x'.repeat(400)}\n\n`;
   await view.render([prompt('u1'), live('rows', 'b1', `${lead}${table}`)]);
   assert.equal(view.host.querySelectorAll('tr').length, 1, 'the row being typed waits');
@@ -352,7 +376,54 @@ test('coding: a bare list marker waits for its first glyph', async (t) => {
   await view.cleanup();
 });
 
-test('agent chat: deltas closer than 33 ms land in one paint, unfaded; unfinished rows are held', async (t) => {
+test('agent chat paces its live text as the coding transcript does', async (t) => {
+  const { transcriptRowNode } = await import('./conversation-support.tsx');
+  const tick = installClock(t);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(() => act(async () => root.unmount()));
+  const render = async (text) => {
+    const row = {
+      _tag: 'AssistantPart',
+      key: 'agent-chat:a1',
+      turnKey: 't',
+      live: true,
+      item: { id: 'a1', kind: 'assistant', text, streaming: true },
+    };
+    const node = transcriptRowNode(row, {
+      disclosureScope: 'agent-chat',
+      optimisticActivityStartedAt: 0,
+      readOnly: false,
+      retryDisabled: false,
+      settledItems: [],
+      latestCompletion: undefined,
+      settledTurnKeys: [],
+      snapshot: { sessionId: 'agent-chat' },
+      onRetryTurn() {},
+      onOpenSettings() {},
+      quietTools: true,
+    });
+    await act(async () =>
+      root.render(React.createElement(MarkdownSessionContext.Provider, { value: 'agent-chat' }, node))
+    );
+    await parsed(host);
+  };
+  await render('Hi ');
+  tick(5);
+  const full = `Hi ${'word '.repeat(80)}`;
+  await render(full);
+  for (let i = 0; i < 3; i += 1) {
+    tick(16);
+    await act(async () => sleep(16));
+    await parsed(host);
+  }
+  const shown = painted(host);
+  assert.ok(shown > 2 && shown < full.trim().length, `paced, not whole (${shown} of ${full.trim().length})`);
+  assert.ok(fading(host).length > 0, 'its words fade in');
+});
+
+test('unpaced (a row of an entering conversation): deltas closer than 33 ms land in one paint, unfaded; unfinished rows are held', async (t) => {
   const { view, tick } = await pane(t, 'chat');
   await view.render([prompt('u1'), live('chat', 'h1', 'Hi', true, false)]);
   tick(10);
@@ -411,6 +482,46 @@ test('coding: under the entering context what arrived shows whole; once it is of
     shown >= delivered.trim().length && shown < more.trim().length,
     `what arrives after the reveal is paced (${shown})`
   );
+});
+
+test('coding: a row first mounting mid-stream as its conversation enters shows what had arrived unfaded; only later text fades', async (t) => {
+  const tick = installClock(t);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(() => act(async () => root.unmount()));
+  const render = async (text, entering) => {
+    await act(async () =>
+      root.render(
+        React.createElement(
+          MarkdownSessionContext.Provider,
+          { value: 'entered' },
+          React.createElement(
+            TranscriptEnteringContext.Provider,
+            { value: entering },
+            [prompt('u1'), live('entered', 'm1', text)].map((props) =>
+              React.createElement(TranscriptRow, { key: String(props.item.id), ...props })
+            )
+          )
+        )
+      )
+    );
+    await parsed(host);
+  };
+  const present = `Hi ${'word '.repeat(60)}`;
+  await render(present, true);
+  assert.equal(painted(host), present.trim().length, 'what had arrived shows whole');
+  assert.deepEqual(fading(host), [], 'and unfaded');
+  await render(present, false);
+  assert.deepEqual(fading(host), [], 'still unfaded once the conversation entered');
+  tick(10);
+  await render(`${present}later words arrive`, false);
+  for (let i = 0; i < 5 && !/later/.test(host.textContent); i += 1) await step({ host }, tick, 50);
+  const faded = fading(host)
+    .map((phrase) => phrase.textContent)
+    .join('');
+  assert.match(faded, /later/, 'what arrives after fades in');
+  assert.doesNotMatch(faded, /word word/, 'what had arrived does not');
 });
 
 test('a mounted live row keeps revealing when more than 64 other live rows are recorded', async (t) => {

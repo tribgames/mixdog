@@ -403,6 +403,8 @@ pub struct CompactUsageReport {
     pub reasoning_tokens_complete: bool,
     /// The convention of the adapter that produced the usage.
     pub input_excludes_cache: bool,
+    /// The summary request's time (`requestMs`); 0 when unknown.
+    pub request_ms: u64,
 }
 
 /// The request the loop is about to send, as its pre-send check judged it.
@@ -759,9 +761,7 @@ impl SteerPermit {
     }
 
     pub(crate) fn is_unarmed(&self) -> bool {
-        self.shared
-            .as_ref()
-            .is_some_and(|shared| matches!(*shared.phase.lock().unwrap_or_else(std::sync::PoisonError::into_inner), PermitPhase::Unarmed))
+        self.shared.as_ref().is_some_and(|shared| matches!(*shared.phase.lock().unwrap_or_else(std::sync::PoisonError::into_inner), PermitPhase::Unarmed))
     }
 
     pub(crate) fn sender(&self) -> mpsc::Sender<ProducerMsg> {
@@ -770,8 +770,8 @@ impl SteerPermit {
 
     /// Suppresses [`Drop`]'s `NotSent` after handing the commit message to the actor while keeping
     /// the shared phase `Unarmed` so a concurrent Stop/turn-end/undo still revokes it synchronously.
-    pub(crate) fn detach_for_actor_commit(mut self) -> AttemptId {
-        self.shared.take().expect("live permit").attempt_id
+    pub(crate) fn detach_for_actor_commit(mut self) {
+        self.shared.take().expect("live permit");
     }
 
     pub fn attempt_id(&self) -> AttemptId {
@@ -990,7 +990,7 @@ impl NativeSteerPermit {
             () = self.cancel.cancelled() => return Err(RunError::Cancelled),
             sent = tx.send(msg) => sent.map_err(|_| RunError::Closed)?,
         }
-        let _ = self.permit.detach_for_actor_commit();
+        self.permit.detach_for_actor_commit();
         Ok(Queued { rx, scoped: false })
     }
 }

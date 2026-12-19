@@ -20,6 +20,7 @@ use mixdog_app_protocol::v2::params::InstructionsGetInstructionFileParams;
 use mixdog_app_protocol::v2::params::InstructionsListHarnessToolsParams;
 use mixdog_app_protocol::v2::params::InstructionsListInstructionFilesParams;
 use mixdog_app_protocol::v2::params::InstructionsPreviewHarnessParams;
+use mixdog_app_protocol::v2::params::InstructionsPreviewModelRuleMatchesParams;
 use mixdog_app_protocol::v2::params::InstructionsResetHarnessCategoryParams;
 use mixdog_app_protocol::v2::params::InstructionsResetInstructionFileParams;
 use mixdog_app_protocol::v2::params::InstructionsSaveHarnessMetaParams;
@@ -36,8 +37,10 @@ use mixdog_core_api::service::Admit;
 use mixdog_core_api::service::DomainService;
 use mixdog_core_config::config::harness::COMMON_PROJECT_ID;
 use mixdog_core_config::config::harness::COMMON_PROJECT_LABEL;
+use mixdog_core_config::config::harness::HarnessMeta;
 use mixdog_core_config::config::harness::ModelRuleSpec;
 use mixdog_core_config::config::harness::ProjectInstructionSpec;
+use mixdog_core_config::config::harness::backup_path;
 use mixdog_core_config::config::harness::instruction_revision;
 use mixdog_core_config::config::harness::list_model_rule_ids;
 use mixdog_core_config::config::harness::list_project_instruction_ids;
@@ -90,23 +93,50 @@ const FILE_MAX_BYTES: usize = 256 * 1024;
 const GROUPS: [&str; 6] = ["delegation", "outputStyle", "shared", "role", "model", "project"];
 const HARNESS_CATEGORIES: [&str; 7] = ["system", "model", "tools", "style", "mode", "flow", "roles"];
 const MODES: [&str; 4] = ["none", "focused", "balanced", "swarm"];
-const STYLES: [(&str, &str); 5] = [
-    ("detailed", "Detailed"),
-    ("simple", "Simple"),
-    ("minimal", "Minimal"),
-    ("extreme-minimal", "Extreme Minimal"),
-    ("common", "Shared Output Format"),
-];
-const ROLES: [(&str, &str, &str); 8] = [
-    ("lead", "Lead", "lead/LEAD.md"),
+const STYLES: [(&str, &str); 5] =
+    [("detailed", "Detailed"), ("simple", "Simple"), ("minimal", "Minimal"), ("extreme-minimal", "Extreme Minimal"), ("common", "Shared Output Format")];
+const ROLES: [(&str, &str, &str); 2] = [("lead", "Lead", "lead/LEAD.md"), ("agent", "Agent", "agent/AGENT.md")];
+/// Built-in agents' own files, edited from their workflow dialogs and Mixy's profile: resolvable as `role` items but
+/// kept out of the roles list and its category reset.
+const BUILTIN_AGENT_FILES: [(&str, &str, &str); 9] = [
     ("lead-identity", "Lead Identity", "lead/identity.md"),
-    ("lead-progress", "Lead Progress", "lead/progress.md"),
-    ("bot", "Bot", "agent-mode/AGENT_MODE.md"),
-    ("bot-progress", "Bot Progress", "agent-mode/progress.md"),
-    ("mixy", "Mixy", "agent-mode/MIXY.md"),
-    ("agent", "Agent", "agent/AGENT.md"),
+    ("lead-persona", "Lead Persona", "lead/PERSONA.md"),
+    ("mixy", "Mixy", "bot-mode/MIXY.md"),
     ("explorer", "Explorer", "agent/EXPLORER.md"),
+    ("explorer-persona", "Explorer Persona", "agent/EXPLORER_PERSONA.md"),
+    ("maintainer", "Maintainer", "agent/MAINTAINER.md"),
+    ("maintainer-persona", "Maintainer Persona", "agent/MAINTAINER_PERSONA.md"),
+    ("web-search", "Web Search", "agent/WEB_SEARCH.md"),
+    ("web-search-persona", "Web Search Persona", "agent/WEB_SEARCH_PERSONA.md"),
 ];
+/// The shared rule that took over the bot conduct once kept as the `bot` role file (`agent-mode/AGENT_MODE.md`).
+const BOT_MODE_RULE: &str = "90-bot-mode";
+/// Shared rules renumbered so the rules every session gets come first and the ones a tool or session kind switches
+/// follow: a user's edit, switch and order move to the new id.
+const SHARED_RULE_RENAMES: [(&str, &str); 20] = [
+    ("30-exploration", "15-exploration"),
+    ("35-implementation", "20-implementation"),
+    ("40-editing", "25-editing"),
+    ("45-destructive", "30-destructive"),
+    ("50-execution", "35-execution"),
+    ("60-verification", "40-verification"),
+    ("70-delivery", "45-delivery"),
+    ("15-skills", "50-skills"),
+    ("25-plan", "52-plan"),
+    ("20-research", "54-research"),
+    ("06-explore-calls", "56-explore-calls"),
+    ("31-explore-scope", "58-explore-scope"),
+    ("32-agents", "60-agents"),
+    ("39-edit-authoring", "62-edit-authoring"),
+    ("38-patch-authoring", "64-patch-authoring"),
+    ("46-worktrees", "66-worktrees"),
+    ("71-showing-visuals", "68-showing-visuals"),
+    ("79-recall", "70-recall"),
+    ("80-memory", "72-memory"),
+    ("72-bot-mode", BOT_MODE_RULE),
+];
+/// Rule files whose folder was renamed (`agent-mode/` became `bot-mode/`): a user's edit moves to the new path.
+const RULE_FILE_RENAMES: [(&str, &str); 1] = [("agent-mode/MIXY.md", "bot-mode/MIXY.md")];
 
 /// Where the texts live.
 #[derive(Clone, Debug)]
@@ -138,13 +168,18 @@ pub struct HarnessPreviewRequest {
     pub project_id: Option<String>,
 }
 
-/// Composes a preview of the effective harness prompt (`instructions/previewHarness`) and lists
-/// the live tool catalog (`instructions/listHarnessTools`).
+/// Composes a preview of the effective harness prompt (`instructions/previewHarness`), lists
+/// the live tool catalog (`instructions/listHarnessTools`) and the configured routes a model rule
+/// reaches (`instructions/previewModelRuleMatches`).
 #[async_trait]
 pub trait HarnessPreview: Send + Sync {
     async fn preview(&self, request: HarnessPreviewRequest) -> Result<Value, String>;
     async fn list_tools(&self) -> Result<Value, String> {
         Ok(Value::Array(Vec::new()))
+    }
+    /// `{ routes: [{ role, agentId?, name?, fallback, provider, model, languageUnknown }], count, staleProviders, staleModels }`.
+    async fn model_rule_matches(&self, _query: InstructionsPreviewModelRuleMatchesParams) -> Result<Value, String> {
+        Ok(json!({ "routes": [], "count": 0, "staleProviders": [], "staleModels": [] }))
     }
 }
 
@@ -209,6 +244,121 @@ fn body_of_style(text: &str) -> String {
     js_trim(&frontmatter().replace(text, "")).to_owned()
 }
 
+/// What a shared rule's frontmatter requires: `tools`, any one of which the session may call, and `for`, the sessions
+/// it is written for (`bots`: bot mode).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SharedRuleCondition {
+    pub tools: Vec<String>,
+    pub roles: Vec<String>,
+}
+
+pub fn shared_rule_condition(markdown: &str) -> SharedRuleCondition {
+    let mut condition = SharedRuleCondition::default();
+    let Some(block) = meta_block().captures(markdown) else {
+        return condition;
+    };
+    let list = |value: &str| value.split(',').map(js_trim).filter(|name| !name.is_empty()).map(str::to_owned).collect();
+    for line in block[1].lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        match js_trim(key) {
+            "tools" => condition.tools = list(js_trim(value)),
+            "for" => condition.roles = list(js_trim(value)),
+            _ => {}
+        }
+    }
+    condition
+}
+
+/// Carries a user's shared-rule state to the current ids, once: edited texts of renumbered rules, of the retired
+/// `bot` role file and of rule files in a renamed folder move to their new files, and switched-off or reordered rules
+/// keep their state under the new ids.
+pub async fn migrate_shared_rules(data_dir: PathBuf, tokens: &LaneTokens) -> Result<(), CoreError> {
+    on_lane(tokens.durability_io, &mixdog_rt::CancellationToken::new(), move |lane| {
+        let move_error = move_shared_rule_files(lane, &data_dir).err();
+        let meta_error = update_harness_meta(lane, &data_dir, rename_shared_ids).err().map(bad_argument);
+        match move_error.or(meta_error) {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    })
+    .await?
+}
+
+fn move_shared_rule_files(lane: &mixdog_rt::InLane<DurabilityIo>, data_dir: &Path) -> Result<(), CoreError> {
+    let shared = data_dir.join("rules").join("shared");
+    let mut first_error = None;
+    for (old, new) in SHARED_RULE_RENAMES {
+        if let Err(error) = move_user_file(lane, &shared.join(format!("{old}.md")), &shared.join(format!("{new}.md")))
+            && first_error.is_none()
+        {
+            first_error = Some(error);
+        }
+    }
+    if let Err(error) = move_user_file(lane, &data_dir.join("rules").join("agent-mode").join("AGENT_MODE.md"), &shared.join(format!("{BOT_MODE_RULE}.md")))
+        && first_error.is_none()
+    {
+        first_error = Some(error);
+    }
+    let rules = data_dir.join("rules");
+    for (old, new) in RULE_FILE_RENAMES {
+        if let Err(error) = move_user_file(lane, &rules.join(old), &rules.join(new))
+            && first_error.is_none()
+        {
+            first_error = Some(error);
+        }
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+fn rename_shared_ids(meta: &mut HarnessMeta) {
+    let renamed = |id: &str| SHARED_RULE_RENAMES.iter().find(|(old, _)| *old == id).map(|(_, new)| *new);
+    for block in &mut meta.disabled_blocks {
+        if block == "role/bot" {
+            *block = format!("shared/{BOT_MODE_RULE}");
+        } else if let Some(new) = block.strip_prefix("shared/").and_then(renamed) {
+            *block = format!("shared/{new}");
+        }
+    }
+    for id in meta.order.get_mut("shared").into_iter().flatten() {
+        if let Some(new) = renamed(id) {
+            *id = new.to_owned();
+        }
+    }
+}
+
+/// Moves a user's file and its backup from `from` to `to`, once: a file already at `to` wins and the stale one goes, so
+/// a later reset cannot bring it back.
+#[allow(clippy::disallowed_methods, reason = "body of a durability-io lane job")]
+fn move_user_file(lane: &mixdog_rt::InLane<DurabilityIo>, from: &Path, to: &Path) -> Result<(), CoreError> {
+    let (from_backup, to_backup) = (backup_path(from), backup_path(to));
+    if !from.is_file() && !from_backup.is_file() {
+        return Ok(());
+    }
+    locked(to, || {
+        if to.exists() {
+            return remove_with_backup(from);
+        }
+        // Drop any orphaned backup beside an absent target so it cannot attach to the moved file or block rename on Windows.
+        remove_file_forced(&to_backup).map_err(|e| io_failure(DOMAIN, &e))?;
+        let move_if_there = |source: &Path, target: &Path| if source.is_file() { mixdog_statefile::rename_with_retry(lane, source, target) } else { Ok(()) };
+        to.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| move_if_there(&from_backup, &to_backup))
+            .and_then(|()| move_if_there(from, to))
+            .map_err(|error| failed(DOMAIN, format!("moving {}: {error}", from.display())))
+    })
+}
+
+/// A shared rule's text without its frontmatter.
+pub fn shared_rule_body(markdown: &str) -> String {
+    body_of_style(markdown)
+}
+
 /// The id `outputStyleMetaFromMarkdown(text, "<file_id>.md")` assigns, `None` where it
 /// yields no style (the shared partial or an unusable id).
 fn style_id_of(markdown: &str, file_id: &str) -> Option<String> {
@@ -236,10 +386,6 @@ fn style_id_of(markdown: &str, file_id: &str) -> Option<String> {
     let named = meta.get("name").and_then(Value::as_str).map(style_slug).unwrap_or_default();
     let id = if named.is_empty() { file_id } else { named };
     (!id.is_empty()).then_some(id)
-}
-
-fn normalize_text(text: &str) -> String {
-    normalize_rule_text(text)
 }
 
 /// `decodeInstructionFile`: the text, or why the bytes cannot serve.
@@ -324,12 +470,6 @@ fn heading_label(path: &Path, fallback: &str) -> String {
     fallback.to_owned()
 }
 
-fn backup_path(path: &Path) -> PathBuf {
-    let mut backup = path.as_os_str().to_owned();
-    backup.push(".bak");
-    PathBuf::from(backup)
-}
-
 fn remove_with_backup(path: &Path) -> Result<(), CoreError> {
     remove_file_forced(&backup_path(path)).map_err(|e| io_failure(DOMAIN, &e))?;
     remove_file_forced(path).map_err(|e| io_failure(DOMAIN, &e))
@@ -343,8 +483,8 @@ fn raw_expected_revision(container: Option<&Value>) -> Option<Value> {
 impl Item {
     fn body(&self, text: &str) -> String {
         match self.group {
-            Group::Delegation | Group::Shared | Group::Role => text.to_owned(),
-            Group::OutputStyle => body_of_style(text),
+            Group::Delegation | Group::Role => text.to_owned(),
+            Group::Shared | Group::OutputStyle => body_of_style(text),
             Group::Model => parse_model_rule(text, &self.id).body,
             Group::Project => parse_project_instruction(text, &self.id).body,
         }
@@ -434,6 +574,7 @@ impl Item {
         };
         let accepted = user_text.is_some_and(|text| self.accepts(text));
         let user_body = match user_text {
+            Some(text) if accepted && self.group == Group::Shared => text.to_owned(),
             Some(text) if accepted => self.body(text),
             _ => String::new(),
         };
@@ -452,19 +593,11 @@ impl Item {
         };
         let label = active_model_spec.as_ref().map_or_else(|| self.label.clone(), |spec| spec.label.clone());
         let modified = if self.group == Group::Model {
-            if shipped_exists {
-                usable && normalize_text(user_text.unwrap_or_default()) != normalize_text(&shipped_text)
-            } else {
-                usable
-            }
+            if shipped_exists { usable && normalize_rule_text(user_text.unwrap_or_default()) != normalize_rule_text(&shipped_text) } else { usable }
         } else {
-            usable && normalize_text(&user_body) != normalize_text(&default_body)
+            usable && normalize_rule_text(&user_body) != normalize_rule_text(&default_body)
         };
-        let digest_body = if self.group == Group::Model {
-            if usable { user_text.unwrap_or_default() } else { shipped_text.as_str() }
-        } else {
-            body.as_str()
-        };
+        let digest_body = if self.group == Group::Model { if usable { user_text.unwrap_or_default() } else { shipped_text.as_str() } } else { body.as_str() };
         let revision = instruction_revision(usable, problem, digest_body);
         let mut state = Map::new();
         state.insert("group".into(), json!(self.group_name()));
@@ -480,6 +613,15 @@ impl Item {
             state.insert("model".into(), json!(spec.model));
             state.insert("language".into(), json!(spec.language));
             state.insert("role".into(), json!(spec.role));
+        }
+        if self.group == Group::Shared {
+            let condition = shared_rule_condition(&shipped_text);
+            if !condition.tools.is_empty() {
+                state.insert("tools".into(), json!(condition.tools));
+            }
+            if !condition.roles.is_empty() {
+                state.insert("for".into(), json!(condition.roles));
+            }
         }
         if let Some(problem) = problem {
             state.insert("problem".into(), json!(problem));
@@ -505,25 +647,21 @@ impl Item {
 
 fn validate_model_slug(raw: &str) -> Result<String, CoreError> {
     let trimmed = js_trim(raw);
-    model_rule_slug(trimmed)
-        .filter(|slug| slug == trimmed)
-        .ok_or_else(|| {
-            bad_argument(
-                "model rule id must be a lowercase hyphenated slug starting with a letter or digit (letters, digits, '-', '.'; no '..' or trailing '.')".into(),
-            )
-        })
+    model_rule_slug(trimmed).filter(|slug| slug == trimmed).ok_or_else(|| {
+        bad_argument(
+            "model rule id must be a lowercase hyphenated slug starting with a letter or digit (letters, digits, '-', '.'; no '..' or trailing '.')".into(),
+        )
+    })
 }
 
 fn validate_project_slug(raw: &str) -> Result<String, CoreError> {
     let trimmed = js_trim(raw);
-    project_instruction_slug(trimmed)
-        .filter(|slug| slug == trimmed)
-        .ok_or_else(|| {
-            bad_argument(
-                "project instruction id must be a lowercase hyphenated slug starting with a letter or digit (letters, digits, '-', '.'; no '..' or trailing '.')"
-                    .into(),
-            )
-        })
+    project_instruction_slug(trimmed).filter(|slug| slug == trimmed).ok_or_else(|| {
+        bad_argument(
+            "project instruction id must be a lowercase hyphenated slug starting with a letter or digit (letters, digits, '-', '.'; no '..' or trailing '.')"
+                .into(),
+        )
+    })
 }
 
 fn project_item(paths: &InstructionPaths, id: &str) -> Item {
@@ -543,6 +681,21 @@ fn model_item(paths: &InstructionPaths, id: &str) -> Item {
         label: id.to_owned(),
         shipped: shipped_model_rules_dir(&paths.shipped_rules).join(format!("{id}.md")),
         user: user_model_rules_dir(&paths.data_dir).join(format!("{id}.md")),
+    }
+}
+
+fn shared_item(paths: &InstructionPaths, id: String) -> Item {
+    let shipped = paths.shipped_rules.join("shared").join(format!("{id}.md"));
+    Item { group: Group::Shared, label: heading_label(&shipped, &id), user: paths.data_dir.join("rules").join("shared").join(format!("{id}.md")), id, shipped }
+}
+
+fn role_item(paths: &InstructionPaths, id: &str, label: &str, rel: &str) -> Item {
+    Item {
+        group: Group::Role,
+        id: id.to_owned(),
+        label: label.to_owned(),
+        shipped: paths.shipped_rules.join(rel),
+        user: paths.data_dir.join("rules").join(rel),
     }
 }
 
@@ -575,31 +728,17 @@ fn resolve_item(paths: &InstructionPaths, group: &str, id: &str) -> Result<Item,
             })
         }
         "shared" => {
-            let ids = shipped_shared_ids(&paths.shipped_rules);
-            if !ids.iter().any(|candidate| candidate == id) {
+            if !shipped_shared_ids(&paths.shipped_rules).iter().any(|candidate| candidate == id) {
                 return Err(bad_argument(format!("shared rule \"{id}\" not found")));
             }
-            let shipped = paths.shipped_rules.join("shared").join(format!("{id}.md"));
-            Ok(Item {
-                group: Group::Shared,
-                id: id.to_owned(),
-                label: heading_label(&shipped, id),
-                shipped,
-                user: paths.data_dir.join("rules").join("shared").join(format!("{id}.md")),
-            })
+            Ok(shared_item(paths, id.to_owned()))
         }
         "role" => {
-            let Some((_, label, rel)) = ROLES.iter().find(|(role, _, _)| *role == id) else {
-                let ids: Vec<&str> = ROLES.iter().map(|(role, _, _)| *role).collect();
+            let Some((id, label, rel)) = ROLES.iter().chain(BUILTIN_AGENT_FILES.iter()).find(|(role, _, _)| *role == id) else {
+                let ids: Vec<&str> = ROLES.iter().chain(BUILTIN_AGENT_FILES.iter()).map(|(role, _, _)| *role).collect();
                 return Err(bad_argument(format!("role instruction must be one of {}", ids.join(", "))));
             };
-            Ok(Item {
-                group: Group::Role,
-                id: id.to_owned(),
-                label: (*label).to_owned(),
-                shipped: paths.shipped_rules.join(rel),
-                user: paths.data_dir.join("rules").join(rel),
-            })
+            Ok(role_item(paths, id, label, rel))
         }
         "model" => {
             let slug = validate_model_slug(id)?;
@@ -625,24 +764,8 @@ fn collect_group_items(paths: &InstructionPaths, group: &str) -> Result<Vec<Item
     match group {
         "delegation" => MODES.iter().map(|mode| resolve_item(paths, "delegation", mode)).collect(),
         "outputStyle" => STYLES.iter().map(|(style, _)| resolve_item(paths, "outputStyle", style)).collect(),
-        "shared" => Ok(shipped_shared_ids(&paths.shipped_rules)
-            .into_iter()
-            .map(|id| {
-                let shipped = paths.shipped_rules.join("shared").join(format!("{id}.md"));
-                let label = heading_label(&shipped, &id);
-                Item { group: Group::Shared, user: paths.data_dir.join("rules").join("shared").join(format!("{id}.md")), id, label, shipped }
-            })
-            .collect()),
-        "role" => Ok(ROLES
-            .iter()
-            .map(|(id, label, rel)| Item {
-                group: Group::Role,
-                id: (*id).to_owned(),
-                label: (*label).to_owned(),
-                shipped: paths.shipped_rules.join(rel),
-                user: paths.data_dir.join("rules").join(rel),
-            })
-            .collect()),
+        "shared" => Ok(shipped_shared_ids(&paths.shipped_rules).into_iter().map(|id| shared_item(paths, id)).collect()),
+        "role" => Ok(ROLES.iter().map(|(id, label, rel)| role_item(paths, id, label, rel)).collect()),
         "model" => Ok(list_model_rule_ids(&paths.shipped_rules, &paths.data_dir).into_iter().map(|id| model_item(paths, &id)).collect()),
         "project" => Ok(list_project_instruction_ids(&paths.data_dir).into_iter().map(|id| project_item(paths, &id)).collect()),
         _ => Err(bad_argument(format!("instruction group must be one of {}", GROUPS.join(", ")))),
@@ -792,10 +915,10 @@ impl InstructionsService {
             let equals_shipped = if item.group == Group::Project {
                 false
             } else if item.group == Group::Model {
-                shipped_exists && normalize_text(&rendered) == normalize_text(&shipped_text)
+                shipped_exists && normalize_rule_text(&rendered) == normalize_rule_text(&shipped_text)
             } else {
                 let default_body = before["defaultBody"].as_str().unwrap_or_default();
-                normalize_text(body) == normalize_text(default_body)
+                normalize_rule_text(body) == normalize_rule_text(default_body)
             };
             if equals_shipped {
                 return remove_with_backup(&item.user);
@@ -811,7 +934,12 @@ impl InstructionsService {
         })
     }
 
-    fn write_model_rule(item: &Item, spec: &ModelRuleSpec, expected: Option<&Value>, lane: &mixdog_rt::InLane<mixdog_rt::DurabilityIo>) -> Result<(), CoreError> {
+    fn write_model_rule(
+        item: &Item,
+        spec: &ModelRuleSpec,
+        expected: Option<&Value>,
+        lane: &mixdog_rt::InLane<mixdog_rt::DurabilityIo>,
+    ) -> Result<(), CoreError> {
         locked(&item.user, || {
             let before = item.state();
             let shipped_found = read_instruction_file(&item.shipped);
@@ -823,7 +951,7 @@ impl InstructionsService {
                 _ => String::new(),
             };
             let rendered = serialize_model_rule(spec);
-            if shipped_exists && normalize_text(&rendered) == normalize_text(&shipped_text) {
+            if shipped_exists && normalize_rule_text(&rendered) == normalize_rule_text(&shipped_text) {
                 return remove_with_backup(&item.user);
             }
             let bytes = rendered.into_bytes();
@@ -927,8 +1055,10 @@ impl InstructionsService {
             req,
             move || async move {
                 let (saved, _) = on_lane(durability, &cancel, move |lane| {
-                    update_harness_meta(lane, &data_dir, |meta| meta.apply_patch(patch.disabled_blocks, patch.order, patch.disabled_tools))
-                        .map_err(bad_argument)
+                    update_harness_meta(lane, &data_dir, |meta| {
+                        meta.apply_patch(patch.disabled_blocks, patch.order, patch.disabled_tools, patch.class_disabled_tools)
+                    })
+                    .map_err(bad_argument)
                 })
                 .await??;
                 changed.changed().await;
@@ -1046,13 +1176,7 @@ impl InstructionsService {
         if body.contains('\0') {
             return Err(bad_argument("project instruction text must be plain text".into()));
         }
-        let spec = ProjectInstructionSpec {
-            id: id.clone(),
-            label: input.label.unwrap_or_default(),
-            path: input.project_path,
-            body,
-        }
-        .normalized();
+        let spec = ProjectInstructionSpec { id: id.clone(), label: input.label.unwrap_or_default(), path: input.project_path, body }.normalized();
         let expected = raw_expected_revision(req.params.get("input"));
         let item = project_item(&self.paths, &id);
         let target = item.clone();
@@ -1126,6 +1250,11 @@ impl InstructionsService {
         self.preview.list_tools().await.map_err(bad_argument)
     }
 
+    async fn preview_model_rule_matches(&self, req: &CoreRequest) -> Result<Value, CoreError> {
+        let params: InstructionsPreviewModelRuleMatchesParams = decode(req)?;
+        self.preview.model_rule_matches(params).await.map_err(bad_argument)
+    }
+
     async fn preview_harness(&self, req: &CoreRequest) -> Result<Value, CoreError> {
         let params: InstructionsPreviewHarnessParams = decode(req)?;
         let options = params.options.unwrap_or_default();
@@ -1172,7 +1301,9 @@ fn reset_category_files(lane: &mixdog_rt::InLane<mixdog_rt::DurabilityIo>, paths
         "mode" => MODES.iter().map(|id| (format!("delegation/{id}"), paths.data_dir.join("orchestration").join(format!("{id}.md")))).collect(),
         "flow" => Vec::new(),
         "roles" => ROLES.iter().map(|(id, _, rel)| (format!("role/{id}"), paths.data_dir.join("rules").join(rel))).collect(),
-        _ => return ResetOutcome { result: Err(bad_argument(format!("harness category must be one of {}", HARNESS_CATEGORIES.join(", ")))), did_change: false },
+        _ => {
+            return ResetOutcome { result: Err(bad_argument(format!("harness category must be one of {}", HARNESS_CATEGORIES.join(", ")))), did_change: false };
+        }
     };
     // Validate metadata before removing any override so malformed `harness.json` leaves files intact,
     // and commit metadata only after all removals succeed so a failed removal never re-enables a disabled override.
@@ -1205,11 +1336,12 @@ fn reset_category_files(lane: &mixdog_rt::InLane<mixdog_rt::DurabilityIo>, paths
         "model" => meta.clear_group("model", |id| !shipped_model_ids.contains(id)),
         "tools" => {
             meta.disabled_tools.clear();
+            meta.class_disabled_tools.clear();
             meta.clear_group("tools", |_| false);
         }
         "style" => meta.clear_group("outputStyle", |_| false),
         "mode" => meta.clear_group("delegation", |_| false),
-        "roles" => meta.clear_group("role", |_| false),
+        "roles" => meta.clear_group("role", |id| BUILTIN_AGENT_FILES.iter().any(|(builtin, _, _)| *builtin == id)),
         _ => {}
     }) {
         Ok(updated) => updated,
@@ -1236,6 +1368,7 @@ impl DomainService for InstructionsService {
             "instructions/deleteProjectInstruction" => self.delete_project_instruction(&req).await?,
             "instructions/listHarnessTools" => self.list_harness_tools(&req).await?,
             "instructions/previewHarness" => self.preview_harness(&req).await?,
+            "instructions/previewModelRuleMatches" => self.preview_model_rule_matches(&req).await?,
             other => return Err(wrong_method(DOMAIN, other)),
         };
         Ok(Reply::Value(value))
@@ -1257,6 +1390,7 @@ impl DomainService for InstructionsService {
             "instructions/deleteProjectInstruction",
             "instructions/listHarnessTools",
             "instructions/previewHarness",
+            "instructions/previewModelRuleMatches",
         ]
     }
 

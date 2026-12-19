@@ -1,5 +1,15 @@
 import { ArrowUpRight, SquareTerminal } from 'lucide-react';
-import { type MutableRefObject, type ReactNode, createContext, useContext, useId, useState } from 'react';
+import {
+  type MutableRefObject,
+  type ReactNode,
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react';
 import type { ToolApprovalDecision } from '../shared/contract';
 import type { Handoff, TerminalTaskStatus } from './agent-chat-place';
 import { collapseHandoffs, taskReportIsQuiet } from './agent-chat-place';
@@ -14,6 +24,7 @@ import { AskUserRecord, formatLocalAskUserResult } from './ask-user-record';
 import { approvalQuestions, type QuestionDraft } from './question-card-logic';
 import { approvalInstanceKey } from './renderer-logic.mjs';
 import { CopyControl } from './transcript-primitives';
+import { announceDisclosureToggle } from './transcript-disclosure-toggle';
 import { HeightSeat } from './transcript-height-motion';
 import { useSessionAttentionIndex } from './session-attention-index';
 import { useSessionTitle } from './session-glance-store';
@@ -52,7 +63,8 @@ function HandoffQuestionCard({ pending, line }: { pending: HandoffQuestionEntry;
   const id = String(pending.id ?? '');
   const questions = approvalQuestions(pending.args);
   if (!context || !id || !questions) return null;
-  const settledResult = typeof pending.record === 'string' ? pending.record : answered?.id === id ? answered.result : null;
+  const settledResult =
+    typeof pending.record === 'string' ? pending.record : answered?.id === id ? answered.result : null;
   const { chatSessionId } = context;
   const resolve = async (decision: ToolApprovalDecision) => {
     const accepted = await window.mixdogDesktop.resolveToolApprovalForSession(chatSessionId, id, decision);
@@ -72,7 +84,9 @@ function HandoffQuestionCard({ pending, line }: { pending: HandoffQuestionEntry;
             agentMode={context.agentMode}
           />
         ) : (
-          <AskUserRecord item={{ kind: 'tool', id, name: 'ask_user', args: pending.args, result: settledResult, status: 'done' }} />
+          <AskUserRecord
+            item={{ kind: 'tool', id, name: 'ask_user', args: pending.args, result: settledResult, status: 'done' }}
+          />
         )}
       </HeightSeat>
     </>
@@ -251,6 +265,20 @@ function AgentTaskWait({ routine }: { routine: Record<string, unknown> }) {
 
 function AgentTaskCard({ routine, status }: { routine: Record<string, unknown>; status: string }) {
   const [open, setOpen] = useState(false);
+  // The reader's toggle is announced to the transcript, and lands when the answer's seat has eased to its height.
+  const cardRef = useRef<HTMLElement>(null);
+  const landing = useRef<(() => void) | null>(null);
+  const land = useCallback(() => {
+    const landed = landing.current;
+    landing.current = null;
+    landed?.();
+  }, []);
+  useEffect(() => land, [land]);
+  const toggle = () => {
+    land();
+    landing.current = announceDisclosureToggle(cardRef.current, !open);
+    setOpen(!open);
+  };
   const sessionId = String(routine.sessionId || '');
   const agentId = typeof routine.agentId === 'string' ? routine.agentId : '';
   const { label } = useRoomContacts(Boolean(agentId));
@@ -265,7 +293,12 @@ function AgentTaskCard({ routine, status }: { routine: Record<string, unknown>; 
     ...(files ? [t('Turn changes: {{count}} files changed', { count: files })] : []),
   ].join(' · ');
   return (
-    <section className="turn-changes-card mx-task-card" data-status={status} aria-label={t('Task session')}>
+    <section
+      ref={cardRef}
+      className="turn-changes-card mx-task-card"
+      data-status={status}
+      aria-label={t('Task session')}
+    >
       <div className="turn-changes-head">
         {member ? (
           <RoomMemberFace member={member} className="turn-changes-icon mx-task-card-face" />
@@ -282,7 +315,7 @@ function AgentTaskCard({ routine, status }: { routine: Record<string, unknown>; 
           </span>
         </span>
         {answer && (
-          <button type="button" className="mx-routine-more" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <button type="button" className="mx-routine-more" aria-expanded={open} onClick={toggle}>
             {open ? t('Show less') : t('View message')}
           </button>
         )}
@@ -296,10 +329,14 @@ function AgentTaskCard({ routine, status }: { routine: Record<string, unknown>; 
           <ArrowUpRight size={12} aria-hidden="true" />
         </button>
       </div>
-      {open && answer && (
-        <div className="mx-task-card-answer">
-          <MarkdownBody text={answer} copyControl={CopyControl} />
-        </div>
+      {answer && (
+        <HeightSeat motionKey={open} onLanded={land}>
+          {open && (
+            <div className="mx-task-card-answer">
+              <MarkdownBody text={answer} copyControl={CopyControl} />
+            </div>
+          )}
+        </HeightSeat>
       )}
     </section>
   );
@@ -311,6 +348,11 @@ function AgentTaskCard({ routine, status }: { routine: Record<string, unknown>; 
 export function AgentTaskLine({ routine }: { routine: Record<string, unknown> }) {
   const status = String(routine.status || '');
   if (taskReportIsQuiet(routine)) return null;
-  if (status === 'blocked') return <AgentTaskWait routine={routine} />;
-  return <AgentTaskCard routine={routine} status={status} />;
+  const blocked = status === 'blocked';
+  // A task waiting on its session's question becomes its report card: the line eases between them.
+  return (
+    <HeightSeat motionKey={blocked}>
+      {blocked ? <AgentTaskWait routine={routine} /> : <AgentTaskCard routine={routine} status={status} />}
+    </HeightSeat>
+  );
 }

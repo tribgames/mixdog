@@ -302,7 +302,7 @@ function StudioTopbar({
       <div className="studio-topbar-tools">
         {balance !== null && (
           <span className="studio-balance" data-tooltip={t('Dreamina credits left')}>
-            <Zap size={13} aria-hidden="true" />
+            <Zap size={14} aria-hidden="true" />
             {Number.isFinite(Number(balance)) ? Number(balance).toLocaleString() : balance}
           </span>
         )}
@@ -522,11 +522,11 @@ function StudioAssetTile({
             onClick={() => onUseAsReference(asset)}
           >
             {referenceAction.busy ? (
-              <ProgressSpinner size={15} className="studio-spinner" aria-hidden="true" />
+              <ProgressSpinner size={16} className="studio-spinner" aria-hidden="true" />
             ) : asset.kind === 'image' ? (
-              <ImagePlus size={15} aria-hidden="true" />
+              <ImagePlus size={16} aria-hidden="true" />
             ) : (
-              <Paperclip size={15} aria-hidden="true" />
+              <Paperclip size={16} aria-hidden="true" />
             )}
           </button>
           <button
@@ -536,10 +536,10 @@ function StudioAssetTile({
             disabled={!asset.prompt.trim()}
             onClick={() => onRegenerate(asset)}
           >
-            <RotateCcw size={15} aria-hidden="true" />
+            <RotateCcw size={16} aria-hidden="true" />
           </button>
           <button type="button" aria-label={t('Download')} data-tooltip={t('Download')} onClick={() => onSave(asset)}>
-            <Download size={15} aria-hidden="true" />
+            <Download size={16} aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -548,7 +548,7 @@ function StudioAssetTile({
             data-tooltip={t('Delete')}
             onClick={() => onDelete(asset)}
           >
-            <Trash2 size={15} aria-hidden="true" />
+            <Trash2 size={16} aria-hidden="true" />
           </button>
           {/* Every action of the work, in a menu (a sheet on a phone): where the row above does not fit or
               nothing hovers, it is the only control on the tile. */}
@@ -564,7 +564,7 @@ function StudioAssetTile({
               onOpenMenu(asset, { x: box.right, y: box.bottom + 4 }, true);
             }}
           >
-            <Ellipsis size={15} aria-hidden="true" />
+            <Ellipsis size={16} aria-hidden="true" />
           </button>
         </div>
       )}
@@ -585,6 +585,46 @@ function StudioAssetTile({
       )}
     </figure>
   );
+}
+
+/** A work moves into any board, a new one named on the spot, or out of the one it is in. */
+function boardMenuItems(
+  asset: MediaAsset,
+  boards: readonly StudioBoard[],
+  onMoveToBoard: (asset: MediaAsset, boardId: string) => void,
+  onNewBoard: (asset: MediaAsset) => void
+): ScmContextMenuItem[] {
+  const current = boards.some((board) => board.id === asset.boardId) ? asset.boardId : '';
+  return [
+    {
+      id: 'board',
+      label: current ? t('Move to board') : t('Add to board'),
+      children: [
+        ...boards.map((board) => ({
+          id: `board:${board.id}`,
+          label: board.name,
+          checked: board.id === current,
+          onSelect: () => onMoveToBoard(asset, board.id),
+        })),
+        {
+          id: 'board:new',
+          label: t('New board…'),
+          separatorBefore: boards.length > 0,
+          onSelect: () => onNewBoard(asset),
+        },
+        ...(current
+          ? [
+              {
+                id: 'board:none',
+                label: t('Remove from board'),
+                separatorBefore: true,
+                onSelect: () => onMoveToBoard(asset, ''),
+              },
+            ]
+          : []),
+      ],
+    },
+  ];
 }
 
 export function StudioGallery({
@@ -732,40 +772,6 @@ export function StudioGallery({
   );
   const closeContextMenu = useCallback(() => setOpenMenu(null), []);
   const phone = usePhoneSurfaceMarked();
-  // A work moves into any board, a new one named on the spot, or out of the one it is in.
-  const boardMenu = (asset: MediaAsset): ScmContextMenuItem[] => {
-    const current = boards.some((board) => board.id === asset.boardId) ? asset.boardId : '';
-    return [
-      {
-        id: 'board',
-        label: current ? t('Move to board') : t('Add to board'),
-        children: [
-          ...boards.map((board) => ({
-            id: `board:${board.id}`,
-            label: board.name,
-            checked: board.id === current,
-            onSelect: () => onMoveToBoard(asset, board.id),
-          })),
-          {
-            id: 'board:new',
-            label: t('New board…'),
-            separatorBefore: boards.length > 0,
-            onSelect: () => onNewBoard(asset),
-          },
-          ...(current
-            ? [
-                {
-                  id: 'board:none',
-                  label: t('Remove from board'),
-                  separatorBefore: true,
-                  onSelect: () => onMoveToBoard(asset, ''),
-                },
-              ]
-            : []),
-        ],
-      },
-    ];
-  };
   const resolveReferenceAction = useCallback(
     (asset: MediaAsset): StudioActionState =>
       referenceActionState ? referenceActionState(asset) : { enabled: true, reason: '' },
@@ -840,7 +846,7 @@ export function StudioGallery({
               onSelect: () => onCopyPrompt(liveAsset),
             },
             { id: 'select', label: t('Select'), onSelect: () => onSelectFrom(liveAsset) },
-            ...boardMenu(liveAsset),
+            ...boardMenuItems(liveAsset, boards, onMoveToBoard, onNewBoard),
             {
               id: 'delete',
               label: t('Delete'),
@@ -906,9 +912,7 @@ export function StudioGallery({
                 : t('“{{name}}” is empty', { name: openBoard.name })}
             </strong>
             <p>
-              {t(
-                'Move items here from their menu or selection mode. New generations here are added automatically.'
-              )}
+              {t('Move items here from their menu or selection mode. New generations here are added automatically.')}
             </p>
             {noProviderNotice}
           </div>

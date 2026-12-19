@@ -1,5 +1,5 @@
 import { Star } from 'lucide-react';
-import { type FormEvent, useId, useMemo, useState } from 'react';
+import { type FormEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { DesktopModelOption, DesktopModelSelection } from '../shared/contract';
 import type { AgentAvatarState } from '../shared/core-src/runtime/shared/agent-avatar.mjs';
 import { BOT_AGENT_KIND } from '../shared/core-src/runtime/shared/agent-route-config.mjs';
@@ -37,8 +37,8 @@ import type { RecordValue } from './desktop-types';
 
 const NO_IMAGES: AvatarImages = {};
 
-/** What a new bot is created from. Mixy keeps the runtime's own instructions
- *  unless 일하는 방식 is written, and its own look unless images are given. */
+/** What a new bot is created from. Mixy starts prefilled with its effective
+ *  MIXY.md rules and sends `body` only when the user edits that loaded text. */
 function createPayload({
   representative,
   custom,
@@ -49,6 +49,7 @@ function createPayload({
   route,
   persona,
   body,
+  initialBody,
 }: {
   representative: boolean;
   custom: boolean;
@@ -59,8 +60,11 @@ function createPayload({
   route: DesktopModelSelection | null;
   persona: string;
   body: string;
+  initialBody?: string | null;
 }): RecordValue {
   if (representative) {
+    const trimmedBody = body.trim();
+    const bodyChanged = typeof initialBody === 'string' ? trimmedBody !== initialBody.trim() : trimmedBody.length > 0;
     return {
       name: name.trim(),
       ...(custom ? { avatar: customAvatarPayload(draft) } : {}),
@@ -68,7 +72,7 @@ function createPayload({
       description: description.trim(),
       ...(route ? { route } : {}),
       ...(persona.trim() ? { persona: persona.trim() } : {}),
-      ...(body.trim() ? { body: body.trim() } : {}),
+      ...(initialBody !== null && bodyChanged ? { body: trimmedBody } : {}),
     };
   }
   return {
@@ -85,6 +89,8 @@ export function AgentCreateForm({
   models,
   providerNames,
   initialRoute = null,
+  initialBody,
+  bodyLoading = false,
   busy,
   error = '',
   prepareImage = prepareAgentAvatarImage,
@@ -99,6 +105,10 @@ export function AgentCreateForm({
   providerNames?: Record<string, string>;
   /** The composer's current model: the new agent starts on it. */
   initialRoute?: DesktopModelSelection | null;
+  /** Prefilled Mixy rules; `null` when loading failed so saving keeps the defaults. */
+  initialBody?: string | null;
+  /** True while Mixy's effective rules are still loading. */
+  bodyLoading?: boolean;
   /** 대표 에이전트 mode: creates Mixy, starting from its name and face. */
   representative?: boolean;
   busy: boolean;
@@ -112,7 +122,13 @@ export function AgentCreateForm({
   const [name, setName] = useState(representative ? MIXY_DEFAULT_NAME : '');
   const [route, setRoute] = useState<DesktopModelSelection>(() => initialRoute ?? { provider: '', model: '' });
   const [description, setDescription] = useState(() => (representative ? t('Primary assistant') : ''));
-  const [body, setBody] = useState('');
+  const [body, setBody] = useState(typeof initialBody === 'string' ? initialBody : '');
+  const bodyEdited = useRef(false);
+  useEffect(() => {
+    if (representative && !bodyEdited.current && typeof initialBody === 'string') {
+      setBody(initialBody);
+    }
+  }, [representative, initialBody]);
   const [persona, setPersona] = useState('');
   // 마스코트 = a mascot; 내 이미지 = own images per motion state.
   const [avatarKind, setAvatarKind] = useState<'mascot' | 'image'>('mascot');
@@ -122,7 +138,8 @@ export function AgentCreateForm({
   // A bot without a model could not take a turn (nothing is auto-picked): with
   // models to choose from, the dialog does not save without one.
   const modelChosen = Boolean(route.provider && route.model);
-  const ready = Boolean(name.trim() && (!custom || draft.idle) && (modelChosen || models.length === 0));
+  const bodyDisabled = bodyLoading || (representative && initialBody === null);
+  const ready = Boolean(name.trim() && (!custom || draft.idle) && (modelChosen || models.length === 0) && !bodyLoading);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!ready || busy) return;
@@ -137,6 +154,7 @@ export function AgentCreateForm({
         route: modelChosen ? route : null,
         persona,
         body,
+        initialBody,
       })
     );
   };
@@ -234,8 +252,14 @@ export function AgentCreateForm({
                 persona={persona}
                 body={body}
                 disabled={busy}
+                bodyDisabled={bodyDisabled}
+                mixy={representative}
                 onPersona={setPersona}
-                onBody={setBody}
+                onBody={(next) => {
+                  if (bodyDisabled) return;
+                  bodyEdited.current = true;
+                  setBody(next);
+                }}
               />
             </section>
           </div>
@@ -279,6 +303,32 @@ export function AgentCreateDialog({
     completeMutation,
     toastScope: 'workflow',
   });
+  const canReadBody = representative && Boolean(api?.invokeCapability);
+  const [initialBody, setInitialBody] = useState<string | null | undefined>(() => (canReadBody ? undefined : ''));
+  const [bodyError, setBodyError] = useState<ScreenNotice>('');
+  useEffect(() => {
+    if (!canReadBody || !api?.invokeCapability) {
+      setInitialBody('');
+      setBodyError('');
+      return;
+    }
+    let live = true;
+    setInitialBody(undefined);
+    setBodyError('');
+    Promise.resolve(api.invokeCapability?.<string>({ capability: 'getLeadAgentBody', args: [] }))
+      .then((result) => {
+        if (live) setInitialBody(typeof result?.value === 'string' ? result.value : '');
+      })
+      .catch((reason: unknown) => {
+        if (live) {
+          setInitialBody(null);
+          setBodyError({ error: reason });
+        }
+      });
+    return () => {
+      live = false;
+    };
+  }, [canReadBody]);
   const save = async (payload: RecordValue) => {
     const name = String(payload.name || '');
     const description = String(payload.description || '');
@@ -318,11 +368,14 @@ export function AgentCreateDialog({
       models={models}
       providerNames={providerNames}
       initialRoute={initialRoute}
+      initialBody={initialBody}
+      bodyLoading={canReadBody && initialBody === undefined}
       representative={representative}
       busy={Boolean(pending)}
-      error={error}
+      error={error || bodyError}
       onCancel={() => {
         setError('');
+        setBodyError('');
         onClose();
       }}
       onSave={(payload) => void save(payload)}

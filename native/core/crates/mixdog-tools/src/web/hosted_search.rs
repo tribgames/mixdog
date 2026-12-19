@@ -249,14 +249,26 @@ pub trait HostedSearchSender: Send + Sync {
     }
 }
 
+/// The user's text for Web Search: a replacement for the shipped system text (empty keeps it) and a persona
+/// section to add after it.
+#[async_trait]
+pub trait SearchInstructions: Send + Sync {
+    async fn read(&self) -> (String, String);
+}
+
 pub struct HostedWebSearch {
     routes: Arc<dyn SearchRoutes>,
     sender: Arc<dyn HostedSearchSender>,
+    instructions: Option<Arc<dyn SearchInstructions>>,
 }
 
 impl HostedWebSearch {
     pub fn new(routes: Arc<dyn SearchRoutes>, sender: Arc<dyn HostedSearchSender>) -> Arc<Self> {
-        Arc::new(Self { routes, sender })
+        Arc::new(Self { routes, sender, instructions: None })
+    }
+
+    pub fn with_instructions(routes: Arc<dyn SearchRoutes>, sender: Arc<dyn HostedSearchSender>, instructions: Arc<dyn SearchInstructions>) -> Arc<Self> {
+        Arc::new(Self { routes, sender, instructions: Some(instructions) })
     }
 }
 
@@ -415,7 +427,7 @@ fn hosted_tool(request: &NativeSearchRequest, tool_type: &str, family: SearchFam
     }
 }
 
-const SYSTEM_PROMPT: &str = "You are Mixdog native web search.\nUse the hosted web_search tool for current or external facts.\nAnswer concisely, cite source URLs, and do not request local tools or file edits.";
+const SYSTEM_PROMPT: &str = include_str!("../../../../../../src/rules/agent/WEB_SEARCH.md");
 
 fn first_text<'a>(source: &'a Map<String, Value>, names: &[&str]) -> &'a str {
     names.iter().filter_map(|name| source.get(*name).and_then(Value::as_str)).find(|text| !text.is_empty()).unwrap_or_default()
@@ -527,6 +539,15 @@ struct Answered {
 }
 
 impl HostedWebSearch {
+    async fn system(&self) -> String {
+        let (body, persona) = match &self.instructions {
+            Some(instructions) => instructions.read().await,
+            None => Default::default(),
+        };
+        let body = if body.is_empty() { js_trim(SYSTEM_PROMPT).to_owned() } else { body };
+        if persona.is_empty() { body } else { format!("{body}\n\n{persona}") }
+    }
+
     /// Asks an ACP agent preset's search-only session.
     async fn ask_acp(&self, request: &NativeSearchRequest, candidate: &SearchCandidate, cancel: &CancellationToken) -> Result<Answered, HostedSearchError> {
         let call = AcpSearchCall {
@@ -561,7 +582,7 @@ impl HostedWebSearch {
             tool: hosted_tool(request, tool_type, candidate.family),
             include: if candidate.family == SearchFamily::Openai { vec!["web_search_call.action.sources".to_string()] } else { Vec::new() },
             tool_choice: if candidate.family == SearchFamily::Gemini { "auto" } else { "required" },
-            system: SYSTEM_PROMPT.to_string(),
+            system: self.system().await,
             user: request.prompt.clone(),
             candidate: candidate.clone(),
         };

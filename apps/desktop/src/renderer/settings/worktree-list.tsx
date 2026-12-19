@@ -287,7 +287,7 @@ export function WorktreeList({ active = true }: { active?: boolean }) {
           </p>
         )}
         {rows === null ? (
-          readError === null && <ListEmpty text={t('Loading worktrees…')} />
+          readError === null && <ListEmpty loading text={t('Loading worktrees…')} />
         ) : rows.length === 0 ? (
           readError === null && <ListEmpty text={t('No worktrees.')} />
         ) : (

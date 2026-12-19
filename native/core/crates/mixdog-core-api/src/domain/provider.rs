@@ -1435,6 +1435,11 @@ impl SendIdentity {
         lock(&self.id).get_or_insert_with(mint).clone()
     }
 
+    /// Whether `other` belongs to the same logical send (a clone of this identity), whatever either has minted yet.
+    pub fn same_send(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.id, &other.id)
+    }
+
     /// The send's id is minted anew by the next caller of [`Self::get_or_mint`]: a request the adapter makes of its own, as Node
     /// calls `send` again (Grok's version gate).
     pub fn remint(&self) {
@@ -1519,6 +1524,11 @@ pub struct RequestOptions {
     pub thread: Option<RequestThread>,
     /// The session that spawned this one (a sub-agent's parent).
     pub parent_session_id: Option<String>,
+    /// The prompt-cache identity an agent-owned session shares with its owner's other sessions of the same role
+    /// (`<owner session>:<role>`). A backend that routes its prompt cache by a session id (the Codex `session-id`,
+    /// Antigravity's `sessionId`) is sent this instead of the session's own id, so a new sub-agent's first request
+    /// lands where its siblings already warmed the prefix. `None`: no agent owns the session (Lead, bots).
+    pub cache_session_id: Option<String>,
     /// `None` sends the wire's default (or omits the field).
     pub parallel_tool_calls: Option<bool>,
     /// `None` sends no temperature.

@@ -943,14 +943,16 @@ html[data-mixdog-mobile-tabs] .composer-island .session-goal-panel {
 }
 .composer-island-close {
   flex: none;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   display: grid;
   place-items: center;
   margin-inline-start: auto;
+  /* Centres the mark over the rows' 28px end column (Stop, dismiss). */
+  margin-inline-end: 2px;
   padding: 0;
   border: 0;
-  border-radius: var(--mx-radius-pill);
+  border-radius: var(--mx-radius-md);
   color: var(--mx-text-muted);
   background: transparent;
   cursor: pointer;
@@ -1203,6 +1205,8 @@ ul.composer-island-jobs > .composer-island-row {
   gap: 8px;
 }
 .composer-island-output-back {
+  width: 28px;
+  height: 28px;
   margin-left: -6px;
 }
 .composer-island-output-cmd {
@@ -3571,7 +3575,14 @@ html:not([data-mixdog-mobile-tabs]) form.composer.composer[data-card] .composer-
   position: relative;
   display: flex;
   flex: 1;
+  /* The field's height eases to the text's (Composer.tsx useEasedHeight); the
+     text rests on its floor, so a new line shows at once and only the top
+     edge travels. */
+  align-items: flex-end;
   min-width: 0;
+}
+.composer-text-field[data-motion] {
+  overflow-y: clip;
 }
 .composer-text-field > textarea {
   position: relative;

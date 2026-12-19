@@ -553,12 +553,10 @@ function agentUnit(a) {
 function taskUnit(a) {
   const action = String(a.action || '').toLowerCase();
   const taskCount = queryCount(a, 'task_id', 'task_ids', 'id', 'ids') || 1;
-  // Waiting on a task, enumerating tasks, and cancelling one are distinct
-  // work; only `read`/`status` falls through to the neutral check verb.
+  // Enumerating tasks and cancelling one are distinct work; only
+  // `read`/`status` falls through to the neutral check verb.
   if (action === 'cancel')
     return unitDescriptor('Task', { count: taskCount, active: 'Cancelling', done: 'Cancelled', noun: 'task' });
-  if (action === 'wait')
-    return unitDescriptor('Task', { count: taskCount, active: 'Waiting for', done: 'Waited for', noun: 'task' });
   if (action === 'list')
     return unitDescriptor('Task', { count: taskCount, active: 'Listing', done: 'Listed', noun: 'task' });
   return unitDescriptor('Task', { count: taskCount, noun: 'task' });

@@ -63,7 +63,7 @@ export function SessionDiffTabStrip({
           aria-hidden="true"
         >
           <span className="browser-tab-select" title={pendingPath}>
-            <FileDiff size={15} aria-hidden="true" />
+            <FileDiff size={16} aria-hidden="true" />
             <span>{fileBaseName(pendingPath)}</span>
           </span>
         </div>
@@ -78,7 +78,7 @@ export function SessionDiffTabStrip({
             title={changesTitle ?? t('Changes')}
             onClick={onShowAllFiles}
           >
-            <FileDiff size={15} aria-hidden="true" />
+            <FileDiff size={16} aria-hidden="true" />
             <span>{t('Changes')}</span>
           </button>
           <button
@@ -87,7 +87,7 @@ export function SessionDiffTabStrip({
             aria-label={`${t('Close tab')}: ${t('Changes')}`}
             onClick={onCloseChanges}
           >
-            <X size={15} aria-hidden="true" />
+            <X size={14} aria-hidden="true" />
           </button>
         </div>
       )}
@@ -106,7 +106,7 @@ export function SessionDiffTabStrip({
               title={row.path}
               onClick={() => onOpenDiffTab(row.path)}
             >
-              <FileDiff size={15} aria-hidden="true" />
+              <FileDiff size={16} aria-hidden="true" />
               <span>{fileBaseName(row.path)}</span>
             </button>
             <button
@@ -115,7 +115,7 @@ export function SessionDiffTabStrip({
               aria-label={`${t('Close tab')}: ${fileBaseName(row.path)}`}
               onClick={() => onCloseDiffTab(row.path)}
             >
-              <X size={15} aria-hidden="true" />
+              <X size={14} aria-hidden="true" />
             </button>
           </div>
         ))}

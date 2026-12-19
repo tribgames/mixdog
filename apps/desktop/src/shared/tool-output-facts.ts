@@ -290,6 +290,13 @@ export const TOOL_ACTIVITY_MODEL_INSTRUCTION: Array<Array<string | RegExp>> = [
     GUIDANCE_ID,
     '] that starts when an execution slot frees. Completion arrives automatically; call task wait (not task read polling) when the result is due.',
   ],
+  [
+    'shell admission wait exceeded ',
+    GUIDANCE_NUMBER,
+    'ms; queued as background task [task_id: ',
+    GUIDANCE_ID,
+    '] that starts when an execution slot frees. Completion arrives automatically as a notification that starts your next turn; do not poll it with task read.',
+  ],
   ['Job still running; ', GUIDANCE_NUMBER, ' new lines.'],
   ['Job still running; ', GUIDANCE_NUMBER, ' new line.'],
   ['Wait ended by new user input; task still running in the background. Handle the new message first.'],
@@ -354,7 +361,6 @@ const TOOL_ACTIVITY_LEGACY_AGENT_HEADER =
 const TOOL_ACTIVITY_HEADER_FIELD =
   /^(?:status|type|target|role|agent|preset|model|effort|fast|limits|session|task-id|task_id|surface|operation|label|notification|queueDepth|worker|worker_stage|last_progress|silent_for|watchdog|queued_followups|diagnostic|started|finished|elapsed|reused|protocol|version):\s/;
 const TOOL_ACTIVITY_JOB_RUNNING = /^Job still running; /;
-const TOOL_ACTIVITY_WAIT_CUE = /^Wait (?:interrupted by new user input;|ceiling reached\b)/;
 
 function guidanceMatches(parts: Array<string | RegExp>, line: string, truncated: boolean): boolean {
   let position = 0;
@@ -397,18 +403,9 @@ function isGuidanceBody(text: string): boolean {
   return lines.length > 0 && lines.every(toolActivityIsBodyInstruction);
 }
 
-function dropGuidance(text: string, waitResult: boolean): string {
-  if (isGuidanceBody(text)) return '';
-  if (!waitResult) return text;
-  const cut = text.lastIndexOf('\n\n');
-  if (cut < 0) return text;
-  const last = text.slice(cut + 2).trim();
-  return TOOL_ACTIVITY_WAIT_CUE.test(last) && toolActivityIsBodyInstruction(last) ? text.slice(0, cut) : text;
-}
-
 /** The text without the lines written for the model and without a legacy
  *  `agent task:` / `agent result` header block; empty when nothing else remains. */
-export function toolActivityStripInstructions(text: string, summary = false, waitResult = false): string {
+export function toolActivityStripInstructions(text: string, summary = false): string {
   const kept: string[] = [];
   let dropped = false;
   let inHeader = false;
@@ -435,7 +432,7 @@ export function toolActivityStripInstructions(text: string, summary = false, wai
     kept.push(line);
   }
   const body = kept.join('\n');
-  const cleaned = summary ? body : dropGuidance(body, waitResult);
+  const cleaned = summary || !isGuidanceBody(body) ? body : '';
   if (!dropped && cleaned === body) return text;
   return cleaned.replace(/\n{3,}/g, '\n\n').trim();
 }
@@ -645,7 +642,7 @@ function notificationTask(notification: Record<string, unknown>): ParsedBackgrou
   };
 }
 
-function backgroundBlockTask(lines: string[], waitResult: boolean): ParsedBackgroundTask {
+function backgroundBlockTask(lines: string[]): ParsedBackgroundTask {
   const meta = new Map<string, string>();
   let index = 1;
   for (; index < lines.length; index += 1) {
@@ -680,19 +677,17 @@ function backgroundBlockTask(lines: string[], waitResult: boolean): ParsedBackgr
     timeout,
     failed: Boolean(code) || timeout || Boolean(signal) || normalizedStatus === 'failed',
     running: status === 'running',
-    bodyText: toolActivityDropEmptySections(
-      toolActivityStripInstructions(lines.slice(index).join('\n'), false, waitResult)
-    ),
+    bodyText: toolActivityDropEmptySections(toolActivityStripInstructions(lines.slice(index).join('\n'))),
   };
 }
 
 /** Pure structured parser for `<task-notification>` and `background task` envelopes. */
-export function parseBackgroundTaskEnvelope(text: string, waitResult = false): ParsedBackgroundTask | null {
+export function parseBackgroundTaskEnvelope(text: string): ParsedBackgroundTask | null {
   const notification = parseTaskNotification(text);
   if (notification) return notificationTask(notification);
   const lines = text.split('\n');
   if ((lines[0] ?? '').trim() !== 'background task') return null;
-  return backgroundBlockTask(lines, waitResult);
+  return backgroundBlockTask(lines);
 }
 
 /** The closed row's reason: the first line of the error, cut to a short phrase. */
@@ -935,15 +930,14 @@ export function extractToolOutputBody(input: {
   backgroundTaskBody: string | null;
   backgroundTaskRunning: boolean;
   restoredNotice: boolean;
-  taskWait: boolean;
 }): { outputText: string; waitingForOutput: boolean } {
-  const { normalizedName, backgroundTaskBody, backgroundTaskRunning, restoredNotice, taskWait } = input;
+  const { normalizedName, backgroundTaskBody, backgroundTaskRunning, restoredNotice } = input;
   let { outputText } = input;
   let waitingForOutput = false;
   if (backgroundTaskBody !== null) outputText = backgroundTaskBody;
   else if (TASK_ENVELOPE_TOOLS.test(normalizedName) || restoredNotice) {
     waitingForOutput = /^Job still running; \d+ new lines?\.?$/i.test(outputText.trim());
-    outputText = waitingForOutput ? '' : toolActivityStripInstructions(outputText, false, taskWait);
+    outputText = waitingForOutput ? '' : toolActivityStripInstructions(outputText);
   }
   if (backgroundTaskRunning && !outputText.trim()) waitingForOutput = true;
   return { outputText, waitingForOutput };
@@ -1027,9 +1021,8 @@ export function outputFactsOf(
   const rawOutput = item.result ?? bodyFallback ?? item.rawResult;
   const rawOutputText = rawOutputTextForFacts(normalizedName, rawOutput, formatters?.formatNonString);
   const restoredNotice = args.type === 'result';
-  const taskWait = normalizedName === 'task' && args.action === 'wait';
   const parsedTask =
-    parseBackgroundTaskEnvelope(rawOutputText, taskWait) ??
+    parseBackgroundTaskEnvelope(rawOutputText) ??
     (restoredNotice ? parseBackgroundTaskEnvelope(String(item.rawResult ?? '')) : null);
   const failureHint = parsedTask
     ? (formatters?.formatBackgroundFailure ?? defaultBackgroundFailureHint)(parsedTask)
@@ -1043,7 +1036,6 @@ export function outputFactsOf(
     backgroundTaskBody,
     backgroundTaskRunning: Boolean(parsedTask?.running),
     restoredNotice,
-    taskWait,
   }).outputText;
   if (normalizedName === 'task' && formatters?.formatTaskList) body = formatters.formatTaskList(body);
   const text = body.trim();

@@ -78,8 +78,7 @@ fn valid_agent_id(v: Option<&Value>) -> String {
 
 /// `resolveSessionMode({ session }).mode` for a session record header.
 fn resolve_mode<H: HeaderFields + ?Sized>(session: &H) -> &'static str {
-    let owner = js_trim(&js_text(session.field("owner"))).to_lowercase();
-    if owner == "agent" || session.field("visibility").and_then(Value::as_str) == Some("agent-only") {
+    if is_agent_owner(session) || session.field("visibility").and_then(Value::as_str) == Some("agent-only") {
         return "coding";
     }
     let id = js_text(session.field("id"));
@@ -100,14 +99,19 @@ pub fn session_mode_of<H: HeaderFields + ?Sized>(session: &H) -> &'static str {
 
 /// `isAgentOwner(session)`: `String(session.owner).trim().toLowerCase() === 'agent'`, a delegated worker's session.
 pub fn is_agent_owner<H: HeaderFields + ?Sized>(session: &H) -> bool {
-    session.field("owner").is_some_and(|owner| js_trim(&mixdog_js::value_to_string(owner)).to_lowercase() == "agent")
+    session.field("owner").is_some_and(|owner| is_agent_owner_text(&mixdog_js::value_to_string(owner)))
+}
+
+/// The `is_agent_owner` rule for an owner already read as text.
+pub fn is_agent_owner_text(owner: &str) -> bool {
+    js_trim(owner).to_lowercase() == "agent"
 }
 
 #[cfg(test)]
 mod owner_tests {
     use serde_json::{Map, Value, json};
 
-    use super::is_agent_owner;
+    use super::{is_agent_owner, is_agent_owner_text};
 
     #[test]
     fn an_owner_is_the_agent_when_its_trimmed_lower_cased_text_is_agent() {
@@ -134,5 +138,12 @@ mod owner_tests {
             assert_eq!(is_agent_owner(&header), expected, "{owner}");
         }
         assert!(!is_agent_owner(&Map::<String, Value>::new()));
+    }
+
+    #[test]
+    fn an_owner_text_is_the_agent_when_trimmed_and_lower_cased() {
+        for (owner, expected) in [("agent", true), (" Agent", true), ("AGENT \n", true), ("agents", false), ("lead", false), ("", false)] {
+            assert_eq!(is_agent_owner_text(owner), expected, "{owner:?}");
+        }
     }
 }

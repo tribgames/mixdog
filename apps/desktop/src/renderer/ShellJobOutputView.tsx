@@ -1,4 +1,4 @@
-import { ArrowDown, ChevronLeft } from 'lucide-react';
+import { ArrowDown, ArrowLeft } from 'lucide-react';
 import { type ComponentProps, useCallback, useEffect, useRef, useState } from 'react';
 import { type JobRow, shellFinishedOk, type ShellStopState } from './background-jobs-model';
 import { CONNECTION_REATTACHED_EVENT } from './desktop-connection';
@@ -362,7 +362,7 @@ export function ShellJobOutputView({
           title={t('Back')}
           onClick={onBack}
         >
-          <ChevronLeft size={16} aria-hidden="true" />
+          <ArrowLeft size={16} aria-hidden="true" />
         </button>
         <span className="composer-island-output-cmd" title={row.cwd ? `${row.label}\n${row.cwd}` : row.label}>
           {row.label}

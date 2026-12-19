@@ -1,0 +1,191 @@
+//! Exit results, command rewrites and the survivors of a finished command.
+
+use super::*;
+
+#[tokio::test]
+async fn non_zero_exit_keeps_output_and_code() {
+    let rig = rig();
+    let text = body(rig.shell.call(&ctx(&rig, "c1"), serde_json::json!({"command": "fail"})).await);
+    assert_eq!(text, "[exit code: 3]\n\nboom\n");
+}
+
+#[tokio::test]
+async fn time_limit_is_a_deadline_error_with_node_status_text() {
+    let rig = rig();
+    let err = rig.shell.call(&ctx(&rig, "c1"), serde_json::json!({"command": "timeout", "timeout_ms": 5})).await.unwrap_err();
+    assert!(matches!(err.code, ToolErrorCode::DeadlineExceeded { partial: true }));
+    assert_eq!(
+        err.message_for_model,
+        "Error: [shell-run-failed] [timeout: 5ms signal: SIGKILL cause: timeout] — command killed; partial effects may remain\n\n(no output)"
+    );
+}
+
+#[tokio::test]
+async fn wmic_is_rewritten_for_powershell_with_a_hard_30s_cap_and_refused_without_get() {
+    let rig = rig();
+    let mut config = rig.runtime.config.clone_for_test();
+    config.powershell = true;
+    let runtime = ExecRuntime::new(config);
+    let (shell, task) = (ShellTool::new(runtime.clone()), TaskTool::new(runtime));
+    let err = shell.call(&ctx(&rig, "w1"), serde_json::json!({"command": "wmic process"})).await.unwrap_err();
+    assert_eq!(
+        err.message_for_model,
+        "Error: [shell-tool-failed] wmic process commands are disabled because WMIC can stall for minutes; use PowerShell Get-CimInstance/Get-Process instead."
+    );
+    shell.call(&ctx(&rig, "w2"), serde_json::json!({"command": "wmic process get name", "background": true})).await.unwrap();
+    let listed = body(task.call(&ctx(&rig, "w3"), serde_json::json!({"action": "list"})).await);
+    assert!(listed.contains("shell/shell running label=powershell.exe -NoProfile -EncodedCommand "), "{listed}");
+}
+
+/// A command that finished but left processes running hands them over as a tracked task.
+#[tokio::test]
+async fn surviving_descendants_become_a_tracked_task_that_cancels_and_completes() {
+    let rig = rig();
+    let watch = FakeSurvivors::new(true);
+    let mut config = rig.runtime.config.clone_for_test();
+    config.survivors = Some(watch.clone());
+    let runtime = ExecRuntime::new(config);
+    let (shell, task) = (ShellTool::new(runtime.clone()), TaskTool::new(runtime));
+    let text = body(shell.call(&ctx(&rig, "s1"), serde_json::json!({"command": "echo hi"})).await);
+    assert_eq!(
+        text,
+        "[exit code: 0]\n⚠️ the command finished but left descendants running: they are tracked as the task below, and `task cancel` terminates them.\nbackground task\ntask_id: task-s1\nlabel: echo hi\nstatus: running\nstarted: 2026-01-02T03:04:05.678Z\n\nhi\n"
+    );
+    let c = ctx(&rig, "s2");
+    let listed = body(task.call(&c, serde_json::json!({"action": "list"})).await);
+    assert_eq!(listed, "background tasks: 1\n- task-s1 shell/shell running label=echo hi");
+    let cancelled = body(task.call(&c, serde_json::json!({"action": "cancel", "task_id": "task-s1"})).await);
+    assert_eq!(cancelled, "status: completed\ntask_id: task-s1\ncancelled: shell/shell");
+    let read = body(task.call(&c, serde_json::json!({"action": "read", "task_id": "task-s1"})).await);
+    assert!(read.contains("status: cancelled") && read.ends_with("error: cancelled by task control"), "{read}");
+}
+
+/// `renderBackgroundTaskList`: a failed shell job's list row carries its cause as ` error=…`.
+#[tokio::test]
+async fn task_list_names_the_error_of_a_failed_shell_job() {
+    let rig = rig();
+    rig.shell.call(&ctx(&rig, "f1"), serde_json::json!({"command": "run-limited", "timeout_ms": 4000, "wait_ms": 1000})).await.unwrap();
+    let c = ctx(&rig, "f2");
+    // The kill reaches a process with a run limit, which ends it as a time-limit failure.
+    rig.task.call(&c, serde_json::json!({"action": "cancel", "task_id": "task-f1"})).await.unwrap();
+    let listed = body(rig.task.call(&c, serde_json::json!({"action": "list"})).await);
+    assert!(listed.contains("shell/shell failed label=run-limited error=timed out"), "{listed}");
+}
+
+#[tokio::test]
+async fn survivors_that_resist_the_kill_keep_the_task_pending() {
+    let rig = rig();
+    let watch = FakeSurvivors::new(false);
+    let mut config = rig.runtime.config.clone_for_test();
+    config.survivors = Some(watch);
+    let runtime = ExecRuntime::new(config);
+    let (shell, task) = (ShellTool::new(runtime.clone()), TaskTool::new(runtime));
+    shell.call(&ctx(&rig, "s1"), serde_json::json!({"command": "echo hi"})).await.unwrap();
+    let out = body(task.call(&ctx(&rig, "s2"), serde_json::json!({"action": "cancel", "task_id": "task-s1"})).await);
+    assert_eq!(
+        out,
+        "status: cancel-pending\ntask_id: task-s1\nthe kill was sent and the command itself exited, but processes it started are still alive. They keep being terminated and stay tracked (the folder stays held) until they are gone; re-run task cancel or task read to check again."
+    );
+}
+
+/// A cancel whose kill could not confirm the survivors gone holds the row and keeps terminating on every observation pass,
+/// until a re-observation finds none: then the hold ends.
+#[tokio::test]
+async fn an_unconfirmed_cancel_keeps_terminating_on_every_pass_until_the_survivors_are_gone() {
+    let rig = rig();
+    let watch = FakeSurvivors::new(false);
+    let (_, task, runtime, tracked) = survivors_rig(&rig, watch.clone()).await;
+    let pending = body(task.call(&ctx(&rig, "c1"), serde_json::json!({"action": "cancel", "task_id": "task-s1"})).await);
+    assert!(pending.starts_with("status: cancel-pending\n"), "{pending}");
+    let held = |runtime: &ExecRuntime| runtime.config.tasks.get("task-s1").unwrap();
+    assert!(held(&runtime).termination_unconfirmed, "the row is held while the processes are not confirmed gone");
+    assert_eq!(held(&runtime).status, mixdog_spawn::tasks::TaskStatus::Cancelled, "the registry state is terminal at the cancel");
+    assert_eq!(watch.kills.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // The next pass of the observation (Node's TERMINATION_RECHECK_MS) terminates them again; this time it works.
+    watch.kill_works.store(true, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_millis(5_000)).await;
+    tracked.settled().await;
+    assert_eq!(watch.kills.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(!held(&runtime).termination_unconfirmed, "confirmed gone ends the hold");
+}
+
+/// A survivors task cancelled through `task` ends without a notice to its owner (Node's `cancelBackgroundTask` of a task
+/// registered without `notifyOnCancel`); one whose processes end on their own tells its owner that it completed.
+#[tokio::test]
+async fn only_a_survivors_task_that_ends_on_its_own_notifies_its_owner() {
+    for cancel in [true, false] {
+        let owner = Arc::new(OwnerNotices::default());
+        let rig = rig_full(Arc::new(OsPromptElevation), Some(owner.clone()));
+        let watch = FakeSurvivors::new(true);
+        let (_, task, _, tracked) = survivors_rig(&rig, watch.clone()).await;
+        if cancel {
+            task.call(&ctx(&rig, "c1"), serde_json::json!({"action": "cancel", "task_id": "task-s1"})).await.unwrap();
+        } else {
+            watch.gone.notify_one();
+        }
+        tracked.settled().await;
+        let want = if cancel { Vec::new() } else { vec![("t".to_owned(), "shell/task-s1/completed".to_owned())] };
+        assert_eq!(*owner.0.lock().unwrap(), want, "cancelled: {cancel}");
+    }
+}
+
+/// The tracked task started with the command, not when its survivors were observed (`trackSurvivingDescendants` passes
+/// the command's `startedAtMs`): a clock that moves a second per reading shows the first reading, not a later one.
+#[tokio::test]
+async fn a_survivors_task_starts_when_its_command_started() {
+    let rig = rig();
+    let mut config = rig.runtime.config.clone_for_test();
+    config.survivors = Some(FakeSurvivors::new(true));
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(golden_ms()));
+    config.now_ms = Arc::new({
+        let clock = clock.clone();
+        move || clock.fetch_add(1000, std::sync::atomic::Ordering::SeqCst)
+    });
+    let runtime = ExecRuntime::new(config);
+    let started = body(ShellTool::new(runtime).call(&ctx(&rig, "s1"), serde_json::json!({"command": "echo hi"})).await);
+    assert!(started.contains("\nstarted: 2026-01-02T03:04:05.678Z\n"), "{started}");
+    assert!(clock.load(std::sync::atomic::Ordering::SeqCst) > golden_ms() + 1000, "the clock moved on before the survivors were observed");
+}
+
+/// Regression (item 2): after a restart, a terminal `.owner.json` record is never treated as
+/// process-tree-gone unless a survivor observer confirmed no descendants remain.
+#[tokio::test]
+async fn kept_status_requires_process_tree_gone_after_survivor_check() {
+    let cancel = CancellationToken::new();
+    let owner = ThreadId::from("t");
+
+    // 1. Without a survivor observer, finishing writes `processTreeGone: false` -> `kept_status` is `Some(None)`.
+    let rig_no_watch = rig();
+    let shell_no_watch = ShellTool::with_background(rig_no_watch.runtime.clone(), true);
+    let out_nw = shell_no_watch.call(&ctx(&rig_no_watch, "nw1"), serde_json::json!({"command": "node fixture.js", "background": true})).await;
+    let out_nw_text = body(out_nw);
+    let job_nw = rig_no_watch.runtime.get_by_id("task-nw1").unwrap_or_else(|| panic!("job missing; call returned: {out_nw_text}"));
+    rig_no_watch.processes.kill(&job_nw.handle).unwrap();
+    job_nw.settled().await;
+    assert_eq!(rig_no_watch.runtime.kept_status(&owner, "task-nw1", &cancel).await, Some(None));
+
+    // 2. With a survivor observer and live survivors on a detached background job, `kept_status`
+    //    stays `Some(None)` while survivors live, and becomes `Some(Some(Completed))` only after
+    //    `finish_survivors` confirms them gone.
+    let rig_watch = rig();
+    let watch = FakeSurvivors::new(true);
+    let mut config = rig_watch.runtime.config.clone_for_test();
+    config.survivors = Some(watch.clone());
+    let runtime = ExecRuntime::new(config);
+    let shell = ShellTool::with_background(runtime.clone(), true);
+    let _ = shell.call(&ctx(&rig_watch, "s1"), serde_json::json!({"command": "node fixture.js", "background": true})).await.unwrap();
+    let job_s1 = runtime.get_by_id("task-s1").expect("job");
+    {
+        let mut senders = rig_watch.processes.senders.lock().unwrap();
+        let (tx, seq) = senders.get_mut(&job_s1.handle).unwrap();
+        send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
+    }
+    job_s1.settled().await;
+    let tracked = runtime.get(&owner, "task-s1").expect("tracked survivors job");
+    assert!(tracked.survivors);
+    assert_eq!(runtime.kept_status(&owner, "task-s1", &cancel).await, Some(None));
+    watch.gone.notify_one();
+    tracked.settled().await;
+    assert_eq!(runtime.kept_status(&owner, "task-s1", &cancel).await, Some(Some(JobStatus::Completed)));
+}

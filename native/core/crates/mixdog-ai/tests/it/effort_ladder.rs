@@ -339,6 +339,12 @@ fn default_effort_picks_high_clamped_to_nearest_supported_level_and_ignores_cata
     let claude = json!({ "id": "claude-sonnet-4-6", "family": "sonnet" });
     assert_eq!(default_effort_for("anthropic-oauth", &claude, None).as_deref(), Some("high"));
 
+    let opus47 = json!({ "id": "claude-opus-4-7-20260101", "family": "opus" });
+    assert_eq!(default_effort_for("anthropic-oauth", &opus47, None).as_deref(), Some("xhigh"));
+    assert_eq!(default_effort_for("anthropic", &opus47, Some(&refused(&["xhigh"]))).as_deref(), Some("high"));
+    let opus48 = json!({ "id": "claude-opus-4-8", "family": "opus" });
+    assert_eq!(default_effort_for("anthropic-oauth", &opus48, None).as_deref(), Some("high"));
+
     let haiku = json!({ "id": "claude-haiku-4-5", "family": "haiku" });
     assert_eq!(default_effort_for("anthropic-oauth", &haiku, None), None);
 

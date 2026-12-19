@@ -98,14 +98,25 @@ const row = (id) => document.querySelector(`[data-connector-switch="${id}"]`);
 const expand = async (id) => {
   await act(async () => row(id).querySelector('button[aria-expanded]').click());
 };
-const choice = (connector, tool, permission) =>
-  document.querySelector(
-    `[data-connector-tools="${connector}"] [data-connector-tool="${tool}"] [data-permission="${permission}"]`
-  );
-const pressed = (connector, tool) =>
-  ['auto', 'needs_approval', 'disabled'].filter(
-    (p) => choice(connector, tool, p).getAttribute('aria-pressed') === 'true'
-  );
+const PERMISSIONS = ['auto', 'needs_approval', 'disabled'];
+const toolRow = (connector, tool) =>
+  document.querySelector(`[data-connector-tools="${connector}"] [data-connector-tool="${tool}"]`);
+const trigger = (connector, tool) => toolRow(connector, tool).querySelector('[role="combobox"]');
+/** The tool's dropdown opened: its options in PERMISSIONS order. */
+const options = async (connector, tool) => {
+  const box = trigger(connector, tool);
+  if (box.getAttribute('aria-expanded') !== 'true') await act(async () => box.click());
+  return [...(document.getElementById(box.getAttribute('aria-controls'))?.querySelectorAll('[role="option"]') || [])];
+};
+const choose = async (connector, tool, permission) => {
+  const option = (await options(connector, tool))[PERMISSIONS.indexOf(permission)];
+  await act(async () => option.click());
+};
+const pressed = (connector, tool) => {
+  const box = trigger(connector, tool);
+  assert.equal(box.getAttribute('aria-label'), tool);
+  return [toolRow(connector, tool).dataset.permission];
+};
 
 test('choosing Needs approval on a disabled tool changes exactly that tool and leaves other overrides', async (t) => {
   const { state } = await open(t, 'seed-bot', {
@@ -116,11 +127,12 @@ test('choosing Needs approval on a disabled tool changes exactly that tool and l
   assert.equal(document.querySelector('[data-connector-tools]'), null, 'collapsed');
   await expand('gmail');
   assert.deepEqual(pressed('gmail', 'send_email'), ['disabled']);
-  await act(async () => choice('gmail', 'send_email', 'needs_approval').click());
+  await choose('gmail', 'send_email', 'needs_approval');
   await settle();
   assert.deepEqual(state.writes, [['seed-bot', 'gmail', 'send_email', 'needs_approval']]);
   assert.deepEqual(state.policy.tools, { gmail: { send_email: 'needs_approval', delete_thing: 'auto' } });
   assert.deepEqual(pressed('gmail', 'send_email'), ['needs_approval']);
+  assert.equal(trigger('gmail', 'send_email').textContent, 'Needs approval');
   assert.equal(document.querySelector('[data-connector-tool="send_email"] .connector-tool-name').title, 'send_email');
 });
 
@@ -134,7 +146,7 @@ test('with a second account of the connector, the topmost entry is shown and a c
   assert.match(row('gmail').textContent, /· 1 changed/);
   await expand('gmail');
   assert.deepEqual(pressed('gmail', 'send_email'), ['auto'], "the connector's own entry wins over gmail-2's");
-  await act(async () => choice('gmail', 'send_email', 'needs_approval').click());
+  await choose('gmail', 'send_email', 'needs_approval');
   await settle();
   assert.deepEqual(state.writes, [['accounts-bot', 'gmail', 'send_email', 'needs_approval']], 'one write, for gmail');
   assert.deepEqual(pressed('gmail', 'send_email'), ['needs_approval']);
@@ -156,8 +168,8 @@ test('while the connector is off its tools are dimmed and cannot be changed, and
   const panel = document.querySelector('[data-connector-tools="notion"]');
   assert.ok(panel.hasAttribute('data-dim'));
   assert.deepEqual(pressed('notion', 'search_pages'), ['needs_approval']);
-  for (const button of panel.querySelectorAll('[data-permission]')) assert.equal(button.disabled, true);
-  await act(async () => choice('notion', 'search_pages', 'auto').click());
+  assert.equal(trigger('notion', 'search_pages').disabled, true);
+  assert.deepEqual(await options('notion', 'search_pages'), [], 'a disabled dropdown does not open');
   assert.deepEqual(state.writes, []);
 });
 
@@ -169,12 +181,17 @@ test('on a remote surface the choices that would widen are disabled; narrowing s
     { remote: true }
   );
   await expand('gmail');
-  const disabled = (tool) => ['auto', 'needs_approval', 'disabled'].filter((p) => choice('gmail', tool, p).disabled);
-  assert.deepEqual(disabled('send_email'), ['auto']);
-  assert.deepEqual(disabled('delete_thing'), ['auto', 'needs_approval']);
-  assert.deepEqual(disabled('search_emails'), [], "a tool's default auto is not an override: it can only narrow");
+  const disabled = async (tool) => {
+    const list = await options('gmail', tool);
+    const off = PERMISSIONS.filter((_p, index) => list[index].disabled);
+    await act(async () => trigger('gmail', tool).click());
+    return off;
+  };
+  assert.deepEqual(await disabled('send_email'), ['auto']);
+  assert.deepEqual(await disabled('delete_thing'), ['auto', 'needs_approval']);
+  assert.deepEqual(await disabled('search_emails'), [], "a tool's default auto is not an override: it can only narrow");
   assert.ok(document.querySelector('[data-connector-tools-remote]'));
-  await act(async () => choice('gmail', 'send_email', 'disabled').click());
+  await choose('gmail', 'send_email', 'disabled');
   await settle();
   assert.deepEqual(state.policy.tools.gmail.send_email, 'disabled');
 });

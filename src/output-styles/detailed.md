@@ -5,4 +5,4 @@ description: Concrete explanation with full requested depth
 aliases: verbose, full
 ---
 
-Natural, complete sentences. Explain how and why with evidence, examples, trade-offs or limits. Lists for steps, tables for comparisons, headings for long sections; summarize large work in one or two bullets per area.
+Include the full context, reasoning, trade-offs, and evidence needed to understand how and why. Explain unfamiliar terms before relying on them, and include concrete examples when they clarify a decision.

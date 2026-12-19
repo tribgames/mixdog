@@ -2371,10 +2371,19 @@ async fn terminal_steer_batch_drops_on_answer_commit_failure_and_commits_empty_w
     h.sink.refused.store(true, Ordering::Relaxed);
     let mut env = h.run_env();
     env.steer = Arc::new(OnceSteer { entry: Mutex::new(Some(make_entry("follow up"))), state: fail_state.clone() });
-    let failure = Run::new(env, h.cancel.clone(), h.provider.clone(), ToolSet::new(Vec::new()), h.tool_env(), config(), vec![AgentMessage::user("go")], RunCarry::default())
-        .run()
-        .await
-        .expect_err("answer commit failure must fail the run");
+    let failure = Run::new(
+        env,
+        h.cancel.clone(),
+        h.provider.clone(),
+        ToolSet::new(Vec::new()),
+        h.tool_env(),
+        config(),
+        vec![AgentMessage::user("go")],
+        RunCarry::default(),
+    )
+    .run()
+    .await
+    .expect_err("answer commit failure must fail the run");
     assert!(matches!(failure.error, AgentError::Commit(CommitError::StoreUnavailable(_))), "{:?}", failure.error);
     assert_eq!(fail_state.committed.load(Ordering::SeqCst), 0);
     assert_eq!(fail_state.dropped.load(Ordering::SeqCst), 1);
@@ -2385,10 +2394,19 @@ async fn terminal_steer_batch_drops_on_answer_commit_failure_and_commits_empty_w
     let h = Harness::new(vec![turn(vec![text("ended"), done(StopReason::EndTurn)])]);
     let mut env = h.run_env();
     env.steer = Arc::new(OnceSteer { entry: Mutex::new(Some(make_entry("   \n"))), state: blank_state.clone() });
-    let output = Run::new(env, h.cancel.clone(), h.provider.clone(), ToolSet::new(Vec::new()), h.tool_env(), config(), vec![AgentMessage::user("go")], RunCarry::default())
-        .run()
-        .await
-        .expect("blank steer batch completes cleanly");
+    let output = Run::new(
+        env,
+        h.cancel.clone(),
+        h.provider.clone(),
+        ToolSet::new(Vec::new()),
+        h.tool_env(),
+        config(),
+        vec![AgentMessage::user("go")],
+        RunCarry::default(),
+    )
+    .run()
+    .await
+    .expect("blank steer batch completes cleanly");
     assert_eq!(report_of(&output), "ended");
     assert_eq!(h.provider.requests().len(), 1);
     assert_eq!(blank_state.committed.load(Ordering::SeqCst), 1);

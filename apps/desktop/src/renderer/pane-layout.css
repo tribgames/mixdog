@@ -5,6 +5,7 @@ html[data-resizing="true"] * {
   transition-duration: 0s !important;
 }
 html[data-resizing="true"] iframe,
+/* biome-ignore lint/correctness/noUnknownTypeSelector: <webview> is Electron's guest-page element */
 html[data-resizing="true"] webview {
   pointer-events: none !important;
 }
@@ -338,21 +339,6 @@ html[data-resizing="true"] webview {
   border-bottom: var(--mx-hairline) solid var(--mx-border-muted);
   color: var(--mx-text-muted);
   background: var(--mx-window-band);
-}
-.bottom-panel-close {
-  border: none;
-  background: transparent;
-  color: inherit;
-  opacity: var(--mx-op-secondary);
-  font: inherit;
-  min-height: 24px;
-  width: 28px;
-  font-size: var(--mx-font-ui);
-  padding: 0;
-  cursor: pointer;
-}
-.bottom-panel-close:hover {
-  opacity: 1;
 }
 .problems-panel-actions {
   min-width: 0;

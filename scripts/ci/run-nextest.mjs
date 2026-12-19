@@ -78,7 +78,9 @@ export function invocationRecords(xml, byName, args) {
 export const WINDOWS_CMD_PATH_LIMIT = 8191;
 
 const normalizeWinDir = (dir) => {
-  const slash = String(dir ?? '').trim().replaceAll('/', '\\');
+  const slash = String(dir ?? '')
+    .trim()
+    .replaceAll('/', '\\');
   if (/^[A-Za-z]:\\*$/.test(slash)) return `${slash.slice(0, 2)}\\`;
   return slash.replace(/\\+$/, '');
 };
@@ -140,10 +142,7 @@ export function applyWindowsPath(env, options = {}) {
 }
 
 /** Directories cargo-nextest and the Rust toolchain add to a test process's Windows PATH. */
-export function nextestWindowsPathAdditions(
-  binariesMeta,
-  { targetDirRemap = '', sysroot = '', hostTriple = '' } = {}
-) {
+export function nextestWindowsPathAdditions(binariesMeta, { targetDirRemap = '', sysroot = '', hostTriple = '' } = {}) {
   const prepended = [];
   const meta = binariesMeta?.['rust-build-meta'];
   const base = targetDirRemap || meta?.['build-directory'] || meta?.['target-directory'] || '';
@@ -209,7 +208,10 @@ export function verifyWindowsTestPath(env, scope, toolchain) {
   return checkWindowsTestPath(env.PATH ?? '', additions);
 }
 
-const normalizeFilter = (filter) => String(filter ?? '').replace(/\r?\n\s*/g, ' ').trim();
+const normalizeFilter = (filter) =>
+  String(filter ?? '')
+    .replace(/\r?\n\s*/g, ' ')
+    .trim();
 
 function profileOf(args) {
   return optionValue(args, '--profile') ?? optionValue(args, '-P') ?? 'default';
@@ -471,7 +473,9 @@ export function mergeJunitReports(xmlStrings) {
   }
 
   const header = `<?xml version="1.0" encoding="UTF-8"?>\n<testsuites name="nextest-run" tests="${totalTests}" failures="${totalFailures}" errors="0" time="${totalTime.toFixed(3)}">`;
-  return renderedSuites.length ? `${header}\n${renderedSuites.join('\n')}\n</testsuites>\n` : `${header}\n</testsuites>\n`;
+  return renderedSuites.length
+    ? `${header}\n${renderedSuites.join('\n')}\n</testsuites>\n`
+    : `${header}\n</testsuites>\n`;
 }
 
 export function buildParallelPlan({
@@ -495,10 +499,12 @@ export function buildParallelPlan({
   if (cleanFilters.length > 1) throw new Error('--parallel-partitions supports at most one -E/--filterset');
   const baseFilter = cleanFilters[0] ?? 'all()';
 
-  const { overrides, filter: scopedFilter, groupFilter, exclusiveFilter } = extractProcessScopedOverrides(
-    configText,
-    profile
-  );
+  const {
+    overrides,
+    filter: scopedFilter,
+    groupFilter,
+    exclusiveFilter,
+  } = extractProcessScopedOverrides(configText, profile);
   const parallelFilter = scopedFilter === 'all()' ? null : conjoin(baseFilter, outside(scopedFilter));
   const groupRunFilter =
     groupFilter === null || exclusiveFilter === 'all()'

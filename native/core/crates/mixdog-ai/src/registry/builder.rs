@@ -1403,9 +1403,15 @@ impl DefaultProviderBuilder {
                 })?,
             },
         };
+        let quota_project = credential.quota_project_id.trim();
+        let user_project = (if quota_project.is_empty() { project.as_str() } else { quota_project }).to_owned();
         let mut place = VertexPlace::project(project, text(cfg, "location"), None);
         if mode == Some("adc") {
             place = place.with_gcloud_principal(credential.principal());
+        }
+        // As gcloud does, a user login bills its file's quota project, else the project it serves.
+        if matches!(credential.kind, vertex::Kind::Grant(vertex::Grant::AuthorizedUser { .. })) {
+            place = place.with_user_project(user_project);
         }
         let auth = vertex::VertexAuth::new(http.clone(), credential, Box::new(now_ms_u64));
         let identity = auth.identity().to_owned();

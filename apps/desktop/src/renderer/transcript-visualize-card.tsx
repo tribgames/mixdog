@@ -207,11 +207,9 @@ function VisualizeTile({
   // when the panel state is settled and not holding this call and has no live
   // tab for it. Never draw it closed merely because panel state or a turn hold
   // has not delivered the tab yet.
-  const callHeld =
-    Boolean(call.callId && heldCalls?.has(call.callId)) || (heldSince !== null && call.at >= heldSince);
+  const callHeld = Boolean(call.callId && heldCalls?.has(call.callId)) || (heldSince !== null && call.at >= heldSince);
   const closed =
-    !call.preview &&
-    (visualizeCardGone(state.goneOpens, call) || (tab === null && !statePending && !callHeld));
+    !call.preview && (visualizeCardGone(state.goneOpens, call) || (tab === null && !statePending && !callHeld));
   const version = cardVersion(sessionId, call, tab, newest);
   const unkeptLive = Boolean(newest && tab && tab.version == null && tab.liveUnkept);
   // The picture of this version, taken when its turn ended: from the tab while
@@ -263,12 +261,10 @@ function VisualizeTile({
             className="transcript-visualize-monogram"
             style={{ '--monogram-hue': monogramHue(title) } as CSSProperties}
           >
-            <Icon size={22} strokeWidth={1.8} />
+            <Icon size={24} strokeWidth={1.8} />
           </span>
         )}
-        {markClass ? (
-          <span className={`transcript-visualize-badge is-mark ${markClass}`}>{badgeLabel}</span>
-        ) : null}
+        {markClass ? <span className={`transcript-visualize-badge is-mark ${markClass}`}>{badgeLabel}</span> : null}
         {version ? (
           <span className="transcript-visualize-badge is-version">
             <span className="transcript-visualize-version-word">{t('Version')} </span>
@@ -572,7 +568,12 @@ export function ToolVisualizeCards({
     />
   ) : null;
   // The coding transcript's card comes and goes in place (a later open of the same tab takes it): the row eases.
-  if (!frame) return <HeightSeat motionKey={drawn} turnEnd>{cards}</HeightSeat>;
+  if (!frame)
+    return (
+      <HeightSeat motionKey={drawn} turnEnd>
+        {cards}
+      </HeightSeat>
+    );
   // A chat's card comes in its own row under the turn's reply: added to a row already shown, it eases in.
   return cards ? (
     <HeightSeat motionKey={drawn} arrives turnEnd>
@@ -638,11 +639,13 @@ function useTurnPreviews({
   const rowsOf = useContext(TurnRowsContext);
   const project = useContext(MarkdownProjectContext) || '';
   const endChanges = useMemo(
-    () => (turnChanges?.changes !== undefined ? decodeTurnEndChanges(checkpointId, turnChanges.changes, project) : null),
+    () =>
+      turnChanges?.changes !== undefined ? decodeTurnEndChanges(checkpointId, turnChanges.changes, project) : null,
     [checkpointId, turnChanges?.changes, project]
   );
   // The rows are scanned only while neither the card's drawn reply, the read nor the turn's end has the changes.
-  const needsRecorded = drawnReply === undefined && !reply && !endChanges && Boolean(rowsOf) && !running && Boolean(checkpointId);
+  const needsRecorded =
+    drawnReply === undefined && !reply && !endChanges && Boolean(rowsOf) && !running && Boolean(checkpointId);
   const recorded = useMemo(
     () => (needsRecorded && rowsOf ? recordedTurnChanges(rowsOf(), checkpointId, project) : null),
     [needsRecorded, rowsOf, checkpointId, project]

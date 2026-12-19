@@ -3,15 +3,16 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { t } from './i18n';
 import { StudioDetailEdits, StudioDetailImageEdits } from './studio-detail-edits';
-import {
-  assetDetails,
-  StudioDetailActions,
-  StudioDetailPrompt,
-  StudioSearchSuggestions,
-} from './studio-detail-info';
+import { assetDetails, StudioDetailActions, StudioDetailPrompt, StudioSearchSuggestions } from './studio-detail-info';
 import { StudioDetailFilm, StudioDetailStage } from './studio-detail-stage';
 import type { StudioActionState } from './studio-pane-asset-routes';
-import { mediaKindLabel, type MediaAsset, type StudioEdit, type StudioEditEngine, type StudioRework } from './studio-support';
+import {
+  mediaKindLabel,
+  type MediaAsset,
+  type StudioEdit,
+  type StudioEditEngine,
+  type StudioRework,
+} from './studio-support';
 
 const VIEWER_FOCUSABLE =
   'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], ' +
@@ -217,7 +218,7 @@ export function StudioDetailViewer({
               <section className="studio-detail-block studio-detail-block--warning" role="note">
                 <div className="studio-detail-block-head">
                   <span>
-                    <AlertTriangle size={13} aria-hidden="true" />
+                    <AlertTriangle size={14} aria-hidden="true" />
                     {t('WARNING')}
                   </span>
                 </div>
@@ -275,7 +276,12 @@ export function StudioDetailViewer({
               />
             ) : null}
             {edits && asset.kind === 'video' ? (
-              <StudioDetailEdits asset={asset} creditLimit={edits.creditLimit} reworks={edits.reworks} onEdit={onEdit} />
+              <StudioDetailEdits
+                asset={asset}
+                creditLimit={edits.creditLimit}
+                reworks={edits.reworks}
+                onEdit={onEdit}
+              />
             ) : null}
           </div>
           <StudioDetailActions

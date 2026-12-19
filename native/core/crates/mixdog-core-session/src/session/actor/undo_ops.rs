@@ -169,6 +169,8 @@ impl SessionActor {
         fresh: Option<DurablePendingUndo>,
         tx: oneshot::Sender<Result<UndoBeginOutcome, CoreError>>,
     ) {
+        // An undo rewrites the history an idle summary would cover.
+        self.disarm_idle_prep();
         if self.deleting || self.tombstoned || self.cell.closed.load(SeqCst) {
             let _ = tx.send(Err(CoreError::ThreadClosing { thread_id: self.id.clone() }));
             return;

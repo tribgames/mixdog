@@ -259,11 +259,14 @@ function workspaceTabNode(
         data-tooltip={t('Close tab')}
       >
         {tab.dirty ? (
-          <span className="workspace-tab-dirty-glyph" aria-hidden="true">
-            ●
-          </span>
+          <>
+            <span className="workspace-tab-dirty-glyph" aria-hidden="true">
+              ●
+            </span>
+            <X size={14} aria-hidden="true" className="workspace-tab-dirty-close" />
+          </>
         ) : (
-          <X size={18} aria-hidden="true" />
+          <X size={14} aria-hidden="true" />
         )}
       </button>
     </div>

@@ -165,6 +165,8 @@ impl SessionActor {
             self.start_next_queued();
             return;
         }
+        // A turn is starting: the idle summary's timer starts nothing.
+        self.disarm_idle_prep();
         // A guess of the next message is of the conversation this turn moves on from.
         let (cancel_side, stale_waiters) = self.side_asks.turn_starts();
         if cancel_side {
@@ -216,6 +218,8 @@ impl SessionActor {
             self.check_idle_clear(gate);
             return;
         }
+        // Past the auto-clear, which swapped in any summary written for it: one still held is of no use to this turn.
+        self.deps.compaction.drop_idle_prep(&self.id);
         if self.retry_provenance.is_none()
             && let Some(options) = input.options.as_ref()
             && (options.retry_failed_turn == Some(true) || options.retry_turn_id.is_some())
@@ -449,11 +453,17 @@ impl SessionActor {
             let rid = run.turn.as_str().to_owned();
             self.draft_push(super::super::turn_draft::DraftWrite::Append { rid, body }, None);
         }
-        let submission_ids: Vec<String> = input_body
+        let mut submission_ids: Vec<String> = input_body
             .pointer("/meta/transcript/submissionIds")
             .and_then(Value::as_array)
             .map(|ids| ids.iter().filter_map(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned).collect())
             .unwrap_or_default();
+        // A drained queue entry's input row carries no `submissionIds`; its run's work still names the submission.
+        for id in self.run.iter().flat_map(|run| run.work.submissions.iter()) {
+            if !id.is_empty() && !submission_ids.contains(id) {
+                submission_ids.push(id.clone());
+            }
+        }
         let route = self.admitted_route(admitted_pick);
         let start = TurnStart { turn_id: turn.as_str().to_owned(), started_at_ms: self.deps.clock.now_ms(), submission_ids, route };
         for listener in self.cell.turn_listeners() {
@@ -503,26 +513,7 @@ impl SessionActor {
         }
         // Honour `starts_gated()` if a non-undo gate (clear, compaction, move, prune, unsaved barrier) opened while reading facts.
         if self.starts_gated() {
-            let InputStart { work, admitted_pick, input, body, op_ref, reply, prompt, wake, agent, routine, .. } = start;
-            if let Some(agent) = agent {
-                let sub = agent.turn.hooks.submission_id.clone();
-                self.cell.agent_starts.lock().unwrap_or_else(|p| p.into_inner()).insert(sub, agent);
-            }
-            if let Some(routine) = routine
-                && let Some(sub) = input.options.as_ref().and_then(|o| o.client_submission_id.clone())
-            {
-                self.cell.routine_starts.lock().unwrap_or_else(|p| p.into_inner()).insert(sub, routine);
-            }
-            if admitted_pick.is_some() {
-                self.admitted_pick = Some((work.id.clone(), admitted_pick));
-            }
-            self.submitter = submitter;
-            self.pending_work = None;
-            let unsaved = self.outbox.has_unsaved();
-            self.retry_due = unsaved;
-            self.deferred_start = Some(DeferredStart { input, body, op_ref, reply, prompt, wake, retried: unsaved, work });
-            self.wake_undo_idle_waiters();
-            return;
+            return self.defer_gated_start(start, submitter);
         }
         #[cfg(any(test, feature = "test-support"))]
         self.cell.start_fence("check");
@@ -692,7 +683,7 @@ impl SessionActor {
             review: review.clone(),
             live: Default::default(),
             verb: super::super::live_end::done_verb(self.turns_closed),
-            live_call: Default::default(),
+            live_call: super::super::live_call::LiveCall::requested(started_at),
             tokens_at_start: self.stats.tokens(),
             shown: shown.clone(),
             _core_abort: core_abort,
@@ -757,6 +748,30 @@ impl SessionActor {
             notice,
             unattended,
         });
+    }
+
+    /// A start a gate closed on while its row was read waits in `deferred_start`, with its agent or routine start parked for
+    /// its submission, until the gate opens.
+    fn defer_gated_start(&mut self, start: InputStart, submitter: Option<Submitter>) {
+        let InputStart { work, admitted_pick, input, body, op_ref, reply, prompt, wake, agent, routine, .. } = start;
+        if let Some(agent) = agent {
+            let sub = agent.turn.hooks.submission_id.clone();
+            self.cell.agent_starts.lock().unwrap_or_else(|p| p.into_inner()).insert(sub, agent);
+        }
+        if let Some(routine) = routine
+            && let Some(sub) = input.options.as_ref().and_then(|o| o.client_submission_id.clone())
+        {
+            self.cell.routine_starts.lock().unwrap_or_else(|p| p.into_inner()).insert(sub, routine);
+        }
+        if admitted_pick.is_some() {
+            self.admitted_pick = Some((work.id.clone(), admitted_pick));
+        }
+        self.submitter = submitter;
+        self.pending_work = None;
+        let unsaved = self.outbox.has_unsaved();
+        self.retry_due = unsaved;
+        self.deferred_start = Some(DeferredStart { input, body, op_ref, reply, prompt, wake, retried: unsaved, work });
+        self.wake_undo_idle_waiters();
     }
 
     /// Wires `RunPort`, workspace admission, `RunStart`, and `TurnTask` for an admitted turn and spawns `session-run`.

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
-import { easedAt, installHeightMotion } from './test-support/height-motion.mjs';
+import { easedAt, installHeightMotion, MOTION_MS } from './test-support/height-motion.mjs';
 
 // react-dom decides at import time whether a DOM exists, so the globals come first.
 const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://mixdog.test/', pretendToBeVisual: true });
@@ -248,7 +248,7 @@ test('a question’s card coming into its row and turning into its record eases 
     assert.equal(row(), 40, 'the row starts at the roll-up’s height');
     await act(async () => motion.frame(90));
     near(row(), easedAt(40, 300, 90), 'halfway through the clock the row is where the curve puts it');
-    await act(async () => motion.frame(90));
+    await act(async () => motion.frame(MOTION_MS - 90));
     assert.equal(row(), 300);
 
     await ui.show({ ...base, items: [askUser('c-ease', 'User has answered your questions: "Which?"="A".')] });
@@ -257,7 +257,7 @@ test('a question’s card coming into its row and turning into its record eases 
     assert.equal(row(), 300, 'the row starts at the card’s height');
     await act(async () => motion.frame(60));
     near(row(), easedAt(300, 80, 60), 'a third of the way');
-    await act(async () => motion.frame(120));
+    await act(async () => motion.frame(MOTION_MS - 60));
     assert.equal(row(), 80, 'it ends at the record’s height');
     assert.equal(motion.queued(), 0, 'nothing is left moving');
   } finally {
@@ -354,9 +354,7 @@ const twoQuestions = [
 ];
 const clickPrimary = (ui) =>
   act(async () =>
-    ui.doc
-      .querySelector('button[data-primary]')
-      .dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    ui.doc.querySelector('button[data-primary]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
   );
 
 const threeQuestions = [
@@ -456,7 +454,11 @@ async function coreSession(threads) {
     });
   const send = (threadId, method, params) => {
     const at = feeds.get(threadId);
-    conn.serverSend({ method, params: { threadId, ...params }, feed: { id: threadId, epoch: at.epoch, seq: at.seq++ } });
+    conn.serverSend({
+      method,
+      params: { threadId, ...params },
+      feed: { id: threadId, epoch: at.epoch, seq: at.seq++ },
+    });
   };
   const core = {
     client,
@@ -499,10 +501,11 @@ async function coreSession(threads) {
       assert.equal(sent.method, 'thread/approval/answer');
       return {
         params: sent.params,
-        reply: (accepted) => act(async () => {
-          conn.serverSend({ id: sent.id, result: { accepted } });
-          await tick();
-        }),
+        reply: (accepted) =>
+          act(async () => {
+            conn.serverSend({ id: sent.id, result: { accepted } });
+            await tick();
+          }),
       };
     },
     close: () => client.close(),
@@ -566,9 +569,10 @@ async function conversationOf(core, threadId) {
   };
 }
 
-const PICKED_A = 'User has answered your questions: "Which?"="A"; "Where?"=(no answer). You can now continue with these answers in mind.';
+const PICKED_A =
+  'User has answered your questions: "Which?"="A"; "Where?"=(no answer). You can now continue with these answers in mind.';
 
-test("two questions in sequence: the first answer keeps its rows while the next is asked and answered, until each record lands", async () => {
+test('two questions in sequence: the first answer keeps its rows while the next is asked and answered, until each record lands', async () => {
   decisions.length = 0;
   const core = await coreSession(['lead']);
   const restore = answerThrough(core);
@@ -577,7 +581,10 @@ test("two questions in sequence: the first answer keeps its rows while the next 
   await core.offer('q1', questionRequest('c1', twoQuestions));
   const { ui, view } = await conversationOf(core, 'lead');
   try {
-    assert.deepEqual((await view()).map((card) => card.live), [true]);
+    assert.deepEqual(
+      (await view()).map((card) => card.live),
+      [true]
+    );
     await core.resolve('q1', 'lead', decided({ approved: true, answers: [{ selected: ['A'] }, null] }, 'Pixel 9'));
     const first = answeredCard('✓2 questions answered', [
       ['Which?', 'A'],
@@ -601,7 +608,8 @@ test("two questions in sequence: the first answer keeps its rows while the next 
     assert.deepEqual(await view(), [first, second]);
 
     // The records land, the first one last.
-    const pickedOne = 'User has answered your questions: "Which?"="A". You can now continue with these answers in mind.';
+    const pickedOne =
+      'User has answered your questions: "Which?"="A". You can now continue with these answers in mind.';
     await core.feed('lead', 'item/completed', { turnId: T, item: askCall('c2', questions, pickedOne) });
     assert.deepEqual(await view(), [first, second]);
     await core.feed('lead', 'item/completed', { turnId: T, item: askCall('c1', twoQuestions, PICKED_A) });
@@ -635,8 +643,16 @@ test("a sub-agent's question holds its answer in the sub-agent's own transcript,
     assert.deepEqual(await view(), [held]);
     assert.equal(core.state('lead').toolApproval, null);
     assert.deepEqual(core.state('lead').toolApprovalResult, own, "the parent's last result is still its own");
-    assert.equal(core.state('lead').shownApprovalResult?.id, 'itm_cd', 'the parent is told how the card it showed ended');
-    assert.equal(core.client.store.thread('lead')?.state.heldQuestions, undefined, 'the parent holds nothing of the call');
+    assert.equal(
+      core.state('lead').shownApprovalResult?.id,
+      'itm_cd',
+      'the parent is told how the card it showed ended'
+    );
+    assert.equal(
+      core.client.store.thread('lead')?.state.heldQuestions,
+      undefined,
+      'the parent holds nothing of the call'
+    );
     assert.equal(core.state('child').toolApprovalResult?.id, 'itm_cd');
 
     // The record lands in the sub-agent's transcript: it shows the same card, and nothing of the question is held anymore.
@@ -662,10 +678,17 @@ test('a snapshot still folding when the question ends keeps the answer it was ta
   await core.offer('q1', questionRequest('c1', twoQuestions));
   const { ui, view } = await conversationOf(core, 'lead');
   try {
-    assert.deepEqual((await view()).map((card) => card.live), [true]);
+    assert.deepEqual(
+      (await view()).map((card) => card.live),
+      [true]
+    );
     const title = { blob: { digest: 'title', bytes: 2, mediaType: 'text/plain' } };
     const folding = await core.resnapshot('lead', { items: [askCall('c1', twoQuestions)], state: { title } });
-    await core.resolve('q1', 'lead', decided({ approved: true, answers: [{ selected: ['A'] }, { selected: ['Here'] }] }, 'Pixel 9'));
+    await core.resolve(
+      'q1',
+      'lead',
+      decided({ approved: true, answers: [{ selected: ['A'] }, { selected: ['Here'] }] }, 'Pixel 9')
+    );
     const held = answeredCard('✓2 questions answered', [
       ['Which?', 'A'],
       ['Where?', 'Here'],
@@ -674,7 +697,8 @@ test('a snapshot still folding when the question ends keeps the answer it was ta
     await folding.answer('ok');
     assert.equal(core.state('lead').desktopSessionTitle, 'ok', 'the snapshot replaced the fold');
     assert.deepEqual(await view(), [held]);
-    const output = 'User has answered your questions: "Which?"="A"; "Where?"="Here". You can now continue with these answers in mind.';
+    const output =
+      'User has answered your questions: "Which?"="A"; "Where?"="Here". You can now continue with these answers in mind.';
     await core.feed('lead', 'item/completed', { turnId: T, item: askCall('c1', twoQuestions, output) });
     assert.deepEqual(await view(), [held]);
   } finally {
@@ -683,7 +707,7 @@ test('a snapshot still folding when the question ends keeps the answer it was ta
   }
 });
 
-test("with a core whose result carries no answer, a reply-only answer shows its one row in either notification order", async () => {
+test('with a core whose result carries no answer, a reply-only answer shows its one row in either notification order', async () => {
   const held = answeredCard('✓3 questions answered', [['Sent message', 'keep it short']]);
   const replied = 'User replied in chat: "keep it short". You can now continue with these answers in mind.';
   for (const order of ['resolution first', 'result first']) {
@@ -699,9 +723,17 @@ test("with a core whose result carries no answer, a reply-only answer shows its 
     try {
       if (order === 'result first') {
         await olderResult();
-        assert.deepEqual((await view()).map((card) => card.live), [true], `${order}: the card waits for its resolution`);
+        assert.deepEqual(
+          (await view()).map((card) => card.live),
+          [true],
+          `${order}: the card waits for its resolution`
+        );
       }
-      await core.resolve('q3', 'lead', decided({ approved: true, answers: [null, null, null], reply: 'keep it short' }, 'Pixel 9'));
+      await core.resolve(
+        'q3',
+        'lead',
+        decided({ approved: true, answers: [null, null, null], reply: 'keep it short' }, 'Pixel 9')
+      );
       assert.deepEqual(await view(), [held], order);
       if (order === 'resolution first') {
         await olderResult();
@@ -818,7 +850,11 @@ test("this device's answer holds as its own whichever of its reply and the core'
     await clickPrimary(ui);
     await clickPrimary(ui);
     const lost = await core.nextAnswer();
-    await core.resolve('q2', 'lead', decided({ approved: true, answers: [null, null, null], reply: 'phone won' }, 'Pixel 9'));
+    await core.resolve(
+      'q2',
+      'lead',
+      decided({ approved: true, answers: [null, null, null], reply: 'phone won' }, 'Pixel 9')
+    );
     const winner = answeredCard('✓3 questions answered', [['Sent message', 'phone won']]);
     assert.deepEqual(await view(), [mine, winner]);
     await lost.reply(false);

@@ -59,9 +59,9 @@ impl ThreadCallers {
         if let Some(home) = agent_id_of_home_session(id) {
             return if home == MIXY_AGENT_ID { CallerScope::Human } else { CallerScope::Agent { agent_id: home, unattended: false } };
         }
-        // Mixy's hidden heartbeat session: her own scope, as her chat's routine turns get.
-        if self.marks.is_heartbeat(id) {
-            return CallerScope::Agent { agent_id: MIXY_AGENT_ID.to_owned(), unattended: false };
+        // A bot's hidden heartbeat session: that bot's own scope, as its chat's routine turns get.
+        if let Some(agent_id) = self.marks.heartbeat_agent(id) {
+            return CallerScope::Agent { agent_id, unattended: false };
         }
         let source = if set(header, "sourceType") { mixdog_js::value_to_string(&header["sourceType"]).to_lowercase() } else { String::new() };
         let headless = id.is_empty()
@@ -70,6 +70,11 @@ impl ThreadCallers {
             || (set(header, "ownerSessionId") && text(header, "ownerSessionId") != id)
             || !INTERACTIVE_SOURCE_TYPES.contains(&source.as_str());
         if headless { CallerScope::Headless } else { CallerScope::Human }
+    }
+
+    /// The bot whose heartbeat check `thread` runs; `None` for a thread that is no heartbeat's.
+    pub fn heartbeat_agent(&self, thread: &ThreadId) -> Option<String> {
+        self.marks.heartbeat_agent(thread.as_str())
     }
 
     /// `scheduleCallerScope(session)`: `Human`, an agent's, a room member's or `Headless`; an

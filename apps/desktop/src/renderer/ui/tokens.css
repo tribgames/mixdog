@@ -45,8 +45,36 @@
   --mx-icon-2xl: 24px;
 }
 
+/* THE text-button spec, shared by the dialog footers (30-dialogs.css), the
+   settings footer (.settings-action), the connection dialogs (.conn-btn) and
+   the shared Button (.mx-button). Declared on the buttons, not :root, so each
+   plate resolves against the button's own scope: a skin preview's accent or
+   the danger guard's ink and plate. Secondary = the settings dropdown
+   trigger's plate; primary = the accent fill. */
+:where(.mx-button, .settings-action, .conn-btn, footer button) {
+  --mx-btn-height: var(--mx-control-md);
+  --mx-btn-height-compact: var(--mx-control-sm);
+  --mx-btn-pad: var(--mx-space-3);
+  --mx-btn-pad-compact: var(--mx-space-2);
+  --mx-btn-radius: var(--mx-radius-md);
+  --mx-btn-font-size: var(--mx-font-ui);
+  --mx-btn-weight: var(--mx-weight-regular);
+  --mx-btn-fg: var(--mx-text);
+  --mx-btn-bg: var(--mx-bg-base);
+  --mx-btn-ring: var(--mx-button);
+  --mx-btn-bg-hover: var(--mx-bg-layer-1);
+  --mx-btn-bg-press: var(--mx-flat-press);
+  --mx-btn-primary-fg: var(--mx-accent-fg, var(--mx-grey-50));
+  --mx-btn-primary-bg: var(--mx-accent-bg);
+  --mx-btn-primary-bg-hover: color-mix(in srgb, var(--mx-accent-bg) 86%, white);
+  --mx-btn-primary-bg-press: color-mix(in srgb, var(--mx-accent-bg) 86%, black);
+  --mx-btn-primary-weight: var(--mx-weight-semibold);
+  --mx-btn-danger-fg: var(--mx-danger);
+  --mx-btn-danger-bg: var(--mx-danger-bg);
+  --mx-btn-danger-bg-hover: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-danger-bg);
+  --mx-btn-danger-bg-press: var(--mx-flat-press-danger);
+}
 .mx-button,
-.mx-icon-button,
 .mx-input,
 .mx-select {
   min-height: var(--mx-control-sm);
@@ -56,55 +84,95 @@
   background: var(--mx-bg-base);
   font: inherit;
 }
+/* Default size is the spec's; sm is its compact step (toast actions). */
 .mx-button {
+  min-height: var(--mx-btn-height);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--mx-space-1);
-  padding: 0 var(--mx-space-2);
+  padding: 0 var(--mx-btn-pad);
+  border-radius: var(--mx-btn-radius);
   cursor: pointer;
 }
-.mx-button:hover:not(:disabled),
-.mx-icon-button:hover:not(:disabled) {
-  background: var(--mx-bg-layer-1);
+.mx-button:hover:not(:disabled) {
+  background: var(--mx-btn-bg-hover);
 }
-.mx-button:disabled,
-.mx-icon-button:disabled {
+.mx-button:disabled {
   opacity: var(--mx-op-disabled);
   cursor: default;
 }
 .mx-button.is-primary {
-  color: var(--mx-accent-fg, var(--mx-grey-50));
+  color: var(--mx-btn-primary-fg);
   border-color: transparent;
-  background: var(--mx-accent-bg);
+  background: var(--mx-btn-primary-bg);
+  font-weight: var(--mx-btn-primary-weight);
 }
 .mx-button.is-primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--mx-accent-bg) 86%, white);
+  background: var(--mx-btn-primary-bg-hover);
+}
+.mx-button.is-primary:active:not(:disabled) {
+  background: var(--mx-btn-primary-bg-press);
 }
 .mx-button.is-ghost {
   border-color: transparent;
   background: transparent;
 }
 .mx-button.is-danger {
-  color: var(--mx-danger);
+  color: var(--mx-btn-danger-fg);
   border-color: var(--mx-danger);
-  background: var(--mx-danger-bg);
+  background: var(--mx-btn-danger-bg);
 }
 .mx-button.is-xs {
   min-height: var(--mx-control-xs);
   padding-inline: 6px;
   font-size: var(--mx-font-meta);
 }
-.mx-button.is-md {
-  min-height: var(--mx-control-md);
-  padding-inline: var(--mx-space-3);
+.mx-button.is-sm {
+  min-height: var(--mx-btn-height-compact);
+  padding-inline: var(--mx-btn-pad-compact);
 }
+.mx-button.is-md {
+  min-height: var(--mx-btn-height);
+  padding-inline: var(--mx-btn-pad);
+}
+/* THE icon button: a bare glyph that takes the hover wash, matching the
+   sidebar header actions (.session-panel-action). md = list/section header
+   actions (add, more, refresh, back); sm = dialog, panel and toast close. */
 .mx-icon-button {
   width: var(--mx-control-sm);
+  height: var(--mx-control-sm);
+  flex: 0 0 var(--mx-control-sm);
   display: inline-grid;
   place-items: center;
   padding: 0;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-icon-muted);
+  background: transparent;
+  font: inherit;
   cursor: pointer;
+  transition:
+    color var(--mx-motion-ink),
+    background-color var(--mx-motion-ink);
+}
+.mx-icon-button.is-sm {
+  width: var(--mx-control-xs);
+  height: var(--mx-control-xs);
+  flex-basis: var(--mx-control-xs);
+}
+.mx-icon-button:hover:not(:disabled),
+.mx-icon-button:focus-visible {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+  outline: 0;
+}
+.mx-icon-button:focus-visible {
+  box-shadow: var(--mx-list-focus-ring);
+}
+.mx-icon-button:disabled {
+  opacity: var(--mx-op-disabled);
+  cursor: default;
 }
 .mx-input,
 .mx-select {
@@ -115,14 +183,22 @@
 .mx-select:focus {
   border-color: var(--mx-focus);
 }
-/* Controls are flat fills without a resting outline; inputs regain an edge
-   only while focused. */
-:root :is(.mx-button:not(.is-primary, .is-ghost, .is-danger), .mx-icon-button, .mx-input, .mx-select) {
+/* Fields are flat fills without a resting outline and regain an edge only
+   while focused; the secondary button wears the hairline ring instead. */
+:root :is(.mx-input, .mx-select) {
   border-color: transparent;
   background: var(--mx-hover);
 }
-:root :is(.mx-button:not(.is-primary, .is-ghost, .is-danger), .mx-icon-button):hover:not(:disabled) {
-  background: var(--mx-pressed);
+:root .mx-button:not(.is-primary, .is-ghost, .is-danger) {
+  border-color: transparent;
+  background: var(--mx-btn-bg);
+  box-shadow: var(--mx-btn-ring);
+}
+:root .mx-button:not(.is-primary, .is-ghost, .is-danger):hover:not(:disabled) {
+  background: var(--mx-btn-bg-hover);
+}
+:root .mx-button:not(.is-primary, .is-ghost, .is-danger):active:not(:disabled) {
+  background: var(--mx-btn-bg-press);
 }
 :root :is(.mx-input, .mx-select):focus {
   border-color: var(--mx-focus);

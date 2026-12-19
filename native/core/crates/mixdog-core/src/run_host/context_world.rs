@@ -48,6 +48,8 @@ pub struct LiveContextWorld {
     pub session: Arc<dyn RouteSession>,
     pub host: Arc<dyn SurfaceHost>,
     pub lowering: Arc<LoweringFor>,
+    /// The whole window of a provider's model, whose headroom the trigger keeps free.
+    pub model_window: Arc<dyn Fn(&str, &str) -> Option<u64> + Send + Sync>,
 }
 
 /// The rows of the transcript signature: each message's own stored row (`message_of` keeps it), as
@@ -232,6 +234,7 @@ impl LiveContextWorld {
             header: Default::default(),
             model: text(route, "model"),
             context_window: route.get("contextWindow").cloned().unwrap_or(Value::Null),
+            model_window: (self.model_window)(&provider, &text(route, "model")),
             cwd: Value::String(text(header, "cwd")),
             mode: Value::String(self.host.mode(Some(header))),
             messages: Vec::new(),
@@ -296,10 +299,12 @@ impl LiveContextWorld {
         let agent_mode = is_agent_mode_session(&header);
         let request_native = native_request_tools(&Value::Object(header.clone()));
         let replay_owner = ProviderId::from(provider.as_str());
+        let model_window = (self.model_window)(&provider, &model);
         Ok(Some(ContextSnapshot {
             provider,
             model,
             context_window: route.get("contextWindow").cloned().unwrap_or(Value::Null),
+            model_window,
             cwd: Value::String(text(&header, "cwd")),
             mode: Value::String(self.host.mode(Some(&header))),
             messages,
@@ -526,6 +531,7 @@ pub(crate) mod tests {
             session: running.clone(),
             host: running.clone(),
             lowering: Arc::new(|_: &ThreadId, _: &str| (Arc::new(TextOnly) as Arc<dyn MediaMeter>, Arc::new(TextOnly) as Arc<dyn ImageIdentities>)),
+            model_window: Arc::new(|_: &str, _: &str| None),
         };
         let snapshot = world.snapshot(Some(&ThreadId::from("s_a"))).await.expect("read").expect("a snapshot");
         let expected = super::super::factory::session_messages(&running.header, &running.committed).expect("messages");

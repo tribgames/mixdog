@@ -7,7 +7,7 @@ use std::sync::MutexGuard;
 use mixdog_protocol::ThreadId;
 use tokio::sync::Notify;
 
-/// Why a passive wait (`task wait` or a shell's foreground hold) was released early.
+/// Why a passive wait (a shell's foreground hold) was released early.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WakeReason {
     /// New user input or steering queued for the thread; outranks a notification.
@@ -38,9 +38,15 @@ pub trait QueuedWake: Send + Sync {
         false
     }
 
-    /// Marks any pending notification wake for `task_id` on `thread` as consumed (for example after `task read` or
-    /// `task wait` acknowledged its completion).
+    /// Marks any pending notification wake for `task_id` on `thread` as consumed (for example after `task read`
+    /// acknowledged its completion).
     fn acknowledge(&self, _thread: &ThreadId, _task_id: &str) {}
+
+    /// Whether `thread`'s queue still holds the notification of `execution_id`, not yet taken by a turn; `None` when this
+    /// source cannot tell (the thread is not loaded here).
+    fn queued(&self, _thread: &ThreadId, _execution_id: &str) -> Option<bool> {
+        None
+    }
 }
 
 struct Waiter {
@@ -48,6 +54,8 @@ struct Waiter {
     /// notification wake, since its own settled signal delivers the completion.
     waited_task_id: Option<String>,
     wake_on_user_input: bool,
+    /// A watch for user input alone ([`WakeHub::watch_user_input`]) ignores notification wakes.
+    wake_on_notification: bool,
     reason: Mutex<Option<WakeReason>>,
     notify: Notify,
 }
@@ -62,12 +70,14 @@ fn clean_task_id(task_id: Option<&str>) -> Option<String> {
 
 impl Waiter {
     fn new(waited_task_id: Option<String>, wake_on_user_input: bool) -> Self {
-        Self { waited_task_id, wake_on_user_input, reason: Mutex::new(None), notify: Notify::new() }
+        Self { waited_task_id, wake_on_user_input, wake_on_notification: true, reason: Mutex::new(None), notify: Notify::new() }
     }
 
     fn release(&self, wake: WakeReason) -> bool {
-        if matches!(wake, WakeReason::UserInput) && !self.wake_on_user_input {
-            return false;
+        match wake {
+            WakeReason::UserInput if !self.wake_on_user_input => return false,
+            WakeReason::Notification(_) if !self.wake_on_notification => return false,
+            _ => {}
         }
         let mut reason = lock(&self.reason);
         match (&*reason, &wake) {
@@ -91,14 +101,18 @@ struct WakeState {
     waiters: HashMap<ThreadId, Vec<Arc<Waiter>>>,
     /// The threads holding a user message of this turn that the session has not delivered yet.
     user_pending: HashSet<ThreadId>,
+    /// How many prompts each thread's user has sent: a change tells that the user sent a new turn.
+    user_prompts: HashMap<ThreadId, u64>,
 }
 
-/// The passive waits of the model's tools (`task wait`, a shell's foreground hold), which new user input or a
-/// deliverable task notification ends so the turn can receive it at its next boundary.
+/// The passive waits of the model's tools (a shell's foreground hold), which new user input or a deliverable task
+/// notification ends so the turn can receive it at its next boundary.
 #[derive(Default)]
 pub struct WakeHub {
     state: Mutex<WakeState>,
     queued: Mutex<Vec<Arc<dyn QueuedWake>>>,
+    /// Counts every user prompt of every thread, so a watcher of the counts learns of one as it is sent.
+    prompted: tokio::sync::watch::Sender<u64>,
 }
 
 /// An active wait of one thread; dropping it ends the wait.
@@ -182,6 +196,21 @@ impl WakeHub {
         WaitGuard { hub: self.clone(), thread: thread.clone(), waiter }
     }
 
+    /// Watches `thread` for new user input only, without taking part in the wake hand-off: notification wakes never
+    /// release it, and it neither takes a queued wake nor releases another wait. Undelivered user input releases it at once.
+    pub fn watch_user_input(self: &Arc<Self>, thread: &ThreadId) -> WaitGuard {
+        let waiter = Arc::new(Waiter { wake_on_notification: false, ..Waiter::new(None, true) });
+        let user_pending = {
+            let mut state = lock(&self.state);
+            state.waiters.entry(thread.clone()).or_default().push(waiter.clone());
+            state.user_pending.contains(thread)
+        };
+        if user_pending {
+            waiter.release(WakeReason::UserInput);
+        }
+        WaitGuard { hub: self.clone(), thread: thread.clone(), waiter }
+    }
+
     /// New user input for `thread`: every active wait of it ends; returns how many did.
     pub fn user_input(&self, thread: &ThreadId) -> usize {
         let mut state = lock(&self.state);
@@ -208,7 +237,7 @@ impl WakeHub {
         released
     }
 
-    /// Tells registered [`QueuedWake`] sources that `task_id` was acknowledged (e.g. via `task read`/`task wait`).
+    /// Tells registered [`QueuedWake`] sources that `task_id` was acknowledged (e.g. via `task read`).
     pub fn clear_notification(&self, thread: &ThreadId, task_id: &str) {
         let Some(id) = clean_task_id(Some(task_id)) else {
             return;
@@ -228,6 +257,37 @@ impl WakeHub {
     pub fn notification_pending(&self, thread: &ThreadId) -> bool {
         let sources: Vec<Arc<dyn QueuedWake>> = lock(&self.queued).clone();
         sources.iter().any(|s| s.has_notification(thread))
+    }
+
+    /// Whether `thread`'s queue still holds the notification of `execution_id`, not yet taken by a turn: `Some(true)` when a
+    /// source holds it, `Some(false)` when a source can tell it does not, `None` when no source can tell.
+    pub fn notification_queued(&self, thread: &ThreadId, execution_id: &str) -> Option<bool> {
+        let sources: Vec<Arc<dyn QueuedWake>> = lock(&self.queued).clone();
+        let mut known = None;
+        for source in sources {
+            match source.queued(thread, execution_id) {
+                Some(true) => return Some(true),
+                Some(false) => known = Some(false),
+                None => {}
+            }
+        }
+        known
+    }
+
+    /// `thread`'s user sent a prompt.
+    pub fn user_prompt(&self, thread: &ThreadId) {
+        *lock(&self.state).user_prompts.entry(thread.clone()).or_default() += 1;
+        self.prompted.send_modify(|count| *count = count.wrapping_add(1));
+    }
+
+    /// How many prompts `thread`'s user has sent since this hub began.
+    pub fn user_prompts(&self, thread: &ThreadId) -> u64 {
+        lock(&self.state).user_prompts.get(thread).copied().unwrap_or_default()
+    }
+
+    /// Changes with every user prompt of any thread.
+    pub fn prompt_updates(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.prompted.subscribe()
     }
 
     /// What the session's queue holds for `thread` now: whether a user message in it is still undelivered.
@@ -514,6 +574,36 @@ mod tests {
         assert!(!hub.begin(&thread).woken(), "consumed notification must not repeat for a later wait");
     }
 
+    /// The hub counts each thread's user prompts apart and tells a watcher of each; it asks its sources whether a notification
+    /// is still queued, and a source that cannot tell (a thread not loaded) leaves the answer unknown.
+    #[test]
+    fn user_prompts_are_counted_per_thread_and_a_queued_notification_is_asked_of_the_sources() {
+        struct Holds(&'static str);
+        impl QueuedWake for Holds {
+            fn take_queued(&self, _: &ThreadId, _: Option<&str>) -> Option<WakeReason> {
+                None
+            }
+            fn queued(&self, thread: &ThreadId, execution_id: &str) -> Option<bool> {
+                (thread.as_str() == "t").then_some(execution_id == self.0)
+            }
+        }
+        let hub = WakeHub::new();
+        let (t, other) = (ThreadId::from("t"), ThreadId::from("other"));
+        let mut prompted = hub.prompt_updates();
+        assert_eq!(hub.user_prompts(&t), 0);
+        hub.user_prompt(&t);
+        assert!(prompted.has_changed().unwrap(), "a watcher learns of the prompt");
+        prompted.borrow_and_update();
+        hub.user_prompt(&t);
+        assert_eq!((hub.user_prompts(&t), hub.user_prompts(&other)), (2, 0));
+        assert!(prompted.has_changed().unwrap());
+        assert_eq!(hub.notification_queued(&t, "job-1:check-in:5"), None, "no source can tell");
+        hub.register_queued(Arc::new(Holds("job-1:check-in:5")));
+        assert_eq!(hub.notification_queued(&t, "job-1:check-in:5"), Some(true));
+        assert_eq!(hub.notification_queued(&t, "job-1:check-in:9"), Some(false));
+        assert_eq!(hub.notification_queued(&other, "job-1:check-in:5"), None, "a thread the source does not hold");
+    }
+
     #[tokio::test]
     async fn sync_pending_true_releases_active_waiters() {
         let hub = WakeHub::new();
@@ -560,5 +650,44 @@ mod tests {
         hub.register_queued(Arc::new(BothQueued { notif: Mutex::new(Some(Some("job-2".into()))) }));
         let pre = hub.begin_with_options(&thread, None, false);
         assert_eq!(pre.released().await, WakeReason::Notification(Some("job-2".into())));
+    }
+
+    /// A user-input watch ignores notification wakes, leaves a queued notification for the waits that take it, and never
+    /// releases another wait as it starts.
+    #[test]
+    fn a_user_input_watch_ignores_notifications_and_takes_no_queued_wake() {
+        let hub = WakeHub::new();
+        let thread = ThreadId::from("t");
+        let source = OneShotQueued::new(Some("job-1"));
+        hub.register_queued(source.clone());
+        let other = hub.begin_for_task(&thread, Some("job-1"));
+
+        let watch = hub.watch_user_input(&thread);
+        assert!(!watch.woken());
+        assert!(source.has_notification(&thread), "the watch must not consume a queued notification");
+        assert!(!other.woken(), "starting the watch must not release another wait");
+
+        assert_eq!(hub.notification(&thread, Some("job-2")), 1, "only the ordinary wait counts as released");
+        assert!(!watch.woken());
+        assert_eq!(other.reason(), Some(WakeReason::Notification(Some("job-2".into()))));
+    }
+
+    #[tokio::test]
+    async fn a_user_input_watch_is_released_by_user_input_pending_or_new() {
+        let hub = WakeHub::new();
+        let thread = ThreadId::from("t");
+        let watch = hub.watch_user_input(&thread);
+        assert_eq!(hub.user_input(&ThreadId::from("other")), 0);
+        assert!(!watch.woken());
+        assert_eq!(hub.user_input(&thread), 1);
+        assert_eq!(watch.released().await, WakeReason::UserInput);
+        drop(watch);
+        assert_eq!(hub.active_waits(&thread), 0);
+
+        // Input still undelivered when the watch starts releases it at once.
+        let pending = hub.watch_user_input(&thread);
+        assert_eq!(pending.reason(), Some(WakeReason::UserInput));
+        hub.sync_pending(&thread, false);
+        assert!(!hub.watch_user_input(&thread).woken());
     }
 }

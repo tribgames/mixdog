@@ -1,18 +1,28 @@
-//! Mixy's identity: the Lead has no agent definition to edit, only its `PERSONA.md` (character)
-//! and `AGENT.md` (way of working), its `agent.json` (the `created` flag, name, face) and the one
-//! pixel face every Lead row wears (`leadAvatar` of the config). The files live in Mixy's
-//! identity folder (`bots/mixy` once the bot store is active, `agents/lead` before).
+//! Mixy's identity: the Lead has no agent definition to edit, only its `PERSONA.md` (character),
+//! its `agent.json` (the `created` flag, name, face) in Mixy's identity folder (`bots/mixy` once
+//! the bot store is active, `agents/lead` before), its way of working backed by the `MIXY.md` rule
+//! overlay (`rules/bot-mode/MIXY.md` over the shipped file), and the one pixel face every Lead
+//! row wears (`leadAvatar` of the config).
 //!
 //! Sources: `createLeadIdentityApi` of `workflow-agents-api/agent-editor.mjs` and
 //! `getLeadAppearance`/`setLeadAppearance` of `settings-builtin-tools-api.mjs`.
 
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::PoisonError;
+
 use mixdog_core_api::CoreError;
 use mixdog_core_base::rooms::ids::MIXY_AGENT_ID;
 use mixdog_core_base::support::failed;
+use mixdog_core_base::support::holds_no_data;
 use mixdog_core_base::support::io_failure;
+use mixdog_core_base::support::is_js_space;
+use mixdog_core_base::support::js_trim;
+use mixdog_core_base::support::path_lock;
 use mixdog_core_base::support::remove_file_forced;
 use mixdog_core_config::config::Config;
 use mixdog_core_config::config::ConfigError;
+use mixdog_core_config::config::harness::normalize_rule_text;
 use mixdog_core_config::workflow::ids::clean;
 use mixdog_core_config::workflow::ids::one_line;
 use mixdog_core_config::workflow::pack::read_text_safe;
@@ -30,8 +40,58 @@ use super::lifecycle;
 
 pub const PERSONA_FILE: &str = "PERSONA.md";
 pub const AGENT_FILE: &str = "AGENT.md";
-const LEAD_FILE_MAX_BYTES: usize = 256 * 1024;
+/// Must match the relative path in `instructions.rs` so both share the same `path_lock` key.
+pub(super) const MIXY_RULE_REL: &str = "bot-mode/MIXY.md";
+pub(super) const LEAD_FILE_MAX_BYTES: usize = 256 * 1024;
 const NAME_MAX_UTF16: usize = 64;
+
+pub(super) fn mixy_rule_paths(shipped: &Path, data: &Path) -> (PathBuf, PathBuf) {
+    (shipped.join("rules").join(MIXY_RULE_REL), data.join("rules").join(MIXY_RULE_REL))
+}
+
+pub(super) fn decode_rule_bytes(bytes: &[u8]) -> Result<String, &'static str> {
+    if bytes.len() > LEAD_FILE_MAX_BYTES {
+        return Err("too-large");
+    }
+    if holds_no_data(bytes) {
+        return Err("empty");
+    }
+    if bytes.contains(&0) {
+        return Err("not-text");
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| "not-text")?;
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(text).to_owned())
+}
+
+#[allow(clippy::disallowed_methods, reason = "lane job body: runs on interactive or durability io lane")]
+pub(super) fn read_rule_file(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let text = decode_rule_bytes(&bytes).ok()?;
+    let trimmed = text.replace("\r\n", "\n").trim_end_matches(is_js_space).to_owned();
+    (!js_trim(&trimmed).is_empty()).then_some(trimmed)
+}
+
+pub(super) fn effective_mixy_rule(shipped: &Path, data: &Path) -> String {
+    let (shipped_path, user_path) = mixy_rule_paths(shipped, data);
+    read_rule_file(&user_path).or_else(|| read_rule_file(&shipped_path)).unwrap_or_default()
+}
+
+pub(super) fn lock_rule<T>(path: &Path, job: impl FnOnce() -> T) -> T {
+    let lock = path_lock(path);
+    let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    job()
+}
+
+fn remove_with_backup(path: &Path) -> Result<(), CoreError> {
+    let mut backup = path.as_os_str().to_owned();
+    backup.push(".bak");
+    remove_file_forced(Path::new(&backup)).map_err(|failure| io_failure("agent", &failure))?;
+    remove_file_forced(path).map_err(|failure| io_failure("agent", &failure))
+}
 
 impl LeadStatus {
     /// The answer of `getLeadStatus`.
@@ -48,13 +108,17 @@ impl LeadStatus {
 }
 
 impl AgentDefinitions {
-    /// `getLeadPersona` / `getLeadAgentBody`: the file's trimmed text, empty when it is missing.
+    /// `getLeadPersona`: the identity-folder file's trimmed text, empty when it is missing.
     pub async fn lead_file(&self, file: &'static str) -> Result<String, AgentsError> {
         self.job(move |folders, lane| read_text_safe(&folders.identity_dir(lane).join(file))).await
     }
 
-    /// `saveLeadPersona` / `saveLeadAgentBody`: saved empty, the file goes. The answer is what
-    /// the file now reads as.
+    /// `getLeadAgentBody`: Mixy's effective `MIXY.md` text (user override if usable, else shipped).
+    pub async fn lead_agent_body(&self) -> Result<String, AgentsError> {
+        self.job(|folders, _| effective_mixy_rule(&folders.shipped, &folders.data)).await
+    }
+
+    /// `saveLeadPersona`: saved empty, the file goes. The answer is what the file now reads as.
     pub async fn save_lead_file(&self, file: &'static str, text: &Value) -> Result<String, AgentsError> {
         let writes = self.writes()?;
         let value = clean(Some(text));
@@ -80,6 +144,36 @@ impl AgentDefinitions {
         // Mixy's threads take it from their next turn.
         writes.effects.agents_changed().await;
         self.lead_file(file).await
+    }
+
+    /// `saveLeadAgentBody`: writes `<data>/rules/bot-mode/MIXY.md`, or removes the override when
+    /// saved empty or equal to the shipped default. Answers the effective `MIXY.md` text.
+    pub async fn save_lead_agent_body(&self, text: &Value) -> Result<String, AgentsError> {
+        let writes = self.writes()?;
+        let value = js_trim(&clean(Some(text)).replace("\r\n", "\n")).to_owned();
+        if value.contains('\0') {
+            return Err(AgentsError::Refused("instruction text must be plain text".into()));
+        }
+        // Account for the trailing newline written to disk so the rule reader does not reject it.
+        if !value.is_empty() && value.len() + 1 > LEAD_FILE_MAX_BYTES {
+            return Err(AgentsError::Refused(format!("{AGENT_FILE} is larger than 256 KB")));
+        }
+        let turn = lifecycle(&self.folders.data, MIXY_AGENT_ID).await;
+        let (done, _turn) = self
+            .write_job(&writes, turn, move |folders, lane| -> Result<(), CoreError> {
+                let (shipped, user) = mixy_rule_paths(&folders.shipped, &folders.data);
+                lock_rule(&user, || {
+                    let default_body = read_rule_file(&shipped).unwrap_or_default();
+                    if value.is_empty() || normalize_rule_text(&value) == normalize_rule_text(&default_body) {
+                        return remove_with_backup(&user);
+                    }
+                    edit::write_bytes(lane, &user, format!("{value}\n").as_bytes(), &edit::definition_write())
+                })
+            })
+            .await?;
+        done.map_err(AgentsError::Lane)?;
+        writes.effects.agents_changed().await;
+        self.lead_agent_body().await
     }
 
     /// `saveLeadIdentity(payload)`: Mixy's name and face. A name `""` and an avatar `null` go

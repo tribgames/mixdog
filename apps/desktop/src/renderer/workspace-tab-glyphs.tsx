@@ -52,7 +52,7 @@ export function tabGlyph(tab: WorkspaceTab, size = 14) {
     case 'terminal':
       return <Terminal size={size} />;
     case 'browser':
-      return <Globe size={15} />;
+      return <Globe size={16} />;
     case 'session':
       return sessionTabGlyph(tab.selection.id, size);
     default:

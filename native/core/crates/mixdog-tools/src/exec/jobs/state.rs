@@ -53,7 +53,7 @@ impl FinishedTail {
             return String::new();
         }
         if options.digest {
-            let header = escape_harness_tags(&self.digest.render(Some(self.body.as_str()), options.hung.as_deref(), options.initial));
+            let header = escape_harness_tags(&self.digest.render(Some(self.body.as_str()), options.initial));
             return format!("{header}\n\n{}", self.body.as_str());
         }
         self.body.as_str().to_owned()
@@ -64,7 +64,7 @@ impl FinishedTail {
             return String::new();
         }
         if options.digest {
-            let header = escape_harness_tags(&TailDigest::default().render(None, options.hung.as_deref(), options.initial));
+            let header = escape_harness_tags(&TailDigest::default().render(None, options.initial));
             return format!("{header}\n\n(no new output)");
         }
         "(no new output)".to_owned()
@@ -127,6 +127,12 @@ pub(super) struct JobState {
     pub(super) continuing_survivors: bool,
     /// Tracked survivors job that replaced this finished job under the same task id.
     pub(super) survivor_successor: Option<Arc<Job>>,
+    /// When the process started, for a task that waited for an execution slot first (`None` while it waits); 0 for a task
+    /// whose process started with it. Its silence counts from here.
+    pub(super) spawned_ms: Option<u64>,
+    /// The execution id of the quiet check-in delivered for this running job ([`super::checkin`]), withdrawn from the
+    /// owner's queue when the job ends.
+    pub(super) check_in: Option<String>,
 }
 
 impl JobState {
@@ -160,6 +166,8 @@ impl JobState {
             lease: None,
             continuing_survivors: false,
             survivor_successor: None,
+            spawned_ms: Some(0),
+            check_in: None,
         }
     }
 
@@ -203,8 +211,6 @@ pub struct Job {
     pub stderr_log: PathBuf,
     /// The writer of the two logs (none for a survivors task), read for what they lack.
     pub(super) logs: Option<spill::LogWriter>,
-    /// Waits that ran to their ceiling, so a repeated one can suggest a different move.
-    pub wait_hits: AtomicU32,
     /// A task tracking the survivors of a finished command: it has no process of its own, no
     /// logs, and ends when the last survivor exits.
     pub survivors: bool,
@@ -478,7 +484,6 @@ impl Job {
             stdout_log: PathBuf::from("test.stdout.log"),
             stderr_log: PathBuf::from("test.stderr.log"),
             logs: None,
-            wait_hits: AtomicU32::new(0),
             survivors: false,
             notify: None,
             recovered: None,
@@ -657,7 +662,7 @@ impl Job {
         if options.digest {
             let body_ref = (!empty).then_some(body.as_str());
             let digest = TailDigest::from_growth(&growth, body_ref);
-            let text = escape_harness_tags(&format!("{}\n\n{body}", digest.render(body_ref, options.hung.as_deref(), options.initial)));
+            let text = escape_harness_tags(&format!("{}\n\n{body}", digest.render(body_ref, options.initial)));
             return (text, empty, TailDigest::default());
         }
         let text = escape_harness_tags(&body);
@@ -745,9 +750,9 @@ impl Job {
         describe_silence(self.silent_ms(&state, now_ms))
     }
 
-    /// Milliseconds since the task last wrote output, floored at when it became a task.
+    /// Milliseconds since the task last wrote output, floored at when it became a task and when its process started.
     pub(super) fn silent_ms(&self, state: &JobState, now_ms: u64) -> u64 {
-        let since = state.last_output_ms.unwrap_or(0).max(self.shown_started(state));
+        let since = state.last_output_ms.unwrap_or(0).max(self.shown_started(state)).max(state.spawned_ms.unwrap_or(0));
         now_ms.saturating_sub(since)
     }
 
@@ -877,6 +882,36 @@ impl Job {
         let command = if mixdog_js::utf16_len(&flat) > 160 { format!("{}…", flat.chars().take(160).collect::<String>()) } else { flat };
         let tail = if command.is_empty() { String::new() } else { format!(": {command}") };
         format!("{}{tail}", completion_instruction(status, exit_code))
+    }
+
+    /// The check-in pushed to the owner of a running job that wrote nothing for `silent_ms` (not a completion): what to do
+    /// about it, the owner's other silent shells as `others` lines, and the silence the next check-in waits for (`next_ms`).
+    pub(super) fn check_in_notification(&self, silent_ms: u64, others: &[String], next_ms: u64) -> String {
+        let has_logs = self.state().has_logs;
+        let label = label_of(&self.command);
+        let command = if label.is_empty() { String::new() } else { format!(": {label}") };
+        let summary =
+            format!("Check-in, not a completion: background shell task {} wrote no output for {}{command}", self.id, most_significant_duration(silent_ms));
+        let mut out = vec![
+            "<task-notification>".to_owned(),
+            format!("<task-id>{}</task-id>", escape_field(&self.id)),
+            "<status>running</status>".to_owned(),
+            format!("<summary>{}</summary>", escape_field(&summary)),
+        ];
+        if has_logs {
+            out.push(format!("<output-file>{}</output-file>", escape_field(&shown_path(&self.stdout_log))));
+        }
+        let mut result = vec![format!(
+            "This is a check-in; the task is still running. Read its output (task read task_id: {}, or its log file) and look at its processes. If it is stuck, cancel it (task cancel) and do the work another way. If it is progressing or meant to keep running (a server, a watcher), leave it and end the turn. The next check-in comes after another {} minutes without output.",
+            self.id,
+            next_ms / 60_000
+        )];
+        if !others.is_empty() {
+            result.push(format!("Other background shells without output:\n{}", others.join("\n")));
+        }
+        out.push(format!("<result>\n{}\n</result>", escape_field(&result.join("\n\n"))));
+        out.push("</task-notification>".to_owned());
+        out.join("\n")
     }
 
     /// `renderShellCompletionNotice` for the survivors task that ended on its own.

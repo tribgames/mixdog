@@ -164,11 +164,14 @@ i18next.addResourceBundle('en', 'translation', {
   'Turn changes: {{count}} files changed_other': '{{count}} files changed',
   // The undo of a message row and of a turn's changes card: one verb, apart from the editor's generic Undo.
   'Action: Undo': 'Undo',
-  // A settled tool group's past tense where English spells it apart (context "done").
-  'Generate media_done': 'Generated media',
-  'Generate {{count}} media_done': 'Generated {{count}} media',
-  'Tidy code_done': 'Tidied code',
-  'Tidy code {{count}} times_done': 'Tidied code {{count}} times',
+  'Model rule: Lead': 'Lead',
+  'Model rule: Fallback': 'Fallback',
+  'Model rule: Language unknown': 'Language unknown',
+  'Model rule: No match': 'No match',
+  'Model rule: Not configured': 'Not configured',
+  'Model rule: Provider': 'Provider',
+  'Model rule: Response language': 'Response language',
+  'Model rule: Applies to': 'Applies to',
   // The English singular of a counted sentence whose key is its plural.
   'The app on the server restarts, and {{count}} running sessions stop._one':
     'The app on the server restarts, and {{count}} running session stops.',

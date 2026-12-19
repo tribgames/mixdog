@@ -24,7 +24,15 @@ const USAGE_RAIL_PREFS_KEY = 'mixdog.desktop.usage-rail-prefs.v2';
 // A stable empty list, so memoized rows do not change identity while unpinned.
 const NO_ENTRIES: ReturnType<typeof usagePinEntries> = [];
 
-type RailPrefs = { pinned: boolean; bars: UsageRailBars; expanded: boolean; slots: UsageRailSlots; percent: boolean };
+/** `hidden`: the usage panel's rows the user unchecked (`usageRowKey`), kept on this device only. */
+type RailPrefs = {
+  pinned: boolean;
+  bars: UsageRailBars;
+  expanded: boolean;
+  slots: UsageRailSlots;
+  percent: boolean;
+  hidden: string[];
+};
 
 export function readRailPrefs(): RailPrefs {
   try {
@@ -35,9 +43,12 @@ export function readRailPrefs(): RailPrefs {
       expanded: stored?.expanded === true,
       slots: stored?.slots === '3' || stored?.slots === 'all' ? stored.slots : '5',
       percent: stored?.percent === true,
+      hidden: Array.isArray(stored?.hidden)
+        ? stored.hidden.filter((key: unknown): key is string => typeof key === 'string')
+        : [],
     };
   } catch {
-    return { pinned: true, bars: 'long', expanded: false, slots: '5', percent: false };
+    return { pinned: true, bars: 'long', expanded: false, slots: '5', percent: false, hidden: [] };
   }
 }
 
@@ -122,6 +133,7 @@ function useRailPrefs(enabled: boolean) {
   const [accountsExpanded, setAccountsExpandedState] = useState(initialPrefs.expanded);
   const [railSlots, setRailSlotsState] = useState<UsageRailSlots>(initialPrefs.slots);
   const [railPercent, setRailPercentState] = useState(initialPrefs.percent);
+  const [hiddenUsageRows, setHiddenUsageRows] = useState(initialPrefs.hidden);
   useEffect(
     () =>
       writeRailPrefs({
@@ -130,8 +142,9 @@ function useRailPrefs(enabled: boolean) {
         expanded: accountsExpanded,
         slots: railSlots,
         percent: railPercent,
+        hidden: hiddenUsageRows,
       }),
-    [usagePinned, railBars, accountsExpanded, railSlots, railPercent]
+    [usagePinned, railBars, accountsExpanded, railSlots, railPercent, hiddenUsageRows]
   );
   const [settingsReady, setSettingsReady] = useState(false);
   const revision = useRef(0);
@@ -219,6 +232,10 @@ function useRailPrefs(enabled: boolean) {
       saveSetting(key, value);
     }
   };
+  const toggleUsageRow = (key: string) =>
+    setHiddenUsageRows((current) =>
+      current.includes(key) ? current.filter((hidden) => hidden !== key) : [...current, key]
+    );
   return {
     usagePinned,
     toggleUsagePin,
@@ -230,6 +247,8 @@ function useRailPrefs(enabled: boolean) {
     setRailSlots,
     railPercent,
     setRailPercent,
+    hiddenUsageRows,
+    toggleUsageRow,
     settingsReady,
   };
 }
@@ -258,6 +277,8 @@ export function useUsageRailPin(
     setRailSlots,
     railPercent,
     setRailPercent,
+    hiddenUsageRows,
+    toggleUsageRow,
     settingsReady,
   } = useRailPrefs(enabled);
   const dashboardEntries = useMemo(() => usagePinEntries(snapshot.dashboard, railBars), [snapshot.dashboard, railBars]);
@@ -373,6 +394,8 @@ export function useUsageRailPin(
     setRailSlots,
     railPercent,
     setRailPercent,
+    hiddenUsageRows,
+    toggleUsageRow,
     loading,
     usagePinRows: wanted.slice(start, start + visibleCount),
     usagePinScroll,

@@ -87,7 +87,7 @@ import {
 } from './ComposerFooter';
 import { useMobileRemoteSurface } from './mobile-surface';
 import { useOneLineOverflow } from './composer-card-layout';
-import { ComposerTray } from './ComposerTray';
+import { ComposerTray, useEasedHeight } from './ComposerTray';
 import { useSurfaceActive } from './surface-activity';
 import { useNativeImagePaste } from './native-image-paste';
 import { CapabilityIcon } from './CapabilityIcon';
@@ -174,7 +174,9 @@ export type ComposerProps = {
   /** Session readout seated right after the model trigger — the context
    *  gauge. */
   modelAside?: ReactNode;
-  /** The line under the card's left end: the last turn's speed and cache hit. */
+  /** The line under the card's left end: the session's total tokens, output
+   *  speed and cache hit, all cumulative (the streaming call's live speed while
+   *  one streams). */
   usageReadout?: ReactNode;
   /** Before the first message: the Project / Workflow / Delegation / Branch
    *  pickers. On a desktop they take the line under the card; a phone shows
@@ -223,6 +225,14 @@ export type ComposerProps = {
    *  member who answers. */
   agentMode?: boolean;
 };
+
+/** A keystroke's edit (typed, deleted, an IME step), as against a block pasted or dropped in: its line lands at once. */
+function typedInput(inputType: string | undefined): boolean {
+  if (!inputType) return false;
+  if (/^insert(FromPaste|FromDrop|FromYank|ReplacementText)/.test(inputType)) return false;
+  if (/^delete(ByCut|ByDrag)/.test(inputType)) return false;
+  return inputType.startsWith('insert') || inputType.startsWith('delete');
+}
 
 export const Composer = memo(function Composer(props: ComposerProps) {
   const {
@@ -306,6 +316,8 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   recoveryScopeRef.current = recoveryScope;
   const skillSelection = useComposerSkill(identityScope);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  // A pasted block, a cleared or restored draft eases the field, and the dock with it; a keystroke's line lands at once.
+  const followTyping = useEasedHeight(textarea, identityScope);
   const paletteAnchor = useRef<HTMLFormElement>(null);
   const composingRef = useRef(false);
   const suppressImeLineBreakRef = useRef(false);
@@ -907,6 +919,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
 
   const onTextareaChange = (event: React.ChangeEvent<HTMLTextAreaElement>) => {
     sampleKeystrokePaint(composerPaintSamplePending);
+    if (typedInput((event.nativeEvent as InputEvent).inputType)) followTyping();
     const value = event.currentTarget.value;
     draftRef.current = value;
     setDraft(value);

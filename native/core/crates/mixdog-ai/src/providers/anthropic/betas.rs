@@ -5,12 +5,13 @@ use super::codec::Flavor;
 
 const INTERLEAVED_THINKING: &str = "interleaved-thinking-2025-05-14";
 const OAUTH: &str = "oauth-2025-04-20";
-const CONTEXT_MANAGEMENT: &str = "context-management-2025-06-27";
+pub(super) const CONTEXT_MANAGEMENT: &str = "context-management-2025-06-27";
 const FAST_MODE: &str = "fast-mode-2026-02-01";
 const TOOL_SEARCH: &str = "advanced-tool-use-2025-11-20";
 const EFFORT: &str = "effort-2025-11-24";
 const SERVER_SIDE_FALLBACK: &str = "server-side-fallback-2026-07-01";
 const MID_CONVERSATION_EFFORT: &str = super::effort_updates::BETA;
+const PER_TURN_CONTROL: &str = super::effort_updates::OAUTH_BETA;
 const THINKING_DISPLAY_UPDATES: &str = "thinking-display-updates-2026-08-18";
 /// Turn-scoped mid-conversation system messages (`clear_at`), sent only when the request body carries one.
 const TURN_SCOPED_SYSTEM: &str = "mid-conversation-system-clear-at-2026-08-21";
@@ -22,6 +23,8 @@ pub(crate) struct BetaFeatures {
     pub tool_search: bool,
     /// The body carries `fallbacks: "default"`.
     pub server_fallback: bool,
+    /// The body carries `context_management` (or the subscription route advertises the base beta).
+    pub context_management: bool,
     /// The body carries adaptive thinking with `output_config` effort support.
     pub effort: bool,
     pub thinking_display_updates: bool,
@@ -47,19 +50,26 @@ pub(crate) fn custom_beta_header(features: BetaFeatures) -> String {
 pub(crate) fn beta_header(flavor: Flavor, features: BetaFeatures) -> String {
     let mut names: Vec<&str> = match flavor {
         Flavor::ApiKey => vec![INTERLEAVED_THINKING],
-        Flavor::OAuth => vec![OAUTH, INTERLEAVED_THINKING, CONTEXT_MANAGEMENT],
+        Flavor::OAuth => {
+            let mut base = vec![OAUTH, INTERLEAVED_THINKING];
+            if features.context_management {
+                base.push(CONTEXT_MANAGEMENT);
+            }
+            base
+        }
     };
-    // The subscription route names it with its base set; the API-key route
-    // appends it after the request-feature names.
     let mid = features.mid_conversation_effort;
     if mid && flavor == Flavor::OAuth {
-        names.push(MID_CONVERSATION_EFFORT);
+        names.push(PER_TURN_CONTROL);
     }
     if features.fast_mode {
         names.push(FAST_MODE);
     }
     if features.tool_search {
         names.push(TOOL_SEARCH);
+    }
+    if features.context_management && flavor == Flavor::ApiKey {
+        names.push(CONTEXT_MANAGEMENT);
     }
     if features.effort {
         names.push(EFFORT);

@@ -48,7 +48,7 @@ import { setSessionTabMode, useSessionTabMode, type SessionTabMode } from '../se
 import { useMobileRemoteSurface } from '../mobile-surface';
 import { followHostDisplay } from '../host-display-sync';
 import { ActionButton, AutoSaveRow, Group, ResourceRow, SelectRow, ToggleRow } from './capability-controls';
-import { label, rows, type PanelContext } from './capability-data';
+import { label, rows, type PanelContext, sectionError } from './capability-data';
 import { ImportConversationsDialog } from './import-conversations-dialog';
 import { SessionRetentionSettings } from './session-retention-settings';
 import { AutoCleanupSetting } from './auto-cleanup-setting';
@@ -446,10 +446,14 @@ export function GeneralPanel({ data, pending, run }: PanelContext) {
   );
 }
 
-/** Settings → Work style: how sessions work (web search);
+/** Settings → Work style: how sessions work (tools, instruction files);
  *  worktrees have their own page (worktrees-panel.tsx). */
 export function WorkPanel({ data, pending, run }: PanelContext) {
   const webSearchModule = record(record(data.toolModules).webSearch);
+  const rawInstructionFiles = sectionError(data, 'toolModules') ? '' : record(data.toolModules).instructionFiles;
+  const instructionFilesMode = ['all', 'agents', 'claude', 'off'].includes(String(rawInstructionFiles))
+    ? String(rawInstructionFiles)
+    : 'off';
   const busy = Boolean(pending);
   return (
     <Group title={t('Tools and instructions')}>
@@ -459,6 +463,21 @@ export function WorkPanel({ data, pending, run }: PanelContext) {
         checked={webSearchModule.enabled !== false}
         disabled={busy}
         onChange={(enabled) => void run('setWebSearchEnabled', [enabled])}
+      />
+      <SelectRow
+        title={t('Load instruction files')}
+        description={t(
+          'Automatically include AGENTS.md / CLAUDE.md rules from your home folder and the project folder in new sessions. Enabled files are trusted as instructions, so only enable this for repositories you trust.'
+        )}
+        value={instructionFilesMode}
+        disabled={busy}
+        options={[
+          { value: 'all', label: t('All') },
+          { value: 'agents', label: 'AGENTS.md' },
+          { value: 'claude', label: 'CLAUDE.md' },
+          { value: 'off', label: t('Off') },
+        ]}
+        onChange={(mode) => void run('setInstructionFiles', [mode])}
       />
     </Group>
   );

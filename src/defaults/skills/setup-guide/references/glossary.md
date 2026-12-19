@@ -12,10 +12,10 @@ matching entry, then stop.
   Web Search (runs the web search tool), the Maintainer (memory upkeep and
   session titles) and Explore (code search for the Lead). They need a model
   route to work.
-- Agent mode (에이전트 모드): a coding work session run by Lead and agents.
+- Task (작업): a coding work session run by Lead and agents, started with "New task" ("새 작업").
   A session a bot starts for a job is an agent task session (에이전트 작업
   세션); others are just sessions (세션).
-- Sessions and projects: an agent-mode session runs in a Project, a folder whose
+- Sessions and projects: a task runs in a Project, a folder whose
   instructions and memories it loads.
 - Workflows and work rules: a workflow sets how a request gets done; work
   rules are the instructions it applies.

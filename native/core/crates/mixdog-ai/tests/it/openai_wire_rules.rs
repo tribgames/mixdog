@@ -383,6 +383,47 @@ fn the_http_request_anchors_the_conversation_on_the_cache_key_unless_stateless_h
     }
 }
 
+/// The backend routes the prompt cache by `session-id`: an agent-owned session sends its owner-and-role identity there and
+/// as the body's cache key on both transports, so a new sub-agent lands on its same-role siblings' warm prefix; every
+/// thread id stays the worker's own, and Lead (no shared identity) anchors on its own thread.
+#[test]
+fn an_agent_session_anchors_the_cache_on_its_owner_and_role_and_keeps_its_own_thread() {
+    let options = |own: &str, shared: Option<&str>| RequestOptions {
+        session_id: Some(own.into()),
+        thread: Some(RequestThread { id: own.into(), window: 0, turn: None, turn_started_at_ms: None }),
+        cache_session_id: shared.map(str::to_owned),
+        ..RequestOptions::default()
+    };
+    let http = codex(TransportKind::Http1, Ctx::default(), Facts::default());
+    let anchors = |options: RequestOptions| {
+        let wire = http.encode(&request("gpt-5", options)).unwrap();
+        let body: Value = serde_json::from_slice(&wire.body).unwrap();
+        let named = |name: &str| header(&wire.headers, name).unwrap().to_owned();
+        (body["prompt_cache_key"].as_str().unwrap().to_owned(), named("session_id"), named("session-id"), named("thread-id"))
+    };
+    let lead = anchors(options(V7, None));
+    assert_eq!(lead, (V7.to_owned(), V7.to_owned(), V7.to_owned(), V7.to_owned()), "Lead anchors on its own thread");
+
+    let shared = codex_uuid_v7("lead:worker");
+    let first = anchors(options("w1-thread", Some("lead:worker")));
+    assert_eq!(first, (shared.clone(), shared.clone(), shared.clone(), "w1-thread".to_owned()));
+    let sibling = anchors(options("w2-thread", Some("lead:worker")));
+    assert_eq!(sibling, (shared.clone(), shared.clone(), shared.clone(), "w2-thread".to_owned()), "a same-role sibling shares the key");
+    let reviewer = anchors(options("r1-thread", Some("lead:reviewer")));
+    assert_ne!(reviewer.0, shared, "another role keys apart");
+    assert_eq!(reviewer.1, reviewer.0);
+
+    let ws = socket(Ctx::default(), Facts::default());
+    let agent = request("gpt-5", options("w1-thread", Some("lead:worker")));
+    let handshake = ws.encode(&agent).unwrap().headers;
+    assert_eq!(header(&handshake, "session-id"), Some(shared.as_str()));
+    assert_eq!(header(&handshake, "thread-id"), Some(codex_uuid_v7("w1-thread").as_str()));
+    let meta = frame_metadata(&ws, &agent, None);
+    assert_eq!((meta["session_id"].as_str(), meta["thread_id"].as_str()), (Some(shared.as_str()), Some(codex_uuid_v7("w1-thread").as_str())));
+    let handshake = ws.encode(&request("gpt-5", options(V7, None))).unwrap().headers;
+    assert_eq!((header(&handshake, "session-id"), header(&handshake, "thread-id")), (Some(V7), Some(V7)), "Lead's socket is unchanged");
+}
+
 #[test]
 fn the_turn_state_token_rides_the_http_request_of_its_own_turn_only() {
     let ctx = Ctx { turn_state: Some("token-1".into()), ..Ctx::default() };

@@ -831,6 +831,10 @@ pub const CATALOG_PROMPT_CACHE_LIFETIME_MS: u64 = 5 * 60_000;
 const WARM_MARGIN_MIN_MS: f64 = 30_000.0;
 const WARM_MARGIN_RATIO: f64 = 0.1;
 
+fn warm_margin_ms(lifetime: f64) -> f64 {
+    WARM_MARGIN_MIN_MS.max(lifetime * WARM_MARGIN_RATIO)
+}
+
 /// `compactionCacheWarm`: whether the session's last settled request is still
 /// inside the cache lifetime it used, with a safety margin. No forkable
 /// request (`None`) is cold.
@@ -838,8 +842,16 @@ pub fn compaction_cache_warm(request: Option<(CacheLifetime, u64)>, now_ms: u64)
     let Some((lifetime, sent_at)) = request else { return false };
     let CacheLifetime::Ms(lifetime) = lifetime else { return true };
     let lifetime = lifetime as f64;
-    let margin = WARM_MARGIN_MIN_MS.max(lifetime * WARM_MARGIN_RATIO);
-    (now_ms as f64 - sent_at as f64) < lifetime - margin
+    (now_ms as f64 - sent_at as f64) < lifetime - warm_margin_ms(lifetime)
+}
+
+/// When a request sent at `sent_at` stops being warm for [`compaction_cache_warm`]; `None` for a cache that never expires
+/// or a request that caches nothing.
+pub fn compaction_cache_cold_at(lifetime: CacheLifetime, sent_at: u64) -> Option<u64> {
+    let CacheLifetime::Ms(lifetime) = lifetime else { return None };
+    let lifetime = lifetime as f64;
+    let warm_for = lifetime - warm_margin_ms(lifetime);
+    (warm_for > 0.0).then(|| sent_at + warm_for as u64)
 }
 
 #[cfg(test)]

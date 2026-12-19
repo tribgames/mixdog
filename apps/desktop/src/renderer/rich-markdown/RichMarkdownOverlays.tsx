@@ -341,7 +341,7 @@ export function RichMarkdownSearchBar({
         aria-pressed={caseSensitive}
         onClick={() => onCaseSensitive(!caseSensitive)}
       >
-        <CaseSensitive size={15} aria-hidden="true" />
+        <CaseSensitive size={16} aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -351,7 +351,7 @@ export function RichMarkdownSearchBar({
         disabled={!count}
         onClick={() => onStep(-1)}
       >
-        <ArrowUp size={15} aria-hidden="true" />
+        <ArrowUp size={16} aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -361,7 +361,7 @@ export function RichMarkdownSearchBar({
         disabled={!count}
         onClick={() => onStep(1)}
       >
-        <ArrowDown size={15} aria-hidden="true" />
+        <ArrowDown size={16} aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -370,7 +370,7 @@ export function RichMarkdownSearchBar({
         title={t('Close (Escape)')}
         onClick={onClose}
       >
-        <X size={15} aria-hidden="true" />
+        <X size={16} aria-hidden="true" />
       </button>
     </div>
   );

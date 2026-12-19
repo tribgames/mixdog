@@ -63,7 +63,13 @@ export async function prefetchConnectorSwitches(
 
 const NO_TOOLS: ConnectorToolRow[] = [];
 
-export function ConnectorSwitchList({
+/** Opened drawers, the notice and busy belong to one target: another target
+ *  starts clear, and a change still in flight for the previous one lands nowhere. */
+export function ConnectorSwitchList(props: Parameters<typeof ConnectorSwitches>[0]) {
+  return <ConnectorSwitches key={switchesKey(props.kind, props.target)} {...props} />;
+}
+
+function ConnectorSwitches({
   api,
   kind,
   target,

@@ -497,6 +497,8 @@ pub struct Run {
     pub(crate) step: crate::execution::Step,
     pub(crate) config: RunConfig,
     pub(crate) model: String,
+    /// The provider of the route a switch seated the run on; `None` while it stands on the session's own route.
+    pub(crate) route_provider: Option<String>,
     pub(crate) messages: Vec<AgentMessage>,
     pub(crate) iterations: u32,
     pub(crate) tool_calls_total: u64,
@@ -717,6 +719,7 @@ impl Run {
             tools,
             tool_env,
             model,
+            route_provider: None,
             messages,
             config,
             iterations: 0,
@@ -982,6 +985,7 @@ impl Run {
                 crate::send::SendResult::Proceed(response) => *response,
             };
             self.settle_send(&response)?;
+            self.consider_summary_prep();
             if crate::no_tool::deadline_reached(response.stop.as_ref()) {
                 return self.end_at_deadline(response).await;
             }

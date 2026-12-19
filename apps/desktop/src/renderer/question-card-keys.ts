@@ -1,7 +1,7 @@
 import { modalDialogPresented } from './surface-input-focus';
+import { transcriptDockInset } from './transcript-list-dock-inset';
 
 const cards = new Set<HTMLElement>();
-const cardEligible = new WeakMap<HTMLElement, () => boolean>();
 let lastPane: Element | null = null;
 const paneOf = (node: EventTarget | null): Element | null =>
   node instanceof Element ? node.closest('.pane-leaf') : null;
@@ -9,12 +9,23 @@ const rememberPane = (event: Event) => {
   lastPane = paneOf(event.target) ?? lastPane;
 };
 
-/** Whether `card` sits inside a transcript whose reader has scrolled away from the tail. */
-export const cardScrolledAway = (card: Element): boolean =>
-  Boolean(card.closest('.transcript[data-following="false"]'));
+/** Whether `card` lies wholly inside `viewport`'s visible area, clear of the composer dock over its bottom.
+ *  A card laid out at no size is not seen. */
+function cardFullyVisible(card: Element, viewport: HTMLElement): boolean {
+  const box = card.getBoundingClientRect();
+  const view = viewport.getBoundingClientRect();
+  if (box.height === 0 || view.height === 0) return false;
+  return box.top >= view.top && box.bottom <= view.bottom - transcriptDockInset(viewport);
+}
+
+/** Whether `card` sits inside a transcript whose reader has scrolled away from the tail and out of the card's sight. */
+export const cardScrolledAway = (card: Element): boolean => {
+  const viewport = card.closest<HTMLElement>('.transcript[data-following="false"]');
+  return viewport !== null && !cardFullyVisible(card, viewport);
+};
 
 const cardReachable = (card: HTMLElement, active: Element | null): boolean =>
-  (!cardScrolledAway(card) || Boolean(active && card.contains(active))) && (cardEligible.get(card)?.() ?? true);
+  !cardScrolledAway(card) || Boolean(active && card.contains(active));
 
 /** Whether `card` is the one card that answers keys, with focus on `active`. */
 export function ownsKeyboard(card: HTMLElement, active: Element | null = document.activeElement): boolean {
@@ -45,13 +56,8 @@ export const isTypingTarget = (target: EventTarget | null): boolean =>
 
 /** Route the card's shortcuts to `onKeyDown` while it owns the keyboard;
  *  returns the cleanup. */
-export function bindCardKeys(
-  card: HTMLElement,
-  onKeyDown: (event: globalThis.KeyboardEvent) => void,
-  isEligible?: () => boolean
-): () => void {
+export function bindCardKeys(card: HTMLElement, onKeyDown: (event: globalThis.KeyboardEvent) => void): () => void {
   cards.add(card);
-  if (isEligible) cardEligible.set(card, isEligible);
   if (!lastPane) lastPane = paneOf(document.activeElement);
   document.addEventListener('pointerdown', rememberPane, true);
   document.addEventListener('focusin', rememberPane, true);
@@ -72,7 +78,6 @@ export function bindCardKeys(
   document.addEventListener('keydown', listener, true);
   return () => {
     cards.delete(card);
-    cardEligible.delete(card);
     document.removeEventListener('keydown', listener, true);
     if (cards.size === 0) {
       document.removeEventListener('pointerdown', rememberPane, true);

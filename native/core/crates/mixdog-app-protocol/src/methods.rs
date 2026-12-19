@@ -1477,6 +1477,15 @@ crate::client_request_definitions! {
         mutation: none,
         origins: [Local, Ssh, Relay],
     },
+    /// Session read action `previewModelRuleMatches`: the configured routes a model rule's tags reach.
+    InstructionsPreviewModelRuleMatches => "instructions/previewModelRuleMatches" {
+        params: InstructionsPreviewModelRuleMatchesParams,
+        result: InstructionsPreviewModelRuleMatchesResult,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
     /// Today's session read action `listHarnessTools`.
     InstructionsListHarnessTools => "instructions/listHarnessTools" {
         params: InstructionsListHarnessToolsParams,

@@ -64,6 +64,12 @@ pub fn idle_auto_clear_due(config: &IdleConfig, activity_at: f64, at: f64, statu
     idle_window_elapsed(config, activity_at, at) && !context_usage_below_threshold(status, config.min_context_percent.unwrap_or(10.0))
 }
 
+/// Whether an idle thread's context is worth a summary prepared before its cache expires: auto-clear on and a context not
+/// below the minimum share of the compaction trigger, as the auto-clear at the next send will decide.
+pub fn idle_prep_worth(config: &IdleConfig, status: &ContextStatus) -> bool {
+    config.enabled && !context_usage_below_threshold(status, config.min_context_percent.unwrap_or(10.0))
+}
+
 /// The part of [`idle_auto_clear_due`] that needs no context meter: auto-clear on, and idle at least the window since the
 /// activity stamp (0: no model-visible conversation). Cheap, so a start that fails it never reads the meter.
 pub fn idle_window_elapsed(config: &IdleConfig, activity_at: f64, at: f64) -> bool {

@@ -137,6 +137,7 @@ impl Loader {
             settled_at_ms: header.settled_at_ms,
             released_at: None,
             payload: Payload::Pending,
+            unsaved: false,
         };
         self.rows.push((header.task_id.clone(), start..self.bytes.len()));
         state.records.insert(header.task_id, kept);

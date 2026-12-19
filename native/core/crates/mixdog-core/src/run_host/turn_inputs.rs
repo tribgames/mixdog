@@ -93,7 +93,7 @@ fn is_complete(route: &Value) -> bool {
 
 /// A JSON object file; a missing or damaged one falls back to its last good copy (`.bak`).
 #[allow(clippy::disallowed_methods, reason = "body of a lane job")]
-fn read_object(file: &Path) -> Option<Map<String, Value>> {
+pub(super) fn read_object(file: &Path) -> Option<Map<String, Value>> {
     let parse = |path: &Path| match mixdog_statefile::parse_json_text(&std::fs::read(path).ok()?) {
         Ok(Value::Object(map)) => Some(map),
         _ => None,

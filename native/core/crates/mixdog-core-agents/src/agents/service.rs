@@ -372,12 +372,10 @@ mod tests {
 
         std::fs::create_dir_all(&user).unwrap();
         std::fs::write(user.join("AGENT.md"), "---\nname: Worker\n---\n\nLater edit.\n").unwrap();
-        let replay = mixdog_core_base::support::testing::value(
-            &service,
-            mixdog_core_base::support::testing::request("agent/resetAgentDefinition", params, Some(11)),
-        )
-        .await
-        .unwrap();
+        let replay =
+            mixdog_core_base::support::testing::value(&service, mixdog_core_base::support::testing::request("agent/resetAgentDefinition", params, Some(11)))
+                .await
+                .unwrap();
         assert_eq!(replay, first);
         assert!(std::fs::read_to_string(user.join("AGENT.md")).unwrap().contains("Later edit."));
     }

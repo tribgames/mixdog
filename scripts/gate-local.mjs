@@ -139,9 +139,8 @@ const testLanes = [
     .filter(Boolean)
     .map((line) => line.replace(/^\S+\s+/, ''));
   const key = (file) => path.posix.join(lane.pkg, file);
-  const weights = lane.pkg === 'apps/desktop'
-    ? loadShardWeights('scripts/ci/desktop-shard-weights.json', lane.speed, root)
-    : null;
+  const weights =
+    lane.pkg === 'apps/desktop' ? loadShardWeights('scripts/ci/desktop-shard-weights.json', lane.speed, root) : null;
   return {
     ...lane,
     dir,
@@ -150,7 +149,8 @@ const testLanes = [
     listStderr: isPreflight ? list.stderr : '',
     key,
     prerequisite: pre ? { dir, script: `pre${lane.script}`, command: pre } : null,
-    estimateOf: (file) => history[key(file)] ?? (weights ? weightForFile(file, weights) : DEFAULT_ESTIMATE_MS[lane.speed]),
+    estimateOf: (file) =>
+      history[key(file)] ?? (weights ? weightForFile(file, weights) : DEFAULT_ESTIMATE_MS[lane.speed]),
   };
 });
 const lanesByName = new Map(testLanes.map((lane) => [lane.name, lane]));
@@ -171,7 +171,10 @@ for (const lane of testLanes) {
   const declared = new Set(await exclusiveTestFiles(lane.files.map((file) => path.resolve(lane.dir, file))));
   lane.exclusive = lane.files.filter((file) => declared.has(path.resolve(lane.dir, file)));
 }
-const sharedLanes = testLanes.map((lane) => ({ ...lane, files: lane.files.filter((file) => !lane.exclusive.includes(file)) }));
+const sharedLanes = testLanes.map((lane) => ({
+  ...lane,
+  files: lane.files.filter((file) => !lane.exclusive.includes(file)),
+}));
 const exclusiveUnits = testLanes
   .filter((lane) => lane.exclusive.length)
   .map((lane) => ({
@@ -263,10 +266,15 @@ async function runShard(unit, fd) {
   const timings = path.join(logDir, `${unit.id}.timings.jsonl`);
   const args = [...lane.args, `--test-reporter=${TIMING_REPORTER}`, `--test-reporter-destination=${timings}`];
   fs.writeSync(fd, `\n$ (${lane.pkg}) node ${[...args, ...unit.files].join(' ')}\n`);
-  const exit = await run(process.execPath, [...args, ...unit.files], {
-    cwd: lane.dir,
-    env: { ...env, MIXDOG_GATE_BUNDLE_CACHE_DIR: path.join(resourceDir, 'bundle-cache') },
-  }, fd);
+  const exit = await run(
+    process.execPath,
+    [...args, ...unit.files],
+    {
+      cwd: lane.dir,
+      env: { ...env, MIXDOG_GATE_BUNDLE_CACHE_DIR: path.join(resourceDir, 'bundle-cache') },
+    },
+    fd
+  );
   const reported = Object.fromEntries(
     (fs.existsSync(timings) ? fs.readFileSync(timings, 'utf8') : '')
       .split('\n')
@@ -352,7 +360,9 @@ try {
   if (saveError) console.warn(`[gate:local] warning: timings not saved (${saveError.message})`);
 }
 
-console.log(isPreflight ? '\n=== gate:local preflight summary (partial; NOT a full pass) ===' : '\n=== gate:local summary ===');
+console.log(
+  isPreflight ? '\n=== gate:local preflight summary (partial; NOT a full pass) ===' : '\n=== gate:local summary ==='
+);
 for (const name of laneNames) {
   const laneUnits = units.filter((unit) => unit.lane === name);
   const ran = laneUnits.filter((unit) => unit.end);
@@ -399,9 +409,7 @@ console.log(`Total: ${(durationMs / 1000).toFixed(1)}s`);
 const allPassed = units.every((unit) => unit.ok);
 if (isPreflight) {
   console.log(`Result: ${allPassed ? 'PREFLIGHT PASS (partial; NOT a full pass)' : 'PREFLIGHT FAIL'}`);
-  console.log(
-    'Pass record: untouched (changed-scope preflight; never writes or withdraws a full pass).'
-  );
+  console.log('Pass record: untouched (changed-scope preflight; never writes or withdraws a full pass).');
 }
 if (runId) {
   let passed = allPassed;

@@ -1,12 +1,9 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import { ErrorNotice } from '../ErrorNotice';
-import type { Snapshot } from '../desktop-types';
-import { showLocalizedErrorToast } from '../desktop-toasts';
 import { t } from '../i18n';
 import { publishInheritedOrchestrationMode, useInheritedOrchestrationMode } from '../orchestration-mode-store';
 import { record } from '../record-utils';
-import { defaultSessionLaneStore, useSessionLaneSelector } from '../session-lane-store';
 import { Group, ListEmpty } from './capability-controls';
 import { type PanelContext, rows, sectionError, sectionLoaded } from './capability-data';
 import { HarnessAccordionRow, HarnessMarkdownEditor, HarnessPageShell, type HarnessRowRadio } from './harness-shared';
@@ -15,9 +12,6 @@ import { HarnessInstructionRow } from './harness-system-panel';
 import type { InstructionFile } from './harness-types';
 import { InstructionBadges } from './instruction-editor';
 import './harness-panels-core.css';
-
-const selectOrchestrationMode = (snapshot: Snapshot | null): string =>
-  typeof snapshot?.orchestrationMode === 'string' ? snapshot.orchestrationMode : '';
 
 const OUTPUT_STYLE_IDS = ['detailed', 'simple', 'minimal', 'extreme-minimal'] as const;
 type OutputStyleId = (typeof OUTPUT_STYLE_IDS)[number];
@@ -124,13 +118,14 @@ export function HarnessOutputStylePanel(context: PanelContext) {
       error={controller.error}
       onRetry={() => void controller.reload()}
     >
-      {styles.error && (
-        <ErrorNotice failed={t("Couldn't load output styles.")} error={styles.error} role="status" />
-      )}
+      {styles.error && <ErrorNotice failed={t("Couldn't load output styles.")} error={styles.error} role="status" />}
       {(!styles.error || styles.stale) && (
         <Group title={t('Response style')}>
           {visibleStyles.length === 0 ? (
-            <ListEmpty text={styles.loaded ? t('No output styles available.') : t('Loading output styles…')} />
+            <ListEmpty
+              loading={!styles.loaded}
+              text={styles.loaded ? t('No output styles available.') : t('Loading output styles…')}
+            />
           ) : (
             visibleStyles.map(({ id, title, file }) => {
               const radio = {
@@ -184,8 +179,6 @@ export function HarnessOutputStylePanel(context: PanelContext) {
     </HarnessPageShell>
   );
 }
-
-type DelegationScope = 'default' | 'session';
 
 interface DelegationDraftState {
   draft: string;
@@ -264,7 +257,6 @@ function DelegationModeRow({
       title={title}
       badges={<InstructionBadges file={{ ...file, group: 'delegation' }} />}
       radio={radio}
-      radioPlacement="end"
       expanded={expanded}
       onExpandedChange={(next) => {
         if (next) setState(syncedDelegationDraft(file));
@@ -309,38 +301,9 @@ function DelegationModeRow({
 
 export function HarnessDelegationPanel(context: PanelContext) {
   const controller = useHarnessController(context);
-  const [scope, setScope] = useState<DelegationScope>('default');
-  const [switchingSession, setSwitchingSession] = useState(false);
-  const [sessionModeOverride, setSessionModeOverride] = useState<string | null>(null);
   const [syncedDefaultMode, setSyncedDefaultMode] = useState<string | null>(null);
   const [resetEpoch, setResetEpoch] = useState(0);
   const radioName = `${useId()}-delegation-mode`;
-
-  const snapshot = context.snapshot;
-  const snapshotSessionId = typeof snapshot?.sessionId === 'string' ? snapshot.sessionId.trim() : '';
-  const sessionId = context.sessionId?.trim() ?? snapshotSessionId;
-  const laneMode = useSessionLaneSelector(
-    sessionId,
-    selectOrchestrationMode,
-    defaultSessionLaneStore,
-    Object.is,
-    Boolean(sessionId && context.active !== false)
-  );
-  const snapshotMode = laneMode || (snapshotSessionId === sessionId ? snapshot?.orchestrationMode : undefined);
-  const hasSessionScope = Boolean(sessionId && context.api?.invokeCapability);
-  const effectiveScope: DelegationScope = hasSessionScope ? scope : 'default';
-
-  // A reply belongs to this visit to the lane, even if navigation later returns to the same ID and mode.
-  const binding = useRef<{ sessionId: string; snapshotMode?: string } | null>(null);
-  useLayoutEffect(() => {
-    binding.current = { sessionId, snapshotMode };
-    setSessionModeOverride(null);
-    setSwitchingSession(false);
-    return () => {
-      binding.current = null;
-    };
-  }, [sessionId, snapshotMode]);
-
   const modes = useSelectionSection(context.data, 'orchestrationMode');
   const inheritedMode = useInheritedOrchestrationMode(false);
   const lastInheritedRef = useRef(inheritedMode);
@@ -356,7 +319,9 @@ export function HarnessDelegationPanel(context: PanelContext) {
   useEffect(() => {
     if (context.active === false) return undefined;
     const subscribe = (
-      context.api as { subscribeOrchestrationModeChanged?: (listener: (change: { mode: string }) => void) => () => void }
+      context.api as {
+        subscribeOrchestrationModeChanged?: (listener: (change: { mode: string }) => void) => () => void;
+      }
     )?.subscribeOrchestrationModeChanged;
     const hostSubscribe = subscribe ?? window.mixdogDesktop?.subscribeOrchestrationModeChanged;
     return hostSubscribe?.((change) => {
@@ -364,8 +329,8 @@ export function HarnessDelegationPanel(context: PanelContext) {
     });
   }, [context.active, context.api]);
   const defaultMode = syncedDefaultMode ?? (typeof modes.value === 'string' ? modes.value : '');
-  const activeMode = effectiveScope === 'session' ? (sessionModeOverride ?? (snapshotMode || defaultMode)) : defaultMode;
-  const busy = controller.busy || switchingSession;
+  const activeMode = defaultMode;
+  const busy = controller.busy;
   const modeBusy = busy || modes.stale;
 
   const modeFiles = controller.filesFor('delegation');
@@ -376,26 +341,6 @@ export function HarnessDelegationPanel(context: PanelContext) {
 
   const handleSelectMode = async (mode: DelegationMode) => {
     if (modeBusy || mode === activeMode) return;
-    if (effectiveScope === 'session') {
-      const target = binding.current;
-      if (!context.api.invokeCapability || !target?.sessionId) return;
-      setSwitchingSession(true);
-      try {
-        const result = await context.api.invokeCapability({
-          capability: 'setOrchestrationMode',
-          args: [mode, { scope: 'session' }],
-          sessionId: target.sessionId,
-        });
-        if (binding.current !== target) return;
-        const reply = result.snapshot;
-        setSessionModeOverride(reply?.sessionId === target.sessionId ? reply.orchestrationMode ?? mode : mode);
-      } catch (reason) {
-        if (binding.current === target) showLocalizedErrorToast(reason, { scope: 'harness' });
-      } finally {
-        if (binding.current === target) setSwitchingSession(false);
-      }
-      return;
-    }
     const result = await context.run('setOrchestrationMode', [mode]);
     if (result !== undefined) publishInheritedOrchestrationMode(mode);
   };
@@ -412,35 +357,10 @@ export function HarnessDelegationPanel(context: PanelContext) {
       canReset={canReset && !modes.stale}
       busy={busy}
       onReset={handleResetCategory}
-      leadingActions={
-        hasSessionScope ? (
-          // biome-ignore lint/a11y/useSemanticElements: segmented button group; fieldset default border/padding breaks the control layout.
-          <div className="mx-segmented harness-core-segment" role="group" aria-label={t('Scope')}>
-            <button
-              type="button"
-              aria-pressed={effectiveScope === 'default'}
-              disabled={busy}
-              onClick={() => setScope('default')}
-            >
-              {t('Default value')}
-            </button>
-            <button
-              type="button"
-              aria-pressed={effectiveScope === 'session'}
-              disabled={busy}
-              onClick={() => setScope('session')}
-            >
-              {t('Current session')}
-            </button>
-          </div>
-        ) : undefined
-      }
       error={controller.error}
       onRetry={() => void controller.reload()}
     >
-      {modes.error && (
-        <ErrorNotice failed={t("Couldn't load delegation mode.")} error={modes.error} role="status" />
-      )}
+      {modes.error && <ErrorNotice failed={t("Couldn't load delegation mode.")} error={modes.error} role="status" />}
       {(!modes.error || modes.stale) && (
         <Group title={t('Delegation mode source')}>
           {DELEGATION_MODES.map((mode) => {
@@ -454,7 +374,7 @@ export function HarnessDelegationPanel(context: PanelContext) {
               onSelect: () => void handleSelectMode(mode),
             };
             if (!file) {
-              return <HarnessAccordionRow key={mode} title={title} radio={radio} radioPlacement="end" collapsible={false} />;
+              return <HarnessAccordionRow key={mode} title={title} radio={radio} collapsible={false} />;
             }
             return (
               <DelegationModeRow

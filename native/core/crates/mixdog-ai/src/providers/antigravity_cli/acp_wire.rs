@@ -85,12 +85,15 @@ static RE_INBAND_QUOTA_DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
         r"|(?:http|code|status)\s+429(?:\s+(?:too many requests|\(too many requests\)))?",
         r"|429\s+too many requests",
         r"|(?:(?:http|api|provider|upstream)\s+)?(?:error|request failed)\s*\((?:code|status)\s*429\)(?: from upstream)?",
-        r"|(?:(?:(?:individual|model)\s+)?quota\s+(?:reached|exhausted)|usage limit reached)(?:\.\s+resets (?:in|at) [^\n]+)?",
+        r"|(?:(?:(?:individual|model|third-party|weekly)\s+)?quota\s+(?:reached|exhausted)|(?:5-hour|weekly)\s+(?:third-party\s+)?(?:(?:usage|quota)\s+)?limit reached|(?:third-party\s+)?(?:usage|quota)\s+limit reached|you have exhausted your (?:quota|capacity) on this model)(?:\.\s+[^\n]+)?",
         r")(?:\.|\s*:\s*[^\n]+)?$",
     ))
     .expect("valid regex")
 });
-static RE_PLAN_QUOTA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:individual|model)\s+quota\s+(?:reached|exhausted)\b").expect("valid regex"));
+static RE_PLAN_QUOTA: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:(?:individual|model|third-party|weekly)\s+quota\s+(?:reached|exhausted)|(?:5-hour|weekly)\s+(?:third-party\s+)?(?:(?:usage|quota)\s+)?limit\s+reached|quota\s+limit\s+reached|you have exhausted your quota on this model)\b")
+        .expect("valid regex")
+});
 static RE_RESET_IN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bresets?\s+in\s+([^.\n]+)").expect("valid regex"));
 static RE_RESET_PART: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([0-9]+)\s*(days?|hours?|minutes?|seconds?|d|h|m|s)").expect("valid regex"));
 static RE_INBAND_CONTEXT_OVERFLOW_DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
@@ -2025,11 +2028,14 @@ fn is_classified_provider_error(detail: &str) -> bool {
         || is_inband_context_overflow_diagnostic(detail)
         || is_disabled_reply(&lower)
         || is_auth_error_text(detail)
-        || lower.contains("session not found")
-        || lower.contains("failed to rebuild agent")
-        || lower.contains("session is unknown")
+        || is_lost_session_text(&lower)
         || lower.contains("code 503")
         || lower.contains("code 529")
+}
+
+/// `lower`: the lowercased message.
+fn is_lost_session_text(lower: &str) -> bool {
+    lower.contains("session not found") || lower.contains("failed to rebuild agent") || lower.contains("session is unknown")
 }
 
 fn is_disabled_reply(text: &str) -> bool {
@@ -2106,7 +2112,7 @@ pub fn classify_acp_error(message: &str, rpc_code: Option<i64>) -> AcpSessionErr
     let lower = message.to_ascii_lowercase();
     let safe_message = sanitize_diagnostic(message);
 
-    if rpc_code == Some(-32002) || lower.contains("session not found") || lower.contains("failed to rebuild agent") || lower.contains("session is unknown") {
+    if rpc_code == Some(-32002) || is_lost_session_text(&lower) {
         return AcpSessionError::LostSession(safe_message);
     }
 
@@ -2181,8 +2187,8 @@ fn is_rate_limit_text(text: &str) -> bool {
     is_inband_quota_diagnostic(text) || lower.contains("resource_exhausted") || lower.contains("code 429") || lower.contains("too many requests")
 }
 
-/// The plan's own allowance ran out (`Individual quota reached`, `Usage Limit Reached`), as opposed to a per-minute
-/// throttle: retrying on the same sign-in cannot help before its reset.
+/// The plan's own allowance ran out (`Individual quota reached`, `Third-party quota reached`, `Usage Limit Reached`), as
+/// opposed to a per-minute throttle: retrying on the same sign-in cannot help before its reset.
 fn is_plan_quota_text(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     RE_PLAN_QUOTA.is_match(&lower) || lower.contains("usage limit reached")
@@ -2869,6 +2875,10 @@ mod tests {
         let before = SystemTime::now();
         for (msg, reset) in [
             ("Individual quota reached. Resets in 4h10m37s.", Some(Duration::from_secs(4 * 3600 + 10 * 60 + 37))),
+            (
+                "Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 158h37m19s.",
+                Some(Duration::from_secs(158 * 3600 + 37 * 60 + 19)),
+            ),
             ("Individual quota reached. Resets in 10m.", Some(Duration::from_secs(600))),
             (
                 "Usage Limit Reached\n\nYou have reached your current quota for this period. Your limit will reset in 3 days.",
@@ -3283,11 +3293,27 @@ mod tests {
 
     #[test]
     fn trailing_notice_hold_surfaces_final_quota_warning_even_with_usage_while_keeping_ordinary_notices() {
-        for (chunks, expected_detail) in [
-            (vec!["\n⚠ Individual quota reached. Resets in 4h.\n"], "Individual quota reached. Resets in 4h."),
-            (vec!["⚠ ", "RESOURCE_EXHAUSTED (code 429): quota exceeded"], "RESOURCE_EXHAUSTED (code 429): quota exceeded"),
-            (vec!["⚠ HTTP 429 Too Many Requests: quota exhausted"], "HTTP 429 Too Many Requests: quota exhausted"),
-            (vec!["⚠ HTTP error (code 429) from upstream"], "HTTP error (code 429) from upstream"),
+        for (chunks, expected_detail, expected_kind) in [
+            (vec!["\n⚠ Individual quota reached. Resets in 4h.\n"], "Individual quota reached. Resets in 4h.", ErrorKind::QuotaExhausted),
+            (
+                vec![
+                    "\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 158h37m19s.\n",
+                ],
+                "Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 158h37m19s.",
+                ErrorKind::QuotaExhausted,
+            ),
+            (
+                vec!["\n⚠ 5-hour third-party usage limit reached. Resets in 2h.\n"],
+                "5-hour third-party usage limit reached. Resets in 2h.",
+                ErrorKind::QuotaExhausted,
+            ),
+            (vec!["\n⚠ 5-hour third-party limit reached. Resets in 2h.\n"], "5-hour third-party limit reached. Resets in 2h.", ErrorKind::QuotaExhausted),
+            (vec!["\n⚠ Weekly limit reached. Resets in 2d.\n"], "Weekly limit reached. Resets in 2d.", ErrorKind::QuotaExhausted),
+            (vec!["\n⚠ You have exhausted your quota on this model.\n"], "You have exhausted your quota on this model.", ErrorKind::QuotaExhausted),
+            (vec!["\n⚠ You have exhausted your capacity on this model.\n"], "You have exhausted your capacity on this model.", ErrorKind::RateLimited),
+            (vec!["⚠ ", "RESOURCE_EXHAUSTED (code 429): quota exceeded"], "RESOURCE_EXHAUSTED (code 429): quota exceeded", ErrorKind::RateLimited),
+            (vec!["⚠ HTTP 429 Too Many Requests: quota exhausted"], "HTTP 429 Too Many Requests: quota exhausted", ErrorKind::RateLimited),
+            (vec!["⚠ HTTP error (code 429) from upstream"], "HTTP error (code 429) from upstream", ErrorKind::RateLimited),
         ] {
             let mut hold = TrailingNoticeHold::new();
             for chunk in chunks {
@@ -3298,7 +3324,6 @@ mod tests {
                 TrailingNoticeEnd::ErrorNotice(expected_detail.to_owned()),
                 "clear final quota warning must not leak as text when usage is present"
             );
-            let expected_kind = if expected_detail.starts_with("Individual quota") { ErrorKind::QuotaExhausted } else { ErrorKind::RateLimited };
             assert!(
                 matches!(classify_acp_error(expected_detail, None), AcpSessionError::Provider(err) if err.kind == expected_kind),
                 "expected {expected_kind:?} for {expected_detail}"
@@ -3315,6 +3340,8 @@ mod tests {
             "⚠ HTTP 429 (Too Many Requests) responses should be retried with backoff.",
             "⚠ This model's maximum context length is 8192 tokens, so split longer documents.",
             "⚠ Handle RESOURCE_EXHAUSTED by switching accounts.",
+            "\n⚠ Your third-party quota reached 80%; it resets in 2h.\n",
+            "⚠ agent executor error: open /tmp/x: disc quota exceeded, Status: INTERNAL",
         ] {
             for kind in [NoticeChunkKind::Text, NoticeChunkKind::Thought] {
                 for is_refusal in [false, true] {

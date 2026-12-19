@@ -10,6 +10,7 @@ use mixdog_core::run_host::fixture_fs;
 use mixdog_core::run_host::session_tools::Resolve;
 use mixdog_core::run_host::session_tools::resolve;
 use mixdog_core::run_host::tool_availability::stage_tool_availability;
+use mixdog_core::run_host::tool_availability::stage_tool_availability_with_harness;
 use mixdog_core::run_host::workflow_surface::FeatureFacts;
 use mixdog_core::run_host::workflow_surface::FeatureProbes;
 use mixdog_core::run_host::workflow_surface::RunWorkflowSurface;
@@ -30,6 +31,7 @@ use mixdog_tools::fs::ApplyPatchTool;
 use mixdog_tools::fs::EditTool;
 use mixdog_tools::fs::WriteTool;
 use mixdog_tools::policy::SessionSurface;
+use mixdog_tools::policy::surface::SessionClass;
 use mixdog_tools::policy::surface::file_write_tool_names;
 use serde_json::Value;
 use serde_json::json;
@@ -163,6 +165,44 @@ async fn every_session_run_as_a_no_file_edits_agent_is_seeded_without_file_writi
     let denied = surface.feature_denied(Some(&other)).await.unwrap();
     assert!(!denied.iter().any(|name| name == "edit" || name == "apply_patch" || name == "write"), "{denied:?}");
     assert!(seeded(&other, &denied, false).contains(&"edit".to_owned()));
+}
+
+/// `harness.json` `classDisabledTools`: each session reads the list of its class (a `noFileEdits` worker the read-only
+/// agent's, another worker the agent's, a home chat the bot's), and a class with no list of its own (a coding Lead) keeps
+/// `disabledTools`. A bot chat staged with its list refuses only what that list names.
+#[tokio::test]
+async fn each_session_class_follows_its_own_harness_list() {
+    let world = world().await;
+    let surface = surface(&world);
+    fixture_fs::write(
+        &world.data.join("harness.json"),
+        r#"{"disabledTools":["grep"],"classDisabledTools":{"agent":["shell"],"bot":["read"],"readonlyAgent":[]}}"#,
+    );
+    let checker: Header = json!({ "agent": "checker", "owner": "agent", "toolSpec": "full" }).as_object().cloned().unwrap();
+    let worker: Header = json!({ "agent": "other", "owner": "agent", "toolSpec": "full" }).as_object().cloned().unwrap();
+    let home = seat(&agent_home_session_id("checker").unwrap(), "checker");
+    let lead: Header = json!({ "sessionMode": "coding" }).as_object().cloned().unwrap();
+    for (header, class, list) in [
+        (&checker, SessionClass::ReadOnlyAgent, &[][..]),
+        (&worker, SessionClass::Agent, &["shell"][..]),
+        (&home, SessionClass::Bot, &["read"][..]),
+        (&lead, SessionClass::Lead, &["grep"][..]),
+    ] {
+        let (_, harness, got) = surface.feature_denied_parts(Some(header)).await.unwrap();
+        assert_eq!(got, class, "{header:?}");
+        assert_eq!(harness, list, "{class:?}");
+    }
+    let (_, harness, class) = surface.feature_denied_parts(None).await.unwrap();
+    assert_eq!((class, harness), (SessionClass::Lead, vec!["grep".to_owned()]), "no session is a Lead");
+
+    let mut bot = home.clone();
+    bot.insert("tools".into(), json!([{ "name": "read" }, { "name": "grep" }, { "name": "shell" }]));
+    bot.insert("callerDisallowedTools".into(), json!([]));
+    let (feature_only, harness, _) = surface.feature_denied_parts(Some(&bot)).await.unwrap();
+    stage_tool_availability_with_harness(&mut bot, &feature_only, &file_write_tool_names(&pool()), &harness, &[], 1);
+    let gate = SessionSurface::from_header(&bot, Vec::new());
+    assert!(gate.refusal("read", None).is_some(), "the bot list closes read");
+    assert!(gate.refusal("grep", None).is_none() && gate.refusal("shell", None).is_none(), "other classes' lists do not apply");
 }
 
 /// An idle worker's next turn start follows the switch both ways: turned on, its file tools are denied (and a call is

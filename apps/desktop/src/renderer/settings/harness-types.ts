@@ -16,12 +16,16 @@ export type HarnessModelRuleRole = (typeof HARNESS_MODEL_RULE_ROLES)[number];
 export const HARNESS_PREVIEW_TIERS = ['base', 'stable', 'core', 'request-end'] as const;
 export type HarnessPreviewTier = (typeof HARNESS_PREVIEW_TIERS)[number];
 
-export const COMMON_PROJECT_INSTRUCTION_ID = 'common';
+export const HARNESS_TOOL_CLASSES = ['lead', 'bot', 'agent', 'readonlyAgent'] as const;
+export type HarnessToolClass = (typeof HARNESS_TOOL_CLASSES)[number];
+/** Per-class tool lists; a class without a key uses `HarnessMeta.disabledTools`. */
+export type HarnessClassDisabledTools = Partial<Record<HarnessToolClass, string[]>>;
 
 const AUTOMATIC_BRIDGE_TOOLS: ReadonlySet<string> = new Set(['load_tool', 'call_tool']);
 const INSTRUCTION_GROUP_SET: ReadonlySet<string> = new Set(INSTRUCTION_GROUPS);
 const TOOL_GROUP_SET: ReadonlySet<string> = new Set(HARNESS_TOOL_GROUPS);
 const PREVIEW_ROLE_SET: ReadonlySet<string> = new Set(HARNESS_PREVIEW_ROLES);
+const TOOL_CLASS_SET: ReadonlySet<string> = new Set(HARNESS_TOOL_CLASSES);
 const PREVIEW_TIER_SET: ReadonlySet<string> = new Set(HARNESS_PREVIEW_TIERS);
 
 export interface InstructionFile {
@@ -38,6 +42,9 @@ export interface InstructionFile {
   model?: string[];
   language?: string[];
   role?: string[];
+  tools?: string[];
+  /** A shared rule's `for` frontmatter: the sessions it is written for (`bots`). */
+  audience?: string[];
   problem?: string;
   path?: string;
   revision: string;
@@ -47,12 +54,13 @@ export interface HarnessMeta {
   disabledBlocks: string[];
   order: Record<string, string[]>;
   disabledTools: string[];
+  classDisabledTools: HarnessClassDisabledTools;
 }
 
 export interface HarnessMetaPatch {
   disabledBlocks?: string[];
   order?: Record<string, string[]>;
-  disabledTools?: string[];
+  classDisabledTools?: HarnessClassDisabledTools;
 }
 
 export interface HarnessResetCategoryResult {
@@ -67,6 +75,8 @@ export interface HarnessTool {
   automatic: boolean;
   disabled: boolean;
   featureBlocked: boolean;
+  /** Classes where the tool is fixed off in code. */
+  classLocked?: HarnessToolClass[];
 }
 
 export interface HarnessPreviewOptions {
@@ -140,12 +150,31 @@ export interface ModelRuleDraft {
   expectedRevision?: string;
 }
 
-export interface ProjectInstructionDraft {
-  id: string;
-  label?: string;
-  projectPath?: string;
-  body: string;
-  expectedRevision?: string;
+/** `previewModelRuleMatches` params; an empty list matches any value. */
+export interface ModelRuleTarget {
+  provider: string[];
+  model: string[];
+  role: string[];
+  language: string[];
+}
+
+export interface ModelRuleRoute {
+  role: string;
+  /** The agent or bot serving the route; empty for the Lead's. */
+  agentId: string;
+  name: string;
+  fallback: boolean;
+  provider: string;
+  model: string;
+  /** The query names languages and this route's response language is not known. */
+  languageUnknown: boolean;
+}
+
+export interface ModelRulePreview {
+  routes: ModelRuleRoute[];
+  count: number;
+  staleProviders: string[];
+  staleModels: string[];
 }
 
 function asObject(value: unknown): Record<string, unknown> | null {
@@ -171,6 +200,32 @@ function optionalStringList(value: unknown): string[] | undefined {
   return Array.isArray(value) ? dedupStrings(value) : undefined;
 }
 
+export function parseModelRulePreview(value: unknown): ModelRulePreview | null {
+  const source = asObject(value);
+  if (!source) return null;
+  const routes: ModelRuleRoute[] = [];
+  for (const entry of Array.isArray(source.routes) ? source.routes : []) {
+    const route = asObject(entry);
+    if (!route) continue;
+    const text = (key: string) => (typeof route[key] === 'string' ? (route[key] as string) : '');
+    routes.push({
+      role: text('role'),
+      agentId: text('agentId'),
+      name: text('name'),
+      fallback: route.fallback === true,
+      provider: text('provider'),
+      model: text('model'),
+      languageUnknown: route.languageUnknown === true,
+    });
+  }
+  return {
+    routes,
+    count: typeof source.count === 'number' ? source.count : routes.length,
+    staleProviders: dedupStrings(source.staleProviders),
+    staleModels: dedupStrings(source.staleModels),
+  };
+}
+
 export function isAutomaticBridgeTool(name: string): boolean {
   return AUTOMATIC_BRIDGE_TOOLS.has(name.trim().toLowerCase());
 }
@@ -184,15 +239,69 @@ export function isBlockDisabled(meta: HarnessMeta, group: string, id: string): b
   return meta.disabledBlocks.includes(blockKey(group, id));
 }
 
-export function isToolDisabled(meta: HarnessMeta, toolId: string): boolean {
+function listHasTool(list: readonly string[], toolId: string): boolean {
   const target = toolId.trim().toLowerCase();
   if (!target || AUTOMATIC_BRIDGE_TOOLS.has(target)) return false;
-  return meta.disabledTools.some((entry) => entry.toLowerCase() === target);
+  return list.some((entry) => entry.toLowerCase() === target);
+}
+
+export function isToolDisabled(meta: HarnessMeta, toolId: string): boolean {
+  return listHasTool(meta.disabledTools, toolId);
+}
+
+export function classDisabledToolList(meta: HarnessMeta, toolClass: HarnessToolClass): string[] {
+  return meta.classDisabledTools[toolClass] ?? meta.disabledTools;
+}
+
+export function isToolDisabledForClass(meta: HarnessMeta, toolClass: HarnessToolClass, toolId: string): boolean {
+  return listHasTool(classDisabledToolList(meta, toolClass), toolId);
+}
+
+function sameToolSet(left: readonly string[], right: readonly string[]): boolean {
+  const leftSet = new Set(left.map((name) => name.toLowerCase()));
+  const rightSet = new Set(right.map((name) => name.toLowerCase()));
+  return leftSet.size === rightSet.size && [...leftSet].every((name) => rightSet.has(name));
+}
+
+/** Writes only `toolClass`, starting from `disabledTools` when the class has no list yet; a list that
+ *  matches `disabledTools` again drops the key. */
+export function updateClassDisabledTools(
+  meta: HarnessMeta,
+  toolClass: HarnessToolClass,
+  toolIds: readonly string[],
+  enabled: boolean
+): HarnessClassDisabledTools {
+  const next = updateDisabledTools(classDisabledToolList(meta, toolClass), toolIds, enabled);
+  if (sameToolSet(next, meta.disabledTools)) return removeClassDisabledTools(meta.classDisabledTools, toolClass);
+  return { ...meta.classDisabledTools, [toolClass]: next };
+}
+
+export function removeClassDisabledTools(
+  classLists: HarnessClassDisabledTools,
+  toolClass: HarnessToolClass
+): HarnessClassDisabledTools {
+  const next = { ...classLists };
+  delete next[toolClass];
+  return next;
+}
+
+function toolNameList(value: unknown): string[] {
+  return dedupStrings(value).filter((name) => !isAutomaticBridgeTool(name));
+}
+
+function parseClassDisabledTools(value: unknown): HarnessClassDisabledTools {
+  const source = asObject(value);
+  const out: HarnessClassDisabledTools = {};
+  if (!source) return out;
+  for (const toolClass of HARNESS_TOOL_CLASSES) {
+    if (Array.isArray(source[toolClass])) out[toolClass] = toolNameList(source[toolClass]);
+  }
+  return out;
 }
 
 export function parseHarnessMeta(value: unknown): HarnessMeta {
   const source = asObject(value);
-  if (!source) return { disabledBlocks: [], order: {}, disabledTools: [] };
+  if (!source) return { disabledBlocks: [], order: {}, disabledTools: [], classDisabledTools: {} };
   const order: Record<string, string[]> = {};
   const rawOrder = asObject(source.order);
   if (rawOrder) {
@@ -206,7 +315,8 @@ export function parseHarnessMeta(value: unknown): HarnessMeta {
   return {
     disabledBlocks: dedupStrings(source.disabledBlocks),
     order,
-    disabledTools: dedupStrings(source.disabledTools).filter((name) => !isAutomaticBridgeTool(name)),
+    disabledTools: toolNameList(source.disabledTools),
+    classDisabledTools: parseClassDisabledTools(source.classDisabledTools),
   };
 }
 
@@ -219,6 +329,8 @@ export function parseInstructionFile(value: unknown): InstructionFile | undefine
   const model = optionalStringList(source.model);
   const language = optionalStringList(source.language);
   const role = optionalStringList(source.role);
+  const tools = optionalStringList(source.tools);
+  const audience = optionalStringList(source.for);
   return {
     group: source.group as InstructionGroup,
     id: source.id,
@@ -233,6 +345,8 @@ export function parseInstructionFile(value: unknown): InstructionFile | undefine
     ...(model ? { model } : {}),
     ...(language ? { language } : {}),
     ...(role ? { role } : {}),
+    ...(tools?.length ? { tools } : {}),
+    ...(audience?.length ? { audience } : {}),
     ...(typeof source.problem === 'string' && source.problem ? { problem: source.problem } : {}),
     ...(typeof source.path === 'string' && source.path ? { path: source.path } : {}),
     revision: typeof source.revision === 'string' ? source.revision : '',
@@ -258,13 +372,19 @@ export function parseHarnessTools(value: unknown): HarnessTool[] {
     const id = source.id.trim();
     const automatic = source.automatic === true || isAutomaticBridgeTool(id);
     const group: HarnessToolGroup =
-      typeof source.group === 'string' && TOOL_GROUP_SET.has(source.group) ? (source.group as HarnessToolGroup) : 'other';
+      typeof source.group === 'string' && TOOL_GROUP_SET.has(source.group)
+        ? (source.group as HarnessToolGroup)
+        : 'other';
+    const classLocked = automatic
+      ? []
+      : dedupStrings(source.classLocked).filter((entry): entry is HarnessToolClass => TOOL_CLASS_SET.has(entry));
     out.push({
       id,
       group,
       automatic,
       disabled: !automatic && source.disabled === true,
       featureBlocked: !automatic && source.featureBlocked === true,
+      ...(classLocked.length > 0 ? { classLocked } : {}),
     });
   }
   return out;

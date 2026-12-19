@@ -257,7 +257,7 @@ export function TurnActionButton({
       onClick={() => onMutate(action.capability, null, action.success)}
     >
       <span className="turn-changes-label">{action.label}</span>
-      {action.reapply ? <Redo2 size={11} aria-hidden="true" /> : <Undo2 size={11} aria-hidden="true" />}
+      {action.reapply ? <Redo2 size={12} aria-hidden="true" /> : <Undo2 size={12} aria-hidden="true" />}
     </button>
   );
 }

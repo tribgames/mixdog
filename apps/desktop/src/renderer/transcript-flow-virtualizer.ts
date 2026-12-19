@@ -1,5 +1,6 @@
 import { ceilRowHeight } from './transcript-list-geometry';
 import type { TranscriptRowModel } from './transcript-rows';
+import { noteScrollJumpEvent } from './transcript-scroll-jump-log';
 import {
   TRANSCRIPT_BOTTOM_SPACER,
   TRANSCRIPT_MIN_ROW_PX,
@@ -30,17 +31,36 @@ export const EMPTY_FLOW_WINDOW: FlowWindow = {
 };
 
 export function flowMountedWindowsEqual(a: FlowWindow, b: FlowWindow): boolean {
-  if (
-    a.start !== b.start ||
-    a.end !== b.end ||
-    a.pinnedOutside.length !== b.pinnedOutside.length
-  ) {
+  if (a.start !== b.start || a.end !== b.end || a.pinnedOutside.length !== b.pinnedOutside.length) {
     return false;
   }
   for (let i = 0; i < a.pinnedOutside.length; i += 1) {
     if (a.pinnedOutside[i] !== b.pinnedOutside[i]) return false;
   }
   return true;
+}
+
+/** The rows `win` mounts out of `count`, ascending: in-flow rows with the pinned-outside rows before and after them. */
+export function mountedFlowRows(win: FlowWindow, count: number): { index: number; pinnedOutside: boolean }[] {
+  const mounted: { index: number; pinnedOutside: boolean }[] = [];
+  const start = win.start;
+  const end = start >= 0 ? Math.min(win.end, count - 1) : -1;
+  const pinnedBefore: number[] = [];
+  const pinnedAfter: number[] = [];
+  for (const idx of win.pinnedOutside) {
+    if (idx < 0 || idx >= count) continue;
+    if (start >= 0 && idx >= start && idx <= end) continue;
+    if (start < 0 || idx < start) pinnedBefore.push(idx);
+    else pinnedAfter.push(idx);
+  }
+  for (const idx of pinnedBefore) mounted.push({ index: idx, pinnedOutside: true });
+  if (start >= 0 && end >= start) {
+    for (let i = start; i <= end; i += 1) {
+      mounted.push({ index: i, pinnedOutside: false });
+    }
+  }
+  for (const idx of pinnedAfter) mounted.push({ index: idx, pinnedOutside: true });
+  return mounted;
 }
 
 /**
@@ -149,6 +169,7 @@ export class TranscriptFlowModel {
     const next = ceilRowHeight(rawSize);
     const prev = this.measured.get(key);
     if (prev !== undefined && Math.abs(prev - next) < 0.01) return false;
+    if (prev !== undefined && Math.abs(prev - next) > 50) noteScrollJumpEvent('row-height', key, prev, next);
     this.measured.set(key, next);
     this.offsetsDirty = true;
     this.cachedMeasurements = null;
@@ -208,7 +229,7 @@ export class TranscriptFlowModel {
     if (this.keyIndexDirty) {
       this.indexByKey.clear();
       for (let i = 0; i < this.rows.length; i += 1) {
-        this.indexByKey.set(this.rows[i]!.key, i);
+        this.indexByKey.set(this.rows[i].key, i);
       }
       this.keyIndexDirty = false;
     }
@@ -320,7 +341,7 @@ export class TranscriptFlowModel {
     for (let i = 0; i < n; i += 1) {
       const size = this.sizeAt(i);
       items[i] = {
-        key: this.rows[i]!.key,
+        key: this.rows[i].key,
         index: i,
         start,
         end: start + size,
@@ -338,10 +359,10 @@ export class TranscriptFlowModel {
     const n = this.rows.length;
     const items: TranscriptVirtualMeasurement[] = [];
     for (let i = 0; i < n; i += 1) {
-      const row = this.rows[i]!;
+      const row = this.rows[i];
       const size = this.measured.get(row.key);
       if (size === undefined) continue;
-      const start = offsets[i]!;
+      const start = offsets[i];
       items.push({
         key: row.key,
         index: i,
@@ -478,7 +499,9 @@ export class TranscriptFlowModel {
       const minMargin = viewportHeight > 0 ? Math.min(viewportHeight * 0.25, 240) : 0;
       const maxMargin = viewportHeight > 0 ? Math.max(viewportHeight * 2.5, 1600) : Number.POSITIVE_INFINITY;
       const maxExtraRows =
-        viewportHeight > 0 ? Math.ceil((viewportHeight * 2.5) / TRANSCRIPT_MIN_ROW_PX) : TRANSCRIPT_VIRTUAL_OVERSCAN * 3;
+        viewportHeight > 0
+          ? Math.ceil((viewportHeight * 2.5) / TRANSCRIPT_MIN_ROW_PX)
+          : TRANSCRIPT_VIRTUAL_OVERSCAN * 3;
       const topMargin = at(visibleStart) - at(previous.start);
       const bottomMargin = at(previous.end + 1) - at(visibleEnd + 1);
       const topCovered =

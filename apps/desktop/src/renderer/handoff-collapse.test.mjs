@@ -74,12 +74,7 @@ test('two working sends to one session paint one line with a count', () => {
 });
 
 test('an ended send and a working one keep one merged working line, and ending both updates in place without dropping the line', () => {
-  const partial = paint([
-    round('r1', send('c1', A, 's1')),
-    round('r2', send('c2', A, 's2')),
-    reply,
-    report(A, 's1'),
-  ]);
+  const partial = paint([round('r1', send('c1', A, 's1')), round('r2', send('c2', A, 's2')), reply, report(A, 's1')]);
   assert.equal(partial.handoffs.length, 2);
   assert.equal(partial.handoffs[0].ended, 'completed');
   assert.equal(partial.handoffs[1].ended, undefined);
@@ -263,7 +258,12 @@ test('paging back to the hand-off that created a visible wait keeps the visible 
           routine && !waitHidden
             ? React.createElement(
                 TaskWaitStateContext.Provider,
-                { value: { ended: taskWaitEndedAt(transcriptRows, index), prompt: taskWaitPromptAt(transcriptRows, index) } },
+                {
+                  value: {
+                    ended: taskWaitEndedAt(transcriptRows, index),
+                    prompt: taskWaitPromptAt(transcriptRows, index),
+                  },
+                },
                 React.createElement(AgentTaskLine, { routine })
               )
             : null,
@@ -389,7 +389,12 @@ test('after a standalone wait ends, a fresh blocked report for the same session 
           routine && !waitHidden
             ? React.createElement(
                 TaskWaitStateContext.Provider,
-                { value: { ended: taskWaitEndedAt(transcriptRows, index), prompt: taskWaitPromptAt(transcriptRows, index) } },
+                {
+                  value: {
+                    ended: taskWaitEndedAt(transcriptRows, index),
+                    prompt: taskWaitPromptAt(transcriptRows, index),
+                  },
+                },
                 React.createElement(AgentTaskLine, { routine })
               )
             : null,
@@ -425,7 +430,11 @@ test('after a standalone wait ends, a fresh blocked report for the same session 
     const wait1Index = latestRows.findIndex((row) => row._tag === 'AssistantPart' && row.item.id === 'w-ep-1');
     const wait2Index = latestRows.findIndex((row) => row._tag === 'AssistantPart' && row.item.id === 'w-ep-2');
     assert.equal(taskReportHidden(latestRows, wait1Index), false);
-    assert.equal(taskReportHidden(latestRows, wait2Index), false, 'fresh blocked report is not suppressed by the ended wait');
+    assert.equal(
+      taskReportHidden(latestRows, wait2Index),
+      false,
+      'fresh blocked report is not suppressed by the ended wait'
+    );
     const lines = [...host.querySelectorAll('.mx-handoff-line')];
     assert.deepEqual(
       lines.map((line) => line.dataset.state),
@@ -436,6 +445,43 @@ test('after a standalone wait ends, a fresh blocked report for the same session 
     assert.match(host.querySelector('.question-card').textContent, /Second\?/);
   } finally {
     await act(async () => publishCatalogApprovalSessions([]));
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+test('a task report going from its waiting line to its card eases between them in one height seat', async () => {
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  // jsdom lays nothing out: each box is as tall as the card or the line it holds, or as its own held height.
+  const own = window.HTMLElement.prototype.getBoundingClientRect;
+  window.HTMLElement.prototype.getBoundingClientRect = function () {
+    const has = (selector) => this.matches(selector) || this.querySelector(selector) !== null;
+    const height = this.style.height
+      ? Number.parseFloat(this.style.height)
+      : has('.mx-task-card')
+        ? 60
+        : has('.mx-handoff-line')
+          ? 24
+          : 0;
+    return { x: 0, y: 0, top: 0, left: 0, width: 300, right: 300, height, bottom: height, toJSON() {} };
+  };
+  const line = (status) =>
+    React.createElement(AgentTaskLine, {
+      routine: { kind: 'task', sessionId: 'sess_task_swap', name: 'Swap task', status, summary: '' },
+    });
+  try {
+    await act(async () => root.render(line('blocked')));
+    const seat = host.querySelector('[data-height-seat]');
+    assert.ok(seat?.querySelector('.mx-handoff-line'), 'the waiting line stands in a height seat');
+    await act(async () => root.render(line('completed')));
+    assert.equal(host.querySelector('[data-height-seat]'), seat, 'the card takes the same seat');
+    assert.ok(seat.querySelector('.mx-task-card'), 'the card replaced the waiting line');
+    assert.equal(seat.getAttribute('data-disclosure-animating'), 'true', 'the seat eases to the card');
+    assert.equal(seat.style.height, '24px', 'from the height the waiting line painted');
+  } finally {
+    window.HTMLElement.prototype.getBoundingClientRect = own;
     await act(async () => root.unmount());
     host.remove();
   }

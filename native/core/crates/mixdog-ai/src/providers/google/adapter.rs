@@ -469,11 +469,17 @@ impl GoogleAdapter {
     /// Every `publisherModels[]` row of one publisher, following `nextPageToken`, appending each completed page
     /// into `items` and incrementing `pages` so a mid-listing timeout or repeated token keeps what already arrived.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-    async fn publisher_models(&self, publisher: &str, items: &mut Vec<Value>, pages: &mut usize) -> Result<PublisherEnd, ProviderError> {
+    async fn publisher_models(
+        &self,
+        publisher: &str,
+        user_project: Option<&str>,
+        items: &mut Vec<Value>,
+        pages: &mut usize,
+    ) -> Result<PublisherEnd, ProviderError> {
         let mut token: Option<String> = None;
         let mut seen: HashSet<String> = HashSet::new();
         loop {
-            let body = self.fetch_listing(&models::publisher_request(publisher, token.as_deref())).await?;
+            let body = self.fetch_listing(&models::publisher_request(publisher, token.as_deref(), user_project)).await?;
             let page = models::publisher_page(&body)?;
             *pages += 1;
             items.extend(page.models);
@@ -512,11 +518,13 @@ impl GoogleAdapter {
 
         // An express API key serves Gemini models only.
         let publishers: &[&'static str] = if place.account == VertexAccount::Express { &["google"] } else { &["google", "anthropic"] };
+        let user_project = place.user_project.as_deref();
         let results = futures::future::join_all(publishers.iter().map(|&publisher| async move {
             let mut items = Vec::new();
             let mut pages = 0usize;
             let mut failure = None;
-            let listed = crate::transport::deadlines::bounded(VERTEX_DISCOVERY_BUDGET, self.publisher_models(publisher, &mut items, &mut pages)).await;
+            let listed =
+                crate::transport::deadlines::bounded(VERTEX_DISCOVERY_BUDGET, self.publisher_models(publisher, user_project, &mut items, &mut pages)).await;
             let outcome = match listed {
                 Some(Ok(PublisherEnd::Complete)) => Outcome::Complete(items),
                 Some(Ok(PublisherEnd::RepeatedToken)) => {

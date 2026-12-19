@@ -14,8 +14,9 @@ async function sendFromBotChat(t) {
     await pane.frame();
   };
   const bubbles = () =>
-    [...pane.document.querySelectorAll('.mx-chat-row[data-side="user"]')].filter((row) => row.textContent.includes(text))
-      .length;
+    [...pane.document.querySelectorAll('.mx-chat-row[data-side="user"]')].filter((row) =>
+      row.textContent.includes(text)
+    ).length;
   await show();
   await pane.type(text);
   await pane.press();
@@ -445,7 +446,7 @@ test('Retry after partial output continues the failed turn without submitting an
     capability: ({ capability }) => (capability === 'retryFailedTurn' ? true : undefined),
   });
   const items = [
-    { kind: 'user', id: 'u12', text: 'Continue from where you left off.' },
+    { kind: 'user', id: 'u12', text: 'Continue from where you left off.', typed: true },
     { kind: 'assistant', id: 'a12', text: 'I started looking.' },
     { kind: 'turndone', id: 'd12', attemptId: 'run12', status: 'failed', message: 'The model stopped.' },
   ];
@@ -459,7 +460,10 @@ test('Retry after partial output continues the failed turn without submitting an
   assert.ok(retry);
   await click(retry);
   assert.deepEqual([...submits, ...sessionSubmits], []);
-  assert.deepEqual(ran('retryFailedTurn', 'sess_a12').map((request) => request.args), [['sess_a12', 'attempt:run12']]);
+  assert.deepEqual(
+    ran('retryFailedTurn', 'sess_a12').map((request) => request.args),
+    [['sess_a12', 'attempt:run12']]
+  );
   assert.equal(document.querySelector('.transcript').textContent.split(items[0].text).length - 1, 1);
 
   const failedAgain = {
@@ -478,7 +482,14 @@ test('Retry after partial output continues the failed turn without submitting an
     items: [
       ...failedAgain.items,
       { kind: 'assistant', id: 'a14', text: 'Continuing the investigation.' },
-      { kind: 'turndone', id: 'd14', attemptId: 'run14', status: 'failed', retryContinuation: true, message: 'Failed.' },
+      {
+        kind: 'turndone',
+        id: 'd14',
+        attemptId: 'run14',
+        status: 'failed',
+        retryContinuation: true,
+        message: 'Failed.',
+      },
     ],
     failedTurnKeys: [...failedAgain.failedTurnKeys, 'attempt:run14'],
   };

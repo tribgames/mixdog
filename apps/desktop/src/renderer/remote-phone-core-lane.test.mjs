@@ -234,7 +234,9 @@ test('a surviving phone feed publishes only the folded wake head, then every liv
     if (request.method === 'feed/heads') {
       conn.serverSend({ id: request.id, result: { feedIds: ['t1'], positions: [{ epoch: 'e1', seq: head }] } });
     } else if (request.method === 'blob/read') {
-      blob.resolve(() => conn.serverSend({ id: request.id, result: { bytesB64: Buffer.from('20').toString('base64') } }));
+      blob.resolve(() =>
+        conn.serverSend({ id: request.id, result: { bytesB64: Buffer.from('20').toString('base64') } })
+      );
     } else c.serve(request, conn);
   });
   const { client } = phone;
@@ -247,13 +249,14 @@ test('a surviving phone feed publishes only the folded wake head, then every liv
     return () => {};
   };
   t.after(adapter.install(page.host));
-  const folded = (seq) => new Promise((resolve) => {
-    const off = client.store.subscribe(() => {
-      if (client.store.thread('t1')?.feed.seq !== seq) return;
-      off();
-      resolve();
+  const folded = (seq) =>
+    new Promise((resolve) => {
+      const off = client.store.subscribe(() => {
+        if (client.store.thread('t1')?.feed.seq !== seq) return;
+        off();
+        resolve();
+      });
     });
-  });
   const first = folded(1);
   await client.resumeThread('t1', { lastItems: 50 });
   await first;
@@ -287,10 +290,13 @@ test('a surviving phone feed publishes only the folded wake head, then every liv
   const revision = page.seen[1].snapshot.catchUpRevision;
   assert.ok(revision > 0);
   assert.equal(page.seen[1].snapshot.snapshotRevision, original);
-  assert.deepEqual(page.seen.slice(2).map(({ snapshot }) => [snapshot.desktopSessionTitle, snapshot.catchUpRevision]), [
-    ['21', revision],
-    ['22', revision],
-  ]);
+  assert.deepEqual(
+    page.seen.slice(2).map(({ snapshot }) => [snapshot.desktopSessionTitle, snapshot.catchUpRevision]),
+    [
+      ['21', revision],
+      ['22', revision],
+    ]
+  );
   catchUp(true);
   head = 10;
   assert.equal(await client.confirmFeeds(['t1'], (id) => catchUp(false, id)), true);
@@ -365,7 +371,11 @@ test('a tool output the core sent cut is read from the core when "show full outp
     run: { result: shown },
     meta: {
       ...stored.meta,
-      ext: { remoteOutputTruncated: whole.length, remoteOutputOnRequest: true, remoteOutputNotes: { result: { kind: 'omitted', at: shown.length, omitted: whole.length - shown.length } } },
+      ext: {
+        remoteOutputTruncated: whole.length,
+        remoteOutputOnRequest: true,
+        remoteOutputNotes: { result: { kind: 'omitted', at: shown.length, omitted: whole.length - shown.length } },
+      },
     },
   });
   const reads = [];
@@ -386,7 +396,10 @@ test('a tool output the core sent cut is read from the core when "show full outp
   assert.equal(reads.length, 0, 'nothing is read ahead of the ask');
   const full = await adapter.calls.readTranscriptItem(['t1', 'call1'], page.host);
   assert.equal(full.result, whole, 'the ask reads the uncut output from the core');
-  assert.deepEqual(reads.map((request) => request.params), [{ threadId: 't1', itemIds: ['call1'] }]);
+  assert.deepEqual(
+    reads.map((request) => request.params),
+    [{ threadId: 't1', itemIds: ['call1'] }]
+  );
   stop();
   await phone.client.close();
 });
@@ -405,7 +418,11 @@ test('"show full output" of an aggregate\'s member reads the row from the core u
     meta: {
       status: 'completed',
       at: 1,
-      ext: { remoteOutputTruncated: wholeOf(id).length, remoteOutputOnRequest: true, remoteOutputStats: { lines: 300, nonBlankLines: 300 } },
+      ext: {
+        remoteOutputTruncated: wholeOf(id).length,
+        remoteOutputOnRequest: true,
+        remoteOutputStats: { lines: 300, nonBlankLines: 300 },
+      },
     },
   });
   // Two restored calls and two live ones: an aggregate each. The core stores the live one `c` out of line (a blob).
@@ -414,7 +431,7 @@ test('"show full output" of an aggregate\'s member reads the row from the core u
   const reads = [];
   const serve = (request, conn) => {
     if (request.method === 'blob/read') {
-      assert.equal(request.params.digest, 'sha256:cc', 'the real client reads the stub\'s own descriptor');
+      assert.equal(request.params.digest, 'sha256:cc', "the real client reads the stub's own descriptor");
       return conn.serverSend({ id: request.id, result: { bytesB64: Buffer.from(blobText).toString('base64') } });
     }
     if (request.method !== 'thread/items/read') return c.serve(request, conn);
@@ -432,13 +449,18 @@ test('"show full output" of an aggregate\'s member reads the row from the core u
   await settled();
   const cards = page.seen[0].snapshot.items.filter((item) => item.aggregate === true);
   assert.equal(cards.length, 2);
-  for (const member of cards.flatMap((card) => card.toolMembers)) assert.equal(member.remoteOutputOnRequest, true, `${member.id} is read on request`);
+  for (const member of cards.flatMap((card) => card.toolMembers))
+    assert.equal(member.remoteOutputOnRequest, true, `${member.id} is read on request`);
   assert.equal(reads.length, 0, 'nothing is read ahead of the ask');
   assert.equal((await adapter.calls.readTranscriptItem(['t1', 'a'], page.host)).result, wholeOf('a'));
   const live = await adapter.calls.readTranscriptItem(['t1', 'call-c'], page.host);
   assert.equal(live.id, 'call-c');
   assert.equal(live.result, wholeOf('c'), 'the blob-backed output is read whole');
-  assert.deepEqual(reads.map((params) => params.itemIds), [['a'], ['c']], 'the live member is asked for under the core\'s id');
+  assert.deepEqual(
+    reads.map((params) => params.itemIds),
+    [['a'], ['c']],
+    "the live member is asked for under the core's id"
+  );
   stop();
   await phone.client.close();
 });
@@ -484,7 +506,16 @@ test('history calls share one cache until client replacement, including a reply 
   const c = core();
   const waiting = Promise.withResolvers();
   const result = {
-    data: [{ type: 'toolCall', id: 'past', name: 'shell', input: {}, output: 'X'.repeat(65_536), meta: { status: 'completed' } }],
+    data: [
+      {
+        type: 'toolCall',
+        id: 'past',
+        name: 'shell',
+        input: {},
+        output: 'X'.repeat(65_536),
+        meta: { status: 'completed' },
+      },
+    ],
   };
   const first = await realClient((request, conn) => {
     if (request.method !== 'thread/items/list') return c.serve(request, conn);

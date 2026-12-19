@@ -314,6 +314,8 @@ pub struct VertexPlace {
     pub environment: Option<String>,
     /// Who a gcloud login signs in as (`principalOf`): set only for the gcloud (ADC) mode, whose 403s are reworded.
     pub gcloud_principal: Option<String>,
+    /// The project a gcloud user login bills its project-less calls to (`x-goog-user-project`); none for other logins.
+    pub user_project: Option<String>,
 }
 
 fn valid_location(location: &str) -> bool {
@@ -328,11 +330,16 @@ impl VertexPlace {
     }
 
     pub fn express_at(configured: Option<&str>) -> Self {
-        Self { account: VertexAccount::Express, configured: configured.map(str::to_owned), environment: None, gcloud_principal: None }
+        Self { account: VertexAccount::Express, configured: configured.map(str::to_owned), environment: None, gcloud_principal: None, user_project: None }
     }
 
     pub fn with_gcloud_principal(mut self, principal: impl Into<String>) -> Self {
         self.gcloud_principal = Some(principal.into());
+        self
+    }
+
+    pub fn with_user_project(mut self, project: impl Into<String>) -> Self {
+        self.user_project = Some(project.into());
         self
     }
 
@@ -342,6 +349,7 @@ impl VertexPlace {
             configured: configured.map(str::to_owned),
             environment: environment.map(str::to_owned),
             gcloud_principal: None,
+            user_project: None,
         }
     }
 

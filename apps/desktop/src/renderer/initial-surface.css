@@ -6,6 +6,23 @@
   overflow: hidden;
   pointer-events: none;
 }
+/* The box holds its place at once; its shapes wait a short beat, so a cold
+   read that lands quickly never flashes a skeleton. Shorter than the shared
+   loader delay: a slot is quiet enough to show while a read is still due. */
+.initial-surface > * {
+  opacity: 0;
+  animation: initial-surface-reveal var(--mx-motion-chrome, 120ms ease) 200ms forwards;
+}
+@keyframes initial-surface-reveal {
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .initial-surface > * {
+    animation: initial-surface-reveal 1ms linear 200ms forwards;
+  }
+}
 .initial-surface-shapes {
   display: grid;
   gap: 18px;

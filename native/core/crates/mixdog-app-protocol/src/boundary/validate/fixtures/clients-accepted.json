@@ -8775,6 +8775,11 @@
     "params": {
       "threadId": "thread-1",
       "input": {
+        "classDisabledTools": {
+          "key": [
+            "classDisabledTools-1"
+          ]
+        },
         "disabledBlocks": [
           "disabledBlocks-1"
         ],
@@ -8857,6 +8862,27 @@
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:previewHarness",
     "case": "session action previewHarness"
+  },
+  {
+    "client": "protocol-client",
+    "method": "instructions/previewModelRuleMatches",
+    "params": {
+      "threadId": "thread-1",
+      "provider": [
+        "provider-1"
+      ],
+      "model": [
+        "model-1"
+      ],
+      "role": [
+        "role-1"
+      ],
+      "language": [
+        "language-1"
+      ]
+    },
+    "source": "packages/protocol-client/src/actions/action-namespaces.mjs:previewModelRuleMatches",
+    "case": "session action previewModelRuleMatches"
   },
   {
     "client": "protocol-client",
@@ -9011,7 +9037,8 @@
     "client": "protocol-client",
     "method": "config/getHeartbeatSettings",
     "params": {
-      "threadId": "thread-1"
+      "threadId": "thread-1",
+      "agentId": "agentId-1"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:getHeartbeatSettings",
     "case": "session action getHeartbeatSettings"
@@ -9225,6 +9252,7 @@
     "params": {
       "threadId": "thread-1",
       "enabled": true,
+      "agentId": "agentId-1",
       "opId": "0190f3c2-7a31-7c00-8000-000000000085"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setHeartbeatEnabled",
@@ -9236,6 +9264,7 @@
     "params": {
       "threadId": "thread-1",
       "minutes": 30,
+      "agentId": "agentId-1",
       "opId": "0190f3c2-7a31-7c00-8000-000000000086"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setHeartbeatInterval",

@@ -62,7 +62,7 @@ test('every localized spinner key exists in all 11 locales', () => {
     'Resuming conversation',
     'Waiting for tasks',
     'Waiting for response',
-    'No new response for {{duration}}',
+    'No new response',
     'Model thinking',
     'model thinking',
     'Thinking (spinner)',
@@ -336,7 +336,8 @@ test('stalled response verbs localize approved states, keep non-stalled phases o
     await switchLanguage('ko');
     assert.equal(verb('model-thinking', waiting), '응답 대기 중');
     assert.equal(verb('requesting', waiting), '응답 대기 중');
-    assert.equal(verb('responding', quiet), '45초 동안 새 응답 없음');
+    assert.equal(verb('responding', quiet), '새 응답 없음');
+    assert.equal(verb('responding', { phase: 'quiet', elapsedMs: 46_000 }), '새 응답 없음');
     assert.equal(verb('requesting', { phase: 'thinking', elapsedMs: 134_000 }), verb('requesting'));
     assert.equal(verb('requesting', { phase: 'streaming', elapsedMs: 5_000 }), verb('requesting'));
     assert.equal(verb('model-thinking', { phase: 'thinking', elapsedMs: 134_000 }), catalog('ko')['Model thinking']);
@@ -350,7 +351,7 @@ test('stalled response verbs localize approved states, keep non-stalled phases o
     }
     await switchLanguage('en');
     assert.equal(verb('requesting', waiting), 'Waiting for response');
-    assert.equal(verb('responding', { phase: 'quiet', elapsedMs: 200 }), 'No new response for 0s');
+    assert.equal(verb('responding', { phase: 'quiet', elapsedMs: 200 }), 'No new response');
     assert.equal(verb('stopping', waiting), 'Stopping…');
     assert.equal(verb('compacting', waiting), 'Compacting conversation');
     assert.equal(verb('task-wait', waiting), 'Waiting for tasks');

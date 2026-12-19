@@ -496,6 +496,7 @@ pub static INVENTORY: &[(InventoryList, &str, Target)] = &[
     (InventoryList::Actions, "getInstructionFile", Target::Method("instructions/getInstructionFile")),
     (InventoryList::Actions, "getHarnessMeta", Target::Method("instructions/getHarnessMeta")),
     (InventoryList::Actions, "previewHarness", Target::Method("instructions/previewHarness")),
+    (InventoryList::Actions, "previewModelRuleMatches", Target::Method("instructions/previewModelRuleMatches")),
     (InventoryList::Actions, "listHarnessTools", Target::Method("instructions/listHarnessTools")),
     (InventoryList::Actions, "getAgentAvatarImage", Target::Method("agent/getAgentAvatarImage")),
     (InventoryList::Actions, "getAgentConnectors", Target::Method("agent/getAgentConnectors")),

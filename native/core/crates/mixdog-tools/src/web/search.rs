@@ -189,8 +189,13 @@ fn locale_label(args: &SearchArgs) -> Option<String> {
     })
 }
 
-fn build_prompt(args: &SearchArgs) -> String {
-    let mut lines = vec!["Perform a concise web research task for Mixdog web search.".to_string(), String::new(), format!("Query: {}", args.query)];
+pub(super) fn build_prompt(args: &SearchArgs, today: chrono::NaiveDate) -> String {
+    let mut lines = vec![
+        "Perform a concise web research task for Mixdog web search.".to_string(),
+        format!("Current date: {}", today.format("%Y-%m-%d")),
+        String::new(),
+        format!("Query: {}", args.query),
+    ];
     if let Some(site) = &args.site {
         lines.push(format!("Site/domain restriction: {site}"));
     }
@@ -379,7 +384,7 @@ impl SearchService {
             locale: args.locale.clone(),
             context_size: args.context_size.clone(),
             max_results: args.max_results,
-            prompt: build_prompt(args),
+            prompt: build_prompt(args, chrono::Local::now().date_naive()),
         };
         let key = key.to_string();
         let flight_cancel = cancel.clone();

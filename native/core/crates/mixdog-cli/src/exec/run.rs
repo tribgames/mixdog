@@ -1,5 +1,6 @@
 //! The exec flow (`runHeadlessExec`): validate, build the pristine boundary, start the core on it,
-//! ask once, re-ask for completions that already arrived, shut down in order, report.
+//! ask once, re-ask for each completion while the session's background work runs (up to [`BACKGROUND_CEILING`]), shut
+//! down in order, report.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -13,6 +14,7 @@ use std::task::Waker;
 use std::time::Duration;
 
 use mixdog_rt::CancellationToken;
+use mixdog_tools::exec::CHECK_IN_STATUS;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -43,6 +45,9 @@ use super::usage::write_usage_document;
 
 /// What the run has from a signal on to settle its startup and finish its shutdown (`installProcessSignalCleanup` in exec).
 pub(super) const SIGNAL_CLEANUP_BUDGET: Duration = Duration::from_secs(20);
+/// How long the run waits for the background work its session launched once the asks are answered; what still runs then is
+/// cancelled with the session.
+pub(super) const BACKGROUND_CEILING: Duration = Duration::from_secs(60 * 60);
 /// A background completion carries one of these statuses (`meta.status`, lower-cased).
 const TERMINAL_STATUSES: [&str; 5] = ["completed", "failed", "cancelled", "canceled", "timed_out"];
 
@@ -105,6 +110,8 @@ struct RunState {
     observed_models: Vec<String>,
     lifecycle: Option<Lifecycle>,
     completion_pending: bool,
+    /// The session's open turn loop while background work it launched still runs (`Obs::Background`).
+    background: Option<Value>,
     /// The session's id and model, once the session exists.
     session_id: String,
     session_model: String,
@@ -199,10 +206,12 @@ fn apply(state: &mut RunState, last_text: &mut String, obs: Obs) -> Result<Step,
                 lifecycle.on_notification(&content, &meta);
             }
             let status = meta.get("status").filter(|status| !status.is_null()).map(mixdog_js::value_to_string).unwrap_or_default();
-            if TERMINAL_STATUSES.contains(&clean(Some(&status)).to_lowercase().as_str()) {
+            let status = clean(Some(&status)).to_lowercase();
+            if TERMINAL_STATUSES.contains(&status.as_str()) || status == CHECK_IN_STATUS {
                 state.completion_pending = true;
             }
         }
+        Obs::Background(open) => state.background = open,
         Obs::TurnEnd { status, result } => return Ok(Step::End(status, result)),
         Obs::Malformed(reason) => return Err(reason),
     }
@@ -237,6 +246,16 @@ async fn ask(
         TurnStatus::Failed(message) => Err(message),
         TurnStatus::Interrupted => Err("the turn was interrupted".into()),
     }
+}
+
+/// What holds an open turn loop (`turnLoop`'s counts by kind), as the run names it when it stops waiting.
+fn still_running(open: &Value) -> String {
+    let kinds = [("running", "agent(s) at work"), ("queued", "agent(s) waiting to start"), ("shells", "shell job(s)"), ("reports", "report(s) on their way")];
+    let named: Vec<String> = kinds
+        .into_iter()
+        .filter_map(|(key, kind)| open.get(key).and_then(Value::as_u64).filter(|count| *count > 0).map(|count| format!("{count} {kind}")))
+        .collect();
+    if named.is_empty() { "background work".to_owned() } else { named.join(", ") }
 }
 
 /// The run's config gives agent roles routes (`--route-profile`), so its Lead may spawn them.
@@ -323,12 +342,30 @@ async fn execute(
                 delegation,
             });
         }
-        // Exit never waits on running background work: a job the model left running on purpose has no
-        // end. Completions that already arrived still get their follow-up turn.
+        // Every completion (or check-in) gets one follow-up ask. While the session's turn loop stays open, background work it
+        // launched still runs: the run waits for it up to the ceiling, then cancels what remains with the session.
         let mut answer = ask(state, session.as_ref(), &mut feed, &thread_id, prompt).await?;
-        while state.completion_pending {
-            state.completion_pending = false;
-            answer = ask(state, session.as_ref(), &mut feed, &thread_id, "").await?;
+        let ceiling = mixdog_rt::time::Instant::now() + BACKGROUND_CEILING;
+        loop {
+            if state.completion_pending {
+                state.completion_pending = false;
+                answer = ask(state, session.as_ref(), &mut feed, &thread_id, "").await?;
+                continue;
+            }
+            let Some(open) = state.background.as_ref() else { break };
+            let obs = tokio::select! {
+                obs = feed.recv() => obs.ok_or_else(|| "the event feed closed while background work ran".to_owned())?,
+                reason = session.lost() => return Err(reason),
+                () = mixdog_rt::time::sleep_until(ceiling) => {
+                    host.sink.err(&format!(
+                        "mixdog: {} still running after {} minutes; cancelling it and exiting\n",
+                        still_running(open),
+                        BACKGROUND_CEILING.as_secs() / 60
+                    ));
+                    break;
+                }
+            };
+            apply(state, &mut String::new(), obs)?;
         }
         Ok::<_, String>(answer)
     };
@@ -439,6 +476,7 @@ pub async fn run_exec(opts: ExecOptions, host: Host<'_>, mut signal: Signal) -> 
         observed_models: Vec::new(),
         lifecycle,
         completion_pending: false,
+        background: None,
         session_id: String::new(),
         session_model: String::new(),
         usage_log: opts.usage_log.clone(),

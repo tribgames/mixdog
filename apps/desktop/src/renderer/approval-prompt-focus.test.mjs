@@ -124,20 +124,26 @@ test('docked ApprovalPrompt and followed inline ApprovalPrompt take focus with p
   }
 });
 
-test('scrolled-away inline ApprovalPrompt ignores Enter/Escape from body until clicked or Tab-focused, while docked and followed cards accept Enter', async (t) => {
-  const doc = dom.window.document;
-  const transcript = doc.querySelector('.transcript');
-  const composer = doc.getElementById('composer');
+// One skew for the whole file: a decision stamps the shared settle clock, so a test starting from no skew would still
+// sit inside the window an earlier test's skewed decision opened.
+let skew = 0;
+const settleClock = (t) => {
   const realNow = Date.now;
-  let skew = 0;
   Date.now = () => realNow() + skew;
   t.after(() => {
     Date.now = realNow;
   });
-  const settle = () =>
+  return () =>
     act(async () => {
       skew += 450;
     });
+};
+
+test('scrolled-away inline ApprovalPrompt ignores Enter/Escape from body until clicked or Tab-focused, while docked and followed cards accept Enter', async (t) => {
+  const doc = dom.window.document;
+  const transcript = doc.querySelector('.transcript');
+  const composer = doc.getElementById('composer');
+  const settle = settleClock(t);
 
   // 1. Mounted scrolled away: disarmed past settle, stays disarmed after scrolling back down until deliberate click/Tab.
   let allowed = 0;
@@ -206,12 +212,12 @@ test('scrolled-away inline ApprovalPrompt ignores Enter/Escape from body until c
     assert.equal(dockAllowed, 1, 'visible docked card accepts Enter and is not shadowed by an off-screen inline card');
     assert.equal(inlineAllowed, 0);
 
-    // Returning to follow without deliberately focusing/arming the inline card still lets the docked card handle Enter.
+    // Back at the tail the inline card is the newest card in sight: it owns the keys, and while disarmed it answers none.
     transcript.setAttribute('data-following', 'true');
     await settle();
     await pressKey(doc.body, 'Enter');
-    assert.equal(dockAllowed, 2, 'disarmed inline card does not shadow docked card after returning to follow');
-    assert.equal(inlineAllowed, 0);
+    assert.equal(dockAllowed, 1, 'the older docked card does not answer once the newer inline card is in sight');
+    assert.equal(inlineAllowed, 0, 'the disarmed inline card ignores Enter from body');
   } finally {
     await act(async () => inlineRoot.unmount());
     await act(async () => dockRoot.unmount());
@@ -267,14 +273,126 @@ test('scrolled-away inline ApprovalPrompt ignores Enter/Escape from body until c
     await settle();
     await pressKey(doc.body, 'Enter');
     await pressKey(doc.body, 'Escape');
-    assert.equal(olderInlineAllowed, 0, 'typing-disarmed dock blocks stray Enter from reaching older armed inline card');
-    assert.equal(olderInlineDenied, 0, 'typing-disarmed dock blocks stray Escape from reaching older armed inline card');
+    assert.equal(
+      olderInlineAllowed,
+      0,
+      'typing-disarmed dock blocks stray Enter from reaching older armed inline card'
+    );
+    assert.equal(
+      olderInlineDenied,
+      0,
+      'typing-disarmed dock blocks stray Escape from reaching older armed inline card'
+    );
     assert.equal(typingDockAllowed, 0, 'typing-disarmed dock ignores stray Enter');
     assert.equal(typingDockDenied, 0, 'typing-disarmed dock ignores stray Escape');
   } finally {
     composer.value = '';
     await act(async () => typingDockRoot.unmount());
     await act(async () => olderInlineRoot.unmount());
+  }
+});
+
+const withRect = (element, top, bottom) => {
+  element.getBoundingClientRect = () => ({ top, bottom, height: bottom - top, left: 0, right: 100, width: 100 });
+  return () => delete element.getBoundingClientRect;
+};
+
+test('with two inline cards, the newer one that arrived while scrolled away owns Enter/Escape once back at the tail', async (t) => {
+  const doc = dom.window.document;
+  const transcript = doc.querySelector('.transcript');
+  const settle = settleClock(t);
+  const newerHost = doc.createElement('div');
+  transcript.append(newerHost);
+  const counts = { olderAllowed: 0, olderDenied: 0, newerAllowed: 0, newerDenied: 0 };
+  transcript.setAttribute('data-following', 'true');
+  doc.getElementById('composer').blur();
+  const olderRoot = createRoot(doc.getElementById('inline'));
+  const newerRoot = createRoot(newerHost);
+  try {
+    await act(async () =>
+      olderRoot.render(
+        promptElement({
+          title: 'Older',
+          onAllow: () => (counts.olderAllowed += 1),
+          onDeny: () => (counts.olderDenied += 1),
+        })
+      )
+    );
+    doc.activeElement?.blur();
+    transcript.setAttribute('data-following', 'false');
+    await act(async () =>
+      newerRoot.render(
+        promptElement({
+          title: 'Newer',
+          onAllow: () => (counts.newerAllowed += 1),
+          onDeny: () => (counts.newerDenied += 1),
+        })
+      )
+    );
+    transcript.setAttribute('data-following', 'true');
+    await settle();
+    await pressKey(doc.body, 'Enter');
+    await pressKey(doc.body, 'Escape');
+    assert.deepEqual(
+      counts,
+      { olderAllowed: 0, olderDenied: 0, newerAllowed: 0, newerDenied: 0 },
+      'keys from body reach neither the older card nor the disarmed newer one'
+    );
+
+    const newer = newerHost.querySelector('.approval-prompt');
+    await act(async () => {
+      newer.dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true }));
+      newer.focus();
+    });
+    newer.blur();
+    await pressKey(doc.body, 'Enter');
+    assert.deepEqual(counts, { olderAllowed: 0, olderDenied: 0, newerAllowed: 1, newerDenied: 0 });
+  } finally {
+    await act(async () => newerRoot.unmount());
+    await act(async () => olderRoot.unmount());
+    newerHost.remove();
+  }
+});
+
+test('an armed inline card still fully in sight after a small scroll up answers Enter/Escape; one pushed out of sight does not', async (t) => {
+  const doc = dom.window.document;
+  const transcript = doc.querySelector('.transcript');
+  const settle = settleClock(t);
+  let allowed = 0;
+  let denied = 0;
+  transcript.setAttribute('data-following', 'true');
+  doc.getElementById('composer').blur();
+  const root = createRoot(doc.getElementById('inline'));
+  const restoreView = withRect(transcript, 0, 600);
+  try {
+    await act(async () => root.render(promptElement({ onAllow: () => (allowed += 1), onDeny: () => (denied += 1) })));
+    const card = doc.querySelector('#inline .approval-prompt');
+    const restoreCard = withRect(card, 300, 500);
+    try {
+      doc.activeElement?.blur();
+      transcript.setAttribute('data-following', 'false');
+      await settle();
+      await pressKey(doc.body, 'Enter');
+      assert.equal(allowed, 1, 'a fully visible card answers Enter after a small scroll up');
+      await settle();
+      await pressKey(doc.body, 'Escape');
+      assert.equal(denied, 1, 'a fully visible card answers Escape after a small scroll up');
+
+      withRect(card, 500, 700);
+      await pressKey(doc.body, 'Enter');
+      assert.equal(allowed, 1, 'a card partly below the viewport ignores Enter from body');
+
+      withRect(card, 300, 500);
+      transcript.style.setProperty('--transcript-dock-inset', '150px');
+      await pressKey(doc.body, 'Enter');
+      assert.equal(allowed, 1, 'a card partly under the composer dock ignores Enter from body');
+    } finally {
+      transcript.style.removeProperty('--transcript-dock-inset');
+      restoreCard();
+    }
+  } finally {
+    restoreView();
+    await act(async () => root.unmount());
   }
 });
 

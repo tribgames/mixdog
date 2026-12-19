@@ -352,7 +352,7 @@ async fn a_worker_that_ends_leaves_no_owner_and_is_observed_again_when_it_return
 }
 
 fn ended(done: bool, stalled: bool, result: Option<TurnResult>) -> TurnOutcome {
-    TurnOutcome { turn_id: String::new(), done, result, stalled, compact_failed: false, queued: false }
+    TurnOutcome { turn_id: String::new(), done, result, stalled, compact_failed: false, queued: false, submissions: Vec::new() }
 }
 
 /// A worker's row says `running` from the real start of a turn (carrying the job that runs it) and settles on how the
@@ -1544,6 +1544,7 @@ async fn a_queued_brief_reports_the_route_its_turn_was_admitted_with() {
             stalled: false,
             compact_failed: false,
             queued: turn == "turn-1",
+            submissions: Vec::new(),
         };
         listener.turn_ending(&outcome);
         listener.turn_settled(outcome);
@@ -1576,6 +1577,7 @@ async fn a_queued_brief_reports_the_route_its_turn_was_admitted_with() {
                 agent: "worker".into(),
                 queued_task_id: None,
                 lease: None,
+                submission: None,
             },
         )
         .commit();
@@ -1811,6 +1813,7 @@ async fn queued_followup_running_as_its_own_later_turn_notifies_owner() {
             agent: "worker".into(),
             queued_task_id: None,
             lease: None,
+            submission: None,
         },
     );
     watch.commit();
@@ -1823,6 +1826,7 @@ async fn queued_followup_running_as_its_own_later_turn_notifies_owner() {
         stalled: false,
         compact_failed: false,
         queued: true,
+        submissions: Vec::new(),
     });
     claim1.release(FinalStatus::Idle);
 
@@ -1840,6 +1844,7 @@ async fn queued_followup_running_as_its_own_later_turn_notifies_owner() {
         stalled: false,
         compact_failed: false,
         queued: false,
+        submissions: Vec::new(),
     });
     settle().await;
 
@@ -1865,6 +1870,7 @@ async fn queued_followup_running_as_its_own_later_turn_notifies_owner() {
             agent: "worker".into(),
             queued_task_id: None,
             lease: None,
+            submission: None,
         },
     );
     watch2.commit();
@@ -1883,10 +1889,137 @@ async fn queued_followup_running_as_its_own_later_turn_notifies_owner() {
         stalled: false,
         compact_failed: false,
         queued: false,
+        submissions: Vec::new(),
     });
     claim3.release(FinalStatus::Idle);
     settle().await;
     assert_eq!(lock(&owner.0).len(), 1, "claimed turn must not trigger stale queued watch: {:?}", lock(&owner.0));
+}
+
+/// The sessions told of a finished task, with what each was told.
+#[derive(Default)]
+struct Heard(Mutex<Vec<(String, String)>>);
+#[async_trait]
+impl TaskNotifier for Heard {
+    async fn finished(&self, owner: &ThreadId, _surface: &str, _task_id: &str, _status: &str, notification: String) -> bool {
+        lock(&self.0).push((owner.as_str().to_owned(), notification));
+        true
+    }
+}
+
+/// A follow-up the turn that ran it names by its submission reports that turn's outcome to its owner once: taken as steering
+/// by an unclaimed turn (a manual retry, a quota resume), also when its send commits only after that turn settled, or by a
+/// drain turn another follow-up started; a session the turn's own notice reaches already is told once. A send still on its
+/// way when a turn settles is the later turn's that runs it.
+#[tokio::test(start_paused = true)]
+async fn a_follow_up_reports_the_turn_that_ran_it_to_its_owner_once() {
+    use mixdog_agent::agent_tool::flow::worker_turns::QueuedFollowup;
+
+    backend();
+    let probe = Arc::new(Probe::default());
+    let clock: Arc<dyn Clock> = Arc::new(TestClock(AtomicI64::new(START)));
+    let heard = Arc::new(Heard::default());
+    let board = JobBoard::new(clock.clone(), Some(heard.clone()), None);
+    let turns = WorkerTurns::new(Arc::new(Source(probe.clone())), Arc::new(Rows(probe.clone())), Arc::new(Names), clock, Arc::new(|| {}));
+    let follow_up = |caller: &str, submission: &str| QueuedFollowup {
+        board: board.clone(),
+        owner: JobOwner { caller_session_id: Some(caller.into()), owner_session_id: Some(caller.into()), host_pid: None },
+        hop: 0,
+        meta: JobMeta { tag: Some("scout".into()), session_id: Some("sess_w1".into()), agent: Some("worker".into()), ..JobMeta::default() },
+        identity: serde_json::Map::from_iter([("tag".to_owned(), json!("scout")), ("sessionId".to_owned(), json!("sess_w1"))]),
+        canonical: true,
+        agent: "worker".into(),
+        queued_task_id: None,
+        lease: None,
+        submission: Some(submission.into()),
+    };
+    assert!(turns.observe("sess_w1"));
+    let listener = lock(&probe.listener).clone().expect("observed");
+    let started = |turn: &str, submission: &str| {
+        listener.turn_started(TurnStart { turn_id: turn.into(), started_at_ms: START, submission_ids: vec![submission.into()], ..TurnStart::default() });
+    };
+    let ended = |turn: &str, content: &str, ran: &[&str], queued: bool| {
+        let outcome = TurnOutcome {
+            turn_id: turn.into(),
+            done: true,
+            result: Some(TurnResult { content: content.into(), iterations: 1, ..TurnResult::default() }),
+            queued,
+            submissions: ran.iter().map(|s| (*s).to_owned()).collect(),
+            ..TurnOutcome::default()
+        };
+        listener.turn_ending(&outcome);
+        listener.turn_settled(outcome);
+    };
+    let told = |session: &str| lock(&heard.0).iter().filter(|(to, _)| to == session).map(|(_, text)| text.clone()).collect::<Vec<_>>();
+
+    // An unclaimed retry turn takes a committed send as steering.
+    started("turn-retry", "manual-retry");
+    let watch = turns.watch_queued("sess_w1", follow_up("lead", "sub-a"));
+    assert!(watch.armed());
+    watch.commit();
+    ended("turn-retry", "retry answer", &["manual-retry", "sub-a"], false);
+    settle().await;
+    let lead = told("lead");
+    assert_eq!(lead.len(), 1, "the unclaimed turn reports the follow-up it took: {lead:?}");
+    assert!(lead[0].contains("<status>completed</status>") && lead[0].contains("retry answer"), "{}", lead[0]);
+
+    // It took one whose send had not returned yet: the report waits for the commit.
+    started("turn-late", "quota-resume");
+    let late = turns.watch_queued("sess_w1", follow_up("lead", "sub-b"));
+    ended("turn-late", "late answer", &["quota-resume", "sub-b"], false);
+    settle().await;
+    assert_eq!(told("lead").len(), 1, "no report before the send is accepted");
+    late.commit();
+    settle().await;
+    let lead = told("lead");
+    assert!(lead.len() == 2 && lead[1].contains("late answer"), "{lead:?}");
+
+    // A send still on its way when an unclaimed turn settles, then a claimed one: each runs as the later turn that reports it.
+    for (turn, claimed) in [("turn-unclaimed", false), ("turn-claimed", true)] {
+        let claim = claimed.then(|| turns.claim("sess_w1", Some(watched(&board, "task_claimed"))));
+        started(turn, claim.as_ref().map_or("quota-resume", |c| c.submission_id.as_str()));
+        let flying = turns.watch_queued("sess_w1", follow_up("lead", turn));
+        ended(turn, "earlier answer", &[], false);
+        if let Some(claim) = claim {
+            claim.release(FinalStatus::Idle);
+            board.complete("task_claimed", Completion::new("completed"));
+        }
+        settle().await;
+        let before = told("lead").len();
+        flying.commit();
+        started("turn-after", turn);
+        ended("turn-after", "its own answer", &[turn], false);
+        settle().await;
+        let lead = told("lead");
+        assert!(lead.len() == before + 1 && lead[before].contains("its own answer"), "{turn}: {lead:?}");
+    }
+
+    // Two follow-ups behind a claimed turn: the drain turn runs the first and takes the second as steering; each owner is told.
+    let claim = turns.claim("sess_w1", Some(watched(&board, "task_first")));
+    started("turn-first", &claim.submission_id);
+    turns.watch_queued("sess_w1", follow_up("lead", "sub-s1")).commit();
+    turns.watch_queued("sess_w1", follow_up("other", "sub-s2")).commit();
+    ended("turn-first", "first answer", &[], true);
+    claim.release(FinalStatus::Idle);
+    board.complete("task_first", Completion::new("completed"));
+    settle().await;
+    let before = told("lead").len();
+    started("turn-drain", "sub-s1");
+    ended("turn-drain", "drain answer", &["sub-s1", "sub-s2"], false);
+    settle().await;
+    let (lead, other) = (told("lead"), told("other"));
+    assert!(lead.len() == before + 1 && lead[before].contains("drain answer"), "{lead:?}");
+    assert!(other.len() == 1 && other[0].contains("drain answer"), "the steered follow-up's owner is told: {other:?}");
+
+    // A claimed turn takes its own owner's send as steering: its own notice only.
+    let claim = turns.claim("sess_w1", Some(watched(&board, "task_own")));
+    started("turn-own", &claim.submission_id);
+    turns.watch_queued("sess_w1", follow_up("lead", "sub-own")).commit();
+    ended("turn-own", "own answer", &[claim.submission_id.as_str(), "sub-own"], false);
+    claim.release(FinalStatus::Idle);
+    board.complete("task_own", Completion::new("completed"));
+    settle().await;
+    assert_eq!(told("lead").len(), before + 2, "the claimed turn's own notice only: {:?}", told("lead"));
 }
 
 // ---- the work that holds its launcher's turn loop -------------------------------------------------------------
@@ -1968,6 +2101,7 @@ async fn a_queued_follow_up_holds_its_callers_loop_until_the_turn_that_ran_it_en
         agent: "worker".into(),
         queued_task_id: Some(queued.into()),
         lease: Some(Arc::new(lease)),
+        submission: None,
     };
     let claim = turns.claim("sess_w1", Some(watched(&board, "task_1")));
     let listener = lock(&probe.listener).clone().expect("observed");

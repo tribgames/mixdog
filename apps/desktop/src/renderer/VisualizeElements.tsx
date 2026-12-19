@@ -234,7 +234,7 @@ function FindingRow({
         onBlur={() => onHover(null)}
         onClick={(event) => onPin(finding.selector, event.nativeEvent.isTrusted)}
       >
-        <Icon size={13} aria-label={finding.severity} />
+        <Icon size={14} aria-label={finding.severity} />
         <span className="visualize-elements-text">{finding.message}</span>
         <code>{finding.selector}</code>
       </button>
@@ -360,10 +360,16 @@ export function VisualizeElements({
       <header className="visualize-elements-head">
         <span className="visualize-elements-title">{t('Elements')}</span>
         <button type="button" aria-label={t('Refresh')} data-tooltip={t('Refresh')} onClick={refresh}>
-          <RefreshCw size={13} aria-hidden="true" />
+          <RefreshCw size={16} aria-hidden="true" />
         </button>
-        <button type="button" aria-label={t('Close')} data-tooltip={t('Close')} onClick={onClose}>
-          <X size={13} aria-hidden="true" />
+        <button
+          type="button"
+          className="visualize-elements-close"
+          aria-label={t('Close')}
+          data-tooltip={t('Close')}
+          onClick={onClose}
+        >
+          <X size={16} aria-hidden="true" />
         </button>
       </header>
       {htmlPanes.map(({ pane, index }) => {

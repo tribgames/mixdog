@@ -563,7 +563,8 @@ export function useComposerSubmission({
               submittedAttachments.map((attachment) =>
                 settlePendingChip(
                   attachment,
-                  () => attachmentsRef.current.some((live) => live.id === attachment.id && live.data === attachment.data),
+                  () =>
+                    attachmentsRef.current.some((live) => live.id === attachment.id && live.data === attachment.data),
                   originalErrors
                 )
               )

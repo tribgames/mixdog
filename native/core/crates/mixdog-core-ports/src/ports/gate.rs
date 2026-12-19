@@ -19,6 +19,7 @@ use mixdog_tools::policy::PolicySettings;
 use mixdog_tools::policy::RunKind;
 use mixdog_tools::policy::SessionFacts;
 use mixdog_tools::policy::SessionSurface;
+use mixdog_tools::policy::surface::SessionClass;
 use serde_json::Value;
 use tokio::sync::watch;
 
@@ -56,8 +57,8 @@ pub trait GateEnv: Send + Sync {
     fn live_setting_denied(&self) -> Vec<String> {
         Vec::new()
     }
-    /// Arbitrary tools switched off by `harness.json` `disabledTools` right now.
-    fn live_harness_disabled(&self) -> Vec<String> {
+    /// Arbitrary tools `harness.json` switches off right now for sessions of `class` (`HarnessMeta::disabled_tools_for`).
+    fn live_harness_disabled(&self, _class: SessionClass) -> Vec<String> {
         Vec::new()
     }
 }
@@ -158,7 +159,7 @@ impl GateSession for SessionGate {
     }
 
     fn live_harness_disabled(&self) -> Vec<String> {
-        self.env.live_harness_disabled()
+        self.env.live_harness_disabled(self.surface.borrow().session_class())
     }
 }
 
@@ -194,6 +195,9 @@ mod tests {
         }
         async fn connector_account(&self, _: &ThreadId, _: &Header, call: &GateCall) -> Result<Option<BoundAccount>, String> {
             Ok(Some(BoundAccount { name: format!("name-of-{}", call.name), id: format!("id-of-{}", call.name), label: format!("acct-of-{}", call.name) }))
+        }
+        fn live_harness_disabled(&self, class: SessionClass) -> Vec<String> {
+            vec![class.harness_key().to_owned()]
         }
     }
 
@@ -254,6 +258,21 @@ mod tests {
         assert!(g.settings().allow_all_actions);
         tx.send_replace(Arc::new(SessionSurface { readonly: true, ..SessionSurface::default() }));
         assert!(g.surface().readonly);
+    }
+
+    /// The live `harness.json` list the gate asks for is the one of the session's class, as its surface holds it.
+    #[tokio::test]
+    async fn the_live_harness_list_is_the_session_class_list() {
+        let (g, tx) = gate("sess_x", json!({}), Env::default());
+        assert_eq!(g.live_harness_disabled(), ["lead"]);
+        for (surface, key) in [
+            (SessionSurface { class: SessionClass::Bot, ..SessionSurface::default() }, "bot"),
+            (SessionSurface { agent_owned: true, ..SessionSurface::default() }, "agent"),
+            (SessionSurface { agent_owned: true, class: SessionClass::ReadOnlyAgent, ..SessionSurface::default() }, "readonlyAgent"),
+        ] {
+            tx.send_replace(Arc::new(surface));
+            assert_eq!(g.live_harness_disabled(), [key]);
+        }
     }
 
     #[tokio::test]

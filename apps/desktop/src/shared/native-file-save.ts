@@ -45,6 +45,8 @@ import type { FileDownloadPurpose } from './file-downloads';
 export interface NativeAppCapabilities {
   /** Implements fileSaveBegin/Write/Finish/Abort/Share below. */
   fileSave?: 1;
+  /** Implements `openExternalUrl` (shared/native-app.ts). */
+  openExternal?: 1;
 }
 
 /** Largest raw chunk one `fileSaveWrite` carries (base64 in the message). */

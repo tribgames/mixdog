@@ -11,10 +11,12 @@ pub const TRANSCRIPT_MOVED_ERROR: &str = "compact: the conversation changed whil
 
 /// Fields of `session.compaction` the saved configuration owns (`COMPACTION_CONFIG_KEYS`): a commit
 /// writes them back from the live record, never from the plan it started with.
-pub const CONFIG_KEYS: [&str; 38] = [
+pub const CONFIG_KEYS: [&str; 40] = [
     "auto",
     "onModelChange",
     "summaryMode",
+    "precompute",
+    "idlePrecompute",
     "type",
     "compactType",
     "compact_type",
@@ -288,7 +290,7 @@ fn after_compaction(input: &CommitInput<'_>) -> (After, Option<f64>, Option<f64>
         message_tokens += status.meter.messages(input.appended) as f64;
     }
     let transcript_len = input.compacted.len() + input.appended.len();
-    let (tokens, request_reserve, reserve, policy) = match worker_policy(status.env, status.session, &input.after_tools, true) {
+    let (tokens, request_reserve, reserve, policy) = match worker_policy(status.env, status.session, &input.after_tools, true, status.route.model_window) {
         Some(Worker::Policy(policy)) => {
             (current_estimate_tokens(message_tokens, &policy), policy.request_reserve_tokens, policy.reserve_tokens, Some(policy_header(&policy)))
         }

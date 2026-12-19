@@ -17,6 +17,7 @@ pub use mixdog_agent::recovery::{strip_provider_replay, strip_provider_replay_me
 use mixdog_agent::text_only::TextOnlyInput;
 use mixdog_ai::registry::providers::OAUTH_PROVIDER_NAMES;
 use mixdog_ai::retry::classify::kind_from_code;
+use mixdog_ai::service::routes::{CacheLifetime, compaction_cache_warm};
 use mixdog_core_api::domain::provider::{ErrorKind, H2FrameSender, ProviderAdapter, ProviderError, TransportFault, Usage, UsdTicks};
 use mixdog_js::JsRegex;
 use serde_json::{Value, json};
@@ -34,6 +35,10 @@ use super::route_chain::route_leaf;
 use super::route_chain::same_route_model;
 use super::route_chain::session_route_primary;
 use mixdog_core_ports::ports::domain_sessions::Obj;
+
+/// How long after its last request a route whose cache has no stated end ([`CacheLifetime::Forever`]) keeps a fallback
+/// session from going back up its order.
+const UNBOUNDED_CACHE_IDLE_MS: u64 = 60 * 60_000;
 
 /// What the chain does with a failed request.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -509,6 +514,12 @@ pub trait HopHost: Send + Sync {
     fn now_ms(&self) -> u64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
     }
+    /// How long the prompt cache a request on `route` (a session header) wrote or read stays readable. `None`: the host
+    /// cannot tell, and the cache counts as gone.
+    fn prompt_cache_lifetime(&self, route: &Value) -> Option<CacheLifetime> {
+        let _ = route;
+        None
+    }
     /// `resolveSessionContextMeta(provider, model, route).rawContextWindow`, with the route's own
     /// `selectedContextWindow` as the fallback Node reads for the current model.
     fn raw_context_window(&self, provider: &str, model: &str, route: &Value) -> Option<u64>;
@@ -736,6 +747,9 @@ pub struct RouteHop {
     pending: Mutex<Option<RouteSwitch>>,
     /// Cached signal for whether remaining untried fallback routes exist in the session's live chain.
     has_fallbacks: AtomicBool,
+    /// The run's transcript was rewritten since its last request ([`RouteFallback::cache_broke`]): the next
+    /// reconsideration finds no cache on the current route to keep.
+    cache_broke: AtomicBool,
 }
 
 impl RouteHop {
@@ -750,6 +764,7 @@ impl RouteHop {
             failed_here: Mutex::new(Vec::new()),
             pending: Mutex::new(None),
             has_fallbacks: AtomicBool::new(false),
+            cache_broke: AtomicBool::new(false),
         }
     }
 
@@ -760,7 +775,9 @@ impl RouteHop {
 
     // An outside runner rebuilds RouteHop, and an ordinary owner chain may become promoted during the handoff.
     fn track_failure(&self, session: &Value, mut failure: Value) -> Value {
-        if let Some(turn) = &self.turn && !resolve_session_mode(session).1.is_empty() {
+        if let Some(turn) = &self.turn
+            && !resolve_session_mode(session).1.is_empty()
+        {
             failure["turnId"] = json!(turn);
         }
         failure
@@ -1239,6 +1256,10 @@ impl RouteFallback for RouteHop {
         RouteHop::reconsider(self, last_usage).await
     }
 
+    fn cache_broke(&self) {
+        self.cache_broke.store(true, Ordering::Relaxed);
+    }
+
     fn usage_segments(&self, total: &Usage, current: (&str, &str)) -> Vec<UsageSegment> {
         RouteHop::usage_segments(self, total, current)
     }
@@ -1613,13 +1634,8 @@ impl RouteHop {
             failures.retain(|f| !same_route_model(Some(f), Some(next)));
         }
         let write_index = fallback_write_index(&session_primary, &chain, next, index);
-        let write = HopWrite {
-            chain,
-            primary: hop_primary(&session, promoted),
-            index: write_index,
-            failures,
-            checkpoint_route_changed: has_checkpoint(&session),
-        };
+        let write =
+            HopWrite { chain, primary: hop_primary(&session, promoted), index: write_index, failures, checkpoint_route_changed: has_checkpoint(&session) };
         let (from, to) = self.pair_labels(&session, next);
         let (notice, mut payload) = if notice_kind == ErrorKind::Auth {
             (format!("{from} sign-in required — switched to {to}."), route_switched_payload(&from, &to, "auth_required"))
@@ -1756,11 +1772,32 @@ impl RouteHop {
         }
     }
 
+    /// Whether the prompt cache the session's current route holds is still readable, so a move back up the order would
+    /// throw it away. A request about to write it anew (a compaction or another intended break, `cache_broke` included) and
+    /// a session with no send or no lifetime on record hold none.
+    fn cache_holds(&self, session: &Value, cache_broke: bool) -> bool {
+        if cache_broke
+            || session.get("pendingCacheBreakIntent").and_then(Value::as_str).is_some()
+            || session.get("compactionFoldPending") == Some(&Value::Bool(true))
+        {
+            return false;
+        }
+        let sent_at = session.get("lastProviderSendAt").and_then(Value::as_f64).filter(|at| at.is_finite() && *at > 0.0).map(|at| at as u64);
+        let now = self.host.now_ms();
+        match (self.host.prompt_cache_lifetime(session), sent_at) {
+            // A provider-side prefix cache said to last indefinitely still goes after about an hour without a request.
+            (Some(CacheLifetime::Forever), Some(sent_at)) => now.saturating_sub(sent_at) < UNBOUNDED_CACHE_IDLE_MS,
+            (lifetime, sent_at) => compaction_cache_warm(lifetime.zip(sent_at), now),
+        }
+    }
+
     /// The index and runner of the route `reconsider` moves to, and whether the current route is known exhausted (the
     /// move is a diversion): the first usable eligible route above `current`, else, while `current` is exhausted, the
-    /// first one below it. Respects persisted `standing` failures (auth, quota, and unexpired transient cooldowns) in
+    /// first one below it. A move up waits while the current route can serve, stays in the order, and its prompt cache holds
+    /// ([`Self::cache_holds`]); `cache_broke` (a rewritten transcript, or settings that changed the primary) holds none.
+    /// Respects persisted `standing` failures (auth, quota, and unexpired transient cooldowns) in
     /// addition to turn-local `failed_here`. Supports cross-runner recovery (HTTP↔ACP) when `allow_outside` is true.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "the turn's route facts and failure books, each an independent input to the move")]
     async fn reconsider_target(
         &self,
         session: &Value,
@@ -1774,6 +1811,7 @@ impl RouteHop {
         primary_recovery: PrimaryRecovery,
         only_intermediate_auth: bool,
         allow_outside: bool,
+        cache_broke: bool,
     ) -> Result<(Option<(usize, Runner)>, bool), ()> {
         let usable = |route: &Value| !failed_here.iter().any(|failed| same_route_model(Some(failed), Some(route)));
         // Any failure that survived `standing_failures_cancellable` (auth, quota_exhausted, unexpired transient
@@ -1801,7 +1839,19 @@ impl RouteHop {
         } else {
             None
         };
-        if allow_recovery && current_exhausted != Some(true) {
+        let mut known_exhausted = current_exhausted;
+        // A route the settings no longer put in the order is no cache worth keeping the session on.
+        let cache_kept = if allow_recovery && current.is_some() && current_exhausted != Some(true) && self.cache_holds(session, cache_broke) {
+            let exhausted = match known_exhausted {
+                Some(exhausted) => exhausted,
+                None => self.run_cancellable(self.host.route_eligibility(session)).await? == RouteEligibility::Exhausted,
+            };
+            known_exhausted = Some(exhausted);
+            !exhausted
+        } else {
+            false
+        };
+        if allow_recovery && current_exhausted != Some(true) && !cache_kept {
             let recovery_limit = current.unwrap_or(order.len());
             for (index, route) in order.iter().enumerate().take(recovery_limit) {
                 if !usable(route) || blocked_by_standing(route) {
@@ -1859,7 +1909,7 @@ impl RouteHop {
         if only_intermediate_auth {
             return Ok((None, false));
         }
-        let exhausted = match current_exhausted {
+        let exhausted = match known_exhausted {
             Some(exhausted) => exhausted,
             None => self.run_cancellable(self.host.route_eligibility(session)).await? == RouteEligibility::Exhausted,
         };
@@ -1897,8 +1947,9 @@ impl RouteHop {
         Ok((None, true))
     }
 
-    /// The route a reconsideration moves the session to, chosen and not written.
-    async fn reconsider_pick(&self, allow_outside: bool) -> Result<ReconsiderPick, String> {
+    /// The route a reconsideration moves the session to, chosen and not written; `cache_broke`: the request it is asked for
+    /// writes the prompt cache anew.
+    async fn reconsider_pick(&self, allow_outside: bool, cache_broke: bool) -> Result<ReconsiderPick, String> {
         let Some(session) = self.host.session().filter(has_agent) else { return Ok(ReconsiderPick::None) };
         if session.get("pendingRoute").is_some_and(|pick| !pick.is_null()) {
             return Ok(ReconsiderPick::None);
@@ -2007,6 +2058,7 @@ impl RouteHop {
                 primary_recovery,
                 only_intermediate_auth,
                 allow_outside,
+                cache_broke || source_primary_changed,
             )
             .await
         else {
@@ -2017,11 +2069,13 @@ impl RouteHop {
     }
 
     async fn reconsider_inner(&self, last_usage: Option<&Usage>, allow_outside: bool) -> Result<ReconsiderOutcome, String> {
-        let Reconsidered { session, promoted, chain, order, index, runner, diverted_on, failures } = match self.reconsider_pick(allow_outside).await? {
-            ReconsiderPick::Target(target) => target,
-            ReconsiderPick::None => return Ok(ReconsiderOutcome::None),
-            ReconsiderPick::Cancelled => return Ok(ReconsiderOutcome::Cancelled),
-        };
+        let cache_broke = self.cache_broke.swap(false, Ordering::Relaxed);
+        let Reconsidered { session, promoted, chain, order, index, runner, diverted_on, failures } =
+            match self.reconsider_pick(allow_outside, cache_broke).await? {
+                ReconsiderPick::Target(target) => target,
+                ReconsiderPick::None => return Ok(ReconsiderOutcome::None),
+                ReconsiderPick::Cancelled => return Ok(ReconsiderOutcome::Cancelled),
+            };
         let next = &order[index];
         let (from, to) = self.pair_labels(&session, next);
         let (notice, payload) = if !diverted_on {
@@ -2047,13 +2101,8 @@ impl RouteHop {
             failures.retain(|f| !same_route_model(Some(f), Some(next)));
         }
         let write_index = fallback_write_index(&session_primary, &chain, next, index);
-        let write = HopWrite {
-            chain,
-            primary: hop_primary(&session, promoted),
-            index: write_index,
-            failures,
-            checkpoint_route_changed: has_checkpoint(&session),
-        };
+        let write =
+            HopWrite { chain, primary: hop_primary(&session, promoted), index: write_index, failures, checkpoint_route_changed: has_checkpoint(&session) };
         let (phase, kind) = if !diverted_on { ("recovery", "recovered") } else { ("fallback", "quota_exhausted") };
         match runner {
             Runner::Loop(provider) => {
@@ -2141,7 +2190,7 @@ impl RouteHop {
                 PreflightPick::Cancelled => TurnOutlook::Unknown,
             });
         }
-        Ok(match self.reconsider_pick(true).await? {
+        Ok(match self.reconsider_pick(true, false).await? {
             ReconsiderPick::Target(Reconsidered { order, index, diverted_on, .. }) => TurnOutlook::Switch { back: !diverted_on, route: order[index].clone() },
             ReconsiderPick::None => TurnOutlook::Stay,
             ReconsiderPick::Cancelled => TurnOutlook::Unknown,
@@ -2234,6 +2283,8 @@ mod reconsider_tests {
         failing: Mutex<std::collections::VecDeque<&'static str>>,
         /// Whether a read over the host needed what it does not look at.
         looks_away: bool,
+        /// How long the current route's prompt cache stays readable; `None` tells nothing.
+        cache_lifetime: Option<CacheLifetime>,
     }
 
     #[async_trait]
@@ -2291,6 +2342,9 @@ mod reconsider_tests {
         }
         fn now_ms(&self) -> u64 {
             self.clock_ms.load(Ordering::Relaxed)
+        }
+        fn prompt_cache_lifetime(&self, _: &Value) -> Option<CacheLifetime> {
+            self.cache_lifetime
         }
         fn raw_context_window(&self, _: &str, model: &str, _: &Value) -> Option<u64> {
             self.windows.get(model).copied()
@@ -2373,6 +2427,7 @@ mod reconsider_tests {
             provider_labels: HashMap::new(),
             failing: Mutex::new(failing.iter().copied().collect()),
             looks_away: false,
+            cache_lifetime: None,
         }
     }
 
@@ -2654,6 +2709,168 @@ mod reconsider_tests {
         let mut error = ProviderError::new(ErrorKind::QuotaExhausted, mixdog_core_api::domain::provider::DeliveryState::NotSent);
         error.message = "All connected accounts have exhausted their quota.".into();
         error
+    }
+
+    /// A session a quota moved from Fable onto Astra, whose last send on Astra was `idle_ms` ago (none with `None`), over a
+    /// host whose Astra cache lives five minutes, with `evidence` for the routes.
+    fn on_astra_sent(idle_ms: Option<u64>, extra: Value, evidence: &[(&'static str, RouteEligibility)]) -> (RouteHop, Arc<Host>) {
+        let mut session = session("openai-oauth", "astra", "quota_exhausted");
+        if let Some(idle) = idle_ms {
+            session["lastProviderSendAt"] = json!(1_000_000 - idle);
+        }
+        for (key, value) in extra.as_object().cloned().unwrap_or_default() {
+            session[key] = value;
+        }
+        let mut host = stub(session, &[], &[]);
+        host.evidence = evidence.iter().copied().collect();
+        host.cache_lifetime = Some(CacheLifetime::Ms(300_000));
+        hop_over(host)
+    }
+
+    const BACK: [(&str, RouteEligibility); 2] = [("fable", Eligible), ("astra", Eligible)];
+
+    /// The primary's quota is back while the fallback's prompt cache is warm: neither the turn's pre-flight nor a step's
+    /// reconsideration takes the session back, and nothing is written.
+    #[tokio::test]
+    async fn a_warm_fallback_cache_defers_the_return_to_a_recovered_primary() {
+        let (route, host) = on_astra_sent(Some(10_000), json!({}), &BACK);
+        assert!(matches!(route.preflight(None, false, false).await.unwrap(), PreflightDecision::StayLoop(_)), "the turn stays on astra");
+        assert!(route.reconsider(None).await.unwrap().is_none(), "a step stays on astra");
+        assert_eq!(route.outlook().await.unwrap(), TurnOutlook::Stay);
+        assert!(host.writes.lock().unwrap().is_empty());
+    }
+
+    /// A compaction is a cache break wherever the next request goes: one parked for the next turn (its intent, or its owed
+    /// fold) takes the turn back at pre-flight, and one the running turn just made takes the next request back.
+    #[tokio::test]
+    async fn the_return_is_taken_at_a_compaction() {
+        for parked in [json!({ "pendingCacheBreakIntent": "manual_compaction" }), json!({ "compactionFoldPending": true })] {
+            let (route, host) = on_astra_sent(Some(10_000), parked.clone(), &BACK);
+            assert!(matches!(route.preflight(None, false, false).await.unwrap(), PreflightDecision::SwitchLoop(_)), "{parked}");
+            assert_eq!(host.writes.lock().unwrap()[0].0["model"], "fable", "{parked}");
+        }
+        let (route, host) = on_astra_sent(Some(10_000), json!({}), &BACK);
+        assert!(route.reconsider(None).await.unwrap().is_none());
+        RouteFallback::cache_broke(&route);
+        assert_eq!(route.outlook().await.unwrap(), TurnOutlook::Stay, "a read of the next turn is not the request the break is for");
+        let switch = route.reconsider(None).await.unwrap().expect("the compacted request goes back");
+        assert_eq!(switch.model, "fable");
+        assert_eq!(host.writes.lock().unwrap().len(), 1);
+    }
+
+    /// Past the cache's lifetime since the last send (an idle session) the return is taken.
+    #[tokio::test]
+    async fn the_return_is_taken_once_the_fallback_cache_has_expired() {
+        let (route, _) = on_astra_sent(Some(300_001), json!({}), &BACK);
+        assert_eq!(route.reconsider(None).await.unwrap().map(|s| s.model).as_deref(), Some("fable"));
+    }
+
+    /// A route whose cache has no stated end holds the session for an hour after its last send, and no longer.
+    #[tokio::test]
+    async fn an_unbounded_fallback_cache_defers_the_return_for_an_hour_of_idle() {
+        let unbounded = |idle_ms: u64| {
+            let mut session = session("openai-oauth", "astra", "quota_exhausted");
+            session["lastProviderSendAt"] = json!(10_000_000 - idle_ms);
+            let mut host = stub(session, &[], &[]);
+            host.clock_ms = std::sync::atomic::AtomicU64::new(10_000_000);
+            host.evidence = BACK.into_iter().collect();
+            host.cache_lifetime = Some(CacheLifetime::Forever);
+            hop_over(host)
+        };
+        let (route, host) = unbounded(UNBOUNDED_CACHE_IDLE_MS - 1);
+        assert!(route.reconsider(None).await.unwrap().is_none(), "within the hour it stays on astra");
+        assert!(host.writes.lock().unwrap().is_empty());
+        let (route, _) = unbounded(UNBOUNDED_CACHE_IDLE_MS);
+        assert_eq!(route.reconsider(None).await.unwrap().map(|s| s.model).as_deref(), Some("fable"));
+    }
+
+    /// Settings that move the order are a user pick: a worker whose binding got a new primary, and a Lead whose current
+    /// fallback was taken out of the order, move at once however warm the fallback's cache is.
+    #[tokio::test]
+    async fn a_settings_change_moves_the_session_over_a_warm_fallback_cache() {
+        let warm = |session: Value, config: Value, evidence: HashMap<&'static str, RouteEligibility>| {
+            let mut session = session;
+            session["lastProviderSendAt"] = json!(1_000_000 - 10_000);
+            let mut host = stub(session, &[], &[]);
+            host.config = serde_json::from_value(config).unwrap();
+            host.evidence = evidence;
+            host.cache_lifetime = Some(CacheLifetime::Ms(300_000));
+            hop_over(host)
+        };
+
+        let worker = json!({
+            "id": "sess_worker_on_x", "owner": "agent", "agent": "worker", "provider": "openai-oauth", "model": "model-x",
+            "routeFallbackSource": { "agent": "worker" },
+            "routeFallbackPrimary": { "provider": "anthropic-oauth", "model": "model-a" },
+            "routeFallbackIndex": 1,
+            "routeFallbackFailures": [{ "provider": "anthropic-oauth", "model": "model-a", "kind": "quota_exhausted", "error": "limit" }],
+        });
+        let rebound = json!({ "agents": { "worker": {
+            "provider": "google", "model": "model-b", "fallbacks": [{ "provider": "openai-oauth", "model": "model-x" }],
+        } } });
+        let (route, _) = warm(worker, rebound, HashMap::from([("model-b", Eligible), ("model-x", Eligible)]));
+        assert_eq!(route.reconsider(None).await.unwrap().map(|s| s.model).as_deref(), Some("model-b"), "the worker's new primary");
+
+        let lead = json!({
+            "id": "sess_x", "agent": "mixy", "provider": "google", "model": "gem",
+            "routeFallbackPrimary": { "provider": "openai-oauth", "model": "astra" },
+            "routeFallbackIndex": 1,
+            "routeFallbackFailures": [{ "provider": "openai-oauth", "model": "astra", "kind": "quota_exhausted", "error": "limit" }],
+        });
+        let without_gem = json!({
+            "default": "workflow-lead",
+            "presets": [{ "id": "workflow-lead", "provider": "anthropic-oauth", "model": "fable", "fallbacks": [{ "provider": "openai-oauth", "model": "astra" }] }],
+        });
+        let (route, _) = warm(lead, without_gem, HashMap::from([("astra", Eligible), ("fable", Eligible), ("gem", Eligible)]));
+        assert_eq!(route.reconsider(None).await.unwrap().map(|s| s.model).as_deref(), Some("astra"), "off the removed fallback");
+    }
+
+    /// A session that has sent nothing yet holds no cache: its first request returns.
+    #[tokio::test]
+    async fn the_first_request_returns_to_a_recovered_primary() {
+        let (route, _) = on_astra_sent(None, json!({}), &BACK);
+        assert!(matches!(route.preflight(None, false, false).await.unwrap(), PreflightDecision::SwitchLoop(_)));
+    }
+
+    /// A route the user picks is taken whatever cache the fallback holds: the pick leaves no hop behind it.
+    #[tokio::test]
+    async fn a_manual_pick_is_taken_over_a_warm_fallback_cache() {
+        let pick = json!({ "pendingRoute": { "provider": "anthropic-oauth", "model": "fable" } });
+        let (held, host) = on_astra_sent(Some(10_000), pick, &BACK);
+        assert!(held.reconsider(None).await.unwrap().is_none(), "a held pick is not the hop's to move");
+        assert!(host.writes.lock().unwrap().is_empty());
+        let picked = crate::run_host::route_chain::next_turn_header(&host.session().unwrap());
+        assert_eq!(picked["model"], "fable");
+        let mut host = stub(picked, &[], &[]);
+        host.evidence = BACK.into_iter().collect();
+        host.cache_lifetime = Some(CacheLifetime::Ms(300_000));
+        let (route, host) = hop_over(host);
+        assert!(matches!(route.preflight(None, false, false).await.unwrap(), PreflightDecision::StayLoop(_)), "the turn runs on the pick");
+        assert!(host.writes.lock().unwrap().is_empty());
+    }
+
+    /// A warm cache keeps nothing on a route that cannot serve: an exhausted fallback leaves at once, up to the recovered
+    /// primary or down the order, and a failed request still hops.
+    #[tokio::test]
+    async fn a_failing_fallback_leaves_at_once_whatever_its_cache() {
+        let (route, _) = on_astra_sent(Some(10_000), json!({}), &[("fable", Eligible), ("astra", Exhausted)]);
+        assert_eq!(route.reconsider(None).await.unwrap().map(|s| s.model).as_deref(), Some("fable"));
+        let (route, _) = on_astra_sent(Some(10_000), json!({}), &[("fable", Exhausted), ("astra", Exhausted), ("gem", Eligible)]);
+        assert_eq!(route.reconsider(None).await.unwrap().map(|s| s.model).as_deref(), Some("gem"));
+        let (route, _) = on_astra_sent(Some(10_000), json!({}), &[("fable", Exhausted), ("astra", Exhausted), ("gem", Eligible)]);
+        assert!(matches!(route.preflight(None, false, false).await.unwrap(), PreflightDecision::SwitchLoop(_)));
+        let (route, _) = on_astra_sent(Some(10_000), json!({}), &BACK);
+        let RouteDecision::Switch(switch) = route.decide(quota_out(), None).await else { panic!("the failed request hops") };
+        assert_ne!(switch.model, "astra");
+    }
+
+    /// With no lifetime known for the route's cache it counts as gone, and the return is taken.
+    #[tokio::test]
+    async fn no_cache_information_returns_to_a_recovered_primary() {
+        let mut session = session("openai-oauth", "astra", "quota_exhausted");
+        session["lastProviderSendAt"] = json!(1_000_000 - 10_000);
+        let (route, _) = hop(session, &BACK);
+        assert_eq!(route.reconsider(None).await.unwrap().map(|s| s.model).as_deref(), Some("fable"));
     }
 
     /// A failure that moves on (every account of the primary out before anything was sent) lands on a fallback an agent
@@ -4653,10 +4870,14 @@ mod reconsider_tests {
     }
 
     fn neon_pick() -> Host {
-        let mut host = stub(json!({
-            "id": "sess_lead", "agent": "lead", "owner": "user",
-            "provider": "acp-antigravity", "model": "gemini-4-neon", "effort": "low"
-        }), &[], &[]);
+        let mut host = stub(
+            json!({
+                "id": "sess_lead", "agent": "lead", "owner": "user",
+                "provider": "acp-antigravity", "model": "gemini-4-neon", "effort": "low"
+            }),
+            &[],
+            &[],
+        );
         host.config["presets"][0] = json!({
             "id": "workflow-lead", "provider": "openai-oauth", "model": "gpt-6.3-astra", "effort": "high",
             "fallbacks": [

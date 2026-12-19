@@ -703,7 +703,7 @@ pub(crate) struct UndoPromptOccurrence {
 /// Positive proof that a turn in the undo suffix never opened a turn review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UndoNoReviewProof {
-    /// Wake turn whose input row did not pre-stamp `checkpointId` (`actor.rs:6284-6291`) and whose
+    /// Wake turn whose input row did not pre-stamp `checkpointId` (`SessionActor::start_run_read`) and whose
     /// settled `turndone` row (excluding crash-recovery `cause: "restart"`) has no `checkpointId`
     /// (`actor/run_end.rs:236-241`).
     WakeSettledWithoutCheckpoint,
@@ -919,8 +919,8 @@ fn check_undo_eligibility(
     Ok((mixdog_core_api::ids::TurnId::from(turn.to_owned()), text.to_owned()))
 }
 
-/// Derive a suffix turn's review checkpoint id and owning thread matching `actor.rs:6274-6286`
-/// and `actor/run_end.rs:236-241`, or prove that the turn never opened a review.
+/// Derive a suffix turn's review checkpoint id and owning thread matching `SessionActor::start_run_read`
+/// and `SessionActor::run_ended`, or prove that the turn never opened a review.
 fn resolve_turn_review(owner: &ThreadId, rows: &[&super::seams::StoredUndoRow]) -> (bool, bool, UndoTurnReview) {
     use mixdog_store::schema::record::Form;
 

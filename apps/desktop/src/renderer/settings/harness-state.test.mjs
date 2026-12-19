@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import React, { act } from 'react';
-import { installTestDom, toolModulesSource } from '../test-support/test-dom.mjs';
+import { installTestDom } from '../test-support/test-dom.mjs';
 
 const { restore } = installTestDom(null, {
   html: '<!doctype html><html><body><main></main></body></html>',
@@ -14,7 +14,6 @@ test.after(restore);
 window.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 
 const { createRoot } = await import('react-dom/client');
-const { announceSetupChange } = await import('../setup-change-refresh.ts');
 const { HarnessPageShell, HarnessAccordionRow, HarnessMarkdownEditor } = await import('./harness-shared.tsx');
 const { HarnessSystemPreview } = await import('./harness-system-preview.tsx');
 const {
@@ -29,8 +28,8 @@ const {
   updateDisabledTools,
   updateGroupOrder,
 } = await import('./harness-types.ts');
-const { readRegisteredProjects, useHarnessController } = await import('./harness-state.ts');
-const { resetSidebarReferenceCache, sidebarReferenceKeysForMutation } = await import('../sidebar-reference-cache.ts');
+const { useHarnessController } = await import('./harness-state.ts');
+const { sidebarReferenceKeysForMutation } = await import('../sidebar-reference-cache.ts');
 
 const makeFile = (group, id, body, extra = {}) => ({
   group,
@@ -93,7 +92,12 @@ test('applyBlockOrder places named ids first, drops duplicates/unknowns, and kee
 });
 
 test('parseHarnessMeta trims, deduplicates, strips automatic bridge tools, and drops empty groups', () => {
-  assert.deepEqual(parseHarnessMeta(null), { disabledBlocks: [], order: {}, disabledTools: [] });
+  assert.deepEqual(parseHarnessMeta(null), {
+    disabledBlocks: [],
+    order: {},
+    disabledTools: [],
+    classDisabledTools: {},
+  });
   assert.deepEqual(
     parseHarnessMeta({
       disabledBlocks: [' shared/a ', '', 'shared/a', 42, 'role/lead'],
@@ -103,11 +107,19 @@ test('parseHarnessMeta trims, deduplicates, strips automatic bridge tools, and d
         ' ': ['x'],
         empty: [' ', null],
       },
+      classDisabledTools: {
+        lead: [' read ', 'read', 'load_tool'],
+        bot: [],
+        agent: 'shell',
+        mixy: ['shell'],
+        readonlyAgent: ['edit'],
+      },
     }),
     {
       disabledBlocks: ['shared/a', 'role/lead'],
       disabledTools: ['Shell'],
       order: { shared: ['b', 'a'] },
+      classDisabledTools: { lead: ['read'], bot: [], readonlyAgent: ['edit'] },
     }
   );
 });
@@ -133,6 +145,14 @@ test('parseInstructionFiles, parseHarnessTools, parseHarnessPreview, and slug he
     { id: 'load_tool', group: 'bridge', automatic: true, disabled: false, featureBlocked: false },
     { id: 'mystery', group: 'other', automatic: false, disabled: true, featureBlocked: false },
   ]);
+  assert.deepEqual(
+    parseHarnessTools([
+      { id: 'agent', group: 'agents', classLocked: ['agent', 'mixy', 'readonlyAgent', 'agent'] },
+      { id: 'call_tool', group: 'bridge', classLocked: ['lead'] },
+      { id: 'read', group: 'files', classLocked: 'lead' },
+    ]).map((tool) => tool.classLocked),
+    [['agent', 'readonlyAgent'], undefined, undefined]
+  );
 
   const preview = parseHarnessPreview({
     role: 'lead',
@@ -165,73 +185,6 @@ test('toggle and order pure helpers handle case-insensitive tools and automatic 
   assert.deepEqual(updateGroupOrder({ shared: ['a'] }, 'shared', []), {});
 });
 
-test('held agent and workflow reads follow late pushes and never call replaced capabilities', async (t) => {
-  const source = toolModulesSource();
-  source.sections.core = async () => true;
-  source.publishSection('agents', [{ id: 'worker' }]);
-  source.publishSection('workflows', [{ id: 'default' }]);
-  const calls = [];
-  const api = {
-    sections: source.sections,
-    async invokeCapability({ capability }) {
-      calls.push(capability);
-      throw new Error('This capability was replaced by a section.');
-    },
-  };
-  const context = { api, data: { instructionFiles: [], harnessMeta: {} } };
-  const controller = await mountController(t, context, { loadAgents: true, loadWorkflows: true });
-  assert.deepEqual(calls, []);
-  assert.deepEqual(controller.current.agents, [{ id: 'worker' }]);
-  assert.deepEqual(controller.current.workflows, [{ id: 'default' }]);
-  await act(async () => announceSetupChange('settings_changed'));
-  await act(async () => {
-    source.publishSection('agents', [{ id: 'advisor' }]);
-    source.publishSection('workflows', []);
-  });
-  assert.deepEqual(controller.current.agents, [{ id: 'advisor' }]);
-  assert.deepEqual(controller.current.workflows, []);
-  assert.deepEqual(calls, []);
-});
-
-test('window sections work without an invoke bridge; non-core hosts keep their last lists until retry', async (t) => {
-  const previous = window.mixdogDesktop;
-  t.after(() => {
-    window.mixdogDesktop = previous;
-  });
-  const source = toolModulesSource();
-  source.sections.core = async () => true;
-  source.publishSection('agents', [{ id: 'held' }]);
-  source.publishSection('workflows', [{ id: 'held-flow' }]);
-  window.mixdogDesktop = { sections: source.sections };
-  const context = { api: {}, data: { instructionFiles: [], harnessMeta: {} } };
-  const controller = await mountController(t, context, { loadAgents: true, loadWorkflows: true });
-  assert.deepEqual(controller.current.agents, [{ id: 'held' }]);
-  assert.deepEqual(controller.current.workflows, [{ id: 'held-flow' }]);
-
-  window.mixdogDesktop = previous;
-  let fail = false;
-  let agent = 'first';
-  const api = {
-    async invokeCapability({ capability }) {
-      if (capability === 'listWorkflows') return { value: [{ id: 'flow' }] };
-      if (fail) throw new Error('Agents unavailable');
-      return { value: [{ id: agent }] };
-    },
-  };
-  await controller.render({ ...context, api });
-  assert.deepEqual(controller.current.agents, [{ id: 'first' }]);
-  fail = true;
-  await act(async () => controller.current.reload());
-  assert.match(controller.current.error, /Agents unavailable/);
-  assert.deepEqual(controller.current.agents, [{ id: 'first' }]);
-  assert.deepEqual(controller.current.workflows, [{ id: 'flow' }]);
-  fail = false;
-  agent = 'second';
-  await act(async () => controller.current.reload());
-  assert.equal(controller.current.error, '');
-  assert.deepEqual(controller.current.agents, [{ id: 'second' }]);
-});
-
 test('failed harness reads retain the last good files and metadata but only recovered metadata can be patched', async (t) => {
   const writes = [];
   const context = {
@@ -245,7 +198,7 @@ test('failed harness reads retain the last good files and metadata but only reco
   const controller = await mountController(t, context);
   const tryWrites = async () => {
     await controller.current.toggleBlock('shared', 'rules', false);
-    await controller.current.toggleTool('shell', false);
+    await controller.current.toggleClassTool('lead', 'shell', false);
     await controller.current.saveGroupOrder('shared', ['rules']);
     assert.deepEqual(writes, []);
   };
@@ -253,7 +206,12 @@ test('failed harness reads retain the last good files and metadata but only reco
   await act(tryWrites);
   const good = {
     instructionFiles: [makeFile('shared', 'rules', 'original')],
-    harnessMeta: { disabledBlocks: ['role/lead'], order: { role: ['lead'] }, disabledTools: ['read'] },
+    harnessMeta: {
+      disabledBlocks: ['role/lead'],
+      order: { role: ['lead'] },
+      disabledTools: ['read'],
+      classDisabledTools: {},
+    },
     __loadedSections: ['instructionFiles', 'harnessMeta'],
   };
   await controller.render({ ...context, data: good });
@@ -414,13 +372,15 @@ test('useHarnessController loads tools on demand and skips automatic bridge tool
       return { value: [] };
     },
   };
+  let savedMeta = { disabledBlocks: [], order: {}, disabledTools: [] };
   const baseContext = {
     api,
     data: { instructionFiles: [], harnessMeta: {}, __loadedSections: ['instructionFiles', 'harnessMeta'] },
     pending: '',
     async run(capability, args) {
       metaCalls.push([capability, args]);
-      return { disabledBlocks: [], order: args[0].order ?? {}, disabledTools: args[0].disabledTools ?? [] };
+      savedMeta = { ...savedMeta, ...args[0] };
+      return savedMeta;
     },
     async refreshHarness() {},
     notice() {},
@@ -434,15 +394,112 @@ test('useHarnessController loads tools on demand and skips automatic bridge tool
   assert.equal(controller.current.tools.length, 2);
 
   await act(async () => {
-    await controller.current.setGroupToolsEnabled(['load_tool', 'shell'], false);
+    await controller.current.toggleClassTool('lead', 'load_tool', false);
+    await controller.current.toggleClassTool('lead', 'shell', false);
     await controller.current.saveGroupOrder('shared', ['b', 'a']);
   });
   assert.deepEqual(metaCalls, [
-    ['saveHarnessMeta', [{ disabledTools: ['shell'] }]],
+    ['saveHarnessMeta', [{ classDisabledTools: { lead: ['shell'] } }]],
     ['saveHarnessMeta', [{ order: { shared: ['b', 'a'] } }]],
   ]);
-  assert.equal(controller.current.tools.find((tool) => tool.id === 'load_tool')?.disabled, false);
-  assert.equal(controller.current.tools.find((tool) => tool.id === 'shell')?.disabled, true);
+  assert.deepEqual(controller.current.meta.classDisabledTools, { lead: ['shell'] });
+  assert.deepEqual(controller.current.meta.disabledTools, []);
+  assert.equal(controller.current.tools.find((tool) => tool.id === 'shell')?.disabled, false);
+});
+
+test('useHarnessController class tool lists copy disabledTools once, write only that class, reset drops the key, and roll back', async (t) => {
+  const calls = [];
+  const firstSave = deferred();
+  let fail = false;
+  const api = {
+    async invokeCapability({ capability }) {
+      if (capability !== 'listHarnessTools') return { value: [] };
+      return {
+        value: [
+          { id: 'read', group: 'files', automatic: false, disabled: false, featureBlocked: false },
+          { id: 'shell', group: 'execution', automatic: false, disabled: true, featureBlocked: false },
+          {
+            id: 'agent',
+            group: 'agents',
+            automatic: false,
+            disabled: false,
+            featureBlocked: false,
+            classLocked: ['agent'],
+          },
+          { id: 'load_tool', group: 'bridge', automatic: true, disabled: false, featureBlocked: false },
+        ],
+      };
+    },
+  };
+  const context = {
+    api,
+    data: {
+      instructionFiles: [],
+      harnessMeta: { disabledBlocks: [], order: {}, disabledTools: ['shell'], classDisabledTools: { bot: ['read'] } },
+      __loadedSections: ['instructionFiles', 'harnessMeta'],
+    },
+    pending: '',
+    async run(capability, args) {
+      calls.push([capability, args]);
+      if (calls.length === 1) return firstSave.promise;
+      if (fail) throw new Error('save failed');
+      return { disabledBlocks: [], order: {}, disabledTools: ['shell'], ...args[0] };
+    },
+    async refreshHarness() {},
+    notice() {},
+  };
+  const controller = await mountController(t, context, { loadTools: true });
+
+  let pending;
+  await act(async () => {
+    pending = controller.current.toggleClassTool('agent', 'read', false);
+  });
+  assert.deepEqual(calls, [['saveHarnessMeta', [{ classDisabledTools: { bot: ['read'], agent: ['shell', 'read'] } }]]]);
+  assert.deepEqual(controller.current.meta.classDisabledTools, { bot: ['read'], agent: ['shell', 'read'] });
+  assert.deepEqual(controller.current.meta.disabledTools, ['shell']);
+  assert.equal(controller.current.tools.find((tool) => tool.id === 'read')?.disabled, false);
+  await act(async () => {
+    firstSave.resolve({
+      disabledBlocks: [],
+      order: {},
+      disabledTools: ['shell'],
+      classDisabledTools: { bot: ['read'], agent: ['shell', 'read'] },
+    });
+    await pending;
+  });
+
+  // Class-locked and automatic tools never write
+  await act(async () => {
+    assert.equal(await controller.current.toggleClassTool('agent', 'agent', true), undefined);
+    assert.equal(await controller.current.toggleClassTool('lead', 'load_tool', false), undefined);
+  });
+  assert.equal(calls.length, 1);
+
+  await act(async () => {
+    await controller.current.resetClassTools('bot');
+  });
+  assert.deepEqual(calls.at(-1), ['saveHarnessMeta', [{ classDisabledTools: { agent: ['shell', 'read'] } }]]);
+  assert.deepEqual(controller.current.meta.classDisabledTools, { agent: ['shell', 'read'] });
+
+  fail = true;
+  let outcome;
+  await act(async () => {
+    outcome = await controller.current.toggleClassTool('lead', 'read', false);
+  });
+  assert.equal(outcome, undefined);
+  assert.deepEqual(calls.at(-1), [
+    'saveHarnessMeta',
+    [{ classDisabledTools: { agent: ['shell', 'read'], lead: ['shell', 'read'] } }],
+  ]);
+  assert.deepEqual(controller.current.meta.classDisabledTools, { agent: ['shell', 'read'] });
+
+  // A toggle that brings the class back to disabledTools drops its key in the same patch
+  fail = false;
+  await act(async () => {
+    await controller.current.toggleClassTool('agent', 'READ', true);
+  });
+  assert.deepEqual(calls.at(-1), ['saveHarnessMeta', [{ classDisabledTools: {} }]]);
+  assert.deepEqual(controller.current.meta.classDisabledTools, {});
 });
 
 test('useHarnessController reloads latest file and warns on INSTRUCTION_FILE_CONFLICT', async (t) => {
@@ -486,10 +543,7 @@ test('useHarnessController reloads latest file and warns on INSTRUCTION_FILE_CON
   });
   assert.deepEqual(outcome, { ok: false, conflict: true });
   assert.deepEqual(calls, [
-    [
-      'saveInstructionFile',
-      [{ group: 'shared', id: 'rules', body: 'my stale edit', expectedRevision: 'rules-1' }],
-    ],
+    ['saveInstructionFile', [{ group: 'shared', id: 'rules', body: 'my stale edit', expectedRevision: 'rules-1' }]],
     ['getInstructionFile', ['shared', 'rules']],
   ]);
   assert.equal(controller.current.fileFor('shared', 'rules')?.body, 'updated elsewhere');
@@ -498,7 +552,7 @@ test('useHarnessController reloads latest file and warns on INSTRUCTION_FILE_CON
   assert.equal(notices[0][1], 'warn');
 });
 
-test('useHarnessController handles model/project mutations, resetCategory, preview, and resetAgentDefinition cache key', async (t) => {
+test('useHarnessController handles model mutations, resetCategory, preview, and resetAgentDefinition cache key', async (t) => {
   const calls = [];
   let refreshed = 0;
   const context = {
@@ -509,11 +563,7 @@ test('useHarnessController handles model/project mutations, resetCategory, previ
       },
     },
     data: {
-      instructionFiles: [
-        makeFile('model', 'custom-m', 'old', { shipped: false }),
-        makeFile('project', 'common', 'shared text', { custom: false }),
-        makeFile('project', 'alpha', 'alpha text', { custom: true }),
-      ],
+      instructionFiles: [makeFile('model', 'custom-m', 'old', { shipped: false })],
       harnessMeta: { disabledBlocks: ['shared/a'], order: {}, disabledTools: [] },
       __loadedSections: ['instructionFiles', 'harnessMeta'],
     },
@@ -521,10 +571,12 @@ test('useHarnessController handles model/project mutations, resetCategory, previ
     async run(capability, args) {
       calls.push([capability, args]);
       if (capability === 'deleteModelRule') return { id: 'custom-m', deleted: true };
-      if (capability === 'deleteProjectInstruction') return { id: args[0], deleted: true, cleared: args[0] === 'common' };
-      if (capability === 'getInstructionFile') return makeFile('project', 'common', '', { custom: false, revision: 'c-2' });
       if (capability === 'resetHarnessCategory') {
-        return { category: 'system', removed: ['shared/a'], meta: { disabledBlocks: [], order: {}, disabledTools: [] } };
+        return {
+          category: 'system',
+          removed: ['shared/a'],
+          meta: { disabledBlocks: [], order: {}, disabledTools: [] },
+        };
       }
       if (capability === 'previewHarness') {
         return {
@@ -550,26 +602,13 @@ test('useHarnessController handles model/project mutations, resetCategory, previ
   let preview;
   await act(async () => {
     await controller.current.deleteModelRule('custom-m', 'custom-m-1');
-    await controller.current.deleteProjectInstruction('alpha');
-    await controller.current.deleteProjectInstruction('common');
     await controller.current.resetCategory('system');
     preview = await controller.current.fetchPreview({ role: 'lead', model: ' gpt-5 ', provider: ' ', projectId: '' });
   });
   assert.equal(controller.current.fileFor('model', 'custom-m'), undefined);
-  assert.equal(controller.current.fileFor('project', 'alpha'), undefined);
-  assert.equal(controller.current.fileFor('project', 'common')?.body, '');
   assert.deepEqual(controller.current.meta.disabledBlocks, []);
   assert.equal(preview?.text, 'assembled');
   assert.deepEqual(calls.at(-1), ['previewHarness', [{ role: 'lead', model: 'gpt-5' }]]);
-  assert.ok(refreshed >= 4);
-
-  resetSidebarReferenceCache();
-  t.after(() => resetSidebarReferenceCache());
-  const projects = await readRegisteredProjects({
-    async listProjects() {
-      return [{ name: 'mixdog', path: 'C:\\Project\\mixdog', alias: null }];
-    },
-  });
-  assert.equal(projects.length, 1);
+  assert.ok(refreshed >= 2);
   assert.deepEqual(sidebarReferenceKeysForMutation('resetAgentDefinition'), ['agents']);
 });

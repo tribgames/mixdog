@@ -16,6 +16,22 @@ export function usageWindowLabel(window: { label?: unknown; group?: unknown }): 
   return group ? `${windowLabelText(window.label)} ${group.toUpperCase()}` : windowLabelText(window.label);
 }
 
+/** Subscriptions whose rows share one set of hide keys, listed once under the family's name: the Antigravity ACP entry
+ *  folds into the OAuth one whenever both read the same quota (`sameQuotaAs`), and a hidden row must stay hidden across
+ *  that fold. */
+const ROW_KEY_FAMILIES = [{ key: 'antigravity', label: 'Antigravity', members: ['antigravity', 'antigravity-acp'] }];
+
+/** The family a subscription's rows are shown or hidden under; a subscription outside every family is its own. */
+export function usageRowFamily(subscription: string): { key: string; label?: string } {
+  return ROW_KEY_FAMILIES.find((family) => family.members.includes(subscription)) ?? { key: subscription };
+}
+
+/** The key a usage row is shown or hidden under: its subscription's family and its label, never its position (a
+ *  provider may reorder its rows) nor its group, which account rosters do not carry. */
+export function usageRowKey(subscription: string, window: { label?: unknown }): string {
+  return `${usageRowFamily(subscription).key}:${windowLabelText(window.label)}`;
+}
+
 function windowLabelText(value: unknown): string {
   const label = String(value || 'Quota').trim();
   if (/^(?:w|wk|week|weekly)$/i.test(label)) return 'W';

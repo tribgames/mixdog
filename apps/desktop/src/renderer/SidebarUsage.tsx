@@ -1,11 +1,20 @@
 import { Info, Plus } from 'lucide-react';
-import { SidebarUsageMenu } from './SidebarUsageMenu';
-import { useEffect, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from 'react';
+import { SidebarUsageMenu, type UsageRowGroup } from './SidebarUsageMenu';
+import {
+  type CSSProperties,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent,
+  type RefObject,
+} from 'react';
 import { invalidateSidebarReferenceForMutation } from './sidebar-reference-cache';
 import { showErrorToast } from './desktop-toasts';
 
 import { PaneSurfaceGate } from './PaneSurfaceGate';
-import { InitialSurface } from './InitialSurface';
 import { t } from './i18n';
 import { ProviderIcon } from './provider-display';
 import { record } from './record-utils';
@@ -25,6 +34,8 @@ import { usageResetPresentation } from './usage-reset-time';
 import {
   usageResetSchedule as resetSchedule,
   usageResetText as resetText,
+  usageRowFamily,
+  usageRowKey,
   usageTimestamp as timestamp,
   usageWindowLabel as windowLabel,
 } from './usage-window-text';
@@ -32,7 +43,7 @@ import { useUsageResetVerification } from './use-usage-reset-verification';
 import { ProviderAccountPicker } from './ProviderAccountPicker';
 import { focusQuotaUsage } from './usage-surface-mode';
 import { prefetchQuotaUsage } from './quota-usage-cache';
-import { SUBSCRIPTIONS } from './subscription-providers';
+import { SUBSCRIPTIONS, type Subscription } from './subscription-providers';
 import {
   quotaWindows,
   subscriptionRow,
@@ -50,6 +61,7 @@ import {
   type UsageAccount,
 } from './usage-account-pools';
 import { useCodexResetCredit } from './use-codex-reset-credit';
+import { CompactSwitch } from './settings/capability-controls';
 
 export { usagePinEntries, type UsageRailBars, type UsageRailSlots } from './usage-pin-entries';
 
@@ -73,6 +85,10 @@ function creditsOf(row: UsageRecord): UsageRecord | null {
 }
 
 const MONEY = { minimumFractionDigits: 2, maximumFractionDigits: 2 };
+
+/** The roster's last drawn height: a flyout that opens before its first read
+ *  lands holds it, so the roster arriving moves nothing. */
+let drawnUsageHeight = 0;
 
 function CreditLine({
   credits,
@@ -107,13 +123,12 @@ function CreditLine({
         )}
         {inUse && <em className="sidebar-usage-credit-badge">{t('In use')}</em>}
       </span>
-      <button
-        type="button"
-        role="switch"
+      <CompactSwitch
         className="sidebar-usage-credit-switch"
-        aria-checked={on}
-        aria-label={t('Use credits')}
-        onClick={() => onToggle(!on)}
+        label={t('Use credits')}
+        checked={on}
+        optimistic={false}
+        onChange={onToggle}
       />
     </div>
   );
@@ -234,6 +249,33 @@ function useCreditSwitch(api: UsageApi | undefined) {
   return { creditSwitch, toggleCredits };
 }
 
+/** Every row a listed provider can show: its own reading's, then any its other accounts add. One group per family:
+ *  its name over the rows its members' readings and accounts list, each once. */
+function usageRowGroups(
+  dashboard: Parameters<typeof subscriptionRow>[0],
+  accountPools: ReturnType<typeof useUsageAccountPools>
+): UsageRowGroup[] {
+  const rowGroups: UsageRowGroup[] = [];
+  for (const subscription of SUBSCRIPTIONS) {
+    const row = subscriptionRow(dashboard, subscription);
+    if (!subscriptionConnected(row)) continue;
+    const accounts = accountPools.get(subscription.provider)?.accounts ?? [];
+    const family = usageRowFamily(subscription.key);
+    let group = rowGroups.find((candidate) => candidate.key === family.key);
+    if (!group) {
+      group = { key: family.key, label: subscription.label, rows: [] };
+      rowGroups.push(group);
+    } else if (family.label) {
+      group.label = family.label;
+    }
+    for (const window of [...quotaWindows(row), ...accounts.flatMap((account) => account.windows)]) {
+      const key = usageRowKey(subscription.key, window);
+      if (!group.rows.some((listed) => listed.key === key)) group.rows.push({ key, label: windowLabel(window) });
+    }
+  }
+  return rowGroups;
+}
+
 export function SidebarUsage({
   api = window.mixdogDesktop,
   sidebarOpen = true,
@@ -247,6 +289,8 @@ export function SidebarUsage({
   onRailSlotsChange,
   railPercent = false,
   onRailPercentChange,
+  hiddenRows,
+  onToggleRow,
   onOpenStats,
   onAddProviders,
 }: {
@@ -268,6 +312,9 @@ export function SidebarUsage({
   /** The pinned rail shows each slot's longest-period usage as a figure. */
   railPercent?: boolean;
   onRailPercentChange?(next: boolean): void;
+  /** Rows the user unchecked under Visible limits (`usageRowKey`); a key no row carries changes nothing. */
+  hiddenRows?: readonly string[];
+  onToggleRow?(key: string): void;
   /** Opens the usage surface: this panel answers what is LEFT, that one how
    *  it was spent — in tokens, or on a subscription's own meter. */
   onOpenStats?(): void;
@@ -294,7 +341,8 @@ export function SidebarUsage({
     api,
     SUBSCRIPTIONS.filter(
       (subscription) =>
-        supportsProviderAccounts(subscription.provider) && subscriptionConnected(subscriptionRow(dashboard, subscription))
+        supportsProviderAccounts(subscription.provider) &&
+        subscriptionConnected(subscriptionRow(dashboard, subscription))
     ).map((subscription) => subscription.provider),
     sidebarOpen
   );
@@ -338,14 +386,18 @@ export function SidebarUsage({
     return { onMouseEnter, onFocus, onClick };
   };
 
-  // The quota windows of one provider row or one of its accounts.
-  const renderMeters = (windows: UsageRecord[], provider: string, account = '', resetRow?: UsageRecord) => {
+  const hidden = useMemo(() => new Set(hiddenRows), [hiddenRows]);
+  // The quota windows of one provider row or one of its accounts, less the rows the user hid. The reset keys are taken
+  // over every window, so a hidden row never shifts another's.
+  const renderMeters = (windows: UsageRecord[], subscription: Subscription, account = '', resetRow?: UsageRecord) => {
+    const { provider } = subscription;
     const windowKeys = usageResetWindowKeys(
       windows,
       resetRow ? usageResetRowProvider(resetRow, provider) : provider,
       resetRow ? usageResetRowAccount(resetRow) : account
     );
     return windows.map((window, index) => {
+      if (hidden.has(usageRowKey(subscription.key, window))) return null;
       const percent = usedPercent(window);
       const resetAt = timestamp(window.resetAt);
       const windowKey = windowKeys[index];
@@ -393,8 +445,29 @@ export function SidebarUsage({
     return undefined;
   }, [api, sidebarOpen, statsAvailable, clearReset]);
   const { creditSwitch, toggleCredits } = useCreditSwitch(api);
+  const contentRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const content = contentRef.current;
+    if (awaitingFirstUsage || !content || typeof ResizeObserver === 'undefined') return undefined;
+    const note = () => {
+      if (content.offsetHeight > 0) drawnUsageHeight = content.offsetHeight;
+    };
+    note();
+    const observer = new ResizeObserver(note);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [awaitingFirstUsage]);
+  const rowGroups = usageRowGroups(dashboard, accountPools);
   return (
-    <section className="sidebar-usage" aria-label={t('Usage')}>
+    <section
+      className="sidebar-usage"
+      aria-label={t('Usage')}
+      style={
+        drawnUsageHeight > 0
+          ? ({ '--sidebar-usage-reserved-height': `${drawnUsageHeight}px` } as CSSProperties)
+          : undefined
+      }
+    >
       {/* Same title-row grammar as the rail panels (Sessions/Projects…):
           36px header, 28px action boxes, 16px glyphs. */}
       <header className="sidebar-usage-heading session-panel-header">
@@ -424,6 +497,9 @@ export function SidebarUsage({
               onRailSlotsChange={onRailSlotsChange}
               railPercent={railPercent}
               onRailPercentChange={onRailPercentChange}
+              rowGroups={rowGroups.filter((group) => group.rows.length > 0)}
+              hiddenRows={hidden}
+              onToggleRow={onToggleRow}
             />
           )}
           <button
@@ -438,8 +514,8 @@ export function SidebarUsage({
           </button>
         </div>
       </header>
-      <PaneSurfaceGate ready={!awaitingFirstUsage} label={t('Loading usage…')} fallback={<InitialSurface />}>
-        <div className="sidebar-usage-content">
+      <PaneSurfaceGate ready={!awaitingFirstUsage} label={t('Loading usage…')}>
+        <div className="sidebar-usage-content" ref={contentRef}>
           <div id="sidebar-usage-list" className="sidebar-usage-list">
             {/* Flat roster: header (icon · name · soonest reset) with
             EVERY quota window inline beneath — nothing left to drill into. */}
@@ -516,7 +592,7 @@ export function SidebarUsage({
                             {limitText && <small className="sidebar-usage-account-limit">{limitText}</small>}
                           </span>
                           <span className="sidebar-usage-meters">
-                            {renderMeters(account.windows, subscription.provider, account.id, selectedRow)}
+                            {renderMeters(account.windows, subscription, account.id, selectedRow)}
                             {account.windows.length === 0 && (
                               <span className="sidebar-usage-meter sidebar-usage-meter-empty">
                                 <small>{t('No usage limits to show')}</small>
@@ -528,7 +604,7 @@ export function SidebarUsage({
                     })
                   ) : (
                     <span className="sidebar-usage-meters">
-                      {renderMeters(windows, subscription.provider, '', row)}
+                      {renderMeters(windows, subscription, '', row)}
                       {windows.length === 0 && (
                         <span className="sidebar-usage-meter sidebar-usage-meter-empty">
                           <small>{emptyUsageLabel}</small>

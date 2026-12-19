@@ -105,7 +105,7 @@ export function TurnChangesFileList({
             onClick={() => setExpanded((value) => !value)}
           >
             {moreFilesLabel(expanded, hidden)}
-            <ChevronDown size={11} aria-hidden="true" data-open={expanded ? 'true' : 'false'} />
+            <ChevronDown size={12} aria-hidden="true" data-open={expanded ? 'true' : 'false'} />
           </button>
         </div>
       )}

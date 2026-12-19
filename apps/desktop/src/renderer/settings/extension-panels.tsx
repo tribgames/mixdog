@@ -229,7 +229,10 @@ export function McpPanel({ data, pending, run, confirm, refreshExtensions, creat
         />
       )}
       {servers.length === 0 && (
-        <ListEmpty text={sectionLoaded(data, 'mcp') ? t('No MCP servers configured.') : t('Loading MCP servers…')} />
+        <ListEmpty
+          text={sectionLoaded(data, 'mcp') ? t('No MCP servers configured.') : t('Loading MCP servers…')}
+          loading={!sectionLoaded(data, 'mcp')}
+        />
       )}
       {servers.map((server) => {
         const name = String(server.name);
@@ -500,7 +503,7 @@ export function SkillsPanel({
         />
       )}
       {!sectionLoaded(data, 'skills') && all.length === 0 ? (
-        <ListEmpty text={t('Loading skills…')} />
+        <ListEmpty text={t('Loading skills…')} loading />
       ) : (
         <>
           {shared.size > 0 && (
@@ -820,7 +823,10 @@ function PluginsPanel({ api, data, pending, run, confirm, refreshExtensions, cre
         />
       )}
       {plugins.length === 0 && (
-        <ListEmpty text={sectionLoaded(data, 'plugins') ? t('No plugins.') : t('Loading plugins…')} />
+        <ListEmpty
+          text={sectionLoaded(data, 'plugins') ? t('No plugins.') : t('Loading plugins…')}
+          loading={!sectionLoaded(data, 'plugins')}
+        />
       )}
       {plugins.map((plugin) => {
         const id = String(plugin.id || plugin.name);

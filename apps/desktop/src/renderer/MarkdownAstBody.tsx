@@ -27,16 +27,16 @@ interface FadeProps {
   children?: ReactNode;
 }
 
-/** The phrase start each element was placed for. */
-const placedAt = new WeakMap<HTMLElement, number>();
+/** The elements placed on their fade: once its fade runs, a later start would restart it on text already showing. */
+const placed = new WeakSet<HTMLElement>();
 
 function useFadePlacement(at: number | undefined, ms: number | undefined) {
   const start = Number(at);
   const duration = Number(ms);
   return useCallback(
     (node: HTMLElement | null) => {
-      if (!node || !Number.isFinite(start) || placedAt.get(node) === start) return;
-      placedAt.set(node, start);
+      if (!node || !Number.isFinite(start) || placed.has(node)) return;
+      placed.add(node);
       node.style.setProperty('--mx-fade-delay', `${Math.round(start - performance.now())}ms`);
       node.style.setProperty('--mx-fade-ms', `${Math.round(duration)}ms`);
     },

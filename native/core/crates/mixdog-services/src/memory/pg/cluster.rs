@@ -68,11 +68,12 @@ impl PgRuntime {
     }
 
     /// What a child of the runtime gets on top of this process's environment, which it inherits as it is (`libEnv`): the runtime's libraries
-    /// reachable.
+    /// reachable. Linux binaries find them through their `$ORIGIN` RUNPATH instead: an `LD_LIBRARY_PATH` would also reach the `/bin/sh`
+    /// that `pg_ctl` and `initdb` start, which then loads the bundled, older `libreadline`.
     fn env(&self) -> HashMap<String, String> {
         let lib = self.dir.join("lib").to_string_lossy().into_owned();
         if cfg!(target_os = "linux") {
-            HashMap::from([("LD_LIBRARY_PATH".to_owned(), lib)])
+            HashMap::new()
         } else if cfg!(target_os = "macos") {
             HashMap::from([("DYLD_LIBRARY_PATH".to_owned(), lib)])
         } else {
@@ -1242,6 +1243,162 @@ async fn attachable(lane: DurabilityIo, data_dir: &Path, start: &Start) -> Optio
     start.probe(port, data_dir, lane).await.ok().map(|()| port)
 }
 
+/// Where following the spawn lock ends: this start holds it, or a postmaster another starter began answers on this port.
+enum SpawnTurn {
+    Held(mixdog_statefile::LockHold),
+    Attach(u16),
+}
+
+/// While another starter holds the spawn lock (its `initdb`, its postmaster's start or recovery, however long that takes), this start follows
+/// it without starting anything: the step its postmaster is at is this opening's, and this start attaches once that postmaster answers, or
+/// goes on once the lock comes free.
+async fn follow_spawn_lock(
+    lane: DurabilityIo,
+    profile: &Path,
+    data_dir: &Path,
+    start: &Start,
+    cancel: &CancellationToken,
+    launch: &(dyn Launch + Send + Sync),
+) -> Result<SpawnTurn> {
+    let lock_file = profile.join("pg-spawn.lock");
+    let mut following = false;
+    loop {
+        let record = read_postmaster(lane, data_dir).await;
+        if matches!(record.writer(data_dir), Writer::Alive(_)) {
+            launch.phase(postmaster_phase(lane, data_dir, &record).await);
+        }
+        match take_spawn_lock(&lock_file, start.lock_wait(), cancel).await {
+            Ok(hold) => return Ok(SpawnTurn::Held(hold)),
+            Err(LockWait::Timeout(holder)) => {
+                if let Some(port) = attachable(lane, data_dir, start).await {
+                    return Ok(SpawnTurn::Attach(port));
+                }
+                if !following {
+                    following = true;
+                    mixdog_rt::memory_stderr!("[supervisor-pg] another start holds the spawn lock ({holder}); following it");
+                }
+            }
+            Err(LockWait::Failed(message)) => return Err(MemoryError::Runtime(message)),
+        }
+    }
+}
+
+/// What a cluster is besides its port, which a start holds until a postmaster answers on one.
+struct ClusterParts {
+    runtime: PgRuntime,
+    data_dir: PathBuf,
+    lane: DurabilityIo,
+    processes: Processes,
+}
+
+impl ClusterParts {
+    fn on(self, port: u16) -> PgCluster {
+        PgCluster { runtime: self.runtime, data_dir: self.data_dir, port, lane: self.lane, processes: self.processes }
+    }
+}
+
+/// One `pg_ctl start` on `port`, and where its lines begin in the server log.
+struct Attempt {
+    port: u16,
+    /// The port was picked here, not assigned by a replay.
+    retryable: bool,
+    /// The port lies in the preferred span from the attempt's first candidate on.
+    in_span: bool,
+    logged_before: usize,
+    run: StartRun,
+    output: StartOutput,
+}
+
+/// How a wait for an attempt's postmaster ends: the cluster, or its parts handed back for an attempt on the next port.
+enum AttemptEnd {
+    Up(PgCluster),
+    Retry(ClusterParts),
+}
+
+/// Waits for the postmaster `attempt` started to accept a session.
+async fn await_postmaster(
+    parts: ClusterParts,
+    attempt: Attempt,
+    log: &Path,
+    start: &Start,
+    launch: &(dyn Launch + Send + Sync),
+    cancel: &CancellationToken,
+) -> Result<AttemptEnd> {
+    let Attempt { port, retryable, in_span, logged_before, run, output } = attempt;
+    let lane = parts.lane;
+    let mut started: Option<StartRun> = Some(run);
+    let deadline = tokio::time::Instant::now() + START_DEADLINE;
+    let mut early: Option<MemoryError> = None;
+    let mut waited = false;
+    let mut cancelled = false;
+    loop {
+        if started.as_ref().is_some_and(tokio::task::JoinHandle::is_finished)
+            && let Some(done) = started.take()
+        {
+            match done.await {
+                Ok(Err(error)) => early = Some(error),
+                Ok(Ok(_)) => {}
+                Err(error) => early = Some(MemoryError::Runtime(format!("pg_ctl start: {error}"))),
+            }
+        }
+        // `pg_ctl` stops waiting after its own 60 s without stopping the server, and a server in crash recovery refuses sessions until its
+        // redo ends: a live postmaster that has not come up by its own word (its file says `starting`, or has no word yet) is waited for
+        // past both. Its file is read before the probe, so each question is the last step before the poll's sleep.
+        let record = read_postmaster(lane, &parts.data_dir).await;
+        let alive = matches!(record.writer(&parts.data_dir), Writer::Alive(_));
+        let opening = alive && record.opening();
+        if alive {
+            launch.phase(postmaster_phase(lane, &parts.data_dir, &record).await);
+        }
+        // A stop hands the postmaster to the stop's record once its file names it alive (a file a dead one left is not its), and the stop
+        // signals it from there; until then it is waited for, as no stop could reach it.
+        if cancelled && alive {
+            let _handed = launch.established(parts.on(port));
+            return Err(MemoryError::Runtime(CANCELLED_START.to_owned()));
+        }
+        let refused = match start.probe(port, &parts.data_dir, lane).await {
+            Ok(()) => {
+                let cluster = launch.established(parts.on(port));
+                #[cfg(unix)]
+                tie_postmaster(lane, &cluster.data_dir).await;
+                return Ok(AttemptEnd::Up(cluster));
+            }
+            Err(why) => why,
+        };
+        if let Some(error) = early.as_ref().filter(|_| !opening) {
+            let logged = fsio::read(lane, log).await.unwrap_or_default();
+            let written = logged.get(logged_before..).unwrap_or_default();
+            // With no postmaster of this directory alive, a port another process holds is the attempt's failure, in whatever language the
+            // server logged it.
+            if retryable && !alive && matches!(probe_port(port).await, PortProbe::Unavailable(_)) && in_span {
+                return Ok(AttemptEnd::Retry(parts));
+            }
+            // A postmaster another starter began beside this one (one that took no spawn lock) holds the directory: it is followed.
+            if let Some(winner) = settle_leftover_postmaster(lane, &parts.data_dir, start, launch, cancel).await? {
+                return Ok(AttemptEnd::Up(launch.established(parts.on(winner))));
+            }
+            let detail = start_failure_detail(&error.message(), &refused, written);
+            return Err(MemoryError::Runtime(format!("pg_ctl start failed: {detail}")));
+        }
+        let past = tokio::time::Instant::now() >= deadline;
+        // Nor is a start given up on while `pg_ctl` still runs: its postmaster may not have written its file yet.
+        if past && !opening && !output.launching() {
+            let logged = fsio::read(lane, log).await.unwrap_or_default();
+            let said = format!("no session was accepted within {} s\n{}", START_DEADLINE.as_secs(), output.text().unwrap_or_default());
+            let detail = start_failure_detail(&said, &refused, logged.get(logged_before..).unwrap_or_default());
+            return Err(parts.on(port).abandon(MemoryError::Runtime(format!("pg_ctl start failed: {detail}"))).await);
+        }
+        if past && !waited {
+            waited = true;
+            mixdog_rt::memory_stderr!("[supervisor-pg] postmaster still starting after {} s — awaiting it", START_DEADLINE.as_secs());
+        }
+        tokio::select! {
+            () = cancel.cancelled(), if !cancelled => cancelled = true,
+            () = mixdog_rt::time::sleep(READY_POLL) => {}
+        }
+    }
+}
+
 /// Text PostgreSQL's programs wrote (the server log, what `pg_ctl` printed), decoded in the encoding they wrote it in: on Windows the system
 /// code page, in which PostgreSQL holds and writes the paths it names; elsewhere a path's own bytes, UTF-8 by the system's convention.
 #[cfg(windows)]
@@ -1517,29 +1674,11 @@ impl PgCluster {
             crate::memory::lifecycle::fences::hold("pg-attached");
             return Ok(launch.established(Self { runtime, data_dir, port, lane, processes }));
         }
-        // While another starter holds the spawn lock (its `initdb`, its postmaster's start or recovery, however long that takes), this start follows
-        // it without starting anything: the step its postmaster is at is this opening's, and this start attaches once that postmaster answers, or
-        // goes on once the lock comes free.
-        let lock_file = profile.join("pg-spawn.lock");
-        let mut following = false;
-        let _spawn_lock = loop {
-            let record = read_postmaster(lane, &data_dir).await;
-            if matches!(record.writer(&data_dir), Writer::Alive(_)) {
-                launch.phase(postmaster_phase(lane, &data_dir, &record).await);
-            }
-            match take_spawn_lock(&lock_file, start.lock_wait(), cancel).await {
-                Ok(hold) => break hold,
-                Err(LockWait::Timeout(holder)) => {
-                    if let Some(port) = attachable(lane, &data_dir, start).await {
-                        log_unreconciled(&reconciled);
-                        return Ok(launch.established(Self { runtime, data_dir, port, lane, processes }));
-                    }
-                    if !following {
-                        following = true;
-                        mixdog_rt::memory_stderr!("[supervisor-pg] another start holds the spawn lock ({holder}); following it");
-                    }
-                }
-                Err(LockWait::Failed(message)) => return Err(MemoryError::Runtime(message)),
+        let _spawn_lock = match follow_spawn_lock(lane, profile, &data_dir, start, cancel, launch).await? {
+            SpawnTurn::Held(hold) => hold,
+            SpawnTurn::Attach(port) => {
+                log_unreconciled(&reconciled);
+                return Ok(launch.established(Self { runtime, data_dir, port, lane, processes }));
             }
         };
         if let Some(port) = attachable(lane, &data_dir, start).await {
@@ -1564,8 +1703,9 @@ impl PgCluster {
         // port another program took meanwhile is tried again on the next free port, and the first attempt whose port is free afterwards ends the
         // start with its own failure. A fallback port outside the preferred span is not retried: if another process takes it before the postmaster
         // binds, the start fails with `pg_ctl`'s error and the next start picks again.
+        let mut parts = ClusterParts { runtime, data_dir, lane, processes };
         let mut from = preferred_port;
-        'attempt: loop {
+        loop {
             let assigned = assigned_port();
             let port = match assigned {
                 Some(port) => port,
@@ -1587,86 +1727,23 @@ impl PgCluster {
             let args: Vec<String> =
                 ["start", "-D", DATA_DIR, "-l", SERVER_LOG, "-o"].map(str::to_owned).into_iter().chain([format!("-p {port} -h 127.0.0.1")]).collect();
             let (run, output) =
-                spawn_start(&runtime, profile, &args).map_err(|error| MemoryError::Runtime(format!("pg_ctl start failed: {}", error.message())))?;
+                spawn_start(&parts.runtime, profile, &args).map_err(|error| MemoryError::Runtime(format!("pg_ctl start failed: {}", error.message())))?;
             #[cfg(test)]
             crate::memory::lifecycle::fences::pass("pg-launched").await;
-            let mut started: Option<StartRun> = Some(run);
-            let deadline = tokio::time::Instant::now() + START_DEADLINE;
-            let mut early: Option<MemoryError> = None;
-            let mut waited = false;
-            let mut cancelled = false;
-            loop {
-                if started.as_ref().is_some_and(tokio::task::JoinHandle::is_finished)
-                    && let Some(done) = started.take()
-                {
-                    match done.await {
-                        Ok(Err(error)) => early = Some(error),
-                        Ok(Ok(_)) => {}
-                        Err(error) => early = Some(MemoryError::Runtime(format!("pg_ctl start: {error}"))),
-                    }
-                }
-                // `pg_ctl` stops waiting after its own 60 s without stopping the server, and a server in crash recovery refuses sessions until its
-                // redo ends: a live postmaster that has not come up by its own word (its file says `starting`, or has no word yet) is waited for
-                // past both. Its file is read before the probe, so each question is the last step before the poll's sleep.
-                let record = read_postmaster(lane, &data_dir).await;
-                let alive = matches!(record.writer(&data_dir), Writer::Alive(_));
-                let opening = alive && record.opening();
-                if alive {
-                    launch.phase(postmaster_phase(lane, &data_dir, &record).await);
-                }
-                // A stop hands the postmaster to the stop's record once its file names it alive (a file a dead one left is not its), and the stop
-                // signals it from there; until then it is waited for, as no stop could reach it.
-                if cancelled && alive {
-                    let _handed = launch.established(Self { runtime, data_dir, port, lane, processes });
-                    return Err(MemoryError::Runtime(CANCELLED_START.to_owned()));
-                }
-                let refused = match start.probe(port, &data_dir, lane).await {
-                    Ok(()) => {
-                        let cluster = launch.established(Self { runtime, data_dir, port, lane, processes });
-                        #[cfg(unix)]
-                        tie_postmaster(lane, &cluster.data_dir).await;
-                        return Ok(cluster);
-                    }
-                    Err(why) => why,
-                };
-                if let Some(error) = early.as_ref().filter(|_| !opening) {
-                    let logged = fsio::read(lane, &log).await.unwrap_or_default();
-                    let written = logged.get(logged_before..).unwrap_or_default();
-                    // With no postmaster of this directory alive, a port another process holds is the attempt's failure, in whatever language the
-                    // server logged it. A port the replay assigned is the only one it may take: its bind failure is the start's.
-                    if assigned.is_none()
-                        && !alive
-                        && matches!(probe_port(port).await, PortProbe::Unavailable(_))
-                        && port >= from
-                        && port < preferred_port.saturating_add(PORT_SPAN)
-                    {
-                        from = port + 1;
-                        continue 'attempt;
-                    }
-                    // A postmaster another starter began beside this one (one that took no spawn lock) holds the directory: it is followed.
-                    if let Some(winner) = settle_leftover_postmaster(lane, &data_dir, start, launch, cancel).await? {
-                        return Ok(launch.established(Self { runtime, data_dir, port: winner, lane, processes }));
-                    }
-                    let detail = start_failure_detail(&error.message(), &refused, written);
-                    return Err(MemoryError::Runtime(format!("pg_ctl start failed: {detail}")));
-                }
-                let past = tokio::time::Instant::now() >= deadline;
-                // Nor is a start given up on while `pg_ctl` still runs: its postmaster may not have written its file yet.
-                if past && !opening && !output.launching() {
-                    let logged = fsio::read(lane, &log).await.unwrap_or_default();
-                    let said = format!("no session was accepted within {} s\n{}", START_DEADLINE.as_secs(), output.text().unwrap_or_default());
-                    let detail = start_failure_detail(&said, &refused, logged.get(logged_before..).unwrap_or_default());
-                    return Err(Self { runtime, data_dir, port, lane, processes }
-                        .abandon(MemoryError::Runtime(format!("pg_ctl start failed: {detail}")))
-                        .await);
-                }
-                if past && !waited {
-                    waited = true;
-                    mixdog_rt::memory_stderr!("[supervisor-pg] postmaster still starting after {} s — awaiting it", START_DEADLINE.as_secs());
-                }
-                tokio::select! {
-                    () = cancel.cancelled(), if !cancelled => cancelled = true,
-                    () = mixdog_rt::time::sleep(READY_POLL) => {}
+            let attempt = Attempt {
+                port,
+                // A port the replay assigned is the only one it may take: its bind failure is the start's.
+                retryable: assigned.is_none(),
+                in_span: port >= from && port < preferred_port.saturating_add(PORT_SPAN),
+                logged_before,
+                run,
+                output,
+            };
+            match await_postmaster(parts, attempt, &log, start, launch, cancel).await? {
+                AttemptEnd::Up(cluster) => return Ok(cluster),
+                AttemptEnd::Retry(back) => {
+                    parts = back;
+                    from = port + 1;
                 }
             }
         }

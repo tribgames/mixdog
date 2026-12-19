@@ -1,7 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { paneFrames, seededKeys } from './test-support/session-switch-rig.mjs';
-import { COLD, assertAtEnd, assertHandover, assertPainted, assertRowsOf, assertRowsStayPut, assertStill, describe, leftLongSession, longKeys, one, open, readAroundAsked, rig, switchTo } from './test-support/session-switch-transcript.mjs';
+import {
+  COLD,
+  assertAtEnd,
+  assertHandover,
+  assertPainted,
+  assertRowsOf,
+  assertRowsStayPut,
+  assertStill,
+  describe,
+  leftLongSession,
+  longKeys,
+  one,
+  open,
+  readAroundAsked,
+  rig,
+  switchTo,
+} from './test-support/session-switch-transcript.mjs';
 
 // ───────────────────────────── a session shown for the first time ─────────────────────────────
 

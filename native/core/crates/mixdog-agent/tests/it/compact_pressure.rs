@@ -73,7 +73,7 @@ fn cached_prompt_has_one_scale_in_live_reading_and_next_turn_pressure() {
     let images = GoldenImages(HashMap::new());
     let stored = GoldenRows(Vec::new());
     let signer = TranscriptSigner { meter: &meter, images: &images, rows: &stored };
-    let books = Books { signer: &signer, native: &[], agent_mode: false, env: &compact_support::NoVars };
+    let books = Books { signer: &signer, native: &[], agent_mode: false, env: &compact_support::NoVars, model_window: None };
     let messages = vec![AgentMessage::user("request")];
     let policy = CompactPolicy::resolve(&CompactSettings { auto: true, context_window: Some(500_000), ..Default::default() }).unwrap();
     // The reported session's last prompt: 2 fresh + 405,809 read + 1,943 written.

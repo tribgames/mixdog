@@ -182,6 +182,31 @@ function buildSurface() {
             const api = { invokeCapability: () => Promise.resolve({ value }) };
             flushSync(() => root.render(<CommandSurface surface="stats" open onClose={() => {}} api={api} />));
           };
+          // The request log, opened from its tab: long names, a fallback pair and earlier days.
+          window.renderRequests = () => {
+            const now = Date.now();
+            const request = (index, fields) => ({
+              id: "request-" + index, ts: now - index * 9 * 60 * 60_000, provider: "anthropic", model: "claude-opus-5-5",
+              sessionTitle: "A session title long enough to run past the edge of a phone screen",
+              input: 123456, cacheRead: 4567, cacheWrite: 890, output: 7890, tokens: 136803, costUsd: 12.34,
+              durationMs: 87654, status: "completed", ...fields,
+            });
+            const requests = [
+              request(0, { model: "claude-sonnet-4-6-with-a-very-long-model-identifier" }),
+              request(1, { status: "substituted", requestedModel: "gpt-6-astra-with-a-long-name", requestedProvider: "openai" }),
+              request(2, { status: "failed", costUsd: 0.0073 }),
+              request(3, {}),
+            ];
+            const answer = { requests, generatedAt: now, period: {}, models: ["claude-opus-5-5"] };
+            const api = {
+              invokeCapability: ({ capability }) =>
+                Promise.resolve({ value: capability === "getUsageRequests" ? answer : { totals: {}, providers: [], period: {} } }),
+            };
+            flushSync(() =>
+              root.render(<CommandSurface key={"requests" + generation++} surface="stats" open onClose={() => {}} api={api} />)
+            );
+            document.querySelectorAll('.command-surface [role="tab"]')[2].click();
+          };
         `,
       },
       bundle: true,
@@ -649,5 +674,71 @@ test('on a phone each subscription row is exactly two lines, every figure named 
   const [, secondPage] = await readTables(page);
   assert.notEqual(secondPage.rows[0].name, firstPage.rows[0].name, 'the second page shows its own window');
   assertTwoLineTable(secondPage, (await cellNames(page))[1], 'de at 320px, page 2');
+  assert.deepEqual(errors, [], 'no renderer errors');
+});
+
+test('on a phone each request log row reads as its model and cost over the rest, inside the screen; a wide window keeps the columns', async (t) => {
+  const { page, errors } = await openSurface(t);
+  for (const width of [320, 375, 412, 1160]) {
+    const label = `at ${width}px`;
+    await page.setViewport({ width, height: 844 });
+    await page.evaluate((mobile) => {
+      document.documentElement.toggleAttribute('data-mixdog-mobile-tabs', mobile);
+    }, width < 681);
+    await page.evaluate(() => window.renderRequests());
+    await page.waitForFunction(() => document.querySelectorAll('.request-log-table tbody tr').length >= 4, {
+      timeout: 5000,
+    });
+    const layout = await page.evaluate(() => {
+      const table = document.querySelector('.request-log-table');
+      const shell = table.parentElement;
+      const box = (node) => {
+        const rect = node.getBoundingClientRect();
+        return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width };
+      };
+      return {
+        twoLine: table.classList.contains('usage-two-line'),
+        sideways: shell.scrollWidth - shell.clientWidth,
+        pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        headerShown: box(table.querySelector('thead th')).width > 1,
+        rows: [...table.querySelectorAll('tbody tr')].map((row) => ({
+          row: box(row),
+          cells: [...row.cells].map((cell) => ({ name: cell.className || 'cost', ...box(cell) })),
+        })),
+      };
+    });
+    assert.ok(layout.pageOverflow <= 0, `the page does not overflow ${label}`);
+    if (width >= 681) {
+      assert.ok(!layout.twoLine && layout.headerShown, `a wide window keeps the column table ${label}`);
+      continue;
+    }
+    assert.ok(layout.sideways <= 1, `the request log does not scroll sideways ${label}: ${layout.sideways}px`);
+    assert.ok(layout.twoLine && !layout.headerShown, `the phone reads each request as two lines ${label}`);
+    for (const [index, { row, cells }] of layout.rows.entries()) {
+      const where = `row ${index} ${label}`;
+      for (const cell of cells) {
+        assert.ok(cell.width > 0, `${cell.name} is shown: ${where}`);
+        assert.ok(
+          cell.left >= row.left - 0.5 && cell.right <= row.right + 0.5,
+          `${cell.name} stays in its row: ${where}`
+        );
+      }
+      const [time, session, model, tokens, cost, duration, status] = cells;
+      const second = [time, session, tokens, duration, status];
+      const firstBottom = Math.max(model.bottom, cost.bottom);
+      assert.ok(cost.left >= model.right - 0.5, `the cost follows the model on its line: ${where}`);
+      for (const cell of second) {
+        assert.ok(cell.top >= firstBottom - 1, `${cell.name} sits under the model line: ${where}`);
+      }
+      // The narrowest screens may carry the last figures onto a line of their own, never over another.
+      for (const [at, cell] of second.slice(1).entries()) {
+        const before = second[at];
+        assert.ok(
+          cell.left >= before.right - 0.5 || cell.top >= before.bottom - 1,
+          `${cell.name} follows ${before.name}: ${where}`
+        );
+      }
+    }
+  }
   assert.deepEqual(errors, [], 'no renderer errors');
 });

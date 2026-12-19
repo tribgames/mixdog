@@ -904,7 +904,7 @@ function CompleteStep({ title: heading, note, starred }: { title: string; note: 
       <p className="onboarding-complete-note">
         <Star
           className="onboarding-complete-note-star"
-          size={13}
+          size={14}
           fill={starred ? 'currentColor' : 'none'}
           aria-hidden="true"
         />

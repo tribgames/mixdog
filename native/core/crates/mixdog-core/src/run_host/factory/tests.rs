@@ -863,6 +863,7 @@ impl mixdog_core_session::session::thread_context::ContextWorld for ManualWorld 
             provider,
             model,
             context_window: json!(self.window),
+            model_window: None,
             cwd: Value::Null,
             mode: Value::Null,
             messages,
@@ -1107,6 +1108,7 @@ impl RunParts for Parts {
                 deadline_of: None,
                 notify: input.notify.clone(),
                 review: None,
+                background: None,
             },
             gate: Box::new(|_| Arc::new(AllowAll)),
             worktree: self.workspace.to_string_lossy().into_owned(),
@@ -1696,10 +1698,12 @@ impl super::super::host_seams::ConfigSeams for Windowed {
     }
 }
 
-/// [`Windowed`] with optional Lead `autoClear` route config for cache-expiry and idle-auto-clear tests.
+/// [`Windowed`] with optional Lead `autoClear` route config for cache-expiry and idle-auto-clear tests, and the saved
+/// `compaction` section the summary-ahead switches are read from (empty: the default config), changeable mid-session.
 struct CacheConfig {
     auto: bool,
     auto_clear: Option<Value>,
+    compaction: Mutex<Value>,
 }
 
 #[async_trait]
@@ -1720,9 +1724,14 @@ impl super::super::host_seams::ConfigSeams for CacheConfig {
     }
     fn run_settings(&self, thread: &ThreadId, header: &mixdog_store::schema::record::Header) -> super::super::assemble::RunSettings {
         let mut settings = super::super::host_seams::ConfigSeams::run_settings(&Config, thread, header);
+        let agent_owner = super::super::compaction_world::is_agent_owner(header);
+        let saved = mixdog_agent::compact::settings::normalize_compaction(Some(&*lock(&self.compaction)));
+        let (precompute, idle_precompute) = mixdog_agent::compact::settings::precompute_switches(&saved, agent_owner);
         settings.compact = Some(mixdog_agent::boundary::CompactSettings {
             auto: self.auto,
-            agent_owner: super::super::compaction_world::is_agent_owner(header),
+            agent_owner,
+            precompute,
+            idle_precompute,
             context_window: Some(100_000),
             target_tokens: Some(2_500),
             token_calibration: 1.0,
@@ -1937,7 +1946,7 @@ async fn tool_wait_turns(wait_ms: i64, opts: CacheTurns) -> (Vec<Value>, Value) 
         Arc::new(MockFileService::default()),
         true,
         clock.clone(),
-        Arc::new(CacheConfig { auto: opts.auto, auto_clear: opts.auto_clear }),
+        Arc::new(CacheConfig { auto: opts.auto, auto_clear: opts.auto_clear, compaction: Mutex::new(json!({})) }),
         true,
         None,
     )
@@ -2004,7 +2013,7 @@ async fn first_turn_then_restart(gap_ms: i64, after: AfterRestart, opts: CacheTu
         Arc::new(MockFileService::default()),
         true,
         clock.clone(),
-        Arc::new(CacheConfig { auto: opts.auto, auto_clear: opts.auto_clear.clone() }),
+        Arc::new(CacheConfig { auto: opts.auto, auto_clear: opts.auto_clear.clone(), compaction: Mutex::new(json!({})) }),
         true,
         None,
     )
@@ -2030,7 +2039,7 @@ async fn first_turn_then_restart(gap_ms: i64, after: AfterRestart, opts: CacheTu
         Arc::new(MockFileService::default()),
         true,
         clock.clone(),
-        Arc::new(CacheConfig { auto: opts.auto, auto_clear: opts.auto_clear }),
+        Arc::new(CacheConfig { auto: opts.auto, auto_clear: opts.auto_clear, compaction: Mutex::new(json!({})) }),
         true,
         None,
     )
@@ -2073,7 +2082,7 @@ async fn idle_lead_turns(idle_ms: i64, base_input_tokens: u64, payload_repeats: 
         Arc::new(MockFileService::default()),
         true,
         clock.clone(),
-        Arc::new(CacheConfig { auto: true, auto_clear: Some(auto_clear) }),
+        Arc::new(CacheConfig { auto: true, auto_clear: Some(auto_clear), compaction: Mutex::new(json!({})) }),
         true,
         None,
     )
@@ -2232,27 +2241,31 @@ async fn turn_world_routed(
         let late_threads = Arc::new(super::super::compose_parts::LateThreads(late.clone()));
         let manual_world = Arc::new(ManualWorld { threads: late_threads.clone(), window: 100_000 });
         let threads: Arc<dyn mixdog_core_ports::ports::threads::ThreadState> = late_threads;
-        let manual = Arc::new(super::super::manual_compaction::HostManualCompaction::new(super::super::manual_compaction::ManualParts {
-            world: manual_world.clone(),
-            threads,
-            config: config.clone(),
-            compactors: compactors.clone(),
-            directory: late.clone(),
-            hooks: Arc::new(ManualNoHooks),
-            gauge: Arc::new(ManualGauge),
-            clock: clock.clone(),
-            recover: Arc::new(|_| {}),
-            io: ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io },
-            data_dir: data.clone(),
-            blobs: Arc::new(NoBlobs),
-            reuses: Arc::default(),
-        })) as Arc<dyn mixdog_core_session::session::turn_ops::ManualCompaction>;
+        let manual = Arc::new(
+            super::super::manual_compaction::HostManualCompaction::new(super::super::manual_compaction::ManualParts {
+                world: manual_world.clone(),
+                threads,
+                config: config.clone(),
+                compactors: compactors.clone(),
+                directory: late.clone(),
+                hooks: Arc::new(ManualNoHooks),
+                gauge: Arc::new(ManualGauge),
+                clock: clock.clone(),
+                recover: Arc::new(|_| {}),
+                io: ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io },
+                data_dir: data.clone(),
+                blobs: Arc::new(NoBlobs),
+                reuses: Arc::default(),
+            })
+            .with_saved_requests(store.clone()),
+        ) as Arc<dyn mixdog_core_session::session::turn_ops::ManualCompaction>;
         let status = Arc::new(mixdog_core_session::session::thread_context::LiveContextStatus::new(manual_world))
             as Arc<dyn mixdog_core_session::session::thread_context::ContextStatusHost>;
         (Some(manual), Some(status))
     } else {
         (None, None)
     };
+    let world_manual = manual.clone();
     let session_clock = summaries_on_turn_registry.then(|| Arc::new(SessionClock(clock.clone())) as Arc<dyn mixdog_core_session::session::Clock>);
     // A world over a real store hosts a stored session: its surface is the production one, the header's tools.
     let production_surface = threads.is_some();
@@ -2327,6 +2340,7 @@ async fn turn_world_routed(
         search_usage: mixdog_tools::web::NativeSearchUsageSinks::new(),
         reuses: Arc::default(),
         outside: outside_tests::OUTSIDE.with(|slot| slot.borrow_mut().take()),
+        background: None,
         deps: Box::new({
             move |runs| {
                 let mut deps = rig_deps;
@@ -2445,6 +2459,7 @@ async fn turn_world_routed(
         folded_tools,
         fold_error,
         gateway,
+        manual: world_manual,
     }
 }
 
@@ -2552,6 +2567,8 @@ struct World {
     fold_error: Arc<Mutex<Option<String>>>,
     /// Where the sessions record each settled ask, the statusline footer's route spend.
     gateway: mixdog_core_session::session::gateway_usage::GatewayUsage,
+    /// The host's own manual compaction, in a world wired as the composition wires compaction.
+    manual: Option<Arc<dyn mixdog_core_session::session::turn_ops::ManualCompaction>>,
 }
 
 async fn started_thread(world: &World, header: Value) -> (ThreadId, Arc<mixdog_core_session::session::SessionHandle>) {

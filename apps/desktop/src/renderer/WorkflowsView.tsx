@@ -28,6 +28,14 @@ import { WorkRulesSection } from './workflows-work-rules';
 
 export { leadFallbacksOf, leadRouteFrom } from './workflows-main-route';
 
+/** The `role` instruction files each built-in agent's editor edits: its AGENT.md and PERSONA.md. */
+const BUILTIN_INSTRUCTIONS: Record<string, { agent: string; persona: string }> = {
+  lead: { agent: 'lead-identity', persona: 'lead-persona' },
+  'web-search': { agent: 'web-search', persona: 'web-search-persona' },
+  explore: { agent: 'explorer', persona: 'explorer-persona' },
+  maintainer: { agent: 'maintainer', persona: 'maintainer-persona' },
+};
+
 type WorkflowsApi = Partial<
   Pick<DesktopApi, 'invokeCapability' | 'listProviderModels' | 'getSnapshot' | 'setModelRoute'>
 >;
@@ -139,7 +147,7 @@ export function WorkflowsPane({ api = window.mixdogDesktop, active = true }: { a
     );
   };
 
-  // Built-in shared-service agents (explore, maintainer): route-only rows.
+  // Built-in shared-service agents (explore, maintainer): their definition is fixed, their route and own files are not.
   const renderDefaultAgentRow = (agent: AgentSummary, row: RecordValue | undefined) => {
     const disabled = row?.disabled === true;
     const route = ownRoute(row);
@@ -154,6 +162,7 @@ export function WorkflowsPane({ api = window.mixdogDesktop, active = true }: { a
         description:
           agent.description && !agent.custom && !agent.userOverride ? t(agent.description) : agent.description,
         readOnlyDefinition: true,
+        instructions: BUILTIN_INSTRUCTIONS[agent.id],
       });
     const menuItems: ScmContextMenuState['items'] = [
       { id: 'settings', label: t('Agent settings'), onSelect: later(openRoute) },
@@ -205,8 +214,8 @@ export function WorkflowsPane({ api = window.mixdogDesktop, active = true }: { a
             onOpen={(id, name, deletable, armDelete) => void openEditor(id, name, deletable, armDelete)}
             openRowMenu={openRowMenu}
           />
-          {/* The Lead runs on the Main route; its instructions come from the
-              selected work-rules pack, so this row edits the model only. */}
+          {/* The Lead runs on the Main route; its work rules come from the selected
+              pack, and this row edits its model, identity and persona. */}
           <section className="workflows-models" aria-label={t('Lead agent')}>
             <h2>{t('Lead agent')}</h2>
             <div className="schedules-list">
@@ -228,6 +237,7 @@ export function WorkflowsPane({ api = window.mixdogDesktop, active = true }: { a
                       'Talks with you directly, plans the work, and hands parts of it to the agents below.'
                     ),
                     readOnlyDefinition: true,
+                    instructions: BUILTIN_INSTRUCTIONS.lead,
                   })
                 }
               >
@@ -240,8 +250,8 @@ export function WorkflowsPane({ api = window.mixdogDesktop, active = true }: { a
               </button>
             </div>
           </section>
-          {/* Built-in agents (Web Search, Explore, Maintainer) are read-only
-              helpers, a group of their own above the delegation roles. */}
+          {/* Built-in agents (Web Search, Explore, Maintainer) are fixed helpers,
+              a group of their own above the delegation roles. */}
           <section className="workflows-models" aria-label={t('Built-in agents')}>
             <h2>{t('Built-in agents')}</h2>
             <div className="schedules-list">
@@ -261,6 +271,7 @@ export function WorkflowsPane({ api = window.mixdogDesktop, active = true }: { a
                     modelKind: 'webSearch',
                     description: t('Use when running the web_search tool.'),
                     readOnlyDefinition: true,
+                    instructions: BUILTIN_INSTRUCTIONS['web-search'],
                   })
                 }
                 {...defaultAgentOrder.getReorderProps('web-search')}

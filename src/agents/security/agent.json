@@ -1,6 +1,7 @@
 {
   "id": "security",
   "name": "Security",
-  "description": "Use for security audits, threat and risk reviews, vulnerability analysis, or explicitly requested security hardening.",
-  "entry": "AGENT.md"
+  "description": "Use for read-only security audits, threat and risk reviews, and vulnerability analysis.",
+  "entry": "AGENT.md",
+  "noFileEdits": true
 }

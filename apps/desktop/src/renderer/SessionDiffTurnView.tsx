@@ -75,7 +75,7 @@ function TurnScopeLabel({ onBack }: { onBack(): void }) {
         data-tooltip={t('Back')}
         onClick={onBack}
       >
-        <ArrowLeft size={15} aria-hidden="true" />
+        <ArrowLeft size={16} aria-hidden="true" />
       </button>
       <span className="session-diff-turn-label">{t('Turn changes')}</span>
     </span>

@@ -15,7 +15,7 @@ use mixdog_mcp::scopes::ExtensionScopes;
 use mixdog_store::schema::record::Header;
 use mixdog_tools::policy::SessionSurface;
 use mixdog_tools::policy::Withdrawal;
-use mixdog_tools::policy::surface::{AGENT_DENIED_TOOLS, READONLY_FS_TOOL_NAMES};
+use mixdog_tools::policy::surface::{READONLY_FS_TOOL_NAMES, SessionClass};
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -218,7 +218,7 @@ fn finalize(mut tools: Tools, request: &Resolve<'_>) -> Tools {
         !request.disallowed.iter().any(|d| d.eq_ignore_ascii_case(gate))
     });
     if request.agent_owned {
-        tools.retain(|t| !AGENT_DENIED_TOOLS.contains(&name(t).to_lowercase().as_str()));
+        tools.retain(|t| !SessionClass::Agent.denies_tool_name(name(t)));
         tools = ordered(tools);
     }
     tools
@@ -386,7 +386,8 @@ impl SessionToolBuilder {
             &Resolve { tool_spec: header.get("toolSpec"), model, skills_listed, agent_owned: surface.agent_owned, schema_allowed: None, disallowed: &[] },
         );
         let bridge = if surface.bridge { named(&self.pool, &BRIDGE) } else { Vec::new() };
-        let standalone: Tools = if surface.agent_owned { Vec::new() } else { internal_tools(&self.pool) };
+        let class = surface.session_class();
+        let standalone: Tools = if class.policy().standalone_internal { internal_tools(&self.pool) } else { Vec::new() };
         let fixed = fixed_surface_mode(header.get("deferredProviderMode"), header.get("toolExposureMode"));
         let held_edit = holds_edit_tool(header, model);
         let excluded: HashSet<&str> = surface.route_excluded.iter().map(|(name, _)| name.as_str()).collect();
@@ -405,7 +406,11 @@ impl SessionToolBuilder {
         let tools: Tools = surface
             .active_tools
             .iter()
-            .filter(|active| !excluded.contains(active.as_str()) && mixdog_tools::policy::surface::tool_disabled_in(active, harness_disabled).is_none())
+            .filter(|active| {
+                !excluded.contains(active.as_str())
+                    && mixdog_tools::policy::surface::tool_disabled_in(active, harness_disabled).is_none()
+                    && !class.denies_tool_name(active)
+            })
             .filter_map(|active| {
                 let live = live_by_name.get(active.as_str()).copied().cloned();
                 // Fixed surfaces keep the stored MCP definition even on reconnect. Bind it here, before any request
@@ -756,5 +761,100 @@ mod tests {
         let denied = header(json!({ "tools": [{ "name": "shell" }, { "name": "edit" }], "disallowedTools": ["edit", "apply_patch", "write"] }));
         assert!(!holds_edit_tool(&denied, "claude-opus-4-6"), "a held tool the session denies is not held");
         assert!(holds_edit_tool(&header(json!({ "tools": [], "deferredToolCatalog": [{ "name": "apply_patch" }] })), "gpt-5"));
+    }
+
+    #[tokio::test]
+    async fn sub_agent_schema_excludes_setup_memory_goal_and_keeps_recall() {
+        use crate::run_host::tool_pool::model_surface::{SurfaceInputs, model_internal_tools};
+
+        struct EmptyMcp;
+        impl SessionMcp for EmptyMcp {
+            fn tools(&self, _: Option<&str>, _: &Path) -> Tools {
+                Vec::new()
+            }
+        }
+        struct NoSkills;
+        #[async_trait]
+        impl SkillsListed for NoSkills {
+            async fn any_for(&self, _: &Path) -> Result<bool, String> {
+                Ok(false)
+            }
+        }
+
+        let pool = vec![
+            stub("read"),
+            stub("shell"),
+            stub("edit"),
+            stub("agent"),
+            stub("ask_user"),
+            stub("handoff_user"),
+            stub("session"),
+            stub("setup"),
+            stub("memory"),
+            stub("goal"),
+            stub("recall"),
+            stub("todo"),
+            Arc::new(Agented(spec_of("task"))),
+            Arc::new(Agented(spec_of("worktree"))),
+        ];
+        let full = json!("full");
+        let agent_resolved = names(&resolve(
+            &pool,
+            Vec::new(),
+            &Resolve { tool_spec: Some(&full), model: "", skills_listed: false, agent_owned: true, schema_allowed: None, disallowed: &[] },
+        ));
+        let lead_resolved = names(&resolve(
+            &pool,
+            Vec::new(),
+            &Resolve { tool_spec: Some(&full), model: "", skills_listed: false, agent_owned: false, schema_allowed: None, disallowed: &[] },
+        ));
+        for denied in ["agent", "ask_user", "handoff_user", "session", "setup", "memory", "goal"] {
+            assert!(!agent_resolved.iter().any(|n| n == denied), "agent kept {denied}: {agent_resolved:?}");
+            assert!(lead_resolved.iter().any(|n| n == denied), "lead lost {denied}: {lead_resolved:?}");
+        }
+        for kept in ["read", "shell", "edit", "recall", "todo"] {
+            assert!(agent_resolved.iter().any(|n| n == kept), "agent lost {kept}: {agent_resolved:?}");
+        }
+
+        // `model_internal_tools` drops them for sub-agents and keeps them for Lead and Bot.
+        let standalone = internal_tools(&pool);
+        let agent_tools = HashSet::from(["agent"]);
+        let lead_header = json!({ "id": "t-lead", "sessionMode": "coding" }).as_object().cloned().unwrap();
+        let bot_header = json!({ "id": "sess_home_mixy", "sessionMode": "agent" }).as_object().cloned().unwrap();
+        let agent_header = json!({ "id": "t-agent", "owner": "agent" }).as_object().cloned().unwrap();
+        let list = |session| {
+            let inputs = SurfaceInputs { session: Some(session), profile_allowed: None, feature_denied: &[], delegatable_agents: &|| 1 };
+            names(&model_internal_tools(&standalone, &agent_tools, &inputs))
+        };
+        let agent_standalone = list(&agent_header);
+        for denied in ["agent", "ask_user", "handoff_user", "session", "setup", "memory", "goal"] {
+            assert!(!agent_standalone.iter().any(|n| n == denied), "agent standalone kept {denied}");
+        }
+        assert!(agent_standalone.iter().any(|n| n == "recall"));
+        for open in [list(&lead_header), list(&bot_header)] {
+            for kept in ["agent", "setup", "memory", "goal", "recall"] {
+                assert!(open.iter().any(|n| n == kept), "lead/bot standalone lost {kept}: {open:?}");
+            }
+        }
+
+        // `SessionToolBuilder::tools` strips class-denied tools even if present in a persisted `active_tools` header.
+        let builder = SessionToolBuilder::new(pool, Arc::new(EmptyMcp), Arc::new(NoSkills)).expect("builder");
+        let stale = json!({
+            "owner": "agent",
+            "toolSpec": "full",
+            "tools": [
+                { "name": "read", "inputSchema": {} },
+                { "name": "recall", "inputSchema": {} },
+                { "name": "setup", "inputSchema": {} },
+                { "name": "memory", "inputSchema": {} },
+                { "name": "goal", "inputSchema": {} },
+            ],
+        })
+        .as_object()
+        .cloned()
+        .unwrap();
+        let surface = SessionSurface::from_header(&stale, Vec::new());
+        let built = names(&builder.tools(&stale, &surface).await.expect("tools").tools);
+        assert_eq!(built, ["read", "recall"]);
     }
 }

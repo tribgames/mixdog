@@ -1,4 +1,4 @@
-import { X } from 'lucide-react';
+import { Plus, X } from 'lucide-react';
 import { CapabilityIcon } from '../CapabilityIcon';
 import { skillDisplayDescription } from '../skill-presentation';
 import { useState, type FormEvent, type ReactNode } from 'react';
@@ -276,7 +276,8 @@ export function SkillEditorDialog({
           disabled={busy || dependencies.length >= 128}
           onClick={() => changeDependencies([...dependencies, { type: 'tool', value: '' }])}
         >
-          + {t('Add')}
+          <Plus aria-hidden="true" size={16} />
+          {t('Add')}
         </button>
         {editing && (
           <button

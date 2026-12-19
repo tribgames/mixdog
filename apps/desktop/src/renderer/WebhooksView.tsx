@@ -38,7 +38,7 @@ import { SidebarPanelAction } from './session-sidebar-sections';
 import { EditorDialogFooter, SidebarDialogLayer } from './sidebar-dialog';
 import { DialogCloseGlyphs } from './ui/primitives';
 import { useSidebarPanelDismiss } from './sidebar-panel-surface';
-import { useSidebarReferences, type SidebarReferenceKey } from './sidebar-reference-cache';
+import { useSidebarReferences } from './sidebar-reference-cache';
 import { copyTextToClipboard } from './text-format';
 import { useSidebarCapabilityRunner } from './use-sidebar-capability-runner';
 import { CompactSwitch } from './settings/capability-controls';
@@ -259,6 +259,25 @@ function WebhookTestRow({
   );
 }
 
+/** The field whose value was just copied, cleared 1.6s after the last copy. */
+function useCopiedField(): [string, (field: string, value: string) => void] {
+  const [copiedField, setCopiedField] = useState('');
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    []
+  );
+  const copyField = (field: string, value: string) => {
+    void copyTextToClipboard(value);
+    setCopiedField(field);
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => setCopiedField(''), 1600);
+  };
+  return [copiedField, copyField];
+}
+
 function WebhookEditor({
   api,
   draft,
@@ -308,20 +327,7 @@ function WebhookEditor({
   // Uncontrolled name input + shadow state so the endpoint URL previews live
   // while typing (FormData still reads the input on submit).
   const [urlName, setUrlName] = useState(draft.name);
-  const [copiedField, setCopiedField] = useState('');
-  const copiedFieldTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(
-    () => () => {
-      if (copiedFieldTimer.current) clearTimeout(copiedFieldTimer.current);
-    },
-    []
-  );
-  const copyField = (field: string, value: string) => {
-    void copyTextToClipboard(value);
-    setCopiedField(field);
-    if (copiedFieldTimer.current) clearTimeout(copiedFieldTimer.current);
-    copiedFieldTimer.current = setTimeout(() => setCopiedField(''), 1600);
-  };
+  const [copiedField, copyField] = useCopiedField();
   const previewUrl = urlName.trim() ? endpointUrl(publicBase, urlName.trim()) : '';
   const shownUrl = editing ? endpointUrl(publicBase, draft.name) : previewUrl;
   const [agent, setAgent] = useState(draft.agent);
@@ -547,9 +553,9 @@ function WebhookEditor({
   );
 }
 
-// Same shared keys as Schedules: both panels read one channel setup, one
-// project list (the agent picker reads the agents).
-const WEBHOOK_REFERENCE_KEYS = ['channelSetup', 'projects'] as const satisfies readonly SidebarReferenceKey[];
+// Projects can arrive on a later push. They don't gate the webhook list or saves.
+const WEBHOOK_REFERENCE_KEYS = ['channelSetup'] as const;
+const PROJECT_REFERENCE_KEYS = ['projects'] as const;
 
 // Inbound-webhooks panel (rail -> Webhooks): the Schedules grammar — a
 // compact session-panel list with search, drag reorder, and a popup editor.
@@ -571,7 +577,9 @@ export function WebhooksPane({
   const noBot = bots.ready && bots.members.length === 0;
   const defaultAgent = bots.members[0]?.id ?? '';
   const executors = useExecutorAgents(api, active);
-  const projects = values.projects;
+  const {
+    values: { projects },
+  } = useSidebarReferences(api, PROJECT_REFERENCE_KEYS, active);
   const taskWorkspace = useTaskWorkspace(api, active);
   const { pending, error, setError, run } = useSidebarCapabilityRunner({
     api,

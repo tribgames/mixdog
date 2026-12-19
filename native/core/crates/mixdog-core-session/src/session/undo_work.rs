@@ -57,6 +57,8 @@ pub struct UndoWorkController {
     provenance: Arc<dyn WorkProvenance>,
     directory: Arc<SessionDirectory>,
     board: JobBoard,
+    /// The session's background tool calls (calls moved to the background on new user input), when they are kept apart.
+    calls: Option<JobBoard>,
     shells: Arc<ShellControl>,
     turns: Option<Arc<SessionTurns>>,
     worker_turns: Option<WorkerTurns>,
@@ -73,7 +75,18 @@ impl UndoWorkController {
         shells: Arc<ShellControl>,
         clock: Arc<dyn Clock>,
     ) -> Self {
-        Self { provenance, directory, board, shells, turns: None, worker_turns: None, registry: None, clock, barrier_timeout: DEFAULT_BARRIER_TIMEOUT }
+        Self {
+            provenance,
+            directory,
+            board,
+            calls: None,
+            shells,
+            turns: None,
+            worker_turns: None,
+            registry: None,
+            clock,
+            barrier_timeout: DEFAULT_BARRIER_TIMEOUT,
+        }
     }
 
     pub fn with_session_turns(mut self, turns: Arc<SessionTurns>) -> Self {
@@ -89,6 +102,19 @@ impl UndoWorkController {
     pub fn with_registry(mut self, registry: Arc<AgentRegistry>) -> Self {
         self.registry = Some(registry);
         self
+    }
+
+    pub fn with_tool_calls(mut self, calls: JobBoard) -> Self {
+        self.calls = Some(calls);
+        self
+    }
+
+    /// The board that runs `task_id`: the background tool calls' when it holds the task, else the agent tasks'.
+    fn board_of(&self, task_id: &str) -> &JobBoard {
+        match &self.calls {
+            Some(calls) if calls.get(task_id, &Scope::default()).is_some() => calls,
+            _ => &self.board,
+        }
     }
 
     pub fn with_barrier_timeout(mut self, timeout: Duration) -> Self {
@@ -214,6 +240,7 @@ impl UndoWorkController {
                             report.suppressed_qids.push(sup.completion_qid.clone());
                         }
                         self.remove_queued_completion(&sup.owner_thread, &sup.completion_qid).await;
+                        self.shells.runtime().withdraw_check_in(&sup.task_id).await;
                     }
                     None
                 }
@@ -393,7 +420,7 @@ impl UndoWorkController {
             let outcome = if rec.kind == WorkKind::AgentTask
                 && is_prior_runtime
                 && rec.operation.as_deref() != Some("queued-send")
-                && !self.board.is_active(&rec.task_id)
+                && !self.board_of(&rec.task_id).is_active(&rec.task_id)
             {
                 match self.provenance.settle(&rec.task_id, WorkState::Failed, system_now_ms()).await {
                     Ok(()) => continue,
@@ -458,13 +485,13 @@ impl UndoWorkController {
                 self.shells.stop_task_scoped(&latest.task_id, &ThreadId::from(latest.origin_thread.as_str()), is_prior_runtime).await
             }
             WorkKind::AgentTask => {
-                if latest.state.is_terminal() && !self.board.is_active(&latest.task_id) {
+                if latest.state.is_terminal() && !self.board_of(&latest.task_id).is_active(&latest.task_id) {
                     return self.stop_worker_work(&latest, None).await.unwrap_or(StopOutcome::ConfirmedStopped);
                 }
                 if latest.operation.as_deref() == Some("queued-send") {
                     return self.stop_queued_send(&latest).await;
                 }
-                if is_prior_runtime && !self.board.is_active(&latest.task_id) {
+                if is_prior_runtime && !self.board_of(&latest.task_id).is_active(&latest.task_id) {
                     if let Some(outcome) = self.stop_worker_work(&latest, None).await {
                         return outcome;
                     }
@@ -589,7 +616,8 @@ impl UndoWorkController {
 
     async fn stop_agent_task(&self, record: &LaunchProvenance) -> StopOutcome {
         let pre_handle = record.worker_session_id.as_deref().filter(|s| !s.is_empty()).and_then(|worker| self.directory.handle(&ThreadId::from(worker)));
-        let on_board = self.board.get(&record.task_id, &Scope::default()).is_some();
+        let board = self.board_of(&record.task_id);
+        let on_board = board.get(&record.task_id, &Scope::default()).is_some();
         if !on_board {
             if let Some(outcome) = self.stop_worker_work(record, pre_handle).await {
                 return outcome;
@@ -597,9 +625,9 @@ impl UndoWorkController {
             return StopOutcome::Unconfirmed { reason: format!("agent task {} is absent from live job board without confirmed exit", record.task_id) };
         }
 
-        self.board.cancel(&record.task_id, UNDO_CANCEL_REASON, CancelNotice::Never);
+        board.cancel(&record.task_id, UNDO_CANCEL_REASON, CancelNotice::Never);
 
-        match mixdog_rt::time::timeout(self.barrier_timeout, self.board.wait_settled(&record.task_id)).await {
+        match mixdog_rt::time::timeout(self.barrier_timeout, board.wait_settled(&record.task_id)).await {
             Ok(Some(_)) => {}
             Ok(None) => {
                 return StopOutcome::Unconfirmed { reason: format!("agent task {} was pruned before exit settlement could be confirmed", record.task_id) };
@@ -645,7 +673,7 @@ impl UndoWorkController {
             }
         }
 
-        if self.board.is_active(&refreshed.task_id) {
+        if board.is_active(&refreshed.task_id) {
             return StopOutcome::Unconfirmed { reason: format!("agent task {} still active on job board after stop barrier", refreshed.task_id) };
         }
 

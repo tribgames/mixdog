@@ -51,7 +51,10 @@ import {
 import { localizedTurnFailureReason } from './transcript-failure-text';
 import { activityVerb, isResponsePhaseMode, type ResponsePhaseVerb, thinkingEffortLabel } from './activity-verbs';
 import { QuietCue, useLaneSpinnerQuiet, useLaneSpinnerResponse } from './quiet-cue';
-import { type QuietProgressParts, quietProgressParts } from '../../../../packages/protocol-client/src/rows/quiet-progress.mjs';
+import {
+  type QuietProgressParts,
+  quietProgressParts,
+} from '../../../../packages/protocol-client/src/rows/quiet-progress.mjs';
 // @ts-expect-error The shared TUI module is plain ESM and has no declaration file.
 import { buildSpinnerMeta } from '../../../../src/tui/spinner-meta.mjs';
 
@@ -1005,6 +1008,11 @@ export function LiveActivity({
   // Keep the first timestamp for a turn so thinking/tool/response transitions
   // do not restart the phrase rotation.
   const anchorRef = useRef(0);
+  // The activity the band last read, with the start it counted from: the core drops its activity a moment before the
+  // band closes (and the turn may take its settled key then), and that moment keeps the turn's count and clock.
+  const heldActivityRef = useRef<{ session: string; activity: NonNullable<typeof activity>; from: number } | null>(
+    null
+  );
   const logoGradientId = `live-logo-${useId().replace(/:/g, '')}`;
   // Auto replaces the saved level: until the runtime resolves this turn's
   // effort, the saved level must not stand in for it.
@@ -1014,8 +1022,9 @@ export function LiveActivity({
     snapshot.effortAuto
   );
   const pauseRef = useRef({ turn: 0, total: 0, since: 0 });
+  // The verb's anchor is not cleared here: a turn the core stamps a moment after its send would reseed the verb
+  // mid-sentence; the anchor moves below once the start differs by more than a few seconds.
   if (clockReset) {
-    anchorRef.current = 0;
     pauseRef.current.turn = 0;
     pauseRef.current.total = 0;
     pauseRef.current.since = 0;
@@ -1024,7 +1033,13 @@ export function LiveActivity({
   // The readout below reads Date.now() itself; the shared clock only
   // re-renders the band once a second while the turn's clock or a quiet
   // no-response readout runs.
-  useClock(Boolean(startedAt || response?.phase === 'quiet') && !clockPaused);
+  const heldClock = Boolean(
+    !activity &&
+      !optimisticActivity &&
+      heldActivityRef.current?.session === liveSessionId &&
+      heldActivityRef.current.from
+  );
+  useClock(Boolean(startedAt || heldClock || response?.phase === 'quiet') && !clockPaused);
   const quiet = useLaneSpinnerQuiet(liveSessionId, asRecord(activity)?.quiet);
   const activeTurn = Boolean(
     snapshot.busy ||
@@ -1037,6 +1052,7 @@ export function LiveActivity({
   );
   if (!activeTurn) {
     anchorRef.current = 0;
+    heldActivityRef.current = null;
     return null;
   }
   let fallbackMode = 'responding';
@@ -1048,6 +1064,7 @@ export function LiveActivity({
   if (stopping) mode = 'stopping';
   if (mode === 'resuming' && !snapshot.busy && !shownPhase) {
     anchorRef.current = 0;
+    heldActivityRef.current = null;
     return null;
   }
   if (mode === 'resuming') mode = fallbackMode;
@@ -1098,8 +1115,14 @@ export function LiveActivity({
   let elapsedMs = 0;
   if (compactingSince > 0) elapsedMs = Math.max(0, nowMs - compactingSince);
   else if (startedAt) elapsedMs = Math.max(0, nowMs - countedFrom - pausedMs);
+  let metaActivity = activity;
+  if (activity) heldActivityRef.current = { session: liveSessionId, activity, from: startedAt ? countedFrom : 0 };
+  else if (!optimisticActivity && heldActivityRef.current?.session === liveSessionId) {
+    metaActivity = heldActivityRef.current.activity;
+    if (!startedAt && heldActivityRef.current.from) elapsedMs = Math.max(0, nowMs - heldActivityRef.current.from);
+  }
   const { line: activityMeta, quietParts } = liveActivityMeta({
-    activity,
+    activity: metaActivity,
     snapshot,
     elapsedMs,
     autoShown,
@@ -1108,7 +1131,7 @@ export function LiveActivity({
     nowMs,
     language,
   });
-  // `quiet` embeds its own silence duration; `waiting` leaves the quiet cue visible since meta holds the turn total.
+  // `quiet` uses the fixed verb without duplicating the wait text; `waiting` leaves the quiet cue visible since meta holds the turn total.
   const hideQuietText = stalledResponse?.phase === 'quiet' && responseQuietCovered;
   const showQuietCue = Boolean(quietParts && (!hideQuietText || (quietParts.escalated && liveSessionId)));
   const reasoning = publicThinkingSummary(snapshot.thinking);

@@ -35,8 +35,6 @@ pub struct Slices<'a> {
     pub workflow_context: &'a str,
     pub role_rules: &'a str,
     pub orchestration_context: &'a str,
-    pub lead_mode_rules: &'a str,
-    pub agent_mode_rules: &'a str,
     pub agent_catalog_context: &'a str,
     pub mixy_rules: &'a str,
     pub contact_catalog_context: &'a str,
@@ -73,18 +71,14 @@ fn join(parts: &[&str]) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoleSource<'a> {
     None,
-    /// `mixy_role_section()`.
-    Mixy,
     /// `role_catalog(agent, provider)`.
     Catalog(Option<&'a str>, Option<&'a str>),
 }
 
-/// Which role text the slices ask for.
+/// Which role text the slices ask for; Mixy (`lead`) has none, her way of working is her role file.
 pub fn role_source<'a>(skip_role_catalog: bool, agent: Option<&'a str>, provider: Option<&'a str>) -> RoleSource<'a> {
-    if skip_role_catalog {
+    if skip_role_catalog || agent == Some("lead") {
         RoleSource::None
-    } else if agent == Some("lead") {
-        RoleSource::Mixy
     } else {
         RoleSource::Catalog(agent.filter(|a| !a.is_empty()), provider.filter(|p| !p.is_empty()))
     }
@@ -101,7 +95,6 @@ pub fn compose_system_prompt(slices: &Slices, sources: &dyn PromptSources) -> Co
 
     let role_instructions = match role_source(slices.skip_role_catalog, slices.agent, slices.provider) {
         RoleSource::None => String::new(),
-        RoleSource::Mixy => sources.mixy_role_section(),
         RoleSource::Catalog(agent, provider) => sources.role_catalog(agent, provider),
     };
     let persona = persona_agent(slices.skip_persona, slices.agent).map(|agent| sources.persona_section(agent)).unwrap_or_default();
@@ -120,8 +113,6 @@ pub fn compose_system_prompt(slices: &Slices, sources: &dyn PromptSources) -> Co
         trimmed(slices.workflow_context),
         slices.role_rules,
         trimmed(slices.orchestration_context),
-        slices.lead_mode_rules,
-        slices.agent_mode_rules,
         trimmed(slices.agent_catalog_context),
         slices.mixy_rules,
         trimmed(slices.contact_catalog_context),
@@ -145,9 +136,6 @@ mod tests {
     impl PromptSources for Files {
         fn role_catalog(&self, agent: Option<&str>, _: Option<&str>) -> String {
             format!("catalog:{}", agent.unwrap_or("-"))
-        }
-        fn mixy_role_section(&self) -> String {
-            "mixy".into()
         }
         fn persona_section(&self, agent: &str) -> String {
             format!("persona:{agent}")
@@ -207,9 +195,9 @@ mod tests {
     }
 
     #[test]
-    fn the_lead_reads_mixys_section_not_the_catalog() {
+    fn the_lead_reads_no_catalog_only_its_persona() {
         let slices = Slices { agent: Some("lead"), ..Slices::default() };
-        assert_eq!(compose_system_prompt(&slices, &Files).session_marker_core, "mixy\n\n---\n\npersona:lead");
+        assert_eq!(compose_system_prompt(&slices, &Files).session_marker_core, "persona:lead");
     }
 
     #[test]

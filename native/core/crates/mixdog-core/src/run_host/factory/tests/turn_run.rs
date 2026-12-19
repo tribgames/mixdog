@@ -920,8 +920,14 @@ async fn native_terminal_steer_commits_answer_before_atomic_dequeue_and_row() {
             keepalive: KeepaliveSchedule::SPEC,
             codec: MockCodec,
             script: Mutex::new(VecDeque::from([
-                vec![StreamEvent::TextDelta("first answer".into()), StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None }],
-                vec![StreamEvent::TextDelta("second answer".into()), StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None }],
+                vec![
+                    StreamEvent::TextDelta("first answer".into()),
+                    StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None },
+                ],
+                vec![
+                    StreamEvent::TextDelta("second answer".into()),
+                    StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None },
+                ],
             ])),
             requests: Mutex::new(Vec::new()),
             fail_first: std::sync::atomic::AtomicBool::new(false),
@@ -939,10 +945,8 @@ async fn native_terminal_steer_commits_answer_before_atomic_dequeue_and_row() {
         Arc::new(Parts { provider: provider.clone(), workspace: workspace.path().to_path_buf(), more: Vec::new(), settle: None, effort: None }),
     ));
     let directory = SessionDirectory::new(Arc::new(deps));
-    let reply = directory
-        .request(request("thread/start", json!({ "opId": "op-ts-0", "kind": "task", "projectPath": "/ws" }), "op-ts-0"))
-        .await
-        .expect("thread/start");
+    let reply =
+        directory.request(request("thread/start", json!({ "opId": "op-ts-0", "kind": "task", "projectPath": "/ws" }), "op-ts-0")).await.expect("thread/start");
     let Reply::Subscribe(subscribe) = reply else { panic!("thread/start subscribes") };
     let id = ThreadId::from(subscribe.result["thread"]["id"].as_str().expect("thread id"));
     let handle = directory.handle(&id).expect("loaded");
@@ -966,7 +970,13 @@ async fn native_terminal_steer_commits_answer_before_atomic_dequeue_and_row() {
     eventually_on_awaiting(
         || "durable queued steer".to_owned(),
         &[handle.stepped()],
-        || rig.feeds.frames(id.as_str()).iter().any(|(_, m, p)| m == "thread/queue/changed" && p["queued"].as_array().is_some_and(|q| !q.is_empty())).then_some(()),
+        || {
+            rig.feeds
+                .frames(id.as_str())
+                .iter()
+                .any(|(_, m, p)| m == "thread/queue/changed" && p["queued"].as_array().is_some_and(|q| !q.is_empty()))
+                .then_some(())
+        },
     )
     .await;
 
@@ -1040,7 +1050,15 @@ async fn native_terminal_steer_commits_answer_before_atomic_dequeue_and_row() {
             .iter()
             .rev()
             .take(2)
-            .map(|m| (m.role, match &m.content { Content::Text(t) => t.to_string(), _ => String::new() }))
+            .map(|m| {
+                (
+                    m.role,
+                    match &m.content {
+                        Content::Text(t) => t.to_string(),
+                        _ => String::new(),
+                    },
+                )
+            })
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
@@ -1073,8 +1091,7 @@ async fn earlier_assistant_commit_failure_prevents_steer_commit_and_keeps_queue(
         requests: Mutex::new(Vec::new()),
         fail_first: AtomicBool::new(false),
     });
-    let parts: Arc<dyn RunParts> =
-        Arc::new(Parts { provider, workspace: workspace.path().to_path_buf(), more: Vec::new(), settle: None, effort: None });
+    let parts: Arc<dyn RunParts> = Arc::new(Parts { provider, workspace: workspace.path().to_path_buf(), more: Vec::new(), settle: None, effort: None });
     let ready = Arc::new(Notify::new());
     let checked = Arc::new(Notify::new());
     let finish = Arc::new(Notify::new());
@@ -1136,10 +1153,8 @@ async fn earlier_assistant_commit_failure_prevents_steer_commit_and_keeps_queue(
     }));
 
     let directory = SessionDirectory::new(rig.deps());
-    let reply = directory
-        .request(request("thread/start", json!({ "opId": "op-cf-0", "kind": "task", "projectPath": "/ws" }), "op-cf-0"))
-        .await
-        .expect("thread/start");
+    let reply =
+        directory.request(request("thread/start", json!({ "opId": "op-cf-0", "kind": "task", "projectPath": "/ws" }), "op-cf-0")).await.expect("thread/start");
     let Reply::Subscribe(subscribe) = reply else { panic!("thread/start subscribes") };
     let id = ThreadId::from(subscribe.result["thread"]["id"].as_str().expect("thread id"));
     let handle = directory.handle(&id).expect("loaded");
@@ -1152,14 +1167,23 @@ async fn earlier_assistant_commit_failure_prevents_steer_commit_and_keeps_queue(
     eventually_on_awaiting(
         || "durable queued steer".to_owned(),
         &[handle.stepped()],
-        || rig.feeds.frames(id.as_str()).iter().any(|(_, m, p)| m == "thread/queue/changed" && p["queued"].as_array().is_some_and(|q| !q.is_empty())).then_some(()),
+        || {
+            rig.feeds
+                .frames(id.as_str())
+                .iter()
+                .any(|(_, m, p)| m == "thread/queue/changed" && p["queued"].as_array().is_some_and(|q| !q.is_empty()))
+                .then_some(())
+        },
     )
     .await;
 
     ready.notify_one();
     checked.notified().await;
     let records = rig.store.records(&id);
-    assert!(!records.iter().any(|(_, r)| matches!(r, Record::Queue(q) if q.action == QueueAction::Dequeue)), "steer must not be dequeued when assistant commit fails");
+    assert!(
+        !records.iter().any(|(_, r)| matches!(r, Record::Queue(q) if q.action == QueueAction::Dequeue)),
+        "steer must not be dequeued when assistant commit fails"
+    );
     assert!(
         !records.iter().any(|(_, r)| matches!(r, Record::Item(item) if matches!(&item.body, Slot::Inline(body) if body["content"] == "ended reply" || body["content"] == "must stay queued"))),
         "neither failed assistant row nor gated steer row should be stored"

@@ -87,7 +87,7 @@ pub fn session_visibility<H: HeaderFields + ?Sized>(h: &H) -> &'static str {
         let v = get(h, "visibility").filter(|v| truthy(Some(v))).or_else(|| get(h, "sessionVisibility"));
         clean(v).to_lowercase()
     };
-    let agent_child = clean(get(h, "owner")).to_lowercase() == "agent" && !parent.is_empty() && parent != id;
+    let agent_child = crate::agent_mode::is_agent_owner(h) && !parent.is_empty() && parent != id;
     if declared == "agent-only" || agent_child { "agent-only" } else { "ordinary" }
 }
 

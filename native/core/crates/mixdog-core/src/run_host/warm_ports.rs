@@ -181,8 +181,7 @@ fn sent_source(store: &dyn WarmStore, session_id: &str, side: &SideMaterial) -> 
 }
 
 /// [`SendWarmth`] over the process's warmer: every main-loop send of every session, the agent-owned ones included (their request
-/// is taken from the send itself, as the side-question store keeps none for them). With warming off nothing reaches the
-/// warmer, so nothing is armed, learned or written.
+/// is taken from the send itself). With warming off nothing reaches the warmer, so nothing is armed, learned or written.
 pub struct SessionWarmth {
     warmer: Arc<Warmer>,
     sessions: Arc<dyn WarmOf>,
@@ -248,6 +247,37 @@ impl SendWarmth for SessionWarmth {
     fn rested(&self, thread: &ThreadId, stored: &StoredSend) {
         self.with_chain_warm(thread, |warm| warm.rested(stored));
     }
+
+    fn touched_at(&self, thread: &ThreadId, provider_name: &str, model: &str, account_id: &str) -> Option<u64> {
+        warm_read(&self.warmer, thread.as_str(), provider_name, model).filter(|read| read.account_id == account_id).map(|read| read.at)
+    }
+
+    /// Only the chain of that request on that account counts the fork's read: its next warm is planned from it instead
+    /// of repeating a read the fork just made.
+    fn forked_read(&self, thread: &ThreadId, provider_name: &str, model: &str, account_id: &str, at: u64) {
+        if warm_read(&self.warmer, thread.as_str(), provider_name, model).is_some_and(|read| read.account_id == account_id) {
+            self.warmer.note_read(thread.as_str(), at as f64);
+        }
+    }
+}
+
+/// The warm chain's last read of a session's cache: when (epoch ms) and on which account (empty for a provider without a
+/// roster). The chain holds the account that served the send it was armed with, and each warm goes out only while the
+/// session's sends still plan to that account (`ProvidersWarm::account_moved`).
+pub struct WarmRead {
+    pub at: u64,
+    pub account_id: String,
+}
+
+/// When `session_id`'s warm chain last read the cache of a request sent on `provider_name`/`model`: the send it was armed
+/// with, or its latest warm that read the prefix; `None` with no such chain.
+pub fn warm_read(warmer: &Warmer, session_id: &str, provider_name: &str, model: &str) -> Option<WarmRead> {
+    let request = warmer.chain_request(session_id)?;
+    if request.provider_name() != provider_name || request.model() != model {
+        return None;
+    }
+    let chain = warmer.chain_state(session_id)?;
+    (chain.touch_at.is_finite() && chain.touch_at > 0.0).then(|| WarmRead { at: chain.touch_at as u64, account_id: chain.account_id })
 }
 
 impl SessionWarmth {
@@ -1263,8 +1293,36 @@ mod send_warmth_tests {
         let r = rig(true).await;
         let capture = r.send(sent("hi"), true);
         r.settle(&capture, 5000, 5000);
-        assert!(r.store.saved_request(&ThreadId::from("t")).is_none(), "it keeps no side request");
+        assert!(r.store.saved_request(&ThreadId::from("t")).is_some_and(|saved| saved.settled), "its request is kept for its compaction fork");
         assert_eq!(r.warmer.chain_state("t").map(|chain| chain.ttl_ms), Some(HOUR));
+        let warmth = SessionWarmth { warmer: r.warmer.clone(), sessions: Arc::new(Saves(r.disk.clone())) };
+        let model = sent("hi").model.clone();
+        assert_eq!(warmth.touched_at(&ThreadId::from("t"), "anthropic-oauth", &model, "acct-1"), Some(T0 as u64), "the chain's touch of this request");
+        assert_eq!(warmth.touched_at(&ThreadId::from("t"), "anthropic-oauth", "another-model", "acct-1"), None, "another route's request is not its prefix");
+        assert_eq!(warmth.touched_at(&ThreadId::from("t"), "anthropic-oauth", &model, "acct-2"), None, "another account holds none of its cache");
+    }
+
+    /// A compaction fork that read the cache counts as the chain's warm read: the warm planned before it is not sent, the
+    /// next is planned from the fork; a read on another account or route moves nothing.
+    #[tokio::test]
+    async fn a_fork_read_of_the_cache_replaces_the_planned_warm() {
+        let r = rig(true).await;
+        let capture = r.send(sent("hi"), false);
+        r.settle(&capture, 5000, 5000);
+        let warmth = SessionWarmth { warmer: r.warmer.clone(), sessions: Arc::new(Saves(r.disk.clone())) };
+        let (thread, model) = (ThreadId::from("t"), sent("hi").model.clone());
+        let fork_at = T0 + 30.0 * MINUTE;
+        warmth.forked_read(&thread, "anthropic-oauth", &model, "acct-2", fork_at as u64);
+        warmth.forked_read(&thread, "anthropic-oauth", "another-model", "acct-1", fork_at as u64);
+        assert_eq!(r.warmer.chain_state("t").map(|chain| chain.touch_at), Some(T0), "another account's or route's read moves nothing");
+        let idle_clock = r.touches.warm_use("t");
+        warmth.forked_read(&thread, "anthropic-oauth", &model, "acct-1", fork_at as u64);
+        assert_eq!(r.warmer.chain_state("t").map(|chain| chain.touch_at), Some(fork_at));
+        assert_eq!(r.touches.warm_use("t"), idle_clock, "a fork's read is no use of the session: the auto-clear's idle clock stays");
+        r.advance(T0 + HOUR - MINUTE).await;
+        assert!(lock(&r.world.sends).is_empty(), "the fork's read already kept the entry alive");
+        r.advance(fork_at + HOUR - MINUTE).await;
+        assert_eq!(lock(&r.world.sends).len(), 1, "the next warm is planned from the fork's read");
     }
 
     #[tokio::test]
@@ -1353,8 +1411,8 @@ mod send_warmth_tests {
         assert_eq!(*lock(&r.disk.kept), 1, "the book the warm's read opened is kept for the next load and let go");
     }
 
-    /// An agent's session, whose sends the side-question store keeps nothing of, is warmed after its unload from what is
-    /// stored, as any other: the chain no longer holds the request it was armed with.
+    /// An agent's session, whose kept request its unload lets go, is warmed after its unload from what is stored, as any
+    /// other: the chain no longer holds the request it was armed with.
     #[tokio::test]
     async fn an_unloaded_agent_sessions_warm_reads_the_stored_request() {
         let r = rig(true).await;

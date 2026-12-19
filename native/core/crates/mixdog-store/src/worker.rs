@@ -113,7 +113,7 @@ impl TagKeys {
     /// has a tag, and is not a Lead pool session (`agent || sourceName` "lead").
     pub fn of<H: HeaderFields + ?Sized>(session: &str, header: &H) -> Option<TagKeys> {
         let owner = owner_of(header).filter(|o| crate::summary::is_stored_session_id(o) && o != session)?;
-        let agent_only = crate::summary::session_visibility(header) == "agent-only" || clean(header.field("owner")).to_lowercase() == "agent";
+        let agent_only = crate::summary::session_visibility(header) == "agent-only" || crate::agent_mode::is_agent_owner(header);
         let agent = header.field("agent");
         let agent = if truthy(agent) { agent } else { header.field("sourceName") };
         let tag = clean(header.field("agentTag"));

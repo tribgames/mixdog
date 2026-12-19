@@ -20,7 +20,9 @@ import {
   type Row,
   type StatsView,
 } from './usage-stats-model';
+import { PHONE_TABLE_QUERY } from './UsageStatsSurface';
 import { UsagePeriodControls, usagePeriodOptions } from './UsagePeriodControls';
+import { useMediaBand } from './use-responsive-shell-bands';
 import { emptyStateHost } from './empty-state-host';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -198,6 +200,8 @@ function RequestRow({ row, today, providerNames }: { row: Row; today: string; pr
 
 export function UsageRequestLog({ api }: { api: QuotaApi }) {
   const { values: references } = useSidebarReferences(window.mixdogDesktop, REFERENCE_KEYS, true);
+  // On a phone each request reads as two lines instead of a table panned sideways.
+  const phone = useMediaBand(PHONE_TABLE_QUERY);
   const providerNames = useMemo(() => customProviderDisplayNames(references.providerSetup), [references.providerSetup]);
   const [question, setQuestion] = useState<Question>({ view: 'hour', status: '', model: '' });
   const [answer, setAnswer] = useState<Row | null>(null);
@@ -330,7 +334,10 @@ export function UsageRequestLog({ api }: { api: QuotaApi }) {
         <ErrorNotice error={error} className="stats-error" onRetry={() => loadMore.current()} retryDisabled={busy} />
       )}
       <div className="usage-table-shell">
-        <table className="usage-table request-log-table" aria-label={t('Request log')}>
+        <table
+          className={`usage-table request-log-table${phone ? ' usage-two-line' : ''}`}
+          aria-label={t('Request log')}
+        >
           <colgroup>
             {COLUMNS.map((column) => (
               <col key={column.key} className={`request-log-col-${column.key}`} />

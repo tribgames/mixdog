@@ -607,7 +607,10 @@ test('a standalone compaction divider arriving before commandBusy clears drops T
   // Command clears on a later frame: row list stays unchanged.
   const splitKeys = last.rows.map((row) => row.key);
   await render({ items: [...doneTurn, cmp1], commandBusy: false, commandActivityVisible: false });
-  assert.deepEqual(last.rows.map((row) => row.key), splitKeys);
+  assert.deepEqual(
+    last.rows.map((row) => row.key),
+    splitKeys
+  );
 
   // 2. Subsequent command after idle shows Thinking again while cmp1 still trails, then settles on cmp2.
   await render({

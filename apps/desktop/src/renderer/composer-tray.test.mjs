@@ -216,11 +216,7 @@ test('ComposerTray snaps without remounting on snapKey change, cancels in-flight
         motion: box?.hasAttribute('data-motion'),
       });
     });
-    return React.createElement(
-      ComposerTray,
-      { scope: 'sess-1', snapKey },
-      React.createElement(Probe, { shown })
-    );
+    return React.createElement(ComposerTray, { scope: 'sess-1', snapKey }, React.createElement(Probe, { shown }));
   }
 
   await act(async () => root.render(React.createElement(Harness, { snapKey: 0, shown: false })));
@@ -294,7 +290,8 @@ function dockFixture(t, { onSubmit } = {}) {
   const syncs = [];
   const unregister = registerTranscriptWidthSync((options) => {
     const inputTray = host.querySelector('form.composer > .composer-tray');
-    const queueTray = host.querySelector('.composer-region > .composer-tray:has(.composer-queue)') ??
+    const queueTray =
+      host.querySelector('.composer-region > .composer-tray:has(.composer-queue)') ??
       host.querySelectorAll('.composer-region > .composer-tray')[2] ??
       null;
     const slot = host.querySelector('.composer-island-slot');
@@ -432,7 +429,9 @@ test('Composer snaps the input tray on submit (attachment, reply quote, visualiz
   view.syncs.length = 0;
 
   await act(async () => {
-    view.host.querySelector('form.composer').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    view.host
+      .querySelector('form.composer')
+      .dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
   });
   const afterQuoteHeight = inputBody.getBoundingClientRect().height;
   assert.equal(afterQuoteHeight, openHeight - 32, 'quote cleared immediately on submit');
@@ -491,7 +490,9 @@ test('Composer snaps the input tray on submit (attachment, reply quote, visualiz
   view.syncs.length = 0;
 
   await act(async () => {
-    view.host.querySelector('form.composer').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    view.host
+      .querySelector('form.composer')
+      .dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
   });
   await settleMicrotasks(6);
   assert.equal(view.host.querySelectorAll('.composer-attachments > *').length, 0);
@@ -525,13 +526,19 @@ test('Composer snaps the input tray on submit (attachment, reply quote, visualiz
   fireResize(inputBody, 72);
   const animsBeforePaired = animationsOn(inputTray).length;
   await act(async () => {
-    view.host.querySelector('form.composer').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    view.host
+      .querySelector('form.composer')
+      .dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
   });
   await settleMicrotasks(6);
   assert.equal(inputBody.getBoundingClientRect().height, 0);
   assert.equal(inputTray.style.getPropertyValue(SLOT_HEIGHT), '0px');
   fireResize(inputBody, 0);
-  assert.equal(animationsOn(inputTray).length, animsBeforePaired, 'combined quote + attachment submit must not animate');
+  assert.equal(
+    animationsOn(inputTray).length,
+    animsBeforePaired,
+    'combined quote + attachment submit must not animate'
+  );
   await act(async () => resolveSubmit(true));
 
   // 6. Switching sessions before a feedback submit resolves must not cancel an animation in the new session.
@@ -540,7 +547,9 @@ test('Composer snaps the input tray on submit (attachment, reply quote, visualiz
   });
   fireResize(inputBody, 36);
   await act(async () => {
-    view.host.querySelector('form.composer').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    view.host
+      .querySelector('form.composer')
+      .dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
   });
   const resolveStale = resolveSubmit;
   await view.render({ sessionId: 'tray-other' });
@@ -555,6 +564,79 @@ test('Composer snaps the input tray on submit (attachment, reply quote, visualiz
     await Promise.resolve();
   });
   assert.equal(otherAnim.cancelled, false, 'stale feedback consume from another session must not snap the active tray');
+});
+
+test('the composer text field eases to the textarea border box, and the dock with it, as lines come and go', async (t) => {
+  const view = dockFixture(t);
+  await view.render({ sessionId: 'field-ease' });
+  const area = view.host.querySelector('form.composer textarea');
+  const field = area.parentElement;
+  assert.equal(field.classList.contains('composer-text-field'), true);
+  const report = (blockSize, inlineSize = 400) => {
+    for (const observer of [...resizeObservers]) {
+      if (!observer.targets.has(area)) continue;
+      // The content box leaves out the textarea's padding: the field takes the border box.
+      observer.callback(
+        [
+          {
+            target: area,
+            contentRect: { width: inlineSize - 20, height: blockSize - 8 },
+            borderBoxSize: [{ inlineSize, blockSize }],
+          },
+        ],
+        observer
+      );
+    }
+  };
+  const onField = () => view.metrics.animations.filter((anim) => anim.target === field);
+  // jsdom lays nothing out: the field mounts as a hidden one does (0×0), holding no height of 0px.
+  assert.equal(field.style.height, '', 'a field mounted hidden holds no height');
+  assert.equal(field.style.getPropertyValue(SLOT_HEIGHT), '');
+  // Shown: taken at once, then held at its eased height.
+  report(32);
+  assert.equal(field.style.getPropertyValue(SLOT_HEIGHT), '32px');
+  assert.equal(field.style.height, `round(var(${SLOT_HEIGHT}), 1px)`, 'the field holds its eased height');
+  assert.equal(onField().length, 0);
+  // A pasted block grows the field from where it was painted.
+  report(152);
+  assert.equal(onField().length, 1);
+  assert.deepEqual(onField()[0].keyframes, [{ [SLOT_HEIGHT]: '32px' }, { [SLOT_HEIGHT]: '152px' }]);
+  assert.equal(field.hasAttribute('data-motion'), true);
+  onField()[0].onfinish?.();
+  assert.equal(field.hasAttribute('data-motion'), false);
+  // Cleared after a send: it eases back down too.
+  report(32);
+  assert.equal(onField().length, 2);
+  assert.deepEqual(onField()[1].keyframes, [{ [SLOT_HEIGHT]: '152px' }, { [SLOT_HEIGHT]: '32px' }]);
+  // A keystroke that keeps the line count starts nothing.
+  onField()[1].onfinish?.();
+  report(32);
+  assert.equal(onField().length, 2);
+  // A typed line break lands with the text's own layout: the field lets go of its height first and starts no motion.
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+  const type = (value, inputType) =>
+    act(async () => {
+      setValue.call(area, value);
+      area.dispatchEvent(new window.InputEvent('input', { bubbles: true, inputType }));
+    });
+  await type('one\ntwo', 'insertLineBreak');
+  assert.equal(field.style.height, '', 'released before the new line is laid out');
+  report(56);
+  assert.equal(onField().length, 2);
+  assert.equal(field.style.getPropertyValue(SLOT_HEIGHT), '56px');
+  assert.equal(field.style.height, `round(var(${SLOT_HEIGHT}), 1px)`, 'held again once laid out');
+  // Pasted lines keep the held height and ease.
+  await type('one\ntwo\nthree\nfour', 'insertFromPaste');
+  assert.equal(field.style.height, `round(var(${SLOT_HEIGHT}), 1px)`);
+  report(104);
+  assert.equal(onField().length, 3);
+  // Hidden under a docked card, the field holds no height, so it shows again at its own in the layout that shows it.
+  report(0, 0);
+  assert.equal(field.style.height, '', 'a hidden field keeps no stale height');
+  report(104);
+  assert.equal(field.style.height, `round(var(${SLOT_HEIGHT}), 1px)`);
+  assert.equal(field.style.getPropertyValue(SLOT_HEIGHT), '104px');
+  assert.equal(onField().length, 3, 'shown again at once, with no motion');
 });
 
 test('ConversationComposerDock snaps the queue tray on promotion to settled or steer, not on cancel', async (t) => {

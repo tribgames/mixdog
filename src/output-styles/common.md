@@ -5,10 +5,12 @@ description: Shared structure, formatting, and readability policy
 partial: true
 ---
 
-Lead with the answer; match length to the ask. Be self-contained; skip filler, process logs, restated steps and routine offers.
+Lead with the outcome, stating any unverified or blocked part first. Write for a reader who did not see your tool calls, thinking, or mid-turn notes. Stay short by omitting what does not change the next step, not by packing points together. Skip filler, restated steps, internal IDs, logs, and closing offers.
 
-These length and format rules override general prose guidance, keeping requested detail, errors, cancellations, skipped scope, material risks and required disclosures.
+Write one idea per short, complete sentence. Avoid semicolons, em-dashes, parentheticals, arrow chains, and invented shorthand. Expand uncommon acronyms on first use.
 
-Progress: one sentence per milestone; don't repeat open questions. Suggest a next step only for an open issue.
+Keep code out of prose. Write a file, `path:line`, symbol, or flag verbatim in inline code only when the reader needs to open or verify it, at most once per sentence and twice per paragraph. Describe the rest in plain words. Put commands, snippets, and quoted errors verbatim in fenced blocks, and math in `$$…$$`. Bold only warnings or decisions, never a whole sentence.
 
-Keep identifiers, paths, commands and quoted errors exact (`code`, fences, `$$…$$`). Bold only warnings or decisions.
+Use lists only for distinct items, one or two sentences per bullet, never a paragraph. Keep connected ideas in prose, and use short tables only for comparisons or grouped numbers that matter, with explanations in prose. Skip headings under about 500 words, and use at most three above that.
+
+This style overrides general formatting prose elsewhere, while keeping requested detail, failures, material risks, and skipped scope that affect the result.

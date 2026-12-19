@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
-import { easedAt, installHeightMotion } from './test-support/height-motion.mjs';
+import { easedAt, installHeightMotion, MOTION_MS } from './test-support/height-motion.mjs';
 import { TurnChangesCard, TurnChangesContext, TurnChangesUndo, TurnRowsContext } from './TurnChangesCard.tsx';
 import { MessageUndoProvider } from './message-undo.tsx';
 import {
@@ -420,12 +420,12 @@ test('showing the rest of the files eases the card open to them; folding them ba
   assert.equal(list(), 4 * 36, 'from the height the list had');
   await act(async () => motion.frame(90));
   assert.ok(Math.abs(list() - easedAt(4 * 36, 6 * 36, 90)) < 0.01, 'halfway it is where the curve puts it');
-  await act(async () => motion.frame(90));
+  await act(async () => motion.frame(MOTION_MS - 90));
   assert.equal(list(), 6 * 36);
   await view.click(view.q('.turn-changes-more'));
   await act(async () => motion.frame(60));
   assert.ok(Math.abs(list() - easedAt(6 * 36, 4 * 36, 60)) < 0.01, 'folding back eases too');
-  await act(async () => motion.frame(120));
+  await act(async () => motion.frame(MOTION_MS - 60));
   assert.equal(list(), 4 * 36);
   assert.equal(motion.queued(), 0);
 });
@@ -590,10 +590,12 @@ test('a partial undo names the files it left alone behind a toggle, and what und
   assert.equal(line.querySelector('.turn-changes-result-scope'), null, 'the scopes wait behind it too');
   await view.click(line.querySelector('[aria-expanded]'));
   assert.deepEqual(
-    view.qa('.turn-changes-result-files li').map((item) => [
-      item.querySelector('.turn-changes-result-path').textContent,
-      item.querySelector('.turn-changes-result-reason').textContent,
-    ]),
+    view
+      .qa('.turn-changes-result-files li')
+      .map((item) => [
+        item.querySelector('.turn-changes-result-path').textContent,
+        item.querySelector('.turn-changes-result-reason').textContent,
+      ]),
     [
       ['b.ts', 'changed after this turn'],
       ['gen/big.bin', 'too large to keep for undo'],
@@ -605,7 +607,11 @@ test('a partial undo names the files it left alone behind a toggle, and what und
     'the core’s own detail beside the reason it gave no code for'
   );
   const scope = view.q('.turn-changes-result-files + .turn-changes-result-scope');
-  assert.equal(scope?.textContent, 'Not covered by undo: ignored files, changes after the turn ended', 'under the list');
+  assert.equal(
+    scope?.textContent,
+    'Not covered by undo: ignored files, changes after the turn ended',
+    'under the list'
+  );
   assert.deepEqual(view.toasts, []);
   await view.click(view.q('.turn-changes-result .turn-changes-line-close'));
   assert.equal(view.q('.turn-changes-result'), null);
@@ -1411,10 +1417,7 @@ test('a held read whose hidden extra file is view-only (shell-made, revertable: 
   );
   await act(async () =>
     answerRead({
-      ...ready([
-        file('a.ts'),
-        file('build/out.js', { revertable: false, reason: 'changed outside file tools' }),
-      ]),
+      ...ready([file('a.ts'), file('build/out.js', { revertable: false, reason: 'changed outside file tools' })]),
       checkpointId: 'cp-shell',
       revision: 8,
     })
@@ -1449,7 +1452,15 @@ test('decodeTurnEndChanges preserves exact core file order including non-Git out
   };
   const coreOrder = [
     { path: 'a.ts', status: 'M', additions: 1, deletions: 0, state: 'applied', revertable: true },
-    { path: 'C:/other/b.ts', status: 'A', additions: 3, deletions: 0, outside: true, state: 'applied', revertable: false },
+    {
+      path: 'C:/other/b.ts',
+      status: 'A',
+      additions: 3,
+      deletions: 0,
+      outside: true,
+      state: 'applied',
+      revertable: false,
+    },
     { path: 'z.ts', status: 'M', additions: 2, deletions: 1, state: 'applied', revertable: true },
   ];
   const ref = {
@@ -1475,11 +1486,7 @@ test('decodeTurnEndChanges preserves exact core file order including non-Git out
   );
   await act(async () => answerRead({ ...ready(coreOrder), checkpointId: 'cp-nogit', revision: 3 }));
   await settle();
-  assert.deepEqual(
-    paths(),
-    ['a.ts', 'C:/other/b.ts', 'z.ts'],
-    'rows do not reorder when getTurnChanges resolves'
-  );
+  assert.deepEqual(paths(), ['a.ts', 'C:/other/b.ts', 'z.ts'], 'rows do not reorder when getTurnChanges resolves');
 });
 
 test('a read that lands while its pane is hidden is shown when the pane returns with its row out of view', async (t) => {

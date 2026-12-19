@@ -1,3 +1,4 @@
+import { X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -300,7 +301,7 @@ export function AppUpdateBanner() {
           aria-label={t('Dismiss update notice')}
           onClick={() => run('hide')}
         >
-          ×
+          <X size={16} aria-hidden="true" />
         </button>
       ) : null}
     </div>,

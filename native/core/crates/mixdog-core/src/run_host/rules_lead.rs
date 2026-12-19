@@ -364,14 +364,19 @@ fn build_language_section(paths: &LeadPaths, shared_format_active: bool, system_
         return String::new();
     };
     let mut lines = vec![
-        format!("- Write all user-facing text in {}; this sets the language only, not how often to write. It overrides output style.", language.prompt),
+        format!(
+            "- Write all user-facing text in {}, including short progress lines before tool calls or waits; this sets the language only, not how often to write. It overrides output style.",
+            language.prompt
+        ),
         "- Your thinking, instructions, tool results, runtime/system tags and earlier replies do not change this language. Code comments follow the file's existing language.".to_owned(),
     ];
     // English output has nothing to mistranslate, so the translation guards would be dead text.
     if language.prompt != "English" {
-        lines.push("- Write as a fluent native speaker would: natural sentences, not translated English phrasing.".to_owned());
-        let preserve = if shared_format_active { "" } else { "Preserve identifiers, paths, commands, API names, and exact errors. " };
-        lines.push(format!("- {preserve}Keep established technical terms and common loanwords, usually the original English (blocker, cache, commit), never a literal translation; add a short plain explanation only when the reader may not know it."));
+        lines.push("- Write as a fluent native speaker would, in native word order and idiom; never mirror English structure.".to_owned());
+        if !shared_format_active {
+            lines.push("- Keep identifiers, paths, commands, API names, product names, and exact errors verbatim.".to_owned());
+        }
+        lines.push("- Write technical terms as native-speaking developers do, loanwords in the native script; prefer a common native word and never insert English for what the language says plainly. Explain a term only if the reader may not know it.".to_owned());
     }
     format!("# Language\n\n{}", lines.join("\n"))
 }
@@ -418,17 +423,20 @@ mod tests {
     fn a_non_english_language_section_asks_for_natural_sentences_and_keeps_the_term_guards() {
         let config = serde_json::json!({});
         let paths = LeadPaths { plugin_root: Path::new("."), data_dir: Path::new("."), config: Some(&config), files: &LiveFiles };
-        let natural = "- Write as a fluent native speaker would: natural sentences, not translated English phrasing.";
-        let terms = "Keep established technical terms and common loanwords, usually the original English (blocker, cache, commit), never a literal translation; add a short plain explanation only when the reader may not know it.";
+        let natural = "- Write as a fluent native speaker would, in native word order and idiom; never mirror English structure.";
+        let preserve = "- Keep identifiers, paths, commands, API names, product names, and exact errors verbatim.";
+        let terms = "- Write technical terms as native-speaking developers do, loanwords in the native script; prefer a common native word and never insert English for what the language says plainly. Explain a term only if the reader may not know it.";
 
         let section = build_language_section(&paths, false, "ko-KR");
-        assert!(section.starts_with("# Language\n\n- Write all user-facing text in Korean;"), "{section}");
+        assert!(
+            section.starts_with("# Language\n\n- Write all user-facing text in Korean, including short progress lines before tool calls or waits;"),
+            "{section}"
+        );
         let lines: Vec<&str> = section.lines().collect();
-        let preserved = format!("- Preserve identifiers, paths, commands, API names, and exact errors. {terms}");
-        assert_eq!(lines[lines.len() - 2..], [natural, preserved.as_str()], "{section}");
+        assert_eq!(lines[lines.len() - 3..], [natural, preserve, terms], "{section}");
 
         let shared = build_language_section(&paths, true, "ko-KR");
-        assert!(shared.ends_with(&format!("\n{natural}\n- {terms}")), "{shared}");
+        assert!(shared.ends_with(&format!("\n{natural}\n{terms}")), "{shared}");
 
         let english = build_language_section(&paths, false, "en-US");
         assert!(!english.contains(natural) && !english.contains(terms), "{english}");

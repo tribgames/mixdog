@@ -69,7 +69,6 @@ import { rememberVisualizeTabTitles, visualizeCallTabTitle } from './visualize-c
 import { useToolOutcomeUnknown } from './connection-link-store';
 import { MxIcon } from './MxIcon';
 import { formatElapsed } from './text-format';
-import { toolActivityBackgroundTask } from './transcript-tool-result';
 import { useClock } from './use-clock';
 import { CodeDiff } from './transcript-diff';
 import { TurnChangesContext, useToolTurn } from './TurnChangesCard';
@@ -259,8 +258,6 @@ interface ToolActivityGroupProps {
   disclosureScope?: string;
   /** The turn the group belongs to; scopes what is asked once per task. */
   turnKey?: string;
-  /** The turn can still append calls to this group, even between calls. */
-  running?: boolean;
   /** Live trailing output reported by the currently running shell call. */
   liveOutput?: string;
 }
@@ -291,7 +288,6 @@ export function liveTailLines(text: string | undefined, maxLines = 5): string {
 function sameToolActivityGroupProps(previous: ToolActivityGroupProps, next: ToolActivityGroupProps): boolean {
   if ((previous.disclosureScope ?? '') !== (next.disclosureScope ?? '')) return false;
   if ((previous.turnKey ?? '') !== (next.turnKey ?? '')) return false;
-  if (Boolean(previous.running) !== Boolean(next.running)) return false;
   if ((previous.liveOutput ?? '') !== (next.liveOutput ?? '')) return false;
   if (previous.items === next.items) return true;
   return (
@@ -472,7 +468,6 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   items,
   disclosureScope = '',
   turnKey = '',
-  running = false,
   liveOutput,
 }: ToolActivityGroupProps) {
   const { mode, key: viewKey } = useToolActivityView();
@@ -502,19 +497,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
     const start = toolItemStartedAt(item);
     if (start && (!startedAt || start < startedAt)) startedAt = start;
   }
-  const summary = useMemo(() => {
-    const settled =
-      !running &&
-      calls.every(
-        (item) =>
-          toolItemDone(item) &&
-          !(
-            desktopToolActivityCategory(item.name, item.args) === 'Shell' &&
-            toolActivityBackgroundTask(String(item.result ?? item.rawResult ?? ''))?.running
-          )
-      );
-    return toolActivitySummaryParts(items, settled);
-  }, [running, items, calls]);
+  const summary = useMemo(() => toolActivitySummaryParts(items), [items]);
   // Settled changes count as soon as they land; a call still running (or
   // failed) has no counts yet, and the running readout stays its own.
   const lineCounts = useMemo(() => groupLineCounts(calls), [calls]);

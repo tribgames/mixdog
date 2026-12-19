@@ -145,7 +145,12 @@ test('a streaming spinner sample reaches the working band without drawing the tr
       store.apply({
         sessionId,
         frameSource: 'live',
-        snapshot: { sessionId, busy: true, items: [], spinner: { active: true, mode: 'responding', startedAt, outputTokens } },
+        snapshot: {
+          sessionId,
+          busy: true,
+          items: [],
+          spinner: { active: true, mode: 'responding', startedAt, outputTokens },
+        },
       });
       await new Promise((resolve) => setTimeout(resolve, 40));
     });

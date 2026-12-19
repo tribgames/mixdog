@@ -1,11 +1,12 @@
 //! Durable store for launch provenance, scoped admission fences, and completion-wake suppression.
 //!
-//! Persisted as an atomic JSON state file via `mixdog-statefile` on `mixdog-rt`'s `DurabilityIo`
-//! lane so launch provenance and wake suppressions survive daemon restarts without blocking any
-//! async runtime thread or touching banned `std::fs` APIs.
+//! Persisted as an atomic JSON state file via `mixdog-statefile` plus an append-only journal beside it (one line per
+//! write, holding only the records and suppressions changed since the last write), both on `mixdog-rt`'s `DurabilityIo`
+//! lane so launch provenance and wake suppressions survive daemon restarts without blocking any async runtime thread or
+//! touching banned `std::fs` APIs. The journal is folded back into the file once it outgrows it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -21,11 +22,13 @@ use serde::ser::SerializeSeq;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
 
 mod history;
 
 const FORMAT_VERSION: u32 = 1;
+
+/// The journal size below which it is never folded into the file, however small the file.
+const JOURNAL_FLOOR: u64 = 1 << 20;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +39,9 @@ struct PersistedState<R = Vec<LaunchProvenance>> {
     saved_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     saved_by: Option<String>,
+    /// The file: the last journal entry it already holds. A journal entry: its place in the journal's order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    journal_seq: Option<u64>,
     #[serde(default)]
     records: R,
     #[serde(default)]
@@ -79,6 +85,8 @@ struct PersistedSnapshot {
     saved_at_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     saved_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    journal_seq: Option<u64>,
     records: SnapshotRecords,
     suppressions: Vec<Arc<SuppressedCompletion>>,
 }
@@ -122,7 +130,7 @@ impl PersistedSnapshot {
         let mut suppressions: Vec<Arc<SuppressedCompletion>> = state.suppressed_by_task.values().cloned().collect();
         suppressions.sort_by(|a, b| a.task_id.cmp(&b.task_id));
         let (saved_at_ms, saved_by) = saved.map_or((None, None), |(at, by)| (Some(at), Some(by.to_owned())));
-        Self { version: FORMAT_VERSION, saved_at_ms, saved_by, records: SnapshotRecords(records), suppressions }
+        Self { version: FORMAT_VERSION, saved_at_ms, saved_by, journal_seq: None, records: SnapshotRecords(records), suppressions }
     }
 
     fn write_to(&self, writer: &mut dyn std::io::Write) -> std::io::Result<()> {
@@ -146,6 +154,8 @@ struct Kept {
     turn_id: Option<Box<str>>,
     parent_task_id: Option<Box<str>>,
     payload: Payload,
+    /// Changed since the last write: the next journal entry carries it.
+    unsaved: bool,
 }
 
 impl Kept {
@@ -162,6 +172,7 @@ impl Kept {
     }
 
     fn change(&mut self, change: impl FnOnce(&mut LaunchProvenance)) {
+        self.unsaved = true;
         if matches!(self.payload, Payload::Archived(_)) {
             self.payload = Payload::Active(Arc::new(self.full()));
         }
@@ -212,6 +223,10 @@ struct StoreState {
     /// The last moment each earlier runtime is known to have been alive: its work that ends with no moment of its own ended
     /// by then, as far as this runtime can know.
     alive: HashMap<Arc<str>, u64>,
+    /// The suppressions added since the last write, by task id.
+    unsaved_suppressions: HashSet<String>,
+    /// Something changed that a journal entry cannot say (a record taken back): the next write is the whole file.
+    rewrite: bool,
 }
 
 impl StoreState {
@@ -246,6 +261,7 @@ impl StoreState {
             turn_id: record.turn_id.as_deref().map(Into::into),
             parent_task_id: record.parent_task_id.as_deref().map(Into::into),
             payload: record.into(),
+            unsaved: true,
         };
         self.records.insert(task_id, kept)
     }
@@ -259,6 +275,7 @@ impl StoreState {
             *at = (*at).max(saved_at);
         }
         for (id, record) in &mut state.records {
+            record.unsaved = false;
             let Payload::Active(live) = &record.payload else { continue };
             // In-process agent tasks from an earlier runtime cannot survive a process restart: each ended no later than
             // its runtime was last seen alive. Queued follow-up sends remain durable in the worker thread's queue and are
@@ -373,7 +390,37 @@ impl LeaseBook {
 struct DiskBacking {
     path: PathBuf,
     lane: DurabilityIo,
-    write_gate: Semaphore,
+    /// Held across each write, its lane job included even when the write is no longer awaited: writes land in order.
+    journal: Arc<tokio::sync::Mutex<Journal>>,
+}
+
+/// The journal beside the file, as the writes left it.
+#[derive(Default)]
+struct Journal {
+    /// The place of the last entry given one.
+    seq: u64,
+    /// Its bytes on disk.
+    len: u64,
+    /// The file's bytes on disk.
+    base_len: u64,
+    /// The next write is the whole file: the journal may not end where its last entry did.
+    compact: bool,
+    /// Every byte the store wrote.
+    #[cfg(test)]
+    written: u64,
+}
+
+impl Journal {
+    fn path(file: &Path) -> PathBuf {
+        let mut path = file.as_os_str().to_owned();
+        path.push(".journal");
+        PathBuf::from(path)
+    }
+}
+
+enum Save {
+    Whole(PersistedSnapshot),
+    Entry(Vec<u8>),
 }
 
 /// Durable launch provenance and completion-wake suppression store.
@@ -432,6 +479,71 @@ fn load_persisted<P: mixdog_fsio::ReadProof + mixdog_fsio::WriteProof>(proof: &P
     }
 }
 
+/// The file with the journal entries it does not hold yet applied, and the journal as found.
+fn load<P: mixdog_fsio::ReadProof + mixdog_fsio::WriteProof>(proof: &P, path: &Path) -> Result<(Option<PersistedState<RestoredRecords>>, Journal), String> {
+    let mut persisted = load_persisted(proof, path)?;
+    // A file with no journal place was written by a build that keeps no journal: it holds all there is, and the journal
+    // beside it is older.
+    let folded = match &persisted {
+        Some(file) => file.journal_seq,
+        None => Some(0),
+    };
+    let bytes = match mixdog_fsio::read(proof, Journal::path(path)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(format!("could not read work provenance journal: {error}")),
+    };
+    // A write cut short leaves its entry unended: no entry may follow it.
+    let ended = bytes.iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
+    let mut journal = Journal {
+        seq: folded.unwrap_or(0),
+        len: bytes.len() as u64,
+        base_len: mixdog_fsio::metadata(proof, path).map_or(0, |meta| meta.len()),
+        compact: persisted.is_none() || folded.is_none() || ended < bytes.len(),
+        ..Journal::default()
+    };
+    let mut entries = Vec::new();
+    for line in bytes[..ended].split(|byte| *byte == b'\n').filter(|line| !line.is_empty()) {
+        let Ok(entry) = serde_json::from_slice::<PersistedState>(line) else {
+            journal.compact = true;
+            continue;
+        };
+        let seq = entry.journal_seq.unwrap_or(0);
+        journal.seq = journal.seq.max(seq);
+        if folded.is_some_and(|folded| seq > folded) {
+            entries.push(entry);
+        }
+    }
+    if !entries.is_empty() {
+        entries.sort_by_key(|entry| entry.journal_seq);
+        replay(persisted.get_or_insert_with(|| PersistedState { version: FORMAT_VERSION, ..PersistedState::default() }), entries);
+    }
+    Ok((persisted, journal))
+}
+
+/// Applies journal `entries`, in order, to the file's state: each record as its last entry left it, in its place in the file
+/// or else after it in the order the journal first names it, as the store kept it when it wrote that entry.
+fn replay(persisted: &mut PersistedState<RestoredRecords>, entries: Vec<PersistedState>) {
+    let mut records: IndexMap<String, LaunchProvenance> = IndexMap::new();
+    let mut suppressions: HashMap<String, SuppressedCompletion> = HashMap::new();
+    for entry in entries {
+        persisted.saved_at_ms = entry.saved_at_ms;
+        persisted.saved_by = entry.saved_by;
+        records.extend(entry.records.into_iter().map(|record| (record.task_id.clone(), record)));
+        suppressions.extend(entry.suppressions.into_iter().map(|sup| (sup.task_id.clone(), sup)));
+    }
+    persisted.suppressions.retain(|sup| !suppressions.contains_key(&sup.task_id));
+    persisted.suppressions.extend(suppressions.into_values());
+    let state = &mut persisted.records.0;
+    for record in records.into_values() {
+        let runtime_id = state.name(&record.runtime_id);
+        let at = state.alive.entry(runtime_id).or_default();
+        *at = (*at).max(record.admitted_at_ms);
+        state.put(record);
+    }
+    state.tidy();
+}
+
 impl WorkProvenanceStore {
     /// Ephemeral in-memory store (useful for isolated unit tests that do not test restart recovery).
     pub fn in_memory() -> Arc<Self> {
@@ -448,14 +560,14 @@ impl WorkProvenanceStore {
     /// and wake suppressions written by earlier runtime incarnations.
     pub async fn open(path: PathBuf, lane: DurabilityIo) -> Result<Arc<Self>, String> {
         let read_path = path.clone();
-        let loaded = lane
-            .submit(&CancellationToken::new(), move |proof| load_persisted(proof, &read_path))
+        let (loaded, journal) = lane
+            .submit(&CancellationToken::new(), move |proof| load(proof, &read_path))
             .map_err(|error| format!("durability lane unavailable for work provenance open: {error:?}"))?
             .await
             .map_err(|_| "work provenance open job was dropped".to_owned())??;
 
         let (state, reconciled_agents) = loaded.map_or_else(|| (StoreState::default(), false), StoreState::restored);
-        let store = Self::over(state, Some(DiskBacking { path, lane, write_gate: Semaphore::new(1) }));
+        let store = Self::over(state, Some(DiskBacking { path, lane, journal: Arc::new(tokio::sync::Mutex::new(journal)) }));
         if reconciled_agents {
             let _ = store.flush().await;
         }
@@ -504,19 +616,79 @@ impl WorkProvenanceStore {
         let Some(disk) = &self.disk else {
             return Ok(());
         };
-        let _permit = disk.write_gate.acquire().await.map_err(|_| AdmitError::PersistenceFailed { reason: "provenance write gate closed".to_owned() })?;
-        let snapshot = {
-            let state = lock(&self.state);
-            PersistedSnapshot::capture(&state, Some((current_time_ms(), &self.runtime_id)))
+        let mut journal = disk.journal.clone().lock_owned().await;
+        let whole = journal.compact || journal.len >= journal.base_len.max(JOURNAL_FLOOR);
+        // Until this write is known to have ended where it should, the next one is the whole file.
+        journal.compact = true;
+        journal.seq += 1;
+        let seq = journal.seq;
+        let save = {
+            let mut state = lock(&self.state);
+            let state = &mut *state;
+            let saved = (current_time_ms(), self.runtime_id.as_str());
+            if std::mem::take(&mut state.rewrite) || whole {
+                state.unsaved_suppressions.clear();
+                for kept in state.records.values_mut() {
+                    kept.unsaved = false;
+                }
+                let mut snapshot = PersistedSnapshot::capture(state, Some(saved));
+                snapshot.journal_seq = Some(seq);
+                Save::Whole(snapshot)
+            } else {
+                let records: Vec<_> = state.records.values_mut().filter_map(|kept| std::mem::take(&mut kept.unsaved).then(|| kept.full())).collect();
+                let suppressions = state.unsaved_suppressions.drain().filter_map(|id| state.suppressed_by_task.get(&id).map(|sup| (**sup).clone())).collect();
+                let entry = PersistedState {
+                    version: FORMAT_VERSION,
+                    saved_at_ms: Some(saved.0),
+                    saved_by: Some(saved.1.to_owned()),
+                    journal_seq: Some(seq),
+                    records,
+                    suppressions,
+                };
+                let mut line = serde_json::to_vec(&entry).map_err(|error| AdmitError::PersistenceFailed { reason: error.to_string() })?;
+                line.push(b'\n');
+                Save::Entry(line)
+            }
         };
         let path = disk.path.clone();
         let job = disk
             .lane
             .submit(&CancellationToken::new(), move |proof| {
-                if let Some(parent) = path.parent() {
-                    let _ = mixdog_statefile::create_dir_all(proof, parent);
+                let mut journal = journal;
+                let journal_path = Journal::path(&path);
+                match save {
+                    Save::Whole(snapshot) => {
+                        if let Some(parent) = path.parent() {
+                            let _ = mixdog_statefile::create_dir_all(proof, parent);
+                        }
+                        mixdog_statefile::write_file_with(proof, &path, &state_opts(), |writer| snapshot.write_to(writer))
+                            .map_err(|error| error.to_string())?;
+                        journal.base_len = mixdog_fsio::metadata(proof, &path).map_or(0, |meta| meta.len());
+                        #[cfg(test)]
+                        {
+                            journal.written += journal.base_len;
+                        }
+                        // Entries the file holds are passed over on load; only an unended one must not stay.
+                        let emptied = match mixdog_fsio::OpenOptions::new().write(true).open(proof, &journal_path) {
+                            Ok(file) => file.set_len(proof, 0).is_ok(),
+                            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+                        };
+                        journal.len = 0;
+                        journal.compact = !emptied;
+                    }
+                    Save::Entry(line) => {
+                        let mut file =
+                            mixdog_fsio::OpenOptions::new().create(true).append(true).open(proof, &journal_path).map_err(|error| error.to_string())?;
+                        file.write_all(&line).and_then(|()| file.sync_data(proof)).map_err(|error| error.to_string())?;
+                        journal.len += line.len() as u64;
+                        #[cfg(test)]
+                        {
+                            journal.written += line.len() as u64;
+                        }
+                        journal.compact = false;
+                    }
                 }
-                mixdog_statefile::write_file_with(proof, &path, &state_opts(), |writer| snapshot.write_to(writer)).map(drop).map_err(|error| error.to_string())
+                Ok(())
             })
             .map_err(|error| AdmitError::PersistenceFailed { reason: format!("durability lane refused provenance write: {error:?}") })?;
         match job.await {
@@ -720,6 +892,7 @@ impl WorkProvenance for WorkProvenanceStore {
                         }
                     }
                 }
+                state.rewrite = true;
                 state.tidy();
             }
             self.book.end(&task_id, true, None, true);
@@ -965,6 +1138,9 @@ impl WorkProvenance for WorkProvenanceStore {
                     suppressed_at_ms: now_ms,
                 };
                 state.suppressed_by_qid.insert((target.owner_thread.clone(), qid), task_id.clone());
+                if self.disk.is_some() {
+                    state.unsaved_suppressions.insert(task_id.clone());
+                }
                 state.suppressed_by_task.insert(task_id, Arc::new(entry.clone()));
                 out.push(entry);
             }
@@ -1383,6 +1559,144 @@ mod tests {
         assert_eq!(decoded.suppressions.len(), 2);
     }
 
+    /// With a long history on file, each transition writes its own record, not the history: twenty transitions write less
+    /// than a tenth of one copy of the file, and all of them read back after a restart.
+    #[tokio::test]
+    async fn transitions_write_their_own_records_not_the_history() {
+        let tokens = mixdog_rt::testing::tokens();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("work-provenance.json");
+        let mut expected: Vec<LaunchProvenance> = (0..2_000)
+            .map(|n| {
+                let mut row = record(&format!("hist-{n}"), "lead", Some("turn-0"), None);
+                row.state = WorkState::Completed;
+                row.settled_at_ms = Some(200);
+                row.host_pid = 11;
+                row.runtime_id = "rt-prev".to_owned();
+                row.completion_qid = Some(format!("completion_hist-{n}"));
+                row
+            })
+            .collect();
+        // A file this build wrote (it names the journal entries folded into it); an older build's file is rewritten whole first.
+        let seed = PersistedState { version: FORMAT_VERSION, journal_seq: Some(0), records: expected.clone(), ..PersistedState::default() };
+        let seed_bytes = mixdog_statefile::json_bytes(&serde_json::to_value(&seed).unwrap(), &state_opts());
+        let file_len = seed_bytes.len() as u64;
+        let seed_path = path.clone();
+        tokens
+            .durability_io
+            .submit(&CancellationToken::new(), move |proof| mixdog_statefile::write_file(proof, &seed_path, &seed_bytes, &state_opts()).map(drop))
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap();
+
+        let store = WorkProvenanceStore::open(path.clone(), tokens.durability_io).await.unwrap();
+        for n in 0..5 {
+            let id = format!("agent-{n}");
+            let lease = store.admit(record(&id, "lead", Some("turn-1"), None)).await.unwrap();
+            store.bind_worker_session(&id, "worker", true).await;
+            store.bind_worker_turn(&id, "worker", &format!("w-turn-{n}")).await;
+            store.mark_settled(&id, WorkState::Completed, 900 + n).await;
+            drop(lease);
+            expected.push(store.get(&id).unwrap());
+        }
+        let written = store.disk.as_ref().unwrap().journal.lock().await.written;
+        assert!(written * 10 < file_len, "20 transitions wrote {written} bytes; one copy of the file is {file_len}");
+        drop(store);
+
+        let reopened = WorkProvenanceStore::open(path, tokens.durability_io).await.unwrap();
+        assert_eq!(reopened.list_for_thread("lead"), expected);
+    }
+
+    /// A crash before the journal was emptied after folding it into the file, and one in the middle of the next entry: the
+    /// reopened store holds every transition whose write returned, none of them older than written, and its next write
+    /// starts the journal afresh so that entries after it read back too.
+    #[tokio::test]
+    async fn a_stale_or_torn_journal_recovers_every_written_transition() {
+        let tokens = mixdog_rt::testing::tokens();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("work-provenance.json");
+        let journal_path = Journal::path(&path);
+        let lane = tokens.durability_io;
+        let read = move |path: PathBuf| async move {
+            lane.submit(&CancellationToken::new(), move |proof| mixdog_fsio::read(proof, &path)).unwrap().await.unwrap().unwrap()
+        };
+
+        let store = WorkProvenanceStore::open(path.clone(), tokens.durability_io).await.unwrap();
+        admitted(&store, record("agent", "lead", Some("turn-1"), None)).await;
+        store.bind_worker_session("agent", "worker", true).await;
+        let stale = read(journal_path.clone()).await;
+        assert!(!stale.is_empty(), "the binding was journaled");
+        store.disk.as_ref().unwrap().journal.lock().await.compact = true;
+        store.mark_settled("agent", WorkState::Completed, 900).await;
+        let agent = store.get("agent").unwrap();
+        drop(store);
+        let mut crashed = stale;
+        crashed.extend_from_slice(br#"{"version":1,"journalSeq":99,"records":[{"taskId":"#);
+        let write_path = journal_path.clone();
+        tokens.durability_io.submit(&CancellationToken::new(), move |proof| mixdog_fsio::write(proof, &write_path, crashed)).unwrap().await.unwrap().unwrap();
+
+        let reopened = WorkProvenanceStore::open(path.clone(), tokens.durability_io).await.unwrap();
+        assert_eq!(reopened.get("agent"), Some(agent.clone()), "the settlement, not the older binding the journal still held");
+        let mut shell = record("shell", "lead", Some("turn-2"), None);
+        shell.kind = WorkKind::ShellJob;
+        let lease = reopened.admit(shell).await.unwrap();
+        assert!(read(journal_path.clone()).await.is_empty(), "the write after an unended entry is the whole file");
+        reopened.set_queued_id("shell", "queued").await;
+        assert!(!read(journal_path).await.is_empty(), "later writes journal again");
+        let shell = reopened.get("shell").unwrap();
+        drop(lease);
+        drop(reopened);
+
+        let restarted = WorkProvenanceStore::open(path, tokens.durability_io).await.unwrap();
+        assert_eq!(restarted.list_for_thread("lead"), [agent, shell]);
+    }
+
+    /// A file an earlier build wrote after this one (no journal place) holds all there is: the journal beside it is not
+    /// replayed over it, and the first write is the whole file, so no journal entry ever sits beside such a file.
+    #[tokio::test]
+    async fn a_file_written_without_a_journal_is_not_overwritten_by_the_journal_beside_it() {
+        let tokens = mixdog_rt::testing::tokens();
+        let lane = tokens.durability_io;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("work-provenance.json");
+        let journal_path = Journal::path(&path);
+        let read = move |path: PathBuf| async move {
+            lane.submit(&CancellationToken::new(), move |proof| mixdog_fsio::read(proof, &path)).unwrap().await.unwrap().unwrap()
+        };
+
+        let store = WorkProvenanceStore::open(path.clone(), lane).await.unwrap();
+        let mut shell = record("shell", "lead", Some("turn-1"), None);
+        shell.kind = WorkKind::ShellJob;
+        let lease = store.admit(shell).await.unwrap();
+        store.bind_worker_session("shell", "worker", true).await;
+        assert!(!read(journal_path.clone()).await.is_empty(), "the running shell was journaled");
+        let mut settled = store.get("shell").unwrap();
+        drop(lease);
+        drop(store);
+        settled.state = WorkState::Completed;
+        settled.settled_at_ms = Some(900);
+        let older_build =
+            serde_json::to_vec_pretty(&PersistedState { version: FORMAT_VERSION, records: vec![settled.clone()], ..PersistedState::default() }).unwrap();
+        let write_path = path.clone();
+        lane.submit(&CancellationToken::new(), move |proof| mixdog_statefile::write_file(proof, &write_path, &older_build, &state_opts()).map(drop))
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap();
+
+        let reopened = WorkProvenanceStore::open(path.clone(), lane).await.unwrap();
+        assert_eq!(reopened.get("shell"), Some(settled.clone()), "the settlement the file holds, not the journal's running shell");
+        assert!(reopened.adopt(&|_| true).is_empty(), "nothing left to adopt");
+        reopened.set_queued_id("shell", "queued").await;
+        assert!(read(journal_path).await.is_empty(), "the first write is the whole file");
+        settled.queued_id = Some("queued".to_owned());
+        drop(reopened);
+
+        let restarted = WorkProvenanceStore::open(path, lane).await.unwrap();
+        assert_eq!(restarted.get("shell"), Some(settled));
+    }
+
     #[tokio::test]
     async fn open_streams_utf8_bom_and_recovers_corrupt_primary_from_backup() {
         let tokens = mixdog_rt::testing::tokens();
@@ -1558,7 +1872,8 @@ mod tests {
         active.runtime_id = "rt-curr".to_owned();
         active.completion_qid = Some("completion_live".to_owned());
         let live_lease = store.admit(active.clone()).await.unwrap();
-
+        // The next write folds the journal into the file.
+        store.disk.as_ref().unwrap().journal.lock().await.compact = true;
         store
             .suppress_completions(
                 "undo-2",
@@ -1587,6 +1902,7 @@ mod tests {
             version: FORMAT_VERSION,
             saved_at_ms: decoded.saved_at_ms,
             saved_by: decoded.saved_by.clone(),
+            journal_seq: decoded.journal_seq,
             records: expected_records.clone(),
             suppressions: expected_suppressions.clone(),
         };
@@ -1594,9 +1910,10 @@ mod tests {
         assert_eq!(String::from_utf8(disk_bytes).unwrap(), String::from_utf8(legacy_bytes).unwrap());
 
         let dir_path = dir.path().to_path_buf();
-        let entries =
+        let mut entries =
             tokens.durability_io.submit(&CancellationToken::new(), move |proof| mixdog_statefile::list_dir(proof, &dir_path)).unwrap().await.unwrap().unwrap();
-        assert_eq!(entries, vec!["work-provenance.json"]);
+        entries.sort();
+        assert_eq!(entries, vec!["work-provenance.json", "work-provenance.json.journal"]);
         drop(live_lease);
         drop(store);
 

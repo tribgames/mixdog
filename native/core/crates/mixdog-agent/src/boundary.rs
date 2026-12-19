@@ -85,6 +85,28 @@ enum BeforeSend {
 const CONTEXT_SHARE_RATIO: f64 = 0.15;
 const COMPACT_TARGET_MIN_TOKENS: u64 = 4_000;
 const MAX_BUFFER_RATIO: f64 = 0.25;
+/// Share of the model's whole window automatic compaction keeps free, whatever window the session chose.
+const MODEL_WINDOW_HEADROOM_RATIO: f64 = 0.05;
+/// The least headroom automatic compaction keeps free on a model whose window can spare it.
+const MODEL_WINDOW_HEADROOM_FLOOR_TOKENS: u64 = 30_000;
+
+/// The highest trigger automatic compaction allows on a model whose whole window is `model_window`: the window less the
+/// larger of 5% of it and 30,000 tokens. A window the floor would take half of or more keeps only its 5%.
+pub fn model_window_trigger_cap(model_window: u64) -> u64 {
+    let share = (model_window as f64 * MODEL_WINDOW_HEADROOM_RATIO).floor() as u64;
+    let headroom = if MODEL_WINDOW_HEADROOM_FLOOR_TOKENS.saturating_mul(2) >= model_window { share } else { share.max(MODEL_WINDOW_HEADROOM_FLOOR_TOKENS) };
+    model_window.saturating_sub(headroom).max(1)
+}
+
+/// The trigger the model's headroom allows ([`model_window_trigger_cap`]), never below the size a compaction leaves
+/// (`target_tokens`) plus the gap kept above it: a lower trigger would compact again on every send.
+pub fn headroom_trigger_cap(model_window: u64, target_tokens: u64, margin: u64) -> u64 {
+    model_window_trigger_cap(model_window).max(target_tokens.saturating_add(margin))
+}
+
+/// The transcript's notice of a compaction that took a summary written in the background (never the summary itself).
+pub const PREPARED_SUMMARY_NOTICE: &str = "Compacted using a summary written in the background.";
+
 /// Minimum share of the compaction trigger before an expired cache compacts a session.
 const COLD_COMPACT_MIN_CONTEXT_PERCENT: f64 = 10.0;
 
@@ -95,7 +117,13 @@ pub struct CompactSettings {
     pub auto: bool,
     /// A delegated agent: its trigger keeps the established precedence.
     pub agent_owner: bool,
+    /// The summary is written in the background near the trigger and swapped in at it (`compaction.precompute`).
+    pub precompute: bool,
+    /// An idle session's summary is written before its cache expires, for the auto-clear (`compaction.idlePrecompute`).
+    pub idle_precompute: bool,
     pub context_window: Option<u64>,
+    /// The model's whole window, whatever share of it the session chose; `None` when unknown.
+    pub model_window: Option<u64>,
     pub explicit_boundary: Option<u64>,
     /// An explicit limit below the boundary wins as the trigger.
     pub auto_limit: Option<u64>,
@@ -202,12 +230,18 @@ impl CompactPolicy {
             }
         };
         let legacy_target = (target + reserve).clamp(1, boundary);
-        let single_shot = reserve >= policy_trigger;
         // Main sessions must not compact into their own next trigger: keep a
         // 1%-of-boundary (up to 1,024) gap above the post-compact target.
         let margin = ((boundary as f64 * 0.01).floor() as u64).clamp(1, 1_024);
+        // A chosen window that reaches into the model's headroom compacts before it: the provider still needs room for the
+        // request's output and reserve there.
+        // A stated model window below the session's own is stale: the session's window is the least the model takes.
+        let headroom_cap = positive(s.model_window).map(|model| headroom_trigger_cap(model.max(window.unwrap_or(0)), target, margin));
+        let policy_trigger = headroom_cap.map_or(policy_trigger, |cap| policy_trigger.min(cap));
+        let single_shot = reserve >= policy_trigger;
         let base_trigger =
             if !single_shot && !s.agent_owner && explicit_limit.is_none() { policy_trigger.max(boundary.min(legacy_target + margin)) } else { policy_trigger };
+        let base_trigger = headroom_cap.map_or(base_trigger, |cap| base_trigger.min(cap));
         let trigger = base_trigger.saturating_sub(configured).max(1);
         Some(Self {
             boundary_tokens: boundary,
@@ -396,7 +430,7 @@ impl Run {
     }
 
     fn pending_tail_reminder(&self) -> Option<String> {
-        self.env.tail.as_deref().and_then(|tail| tail.text(&self.model))
+        self.env.tail.as_deref().and_then(|tail| tail.route_text(self.route_provider.as_deref(), &self.model))
     }
 
     async fn compactor_reduces(&mut self, compactor: &dyn Compactor, budget_tokens: u64, trigger: CompactTrigger, tail_reminder: Option<&str>) -> bool {
@@ -435,13 +469,32 @@ impl Run {
             }
             match self.pre_send_compact_pass(compact_attempted).await? {
                 BeforeSend::Ready => return Ok(()),
-                BeforeSend::Rewritten => compact_attempted = true,
+                BeforeSend::Rewritten => {
+                    compact_attempted = true;
+                    // A route the host held back to keep the old transcript's cache costs nothing now: the compacted one
+                    // is written anew wherever it goes. A move needs the new route's own tools and pressure check.
+                    if self.reconsider_after_rewrite().await? {
+                        self.adopt_request_tool_surface().await?;
+                        compact_attempted = false;
+                    }
+                }
                 BeforeSend::Rerouted => {
                     self.adopt_request_tool_surface().await?;
                     compact_attempted = false;
                 }
             }
         }
+    }
+
+    /// The route reconsidered for a request whose transcript was just rewritten; `true` when the run moved.
+    async fn reconsider_after_rewrite(&mut self) -> Result<bool, AgentError> {
+        let Some(route) = self.env.route.clone() else {
+            return Ok(false);
+        };
+        route.cache_broke();
+        let before = (self.provider.id().clone(), self.model.clone());
+        self.reconsider_route().await?;
+        Ok(before != (self.provider.id().clone(), self.model.clone()))
     }
 
     async fn session_pressure_for(&self, compactor: &dyn Compactor, tools: &[ToolDefinition]) -> SessionPressure {
@@ -510,8 +563,21 @@ impl Run {
         if !should {
             return Ok(BeforeSend::Ready);
         }
+        // A held summary replaces a proactive pass's own; an overflow or media pass must drop what it names now.
+        let prepared = if reactive || media_pressure { None } else { self.take_prepared(compactor.as_ref(), budget).await? };
         let result = self
-            .run_compaction(compactor.clone(), &policy, trigger_kind.clone(), pressure, budget, reactive, require_reduction, true, tail_reminder.as_deref())
+            .run_compaction(
+                compactor.clone(),
+                &policy,
+                trigger_kind.clone(),
+                pressure,
+                budget,
+                reactive,
+                require_reduction,
+                true,
+                tail_reminder.as_deref(),
+                prepared,
+            )
             .await;
         if let Some(error) = overflow
             && antigravity_fresh_replay_limit(self.provider.id().as_str()).is_some()
@@ -578,8 +644,21 @@ impl Run {
             return Ok(Resolution::Irreducible);
         }
         let counts_against_guard = self.ordinary_pressure_over_trigger(ordinary_pressure, trigger, &session);
+        // A summary held while the cache expired needs no cache: it is swapped in as this compaction.
+        let prepared = self.take_prepared(compactor.as_ref(), budget).await?;
         match self
-            .run_compaction(compactor, &policy, CompactTrigger::CacheExpired, pressure, budget, false, true, counts_against_guard, tail_reminder.as_deref())
+            .run_compaction(
+                compactor,
+                &policy,
+                CompactTrigger::CacheExpired,
+                pressure,
+                budget,
+                false,
+                true,
+                counts_against_guard,
+                tail_reminder.as_deref(),
+                prepared,
+            )
             .await?
         {
             Ran::Changed => Ok(Resolution::Compacted),
@@ -604,6 +683,7 @@ impl Run {
         require_reduction: bool,
         counts_against_guard: bool,
         tail_reminder: Option<&str>,
+        prepared: Option<crate::compact::prep::PreparedSummary>,
     ) -> Result<Ran, AgentError> {
         self.emit(RunEvent::Stage(Stage::Compacting));
         let request_tools = self.tools.definitions();
@@ -633,7 +713,7 @@ impl Run {
             target_budget_tokens: budget,
         };
         let spent = SummarySpendLog::default();
-        let request = CompactRequest {
+        let request = || CompactRequest {
             messages: &self.messages,
             budget_tokens: budget,
             trigger: trigger_kind.clone(),
@@ -644,7 +724,26 @@ impl Run {
             tail_reminder,
             spent: Some(&spent),
         };
-        let outcome = or_cancelled(&self.cancel, compactor.compact(request)).await;
+        let mut swapped = false;
+        let mut outcome = None;
+        if let Some(prepared) = &prepared {
+            match or_cancelled(&self.cancel, compactor.compact_prepared(request(), prepared)).await {
+                Some(Ok(output)) if !output.skipped => {
+                    swapped = true;
+                    outcome = Some(Some(Ok(output)));
+                }
+                // A swap that fails or reduces nothing leaves the pass to write its own summary.
+                Some(Ok(_)) => mixdog_rt::turn_trace!("[compact] prep session={} event=discarded reason=no_reduction", self.config.thread_id.as_str()),
+                Some(Err(CompactError::Failed(reason) | CompactError::Overflow(reason) | CompactError::RouteFailed(reason, _))) => {
+                    mixdog_rt::turn_trace!("[compact] prep session={} event=discarded reason={}", self.config.thread_id.as_str(), reason);
+                }
+                cancelled => outcome = Some(cancelled),
+            }
+        }
+        let outcome = match outcome {
+            Some(outcome) => outcome,
+            None => or_cancelled(&self.cancel, compactor.compact(request())).await,
+        };
         self.summaries.extend(summary_spends(&spent, &outcome));
         let output = match outcome.ok_or(AgentError::Aborted)? {
             Ok(output) => output,
@@ -653,12 +752,9 @@ impl Run {
                 let (CompactError::Overflow(message) | CompactError::Failed(message) | CompactError::RouteFailed(message, _)) = &error else {
                     return Err(AgentError::Aborted);
                 };
-                self.emit(make_pass(pre_pass, request_tools, PassStage::Failed { message: message.clone(), duration_ms: duration(&*self.env.clock) }));
-                self.emit(RunEvent::Compact(event(CompactStatus::Failed, before, pressure, duration(&*self.env.clock), 0, None)));
-                if counts_against_guard {
-                    self.compaction_guard.record_compaction();
-                    self.emit_compaction_stop_notice();
-                }
+                let failed = make_pass(pre_pass, request_tools, PassStage::Failed { message: message.clone(), duration_ms: duration(&*self.env.clock) });
+                let compact = event(CompactStatus::Failed, before, pressure, duration(&*self.env.clock), 0, None);
+                self.report_failed_pass(failed, compact, counts_against_guard);
                 // Agent mode retries a failed compaction quietly once per
                 // turn: the context is still under the model's boundary and
                 // the next send's pass compacts again.
@@ -674,13 +770,12 @@ impl Run {
             }
         };
         if let Some(usage) = &output.usage {
-            self.record_compact_usage(usage, output.input_excludes_cache);
+            self.record_compact_usage(usage, output.input_excludes_cache, output.summary_ms);
         }
         if output.skipped {
             self.emit(make_pass(pre_pass, request_tools, PassStage::Skipped));
             if counts_against_guard {
-                self.compaction_guard.record_compaction();
-                self.emit_compaction_stop_notice();
+                self.charge_compaction_guard();
             }
             return Ok(Ran::Unchanged);
         }
@@ -692,12 +787,9 @@ impl Run {
                 let message = format!(
                     "Antigravity CLI fresh replay requires {bytes} bytes (limit {limit}) with the active request reminder; refusing to commit an over-limit compaction."
                 );
-                self.emit(make_pass(pre_pass, request_tools, PassStage::Failed { message: message.clone(), duration_ms: duration(&*self.env.clock) }));
-                self.emit(RunEvent::Compact(event(CompactStatus::Failed, before, pressure, duration(&*self.env.clock), 0, None)));
-                if counts_against_guard {
-                    self.compaction_guard.record_compaction();
-                    self.emit_compaction_stop_notice();
-                }
+                let failed = make_pass(pre_pass, request_tools, PassStage::Failed { message: message.clone(), duration_ms: duration(&*self.env.clock) });
+                let compact = event(CompactStatus::Failed, before, pressure, duration(&*self.env.clock), 0, None);
+                self.report_failed_pass(failed, compact, counts_against_guard);
                 return Err(self.compact_error(CompactError::Failed(message), policy, budget, pressure));
             }
         }
@@ -709,6 +801,9 @@ impl Run {
             self.adopt_compacted(output.messages, &rewrite);
             compactor.adopted(&self.messages).await;
             folded = self.fold_compacted().await;
+            if swapped {
+                self.emit(RunEvent::Stage(Stage::Notice { message: PREPARED_SUMMARY_NOTICE.to_owned(), tone: crate::env::Tone::Info }));
+            }
         }
         // The gauge's scale: the compacted transcript's estimate plus the request reserve (the provider
         // baseline died with the old transcript).
@@ -731,6 +826,21 @@ impl Run {
         }
         folded?;
         Ok(if changed { Ran::Changed } else { Ran::Unchanged })
+    }
+
+    /// A failed pass's events, charged to the no-progress guard when the pass counts against it.
+    fn report_failed_pass(&mut self, pass: RunEvent, compact: CompactEvent, counts_against_guard: bool) {
+        self.emit(pass);
+        self.emit(RunEvent::Compact(compact));
+        if counts_against_guard {
+            self.charge_compaction_guard();
+        }
+    }
+
+    /// A pass that counts against the no-progress guard, and the guard's stop notice once it trips.
+    fn charge_compaction_guard(&mut self) {
+        self.compaction_guard.record_compaction();
+        self.emit_compaction_stop_notice();
     }
 
     pub(crate) fn emit_compaction_stop_notice(&self) {
@@ -774,8 +884,90 @@ impl Run {
         self.adopt_request_tool_surface().await
     }
 
-    /// A compaction's own model usage goes to the host and into the run's aggregate.
-    fn record_compact_usage(&mut self, usage: &Usage, input_excludes_cache: bool) {
+    /// Right after a settled response, while the cache it read is just written: a summary of the conversation it answered
+    /// starts in the background when the room left to the trigger is within the session's lead. It is held unapplied.
+    pub(crate) fn consider_summary_prep(&mut self) {
+        let Some(compactor) = self.env.compactor.clone() else { return };
+        let Some(prep) = compactor.summary_prep() else { return };
+        if !self.precompute_on(&prep) {
+            return;
+        }
+        let Some(settings) = self.config.compact.clone() else { return };
+        let Some(policy) = CompactPolicy::resolve(&settings) else { return };
+        let Some(prompt) = self.context.tokens.filter(|_| !self.context.stale_after_compact) else { return };
+        if self.compaction_guard.is_stopped() {
+            return;
+        }
+        let budget = policy.target_budget();
+        let provider = self.provider.id().as_str().to_owned();
+        let estimating = compactor.clone();
+        let tail_tokens = move |messages: &[AgentMessage]| estimating.estimate_tokens(messages);
+        let checking = compactor.clone();
+        let can_prepare = move || checking.can_prepare_summary();
+        let point = crate::compact::prep::PrepPoint {
+            session: self.config.thread_id.as_str(),
+            messages: &self.messages,
+            provider: &provider,
+            model: &self.model,
+            prompt_tokens: prompt,
+            trigger_tokens: policy.trigger_tokens,
+            budget_tokens: budget,
+            agent_owner: settings.agent_owner,
+            can_prepare: &can_prepare,
+            tail_tokens: &tail_tokens,
+        };
+        let snapshot = &self.messages;
+        prep.settled(&point, |spent| {
+            // The request just settled is the one the summary forks, whatever the loop sends before the job runs.
+            let (writer, messages) = (compactor.pin_summary(), snapshot.clone());
+            Box::pin(crate::compact::prep::written_by(writer, messages, budget, spent))
+        });
+    }
+
+    /// Whether summaries ahead are on (`compaction.precompute`). Switched off since one started, the summary written or
+    /// held is let go, and what it spent is billed (now, or as a stopped one ends); either way what waits is billed.
+    fn precompute_on(&mut self, prep: &crate::compact::prep::SummaryPrep) -> bool {
+        let on = self.config.compact.as_ref().is_some_and(|settings| settings.precompute);
+        if !on {
+            prep.cancel(self.config.thread_id.as_str(), "precompute_off");
+        }
+        self.bill_prepared(prep);
+        on
+    }
+
+    /// What the session's background summaries spent since the run last asked, recorded as compactions' own usage.
+    fn bill_prepared(&mut self, prep: &crate::compact::prep::SummaryPrep) {
+        for bill in prep.bills(self.config.thread_id.as_str()) {
+            if let Some(usage) = &bill.usage {
+                self.record_compact_usage(usage, bill.input_excludes_cache, bill.summary_ms);
+            }
+            self.summaries.extend(bill.spends);
+        }
+    }
+
+    /// The session's held summary for this request, waiting for one still being written; `None` when none fits it.
+    async fn take_prepared(&mut self, compactor: &dyn Compactor, budget: u64) -> Result<Option<crate::compact::prep::PreparedSummary>, AgentError> {
+        let Some(prep) = compactor.summary_prep() else { return Ok(None) };
+        if !self.precompute_on(&prep) {
+            return Ok(None);
+        }
+        let provider = self.provider.id().as_str().to_owned();
+        let tail_tokens = |messages: &[AgentMessage]| compactor.estimate_tokens(messages);
+        let point = crate::compact::prep::SwapPoint {
+            session: self.config.thread_id.as_str(),
+            messages: &self.messages,
+            provider: &provider,
+            model: &self.model,
+            budget_tokens: budget,
+            tail_tokens: &tail_tokens,
+        };
+        let taken = or_cancelled(&self.cancel, prep.take(&point)).await.ok_or(AgentError::Aborted)?;
+        self.bill_prepared(&prep);
+        Ok(taken)
+    }
+
+    /// A compaction's own model usage goes to the host and into the run's aggregate, with the summary request's time.
+    fn record_compact_usage(&mut self, usage: &Usage, input_excludes_cache: bool, summary_ms: Option<f64>) {
         let (reasoning_tokens, reasoning_tokens_complete) = crate::run::reasoning_usage(usage);
         self.emit(RunEvent::CompactUsage {
             iteration: self.iterations + 1,
@@ -783,6 +975,7 @@ impl Run {
             reasoning_tokens,
             reasoning_tokens_complete,
             input_excludes_cache,
+            request_ms: summary_ms.filter(|ms| ms.is_finite() && *ms > 0.0).map_or(0, |ms| ms.round() as u64),
         });
         self.last_usage = Some(add_usage(self.last_usage.take(), usage));
         if self.first_turn_usage.is_none() {

@@ -50,7 +50,13 @@ const FIXTURES = {
       status: 'Failed · ',
       note: 'Exit code 1',
     },
-    ko: { verb: '커맨드 실행', header: 'type C:\\secret\\config.json', tone: 'error', status: '실패 · ', note: '종료 코드 1' },
+    ko: {
+      verb: '커맨드 실행',
+      header: 'type C:\\secret\\config.json',
+      tone: 'error',
+      status: '실패 · ',
+      note: '종료 코드 1',
+    },
   },
   grep: {
     item: {
@@ -159,7 +165,10 @@ test(
   'github rows keep the target apart from the localized action',
   inLanguage('ko', () => {
     const row = (args) => present({ id: 'h', name: 'github', args, result: '{}' });
-    assert.equal(row({ action: 'pr.create', repo: 'a/b', title: 'New PR' }).subject, '풀 리퀘스트 만들기 · a/b · New PR');
+    assert.equal(
+      row({ action: 'pr.create', repo: 'a/b', title: 'New PR' }).subject,
+      '풀 리퀘스트 만들기 · a/b · New PR'
+    );
     assert.equal(row({ action: 'issue.list', repo: 'a/b' }).subject, '이슈 목록 · a/b');
     assert.equal(row({ action: 'pr.view', repo: 'a/b', number: 7 }).subject, 'PR 보기 · #7 · a/b');
     assert.equal(row({ action: 'issue.comments', repo: 'a/b', number: 3 }).subject, '댓글 읽기 · #3 · a/b');
@@ -243,32 +252,21 @@ test(
   })
 );
 const cue =
-  'Wait ceiling reached; task still running. If periodic reports were requested, write the user-facing report now, then call task wait for the next interval; otherwise continue independent work or end the turn.';
-test('the wait cue is dropped only from a task wait result', () => {
+  'Wait ceiling reached; task still running. Give any requested progress update. Continue independent work or wait again if the result is required.';
+test('a guidance paragraph after real output stays in a task read or agent body', () => {
   const body = `[stdout]\nbuilding\n\n${cue}`;
-  const task = (action) => present({ id: 't', name: 'task', args: { action, task_id: JOB }, result: body });
-  assert.equal(task('wait').outputText, '[stdout]\nbuilding');
-  assert.equal(task('read').outputText, body);
+  assert.equal(
+    present({ id: 't', name: 'task', args: { action: 'read', task_id: JOB }, result: body }).outputText,
+    body
+  );
+  const envelope = `background task\ntask_id: ${JOB}\nlabel: sleep 100\nstatus: running\n\n[stdout]\nbuilding\n\n${cue}`;
+  assert.ok(
+    present({ id: 'r', name: 'task', args: { action: 'read', task_id: JOB }, result: envelope }).outputText.includes(
+      cue
+    )
+  );
   const answer = `Example:\n\`\`\`\nlog\n\n${cue}`;
   assert.equal(present({ id: 'a', name: 'agent', args: { type: 'spawn' }, result: answer }).outputText, answer);
-});
-
-test('a task wait envelope loses its cue; the same envelope from a task read keeps it', () => {
-  const cues = [
-    'Wait interrupted by new user input; task still running. Handle the new message now and reply to it before waiting on this task again.',
-    'Wait ceiling reached; task still running. Give any requested progress update. Continue independent work or wait again if the result is required.',
-    'Wait ceiling reached again (2 times); task still running. Check progress (task read output:tail or the log file). If stuck, cancel it; otherwise continue independent work or wait again if the result is required.',
-    cue,
-  ];
-  const envelope = `background task\ntask_id: ${JOB}\nlabel: sleep 100\nstatus: running\n\n[stdout]\nbuilding`;
-  for (const text of cues) {
-    const result = `${envelope}\n\n${text}`;
-    const wait = present({ id: 'w', name: 'task', args: { action: 'wait', task_id: JOB }, result });
-    assert.equal(wait.outputText.includes('Wait '), false, text);
-    assert.match(wait.outputText, /building/);
-    const read = present({ id: 'r', name: 'task', args: { action: 'read', task_id: JOB }, result });
-    assert.ok(read.outputText.includes(text), text);
-  }
 });
 
 // ── outcomes the row must state ─────────────────────────────────────────────

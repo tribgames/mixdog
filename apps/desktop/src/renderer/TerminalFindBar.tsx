@@ -131,7 +131,7 @@ export function TerminalFindBar({
         disabled={noMatches}
         onClick={() => run(query, options, -1)}
       >
-        <ChevronUp size={15} aria-hidden="true" />
+        <ChevronUp size={16} aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -141,7 +141,7 @@ export function TerminalFindBar({
         disabled={noMatches}
         onClick={() => run(query, options, 1)}
       >
-        <ChevronDown size={15} aria-hidden="true" />
+        <ChevronDown size={16} aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -150,7 +150,7 @@ export function TerminalFindBar({
         data-tooltip={t('Close')}
         onClick={close}
       >
-        <X size={15} aria-hidden="true" />
+        <X size={16} aria-hidden="true" />
       </button>
     </div>
   );

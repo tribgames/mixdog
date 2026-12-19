@@ -43,11 +43,11 @@ export function useMixyFirstPane(active: boolean) {
 
 type Run = (capability: DesktopCapability, args?: unknown[]) => Promise<unknown>;
 
-/** Saves Mixy's definition from the 대표 에이전트 dialog: its name and face
- *  and PERSONA.md / AGENT.md in its own folder (bots/mixy), its own model
- *  (never the Lead's Main route), then the created flag. Over a v1.3.0
- *  automatic Mixy it names the existing one and keeps its thread. False when
- *  a step failed (shown by `run`). */
+/** Saves Mixy's definition from the 대표 에이전트 dialog: its name, face, and
+ *  PERSONA.md in its own folder (bots/mixy), its way of working (only when
+ *  present, backed by rules/bot-mode/MIXY.md), its own model (never the Lead's
+ *  Main route), then the created flag. Over a v1.3.0 automatic Mixy it names the
+ *  existing one and keeps its thread. False when a step failed (shown by `run`). */
 export async function createMixy(run: Run, payload: RecordValue): Promise<boolean> {
   const identity = await run('saveLeadIdentity', [
     { name: String(payload.name || ''), ...(payload.avatar ? { avatar: payload.avatar } : {}) },

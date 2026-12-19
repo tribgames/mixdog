@@ -114,6 +114,8 @@ pub struct TurnPathParts {
     pub reuses: Arc<super::result_reuse::LiveReuses>,
     /// The agents that run turns outside the loop; `None` runs every turn in it.
     pub outside: Option<Arc<dyn super::factory::OutsideAgents>>,
+    /// Where a call new user input moves out of the foreground goes on; `None` keeps every call in the foreground.
+    pub background: Option<mixdog_agent::tools::ToolBackground>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -196,6 +198,7 @@ impl TurnPath {
             search_usage,
             reuses,
             outside,
+            background,
         } = parts;
         let io = ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io };
         // A tool result's images enter the attachment store through the one importer, as every other ingress does.
@@ -250,6 +253,7 @@ impl TurnPath {
             liveness: liveness.clone(),
             search_usage,
             outside,
+            background,
         };
         let mut built = None;
         let directory = build_directory(host, deps, |directory, facts| {

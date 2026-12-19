@@ -307,7 +307,7 @@ async function launchSendFixture(t, surface) {
 }
 
 for (const surface of ['phone', 'desktop']) {
-  test(`${surface}: the sent bubble, the composer and the history move together in one frame`, async (t) => {
+  test(`${surface}: the sent bubble shows in the frame the composer clears and eases in with the end kept`, async (t) => {
     const { page, errors } = await launchSendFixture(t, surface);
     const before = await page.evaluate(async () => (await window.sampleFrames(2, 'fixture:sent-1')).at(-1));
     const frames = await page.evaluate(async () => {
@@ -321,21 +321,40 @@ for (const surface of ['phone', 'desktop']) {
     assert.ok(landed >= 0, 'the sent bubble reaches the screen');
     const shrunk = frames.findIndex((frame) => frame.composer.height < before.composer.height - 1);
     assert.ok(shrunk >= 0, 'the composer card clears and shrinks');
-    // The heart of it: the composer never shrinks without the bubble.
+    // The composer never shrinks without the bubble, and the bubble shows in that same frame: no blank frame between.
     assert.equal(shrunk, landed, 'the composer shrinks in the very frame the bubble lands');
+    const resting = frames.at(-1);
+    const shown = frames[landed].row.height;
+    assert.ok(
+      shown > 1 && shown < resting.row.height - 1,
+      `${surface}: the bubble shows in the frame it lands, part of the way in (${shown} of ${resting.row.height}px)`
+    );
 
-    // The same frame carries the final layout: from there nothing moves, not
-    // the bubble, the history above it, nor the composer, through the host's
-    // acknowledgement and the durable row replacing the optimistic one.
-    const resting = frames[landed];
+    // From there the bubble eases up into place: the composer stays, the end is kept in every frame, and the history
+    // only rises, over several frames.
+    assert.ok(
+      frames[landed].last.top <= before.last.top + 1,
+      `${surface}: the history moved down as the bubble landed`
+    );
+    let moves = 0;
     for (const [index, frame] of frames.slice(landed).entries()) {
+      const at = landed + index;
+      assert.ok(
+        Math.abs(frame.composer.top - resting.composer.top) <= 1,
+        `${surface}: the composer moved ${frame.composer.top - resting.composer.top}px at frame ${at}`
+      );
+      assert.ok(Math.abs(frame.gap) <= 1, `${surface}: the transcript left its end (${frame.gap}) at frame ${at}`);
+      if (index === 0) continue;
+      const step = frame.last.top - frames[at - 1].last.top;
+      assert.ok(step <= 1, `${surface}: the history moved down ${step}px at frame ${at}`);
+      if (step < -0.5) moves += 1;
+    }
+    assert.ok(moves >= 2, `${surface}: the history rose over ${moves} frames`);
+    // At rest, through the host's acknowledgement and the durable row replacing the optimistic one.
+    for (const frame of frames.slice(-12)) {
       for (const part of ['row', 'last', 'composer']) {
-        assert.ok(
-          Math.abs(frame[part].top - resting[part].top) <= 1,
-          `${surface}: ${part} moved ${frame[part].top - resting[part].top}px at frame ${landed + index}`
-        );
+        assert.ok(Math.abs(frame[part].top - resting[part].top) <= 1, `${surface}: ${part} still moving at rest`);
       }
-      assert.ok(Math.abs(frame.gap) <= 1, `${surface}: the transcript stays at its end (${frame.gap})`);
     }
     // The bubble rests just above the working band, that above the composer.
     assert.ok(resting.row.bottom <= resting.status.top + 1, 'the bubble sits above the working band');

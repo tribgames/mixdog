@@ -22,9 +22,11 @@ export interface TranscriptRowNodes {
   retain(window: RetainedWindow): void;
 }
 
+/** `leaving`: keys of rows drawn while they ease shut; the rows around them already stand as without them. */
 export function createTranscriptRowNodes(
   rows: readonly TranscriptRowModel[],
-  renderRow: RenderRow
+  renderRow: RenderRow,
+  leaving: ReadonlySet<unknown> = new Set()
 ): TranscriptRowNodes {
   const nodes = new Map<number, ReactNode>();
   const painted = new Map<number, boolean>();
@@ -40,6 +42,7 @@ export function createTranscriptRowNodes(
   };
   const paints = (index: number): boolean => {
     if (index < 0 || index >= rows.length) return false;
+    if (leaving.has(rows[index]?.key)) return false;
     const known = painted.get(index);
     if (known !== undefined) return known;
     return !paintsNothing(nodeAt(index));

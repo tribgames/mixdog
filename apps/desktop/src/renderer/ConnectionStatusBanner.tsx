@@ -1,3 +1,4 @@
+import { X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -267,7 +268,7 @@ function Notices({ serverName }: { serverName: string }) {
               aria-label={t('Dismiss')}
               onClick={() => setNotices((current) => current.filter((entry) => entry.id !== id))}
             >
-              ×
+              <X size={16} aria-hidden="true" />
             </button>
           </div>
         );

@@ -131,8 +131,8 @@ function PagedReply({
     <>
       <div className="skin-companion-reply-bar">
         <span className="skin-companion-reply-name">{name}</span>
-        {tool(t('Copy'), 'skin-companion-reply-copy', <Copy size={15} aria-hidden="true" />, onCopy)}
-        {tool(t('Close'), 'skin-companion-reply-close', <X size={15} aria-hidden="true" />, onClose)}
+        {tool(t('Copy'), 'skin-companion-reply-copy', <Copy size={16} aria-hidden="true" />, onCopy)}
+        {tool(t('Close'), 'skin-companion-reply-close', <X size={16} aria-hidden="true" />, onClose)}
       </div>
       <div ref={clip} className="skin-companion-page-clip">
         <ReplyMarkdown key={index} className="skin-companion-page" page={pages[index]} />

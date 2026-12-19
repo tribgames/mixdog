@@ -1,7 +1,7 @@
 //! Guards against shell-tool misuse, run
 //! before policy, hooks and execution:
-//!   1. a leading whole-second sleep of 2 s or more is rejected (a wait belongs to background +
-//!      task wait);
+//!   1. a leading whole-second sleep of 2 s or more is rejected (a wait belongs to background and
+//!      the completion notification);
 //!   2. a plain leading `cd <dir>` moves into the `cwd` argument with a note (a `cd` that cannot
 //!      be moved without changing the command's meaning is left in the command);
 //!   3. a command `cover::covering_tool_calls` proves is covered by offered built-in tools runs
@@ -54,7 +54,7 @@ fn leading_sleep_failure(command: &str, powershell: bool) -> Option<String> {
     }
     let shown = mixdog_js::number_to_string(seconds);
     Some(super::shell::tool_failure(&format!(
-        "Blocked: the leading sleep of {shown} s was not run. For a long-running command use background:true; its completion arrives automatically. To wait for a specific task when the result is needed now, use task wait — do not poll in a sleep loop. A deliberate delay under {} seconds is allowed.",
+        "Blocked: the leading sleep of {shown} s was not run. For a long-running command use background:true; its completion arrives automatically as a notification that starts your next turn, so end the turn instead of waiting — do not poll in a sleep loop. A deliberate delay under {} seconds is allowed.",
         LEADING_SLEEP_MIN_SECONDS as u32
     )))
 }
@@ -761,7 +761,7 @@ mod tests {
     fn a_leading_sleep_of_two_seconds_or_more_is_refused_in_a_foreground_command() {
         for (command, seconds) in [("sleep 5", "5"), ("sleep 2; echo done", "2"), ("sleep 3 && ls", "3"), ("  sleep 3\nls", "3")] {
             let want = format!(
-                "Error: [shell-tool-failed] Blocked: the leading sleep of {seconds} s was not run. For a long-running command use background:true; its completion arrives automatically. To wait for a specific task when the result is needed now, use task wait — do not poll in a sleep loop. A deliberate delay under 2 seconds is allowed."
+                "Error: [shell-tool-failed] Blocked: the leading sleep of {seconds} s was not run. For a long-running command use background:true; its completion arrives automatically as a notification that starts your next turn, so end the turn instead of waiting — do not poll in a sleep loop. A deliberate delay under 2 seconds is allowed."
             );
             assert_eq!(refusal_text(guarded(command, None, false, false)), want, "{command:?}");
         }

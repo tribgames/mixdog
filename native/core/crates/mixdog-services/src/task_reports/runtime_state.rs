@@ -165,7 +165,9 @@ impl RuntimeLiveness {
             working.insert(id.clone());
             let owner_session_id = js_trim(&text_of(&first_truthy(&entry.session, "ownerSessionId", "parentSessionId"))).to_owned();
             let agent = lower(&entry.session, "agent");
-            if !owner_session_id.is_empty() && owner_session_id != *id && (lower(&entry.session, "owner") == "agent" || (!agent.is_empty() && agent != "lead"))
+            if !owner_session_id.is_empty()
+                && owner_session_id != *id
+                && (entry.session.as_object().is_some_and(mixdog_store::agent_mode::is_agent_owner) || (!agent.is_empty() && agent != "lead"))
             {
                 agent_working.insert(owner_session_id);
             }

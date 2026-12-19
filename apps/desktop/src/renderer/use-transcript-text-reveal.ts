@@ -5,27 +5,42 @@ import {
   createRevealHoldScan,
   pacedRevealCeiling,
   pacedRevealStep,
+  pacedWordEnd,
   type RevealHoldScan,
   revealHold,
 } from './stream-reveal-hold';
 import { transcriptRowNamespace } from './transcript-virtual-cache';
+import { useEntryOnScreen } from './use-session-entry-trace';
 
 /** Unpaced: least time between two paints of a growing part. */
 export const REVEAL_INTERVAL_MS = 33;
-/** Paced: what waits drains at `backlog / REVEAL_LAG_MS` characters a ms, so text arriving steadily shows about this
- *  long after it arrives, a burst raises the rate in proportion and a stall of a few hundred ms keeps text flowing (the
- *  lag the stepped pacer before this one aimed for). */
-const REVEAL_LAG_MS = 550;
+/** Paced: text shows at most this long after it arrives, early in a part: what arrived longer ago shows by then
+ *  (the floor), and each frame reveals at the slowest speed that keeps every arrival inside it. */
+export const REVEAL_LAG_MS = 300;
+/** Paced: the lag grows by this share of the time the part has streamed, a reserve that rides out a stall. */
+const REVEAL_LAG_SHARE = 0.1;
+/** Paced: the lag spans this many average gaps between deliveries, and the ease, when that is longer (a relayed
+ *  stream arrives a round trip at a time): one delivery drains until the next arrives. */
+const REVEAL_GAP_SHARE = 1.5;
+/** Paced: the longest lag, however long the part streamed or far apart its deliveries are. */
+export const REVEAL_LAG_MAX_MS = 1200;
+/** Paced: the reveal speeds up toward what it needs over about this long, aiming that much before each deadline so a
+ *  burst picks up speed instead of landing; it slows down at once. */
+const REVEAL_EASE_MS = 120;
+/** Paced: how fast the lag may shrink while text waits, in ms a ms. */
+const REVEAL_LAG_SHRINK = 0.5;
+/** Paced: the share of a new gap between deliveries the gap they average takes. */
+const REVEAL_GAP_WEIGHT = 0.3;
 /** Paced: the slowest rate while anything waits, the stepped pacer's slowest cadence (22 characters per 150 ms), so a
  *  short backlog shows as soon as it did. */
 const REVEAL_MIN_CHARS_PER_MS = 22 / 150;
+/** Paced: the shortest time a deadline is taken to be away: one frame at 60 Hz. */
+const REVEAL_FRAME_MS = 1000 / 60;
 /** Paced: an ended part shows what still waits within this long, at an even rate (a 200 characters/s stream leaves
  *  about 110 waiting, some 15 frames at 60 Hz). */
 export const REVEAL_END_MS = 250;
-/** Paced: a first text longer than this shows at once, unfaded (streamFadeTimeline's `primed`). */
-export const REVEAL_JOIN_CHARS = 400;
-/** Paced: one delivery this large over a backlog this large shows at once. */
-const REVEAL_REJOIN_CHARS = 600;
+/** Paced: a row in a pane out of view reveals this often, not every frame. */
+const REVEAL_OFFSCREEN_MS = 100;
 const REGISTRY_LIMIT = 64;
 
 /** The conversation is entering, its rows laid out unseen: what a live part received before it was shown is no
@@ -40,10 +55,13 @@ export function streamingTextPaints(text: string): boolean {
   return PAINTING_CHAR.test(text);
 }
 
-/** Paced: characters a ms revealed while `backlog` characters wait; an ended part's remaining `endsIn` ms hold it to
- *  an even rate that shows the rest by then. */
-export function revealRate(backlog: number, endsIn = Number.POSITIVE_INFINITY): number {
-  return Math.max(backlog / REVEAL_LAG_MS, REVEAL_MIN_CHARS_PER_MS, backlog / Math.max(1, endsIn));
+/** Paced: how long after it arrives text may show, in a part that has streamed for `streamedMs` with deliveries
+ *  `gapMs` apart on average (0: one so far). */
+export function revealLag(streamedMs: number, gapMs: number): number {
+  return Math.min(
+    REVEAL_LAG_MAX_MS,
+    Math.max(REVEAL_LAG_MS + REVEAL_LAG_SHARE * streamedMs, REVEAL_GAP_SHARE * gapMs + REVEAL_EASE_MS)
+  );
 }
 
 /** A part's reveal, while it streams or drains and a row shows it. An ended part's is let go once it shows all its text,
@@ -70,10 +88,28 @@ interface RevealEntry {
   timer: ReturnType<typeof setTimeout> | null;
   /** Paced: the animation frame that reveals next. */
   frame: ReturnType<typeof requestAnimationFrame> | null;
+  /** Paced, its row in a pane out of view: the tick that reveals next, and whether it is. */
+  slow: ReturnType<typeof setTimeout> | null;
+  offscreen: boolean;
   /** Paced: when the last frame revealed (or the reveal restarted). */
   frameAt: number;
   /** Paced: the fraction of a character the frames so far left over. */
   carry: number;
+  /** Paced: characters a ms revealed lately. */
+  speed: number;
+  /** Paced: when the reveal began, the start of the time the lag's share grows with. */
+  startedAt: number;
+  /** Paced: the deliveries not yet past the lag, oldest first: when each arrived and the end of what may show it made. */
+  arrivals: { at: number; end: number }[];
+  /** Paced: the end of what the last delivery made show (what arrivals tell of). */
+  arrived: number;
+  /** Paced: when the last delivery arrived (null: none), and the gap between deliveries on average (0: one so far). */
+  arrivedAt: number | null;
+  gap: number;
+  /** Paced: what arrived longer than the lag ago, which shows. */
+  floor: number;
+  /** Paced: the lag the last frame kept (0: none yet, or nothing waited since). */
+  lag: number;
   /** Paced: nothing waited; the next arrival times the reveal from itself. */
   idle: boolean;
   /** Paced: the part ended with text still waiting, which shows by `endsAt`. */
@@ -161,21 +197,36 @@ function pause(entry: RevealEntry): void {
   entry.timer = null;
   if (entry.frame !== null) cancelAnimationFrame(entry.frame);
   entry.frame = null;
+  if (entry.slow !== null) clearTimeout(entry.slow);
+  entry.slow = null;
 }
 
-/** Paced: `entry` reveals on the coming animation frames. A hidden document
- *  has none: what may show shows at once. */
+/** Paced: `entry` reveals on the coming animation frames, or, its row in a pane out of view, every
+ *  REVEAL_OFFSCREEN_MS. A hidden document has none: what may show shows at once. */
 function animate(entry: RevealEntry): void {
   if (documentHidden()) {
     showUnpaced(entry);
     notify(entry);
     return;
   }
-  if (entry.frame !== null) return;
-  entry.frame = requestAnimationFrame(() => {
+  if (entry.frame !== null || entry.slow !== null) return;
+  const next = () => {
     entry.frame = null;
+    entry.slow = null;
     if (reveal(entry, performance.now())) animate(entry);
-  });
+  };
+  if (entry.offscreen) entry.slow = setTimeout(next, REVEAL_OFFSCREEN_MS);
+  else entry.frame = requestAnimationFrame(next);
+}
+
+/** Paced: whether `entry`'s row is in a pane out of view; back in view, it reveals on the next frame. */
+function placeReveal(entry: RevealEntry, offscreen: boolean): void {
+  if (entry.offscreen === offscreen) return;
+  entry.offscreen = offscreen;
+  if (offscreen || entry.slow === null) return;
+  clearTimeout(entry.slow);
+  entry.slow = null;
+  animate(entry);
 }
 
 /** A row of `key` mounts: its reveal runs while any is mounted. */
@@ -222,6 +273,8 @@ function showUnpaced(entry: RevealEntry): void {
   entry.idle = true;
   if (entry.frame !== null) cancelAnimationFrame(entry.frame);
   entry.frame = null;
+  if (entry.slow !== null) clearTimeout(entry.slow);
+  entry.slow = null;
   revisions += 1;
   entry.revision = revisions;
 }
@@ -248,9 +301,31 @@ function tick(entry: RevealEntry): void {
   notify(entry);
 }
 
-/** Paced: one animation frame of `entry`'s reveal at `now`: at least a
- *  character while any waits, more as the backlog grows (revealRate). Whether
- *  it reveals on in the next frame. */
+/** Paced: the characters a ms `entry` reveals in the frame at `now`, `elapsed` after the last: what arrived a lag ago
+ *  is due (the floor), and the speed eases toward the slowest that shows each later delivery a REVEAL_EASE_MS before
+ *  its own deadline. While text waits the lag shrinks no faster than REVEAL_LAG_SHRINK, so deliveries speeding up
+ *  after a slow stretch bring no backlog due at once. */
+function pacedSpeed(entry: RevealEntry, now: number, elapsed: number): number {
+  const lag = Math.max(revealLag(now - entry.startedAt, entry.gap), entry.lag - elapsed * REVEAL_LAG_SHRINK);
+  entry.lag = lag;
+  const arrivals = entry.arrivals;
+  let due = 0;
+  while (due < arrivals.length && (arrivals[due]?.at ?? now) <= now - lag) due += 1;
+  if (due > 0) entry.floor = Math.max(entry.floor, arrivals[due - 1]?.end ?? 0);
+  arrivals.splice(0, due);
+  let need = REVEAL_MIN_CHARS_PER_MS;
+  for (const { at, end } of arrivals) {
+    need = Math.max(need, (end - entry.shown) / Math.max(REVEAL_FRAME_MS, at + lag - REVEAL_EASE_MS - now));
+  }
+  // Speeding up and slowing down both ease over REVEAL_EASE_MS; what waits never drains sooner than that, so the reveal
+  // slows with a backlog it nearly caught up on instead of running into the newest text and stalling there.
+  const eased = entry.speed + (need - entry.speed) * Math.min(1, elapsed / REVEAL_EASE_MS);
+  entry.speed = Math.min(eased, Math.max(need, (entry.ceiling - entry.shown) / REVEAL_EASE_MS));
+  return entry.speed;
+}
+
+/** Paced: one animation frame of `entry`'s reveal at `now`: at least a character while any waits, more as deliveries
+ *  come faster (pacedSpeed); ended, what waits shows evenly by its deadline. Whether it reveals on in the next frame. */
 function reveal(entry: RevealEntry, now: number): boolean {
   // No row mounted: the next mount resumes it.
   if (!entry.paced || !subscribed(entry.key)) return false;
@@ -272,10 +347,30 @@ function reveal(entry: RevealEntry, now: number): boolean {
   entry.frameAt = now;
   // Ended: a next frame as far off as this one was would come past the deadline, so this one shows what still waits.
   const last = 2 * elapsed >= endsIn;
-  const allowance = last ? backlog : entry.carry + revealRate(backlog, endsIn) * elapsed;
-  const chars = Math.max(1, Math.floor(allowance));
-  entry.carry = Math.max(0, allowance - chars);
-  entry.shown = pacedRevealStep(text, Math.max(entry.shown, first), entry.ceiling, chars, entry.scan);
+  const rate = entry.draining
+    ? Math.max(REVEAL_MIN_CHARS_PER_MS, backlog / Math.max(1, endsIn))
+    : pacedSpeed(entry, now, elapsed);
+  const allowance = last ? backlog : entry.carry + rate * elapsed;
+  const floor = entry.draining ? 0 : entry.floor - entry.shown;
+  // A frame still paying back a line that showed whole (below) reveals nothing, unless something is due.
+  if (allowance < 1 && floor <= 0 && entry.carry < 0) {
+    entry.carry = allowance;
+    return true;
+  }
+  const chars = Math.max(1, Math.floor(allowance), floor);
+  const from = Math.max(entry.shown, first);
+  let end = pacedRevealStep(text, from, entry.ceiling, chars, entry.scan);
+  // A step ends on a word boundary: on to the end of the word, or, a word still arriving at the ceiling, back to its
+  // start (unless something is due).
+  const word = pacedWordEnd(text, from, end, entry.ceiling, !entry.ended && !last && floor <= 0);
+  if (word > end) end = pacedRevealStep(text, from, entry.ceiling, word - from, entry.scan);
+  else if (word < end) end = word;
+  entry.shown = end;
+  // A step past the frame's share (a held line, a table row or fence, showing whole; a word's end) is paid back by the
+  // frames after; one short of it (a word held back) leaves its share to them.
+  const advanced = end - from;
+  entry.carry =
+    advanced >= chars ? Math.max(0, allowance - chars) - (advanced - chars) : Math.max(0, allowance - advanced);
   if (entry.shown >= entry.ceiling) {
     entry.idle = true;
     entry.draining = false;
@@ -299,25 +394,17 @@ if (typeof document !== 'undefined') {
   });
 }
 
-/** Paced: what a part's first text shows: all of it when long or nobody can
- *  see it paced in, else a frame's first character. */
+/** Paced: what a part's first text shows: all of it when nobody can see it paced in, else a frame's first character. */
 function firstShown(text: string, ceiling: number, scan: RevealHoldScan): number {
   const first = text.search(/\S/);
   if (first === -1 || first >= ceiling) return 0;
-  return ceiling > REVEAL_JOIN_CHARS || documentHidden() ? ceiling : pacedRevealStep(text, first, ceiling, 1, scan);
+  return documentHidden() ? ceiling : pacedRevealStep(text, first, ceiling, 1, scan);
 }
 
 function commonPrefix(left: string, right: string, limit: number): number {
   let at = 0;
   while (at < limit && left.charCodeAt(at) === right.charCodeAt(at)) at += 1;
   return at;
-}
-
-/** Paced: `text` came in one delivery past REVEAL_REJOIN_CHARS over a backlog past it (`shown` of `ceiling`): it shows
- *  at once. */
-function rejoins(entry: RevealEntry, text: string, shown: number, ceiling: number): boolean {
-  const delivered = text.length - entry.text.length;
-  return shown > 0 && ceiling - shown > REVEAL_REJOIN_CHARS && delivered > REVEAL_REJOIN_CHARS;
 }
 
 /** What one render of a row shows. */
@@ -365,11 +452,7 @@ function revealView(
   const reads = grows || (entry?.source === source && text === entry?.text);
   const scan = entry && !rewritten && reads ? entry.scan : createRevealHoldScan();
   const view = { revision, rewrites, draining: false, source, scan };
-  const held = !live
-    ? text.length
-    : paced
-      ? pacedRevealCeiling(text, scan)
-      : revealHold(text, text.length, true, scan);
+  const held = !live ? text.length : paced ? pacedRevealCeiling(text, scan) : revealHold(text, text.length, true, scan);
   if (entering === 'restore') {
     const shown = rewritten ? held : Math.max(held, from?.shown ?? 0);
     return { ...view, shown, ceiling: shown, revision: revisions + 1 };
@@ -388,7 +471,12 @@ function revealView(
     if (drains) return { ...view, shown: entry.shown, ceiling: text.length, draining: true };
     return { ...view, shown: text.length, ceiling: text.length };
   }
-  if (!from) return { ...view, shown: paced ? firstShown(text, held, scan) : held, ceiling: held };
+  if (!from) {
+    const shown = paced ? firstShown(text, held, scan) : held;
+    // Nobody sees it paced in: it shows at once, unfaded.
+    const unseen = paced && shown > 0 && documentHidden();
+    return { ...view, shown, ceiling: held, ...(unseen ? { revision: revisions + 1 } : {}) };
+  }
   if (entry && text === entry.text && paced === entry.paced && !rewritten) {
     return { ...view, shown: entry.shown, ceiling: entry.ceiling };
   }
@@ -404,9 +492,27 @@ function revealView(
   }
   // Nobody sees it paced in: it shows at once, unfaded.
   if (documentHidden() && ceiling > shown) return { ...view, shown: ceiling, ceiling, revision: revisions + 1 };
-  if (entry && rejoins(entry, text, shown, ceiling)) shown = ceiling;
   if (shown === 0) shown = firstShown(text, ceiling, scan);
   return { ...view, shown, ceiling };
+}
+
+/** Paced: what may show of `entry` reached its ceiling at `now`: past what arrived before, a delivery the lag times. */
+function arrive(entry: RevealEntry, now: number): void {
+  const end = entry.ceiling;
+  if (end <= entry.arrived) return;
+  if (entry.arrivedAt !== null) {
+    const gap = Math.min(now - entry.arrivedAt, REVEAL_LAG_MAX_MS);
+    entry.gap = entry.gap === 0 ? gap : entry.gap + (gap - entry.gap) * REVEAL_GAP_WEIGHT;
+  }
+  entry.arrivedAt = now;
+  entry.arrived = end;
+  // What already shows is due no more.
+  const shown = entry.shown;
+  const pending = entry.arrivals.findIndex((arrival) => arrival.end > shown);
+  entry.arrivals.splice(0, pending === -1 ? entry.arrivals.length : pending);
+  // Nothing waited: the lag starts over from what the deliveries give now.
+  if (entry.arrivals.length === 0) entry.lag = 0;
+  if (end > shown) entry.arrivals.push({ at: now, end });
 }
 
 /** A render of row `key` showing `view` of `text` committed at `now`: the
@@ -440,8 +546,18 @@ function recordReveal(key: string, text: string, view: RevealView, paced: boolea
       nextAt: now,
       timer: null,
       frame: null,
+      slow: null,
+      offscreen: false,
       frameAt: now,
       carry: 0,
+      speed: REVEAL_MIN_CHARS_PER_MS,
+      startedAt: now,
+      arrivals: [],
+      arrived: 0,
+      arrivedAt: null,
+      gap: 0,
+      floor: 0,
+      lag: 0,
       idle: false,
       draining: false,
       endsAt: 0,
@@ -451,6 +567,12 @@ function recordReveal(key: string, text: string, view: RevealView, paced: boolea
     };
     marks.delete(key);
     remember(key, entry);
+  }
+  // What may show no longer goes on from what the deliveries timed: they time it over from here.
+  if (entry.paced !== paced || entry.rewrites !== view.rewrites || view.ceiling < entry.arrived) {
+    entry.arrivals = [];
+    entry.arrived = 0;
+    entry.floor = 0;
   }
   if (entry.paced !== paced) {
     entry.paced = paced;
@@ -477,6 +599,7 @@ function recordReveal(key: string, text: string, view: RevealView, paced: boolea
   entry.rewrites = view.rewrites;
   entry.draining = view.draining;
   revisions = Math.max(revisions, view.revision);
+  if (paced && live) arrive(entry, now);
   if (!live && !view.draining) {
     // Ended and all shown: nothing of its reveal is needed again but its mark.
     forget(key, entry);
@@ -501,8 +624,9 @@ function recordReveal(key: string, text: string, view: RevealView, paced: boolea
  *  document was hidden; a later one is larger; 0: none known): text shown by
  *  it shows unfaded. `rewrites` counts the times the painted text was
  *  rewritten rather than grown: while it stays, each painted text continues the
- *  one before. `resumed`: the reveal goes on from an earlier render's, this row's or another's (a row mounting again
- *  shows what showed before). */
+ *  one before. `joined`: what shows was not revealed here: the reveal goes on from an earlier render's, this row's or
+ *  another's (a row mounting again shows what showed before), or the conversation is entering (what arrived before the
+ *  row was seen shows whole). */
 export function useTranscriptTextReveal({
   key,
   text,
@@ -515,8 +639,9 @@ export function useTranscriptTextReveal({
   streaming: boolean;
   paced?: boolean;
   source?: unknown;
-}): { text: string; revision: number; rewrites: number; draining: boolean; resumed: boolean } {
+}): { text: string; revision: number; rewrites: number; draining: boolean; joined: boolean } {
   const entering = useContext(TranscriptEnteringContext);
+  const onScreen = useEntryOnScreen();
   const mode = paced && !reducedMotion() && entering !== true;
   const entry = key ? registry.get(key) : undefined;
   const view =
@@ -528,7 +653,9 @@ export function useTranscriptTextReveal({
     (listener: () => void) => (active ? subscribe(key, listener) : () => {}),
     [key, active]
   );
-  const version = useCallback(() => (active ? (registry.get(key)?.version ?? 0) : 0), [key, active]);
+  // Read even once the row stops following: the render the drain's last paint brings is its first not to follow, and a
+  // fixed 0 there would match the version of an entry that had not painted yet, so React would drop that render.
+  const version = useCallback(() => (key ? (registry.get(key)?.version ?? 0) : 0), [key]);
   useSyncExternalStore(subscribeRow, version, version);
   const committed = key ? registry.get(key) : undefined;
   const latest =
@@ -537,6 +664,8 @@ export function useTranscriptTextReveal({
       : view;
   useLayoutEffect(() => {
     if (latest) recordReveal(key, text, latest, mode, streaming, performance.now());
+    const recorded = key ? registry.get(key) : undefined;
+    if (recorded) placeReveal(recorded, !onScreen);
   });
   let shown = text.length;
   if (latest) shown = Math.min(latest.shown, text.length);
@@ -547,6 +676,6 @@ export function useTranscriptTextReveal({
     revision: latest?.revision ?? 0,
     rewrites: latest?.rewrites ?? 0,
     draining: !full && Boolean(latest?.draining),
-    resumed: committed !== undefined || (Boolean(key) && marks.has(key)),
+    joined: committed !== undefined || (Boolean(key) && marks.has(key)) || entering === true,
   };
 }

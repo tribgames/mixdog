@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
-use std::sync::atomic::AtomicU32;
 use std::time::Duration;
 
 use mixdog_core_api::domain::common::EventSource;
@@ -74,11 +73,17 @@ use super::text::strip_ansi;
 use super::wake::WakeHub;
 use crate::policy::CommandPolicy;
 
+mod checkin;
 mod registry;
 mod state;
 mod stream;
 mod viewer;
 
+pub use checkin::CHECK_IN_FIRST_MS;
+pub use checkin::CHECK_IN_LONGEST_MS;
+pub use checkin::CHECK_IN_STATUS;
+use checkin::CheckIns;
+pub use checkin::check_in_interval_ms;
 pub use registry::ExecRuntime;
 pub use registry::StartError;
 pub use state::Job;
@@ -169,6 +174,10 @@ pub trait TaskNotifier: Send + Sync {
         drop(hold);
         delivered
     }
+
+    /// Takes the notification of `execution_id` (a quiet check-in) back out of `owner`'s queue if a turn has not taken it yet.
+    /// A notifier that keeps no queue has nothing to take back.
+    async fn withdraw(&self, _owner: &ThreadId, _execution_id: &str) {}
 }
 
 /// Decides, per call, whether an elevated launch (the exec policy's `Ask`) is approved. The
@@ -534,8 +543,6 @@ pub struct ReadOptions {
     pub digest: bool,
     /// Initial promotion report: omit empty digest/body and avoid "since you last saw it".
     pub initial: bool,
-    /// The silence warning of a job reported while still running (`Job::silence_note`).
-    pub hung: Option<String>,
 }
 
 static PERCENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{1,3}(?:\.\d+)?)\s?%").expect("static pattern"));
@@ -644,7 +651,7 @@ impl TailDigest {
         Self { bytes, lines, last_line, percent, eta }
     }
 
-    pub(super) fn render(&self, body: Option<&str>, hung: Option<&str>, initial: bool) -> String {
+    pub(super) fn render(&self, body: Option<&str>, initial: bool) -> String {
         let mut parts = Vec::new();
         if self.bytes > 0 {
             if initial {
@@ -652,7 +659,7 @@ impl TailDigest {
             } else {
                 parts.push(format!("+{}, +{} lines since you last saw it", format_kb(self.bytes as u64), self.lines));
             }
-        } else if hung.is_none() {
+        } else {
             parts.push("no new output since you last saw it".to_owned());
         }
         if let Some(last) = &self.last_line {
@@ -663,11 +670,6 @@ impl TailDigest {
         }
         if let Some(eta) = &self.eta {
             parts.push(format!("ETA {}", eta.as_str(body)));
-        }
-        // A job quiet past the threshold is no longer reassured as "not an error".
-        if let Some(hung) = hung {
-            parts.push(hung.to_owned());
-            return format!("[progress] {}", parts.join(" · "));
         }
         format!("[progress] {} — still running, not an error", parts.join(" · "))
     }
@@ -792,7 +794,6 @@ mod tests {
             stdout_log: dir.join(format!("{id}.stdout.log")),
             stderr_log: dir.join(format!("{id}.stderr.log")),
             logs: None,
-            wait_hits: AtomicU32::new(0),
             survivors: false,
             notify: None,
             recovered: None,
@@ -1120,11 +1121,7 @@ mod tests {
     }
 
     #[test]
-    fn a_silent_job_is_reported_as_possibly_hung_in_the_digest() {
-        assert_eq!(
-            TailDigest::from_growth(&[], None).render(None, Some("no output for 10m — may be hung; inspect or cancel"), false),
-            "[progress] no output for 10m — may be hung; inspect or cancel"
-        );
+    fn silence_durations_name_the_most_significant_unit() {
         assert_eq!(most_significant_duration(999), "");
         assert_eq!(most_significant_duration(59_999), "59s");
         assert_eq!(most_significant_duration(601_000), "10m");

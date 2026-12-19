@@ -352,6 +352,8 @@ export function ConversationTranscript({
                 touchHoldsCorrections={follow.touchHoldsCorrections}
                 onSelectionAutoScroll={follow.handleSelectionAutoScroll}
                 onSelectionHold={follow.handleSelectionHold}
+                onFollowYield={follow.pause}
+                onFollowReturn={follow.resume}
                 setAnchorBottomRef={view.setTranscriptAnchorBottomRef}
                 scrollToEndRef={view.scrollToEndRef}
                 renderRow={rowsWithCut.renderRow}

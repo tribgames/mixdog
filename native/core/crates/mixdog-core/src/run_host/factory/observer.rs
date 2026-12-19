@@ -428,13 +428,14 @@ impl RunObserver for PortObserver {
             RunEvent::CompactPass(pass) => {
                 send_prepared(&self.out, &self.sink.port, Shown::Pass(pass));
             }
-            RunEvent::CompactUsage { iteration, usage, reasoning_tokens, reasoning_tokens_complete, input_excludes_cache } => {
+            RunEvent::CompactUsage { iteration, usage, reasoning_tokens, reasoning_tokens_complete, input_excludes_cache, request_ms } => {
                 let _ = self.out.send(Shown::CompactUsage(mixdog_core_session::session::CompactUsageReport {
                     iteration,
                     usage,
                     reasoning_tokens,
                     reasoning_tokens_complete,
                     input_excludes_cache,
+                    request_ms,
                 }));
             }
             RunEvent::ToolStream(kind) => self.model_progress(kind),

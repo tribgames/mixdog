@@ -41,7 +41,7 @@ mod session_binding;
 mod session_binding_tests;
 
 pub(crate) fn uses_bound_plan_evidence(provider: &str) -> bool {
-    matches!(provider, "anthropic-oauth" | "antigravity-oauth" | "acp-antigravity" | "cursor-oauth" | "opencode-go-oauth")
+    matches!(provider, "openai-oauth" | "anthropic-oauth" | "antigravity-oauth" | "acp-antigravity" | "cursor-oauth" | "opencode-go-oauth")
 }
 
 /// The cooldown an account's provider asks for when the server named none.
@@ -1036,8 +1036,20 @@ impl AccountRotation {
             }
             let policy_now = pool.policy();
             let Some(row) = policy::choose_account(&pool, &ledger.attempted, self.now(), model, bound_id.as_deref()).cloned() else {
-                if sends == 0 && uses_bound_plan_evidence(provider) && self.roster_exhaustion(&pool, model, &ledger.evidenced, None).3 {
-                    return Err(self.exhausted_send_error(provider, &pool, model, &ledger.evidenced, None, None));
+                if sends == 0 && uses_bound_plan_evidence(provider) {
+                    let (rows, credits, now, all) = self.roster_exhaustion(&pool, model, &ledger.evidenced, None);
+                    // Let one paced probe re-check a quota block recorded before usable credits when credit use is on.
+                    let credit_recheck = !probed
+                        && ctx.plan_meters_apply
+                        && credits
+                        && rows.iter().any(|r| {
+                            r.blocks()
+                                .iter()
+                                .any(|b| b.blocked_until > now && policy::block_applies_to_model(&r.usage, b, model) && super::lifted_by_credits(&r.usage, b))
+                        });
+                    if all && !credit_recheck {
+                        return Err(self.exhausted_send_error(provider, &pool, model, &ledger.evidenced, None, None));
+                    }
                 }
                 // Once per send: a refusal built on a stale meter must not
                 // outlive the meter. Tried before the failure is reported.

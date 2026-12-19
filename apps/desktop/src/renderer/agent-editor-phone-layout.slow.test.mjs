@@ -247,13 +247,13 @@ test('the phone agent editor: one footer ladder at one height, and chain control
     }
   }
 
-  // Desktop keeps its compact footer: Delete alone on the left, ghost Cancel, contrast Save at 32px.
+  // Desktop keeps its compact footer: Delete alone on the left, the secondary Cancel plate, contrast Save at 32px.
   await load({ phone: false, width: 1280, height: 900 });
   const d = await page.evaluate(measure);
   if (shots) await page.screenshot({ path: join(shots, 'agent-editor-desktop.png') });
   const [deleteDesk, cancelDesk, saveDesk] = d.buttons;
   for (const button of d.buttons) assert.equal(button.height, 32, `desktop: ${button.label} stays 32px`);
-  assert.ok(transparent(cancelDesk.background), 'desktop: Cancel stays the ghost exit');
+  assert.notEqual(cancelDesk.background, saveDesk.background, 'desktop: Cancel is the secondary, not the primary');
   assert.ok(cancelDesk.left - deleteDesk.right > 100, 'desktop: Delete stays alone on the left edge');
   assert.ok(saveDesk.left - cancelDesk.right < 10, 'desktop: Cancel and Save stay together on the right');
   assert.equal(d.add.width, 28, 'desktop: + stays 28px');

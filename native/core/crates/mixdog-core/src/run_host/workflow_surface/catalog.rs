@@ -29,8 +29,8 @@ already requested, otherwise suggest it. Then relay the result in your own
 words. Promise a follow-up only when the session result allows it.";
 
 /// An agent-mode Lead's contact catalog intro: the user's other bots.
-pub const MIXY_CONTACTS_INTRO: &str = "The user's other bots. Hand one a request with `session send` to its chat and a
-self-contained brief.";
+pub const MIXY_CONTACTS_INTRO: &str = "The user's other bots. When one fits a request, hand it over first with `session
+send` to its chat and a self-contained brief.";
 
 /// The slices of a Lead's prompt the workflow gives.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

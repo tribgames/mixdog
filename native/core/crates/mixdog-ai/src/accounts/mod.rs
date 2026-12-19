@@ -140,15 +140,7 @@ fn require_id(id: &str) -> Result<(), AccountError> {
 
 /// A new account id (a v4 UUID).
 pub fn new_account_id() -> String {
-    uuid_v4()
-}
-
-fn uuid_v4() -> String {
-    let mut b: [u8; 16] = rand::random();
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+    crate::registry::accounting::random_uuid()
 }
 
 /// Labels an earlier build assigned automatically map to the fixed
@@ -792,12 +784,14 @@ impl AccountStore {
                     }
                     let measured: Vec<&Window> = policy::block_evidence_windows(&usage, block).into_iter().filter(|w| w.used_pct.is_some()).collect();
                     // A refusal that named its reset is lifted only by a reading of a later cycle: within the cycle it
-                    // ran out, the meter lags it and reads just under 100%.
-                    if block.blocked_reset == Some(true)
-                        && block.blocked_until > now
-                        && !measured.iter().any(|w| w.reset_at.is_some_and(|reset| reset > block.blocked_until + RESET_MATCH_MS))
-                    {
-                        return true;
+                    // ran out, the meter lags it and reads just under 100%. A window still reading the refused cycle (its
+                    // reset is the named one) holds it even when another gating window resets later.
+                    if block.blocked_reset == Some(true) && block.blocked_until > now {
+                        let resets = || measured.iter().filter_map(|w| w.reset_at);
+                        let refused_cycle = resets().any(|reset| (reset - block.blocked_until).abs() <= RESET_MATCH_MS);
+                        if refused_cycle || !resets().any(|reset| reset > block.blocked_until + RESET_MATCH_MS) {
+                            return true;
+                        }
                     }
                     // Lifted: some measured window and every one below 100%.
                     measured.is_empty() || !measured.iter().all(|w| w.used_pct.is_some_and(|p| p < 100.0))

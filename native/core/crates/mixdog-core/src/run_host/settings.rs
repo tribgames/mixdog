@@ -46,11 +46,20 @@ pub fn resolve_turn_limits(explicit: Option<TurnLimits>, header: &Header, is_hea
 /// session is created, not a stored field. Owner: whoever creates heartbeat sessions (WP-CHANNELS).
 pub trait HeartbeatMarks: Send + Sync {
     fn is_heartbeat(&self, session_id: &str) -> bool;
+
+    /// The bot whose check `session_id` runs; Mixy for a mark that names none.
+    fn heartbeat_agent(&self, session_id: &str) -> Option<String> {
+        self.is_heartbeat(session_id).then(|| mixdog_core_base::rooms::ids::MIXY_AGENT_ID.to_owned())
+    }
 }
 
 impl HeartbeatMarks for mixdog_services::bots::HeartbeatSessions {
     fn is_heartbeat(&self, session_id: &str) -> bool {
         self.is_marked(session_id)
+    }
+
+    fn heartbeat_agent(&self, session_id: &str) -> Option<String> {
+        self.agent_of(session_id)
     }
 }
 

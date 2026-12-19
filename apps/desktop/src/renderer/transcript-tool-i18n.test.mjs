@@ -106,9 +106,9 @@ test('imported tool use reads as one native activity line with per-kind counts',
   ];
   try {
     await i18n.changeLanguage('en');
-    assert.equal(desktopToolActivitySummary(calls, true), 'Ran 2 commands, Read file, Edited 1 file');
+    assert.equal(desktopToolActivitySummary(calls), 'Run 2 commands, Read file, Edit 1 file');
     await i18n.changeLanguage('ko');
-    assert.equal(desktopToolActivitySummary(calls, true), '커맨드 2회 실행, 파일 1개 읽기, 파일 1개 편집');
+    assert.equal(desktopToolActivitySummary(calls), '커맨드 2회 실행, 파일 1개 읽기, 파일 1개 편집');
     const row = desktopToolActivityItemPresentation(calls[0]);
     assert.equal(row.outputNote, t('Results were not imported'));
     assert.equal(row.headerSubject, '×2');
@@ -240,11 +240,9 @@ test('payload positions keep guidance-looking lines and only a trailing runtime 
   assert.equal(toolActivityStripInstructions(section), section);
 });
 
-test("the producer's wait cue is dropped only from a task wait result", () => {
+test('a guidance paragraph after real output is payload, not stripped', () => {
   const cue =
     'Wait ceiling reached; task still running. If periodic reports were requested, write the user-facing report now, then call task wait for the next interval; otherwise continue independent work or end the turn.';
-  // Only a task wait result carries the cue; elsewhere it is payload.
-  assert.equal(toolActivityStripInstructions(`[stdout]\nbuilding\n\n${cue}`, false, true), '[stdout]\nbuilding');
   assert.equal(toolActivityStripInstructions(`[stdout]\nbuilding\n\n${cue}`), `[stdout]\nbuilding\n\n${cue}`);
   const agentAnswer = `Example:\n\`\`\`\nlog\n\n${cue}`;
   assert.equal(toolActivityStripInstructions(agentAnswer), agentAnswer);
@@ -349,6 +347,7 @@ test('only the exact runtime guidance lines are hidden, and truncated forms only
     'auto-backgrounded; still running — judge from the partial output whether waiting can finish in budget, or diagnose and pursue an alternative.',
     'shell admission wait exceeded 30000ms; queued as background task [task_id: shell_8d84b6b4] that starts when an execution slot frees. Completion arrives automatically; call task wait (not task read polling) when the result is due.',
     `Retrieve output with task read (task_id: ${JOB}) only if it has not already been received.`,
+    'shell admission wait exceeded 30000ms; queued as background task [task_id: shell_8d84b6b4] that starts when an execution slot frees. Completion arrives automatically as a notification that starts your next turn; do not poll it with task read.',
   ];
   for (const line of guidance) {
     assert.equal(toolActivityStripInstructions(line), '', line);
@@ -635,6 +634,63 @@ test('a shell completion notice is filtered, ordinary shell output never is', ()
   assert.equal(present('shell', { command: 'echo' }, sentence).outputText, sentence);
   assert.equal(present('shell', { command: 'echo' }, `${sentence}\nnext`).outputText, `${sentence}\nnext`);
 });
+
+test(
+  'an exec check-in card reads as a quiet running status, not the guidance written for the model',
+  ko(async () => {
+    const { rowOf } = await import('../../../../packages/protocol-client/src/rows.ts');
+    // As mixdog-tools `check_in_notification` writes it and its notifier delivers it (status `CHECK_IN_STATUS`).
+    const text = [
+      '<task-notification>',
+      '<task-id>job_a1</task-id>',
+      '<status>running</status>',
+      '<summary>Check-in, not a completion: background shell task job_a1 wrote no output for 5m: npm run dev</summary>',
+      '<result>',
+      'This is a check-in; the task is still running. Read its output (task read task_id: job_a1, or its log file) and look at its processes. If it is stuck, cancel it (task cancel) and do the work another way. If it is progressing or meant to keep running (a server, a watcher), leave it and end the turn. The next check-in comes after another 10 minutes without output.',
+      '</result>',
+      '</task-notification>',
+    ].join('\n');
+    const card = rowOf({
+      type: 'userMessage',
+      id: 'n1',
+      content: [{ type: 'text', text }],
+      details: { source: 'task-notification' },
+      meta: { at: 5, ext: { execution: { id: 'job_a1', surface: 'shell', status: 'check-in' } } },
+    });
+    const row = desktopToolActivityItemPresentation(card);
+    assert.equal(row.outputText, '출력 없이 실행 중 · 5m');
+    assert.doesNotMatch(JSON.stringify(row), /check-in/i);
+  })
+);
+
+test(
+  'a finished shell whose output quotes the check-in wording shows its output, not the running status',
+  ko(async () => {
+    const { rowOf } = await import('../../../../packages/protocol-client/src/rows.ts');
+    const found = 'state.rs:893: "Check-in, not a completion: background shell task job_x wrote no output for 5m"';
+    const text = [
+      '<task-notification>',
+      '<task-id>job_b2</task-id>',
+      '<status>completed</status>',
+      '<exit-code>0</exit-code>',
+      '<summary>Shell task completed (exit 0): rg check-in</summary>',
+      '<result>',
+      found,
+      '</result>',
+      '</task-notification>',
+    ].join('\n');
+    const card = rowOf({
+      type: 'userMessage',
+      id: 'n2',
+      content: [{ type: 'text', text }],
+      details: { source: 'task-notification' },
+      meta: { at: 5, ext: { execution: { id: 'job_b2', surface: 'shell', status: 'completed' } } },
+    });
+    const row = desktopToolActivityItemPresentation(card);
+    assert.doesNotMatch(row.outputText, /출력 없이 실행 중/);
+    assert.match(row.outputText, /Check-in, not a completion/);
+  })
+);
 
 test(
   'live dev-profile row: a failed foreground command reads 실패 · its error and keeps stderr and exit in the body',

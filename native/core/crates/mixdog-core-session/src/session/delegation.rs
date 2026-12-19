@@ -207,7 +207,7 @@ pub fn acting_agent_of(session: Option<&Value>, session_id: &str) -> String {
 }
 
 fn agent_owned(record: &Header) -> bool {
-    clean(record.get("owner")).to_lowercase() == "agent" || clean(record.get("visibility")).to_lowercase() == "agent-only"
+    mixdog_store::agent_mode::is_agent_owner(record) || clean(record.get("visibility")).to_lowercase() == "agent-only"
 }
 
 /// `parentOf(record)`: the session that spawned an agent-owned `record`, else empty.

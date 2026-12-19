@@ -608,21 +608,20 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 .transcript-virtual-row[data-offscreen="true"] [data-slot="text-shimmer-glint"]::before {
   animation-play-state: paused;
 }
+/* The icon actions of a message's meta line (Copy, Undo; the bot chat's Copy response): the compact icon button,
+   24px box, 14px glyph, 6px corners, no fill at rest, the hover fill on hover. They hold their place while hidden,
+   so revealing them moves nothing. */
 .message-actions {
-  position: absolute;
-  z-index: 2;
-  top: -4px;
-  right: 0;
   width: 24px;
   height: 24px;
+  flex: 0 0 24px;
   padding: 0;
   display: grid;
   place-items: center;
   border: 0;
-  border-radius: var(--mx-radius-sm);
+  border-radius: var(--mx-radius-md);
   color: var(--mx-icon-muted);
-  background: var(--mx-bg-base);
-  box-shadow: var(--mx-button);
+  background: transparent;
   opacity: 0;
   pointer-events: none;
   cursor: pointer;
@@ -637,14 +636,15 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   opacity: 1;
   pointer-events: auto;
 }
-.message-actions:hover {
-  color: var(--mx-icon);
-  background: transparent;
-  outline: 0;
+@media (hover: hover) {
+  .message-actions:hover {
+    color: var(--mx-text);
+    background: var(--mx-hover);
+  }
 }
 .message-actions:focus-visible {
-  color: var(--mx-icon);
-  background: transparent;
+  color: var(--mx-text);
+  background: var(--mx-hover);
   outline: 2px solid var(--mx-focus);
   outline-offset: 2px;
 }
@@ -663,9 +663,9 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
      by both, and the leftover fraction snaps one a whole device pixel off at
      125%/150% scaling. Same size = same box = same baseline. */
   align-items: center;
-  /* Same 7px the status rows and the live band use, so the copy control sits
-     on the row's own rhythm instead of a footer-only one. */
-  gap: 7px;
+  /* The meta line's gap between its groups (text, actions), the same as a user message's foot line
+     (.message-user-foot); icon buttons side by side keep 2px (.message-user-actions). */
+  gap: 6px;
   margin-top: 6px;
   color: var(--mx-text-faint);
 }
@@ -697,7 +697,8 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 }
 .turn-status + .response-time::before {
   content: "\00B7";
-  margin-right: 7px;
+  /* 4px each side of the dot: the row's 6px gap less 2px before it, 4px after it. */
+  margin: 0 4px 0 -2px;
   color: var(--mx-text-faint);
 }
 .turn-changes-footer-pill {
@@ -759,16 +760,6 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
    thing of the turn), outside the message: same copy control, same rhythm. */
 .message.assistant .response-footer .message-actions,
 .response-footer-trailing .message-actions {
-  position: static;
-  width: 24px;
-  height: 24px;
-  flex: 0 0 24px;
-  /* An icon has no baseline worth sharing: it keeps box centring while the two
-     texts beside it align on theirs. */
-  align-self: center;
-  color: var(--mx-icon-muted);
-  background: transparent;
-  box-shadow: none;
   /* Settled-response copy: hidden at rest, revealed on hover/focus. */
   opacity: 0;
   pointer-events: none;
@@ -860,7 +851,6 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 /* A prompt's send time ends its foot line, always shown, on the bot chat's time ink (.mx-chat-time). */
 .message.user .message-time {
   flex: none;
-  padding: 0 2px;
   color: var(--mx-text-time);
   font-size: var(--mx-font-micro);
   line-height: var(--mx-line-meta);
@@ -870,7 +860,8 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 }
 /* The one 24px line under a user bubble: the actions (hidden at rest, revealed by the
    .message hover/focus rule), the send time, then the steer line, which ends on the bubble's right edge. Taller
-   touch targets centre on it and hang past it, so it stays 24px. */
+   touch targets centre on it and hang past it, so it stays 24px. It mirrors a reply's footer (.response-footer): the
+   same gap, the status and time at the message's edge, the actions inward of them. */
 .message.user .message-user-foot {
   height: 24px;
   max-width: 100%;
@@ -878,18 +869,12 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 4px;
+  gap: 6px;
 }
 .message.user .message-user-actions {
   display: flex;
   align-items: center;
   gap: 2px;
-}
-.message.user .message-user-actions .message-actions {
-  position: static;
-  flex: none;
-  background: transparent;
-  box-shadow: none;
 }
 /* No hover to reveal them: they rest visible. */
 @media (hover: none), (pointer: coarse) {
@@ -904,7 +889,7 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
    stays in the tab order and shows on keyboard focus. Touch (`data-touch`:
    coarse pointer or the phone client) has no hover, so there it always shows. */
 .message.user .message-steer {
-  height: 20px;
+  height: 24px;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -915,24 +900,23 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 .message-steer-note {
   padding: 0 4px;
 }
-/* The control's fixed box (✕, ✓ or empty): the same size in every state. */
+/* The control's fixed box (✕ or empty): the same size in every state. */
 .message-steer-slot {
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   flex: none;
   display: grid;
-  /* The ✓ ends flush with the bubble's right edge like the ✕ box does. */
-  place-items: center end;
+  place-items: center;
 }
-/* Touch: the ✕ takes the compact 28px tier Copy and Undo use, so Copy, ✕ and
-   Send now read as one group; the slot keeps the row's 44px height. */
+/* Touch: the ✕ takes the compact 28px tier, the slot keeps the row's 44px height. */
 .message-steer[data-touch] .message-steer-slot {
   width: 28px;
   height: 44px;
 }
-/* The ✓ is no tap target: its box stays narrow, so it sits beside the row's actions. */
-.message-steer[data-touch][data-steer="read"] .message-steer-slot {
-  width: 20px;
+/* The ✓ is no tap target: its slot is the glyph's own 14px, so the glyph ends flush with the bubble's right edge
+   (as a reply's status ✓ starts flush with its left) and sits one gap from the actions. */
+.message.user .message-steer[data-steer="read"] .message-steer-slot {
+  width: 14px;
 }
 .message-steer[data-steer="failed"] .message-steer-note {
   color: var(--mx-danger);
@@ -940,7 +924,7 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 .message-steer-action,
 .message-steer-cancel {
   border: 0;
-  border-radius: var(--mx-radius-sm);
+  border-radius: var(--mx-radius-md);
   color: var(--mx-text-muted);
   background: transparent;
   font: inherit;
@@ -950,8 +934,8 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   padding: 1px 6px;
 }
 .message-steer-cancel {
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   display: grid;
   place-items: center;
   padding: 0;
@@ -973,12 +957,12 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 .message.user .message-steer[data-touch] {
   height: 44px;
 }
-/* Those 10px (or a phone's 36px copy box's 6px) hang past the message's row,
+/* Those 10px (or a phone's 36px copy boxes' overhang) hang past the message's row,
    whose clip would cut them off the tap targets: the row's clip reaches past
    them, and the row stands over the next one's top (above the live band's
    raised reasoning row too), so the whole target takes the tap. */
 .transcript-virtual-row:has(.message-steer[data-touch]),
-html[data-mixdog-mobile-tabs] .transcript-virtual-row:has(.message-user-foot .message-actions) {
+html[data-mixdog-mobile-tabs] .transcript-virtual-row:has(:is(.message-user-foot, .response-footer) .message-actions) {
   overflow-clip-margin: 10px;
   z-index: 3;
 }
@@ -1007,10 +991,6 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row:has(.message-user-foot .me
 /* Phone: the text takes the touch tier; "Send now" is a 44px tap target. */
 html[data-mixdog-mobile-tabs] .message.user .message-steer {
   font-size: 13px;
-}
-/* Phone: the 28px actions rest shown, so the line packs them closer to the time. */
-html[data-mixdog-mobile-tabs] .message.user .message-user-foot {
-  gap: 2px;
 }
 .message-steer[data-touch] .message-steer-action {
   min-height: 44px;

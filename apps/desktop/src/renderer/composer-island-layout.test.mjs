@@ -264,7 +264,15 @@ test('unrelated composer resize (data-card toggle) before ResizeObserver does no
       {
         className: 'composer-region',
         ref: (node) => {
-          if (node) node.getBoundingClientRect = () => ({ height: regionHeight, width: 500, top: 0, left: 0, right: 500, bottom: regionHeight });
+          if (node)
+            node.getBoundingClientRect = () => ({
+              height: regionHeight,
+              width: 500,
+              top: 0,
+              left: 0,
+              right: 500,
+              bottom: regionHeight,
+            });
         },
       },
       React.createElement(
@@ -274,7 +282,14 @@ test('unrelated composer resize (data-card toggle) before ResizeObserver does no
           ref: (node) => {
             slotRef.current = node;
             if (node) {
-              node.getBoundingClientRect = () => ({ height: slotHeight, width: 500, top: 0, left: 0, right: 500, bottom: slotHeight });
+              node.getBoundingClientRect = () => ({
+                height: slotHeight,
+                width: 500,
+                top: 0,
+                left: 0,
+                right: 500,
+                bottom: slotHeight,
+              });
               node.animate = (keyframes) => {
                 animations.push(keyframes);
                 return { cancel() {}, pause() {}, onfinish: null };
@@ -366,7 +381,14 @@ test('useIslandSlotPresence synchronously collapses the slot when routeSessionId
         ref: (node) => {
           slotRef.current = node;
           if (node) {
-            node.getBoundingClientRect = () => ({ height: hasPill ? 46 : 0, width: 500, top: 0, left: 0, right: 500, bottom: hasPill ? 46 : 0 });
+            node.getBoundingClientRect = () => ({
+              height: hasPill ? 46 : 0,
+              width: 500,
+              top: 0,
+              left: 0,
+              right: 500,
+              bottom: hasPill ? 46 : 0,
+            });
           }
         },
       },
@@ -375,7 +397,8 @@ test('useIslandSlotPresence synchronously collapses the slot when routeSessionId
         {
           className: 'composer-island-stage',
           ref: (node) => {
-            if (node) Object.defineProperty(node, 'offsetHeight', { configurable: true, get: () => (hasPill ? 46 : 0) });
+            if (node)
+              Object.defineProperty(node, 'offsetHeight', { configurable: true, get: () => (hasPill ? 46 : 0) });
           },
         },
         React.createElement(
@@ -514,7 +537,9 @@ test('useIslandSlotPresence snaps closed on a new closeSnapKey, cancels grace/mo
             React.createElement(
               'div',
               { className: 'composer-island-pill' },
-              hasPill ? React.createElement('button', { type: 'button', className: 'composer-island-seg' }, 'Goal') : null,
+              hasPill
+                ? React.createElement('button', { type: 'button', className: 'composer-island-seg' }, 'Goal')
+                : null,
               pending ? React.createElement('span', { hidden: true, 'data-island-pending': 'files' }) : null
             )
           )
@@ -646,7 +671,15 @@ test('closeSnapKey collapses an emptied slot during cleanup before a preceding s
     const sessionIdRef = useRef(routeSessionId);
     sessionIdRef.current = routeSessionId;
     const carriedHeightRef = useRef(0);
-    useIslandSlotPresence(slotRef, islandRef, heldHeightRef, sessionIdRef, carriedHeightRef, routeSessionId, closeSnapKey);
+    useIslandSlotPresence(
+      slotRef,
+      islandRef,
+      heldHeightRef,
+      sessionIdRef,
+      carriedHeightRef,
+      routeSessionId,
+      closeSnapKey
+    );
     return React.createElement(
       'div',
       {
@@ -677,8 +710,14 @@ test('closeSnapKey collapses an emptied slot during cleanup before a preceding s
           React.createElement(
             'div',
             { className: 'composer-island-pill' },
-            React.createElement(SessionGoalHost, { submissionId: closeSnapKey }, React.createElement(GoalSeg, { goal })),
-            hasOther ? React.createElement('button', { type: 'button', className: 'composer-island-seg' }, 'main') : null,
+            React.createElement(
+              SessionGoalHost,
+              { submissionId: closeSnapKey },
+              React.createElement(GoalSeg, { goal })
+            ),
+            hasOther
+              ? React.createElement('button', { type: 'button', className: 'composer-island-seg' }, 'main')
+              : null,
             pending ? React.createElement('span', { hidden: true, 'data-island-pending': 'branch' }) : null
           )
         )

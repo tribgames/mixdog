@@ -444,7 +444,7 @@ function SwitcherButton({
     >
       <PcDot connected={connected} />
       <span className="remote-pc-label">{name}</span>
-      <ChevronDown size={13} aria-hidden="true" />
+      <ChevronDown size={14} aria-hidden="true" />
     </button>
   );
 }

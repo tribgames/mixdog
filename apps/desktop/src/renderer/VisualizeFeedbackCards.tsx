@@ -162,7 +162,7 @@ export function VisualizeFeedbackCards({ sessionId }: { sessionId?: string }) {
               data-visualize-card="choice"
             >
               <span className="visualize-card-number is-choice">
-                <Check size={10} strokeWidth={3} aria-hidden={true} />
+                <Check size={12} strokeWidth={3} aria-hidden={true} />
               </span>
               <div className="attachment-card-file">
                 <span className={`visualize-card-clip${card.image ? '' : ' is-fallback'}`}>

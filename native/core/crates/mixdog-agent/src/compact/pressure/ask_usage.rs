@@ -52,6 +52,8 @@ pub struct Books<'a> {
     pub agent_mode: bool,
     /// The environment the policy reads its tuning variables from.
     pub env: &'a dyn mixdog_ai::registry::keys::Environment,
+    /// The whole window of the session's model, whose headroom the trigger keeps free; `None` when unknown.
+    pub model_window: Option<f64>,
 }
 
 /// A header change built up step by step, each step reading the header the earlier ones left.
@@ -297,7 +299,7 @@ fn status_input<'a>(header: &'a Header, messages: &'a [AgentMessage], tools: &'a
     let model = header.get("model").and_then(Value::as_str).unwrap_or_default();
     StatusInput {
         session: header,
-        route: Route { provider, model, context_window: Value::Null },
+        route: Route { provider, model, context_window: Value::Null, model_window: books.model_window },
         cwd: Value::Null,
         mode: Value::Null,
         messages,

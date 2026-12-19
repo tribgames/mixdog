@@ -492,7 +492,7 @@ async fn a_room_members_run_nobody_can_show_a_card_for_is_held_however_long_it_w
         let held = scene.held.clone();
         async move {
             FactSources { catalog: Arc::new(EmptyCatalog), watches: Arc::new(NoWatches), held, routines: Arc::new(NoRoutines) }
-                .collect(0)
+                .collect(0, mixdog_core_base::rooms::ids::MIXY_AGENT_ID)
                 .await
                 .expect("the facts")
         }

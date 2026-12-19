@@ -230,6 +230,20 @@ fn the_prompt_lists_the_history_in_order_and_carries_the_previous_summary_only_w
 }
 
 #[test]
+fn the_summary_rules_ask_for_checks_run_changes_to_others_work_and_verbatim_quotes_of_the_latest_request_and_step() {
+    let isolated = build_compaction_prompt(&[AgentMessage::user("fix the parser")], None);
+    let forked = mixdog_agent::compact::summary::forked_compaction_prompt();
+    for prompt in [&isolated, &forked] {
+        assert!(prompt.contains("record each check that ran") && prompt.contains("exact command and whether it passed or failed"), "{prompt}");
+        assert!(prompt.contains("each change made to something the agent did not create itself"), "{prompt}");
+        assert!(prompt.contains("quote verbatim from the most recent messages the latest user request"), "{prompt}");
+        assert!(prompt.contains("the step the agent was in the middle of"), "{prompt}");
+    }
+    let oriented = mixdog_agent::compact::summary::build_compaction_prompt_with_budget(&[], None, Some("ship it"), None);
+    assert!(!oriented.contains("repeat it verbatim"), "orientation no longer forbids the quote the rules ask for: {oriented}");
+}
+
+#[test]
 fn a_prompt_is_offered_only_when_it_and_the_system_prompt_fit_the_target() {
     let owner = replay_owner();
     let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };

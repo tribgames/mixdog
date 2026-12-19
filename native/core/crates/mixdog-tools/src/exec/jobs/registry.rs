@@ -200,10 +200,18 @@ pub struct ExecRuntime {
     cleanups: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     pub(crate) standby: Arc<super::super::standby::Standby>,
     pub(super) admission: Mutex<Arc<dyn ShellAdmission>>,
-    weak: std::sync::Weak<Self>,
+    pub(super) weak: std::sync::Weak<Self>,
     expiry_wake: Arc<tokio::sync::Notify>,
     pub(super) delivered_changed: watch::Sender<u64>,
     pub(super) provenance: Mutex<Option<Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>>>,
+    /// Each owner's quiet check-ins ([`super::checkin`]).
+    pub(super) check_ins: Mutex<HashMap<ThreadId, CheckIns>>,
+    /// Held while a check-in is decided and delivered, and by a job's end before it withdraws its check-in, so a check-in
+    /// reaches the queue only while its job runs and is withdrawn after it lands.
+    pub(super) check_in_gate: tokio::sync::Mutex<()>,
+    /// Off: a test looks at the owners' shells itself instead of their watchers.
+    #[cfg(test)]
+    pub(crate) check_in_watchers: std::sync::atomic::AtomicBool,
 }
 
 impl Drop for ExecRuntime {
@@ -249,8 +257,8 @@ pub(super) async fn finish_job(job: &Arc<Job>, exit: Option<ProcessExit>, runtim
     let end = exit.as_ref().map_or_else(|| ExitFacts::failed(None), |e| job.facts_of(&job.state(), e));
     let now = runtime.now_ms();
     let has_live_survivors = runtime.config.survivors.as_ref().is_some_and(|w| w.survivors(&job.handle).is_some());
-    // Mark finished, advance cursors, and store `completion_output` under one lock so no concurrent `task read` or
-    // `task wait` can observe `!Running` before `completion_output` is stored.
+    // Mark finished, advance cursors, and store `completion_output` under one lock so no concurrent `task read` can
+    // observe `!Running` before `completion_output` is stored.
     let (outcome, completion) = {
         let mut state = job.state();
         state.exit = exit;
@@ -277,6 +285,7 @@ pub(super) async fn finish_job(job: &Arc<Job>, exit: Option<ProcessExit>, runtim
         };
         (outcome, completion)
     };
+    runtime.withdraw_job_check_in(job).await;
     runtime.finish_row(job, outcome);
     let end_record = |process_tree_gone: bool| {
         let mut record = end.record(now);
@@ -363,6 +372,10 @@ impl ExecRuntime {
             expiry_wake: Arc::new(tokio::sync::Notify::new()),
             delivered_changed: watch::channel(0).0,
             provenance: Mutex::new(None),
+            check_ins: Mutex::new(HashMap::new()),
+            check_in_gate: tokio::sync::Mutex::new(()),
+            #[cfg(test)]
+            check_in_watchers: std::sync::atomic::AtomicBool::new(true),
         })
     }
 
@@ -374,6 +387,11 @@ impl ExecRuntime {
     /// Configured launch provenance store, if any.
     pub fn provenance(&self) -> Option<Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>> {
         lock(&self.provenance).clone()
+    }
+
+    /// The passive waits of the model's tools that new user input or a task notification ends.
+    pub fn wake(&self) -> Arc<super::super::wake::WakeHub> {
+        self.config.wake.clone()
     }
 
     /// Look up any live job by task id regardless of owner thread (used for descendant stops).
@@ -671,7 +689,6 @@ impl ExecRuntime {
             stdout_log,
             stderr_log,
             logs: Some(logs.clone()),
-            wait_hits: AtomicU32::new(0),
             survivors: false,
             notify,
             recovered: None,
@@ -710,6 +727,7 @@ impl ExecRuntime {
         let mut state = JobState::new(oem);
         state.detached = true;
         state.promoted_ms = Some(started_ms);
+        state.spawned_ms = None;
         state.queued_cancel = Some(queued_cancel.clone());
         state.has_logs = false;
         self.purge_expired(started_ms, tokio::time::Instant::now());
@@ -741,7 +759,6 @@ impl ExecRuntime {
             stdout_log,
             stderr_log,
             logs: Some(logs.clone()),
-            wait_hits: AtomicU32::new(0),
             survivors: false,
             notify,
             recovered: None,
@@ -771,6 +788,7 @@ impl ExecRuntime {
         let cancelled = {
             let mut state = job.state();
             state.has_logs = true;
+            state.spawned_ms = Some(self.now_ms());
             state.queued_cancel.take().is_some_and(|token| token.is_cancelled())
         };
         if cancelled || cancel.is_cancelled() {
@@ -778,6 +796,7 @@ impl ExecRuntime {
         }
         logs.describe(job.background_record(pid, job.started_ms, job.provenance().as_ref()));
         mixdog_rt::spawn("shell-collect", TaskClass::Work, collect(job.clone(), source, self.clone(), logs, processes.clone()));
+        self.watch_check_ins(&job.owner);
         Ok(())
     }
 
@@ -1095,7 +1114,6 @@ impl ExecRuntime {
             stdout_log: job.stdout_log.clone(),
             stderr_log: job.stderr_log.clone(),
             logs: job.logs.clone(),
-            wait_hits: AtomicU32::new(0),
             survivors: true,
             notify: job.notify.clone(),
             recovered: None,
@@ -1290,9 +1308,12 @@ impl ExecRuntime {
         }
     }
 
-    /// The background move: the row joins the strips.
+    /// The background move: the row joins the strips, and the owner's silent shells are watched for check-ins.
     pub fn promote(&self, id: &str) {
         let _ = self.config.tasks.promote(id);
+        if let Some(job) = self.get_by_id(id) {
+            self.watch_check_ins(&job.owner);
+        }
     }
 
     /// `readShellJobRecord` + `recoveredTaskMatches`: the record of `owner`'s background job `id`, which this runtime does not
@@ -1348,7 +1369,6 @@ impl ExecRuntime {
             stdout_log,
             stderr_log,
             logs: None,
-            wait_hits: AtomicU32::new(0),
             survivors: false,
             notify: None,
             recovered: Some(end),

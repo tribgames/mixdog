@@ -472,22 +472,97 @@ impl StepCalls {
     }
 }
 
-/// What the batch has made of a step's calls: the repeat guards hold the outcomes of the calls before `recorded`, and `runs`
-/// says of each call the batch has decided whether it runs. A step still streaming has neither.
+/// Where one call of a batch stands.
+enum CallState {
+    /// Not decided yet.
+    Pending,
+    /// Answered unrun, past the turn's limits.
+    Refused,
+    /// Answered unrun by a guard.
+    Skipped,
+    /// Decided to run, with its guard signatures.
+    Ready((String, String)),
+    Running((String, String)),
+    /// Its run ended; the outcome waits for its place in call order, and is taken when recorded.
+    Done {
+        sigs: (String, String),
+        executed: Option<Executed>,
+    },
+}
+
+impl CallState {
+    /// Whether the call runs, once decided.
+    fn runs(&self) -> Option<bool> {
+        match self {
+            Self::Pending => None,
+            Self::Refused | Self::Skipped => Some(false),
+            Self::Ready(_) | Self::Running(_) | Self::Done { .. } => Some(true),
+        }
+    }
+
+    fn is_pending(&self) -> bool {
+        matches!(self, Self::Pending)
+    }
+
+    fn is_finished(&self) -> bool {
+        matches!(self, Self::Refused | Self::Skipped | Self::Done { .. })
+    }
+
+    fn start(&mut self) {
+        if let Self::Ready(sigs) = std::mem::replace(self, Self::Pending) {
+            *self = Self::Running(sigs);
+        }
+    }
+
+    fn finish(&mut self, executed: Executed) {
+        let sigs = match std::mem::replace(self, Self::Pending) {
+            Self::Ready(sigs) | Self::Running(sigs) | Self::Done { sigs, .. } => sigs,
+            Self::Pending | Self::Refused | Self::Skipped => Default::default(),
+        };
+        *self = Self::Done { sigs, executed: Some(executed) };
+    }
+}
+
+/// The batch's recorded results by call: what the budgets, offload and cache work on once every call is in.
+struct BatchResults {
+    staged: Vec<Option<AgentMessage>>,
+    executed: Vec<bool>,
+    tool_ms: Vec<i64>,
+    intervals: Vec<Vec<(i64, i64)>>,
+    writes: Vec<Option<Box<dyn ReuseWrite>>>,
+    outputs: Vec<Option<ToolOutput>>,
+    hits: Vec<Option<ReuseKind>>,
+}
+
+impl BatchResults {
+    fn new(n: usize) -> Self {
+        Self {
+            staged: vec![None; n],
+            executed: vec![false; n],
+            tool_ms: vec![0; n],
+            intervals: vec![Vec::new(); n],
+            writes: (0..n).map(|_| None).collect(),
+            outputs: (0..n).map(|_| None).collect(),
+            hits: vec![None; n],
+        }
+    }
+}
+
+/// What the batch has made of a step's calls: the repeat guards hold the outcomes of the calls before `recorded`, and
+/// `states` says where each call stands. A step still streaming has neither.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Decided<'a> {
     recorded: usize,
-    runs: &'a [Option<bool>],
-    finished: &'a [bool],
+    states: &'a [CallState],
 }
 
 impl Decided<'_> {
     fn of(&self, i: usize) -> Option<bool> {
-        self.runs.get(i).copied().flatten()
+        self.states.get(i).and_then(CallState::runs)
     }
 
     fn is_finished(&self, i: usize) -> bool {
-        i < self.recorded || self.finished.get(i).copied().unwrap_or(false)
+        i < self.recorded || self.states.get(i).is_some_and(CallState::is_finished)
     }
 }
 
@@ -616,6 +691,7 @@ impl Run {
                 .computer_coordinate_space
                 .unwrap_or_else(|| self.provider.computer_coordinate_space(self.served_model.as_deref().unwrap_or(&self.model))),
             ignore_user_input_wake: self.ignore_user_input_wake,
+            artifacts: self.env.artifacts.clone(),
         })
     }
 
@@ -1044,12 +1120,12 @@ impl Run {
     }
 
     /// The gate's policies for the calls about to be decided, refreshed concurrently across their distinct tool names.
-    async fn refresh_gate_policies(&self, step: &StepCalls, evaluated: &[bool], allowed: u64) {
+    async fn refresh_gate_policies(&self, step: &StepCalls, states: &[CallState], allowed: u64) {
         let calls = &step.calls;
         let mut seen_names: HashSet<&str> = HashSet::new();
         let mut to_refresh: Vec<GateCall> = Vec::new();
         for j in 0..calls.len() {
-            if evaluated[j] || (j as u64) >= allowed {
+            if !states[j].is_pending() || (j as u64) >= allowed {
                 continue;
             }
             let call = &calls[j];
@@ -1140,21 +1216,9 @@ impl Run {
         let wrap_up = self.turn_limits().and_then(|l| l.wrap_up_at_ms);
         let cwd = self.cwd_now();
 
-        let mut staged: Vec<Option<AgentMessage>> = vec![None; n];
-        let mut executed: Vec<Option<Executed>> = (0..n).map(|_| None).collect();
-        let mut sigs: Vec<(String, String)> = vec![(String::new(), String::new()); n];
-        let mut evaluated = vec![false; n];
-        let mut finished = vec![false; n];
-        let mut started = vec![false; n];
-        let mut skipped = vec![false; n];
-        let mut ready: Vec<bool> = vec![false; n];
+        let mut states: Vec<CallState> = (0..n).map(|_| CallState::Pending).collect();
+        let mut results = BatchResults::new(n);
         let mut recorded = 0usize;
-        let mut was_executed = vec![false; n];
-        let mut tool_ms = vec![0i64; n];
-        let mut intervals: Vec<Vec<(i64, i64)>> = vec![Vec::new(); n];
-        let mut writes: Vec<Option<Box<dyn ReuseWrite>>> = (0..n).map(|_| None).collect();
-        let mut hits = vec![None; n];
-        let mut outputs: Vec<Option<ToolOutput>> = (0..n).map(|_| None).collect();
         let mut follow_ups: Vec<AgentMessage> = Vec::new();
         let env = self.call_env();
         let mut running: FuturesUnordered<CallFuture> = FuturesUnordered::new();
@@ -1167,19 +1231,18 @@ impl Run {
         loop {
             // 1. Decide, in call order (refresh gate policies concurrently across distinct tool names first).
             if !wrap_up.is_some_and(|at| self.env.clock.now_ms() >= at) {
-                self.refresh_gate_policies(&step, &evaluated, allowed).await;
+                self.refresh_gate_policies(&step, &states, allowed).await;
             }
             for j in 0..n {
-                if evaluated[j] {
+                if !states[j].is_pending() {
                     continue;
                 }
                 let call = &calls[j];
                 if (j as u64) >= allowed || wrap_up.is_some_and(|at| self.env.clock.now_ms() >= at) {
                     let refusal = limits::refusal(&call.id);
                     self.pass(&call.id, &refusal);
-                    staged[j] = Some(refusal);
-                    evaluated[j] = true;
-                    finished[j] = true;
+                    results.staged[j] = Some(refusal);
+                    states[j] = CallState::Refused;
                     continue;
                 }
                 let keys = step.guard_keys(j, &cwd);
@@ -1187,90 +1250,84 @@ impl Run {
                 // can leave.
                 let settled = recorded == j;
                 if !settled {
-                    let runs: Vec<Option<bool>> = (0..j).map(|i| evaluated[i].then_some(ready[i])).collect();
-                    let earlier = self.unrecorded(&step, Decided { recorded, runs: &runs, finished: &finished }, j, &cwd);
+                    let earlier = self.unrecorded(&step, Decided { recorded, states: &states }, j, &cwd);
                     if self.with_repeat_ref(|repeat| repeat.could_answer(&earlier, &keys.0, &keys.1)) {
                         break;
                     }
                 }
-                evaluated[j] = true;
                 match self.decide(&step, j, &keys.0, &keys.1, settled) {
                     Decision::Skip(message) => {
                         self.pass(&call.id, &message);
-                        staged[j] = Some(message);
-                        finished[j] = true;
-                        skipped[j] = true;
+                        results.staged[j] = Some(message);
+                        states[j] = CallState::Skipped;
                     }
-                    Decision::Run => {
-                        sigs[j] = (keys.0.clone(), keys.1.clone());
-                        ready[j] = true;
-                    }
+                    Decision::Run => states[j] = CallState::Ready((keys.0.clone(), keys.1.clone())),
                 }
             }
             // 2. Record finished outcomes in call order.
-            while recorded < n && finished[recorded] {
-                if let Some(mut result) = executed[recorded].take() {
+            while recorded < n && states[recorded].is_finished() {
+                if let CallState::Done { sigs, executed } = &mut states[recorded]
+                    && let Some(mut result) = executed.take()
+                {
                     let later_mutation = (recorded + 1..n).any(|k| invalidates_reuse(&calls[k].name, &calls[k].arguments));
-                    let sig_pair = std::mem::take(&mut sigs[recorded]);
+                    let sig_pair = std::mem::take(sigs);
                     let malformed = self.malformed(&step, recorded);
                     if self.record_executed(&result, sig_pair, malformed, later_mutation) {
-                        writes[recorded] = result.reuse_write.take();
+                        results.writes[recorded] = result.reuse_write.take();
                     }
-                    hits[recorded] = result.cache_hit.as_ref().map(|(_, kind)| *kind);
+                    results.hits[recorded] = result.cache_hit.as_ref().map(|(_, kind)| *kind);
                     if result.failed {
                         self.restore_failed_call_body(wire_calls, &wire_calls[recorded].id);
                     }
                     if trail.record(recorded, &calls[recorded], &mut result, &cwd) && streamed.contains(&recorded) {
                         self.env.observer.early_result_replaced(self.env.observer.send_generation(), &calls[recorded].id, Some(result.message.clone()));
                     }
-                    outputs[recorded] = result.output.take();
-                    was_executed[recorded] = true;
-                    tool_ms[recorded] = result.tool_ms;
-                    if hits[recorded].is_none() {
-                        intervals[recorded] = result.intervals();
+                    results.outputs[recorded] = result.output.take();
+                    results.executed[recorded] = true;
+                    results.tool_ms[recorded] = result.tool_ms;
+                    if results.hits[recorded].is_none() {
+                        results.intervals[recorded] = result.intervals();
                     }
                     follow_ups.extend(result.follow_ups.iter().cloned());
-                    staged[recorded] = Some(result.message);
+                    results.staged[recorded] = Some(result.message);
                 }
                 recorded += 1;
             }
             if recorded == n {
                 break;
             }
-            if evaluated[recorded] && !finished[recorded] && reached != Some(recorded) {
+            if !states[recorded].is_pending() && !states[recorded].is_finished() && reached != Some(recorded) {
                 reached = Some(recorded);
                 self.reach_call(&calls[recorded], &groups);
                 reach_tx.send_replace(recorded);
             }
             // 3. Start what is ready.
-            let runs: Vec<Option<bool>> = (0..n).map(|i| evaluated[i].then_some(ready[i])).collect();
             let mut eager_pass_done = false;
             for j in 0..n {
-                if !ready[j] || started[j] {
+                if !matches!(states[j], CallState::Ready(_)) {
                     continue;
                 }
-                let decided = Decided { recorded, runs: &runs, finished: &finished };
                 if !eager_pass_done {
                     eager_pass_done = true;
                     let started_in = self.live_cwd();
                     for (k, wire_call) in wire_calls.iter().enumerate().skip(j) {
-                        self.try_eager(wire_call, &started_in, &step, k, decided, Some(batch_started_at)).await;
+                        self.try_eager(wire_call, &started_in, &step, k, Decided { recorded, states: &states }, Some(batch_started_at)).await;
                     }
                 }
                 let call = calls[j].clone();
                 let read_like = step.read_like[j];
-                let affects = |i: usize| !skipped[i] && self.may_change_read(&calls[i], &call, &cwd);
+                let affects = |i: usize| !matches!(states[i], CallState::Skipped) && self.may_change_read(&calls[i], &call, &cwd);
                 let behind = self.eager_started.iter().find(|e| e.id == call.id).map(|e| e.behind.clone()).unwrap_or_default();
                 let intervening = read_like && (0..j).any(|i| behind.contains(&calls[i].id) && affects(i));
                 let kept = self.eager.contains_key(&call.id) && (!read_like || !intervening);
                 // The one place a streamed run's standing is decided, from the same answer the rerun is: every call before
                 // this one has been decided by now, so `intervening` counts those that run of the ones its start was behind.
                 self.settle_standing(&call.id, kept);
-                let held_by_earlier = if read_like { (0..j).any(|i| !finished[i] && affects(i)) } else { !(0..j).all(|i| finished[i]) };
+                let held_by_earlier = if read_like { (0..j).any(|i| !states[i].is_finished() && affects(i)) } else { !(0..j).all(|i| states[i].is_finished()) };
                 if !kept && held_by_earlier {
                     continue;
                 }
-                started[j] = true;
+                states[j].start();
                 let execution_cwd = self.live_cwd();
                 let eager = self.eager.remove(&call.id);
                 let rerun = eager.is_some();
@@ -1307,7 +1364,7 @@ impl Run {
                         (j, retry_in_group(call, env, group, result).await)
                     }));
                 } else {
-                    let bypass_reuse = self.has_unfinished_reuse_invalidator(&step, decided, j);
+                    let bypass_reuse = self.has_unfinished_reuse_invalidator(&step, Decided { recorded, states: &states }, j);
                     let call_env = if bypass_reuse {
                         let mut custom = self.call_env();
                         Arc::get_mut(&mut custom).expect("a call's own environment").bypass_reuse = true;
@@ -1340,7 +1397,7 @@ impl Run {
             if running.is_empty() {
                 // Everything decided so far was answered without a run; the calls after it are decided next,
                 // once the outcomes before them are recorded.
-                if (0..n).all(|k| !evaluated[k] || finished[k]) {
+                if states.iter().all(|state| state.is_pending() || state.is_finished()) {
                     continue;
                 }
                 break;
@@ -1359,8 +1416,7 @@ impl Run {
                         );
                         self.emit(RunEvent::EarlyResult(early_result(&calls[idx].id, &result)));
                     }
-                    executed[idx] = Some(result);
-                    finished[idx] = true;
+                    states[idx].finish(result);
                 }
             }
         }
@@ -1372,10 +1428,10 @@ impl Run {
         }
         drop(running);
 
-        self.warn_edit_syntax(trail, calls, &mut staged, &streamed).await;
+        self.warn_edit_syntax(trail, calls, &mut results.staged, &streamed).await;
 
-        self.finalize_results((calls, &was_executed), &mut staged, &tool_ms, &mut intervals, (&mut writes, &outputs, &hits), response).await;
-        for message in staged.into_iter().flatten() {
+        self.finalize_results(calls, &mut results, response).await;
+        for message in results.staged.into_iter().flatten() {
             if let (Some(id), Some(kind)) = (message.tool_call_id(), message.tool_kind) {
                 self.emit(RunEvent::ToolResult { call_id: id.to_owned(), kind });
             }
@@ -1402,21 +1458,13 @@ impl Run {
     /// Budgets of the batch's executed results, then the cache writes: the error kind, native
     /// tool-search payloads, offload, inline-image compaction, and the reusable text bodies
     /// handed to the cache only if still complete after offloading.
-    async fn finalize_results(
-        &mut self,
-        (calls, executed): (&[ToolCall], &[bool]),
-        staged: &mut [Option<AgentMessage>],
-        tool_ms: &[i64],
-        intervals: &mut [Vec<(i64, i64)>],
-        cache: CacheRefs<'_>,
-        response: u64,
-    ) {
-        let (writes, outputs, hits) = cache;
+    async fn finalize_results(&mut self, calls: &[ToolCall], results: &mut BatchResults, response: u64) {
+        let BatchResults { staged, executed, tool_ms, intervals, writes, outputs, hits } = results;
         let indices: Vec<usize> = (0..calls.len()).filter(|i| executed[*i] && staged[*i].is_some()).collect();
         classify_error_results(calls, staged, outputs, &indices);
         self.adopt_native_tool_search(calls, staged, &indices);
         self.offload_results(calls, staged, hits, &indices, response).await;
-        self.trace_and_cache(calls, staged, tool_ms, intervals, (writes, outputs, hits), indices).await;
+        self.trace_and_cache(calls, staged, tool_ms, intervals, (&mut writes[..], &outputs[..], &hits[..]), indices).await;
     }
 
     /// A loading tool's native tool-search payload becomes the message's, and its summary the result.

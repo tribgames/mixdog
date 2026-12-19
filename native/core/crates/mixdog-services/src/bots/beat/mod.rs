@@ -11,8 +11,10 @@ pub mod tick;
 pub use activity::UserActivity;
 pub use facts::{CatalogPage, CatalogRow, FactSources, HeldRequests, SessionCatalog, TaskWatches};
 pub use maintainer::{Maintainer, MaintainerModel, MaintainerRoute};
-pub use state::{Change, HeartbeatState, HeartbeatStore};
-pub use tick::{FIRST_TICK, Heartbeat, HeartbeatParts, HeartbeatSettings, Outcome, RunningHeartbeat, TICK, start_mixy_heartbeat};
+pub use state::{Change, HeartbeatState, HeartbeatStore, HeartbeatStores};
+pub use tick::{
+    FIRST_TICK, Heartbeat, HeartbeatFleet, HeartbeatMaker, HeartbeatParts, HeartbeatSettings, Outcome, RunningHeartbeat, TICK, start_mixy_heartbeat,
+};
 
 #[cfg(test)]
 mod tests;

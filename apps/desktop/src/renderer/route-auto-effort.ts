@@ -9,9 +9,9 @@ export function readEffortAuto(value: unknown): EffortAutoState {
 }
 
 /** The ONE legacy conversion: where `effortAuto` is absent on pre-update data,
- *  old switch ON and old `autoEffort !== false` becomes Auto (`true`), else Manual (`false`). */
+ *  old switch ON and old `autoEffort === true` becomes Auto (`true`), else Manual (`false`). */
 export function convertLegacyAutoEffort(oldAutoEffort: unknown, legacySwitchOn: boolean): boolean {
-  return legacySwitchOn && oldAutoEffort !== false;
+  return legacySwitchOn && oldAutoEffort === true;
 }
 
 /** Resolve a stored route's `effortAuto` on load: explicit `effortAuto` wins;
@@ -43,10 +43,7 @@ export function pickEffortAuto(...candidates: unknown[]): EffortAutoState {
 }
 
 /** Route payload field for an explicit `effortAuto` choice; absent is omitted. */
-export function effortAutoField(
-  state: unknown,
-  capable = true
-): { effortAuto: boolean } | Record<string, never> {
+export function effortAutoField(state: unknown, capable = true): { effortAuto: boolean } | Record<string, never> {
   if (!capable) return {};
   const explicit = readEffortAuto(state);
   return explicit === undefined ? {} : { effortAuto: explicit };

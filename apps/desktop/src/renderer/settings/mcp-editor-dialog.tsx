@@ -1,6 +1,6 @@
 // MCP server editor: transport/row helpers, the string and pair list editors
 // and the create/edit dialog.
-import { Check, Plug, X } from 'lucide-react';
+import { Check, Plug, Plus, X } from 'lucide-react';
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { codedErrorCode } from '../../shared/coded-error';
 import { t } from '../i18n';
@@ -131,7 +131,8 @@ function McpStringListEditor({
         disabled={busy}
         onClick={() => onChange([...visible.filter((value, index) => value || index < values.length), ''])}
       >
-        + {t('Add')}
+        <Plus aria-hidden="true" size={16} />
+        {t('Add')}
       </button>
     </fieldset>
   );

@@ -617,11 +617,9 @@ fn agent_unit(a: &Value) -> WorkUnit {
 fn task_unit(a: &Value) -> WorkUnit {
     let action = lower_action(a);
     let count = counted(a, &["task_id", "task_ids", "id", "ids"]);
-    // Waiting on a task, enumerating tasks, and cancelling one are distinct work; only `read`/`status` falls through to the
-    // neutral check verb.
+    // Enumerating tasks and cancelling one are distinct work; only `read`/`status` falls through to the neutral check verb.
     let (active, done) = match action.as_str() {
         "cancel" => ("Cancelling", "Cancelled"),
-        "wait" => ("Waiting for", "Waited for"),
         "list" => ("Listing", "Listed"),
         _ => ("", ""),
     };
@@ -881,7 +879,7 @@ mod tests {
 
     #[test]
     fn verbs_follow_the_action() {
-        assert_eq!(work("task", json!({ "action": "wait", "task_id": "t" }))["done"], "Waited for");
+        assert_eq!(work("task", json!({ "action": "cancel", "task_id": "t" }))["done"], "Cancelled");
         assert_eq!(work("agent", json!({ "type": "result", "status": "timeout" }))["done"], "Failed");
         assert_eq!(work("agent", json!({ "type": "close" }))["effect"], true);
         assert_eq!(work("github", json!({ "action": "pr.merge" }))["noun"], "PR");

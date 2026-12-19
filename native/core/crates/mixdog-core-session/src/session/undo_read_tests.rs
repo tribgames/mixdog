@@ -227,7 +227,7 @@ async fn hidden_wake_with_and_without_review_on_real_store() {
         turndone("end-wake-2", "t-wake-2", "failed", None, None),
         run_ended("t-wake-2", "failed"),
         // Hidden wake closed by crash recovery (`cause: "restart"`): cannot prove no review opened,
-        // so checkpoint id derives from `input_iid` matching `actor.rs:6286`.
+        // so checkpoint id derives from `input_iid` matching `SessionActor::start_run_read` (`actor/turn_start.rs`).
         hidden_wake_input("wake-in-3", "t-wake-3", "card-3"),
         run_started("t-wake-3"),
         turndone("end-wake-3", "t-wake-3", "cancelled", None, Some("restart")),

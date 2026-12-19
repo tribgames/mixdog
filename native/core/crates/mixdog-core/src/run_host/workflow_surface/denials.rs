@@ -20,6 +20,7 @@ use mixdog_js::js_trim;
 use mixdog_js::value_to_string;
 use mixdog_store::agent_mode::session_mode_of;
 use mixdog_store::schema::record::Header;
+use mixdog_tools::policy::surface::SessionClass;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
@@ -210,8 +211,10 @@ pub fn collect_pool_tool_ids(pool: &[Arc<dyn Tool>]) -> Vec<String> {
     ids
 }
 
-/// Builds the grouped `instructions/listHarnessTools` catalog from real registered tool ids.
-pub fn harness_tool_catalog(pool_ids: &[String], mcp_ids: &[String], meta: &HarnessMeta, feature_blocked: &[String]) -> Vec<Value> {
+/// Builds the grouped `instructions/listHarnessTools` catalog from real registered tool ids. `file_write` names the pool's
+/// file-writing tools (`file_write_tool_names`). A row's `classLocked` lists the session classes (their harness keys) that
+/// code keeps the tool off whatever the settings say (`SessionClass::locks_tool`); it is left out when none does.
+pub fn harness_tool_catalog(pool_ids: &[String], mcp_ids: &[String], meta: &HarnessMeta, feature_blocked: &[String], file_write: &[String]) -> Vec<Value> {
     let mut seen = HashSet::new();
     let mut rows: Vec<(String, &'static str, usize, usize)> = Vec::new();
     for raw in pool_ids.iter().chain(mcp_ids.iter()) {
@@ -230,13 +233,19 @@ pub fn harness_tool_catalog(pool_ids: &[String], mcp_ids: &[String], meta: &Harn
             let automatic = is_automatic_bridge_tool(&id);
             let disabled = !automatic && meta.is_tool_disabled(&id);
             let blocked = !automatic && feature_blocked.iter().any(|name| name.eq_ignore_ascii_case(&id));
-            json!({
+            let writes_files = file_write.iter().any(|name| name.eq_ignore_ascii_case(&id));
+            let locked: Vec<&str> = SessionClass::ALL.into_iter().filter(|class| class.locks_tool(&id, writes_files)).map(SessionClass::harness_key).collect();
+            let mut row = json!({
                 "id": id,
                 "group": group,
                 "automatic": automatic,
                 "disabled": disabled,
                 "featureBlocked": blocked,
-            })
+            });
+            if !locked.is_empty() {
+                row["classLocked"] = json!(locked);
+            }
+            row
         })
         .collect()
 }
@@ -364,15 +373,50 @@ mod setting_tests {
             .collect();
         let mcp_ids = vec!["mcp__slack__post".to_owned(), "mcp__github__list".to_owned()];
         let feature_blocked = vec!["office".to_owned(), "load_tool".to_owned()];
-        let catalog = harness_tool_catalog(&pool_ids, &mcp_ids, &meta, &feature_blocked);
+        let catalog = harness_tool_catalog(&pool_ids, &mcp_ids, &meta, &feature_blocked, &[]);
         let ids: Vec<&str> = catalog.iter().filter_map(|row| row["id"].as_str()).collect();
         assert_eq!(ids, ["grep", "read", "shell", "office", "mcp__github__list", "mcp__slack__post", "load_tool", "call_tool", "custom_tool"]);
         let row = |id: &str| catalog.iter().find(|r| r["id"] == id).unwrap();
-        assert_eq!((row("grep")["group"].as_str(), row("grep")["disabled"].as_bool(), row("grep")["featureBlocked"].as_bool()), (Some("files"), Some(true), Some(false)));
-        assert_eq!((row("office")["group"].as_str(), row("office")["disabled"].as_bool(), row("office")["featureBlocked"].as_bool()), (Some("extensions"), Some(false), Some(true)));
-        assert_eq!((row("load_tool")["group"].as_str(), row("load_tool")["automatic"].as_bool(), row("load_tool")["disabled"].as_bool(), row("load_tool")["featureBlocked"].as_bool()), (Some("bridge"), Some(true), Some(false), Some(false)));
+        assert_eq!(
+            (row("grep")["group"].as_str(), row("grep")["disabled"].as_bool(), row("grep")["featureBlocked"].as_bool()),
+            (Some("files"), Some(true), Some(false))
+        );
+        assert_eq!(
+            (row("office")["group"].as_str(), row("office")["disabled"].as_bool(), row("office")["featureBlocked"].as_bool()),
+            (Some("extensions"), Some(false), Some(true))
+        );
+        assert_eq!(
+            (
+                row("load_tool")["group"].as_str(),
+                row("load_tool")["automatic"].as_bool(),
+                row("load_tool")["disabled"].as_bool(),
+                row("load_tool")["featureBlocked"].as_bool()
+            ),
+            (Some("bridge"), Some(true), Some(false), Some(false))
+        );
         assert_eq!(row("mcp__slack__post")["group"], "mcp");
         assert_eq!(row("mcp__slack__post")["disabled"], true);
         assert_eq!(row("custom_tool")["group"], "other");
+        assert!(row("grep").get("classLocked").is_none(), "no class is locked out of grep");
+    }
+
+    /// `classLocked`: the classes code keeps a tool off, from the class table: a sub-agent's Lead-only tools, the read-only
+    /// agent's file-writing tools, `react` everywhere but a bot chat; `recall` and `shell` are locked for none.
+    #[test]
+    fn the_harness_catalog_marks_the_classes_a_tool_is_locked_out_of() {
+        let pool_ids: Vec<String> =
+            ["edit", "apply_patch", "shell", "recall", "setup", "memory", "goal", "agent", "react"].into_iter().map(str::to_owned).collect();
+        let file_write = vec!["edit".to_owned(), "apply_patch".to_owned(), "write".to_owned()];
+        let catalog = harness_tool_catalog(&pool_ids, &[], &HarnessMeta::default(), &[], &file_write);
+        let locked = |id: &str| catalog.iter().find(|r| r["id"] == id).unwrap().get("classLocked").cloned();
+        for id in ["edit", "apply_patch"] {
+            assert_eq!(locked(id), Some(json!(["readonlyAgent"])), "{id}");
+        }
+        for id in ["setup", "memory", "goal", "agent"] {
+            assert_eq!(locked(id), Some(json!(["agent", "readonlyAgent"])), "{id}");
+        }
+        assert_eq!(locked("react"), Some(json!(["lead", "agent", "readonlyAgent"])));
+        assert_eq!(locked("recall"), None);
+        assert_eq!(locked("shell"), None);
     }
 }

@@ -9,14 +9,15 @@ use mixdog_app_protocol::v2::thread::ThreadItemsListResponse;
 use mixdog_core_api::call::{CallContext, CoreRequest};
 use mixdog_core_api::ids::{Method, OpId, ThreadId};
 use mixdog_core_api::{Reply, ThreadDirectory};
-use mixdog_core_config::config::Settings;
+use mixdog_core_base::rooms::ids::MIXY_AGENT_ID;
+use mixdog_core_config::config::{AgentRoutes, RouteHome, Settings};
 use mixdog_core_session::session::SessionDirectory;
 use mixdog_protocol::ThreadItem;
 use mixdog_services::bots::beat::digest::{SessionReader, TranscriptItem, TranscriptPage};
 use mixdog_services::bots::beat::maintainer::{MaintainerModel, MaintainerRoute};
 use mixdog_services::bots::beat::tick::HeartbeatSettings;
 use mixdog_services::bots::beat::{
-    FactSources, Heartbeat, HeartbeatParts, HeartbeatStore, HeldRequests, Maintainer, SessionCatalog, TaskWatches, UserActivity,
+    FactSources, Heartbeat, HeartbeatFleet, HeartbeatParts, HeartbeatStores, HeldRequests, Maintainer, SessionCatalog, TaskWatches, UserActivity,
 };
 use mixdog_services::bots::delivery::home::AgentHomeDelivery;
 use mixdog_services::bots::live::{LiveSurface, WakeOptions, WakeTurn};
@@ -25,6 +26,7 @@ use mixdog_services::scheduler::Clock as SchedulerClock;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+use crate::run_host::builtin_agent_prompt::BuiltinAgentPrompt;
 use crate::run_host::maintenance::{MaintenanceCall, maintainer_routes};
 use crate::run_host::routine_host::RoutineAgents;
 use crate::run_host::summary_host::{SummaryDeps, SummaryServices};
@@ -128,11 +130,13 @@ impl LiveSurface for DirectoryLiveSurface {
 /// or to the agent that serves the route (`heartbeat-completion.mjs` `createMaintainerCall`).
 pub struct HeartbeatMaintainer {
     deps: Arc<SummaryDeps>,
+    prompt: BuiltinAgentPrompt,
 }
 
 impl HeartbeatMaintainer {
     pub fn new(deps: Arc<SummaryDeps>) -> Arc<Self> {
-        Arc::new(Self { deps })
+        let prompt = BuiltinAgentPrompt::maintainer(deps.data_dir.as_path().to_path_buf(), deps.io.interactive);
+        Arc::new(Self { deps, prompt })
     }
 }
 
@@ -144,6 +148,10 @@ impl MaintainerModel for HeartbeatMaintainer {
 
     async fn send(&self, routes: &[MaintainerRoute], system: &str, user: &str, max_output_tokens: u32) -> Result<(String, String), String> {
         MaintenanceCall::Heartbeat.send(&self.deps, routes, system, user, max_output_tokens, &CancellationToken::new()).await
+    }
+
+    async fn instructions(&self) -> String {
+        self.prompt.maintainer_additions().await
     }
 }
 
@@ -167,41 +175,57 @@ impl TaskWatches for DeliveryTaskWatches {
     }
 }
 
-/// `getConfigSnapshot().heartbeat`, `heartbeatIntervalMinutes` and the representative bot's
-/// presence, read live at every tick.
+/// Each bot's check-ins (Mixy's `heartbeat` and `heartbeatIntervalMinutes`, a store bot's
+/// `heartbeatBots.<id>`) and whether the bot is there, read live at every tick.
 pub struct ConfigHeartbeatSettings {
     settings: Settings,
     agents: Arc<dyn RoutineAgents>,
+    routes: AgentRoutes,
 }
 impl ConfigHeartbeatSettings {
-    pub fn new(settings: Settings, agents: Arc<dyn RoutineAgents>) -> Arc<Self> {
-        Arc::new(Self { settings, agents })
+    pub fn new(settings: Settings, agents: Arc<dyn RoutineAgents>, routes: AgentRoutes) -> Arc<Self> {
+        Arc::new(Self { settings, agents, routes })
+    }
+
+    fn of(&self, agent_id: &str) -> Value {
+        if agent_id == MIXY_AGENT_ID { self.settings.heartbeat() } else { self.settings.bot_heartbeat(agent_id) }
     }
 }
 #[async_trait]
 impl HeartbeatSettings for ConfigHeartbeatSettings {
-    async fn is_enabled(&self) -> Result<bool, String> {
-        Ok(self.settings.heartbeat()["heartbeat"] == Value::Bool(true))
+    async fn is_enabled(&self, agent_id: &str) -> Result<bool, String> {
+        Ok(self.of(agent_id)["heartbeat"] == Value::Bool(true))
     }
 
-    async fn mixy_exists(&self) -> Result<bool, String> {
-        self.agents.mixy_exists(false).await
+    /// Mixy: the representative bot's presence; a bot: a store bot that is not switched off.
+    async fn exists(&self, agent_id: &str) -> Result<bool, String> {
+        if agent_id == MIXY_AGENT_ID {
+            return self.agents.mixy_exists(false).await;
+        }
+        let home = self.routes.home(agent_id).await.map_err(|error| format!("{error:?}"))?;
+        Ok(home == RouteHome::StoreBot && !self.routes.is_disabled(agent_id))
     }
 
     /// `normalizeHeartbeatIntervalMinutes(...) * 60_000`.
-    async fn interval_ms(&self) -> Result<i64, String> {
-        Ok(self.settings.heartbeat()["intervalMinutes"].as_i64().unwrap_or(60) * 60_000)
+    async fn interval_ms(&self, agent_id: &str) -> Result<i64, String> {
+        Ok(self.of(agent_id)["intervalMinutes"].as_i64().unwrap_or(60) * 60_000)
+    }
+
+    async fn bot_ids(&self) -> Result<Vec<String>, String> {
+        Ok(self.settings.heartbeat_bot_ids())
     }
 }
-/// What the daemon holds that Mixy's heartbeat is built from.
+/// What the daemon holds that the heartbeats are built from.
 pub struct HeartbeatHolds {
     /// The one clock the daemon's schedules and routines read.
     pub clock: Arc<dyn SchedulerClock>,
-    /// The heartbeat state file, shared with the user-activity probe and the `session` tool's suggestions.
-    pub store: Arc<HeartbeatStore>,
+    /// Every bot's heartbeat state file; Mixy's is shared with the user-activity probe and the `session` tool's suggestions.
+    pub stores: Arc<HeartbeatStores>,
     pub activity: Arc<UserActivity>,
-    /// The live config (`heartbeat`, `intervalMinutes`).
+    /// The live config (`heartbeat`, `intervalMinutes`, `heartbeatBots`).
     pub settings: Settings,
+    /// Where the bots live and whether each is switched off.
+    pub routes: AgentRoutes,
     /// The routine agents' presence rule (the representative bot exists).
     pub agents: Arc<dyn RoutineAgents>,
     pub directory: Arc<SessionDirectory>,
@@ -221,20 +245,32 @@ pub struct HeartbeatHolds {
     /// The process's one `HeartbeatSessions`.
     pub marks: Arc<HeartbeatSessions>,
 }
-/// Mixy's heartbeat over what the daemon holds. [`mixdog_services::bots::beat::start_mixy_heartbeat`]
-/// puts it on its timers (`FIRST_TICK`, then `TICK`).
-pub fn production_heartbeat(holds: HeartbeatHolds) -> Arc<Heartbeat> {
-    Heartbeat::new(HeartbeatParts {
-        clock: holds.clock,
-        store: holds.store.clone(),
-        activity: holds.activity,
-        settings: ConfigHeartbeatSettings::new(holds.settings, holds.agents),
-        facts: FactSources { catalog: holds.catalog, watches: DeliveryTaskWatches::new(holds.delivery), held: holds.held, routines: holds.records },
-        tails: DirectorySessionReader::new(holds.directory.clone()),
-        maintainer: Maintainer::new(holds.summaries.heartbeat_maintainer()),
-        wake: Arc::new(MixyWake::new(holds.routines, holds.wake_host, holds.marks, holds.store)),
-        live: DirectoryLiveSurface::new(holds.directory),
-    })
+/// Mixy's heartbeat and each bot's over what the daemon holds. [`mixdog_services::bots::beat::start_mixy_heartbeat`]
+/// puts them on their timers (`FIRST_TICK`, then `TICK`).
+pub fn production_heartbeat(holds: HeartbeatHolds) -> Arc<HeartbeatFleet> {
+    let settings: Arc<dyn HeartbeatSettings> = ConfigHeartbeatSettings::new(holds.settings, holds.agents, holds.routes);
+    let facts = FactSources { catalog: holds.catalog, watches: DeliveryTaskWatches::new(holds.delivery), held: holds.held, routines: holds.records };
+    let tails: Arc<dyn SessionReader> = DirectorySessionReader::new(holds.directory.clone());
+    let model = holds.summaries.heartbeat_maintainer();
+    let live: Arc<dyn LiveSurface> = DirectoryLiveSurface::new(holds.directory);
+    let make = move |agent_id: &str| {
+        let store = holds.stores.of(agent_id);
+        let wake = MixyWake::new(holds.routines.clone(), holds.wake_host.clone(), holds.marks.clone(), store.clone()).for_agent(agent_id);
+        Heartbeat::new(HeartbeatParts {
+            agent_id: agent_id.to_owned(),
+            clock: holds.clock.clone(),
+            store,
+            activity: holds.activity.clone(),
+            settings: settings.clone(),
+            facts: facts.clone(),
+            tails: tails.clone(),
+            maintainer: Maintainer::new(model.clone()),
+            wake: Arc::new(wake),
+            live: live.clone(),
+        })
+    };
+    let mixy = make(MIXY_AGENT_ID);
+    HeartbeatFleet::new(mixy, Box::new(make))
 }
 
 #[cfg(test)]
@@ -282,22 +318,40 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mixdog-config.json");
         write_file(&path, file.as_bytes());
+        write_file(&dir.path().join("bots").join("migration.json"), br#"{"version":1,"bots":["scout","quiet"]}"#);
         let tokens = mixdog_rt::testing::tokens();
         let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
         let (config, _) = Config::open(path, Arc::new(MockStatePublisher::default()), lanes).await.unwrap();
-        (dir, ConfigHeartbeatSettings::new(Settings::with_process_env(config, Arc::new(NoEffects)), Arc::new(Mixy(mixy))))
+        let routes = AgentRoutes::new(config.clone(), dir.path());
+        (dir, ConfigHeartbeatSettings::new(Settings::with_process_env(config, Arc::new(NoEffects)), Arc::new(Mixy(mixy)), routes))
     }
     /// Off unless `heartbeat` is exactly true; the interval is one of the four choices, else an hour.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_settings_are_read_live_from_the_config_and_the_presence_rule() {
         let (_dir, on) = settings(r#"{"agent":{"heartbeat":true,"heartbeatIntervalMinutes":120}}"#, true).await;
-        assert!(on.is_enabled().await.unwrap());
-        assert_eq!(on.interval_ms().await.unwrap(), 120 * 60_000);
-        assert!(on.mixy_exists().await.unwrap());
+        assert!(on.is_enabled(MIXY_AGENT_ID).await.unwrap());
+        assert_eq!(on.interval_ms(MIXY_AGENT_ID).await.unwrap(), 120 * 60_000);
+        assert!(on.exists(MIXY_AGENT_ID).await.unwrap());
         let (_dir, off) = settings(r#"{"agent":{"heartbeat":"yes","heartbeatIntervalMinutes":45}}"#, false).await;
-        assert!(!off.is_enabled().await.unwrap());
-        assert_eq!(off.interval_ms().await.unwrap(), 60 * 60_000, "an unlisted interval is the default hour");
-        assert!(!off.mixy_exists().await.unwrap());
+        assert!(!off.is_enabled(MIXY_AGENT_ID).await.unwrap());
+        assert_eq!(off.interval_ms(MIXY_AGENT_ID).await.unwrap(), 60 * 60_000, "an unlisted interval is the default hour");
+        assert!(!off.exists(MIXY_AGENT_ID).await.unwrap());
+    }
+
+    /// A bot's own check-ins are its entry in `heartbeatBots`, off at an hour without one; only a
+    /// store bot that is not switched off has a check.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn each_bot_reads_its_own_check_ins_and_presence() {
+        let config = r#"{"agent":{"heartbeat":true,"heartbeatBots":{"scout":{"heartbeat":true,"intervalMinutes":30},"quiet":{"heartbeat":true}},"disabledAgents":["quiet"]}}"#;
+        let (_dir, s) = settings(config, true).await;
+        assert!(s.is_enabled("scout").await.unwrap());
+        assert_eq!(s.interval_ms("scout").await.unwrap(), 30 * 60_000);
+        assert!(s.exists("scout").await.unwrap());
+        assert!(!s.is_enabled("other").await.unwrap(), "a bot with no entry is off");
+        assert_eq!(s.interval_ms("other").await.unwrap(), 60 * 60_000);
+        assert!(!s.exists("other").await.unwrap(), "no store bot of that id");
+        assert!(!s.exists("quiet").await.unwrap(), "a bot switched off has no check");
+        assert_eq!(s.bot_ids().await.unwrap(), vec!["scout".to_owned(), "quiet".to_owned()]);
     }
 
     /// A Maintainer whose route an agent outside the loop serves is asked its heartbeat by that agent, as its summaries

@@ -211,6 +211,8 @@ pub struct EarlyRows {
     pub goals: Arc<GoalRuntime>,
     /// The Goal runtime's title model; the composition binds it once the summary services exist.
     pub goal_titles: Arc<LateGoalTitles>,
+    /// Where a call new user input moves out of the foreground goes on: the shells' wake and the table of tool calls.
+    pub background: mixdog_agent::tools::ToolBackground,
 }
 
 /// The Goal title model (`generateTitle` of `wireGoalRuntime`, `boot/tools.mjs`): the goals are built before the
@@ -242,7 +244,9 @@ fn goal_runtime(data_dir: &std::path::Path, durability: DurabilityIo, titles: Ar
 
 pub fn early_rows(input: EarlyIn) -> EarlyRows {
     let goal_titles = Arc::new(LateGoalTitles::default());
+    let background = mixdog_agent::tools::ToolBackground { wake: input.exec.wake(), calls: input.calls.clone() };
     EarlyRows {
+        background,
         todos: Arc::new(ThreadTodos::new(input.threads, input.clock)),
         work: Arc::new(ProcessWork::new(input.board, input.calls, input.exec)),
         goals: Arc::new(goal_runtime(&input.data_dir, input.durability, goal_titles.clone())),
@@ -904,6 +908,7 @@ pub fn turn_path_parts(process: &ProcessServices, facts: Arc<dyn RouteFacts>, ea
         search_usage: owed.search_usage,
         reuses: owed.reuses,
         outside: owed.outside,
+        background: Some(early.background),
     }
 }
 

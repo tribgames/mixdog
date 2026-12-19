@@ -386,6 +386,56 @@ test('the submit-time head start applies within one turn only and resets for a l
   assert.match(meta(), /^3s\b/, 'Turn 2 counts from Turn 2 submit only, never Turn 1');
 });
 
+test('the working verb holds when the core takes over a just-sent turn whose start it stamps a moment later', async (t) => {
+  fakeClock(t);
+  const { host, render } = mount(t);
+  const shimmer = () => host.querySelector('.live-activity [data-component="text-shimmer"]')?.textContent ?? '';
+  await act(async () => sleep(800));
+  const submit = Date.now();
+  // A first message: the band shows before the session and the turn have their ids.
+  await render({ snapshot: {}, optimisticStartedAt: submit, turnKey: 'pending' });
+  const sent = shimmer();
+  assert.ok(sent);
+  await act(async () => sleep(400));
+  await render({
+    snapshot: { sessionId: 's', busy: true, spinner: { active: true, mode: 'requesting', startedAt: submit + 400 } },
+    optimisticStartedAt: submit,
+    turnKey: 'm1',
+  });
+  assert.equal(shimmer(), sent);
+  await render({
+    snapshot: { sessionId: 's', busy: true, spinner: { active: true, mode: 'requesting', startedAt: submit + 400 } },
+    optimisticStartedAt: 0,
+    turnKey: 'm1',
+  });
+  assert.equal(shimmer(), sent);
+});
+
+test('the readout keeps its count and clock while the band closes after the core drops its activity', async (t) => {
+  fakeClock(t);
+  const { host, render } = mount(t);
+  const meta = () => host.querySelector('.live-activity-meta')?.textContent ?? '';
+  const startedAt = Date.now() - 2_000;
+  await render({
+    snapshot: {
+      sessionId: 's',
+      busy: true,
+      spinner: { active: true, mode: 'responding', startedAt, outputTokens: 366 },
+    },
+    turnKey: 'live',
+  });
+  assert.equal(meta(), '2s · 366 tokens');
+  // The turn takes its settled key as the activity goes; the band stays a moment longer.
+  await render({ snapshot: { sessionId: 's', busy: true }, turnKey: 'settled' });
+  assert.equal(meta(), '2s · 366 tokens');
+  // Nothing else re-renders the band meanwhile: its own clock carries the held start on.
+  await act(async () => sleep(1_000));
+  assert.equal(meta(), '3s · 366 tokens', 'the clock keeps running from the same start');
+  // Another session's band never shows this one's readout.
+  await render({ snapshot: { sessionId: 'other', busy: true }, turnKey: 'x' });
+  assert.doesNotMatch(meta(), /366/);
+});
+
 test('response phases preserve the turn-total clock and normal verbs until stalled, keeping priority overrides', async (t) => {
   mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 2_000_000 });
   const { setInterval: prevSet, clearInterval: prevClear } = window;
@@ -436,11 +486,11 @@ test('response phases preserve the turn-total clock and normal verbs until stall
   );
   assert.equal(host.querySelector('.live-activity'), band);
   assert.equal(shimmer(), normalVerb);
-  assert.equal(meta(), '5분 01초 · 토큰 420개 · 생각 중(High)');
+  assert.equal(meta(), '5분 01초 · 420 토큰 · 생각 중(High)');
   assert.doesNotMatch(status(), /Comparing two branches/);
   assert.ok(host.querySelector('.live-activity-reasoning details.thinking-disclosure'));
   await act(async () => sleep(2_000));
-  assert.equal(meta(), '5분 03초 · 토큰 420개 · 생각 중(High)');
+  assert.equal(meta(), '5분 03초 · 420 토큰 · 생각 중(High)');
 
   // A new model request after a tool call never restarts the clock or flips to "응답 대기 중".
   await show({ mode: 'tool-use', response: null });
@@ -453,7 +503,10 @@ test('response phases preserve the turn-total clock and normal verbs until stall
   assert.equal(meta(), '5분 14초');
 
   // Approval pauses still freeze the turn-total clock across a response phase.
-  await show({ mode: 'requesting', response: { phase: 'waiting', since: Date.now() - 1_100 } }, { toolApproval: { id: 'a1' } });
+  await show(
+    { mode: 'requesting', response: { phase: 'waiting', since: Date.now() - 1_100 } },
+    { toolApproval: { id: 'a1' } }
+  );
   await act(async () => sleep(5_000));
   assert.equal(meta(), '5분 14초');
   await show({ mode: 'requesting', response: { phase: 'waiting', since: Date.now() - 6_100 } });
@@ -467,13 +520,24 @@ test('response phases preserve the turn-total clock and normal verbs until stall
   await show({ mode: 'model-thinking', response: null });
   assert.deepEqual([shimmer(), meta()], ['모델 생각 중', '5분 16초']);
 
-  // Stalled quiet phase shows the ticking no-response wording while keeping the turn-total clock and tokens.
+  // Stalled quiet phase holds one verb without a silence duration, keeping the turn-total clock and tokens.
   await show({ mode: 'responding', response: { phase: 'quiet', since: Date.now() - 45_000 } });
-  assert.deepEqual([shimmer(), meta()], ['45초 동안 새 응답 없음', '5분 16초']);
+  const quietVerb = host.querySelector('.live-activity [data-slot="text-shimmer-char"]');
+  assert.deepEqual([shimmer(), meta()], ['새 응답 없음', '5분 16초']);
   await act(async () => sleep(1_000));
-  assert.deepEqual([shimmer(), meta()], ['46초 동안 새 응답 없음', '5분 17초']);
-  await show({ mode: 'responding', outputTokens: 1_200, thinking: true, response: { phase: 'quiet', since: Date.now() - 45_000 } });
-  assert.deepEqual([shimmer(), meta()], ['45초 동안 새 응답 없음', '5분 17초 · 토큰 1.2k개']);
+  assert.deepEqual([shimmer(), meta()], ['새 응답 없음', '5분 17초']);
+  assert.equal(
+    host.querySelector('.live-activity [data-slot="text-shimmer-char"]'),
+    quietVerb,
+    'the sweep is not restarted'
+  );
+  await show({
+    mode: 'responding',
+    outputTokens: 1_200,
+    thinking: true,
+    response: { phase: 'quiet', since: Date.now() - 45_000 },
+  });
+  assert.deepEqual([shimmer(), meta()], ['새 응답 없음', '5분 17초 · 1.2k 토큰']);
   assert.doesNotMatch(status(), /생각 중/);
 
   // Stalled waiting (quiet cue active) shows "응답 대기 중", keeps turn-total clock and quiet cue, and suppresses stale thinking.
@@ -490,7 +554,7 @@ test('response phases preserve the turn-total clock and normal verbs until stall
   assert.doesNotMatch(status(), /생각 중/);
   assert.ok(host.querySelector('.live-activity-reasoning details.thinking-disclosure'));
 
-  // Without startedAt, a short wait never fabricates a clock from response.since; quiet still ticks its own wording.
+  // Without startedAt, neither a short wait nor quiet fabricates a clock from response.since.
   const noStart = mount(t);
   await noStart.render({
     snapshot: {
@@ -508,7 +572,7 @@ test('response phases preserve the turn-total clock and normal verbs until stall
     },
   });
   await act(async () => sleep(1_000));
-  assert.equal(shimmer(noStart.host), '11초 동안 새 응답 없음');
+  assert.equal(shimmer(noStart.host), '새 응답 없음');
   assert.equal(meta(noStart.host), '');
 
   // English equivalents, legacy dispatch-only model-thinking, malformed payload, compaction clock, and priority modes.
@@ -529,7 +593,7 @@ test('response phases preserve the turn-total clock and normal verbs until stall
       '5m',
       'waiting on provider for 2m',
     ],
-    ['en-quiet', { mode: 'responding', response: stalledQuiet }, {}, /^No new response for 45s$/, '5m'],
+    ['en-quiet', { mode: 'responding', response: stalledQuiet }, {}, /^No new response$/, '5m'],
     ['legacy-dispatch', { mode: 'model-thinking', startedAt: Date.now() - 15_000 }, {}, /^Model thinking$/, '15s'],
     [
       'malformed',

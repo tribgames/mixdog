@@ -682,8 +682,7 @@ fn session_mode_is_agent(session: &Header) -> bool {
 /// A Lead of the coding mode: the session whose agents ride the
 /// agent list reminder of every turn.
 pub fn coding_lead(session: &Header) -> bool {
-    let owner = session.get("owner").map(|owner| mixdog_js::js_trim(&mixdog_js::value_to_string(owner)).to_lowercase());
-    truthy(session.get("id")) && truthy(session.get("promptIdentity")) && owner.as_deref() != Some("agent") && !session_mode_is_agent(session)
+    truthy(session.get("id")) && truthy(session.get("promptIdentity")) && !agent_owner(session) && !session_mode_is_agent(session)
 }
 
 /// `switchableConversation(session, what)`: `false` without a conversation (the caller's

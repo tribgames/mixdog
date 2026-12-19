@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { mergeToolRows, rowOf } from '../../../../packages/protocol-client/src/rows.ts';
-import { desktopToolActivitySummary, flattenedToolActivityItems, toolCallOutcome } from './transcript-tool-core.ts';
+import { flattenedToolActivityItems, toolCallOutcome } from './transcript-tool-core.ts';
 import { desktopToolActivityItemPresentation } from './transcript-tool-model.ts';
 
 // A stored tool call as the core sends it: the run states its result, when a record stores one.
@@ -58,7 +58,6 @@ for (const [name, input] of [
       input,
     });
     assert.deepEqual(toolCallOutcome(card), { state: 'unknown', tone: 'warning' });
-    assert.match(desktopToolActivitySummary([card], true), /Interrupted/);
     const shown = desktopToolActivityItemPresentation(card);
     assert.equal(shown.resultLabel, 'Interrupted');
     assert.equal(shown.outputText, missing);

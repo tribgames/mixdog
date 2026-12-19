@@ -120,7 +120,7 @@ impl AgentRegistry {
         let Some(session) = (!id.is_empty()).then(|| self.live.shared_header(&id)).flatten() else { return false };
         let lower = |key: &str| clean(session.get(key)).to_lowercase();
         let agent = lower("agent");
-        if lower("owner") == "agent" || (!agent.is_empty() && agent != "lead") {
+        if mixdog_store::agent_mode::is_agent_owner(&session) || (!agent.is_empty() && agent != "lead") {
             return false;
         }
         let now = self.now();

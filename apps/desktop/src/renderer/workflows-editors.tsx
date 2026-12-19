@@ -19,7 +19,13 @@ import { useSidebarPanelDismiss } from './sidebar-panel-surface';
 import { routeWithEditedFallbacks } from './RouteChainEditor';
 import { useEditorModelCatalog } from './use-editor-model-catalog';
 import type { useSidebarCapabilityRunner } from './use-sidebar-capability-runner';
-import { AgentEditorDialog, RouteEditorDialog, type RouteEditorTarget, WorkflowEditorDialog } from './workflow-dialogs';
+import {
+  AgentEditorDialog,
+  type InstructionEdit,
+  RouteEditorDialog,
+  type RouteEditorTarget,
+  WorkflowEditorDialog,
+} from './workflow-dialogs';
 import { ownRoute } from './workflows-agent-rows';
 
 type CapabilityRunner = ReturnType<typeof useSidebarCapabilityRunner>;
@@ -126,6 +132,23 @@ export function useWorkflowEditors({
       showDesktopToast(t('Deleted agent "{{id}}".', { id }), 'success');
     }
   };
+  /** Writes each changed file: an emptied one drops the user's copy, any other text is saved (the core drops
+   *  the copy itself when the text equals the default). Each written file is adopted, so a retry after a later
+   *  failure resends only what still differs. False when a write failed. */
+  const saveInstructions = async (edits: InstructionEdit[]) => {
+    for (const { body, loaded, adopt } of edits) {
+      const text = body.trim();
+      if (text === String(loaded.body ?? '').trim()) continue;
+      const id = String(loaded.id || '');
+      if (!text && loaded.userOverride !== true) continue;
+      const result = text
+        ? await run('saveInstructionFile', [{ group: 'role', id, body: text, expectedRevision: loaded.revision }])
+        : await run('resetInstructionFile', ['role', id, loaded.revision]);
+      if (result === undefined) return false;
+      adopt(record(result));
+    }
+    return true;
+  };
   const saveMainRoute = async (target: RouteEditorTarget, route: RecordValue) => {
     try {
       const submitted = routeWithEditedFallbacks(route, target.route);
@@ -150,27 +173,28 @@ export function useWorkflowEditors({
       }
       announceSetupChange('set_route');
       setError('');
-      setRouteEditor(null);
-      showDesktopToast(t('Saved "{{name}}" route.', { name: target.label }), 'success');
+      return true;
     } catch (reason) {
       setError({ failed: t("Couldn't save the route."), error: reason });
+      return false;
     }
   };
-  const saveRoute = async (route: RecordValue) => {
+  const saveRoute = async (route: RecordValue, instructions: InstructionEdit[] = []) => {
     if (!routeEditor) return;
-    if (routeEditor.capability === 'setModelRoute') {
-      await saveMainRoute(routeEditor, route);
-      return;
+    const target = routeEditor;
+    let saved: boolean;
+    if (target.capability === 'setModelRoute') {
+      saved = await saveMainRoute(target, route);
+    } else {
+      const args =
+        target.capability === 'setWebSearchRoute'
+          ? [route]
+          : [target.id, routeWithEditedFallbacks(route, target.route)];
+      saved = (await run(target.capability, args)) !== undefined;
     }
-    const args =
-      routeEditor.capability === 'setWebSearchRoute'
-        ? [route]
-        : [routeEditor.id, routeWithEditedFallbacks(route, routeEditor.route)];
-    const result = await run(routeEditor.capability, args);
-    if (result !== undefined) {
-      setRouteEditor(null);
-      showDesktopToast(t('Saved "{{name}}" route.', { name: routeEditor.label }), 'success');
-    }
+    if (!saved || !(await saveInstructions(instructions))) return;
+    setRouteEditor(null);
+    showDesktopToast(t('Saved "{{name}}" route.', { name: target.label }), 'success');
   };
 
   return {
@@ -302,13 +326,14 @@ export function WorkflowEditorDialogs({
         <RouteEditorDialog
           key={`${routeEditor.capability}:${routeEditor.id}`}
           target={routeEditor}
+          api={api}
           models={routeEditorModels(routeEditor, models, webSearchModels)}
           providerNames={providerNames}
           busy={busy}
           error={error}
           onCancel={editors.cancelRouteEditor}
           onToggle={(enabled) => editors.setAgentEnabled(routeEditor.id, enabled)}
-          onSave={(route) => void editors.saveRoute(route)}
+          onSave={(route, instructions) => void editors.saveRoute(route, instructions)}
         />
       )}
     </>

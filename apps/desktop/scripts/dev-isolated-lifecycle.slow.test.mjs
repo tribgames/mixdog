@@ -633,6 +633,16 @@ test('findCargoGateScript reads cargo config, resolveDevCoreBinary checks stalen
   assert.equal(staged.stagedExe, join(instanceDir, 'core', exe));
   assert.equal(existsSync(staged.stagedExe), true);
   assert.equal(existsSync(join(instanceDir, 'core', 'js-runtime.json')), true);
+
+  // A shared cargo pool's dev js-runtime.json pointing at a stale packageRoot is rewritten to the checkout `repo`.
+  await mkdir(join(repo, 'src', 'rules'), { recursive: true });
+  await writeFile(
+    join(targetDir, 'debug', 'js-runtime.json'),
+    JSON.stringify({ program: 'node', packageRoot: join(repo, 'stale'), electron: false })
+  );
+  const rewriteDir = join(root, 'instances', 'rewrite-test');
+  await stageInstanceCore({ sourceExe: debugBin, instanceDir: rewriteDir, repo });
+  assert.equal(JSON.parse(await readFile(join(rewriteDir, 'core', 'js-runtime.json'), 'utf8')).packageRoot, repo);
 });
 
 const windows = { skip: process.platform !== 'win32' && 'Windows Job Objects and process handle waits' };

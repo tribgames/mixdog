@@ -483,38 +483,29 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Three equal cells of one fixed width, so every row's choices line up
-   whatever the label length or font; the .mx-segmented skin does the rest. */
-.mx-segmented.connector-tool-seg {
-  --connector-tool-seg-width: 216px;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+/* One fixed width, so every row's dropdown lines up whatever the label length. */
+.connector-tool-select {
   flex: none;
-  width: var(--connector-tool-seg-width);
-  padding: 2px;
+  width: 120px;
 }
-.mx-segmented.connector-tool-seg button {
-  min-width: 0;
-  padding: 0 4px;
+.connector-tool-select .mx-select-trigger {
+  padding: 0 6px 0 10px;
   font-size: var(--mx-font-meta);
 }
-.mx-segmented.connector-tool-seg button > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.mx-segmented.connector-tool-seg button[data-permission="disabled"][aria-pressed="true"] {
+.connector-tool[data-permission="disabled"] .connector-tool-select .mx-select-value {
   color: var(--mx-danger);
 }
 /* A connector that is off: its tools are listed dimmed, and cannot be changed. */
 .connector-tools[data-dim] .connector-tool {
   opacity: 0.45;
 }
-.connector-tools[data-dim] .mx-segmented.connector-tool-seg button:disabled {
+.connector-tools[data-dim] .connector-tool-select .mx-select-trigger:disabled {
   opacity: 1;
 }
-/* The representative bot's check-ins switch: a title over its description. */
+/* A bot's check-ins switch and interval picker: title over description, dimmed picker when off. */
+.agent-profile-heartbeat .connector-switch-row {
+  padding: 0;
+}
 .agent-profile-heartbeat .connector-switch-name {
   white-space: normal;
 }
@@ -528,6 +519,22 @@
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
   line-height: var(--mx-line-meta);
+}
+.agent-profile-heartbeat-interval {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--mx-font-ui);
+}
+.agent-profile-heartbeat-interval .mx-select-root {
+  flex: 0 0 auto;
+  min-width: 104px;
+}
+.agent-profile-heartbeat-interval[data-dim] {
+  opacity: 0.45;
+}
+.agent-profile-heartbeat-interval[data-dim] .mx-select-trigger:disabled {
+  opacity: 1;
 }
 .connector-switches-empty {
   color: var(--mx-text-muted);
@@ -548,8 +555,7 @@
 }
 
 /* Phone: rows and their buttons are touch targets. */
-html[data-mixdog-mobile-tabs] .connector-switch-disclosure,
-html[data-mixdog-mobile-tabs] .mx-segmented.connector-tool-seg button {
+html[data-mixdog-mobile-tabs] .connector-switch-disclosure {
   min-height: 44px;
 }
 html[data-mixdog-mobile-tabs] .connectors-row > .extensions-row {

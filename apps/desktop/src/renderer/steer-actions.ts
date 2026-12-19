@@ -97,7 +97,9 @@ export function promptRestoreRecord(content: DesktopPromptContent, options?: Des
   const sent = images.flatMap((part, index) => {
     const key = keyOf(part, index);
     const image = key === undefined ? undefined : options?.pastedImages?.[key];
-    return key !== undefined && image && part.data ? [[key, { ...image, content: part.data, order: index }] as const] : [];
+    return key !== undefined && image && part.data
+      ? [[key, { ...image, content: part.data, order: index }] as const]
+      : [];
   });
   return {
     text: content.flatMap((part) => (part.type === 'text' && !metadata.has(part.text) ? [part.text] : [])).join('\n'),

@@ -40,7 +40,13 @@ fn with_books<R>(books: &Books, provider: &str, f: impl FnOnce(&pressure::Books<
     let owner = ProviderId::from(provider);
     let meter = MessageMeter { media: &*books.media, replay_owner: &owner };
     let signer = TranscriptSigner { meter: &meter, images: &*books.images, rows: &StoredRow };
-    f(&pressure::Books { signer: &signer, native: &books.native, agent_mode: books.agent_mode, env: &mixdog_ai::registry::keys::ProcessEnv })
+    f(&pressure::Books {
+        signer: &signer,
+        native: &books.native,
+        agent_mode: books.agent_mode,
+        env: &mixdog_ai::registry::keys::ProcessEnv,
+        model_window: books.model_window.map(|window| window as f64),
+    })
 }
 
 fn change(patch: Option<HeaderPatch>) -> Option<HeaderChange> {

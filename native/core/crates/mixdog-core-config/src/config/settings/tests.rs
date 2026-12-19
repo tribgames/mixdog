@@ -66,6 +66,41 @@ async fn save_starter_guide_state_answers_the_onboarding_status() {
     assert_eq!(s.config.agent()["onboarding"]["completedAt"], json!("then"));
 }
 
+async fn reopen(dir: &tempfile::TempDir) -> Settings {
+    let tokens = mixdog_rt::testing::tokens();
+    let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
+    let (config, _) = Config::open(dir.path().join("mixdog-config.json"), Arc::new(MockStatePublisher::default()), lanes).await.unwrap();
+    Settings::new(config, Arc::new(Recorded::default()), Arc::new(|_| None)).with_data_dir(dir.path())
+}
+
+#[tokio::test]
+async fn bot_heartbeat_settings_persist_across_a_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let bots = dir.path().join("bots");
+    std::fs::create_dir_all(bots.join("ada")).unwrap();
+    std::fs::create_dir_all(bots.join("bea")).unwrap();
+    std::fs::write(bots.join("migration.json"), r#"{"version":1,"bots":[]}"#).unwrap();
+    let (s, _) = settings(&dir, &json!({}), None).await;
+    let s = s.with_data_dir(dir.path());
+    s.set_heartbeat_enabled_of(Some("ada"), &json!(true)).await.unwrap();
+    s.set_heartbeat_interval_of(Some("ada"), &json!(120)).await.unwrap();
+    s.set_heartbeat_interval_of(Some("bea"), &json!(30)).await.unwrap();
+
+    let reloaded = reopen(&dir).await;
+    assert_eq!(reloaded.heartbeat_of(Some("ada")).await.unwrap(), json!({ "heartbeat": true, "intervalMinutes": 120 }));
+    assert_eq!(reloaded.heartbeat_of(Some("bea")).await.unwrap(), json!({ "heartbeat": false, "intervalMinutes": 30 }));
+    assert_eq!(reloaded.heartbeat_bot_ids(), vec!["ada".to_owned()]);
+    assert_eq!(reloaded.heartbeat_of(None).await.unwrap(), json!({ "heartbeat": false, "intervalMinutes": 60 }), "Mixy's check-ins stay apart");
+
+    let before = reloaded.config.agent();
+    let mut after = before.clone();
+    after[HEARTBEAT_BOTS].as_object_mut().unwrap().shift_remove("ada");
+    reloaded.save(&before, &after).await.unwrap();
+    let reloaded = reopen(&dir).await;
+    assert_eq!(reloaded.config.agent()[HEARTBEAT_BOTS], json!({ "bea": { "intervalMinutes": 30 } }), "a removed bot's entry is gone on disk");
+    assert!(reloaded.heartbeat_bot_ids().is_empty());
+}
+
 #[tokio::test]
 async fn cache_warming_tells_the_warmer() {
     let dir = tempfile::tempdir().unwrap();

@@ -132,11 +132,31 @@ pub(super) fn codex_key(options: &RequestOptions, var: &dyn Fn(&str) -> Option<S
         if shared_key {
             return fit(if explicit.is_empty() { &namespace } else { explicit }, NAMESPACE);
         }
-        let thread = clean(options.thread.as_ref().map(|t| t.id.as_str()).or(options.session_id.as_deref()));
-        return fit(if thread.is_empty() { explicit } else { thread }, &namespace);
+        return shared_session(options).or_else(|| thread_key(options)).unwrap_or_else(|| fit(explicit, &namespace));
     }
     let session = if shared_scope || shared_key { "" } else { clean(options.session_id.as_deref()) };
     prefix_key("openai-oauth", &namespace, options, prefix, session, lane)
+}
+
+/// The session id an agent-owned session's requests send as the backend's cache routing key (the `session-id` header and
+/// the thread-scoped `prompt_cache_key`): its owner-and-role identity in the v7 shape the backend's own ids have, with the
+/// worker's bucket (`<owner>:<role>:<n>`) once more siblings are busy than one key serves from one machine.
+pub(super) fn shared_session(options: &RequestOptions) -> Option<String> {
+    let identity = clean(options.cache_session_id.as_deref());
+    if identity.is_empty() {
+        return None;
+    }
+    let worker = clean(options.thread.as_ref().map(|t| t.id.as_str()).or(options.session_id.as_deref()));
+    let bucket = lanes::role_bucket(identity, worker, crate::wall::now_ms());
+    let identity = if bucket == 0 { identity.to_owned() } else { format!("{identity}:{bucket}") };
+    Some(super::client_meta::codex_uuid_v7(&identity))
+}
+
+/// The thread's own key, as a request with no shared cache identity keys its cache: the thread identity (else the
+/// session) clamped to the limit. `None` when the request names neither.
+pub(super) fn thread_key(options: &RequestOptions) -> Option<String> {
+    let thread = clean(options.thread.as_ref().map(|t| t.id.as_str()).or(options.session_id.as_deref()));
+    (!thread.is_empty()).then(|| fit(thread, NAMESPACE))
 }
 
 /// The namespace and a hash of the prefix (the second half of `buildStableProviderPromptCacheKey`), `session` empty
@@ -223,6 +243,56 @@ mod tests {
             let env = |name: &str| case["env"][name].as_str().map(str::to_owned);
             assert_eq!(codex_prompt_cache_key(&options, &env, &prefix), case["key"].as_str().unwrap(), "{}", case["name"]);
         }
+    }
+
+    /// An agent-owned session's thread-scoped key is its owner-and-role identity: same-role siblings share it, roles key
+    /// apart, and a session with no shared identity keys on its own thread. The shared scope and the shared
+    /// named key still key on the prefix and the name.
+    #[test]
+    fn an_agent_sessions_key_is_its_owner_and_role_and_leads_is_its_thread() {
+        let options = |own: &str, shared: Option<&str>| RequestOptions {
+            session_id: Some(own.into()),
+            cache_session_id: shared.map(str::to_owned),
+            ..RequestOptions::default()
+        };
+        let prefix = Prefix { model: "gpt-5.4", instructions: "Be concise.", tools: &[], effort: None, service_tier: None };
+        let env = |_: &str| None;
+        let key = |options: &RequestOptions| codex_prompt_cache_key(options, &env, &prefix);
+        assert_eq!(key(&options("sess_lead", None)), "sess_lead");
+        let worker = key(&options("sess_w1", Some("sess_lead:worker")));
+        assert_eq!(worker, super::super::client_meta::codex_uuid_v7("sess_lead:worker"));
+        assert_eq!(key(&options("sess_w2", Some("sess_lead:worker"))), worker);
+        assert_ne!(key(&options("sess_r1", Some("sess_lead:reviewer"))), worker);
+        assert_eq!(thread_key(&options("sess_w1", Some("sess_lead:worker"))).as_deref(), Some("sess_w1"));
+
+        let shared_scope = RequestOptions { prompt_cache_scope: Some("shared".into()), ..options("sess_w1", Some("sess_lead:worker")) };
+        assert_eq!(key(&shared_scope), key(&RequestOptions { prompt_cache_scope: Some("shared".into()), ..options("sess_w1", None) }));
+        let shared_name = |name: &str| (name == "MIXDOG_OAI_CACHE_KEY_SHARED").then(|| "1".to_owned());
+        assert_eq!(codex_prompt_cache_key(&options("sess_w1", Some("sess_lead:worker")), &shared_name, &prefix), NAMESPACE);
+    }
+
+    /// Busy same-role siblings spread over the identity's buckets, two active workers to a bucket, the first two on the
+    /// unsplit key; a worker keeps its bucket for life, and a bucket whose workers went quiet for a minute takes the next.
+    #[test]
+    fn busy_same_role_siblings_split_over_buckets_each_worker_keeping_its_own() {
+        let identity = "sess_busy:worker";
+        let bucket = |worker: &str, now: u64| lanes::role_bucket(identity, worker, now);
+        let first: Vec<usize> = (1..=9).map(|n| bucket(&format!("w{n}"), 1_000)).collect();
+        assert_eq!(first, [0, 0, 1, 1, 2, 2, 3, 3, 0], "past eight active workers the least busy, lowest first");
+        assert_eq!(bucket("w3", 50_000), 1, "a worker keeps its bucket");
+        assert_eq!(bucket("w3", 200_000), 1, "even after a quiet spell");
+        let later: Vec<usize> = ["w10", "w11", "w12"].into_iter().map(|w| bucket(w, 200_000)).collect();
+        assert_eq!(later, [0, 0, 1], "quiet siblings free their places; w3 still holds one in bucket 1");
+        assert_eq!(bucket("", 200_000), 0, "a request naming no worker keys unsplit");
+
+        let prefix = Prefix { model: "gpt-5.4", instructions: "Be concise.", tools: &[], effort: None, service_tier: None };
+        let key = |own: &str| {
+            let options = RequestOptions { session_id: Some(own.into()), cache_session_id: Some("sess_rate:worker".into()), ..RequestOptions::default() };
+            codex_prompt_cache_key(&options, &|_| None, &prefix)
+        };
+        let keys: Vec<String> = ["k1", "k2", "k3", "k1"].into_iter().map(key).collect();
+        let (unsplit, second) = (super::super::client_meta::codex_uuid_v7("sess_rate:worker"), super::super::client_meta::codex_uuid_v7("sess_rate:worker:1"));
+        assert_eq!(keys, [unsplit.clone(), unsplit.clone(), second, unsplit]);
     }
 
     #[test]

@@ -32,6 +32,16 @@ impl TailRole {
             Self::Agent => matches!(tag, "agent" | "worker"),
         }
     }
+
+    /// The tag a rule stores for this role.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Lead => "lead",
+            Self::Mixy => "mixy",
+            Self::Bot => "bot",
+            Self::Agent => "agent",
+        }
+    }
 }
 
 /// The response language block of the session.
@@ -55,9 +65,11 @@ pub struct TailRule {
 /// The built-in rules every session's requests are matched against.
 pub const TAIL_REMINDER_RULES: &[TailRule] = &[];
 
-/// A provider id's family, for rules written against the family.
-fn provider_family(provider: &str) -> Option<&'static str> {
-    matches!(provider, "anthropic-oauth" | "anthropic").then_some("anthropic")
+/// Whether a rule's provider tag names `provider`, case-insensitively; `anthropic` also names `anthropic-oauth`.
+pub fn provider_tag_matches(tag: &str, provider: &str) -> bool {
+    let tag = crate::text_only::js_trim(tag).to_lowercase();
+    let provider = crate::text_only::js_trim(provider).to_lowercase();
+    tag == provider || (tag == "anthropic" && provider == "anthropic-oauth")
 }
 
 struct Folds {
@@ -81,21 +93,47 @@ static FOLDS: LazyLock<Folds> = LazyLock::new(|| {
     }
 });
 
+/// Lower-cased, `.` as `-`, the routing prefix dropped: `anthropic/claude-opus-5.5` → `claude-opus-5-5`.
+fn fold_head(model: &str) -> String {
+    let folded = crate::text_only::js_trim(model).to_lowercase().replace('.', "-");
+    match folded.find("claude-") {
+        Some(at) => folded[at..].to_owned(),
+        None => folded[folded.rfind('/').map_or(0, |i| i + 1)..].to_owned(),
+    }
+}
+
 /// `anthropic/claude-opus-5.5`, `claude-opus-5-5-20260101`,
 /// `us.anthropic.claude-opus-5-5-v1:0`, `claude-opus-5-5-thinking` →
 /// `claude-opus-5-5`.
 pub fn model_family_id(model: &str) -> String {
-    let folded = crate::text_only::js_trim(model).to_lowercase().replace('.', "-");
-    let id = match folded.find("claude-") {
-        Some(at) => &folded[at..],
-        None => &folded[folded.rfind('/').map_or(0, |i| i + 1)..],
-    };
     let folds = &*FOLDS;
-    let mut id = id.to_owned();
+    let mut id = fold_head(model);
     for fold in [&folds.at_date, &folds.bedrock, &folds.variant, &folds.version, &folds.date, &folds.thinking] {
         id = fold.replace(&id, "").into_owned();
     }
     id
+}
+
+/// Whether a rule's model tag names `model`. A tag with `:` names the raw id (`qwen3:32b`); a trailing `*` makes the
+/// tag a prefix (`gpt-6.3*`, `claude-opus*` for a whole family), of the raw id with a `:`, else of the folded id; any
+/// other tag names the model family ([`model_family_id`]). Case never matters.
+pub fn model_tag_matches(tag: &str, model: &str) -> bool {
+    let tag = crate::text_only::js_trim(tag).to_lowercase();
+    if tag.contains(':') {
+        let raw = crate::text_only::js_trim(model).to_lowercase();
+        return match tag.strip_suffix('*') {
+            Some(prefix) => raw.starts_with(prefix),
+            None => raw == tag,
+        };
+    }
+    let model_family = model_family_id(model);
+    if let Some(prefix) = tag.strip_suffix('*') {
+        return model_family.starts_with(&fold_head(prefix));
+    }
+    tag == model_family || {
+        let tag_family = model_family_id(&tag);
+        !tag_family.is_empty() && tag_family == model_family
+    }
 }
 
 /// What a rule is matched against.
@@ -141,47 +179,44 @@ pub struct MatchedTailReminder {
     pub text: String,
 }
 
-fn matches_tags<S: AsRef<str>>(provider: &[S], model_tags: &[S], language: &[S], role: &[S], context: &TailContext, model: &str) -> bool {
-    let family = provider_family(&context.provider);
-    if !provider.is_empty() && !provider.iter().any(|p| p.as_ref() == context.provider || family == Some(p.as_ref())) {
-        return false;
-    }
-    if !model_tags.is_empty() {
-        let model_family = model_family_id(model);
-        if !model_tags.iter().any(|m| {
-            let tag = m.as_ref();
-            tag == model_family || {
-                let tag_family = model_family_id(tag);
-                !tag_family.is_empty() && tag_family == model_family
-            }
-        }) {
-            return false;
-        }
-    }
-    if !language.is_empty() && !context.language.as_ref().is_some_and(|l| language.iter().any(|tag| tag.as_ref() == l.id)) {
-        return false;
-    }
-    role.is_empty() || role.iter().any(|tag| context.role.matches_tag(tag.as_ref()))
+/// Whether a rule's provider, model and role tags reach a route serving `role` on `provider`'s `model`.
+pub fn route_matches<S: AsRef<str>>(provider_tags: &[S], model_tags: &[S], role_tags: &[S], role: TailRole, provider: &str, model: &str) -> bool {
+    (provider_tags.is_empty() || provider_tags.iter().any(|tag| provider_tag_matches(tag.as_ref(), provider)))
+        && (model_tags.is_empty() || model_tags.iter().any(|tag| model_tag_matches(tag.as_ref(), model)))
+        && (role_tags.is_empty() || role_tags.iter().any(|tag| role.matches_tag(tag.as_ref())))
 }
 
-fn rule_matches(rule: &TailRule, context: &TailContext, model: &str) -> bool {
-    matches_tags(rule.provider, rule.model, rule.language, rule.role, context, model)
+fn matches_tags<S: AsRef<str>>(provider: &[S], model_tags: &[S], language: &[S], role: &[S], context: &TailContext, live_provider: &str, model: &str) -> bool {
+    route_matches(provider, model_tags, role, context.role, live_provider, model)
+        && (language.is_empty() || context.language.as_ref().is_some_and(|l| language.iter().any(|tag| tag.as_ref() == l.id)))
+}
+
+fn rule_texts(context: &TailContext, provider: &str, model: &str, rules: &[TailRule]) -> Option<String> {
+    let name = context.language.as_ref().map_or("", |l| l.name.as_str());
+    let texts: Vec<String> = rules
+        .iter()
+        .filter(|rule| matches_tags(rule.provider, rule.model, rule.language, rule.role, context, provider, model))
+        .map(|rule| rule.text.replace("{language}", name))
+        .collect();
+    (!texts.is_empty()).then(|| format!("<system-reminder>{}</system-reminder>", texts.join("\n")))
 }
 
 /// The joined text of every matching rule wrapped as one system-reminder, or
 /// `None` (`matchTailReminder`).
 pub fn match_tail_reminder(context: &TailContext, model: &str, rules: &[TailRule]) -> Option<String> {
-    let name = context.language.as_ref().map_or("", |l| l.name.as_str());
-    let texts: Vec<String> = rules.iter().filter(|rule| rule_matches(rule, context, model)).map(|rule| rule.text.replace("{language}", name)).collect();
-    (!texts.is_empty()).then(|| format!("<system-reminder>{}</system-reminder>", texts.join("\n")))
+    rule_texts(context, &context.provider, model, rules)
 }
 
 /// Every matching owned rule in input order with `{language}` substituted.
 pub fn match_owned_tail_reminders(context: &TailContext, model: &str, rules: &[OwnedTailRule]) -> Vec<MatchedTailReminder> {
+    owned_matches(context, &context.provider, model, rules)
+}
+
+fn owned_matches(context: &TailContext, provider: &str, model: &str, rules: &[OwnedTailRule]) -> Vec<MatchedTailReminder> {
     let name = context.language.as_ref().map_or("", |l| l.name.as_str());
     rules
         .iter()
-        .filter(|rule| !rule.text.is_empty() && matches_tags(&rule.provider, &rule.model, &rule.language, &rule.role, context, model))
+        .filter(|rule| !rule.text.is_empty() && matches_tags(&rule.provider, &rule.model, &rule.language, &rule.role, context, provider, model))
         .map(|rule| MatchedTailReminder {
             id: rule.id.clone(),
             label: if rule.label.is_empty() { rule.id.clone() } else { rule.label.clone() },
@@ -212,8 +247,8 @@ pub struct RuleTailReminder {
 }
 
 impl TailReminder for RuleTailReminder {
-    fn text(&self, model: &str) -> Option<String> {
-        match_tail_reminder(&self.context, model, self.rules)
+    fn route_text(&self, provider: Option<&str>, model: &str) -> Option<String> {
+        rule_texts(&self.context, provider.unwrap_or(&self.context.provider), model, self.rules)
     }
 }
 
@@ -224,7 +259,7 @@ pub struct DynamicTailReminder {
 }
 
 impl TailReminder for DynamicTailReminder {
-    fn text(&self, model: &str) -> Option<String> {
-        match_owned_tail_reminder(&self.context, model, &self.rules)
+    fn route_text(&self, provider: Option<&str>, model: &str) -> Option<String> {
+        format_tail_reminders(&owned_matches(&self.context, provider.unwrap_or(&self.context.provider), model, &self.rules))
     }
 }

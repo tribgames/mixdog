@@ -54,6 +54,55 @@ type DetailTarget =
   | { kind: 'plugin'; id: string }
   | { kind: 'dreamina' };
 
+/** A plugin's connector package: its row, and once expanded the MCP servers it owns. */
+function ConnectorPackageRow({
+  id,
+  plugin,
+  servers,
+  open,
+  locked,
+  onToggle,
+  onOpen,
+  onOpenServer,
+}: {
+  id: string;
+  plugin: Row;
+  servers: Row[];
+  open: boolean;
+  locked: boolean;
+  onToggle(): void;
+  onOpen(): void;
+  onOpenServer(name: string): void;
+}) {
+  return (
+    <div className="connectors-package" data-connector-package={id}>
+      <ConnectorRow
+        id={id}
+        icon={<Blocks size={16} aria-hidden="true" />}
+        title={label(plugin)}
+        tag={plugin.enabled === false ? { label: t('Disabled'), tone: 'muted' } : null}
+        line={servers.length ? t('Connections: {{count}}', { count: servers.length }) : t('No MCP servers yet')}
+        action={
+          <ExtensionAction ariaLabel={open ? t('Collapse') : t('Expand')} onClick={onToggle}>
+            {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+          </ExtensionAction>
+        }
+        onOpen={onOpen}
+      />
+      {open &&
+        servers.map((server) => (
+          <CustomServerRow
+            key={String(server.name)}
+            nested
+            server={server}
+            locked={locked}
+            onOpen={() => onOpenServer(String(server.name))}
+          />
+        ))}
+    </div>
+  );
+}
+
 export function ConnectorsPanel(context: PanelContext) {
   const { data, pending, run, confirm, refreshExtensions, createOpen, closeCreate } = context;
   const busy = Boolean(pending);
@@ -171,13 +220,10 @@ export function ConnectorsPanel(context: PanelContext) {
     setEditor({ name, server: null });
     void run<Row>('getMcpServerConfig', [name], `mcp-config-${name}`, false).then((config) => {
       const row = servers.find((server) => String(server.name) === name);
-      setEditor((current) =>
-        current !== 'new' && current?.name === name
-          ? config
-            ? { name, server: { ...row, ...config } }
-            : null
-          : current
-      );
+      setEditor((current) => {
+        if (current === 'new' || current?.name !== name) return current;
+        return config ? { name, server: { ...row, ...config } } : null;
+      });
     });
   };
   // 연결 해제: a catalog connection is removed (its sign-in with it); a custom
@@ -311,7 +357,7 @@ export function ConnectorsPanel(context: PanelContext) {
     <>
       <Group title={t('Connectors')}>{catalogRows}</Group>
       <Group title={t('Custom connectors')}>
-        {!mcpLoaded && <ListEmpty text={t('Loading MCP servers…')} />}
+        {!mcpLoaded && <ListEmpty text={t('Loading MCP servers…')} loading />}
         {groups.custom.map((server) => (
           <CustomServerRow
             key={String(server.name)}
@@ -322,47 +368,25 @@ export function ConnectorsPanel(context: PanelContext) {
         ))}
         {groups.packages.map(({ plugin, servers: owned }) => {
           const id = String(plugin.id || plugin.name);
-          const open = expanded.has(id);
           return (
-            <div key={id} className="connectors-package" data-connector-package={id}>
-              <ConnectorRow
-                id={id}
-                icon={<Blocks size={16} aria-hidden="true" />}
-                title={label(plugin)}
-                tag={plugin.enabled === false ? { label: t('Disabled'), tone: 'muted' } : null}
-                line={owned.length ? t('Connections: {{count}}', { count: owned.length }) : t('No MCP servers yet')}
-                action={
-                  <ExtensionAction
-                    ariaLabel={open ? t('Collapse') : t('Expand')}
-                    onClick={() =>
-                      setExpanded((current) => {
-                        const next = new Set(current);
-                        if (open) next.delete(id);
-                        else next.add(id);
-                        return next;
-                      })
-                    }
-                  >
-                    {open ? (
-                      <ChevronDown size={14} aria-hidden="true" />
-                    ) : (
-                      <ChevronRight size={14} aria-hidden="true" />
-                    )}
-                  </ExtensionAction>
-                }
-                onOpen={() => setDetail({ kind: 'plugin', id })}
-              />
-              {open &&
-                owned.map((server) => (
-                  <CustomServerRow
-                    key={String(server.name)}
-                    nested
-                    server={server}
-                    locked={connectLocked}
-                    onOpen={() => setDetail({ kind: 'server', name: String(server.name) })}
-                  />
-                ))}
-            </div>
+            <ConnectorPackageRow
+              key={id}
+              id={id}
+              plugin={plugin}
+              servers={owned}
+              open={expanded.has(id)}
+              locked={connectLocked}
+              onToggle={() =>
+                setExpanded((current) => {
+                  const next = new Set(current);
+                  if (next.has(id)) next.delete(id);
+                  else next.add(id);
+                  return next;
+                })
+              }
+              onOpen={() => setDetail({ kind: 'plugin', id })}
+              onOpenServer={(name) => setDetail({ kind: 'server', name })}
+            />
           );
         })}
         <ConnectorRow

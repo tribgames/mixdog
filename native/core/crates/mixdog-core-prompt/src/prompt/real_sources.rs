@@ -86,8 +86,6 @@ pub struct HostFacts<'a> {
 pub struct SourceWants {
     /// `role_catalog(..)`.
     pub role_catalog: bool,
-    /// `mixy_role_section()`.
-    pub mixy_role: bool,
     /// `persona_section(agent)`.
     pub persona: Option<String>,
     /// `agent_mode_identity_line(agent)`.
@@ -165,9 +163,6 @@ impl<'a> RealSources<'a> {
             for file in self.hidden_rule_files() {
                 self.files.read(&rules_dir.join(file));
             }
-        }
-        if wants.mixy_role {
-            self.files.read(&self.mixy_dir().join("AGENT.md"));
         }
         if let Some(dir) = wants.persona.as_deref().filter(|agent| valid_agent_id(agent)).and_then(|agent| self.profile_dir(agent)) {
             self.files.read(&dir.join("PERSONA.md"));
@@ -576,6 +571,12 @@ fn truncate_persona(text: &str) -> String {
     format!("{}{PERSONA_TRUNCATION_MARKER}", js_trim_end(&cut))
 }
 
+/// The `## Persona` section of a persona file's text, cut at the persona limit; empty when the text is.
+pub fn persona_block(text: &str) -> String {
+    let persona = truncate_persona(text);
+    if persona.is_empty() { String::new() } else { persona_section(&persona) }
+}
+
 fn persona_section(persona: &str) -> String {
     [
         "## Persona",
@@ -760,20 +761,12 @@ impl PromptSources for RealSources<'_> {
         blocks.join(PART_SEPARATOR)
     }
 
-    fn mixy_role_section(&self) -> String {
-        let raw = read_safe(self.files, &self.mixy_dir().join("AGENT.md")).unwrap_or_default();
-        let (_, body) = read_document(&raw);
-        let text = js_trim(&body);
-        if text.is_empty() { String::new() } else { format!("# Agent Role Catalog\n\n{}", role_section("lead", text)) }
-    }
-
     fn persona_section(&self, agent: &str) -> String {
         if !valid_agent_id(agent) {
             return String::new();
         }
         let Some(dir) = self.profile_dir(agent) else { return String::new() };
-        let persona = truncate_persona(&read_safe(self.files, &dir.join("PERSONA.md")).unwrap_or_default());
-        if persona.is_empty() { String::new() } else { persona_section(&persona) }
+        persona_block(&read_safe(self.files, &dir.join("PERSONA.md")).unwrap_or_default())
     }
 
     fn agent_mode_identity_line(&self, agent: &str) -> String {

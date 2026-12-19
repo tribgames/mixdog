@@ -699,7 +699,7 @@ impl SendWorld for SendHost {
     fn hold_session_route(&self, id: &str, route: Option<&Value>) {
         log(&self.shared.log, json!(["holdSessionRoute", id, route]));
     }
-    async fn enqueue_turn(&self, _: &Value, prompt: &str, attachments: &[Value], context: Option<&Value>) -> Result<Option<Value>, String> {
+    async fn enqueue_turn(&self, _: &Value, _: &str, prompt: &str, attachments: &[Value], context: Option<&Value>) -> Result<Option<Value>, String> {
         log(&self.shared.log, json!(["enqueueTurn", handoff_content(prompt, attachments), context]));
         if let Some(refused) = self.scenario["enqueueRefuses"].as_str() {
             return Err(refused.to_owned());
@@ -1881,7 +1881,7 @@ async fn isolated_worker_multiturn_tag_reuse_and_kept_copy_continuation_through_
         }
         fn update_session_route(&self, _: &str, _: &Value, _: &Value, _: bool) {}
         fn hold_session_route(&self, _: &str, _: Option<&Value>) {}
-        async fn enqueue_turn(&self, _: &Value, _: &str, _: &[Value], _: Option<&Value>) -> Result<Option<Value>, String> {
+        async fn enqueue_turn(&self, _: &Value, _: &str, _: &str, _: &[Value], _: Option<&Value>) -> Result<Option<Value>, String> {
             Ok(None)
         }
         fn enqueue_pending(&self, _: &str, _: &str, _: &[Value]) -> Option<u64> {
@@ -2394,7 +2394,7 @@ async fn same_tag_respawn_and_integrate_serialize_admission_and_reservation() {
         }
         fn update_session_route(&self, _: &str, _: &Value, _: &Value, _: bool) {}
         fn hold_session_route(&self, _: &str, _: Option<&Value>) {}
-        async fn enqueue_turn(&self, _: &Value, _: &str, _: &[Value], _: Option<&Value>) -> Result<Option<Value>, String> {
+        async fn enqueue_turn(&self, _: &Value, _: &str, _: &str, _: &[Value], _: Option<&Value>) -> Result<Option<Value>, String> {
             Ok(None)
         }
         fn enqueue_pending(&self, _: &str, _: &str, _: &[Value]) -> Option<u64> {

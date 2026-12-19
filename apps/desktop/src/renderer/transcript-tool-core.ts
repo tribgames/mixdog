@@ -160,179 +160,173 @@ export function toolActivityItemTone(item: TranscriptItem): ToolCallTone {
   return toolCallOutcome(item).tone;
 }
 
-/** A label's settled form: a catalog may give a label a `_done` variant
- *  ("Generate media" → "Generated media"); one without it reads the same either way. */
-const SETTLED = { context: 'done' } as const;
-
-function localizedToolActivityCategory(category: string, past = false): string {
-  const options = past ? SETTLED : undefined;
-  if (category === 'Read') return t('File reading', options);
-  if (category === 'Search') return t('Search', options);
-  if (category === 'Load') return t('Tool loading', options);
-  if (category === 'MCP') return t('MCP tools', options);
-  if (category === 'Skill') return t('Skills', options);
-  if (category === 'Web Research') return t('Web research', options);
-  if (category === 'Memory') return t('Memory', options);
-  if (category === 'Explore') return t('Code exploration', options);
-  if (category === 'Patch') return t('File editing', options);
-  if (category === 'Git') return t('Git', options);
-  if (category === 'Shell') return t('Command execution', options);
-  if (category === 'Agent') return t('Agents', options);
-  if (category === 'Task') return t('Tasks', options);
-  if (category === 'Setup') return t('Setup', options);
-  if (category === 'Goal') return t('Goal', options);
-  if (category === 'Browser') return t('Browser Use', options);
-  if (category === 'Computer') return t('Computer Use', options);
-  if (category === 'Terminal') return t('Terminal', options);
-  if (category === 'Office') return t('Document work', options);
-  if (category === 'Media') return t('Media generation', options);
-  if (category === 'Tidy') return t('Code Tidy', options);
-  if (category === 'Visualize') return t('Visualize', options);
-  return t('External tools', options);
+function localizedToolActivityCategory(category: string): string {
+  if (category === 'Read') return t('File reading');
+  if (category === 'Search') return t('Search');
+  if (category === 'Load') return t('Tool loading');
+  if (category === 'MCP') return t('MCP tools');
+  if (category === 'Skill') return t('Skills');
+  if (category === 'Web Research') return t('Web research');
+  if (category === 'Memory') return t('Memory');
+  if (category === 'Explore') return t('Code exploration');
+  if (category === 'Patch') return t('File editing');
+  if (category === 'Git') return t('Git');
+  if (category === 'Shell') return t('Command execution');
+  if (category === 'Agent') return t('Agents');
+  if (category === 'Task') return t('Tasks');
+  if (category === 'Setup') return t('Setup');
+  if (category === 'Goal') return t('Goal');
+  if (category === 'Browser') return t('Browser Use');
+  if (category === 'Computer') return t('Computer Use');
+  if (category === 'Terminal') return t('Terminal');
+  if (category === 'Office') return t('Document work');
+  if (category === 'Media') return t('Media generation');
+  if (category === 'Tidy') return t('Code Tidy');
+  if (category === 'Visualize') return t('Visualize');
+  return t('External tools');
 }
 
 function toolActivityUnitKey(category: string, done: string, noun: string): string {
   return category === 'MCP' ? 'MCP' : `${category}|${done}|${noun}`;
 }
 
-function localizedToolActivityUnit(category: string, done: string, noun: string, past = false): string {
-  const options = past ? SETTLED : undefined;
+function localizedToolActivityUnit(category: string, done: string, noun: string): string {
   switch (toolActivityUnitKey(category, done, noun)) {
     case 'Read|Read|file':
-      return t('File reading', options);
+      return t('File reading');
     case 'Read|Read|image':
-      return t('Image viewing', options);
+      return t('Image viewing');
     case 'Read|Read|resource':
-      return t('MCP resource reading', options);
+      return t('MCP resource reading');
     case 'Read|Read|code map':
-      return t('Code structure', options);
+      return t('Code structure');
     case 'Search|Searched|pattern':
-      return t('Content search', options);
+      return t('Content search');
     case 'Search|Found|glob':
-      return t('File lookup', options);
+      return t('File lookup');
     case 'Search|Found|query':
-      return t('Path lookup', options);
+      return t('Path lookup');
     case 'Search|Listed|directory':
-      return t('Folder listing', options);
+      return t('Folder listing');
     case 'Search|Mapped|symbol':
-      return t('Symbol lookup', options);
+      return t('Symbol lookup');
     case 'Patch|Created|file':
-      return t('File creation', options);
+      return t('File creation');
     case 'Patch|Edited|file':
-      return t('File editing', options);
+      return t('File editing');
     case 'Patch|Deleted|file':
-      return t('File deletion', options);
+      return t('File deletion');
     case 'Patch|Changed|file':
-      return t('File changes', options);
+      return t('File changes');
     case 'Patch|Checked|file':
-      return t('Patch check', options);
+      return t('Patch check');
     case 'Load|Loaded|tool':
     case 'Load|Loaded|query':
-      return t('Tool loading', options);
+      return t('Tool loading');
     case 'Skill|Loaded|skill':
-      return t('Skills', options);
+      return t('Skills');
     case 'MCP':
-      return t('MCP tool use', options);
+      return t('MCP tool use');
     case 'Web Research|Researched|query':
-      return t('Web search', options);
+      return t('Web search');
     case 'Web Research|Fetched|URL':
-      return t('Page fetching', options);
+      return t('Page fetching');
     case 'Web Research|Fetched|message':
-      return t('Message fetching', options);
+      return t('Message fetching');
     case 'Memory|Checked|memory item':
-      return t('Memory lookup', options);
+      return t('Memory lookup');
     case 'Memory|Wrote|memory item':
-      return t('Memory saving', options);
+      return t('Memory saving');
     case 'Memory|Deleted|memory item':
-      return t('Memory deletion', options);
+      return t('Memory deletion');
     case 'Memory|Listed|memory item':
-      return t('Memory listing', options);
+      return t('Memory listing');
     case 'Shell|Ran|command':
-      return t('Command execution', options);
+      return t('Command execution');
     case 'Git|Ran|Git command':
-      return t('Git commands', options);
+      return t('Git commands');
     case 'Git|Staged|change':
-      return t('Git staging', options);
+      return t('Git staging');
     case 'Agent|Called|agent':
-      return t('Agent calls', options);
+      return t('Agent calls');
     case 'Agent|Checked|agent':
-      return t('Agent status', options);
+      return t('Agent status');
     case 'Agent|Completed|agent':
-      return t('Agent responses', options);
+      return t('Agent responses');
     case 'Agent|Failed|agent':
-      return t('Agent failures', options);
+      return t('Agent failures');
     case 'Agent|Cancelled|agent':
-      return t('Agent cancellations', options);
+      return t('Agent cancellations');
     case 'Agent|Ended|agent':
-      return t('Ended agents', options);
+      return t('Ended agents');
     case 'Task|Checked|task':
-      return t('Task status', options);
+      return t('Task status');
     case 'Task|Waited for|task':
-      return t('Task waiting', options);
+      return t('Task waiting');
     case 'Task|Listed|task':
-      return t('Task listing', options);
+      return t('Task listing');
     case 'Task|Cancelled|task':
-      return t('Task cancellation', options);
+      return t('Task cancellation');
     case 'Setup|Selected|project':
-      return t('Project selection', options);
+      return t('Project selection');
     case 'Setup|Listed|project':
-      return t('Project listing', options);
+      return t('Project listing');
     case 'Terminal|Listed|terminal tab':
-      return t('Terminal tabs', options);
+      return t('Terminal tabs');
     case 'Terminal|Read|terminal output':
-      return t('Terminal output', options);
+      return t('Terminal output');
     case 'Terminal|Ran|terminal command':
-      return t('Terminal commands', options);
+      return t('Terminal commands');
     case 'Media|Generated|image':
-      return t('Image generation', options);
+      return t('Image generation');
     case 'Media|Generated|video':
-      return t('Video generation', options);
+      return t('Video generation');
     case 'Media|Checked|media job':
-      return t('Media status', options);
+      return t('Media status');
     case 'Media|Cancelled|media job':
-      return t('Media cancellation', options);
+      return t('Media cancellation');
     case 'Media|Listed|media catalog':
-      return t('Media catalog', options);
+      return t('Media catalog');
     case 'Office|Read|document action':
-      return t('Document reading', options);
+      return t('Document reading');
     case 'Tidy|Previewed|cleanup pass':
-      return t('Tidy preview', options);
+      return t('Tidy preview');
     case 'Tidy|Installed|cleanup engine':
-      return t('Tidy install', options);
+      return t('Tidy install');
     case 'Tidy|Scanned|project':
-      return t('Tidy scan', options);
+      return t('Tidy scan');
     case 'Tidy|Checked|cleanup action':
-      return t('Tidy check', options);
+      return t('Tidy check');
     case 'Tidy|Read|cleanup rules':
-      return t('Tidy rules', options);
+      return t('Tidy rules');
     case 'Tidy|Read|cleanup results':
-      return t('Tidy results', options);
+      return t('Tidy results');
     case 'Setup|Checked|working directory':
-      return t('Project check', options);
+      return t('Project check');
     case 'Setup|Asked|user':
-      return t('Questions', options);
+      return t('Questions');
     case 'Setup|Updated|plan':
-      return t('Plan updates', options);
+      return t('Plan updates');
     case 'Setup|Viewed|plan':
-      return t('Plan view', options);
+      return t('Plan view');
     case 'Setup|Reacted|message':
-      return t('Reaction', options);
+      return t('Reaction');
     case 'Setup|Handed over|step to user':
-      return t('Hand off to user', options);
+      return t('Hand off to user');
     case 'Setup|Listed|worktree':
-      return t('Worktree management', options);
+      return t('Worktree management');
     case 'Setup|Listed|MCP resource':
-      return t('MCP resource listing', options);
+      return t('MCP resource listing');
     case 'Setup|Listed|MCP resource template':
-      return t('MCP template listing', options);
+      return t('MCP template listing');
     case 'Git|Managed|worktree':
-      return t('Worktree management', options);
+      return t('Worktree management');
     case 'Setup|Created|session':
-      return t('Session creation', options);
+      return t('Session creation');
     case 'Setup|Sent to|session':
-      return t('Session message', options);
+      return t('Session message');
     case 'Setup|Checked|session':
-      return t('Session status', options);
+      return t('Session status');
     case 'Setup|Renamed|session':
     case 'Setup|Closed|session':
     case 'Setup|Forked|session':
@@ -343,9 +337,9 @@ function localizedToolActivityUnit(category: string, done: string, noun: string,
     case 'Setup|Archived|session':
     case 'Setup|Unarchived|session':
     case 'Setup|Scheduled|compaction':
-      return t('Session management', options);
+      return t('Session management');
     default:
-      return localizedToolActivityCategory(category, past);
+      return localizedToolActivityCategory(category);
   }
 }
 
@@ -751,101 +745,81 @@ export function desktopToolComputerWindowSuccessAt(items: readonly TranscriptIte
   }
   return at;
 }
-function toolActivitySummaryPhrase(unit: SummaryUnit, count: number, past: boolean): string {
-  const settled = past ? SETTLED : undefined;
-  const korean = uiFormatLocale() === 'ko';
-  const singular = count === 1 && !korean;
+function toolActivitySummaryPhrase(unit: SummaryUnit, count: number): string {
+  const singular = count === 1 && uiFormatLocale() !== 'ko';
   switch (unit.unitKey) {
     case 'Read|Read|file':
-      return singular ? t('Read file', settled) : t('Read {{count}} files', { count, ...settled });
+      return singular ? t('Read file') : t('Read {{count}} files', { count });
     case 'Search|Searched|pattern':
-      if (singular) return past ? t('Searched code') : t('Search code');
-      return past ? t('Searched {{count}} patterns', { count }) : t('Search {{count}} patterns', { count });
+      return singular ? t('Search code') : t('Search {{count}} patterns', { count });
     // A glob call counts its patterns: how many files they matched is the row's outcome.
     case 'Search|Found|glob':
-      if (singular) return past ? t('Found files') : t('Find files');
-      return past && !korean
-        ? t('Found files for {{count}} patterns', { count })
-        : t('Find files for {{count}} patterns', { count });
+      return singular ? t('Find files') : t('Find files for {{count}} patterns', { count });
     case 'Search|Found|query':
-      if (singular) return past ? t('Found path') : t('Find path');
-      return past ? t('Found {{count}} paths', { count }) : t('Find {{count}} paths', { count });
+      return singular ? t('Find path') : t('Find {{count}} paths', { count });
     case 'Search|Listed|directory':
-      if (singular) return past ? t('Listed directory') : t('List directory');
-      return past ? t('Listed {{count}} directories', { count }) : t('List {{count}} directories', { count });
+      return singular ? t('List directory') : t('List {{count}} directories', { count });
     case 'Search|Mapped|symbol':
-      if (singular) return past ? t('Found symbol') : t('Find symbol');
-      return past ? t('Found {{count}} symbols', { count }) : t('Find {{count}} symbols', { count });
+      return singular ? t('Find symbol') : t('Find {{count}} symbols', { count });
     // File changes always carry their count ("파일 1개 수정"), as commands do.
     case 'Patch|Created|file':
-      return past ? t('Created {{count}} files', { count }) : t('Create {{count}} files', { count });
+      return t('Create {{count}} files', { count });
     case 'Patch|Edited|file':
-      return past ? t('Edited {{count}} files', { count }) : t('Edit {{count}} files', { count });
+      return t('Edit {{count}} files', { count });
     case 'Patch|Changed|file':
-      return past ? t('Changed {{count}} files', { count }) : t('Change {{count}} files', { count });
+      return t('Change {{count}} files', { count });
     case 'Patch|Deleted|file':
-      return past ? t('Deleted {{count}} files', { count }) : t('Delete {{count}} files', { count });
+      return t('Delete {{count}} files', { count });
     case 'Web Research|Researched|query':
-      if (singular) return past ? t('Searched web') : t('Search web');
-      return past ? t('Searched web {{count}} times', { count }) : t('Search web {{count}} times', { count });
+      return singular ? t('Search web') : t('Search web {{count}} times', { count });
     case 'Web Research|Fetched|URL':
-      if (singular) return past ? t('Fetched page') : t('Fetch page');
-      return past ? t('Fetched {{count}} pages', { count }) : t('Fetch {{count}} pages', { count });
+      return singular ? t('Fetch page') : t('Fetch {{count}} pages', { count });
     case 'Web Research|Fetched|message':
-      if (singular) return past ? t('Fetched message') : t('Fetch message');
-      return past ? t('Fetched {{count}} messages', { count }) : t('Fetch {{count}} messages', { count });
+      return singular ? t('Fetch message') : t('Fetch {{count}} messages', { count });
     case 'Explore|Explored|query':
-      if (singular) return past ? t('Explored code') : t('Explore code');
-      return past ? t('Explored {{count}} questions', { count }) : t('Explore {{count}} questions', { count });
+      return singular ? t('Explore code') : t('Explore {{count}} questions', { count });
     case 'Shell|Ran|command':
-      return past ? t('Ran {{count}} commands', { count }) : t('Run {{count}} commands', { count });
+      return t('Run {{count}} commands', { count });
     case 'Git|Ran|Git command':
-      if (singular) return past ? t('Ran Git command') : t('Run Git command');
-      return past ? t('Ran {{count}} Git commands', { count }) : t('Run {{count}} Git commands', { count });
+      return singular ? t('Run Git command') : t('Run {{count}} Git commands', { count });
     case 'Git|Staged|change':
-      if (count === 1) return past ? t('Staged changes') : t('Stage changes');
-      return past ? t('Staged {{count}} changes', { count }) : t('Stage {{count}} changes', { count });
+      return count === 1 ? t('Stage changes') : t('Stage {{count}} changes', { count });
     // Browser and Computer calls are one unit keyed by the category itself
     // (namedToolActivityUnit).
     case 'Browser':
-      return singular ? t('Browser action', settled) : t('Browser {{count}} actions', { count, ...settled });
+      return singular ? t('Browser action') : t('Browser {{count}} actions', { count });
     case 'Computer':
-      return singular ? t('Computer action', settled) : t('Computer {{count}} actions', { count, ...settled });
+      return singular ? t('Computer action') : t('Computer {{count}} actions', { count });
     case 'Office|Edited|document action':
-      return count === 1 ? t('Office action', settled) : t('Office {{count}} actions', { count, ...settled });
+      return count === 1 ? t('Office action') : t('Office {{count}} actions', { count });
     case 'Media|Generated|image':
     case 'Media|Generated|video':
-      return count === 1 ? t('Generate media', settled) : t('Generate {{count}} media', { count, ...settled });
+      return count === 1 ? t('Generate media') : t('Generate {{count}} media', { count });
     case 'Tidy|Tidied|cleanup pass':
-      return count === 1 ? t('Tidy code', settled) : t('Tidy code {{count}} times', { count, ...settled });
+      return count === 1 ? t('Tidy code') : t('Tidy code {{count}} times', { count });
     case 'Agent|Called|agent':
-      if (count === 1) return past ? t('Called agent') : t('Call agent');
-      return past ? t('Called {{count}} agents', { count }) : t('Call {{count}} agents', { count });
+      return count === 1 ? t('Call agent') : t('Call {{count}} agents', { count });
     case 'Agent|Completed|agent':
-      return count === 1 ? t('Agent response') : countedUnitLabel(unit.label, count, past);
+      return count === 1 ? t('Agent response') : countedUnitLabel(unit.label, count);
     case 'Task|Checked|task':
-      if (count === 1) return past ? t('Checked task') : t('Check task');
-      return past ? t('Checked {{count}} tasks', { count }) : t('Check {{count}} tasks', { count });
+      return count === 1 ? t('Check task') : t('Check {{count}} tasks', { count });
     case 'Task|Waited for|task':
-      if (count === 1) return past ? t('Waited for task') : t('Wait for task');
-      return past ? t('Waited for {{count}} tasks', { count }) : t('Wait for {{count}} tasks', { count });
+      return count === 1 ? t('Wait for task') : t('Wait for {{count}} tasks', { count });
     case 'Task|Listed|task':
-      return past ? t('Listed tasks') : t('List tasks');
+      return t('List tasks');
     case 'Task|Cancelled|task':
-      if (count === 1) return past ? t('Cancelled task') : t('Cancel task');
-      return past ? t('Cancelled {{count}} tasks', { count }) : t('Cancel {{count}} tasks', { count });
+      return count === 1 ? t('Cancel task') : t('Cancel {{count}} tasks', { count });
     default:
-      if (count > 1) return countedUnitLabel(unit.label, count, past);
-      return past ? unit.pastLabel : unit.label;
+      return countedUnitLabel(unit.label, count);
   }
 }
 
 /** A unit without a count phrase of its own: its name, then how many it covers
  *  ("Visualize ×3", Korean "워크트리 관리 4회" like the other counted labels).
  *  A bare trailing number read as part of the name. */
-function countedUnitLabel(label: string, count: number, past = false): string {
+function countedUnitLabel(label: string, count: number): string {
   if (count <= 1) return label;
-  return t('{{label}} ×{{count}}', { label, count, ...(past ? SETTLED : undefined) });
+  return t('{{label}} ×{{count}}', { label, count });
 }
 
 /** Units that read as one phrase share one summary entry: a viewed image and a
@@ -855,62 +829,7 @@ function summaryUnitKey(unitKey: string): string {
   return unitKey === 'Read|Read|image' || unitKey === 'Read|Read|resource' ? 'Read|Read|file' : unitKey;
 }
 
-type SummaryUnit = ReturnType<typeof desktopToolActivityUnit> & { pastLabel: string };
-
-/** A unit's name in its settled form; a named target (an MCP server, a skill,
- *  GitHub) reads the same either way. */
-function settledUnitLabel(unit: ReturnType<typeof desktopToolActivityUnit>): string {
-  if (unit.unitKey === 'Load|Described|tool') return t('Tool description', SETTLED);
-  if (unit.unitKey === 'Browser' || unit.unitKey === 'Computer' || unit.unitKey === 'Visualize') {
-    return localizedToolActivityCategory(unit.category, true);
-  }
-  if (unit.unitKey !== toolActivityUnitKey(unit.category, unit.done, unit.noun) || unit.category === 'MCP') {
-    return unit.label;
-  }
-  return localizedToolActivityUnit(unit.category, unit.done, unit.noun, true);
-}
-
-/** What a lookup whose settled phrase claims a find ("Found files") says when
- *  none of its calls found anything; null for every other unit. */
-function emptyLookupPhrase(unitKey: string): string | null {
-  switch (unitKey) {
-    case 'Search|Found|glob':
-      return t('Found no files');
-    case 'Search|Found|query':
-      return t('Found no paths');
-    case 'Search|Mapped|symbol':
-      return t('Found no symbols');
-    default:
-      return null;
-  }
-}
-
-/** What one call adds to its group's count, the one rule for every unit. A
- *  call still running counts what it set out to do, and a finished one what
- *  it did, though a lookup that returned nothing found none (`empty`). A
- *  failed or stopped call did not do its work (`none`), except a command that
- *  ran to a failing exit. An unknown outcome claims no completed work either.
- *  A completion notice is counted under the unit that
- *  names how its agent ended ("Agent failures"), whatever that end was. */
-function countedCall(
-  item: TranscriptItem,
-  unit: ReturnType<typeof desktopToolActivityUnit>
-): { state: ToolCallOutcome['state']; work: 'counted' | 'empty' | 'none' } {
-  if (unit.category === 'Agent' && desktopToolActivitySurface(item.name, item.args).args.type === 'result') {
-    return { state: toolItemDone(item) ? 'done' : 'running', work: 'counted' };
-  }
-  const { state } = toolCallOutcome(item);
-  if (state === 'running') return { state, work: 'counted' };
-  if (state === 'done') {
-    const empty =
-      emptyLookupPhrase(unit.unitKey) !== null &&
-      (toolOutputBasics(item).foundNothing || !String(item.result ?? item.rawResult ?? '').trim());
-    return { state, work: empty ? 'empty' : 'counted' };
-  }
-  const ranToFailingExit =
-    state === 'failed' && Number(item.exitErrorCount || 0) > 0 && !Number(item.callErrorCount || 0);
-  return { state, work: ranToFailingExit ? 'counted' : 'none' };
-}
+type SummaryUnit = ReturnType<typeof desktopToolActivityUnit>;
 
 const EDIT_TOOLS = /^(?:edit|write|strreplace|str_replace|str_replace_editor|search_replace)$/;
 
@@ -936,28 +855,6 @@ function changedFiles(name: unknown, args: unknown): string[] {
     );
 }
 
-/** A unit with no confirmed completed work: the phrase it read while its
- *  calls ran, with failures, stops and unknown outcomes kept separate. */
-function unfinishedPhrase(entry: SummaryEntry): string {
-  const label = toolActivitySummaryPhrase(entry.unit, workCount(entry.unit, entry.asked), false);
-  if (entry.unknown === entry.calls) return t('{{label}}: {{outcome}}', { label, outcome: t('Interrupted') });
-  if (entry.failed === 0 && entry.unknown === 0) return t('{{label}} stopped', { label });
-  if (entry.stopped === 0 && entry.unknown === 0) return t('{{label}} failed', { label });
-  const outcome = [
-    entry.failed ? t('{{count}} failed', { count: entry.failed }) : '',
-    entry.stopped ? t('{{count}} stopped', { count: entry.stopped }) : '',
-    entry.unknown ? unknownOutcomeCount(entry.unknown) : '',
-  ]
-    .filter(Boolean)
-    .join(summaryListSeparator());
-  return t('{{label}}: {{outcome}}', { label, outcome });
-}
-
-function unknownOutcomeCount(count: number): string {
-  const label = t('Interrupted');
-  return count === 1 ? label : t('{{label}} ×{{count}}', { label, count });
-}
-
 /** A plain enumeration comma; Japanese and Chinese write theirs as "、". */
 function summaryListSeparator(): string {
   return /^(?:ja|zh)/.test(uiFormatLocale()) ? '、' : ', ';
@@ -980,16 +877,8 @@ function workCount(unit: SummaryUnit, tally: WorkTally): number {
 interface SummaryEntry {
   unit: SummaryUnit;
   countPending: boolean;
-  calls: number;
-  failed: number;
-  stopped: number;
-  unknown: number;
-  /** What every call set out to do. */
+  /** What the calls set out to do. */
   asked: WorkTally;
-  /** What the calls that count cover (`countedCall`). */
-  counted: WorkTally;
-  /** The part of `counted.count` from finished lookups that found nothing. */
-  empty: number;
 }
 
 function pendingLookupCount(item: TranscriptItem, unitKey: string): boolean {
@@ -1012,90 +901,51 @@ function pendingLookupCount(item: TranscriptItem, unitKey: string): boolean {
   }
 }
 
-/** The phrase one unit adds: its work counted over the calls that did it, or,
- *  when none did, what failed, stopped or remains unknown. A settled group claims nothing for a
- *  lookup that found nothing. */
-function summaryEntryPhrase(entry: SummaryEntry, past: boolean): string {
-  const { unit, calls, failed, stopped, unknown } = entry;
-  if (calls > 0 && failed + stopped + unknown === calls) return unfinishedPhrase(entry);
-  if (entry.countPending && !entry.counted.count)
-    return toolActivityRowVerb(unit.category, unit.done, unit.noun, false);
-  let count = past ? entry.counted.count - entry.empty : entry.counted.count;
-  if (unit.category === 'Patch' && entry.counted.files.size) count = workCount(unit, entry.counted);
-  if (count === 0) return emptyLookupPhrase(unit.unitKey) ?? '';
-  return toolActivitySummaryPhrase(unit, count, past);
+function summaryEntryPhrase(entry: SummaryEntry): string {
+  const { unit } = entry;
+  if (entry.countPending && !entry.asked.count) return toolActivityRowVerb(unit.category, unit.done, unit.noun, false);
+  return toolActivitySummaryPhrase(unit, workCount(unit, entry.asked));
 }
 
-/** The group summary in first-call order. A unit whose every call failed reads as the
- *  phrase it ran under, marked failed ("Run 1 command failed"); failures among
- *  calls that did their work close the list as "N failed". */
-export function toolActivitySummaryParts(items: readonly TranscriptItem[], settled = false) {
+/** The group summary in first-call order. It names what the calls set out to
+ *  do and reads the same while they run and after they end, whatever their
+ *  outcome: failures and stops show on the calls' own rows. */
+export function toolActivitySummaryParts(items: readonly TranscriptItem[]) {
   const groups = new Map<string, SummaryEntry>();
-  const calls = flattenedToolActivityItems(items);
-  for (const item of calls) {
-    const basics = toolOutputBasics(item);
-    const unit = desktopToolActivityUnit(item.name, item.args, Boolean(basics.described));
+  for (const item of flattenedToolActivityItems(items)) {
+    const unit = desktopToolActivityUnit(item.name, item.args, Boolean(toolOutputBasics(item).described));
     const unitKey = summaryUnitKey(unit.unitKey);
-    const added = Math.max(1, Math.round(Number(item.count || 1))) * unit.count;
     let entry = groups.get(unitKey);
     if (!entry) {
-      const shown = { ...unit, unitKey };
       entry = {
-        unit: { ...shown, pastLabel: settledUnitLabel(shown) },
+        unit: { ...unit, unitKey },
         countPending: false,
-        calls: 0,
-        failed: 0,
-        stopped: 0,
-        unknown: 0,
         asked: { count: 0, files: new Set(), unnamed: 0 },
-        counted: { count: 0, files: new Set(), unnamed: 0 },
-        empty: 0,
       };
       groups.set(unitKey, entry);
     }
-    const { state, work } = countedCall(item, unit);
-    const files = unit.category === 'Patch' ? changedFiles(item.name, item.args).filter(Boolean) : [];
-    // Sections whose path could not be read still change a file each.
-    const unnamed = unit.category === 'Patch' ? Math.max(0, unit.count - files.length) : 0;
-    const tally = (into: WorkTally) => {
-      into.count += added;
-      for (const file of files) into.files.add(file);
-      into.unnamed += unnamed;
-    };
-    entry.calls += 1;
-    if (state === 'failed') entry.failed += 1;
-    if (state === 'stopped') entry.stopped += 1;
-    if (state === 'unknown') entry.unknown += 1;
-    tally(entry.asked);
-    if (work === 'none') continue;
-    if (!settled && state === 'running' && pendingLookupCount(item, unitKey)) {
+    if (pendingLookupCount(item, unitKey)) {
       entry.countPending = true;
       continue;
     }
-    if (work === 'empty') {
-      entry.counted.count += added;
-      entry.empty += added;
-    } else tally(entry.counted);
+    const files = unit.category === 'Patch' ? changedFiles(item.name, item.args).filter(Boolean) : [];
+    entry.asked.count += Math.max(1, Math.round(Number(item.count || 1))) * unit.count;
+    for (const file of files) entry.asked.files.add(file);
+    // Sections whose path could not be read still change a file each.
+    if (unit.category === 'Patch') entry.asked.unnamed += Math.max(0, unit.count - files.length);
   }
-  const entries = [...groups.values()];
   const phrases: { key: string; text: string; name: string }[] = [];
   const separator = summaryListSeparator();
-  const append = (key: string, text: string, name = '') => {
-    if (text) phrases.push({ key, text: phrases.length ? separator + text : text, name });
-  };
-  for (const entry of entries) append(entry.unit.unitKey, summaryEntryPhrase(entry, settled), entry.unit.label);
-  const partly = entries.filter((entry) => entry.failed + entry.stopped + entry.unknown < entry.calls);
-  const partlyFailed = partly.reduce((total, entry) => total + entry.failed, 0);
-  const partlyStopped = partly.reduce((total, entry) => total + entry.stopped, 0);
-  const partlyUnknown = partly.reduce((total, entry) => total + entry.unknown, 0);
-  if (partlyFailed > 0) append('outcome:failed', t('{{count}} failed', { count: partlyFailed }));
-  if (partlyStopped > 0) append('outcome:stopped', t('{{count}} stopped', { count: partlyStopped }));
-  if (partlyUnknown > 0) append('outcome:unknown', unknownOutcomeCount(partlyUnknown));
+  for (const entry of groups.values()) {
+    const text = summaryEntryPhrase(entry);
+    if (text)
+      phrases.push({ key: entry.unit.unitKey, text: phrases.length ? separator + text : text, name: entry.unit.label });
+  }
   return { phrases, label: phrases.map((phrase) => phrase.text).join('') };
 }
 
-export function desktopToolActivitySummary(items: readonly TranscriptItem[], settled = false): string {
-  return toolActivitySummaryParts(items, settled).label;
+export function desktopToolActivitySummary(items: readonly TranscriptItem[]): string {
+  return toolActivitySummaryParts(items).label;
 }
 
 /** The work-unit name a call is counted under. */

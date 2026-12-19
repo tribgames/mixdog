@@ -126,6 +126,21 @@ async fn compact_of(session: Value, env: &[(&str, &str)]) -> mixdog_agent::bound
     seams.run_settings(&ThreadId::from("t"), &header(session)).compact.expect("a run states its compaction settings")
 }
 
+/// The summary near the trigger is written ahead for Lead and chat sessions, not for delegated agents; the idle summary
+/// before a cache expires is off. The saved `compaction.precompute` / `idlePrecompute` switches override both.
+#[tokio::test]
+async fn summaries_ahead_are_on_near_the_trigger_for_lead_off_for_agents_and_off_when_idle() {
+    let lead = compact_of(json!({ "provider": "anthropic", "contextWindow": 200_000, "owner": "user" }), &[]).await;
+    assert!(lead.precompute && !lead.idle_precompute);
+    let agent = compact_of(json!({ "provider": "anthropic", "contextWindow": 200_000, "owner": "agent" }), &[]).await;
+    assert!(!agent.precompute && !agent.idle_precompute);
+
+    let saved = json!({ "agent": { "compaction": { "precompute": false, "idlePrecompute": true } } });
+    let (_dir, seams) = seams(Some(saved), HashMap::new()).await;
+    let switched = seams.run_settings(&ThreadId::from("t"), &header(json!({ "contextWindow": 200_000, "owner": "user" }))).compact.unwrap();
+    assert!(!switched.precompute && switched.idle_precompute);
+}
+
 #[tokio::test]
 async fn a_session_with_a_window_compacts_at_that_window_and_aims_for_fifteen_percent_of_it() {
     let settings = compact_of(json!({ "provider": "anthropic", "contextWindow": 200_000, "owner": "user" }), &[]).await;

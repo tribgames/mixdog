@@ -193,7 +193,8 @@ function useRemotePageInput({
       createRemoteBrowserInputQueue({
         send: async (input, order) => {
           // A host serving ordered input takes each control as it comes.
-          if (order && remoteWebrtcHost(api)) await api.remoteBrowserControlOrdered!(ownerSessionId, input, order);
+          if (order && remoteWebrtcHost(api) && api.remoteBrowserControlOrdered)
+            await api.remoteBrowserControlOrdered(ownerSessionId, input, order);
           else await api?.remoteBrowserControl?.(ownerSessionId, input);
         },
         pipelined: () => remoteWebrtcHost(api),
@@ -514,6 +515,17 @@ export const TOUCH_INDICATOR_MS = 450;
 /** `onDockClose` is given when the panel shows another session's page: it
  *  replaces the default close (the focused dock) with the viewer's own dock,
  *  and a tab ✕ then only dismisses the view, leaving the page's tab. */
+/** The host's extras (tabs, history, saved logins, import) appear only once the connected host advertises them; a
+ *  reconnect may reach another host, so each ready connection renders the pane again. */
+function useRerenderOnRemoteConnectionReady(): void {
+  const [, setConnectionEpoch] = useState(0);
+  useEffect(() => {
+    const ready = () => setConnectionEpoch((epoch) => epoch + 1);
+    window.addEventListener(REMOTE_CONNECTION_READY_EVENT, ready);
+    return () => window.removeEventListener(REMOTE_CONNECTION_READY_EVENT, ready);
+  }, []);
+}
+
 export default function RemoteBrowserPane({
   sessionId,
   active,
@@ -545,7 +557,6 @@ export default function RemoteBrowserPane({
   // The phone sheet takes the PC browser dock's structure (header row with the
   // tab strip, ⋯ and close); every other surface keeps the pane as it was.
   const phone = useMobileRemoteSurface();
-  const [, setConnectionEpoch] = useState(0);
   // The picture input maps through and zoom transforms: the WebRTC video
   // while it is shown, else the frame image; and the geometry that goes with it.
   const webrtcRef = useRef<ReturnType<typeof useRemoteWebrtc> | null>(null);
@@ -733,13 +744,7 @@ export default function RemoteBrowserPane({
     else navigate(raw);
   };
 
-  // The host's extras (tabs, history, saved logins, import) appear only once
-  // the connected host advertises them; a reconnect may reach another host.
-  useEffect(() => {
-    const ready = () => setConnectionEpoch((epoch) => epoch + 1);
-    window.addEventListener(REMOTE_CONNECTION_READY_EVENT, ready);
-    return () => window.removeEventListener(REMOTE_CONNECTION_READY_EVENT, ready);
-  }, []);
+  useRerenderOnRemoteConnectionReady();
   const {
     newTab,
     setNewTab,
@@ -844,7 +849,7 @@ export default function RemoteBrowserPane({
             aria-label={t('Import from browser')}
             data-tooltip={t('Import from browser')}
           >
-            <Link2 size={15} />
+            <Link2 size={16} />
           </button>
         )}
         {!phone && (

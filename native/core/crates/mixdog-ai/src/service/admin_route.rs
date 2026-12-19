@@ -370,7 +370,7 @@ pub fn resolve_route(config: &Obj, request: &Obj, is_known: &dyn Fn(&str, &Obj) 
             .or_else(|| EffortAuto::read_explicit(&saved))
             .or_else(|| saved.get(EffortAuto::LEGACY_KEY).map(|v| EffortAuto::from_legacy(Some(v), legacy_switch_on)))
             .or_else(|| preset.map(|p| EffortAuto::resolve_value(p, legacy_switch_on)))
-            .unwrap_or_else(|| if saved.is_empty() { EffortAuto::default_for_new() } else { EffortAuto::from_legacy(None, legacy_switch_on) });
+            .unwrap_or_else(EffortAuto::default_for_new);
         let params = clean_model_parameters(request.get("modelParameters").or_else(|| inherited("modelParameters")));
         let percent = if explicit_percent {
             clean_context_percent(request.get("contextPercent"))

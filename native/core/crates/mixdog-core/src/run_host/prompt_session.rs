@@ -13,14 +13,15 @@ use std::path::Path;
 use mixdog_js::js_trim;
 use mixdog_store::schema::record::Header;
 use mixdog_store::schema::record::HeaderChange;
+use mixdog_tools::policy::surface::SessionClass;
 use serde_json::Map;
 use serde_json::Value;
 
 use crate::run_host::rules::LeadPart;
-use crate::run_host::rules::build_agent_mode_content;
 use crate::run_host::rules::build_agent_role_content;
 use crate::run_host::rules::build_base_rules;
 use crate::run_host::rules::build_lead_role_content;
+use crate::run_host::rules::build_mixy_role_content;
 use crate::run_host::rules::build_project_instruction_parts;
 use crate::run_host::rules::format_project_instructions;
 use crate::run_host::rules::read_base_rule_files;
@@ -68,9 +69,7 @@ pub fn read_session_prompt_files(input: &SessionPromptInput, paths: &PromptPaths
     super::tail::read_model_rule_files(files, root, data_dir);
     if !plan.skip_rules {
         read_base_rule_files(files, root, data_dir);
-        read_role_rule_files(files, root, data_dir, input.owner_is_agent, plan.agent_mode, plan.mixy);
-    } else if plan.agent_mode {
-        read_role_rule_files(files, root, data_dir, input.owner_is_agent, plan.agent_mode, plan.mixy);
+        read_role_rule_files(files, root, data_dir, input.owner_is_agent, plan.agent_mode && plan.mixy);
     }
     if plan.include_project_instructions {
         read_project_instruction_files(files, data_dir, input.project_id, input.cwd);
@@ -102,10 +101,8 @@ pub fn session_prompt_sections_wants(input: &SessionPromptInput) -> SourceWants 
 pub fn session_prompt_wants(input: &SessionPromptInput) -> SourceWants {
     let plan = Plan::of(input);
     let mut wants = SourceWants::default();
-    match role_source(plan.skip_role_catalog, input.agent, Some(input.provider)) {
-        RoleSource::None => {}
-        RoleSource::Mixy => wants.mixy_role = true,
-        RoleSource::Catalog(..) => wants.role_catalog = true,
+    if let RoleSource::Catalog(..) = role_source(plan.skip_role_catalog, input.agent, Some(input.provider)) {
+        wants.role_catalog = true;
     }
     wants.persona = persona_agent(plan.skip_role_catalog, input.agent).map(str::to_owned);
     if plan.agent_mode {
@@ -397,9 +394,7 @@ fn workspace_plan<'a>(facts: &WorkspaceFacts, cwd: &'a str) -> Option<(ShellCall
 /// The rule slices of `sessionRolePromptFields` that depend on the role.
 struct RoleFields {
     role_rules: String,
-    lead_mode_rules: String,
     identity_context: String,
-    agent_mode_rules: String,
     mixy_rules: String,
     skip_role_catalog: bool,
     skip_persona: bool,
@@ -409,64 +404,46 @@ fn role_fields(input: &SessionPromptInput, plan: &Plan<'_>, paths: &PromptPaths,
     let (lead, agent_mode, agent, mixy) = (plan.lead, plan.agent_mode, plan.agent, plan.mixy);
     let include_brief = !input.delegation_free;
     let (files, root, data_dir) = (paths.files, paths.plugin_root, paths.data_dir);
-    let role_rules = if plan.skip_rules {
-        String::new()
-    } else if input.owner_is_agent {
+    if plan.skip_rules {
+        return RoleFields {
+            role_rules: String::new(),
+            identity_context: String::new(),
+            mixy_rules: String::new(),
+            skip_role_catalog: plan.skip_role_catalog,
+            skip_persona: plan.skip_role_catalog,
+        };
+    }
+    // A Lead's role files are read for a coding Lead or a bot chat; their tool routes follow that class's harness list.
+    let lead_class = SessionClass::from_flags(false, agent_mode, false);
+    let role_rules = if input.owner_is_agent {
         build_agent_role_content(files, root, Some(data_dir))
     } else {
-        build_lead_role_content(files, root, Some(data_dir), include_brief, LeadPart::Common)
+        build_lead_role_content(files, root, Some(data_dir), include_brief, LeadPart::Common, lead_class)
     };
-    let mut lead_mode_rules = String::new();
     let mut identity_context = String::new();
-    let mut agent_mode_rules = String::new();
     let mut mixy_rules = String::new();
     if lead {
         let identity = if agent_mode {
             sources.agent_mode_identity_line(agent.unwrap_or(MIXY_AGENT_ID))
         } else {
-            build_lead_role_content(files, root, Some(data_dir), include_brief, LeadPart::Identity)
+            build_lead_role_content(files, root, Some(data_dir), include_brief, LeadPart::Identity, lead_class)
         };
-        lead_mode_rules = build_lead_role_content(files, root, Some(data_dir), include_brief, if agent_mode { LeadPart::Agent } else { LeadPart::Coding });
         if !identity.is_empty() {
             identity_context = format!("# Identity\n\n{identity}");
         }
     }
-    if agent_mode {
-        agent_mode_rules = build_agent_mode_content(files, root, Some(data_dir), "conduct", input.rule_omit_tools, input.allow_tools, input.owner_is_agent);
-        if mixy {
-            mixy_rules = build_agent_mode_content(files, root, Some(data_dir), "mixy", input.rule_omit_tools, input.allow_tools, input.owner_is_agent);
-        }
+    if agent_mode && mixy {
+        mixy_rules = build_mixy_role_content(files, root, Some(data_dir), input.rule_omit_tools, input.allow_tools, input.owner_is_agent);
     }
-    if !plan.skip_rules || agent_mode {
-        let meta = read_harness_meta_files(files, data_dir);
-        let mut slots = [
-            (Some(if input.owner_is_agent { "agent" } else { "lead" }), role_rules),
-            (Some(if agent_mode { "bot-progress" } else { "lead-progress" }), lead_mode_rules),
-            (Some("bot"), agent_mode_rules),
-            (Some("mixy"), mixy_rules),
-            ((!agent_mode).then_some("lead-identity"), identity_context),
-        ];
-        reorder_role_slices(&meta, &mut slots);
-        let [(_, role_rules), (_, lead_mode_rules), (_, agent_mode_rules), (_, mixy_rules), (_, identity_context)] = slots;
-        return RoleFields {
-            role_rules,
-            lead_mode_rules,
-            identity_context,
-            agent_mode_rules,
-            mixy_rules,
-            skip_role_catalog: plan.skip_role_catalog,
-            skip_persona: plan.skip_role_catalog,
-        };
-    }
-    RoleFields {
-        role_rules,
-        lead_mode_rules,
-        identity_context,
-        agent_mode_rules,
-        mixy_rules,
-        skip_role_catalog: plan.skip_role_catalog,
-        skip_persona: plan.skip_role_catalog,
-    }
+    let meta = read_harness_meta_files(files, data_dir);
+    let mut slots = [
+        (Some(if input.owner_is_agent { "agent" } else { "lead" }), role_rules),
+        (Some("mixy"), mixy_rules),
+        ((!agent_mode).then_some("lead-identity"), identity_context),
+    ];
+    reorder_role_slices(&meta, &mut slots);
+    let [(_, role_rules), (_, mixy_rules), (_, identity_context)] = slots;
+    RoleFields { role_rules, identity_context, mixy_rules, skip_role_catalog: plan.skip_role_catalog, skip_persona: plan.skip_role_catalog }
 }
 /// The prompt's instruction files as its plan has them, before the profile's skip.
 fn instruction_files(input: &SessionPromptInput, plan: &Plan<'_>, sources: &dyn PromptSources) -> String {
@@ -524,7 +501,17 @@ pub fn compose_session_prompt(input: &SessionPromptInput, paths: &PromptPaths, s
     let injected_rules = if plan.skip_rules {
         String::new()
     } else {
-        build_base_rules(paths.files, paths.plugin_root, Some(paths.data_dir), input.provider, input.model, input.rule_omit_tools, input.allow_tools, input.owner_is_agent)
+        build_base_rules(
+            paths.files,
+            paths.plugin_root,
+            Some(paths.data_dir),
+            input.provider,
+            input.model,
+            input.rule_omit_tools,
+            input.allow_tools,
+            input.owner_is_agent,
+            plan.agent_mode,
+        )
     };
     let role = role_fields(input, &plan, paths, sources);
     let instruction_files = instruction_files(input, &plan, sources);
@@ -565,8 +552,6 @@ pub fn compose_session_prompt(input: &SessionPromptInput, paths: &PromptPaths, s
         workflow_context: &sections.workflow,
         role_rules: &role.role_rules,
         orchestration_context: part(input.orchestration_context),
-        lead_mode_rules: &role.lead_mode_rules,
-        agent_mode_rules: &role.agent_mode_rules,
         agent_catalog_context: part(input.agent_catalog_context),
         mixy_rules: &role.mixy_rules,
         contact_catalog_context: part(input.contact_catalog_context),
@@ -720,9 +705,6 @@ mod tests {
         fn role_catalog(&self, _: Option<&str>, _: Option<&str>) -> String {
             String::new()
         }
-        fn mixy_role_section(&self) -> String {
-            String::new()
-        }
         fn persona_section(&self, _: &str) -> String {
             String::new()
         }
@@ -850,37 +832,38 @@ mod tests {
         let data = dir.path().join("data");
         std::fs::create_dir_all(data.join("rules/lead")).unwrap();
         std::fs::write(data.join("rules/lead/identity.md"), "Custom Lead Identity.\n").unwrap();
-        std::fs::write(data.join("harness.json"), r#"{"order":{"role":["lead-identity","lead-progress","lead"]}}"#).unwrap();
+        std::fs::write(data.join("harness.json"), r#"{"order":{"role":["lead-identity","lead"]}}"#).unwrap();
         let input = SessionPromptInput { session_id: "s1", provider: "openai", model: "m", ..SessionPromptInput::default() };
 
         let tokens = mixdog_rt::testing::tokens();
-        let (snapshot, gap) = tokio::runtime::Builder::new_current_thread()
-            .build()
+        let (snapshot, gap) = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+            mixdog_rt::LaneToken::submit(tokens.interactive_io, &mixdog_rt::CancellationToken::new(), {
+                let (plugin, data) = (plugin.clone(), data.clone());
+                move |lane| {
+                    let reads = mixdog_core_prompt::prompt::source_files::FileReads::new(lane);
+                    let input = SessionPromptInput { session_id: "s1", provider: "openai", model: "m", ..SessionPromptInput::default() };
+                    read_session_prompt_files(&input, &PromptPaths { plugin_root: &plugin, data_dir: &data, files: &reads });
+                    let snap = reads.snapshot();
+                    let composed = compose_session_prompt(&input, &PromptPaths { plugin_root: &plugin, data_dir: &data, files: &snap }, &Sources);
+                    let gap = snap.gap().map(str::to_owned);
+                    (composed, gap)
+                }
+            })
             .unwrap()
-            .block_on(async {
-                mixdog_rt::LaneToken::submit(tokens.interactive_io, &mixdog_rt::CancellationToken::new(), {
-                    let (plugin, data) = (plugin.clone(), data.clone());
-                    move |lane| {
-                        let reads = mixdog_core_prompt::prompt::source_files::FileReads::new(lane);
-                        let input = SessionPromptInput { session_id: "s1", provider: "openai", model: "m", ..SessionPromptInput::default() };
-                        read_session_prompt_files(&input, &PromptPaths { plugin_root: &plugin, data_dir: &data, files: &reads });
-                        let snap = reads.snapshot();
-                        let composed = compose_session_prompt(&input, &PromptPaths { plugin_root: &plugin, data_dir: &data, files: &snap }, &Sources);
-                        let gap = snap.gap().map(str::to_owned);
-                        (composed, gap)
-                    }
-                })
-                .unwrap()
-                .await
-                .unwrap()
-            });
+            .await
+            .unwrap()
+        });
         assert_eq!(gap, None);
         let core = snapshot.blocks.core.as_deref().unwrap();
         let pos_id = core.find("Custom Lead Identity.").expect("overridden identity");
-        let pos_prog = core.find("# Progress and Reports").expect("progress block");
-        let pos_lead = core.find("# Lead").expect("lead block");
-        assert!(pos_id < pos_prog && pos_prog < pos_lead, "role order honored: {core}");
-        let live = compose_session_prompt(&input, &PromptPaths { plugin_root: &plugin, data_dir: &data, files: &mixdog_core_prompt::prompt::source_files::LiveFiles }, &Sources);
+        let pos_lead = core.find("# Working With the User").expect("lead block");
+        assert!(pos_id < pos_lead, "role order honored: {core}");
+        assert!(!core.contains("# Progress and Reports"), "no separate progress block: {core}");
+        let live = compose_session_prompt(
+            &input,
+            &PromptPaths { plugin_root: &plugin, data_dir: &data, files: &mixdog_core_prompt::prompt::source_files::LiveFiles },
+            &Sources,
+        );
         assert_eq!(snapshot, live);
     }
 

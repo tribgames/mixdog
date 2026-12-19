@@ -126,16 +126,28 @@ test('row count drops never re-arm follow while overflowing; only a known genera
   assert.equal(view.scrolled(), baseScrolled);
 
   // First known generation arriving after an unknown preview does not count as a reset.
-  await view.render(Array.from({ length: 12 }, (_, i) => i), { windowGeneration: 0 });
-  await view.render(Array.from({ length: 10 }, (_, i) => i), { windowGeneration: 0 });
+  await view.render(
+    Array.from({ length: 12 }, (_, i) => i),
+    { windowGeneration: 0 }
+  );
+  await view.render(
+    Array.from({ length: 10 }, (_, i) => i),
+    { windowGeneration: 0 }
+  );
   await act(nextFrame);
   assert.equal(view.armed(), baseArmed);
   assert.equal(view.scrolled(), baseScrolled);
 
   // A transient unknown generation preserves the last known generation; an actual bump resets to the end.
-  await view.render(Array.from({ length: 9 }, (_, i) => i), { windowGeneration: undefined });
+  await view.render(
+    Array.from({ length: 9 }, (_, i) => i),
+    { windowGeneration: undefined }
+  );
   assert.equal(view.armed(), baseArmed);
-  await view.render(Array.from({ length: 5 }, (_, i) => i), { windowGeneration: 1 });
+  await view.render(
+    Array.from({ length: 5 }, (_, i) => i),
+    { windowGeneration: 1 }
+  );
   assert.equal(view.armed(), baseArmed + 1);
   assert.equal(view.scrolled(), baseScrolled + 1);
 

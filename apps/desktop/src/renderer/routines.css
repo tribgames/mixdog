@@ -261,9 +261,9 @@ html[data-mixdog-mobile-tabs] .routines-row .row-overflow-trigger {
   gap: 16px;
   /* The bottom room is always reserved for the pinned Apply bar, so it
      appears over empty space and nothing above it moves. */
-  /* Fields on the row-fill edges: 8 left, 6 + the stable 8px scrollbar
-     gutter = 14 right. */
-  padding: 14px 6px calc(16px + var(--agent-profile-bar)) 8px;
+  /* A form, not a list of rows: 16 on both sides, the right one 8 + the
+     stable 8px scrollbar gutter. */
+  padding: 14px 8px calc(16px + var(--agent-profile-bar)) 16px;
   scrollbar-gutter: stable;
 }
 .agent-profile-form {

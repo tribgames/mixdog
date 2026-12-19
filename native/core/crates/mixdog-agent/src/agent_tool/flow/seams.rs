@@ -302,6 +302,8 @@ pub struct TurnOutcome {
     /// A later turn starts from the session's queue unasked: a follow-up queued behind this turn that it did not take as
     /// steering runs next. A queue left with only what waits for a decision (a slash command, a held prompt) starts none.
     pub queued: bool,
+    /// The client submission ids the turn ran: those it started with and those it took as steering.
+    pub submissions: Vec<String>,
 }
 
 pub trait TurnListener: Send + Sync {

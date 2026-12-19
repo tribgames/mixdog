@@ -358,21 +358,43 @@ fn flags_of_array(list: Opt, len: usize) -> Vec<bool> {
     flags
 }
 
-fn upsert_row(items: &mut Vec<Value>, live_rows: &mut Vec<bool>, stopped_rows: &mut Vec<bool>, row: Row) {
+/// `row` in the place of the row of its id, or else at `place` (`None`: after them all).
+fn upsert_row(items: &mut Vec<Value>, live_rows: &mut Vec<bool>, stopped_rows: &mut Vec<bool>, row: Row, place: Option<usize>) {
     let id = fld(Some(&row.value), "id");
     let at = items.iter().rposition(|held| strict_eq(fld(Some(held), "id"), id));
-    match at {
-        Some(at) => {
+    match (at, place) {
+        (Some(at), _) => {
             live_rows[at] = row.live;
             stopped_rows[at] = row.stopped;
             items[at] = row.value;
         }
-        None => {
+        (None, Some(place)) => {
+            live_rows.insert(place, row.live);
+            stopped_rows.insert(place, row.stopped);
+            items.insert(place, row.value);
+        }
+        (None, None) => {
             live_rows.push(row.live);
             stopped_rows.push(row.stopped);
             items.push(row.value);
         }
     }
+}
+
+/// The id of the row a live text begun now follows: the newest row shown (null: none). The text's row stands after it.
+fn row_before<'a>(mut ids: impl Iterator<Item = Option<&'a Value>>) -> Value {
+    ids.next().flatten().cloned().unwrap_or(Value::Null)
+}
+
+/// Where the row of the live text that ends now goes when no row of it is held: before the first call shown since the text
+/// began (the row it `follows`), where its record stands, as the text is told ended after calls that began after it. `None`,
+/// after them all, when none came or the row it followed is gone.
+fn settled_place(items: &[Value], follows: Option<&Value>) -> Option<usize> {
+    let begin = match follows? {
+        Value::Null => 0,
+        follows => items.iter().rposition(|row| row.get("id") == Some(follows))? + 1,
+    };
+    items[begin..].iter().position(|row| text(row.get("kind")) == "tool").map(|at| begin + at)
 }
 
 fn is_fold_object(state: &Value) -> bool {
@@ -525,7 +547,7 @@ pub fn initial_steps(snapshot: &Json, mut yield_point: impl FnMut()) -> Json {
         // deltas made, not a settled row: the next delta extends it.
         let streaming = text(fld(Some(item), "type")) == "agentMessage" && text(fld(fld(Some(item), "meta"), "status")) == "inProgress";
         match streaming.then(|| row_of(item)).flatten() {
-            Some(row) => live = Some(live_of(Some(item), &row)),
+            Some(row) => live = Some(live_of(Some(item), &row, row_before(rows.iter().rev().map(|row| row.value.get("id"))))),
             None => rows.extend(rows_of(item)),
         }
         if at % ITEMS_PER_STEP == ITEMS_PER_STEP - 1 {
@@ -642,23 +664,33 @@ impl ThreadReducer for SessionReducer {
     }
 }
 
-/// `{ id, kind: 'assistant', streaming: true }`: the identity of a row whose text is being streamed.
-fn identity_of(id: &str) -> Map<String, Value> {
+/// `{ id, kind: 'assistant', streaming: true, follows }`: the identity of a row whose text is being streamed.
+fn identity_of(id: &str, follows: Value) -> Map<String, Value> {
     let mut identity = Map::new();
     identity.insert("id".to_owned(), json!(id));
     identity.insert("kind".to_owned(), json!("assistant"));
     identity.insert("streaming".to_owned(), json!(true));
+    identity.insert("follows".to_owned(), follows);
     identity
 }
 
 /// The live text of an `agentMessage` item: the row it settles as, without its text (`item/started` and a snapshot's in-progress
-/// reply make the same live row).
-fn live_of(item: Opt, row: &Row) -> Live {
+/// reply make the same live row). `follows`: the row it began after.
+fn live_of(item: Opt, row: &Row, follows: Value) -> Live {
     let mut identity = row.value.as_object().cloned().unwrap_or_default();
     let shown = identity.shift_remove("text");
     identity.insert("kind".to_owned(), json!("assistant"));
     identity.insert("streaming".to_owned(), json!(true));
+    identity.insert("follows".to_owned(), follows);
     Live { id: js_string(fld(item, "id")), identity, text: shown.as_ref().and_then(Value::as_str).unwrap_or("").to_owned() }
+}
+
+/// The row a live text begun now in `map` follows.
+fn newest_row(map: &Map<String, Value>) -> Value {
+    match map.get("items") {
+        Some(Value::Array(items)) => row_before(items.iter().rev().map(|row| row.get("id"))),
+        _ => Value::Null,
+    }
 }
 
 /// Extends the live text the delta names, or starts it when another (or none) is live.
@@ -667,6 +699,8 @@ fn apply_delta_in_place(state: &mut Json, params: Opt) {
     let id = js_string(fld(params, "itemId"));
     let delta = text(fld(params, "delta"));
     let need_partial = map.get("partialShown") != Some(&Value::Bool(true));
+    let starts = !matches!(map.get("live"), Some(Value::Object(live)) if text(live.get("id")) == id.as_str());
+    let follows = starts.then(|| newest_row(map));
     let became_partial = match map.get_mut("live") {
         Some(Value::Object(live)) if text(live.get("id")) == id.as_str() => {
             match live.get_mut("text") {
@@ -680,7 +714,7 @@ fn apply_delta_in_place(state: &mut Json, params: Opt) {
         slot => {
             let became = need_partial && has_streaming_partial(delta);
             if let Some(slot) = slot {
-                *slot = Live { identity: identity_of(&id), id, text: delta.to_owned() }.to_value();
+                *slot = Live { identity: identity_of(&id, follows.unwrap_or(Value::Null)), id, text: delta.to_owned() }.to_value();
             }
             became
         }
@@ -706,7 +740,7 @@ fn apply_item_in_place(state: &mut Json, completed: bool, params: Opt) {
     }
     let map = ensure_fold_map(state);
     if text(fld(item, "type")) == "agentMessage" && !completed {
-        let live = live_of(item, &row);
+        let live = live_of(item, &row, newest_row(map));
         if map.get("partialShown") != Some(&Value::Bool(true))
             && has_streaming_partial(&live.text)
             && let Some(slot) = map.get_mut("partialShown")
@@ -724,13 +758,20 @@ fn apply_item_in_place(state: &mut Json, completed: bool, params: Opt) {
             map.get("live"),
             Some(Value::Object(live)) if id.and_then(Value::as_str) == Some(text(live.get("id")))
         );
+    // The text that ends is placed where it began, among the rows that came since.
+    let follows = if clear_live && text(fld(item, "type")) == "agentMessage" {
+        map.get("live").and_then(|live| live.get("identity")).and_then(|identity| identity.get("follows")).cloned()
+    } else {
+        None
+    };
     if clear_live && let Some(slot) = map.get_mut("live") {
         *slot = Value::Null;
     }
     let (mut items, mut live_rows, mut stopped_rows) = take_rows(map);
-    upsert_row(&mut items, &mut live_rows, &mut stopped_rows, row);
-    for card in batched {
-        upsert_row(&mut items, &mut live_rows, &mut stopped_rows, card);
+    let place = settled_place(&items, follows.as_ref());
+    upsert_row(&mut items, &mut live_rows, &mut stopped_rows, row, place);
+    for (index, card) in batched.enumerate() {
+        upsert_row(&mut items, &mut live_rows, &mut stopped_rows, card, place.map(|at| at + 1 + index));
     }
     put_rows(map, items, &live_rows, &stopped_rows);
     // A room log's row and the view that landed with it are one revision: the view rides on the row's notification.
@@ -899,7 +940,7 @@ mod tests {
         let mut state = reducer.initial(&snapshot(json!({}), false));
         let started = json!({ "threadId": "t", "item": { "type": "agentMessage", "id": "m", "text": "He", "meta": { "model": "x" } } });
         state = reducer.apply(&state, &note("item/started", started));
-        assert_eq!(state["live"]["identity"], json!({ "id": "m", "kind": "assistant", "model": "x", "streaming": true }));
+        assert_eq!(state["live"]["identity"], json!({ "id": "m", "kind": "assistant", "model": "x", "streaming": true, "follows": null }));
         state = reducer.apply(&state, &note("item/agentMessage/delta", json!({ "itemId": "m", "delta": "llo\nwor" })));
         assert_eq!(state["live"]["text"], "Hello\nwor");
         assert_eq!(state["partialShown"], true);
@@ -907,6 +948,34 @@ mod tests {
         state = reducer.apply(&state, &note("item/completed", done));
         assert!(state["live"].is_null());
         assert_eq!((state["items"][0]["text"].clone(), state["structureRevision"].clone()), (json!("Hello\nworld"), json!(1)));
+    }
+
+    /// The core tells a call's start at once and a text's end once what is written before it has landed: the text stands
+    /// above the call that began after it, where its record stands, and a text begun after the call below it.
+    #[test]
+    fn a_text_told_ended_after_its_call_stands_above_it() {
+        let reducer = SessionReducer;
+        let ids = |state: &Json| state["items"].as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let prompt = json!({ "type": "userMessage", "id": "prompt", "content": [{ "type": "text", "text": "go" }], "meta": {} });
+        let call = |done: bool| json!({ "type": "toolCall", "id": "call:c1", "name": "shell", "input": {}, "run": { "live": true, "callId": "c1" }, "meta": { "status": if done { "completed" } else { "inProgress" } } });
+        let said = |id: &str, status: &str| json!({ "type": "agentMessage", "id": id, "text": "Looking.\n", "meta": { "status": status } });
+        let mut state = reducer.initial(&json!({ "thread": { "id": "t" }, "items": [prompt.clone()], "state": {}, "hasOlder": false }));
+        state = reducer.apply(&state, &note("item/started", json!({ "threadId": "t", "item": said("say", "inProgress") })));
+        assert_eq!(state["live"]["identity"]["follows"], "prompt");
+        state = reducer.apply(&state, &note("item/started", json!({ "threadId": "t", "item": call(false) })));
+        state = reducer.apply(&state, &note("item/completed", json!({ "threadId": "t", "item": said("say", "completed") })));
+        assert_eq!(ids(&state), ["prompt", "say", "call:c1"]);
+        state = reducer.apply(&state, &note("item/completed", json!({ "threadId": "t", "item": call(true) })));
+        state = reducer.apply(&state, &note("item/agentMessage/delta", json!({ "itemId": "more", "delta": "One.\n" })));
+        assert_eq!(state["live"]["identity"]["follows"], "call:c1");
+        state = reducer.apply(&state, &note("item/completed", json!({ "threadId": "t", "item": said("more", "completed") })));
+        assert_eq!(ids(&state), ["prompt", "say", "call:c1", "more"]);
+        // A snapshot taken while the text streams holds it before the call that began after it.
+        let items = json!([prompt, said("say", "inProgress"), call(false)]);
+        let mut fresh = reducer.initial(&json!({ "thread": { "id": "t" }, "items": items, "state": {}, "hasOlder": false }));
+        assert_eq!(ids(&fresh), ["prompt", "call:c1"]);
+        fresh = reducer.apply(&fresh, &note("item/completed", json!({ "threadId": "t", "item": said("say", "completed") })));
+        assert_eq!(ids(&fresh), ["prompt", "say", "call:c1"]);
     }
 
     #[test]

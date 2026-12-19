@@ -38,9 +38,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::nodepath;
-use super::patch::change_path_key;
 use super::patch::clean;
-use super::patch::cmp_change_path;
 use super::patch::obj_str;
 use super::ports::ShadowDiffEntry;
 use super::ports::WorktreeBase;
@@ -51,12 +49,12 @@ use super::review_diff::Obj;
 use super::service::Inner;
 use super::service::Tracker;
 use super::shadow::readonly_git_options;
-use super::tracker::PatchRoot;
 use super::undo_to_point::fs_ops;
 
 #[cfg(test)]
 mod phase_tests;
 mod plan;
+mod seal;
 
 use plan::PlannedOp;
 use plan::intent_paths_for;
@@ -402,6 +400,11 @@ impl StartRecoveryState {
         }
     }
 
+    /// The turn's first tool went out or background capture was cancelled: no start copy is taken or admitted any more.
+    fn capture_closed(&self) -> bool {
+        self.first_tool_dispatched.load(Ordering::SeqCst) || self.background_cancelled.load(Ordering::SeqCst)
+    }
+
     pub(super) fn mark_tool_dispatched(&self) {
         self.first_tool_dispatched.store(true, Ordering::SeqCst);
         self.admission.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
@@ -590,6 +593,28 @@ pub(super) fn record_has_revertable_recovery(record: &Obj) -> bool {
 
 pub(super) type RecoveryStateUpdate = (String, String, Option<RecoveryBlobRef>, Option<Vec<String>>, bool);
 
+/// A guarded filesystem effect as it came back from its lane job: the effect's own result, or the lane's failure.
+type FsOpResult = Result<Result<(), GuardedOpError>, String>;
+
+/// One undo or reapply run's fixed inputs to its per-path filesystem effects.
+struct MutationRun<'a> {
+    rec_root: &'a str,
+    root_id: &'a UndoRootIdentity,
+    target_to: &'static str,
+    stage_names: &'a HashMap<String, (Option<String>, Option<String>)>,
+    #[cfg(test)]
+    before_place_hook: Option<Arc<recovery_fs::BeforePlaceHook>>,
+}
+
+/// An undo or reapply run's intent journal and what it has done so far: per-path outcomes, record rows for restored
+/// paths, and the paths it touched on disk.
+struct MutationProgress {
+    intent: Option<RecoveryIntentRecord>,
+    outcomes: Vec<TurnUndoPathOutcome>,
+    record_updates: Vec<RecoveryStateUpdate>,
+    touched_abs_paths: Vec<String>,
+}
+
 /// Update `state` (and optionally `reapply_blob`, `created_dirs`, and `reapply_absent`) on matching `record["recovery"].paths` entries.
 pub(super) fn write_recovery_states_in_record(record: &mut Obj, updates: &[RecoveryStateUpdate]) -> bool {
     let Some(mut rec) = record_turn_recovery(record) else {
@@ -698,67 +723,83 @@ pub(super) fn apply_forced_recovery_in_record(record: &mut Obj, root: &str, root
                 changed = true;
             }
         } else {
-            let end_state = if patch.reapply_absent {
-                RecoveryPathState::Absent
-            } else if let Some(ref rb) = patch.reapply_blob {
-                RecoveryPathState::Present { sha256: rb.sha256.clone(), size: rb.size, mode: Some(rb.mode), git_oid: None, blob_stored: true }
-            } else {
-                RecoveryPathState::Absent
-            };
-            let status = match (&patch.start, &end_state) {
-                (RecoveryPathState::Absent, RecoveryPathState::Present { .. }) => "A",
-                (RecoveryPathState::Present { .. }, RecoveryPathState::Absent) => "D",
-                _ => "M",
-            }
-            .to_owned();
-            rec.paths.push(RecoveryPathEntry {
-                rel_path: patch.rel_path.clone(),
-                start: patch.start.clone(),
-                end: end_state,
-                exactness: Some(RecoveryExactness::ExactRaw),
-                clean_tracked_at_start: false,
-                mixed_with_tool_edit: patch.promoted_tool_file.is_some(),
-                created_dirs: Vec::new(),
-                reapply_blob: patch.reapply_blob.clone(),
-                reapply_absent: patch.reapply_absent,
-                // No recovery entry holds this key, so the path is the tool record's, whose start the
-                // tool read through the filesystem's own case folding.
-                no_start_case_alias: true,
-                state: "reverted".to_owned(),
-                status,
-            });
+            rec.paths.push(forced_entry(patch));
             changed = true;
         }
     }
 
-    if let Some(files) = record.get_mut("files").and_then(Value::as_array_mut) {
-        for patch in patches {
-            let mirror_key = super::patch::exact_path_key(&patch.rel_path);
-            let promoted_key = patch.promoted_tool_file.as_deref().map(super::patch::exact_path_key);
-            for item in files.iter_mut() {
-                let Some(obj) = item.as_object_mut() else {
-                    continue;
-                };
-                let item_key = super::patch::exact_path_key(obj_str(obj, "path"));
-                if promoted_key.as_deref() == Some(item_key.as_str()) {
-                    if obj.get("handledByRecovery") != Some(&Value::Bool(true)) {
-                        obj.insert("handledByRecovery".into(), Value::Bool(true));
-                        changed = true;
-                    }
-                    if obj_str(obj, "state") != "reverted" {
-                        obj.insert("state".into(), Value::String("reverted".into()));
-                        changed = true;
-                    }
-                } else if obj.get("handledByRecovery") == Some(&Value::Bool(true)) && item_key == mirror_key && obj_str(obj, "state") != "reverted" {
-                    obj.insert("state".into(), Value::String("reverted".into()));
-                    changed = true;
-                }
-            }
-        }
+    if let Some(files) = record.get_mut("files").and_then(Value::as_array_mut)
+        && mark_forced_files(files, patches)
+    {
+        changed = true;
     }
 
     if changed {
         record.insert("recovery".into(), turn_recovery_to_value(&rec));
+    }
+    changed
+}
+
+/// The recovery entry a forced patch adds for a path no recovery entry holds: reverted, with the pre-undo state as its
+/// reapply target.
+fn forced_entry(patch: &ForcedRecoveryRecordPatch) -> RecoveryPathEntry {
+    let end_state = if patch.reapply_absent {
+        RecoveryPathState::Absent
+    } else if let Some(ref rb) = patch.reapply_blob {
+        RecoveryPathState::Present { sha256: rb.sha256.clone(), size: rb.size, mode: Some(rb.mode), git_oid: None, blob_stored: true }
+    } else {
+        RecoveryPathState::Absent
+    };
+    let status = match (&patch.start, &end_state) {
+        (RecoveryPathState::Absent, RecoveryPathState::Present { .. }) => "A",
+        (RecoveryPathState::Present { .. }, RecoveryPathState::Absent) => "D",
+        _ => "M",
+    }
+    .to_owned();
+    RecoveryPathEntry {
+        rel_path: patch.rel_path.clone(),
+        start: patch.start.clone(),
+        end: end_state,
+        exactness: Some(RecoveryExactness::ExactRaw),
+        clean_tracked_at_start: false,
+        mixed_with_tool_edit: patch.promoted_tool_file.is_some(),
+        created_dirs: Vec::new(),
+        reapply_blob: patch.reapply_blob.clone(),
+        reapply_absent: patch.reapply_absent,
+        // No recovery entry holds this key, so the path is the tool record's, whose start the
+        // tool read through the filesystem's own case folding.
+        no_start_case_alias: true,
+        state: "reverted".to_owned(),
+        status,
+    }
+}
+
+/// Marks the `files` entries the patches promoted as handled by recovery and reverted, and reverts the entries recovery
+/// already handled for a patched path. Returns whether anything changed.
+fn mark_forced_files(files: &mut [Value], patches: &[ForcedRecoveryRecordPatch]) -> bool {
+    let mut changed = false;
+    for patch in patches {
+        let mirror_key = super::patch::exact_path_key(&patch.rel_path);
+        let promoted_key = patch.promoted_tool_file.as_deref().map(super::patch::exact_path_key);
+        for item in files.iter_mut() {
+            let Some(obj) = item.as_object_mut() else {
+                continue;
+            };
+            let item_key = super::patch::exact_path_key(obj_str(obj, "path"));
+            if promoted_key.as_deref() == Some(item_key.as_str()) {
+                if obj.get("handledByRecovery") != Some(&Value::Bool(true)) {
+                    obj.insert("handledByRecovery".into(), Value::Bool(true));
+                    changed = true;
+                }
+                if obj_str(obj, "state") != "reverted" {
+                    obj.insert("state".into(), Value::String("reverted".into()));
+                    changed = true;
+                }
+            } else if obj.get("handledByRecovery") == Some(&Value::Bool(true)) && item_key == mirror_key && obj_str(obj, "state") != "reverted" {
+                obj.insert("state".into(), Value::String("reverted".into()));
+                changed = true;
+            }
+        }
     }
     changed
 }
@@ -826,6 +867,120 @@ pub(super) fn rollback_forced_recovery_in_record(record: &mut Obj, patches: &[(S
         }
     }
     changed
+}
+
+/// Records the turn-start scan's tracked, dirty and untracked paths in `sr`, and returns the paths whose raw bytes are
+/// worth a start copy: every dirty or untracked path, then every tracked path with a line-ending-only change.
+fn record_start_scan(sr: &StartRecoveryState, scan: &super::ports::StartDirtyScan, eol_dirty: &[String]) -> Vec<String> {
+    {
+        let mut tracked = sr.tracked_keys.lock().unwrap_or_else(|e| e.into_inner());
+        *tracked = scan.tracked_keys.clone();
+    }
+    let mut capture_list: Vec<String> = Vec::new();
+    let mut capture_seen: HashSet<String> = HashSet::new();
+    let mut untracked = sr.untracked_at_start.lock().unwrap_or_else(|e| e.into_inner());
+    let mut dirty = sr.dirty_keys_at_start.lock().unwrap_or_else(|e| e.into_inner());
+    for (_, opt_rel) in &scan.dirty_or_untracked {
+        if let Some(rel) = opt_rel {
+            let key = super::shadow::shadow_key(rel);
+            dirty.insert(key.clone());
+            if !scan.tracked_keys.contains(&key) {
+                untracked.push(rel.clone());
+            }
+            if capture_seen.insert(native_path_lookup_key(rel)) {
+                capture_list.push(rel.clone());
+            }
+        }
+    }
+    for rel in eol_dirty {
+        let key = super::shadow::shadow_key(rel);
+        dirty.insert(key);
+        if capture_seen.insert(native_path_lookup_key(rel)) {
+            capture_list.push(rel.clone());
+        }
+    }
+    capture_list
+}
+
+/// The entries of the recovery blob folder by name, and whether each is a file; `None` when the listing fails partway.
+fn list_blob_candidates(dir: &Path) -> Option<Vec<(String, bool)>> {
+    let mut out = Vec::new();
+    match std::fs::read_dir(dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    return None;
+                };
+                let Ok(ft) = entry.file_type() else {
+                    return None;
+                };
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                out.push((name, ft.is_file()));
+            }
+            Some(out)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+        Err(_) => None,
+    }
+}
+
+/// Every blob digest an intent journal on disk names; `None` on any unreadable or unparsable journal or in-flight `.tmp`.
+fn intent_blob_digests(intents_dir: &Path) -> Option<HashSet<String>> {
+    let mut set = HashSet::new();
+    match std::fs::read_dir(intents_dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    return None;
+                };
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.contains(".tmp") {
+                    return None;
+                }
+                let Ok(bytes) = std::fs::read(entry.path()) else {
+                    return None;
+                };
+                let Ok(rec) = serde_json::from_slice::<RecoveryIntentRecord>(&bytes) else {
+                    return None;
+                };
+                for p in rec.paths {
+                    if let Some(b) = p.expected_before {
+                        set.insert(b.sha256);
+                    }
+                    if let Some(b) = p.expected_after {
+                        set.insert(b.sha256);
+                    }
+                    if let Some(b) = p.reapply_blob {
+                        set.insert(b.sha256);
+                    }
+                }
+            }
+            Some(set)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(set),
+        Err(_) => None,
+    }
+}
+
+/// The candidate files no live digest names; a `<sha>.tmp-*` file goes only when `<sha>` itself is not live.
+fn unreferenced_blob_files(candidates: Vec<(String, bool)>, live_blobs: &HashSet<String>) -> Vec<String> {
+    candidates
+        .into_iter()
+        .filter_map(|(name, is_file)| {
+            if !is_file {
+                return None;
+            }
+            if let Some((prefix, _)) = name.split_once(".tmp") {
+                if live_blobs.contains(prefix) {
+                    return None;
+                }
+                return Some(name);
+            }
+            (!live_blobs.contains(&name)).then_some(name)
+        })
+        .collect()
 }
 
 /// Native path lookup key: exact untrimmed string on Unix, exact untrimmed on Windows (case
@@ -1315,37 +1470,9 @@ impl Inner {
         };
         let eol_dirty = self.worktrees.raw_eol_changed_tracked_paths(&sr.root).await;
 
-        {
-            let mut tracked = sr.tracked_keys.lock().unwrap_or_else(|e| e.into_inner());
-            *tracked = scan.tracked_keys.clone();
-        }
-        let mut capture_list: Vec<String> = Vec::new();
-        let mut capture_seen: HashSet<String> = HashSet::new();
-        {
-            let mut untracked = sr.untracked_at_start.lock().unwrap_or_else(|e| e.into_inner());
-            let mut dirty = sr.dirty_keys_at_start.lock().unwrap_or_else(|e| e.into_inner());
-            for (_, opt_rel) in &scan.dirty_or_untracked {
-                if let Some(rel) = opt_rel {
-                    let key = super::shadow::shadow_key(rel);
-                    dirty.insert(key.clone());
-                    if !scan.tracked_keys.contains(&key) {
-                        untracked.push(rel.clone());
-                    }
-                    if capture_seen.insert(native_path_lookup_key(rel)) {
-                        capture_list.push(rel.clone());
-                    }
-                }
-            }
-            for rel in &eol_dirty {
-                let key = super::shadow::shadow_key(rel);
-                dirty.insert(key);
-                if capture_seen.insert(native_path_lookup_key(rel)) {
-                    capture_list.push(rel.clone());
-                }
-            }
-        }
+        let capture_list = record_start_scan(sr, &scan, &eol_dirty);
 
-        if sr.first_tool_dispatched.load(Ordering::SeqCst) || sr.background_cancelled.load(Ordering::SeqCst) {
+        if sr.capture_closed() {
             return;
         }
 
@@ -1359,7 +1486,7 @@ impl Inner {
         let mut budget = TurnBudgetTracker::new(max_file_bytes, max_turn_bytes, max_turn_paths, max_session_bytes);
 
         for rel_path in capture_list {
-            if sr.first_tool_dispatched.load(Ordering::SeqCst) || sr.background_cancelled.load(Ordering::SeqCst) || self.tracker_discarded(owner, tracker) {
+            if sr.capture_closed() || self.tracker_discarded(owner, tracker) {
                 break;
             }
             if recovery_fs::validate_native_rel_path(&rel_path).is_err() {
@@ -1377,7 +1504,7 @@ impl Inner {
             let StableReadResult::Captured { bytes, sha256, size, mode } = read_res else {
                 continue;
             };
-            if sr.first_tool_dispatched.load(Ordering::SeqCst) || sr.background_cancelled.load(Ordering::SeqCst) {
+            if sr.capture_closed() {
                 break;
             }
             // Reject any file whose live bytes no longer match the synchronous turn-start
@@ -1389,7 +1516,7 @@ impl Inner {
             if bytes != base_raw && recovery_fs::sha256_lf_normalized_hex(&bytes) != recovery_fs::sha256_lf_normalized_hex(&base_raw) {
                 continue;
             }
-            if sr.first_tool_dispatched.load(Ordering::SeqCst) || sr.background_cancelled.load(Ordering::SeqCst) {
+            if sr.capture_closed() {
                 break;
             }
             if budget.reserve_blob(&sha256, size).is_err() {
@@ -1400,7 +1527,7 @@ impl Inner {
                 continue;
             }
             // Admit ONLY if the copy completed before the first tool dispatch of the turn.
-            if sr.first_tool_dispatched.load(Ordering::SeqCst) || sr.background_cancelled.load(Ordering::SeqCst) {
+            if sr.capture_closed() {
                 drop(pin);
                 self.gc_unreferenced_recovery_blobs().await;
                 break;
@@ -1791,920 +1918,6 @@ impl Inner {
         })
     }
 
-    /// Compare turn-start and turn-end snapshots at seal and build the turn's `TurnRecoveryRecord`,
-    /// returning GC pins for any newly written recovery blobs so the caller holds them until
-    /// after the turn change record is durably persisted.
-    /// Also marks mixed edit+shell paths in `stored_files` with `"handledByRecovery": true` so
-    /// undo/reapply restores those paths as a whole from turn start rather than half-patch/half-blob.
-    pub(super) async fn capture_turn_recovery_at_seal(
-        self: &Arc<Self>,
-        _owner: &str,
-        tracker: &Tracker,
-        root: &PatchRoot,
-        stored_files: &mut [Value],
-    ) -> (Option<TurnRecoveryRecord>, Vec<RecoveryBlobPin>) {
-        // Atomically close background start capture admission (seal is the boundary; never delay
-        // seal waiting on it) while keeping already-admitted start pins alive until publication.
-        let sr = tracker.start_recovery();
-        let admitted_map: HashMap<String, AdmittedRawCopy> = sr.as_ref().map(|s| s.close_admission_and_snapshot()).unwrap_or_default();
-
-        #[cfg(test)]
-        {
-            let hooks = self.recovery_hooks.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some(hooks) = hooks {
-                if let Some(ref entered) = hooks.seal_recovery_entered {
-                    entered.notify_one();
-                }
-                if let Some(ref barrier) = hooks.before_seal_recovery {
-                    barrier.notified().await;
-                }
-            }
-        }
-
-        let mut seal_pins: Vec<RecoveryBlobPin> = Vec::new();
-
-        if !root.git {
-            return (
-                Some(TurnRecoveryRecord {
-                    root: root.root.clone(),
-                    kind: "tracked".to_owned(),
-                    root_identity: None,
-                    baseline_tree: String::new(),
-                    end_tree: String::new(),
-                    paths: Vec::new(),
-                    not_covered_scopes: not_covered_scopes_for_kind("tracked"),
-                    capture_error: None,
-                }),
-                seal_pins,
-            );
-        }
-
-        if tracker.contended() {
-            let mut scopes = not_covered_scopes_for_kind("git");
-            scopes.push(NotCoveredScope::SharedFolderCommandChanges);
-            return (
-                Some(TurnRecoveryRecord {
-                    root: root.root.clone(),
-                    kind: "git".to_owned(),
-                    root_identity: None,
-                    baseline_tree: String::new(),
-                    end_tree: String::new(),
-                    paths: Vec::new(),
-                    not_covered_scopes: scopes,
-                    capture_error: None,
-                }),
-                seal_pins,
-            );
-        }
-
-        let scopes = not_covered_scopes_for_kind("git");
-        let is_closing = tracker.closing();
-
-        let Some(snapshot) = tracker.snapshot() else {
-            return (
-                is_closing.then(|| TurnRecoveryRecord {
-                    root: root.root.clone(),
-                    kind: "git".to_owned(),
-                    root_identity: None,
-                    baseline_tree: String::new(),
-                    end_tree: String::new(),
-                    paths: Vec::new(),
-                    not_covered_scopes: scopes,
-                    capture_error: Some(RecoveryExcludedReason::CaptureInterrupted),
-                }),
-                seal_pins,
-            );
-        };
-        let snap_root = snapshot.root();
-        let baseline_tree = snapshot.baseline_tree();
-        let end_tree = snapshot.current_tree();
-        if snap_root.is_empty() || baseline_tree.is_empty() {
-            return (
-                is_closing.then(|| TurnRecoveryRecord {
-                    root: if snap_root.is_empty() { root.root.clone() } else { snap_root },
-                    kind: "git".to_owned(),
-                    root_identity: None,
-                    baseline_tree,
-                    end_tree,
-                    paths: Vec::new(),
-                    not_covered_scopes: scopes,
-                    capture_error: Some(RecoveryExcludedReason::CaptureInterrupted),
-                }),
-                seal_pins,
-            );
-        }
-
-        if let Some(err) = snapshot.last_capture_error() {
-            let err_lower = err.to_lowercase();
-            let reason = if is_closing
-                || err.contains("TURN_WORKTREE_SNAPSHOT_REMOVED")
-                || err_lower.contains("interrupt")
-                || err_lower.contains("cancel")
-                || err_lower.contains("abort")
-            {
-                RecoveryExcludedReason::CaptureInterrupted
-            } else {
-                RecoveryExcludedReason::ScanFailed
-            };
-            return (
-                Some(TurnRecoveryRecord {
-                    root: snap_root,
-                    kind: "git".to_owned(),
-                    root_identity: None,
-                    baseline_tree,
-                    end_tree,
-                    paths: Vec::new(),
-                    not_covered_scopes: scopes,
-                    capture_error: Some(reason),
-                }),
-                seal_pins,
-            );
-        }
-
-        let Some(diff_entries) = self.worktrees.diff_trees_raw(&snap_root, &baseline_tree, &end_tree).await else {
-            return (
-                Some(TurnRecoveryRecord {
-                    root: snap_root,
-                    kind: "git".to_owned(),
-                    root_identity: None,
-                    baseline_tree,
-                    end_tree,
-                    paths: Vec::new(),
-                    not_covered_scopes: scopes,
-                    capture_error: Some(RecoveryExcludedReason::ScanFailed),
-                }),
-                seal_pins,
-            );
-        };
-
-        let root_for_id = snap_root.clone();
-        let root_identity = self.run_recovery_read(move || recovery_fs::capture_root(&root_for_id, "git")).await.ok().and_then(Result::ok);
-        let Some(root_id) = root_identity.clone() else {
-            // A folder recovery cannot work in (a file system it refuses) fails only a turn that changed something.
-            let capture_error = (baseline_tree != end_tree).then_some(RecoveryExcludedReason::ScanFailed);
-            return (
-                Some(TurnRecoveryRecord {
-                    root: snap_root,
-                    kind: "git".to_owned(),
-                    root_identity: None,
-                    baseline_tree,
-                    end_tree,
-                    paths: Vec::new(),
-                    not_covered_scopes: scopes,
-                    capture_error,
-                }),
-                seal_pins,
-            );
-        };
-
-        let start_excluded = sr.as_ref().map(|s| s.start_excluded.clone()).unwrap_or_default();
-        let start_non_utf8: HashSet<Vec<u8>> = sr.as_ref().map(|s| s.start_non_utf8.iter().cloned().collect()).unwrap_or_default();
-        let end_excluded = snapshot.capture_excluded();
-        let end_non_utf8 = snapshot.non_utf8_excluded();
-        let (tracked_keys, dirty_keys_at_start, untracked_at_start) = match sr.as_ref() {
-            Some(s) => (
-                s.tracked_keys.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-                s.dirty_keys_at_start.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-                s.untracked_at_start.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-            ),
-            None => (HashSet::new(), HashSet::new(), Vec::new()),
-        };
-
-        // Always read `HEAD` OIDs read-only so `clean_tracked_at_start` is grounded in the
-        // synchronous `baseline_tree` vs `HEAD` comparison and cannot be poisoned by a racing
-        // background `git status` observing a fast post-`begin_turn` shell write.
-        let head_oids = self.read_head_tree_oids_readonly(&snap_root).await;
-        let tracked_keys = if tracked_keys.is_empty() && !head_oids.is_empty() { head_oids.keys().cloned().collect() } else { tracked_keys };
-        let start_stat_dirty_keys: HashSet<String> = snapshot.start_stat_dirty_tracked().into_iter().map(|p| super::shadow::shadow_key(&p)).collect();
-
-        // Index diff entries by native path key and collect non-UTF-8 diff paths so they are
-        // reported honestly as not covered instead of silently skipped.
-        let mut diff_by_key: HashMap<String, ShadowDiffEntry> = HashMap::new();
-        let mut non_utf8_changed: Vec<Vec<u8>> = Vec::new();
-        let mut gitignore_changed = false;
-        for entry in diff_entries {
-            if let Some(ref rel) = entry.rel_path {
-                if is_gitignore_path(rel) {
-                    gitignore_changed = true;
-                }
-                diff_by_key.insert(native_path_lookup_key(rel), entry);
-            } else if !entry.raw_path.is_empty() && !non_utf8_changed.contains(&entry.raw_path) {
-                non_utf8_changed.push(entry.raw_path);
-            }
-        }
-        // Any non-UTF-8 path newly observed at seal (not already identical at turn start) is reported.
-        let end_non_utf8_set: HashSet<Vec<u8>> = end_non_utf8.iter().cloned().collect();
-        for raw in end_non_utf8.iter().chain(start_non_utf8.iter()) {
-            let only_start = start_non_utf8.contains(raw) && !end_non_utf8_set.contains(raw);
-            let only_end = end_non_utf8_set.contains(raw) && !start_non_utf8.contains(raw);
-            if (only_start || only_end) && !non_utf8_changed.contains(raw) {
-                non_utf8_changed.push(raw.clone());
-            }
-        }
-
-        // Index tool-edited files in `stored_files` so we can detect mixed tool+shell histories.
-        let mut tool_index_by_key: HashMap<String, usize> = HashMap::new();
-        for (idx, val) in stored_files.iter().enumerate() {
-            if let Some(obj) = val.as_object() {
-                let path = obj_str(obj, "path");
-                if !path.is_empty() {
-                    tool_index_by_key.insert(change_path_key(path), idx);
-                }
-            }
-        }
-
-        // Detect LF-only ↔ CRLF-only changes on tracked files whose normalized Git blobs are equal:
-        // combine user-index stat mismatches with tracked paths `diff-files` saw stat-dirty during
-        // any turn refresh before `git add` refreshed the shadow index.
-        let mut eol_changed_paths = self.worktrees.raw_eol_changed_tracked_paths(&snap_root).await;
-        let mut eol_changed_keys: HashSet<String> = eol_changed_paths.iter().map(|p| native_path_lookup_key(p)).collect();
-        for rel in snapshot.stat_dirty_tracked() {
-            let key = native_path_lookup_key(&rel);
-            if eol_changed_keys.insert(key) {
-                eol_changed_paths.push(rel);
-            }
-        }
-
-        // Collect all candidate paths whose state may differ between turn start and turn end:
-        // 1. Every path in `diff_by_key`
-        // 2. Every path in `eol_changed_paths` (LF ↔ CRLF changes under `core.autocrlf`)
-        // 3. Paths in `start_excluded` or `end_excluded` ONLY when their excluded state/stamp differs
-        //    between start and end (untouched pre-existing large files are skipped!)
-        // 4. Every path in `stored_files` (to check for edit->shell->edit or edit->shell mismatches)
-        // 5. If `.gitignore` changed, every untracked file that existed at turn start
-        let mut candidate_paths: Vec<String> = Vec::new();
-        let mut candidate_seen: HashSet<String> = HashSet::new();
-        let mut push_cand = |rel: &str| {
-            if !rel.is_empty() && candidate_seen.insert(native_path_lookup_key(rel)) {
-                candidate_paths.push(rel.to_owned());
-            }
-        };
-        for entry in diff_by_key.values() {
-            if let Some(ref rel) = entry.rel_path {
-                push_cand(rel);
-            }
-        }
-        for rel in &eol_changed_paths {
-            push_cand(rel);
-        }
-        for rel in start_excluded.keys().chain(end_excluded.keys()) {
-            let key = native_path_lookup_key(rel);
-            let s_ex = excluded_lookup(&start_excluded, rel, &key);
-            let e_ex = excluded_lookup(&end_excluded, rel, &key);
-            let untouched_excluded = !diff_by_key.contains_key(&key)
-                && !tool_index_by_key.contains_key(&change_path_key(rel))
-                && matches!((s_ex, e_ex), (Some(a), Some(b)) if a.reason == b.reason && a.stamp.is_some() && a.stamp == b.stamp);
-            if !untouched_excluded {
-                push_cand(rel);
-            }
-        }
-        for val in stored_files.iter() {
-            if let Some(obj) = val.as_object() {
-                let p = obj_str(obj, "path");
-                if !p.is_empty() {
-                    push_cand(p);
-                }
-            }
-        }
-        if gitignore_changed {
-            for rel in &untracked_at_start {
-                push_cand(rel);
-            }
-        }
-        candidate_paths.sort_by(|a, b| cmp_change_path(a, b));
-
-        // Inspect all candidate paths on disk using a streaming SHA-256 reader (holds ZERO file
-        // bytes in memory). Tool-edited candidates allow up to `TURN_CHANGE_FILE_PATCH_MAX_BYTES`
-        // so tool-explained files > 2 MiB keep their own tool undo instead of hitting OverSizeLimit.
-        let (max_file_bytes, max_turn_bytes, max_turn_paths, max_session_bytes) = self.recovery_budgets();
-        let tool_max_bytes = max_file_bytes.max(super::patch::TURN_CHANGE_FILE_PATCH_MAX_BYTES as u64);
-        let cands_for_inspect: Vec<(String, u64)> = candidate_paths
-            .iter()
-            .map(|rel| {
-                let limit = if tool_index_by_key.contains_key(&change_path_key(rel)) { tool_max_bytes } else { max_file_bytes };
-                (rel.clone(), limit)
-            })
-            .collect();
-        let rid_for_inspect = root_id.clone();
-        let live_map: HashMap<String, recovery_fs::LiveInspectMeta> = match self
-            .run_recovery_read(move || {
-                let mut map = HashMap::with_capacity(cands_for_inspect.len());
-                for (rel, limit) in cands_for_inspect {
-                    let inspected = recovery_fs::inspect_live_meta(&rid_for_inspect, &rel, limit);
-                    map.insert(native_path_lookup_key(&rel), inspected);
-                }
-                map
-            })
-            .await
-        {
-            Ok(m) => m,
-            Err(_) => {
-                return (
-                    Some(TurnRecoveryRecord {
-                        root: snap_root,
-                        kind: "git".to_owned(),
-                        root_identity: Some(root_id),
-                        baseline_tree,
-                        end_tree,
-                        paths: Vec::new(),
-                        not_covered_scopes: scopes,
-                        capture_error: Some(RecoveryExcludedReason::ScanFailed),
-                    }),
-                    seal_pins,
-                );
-            }
-        };
-
-        // Check ignore-rule changes on any path that still exists on disk when reported `"D"` or
-        // when any `.gitignore` (root or nested) changed during the turn.
-        let mut check_now_ignored: Vec<String> = Vec::new();
-        let mut check_was_ignored: Vec<String> = Vec::new();
-        for rel in &candidate_paths {
-            let key = native_path_lookup_key(rel);
-            let diff = diff_by_key.get(&key);
-            let live = live_map.get(&key);
-            let exists_live = !matches!(live, None | Some(recovery_fs::LiveInspectMeta::Absent));
-            if exists_live {
-                if diff.is_some_and(|d| d.status == "D") || (gitignore_changed && !tracked_keys.contains(&super::shadow::shadow_key(rel))) {
-                    check_now_ignored.push(rel.clone());
-                }
-                if gitignore_changed && diff.is_some_and(|d| d.status == "A") {
-                    check_was_ignored.push(rel.clone());
-                }
-            }
-        }
-        let now_ignored_opt = self.check_ignored_paths_readonly(&snap_root, &check_now_ignored).await;
-        let now_ignored_failed = now_ignored_opt.is_none() && !check_now_ignored.is_empty();
-        let now_ignored = now_ignored_opt.unwrap_or_default();
-        let was_ignored_opt = if gitignore_changed && !check_was_ignored.is_empty() {
-            self.check_paths_ignored_by_start_gitignore(&snap_root, &baseline_tree, &check_was_ignored).await
-        } else {
-            Some(HashSet::new())
-        };
-        let was_ignored_failed = was_ignored_opt.is_none() && !check_was_ignored.is_empty();
-        let was_ignored = was_ignored_opt.unwrap_or_default();
-        let now_ignored_at =
-            |key: &str| now_ignored.contains(key) || (now_ignored_failed && check_now_ignored.iter().any(|p| native_path_lookup_key(p) == key));
-        let was_ignored_at =
-            |key: &str| was_ignored.contains(key) || (was_ignored_failed && check_was_ignored.iter().any(|p| native_path_lookup_key(p) == key));
-
-        let mut budget = TurnBudgetTracker::new(max_file_bytes, max_turn_bytes, max_turn_paths, max_session_bytes);
-        let mut out_entries: Vec<RecoveryPathEntry> = Vec::new();
-
-        // Record any changed non-UTF-8 paths honestly as Excluded/NotCaptured (never skipped silently).
-        for raw in non_utf8_changed {
-            let mut hex = String::with_capacity(raw.len() * 2);
-            for b in &raw {
-                use std::fmt::Write as _;
-                let _ = write!(&mut hex, "{b:02x}");
-            }
-            let display = format!("<non-utf8:{hex}>");
-            out_entries.push(excluded_path_entry(display, RecoveryExcludedReason::UnsafePath, "non-UTF-8 path cannot be safely restored".to_owned()));
-        }
-
-        // Recognize pure tool renames (`oldPath -> path` with `status == "R"`, `revertable == true`):
-        // `diff_trees_raw` uses `--no-renames`, so a rename shows up as `"D"` at `oldPath` and `"A"`
-        // at `path`. When `oldPath` transitions from the tool's start bytes to `Absent` and `path`
-        // transitions from `Absent` to the tool's end bytes with no shell intervention or exclusion,
-        // both paths are already fully explained by the single tool rename entry.
-        let mut explained_rename_keys: HashSet<String> = HashSet::new();
-        for val in stored_files.iter() {
-            let Some(tool_obj) = val.as_object() else { continue };
-            if obj_str(tool_obj, "status") != "R" {
-                continue;
-            }
-            let old_path = obj_str(tool_obj, "oldPath");
-            let new_path = obj_str(tool_obj, "path");
-            if old_path.is_empty() || new_path.is_empty() || change_path_key(old_path) == change_path_key(new_path) {
-                continue;
-            }
-            if tool_index_by_key.contains_key(&change_path_key(old_path)) {
-                continue;
-            }
-            if recovery_fs::validate_native_rel_path(old_path).is_err() || recovery_fs::validate_native_rel_path(new_path).is_err() {
-                continue;
-            }
-            let old_key = native_path_lookup_key(old_path);
-            let new_key = native_path_lookup_key(new_path);
-            let diff_old = diff_by_key.get(&old_key);
-            let diff_new = diff_by_key.get(&new_key);
-            let is_submodule =
-                |d: Option<&ShadowDiffEntry>| d.is_some_and(|d| d.old_mode.as_deref() == Some("160000") || d.new_mode.as_deref() == Some("160000"));
-            if is_submodule(diff_old) || is_submodule(diff_new) {
-                continue;
-            }
-            if tool_obj.get("revertable") != Some(&Value::Bool(true)) {
-                let is_omitted_entry = super::patch::change_reason_code(tool_obj) == Some(super::patch::ChangeReasonCode::ContentOmitted);
-                let old_deleted = diff_old.is_some_and(|d| d.status == "D" && d.new_oid.is_none());
-                let new_unreadable = end_excluded.contains_key(new_path)
-                    || matches!(
-                        live_map.get(&new_key),
-                        Some(recovery_fs::LiveInspectMeta::Unreadable { .. } | recovery_fs::LiveInspectMeta::SharingViolation { .. })
-                    );
-                if is_omitted_entry && old_deleted && new_unreadable {
-                    explained_rename_keys.insert(old_key);
-                    explained_rename_keys.insert(new_key);
-                }
-                continue;
-            }
-            let old_is_symlink = diff_old.is_some_and(|d| d.old_mode.as_deref() == Some("120000"));
-            let new_is_symlink = diff_new.is_some_and(|d| d.new_mode.as_deref() == Some("120000"));
-            let tool_start_is_symlink = tool_obj.get("startState").and_then(Value::as_str) == Some("symlink");
-            let tool_end_is_symlink = tool_obj.get("endState").and_then(Value::as_str) == Some("symlink");
-            if old_is_symlink != tool_start_is_symlink || new_is_symlink != tool_end_is_symlink {
-                continue;
-            }
-            let start_ex_old = excluded_lookup(&start_excluded, old_path, &old_key);
-            let end_ex_old = excluded_lookup(&end_excluded, old_path, &old_key);
-            let start_ex_new = excluded_lookup(&start_excluded, new_path, &new_key);
-            let end_ex_new = excluded_lookup(&end_excluded, new_path, &new_key);
-            let old_became_ignored = now_ignored_at(&old_key) && !tracked_keys.contains(&super::shadow::shadow_key(old_path));
-            let old_was_ignored = was_ignored_at(&old_key);
-            let new_became_ignored = now_ignored_at(&new_key) && !tracked_keys.contains(&super::shadow::shadow_key(new_path));
-            let new_was_ignored = was_ignored_at(&new_key);
-            let has_non_size_ex = old_became_ignored
-                || old_was_ignored
-                || new_became_ignored
-                || new_was_ignored
-                || start_ex_old.is_some()
-                || end_ex_old.is_some()
-                || start_ex_new.is_some()
-                || end_ex_new.is_some_and(|e| e.reason != RecoveryExcludedReason::OverSizeLimit);
-            if has_non_size_ex {
-                continue;
-            }
-            let old_absent_at_end = diff_old.is_some_and(|d| d.status == "D" && d.new_oid.is_none());
-            let new_absent_at_start = diff_new.is_some_and(|d| d.status == "A" && d.new_oid.is_some()) && !admitted_map.contains_key(&new_key);
-            if !old_absent_at_end || !new_absent_at_start {
-                continue;
-            }
-            let Some(new_end_state) = self.sealed_end_state(&snap_root, &end_tree, new_path, tool_max_bytes, live_map.get(&new_key), diff_new).await else {
-                continue;
-            };
-            let old_git_mode = parse_git_mode(diff_old.and_then(|d| d.old_mode.as_deref()));
-            let mut old_start_candidates: Vec<RecoveryPathState> = Vec::new();
-            if let Some(admitted) = admitted_map.get(&old_key) {
-                old_start_candidates.push(RecoveryPathState::Present {
-                    sha256: admitted.sha256.clone(),
-                    size: admitted.size,
-                    mode: Some(admitted.mode),
-                    git_oid: diff_old.and_then(|d| d.old_oid.clone()),
-                    blob_stored: true,
-                });
-            } else {
-                let raw = self.worktrees.read_shadow_blob_raw(&snap_root, &baseline_tree, old_path, tool_max_bytes).await;
-                let filtered = self.worktrees.read_shadow_blob_filtered(&snap_root, &baseline_tree, old_path, tool_max_bytes).await;
-                old_start_candidates.extend(shadow_start_candidates(raw.as_ref(), filtered.as_ref(), old_git_mode, diff_old.and_then(|d| d.old_oid.clone())));
-            }
-            if old_start_candidates.iter().any(|sp| tool_segments_fully_explain_path(tool_obj, sp, &new_end_state)) {
-                explained_rename_keys.insert(old_key);
-                explained_rename_keys.insert(new_key);
-            }
-        }
-
-        for rel in &candidate_paths {
-            let key = native_path_lookup_key(rel);
-            if explained_rename_keys.contains(&key) {
-                continue;
-            }
-            let diff = diff_by_key.get(&key);
-            let is_eol_cand = eol_changed_keys.contains(&key);
-            let live = live_map.get(&key);
-            let tool_idx = tool_index_by_key.get(&change_path_key(rel)).copied();
-            let start_ex = excluded_lookup(&start_excluded, rel, &key);
-            let end_ex = excluded_lookup(&end_excluded, rel, &key);
-
-            // Determine whether this path actually has anything to record for recovery.
-            let became_ignored = now_ignored_at(&key) && !tracked_keys.contains(&super::shadow::shadow_key(rel));
-            let was_ignored_before = was_ignored_at(&key);
-            let has_exclusion = start_ex.is_some() || end_ex.is_some() || became_ignored || was_ignored_before;
-            if diff.is_none() && !is_eol_cand && !has_exclusion && tool_idx.is_none() {
-                continue;
-            }
-
-            // Validate native path safety (rejects `.git`, Windows aliases, NUL, etc.).
-            if let Err(reason) = recovery_fs::validate_native_rel_path(rel) {
-                if diff.is_some() || has_exclusion {
-                    out_entries.push(excluded_path_entry(rel.clone(), reason, format!("unsafe path: {rel}")));
-                }
-                continue;
-            }
-
-            // Detect special Git modes (symlinks `120000`, submodules/nested repos `160000`).
-            let is_submodule = diff.is_some_and(|d| d.old_mode.as_deref() == Some("160000") || d.new_mode.as_deref() == Some("160000"));
-            let is_symlink_mode = !is_submodule && diff.is_some_and(|d| d.old_mode.as_deref() == Some("120000") || d.new_mode.as_deref() == Some("120000"));
-            if is_symlink_mode
-                && let Some(d) = diff
-                && let Some(tidx) = tool_idx
-                && let Some(tool_obj) = stored_files.get(tidx).and_then(Value::as_object)
-            {
-                let non_size_ex = became_ignored
-                    || was_ignored_before
-                    || start_ex.is_some_and(|e| e.reason != RecoveryExcludedReason::OverSizeLimit)
-                    || end_ex.is_some_and(|e| e.reason != RecoveryExcludedReason::OverSizeLimit);
-                if !non_size_ex && tool_obj.get("revertable") == Some(&Value::Bool(true)) {
-                    let expected_start_state = match d.old_mode.as_deref() {
-                        None | Some("000000") => "absent",
-                        Some("120000") => "symlink",
-                        Some(_) => "present",
-                    };
-                    let expected_end_state = match d.new_mode.as_deref() {
-                        None | Some("000000") => "absent",
-                        Some("120000") => "symlink",
-                        Some(_) => "present",
-                    };
-                    let tool_start_state = tool_obj.get("startState").and_then(Value::as_str);
-                    let tool_end_state = tool_obj.get("endState").and_then(Value::as_str);
-                    let end_state_matches = tool_end_state == Some(expected_end_state)
-                        || (expected_end_state == "symlink"
-                            && tool_end_state == Some("present")
-                            && matches!(live, Some(recovery_fs::LiveInspectMeta::RegularFile { .. })));
-                    if tool_start_state == Some(expected_start_state) && end_state_matches {
-                        let start_ok = if expected_start_state == "absent" {
-                            true
-                        } else {
-                            let exp_sha = tool_obj.get("startSha256").and_then(Value::as_str);
-                            let raw = self.worktrees.read_shadow_blob_raw(&snap_root, &baseline_tree, rel, tool_max_bytes).await;
-                            let filt = if expected_start_state == "present" {
-                                self.worktrees.read_shadow_blob_filtered(&snap_root, &baseline_tree, rel, tool_max_bytes).await
-                            } else {
-                                None
-                            };
-                            raw.as_ref().is_some_and(|b| Some(recovery_fs::sha256_hex(b).as_str()) == exp_sha)
-                                || filt.as_ref().is_some_and(|b| Some(recovery_fs::sha256_hex(b).as_str()) == exp_sha)
-                        };
-                        let end_ok = if expected_end_state == "absent" {
-                            true
-                        } else {
-                            let exp_sha = tool_obj.get("endSha256").and_then(Value::as_str);
-                            let raw = self.worktrees.read_shadow_blob_raw(&snap_root, &end_tree, rel, tool_max_bytes).await;
-                            let filt = if expected_end_state == "present" || tool_end_state == Some("present") {
-                                self.worktrees.read_shadow_blob_filtered(&snap_root, &end_tree, rel, tool_max_bytes).await
-                            } else {
-                                None
-                            };
-                            raw.as_ref().is_some_and(|b| Some(recovery_fs::sha256_hex(b).as_str()) == exp_sha)
-                                || filt.as_ref().is_some_and(|b| Some(recovery_fs::sha256_hex(b).as_str()) == exp_sha)
-                        };
-                        if start_ok && end_ok {
-                            continue;
-                        }
-                    }
-                } else if super::patch::change_reason_code(tool_obj) == Some(super::patch::ChangeReasonCode::ContentOmitted)
-                    && tool_obj.get("revertable") == Some(&Value::Bool(false))
-                {
-                    continue;
-                }
-            }
-            if is_submodule || is_symlink_mode {
-                let detail = if is_submodule { "nested repository or submodule" } else { "symlink or special file entry" };
-                out_entries.push(excluded_path_entry(rel.clone(), RecoveryExcludedReason::UnsafePath, detail.to_owned()));
-                continue;
-            }
-
-            // Resolve the sealed end state against `end_tree` so post-seal edits or recreations
-            // are NEVER adopted as the turn's expected end state.
-            let blob_read_limit = if tool_idx.is_some() { tool_max_bytes } else { max_file_bytes };
-            let present_in_end_tree = match diff {
-                Some(d) => d.status != "D" && d.new_oid.is_some(),
-                None => !became_ignored && end_ex.is_none() && (is_eol_cand || !matches!(live, None | Some(recovery_fs::LiveInspectMeta::Absent))),
-            };
-            let sealed_end_present: Option<RecoveryPathState> =
-                if present_in_end_tree { self.sealed_end_state(&snap_root, &end_tree, rel, blob_read_limit, live, diff).await } else { None };
-
-            let end_state_for_tool = tool_check_end_state(sealed_end_present.as_ref(), diff, end_ex, became_ignored, live);
-
-            // Determine start-state metadata.
-            let shadow_k = super::shadow::shadow_key(rel);
-            let is_tracked = tracked_keys.contains(&shadow_k) || head_oids.contains_key(&shadow_k);
-            let was_dirty_at_start = if let Some(h_oid) = head_oids.get(&shadow_k) {
-                match diff.and_then(|d| d.old_oid.as_ref()) {
-                    Some(old_oid) => old_oid != h_oid || start_stat_dirty_keys.contains(&shadow_k),
-                    None if is_eol_cand => start_stat_dirty_keys.contains(&shadow_k) || admitted_map.contains_key(&key),
-                    None => dirty_keys_at_start.contains(&shadow_k) || start_stat_dirty_keys.contains(&shadow_k),
-                }
-            } else if !head_oids.is_empty() {
-                true
-            } else {
-                dirty_keys_at_start.contains(&shadow_k) || start_stat_dirty_keys.contains(&shadow_k)
-            };
-            let clean_tracked_at_start = is_tracked && !was_dirty_at_start;
-            let existed_at_start = match diff {
-                Some(d) => d.status != "A",
-                None => is_eol_cand || !matches!(end_state_for_tool, RecoveryPathState::Absent) || start_ex.is_some() || became_ignored,
-            };
-
-            // Cache fetched raw & filtered shadow blobs so we never invoke `cat-file` twice per path.
-            let mut cached_raw: Option<Option<Vec<u8>>> = None;
-            let mut cached_filtered: Option<Option<Vec<u8>>> = None;
-            let git_mode_for_preview = parse_git_mode(diff.and_then(|d| d.old_mode.as_deref()));
-
-            // Consult `tool_segments_fully_explain_path` BEFORE rejecting for `OverSizeLimit`, so
-            // edit-tool changes to files > 2 MiB keep the tool's own undo whatever their size!
-            let non_size_exclusion = became_ignored
-                || was_ignored_before
-                || start_ex.is_some_and(|e| e.reason != RecoveryExcludedReason::OverSizeLimit)
-                || end_ex.is_some_and(|e| e.reason != RecoveryExcludedReason::OverSizeLimit);
-            if let Some(tidx) = tool_idx
-                && !non_size_exclusion
-                && let Some(tool_obj) = stored_files.get(tidx).and_then(Value::as_object)
-            {
-                let mut preview_candidates: Vec<RecoveryPathState> = Vec::new();
-                if !existed_at_start {
-                    preview_candidates.push(RecoveryPathState::Absent);
-                } else if let Some(admitted) = admitted_map.get(&key) {
-                    preview_candidates.push(RecoveryPathState::Present {
-                        sha256: admitted.sha256.clone(),
-                        size: admitted.size,
-                        mode: Some(admitted.mode),
-                        git_oid: diff.and_then(|d| d.old_oid.clone()),
-                        blob_stored: true,
-                    });
-                } else {
-                    let raw = self.worktrees.read_shadow_blob_raw(&snap_root, &baseline_tree, rel, tool_max_bytes).await;
-                    let filtered = self.worktrees.read_shadow_blob_filtered(&snap_root, &baseline_tree, rel, tool_max_bytes).await;
-                    preview_candidates.extend(shadow_start_candidates(
-                        raw.as_ref(),
-                        filtered.as_ref(),
-                        git_mode_for_preview,
-                        diff.and_then(|d| d.old_oid.clone()),
-                    ));
-                    cached_raw = Some(raw.filter(|b| b.len() as u64 <= max_file_bytes));
-                    cached_filtered = Some(filtered.filter(|b| b.len() as u64 <= max_file_bytes));
-                }
-
-                // Start bytes over the recovery limit were never captured (an untracked file is in no tree either):
-                // recovery has nothing to restore from, so the tool's own patch stays the file's undo.
-                // Only while the file still ends where the tool left it: a later shell change is recovery's to report.
-                let uncaptured_start =
-                    start_ex.is_some() && tool_obj.get("revertable") == Some(&Value::Bool(true)) && tool_end_matches(tool_obj, &end_state_for_tool);
-                if uncaptured_start || preview_candidates.iter().any(|sp| tool_segments_fully_explain_path(tool_obj, sp, &end_state_for_tool)) {
-                    // Pure edit-tool history with no shell intervention: keep as standard tool file
-                    // (whatever its size, up to the tool's own patch limit).
-                    continue;
-                }
-                // If start == end (e.g., edit then shell reverted back to exact start bytes), nothing
-                // remains for recovery to restore unless there is a non-size exclusion.
-                let same = preview_candidates.len() == 1
-                    && match (&preview_candidates[0], &end_state_for_tool) {
-                        (RecoveryPathState::Absent, RecoveryPathState::Absent) => true,
-                        (RecoveryPathState::Present { sha256: a, size: sa, .. }, RecoveryPathState::Present { sha256: b, size: sb, .. }) => a == b && sa == sb,
-                        _ => false,
-                    };
-                if same {
-                    if let Some(obj) = stored_files.get_mut(tidx).and_then(Value::as_object_mut) {
-                        obj.insert("handledByRecovery".into(), Value::Bool(true));
-                    }
-                    continue;
-                }
-            }
-
-            // Build recovery's turn-end state (enforcing `max_file_bytes` for recovery paths).
-            let end_state = recovery_end_state(end_ex, became_ignored, diff, sealed_end_present, live, max_file_bytes);
-
-            // If this path had no diff, no EOL change, and no exclusion, skip.
-            if diff.is_none() && !is_eol_cand && !has_exclusion && tool_idx.is_none() {
-                continue;
-            }
-
-            // Build start state, making start-state bytes independent of the shadow repo within budgets.
-            let within_path_budget = budget.reserve_path();
-            let (start_state, exactness) = if let Some(ex) = start_ex {
-                (RecoveryPathState::Excluded { reason: ex.reason, detail: ex.detail.clone() }, None)
-            } else if was_ignored_before {
-                (
-                    RecoveryPathState::Excluded {
-                        reason: RecoveryExcludedReason::IgnoredRuleChanged,
-                        detail: "file was ignored at turn start before ignore rule changed".to_owned(),
-                    },
-                    None,
-                )
-            } else if !existed_at_start {
-                if !within_path_budget {
-                    (RecoveryPathState::Excluded { reason: RecoveryExcludedReason::BudgetExceeded, detail: "not captured (budget)".to_owned() }, None)
-                } else {
-                    (RecoveryPathState::Absent, Some(RecoveryExactness::ExactRaw))
-                }
-            } else {
-                let old_oid = diff.and_then(|d| d.old_oid.clone()).or_else(|| head_oids.get(&shadow_k).cloned());
-                let git_mode = git_mode_for_preview;
-                if !within_path_budget {
-                    if clean_tracked_at_start && old_oid.is_some() {
-                        (RecoveryPathState::Present { sha256: String::new(), size: 0, mode: Some(git_mode), git_oid: old_oid, blob_stored: false }, None)
-                    } else {
-                        (RecoveryPathState::Excluded { reason: RecoveryExcludedReason::BudgetExceeded, detail: "not captured (budget)".to_owned() }, None)
-                    }
-                } else if !clean_tracked_at_start && let Some(admitted) = admitted_map.get(&key) {
-                    match budget.reserve_blob(&admitted.sha256, admitted.size) {
-                        Ok(()) => {
-                            seal_pins.push(RecoveryBlobPin::acquire(self, admitted.sha256.clone()));
-                            (
-                                RecoveryPathState::Present {
-                                    sha256: admitted.sha256.clone(),
-                                    size: admitted.size,
-                                    mode: Some(admitted.mode),
-                                    git_oid: old_oid,
-                                    blob_stored: true,
-                                },
-                                Some(RecoveryExactness::ExactRaw),
-                            )
-                        }
-                        Err(reason) => (RecoveryPathState::Excluded { reason, detail: reason.label().to_owned() }, None),
-                    }
-                } else {
-                    let raw = match cached_raw {
-                        Some(v) => v,
-                        None => self.worktrees.read_shadow_blob_raw(&snap_root, &baseline_tree, rel, max_file_bytes).await,
-                    };
-                    let filtered = match cached_filtered {
-                        Some(v) => v,
-                        None => self.worktrees.read_shadow_blob_filtered(&snap_root, &baseline_tree, rel, max_file_bytes).await,
-                    };
-                    let tool_start_sha: Option<String> = tool_idx
-                        .and_then(|tidx| stored_files.get(tidx))
-                        .and_then(Value::as_object)
-                        .and_then(|o| o.get("startSha256"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned);
-
-                    let resolved: Option<(Vec<u8>, RecoveryExactness)> = if clean_tracked_at_start {
-                        match (raw, filtered) {
-                            (Some(r), Some(f)) if r == f => Some((r, RecoveryExactness::GitClean)),
-                            (Some(r), Some(f)) => {
-                                // Checkout filters (e.g., Windows `core.autocrlf=true`) changed line endings:
-                                // check tool start fingerprint or `.git/index` stat size to restore exact
-                                // on-disk bytes rather than synthesizing CRLF over an LF file.
-                                let r_sha = recovery_fs::sha256_hex(&r);
-                                let f_sha = recovery_fs::sha256_hex(&f);
-                                if tool_start_sha.as_deref() == Some(r_sha.as_str()) && tool_start_sha.as_deref() != Some(f_sha.as_str()) {
-                                    Some((r, RecoveryExactness::GitClean))
-                                } else if tool_start_sha.as_deref() == Some(f_sha.as_str()) && tool_start_sha.as_deref() != Some(r_sha.as_str()) {
-                                    Some((f, RecoveryExactness::GitClean))
-                                } else if let Some(idx_size) = self.read_index_entry_size_readonly(&snap_root, rel, old_oid.as_deref()).await {
-                                    if idx_size == r.len() as u64 && idx_size != f.len() as u64 {
-                                        Some((r, RecoveryExactness::GitClean))
-                                    } else if idx_size == f.len() as u64 && idx_size != r.len() as u64 {
-                                        Some((f, RecoveryExactness::GitClean))
-                                    } else {
-                                        Some((f, RecoveryExactness::GitVersionFallback))
-                                    }
-                                } else {
-                                    Some((f, RecoveryExactness::GitVersionFallback))
-                                }
-                            }
-                            (Some(r), None) => Some((r, RecoveryExactness::GitClean)),
-                            (None, Some(f)) => Some((f, RecoveryExactness::GitVersionFallback)),
-                            (None, None) => None,
-                        }
-                    } else {
-                        // Dirty or untracked fallback when background start raw copy was not admitted:
-                        // always report `GitVersionFallback` ("Git version, line endings may differ").
-                        match (raw, filtered) {
-                            (Some(r), Some(f)) => {
-                                if tool_start_sha.as_deref() == Some(recovery_fs::sha256_hex(&r).as_str()) {
-                                    Some((r, RecoveryExactness::GitVersionFallback))
-                                } else {
-                                    Some((f, RecoveryExactness::GitVersionFallback))
-                                }
-                            }
-                            (None, Some(f)) => Some((f, RecoveryExactness::GitVersionFallback)),
-                            (Some(r), None) => Some((r, RecoveryExactness::GitVersionFallback)),
-                            (None, None) => None,
-                        }
-                    };
-
-                    if let Some((bytes, ex)) = resolved {
-                        let sha256 = recovery_fs::sha256_hex(&bytes);
-                        let size = bytes.len() as u64;
-                        match budget.reserve_blob(&sha256, size) {
-                            Ok(()) => {
-                                let pin = RecoveryBlobPin::acquire(self, sha256.clone());
-                                match self.write_recovery_blob_durable(&sha256, &bytes).await {
-                                    Ok(()) => {
-                                        // Hold pin until caller persists the turn change record!
-                                        seal_pins.push(pin);
-                                        (RecoveryPathState::Present { sha256, size, mode: Some(git_mode), git_oid: old_oid, blob_stored: true }, Some(ex))
-                                    }
-                                    Err(err) => (RecoveryPathState::Excluded { reason: RecoveryExcludedReason::Unreadable, detail: err }, None),
-                                }
-                            }
-                            Err(RecoveryExcludedReason::BudgetExceeded) if clean_tracked_at_start && old_oid.is_some() => {
-                                (RecoveryPathState::Present { sha256: String::new(), size, mode: Some(git_mode), git_oid: old_oid, blob_stored: false }, None)
-                            }
-                            Err(reason) => (RecoveryPathState::Excluded { reason, detail: reason.label().to_owned() }, None),
-                        }
-                    } else {
-                        (
-                            RecoveryPathState::Excluded {
-                                reason: RecoveryExcludedReason::OverSizeLimit,
-                                detail: "start content exceeded 2 MiB limit or was unavailable".to_owned(),
-                            },
-                            None,
-                        )
-                    }
-                }
-            };
-
-            // Determine truthful status (never `"D"` when end is Excluded!).
-            let status = if matches!(start_state, RecoveryPathState::Excluded { .. }) || matches!(end_state, RecoveryPathState::Excluded { .. }) {
-                "X".to_owned()
-            } else {
-                match (&start_state, &end_state) {
-                    (RecoveryPathState::Absent, RecoveryPathState::Present { .. }) => "A".to_owned(),
-                    (RecoveryPathState::Present { .. }, RecoveryPathState::Absent) => "D".to_owned(),
-                    (
-                        RecoveryPathState::Present { sha256: s_sha, size: s_sz, blob_stored: true, .. },
-                        RecoveryPathState::Present { sha256: e_sha, size: e_sz, .. },
-                    ) if !s_sha.is_empty() && s_sha == e_sha && s_sz == e_sz => {
-                        if let Some(tidx) = tool_idx
-                            && let Some(obj) = stored_files.get_mut(tidx).and_then(Value::as_object_mut)
-                        {
-                            obj.insert("handledByRecovery".into(), Value::Bool(true));
-                        }
-                        continue;
-                    }
-                    (RecoveryPathState::Present { .. }, RecoveryPathState::Present { .. }) => "M".to_owned(),
-                    _ => continue,
-                }
-            };
-
-            // If a merge/tool entry already recorded this path as non-revertable due to
-            // uncaptured/unreadable content and recovery cannot revert it either, keep the tool
-            // entry's own kind and reason instead of overwriting it with an Excluded recovery row.
-            let recovery_excluded = matches!(start_state, RecoveryPathState::Excluded { .. }) || matches!(end_state, RecoveryPathState::Excluded { .. });
-            if recovery_excluded
-                && let Some(tidx) = tool_idx
-                && let Some(obj) = stored_files.get(tidx).and_then(Value::as_object)
-                && obj.get("revertable") == Some(&Value::Bool(false))
-                && super::patch::change_reason_code(obj) == Some(super::patch::ChangeReasonCode::ContentOmitted)
-            {
-                continue;
-            }
-
-            // Mark corresponding `stored_files` entry as handled by unified recovery if mixed.
-            let mixed = if let Some(tidx) = tool_idx
-                && let Some(obj) = stored_files.get_mut(tidx).and_then(Value::as_object_mut)
-            {
-                obj.insert("handledByRecovery".into(), Value::Bool(true));
-                true
-            } else {
-                false
-            };
-
-            out_entries.push(RecoveryPathEntry {
-                rel_path: rel.clone(),
-                start: start_state,
-                end: end_state,
-                exactness,
-                clean_tracked_at_start,
-                mixed_with_tool_edit: mixed,
-                created_dirs: Vec::new(),
-                reapply_blob: None,
-                reapply_absent: false,
-                no_start_case_alias: false,
-                state: "applied".to_owned(),
-                status,
-            });
-        }
-
-        if out_entries.is_empty() {
-            return (
-                Some(TurnRecoveryRecord {
-                    root: snap_root,
-                    kind: "git".to_owned(),
-                    root_identity: Some(root_id),
-                    baseline_tree,
-                    end_tree,
-                    paths: Vec::new(),
-                    not_covered_scopes: scopes,
-                    capture_error: None,
-                }),
-                seal_pins,
-            );
-        }
-
-        let entry_paths: Vec<String> = out_entries.iter().map(|e| e.rel_path.clone()).collect();
-        let start_spellings = self.start_spellings(&snap_root, &baseline_tree, &entry_paths).await;
-        for entry in &mut out_entries {
-            entry.no_start_case_alias = start_spellings.as_ref().is_some_and(|s| !s.contains_key(&entry.rel_path));
-        }
-
-        (
-            Some(TurnRecoveryRecord {
-                root: snap_root,
-                kind: "git".to_owned(),
-                root_identity: Some(root_id),
-                baseline_tree,
-                end_tree,
-                paths: out_entries,
-                not_covered_scopes: scopes,
-                capture_error: None,
-            }),
-            seal_pins,
-        )
-    }
-
     /// Resolve the start-state bytes, mode, and exactness for one `RecoveryPathEntry`, reading
     /// from the content-addressed blob store (pinned against GC) or read-only user-repo Git fallback.
     pub(super) async fn read_recovery_entry_start_bytes(
@@ -2835,38 +2048,10 @@ impl Inner {
             return Ok((TurnUndoResult { status: TurnUndoSummaryStatus::Unchanged, outcomes: Vec::new(), not_covered_scopes: scopes }, Some(fresh_record)));
         }
 
-        // Verify workspace root identity (refuse if root directory was replaced/substituted).
-        let root_id = match &rec.root_identity {
-            Some(expected) => {
-                let exp = expected.clone();
-                match self.run_recovery_read(move || recovery_fs::verify_root(&exp)).await {
-                    Ok(Ok(())) => expected.clone(),
-                    Ok(Err(detail)) => {
-                        let outcomes = selected
-                            .iter()
-                            .map(|p| TurnUndoPathOutcome {
-                                path: p.rel_path.clone(),
-                                old_path: None,
-                                status: TurnUndoPathStatus::LeftUntouchedConflict,
-                                exactness: p.exactness,
-                                earlier_version_available: p.has_earlier_version(),
-                                earlier_blob_id: p.start_blob_id(),
-                                detail: Some(format!("workspace root substituted: {detail}")),
-                                excluded_reason: None,
-                            })
-                            .collect();
-                        return Ok((TurnUndoResult { status: TurnUndoSummaryStatus::Unchanged, outcomes, not_covered_scopes: scopes }, Some(fresh_record)));
-                    }
-                    Err(e) => return Err(ReviewError::new(e)),
-                }
-            }
-            None => {
-                let r = rec.root.clone();
-                let k = rec.kind.clone();
-                match self.run_recovery_read(move || recovery_fs::capture_root(&r, &k)).await {
-                    Ok(Ok(id)) => id,
-                    Ok(Err(e)) | Err(e) => return Err(ReviewError::new(format!("workspace root unavailable: {e}"))),
-                }
+        let root_id = match self.verified_root(&rec, &selected).await? {
+            Ok(root_id) => root_id,
+            Err(outcomes) => {
+                return Ok((TurnUndoResult { status: TurnUndoSummaryStatus::Unchanged, outcomes, not_covered_scopes: scopes }, Some(fresh_record)));
             }
         };
 
@@ -2886,7 +2071,7 @@ impl Inner {
         // displacement sibling names) BEFORE the first filesystem effect.
         let (intent_paths, stage_names) = intent_paths_for(&planned);
 
-        let mut intent_opt = if !intent_paths.is_empty() {
+        let intent = if !intent_paths.is_empty() {
             let intent = RecoveryIntentRecord {
                 session_id: owner.to_owned(),
                 checkpoint_id: checkpoint_id.to_owned(),
@@ -2907,214 +2092,19 @@ impl Inner {
         }
 
         // Phase 3: Execute per-path guarded filesystem effects and persist completion per path.
-        #[cfg(test)]
-        let before_place_hook = self.recovery_hooks.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|h| h.before_place.clone());
-
-        let mut outcomes: Vec<TurnUndoPathOutcome> = Vec::with_capacity(planned.len());
-        let mut record_updates: Vec<RecoveryStateUpdate> = Vec::new();
-        let mut touched_abs_paths: Vec<String> = Vec::new();
-
+        let run = MutationRun {
+            rec_root: &rec.root,
+            root_id: &root_id,
+            target_to,
+            stage_names: &stage_names,
+            #[cfg(test)]
+            before_place_hook: self.recovery_hooks.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|h| h.before_place.clone()),
+        };
+        let mut progress = MutationProgress { intent, outcomes: Vec::with_capacity(planned.len()), record_updates: Vec::new(), touched_abs_paths: Vec::new() };
         for op in planned {
-            match op {
-                PlannedOp::Skip(outcome) => {
-                    outcomes.push(outcome);
-                }
-                PlannedOp::AlreadyDesired { entry, reapply_absent } => {
-                    record_updates.push((entry.rel_path.clone(), target_to.to_owned(), None, None, reapply_absent));
-                    outcomes.push(TurnUndoPathOutcome {
-                        path: entry.rel_path,
-                        old_path: None,
-                        status: TurnUndoPathStatus::RestoredInPlace,
-                        exactness: Some(RecoveryExactness::ExactRaw),
-                        earlier_version_available: false,
-                        earlier_blob_id: None,
-                        detail: Some(RecoveryExactness::ExactRaw.label().to_owned()),
-                        excluded_reason: None,
-                    });
-                }
-                PlannedOp::CreateAbsent { entry, bytes, mode, exactness, reapply_absent, .. } => {
-                    let sname = stage_names.get(&entry.rel_path).and_then(|(s, _)| s.clone()).unwrap_or_else(|| recovery_fs::unique_stage_name("f"));
-                    let rid_stage = root_id.clone();
-                    let rp_stage = entry.rel_path.clone();
-                    let sn_stage = sname.clone();
-                    let bytes_stage = bytes.clone();
-                    let stage_res = self
-                        .run_recovery_write(move || {
-                            let mut created = Vec::new();
-                            let res = recovery_fs::stage_file_for_intent(&rid_stage, &rp_stage, &sn_stage, &bytes_stage, mode, true, &mut created);
-                            (res, created)
-                        })
-                        .await;
-                    let (stage_fid, created_dirs) = match stage_res {
-                        Ok((Ok(fid), dirs)) => (fid, dirs),
-                        Ok((Err(e), _)) => {
-                            outcomes.push(Self::map_fs_op_outcome(&entry, exactness, Ok(Err(e))));
-                            continue;
-                        }
-                        Err(e) => {
-                            outcomes.push(Self::map_fs_op_outcome(&entry, exactness, Err(e)));
-                            continue;
-                        }
-                    };
-                    self.update_intent_path(&mut intent_opt, &entry.rel_path, |ip| ip.stage_file_id = stage_fid).await;
-                    let rid = root_id.clone();
-                    let rp = entry.rel_path.clone();
-                    #[cfg(test)]
-                    let hook = before_place_hook.clone();
-                    let op_res = self
-                        .run_recovery_write(move || {
-                            #[cfg(test)]
-                            let hook_ref = hook.as_deref();
-                            #[cfg(not(test))]
-                            let hook_ref: Option<&recovery_fs::BeforePlaceHook> = None;
-                            recovery_fs::place_staged_absent_noreplace(&rid, &rp, &sname, stage_fid, &bytes, mode, hook_ref)
-                        })
-                        .await;
-                    let outcome = Self::map_fs_op_outcome(&entry, exactness, op_res);
-                    if outcome.status == TurnUndoPathStatus::RestoredInPlace {
-                        touched_abs_paths.push(nodepath::resolve_host(&[&rec.root, &entry.rel_path]));
-                        let dirs_opt = (!created_dirs.is_empty()).then_some(created_dirs);
-                        record_updates.push((entry.rel_path.clone(), target_to.to_owned(), None, dirs_opt, reapply_absent));
-                    }
-                    #[cfg(test)]
-                    if outcome.status == TurnUndoPathStatus::RestoredInPlace && self.take_crash_point(RecoveryCrashPoint::AfterFsEffectBeforeCompletion) {
-                        return Err(ReviewError::new("simulated crash: after_fs_effect_before_completion"));
-                    }
-                    self.update_intent_path(&mut intent_opt, &entry.rel_path, |ip| {
-                        ip.completed = outcome.status == TurnUndoPathStatus::RestoredInPlace;
-                        ip.outcome = Some(outcome.status);
-                    })
-                    .await;
-                    #[cfg(test)]
-                    if outcome.status == TurnUndoPathStatus::RestoredInPlace && self.take_crash_point(RecoveryCrashPoint::AfterCompletionBeforeRecordUpdate) {
-                        return Err(ReviewError::new("simulated crash: after_completion_before_record_update"));
-                    }
-                    outcomes.push(outcome);
-                }
-                PlannedOp::ReplacePresent { entry, expected_before, new_bytes, new_mode, exactness, reapply_blob, .. } => {
-                    let (sname, dname) = stage_names
-                        .get(&entry.rel_path)
-                        .map(|(s, d)| {
-                            (
-                                s.clone().unwrap_or_else(|| recovery_fs::unique_stage_name("f")),
-                                d.clone().unwrap_or_else(|| recovery_fs::unique_stage_name("disp")),
-                            )
-                        })
-                        .unwrap_or_else(|| (recovery_fs::unique_stage_name("f"), recovery_fs::unique_stage_name("disp")));
-                    let rid_stage = root_id.clone();
-                    let rp_stage = entry.rel_path.clone();
-                    let sn_stage = sname.clone();
-                    let bytes_stage = new_bytes.clone();
-                    let stage_res = self
-                        .run_recovery_write(move || {
-                            let mut created = Vec::new();
-                            recovery_fs::stage_file_for_intent(&rid_stage, &rp_stage, &sn_stage, &bytes_stage, new_mode, false, &mut created)
-                        })
-                        .await;
-                    let stage_fid = match stage_res {
-                        Ok(Ok(fid)) => fid,
-                        Ok(Err(e)) => {
-                            outcomes.push(Self::map_fs_op_outcome(&entry, exactness, Ok(Err(e))));
-                            continue;
-                        }
-                        Err(e) => {
-                            outcomes.push(Self::map_fs_op_outcome(&entry, exactness, Err(e)));
-                            continue;
-                        }
-                    };
-                    self.update_intent_path(&mut intent_opt, &entry.rel_path, |ip| ip.stage_file_id = stage_fid).await;
-                    let rid = root_id.clone();
-                    let rp = entry.rel_path.clone();
-                    let exp_sha = expected_before.sha256.clone();
-                    let exp_size = expected_before.size;
-                    #[cfg(test)]
-                    let hook = before_place_hook.clone();
-                    #[cfg(test)]
-                    let crash_between_disp_place = self.take_crash_point(RecoveryCrashPoint::BetweenDisplaceAndPlace);
-                    let op_res = self
-                        .run_recovery_write(move || {
-                            #[cfg(test)]
-                            let hook_ref = hook.as_deref();
-                            #[cfg(not(test))]
-                            let hook_ref: Option<&recovery_fs::BeforePlaceHook> = None;
-                            #[cfg(test)]
-                            let after_disp_fn = move |_rel: &str, _root: &Path| -> Result<(), String> {
-                                if crash_between_disp_place { Err("simulated crash: between_displace_and_place".to_owned()) } else { Ok(()) }
-                            };
-                            #[cfg(test)]
-                            let after_disp_ref: Option<&recovery_fs::AfterDisplaceHook> = Some(&after_disp_fn);
-                            #[cfg(not(test))]
-                            let after_disp_ref: Option<&recovery_fs::AfterDisplaceHook> = None;
-                            recovery_fs::replace_staged_present_guarded(
-                                &rid,
-                                &rp,
-                                &sname,
-                                stage_fid,
-                                &dname,
-                                &exp_sha,
-                                exp_size,
-                                &new_bytes,
-                                new_mode,
-                                hook_ref,
-                                after_disp_ref,
-                            )
-                        })
-                        .await;
-                    #[cfg(test)]
-                    if let Ok(Err(GuardedOpError::SimulatedCrash(msg))) = op_res {
-                        return Err(ReviewError::new(msg));
-                    }
-                    let outcome = Self::map_fs_op_outcome(&entry, exactness, op_res);
-                    if outcome.status == TurnUndoPathStatus::RestoredInPlace {
-                        touched_abs_paths.push(nodepath::resolve_host(&[&rec.root, &entry.rel_path]));
-                        record_updates.push((entry.rel_path.clone(), target_to.to_owned(), reapply_blob, None, false));
-                    }
-                    #[cfg(test)]
-                    if outcome.status == TurnUndoPathStatus::RestoredInPlace && self.take_crash_point(RecoveryCrashPoint::AfterFsEffectBeforeCompletion) {
-                        return Err(ReviewError::new("simulated crash: after_fs_effect_before_completion"));
-                    }
-                    self.update_intent_path(&mut intent_opt, &entry.rel_path, |ip| {
-                        ip.completed = outcome.status == TurnUndoPathStatus::RestoredInPlace;
-                        ip.outcome = Some(outcome.status);
-                    })
-                    .await;
-                    #[cfg(test)]
-                    if outcome.status == TurnUndoPathStatus::RestoredInPlace && self.take_crash_point(RecoveryCrashPoint::AfterCompletionBeforeRecordUpdate) {
-                        return Err(ReviewError::new("simulated crash: after_completion_before_record_update"));
-                    }
-                    outcomes.push(outcome);
-                }
-                PlannedOp::RemovePresent { entry, expected_before, exactness, reapply_blob } => {
-                    let dname = stage_names.get(&entry.rel_path).and_then(|(_, d)| d.clone()).unwrap_or_else(|| recovery_fs::unique_stage_name("rm"));
-                    let rid = root_id.clone();
-                    let rp = entry.rel_path.clone();
-                    let exp_sha = expected_before.sha256.clone();
-                    let exp_size = expected_before.size;
-                    let ancestors = entry.created_dirs.clone();
-                    let op_res =
-                        self.run_recovery_write(move || recovery_fs::remove_staged_present_guarded(&rid, &rp, &dname, &exp_sha, exp_size, &ancestors)).await;
-                    let outcome = Self::map_fs_op_outcome(&entry, exactness, op_res);
-                    if outcome.status == TurnUndoPathStatus::RestoredInPlace {
-                        touched_abs_paths.push(nodepath::resolve_host(&[&rec.root, &entry.rel_path]));
-                        record_updates.push((entry.rel_path.clone(), target_to.to_owned(), reapply_blob, None, false));
-                    }
-                    #[cfg(test)]
-                    if outcome.status == TurnUndoPathStatus::RestoredInPlace && self.take_crash_point(RecoveryCrashPoint::AfterFsEffectBeforeCompletion) {
-                        return Err(ReviewError::new("simulated crash: after_fs_effect_before_completion"));
-                    }
-                    self.update_intent_path(&mut intent_opt, &entry.rel_path, |ip| {
-                        ip.completed = outcome.status == TurnUndoPathStatus::RestoredInPlace;
-                        ip.outcome = Some(outcome.status);
-                    })
-                    .await;
-                    #[cfg(test)]
-                    if outcome.status == TurnUndoPathStatus::RestoredInPlace && self.take_crash_point(RecoveryCrashPoint::AfterCompletionBeforeRecordUpdate) {
-                        return Err(ReviewError::new("simulated crash: after_completion_before_record_update"));
-                    }
-                    outcomes.push(outcome);
-                }
-            }
+            self.apply_planned_op(&run, op, &mut progress).await?;
         }
+        let MutationProgress { intent, outcomes, record_updates, touched_abs_paths } = progress;
 
         // Phase 4: Update durable turn change record with all completed paths.
         let updated_record = if !record_updates.is_empty() {
@@ -3134,7 +2124,7 @@ impl Inner {
         }
 
         // Phase 5: Clean up intent journal, release pins, enforce session blob cap, and notify review watchers.
-        if intent_opt.is_some() {
+        if intent.is_some() {
             self.remove_intent_durable(owner, checkpoint_id).await;
         }
         drop(pins);
@@ -3158,11 +2148,232 @@ impl Inner {
         Ok((TurnUndoResult { status: summary_status, outcomes, not_covered_scopes: scopes }, updated_record))
     }
 
-    fn map_fs_op_outcome(
+    /// Verify workspace root identity (refuse if root directory was replaced/substituted); a record without one
+    /// captures the root now. A substituted root gives every selected path a conflict outcome instead.
+    async fn verified_root(
+        &self,
+        rec: &TurnRecoveryRecord,
+        selected: &[RecoveryPathEntry],
+    ) -> Result<Result<UndoRootIdentity, Vec<TurnUndoPathOutcome>>, ReviewError> {
+        match &rec.root_identity {
+            Some(expected) => {
+                let exp = expected.clone();
+                match self.run_recovery_read(move || recovery_fs::verify_root(&exp)).await {
+                    Ok(Ok(())) => Ok(Ok(expected.clone())),
+                    Ok(Err(detail)) => Ok(Err(selected
+                        .iter()
+                        .map(|p| TurnUndoPathOutcome {
+                            path: p.rel_path.clone(),
+                            old_path: None,
+                            status: TurnUndoPathStatus::LeftUntouchedConflict,
+                            exactness: p.exactness,
+                            earlier_version_available: p.has_earlier_version(),
+                            earlier_blob_id: p.start_blob_id(),
+                            detail: Some(format!("workspace root substituted: {detail}")),
+                            excluded_reason: None,
+                        })
+                        .collect())),
+                    Err(e) => Err(ReviewError::new(e)),
+                }
+            }
+            None => {
+                let r = rec.root.clone();
+                let k = rec.kind.clone();
+                match self.run_recovery_read(move || recovery_fs::capture_root(&r, &k)).await {
+                    Ok(Ok(id)) => Ok(Ok(id)),
+                    Ok(Err(e)) | Err(e) => Err(ReviewError::new(format!("workspace root unavailable: {e}"))),
+                }
+            }
+        }
+    }
+
+    /// Run one planned path's guarded filesystem effect and settle it in `progress`. Errors only for a simulated crash.
+    async fn apply_planned_op(&self, run: &MutationRun<'_>, op: PlannedOp, progress: &mut MutationProgress) -> Result<(), ReviewError> {
+        match op {
+            PlannedOp::Skip(outcome) => {
+                progress.outcomes.push(outcome);
+                Ok(())
+            }
+            PlannedOp::AlreadyDesired { entry, reapply_absent } => {
+                progress.record_updates.push((entry.rel_path.clone(), run.target_to.to_owned(), None, None, reapply_absent));
+                progress.outcomes.push(TurnUndoPathOutcome {
+                    path: entry.rel_path,
+                    old_path: None,
+                    status: TurnUndoPathStatus::RestoredInPlace,
+                    exactness: Some(RecoveryExactness::ExactRaw),
+                    earlier_version_available: false,
+                    earlier_blob_id: None,
+                    detail: Some(RecoveryExactness::ExactRaw.label().to_owned()),
+                    excluded_reason: None,
+                });
+                Ok(())
+            }
+            PlannedOp::CreateAbsent { entry, bytes, mode, exactness, reapply_absent, .. } => {
+                let sname = run.stage_names.get(&entry.rel_path).and_then(|(s, _)| s.clone()).unwrap_or_else(|| recovery_fs::unique_stage_name("f"));
+                let staged = self.stage_file(run.root_id, &entry.rel_path, &sname, bytes.clone(), mode, true).await;
+                let (stage_fid, created_dirs) = match staged {
+                    Ok(staged) => staged,
+                    Err(failed) => {
+                        progress.outcomes.push(Self::map_fs_op_outcome(&entry, exactness, failed));
+                        return Ok(());
+                    }
+                };
+                self.update_intent_path(&mut progress.intent, &entry.rel_path, |ip| ip.stage_file_id = stage_fid).await;
+                let rid = run.root_id.clone();
+                let rp = entry.rel_path.clone();
+                #[cfg(test)]
+                let hook = run.before_place_hook.clone();
+                let op_res = self
+                    .run_recovery_write(move || {
+                        #[cfg(test)]
+                        let hook_ref = hook.as_deref();
+                        #[cfg(not(test))]
+                        let hook_ref: Option<&recovery_fs::BeforePlaceHook> = None;
+                        recovery_fs::place_staged_absent_noreplace(&rid, &rp, &sname, stage_fid, &bytes, mode, hook_ref)
+                    })
+                    .await;
+                let outcome = Self::map_fs_op_outcome(&entry, exactness, op_res);
+                let dirs_opt = (!created_dirs.is_empty()).then_some(created_dirs);
+                let update = (entry.rel_path.clone(), run.target_to.to_owned(), None, dirs_opt, reapply_absent);
+                self.settle_path_op(run, &entry, outcome, update, progress).await
+            }
+            PlannedOp::ReplacePresent { entry, expected_before, new_bytes, new_mode, exactness, reapply_blob, .. } => {
+                let (sname, dname) = run
+                    .stage_names
+                    .get(&entry.rel_path)
+                    .map(|(s, d)| {
+                        (s.clone().unwrap_or_else(|| recovery_fs::unique_stage_name("f")), d.clone().unwrap_or_else(|| recovery_fs::unique_stage_name("disp")))
+                    })
+                    .unwrap_or_else(|| (recovery_fs::unique_stage_name("f"), recovery_fs::unique_stage_name("disp")));
+                let staged = self.stage_file(run.root_id, &entry.rel_path, &sname, new_bytes.clone(), new_mode, false).await;
+                let stage_fid = match staged {
+                    Ok((fid, _)) => fid,
+                    Err(failed) => {
+                        progress.outcomes.push(Self::map_fs_op_outcome(&entry, exactness, failed));
+                        return Ok(());
+                    }
+                };
+                self.update_intent_path(&mut progress.intent, &entry.rel_path, |ip| ip.stage_file_id = stage_fid).await;
+                let rid = run.root_id.clone();
+                let rp = entry.rel_path.clone();
+                let exp_sha = expected_before.sha256.clone();
+                let exp_size = expected_before.size;
+                #[cfg(test)]
+                let hook = run.before_place_hook.clone();
+                #[cfg(test)]
+                let crash_between_disp_place = self.take_crash_point(RecoveryCrashPoint::BetweenDisplaceAndPlace);
+                let op_res = self
+                    .run_recovery_write(move || {
+                        #[cfg(test)]
+                        let hook_ref = hook.as_deref();
+                        #[cfg(not(test))]
+                        let hook_ref: Option<&recovery_fs::BeforePlaceHook> = None;
+                        #[cfg(test)]
+                        let after_disp_fn = move |_rel: &str, _root: &Path| -> Result<(), String> {
+                            if crash_between_disp_place { Err("simulated crash: between_displace_and_place".to_owned()) } else { Ok(()) }
+                        };
+                        #[cfg(test)]
+                        let after_disp_ref: Option<&recovery_fs::AfterDisplaceHook> = Some(&after_disp_fn);
+                        #[cfg(not(test))]
+                        let after_disp_ref: Option<&recovery_fs::AfterDisplaceHook> = None;
+                        recovery_fs::replace_staged_present_guarded(
+                            &rid,
+                            &rp,
+                            &sname,
+                            stage_fid,
+                            &dname,
+                            &exp_sha,
+                            exp_size,
+                            &new_bytes,
+                            new_mode,
+                            hook_ref,
+                            after_disp_ref,
+                        )
+                    })
+                    .await;
+                #[cfg(test)]
+                if let Ok(Err(GuardedOpError::SimulatedCrash(msg))) = op_res {
+                    return Err(ReviewError::new(msg));
+                }
+                let outcome = Self::map_fs_op_outcome(&entry, exactness, op_res);
+                let update = (entry.rel_path.clone(), run.target_to.to_owned(), reapply_blob, None, false);
+                self.settle_path_op(run, &entry, outcome, update, progress).await
+            }
+            PlannedOp::RemovePresent { entry, expected_before, exactness, reapply_blob } => {
+                let dname = run.stage_names.get(&entry.rel_path).and_then(|(_, d)| d.clone()).unwrap_or_else(|| recovery_fs::unique_stage_name("rm"));
+                let rid = run.root_id.clone();
+                let rp = entry.rel_path.clone();
+                let exp_sha = expected_before.sha256.clone();
+                let exp_size = expected_before.size;
+                let ancestors = entry.created_dirs.clone();
+                let op_res =
+                    self.run_recovery_write(move || recovery_fs::remove_staged_present_guarded(&rid, &rp, &dname, &exp_sha, exp_size, &ancestors)).await;
+                let outcome = Self::map_fs_op_outcome(&entry, exactness, op_res);
+                let update = (entry.rel_path.clone(), run.target_to.to_owned(), reapply_blob, None, false);
+                self.settle_path_op(run, &entry, outcome, update, progress).await
+            }
+        }
+    }
+
+    /// Stage `bytes` in a private sibling of `rel_path` for the intent; returns the staged file's id and the folders the
+    /// stage created, or the failure the path's outcome is mapped from.
+    async fn stage_file(
+        &self,
+        root_id: &UndoRootIdentity,
+        rel_path: &str,
+        stage_name: &str,
+        bytes: Vec<u8>,
+        mode: u32,
+        create_parents: bool,
+    ) -> Result<(Option<super::undo_to_point::manifest::OsFileId>, Vec<String>), FsOpResult> {
+        let (rid, rp, sn) = (root_id.clone(), rel_path.to_owned(), stage_name.to_owned());
+        let staged = self
+            .run_recovery_write(move || {
+                let mut created = Vec::new();
+                let res = recovery_fs::stage_file_for_intent(&rid, &rp, &sn, &bytes, mode, create_parents, &mut created);
+                (res, created)
+            })
+            .await;
+        match staged {
+            Ok((Ok(fid), dirs)) => Ok((fid, dirs)),
+            Ok((Err(e), _)) => Err(Ok(Err(e))),
+            Err(e) => Err(Err(e)),
+        }
+    }
+
+    /// Settle one path's filesystem effect: a restored path joins the touched paths and the record `update`, and its
+    /// intent row is completed either way. Errors only for a simulated crash.
+    async fn settle_path_op(
+        &self,
+        run: &MutationRun<'_>,
         entry: &RecoveryPathEntry,
-        exactness: Option<RecoveryExactness>,
-        op_res: Result<Result<(), GuardedOpError>, String>,
-    ) -> TurnUndoPathOutcome {
+        outcome: TurnUndoPathOutcome,
+        update: RecoveryStateUpdate,
+        progress: &mut MutationProgress,
+    ) -> Result<(), ReviewError> {
+        let restored = outcome.status == TurnUndoPathStatus::RestoredInPlace;
+        if restored {
+            progress.touched_abs_paths.push(nodepath::resolve_host(&[run.rec_root, &entry.rel_path]));
+            progress.record_updates.push(update);
+        }
+        #[cfg(test)]
+        if restored && self.take_crash_point(RecoveryCrashPoint::AfterFsEffectBeforeCompletion) {
+            return Err(ReviewError::new("simulated crash: after_fs_effect_before_completion"));
+        }
+        self.update_intent_path(&mut progress.intent, &entry.rel_path, |ip| {
+            ip.completed = restored;
+            ip.outcome = Some(outcome.status);
+        })
+        .await;
+        #[cfg(test)]
+        if restored && self.take_crash_point(RecoveryCrashPoint::AfterCompletionBeforeRecordUpdate) {
+            return Err(ReviewError::new("simulated crash: after_completion_before_record_update"));
+        }
+        progress.outcomes.push(outcome);
+        Ok(())
+    }
+
+    fn map_fs_op_outcome(entry: &RecoveryPathEntry, exactness: Option<RecoveryExactness>, op_res: FsOpResult) -> TurnUndoPathOutcome {
         let (status, detail) = match op_res {
             Ok(Ok(())) => (TurnUndoPathStatus::RestoredInPlace, exactness.map(|e| e.label().to_owned())),
             Ok(Err(GuardedOpError::AlreadyExists)) => {
@@ -3312,28 +2523,7 @@ impl Inner {
         let candidate_entries: Vec<(String, bool)> = match self
             .run_recovery_read({
                 let dir = blobs_dir.clone();
-                move || {
-                    let mut out = Vec::new();
-                    match std::fs::read_dir(&dir) {
-                        Ok(entries) => {
-                            for entry in entries {
-                                let Ok(entry) = entry else {
-                                    return None;
-                                };
-                                let Ok(ft) = entry.file_type() else {
-                                    return None;
-                                };
-                                let Ok(name) = entry.file_name().into_string() else {
-                                    continue;
-                                };
-                                out.push((name, ft.is_file()));
-                            }
-                            Some(out)
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
-                        Err(_) => None,
-                    }
-                }
+                move || list_blob_candidates(&dir)
             })
             .await
         {
@@ -3357,46 +2547,7 @@ impl Inner {
         // Protect blobs referenced by any active intent journal on disk (fail-closed on any
         // unreadable/unparsable journal or in-flight `.tmp` file).
         let intents_dir = recovery_intents_dir(self.store.root());
-        let Some(intent_blobs) = self
-            .run_recovery_read(move || {
-                let mut set = HashSet::new();
-                match std::fs::read_dir(&intents_dir) {
-                    Ok(entries) => {
-                        for entry in entries {
-                            let Ok(entry) = entry else {
-                                return None;
-                            };
-                            let name = entry.file_name().to_string_lossy().into_owned();
-                            if name.contains(".tmp") {
-                                return None;
-                            }
-                            let Ok(bytes) = std::fs::read(entry.path()) else {
-                                return None;
-                            };
-                            let Ok(rec) = serde_json::from_slice::<RecoveryIntentRecord>(&bytes) else {
-                                return None;
-                            };
-                            for p in rec.paths {
-                                if let Some(b) = p.expected_before {
-                                    set.insert(b.sha256);
-                                }
-                                if let Some(b) = p.expected_after {
-                                    set.insert(b.sha256);
-                                }
-                                if let Some(b) = p.reapply_blob {
-                                    set.insert(b.sha256);
-                                }
-                            }
-                        }
-                        Some(set)
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(set),
-                    Err(_) => None,
-                }
-            })
-            .await
-            .unwrap_or_default()
-        else {
+        let Some(intent_blobs) = self.run_recovery_read(move || intent_blob_digests(&intents_dir)).await.unwrap_or_default() else {
             return;
         };
         live_blobs.extend(intent_blobs);
@@ -3413,21 +2564,7 @@ impl Inner {
             // newly pinned or deduped blob or `.tmp` file can be unlinked.
             return;
         }
-        let to_remove: Vec<String> = candidate_entries
-            .into_iter()
-            .filter_map(|(name, is_file)| {
-                if !is_file {
-                    return None;
-                }
-                if let Some((prefix, _)) = name.split_once(".tmp") {
-                    if live_blobs.contains(prefix) {
-                        return None;
-                    }
-                    return Some(name);
-                }
-                (!live_blobs.contains(&name)).then_some(name)
-            })
-            .collect();
+        let to_remove = unreferenced_blob_files(candidate_entries, &live_blobs);
 
         if to_remove.is_empty() {
             return;

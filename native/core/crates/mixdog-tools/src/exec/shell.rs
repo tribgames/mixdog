@@ -144,6 +144,11 @@ fn background_message(reason: PromotionReason, elapsed_ms: u64) -> String {
     format!("{verb}; still running. {BACKGROUND_GUIDANCE}")
 }
 
+/// What a call moved to the background by new user input after `elapsed_ms` says of it.
+pub fn user_input_background_message(elapsed_ms: u64) -> String {
+    background_message(PromotionReason::Input, elapsed_ms)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Args {
@@ -256,15 +261,15 @@ impl Tool for ForeignShellTool {
         self.shell.bot_outbound_kind(args)
     }
 
-    /// `adaptBash`: only the command is required, and the keys `shell` takes are the ones passed on (the other CLI's own
-    /// extras, a description or a timeout in its unit, are not the command's).
+    /// `adaptBash`: only the command is required; the other CLI's own extras (a description, a timeout in its unit) are
+    /// dropped, but `workdir` reaches the shell's guard so it is refused rather than silently running in the session directory.
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
         let given = match args {
             JsonValue::Object(given) if given.get("command").and_then(JsonValue::as_str).is_some_and(|command| !command.is_empty()) => given,
             _ => return Err(failed(ToolErrorCode::InvalidArgs { field: "command".into(), reason: "required".into() }, self.refusal(ctx))),
         };
         let kept: serde_json::Map<String, JsonValue> =
-            given.into_iter().filter(|(key, _)| matches!(key.as_str(), "command" | "cwd" | "timeout_ms" | "wait_ms" | "background")).collect();
+            given.into_iter().filter(|(key, _)| matches!(key.as_str(), "command" | "cwd" | "workdir" | "timeout_ms" | "wait_ms" | "background")).collect();
         self.shell.call_as(ctx, JsonValue::Object(kept), self.posix).await
     }
 }
@@ -1488,7 +1493,7 @@ async fn queue_saturated(
         }),
     ));
     let queued_msg = format!(
-        "shell admission wait exceeded {sat_ms}ms; queued as background task [task_id: {}] that starts when an execution slot frees. Completion arrives automatically; call task wait (not task read polling) when the result is due.",
+        "shell admission wait exceeded {sat_ms}ms; queued as background task [task_id: {}] that starts when an execution slot frees. Completion arrives automatically as a notification that starts your next turn; do not poll it with task read.",
         job.id
     );
     backgrounded(&job, &command, guard_note, &queued_msg)
@@ -1778,146 +1783,12 @@ impl ShellTool {
         }
         let plan = RunPlan { task_id, command, shell_program, cwd, vars, scratch, launcher_dir, hoist_path, time_limit, background_limit, hold, at_hold_end };
 
-        let admission = runtime.admission();
-        let lease = match acquire_shell_slot(&admission, ctx.thread_id.as_str(), &ctx.cancel, slot_wait, slot_answer_by).await {
-            ShellSlot::Held(lease) => lease,
-            ShellSlot::Cancelled => {
-                discard(runtime, plan.hoist_path).await;
-                return Err(failed(ToolErrorCode::Cancelled, tool_failure("command cancelled")));
-            }
-            ShellSlot::QueueFull(msg) => {
-                discard(runtime, plan.hoist_path).await;
-                return Err(failed(
-                    ToolErrorCode::Unavailable { capability: "shell".into(), reason: msg.clone() },
-                    format!("Error: [shell-tool-failed] [resource pressure]\n\n{msg}"),
-                ));
-            }
-            ShellSlot::Saturated(sat_ms) => {
-                if !background_enabled {
-                    discard(runtime, plan.hoist_path).await;
-                    return Err(failed(
-                        ToolErrorCode::Unavailable { capability: "shell".into(), reason: format!("shell admission wait exceeded {sat_ms}ms") },
-                        format!(
-                            "Error: [shell-tool-failed] [resource pressure]\n\nshell admission wait exceeded {sat_ms}ms — A lease returns when its call ends or is promoted to the background; background jobs hold none."
-                        ),
-                    ));
-                }
-                return queue_saturated(runtime, ctx, admission, plan, sat_ms, &guard_note).await;
-            }
+        let (lease, plan) = match take_shell_slot(runtime, ctx, plan, slot_wait, slot_answer_by, background_enabled, &guard_note).await {
+            Ok(held) => held,
+            Err(outcome) => return outcome,
         };
-        let RunPlan { task_id, command, shell_program, cwd, vars, scratch, launcher_dir, hoist_path, time_limit, background_limit, hold, at_hold_end } = plan;
-
-        let fallback_shell = shell_program.clone();
-        let SpawnPlan { spec, env: spawn_env, tee_path, fed_script } = prepare_shell_spawn(
-            runtime,
-            &ctx.processes,
-            &ctx.cancel,
-            &ctx.thread_id,
-            &ctx.call_id,
-            &command,
-            shell_program,
-            &cwd,
-            &vars,
-            scratch.as_deref(),
-            launcher_dir.as_deref(),
-        )
-        .await;
-        if ctx.cancel.is_cancelled() {
-            discard(runtime, hoist_path.into_iter().chain(tee_path)).await;
-            return Err(failed(ToolErrorCode::Cancelled, tool_failure("command cancelled")));
-        }
-
-        let request = SpawnRequest {
-            handle: ProcessHandle(task_id.clone()),
-            command: spec,
-            cwd,
-            env: spawn_env,
-            pty: None,
-            stdin_piped: fed_script.is_some(),
-            output: OutputMode::Separate,
-            owner: ProcessOwner::Tool { thread_id: ctx.thread_id.clone(), tool_call_id: ctx.call_id.clone() },
-            time_limit: (time_limit > 0).then(|| Duration::from_millis(time_limit)),
-            no_child_processes: false,
-        };
-        // A PowerShell script runs in the parked warm standby when it matches (`takeStandby`, `shell-run-spawn.mjs`),
-        // fed what the hand-off sets first; any miss spawns.
-        let fresh = request.handle.clone();
-        let standby = match (&fed_script, &request.command) {
-            (Some(_), CommandSpec::Shell { shell: Some(program), .. }) if runtime.config.warm_standby => {
-                runtime.standby.take(&ctx.processes, program, &request.env)
-            }
-            _ => None,
-        };
-        let hand_off = super::standby::hand_off_prelude(&request.env, &request.cwd.as_path().to_string_lossy());
-        let start_limit = Some(spawn_limit(time_limit, background_limit, ctx.options.answer_by));
-        let prov_store = runtime.provenance();
-        let pre_admission = match prov_store.as_deref() {
-            Some(prov) if args.background == Some(true) => admit_shell(prov, ctx, &task_id, "shell-bg", &command, runtime.now_ms()).await.map(Some),
-            Some(prov) => {
-                let parent_task_id = ctx
-                    .options
-                    .parent_task_id
-                    .as_deref()
-                    .map(str::to_owned)
-                    .or_else(|| prov.parent_task_for_turn(ctx.thread_id.as_str(), ctx.turn_id.as_str()));
-                prov.check_admission(ctx.thread_id.as_str(), Some(ctx.turn_id.as_str()), parent_task_id.as_deref()).map(|_| None)
-            }
-            None => Ok(None),
-        };
-        let pre_admitted_prov = match pre_admission {
-            Ok(admitted) => admitted,
-            Err(error) => {
-                discard(runtime, hoist_path.into_iter().chain(tee_path)).await;
-                return Err(admit_error_outcome(error));
-            }
-        };
-        let started = runtime
-            .start(
-                &ctx.processes,
-                request,
-                standby,
-                task_id,
-                command.clone(),
-                ctx.thread_id.clone(),
-                time_limit.max(background_limit),
-                ctx.review.clone(),
-                ctx.options.notify.clone(),
-                &ctx.cancel,
-                start_limit,
-            )
-            .await;
-        let job = match started {
-            Ok(job) => {
-                if let Some((shell_prov, lease)) = pre_admitted_prov {
-                    job.set_provenance(shell_prov);
-                    job.hold(lease);
-                } else if let Some(prov) = prov_store.as_deref() {
-                    job.set_provenance(build_shell_provenance(
-                        Some(prov),
-                        ctx,
-                        ShellProvenanceSpec {
-                            task_id: &job.id,
-                            operation: "shell",
-                            command: &command,
-                            promoted: false,
-                            state: mixdog_core_api::work_provenance::WorkState::Admitted,
-                            admitted_at_ms: job.started_ms,
-                        },
-                    ));
-                }
-                job
-            }
-            Err(error) => {
-                if args.background == Some(true)
-                    && let Some(prov) = runtime.provenance()
-                {
-                    prov.mark_settled(&format!("task-{}", ctx.call_id), mixdog_core_api::work_provenance::WorkState::Failed, runtime.now_ms()).await;
-                }
-                discard(runtime, hoist_path.into_iter().chain(tee_path)).await;
-                return Err(start_failure(error, &fallback_shell));
-            }
-        };
-        let input_failed = fed_script.map(|script| feed_script(&ctx.processes, &job, script, &fresh, &hand_off));
+        let background = args.background == Some(true);
+        let Launched { job, command, tee_path, hoist_path, input_failed } = start_command(runtime, ctx, plan, background).await?;
         let write_failed = async {
             match input_failed {
                 Some(failure) => match failure.await {
@@ -1935,23 +1806,11 @@ impl ShellTool {
         if let Some(path) = hoist_path {
             runtime.remove_when_settled(&job, path).await;
         }
-
-        let finish = || completed(runtime, ctx, &job, &command, &analysis_command, tee_path.as_deref(), &rewrite_note, time_limit);
+        let started = StartedCommand { runtime, ctx, job, command, analysis_command, rewrite_note, guard_note, tee_path, time_limit, background_limit };
+        let job = &started.job;
         // New user input (when the active caller can receive mid-turn steering) or a queued notification ends a foreground hold; an explicit `background: true` start is never labelled as ended by either.
-        let wait = (hold > 0 && args.background != Some(true))
-            .then(|| runtime.config.wake.begin_with_options(&ctx.thread_id, None, !ctx.options.ignore_user_input_wake));
-        let ends = if hold == 0 {
-            None
-        } else {
-            // A caller that must have the answer sooner gets it when the hold would end then: the command moves to the
-            // background as at the end of its hold, whatever the hold or a run limit within it would do.
-            let own_end = at_hold_end.map(|reason| (std::time::Instant::now() + Duration::from_millis(hold), reason));
-            match (own_end, ctx.options.answer_by) {
-                (Some((at, reason)), Some(by)) if at <= by => Some((at, reason)),
-                (_, Some(by)) => Some((by, PromotionReason::Threshold)),
-                (own, None) => own,
-            }
-        };
+        let wait = (hold > 0 && !background).then(|| runtime.config.wake.begin_with_options(&ctx.thread_id, None, !ctx.options.ignore_user_input_wake));
+        let ends = hold_ends(hold, at_hold_end, ctx.options.answer_by);
         let hold_timer = async {
             match ends {
                 Some((at, _)) => mixdog_rt::time::sleep(at.saturating_duration_since(std::time::Instant::now())).await,
@@ -1969,26 +1828,26 @@ impl ShellTool {
             error = &mut write_failed => {
                 let _ = mixdog_rt::time::timeout(runtime.kill_verify(), job.settled()).await;
                 drop(lease);
-                runtime.release(&job);
-                if ended_by_run_limit(&job) {
-                    return finish().await;
+                runtime.release(job);
+                if ended_by_run_limit(job) {
+                    return started.finish().await;
                 }
-                if let Some(tee) = tee_path.clone() {
-                    runtime.remove_when_settled(&job, tee).await;
+                if let Some(tee) = started.tee_path.clone() {
+                    runtime.remove_when_settled(job, tee).await;
                 }
                 return Err(input_failure(error));
             }
             () = job.settled() => {
                 drop(lease);
-                runtime.release(&job);
-                return finish().await;
+                runtime.release(job);
+                return started.finish().await;
             }
             // Ahead of the two promotions below: a cancelled call that is also due for the background is killed, never left
             // running behind a call that was cancelled.
             () = ctx.cancel.cancelled() => {
-                cancel_foreground(runtime, ctx, &job).await;
+                cancel_foreground(runtime, ctx, job).await;
                 drop(lease);
-                return finish().await;
+                return started.finish().await;
             }
             () = hold_timer => ends.map_or(PromotionReason::Threshold, |(_, reason)| reason),
             wake = wait_released => match wake {
@@ -1998,6 +1857,212 @@ impl ShellTool {
         };
         // The hold's wake registration ends with the hold, before the promotion.
         drop(wait);
+        started.promote(lease, reason, env).await
+    }
+}
+
+/// Takes a foreground shell slot for `plan`, waiting up to `slot_wait`. `Err` is the call's answer: cancelled, the queue
+/// full, or the wait over, which queues the command as a background task when the background is on.
+async fn take_shell_slot(
+    runtime: &Arc<ExecRuntime>,
+    ctx: &ToolContext,
+    plan: RunPlan,
+    slot_wait: u64,
+    slot_answer_by: Option<std::time::Instant>,
+    background_enabled: bool,
+    guard_note: &str,
+) -> Result<(Box<dyn ShellLease>, RunPlan), ToolOutcome> {
+    let admission = runtime.admission();
+    match acquire_shell_slot(&admission, ctx.thread_id.as_str(), &ctx.cancel, slot_wait, slot_answer_by).await {
+        ShellSlot::Held(lease) => Ok((lease, plan)),
+        ShellSlot::Cancelled => {
+            discard(runtime, plan.hoist_path).await;
+            Err(Err(failed(ToolErrorCode::Cancelled, tool_failure("command cancelled"))))
+        }
+        ShellSlot::QueueFull(msg) => {
+            discard(runtime, plan.hoist_path).await;
+            Err(Err(failed(
+                ToolErrorCode::Unavailable { capability: "shell".into(), reason: msg.clone() },
+                format!("Error: [shell-tool-failed] [resource pressure]\n\n{msg}"),
+            )))
+        }
+        ShellSlot::Saturated(sat_ms) => {
+            if !background_enabled {
+                discard(runtime, plan.hoist_path).await;
+                return Err(Err(failed(
+                    ToolErrorCode::Unavailable { capability: "shell".into(), reason: format!("shell admission wait exceeded {sat_ms}ms") },
+                    format!(
+                        "Error: [shell-tool-failed] [resource pressure]\n\nshell admission wait exceeded {sat_ms}ms — A lease returns when its call ends or is promoted to the background; background jobs hold none."
+                    ),
+                )));
+            }
+            Err(queue_saturated(runtime, ctx, admission, plan, sat_ms, guard_note).await)
+        }
+    }
+}
+
+/// A command started in its shell, the writing of its fed script begun.
+struct Launched {
+    job: Arc<Job>,
+    command: String,
+    tee_path: Option<PathBuf>,
+    hoist_path: Option<PathBuf>,
+    /// Tells why a fed script could not be written whole.
+    input_failed: Option<tokio::sync::oneshot::Receiver<ProcessError>>,
+}
+
+/// Spawns `plan`'s command (a PowerShell script in the warm standby when it matches) and admits it as work; a failure
+/// discards the plan's files.
+#[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
+async fn start_command(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, plan: RunPlan, background: bool) -> Result<Launched, ToolError> {
+    let RunPlan { task_id, command, shell_program, cwd, vars, scratch, launcher_dir, hoist_path, time_limit, background_limit, .. } = plan;
+    let fallback_shell = shell_program.clone();
+    let SpawnPlan { spec, env: spawn_env, tee_path, fed_script } = prepare_shell_spawn(
+        runtime,
+        &ctx.processes,
+        &ctx.cancel,
+        &ctx.thread_id,
+        &ctx.call_id,
+        &command,
+        shell_program,
+        &cwd,
+        &vars,
+        scratch.as_deref(),
+        launcher_dir.as_deref(),
+    )
+    .await;
+    if ctx.cancel.is_cancelled() {
+        discard(runtime, hoist_path.into_iter().chain(tee_path)).await;
+        return Err(failed(ToolErrorCode::Cancelled, tool_failure("command cancelled")));
+    }
+
+    let request = SpawnRequest {
+        handle: ProcessHandle(task_id.clone()),
+        command: spec,
+        cwd,
+        env: spawn_env,
+        pty: None,
+        stdin_piped: fed_script.is_some(),
+        output: OutputMode::Separate,
+        owner: ProcessOwner::Tool { thread_id: ctx.thread_id.clone(), tool_call_id: ctx.call_id.clone() },
+        time_limit: (time_limit > 0).then(|| Duration::from_millis(time_limit)),
+        no_child_processes: false,
+    };
+    // A PowerShell script runs in the parked warm standby when it matches (`takeStandby`, `shell-run-spawn.mjs`),
+    // fed what the hand-off sets first; any miss spawns.
+    let fresh = request.handle.clone();
+    let standby = match (&fed_script, &request.command) {
+        (Some(_), CommandSpec::Shell { shell: Some(program), .. }) if runtime.config.warm_standby => {
+            runtime.standby.take(&ctx.processes, program, &request.env)
+        }
+        _ => None,
+    };
+    let hand_off = super::standby::hand_off_prelude(&request.env, &request.cwd.as_path().to_string_lossy());
+    let start_limit = Some(spawn_limit(time_limit, background_limit, ctx.options.answer_by));
+    let prov_store = runtime.provenance();
+    let pre_admission = match prov_store.as_deref() {
+        Some(prov) if background => admit_shell(prov, ctx, &task_id, "shell-bg", &command, runtime.now_ms()).await.map(Some),
+        Some(prov) => {
+            let parent_task_id =
+                ctx.options.parent_task_id.as_deref().map(str::to_owned).or_else(|| prov.parent_task_for_turn(ctx.thread_id.as_str(), ctx.turn_id.as_str()));
+            prov.check_admission(ctx.thread_id.as_str(), Some(ctx.turn_id.as_str()), parent_task_id.as_deref()).map(|_| None)
+        }
+        None => Ok(None),
+    };
+    let pre_admitted_prov = match pre_admission {
+        Ok(admitted) => admitted,
+        Err(error) => {
+            discard(runtime, hoist_path.into_iter().chain(tee_path)).await;
+            return Err(admit_error_outcome(error));
+        }
+    };
+    let started = runtime
+        .start(
+            &ctx.processes,
+            request,
+            standby,
+            task_id,
+            command.clone(),
+            ctx.thread_id.clone(),
+            time_limit.max(background_limit),
+            ctx.review.clone(),
+            ctx.options.notify.clone(),
+            &ctx.cancel,
+            start_limit,
+        )
+        .await;
+    let job = match started {
+        Ok(job) => {
+            if let Some((shell_prov, lease)) = pre_admitted_prov {
+                job.set_provenance(shell_prov);
+                job.hold(lease);
+            } else if let Some(prov) = prov_store.as_deref() {
+                job.set_provenance(build_shell_provenance(
+                    Some(prov),
+                    ctx,
+                    ShellProvenanceSpec {
+                        task_id: &job.id,
+                        operation: "shell",
+                        command: &command,
+                        promoted: false,
+                        state: mixdog_core_api::work_provenance::WorkState::Admitted,
+                        admitted_at_ms: job.started_ms,
+                    },
+                ));
+            }
+            job
+        }
+        Err(error) => {
+            if background && let Some(prov) = runtime.provenance() {
+                prov.mark_settled(&format!("task-{}", ctx.call_id), mixdog_core_api::work_provenance::WorkState::Failed, runtime.now_ms()).await;
+            }
+            discard(runtime, hoist_path.into_iter().chain(tee_path)).await;
+            return Err(start_failure(error, &fallback_shell));
+        }
+    };
+    let input_failed = fed_script.map(|script| feed_script(&ctx.processes, &job, script, &fresh, &hand_off));
+    Ok(Launched { job, command, tee_path, hoist_path, input_failed })
+}
+
+/// When a foreground hold ends, and why; `None` for no hold. A caller that must have the answer sooner (`answer_by`) gets it
+/// when the hold would end then: the command moves to the background as at the end of its hold, whatever the hold or a run
+/// limit within it would do.
+fn hold_ends(hold: u64, at_hold_end: Option<PromotionReason>, answer_by: Option<std::time::Instant>) -> Option<(std::time::Instant, PromotionReason)> {
+    if hold == 0 {
+        return None;
+    }
+    let own_end = at_hold_end.map(|reason| (std::time::Instant::now() + Duration::from_millis(hold), reason));
+    match (own_end, answer_by) {
+        (Some((at, reason)), Some(by)) if at <= by => Some((at, reason)),
+        (_, Some(by)) => Some((by, PromotionReason::Threshold)),
+        (own, None) => own,
+    }
+}
+
+/// A foreground command that started, and what the end of its call reads.
+struct StartedCommand<'a> {
+    runtime: &'a Arc<ExecRuntime>,
+    ctx: &'a ToolContext,
+    job: Arc<Job>,
+    command: String,
+    analysis_command: String,
+    rewrite_note: String,
+    guard_note: String,
+    tee_path: Option<PathBuf>,
+    time_limit: u64,
+    background_limit: u64,
+}
+
+impl StartedCommand<'_> {
+    /// The call's answer for a command that ended within it.
+    async fn finish(&self) -> ToolOutcome {
+        completed(self.runtime, self.ctx, &self.job, &self.command, &self.analysis_command, self.tee_path.as_deref(), &self.rewrite_note, self.time_limit).await
+    }
+
+    /// Moves the command to the background at the end of its hold (`reason`), releasing its slot; the call answers with
+    /// what it showed so far. One that ended first, or whose work admission refuses the promotion, ends the call instead.
+    async fn promote(&self, lease: Box<dyn ShellLease>, reason: PromotionReason, env: &(dyn Fn(&str) -> Option<String> + Sync)) -> ToolOutcome {
+        let (runtime, ctx, job) = (self.runtime, self.ctx, &self.job);
         let promoted = runtime.now_ms();
         if let Some(prov) = runtime.provenance() {
             let mut promoted_prov = job.provenance().unwrap_or_else(|| {
@@ -2007,7 +2072,7 @@ impl ShellTool {
                     ShellProvenanceSpec {
                         task_id: &job.id,
                         operation: "shell",
-                        command: &command,
+                        command: &self.command,
                         promoted: true,
                         state: mixdog_core_api::work_provenance::WorkState::Running,
                         admitted_at_ms: promoted,
@@ -2019,9 +2084,9 @@ impl ShellTool {
             match prov.admit_or_promote_shell(promoted_prov).await {
                 Ok(work_lease) => job.hold(work_lease),
                 Err(_) => {
-                    cancel_foreground(runtime, ctx, &job).await;
+                    cancel_foreground(runtime, ctx, job).await;
                     drop(lease);
-                    return finish().await;
+                    return self.finish().await;
                 }
             }
         }
@@ -2029,7 +2094,7 @@ impl ShellTool {
             // Promoting to the background releases the foreground shell slot immediately so running
             // background jobs never count toward the concurrency limit.
             drop(lease);
-            if background_limit > 0 {
+            if self.background_limit > 0 {
                 let remaining = job.remaining_time_limit_ms(promoted);
                 // The process may exit between detach and arming the limit.
                 let _ = ctx.processes.arm_time_limit(&job.handle, Duration::from_millis(remaining));
@@ -2039,14 +2104,14 @@ impl ShellTool {
                 let _ = ctx.processes.lower_priority(&job.handle);
             }
             // A promoted command's tee file is consumed (deleted) when it settles.
-            if let Some(tee) = tee_path.clone() {
-                runtime.remove_when_settled(&job, tee).await;
+            if let Some(tee) = self.tee_path.clone() {
+                runtime.remove_when_settled(job, tee).await;
             }
-            backgrounded(&job, &command, &guard_note, &background_message(reason, runtime.now_ms().saturating_sub(job.started_ms)))
+            backgrounded(job, &self.command, &self.guard_note, &background_message(reason, runtime.now_ms().saturating_sub(job.started_ms)))
         } else {
             drop(lease);
-            runtime.release(&job);
-            finish().await
+            runtime.release(job);
+            self.finish().await
         }
     }
 }

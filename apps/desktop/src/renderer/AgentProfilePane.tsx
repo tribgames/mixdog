@@ -1,6 +1,6 @@
 import { emptyStateHost } from './empty-state-host';
 import { ChevronRight, Power, RotateCcw, Star, Trash2 } from 'lucide-react';
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   MIXY_AGENT_ID,
   agentIdOfHomeSession,
@@ -52,6 +52,7 @@ import { customProviderDisplayNames, filterConfiguredModels } from './model-cata
 import { normalizeModelOptions } from './provider-display';
 import { record } from './record-utils';
 import { defaultSessionLaneStore } from './session-lane-store';
+import { announceSetupChange } from './setup-change-refresh';
 import {
   invalidateSidebarReferenceForMutation,
   loadSidebarReferences,
@@ -64,6 +65,7 @@ export type AgentProfileApi = AgentActionsApi & Partial<Pick<DesktopApi, 'invoke
 
 const MODEL_REFERENCE_KEYS = ['quickProviderModels', 'providerSetup'] as const;
 const EMPTY_ROUTE: DesktopModelSelection = { provider: '', model: '' };
+const MIXY_INSTRUCTION_ID = 'mixy';
 
 /** The loaded profile the form starts from and compares against. */
 export interface AgentProfile {
@@ -73,6 +75,8 @@ export interface AgentProfile {
   route: DesktopModelSelection;
   persona: string;
   body: string;
+  /** Mixy's shipped MIXY.md text; 기본값 puts it in the draft, and applying it drops the saved override. */
+  bodyDefault?: string;
   disabled: boolean;
   /** The stored files' revision; a save sends it back (agents only). */
   revision: string;
@@ -128,13 +132,15 @@ export async function prefetchAgentProfile(api: AgentProfileApi | undefined, ses
 
 async function loadProfile(api: AgentProfileApi | undefined, agentId: string, sessionId: string) {
   if (agentId === MIXY_AGENT_ID) {
-    const [persona, body, status] = await Promise.all([
+    const [persona, body, status, instruction] = await Promise.all([
       api?.invokeCapability?.<string>({ capability: 'getLeadPersona', args: [] }),
       api?.invokeCapability?.<string>({ capability: 'getLeadAgentBody', args: [] }),
       api?.invokeCapability?.<RecordValue>({ capability: 'getLeadStatus', args: [] }),
+      api?.invokeCapability?.<RecordValue>({ capability: 'getInstructionFile', args: ['role', MIXY_INSTRUCTION_ID] }),
     ]);
     const lead = record(status?.value);
     const leadFallbacks = routeSelection(lead.route).fallbacks;
+    const instructionFile = record(instruction?.value);
     return {
       name: String(lead.name || '') || MIXY_DEFAULT_NAME,
       description: t('Primary assistant'),
@@ -146,8 +152,9 @@ async function loadProfile(api: AgentProfileApi | undefined, agentId: string, se
         ...(leadFallbacks ? { fallbacks: leadFallbacks } : {}),
       },
       persona: String(persona?.value || ''),
-      // agents/lead/AGENT.md: Mixy's 일하는 방식; empty means none.
-      body: String(body?.value || ''),
+      // Effective rules/bot-mode/MIXY.md text (user override over shipped default).
+      body: typeof body?.value === 'string' ? body.value : String(instructionFile.body || ''),
+      ...(typeof instructionFile.defaultBody === 'string' ? { bodyDefault: instructionFile.defaultBody } : {}),
       disabled: false,
       revision: '',
     } satisfies AgentProfile;
@@ -214,9 +221,7 @@ export function AgentProfileForm({
   const draftChanged = AGENT_AVATAR_STATES.some((state) => draft[state] !== saved[state]);
   const avatarChanged = custom
     ? loadedKind === 'mascot' || draftChanged
-    : loadedKind !== 'mascot' ||
-      mascotLook(mascot) !== mascotLook(loadedMascot) ||
-      mascot.color !== loadedMascot.color;
+    : loadedKind !== 'mascot' || mascotLook(mascot) !== mascotLook(loadedMascot) || mascot.color !== loadedMascot.color;
   // Mixy's own look (기본 Mixy 모습) is its default: saved as no avatar.
   let avatarChange: RecordValue | null = isSignatureDefault(mascot) ? null : { ...mascot };
   if (custom) avatarChange = customAvatarPayload(draft);
@@ -342,6 +347,11 @@ export function AgentProfileForm({
           mixy={mixy}
           onPersona={setPersona}
           onBody={setBody}
+          onResetBody={
+            mixy && profile.bodyDefault !== undefined && body.trim() !== profile.bodyDefault.trim()
+              ? () => setBody(profile.bodyDefault ?? '')
+              : undefined
+          }
         />
       </section>
       {conflict && (
@@ -379,8 +389,10 @@ async function saveMixyProfile(api: AgentProfileApi | undefined, sessionId: stri
   }
   if (typeof changes.persona === 'string')
     await api?.invokeCapability?.({ capability: 'saveLeadPersona', args: [changes.persona] });
-  if (typeof changes.body === 'string')
+  if (typeof changes.body === 'string') {
     await api?.invokeCapability?.({ capability: 'saveLeadAgentBody', args: [changes.body] });
+    announceSetupChange('settings_changed');
+  }
   if ('name' in changes || 'avatar' in changes) {
     const identity = await api?.invokeCapability?.({
       capability: 'saveLeadIdentity',
@@ -459,28 +471,61 @@ export function AgentProfilePane({
   );
   const models = givenModels ?? cachedModels;
   const providerNames = useMemo(() => customProviderDisplayNames(values.providerSetup), [values.providerSetup]);
-  // `profile` with the count of loads that produced it: the form restarts
-  // from each newly loaded profile, never from a stale one mid-reload.
-  const [loaded, setLoaded] = useState<{ profile: AgentProfile; count: number } | null>(() => {
+  // `profile` with the session it belongs to and the count of loads that
+  // produced it: the form restarts from each newly loaded profile, never from
+  // a stale one mid-reload.
+  const [loaded, setLoaded] = useState<{ sessionId: string; profile: AgentProfile; count: number } | null>(() => {
     const cached = profileCache.peek(sessionId);
-    return cached ? { profile: cached, count: 1 } : null;
+    return cached ? { sessionId, profile: cached, count: 1 } : null;
   });
-  const profile = loaded?.profile ?? null;
   const [reloads, setReloads] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ScreenNotice>('');
   // A save refused because the agent changed elsewhere: the edits stay.
   const [conflict, setConflict] = useState(false);
   const [deletedHere, setDeleted] = useState(false);
+  const restartForm = useRef(false);
+  // The panel moved to another bot: it stays mounted (no blank frame, no lost
+  // scroll). A cached profile shows in this same render; without one the
+  // previous bot's page stays, inert, until the new one is read.
+  const [shownSession, setShownSession] = useState(sessionId);
+  if (shownSession !== sessionId) {
+    setShownSession(sessionId);
+    const cached = profileCache.peek(sessionId);
+    if (cached) setLoaded((current) => ({ sessionId, profile: cached, count: (current?.count ?? 0) + 1 }));
+    setBusy(false);
+    setError('');
+    setConflict(false);
+    setDeleted(false);
+    restartForm.current = false;
+  }
+  // A save or an action ending after a switch belongs to the bot it began for.
+  const currentSession = useRef(sessionId);
+  useLayoutEffect(() => {
+    currentSession.current = sessionId;
+  }, [sessionId]);
+  const stale = loaded !== null && loaded.sessionId !== sessionId;
+  const profile = loaded && !stale ? loaded.profile : null;
   // Deleted here, or anywhere else (the host marks its chat): never a load error.
   const deleted = useDeletedBotSession(sessionId) || deletedHere;
-  const restartForm = useRef(false);
   const reload = useCallback(() => {
     restartForm.current = true;
     setConflict(false);
     setError('');
     setReloads((value) => value + 1);
   }, []);
+  // After a change: this bot's page restarts; a bot switched away from has its
+  // cached page read again, so returning to it shows the change at once.
+  const changed = useCallback(
+    (started: string) => {
+      if (currentSession.current === started) reload();
+      else
+        void profileCache
+          .refresh(started, () => loadProfile(api, agentIdOfHomeSession(started), started))
+          .catch(() => undefined);
+    },
+    [api, reload]
+  );
   // The chat's model chip changed this agent's route: show it here too.
   useEffect(
     () =>
@@ -499,16 +544,16 @@ export function AgentProfilePane({
     const reader = () => loadProfile(api, agentId, sessionId);
     (restartForm.current ? profileCache.refresh(sessionId, reader) : profileCache.load(sessionId, reader))
       .then((next) => {
+        if (!live) return;
         // An unchanged silent revalidation keeps the form (and any edits in
         // it); an asked-for reload (reload()) always restarts it.
         const restart = restartForm.current;
         restartForm.current = false;
-        if (live)
-          setLoaded((current) =>
-            !restart && current && JSON.stringify(current.profile) === JSON.stringify(next)
-              ? current
-              : { profile: next, count: (current?.count ?? 0) + 1 }
-          );
+        setLoaded((current) =>
+          !restart && current?.sessionId === sessionId && JSON.stringify(current.profile) === JSON.stringify(next)
+            ? current
+            : { sessionId, profile: next, count: (current?.count ?? 0) + 1 }
+        );
       })
       .catch((reason) => {
         if (live) setError(caughtNotice(reason, t("Couldn't load this profile.")));
@@ -528,17 +573,20 @@ export function AgentProfilePane({
           ),
         }
       : edited;
+    const started = sessionId;
     setBusy(true);
     setError('');
+    setConflict(false);
     try {
       if (mixy) await saveMixyProfile(api, sessionId, changes);
       else await saveAgentProfile(api, agentId, sessionId, profile, changes);
-      reload();
+      changed(started);
     } catch (reason) {
+      if (currentSession.current !== started) return;
       if (isAgentDefinitionConflict(reason)) setConflict(true);
       else setError(caughtNotice(reason, t("Couldn't save this profile.")));
     } finally {
-      setBusy(false);
+      if (currentSession.current === started) setBusy(false);
     }
   };
   // 대화 초기화, 끄기/켜기, then 삭제 — in the dock header's ⋯ menu; Mixy has
@@ -552,9 +600,9 @@ export function AgentProfilePane({
     const run = async (action: () => Promise<boolean>) => {
       setBusy(true);
       try {
-        if (await action()) reload();
+        if (await action()) changed(sessionId);
       } finally {
-        setBusy(false);
+        if (currentSession.current === sessionId) setBusy(false);
       }
     };
     // 대화 초기화: this chat starts over on the current rules; Mixy has it too.
@@ -592,12 +640,13 @@ export function AgentProfilePane({
         disabled: busy,
         onSelect: () =>
           void run(async () => {
-            if (await deleteAgent(deps, agentId, profileName)) setDeleted(true);
+            if ((await deleteAgent(deps, agentId, profileName)) && currentSession.current === sessionId)
+              setDeleted(true);
             return false;
           }),
       },
     ];
-  }, [hasProfile, mixy, deleted, api, confirm, agentId, sessionId, profileName, profileDisabled, busy, reload]);
+  }, [hasProfile, mixy, deleted, api, confirm, agentId, sessionId, profileName, profileDisabled, busy, changed]);
   usePublishDockPanelActions(leafId, active && shown, headerActions);
   if (!agentId) return null;
   if (deleted)
@@ -606,14 +655,17 @@ export function AgentProfilePane({
         {t('This bot was deleted.')}
       </p>
     );
-  if (!profile) return error ? <ErrorNotice {...screenNoticeProps(error)} /> : <InitialSurface />;
+  const page = loaded && (!stale || !error) ? loaded : null;
+  if (!page) return error ? <ErrorNotice {...screenNoticeProps(error)} /> : <InitialSurface />;
+  // Every part shows the same bot: the previous one, held, until the new one is read.
+  const pageAgent = agentIdOfHomeSession(page.sessionId);
   return (
-    <div className="agent-profile">
+    <div className="agent-profile" inert={stale || undefined} aria-busy={stale || undefined}>
       <AgentProfileForm
         // Each newly loaded profile (after a save, or a reload) restarts the form.
-        key={loaded?.count}
-        agentId={agentId}
-        profile={profile}
+        key={page.count}
+        agentId={pageAgent}
+        profile={page.profile}
         models={models}
         providerNames={providerNames}
         busy={busy}
@@ -622,12 +674,12 @@ export function AgentProfilePane({
         onReload={reload}
         onSave={(changes) => void save(changes)}
       />
-      {mixy && <HeartbeatSwitch api={api} active={active} />}
+      <HeartbeatSwitch api={api} agentId={pageAgent} active={active} />
       <section className="agent-create-section agent-profile-connectors">
         <h3>{t('Connectors')}</h3>
-        <ConnectorSwitchList api={api} kind="agent" target={agentId} active={active} />
+        <ConnectorSwitchList api={api} kind="agent" target={pageAgent} active={active} />
       </section>
-      <AlwaysAllowedList api={api} agentId={agentId} active={active} />
+      <AlwaysAllowedList api={api} agentId={pageAgent} active={active} />
     </div>
   );
 }

@@ -141,6 +141,10 @@ export function formatHitPercent(share: number): string {
   return `${(share * 100).toFixed(1)}%`;
 }
 
+/** The widest total formatCompactTokens draws and the widest share formatHitPercent draws, as the line reserves them. */
+const WIDEST_TOKENS = '000.0M';
+const WIDEST_PERCENT = '000.0%';
+
 /** One coin, face on: tokens. */
 export const Coin = createLucideIcon('coin', [
   ['circle', { cx: '12', cy: '12', r: '9', key: 'rim' }],
@@ -166,6 +170,18 @@ export function cacheHitReadoutItem(percent: string): ReadoutItem {
     text: percent,
     label: t('Cache hit {{percent}}', { percent }),
     word: t('Cache hit {{percent}}', { percent }),
+  };
+}
+
+/** The composer line's parts: the total and the share counted at the widest figure they draw, so one growing mid-turn
+ *  never tips the PC composer into its card (useOneLineOverflow reads the line's worded width). */
+export function composerReadoutParts(usage: SessionUsageTotals | null, liveSpeed: number | null = null): ReadoutParts {
+  const parts = usageReadoutParts(usage, liveSpeed);
+  const { total, hit } = parts;
+  return {
+    ...parts,
+    total: total && { ...total, fit: { text: WIDEST_TOKENS, word: tokensReadoutItem(WIDEST_TOKENS).word } },
+    hit: hit && { ...hit, fit: { text: WIDEST_PERCENT, word: cacheHitReadoutItem(WIDEST_PERCENT).word } },
   };
 }
 
@@ -509,7 +525,7 @@ export function FittedReadout({
 /** Muted icon + value items; a click opens the Usage view. */
 export function ComposerUsageReadout({ snapshot, onOpenUsage }: { snapshot: Snapshot; onOpenUsage(): void }) {
   const variants = readoutVariants(
-    usageReadoutParts(sessionUsageTotals(snapshot.stats), liveTokensPerSecond(snapshot.spinner))
+    composerReadoutParts(sessionUsageTotals(snapshot.stats), liveTokensPerSecond(snapshot.spinner))
   );
   return <FittedReadout variants={variants} onClick={onOpenUsage} title={t('Open usage')} />;
 }

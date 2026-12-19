@@ -23,6 +23,10 @@ pub(super) const HOLD_REFUSAL: &str = "daemon is holding new work for an update 
 const NOTHING_TO_COMPACT: &str = "Nothing to compact";
 const NOTHING_TO_COMPACT_CODE: &str = "compact-nothing-to-compact";
 
+/// What the transcript says when the idle auto-clear swapped in a summary written before the cache expired.
+pub(super) const PREPARED_SUMMARY_NOTICE: &str = "Compacted using a summary written while you were away.";
+const PREPARED_SUMMARY_NOTICE_CODE: &str = "compact-prepared-summary";
+
 /// The reason a compaction asked while another owns the session is skipped with.
 const COMPACTION_RUNNING: &str = "compact skipped: compaction in progress";
 
@@ -283,6 +287,7 @@ impl SessionActor {
     /// The compaction's number once it starts; `None` when it is refused (its answer is given). `requested`: a user's own
     /// compaction, told when it changed nothing.
     pub(super) fn compact_start(&mut self, op: Option<OpId>, tx: Waiter, options: Option<Value>, requested: bool) -> Option<u64> {
+        self.disarm_idle_prep();
         if self.pending_undo_blocking() {
             self.replied(op, tx, Err(undo_pending()));
             return None;
@@ -401,7 +406,7 @@ impl SessionActor {
         use super::super::idle_auto_clear::idle_window_elapsed;
         use super::super::idle_auto_clear::session_activity_timestamp;
         let header = &self.acked.header;
-        if header.get("owner").is_some_and(|owner| mixdog_js::js_trim(&mixdog_js::value_to_string(owner)).eq_ignore_ascii_case("agent")) {
+        if mixdog_store::agent_mode::is_agent_owner(header) {
             return None;
         }
         let options = input.options.as_ref();
@@ -432,6 +437,77 @@ impl SessionActor {
         let activity = session_activity_timestamp(&session, 0.0, self.deps.compaction.cache_warm_use_at(&self.id), &|_| None);
         let now = self.deps.clock.now_ms() as f64;
         idle_window_elapsed(&config, activity, now).then_some((config, activity, now))
+    }
+
+    /// The auto-clear settings an idle summary is prepared under: a Lead or chat thread with auto-clear on. A worker's
+    /// thread never gets one: it is rarely resumed and is reaped.
+    fn idle_prep_config(&self) -> Option<super::super::idle_auto_clear::IdleConfig> {
+        let header = &self.acked.header;
+        if super::super::close::is_worker(header) || self.deleting || self.tombstoned || self.cell.closed.load(SeqCst) {
+            return None;
+        }
+        let route = self.deps.compaction.route_config(header);
+        route.auto_clear.as_ref().and_then(super::super::idle_auto_clear::idle_config_of).filter(|config| config.enabled)
+    }
+
+    /// A turn settled: shortly before the cache of the thread's last request expires, its summary is written in the
+    /// background on that still-warm cache and held, never applied while the thread sits idle; the auto-clear at the next
+    /// send swaps it in. Each arm and each turn start replaces the one before.
+    pub(super) fn arm_idle_prep(&mut self) {
+        self.disarm_idle_prep();
+        if self.idle_prep_config().is_none() {
+            return;
+        }
+        let Some(at) = self.deps.compaction.idle_prep_at(&self.id, &self.acked.header) else { return };
+        let delay = Duration::from_millis((at - self.deps.clock.now_ms() as f64).max(0.0) as u64);
+        let (jobs, generation, due) = (self.jobs_tx.clone(), self.idle_prep.load(SeqCst), self.deps.clock.sleep(delay));
+        self.idle_prep_timer = Some(super::IdlePrepTask(tokio::spawn(async move {
+            due.await;
+            let _ = jobs.send(JobDone::IdlePrepDue(generation));
+        })));
+    }
+
+    /// A turn starts, the history is rewound or compacted (or the thread is armed anew): the idle summary's timer, a meter
+    /// read under way and a host task not yet at its fork start nothing. A closed or unloaded thread drops the task.
+    pub(super) fn disarm_idle_prep(&mut self) {
+        self.idle_prep.fetch_add(1, SeqCst);
+        self.idle_prep_timer = None;
+    }
+
+    fn idle_prep_blocked(&self, generation: u64) -> bool {
+        generation != self.idle_prep.load(SeqCst) || self.turn_held() || self.compacting() || self.idle_clearing
+    }
+
+    /// The idle summary's time came: the context meter decides whether the context is worth one (`minContextPercent` of the
+    /// trigger, as the auto-clear decides).
+    pub(super) fn idle_prep_due(&mut self, generation: u64) {
+        // A stale wake must not detach the timer a later arm holds.
+        if generation != self.idle_prep.load(SeqCst) {
+            return;
+        }
+        self.idle_prep_timer = None;
+        if self.idle_prep_blocked(generation) {
+            return;
+        }
+        let Some(config) = self.idle_prep_config() else { return };
+        let (jobs, gauge, thread) = (self.jobs_tx.clone(), self.deps.context_status.clone(), self.id.clone());
+        tokio::spawn(async move {
+            use super::super::idle_auto_clear::{context_status_of, idle_prep_worth};
+            let status = gauge.context_status(Some(thread), None).await.unwrap_or(Value::Null);
+            let _ = jobs.send(JobDone::IdlePrepChecked(generation, idle_prep_worth(&config, &context_status_of(&status))));
+        });
+    }
+
+    /// Still idle and worth it: the host starts the summary, tracked so a turn start stops it, and asking right before its
+    /// fork whether a turn began meanwhile; nothing of the transcript changes.
+    pub(super) fn idle_prep_checked(&mut self, generation: u64, worth: bool) {
+        if !worth || self.idle_prep_blocked(generation) {
+            return;
+        }
+        let (compaction, thread, live) = (self.deps.compaction.clone(), self.id.clone(), self.idle_prep.clone());
+        self.idle_prep_timer = Some(super::IdlePrepTask(tokio::spawn(async move {
+            compaction.prepare_idle(&thread, &move || live.load(SeqCst) == generation).await;
+        })));
     }
 
     /// The start waiting in `deferred_start` is checked against the context meter (`idleAutoClearDue`): a context below the
@@ -972,6 +1048,10 @@ impl SessionActor {
         if result.get("changed") == Some(&Value::Bool(true)) {
             self.context_compacted();
             self.mark_goal_reminder("compaction");
+            // The summary itself is never shown; the transcript says one written in the background was swapped in.
+            if result.get("preparedSummary") == Some(&Value::Bool(true)) {
+                self.notice_coded(None, PREPARED_SUMMARY_NOTICE, "info", mixdog_agent::env::NoticePayload::new(PREPARED_SUMMARY_NOTICE_CODE));
+            }
         } else if requested && result.get("error").is_none() {
             self.notice_coded(None, NOTHING_TO_COMPACT, "info", mixdog_agent::env::NoticePayload::new(NOTHING_TO_COMPACT_CODE));
         }

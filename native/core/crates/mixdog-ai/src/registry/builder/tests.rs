@@ -151,6 +151,43 @@ mod adc {
         check(builder.build("vertex-ai", &adc).await.unwrap().as_ref(), "quota-proj", None);
     }
 
+    /// Issue #613: a gcloud user login's publisher listing names the project it bills: the file's quota project over a
+    /// settings override, else the project it serves.
+    #[tokio::test]
+    async fn a_gcloud_user_logins_model_listing_names_its_project() {
+        use crate::providers::listing_row::testing::Replay;
+        const NO_QUOTA: &str = r#"{"type":"authorized_user","client_id":"id","client_secret":"secret","refresh_token":"refresh"}"#;
+        for (login, billed) in [(USER_LOGIN, "quota-proj"), (NO_QUOTA, "chosen-proj")] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(LOGIN_FILE);
+            mixdog_rt::testing::tokens()
+                .durability_io
+                .submit(&CancellationToken::new(), move |lane| mixdog_statefile::write_file(lane, &path, login.as_bytes(), &mixdog_statefile::Opts::default()))
+                .unwrap()
+                .await
+                .unwrap()
+                .unwrap();
+            let env = MapEnv(HashMap::from([("CLOUDSDK_CONFIG".into(), dir.path().to_string_lossy().into_owned())]));
+            let http = Arc::new(Replay::new(|request| {
+                if request.url.contains("/publishers/") {
+                    (200, br#"{"publisherModels":[{"name":"publishers/google/models/gemini-4-neon"}]}"#.to_vec())
+                } else {
+                    (200, br#"{"access_token":"ya29.test","expires_in":3600}"#.to_vec())
+                }
+            }));
+            let builder = builder_over(&dir, Arc::new(env), Some(http.clone() as Arc<dyn HttpSend>), Arc::new(SessionContext::new()));
+            let adapter = builder.build("vertex-ai", &json!({"authMode":"adc","projectId":"chosen-proj"})).await.unwrap();
+            let records = adapter.models().unwrap().list_models().await.unwrap();
+            assert!(records.iter().any(|r| r.id == "gemini-4-neon"), "{billed}");
+            let sent = http.requests.lock().unwrap();
+            let listings: Vec<_> = sent.iter().filter(|r| r.url.contains("/publishers/")).collect();
+            assert!(!listings.is_empty());
+            for request in listings {
+                assert!(request.headers.contains(&("x-goog-user-project".to_owned(), billed.to_owned())), "{billed}: {}", request.url);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn without_a_gcloud_login_the_settings_say_so_and_name_the_command_to_run() {
         let (shown, _) = described(&[], &[], "").await;
@@ -647,7 +684,7 @@ async fn anthropic_max_output_tokens_env_sets_max_tokens_for_api_key_and_oauth_o
         serde_json::from_slice::<Value>(&wire.body).unwrap()["max_tokens"].clone()
     };
 
-    for (env, expected) in [(Some("12345"), 12_345), (Some("0"), 16_384), (Some("bad"), 16_384), (None, 16_384)] {
+    for (env, expected) in [(Some("12345"), 12_345), (Some("0"), 64_000), (Some("bad"), 64_000), (None, 64_000)] {
         let b = builder_with(&dir, Arc::new(MaxEnv(env)));
         for provider in ["anthropic", "anthropic-oauth"] {
             let adapter = b.build(provider, &json!({ "enabled": true, "apiKey": "k" })).await.unwrap();
@@ -661,12 +698,13 @@ async fn anthropic_max_output_tokens_env_sets_max_tokens_for_api_key_and_oauth_o
     }
 
     // Custom Anthropic endpoints ignore MIXDOG_ANTHROPIC_MAX_OUTPUT_TOKENS, honor model_max_output_tokens
-    // (capped at the 65536 safety cap), and let recovery override win.
+    // (capped at the 128000 safety cap), and let recovery override win.
     let b = builder_with(&dir, Arc::new(MaxEnv(Some("12345"))));
     let custom = b.build_custom_parts("custom-anth", &custom_config("anthropic", json!({}))).unwrap().adapter;
-    assert_eq!(encode_max(custom.as_ref(), RequestOptions::default()), 16_384);
+    assert_eq!(encode_max(custom.as_ref(), RequestOptions::default()), 64_000);
     assert_eq!(encode_max(custom.as_ref(), RequestOptions { model_max_output_tokens: Some(4_096), ..RequestOptions::default() }), 4_096);
-    assert_eq!(encode_max(custom.as_ref(), RequestOptions { model_max_output_tokens: Some(100_000), ..RequestOptions::default() }), 65_536);
+    assert_eq!(encode_max(custom.as_ref(), RequestOptions { model_max_output_tokens: Some(100_000), ..RequestOptions::default() }), 100_000);
+    assert_eq!(encode_max(custom.as_ref(), RequestOptions { model_max_output_tokens: Some(200_000), ..RequestOptions::default() }), 128_000);
     assert_eq!(
         encode_max(
             custom.as_ref(),
@@ -734,10 +772,9 @@ async fn custom_provider_sends_saved_max_output_tokens_on_all_three_wires_withou
             assert!(body.get(field).is_none(), "{protocol} omits {field} when unset");
         }
 
-        // Above Anthropic's 65536 safety cap: Chat/Responses send the value, Anthropic clamps to 65536.
+        // Below Anthropic's 128000 safety cap: all protocols send the saved 100000 limit unchanged.
         let body = send_body(protocol, "high", overrides.clone(), RequestOptions::default()).await;
-        let expected = if protocol == "anthropic" { 65_536 } else { 100_000 };
-        assert_eq!(body[field], expected, "{protocol} high limit");
+        assert_eq!(body[field], 100_000, "{protocol} high limit");
     }
 
     // Multi-wire custom provider routes each model onto its wire and still applies the saved limit.

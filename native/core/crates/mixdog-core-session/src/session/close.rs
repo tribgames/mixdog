@@ -351,7 +351,7 @@ pub(crate) async fn write_close(threads: &dyn ThreadState, thread: &ThreadId, re
 /// session is never one: the workers are closed by the runtime's `agentTool.closeAll` (`teardown.mjs:231`), which
 /// detaches each of them and which `OwnerTeardown` already ran.
 pub(super) fn is_worker(header: &Map<String, Value>) -> bool {
-    header.get("owner").map(mixdog_js::value_to_string).is_some_and(|owner| mixdog_js::js_trim(&owner).eq_ignore_ascii_case("agent"))
+    mixdog_store::agent_mode::is_agent_owner(header)
 }
 
 /// The owner a session's load or unload line names: its `owner`, and the session it works for when it names one.

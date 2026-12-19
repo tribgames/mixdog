@@ -247,6 +247,7 @@ pub(super) fn apply_identity(
     if text(header, "provider") == "openai-oauth" {
         options.parent_session_id = Some(text(header, "parentSessionId").to_owned()).filter(|parent| !parent.is_empty());
     }
+    options.cache_session_id = agent_cache_session(thread, header);
     let cwd = text(header, "cwd");
     if !cwd.is_empty() && options.cwd.is_none() {
         options.cwd = Some(cwd.to_owned());
@@ -254,6 +255,17 @@ pub(super) fn apply_identity(
     // The spend belongs to the thread, whatever id the provider sees: a Codex request's `session_id` is its wire id, which
     // the ledger and the session's header do not know. An attribution set upstream stays.
     options.usage_session_id.get_or_insert_with(|| thread.as_str().to_owned());
+}
+
+/// The prompt-cache identity of an agent-owned session: its owner session (else the session that spawned it) and its
+/// role. The role keeps one owner's roles on separate keys, so no single key draws every sub-agent's requests.
+fn agent_cache_session(thread: &ThreadId, header: &Header) -> Option<String> {
+    if !super::compaction_world::is_agent_owner(header) {
+        return None;
+    }
+    let owner = [text(header, "ownerSessionId"), text(header, "parentSessionId")].into_iter().find(|id| !id.is_empty() && *id != thread.as_str())?;
+    let role = text(header, "agent");
+    (!role.is_empty()).then(|| format!("{owner}:{role}"))
 }
 
 /// `...session.providerCacheOpts`, spread last into every send's options (`ask-turn-loop-options.mjs:74-77`): the
@@ -886,6 +898,22 @@ mod identity_tests {
         assert_eq!(options.parent_session_id.as_deref(), Some(parent.as_str()));
     }
 
+    /// An agent-owned session's cache identity is its owner and role, whatever route it is on; Lead, a bot and an agent
+    /// session naming no owner (or itself) have none.
+    #[test]
+    fn an_agent_sessions_cache_identity_is_its_owner_and_role() {
+        let of = |thread: &str, header: serde_json::Value| request_of(&ThreadId::from(thread), header.as_object().unwrap()).cache_session_id;
+        let worker = json!({ "provider": "openai-oauth", "owner": "agent", "agent": "worker", "ownerSessionId": "lead", "parentSessionId": "mid" });
+        assert_eq!(of("w1", worker.clone()).as_deref(), Some("lead:worker"));
+        assert_eq!(of("w2", worker).as_deref(), Some("lead:worker"), "a sibling of the same role shares it");
+        let reviewer = json!({ "provider": "antigravity", "owner": "agent", "agent": "reviewer", "parentSessionId": "lead" });
+        assert_eq!(of("r1", reviewer).as_deref(), Some("lead:reviewer"), "the spawning session stands in for a missing owner");
+        assert_eq!(of("lead", json!({ "provider": "openai-oauth", "owner": "user" })), None);
+        assert_eq!(of("bot", json!({ "provider": "openai-oauth", "owner": "bot", "agent": "bot", "ownerSessionId": "x" })), None);
+        assert_eq!(of("a1", json!({ "provider": "openai-oauth", "owner": "agent", "agent": "worker" })), None);
+        assert_eq!(of("a1", json!({ "provider": "openai-oauth", "owner": "agent", "agent": "worker", "parentSessionId": "a1" })), None);
+    }
+
     #[test]
     fn another_route_or_an_invalid_stored_identity_names_the_thread_itself() {
         let (thread, other) = stored("thread_b", "anthropic-oauth", json!("0190f0a0-1c2d-7e3f-8a4b-5c6d7e8f9a0d"));
@@ -1108,6 +1136,7 @@ impl HostRunParts {
             deadline_of: Some(mixdog_agent::tools::read_only_io_deadline()),
             notify: input.notify.clone(),
             review: None,
+            background: s.background.clone(),
         })
     }
 
@@ -1441,7 +1470,8 @@ impl HostRunParts {
         // The tools as the turn's request boundary takes them (`McpCatalog::snapshot`, [`RunParts::request_snapshot`]): the
         // header's deferred and MCP snapshot and the transcript's native tool-search references after the session's own.
         let tools = boundary_tools(header, parts.tool_set.definitions(), &super::factory::native_searches(&messages));
-        let (request, _) = mixdog_agent::assemble_request(text(header, "model"), options, mixdog_agent::project::project_for_wire(&messages), None, tools);
+        let (request, _) =
+            mixdog_agent::assemble_request(None, text(header, "model"), options, mixdog_agent::project::project_for_wire(&messages), None, tools);
         Some((parts.provider, request))
     }
 
@@ -1519,6 +1549,8 @@ fn live_cwd(directory: &SessionDirectory, thread: &ThreadId) -> mixdog_agent::to
 pub struct HostServices {
     /// The agents that run turns outside the loop; `None` runs every turn in it.
     pub outside: Option<Arc<dyn super::factory::OutsideAgents>>,
+    /// Where a call new user input moves out of the foreground goes on; `None` keeps every call in the foreground.
+    pub background: Option<mixdog_agent::tools::ToolBackground>,
     /// What a route's provider is, an agent's route included.
     pub facts: Arc<dyn mixdog_core_ports::ports::route_facts::RouteFacts>,
     pub clock: Arc<dyn Clock>,

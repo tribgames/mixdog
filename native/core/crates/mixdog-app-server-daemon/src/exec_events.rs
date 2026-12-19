@@ -143,6 +143,10 @@ async fn completions(
             next = finished.recv() => next,
         };
         let Some(done) = next else { return };
+        if done.withdraw {
+            notifier.withdraw(&done.owner, &done.task_id).await;
+            continue;
+        }
         if notifier.finished(&done.owner, &done.surface, &done.task_id, &done.status, done.notification).await {
             let current = done.incarnation.is_none_or(|incarnation| shells.mark_notice_sent(&done.task_id, incarnation));
             if current {

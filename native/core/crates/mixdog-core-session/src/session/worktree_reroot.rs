@@ -194,7 +194,7 @@ fn text_of<'a>(header: &'a Header, key: &str) -> &'a str {
 
 /// `buildSessionStartBlock(session, cwd)`.
 fn session_start_block(header: &Header, cwd: &str) -> String {
-    if text_of(header, "owner") == "agent" {
+    if mixdog_store::agent_mode::is_agent_owner(header) {
         return String::new();
     }
     let session_cwd = header.get("cwd").filter(|v| truthy(v)).map(value_to_string).unwrap_or_default();
@@ -254,6 +254,7 @@ impl Working {
             self.core = Some(replace_core_slices(core, memory.as_deref(), instructions.as_deref(), self.has_project_instructions));
         }
     }
+
     /// `refreshSessionBp3Environment(session, requestedCwd)`.
     fn refresh(&mut self, header: &Header, cwd: &str) {
         if self.split {
@@ -416,7 +417,10 @@ mod tests {
     fn reroot_preserves_project_instructions_when_replacing_workspace_slices() {
         let core = "# Lead\n\n---\n\n# Instruction Files\nold repo\n\n---\n\n# Project Instructions\n\ncommon + proj\n\n---\n\n# Core Memory\nold mem";
         let updated = replace_core_slices(core, Some("new mem"), Some("# Instruction Files\nnew repo"), true);
-        assert_eq!(updated, "# Lead\n\n---\n\n# Instruction Files\nnew repo\n\n---\n\n# Project Instructions\n\ncommon + proj\n\n---\n\n# Core Memory\nnew mem");
+        assert_eq!(
+            updated,
+            "# Lead\n\n---\n\n# Instruction Files\nnew repo\n\n---\n\n# Project Instructions\n\ncommon + proj\n\n---\n\n# Core Memory\nnew mem"
+        );
         let cleared = replace_core_slices(core, Some(""), Some(""), true);
         assert_eq!(cleared, "# Lead\n\n---\n\n# Project Instructions\n\ncommon + proj");
 

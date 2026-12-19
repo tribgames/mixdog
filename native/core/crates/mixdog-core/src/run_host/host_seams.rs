@@ -49,6 +49,10 @@ pub trait ConfigSeams: Send + Sync + 'static {
     fn synced_cache_opts(&self, _header: &Header) -> Option<Value> {
         None
     }
+    /// The whole window of `header`'s model, whatever share of it the session chose; `None` when unknown.
+    fn model_window(&self, _header: &Header) -> Option<u64> {
+        None
+    }
     /// The configured values the route section carries besides the session's own: `autoClear` (`getAutoClear`), `systemShell`
     /// (`normalizeSystemShellConfig(config.shell)`) and `webSearchRoute` (`webSearchRouteOrDefault(config.webSearchRoute)`), for
     /// the thread whose header is `header`.

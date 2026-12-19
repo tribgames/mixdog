@@ -78,6 +78,7 @@ const HARNESS = `
               markProgrammaticScroll={follow.markProgrammaticScroll} hasScrollGesture={follow.hasScrollGesture}
               hasTouchScroll={follow.holdsScrollCorrections} touchHoldsCorrections={follow.touchHoldsCorrections}
               onSelectionAutoScroll={follow.handleSelectionAutoScroll} onSelectionHold={follow.handleSelectionHold}
+              onFollowYield={follow.pause} onFollowReturn={follow.resume}
               renderRow={(row, index, rows) => state.parsing && row.live
                 ? <div className="transcript-live-part" data-streaming-tail="true"><span hidden data-transcript-pending /></div>
                 : renderTranscriptRow(row, index, rows)} />
@@ -128,6 +129,36 @@ const HARNESS = `
   const header = (key) => rowOf(key)?.querySelector('.tool-activity-header');
 
   window.fixture = {
+    /** The reader clicks the last element matching \`selector\`: where it (or \`watched\`) stands under the view's top, and
+     *  how far the view is from its end and whether it follows, every frame after. */
+    async press(selector, count = 30, watched = selector) {
+      const top = () => {
+        const el = [...view().querySelectorAll(watched)].at(-1);
+        return el ? el.getBoundingClientRect().top - view().getBoundingClientRect().top : null;
+      };
+      const before = top();
+      [...view().querySelectorAll(selector)].at(-1).click();
+      const frames = [];
+      for (let at = 0; at < count; at += 1) {
+        await frame();
+        frames.push({ top: top(), ...sample(null, []) });
+      }
+      return { before, frames };
+    },
+    /** The reader clicks round \`key\`'s header, then in frame \`at\` turns the wheel up a notch: every frame after the click. */
+    async toggleThenWheel(key, at, count = 30) {
+      header(key).click();
+      const frames = [];
+      for (let n = 1; n <= count; n += 1) {
+        await frame();
+        if (n === at) {
+          view().dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true, cancelable: true }));
+          view().scrollTop -= 120;
+        }
+        frames.push(sample(null, []));
+      }
+      return frames;
+    },
     async mount(next, expansion = 'collapsed') {
       if (expansion === 'all') toggleToolActivityExpandAll();
       else setToolActivityExpansion(expansion);
@@ -152,7 +183,10 @@ const HARNESS = `
     /** The reader clicks round \`key\`'s header: every frame after, its call list, the watched rows and the header. */
     async toggle(key, keys, count = 30) {
       const before = sample(null, keys);
-      const top = () => header(key).getBoundingClientRect().top - view().getBoundingClientRect().top;
+      const top = () => {
+        const at = header(key);
+        return at ? at.getBoundingClientRect().top - view().getBoundingClientRect().top : null;
+      };
       const headerBefore = top();
       const startedAt = performance.now();
       header(key).click();
@@ -571,8 +605,31 @@ test('a round easing open whose row the reader scrolls wholly above the view lan
   assert.deepEqual(errors, []);
 });
 
+// Opened by the reader at the followed end, a round keeps follow while what it opens fits under its header: the end stays
+// in view every frame and the header rises with the room the round takes (eased; at once under reduced motion).
 for (const reduced of [false, true]) {
-  test(`a long round opened at the followed end keeps its header in place${reduced ? ', with reduced motion' : ''}`, async (t) => {
+  test(`a short round opened at the followed end keeps follow and the end in view${reduced ? ', with reduced motion' : ''}`, async (t) => {
+    const { page, errors } = await openPage(t, { reduced });
+    const items = [...history(5, 2), ...turn(9, 3)];
+    const mounted = await page.evaluate((s) => window.fixture.mount(s), { items, busy: false });
+    assert.equal(mounted.following, true, 'the view follows its end');
+    const key = 's1:c9-0:tool-activity';
+    const run = await page.evaluate((k) => window.fixture.toggle(k, []), key);
+    const rest = run.frames.at(-1).box;
+    assert.ok(rest > 40, `the list opens (${rest}px)`);
+    if (reduced) assert.equal(run.frames[0].box, rest, 'open in the first frame');
+    else assertEased(run, 0, rest, 'opening');
+    for (const [at, frame] of run.frames.entries()) {
+      assert.ok(Math.abs(frame.offEnd) <= 1, `frame ${at}: ${frame.offEnd}px off the end`);
+      assert.equal(frame.following, true, `frame ${at}: still following`);
+      assert.ok(frame.header > 0, `frame ${at}: the header stays in view (${frame.header})`);
+    }
+    assert.deepEqual(errors, []);
+  });
+
+  // One that opens taller than the room above its header rises with it only until the header reaches the view's top:
+  // the header stays there and follow lets go, the rest opening below.
+  test(`a long round opened at the followed end stops with its header at the top${reduced ? ', with reduced motion' : ''}`, async (t) => {
     const { page, errors } = await openPage(t, { reduced });
     const items = [...history(5, 2), ...turn(9, 30)];
     const mounted = await page.evaluate((s) => window.fixture.mount(s), { items, busy: false });
@@ -580,17 +637,90 @@ for (const reduced of [false, true]) {
     const key = 's1:c9-0:tool-activity';
     const run = await page.evaluate((k) => window.fixture.toggle(k, []), key);
     const rest = run.frames.at(-1).box;
+    assert.ok(run.headerBefore > 0, `the header starts in view (${run.headerBefore})`);
     assert.ok(rest > VIEWPORT.height, `the list opens taller than the view (${rest}px)`);
     if (reduced) assert.equal(run.frames[0].box, rest, 'open in the first frame');
     else assertEased(run, 0, rest, 'opening');
     for (const [at, frame] of run.frames.entries()) {
-      assert.ok(Math.abs(frame.header - run.headerBefore) < 1, `frame ${at}: the header stays (${frame.header})`);
+      assert.ok(frame.header >= -1, `frame ${at}: the header is never pushed above the view (${frame.header})`);
+      if (frame.following) assert.ok(Math.abs(frame.offEnd) <= 1, `frame ${at}: ${frame.offEnd}px off the end`);
     }
+    const last = run.frames.at(-1);
+    // The row's top is kept at the view's top; its header sits in the row's own padding.
+    assert.ok(last.header >= 0 && last.header <= 4, `the header rests at the view's top (${last.header})`);
+    assert.equal(last.following, false, 'follow let go at the header');
+    if (!reduced) assert.equal(run.frames[0].following, true, 'it follows while the header has room to rise');
     assert.deepEqual(errors, []);
   });
 }
 
-test('showing the rest of a command preview keeps the first output line in view', async (t) => {
+// A disclosure that lands in the commit that opens it (a notice's details) is kept as a round is: its control never
+// leaves the view, and follow lets go there.
+test("a notice's long details opened at the followed end keep their control in view", async (t) => {
+  const { page, errors } = await openPage(t);
+  // A short window: the details (drawn at most their own capped height) open taller than the room above the control.
+  await page.evaluate(() => {
+    document.getElementById('root').style.height = '240px';
+  });
+  const detail = Array.from({ length: 120 }, (_, index) => `detail line ${index}`).join('\n');
+  const items = [...history(5, 2), { kind: 'notice', id: 'n9', text: 'The run stopped.', detail, at: 9_000 }];
+  const mounted = await page.evaluate((s) => window.fixture.mount(s), { items, busy: false });
+  assert.equal(mounted.following, true, 'the view follows its end');
+  const run = await page.evaluate(() => window.fixture.press('.notice-detail-disclosure button'));
+  assert.ok(run.before > 0, `the control starts in view (${run.before})`);
+  assert.ok(run.frames.at(-1).top < run.before, 'the opened details took their room above the end');
+  for (const [at, frame] of run.frames.entries()) {
+    assert.ok(frame.top >= -1, `frame ${at}: the control is never pushed above the view (${frame.top})`);
+  }
+  assert.equal(
+    run.frames.at(-1).following,
+    false,
+    `follow let go at the control ${JSON.stringify(run.frames.map((f) => [Math.round(f.top), Math.round(f.offEnd), f.following]))}`
+  );
+  assert.deepEqual(errors, []);
+});
+
+// Closed again where the view stopped at its opening, a round takes the view back to the end, however much came below.
+test('a long round closed where the view stopped at its opening goes back to the end after more came below', async (t) => {
+  const { page, errors } = await openPage(t);
+  const items = [...history(5, 2), ...turn(9, 30)];
+  await page.evaluate((s) => window.fixture.mount(s), { items, busy: false });
+  const key = 's1:c9-0:tool-activity';
+  const opened = await page.evaluate((k) => window.fixture.toggle(k, []), key);
+  assert.equal(opened.frames.at(-1).following, false, 'the opening stopped at its header');
+  // More than a view's height comes below while the view stands at the round: closing it leaves the view off the end.
+  const below = [10, 11, 12, 13, 14, 15].flatMap((n) => turn(n, 2));
+  await page.evaluate((s) => window.fixture.step(s, 's1:u10'), { items: [...items, ...below], busy: false });
+  const closed = await page.evaluate((k) => window.fixture.toggle(k, []), key);
+  const last = closed.frames.at(-1);
+  assert.equal(last.following, true, 'follow took the end back');
+  assert.ok(Math.abs(last.offEnd) <= 1, `the end in view (${last.offEnd}px off)`);
+  assert.deepEqual(errors, []);
+});
+
+// The reader turning the wheel while that close eases keeps the place they scrolled to: the close does not take the end back.
+test('a long round closed where the view stopped stays off the end when the reader scrolls during the close', async (t) => {
+  const { page, errors } = await openPage(t);
+  const items = [...history(5, 2), ...turn(9, 30)];
+  await page.evaluate((s) => window.fixture.mount(s), { items, busy: false });
+  const key = 's1:c9-0:tool-activity';
+  const opened = await page.evaluate((k) => window.fixture.toggle(k, []), key);
+  assert.equal(opened.frames.at(-1).following, false, 'the opening stopped at its header');
+  const below = [10, 11, 12, 13, 14, 15].flatMap((n) => turn(n, 2));
+  await page.evaluate((s) => window.fixture.step(s, 's1:u10'), { items: [...items, ...below], busy: false });
+  const frames = await page.evaluate((k) => window.fixture.toggleThenWheel(k, 3), key);
+  assert.ok(
+    frames.every((frame) => !frame.following),
+    'follow never took the end back'
+  );
+  assert.ok(
+    frames.at(-1).offEnd > 100,
+    `the view stays where the reader scrolled (${frames.at(-1).offEnd}px off the end)`
+  );
+  assert.deepEqual(errors, []);
+});
+
+test('showing the rest of a command preview at the followed end keeps follow and the end in view', async (t) => {
   const { page, errors } = await openPage(t);
   const items = [...history(5, 2), ...turn(9, 1)];
   const command = items.find((item) => item.id === 'c9-0');
@@ -601,17 +731,17 @@ test('showing the rest of a command preview keeps the first output line in view'
   });
   const mounted = await page.evaluate((s) => window.fixture.mount(s, 'all'), { items, busy: false });
   assert.equal(mounted.following, true);
-  const output = () => {
-    const element = document.querySelector('.tool-terminal-output');
-    return { top: element.getBoundingClientRect().top, lines: element.textContent.split('\n').length };
-  };
-  const before = await page.evaluate(output);
-  assert.equal(before.lines, 5);
+  const output = () => document.querySelector('.tool-terminal-output').textContent.split('\n').length;
+  assert.equal(await page.evaluate(output), 5);
   await page.evaluate(() => document.querySelector('.tool-activity-preview-more').click());
   await page.waitForFunction(() => !document.querySelector('[data-disclosure-animating]'));
-  const after = await page.evaluate(output);
-  assert.equal(after.lines, 40);
-  assert.equal(after.top, before.top, 'showing more does not scroll the existing lines away');
+  assert.equal(await page.evaluate(output), 40);
+  const after = await page.evaluate(() => {
+    const view = document.querySelector('.transcript');
+    return { offEnd: view.scrollHeight - view.clientHeight - view.scrollTop, following: window.fixture.following() };
+  });
+  assert.ok(Math.abs(after.offEnd) <= 1, `the end stays in view (${after.offEnd}px off)`);
+  assert.equal(after.following, true, 'still following');
   assert.deepEqual(errors, []);
 });
 
@@ -654,7 +784,7 @@ test('entering transcript lands arriving tool seats immediately while live arriv
     );
   }
 
-  // Once revealed, a real live arrival still eases on the 180ms clock.
+  // Once revealed, a real live arrival still eases on the row-height clock.
   await page.evaluate(() => window.fixture.setEntering(false));
   const liveItems = [...enteringItems, ...turn(10, 4).slice(0, 5)];
   const liveKey = 's1:c10-0:tool-activity';

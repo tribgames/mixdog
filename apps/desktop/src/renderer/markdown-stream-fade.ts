@@ -1,7 +1,7 @@
 import type { MarkdownAstRoot } from './markdown-ast';
 
 /** How long a phrase fades in (the default duration in 22-markdown.css). */
-export const STREAM_FADE_DURATION_MS = 150;
+export const STREAM_FADE_DURATION_MS = 280;
 /** Text revealed this long after a phrase opened still joins it. */
 const STREAM_FADE_PHRASE_OPEN_MS = 100;
 /** read compares this much of the end of the text the last pass showed. */

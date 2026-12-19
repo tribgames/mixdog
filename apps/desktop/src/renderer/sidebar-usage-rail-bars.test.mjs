@@ -274,17 +274,17 @@ test('arrow keys rove through the enabled items', async (t) => {
   const keys = (key) =>
     act(async () => menu().dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true })));
   const items = [...document.querySelectorAll('[role^="menuitem"]')];
-  // Pin, Expand all accounts, Show percentage, two bar modes, three slot counts.
-  assert.equal(items.length, 8);
+  // Pin, Expand all accounts, Show percentage, two bar modes, three slot counts, Visible limits.
+  assert.equal(items.length, 9);
   assert.equal(document.activeElement, items[0]);
   await keys('ArrowDown');
   assert.equal(document.activeElement, items[1]);
   await keys('End');
-  assert.equal(document.activeElement, items[7]);
+  assert.equal(document.activeElement, items[8]);
   await keys('ArrowDown');
   assert.equal(document.activeElement, items[0]);
   await keys('ArrowUp');
-  assert.equal(document.activeElement, items[7]);
+  assert.equal(document.activeElement, items[8]);
   await keys('Home');
   assert.equal(document.activeElement, items[0]);
 });
@@ -334,6 +334,6 @@ test('the bar radios are disabled while the rail pin is off', async (t) => {
   await press(radios()[1]);
   assert.deepEqual(state.changes, []);
   // Disabled radios are skipped by keyboard roving.
-  // Only Pin to rail and Expand all accounts stay enabled.
-  assert.equal(document.querySelectorAll('[role^="menuitem"]:not(:disabled)').length, 2);
+  // Pin to rail, Expand all accounts and Visible limits (the panel's, not the rail's) stay enabled.
+  assert.equal(document.querySelectorAll('[role^="menuitem"]:not(:disabled)').length, 3);
 });

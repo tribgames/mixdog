@@ -516,7 +516,12 @@ const core = {
     const record = `${id}-m${t.turn}`;
     const items = callIds.map((callId) => {
       const live = t.loose.find((held) => held.run?.callId === callId);
-      const call = { type: 'toolCall', id: live?.id ?? `call:${callId}`, name: live?.name ?? 'read', input: input(callId) };
+      const call = {
+        type: 'toolCall',
+        id: live?.id ?? `call:${callId}`,
+        name: live?.name ?? 'read',
+        input: input(callId),
+      };
       return stored({ ...call, run: { callId, count: 1, completedCount: 0 }, meta: {} }, record);
     });
     t.loose = t.loose.filter((held) => !items.some((item) => item.id === held.id));

@@ -276,7 +276,7 @@ function AgentLeadRowItem({
               )}
               {row.pinned && (
                 <span className="agent-lead-pin" data-lead-pin="true">
-                  <RailPinIcon pinned size={10} />
+                  <RailPinIcon pinned size={12} />
                   <span className="sr-only">{labels.pinned}</span>
                 </span>
               )}

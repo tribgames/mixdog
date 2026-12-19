@@ -617,4 +617,48 @@ mod tests {
         // The lossy view for read-only callers still reads as unknown.
         assert!(directory.stored_header(&id).await.is_none());
     }
+
+    /// A bot's home chat (`sess_home_*`) is woken by a background completion the way a Lead session is: the completion is a new
+    /// turn's input, after a person's turn and after a routine turn alike.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_background_completion_wakes_a_bots_home_chat_after_a_persons_turn_and_after_a_routine_turn() {
+        use mixdog_tools::exec::TaskNotifier;
+        let rig = Rig::new();
+        let inputs: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let seen = inputs.clone();
+        rig.set_script(Arc::new(move |run| {
+            let seen = seen.clone();
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                seen.lock().unwrap().push(run.input_body.clone());
+                crate::session::RunOutcome::Completed(Box::default())
+            })
+        }));
+        let directory = SessionDirectory::new(rig.deps());
+        let id = ThreadId::from("sess_home_my_bot");
+        let header = json!({ "agent": "my.bot", "provider": crate::session::tests::ROUTE_PROVIDER, "model": crate::session::tests::ROUTE_MODEL });
+        directory.create_with_id(id.clone(), header.as_object().cloned().unwrap(), json!({})).await.expect("the home chat");
+        let handle = directory.open_handle(&id, &CallContext::internal("test")).await.expect("opened");
+        let ran = |count: usize| {
+            let (inputs, handle) = (inputs.clone(), handle.clone());
+            async move {
+                eventually_on!(&[&handle.cell.stepped], || (inputs.lock().unwrap().len() == count && idle(&handle)).then_some(())).await;
+                inputs.lock().unwrap()[count - 1].clone()
+            }
+        };
+
+        turn(&handle, "start the build", "op-1").await;
+        assert_eq!(ran(1).await["content"], json!("start the build"));
+        directory.finished(&id, "shell", "job-1", "completed", "job-1 finished.".into()).await;
+        let woken = ran(2).await;
+        assert_eq!((woken["content"].clone(), woken["meta"]["source"].clone()), (json!("job-1 finished."), json!("task-notification")));
+        assert_eq!(rig.wakes.user_prompts(&id), 1, "the person's prompt restarts the check-in waits; a completion's wake does not");
+
+        let settle = directory.run_routine_turn(routine("routine_1", &id), Box::new(|| {}), CancellationToken::new()).await;
+        assert!(matches!(settle, TurnSettle::Done { .. }), "{settle:?}");
+        assert_eq!(ran(3).await["meta"]["transcript"]["submissionIds"], json!(["routine_1"]));
+        directory.finished(&id, "agent", "task-2", "completed", "task-2 finished.".into()).await;
+        let woken = ran(4).await;
+        assert_eq!((woken["content"].clone(), woken["meta"]["source"].clone()), (json!("task-2 finished."), json!("task-notification")));
+    }
 }

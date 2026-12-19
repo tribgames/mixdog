@@ -198,9 +198,10 @@ test('no rows while a read of older rows is out is not entered until the read en
   entry.tick(16);
   act(() => t.mock.timers.tick(TRANSCRIPT_ENTRY_REPORT_MS));
   assert.deepEqual(entry.calls.revealed, []);
-  assert.deepEqual(records.map(({ stage, itemCount, waits }) => [stage, itemCount, waits]), [
-    ['entry-waiting', 0, ['read-older']],
-  ]);
+  assert.deepEqual(
+    records.map(({ stage, itemCount, waits }) => [stage, itemCount, waits]),
+    [['entry-waiting', 0, ['read-older']]]
+  );
 });
 
 test('leaving during the handover cancels the old wait diagnostic even before the pane is parked', (t) => {
@@ -412,7 +413,12 @@ test('a bot room entered mid-turn pages past 32+ hidden tool rows until earlier 
           position: pos(id),
           items: [
             i % 2 === 0
-              ? { type: 'userMessage', id, content: [{ type: 'text', text: `prompt ${i}` }], meta: { ext: { historyPosition: pos(id) } } }
+              ? {
+                  type: 'userMessage',
+                  id,
+                  content: [{ type: 'text', text: `prompt ${i}` }],
+                  meta: { ext: { historyPosition: pos(id) } },
+                }
               : { type: 'agentMessage', id, text: `reply ${i}`, meta: { ext: { historyPosition: pos(id) } } },
           ],
         },
@@ -1149,7 +1155,12 @@ test('a bot room with an all-hidden turn longer than WINDOW_VIEW_MAX_ROWS stays 
         position: pos(id),
         items: [
           i % 2 === 0
-            ? { type: 'userMessage', id, content: [{ type: 'text', text: `prompt ${i}` }], meta: { ext: { historyPosition: pos(id) } } }
+            ? {
+                type: 'userMessage',
+                id,
+                content: [{ type: 'text', text: `prompt ${i}` }],
+                meta: { ext: { historyPosition: pos(id) } },
+              }
             : { type: 'agentMessage', id, text: `reply ${i}`, meta: { ext: { historyPosition: pos(id) } } },
         ],
       },
@@ -1313,9 +1324,7 @@ test('a bot room with an all-hidden turn longer than WINDOW_VIEW_MAX_ROWS stays 
             followTail: true,
           },
         });
-        const nonTailPositions = new Set(
-          fold.held.ranges.filter((r) => r.id !== 'tail').flatMap((r) => r.positions)
-        );
+        const nonTailPositions = new Set(fold.held.ranges.filter((r) => r.id !== 'tail').flatMap((r) => r.positions));
         maxNonTailRows = Math.max(maxNonTailRows, nonTailPositions.size);
         currentSnapshot = snapshotOf();
       }
@@ -1325,7 +1334,10 @@ test('a bot room with an all-hidden turn longer than WINDOW_VIEW_MAX_ROWS stays 
       });
     }
     assert.equal(pendingMoves.length, 0, 'paging settles cleanly without looping');
-    assert.ok(maxNonTailRows <= WINDOW_VIEW_MAX_ROWS, `held non-tail rows (${maxNonTailRows}) stay within WINDOW_VIEW_MAX_ROWS (${WINDOW_VIEW_MAX_ROWS})`);
+    assert.ok(
+      maxNonTailRows <= WINDOW_VIEW_MAX_ROWS,
+      `held non-tail rows (${maxNonTailRows}) stay within WINDOW_VIEW_MAX_ROWS (${WINDOW_VIEW_MAX_ROWS})`
+    );
     assert.equal(
       moves.every((m) => m.first === m.last),
       true,
@@ -1345,7 +1357,9 @@ test('reportReader in an unfilled bot pane always reports the real reader positi
   const end = { kind: 'end' };
   const makeMsg = (id, text) => ({
     position: pos(id),
-    items: [{ type: 'userMessage', id, content: [{ type: 'text', text }], meta: { ext: { historyPosition: pos(id) } } }],
+    items: [
+      { type: 'userMessage', id, content: [{ type: 'text', text }], meta: { ext: { historyPosition: pos(id) } } },
+    ],
   });
   // Short detached view (m10, m11 = 200px < 600px viewport) with newer history available, and tail apart at t99.
   const makeFold = (viewHasOlder) =>
@@ -1584,7 +1598,11 @@ test('useConversationTimeline passes liveSettledItems so history jumps past an o
           React.createElement(
             PaneHandOverContext.Provider,
             { value: null },
-            React.createElement(PaneKeyContext.Provider, { value: '' }, React.createElement(Harness, { items, liveItems }))
+            React.createElement(
+              PaneKeyContext.Provider,
+              { value: '' },
+              React.createElement(Harness, { items, liveItems })
+            )
           )
         )
       )

@@ -1,5 +1,12 @@
 /* System prompt panel & preview view layout matching design/mockups/system-prompt/index.html. */
 
+.harness-system-lock-note {
+  margin: 0 0 8px;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
+
 .harness-system-preview-btn {
   display: inline-flex;
   align-items: center;
@@ -37,8 +44,7 @@
 
 .harness-system-preview-btn:focus-visible,
 .harness-system-grip:focus-visible,
-.harness-system-preview-back:focus-visible,
-.harness-system-preview-toggle:focus-visible {
+.harness-system-preview-back:focus-visible {
   outline: 1.5px solid var(--mx-focus);
   outline-offset: -1px;
 }
@@ -86,7 +92,7 @@
 }
 
 .harness-block[data-drop]::after {
-  content: '';
+  content: "";
   position: absolute;
   inset-inline: 0;
   top: 0;
@@ -96,7 +102,7 @@
   pointer-events: none;
 }
 
-.harness-block[data-drop='after']::after {
+.harness-block[data-drop="after"]::after {
   top: auto;
   bottom: 0;
 }
@@ -143,66 +149,11 @@
   letter-spacing: var(--mx-tracking-tight);
 }
 
-.harness-system-preview-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 32px;
-  padding: 0 8px;
-  margin-inline: -4px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  background: transparent;
-  color: var(--mx-text);
-  font: inherit;
-  letter-spacing: inherit;
-  cursor: pointer;
-  transition: background-color var(--mx-motion-ink);
-}
-
-.harness-system-preview-toggle:hover {
-  background: var(--mx-surface-plate);
-}
-
-.harness-system-preview-toggle:hover .harness-chevron {
-  color: var(--mx-icon);
-}
-
-.harness-system-preview-toggle[aria-expanded='true'] .harness-chevron {
-  transform: rotate(90deg);
-  color: var(--mx-icon);
-}
-
-.harness-system-preview-options {
-  display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 0.95fr);
-  gap: 8px;
-  min-width: 0;
-}
-
-.harness-system-preview-options[hidden] {
-  display: none;
-}
-
 .harness-system-preview-bar {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 12px;
-  min-width: 0;
-}
-
-.harness-system-preview-filters {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  flex: 1;
-  min-width: 0;
-}
-
-.harness-system-preview-options .settings-select,
-.harness-system-preview-options .harness-input,
-.harness-system-preview-filters .settings-select {
-  width: 100%;
   min-width: 0;
 }
 
@@ -212,27 +163,6 @@
   background: color-mix(in srgb, var(--mx-bg-base) 42%, var(--mx-bg-layer-1));
   box-shadow: var(--mx-card-outline);
   padding: 14px 16px 16px;
-}
-
-@media (max-width: 640px) {
-  .harness-system-preview-options {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 480px) {
-  .harness-system-preview-bar {
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  .harness-system-preview-filters {
-    flex-basis: 100%;
-  }
-}
-
-html[data-mixdog-mobile-tabs] .harness-system-preview-options {
-  grid-template-columns: minmax(0, 1fr);
 }
 
 html[data-mixdog-mobile-tabs] .harness-system-grip,
@@ -248,8 +178,7 @@ html[data-mixdog-mobile-tabs] .harness-system-preview-btn {
 @media (prefers-reduced-motion: reduce) {
   .harness-system-preview-btn,
   .harness-system-grip,
-  .harness-system-preview-back,
-  .harness-system-preview-toggle {
+  .harness-system-preview-back {
     transition: none;
   }
 }

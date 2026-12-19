@@ -40,6 +40,7 @@ use mixdog_protocol::JsonValue;
 use mixdog_protocol::ToolCallId;
 use mixdog_store::schema::record::Header;
 use mixdog_tools::policy::ToolResolver;
+use mixdog_tools::policy::surface::SessionClass;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -413,7 +414,8 @@ pub struct HostGateEnv {
 /// a turn start for the surface, and a tool the session does not hold is refused before this is asked.)
 pub trait SettingGates: Send + Sync + 'static {
     fn setting_denied(&self) -> Vec<String>;
-    fn harness_disabled(&self) -> Vec<String> {
+    /// The tools `harness.json` switches off for sessions of `class`.
+    fn harness_disabled(&self, _class: SessionClass) -> Vec<String> {
         Vec::new()
     }
 }
@@ -448,8 +450,8 @@ impl GateEnv for HostGateEnv {
         self.feature_gates.get().map(|gates| gates.setting_denied()).unwrap_or_default()
     }
 
-    fn live_harness_disabled(&self) -> Vec<String> {
-        self.feature_gates.get().map(|gates| gates.harness_disabled()).unwrap_or_default()
+    fn live_harness_disabled(&self, class: SessionClass) -> Vec<String> {
+        self.feature_gates.get().map(|gates| gates.harness_disabled(class)).unwrap_or_default()
     }
 
     /// The account `args.account` names, else the one the conversation (the thread) used last;

@@ -297,7 +297,10 @@ test('terminal FEED_GONE drops the lost window and the refused cursor, as an uns
   const third = await reconnect(net, again);
   const restores = [JSON.parse(await third.nextSent()), JSON.parse(await third.nextSent())];
   const of = (threadId: string) => restores.find((request) => request.params.threadId === threadId);
-  assert.ok(of('t1').params.resumeFrom, 'the cursor the core refused went with the lost feed: the new open offers its own');
+  assert.ok(
+    of('t1').params.resumeFrom,
+    'the cursor the core refused went with the lost feed: the new open offers its own'
+  );
   third.serverSend(reply(of('t1').id, 'snapshot'));
   // A refused cursor that an unsubscribe ends is not carried into the thread's next open either.
   third.serverSend({
@@ -375,7 +378,11 @@ test('lostWindows clears on explicit unsubscribe and terminal client close while
 
   const freshA = client.resumeThread('t-unsub', { lastItems: 50 }, { join: true, follow: true });
   const freshReq = JSON.parse(await again.nextSent());
-  assert.deepEqual(freshReq.params.window, { lastItems: 50 }, 'resume after unsubscribe does not reuse cleared lostWindows');
+  assert.deepEqual(
+    freshReq.params.window,
+    { lastItems: 50 },
+    'resume after unsubscribe does not reuse cleared lostWindows'
+  );
   again.serverSend(reply(freshReq.id, 'snapshot'));
   await freshA;
 
@@ -706,7 +713,11 @@ test('a post-head worker resolution waits for the surface prefix, not unrelated 
   conn.serverSend(reply(JSON.parse(await conn.nextSent()).id, 'snapshot', 'other'));
   await side;
   conn.serverSend({ method: 'thread/snapshot', params: {}, feed: { id: 't2', epoch: 'other', seq: 0 } });
-  for (const [id, threadId, surfaceThreadId] of [['before', 't1', 't1'], ['held', 'worker', 't1'], ['side', 't2', 't2']]) {
+  for (const [id, threadId, surfaceThreadId] of [
+    ['before', 't1', 't1'],
+    ['held', 'worker', 't1'],
+    ['side', 't2', 't2'],
+  ]) {
     conn.serverSend({ id, method: 'item/tool/requestApproval', params: { threadId, surfaceThreadId } });
   }
   const events: string[] = [];
@@ -723,7 +734,13 @@ test('a post-head worker resolution waits for the surface prefix, not unrelated 
   conn.serverSend(resolved('t1', 'before'));
   conn.serverSend({
     id: heads.id,
-    result: { feedIds: ['t1', 't2'], positions: [{ epoch: 'te', seq: 1 }, { epoch: 'other', seq: 0 }] },
+    result: {
+      feedIds: ['t1', 't2'],
+      positions: [
+        { epoch: 'te', seq: 1 },
+        { epoch: 'other', seq: 0 },
+      ],
+    },
   });
   conn.serverSend(resolved('worker', 'held'));
   conn.serverSend(resolved('t2', 'side'));

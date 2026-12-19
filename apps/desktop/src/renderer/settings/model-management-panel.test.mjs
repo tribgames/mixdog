@@ -126,13 +126,25 @@ test('bulk select applies to the current filter only', async (t) => {
   const calls = [];
   await mount(t, async (...args) => calls.push(args));
   await click(document.querySelector('[data-model-provider="openai-oauth"]'));
-  await click(button('Hidden', card()));
+  const filter = card().querySelector('.model-mgmt-tools-top [role="combobox"][aria-label="Filter"]');
+  const pickFilter = async (label) => {
+    await click(filter);
+    const menu = document.getElementById(filter.getAttribute('aria-controls'));
+    assert.deepEqual(
+      [...menu.querySelectorAll('[role="option"]')].map((option) => option.textContent),
+      ['All', 'Shown', 'Hidden', 'In use']
+    );
+    await click([...menu.querySelectorAll('[role="option"]')].find((option) => option.textContent === label));
+  };
+  assert.equal(filter.textContent, 'All');
+  await pickFilter('Hidden');
+  assert.equal(filter.textContent, 'Hidden');
   assert.deepEqual(
     [...card().querySelectorAll('[data-model-row]')].map((row) => row.dataset.modelRow),
     ['gpt-5.4']
   );
   await click(button('Select all', card()));
-  await click(button('All', card()));
+  await pickFilter('All');
   assert.equal(checkbox('gpt-5.4').checked, true);
   assert.equal(checkbox('gpt-5.5').checked, true);
   assert.match(card().textContent, /1 changed/);
@@ -187,6 +199,18 @@ test('opening a hidden custom model shows its saved favorite even outside the li
   assert.equal(button('Save', card()).disabled, true);
   await click(star);
   assert.equal(button('Save', card()).disabled, false);
+});
+
+test('a reload keeps the listed providers; only a cold open shows the delayed placeholder', async (t) => {
+  const render = await mountLive(t, { __loadedSections: [] });
+  const placeholder = () => document.querySelector('.settings-panel-placeholder');
+  assert.ok(placeholder(), 'nothing loaded yet: the placeholder holds the page');
+  assert.ok(placeholder().querySelector('.mx-loading-delayed'), 'its line waits out the loader delay');
+  await render(data);
+  assert.deepEqual(providerIds(), ['openai-oauth']);
+  await render({ __loadedSections: [] });
+  assert.equal(placeholder(), null, 'a reload never swaps the list for the placeholder');
+  assert.deepEqual(providerIds(), ['openai-oauth']);
 });
 
 test('an open card keeps its edits through catalog updates and a missing provider', async (t) => {

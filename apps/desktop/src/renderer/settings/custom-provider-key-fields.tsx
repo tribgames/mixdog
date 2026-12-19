@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { Plus, X } from 'lucide-react';
 
 import { t } from '../i18n';
 import type { PanelContext, RecordValue } from './capability-data';
@@ -78,7 +78,8 @@ export function CustomProviderExtraKeys({
         disabled={disabled || values.length >= MAX_EXTRA_KEYS}
         onClick={() => onChange([...values, { apiKey: '' }])}
       >
-        + {t('Add key')}
+        <Plus aria-hidden="true" size={16} />
+        {t('Add key')}
       </button>
     </>
   );

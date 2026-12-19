@@ -49,16 +49,15 @@ test('developer settings are a local-only Support category ahead of shortcuts', 
   assert.equal(settingsCategoryForSurface('developer', false), 'developer');
 });
 
-test('the rail runs in Basics, AI behavior, Integrations, Harness configuration and Support sections, Bots right after General', () => {
+test('the rail runs in Basics, AI behavior, Integrations, Support and Harness configuration sections, Bots right after General', () => {
   const local = settingsCategoriesForSurface(false);
   const harnessOrder = [
     'harness-system',
-    'harness-model',
+    'harness-roles',
     'harness-tools',
     'output-style',
     'delegation',
-    'harness-flow',
-    'harness-roles',
+    'harness-model',
   ];
   assert.deepEqual(
     local.map((category) => category.value),
@@ -75,17 +74,17 @@ test('the rail runs in Basics, AI behavior, Integrations, Harness configuration 
       'models',
       'connection',
       'auth',
-      ...harnessOrder,
       'system',
       'developer',
       'shortcuts',
       'about',
+      ...harnessOrder,
     ]
   );
   const groups = local.map((category) => category.group);
   assert.deepEqual(
     groups.filter((group, index) => group !== groups[index - 1]),
-    ['Basics', 'AI behavior', 'Integrations', 'Harness configuration', 'Support'],
+    ['Basics', 'AI behavior', 'Integrations', 'Support', 'Harness configuration'],
     'each section is one adjacent run'
   );
   assert.equal(SETTINGS_CATEGORIES.find((category) => category.value === 'bots')?.label, 'Bots');

@@ -171,7 +171,7 @@ test('tab strip shows a globe icon, the page title and a close control for a bro
     );
     const node = host.querySelector(`[data-tab-key="${tab.key}"]`);
     assert.ok(node);
-    assert.equal(node.querySelector('svg.lucide-globe')?.getAttribute('width'), '15');
+    assert.equal(node.querySelector('svg.lucide-globe')?.getAttribute('width'), '16');
     assert.equal(node.querySelector('.workspace-tab-main span').textContent, 'Example page');
     assert.ok(node.querySelector('.workspace-tab-close'));
   } finally {

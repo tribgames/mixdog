@@ -1,8 +1,8 @@
--- index/store.sqlite, user_version 21: catalog + history projection + submission receipts.
+-- index/store.sqlite, user_version 22: catalog + history projection + submission receipts.
 -- Bump user_version with every change to this file. 18 is the first released version, and every step from it ships
 -- with its own in-place step (18 to 19: `sqlite.rs` `upgrade_from_18`; 19 to 20: `upgrade_from_19`, the
 -- `history_turn` index; 20 to 21: `upgrade_from_20`, the turn end form and
--- `compactions_cid`) unless it changes what the logs are projected
+-- `compactions_cid`; 21 to 22: `upgrade_from_21`, the guarded `session_search_update`) unless it changes what the logs are projected
 -- into: a rebuild reads every log, and on a long-used data directory it took minutes. A rebuild stays for an index no
 -- step reaches (a dev build's, a damaged one, a change whose rows must be derived again).
 -- Derived and rebuildable from sessions/*/log.* (FORMAT.md §8). Holds no user data.
@@ -11,7 +11,7 @@
 
 PRAGMA application_id = 1297631576; -- 0x4D584958 'MXIX'
 PRAGMA auto_vacuum = INCREMENTAL;
-PRAGMA user_version = 21;
+PRAGMA user_version = 22;
 
 -- Key/value: GC state (`gc:*`), maintenance job cursors (`job:<id>`).
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
@@ -178,8 +178,13 @@ CREATE TRIGGER session_search_delete AFTER DELETE ON sessions BEGIN
         VALUES ('delete', OLD.sid, OLD.title_fold, OLD.preview_fold, OLD.cwd_fold, OLD.project_fold, OLD.id_fold,
                 OLD.model_fold, OLD.source_fold);
 END;
+-- Guarded: the catalog upsert sets every fold column on each activity or status write, and rewriting unchanged
+-- postings would write new FTS segments each time. `sqlite.rs` `SESSION_SEARCH_UPDATE_TRIGGER` is the same trigger.
 CREATE TRIGGER session_search_update
     AFTER UPDATE OF title_fold, preview_fold, cwd_fold, project_fold, id_fold, model_fold, source_fold ON sessions
+    WHEN NEW.title_fold IS NOT OLD.title_fold OR NEW.preview_fold IS NOT OLD.preview_fold OR NEW.cwd_fold IS NOT OLD.cwd_fold
+      OR NEW.project_fold IS NOT OLD.project_fold OR NEW.id_fold IS NOT OLD.id_fold OR NEW.model_fold IS NOT OLD.model_fold
+      OR NEW.source_fold IS NOT OLD.source_fold
 BEGIN
     INSERT INTO session_search(session_search, rowid, title_fold, preview_fold, cwd_fold, project_fold, id_fold,
             model_fold, source_fold)

@@ -97,15 +97,13 @@ function rowsFor(items, busy, { thinking = busy, settled: onlySettled = false } 
 // The renderer's "this group stays open" is the row model's own `open` field.
 const stillOpen = (row) => Boolean(row.open);
 
-test('a group keeps its in-progress wording between calls and reads finished only when its turn ends', async () => {
+test('a group keeps the wording it started with between calls and after its turn ends', async () => {
   const dom = installDom();
   try {
     const recorded = [];
-    for (const [step, items, busy] of TURN) {
-      const rows = rowsFor(items, busy);
-      const running = stillOpen(rows.find((row) => row._tag === 'ToolActivity'));
+    for (const [step, items] of TURN) {
       await act(async () => {
-        dom.root.render(React.createElement(ToolActivityGroup, { items, disclosureScope: 'wording', running }));
+        dom.root.render(React.createElement(ToolActivityGroup, { items, disclosureScope: 'wording' }));
       });
       recorded.push([step, document.querySelector('.tool-activity-title b').textContent]);
     }
@@ -117,7 +115,7 @@ test('a group keeps its in-progress wording between calls and reads finished onl
       ['C and D run in parallel', 'Run 1 command, Read file, Search code, Edit 1 file'],
       ['D finishes before C', 'Run 1 command, Read file, Search code, Edit 1 file'],
       ['C finishes; nothing else started yet', 'Run 1 command, Read file, Search code, Edit 1 file'],
-      ['the turn ends', 'Ran 1 command, Read file, Searched code, Edited 1 file'],
+      ['the turn ends', 'Run 1 command, Read file, Search code, Edit 1 file'],
     ]);
   } finally {
     await act(async () => dom.root.unmount());
@@ -130,11 +128,9 @@ test('the group readout shows only while a call runs, timed from the earliest ru
   const dom = installDom();
   try {
     const recorded = [];
-    for (const [step, items, busy] of TURN) {
-      const rows = rowsFor(items, busy);
-      const running = stillOpen(rows.find((row) => row._tag === 'ToolActivity'));
+    for (const [step, items] of TURN) {
       await act(async () => {
-        dom.root.render(React.createElement(ToolActivityGroup, { items, disclosureScope: 'readout', running }));
+        dom.root.render(React.createElement(ToolActivityGroup, { items, disclosureScope: 'readout' }));
       });
       const shown = document.querySelector('.tool-activity-header .tool-working-elapsed')?.textContent ?? null;
       recorded.push([step, shown === null ? null : Number.parseInt(shown, 10)]);

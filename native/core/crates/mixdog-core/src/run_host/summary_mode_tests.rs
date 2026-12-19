@@ -72,7 +72,8 @@ impl SummaryHost for Host {
         Ok(self.ready.contains(provider))
     }
     fn whole_window(&self, provider: &str, model: &str) -> u64 {
-        self.windows.get(&(provider.to_owned(), model.to_owned())).copied().expect("a window is known for the model asked")
+        // A model no window is stated for answers 0, as the catalog-backed host does.
+        self.windows.get(&(provider.to_owned(), model.to_owned())).copied().unwrap_or(0)
     }
     fn calibration(&self, _: &str, _: &str) -> f64 {
         1.25

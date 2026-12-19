@@ -147,6 +147,16 @@ pub struct TestCompaction {
     /// A compaction that commits its result as the host's does (`HostManualCompaction::compact` commits through the
     /// directory): `compact` answers what it answers instead of `result`.
     pub commits: Mutex<Option<CommitWith>>,
+    /// When the idle thread's summary starts (`idle_prep_at`); `None`, as for a cache that never expires.
+    pub idle_at: Mutex<Option<f64>>,
+    /// Each idle summary started (`prepare <thread>`) and each let go at a turn start (`drop <thread>`).
+    pub idle_preps: Mutex<Vec<String>>,
+    /// Wakes after an idle summary call is recorded.
+    pub idle_called: tokio::sync::Notify,
+    /// What the thread's background summaries spent, handed to the ledger recorder at its close.
+    pub closing_spends: Mutex<Vec<mixdog_agent::env::SummarySpend>>,
+    /// An idle summary waits on it before asking whether the thread is still idle, when set.
+    pub idle_hold: Mutex<Option<Arc<tokio::sync::Notify>>>,
 }
 
 /// What [`TestCompaction::commits`] runs for a thread.
@@ -202,6 +212,34 @@ impl super::turn_ops::ManualCompaction for TestCompaction {
     async fn post_compact(&self, _: &ThreadId, trigger: &str) {
         lock(&self.calls).push(format!("post {trigger}"));
     }
+    fn idle_prep_at(&self, _: &ThreadId, _: &mixdog_store::schema::record::Header) -> Option<f64> {
+        *lock(&self.idle_at)
+    }
+    async fn prepare_idle(&self, thread: &ThreadId, still_idle: &(dyn Fn() -> bool + Send + Sync)) {
+        let hold = lock(&self.idle_hold).clone();
+        if let Some(hold) = hold {
+            lock(&self.idle_preps).push(format!("asked {}", thread.as_str()));
+            self.idle_called.notify_waiters();
+            hold.notified().await;
+        }
+        if !still_idle() {
+            lock(&self.idle_preps).push(format!("late {}", thread.as_str()));
+            self.idle_called.notify_waiters();
+            return;
+        }
+        lock(&self.idle_preps).push(format!("prepare {}", thread.as_str()));
+        self.idle_called.notify_waiters();
+    }
+    fn close_prep(&self, _: &ThreadId, record: mixdog_agent::compact::prep::SpendRecorder) {
+        let spends = std::mem::take(&mut *lock(&self.closing_spends));
+        if !spends.is_empty() {
+            record(spends);
+        }
+    }
+    fn drop_idle_prep(&self, thread: &ThreadId) {
+        lock(&self.idle_preps).push(format!("drop {}", thread.as_str()));
+        self.idle_called.notify_waiters();
+    }
     async fn offload_candidates(&self, thread: &ThreadId) -> Vec<std::path::PathBuf> {
         // Read before the gate: a test that holds the listing decides what it lists by then.
         let offloads = lock(&self.offloads).clone();
@@ -248,6 +286,7 @@ impl super::turn_ops::ManualCompaction for TestCompaction {
             images: Arc::new(TextOnly),
             native: Vec::new(),
             agent_mode: false,
+            model_window: None,
         })
     }
     async fn prepare_books(&self, _: &ThreadId, provider: &str, messages: &[mixdog_agent::message::AgentMessage]) {

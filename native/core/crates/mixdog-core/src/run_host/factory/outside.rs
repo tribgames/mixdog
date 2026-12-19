@@ -34,6 +34,14 @@ use super::super::reactions::ReactionScope;
 use super::super::reactions::ReactionTargets;
 use super::*;
 
+mod history;
+
+pub use history::History;
+use history::due;
+use history::header_compacted_at;
+use history::header_context_tokens;
+use history::header_window_policy;
+
 fn final_reply_save_failed(err: &RunError) -> RunOutcome {
     let (cause, message) = match err {
         RunError::Closed => ("closed", "The turn's final reply could not be saved because the session closed."),
@@ -516,495 +524,6 @@ impl OutsideReport {
 /// A job's hook for the tool results its turn gains.
 pub type ToldResult = dyn Fn(&mixdog_agent::agent_tool::flow::seams::ToolResultMessage) + Send + Sync;
 
-/// The conversation a session holds from before a turn, for an agent that starts without it.
-pub struct History {
-    port: RunPort,
-    /// Live reader of the session's model context (all rows since last compaction except `turn_input.0`).
-    context: mixdog_core_session::session::run::ModelContext,
-    rows: Vec<(ItemId, Value)>,
-    /// Set when reading the live model context failed while preparing a continuation round's history.
-    rows_error: Option<String>,
-    input: (ItemId, Value),
-    /// The turn's original input row whose id `ModelContext::read` excludes; kept separate from `input` on continuation rounds.
-    turn_input: (ItemId, Value),
-    /// Hidden rows committed right after `input` before handoff (e.g. sourced preloaded skill bodies) that must be
-    /// preserved in a fresh-session compaction replacement for replay and future skill-update detection.
-    after_input: Vec<(ItemId, Value)>,
-    /// The model context as a run of the loop left it when a route hop handed the turn to the agent, the turn's input in
-    /// its place: what the loop did of the turn, which the agent is told with the rest. Empty for a turn the agent runs
-    /// from its start, or one the loop added nothing to.
-    taken_over: Vec<(ItemId, Value)>,
-    /// How many rows the session's model context holds ahead of the turn's input: the rows before the turn, or the
-    /// summary a compaction of this turn stored in their place.
-    held: Arc<std::sync::atomic::AtomicUsize>,
-    /// When the session's context was last compacted, by its header.
-    compacted_at: Option<f64>,
-    budget_tokens: u64,
-    compact_settings: Option<mixdog_agent::boundary::CompactSettings>,
-    is_continuation: bool,
-    clock: Arc<dyn Clock>,
-    /// The session's reading of the agent's context and the trigger it reached, when it reached it.
-    due: Option<(u64, u64)>,
-    /// Set once automatic compaction fails in this turn so continuation rounds of the same turn do not storm.
-    compaction_failed: Arc<std::sync::atomic::AtomicBool>,
-    /// Where the prompt fold a stored summary owes is taken, as a run of the loop takes its compaction's.
-    fold: Arc<dyn mixdog_agent::env::McpCatalog>,
-    /// The system messages of the session's prompt as the fold of the last summary this history stored left them,
-    /// or the error if rebuilding the prompt/tools after storing the compaction failed.
-    rebuilt: Mutex<Result<Option<Vec<AgentMessage>>, String>>,
-    /// The turn's calls, which take the tools a fold leaves.
-    calls: Arc<HandedCalls>,
-    /// The session's folder as it stands now.
-    live_cwd: Option<mixdog_agent::tools::LiveCwd>,
-}
-
-/// The reading and the trigger of a context that reached the session's compaction trigger: the pressure a provider's
-/// session reads before a request is the prompt its provider last measured, and an agent's is what the agent last
-/// reported it holds.
-fn due(policy: Option<&mixdog_agent::boundary::CompactPolicy>, context_tokens: Option<u64>) -> Option<(u64, u64)> {
-    let (policy, used) = policy.zip(context_tokens)?;
-    let trigger = policy.trigger_tokens.max(1);
-    (used >= trigger).then_some((used, trigger))
-}
-
-fn header_positive_u64(header: &Header, key: &str) -> Option<u64> {
-    let n = header.get(key).and_then(Value::as_f64)?.floor();
-    (n.is_finite() && n >= 1.0).then_some(n as u64)
-}
-
-fn header_compacted_at(header: &Header) -> Option<f64> {
-    header.get("compaction")?.get("lastCompactAt")?.as_f64()
-}
-
-fn header_context_tokens(header: &Header) -> Option<u64> {
-    if header.get("lastContextTokensStaleAfterCompact") == Some(&Value::Bool(true)) {
-        return None;
-    }
-    header_positive_u64(header, "lastContextTokens")
-}
-
-fn resolve_policy_for_window(
-    settings: Option<&mixdog_agent::boundary::CompactSettings>,
-    effective_window: Option<u64>,
-) -> Option<mixdog_agent::boundary::CompactPolicy> {
-    let mut settings = settings?.clone();
-    if let Some(window) = effective_window.filter(|window| *window > 0) {
-        settings.context_window = Some(window);
-        if let Some(boundary) = settings.explicit_boundary.as_mut() {
-            *boundary = (*boundary).min(window);
-        }
-    }
-    mixdog_agent::boundary::CompactPolicy::resolve(&settings).filter(|policy| policy.boundary_tokens > 0)
-}
-
-fn header_window_policy(settings: Option<&mixdog_agent::boundary::CompactSettings>, header: &Header) -> Option<mixdog_agent::boundary::CompactPolicy> {
-    let mut settings = settings?.clone();
-    if let Some(window) = header_positive_u64(header, "contextWindow") {
-        settings.context_window = Some(window);
-    }
-    if let Some(boundary) = header_positive_u64(header, "compactBoundaryTokens") {
-        settings.explicit_boundary = Some(boundary);
-    }
-    if let Some(limit) = header_positive_u64(header, "autoCompactTokenLimit") {
-        settings.auto_limit = Some(limit);
-    }
-    mixdog_agent::boundary::CompactPolicy::resolve(&settings).filter(|policy| policy.boundary_tokens > 0)
-}
-
-impl History {
-    /// A row produced by a model or tool in an earlier turn, excluding synthetic context acks.
-    fn is_reply(row: &Value) -> bool {
-        match row.get("role").and_then(Value::as_str) {
-            Some("assistant") => row.pointer("/meta/source").and_then(Value::as_str) != Some("context-ack"),
-            Some("tool") => true,
-            _ => false,
-        }
-    }
-
-    /// A user row of a turn that failed with no reply recorded after it.
-    fn is_unanswered_failed_user(rows: &[&Value], index: usize) -> bool {
-        let row = rows[index];
-        row.get("role").and_then(Value::as_str) == Some("user")
-            && row.pointer("/meta/transcript/completion/status").and_then(Value::as_str) == Some("failed")
-            && !rows[index + 1..].iter().any(|later| Self::is_reply(later))
-    }
-
-    fn effective_rows(&self) -> std::borrow::Cow<'_, [(ItemId, Value)]> {
-        if !self.taken_over.is_empty() {
-            std::borrow::Cow::Borrowed(&self.taken_over)
-        } else if self.is_continuation {
-            std::borrow::Cow::Owned(self.splice_turn_input(&self.rows))
-        } else {
-            std::borrow::Cow::Borrowed(&self.rows)
-        }
-    }
-
-    /// The session holds a conversation from before the turn, or a run of the loop left part of the turn done.
-    pub fn holds_conversation(&self) -> bool {
-        if self.rows_error.is_some() {
-            return false;
-        }
-        if !self.taken_over.is_empty() {
-            return true;
-        }
-        use mixdog_core_ports::ports::route::is_summary_anchor;
-        use mixdog_core_session::session::route_session::has_user_conversation;
-        let rows = self.effective_rows();
-        let user = rows.iter().any(|(_, row)| has_user_conversation(std::slice::from_ref(row)));
-        let reply = rows.iter().any(|(_, row)| Self::is_reply(row) || is_summary_anchor(row));
-        user && reply
-    }
-
-    /// The rows the agent is told: the conversation before the turn, or all a run of the loop left of it.
-    fn told_rows(&self) -> &[(ItemId, Value)] {
-        if self.taken_over.is_empty() { &self.rows } else { &self.taken_over }
-    }
-
-    /// The summary an earlier compaction left standing for the conversation, handed over as it stands; none once a run
-    /// of the loop did part of the turn, which a summary is made of.
-    fn standing(&self) -> Option<Result<mixdog_agent::compact::fresh::Handoff, String>> {
-        if self.rows_error.is_some() || !self.taken_over.is_empty() {
-            return None;
-        }
-        let rows = self.effective_rows();
-        Self::standing_summary(&rows.iter().map(|(_, row)| row).collect::<Vec<_>>(), self.compacted_at)
-    }
-
-    /// The summary an earlier compaction left in `rows`, where they hold nothing the user said since: the structured
-    /// handoff an agent is handed as it stands. `None` for rows that hold a conversation, or no summary. A request the
-    /// compaction of `compacted_at` kept beside its summary was said before it, and is part of what it left.
-    fn standing_summary(rows: &[&Value], compacted_at: Option<f64>) -> Option<Result<mixdog_agent::compact::fresh::Handoff, String>> {
-        use mixdog_core_ports::ports::route::is_summary_anchor;
-        use mixdog_core_session::session::route_session::has_user_conversation;
-        let summarized = rows.iter().any(|row| is_summary_anchor(row));
-        let kept =
-            |row: &Value| row.pointer("/meta/transcript/at").and_then(Value::as_f64).zip(compacted_at).is_some_and(|(said, compacted)| said <= compacted);
-        let conversation = rows
-            .iter()
-            .enumerate()
-            .any(|(i, row)| !Self::is_unanswered_failed_user(rows, i) && !kept(row) && has_user_conversation(std::slice::from_ref(*row)));
-        (summarized && !conversation).then(|| {
-            Self::handoff_of(
-                rows.iter()
-                    .enumerate()
-                    .filter(|&(i, row)| row.get("role").and_then(Value::as_str) != Some("system") && !Self::is_unanswered_failed_user(rows, i))
-                    .map(|(_, row)| *row),
-            )
-        })
-    }
-
-    /// Decodes `rows` into a structured [`mixdog_agent::compact::fresh::Handoff`] so archive-pointer
-    /// filtering happens by message structure once the target ACP session's reachability is known.
-    fn handoff_of<'a>(rows: impl IntoIterator<Item = &'a Value>) -> Result<mixdog_agent::compact::fresh::Handoff, String> {
-        let mut decoded = Vec::new();
-        for row in rows {
-            let message = message_of(row).map_err(|error| format!("the summary holds a row this build cannot read: {error}"))?;
-            decoded.push(message);
-        }
-        Ok(mixdog_agent::compact::fresh::Handoff::from_messages(decoded))
-    }
-
-    /// `rows` as the text an agent reads: each row that says something or calls a tool, under who said it.
-    #[cfg(test)]
-    fn told<'a>(rows: impl IntoIterator<Item = &'a Value>) -> Result<String, String> {
-        Self::handoff_of(rows).map(|handoff| handoff.render_body(true))
-    }
-
-    /// Summarizes the conversation with the session's own compactor, makes the result the session's stored context, and
-    /// returns it as a structured handoff for the agent: what a run of the loop did of the turn before a route hop
-    /// handed it over is in it. A context that holds only the summary of an earlier compaction is handed over as it
-    /// stands; `None` for a session with neither. A summary that cannot be made, or stored, is the error.
-    pub async fn hand_over(&self) -> Result<Option<mixdog_agent::compact::fresh::Handoff>, String> {
-        if let Some(error) = &self.rows_error {
-            return Err(error.clone());
-        }
-        if let Some(summary) = self.standing() {
-            return summary.map(Some);
-        }
-        if !self.holds_conversation() {
-            return Ok(None);
-        }
-        if self.is_continuation {
-            let live = self.splice_turn_input(&self.rows);
-            return self.compact_live_rows(&live, self.budget_tokens).await;
-        }
-        let summary = self.summarize(true).await?;
-        Ok(Some(self.with_compaction_reminder(summary).await))
-    }
-
-    /// Whether [`Self::hand_over`] has a summary to make: a conversation with no earlier summary standing for it.
-    pub fn hand_over_summarizes(&self) -> bool {
-        self.rows_error.is_none() && self.standing().is_none() && self.holds_conversation()
-    }
-
-    /// Whether the session holds a standing stored summary that has not yet received any post-compaction reply,
-    /// so a stale `AGENT_SESSION` header must never skip it by reopening an older pre-compaction session.
-    pub fn has_undelivered_summary(&self) -> bool {
-        if self.rows_error.is_some() || !self.taken_over.is_empty() {
-            return false;
-        }
-        let effective = self.effective_rows();
-        let rows: Vec<&Value> = effective.iter().map(|(_, row)| row).collect();
-        let Some(anchor_pos) = rows.iter().rposition(|row| mixdog_core_ports::ports::route::is_summary_anchor(row)) else {
-            return false;
-        };
-        let kept =
-            |row: &Value| row.pointer("/meta/transcript/at").and_then(Value::as_f64).zip(self.compacted_at).is_some_and(|(said, compacted)| said <= compacted);
-        let replied_since = rows[anchor_pos + 1..].iter().any(|row| !kept(row) && Self::is_reply(row));
-        !replied_since && Self::standing_summary(&rows, self.compacted_at).is_some()
-    }
-
-    /// The system messages of the session's prompt as the last summary this history stored rebuilt them, which the next
-    /// turn is asked with; `Ok(None)` while it stored none or the session's prompt is never rebuilt; `Err` when
-    /// rebuilding the prompt or tools failed after storing the compaction so no request may go out under stale rules.
-    pub fn rebuilt_prompt(&self) -> Result<Option<Vec<AgentMessage>>, String> {
-        lock(&self.rebuilt).clone()
-    }
-
-    /// The session's folder as it stands now, which a workspace move during the turn changed; `None` where the turn
-    /// does not read it.
-    pub fn live_cwd(&self) -> Option<mixdog_core_api::domain::common::AbsPath> {
-        self.live_cwd.as_ref().and_then(|live| live())
-    }
-
-    /// The agent's context reached the session's compaction trigger: the reading and the trigger.
-    pub fn compaction_due(&self) -> Option<(u64, u64)> {
-        if self.compaction_failed.load(Ordering::SeqCst) {
-            return None;
-        }
-        self.due
-    }
-
-    /// The session's automatic compaction trigger (in tokens) when running under `effective_window`, or `None` when
-    /// automatic compaction is off.
-    pub fn auto_compaction_trigger(&self, effective_window: u64) -> Option<u64> {
-        if self.compaction_failed.load(Ordering::SeqCst) {
-            return None;
-        }
-        resolve_policy_for_window(self.compact_settings.as_ref(), Some(effective_window)).map(|policy| policy.trigger_tokens.max(1))
-    }
-
-    /// The session's automatic compaction, for a context the agent holds: the stored conversation is summarized as
-    /// [`Self::hand_over`] summarizes it, whatever it holds since an earlier summary (the agent's own turns are in it),
-    /// the summary is stored as the session's context, and only then does the header stop naming the agent's session.
-    /// `None` for a session whose stored context is empty; an error leaves the agent's session intact.
-    pub async fn compact(&self) -> Result<Option<mixdog_agent::compact::fresh::Handoff>, String> {
-        if let Some(error) = &self.rows_error {
-            self.compaction_failed.store(true, Ordering::SeqCst);
-            return Err(error.clone());
-        }
-        if self.is_continuation {
-            let live = self.splice_turn_input(&self.rows);
-            return self.compact_live_rows(&live, self.budget_tokens).await;
-        }
-        if self.told_rows().iter().all(|(_, row)| row.get("role").and_then(Value::as_str) == Some("system")) {
-            self.compaction_failed.store(true, Ordering::SeqCst);
-            return Ok(None);
-        }
-        let summary = match self.summarize(true).await {
-            Ok(summary) => summary,
-            Err(err) => {
-                self.compaction_failed.store(true, Ordering::SeqCst);
-                return Err(err);
-            }
-        };
-        Ok(Some(self.with_compaction_reminder(summary).await))
-    }
-
-    /// `summary` with what a compaction before a provider's send gives the request it keeps: the session's Goal and its
-    /// open step list, which the summary took the tool results of. The agent that goes on reads them with the summary.
-    async fn with_compaction_reminder(&self, summary: mixdog_agent::compact::fresh::Handoff) -> mixdog_agent::compact::fresh::Handoff {
-        match self.port.compaction_goal_reminder(false).await.ok().flatten() {
-            Some(reminder) => {
-                let _ = self.port.acknowledge_goal_reminder(reminder.revision).await;
-                summary.with_reminder(reminder.content)
-            }
-            None => summary,
-        }
-    }
-
-    /// Compacts the live in-progress conversation mid-turn (including this turn's input and every assistant/tool row
-    /// committed during the turn), stores Mixdog's summary as the session's context, then leaves the agent's session
-    /// behind, and returns the summary as a structured handoff for the fresh agent session.
-    pub async fn compact_mid_turn(&self, effective_window: Option<u64>) -> Result<Option<mixdog_agent::compact::fresh::Handoff>, String> {
-        let live_rows = match self.context.read().await {
-            Ok(rows) => rows,
-            Err(error) => {
-                self.compaction_failed.store(true, Ordering::SeqCst);
-                return Err(format!("the live conversation could not be read for mid-turn compaction: {error:?}"));
-            }
-        };
-        let full = self.splice_turn_input(&live_rows);
-        let budget = resolve_policy_for_window(self.compact_settings.as_ref(), effective_window)
-            .map(|policy| policy.target_budget())
-            .unwrap_or(self.budget_tokens)
-            .max(super::super::inheritance_fit::MIN_COMPACT_BUDGET_TOKENS);
-        self.compact_live_rows(&full, budget).await
-    }
-
-    fn splice_turn_input(&self, live_rows: &[(ItemId, Value)]) -> Vec<(ItemId, Value)> {
-        if live_rows.iter().any(|(id, _)| *id == self.turn_input.0) {
-            return live_rows.to_vec();
-        }
-        let at = self.held.load(Ordering::SeqCst).min(live_rows.len());
-        let mut full = Vec::with_capacity(live_rows.len() + 1);
-        full.extend_from_slice(&live_rows[..at]);
-        full.push(self.turn_input.clone());
-        full.extend_from_slice(&live_rows[at..]);
-        full
-    }
-
-    async fn compact_live_rows(&self, full: &[(ItemId, Value)], budget_tokens: u64) -> Result<Option<mixdog_agent::compact::fresh::Handoff>, String> {
-        if full.iter().all(|(_, row)| row.get("role").and_then(Value::as_str) == Some("system")) {
-            self.compaction_failed.store(true, Ordering::SeqCst);
-            return Ok(None);
-        }
-        let summary = match self.summarize_rows(full, &self.turn_input, budget_tokens, true, true).await {
-            Ok(summary) => summary,
-            Err(err) => {
-                self.compaction_failed.store(true, Ordering::SeqCst);
-                return Err(err);
-            }
-        };
-        Ok(Some(self.with_compaction_reminder(summary).await))
-    }
-
-    /// Summarizes the stored conversation with the session's own compactor, stores the result as the session's
-    /// context and returns it as a structured handoff.
-    async fn summarize(&self, leave_agent_session: bool) -> Result<mixdog_agent::compact::fresh::Handoff, String> {
-        self.summarize_rows(self.told_rows(), &self.input, self.budget_tokens, false, leave_agent_session).await
-    }
-
-    async fn summarize_rows(
-        &self,
-        told: &[(ItemId, Value)],
-        anchor_input: &(ItemId, Value),
-        budget_tokens: u64,
-        include_input_in_text: bool,
-        leave_agent_session: bool,
-    ) -> Result<mixdog_agent::compact::fresh::Handoff, String> {
-        let rows: Vec<Value> = told.iter().map(|(_, row)| row.clone()).collect();
-        let began = self.clock.now_ms();
-        let compacted = self.port.compact_for_heir(&rows, budget_tokens).await.map_err(|error| error.to_string())?;
-        let summarized = self.clock.now_ms();
-        let message_id = |row: &Value| message_of(row).ok().and_then(|message| message.message_id);
-        let non_system: Vec<Value> = compacted
-            .ok_or_else(|| "this session has no compaction to summarize it with".to_owned())?
-            .into_iter()
-            .filter(|row| row.get("role").and_then(Value::as_str) != Some("system"))
-            .collect();
-        let input_id = message_id(&anchor_input.1);
-        let input_pos = non_system.iter().position(|row| match &input_id {
-            Some(id) => message_id(row).as_deref() == Some(id.as_str()),
-            None => (include_input_in_text || !self.taken_over.is_empty()) && row == &anchor_input.1,
-        });
-        // Rows from before the turn stay ahead of `anchor_input`; retained tool/reply rows from this turn stay after it.
-        let (before, after): (Vec<Value>, Vec<Value>) = match input_pos {
-            Some(pos) => (non_system[..pos].to_vec(), non_system[pos + 1..].to_vec()),
-            None => {
-                let after_input = told
-                    .iter()
-                    .position(|(item, row)| item == &anchor_input.0 || input_id.as_deref().is_some_and(|id| message_id(row).as_deref() == Some(id)))
-                    .map(|pos| &told[pos + 1..])
-                    .unwrap_or(&[]);
-                let after_ids: std::collections::HashSet<String> = after_input.iter().filter_map(|(_, row)| message_id(row)).collect();
-                let after_calls: std::collections::HashSet<String> = after_input
-                    .iter()
-                    .filter_map(|(_, row)| message_of(row).ok())
-                    .flat_map(|m| m.tool_calls().iter().map(|c| c.id.clone()).chain(m.tool_call_id().map(str::to_owned)).collect::<Vec<_>>())
-                    .collect();
-                let split = non_system.iter().position(|row| {
-                    message_id(row).is_some_and(|id| after_ids.contains(&id))
-                        || message_of(row).ok().is_some_and(|m| {
-                            m.tool_calls().iter().any(|c| after_calls.contains(&c.id)) || m.tool_call_id().is_some_and(|id| after_calls.contains(id))
-                        })
-                });
-                match split {
-                    Some(pos) => (non_system[..pos].to_vec(), non_system[pos..].to_vec()),
-                    None => (non_system.clone(), Vec::new()),
-                }
-            }
-        };
-        let handoff = if include_input_in_text { Self::handoff_of(non_system.iter())? } else { Self::handoff_of(before.iter().chain(after.iter()))? };
-        let mut replacement = Vec::with_capacity(before.len() + 1 + after.len() + self.after_input.len());
-        let item_of: HashMap<String, ItemId> = told.iter().filter_map(|(item, row)| Some((message_id(row)?, item.clone()))).collect();
-        let mut present_ids: std::collections::HashSet<ItemId> = std::collections::HashSet::new();
-        let push_rows = |out: &mut Vec<(ItemId, Value)>, present: &mut std::collections::HashSet<ItemId>, slice: &[Value]| {
-            for row in slice {
-                let id = message_id(row);
-                let item_id = id.as_ref().and_then(|id| item_of.get(id)).cloned().unwrap_or_else(new_item_id);
-                present.insert(item_id.clone());
-                out.push((item_id, row.clone()));
-            }
-        };
-        push_rows(&mut replacement, &mut present_ids, &before);
-        present_ids.insert(anchor_input.0.clone());
-        replacement.push(anchor_input.clone());
-        push_rows(&mut replacement, &mut present_ids, &after);
-        for (iid, body) in &self.after_input {
-            if present_ids.insert(iid.clone()) {
-                replacement.push((iid.clone(), body.clone()));
-            }
-        }
-        let kept_count = if include_input_in_text || !self.taken_over.is_empty() { replacement.len() } else { before.len() + after.len() };
-        let now_ms = self.clock.now_ms();
-        let compaction = Compaction { replacement, at: now_ms, dropped_count: rows.len().saturating_sub(kept_count) as u64, dropped: None };
-        // Commit Record::Compacted together with the header reset (and AGENT_SESSION unset when leaving the agent
-        // session) in a single atomic outbox unit so a cancel after queueing can never leave Record::Compacted paired
-        // with the old agent session or stale lastContextTokens.
-        let now = mixdog_js::json_number(now_ms as f64);
-        let set = [("lastContextTokens", json!(0)), ("lastContextTokensUpdatedAt", now), ("lastContextTokensStaleAfterCompact", json!(false))]
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), value))
-            .collect();
-        let unset = if leave_agent_session { vec![mixdog_core_session::session::turn_ops::AGENT_SESSION.to_owned()] } else { Vec::new() };
-        let header_change = mixdog_store::schema::record::HeaderChange { set, unset, patch: Default::default() };
-        self.port.compacted_with_header(compaction, header_change).await.map_err(|error| format!("the summary could not be stored: {error:?}"))?;
-        // The calls the summary took out leave the session's context: the ids of the calls that enter it from here on
-        // are told apart from theirs.
-        self.port.calls_left(self.port.call_epoch() + 1);
-        self.held.store(before.len(), Ordering::SeqCst);
-        let stored = self.clock.now_ms();
-        // The write marked the prompt fold it owes. Taken now, the agent's session that goes on from the summary is
-        // opened under the prompt the next turn is asked with; one that fails stays owed to the next turn start and
-        // is surfaced via `rebuilt_prompt()` so the turn fails without sending a request under pre-compaction rules.
-        match self.fold.fold_compacted().await {
-            Ok(Some(system)) => {
-                // The fold may have moved the session's tools, which an agent's session opened from here is listed: the
-                // turn's calls run on the same tools, as a request of the loop's takes the tools of its header.
-                match self.fold.tools().await {
-                    Ok(Some(tools)) => {
-                        self.calls.adopt_tools(tools);
-                        *lock(&self.rebuilt) = Ok(Some(system));
-                    }
-                    Ok(None) => {
-                        *lock(&self.rebuilt) = Ok(Some(system));
-                    }
-                    Err(error) => {
-                        tracing::warn!("[session] the tools a compaction's fold left could not be read: {error}");
-                        *lock(&self.rebuilt) = Err(format!("The tools a compaction's fold left could not be read: {error}"));
-                    }
-                }
-            }
-            Ok(None) => {
-                *lock(&self.rebuilt) = Ok(None);
-            }
-            Err(error) => {
-                tracing::warn!("[session] the prompt a compaction owes could not be rebuilt: {error}");
-                *lock(&self.rebuilt) = Err(format!("The system prompt could not be rebuilt after compaction: {error}"));
-            }
-        }
-        mixdog_rt::turn_trace!(
-            "[session] handover compaction of {} rows: summary {}ms, store {}ms, prompt fold {}ms",
-            rows.len(),
-            summarized - began,
-            stored - summarized,
-            self.clock.now_ms() - stored
-        );
-        Ok(handoff)
-    }
-}
-
 /// What [`drive_outside`] takes over from the turn's start.
 pub(super) struct Outside {
     pub(super) parts: Arc<dyn RunParts>,
@@ -1326,6 +845,73 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
     OutsideOutcome::Done(finish_outside_turn_boxed(completion, outcome).await)
 }
 
+/// The skills an agent's first prompt carries, selected as the loop selects them for its input.
+struct SkillPreload<'a> {
+    port: &'a RunPort,
+    stored_rows: &'a StoredRows,
+    prior_messages: &'a [AgentMessage],
+    /// The input is the user's own new prompt (neither injected nor a retry), so skills are selected from it.
+    select_input: bool,
+}
+
+impl SkillPreload<'_> {
+    /// Commits the skill update notices and the selected skills' rows hidden after the input, and returns the texts the
+    /// first prompt carries for them.
+    async fn run(&self, selector: &dyn SkillSelector, input_body: &Value, committed_after_input: &mut Vec<(ItemId, Value)>) -> Result<Vec<String>, RunOutcome> {
+        let mut extras: Vec<String> = Vec::new();
+        let update_notices = selector.update_notices(self.prior_messages).await;
+        for notice_msg in &update_notices {
+            let text = notice_msg.text();
+            if !text.trim().is_empty() {
+                extras.push(text);
+            }
+        }
+        let mut selected_rows: Vec<AgentMessage> = Vec::new();
+        let applied = if self.select_input
+            && let Ok(input_msg) = message_of(input_body)
+        {
+            selector.select(&input_msg.message.content, true, input_msg.typed, &mut selected_rows).await
+        } else {
+            Vec::new()
+        };
+        if !applied.is_empty()
+            && let Err(error) = self.port.applied_skills(applied).await
+        {
+            return Err(write_failed(error, unstored("the applied skills could not be stored")));
+        }
+        for notice_msg in &update_notices {
+            match commit_hidden_message(self.port, self.stored_rows, notice_msg).await {
+                Ok(committed) => committed_after_input.push(committed),
+                Err(error) => return Err(write_failed(error, unstored("the skill update notice could not be stored"))),
+            }
+        }
+        for skill_msg in &selected_rows {
+            let text = skill_msg.text();
+            if !text.trim().is_empty() {
+                extras.push(text);
+            }
+            match commit_hidden_message(self.port, self.stored_rows, skill_msg).await {
+                Ok(committed) => committed_after_input.push(committed),
+                Err(error) => return Err(write_failed(error, unstored("the skill context could not be stored"))),
+            }
+        }
+        Ok(extras)
+    }
+}
+
+/// The vision an outside turn falls back to when the agent reports none: the assembly's, bound to the turn's route, or
+/// else the header's own reading.
+fn fallback_vision(vision: Option<Arc<dyn ModelVision>>, header: &Header) -> Arc<dyn ModelVision> {
+    match vision {
+        Some(inner) => Arc::new(BoundVision {
+            inner,
+            provider: header.get("provider").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            model: header.get("model").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        }),
+        None => Arc::new(OutsideVision::from_header(header)),
+    }
+}
+
 #[allow(clippy::result_large_err, reason = "the run's outcome, moved out once")]
 async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, OutsideOutcome> {
     let Outside {
@@ -1429,6 +1015,8 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
     // The turn's tools publish each edit's card diff to the turn's review, and the agent edits with tools of its own:
     // the baseline is taken over the turn's workspace before either runs.
     tool_env.review = Some(review.api());
+    // An outside agent's calls go on in the background by the agent session's own hand-off, never on new user input.
+    tool_env.background = None;
     review.start(&worktree);
     let prompts_turn = agents.prompts(&input_body);
     let (input_body, retried) = if !already_carried && taken_over.is_none() && prompts_turn {
@@ -1516,63 +1104,22 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
         && !cancel.is_cancelled()
         && let Some(selector) = &skill_selector
     {
-        let mut extras: Vec<String> = Vec::new();
-        let update_notices = selector.update_notices(&prior_messages).await;
-        for notice_msg in &update_notices {
-            let text = notice_msg.text();
-            if !text.trim().is_empty() {
-                extras.push(text);
-            }
-        }
-        let mut selected_rows: Vec<AgentMessage> = Vec::new();
-        let applied = if !injected
-            && !retried
-            && let Ok(input_msg) = message_of(&input_body)
-        {
-            selector.select(&input_msg.message.content, true, input_msg.typed, &mut selected_rows).await
-        } else {
-            Vec::new()
+        let preload = SkillPreload { port: &port, stored_rows: &stored_rows, prior_messages: &prior_messages, select_input: !injected && !retried };
+        let extras = match preload.run(selector.as_ref(), &input_body, &mut committed_after_input).await {
+            Ok(extras) => extras,
+            Err(outcome) => return Err(OutsideOutcome::Done(outcome)),
         };
-        if !applied.is_empty()
-            && let Err(error) = port.applied_skills(applied).await
-        {
-            return Err(OutsideOutcome::Done(write_failed(error, unstored("the applied skills could not be stored"))));
-        }
-        for notice_msg in &update_notices {
-            match commit_hidden_message(&port, &stored_rows, notice_msg).await {
-                Ok(committed) => committed_after_input.push(committed),
-                Err(error) => return Err(OutsideOutcome::Done(write_failed(error, unstored("the skill update notice could not be stored")))),
-            }
-        }
-        for skill_msg in &selected_rows {
-            let text = skill_msg.text();
-            if !text.trim().is_empty() {
-                extras.push(text);
-            }
-            match commit_hidden_message(&port, &stored_rows, skill_msg).await {
-                Ok(committed) => committed_after_input.push(committed),
-                Err(error) => return Err(OutsideOutcome::Done(write_failed(error, unstored("the skill context could not be stored")))),
-            }
-        }
         for extra in extras {
             initial_outgoing_input = append_text_to_input(&initial_outgoing_input, &extra);
         }
     }
     let limits = super::super::settings::resolve_turn_limits(limits, &header, false, clock.now_ms());
-    let fallback_vision: Arc<dyn ModelVision> = match vision {
-        Some(inner) => Arc::new(BoundVision {
-            inner,
-            provider: header.get("provider").and_then(Value::as_str).unwrap_or_default().to_owned(),
-            model: header.get("model").and_then(Value::as_str).unwrap_or_default().to_owned(),
-        }),
-        None => Arc::new(OutsideVision::from_header(&header)),
-    };
     let vision: Arc<dyn ModelVision> = Arc::new(OutsideSessionVision {
         agents: agents.clone(),
         parts: parts.clone(),
         thread: thread.clone(),
         header: header.clone(),
-        fallback: fallback_vision,
+        fallback: fallback_vision(vision, &header),
     });
     let thread_mcp: Arc<dyn mixdog_agent::env::McpCatalog> = Arc::new(ThreadMcp { parts: parts.clone(), thread: thread.clone(), surface });
     let model = header.get("model").and_then(Value::as_str).unwrap_or_default().to_owned();
@@ -1728,86 +1275,14 @@ async fn next_outside_turn(state: &mut PreparedOutside) -> Result<(OutsideTurn, 
     }
     let history = match state.initial_history.take() {
         Some(history) => history,
-        None => {
-            let round_policy = header_window_policy(state.compact_settings.as_ref(), &state.round_header);
-            let round_context_tokens = header_context_tokens(&state.round_header);
-            let round_budget = round_policy
-                .as_ref()
-                .map_or(state.handoff_budget_tokens, |policy| policy.target_budget())
-                .max(super::super::inheritance_fit::MIN_COMPACT_BUDGET_TOKENS);
-            let (mut rows, rows_error) = match conversation_after(&state.redactor).await {
-                Ok(rows) => (rows, None),
-                Err(error) => {
-                    state.compaction_failed.store(true, Ordering::SeqCst);
-                    (Vec::new(), Some(error))
-                }
-            };
-            if rows_error.is_none()
-                && let Some(pending_final) = state.report.pending_final.as_ref().and_then(|slot| lock(slot).clone())
-                && !rows.iter().any(|(id, _)| *id == pending_final.iid)
-            {
-                rows.push((pending_final.iid, pending_final.body));
-            }
-            History {
-                port: state.port.clone(),
-                context: state.redactor.clone(),
-                rows,
-                rows_error,
-                input: state.turn_input.clone(),
-                turn_input: state.turn_input.clone(),
-                after_input: state.committed_after_input.clone(),
-                taken_over: Vec::new(),
-                held: state.held.clone(),
-                compacted_at: header_compacted_at(&state.round_header),
-                budget_tokens: round_budget,
-                compact_settings: state.compact_settings.clone(),
-                is_continuation: true,
-                clock: state.clock.clone(),
-                due: due(round_policy.as_ref(), round_context_tokens),
-                compaction_failed: state.compaction_failed.clone(),
-                fold: state.thread_mcp.clone(),
-                rebuilt: Mutex::new(Ok(None)),
-                calls: state.calls.clone(),
-                live_cwd: state.live_cwd.clone(),
-            }
-        }
+        None => state.continuation_history().await,
     };
     if state.cancel.is_cancelled() || state.signal.is_aborted() {
         drop(state.pending_terminal.take());
         state.save_pending_reply().await;
         return Err(RunOutcome::Interrupted);
     }
-    let prompt_permit = state.pending_terminal.take().map(|pending| {
-        let end_port = state.end_port.clone();
-        let report = state.report.clone();
-        let guards = state.guards.clone();
-        let transcript = state.transcript.clone();
-        let stored_rows = state.stored_rows.clone();
-        let skill_rows = pending.skill_rows;
-        let on_flushed: OutsidePromptFlushed = Box::new(move |claimed| {
-            Box::pin(async move {
-                if !claimed.is_empty() {
-                    if let Some(slot) = &report.pending_final {
-                        lock(slot).take();
-                    }
-                    if claimed.iter().any(is_typed_prompt) {
-                        guards.note_user_input();
-                    }
-                    if let Some(transcript) = &transcript {
-                        for steer in &claimed {
-                            if is_typed_prompt(steer) {
-                                transcript.user(&steer.content);
-                            }
-                        }
-                    }
-                    for skill_msg in &skill_rows {
-                        let _ = commit_hidden_message(&end_port, &stored_rows, skill_msg).await;
-                    }
-                }
-            })
-        });
-        OutsidePromptPermit { permit: pending.permit, on_flushed }
-    });
+    let prompt_permit = state.pending_terminal.take().map(|pending| state.prompt_permit(pending));
     let mut prompt_input = match state.tail_reminder.text(&state.model).filter(|_| state.prompts_turn) {
         Some(tail) => {
             let mut with_tail = append_text_to_input(&state.current_input, &tail);
@@ -1859,192 +1334,303 @@ async fn next_outside_turn(state: &mut PreparedOutside) -> Result<(OutsideTurn, 
     Ok((begun, pre_progress))
 }
 
-async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Option<Snapshot>, round_outcome: RunOutcome) -> OutsideRoundStep {
+async fn settle_outside_round(state: Box<PreparedOutside>, pre_progress: Option<Snapshot>, round_outcome: RunOutcome) -> OutsideRoundStep {
     if !state.prompts_turn {
         return OutsideRoundStep::Finish(state, round_outcome);
     }
     match round_outcome {
-        RunOutcome::Completed(result) => {
-            state.completed_rounds += 1;
-            state.total_tool_calls += result.tool_calls_total;
-            state.total_iterations += result.iterations.max(1);
-            if !result.content.trim().is_empty() && result.tool_calls_total == 0 && result.stop_reason.as_deref() != Some("refusal") {
-                state.compaction_guard.record_progress();
-            }
-            if state.cancel.is_cancelled() {
-                state.save_pending_reply().await;
-                return state.finish_completed(result);
-            }
-            let send_now_qid = state.report.take_send_now();
-            if send_now_qid.is_none() && result.termination.is_some() {
-                if let Err(error) = flush_pending_final(&state.port, &state.end_port, &state.report, true).await {
-                    return OutsideRoundStep::Finish(state, write_failed(error, final_reply_save_failed));
-                }
-                return state.finish_completed(result);
-            }
-            // 1. Reserve queued Terminal steering input in one actor transition before completion checks
-            // and Stop hooks. When ACP send-now (`turn/steer` -> prioritize) cancelled the round, reserve
-            // ONLY that single entry alone so it goes out alone as the next `session/prompt`.
-            let prefix = state.report.pending_final.as_ref().and_then(|slot| lock(slot).clone());
-            let drain_req = DrainRequest { stage: DrainStage::Terminal, max_priority: Priority::Next };
-            let reserved = if let Some(qid) = send_now_qid {
-                tokio::select! {
-                    biased;
-                    () = state.cancel.cancelled() => Err(RunError::Cancelled),
-                    res = state.port.reserve_steer_by_id(qid, drain_req, state.clock.now_ms(), prefix, state.cancel.clone()) => res,
-                }
-            } else {
-                tokio::select! {
-                    biased;
-                    () = state.cancel.cancelled() => Err(RunError::Cancelled),
-                    res = state.port.reserve_steers(drain_req, None, state.clock.now_ms(), prefix, state.cancel.clone()) => res,
-                }
-            };
-            if matches!(reserved, Err(RunError::Cancelled)) {
-                return state.stopped().await;
-            }
-            if let Ok(Some(permit)) = reserved
-                && !permit.inputs().is_empty()
-            {
-                let mut extras: Vec<String> = Vec::new();
-                let mut pending_skill_rows: Vec<AgentMessage> = Vec::new();
-                for steer in permit.inputs() {
-                    if is_typed_prompt(steer)
-                        && let Some(selector) = &state.skill_selector
-                        && let Ok(msg) = message_of(&json!({ "role": "user", "content": steer.content }))
-                    {
-                        let mut skill_rows = Vec::new();
-                        let _ = selector.select(&msg.message.content, false, true, &mut skill_rows).await;
-                        for skill_msg in skill_rows {
-                            let text = skill_msg.text();
-                            if !text.trim().is_empty() {
-                                extras.push(text);
-                            }
-                            pending_skill_rows.push(skill_msg);
-                        }
-                    }
-                }
-                state.current_input = input_from_steers(permit.inputs(), &extras);
-                state.pending_terminal = Some(PendingTerminalSteers { permit, skill_rows: pending_skill_rows });
-                return OutsideRoundStep::Continue(state);
-            }
-            if state.cancel.is_cancelled() {
-                return state.stopped().await;
-            }
-            // 2. Turn-completion Todo and Goal reminder audit.
-            if !state.hidden_agent {
-                let completion = tokio::select! {
-                    biased;
-                    () = state.cancel.cancelled() => None,
-                    reminder = state.guards.completion_reminder(state.calls.turn_limit_noticed()) => reminder,
-                };
-                if let Some(reminder) = completion {
-                    if let Err(error) = flush_pending_final(&state.port, &state.end_port, &state.report, false).await {
-                        return OutsideRoundStep::Finish(state, write_failed(error, unstored("the assistant reply could not be stored")));
-                    }
-                    let msg = AgentMessage::user(reminder.clone());
-                    if let Err(error) = commit_hidden_message(&state.port, &state.stored_rows, &msg).await {
-                        return OutsideRoundStep::Finish(state, write_failed(error, unstored("the completion reminder could not be stored")));
-                    }
-                    state.current_input = json!({ "role": "user", "content": reminder });
-                    return OutsideRoundStep::Continue(state);
-                }
-            }
-            if state.cancel.is_cancelled() {
-                return state.stopped().await;
-            }
-            // 3. Stop / SubagentStop hook enforcement.
-            if let Some(hooks) = &state.hooks {
-                let active = state.stop_continuations > 0;
-                let verdict = tokio::select! {
-                    biased;
-                    () = state.cancel.cancelled() => None,
-                    verdict = hooks.on_stop(active) => Some(verdict),
-                };
-                let Some(verdict) = verdict else {
-                    return state.stopped().await;
-                };
-                let continued = matches!(verdict, StopVerdict::Continue(_)) && state.stop_continuations < STOP_CONTINUATION_LIMIT;
-                hooks.stop_settled(continued);
-                match verdict {
-                    StopVerdict::Proceed => {}
-                    StopVerdict::Ignored { message, notice } => {
-                        if let Err(error) = flush_pending_final(&state.port, &state.end_port, &state.report, false).await {
-                            return OutsideRoundStep::Finish(state, write_failed(error, final_reply_save_failed));
-                        }
-                        let _ = state.port.coded_notice(message, Tone::Warn, notice).await;
-                    }
-                    StopVerdict::Continue(_) if state.stop_continuations >= STOP_CONTINUATION_LIMIT => {
-                        if let Err(error) = flush_pending_final(&state.port, &state.end_port, &state.report, false).await {
-                            return OutsideRoundStep::Finish(state, write_failed(error, final_reply_save_failed));
-                        }
-                        let _ = state
-                            .port
-                            .coded_notice(
-                                format!("A Stop hook blocked the stop again after {STOP_CONTINUATION_LIMIT} continuations in this turn; the turn ends."),
-                                Tone::Warn,
-                                mixdog_agent::env::NoticePayload::new("stop-hook-limit-reached").param("limit", STOP_CONTINUATION_LIMIT.to_string()),
-                            )
-                            .await;
-                    }
-                    StopVerdict::Continue(reason) => {
-                        state.stop_continuations += 1;
-                        if let Err(error) = flush_pending_final(&state.port, &state.end_port, &state.report, false).await {
-                            return OutsideRoundStep::Finish(state, write_failed(error, unstored("the assistant reply could not be stored")));
-                        }
-                        let text = format!("<system-reminder>\nStop hook: {reason}\n</system-reminder>");
-                        let msg = AgentMessage::sourced(Source::Hook, text.clone());
-                        if let Err(error) = commit_hidden_message(&state.port, &state.stored_rows, &msg).await {
-                            return OutsideRoundStep::Finish(state, write_failed(error, unstored("the stop hook continuation could not be stored")));
-                        }
-                        state.current_input = json!({ "role": "user", "content": text });
-                        return OutsideRoundStep::Continue(state);
-                    }
-                }
-            }
-            if state.cancel.is_cancelled() {
-                return state.stopped().await;
-            }
-            if let Err(error) = flush_pending_final(&state.port, &state.end_port, &state.report, true).await {
-                return OutsideRoundStep::Finish(state, write_failed(error, final_reply_save_failed));
-            }
-            state.finish_completed(result)
-        }
-        RunOutcome::Failed(error) => {
-            if state.report.pending_final.as_ref().is_some_and(|slot| lock(slot).is_some()) {
-                state.report.mark_output();
-                state.save_pending_reply().await;
-            }
-            let (state, error) = match fail_over(state, pre_progress, error).await {
-                Ok(step) => return step,
-                Err(stays) => *stays,
-            };
-            if let Some(hooks) = &state.hooks
-                && !state.cancel.is_cancelled()
-                && !state.signal.is_aborted()
-            {
-                let verdict = hooks.on_stop(state.stop_continuations > 0).await;
-                hooks.stop_settled(false);
-                match verdict {
-                    StopVerdict::Proceed => {}
-                    StopVerdict::Ignored { message, notice } => {
-                        let _ = state.port.coded_notice(message, Tone::Warn, notice).await;
-                    }
-                    StopVerdict::Continue(reason) => {
-                        let _ = state
-                            .port
-                            .coded_notice(
-                                format!("A Stop hook blocked the stop of a turn that cannot go on; it is ignored: {reason}"),
-                                Tone::Warn,
-                                mixdog_agent::env::NoticePayload::new("stop-hook-cannot-continue").detail(reason),
-                            )
-                            .await;
-                    }
-                }
-            }
-            OutsideRoundStep::Finish(state, RunOutcome::Failed(error))
-        }
+        RunOutcome::Completed(result) => state.settle_completed(result).await,
+        RunOutcome::Failed(error) => state.settle_failed(pre_progress, error).await,
         RunOutcome::Interrupted => state.stopped().await,
+    }
+}
+
+/// A step of a completed round's settlement: `Ok` goes on to the next step, `Err` is the step the round ends with.
+type SettleStep = Result<Box<PreparedOutside>, OutsideRoundStep>;
+
+impl PreparedOutside {
+    /// The history a continuation round tells the agent: the session's model context as it stands now, read under the
+    /// refreshed header's compaction policy, with the turn's pending final reply where the context does not hold it yet.
+    async fn continuation_history(&mut self) -> History {
+        let round_policy = header_window_policy(self.compact_settings.as_ref(), &self.round_header);
+        let round_context_tokens = header_context_tokens(&self.round_header);
+        let round_budget = round_policy
+            .as_ref()
+            .map_or(self.handoff_budget_tokens, |policy| policy.target_budget())
+            .max(super::super::inheritance_fit::MIN_COMPACT_BUDGET_TOKENS);
+        let (mut rows, rows_error) = match conversation_after(&self.redactor).await {
+            Ok(rows) => (rows, None),
+            Err(error) => {
+                self.compaction_failed.store(true, Ordering::SeqCst);
+                (Vec::new(), Some(error))
+            }
+        };
+        if rows_error.is_none()
+            && let Some(pending_final) = self.report.pending_final.as_ref().and_then(|slot| lock(slot).clone())
+            && !rows.iter().any(|(id, _)| *id == pending_final.iid)
+        {
+            rows.push((pending_final.iid, pending_final.body));
+        }
+        History {
+            port: self.port.clone(),
+            context: self.redactor.clone(),
+            rows,
+            rows_error,
+            input: self.turn_input.clone(),
+            turn_input: self.turn_input.clone(),
+            after_input: self.committed_after_input.clone(),
+            taken_over: Vec::new(),
+            held: self.held.clone(),
+            compacted_at: header_compacted_at(&self.round_header),
+            budget_tokens: round_budget,
+            compact_settings: self.compact_settings.clone(),
+            is_continuation: true,
+            clock: self.clock.clone(),
+            due: due(round_policy.as_ref(), round_context_tokens),
+            compaction_failed: self.compaction_failed.clone(),
+            fold: self.thread_mcp.clone(),
+            rebuilt: Mutex::new(Ok(None)),
+            calls: self.calls.clone(),
+            live_cwd: self.live_cwd.clone(),
+        }
+    }
+
+    /// The permit the round's prompt carries for the Terminal steers it sends: once the agent's prompt claims them, the
+    /// pending final reply is answered, the typed prompts reach the guards and the transcript, and the skills selected
+    /// for them are committed.
+    fn prompt_permit(&self, pending: PendingTerminalSteers) -> OutsidePromptPermit {
+        let end_port = self.end_port.clone();
+        let report = self.report.clone();
+        let guards = self.guards.clone();
+        let transcript = self.transcript.clone();
+        let stored_rows = self.stored_rows.clone();
+        let skill_rows = pending.skill_rows;
+        let on_flushed: OutsidePromptFlushed = Box::new(move |claimed| {
+            Box::pin(async move {
+                if !claimed.is_empty() {
+                    if let Some(slot) = &report.pending_final {
+                        lock(slot).take();
+                    }
+                    if claimed.iter().any(is_typed_prompt) {
+                        guards.note_user_input();
+                    }
+                    if let Some(transcript) = &transcript {
+                        for steer in &claimed {
+                            if is_typed_prompt(steer) {
+                                transcript.user(&steer.content);
+                            }
+                        }
+                    }
+                    for skill_msg in &skill_rows {
+                        let _ = commit_hidden_message(&end_port, &stored_rows, skill_msg).await;
+                    }
+                }
+            })
+        });
+        OutsidePromptPermit { permit: pending.permit, on_flushed }
+    }
+
+    async fn settle_completed(mut self: Box<Self>, result: Box<mixdog_agent::agent_tool::flow::seams::TurnResult>) -> OutsideRoundStep {
+        self.completed_rounds += 1;
+        self.total_tool_calls += result.tool_calls_total;
+        self.total_iterations += result.iterations.max(1);
+        if !result.content.trim().is_empty() && result.tool_calls_total == 0 && result.stop_reason.as_deref() != Some("refusal") {
+            self.compaction_guard.record_progress();
+        }
+        if self.cancel.is_cancelled() {
+            self.save_pending_reply().await;
+            return self.finish_completed(result);
+        }
+        let send_now_qid = self.report.take_send_now();
+        if send_now_qid.is_none() && result.termination.is_some() {
+            if let Err(error) = flush_pending_final(&self.port, &self.end_port, &self.report, true).await {
+                return OutsideRoundStep::Finish(self, write_failed(error, final_reply_save_failed));
+            }
+            return self.finish_completed(result);
+        }
+        let state = match self.take_terminal_steers(send_now_qid).await {
+            Ok(state) => state,
+            Err(step) => return step,
+        };
+        if state.cancel.is_cancelled() {
+            return state.stopped().await;
+        }
+        let state = match state.completion_reminder().await {
+            Ok(state) => state,
+            Err(step) => return step,
+        };
+        if state.cancel.is_cancelled() {
+            return state.stopped().await;
+        }
+        let state = match state.stop_hooks().await {
+            Ok(state) => state,
+            Err(step) => return step,
+        };
+        if state.cancel.is_cancelled() {
+            return state.stopped().await;
+        }
+        if let Err(error) = flush_pending_final(&state.port, &state.end_port, &state.report, true).await {
+            return OutsideRoundStep::Finish(state, write_failed(error, final_reply_save_failed));
+        }
+        state.finish_completed(result)
+    }
+
+    /// Reserves queued Terminal steering input in one actor transition before completion checks and Stop hooks, and
+    /// continues the turn with it. When ACP send-now (`turn/steer` -> prioritize) cancelled the round, only that single
+    /// entry is reserved, so it goes out alone as the next `session/prompt`.
+    async fn take_terminal_steers(mut self: Box<Self>, send_now_qid: Option<mixdog_core_api::ids::QueuedId>) -> SettleStep {
+        let prefix = self.report.pending_final.as_ref().and_then(|slot| lock(slot).clone());
+        let drain_req = DrainRequest { stage: DrainStage::Terminal, max_priority: Priority::Next };
+        let reserved = if let Some(qid) = send_now_qid {
+            tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => Err(RunError::Cancelled),
+                res = self.port.reserve_steer_by_id(qid, drain_req, self.clock.now_ms(), prefix, self.cancel.clone()) => res,
+            }
+        } else {
+            tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => Err(RunError::Cancelled),
+                res = self.port.reserve_steers(drain_req, None, self.clock.now_ms(), prefix, self.cancel.clone()) => res,
+            }
+        };
+        if matches!(reserved, Err(RunError::Cancelled)) {
+            return Err(self.stopped().await);
+        }
+        let Ok(Some(permit)) = reserved else { return Ok(self) };
+        if permit.inputs().is_empty() {
+            return Ok(self);
+        }
+        let mut extras: Vec<String> = Vec::new();
+        let mut pending_skill_rows: Vec<AgentMessage> = Vec::new();
+        for steer in permit.inputs() {
+            if is_typed_prompt(steer)
+                && let Some(selector) = &self.skill_selector
+                && let Ok(msg) = message_of(&json!({ "role": "user", "content": steer.content }))
+            {
+                let mut skill_rows = Vec::new();
+                let _ = selector.select(&msg.message.content, false, true, &mut skill_rows).await;
+                for skill_msg in skill_rows {
+                    let text = skill_msg.text();
+                    if !text.trim().is_empty() {
+                        extras.push(text);
+                    }
+                    pending_skill_rows.push(skill_msg);
+                }
+            }
+        }
+        self.current_input = input_from_steers(permit.inputs(), &extras);
+        self.pending_terminal = Some(PendingTerminalSteers { permit, skill_rows: pending_skill_rows });
+        Err(OutsideRoundStep::Continue(self))
+    }
+
+    /// The turn-completion Todo and Goal reminder audit: an open reminder continues the turn with it.
+    async fn completion_reminder(mut self: Box<Self>) -> SettleStep {
+        if self.hidden_agent {
+            return Ok(self);
+        }
+        let completion = tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => None,
+            reminder = self.guards.completion_reminder(self.calls.turn_limit_noticed()) => reminder,
+        };
+        let Some(reminder) = completion else { return Ok(self) };
+        if let Err(error) = flush_pending_final(&self.port, &self.end_port, &self.report, false).await {
+            return Err(OutsideRoundStep::Finish(self, write_failed(error, unstored("the assistant reply could not be stored"))));
+        }
+        let msg = AgentMessage::user(reminder.clone());
+        if let Err(error) = commit_hidden_message(&self.port, &self.stored_rows, &msg).await {
+            return Err(OutsideRoundStep::Finish(self, write_failed(error, unstored("the completion reminder could not be stored"))));
+        }
+        self.current_input = json!({ "role": "user", "content": reminder });
+        Err(OutsideRoundStep::Continue(self))
+    }
+
+    /// Stop / SubagentStop hook enforcement: a blocking hook continues the turn within the turn's continuation budget.
+    async fn stop_hooks(mut self: Box<Self>) -> SettleStep {
+        let Some(hooks) = &self.hooks else { return Ok(self) };
+        let active = self.stop_continuations > 0;
+        let verdict = tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => None,
+            verdict = hooks.on_stop(active) => Some(verdict),
+        };
+        let Some(verdict) = verdict else {
+            return Err(self.stopped().await);
+        };
+        let continued = matches!(verdict, StopVerdict::Continue(_)) && self.stop_continuations < STOP_CONTINUATION_LIMIT;
+        hooks.stop_settled(continued);
+        match verdict {
+            StopVerdict::Proceed => {}
+            StopVerdict::Ignored { message, notice } => {
+                if let Err(error) = flush_pending_final(&self.port, &self.end_port, &self.report, false).await {
+                    return Err(OutsideRoundStep::Finish(self, write_failed(error, final_reply_save_failed)));
+                }
+                let _ = self.port.coded_notice(message, Tone::Warn, notice).await;
+            }
+            StopVerdict::Continue(_) if self.stop_continuations >= STOP_CONTINUATION_LIMIT => {
+                if let Err(error) = flush_pending_final(&self.port, &self.end_port, &self.report, false).await {
+                    return Err(OutsideRoundStep::Finish(self, write_failed(error, final_reply_save_failed)));
+                }
+                let _ = self
+                    .port
+                    .coded_notice(
+                        format!("A Stop hook blocked the stop again after {STOP_CONTINUATION_LIMIT} continuations in this turn; the turn ends."),
+                        Tone::Warn,
+                        mixdog_agent::env::NoticePayload::new("stop-hook-limit-reached").param("limit", STOP_CONTINUATION_LIMIT.to_string()),
+                    )
+                    .await;
+            }
+            StopVerdict::Continue(reason) => {
+                self.stop_continuations += 1;
+                if let Err(error) = flush_pending_final(&self.port, &self.end_port, &self.report, false).await {
+                    return Err(OutsideRoundStep::Finish(self, write_failed(error, unstored("the assistant reply could not be stored"))));
+                }
+                let text = format!("<system-reminder>\nStop hook: {reason}\n</system-reminder>");
+                let msg = AgentMessage::sourced(Source::Hook, text.clone());
+                if let Err(error) = commit_hidden_message(&self.port, &self.stored_rows, &msg).await {
+                    return Err(OutsideRoundStep::Finish(self, write_failed(error, unstored("the stop hook continuation could not be stored"))));
+                }
+                self.current_input = json!({ "role": "user", "content": text });
+                return Err(OutsideRoundStep::Continue(self));
+            }
+        }
+        Ok(self)
+    }
+
+    async fn settle_failed(self: Box<Self>, pre_progress: Option<Snapshot>, error: TurnError) -> OutsideRoundStep {
+        if self.report.pending_final.as_ref().is_some_and(|slot| lock(slot).is_some()) {
+            self.report.mark_output();
+            self.save_pending_reply().await;
+        }
+        let (state, error) = match fail_over(self, pre_progress, error).await {
+            Ok(step) => return step,
+            Err(stays) => *stays,
+        };
+        if let Some(hooks) = &state.hooks
+            && !state.cancel.is_cancelled()
+            && !state.signal.is_aborted()
+        {
+            let verdict = hooks.on_stop(state.stop_continuations > 0).await;
+            hooks.stop_settled(false);
+            match verdict {
+                StopVerdict::Proceed => {}
+                StopVerdict::Ignored { message, notice } => {
+                    let _ = state.port.coded_notice(message, Tone::Warn, notice).await;
+                }
+                StopVerdict::Continue(reason) => {
+                    let _ = state
+                        .port
+                        .coded_notice(
+                            format!("A Stop hook blocked the stop of a turn that cannot go on; it is ignored: {reason}"),
+                            Tone::Warn,
+                            mixdog_agent::env::NoticePayload::new("stop-hook-cannot-continue").detail(reason),
+                        )
+                        .await;
+                }
+            }
+        }
+        OutsideRoundStep::Finish(state, RunOutcome::Failed(error))
     }
 }
 
@@ -2238,7 +1824,7 @@ fn outliving(calls: &HandedCalls, guards: &dyn TurnGuards) -> serde_json::Map<St
 
 /// Refreshes the persisted session header before a continuation round so the newly persisted ACP session id is
 /// preserved; any reconcile error fails the continuation rather than falling back to a stale header.
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err, reason = "the run's outcome, moved out once")]
 pub(super) async fn refresh_continuation_header(
     parts: &dyn RunParts,
     thread: &ThreadId,

@@ -17,6 +17,7 @@ use mixdog_js::is_js_space;
 use mixdog_js::js_trim;
 use mixdog_rt::DurabilityIo;
 use mixdog_rt::InLane;
+use mixdog_tools::policy::surface::SessionClass;
 use serde::Deserialize;
 use serde::Serialize;
 use sha2::Digest as _;
@@ -85,6 +86,10 @@ pub struct HarnessMeta {
     pub disabled_blocks: Vec<String>,
     pub order: BTreeMap<String, Vec<String>>,
     pub disabled_tools: Vec<String>,
+    /// Per session class (keyed by [`SessionClass::harness_key`]), the tools switched off in place of
+    /// [`Self::disabled_tools`]: a class without a key uses `disabled_tools`; a present key, even an empty list, replaces it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub class_disabled_tools: BTreeMap<String, Vec<String>>,
 }
 
 fn dedup_trimmed(values: impl IntoIterator<Item = String>) -> Vec<String> {
@@ -99,12 +104,22 @@ fn dedup_trimmed(values: impl IntoIterator<Item = String>) -> Vec<String> {
     out
 }
 
+fn normalized_tool_list(values: Vec<String>) -> Vec<String> {
+    dedup_trimmed(values).into_iter().filter(|name| !is_automatic_bridge_tool(name)).collect()
+}
+
+fn tool_listed(list: &[String], name: &str) -> bool {
+    let trimmed = js_trim(name);
+    let target = if matches!(trimmed, "local_fetch" | "image_fetch") { "web_fetch" } else { trimmed };
+    !is_automatic_bridge_tool(target) && list.iter().any(|entry| entry.eq_ignore_ascii_case(target))
+}
+
 impl HarnessMeta {
-    /// Trims, drops empty entries, strips automatic bridge tools, and deduplicates while preserving order.
+    /// Trims, drops empty entries, strips automatic bridge tools, and deduplicates while preserving order; drops
+    /// `classDisabledTools` keys that name no session class.
     pub fn normalize(&mut self) {
         self.disabled_blocks = dedup_trimmed(std::mem::take(&mut self.disabled_blocks));
-        self.disabled_tools =
-            dedup_trimmed(std::mem::take(&mut self.disabled_tools)).into_iter().filter(|name| !is_automatic_bridge_tool(name)).collect();
+        self.disabled_tools = normalized_tool_list(std::mem::take(&mut self.disabled_tools));
         let mut order = BTreeMap::new();
         for (group, ids) in std::mem::take(&mut self.order) {
             let group = js_trim(&group).to_owned();
@@ -117,6 +132,10 @@ impl HarnessMeta {
             }
         }
         self.order = order;
+        self.class_disabled_tools = std::mem::take(&mut self.class_disabled_tools)
+            .into_iter()
+            .filter_map(|(key, tools)| SessionClass::from_harness_key(js_trim(&key)).map(|class| (class.harness_key().to_owned(), normalized_tool_list(tools))))
+            .collect();
     }
 
     pub fn normalized(&self) -> Self {
@@ -126,7 +145,7 @@ impl HarnessMeta {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.disabled_blocks.is_empty() && self.disabled_tools.is_empty() && self.order.values().all(Vec::is_empty)
+        self.disabled_blocks.is_empty() && self.disabled_tools.is_empty() && self.order.values().all(Vec::is_empty) && self.class_disabled_tools.is_empty()
     }
 
     pub fn is_block_disabled(&self, group: &str, id: &str) -> bool {
@@ -136,17 +155,26 @@ impl HarnessMeta {
     /// Whether `name` is disabled in [`Self::disabled_tools`].
     /// `local_fetch` and `image_fetch` follow `web_fetch`; automatic bridge tools are never disabled.
     pub fn is_tool_disabled(&self, name: &str) -> bool {
-        let trimmed = js_trim(name);
-        let target = if matches!(trimmed, "local_fetch" | "image_fetch") { "web_fetch" } else { trimmed };
-        !is_automatic_bridge_tool(target) && self.disabled_tools.iter().any(|entry| entry.eq_ignore_ascii_case(target))
+        tool_listed(&self.disabled_tools, name)
     }
 
-    /// Replaces only the fields present in the patch and normalizes.
+    /// The tools switched off for sessions of `class`: its `classDisabledTools` list when it has one, else `disabledTools`.
+    pub fn disabled_tools_for(&self, class: SessionClass) -> &[String] {
+        self.class_disabled_tools.get(class.harness_key()).unwrap_or(&self.disabled_tools)
+    }
+
+    /// [`Self::is_tool_disabled`] over [`Self::disabled_tools_for`] `class`.
+    pub fn is_tool_disabled_for(&self, class: SessionClass, name: &str) -> bool {
+        tool_listed(self.disabled_tools_for(class), name)
+    }
+
+    /// Replaces only the fields present in the patch and normalizes. `class_disabled_tools` replaces the whole map.
     pub fn apply_patch(
         &mut self,
         disabled_blocks: Option<Vec<String>>,
         order: Option<BTreeMap<String, Vec<String>>>,
         disabled_tools: Option<Vec<String>>,
+        class_disabled_tools: Option<BTreeMap<String, Vec<String>>>,
     ) {
         if let Some(disabled_blocks) = disabled_blocks {
             self.disabled_blocks = disabled_blocks;
@@ -156,6 +184,9 @@ impl HarnessMeta {
         }
         if let Some(disabled_tools) = disabled_tools {
             self.disabled_tools = disabled_tools;
+        }
+        if let Some(class_disabled_tools) = class_disabled_tools {
+            self.class_disabled_tools = class_disabled_tools;
         }
         self.normalize();
     }
@@ -227,11 +258,7 @@ pub fn save_harness_meta(lane: &InLane<DurabilityIo>, data_dir: &Path, meta: &Ha
 }
 
 /// Loads, mutates, and persists `data_dir/harness.json` under its path lock.
-pub fn update_harness_meta(
-    lane: &InLane<DurabilityIo>,
-    data_dir: &Path,
-    mutate: impl FnOnce(&mut HarnessMeta),
-) -> Result<(HarnessMeta, bool), String> {
+pub fn update_harness_meta(lane: &InLane<DurabilityIo>, data_dir: &Path, mutate: impl FnOnce(&mut HarnessMeta)) -> Result<(HarnessMeta, bool), String> {
     let path = harness_meta_path(data_dir);
     let lock = path_lock(&path);
     let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -451,7 +478,8 @@ pub fn list_model_rules(shipped_rules: &Path, data_dir: &Path) -> Vec<ModelRuleE
     list_model_rule_ids(shipped_rules, data_dir).into_iter().filter_map(|id| read_model_rule(shipped_rules, data_dir, &id)).collect()
 }
 
-fn backup_path(path: &Path) -> PathBuf {
+/// The `.bak` copy kept beside an instruction or model-rule file.
+pub fn backup_path(path: &Path) -> PathBuf {
     let mut backup = path.as_os_str().to_owned();
     backup.push(".bak");
     PathBuf::from(backup)
@@ -548,18 +576,9 @@ impl ProjectInstructionSpec {
 /// Parses an optional single-line `key: value` frontmatter project-instruction markdown document.
 pub fn parse_project_instruction(markdown: &str, fallback_id: &str) -> ProjectInstructionSpec {
     let (meta, body) = read_document(markdown);
-    let id = meta
-        .get("id")
-        .and_then(serde_json::Value::as_str)
-        .map(single_line)
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| fallback_id.to_owned());
-    let label = meta
-        .get("label")
-        .and_then(serde_json::Value::as_str)
-        .map(single_line)
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| default_project_label(&id));
+    let id = meta.get("id").and_then(serde_json::Value::as_str).map(single_line).filter(|value| !value.is_empty()).unwrap_or_else(|| fallback_id.to_owned());
+    let label =
+        meta.get("label").and_then(serde_json::Value::as_str).map(single_line).filter(|value| !value.is_empty()).unwrap_or_else(|| default_project_label(&id));
     let path = meta.get("path").and_then(serde_json::Value::as_str).map(single_line).filter(|value| !value.is_empty());
     ProjectInstructionSpec { id, label, path, body: js_trim(&body.replace("\r\n", "\n")).to_owned() }
 }
@@ -645,12 +664,10 @@ pub fn save_project_instruction(
     expected_revision: Option<&str>,
 ) -> Result<ProjectInstructionEntry, String> {
     let normalized = spec.normalized();
-    let slug = project_instruction_slug(&normalized.id)
-        .filter(|slug| slug == &normalized.id)
-        .ok_or_else(|| {
-            "project instruction id must be a lowercase hyphenated slug starting with a letter or digit (letters, digits, '-', '.'; no '..' or trailing '.')"
-                .to_owned()
-        })?;
+    let slug = project_instruction_slug(&normalized.id).filter(|slug| slug == &normalized.id).ok_or_else(|| {
+        "project instruction id must be a lowercase hyphenated slug starting with a letter or digit (letters, digits, '-', '.'; no '..' or trailing '.')"
+            .to_owned()
+    })?;
     if normalized.body.is_empty() {
         return Err("project instruction text must not be empty".to_owned());
     }
@@ -665,9 +682,7 @@ pub fn save_project_instruction(
     let lock = path_lock(&file_path);
     let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(expected) = expected_revision {
-        let current = read_project_instruction_entry(data_dir, &slug)
-            .map(|entry| entry.revision)
-            .unwrap_or_else(|| instruction_revision(false, None, ""));
+        let current = read_project_instruction_entry(data_dir, &slug).map(|entry| entry.revision).unwrap_or_else(|| instruction_revision(false, None, ""));
         if expected != current {
             return Err(format!("INSTRUCTION_FILE_CONFLICT: \"{slug}\" changed since it was loaded"));
         }
@@ -688,9 +703,7 @@ pub fn delete_project_instruction(data_dir: &Path, id: &str, expected_revision: 
         return Err(format!("project instruction \"{slug}\" not found"));
     }
     if let Some(expected) = expected_revision {
-        let current = read_project_instruction_entry(data_dir, &slug)
-            .map(|entry| entry.revision)
-            .unwrap_or_else(|| instruction_revision(false, None, ""));
+        let current = read_project_instruction_entry(data_dir, &slug).map(|entry| entry.revision).unwrap_or_else(|| instruction_revision(false, None, ""));
         if expected != current {
             return Err(format!("INSTRUCTION_FILE_CONFLICT: \"{slug}\" changed since it was loaded"));
         }
@@ -728,6 +741,7 @@ mod tests {
                 ("empty".into(), vec!["  ".into()]),
             ]),
             disabled_tools: vec!["web_search".into(), "web_search".into()],
+            class_disabled_tools: BTreeMap::new(),
         };
         let saved = on_durability({
             let data = data.clone();
@@ -758,6 +772,43 @@ mod tests {
         assert!(!harness_meta_path(&data).exists(), "empty harness.json must be removed");
     }
 
+    /// `classDisabledTools`: unknown keys dropped, lists normalized like `disabledTools`, a present key (even empty)
+    /// replaces `disabledTools` for its class, an absent one falls back to it, and an empty map is not written.
+    #[test]
+    fn class_disabled_tools_normalize_round_trip_and_fall_back() {
+        let mut meta = HarnessMeta::default();
+        meta.apply_patch(
+            None,
+            None,
+            Some(vec!["grep".into()]),
+            Some(BTreeMap::from([
+                (" agent ".into(), vec![" shell ".into(), "load_tool".into(), "shell".into()]),
+                ("bot".into(), Vec::new()),
+                ("readonlyAgent".into(), vec!["web_fetch".into()]),
+                ("worker".into(), vec!["read".into()]),
+            ])),
+        );
+        assert_eq!(
+            meta.class_disabled_tools,
+            BTreeMap::from([("agent".into(), vec!["shell".to_owned()]), ("bot".into(), Vec::new()), ("readonlyAgent".into(), vec!["web_fetch".to_owned()])])
+        );
+        assert_eq!(meta.disabled_tools_for(SessionClass::Lead), ["grep"], "absent key falls back to disabledTools");
+        assert_eq!(meta.disabled_tools_for(SessionClass::Agent), ["shell"]);
+        assert!(meta.disabled_tools_for(SessionClass::Bot).is_empty(), "a present empty list replaces disabledTools");
+        assert!(meta.is_tool_disabled_for(SessionClass::ReadOnlyAgent, "image_fetch"));
+        assert!(!meta.is_tool_disabled_for(SessionClass::Agent, "grep"));
+
+        let json = serde_json::to_value(&meta).unwrap();
+        assert_eq!(json["classDisabledTools"], serde_json::json!({ "agent": ["shell"], "bot": [], "readonlyAgent": ["web_fetch"] }));
+        assert_eq!(parse_harness_meta(&serde_json::to_vec(&json).unwrap()), meta);
+        assert!(serde_json::to_value(HarnessMeta::default()).unwrap().get("classDisabledTools").is_none(), "empty map omitted");
+
+        let only_class = HarnessMeta { class_disabled_tools: BTreeMap::from([("bot".into(), Vec::new())]), ..HarnessMeta::default() };
+        assert!(!only_class.is_empty(), "a present class key keeps harness.json");
+        let unknown = parse_harness_meta(br#"{"classDisabledTools":{"worker":["read"]}}"#);
+        assert!(unknown.is_empty());
+    }
+
     #[test]
     fn apply_block_order_moves_named_ids_first_and_preserves_rest() {
         let items = vec!["a", "b", "c", "d"];
@@ -776,9 +827,16 @@ mod tests {
     }
 
     #[test]
-    fn shipped_model_rules_dir_in_repo_starts_empty() {
+    fn the_repo_ships_the_opus_language_model_rule() {
         let repo_rules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src/rules");
-        assert!(list_shipped_model_rule_ids(&repo_rules).is_empty());
+        assert_eq!(list_shipped_model_rule_ids(&repo_rules), ["opus-5-5-language"]);
+        let raw = std::fs::read_to_string(shipped_model_rules_dir(&repo_rules).join("opus-5-5-language.md")).unwrap();
+        let spec = parse_model_rule(&raw, "opus-5-5-language");
+        assert_eq!(spec.model, ["claude-opus-5-5"]);
+        assert_eq!(spec.role, ["lead", "bot"]);
+        assert!(spec.provider.is_empty());
+        assert_eq!(spec.language, ["ko", "ja", "zh-Hans", "zh-Hant", "es", "fr", "de", "pt", "ru", "it", "vi", "th", "id", "hi", "ar", "tr", "pl", "nl", "uk"]);
+        assert_eq!(spec.body, "Write all user-facing text in {language}, including the short notes between tool calls.");
     }
 
     #[test]
@@ -787,7 +845,8 @@ mod tests {
         let shipped = dir.path().join("shipped-rules");
         let data = dir.path().join("data");
         std::fs::create_dir_all(shipped.join("models")).unwrap();
-        let shipped_md = "---\nid: sample-shipped\nlabel: Sample Shipped\nmodel: sample-model\nlanguage: ko, zh-Hans\nrole: lead, bot\n---\n\nKeep replies in {language}.\n";
+        let shipped_md =
+            "---\nid: sample-shipped\nlabel: Sample Shipped\nmodel: sample-model\nlanguage: ko, zh-Hans\nrole: lead, bot\n---\n\nKeep replies in {language}.\n";
         std::fs::write(shipped.join("models/sample-shipped.md"), shipped_md).unwrap();
 
         let parsed = parse_model_rule(shipped_md, "sample-shipped");
@@ -812,13 +871,8 @@ mod tests {
         assert!(!reverted.user_path.exists(), "equal-to-shipped save must remove user copy");
         assert!(delete_model_rule(&shipped, &data, "sample-shipped").is_err());
 
-        let custom = ModelRuleSpec {
-            id: "my-rule".into(),
-            label: "My Rule".into(),
-            model: vec!["gpt-5".into()],
-            body: "Stay concise.".into(),
-            ..Default::default()
-        };
+        let custom =
+            ModelRuleSpec { id: "my-rule".into(), label: "My Rule".into(), model: vec!["gpt-5".into()], body: "Stay concise.".into(), ..Default::default() };
         let created = on_durability({
             let (shipped, data) = (shipped.clone(), data.clone());
             move |lane| save_model_rule(lane, &shipped, &data, &custom).unwrap()
@@ -840,11 +894,7 @@ mod tests {
         assert!(!is_automatic_bridge_tool("grep"));
 
         let mut meta = HarnessMeta::default();
-        meta.apply_patch(
-            None,
-            None,
-            Some(vec!["load_tool".into(), "CALL_TOOL".into(), " web_fetch ".into(), "local_fetch".into(), "grep".into()]),
-        );
+        meta.apply_patch(None, None, Some(vec!["load_tool".into(), "CALL_TOOL".into(), " web_fetch ".into(), "local_fetch".into(), "grep".into()]), None);
         assert!(!meta.disabled_tools.iter().any(|name| is_automatic_bridge_tool(name)));
         assert!(!meta.is_tool_disabled("load_tool"));
         assert!(!meta.is_tool_disabled("call_tool"));
@@ -896,12 +946,8 @@ mod tests {
         });
         assert!(conflict.contains("INSTRUCTION_FILE_CONFLICT"), "{conflict}");
 
-        let proj_spec = ProjectInstructionSpec {
-            id: "alpha".into(),
-            label: "Alpha App".into(),
-            path: Some("C:\\repo\\alpha".into()),
-            body: "Run cargo check.".into(),
-        };
+        let proj_spec =
+            ProjectInstructionSpec { id: "alpha".into(), label: "Alpha App".into(), path: Some("C:\\repo\\alpha".into()), body: "Run cargo check.".into() };
         let saved_proj = on_durability({
             let data = data.clone();
             move |lane| save_project_instruction(lane, &data, &proj_spec, None).unwrap()

@@ -32,7 +32,7 @@ use mixdog_protocol::ThreadItem;
 use mixdog_rt::InteractiveIo;
 use mixdog_rt::LaneToken;
 use mixdog_services::bots::beat::Change;
-use mixdog_services::bots::beat::HeartbeatStore;
+use mixdog_services::bots::beat::HeartbeatStores;
 use mixdog_services::bots::beat::state::{suggestion_key, suggestion_line};
 use mixdog_store::schema::record::Header;
 use mixdog_tools::orch::session::ControlCall;
@@ -55,6 +55,7 @@ use super::callers::ThreadCallers;
 use super::session_control;
 use super::session_control::SessionListing;
 use super::session_output::ListPage;
+use super::session_send::SendError;
 
 mod actions;
 mod bots;
@@ -341,30 +342,30 @@ impl BotIds for ContactBotIds {
     }
 }
 
-/// Mixy's proposals to the user (`recordSuggestion`): kept so none repeats.
+/// A bot's proposals to the user (`recordSuggestion`): kept so none repeats.
 #[async_trait]
 pub trait Suggestions: Send + Sync {
-    /// The receipt of the record.
-    async fn record(&self, key: &str, text: &str, dismissed: bool) -> Result<Value, String>;
+    /// The receipt of the record in `agent_id`'s heartbeat state.
+    async fn record(&self, agent_id: &str, key: &str, text: &str, dismissed: bool) -> Result<Value, String>;
 }
 
-/// [`Suggestions`] in the heartbeat state, stamped by `now_ms`.
+/// [`Suggestions`] in each bot's heartbeat state, stamped by `now_ms`.
 pub struct HeartbeatSuggestions {
-    store: Arc<HeartbeatStore>,
+    stores: Arc<HeartbeatStores>,
     now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
 impl HeartbeatSuggestions {
-    pub fn new(store: Arc<HeartbeatStore>, now_ms: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
-        Self { store, now_ms }
+    pub fn new(stores: Arc<HeartbeatStores>, now_ms: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        Self { stores, now_ms }
     }
 }
 
 #[async_trait]
 impl Suggestions for HeartbeatSuggestions {
-    async fn record(&self, key: &str, text: &str, dismissed: bool) -> Result<Value, String> {
+    async fn record(&self, agent_id: &str, key: &str, text: &str, dismissed: bool) -> Result<Value, String> {
         let key = suggestion_key(key)?;
-        self.store.update(Change::Suggest { key, text: suggestion_line(text), dismissed, at: (self.now_ms)() }).await
+        self.stores.of(agent_id).update(Change::Suggest { key, text: suggestion_line(text), dismissed, at: (self.now_ms)() }).await
     }
 }
 
@@ -404,6 +405,22 @@ fn failed(message: impl Into<String>) -> PortError {
     PortError::Failed { capability: "session".to_owned(), message: message.into() }
 }
 
+/// A failed cross-session action: `NoSession` when the target session does not exist, told apart where that lookup fails.
+enum ControlError {
+    NoSession(String),
+    Port(PortError),
+}
+
+impl From<PortError> for ControlError {
+    fn from(error: PortError) -> Self {
+        Self::Port(error)
+    }
+}
+
+fn no_session(session_id: &str) -> ControlError {
+    ControlError::NoSession(format!("session {session_id} is not available"))
+}
+
 fn core(error: CoreError) -> PortError {
     port_error(error)
 }
@@ -434,23 +451,23 @@ impl DirectorySessionPort {
 
     /// The cross-session actions (`createSessionControl`'s `control`), each request checked as
     /// `targetRequest` checks it.
-    async fn cross_session(&self, call: &ControlCall) -> Result<Value, PortError> {
+    async fn cross_session(&self, call: &ControlCall) -> Result<Value, ControlError> {
         let action = call.action.as_str();
         // `agentTasks.create(args, context)`: no target to check.
         if action == "create" {
             let attended = matches!(self.parts.callers.scope(&call.caller_thread).await, CallerScope::Human | CallerScope::Agent { unattended: false, .. });
-            return self.parts.send.get().map_err(failed)?.create(call, attended).await.map_err(failed);
+            return Ok(self.parts.send.get().map_err(failed)?.create(call, attended).await.map_err(failed)?);
         }
         // `botStatus(args, { callerScope })`: no target to check either.
         if action == "bots" {
             let own = session_control::scoped_bot(&self.parts.callers.scope(&call.caller_thread).await, call.caller_thread.as_str());
-            return super::session_bots::status(self.parts.bot_sources.as_ref(), self.parts.listing.as_ref(), &call.args, own).await.map_err(failed);
+            return Ok(super::session_bots::status(self.parts.bot_sources.as_ref(), self.parts.listing.as_ref(), &call.args, own).await.map_err(failed)?);
         }
         if !matches!(action, "list" | "read" | "send" | "cancel" | "delete" | "status") {
-            return Err(PortError::Unavailable {
+            return Err(ControlError::Port(PortError::Unavailable {
                 capability: "session-control".to_owned(),
                 message: format!("session: action={action} is not available in this runtime"),
-            });
+            }));
         }
         let caller = call.caller_thread.as_str();
         let target = session_control::target_request(&call.args, action, caller).map_err(failed)?;
@@ -458,20 +475,23 @@ impl DirectorySessionPort {
         // The service refuses a cancel or delete of a session it does not hold (`abortSession`, `configureSession`); a group room's log
         // is the room host's. A send is checked where it reaches the service ([`SessionSend::send`]), after its effort.
         if matches!(action, "cancel" | "delete") && room_id_of_session(&target.session_id).is_none() && self.parts.callers.header(&thread).await?.is_none() {
-            return Err(failed(format!("session {} is not available", target.session_id)));
+            return Err(no_session(&target.session_id));
         }
         match action {
             "list" => {
                 let own = session_control::scoped_bot(&self.parts.callers.scope(&call.caller_thread).await, caller);
-                session_control::list(self.parts.listing.as_ref(), &call.args, own.as_deref(), target.limit).await.map_err(failed)
+                Ok(session_control::list(self.parts.listing.as_ref(), &call.args, own.as_deref(), target.limit).await.map_err(failed)?)
             }
             "read" => {
                 let Some((rows, has_older)) = self.transcript(&thread, target.offset, target.limit).await? else {
-                    return Err(failed(format!("session {} is not available", target.session_id)));
+                    return Err(no_session(&target.session_id));
                 };
-                session_control::read(&target.session_id, &rows, has_older, &target, call.args.get("item_id")).map_err(failed)
+                Ok(session_control::read(&target.session_id, &rows, has_older, &target, call.args.get("item_id")).map_err(failed)?)
             }
-            "send" => self.parts.send.get().map_err(failed)?.send(call, &target.session_id).await.map_err(failed),
+            "send" => self.parts.send.get().map_err(failed)?.send(call, &target.session_id).await.map_err(|error| match error {
+                SendError::NoSession(message) => ControlError::NoSession(message),
+                SendError::Failed(message) => ControlError::Port(failed(message)),
+            }),
             "status" => self.status_of(&thread, &target.session_id).await,
             "cancel" => {
                 let aborted = self.parts.requests.interrupt(&thread).map_err(core)?;
@@ -485,9 +505,9 @@ impl DirectorySessionPort {
         }
     }
 
-    async fn status_of(&self, thread: &ThreadId, session_id: &str) -> Result<Value, PortError> {
+    async fn status_of(&self, thread: &ThreadId, session_id: &str) -> Result<Value, ControlError> {
         let Some(header) = self.parts.callers.header(thread).await? else {
-            return Err(failed(format!("session {session_id} is not available")));
+            return Err(no_session(session_id));
         };
         let busy = self.parts.listing.live_sources().await.map_err(failed)?.working.iter().any(|id| id == thread.as_str());
         let activity = if busy { self.parts.listing.response_activity(thread.as_str()) } else { None };
@@ -594,20 +614,19 @@ impl SessionPort for DirectorySessionPort {
     }
 
     async fn control(&self, call: ControlCall) -> Result<Value, PortError> {
-        let error = match self.cross_session(&call).await {
+        let message = match self.cross_session(&call).await {
             Ok(value) => return Ok(value),
-            Err(error) => error,
+            Err(ControlError::Port(error)) => return Err(error),
+            Err(ControlError::NoSession(message)) => message,
         };
         // A bot id is resolved to its home chat before this, so a bot-shaped id no session
         // answers is no bot either: say which ids are.
         let target = call.args.get("session_id").and_then(Value::as_str).map(|s| mixdog_js::js_trim(s).to_owned()).unwrap_or_default();
-        match &error {
-            PortError::Failed { message, .. } if session_control::is_unknown_bot(&call.action, &target, message) => {
-                let bots = self.parts.bots.ids().await.map_err(failed)?;
-                Err(failed(session_control::unknown_bot_error(&target, &bots)))
-            }
-            _ => Err(error),
+        if !session_control::is_unknown_bot(&call.action, &target) {
+            return Err(failed(message));
         }
+        let bots = self.parts.bots.ids().await.map_err(failed)?;
+        Err(failed(session_control::unknown_bot_error(&target, &bots)))
     }
 
     async fn status(&self, thread: &ThreadId, cwd: &AbsPath) -> SessionStatus {
@@ -710,7 +729,9 @@ impl SessionPort for DirectorySessionPort {
         self.parts.requests.request(thread, method, params).await.map(|_| ()).map_err(core)
     }
 
-    async fn suggest(&self, key: &str, text: &str, dismissed: bool) -> Result<Value, PortError> {
-        self.parts.suggestions.record(key, text, dismissed).await.map_err(failed)
+    /// Kept in the state of the bot whose heartbeat `thread` runs; Mixy's otherwise (her chat).
+    async fn suggest(&self, thread: &ThreadId, key: &str, text: &str, dismissed: bool) -> Result<Value, PortError> {
+        let agent = self.parts.callers.heartbeat_agent(thread).unwrap_or_else(|| MIXY_AGENT_ID.to_owned());
+        self.parts.suggestions.record(&agent, key, text, dismissed).await.map_err(failed)
     }
 }

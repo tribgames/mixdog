@@ -24,10 +24,58 @@ struct Group {
 
 static ASSIGNMENTS: LazyLock<Mutex<HashMap<(String, String), Group>>> = LazyLock::new(Mutex::default);
 
+/// The keys a busy owner-and-role identity is split over. The backend sends a key's requests past ~15 a minute to other
+/// machines, which hold none of its cache; a busy sub-agent sends about one every 8 seconds.
+const ROLE_BUCKETS: usize = 4;
+const WORKERS_PER_BUCKET: usize = 2;
+/// A sibling that sent within this window still counts against its bucket.
+const ACTIVE_MS: u64 = 60_000;
+const ROLE_WORKERS: usize = 4096;
+
+#[derive(Default)]
+struct RoleWorkers {
+    /// `(identity, worker)` → `(bucket, last request ms)`.
+    seen: HashMap<(String, String), (usize, u64)>,
+    order: VecDeque<(String, String)>,
+}
+
+static ROLE_WORKERS_SEEN: LazyLock<Mutex<RoleWorkers>> = LazyLock::new(Mutex::default);
+
 /// A new process has assigned no lane slots.
 #[cfg(any(test, feature = "test-support"))]
 pub(super) fn reset_assignments() {
     ASSIGNMENTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    *ROLE_WORKERS_SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = RoleWorkers::default();
+}
+
+/// The bucket of `worker` among the sessions sharing the cache identity `identity`, kept for the worker's life so its own
+/// prefix stays warm. A worker's first request takes the lowest bucket with fewer than [`WORKERS_PER_BUCKET`] siblings
+/// active in the last minute, else the least busy; bucket 0 is the identity's unsplit key.
+pub(super) fn role_bucket(identity: &str, worker: &str, now_ms: u64) -> usize {
+    if worker.is_empty() {
+        return 0;
+    }
+    let mut workers = ROLE_WORKERS_SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = (identity.to_owned(), worker.to_owned());
+    if let Some((bucket, seen)) = workers.seen.get_mut(&key) {
+        *seen = (*seen).max(now_ms);
+        return *bucket;
+    }
+    let mut active = [0; ROLE_BUCKETS];
+    for ((other, _), (bucket, seen)) in &workers.seen {
+        if other == identity && now_ms.saturating_sub(*seen) < ACTIVE_MS {
+            active[*bucket] += 1;
+        }
+    }
+    let bucket = (0..ROLE_BUCKETS).find(|&b| active[b] < WORKERS_PER_BUCKET).unwrap_or_else(|| (0..ROLE_BUCKETS).min_by_key(|&b| active[b]).unwrap_or(0));
+    workers.seen.insert(key.clone(), (bucket, now_ms));
+    workers.order.push_back(key);
+    if workers.order.len() > ROLE_WORKERS
+        && let Some(oldest) = workers.order.pop_front()
+    {
+        workers.seen.remove(&oldest);
+    }
+    bucket
 }
 
 fn non_null(value: Option<&Value>) -> Option<&Value> {

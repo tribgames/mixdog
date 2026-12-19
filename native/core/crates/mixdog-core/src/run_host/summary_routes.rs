@@ -91,15 +91,18 @@ impl SummaryRoutes {
         self.ensure_ready(step, provider, model).await?;
         let session = self.host.session();
         let same_model = provider == session.provider && model == session.model;
+        let whole_window = self.host.whole_window(provider, model);
         let context_window = match session.context_window.filter(|w| *w > 0) {
             Some(window) if same_model => window,
-            _ => self.host.whole_window(provider, model),
+            _ => whole_window,
         };
         Ok(SummaryRoute {
             step,
             provider_name: provider.to_owned(),
             model: model.to_owned(),
             context_window,
+            // The session's sends already fit its chosen window, so the model takes at least that.
+            model_window: whole_window.max(context_window),
             calibration: self.host.calibration(provider, model),
             fast: maintainer.is_some_and(|route| route.fast),
             effort: maintainer.map(|route| route.effort.clone()),
@@ -317,6 +320,7 @@ mod tests {
         let routes = SummaryRoutes::new(Arc::new(h));
         let own = routes.resolve(RouteStep::Session).await.unwrap().unwrap();
         assert_eq!((own.context_window, own.calibration, own.fast), (272_000, 1.25, false));
+        assert_eq!(own.model_window, 400_000, "a fork of the conversation's own request fits the model's whole window");
         let same = routes.resolve(RouteStep::Maintainer).await.unwrap().unwrap();
         assert_eq!((same.step, same.context_window, same.fast), (RouteStep::Maintainer, 272_000, true));
         let mut other = host("openai-oauth", "gpt-5");

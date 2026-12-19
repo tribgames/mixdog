@@ -946,7 +946,7 @@ test("saving a plugin row's required tools names that row, not the own skill of 
   try {
     await act(async () => skillRowElement('plugin:acme:review').querySelector('.skills-row-open').click());
     const add = [...document.querySelectorAll('.extensions-skill-dialog .extensions-mcp-list-add')].find(
-      (button) => button.textContent === '+ Add'
+      (button) => button.textContent === 'Add'
     );
     await act(async () => add.click());
     globalThis.FormData = window.FormData;
@@ -972,7 +972,7 @@ test("the saved notice of a read-only skill's required tools names that skill", 
   try {
     await act(async () => skillRowElement('plugin:acme:review').querySelector('.skills-row-open').click());
     const add = [...document.querySelectorAll('.extensions-skill-dialog .extensions-mcp-list-add')].find(
-      (button) => button.textContent === '+ Add'
+      (button) => button.textContent === 'Add'
     );
     await act(async () => add.click());
     globalThis.FormData = window.FormData;
@@ -1154,7 +1154,8 @@ test("a skill's detail has the only-when-I-ask box, checked by its file, and a c
     skillRow('lint', 'plugin:acme', { userOnly: false, userOnlyDefault: false }),
   ];
   const rendered = await renderSourceSkills(skills, [], calls);
-  const box = () => document.querySelector('.extensions-skill-dialog .extensions-user-only-field input[type="checkbox"]');
+  const box = () =>
+    document.querySelector('.extensions-skill-dialog .extensions-user-only-field input[type="checkbox"]');
   const open = async (key) => {
     await act(async () => skillRowElement(key).querySelector('.skills-row-open').click());
     await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));

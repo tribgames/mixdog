@@ -229,6 +229,35 @@ pub(super) fn upgrade_from_20(path: &Path) -> Result<bool, DbError> {
     Ok(true)
 }
 
+/// The `session_search_update` trigger of version 22, as `sql/index.sql` declares it.
+pub(super) const SESSION_SEARCH_UPDATE_TRIGGER: &str = "CREATE TRIGGER session_search_update
+    AFTER UPDATE OF title_fold, preview_fold, cwd_fold, project_fold, id_fold, model_fold, source_fold ON sessions
+    WHEN NEW.title_fold IS NOT OLD.title_fold OR NEW.preview_fold IS NOT OLD.preview_fold OR NEW.cwd_fold IS NOT OLD.cwd_fold
+      OR NEW.project_fold IS NOT OLD.project_fold OR NEW.id_fold IS NOT OLD.id_fold OR NEW.model_fold IS NOT OLD.model_fold
+      OR NEW.source_fold IS NOT OLD.source_fold
+BEGIN
+    INSERT INTO session_search(session_search, rowid, title_fold, preview_fold, cwd_fold, project_fold, id_fold,
+            model_fold, source_fold)
+        VALUES ('delete', OLD.sid, OLD.title_fold, OLD.preview_fold, OLD.cwd_fold, OLD.project_fold, OLD.id_fold,
+                OLD.model_fold, OLD.source_fold);
+    INSERT INTO session_search(rowid, title_fold, preview_fold, cwd_fold, project_fold, id_fold, model_fold, source_fold)
+        VALUES (NEW.sid, NEW.title_fold, NEW.preview_fold, NEW.cwd_fold, NEW.project_fold, NEW.id_fold,
+                NEW.model_fold, NEW.source_fold);
+END";
+
+/// Brings an index of version 21 to 22 in place, in one transaction: `session_search_update` is replaced by
+/// [`SESSION_SEARCH_UPDATE_TRIGGER`]; the search rows stay as they are. `Ok(false)`: the file is not an index of version
+/// 21, and is left as it is.
+pub(super) fn upgrade_from_21(path: &Path) -> Result<bool, DbError> {
+    let Some(mut conn) = open_at_version(path, 21)? else { return Ok(false) };
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute_batch("DROP TRIGGER IF EXISTS session_search_update")?;
+    tx.execute_batch(SESSION_SEARCH_UPDATE_TRIGGER)?;
+    tx.pragma_update(None, "user_version", 22)?;
+    tx.commit()?;
+    Ok(true)
+}
+
 /// Whether an open of the index failed because of the file itself: another identity, or
 /// bytes SQLite cannot read as a database.
 pub(crate) fn needs_rebuild(e: &DbError) -> bool {

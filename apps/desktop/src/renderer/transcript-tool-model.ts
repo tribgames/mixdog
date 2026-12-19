@@ -248,7 +248,10 @@ export function toolOutputFacts(wireItem: TranscriptItem, nowMs = Date.now()): T
   const locale = uiFormatLocale();
   const cached = outputFactsCache.get(wireItem);
   if (cached && cached.locale === locale && (stable || cached.nowMs === nowMs)) return cached.facts;
-  const facts = { ...outputFactsOf(wireItem, nowMs), ...carriedOutputFacts(wireItem, formatElapsed) } as ToolOutputFacts;
+  const facts = {
+    ...outputFactsOf(wireItem, nowMs),
+    ...carriedOutputFacts(wireItem, formatElapsed),
+  } as ToolOutputFacts;
   outputFactsCache.set(wireItem, { nowMs, locale, facts });
   return facts;
 }
@@ -487,12 +490,27 @@ function presentationRawOutput(
   // A restored completion notice keeps only its `<result>` guidance as the
   // result; the envelope itself rides in rawResult.
   const restoredNotice = args.type === 'result';
-  // Only a task wait result carries the producer's cue paragraph.
-  const taskWait = normalizedName === 'task' && args.action === 'wait';
   const backgroundTask: PresentationBackgroundTask =
-    toolActivityBackgroundTask(rawOutputText, taskWait) ??
+    toolActivityBackgroundTask(rawOutputText) ??
     (restoredNotice ? toolActivityBackgroundTask(String(item.rawResult ?? '')) : null);
-  return { rawOutput, rawOutputText, backgroundTask, restoredNotice, taskWait };
+  const checkIn =
+    restoredNotice && String(args.status ?? '').toLowerCase() === 'check-in'
+      ? execCheckInElapsed(String(item.rawResult ?? ''), rawOutputText)
+      : null;
+  return { rawOutput, rawOutputText, backgroundTask, restoredNotice, checkIn };
+}
+
+/** A silent shell's check-in (mixdog-tools `check_in_notification`): its envelope's summary names the silence; its
+ *  `<result>` is guidance for the model, not for the reader. */
+const EXEC_CHECK_IN_ENVELOPE_RE =
+  /^(?:<|&lt;)task-notification>\n(?:<|&lt;)task-id>[^\n]*\n(?:<|&lt;)status>running(?:<|&lt;)\/status>\n(?:<|&lt;)summary>Check-in, not a completion: background shell task \S+ wrote no output for ([^\s:<&]*)/;
+const EXEC_CHECK_IN_GUIDANCE_RE = /^This is a check-in; the task is still running\./;
+
+/** The silence a running check-in's envelope names ('' when only its guidance is left), or null for any other notice. */
+function execCheckInElapsed(envelope: string, output: string): string | null {
+  const match = EXEC_CHECK_IN_ENVELOPE_RE.exec(envelope.trim()) ?? EXEC_CHECK_IN_ENVELOPE_RE.exec(output.trim());
+  if (match) return match[1] ?? '';
+  return EXEC_CHECK_IN_GUIDANCE_RE.test(output.trim()) ? '' : null;
 }
 
 /** The row's tone: the call's own outcome (`toolCallOutcome`, as its group
@@ -531,16 +549,20 @@ function presentationOutputBody(input: {
   outputText: string;
   backgroundTask: PresentationBackgroundTask;
   restoredNotice: boolean;
-  taskWait: boolean;
+  checkIn: string | null;
 }): { outputText: string; outputNote: string } {
-  const { normalizedName, backgroundTask, restoredNotice, taskWait } = input;
+  const { normalizedName, backgroundTask, restoredNotice, checkIn } = input;
+  if (checkIn !== null) {
+    return checkIn
+      ? { outputText: t('Running without output · {{elapsed}}', { elapsed: checkIn }), outputNote: '' }
+      : { outputText: '', outputNote: t('Running in the background · a notice appears when it completes') };
+  }
   const extracted = extractToolOutputBody({
     normalizedName,
     outputText: input.outputText,
     backgroundTaskBody: backgroundTask ? backgroundTask.body : null,
     backgroundTaskRunning: Boolean(backgroundTask?.running),
     restoredNotice,
-    taskWait,
   });
   // The card is a snapshot of the call: the note must stay true after the job ends.
   const outputNote = extracted.waitingForOutput
@@ -767,8 +789,7 @@ function presentationCommandOutput(input: {
   }
   // `git diff` output is a patch: it renders as the diff card, not as text;
   // the commit headers `git show` prints around it stay text.
-  const patch =
-    command && !diffPatch && outputText ? gitPatchOutput(normalizedName, command, rawOutput) : null;
+  const patch = command && !diffPatch && outputText ? gitPatchOutput(normalizedName, command, rawOutput) : null;
   if (patch) return { outputText: patch.header, outputNote, diffPatch: patch.patch };
   return { outputText, outputNote, diffPatch };
 }
@@ -860,7 +881,11 @@ function settledResultLabel(
   let label = '';
   let localize = (text: string): string => text;
   const semantic = oneLine(String(model.resultSummary || ''));
-  if ((tone === 'neutral' || /^Exit -?\d+$/i.test(semantic)) && semantic && !TOOL_ACTIVITY_MEANINGLESS_RESULT.test(semantic)) {
+  if (
+    (tone === 'neutral' || /^Exit -?\d+$/i.test(semantic)) &&
+    semantic &&
+    !TOOL_ACTIVITY_MEANINGLESS_RESULT.test(semantic)
+  ) {
     label = semantic;
     // The summary author knows which pieces are UI and which are tool/user
     // content. Never infer that boundary from the rendered words.
@@ -980,7 +1005,7 @@ export function desktopToolActivityItemPresentation(
   const callDiffPresence = callDiffPatch || (callDigest ? 'digest' : '');
   const editTexts = presentationEditTexts(originalName, normalizedName, args, callDiffPresence, targetPath);
   const { previewText, beforeText, afterText } = editTexts;
-  const { rawOutput, rawOutputText, backgroundTask, restoredNotice, taskWait } = presentationRawOutput(
+  const { rawOutput, rawOutputText, backgroundTask, restoredNotice, checkIn } = presentationRawOutput(
     item,
     model.displayedResultBodyText,
     normalizedName,
@@ -992,7 +1017,7 @@ export function desktopToolActivityItemPresentation(
     outputText: rawOutputText,
     backgroundTask,
     restoredNotice,
-    taskWait,
+    checkIn,
   });
   const bodyText = suppressRoutineOutput({
     normalizedName,
@@ -1064,7 +1089,12 @@ export function desktopToolActivityItemPresentation(
   const callVerb =
     model.pending && category === 'Patch' && item.inputStreaming === true
       ? t('Preparing edits')
-      : desktopToolActivityRowVerb(name, item.args, Boolean(facts.described), model.pending && item.inputReadyAt != null);
+      : desktopToolActivityRowVerb(
+          name,
+          item.args,
+          Boolean(facts.described),
+          model.pending && item.inputReadyAt != null
+        );
   // A result that arrived after its call was closed is shown as its own item that names the call.
   const lateResult = typeof asRecord(wireItem.args)?.resultOf === 'string';
   const hasDetails = Boolean(

@@ -1,5 +1,6 @@
 import { type MutableRefObject, useCallback, useRef } from 'react';
 import type { FlowWindow } from './transcript-flow-virtualizer';
+import { easeHeight, type HeightMotionHost } from './transcript-height-motion';
 import { ceilRowHeight } from './transcript-list-geometry';
 import type { TranscriptRowModel } from './transcript-rows';
 
@@ -14,6 +15,7 @@ export function useStreamingFloors({
   rowObserverRef,
   followingRef,
   heldEndRef,
+  motionHostRef,
 }: {
   rowsRef: MutableRefObject<readonly TranscriptRowModel[]>;
   windowRef: MutableRefObject<FlowWindow>;
@@ -21,12 +23,32 @@ export function useStreamingFloors({
   rowObserverRef: MutableRefObject<ResizeObserver | null>;
   followingRef: MutableRefObject<boolean>;
   heldEndRef: MutableRefObject<boolean>;
+  motionHostRef: MutableRefObject<HeightMotionHost | null>;
 }) {
   const streamingPeaksRef = useRef(new Map<unknown, number>());
-  const streamingShrinkHoldsRef = useRef(new Map<unknown, { floor: number; heldAt: number; sawPending: boolean }>());
+  // Each dip held: the floor it stands on and the height its content last laid out at under it.
+  const streamingShrinkHoldsRef = useRef(
+    new Map<unknown, { floor: number; content: number; heldAt: number; sawPending: boolean }>()
+  );
   const streamingShrinkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // The content box of each row a streaming floor stands under, observed for the height it lays out at by itself.
   const streamingContentRef = useRef(new Map<unknown, Element>());
+  // The live band the rows' last change took away: what a floor let go of in that change may stand on, once.
+  const leavingBandRef = useRef<{ height: number } | null>(null);
+
+  /** The rows changed, taking away a live band `height` px tall (0: none). A floor let go of in this change takes it in;
+   *  one let go of later does not: it lasts until it is taken, the next change, or the frame after the one that lays
+   *  this change out (where its resizes are read). */
+  const armLeavingBand = useCallback((height: number, view: Window | null) => {
+    const band = height > 0 ? { height } : null;
+    leavingBandRef.current = band;
+    if (!band || !view) return;
+    view.requestAnimationFrame(() =>
+      view.requestAnimationFrame(() => {
+        if (leavingBandRef.current === band) leavingBandRef.current = null;
+      })
+    );
+  }, []);
 
   const clearAllStreamingShrinkHolds = useCallback(() => {
     if (streamingShrinkTimerRef.current !== null) {
@@ -65,6 +87,28 @@ export function useStreamingFloors({
       return held;
     },
     [unwatchStreamingContent]
+  );
+
+  /** Lets go of the floor of a row whose streaming has ended. A dip still held on it is let go of in one eased step (at
+   *  once under reduced motion), not in a step in the commit that ends it: from the height the row stood at, the floor,
+   *  with no more on it than the live band leaving in the same commit gives up (the footer taking the band's place), so
+   *  the row never stands taller than the two of them did. */
+  const releaseEndedFloor = useCallback(
+    (key: unknown, el: HTMLElement): boolean => {
+      const hold = streamingShrinkHoldsRef.current.get(key);
+      const inner = el.firstElementChild;
+      if (!hold || !(inner instanceof HTMLElement) || hold.floor - hold.content < 0.5) {
+        return releaseStreamingFloor(key, el);
+      }
+      const content = inner.getBoundingClientRect().height;
+      const band = leavingBandRef.current?.height ?? 0;
+      leavingBandRef.current = null;
+      const from = hold.floor + Math.min(Math.max(0, content - hold.content), band);
+      releaseStreamingFloor(key, el);
+      if (from - content >= 0.5) easeHeight(el, inner, { from, host: motionHostRef.current });
+      return false;
+    },
+    [motionHostRef, releaseStreamingFloor]
   );
 
   /** Observes the content box of the streaming row `el` holds: the height it lays out at under the row's floor. */
@@ -130,7 +174,7 @@ export function useStreamingFloors({
       if (el.dataset.disclosureAnimating === 'true') return false;
       const pending = Boolean(el.querySelector('[data-transcript-pending]'));
       const streaming = Boolean(el.querySelector('.message.streaming'));
-      if (!streaming && !(streamingPeaksRef.current.has(key) && pending)) return releaseStreamingFloor(key, el);
+      if (!streaming && !(streamingPeaksRef.current.has(key) && pending)) return releaseEndedFloor(key, el);
       let height = content;
       if (height === undefined) {
         const inner = el.firstElementChild as HTMLElement | null;
@@ -156,6 +200,7 @@ export function useStreamingFloors({
       const existing = streamingShrinkHoldsRef.current.get(key);
       if (existing) {
         if (pending) existing.sawPending = true;
+        existing.content = natural;
         const stillOpen =
           pending || (streaming && !existing.sawPending && now - existing.heldAt < HELD_SHRINK_WINDOW_MS);
         if (!stillOpen) {
@@ -165,6 +210,13 @@ export function useStreamingFloors({
           }
           streamingShrinkHoldsRef.current.delete(key);
           streamingPeaksRef.current.set(key, natural);
+          // The held dip is let go of in one eased step down to the content (at once under reduced motion).
+          const inner = el.firstElementChild;
+          if (inner instanceof HTMLElement) {
+            el.style.minHeight = '';
+            easeHeight(el, inner, { from: existing.floor, host: motionHostRef.current });
+            return false;
+          }
           el.style.minHeight = `${height}px`;
           return true;
         }
@@ -176,13 +228,26 @@ export function useStreamingFloors({
         return false;
       }
       // A dip: held on the floor that already stands, so nothing laid out moves.
-      streamingShrinkHoldsRef.current.set(key, { floor: floor || prevPeak, heldAt: now, sawPending: pending });
+      streamingShrinkHoldsRef.current.set(key, {
+        floor: floor || prevPeak,
+        content: natural,
+        heldAt: now,
+        sawPending: pending,
+      });
       scheduleStreamingShrinkSettle();
       if (floor) return false;
       el.style.minHeight = `${prevPeak}px`;
       return true;
     },
-    [followingRef, heldEndRef, releaseStreamingFloor, scheduleStreamingShrinkSettle, watchStreamingContent]
+    [
+      followingRef,
+      heldEndRef,
+      motionHostRef,
+      releaseEndedFloor,
+      releaseStreamingFloor,
+      scheduleStreamingShrinkSettle,
+      watchStreamingContent,
+    ]
   );
 
   // A reveal step's floors are settled without reading layout: only a floor whose row's own state has ended it (its
@@ -200,12 +265,12 @@ export function useStreamingFloors({
       const hold = streamingShrinkHoldsRef.current.get(key);
       if (hold && pending) hold.sawPending = true;
       if ((!pending && !el.querySelector('.message.streaming')) || (hold?.sawPending && !pending)) {
-        releaseStreamingFloor(key, el);
+        releaseEndedFloor(key, el);
       } else if (pending && !hold && el.style.minHeight) {
         el.style.minHeight = '';
       }
     }
-  }, [releaseStreamingFloor, rowElementsRef]);
+  }, [releaseEndedFloor, releaseStreamingFloor, rowElementsRef]);
 
   const syncMountedStreamingShrinks = useCallback((): boolean => {
     const currentRows = rowsRef.current;
@@ -244,6 +309,7 @@ export function useStreamingFloors({
   ]);
 
   return {
+    armLeavingBand,
     streamingPeaksRef,
     streamingContentRef,
     settleExpiredStreamingShrinksRef,

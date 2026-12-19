@@ -40,26 +40,61 @@ function placedGroup(placement: SidebarStatusPlacement, sessionId: string): Side
   return PLACING_GROUPS.find((group) => placement[group].includes(sessionId)) ?? '';
 }
 
+/** How long 작업 중 keeps a session whose work stopped and that has nothing
+ *  else to show, before it goes back to rest: a short gap between tool calls
+ *  or between an agent's end and its Lead's continuation (the core's own
+ *  notifier waits 2.5 s for that hand-off before calling a turn done) never
+ *  bounces it out and back in. Its mark changes at once. */
+export const WORKING_LEAVE_GRACE_MS = 2_500;
+
+/** The sessions 작업 중 still shows past their work, each until its deadline;
+ *  `placeStatusSessions` keeps `until` up to date for the time `now`. */
+export interface WorkingGrace {
+  now: number;
+  until: Map<string, number>;
+}
+
 /** Which of `rows` (the unarchived sessions, newest first) a placing group
  *  shows, whatever their project: a favourite stays in 즐겨찾기 with its own
  *  mark, any other session with a status joins its status group. A hidden
  *  group takes none, so its sessions stay where they rest. A `held` session
- *  (one being renamed) keeps the group it had in `previous`. `previous` comes
- *  back while nothing moved. */
+ *  (one being renamed) keeps the group it had in `previous`. An `open` one (the
+ *  conversation in view) joins no status group nor changes one, so nothing in
+ *  the list moves for what happens in that conversation; it still comes to rest
+ *  once its status ends, and 즐겨찾기 still takes or lets it go. With `grace`,
+ *  a session leaving 작업 중 for rest stays there for WORKING_LEAVE_GRACE_MS;
+ *  one that needs the user moves at once. `previous` comes back while nothing
+ *  moved. */
 export function placeStatusSessions(
   rows: readonly { id: string; favorite?: boolean }[],
   attentionOf: (sessionId: string) => SessionAttention | '',
   shown: ReadonlySet<SidebarPlacingGroup>,
   previous?: SidebarStatusPlacement,
-  held?: ReadonlySet<string>
+  held?: ReadonlySet<string>,
+  open?: ReadonlySet<string>,
+  grace?: WorkingGrace
 ): SidebarStatusPlacement {
   const placed: Record<SidebarPlacingGroup, string[]> = { favorites: [], needs: [], working: [] };
+  const graced = new Set<string>();
   for (const row of rows) {
-    const kept = previous && held?.has(row.id) ? placedGroup(previous, row.id) : undefined;
-    const live = row.favorite && shown.has('favorites') ? 'favorites' : sidebarStatusGroup(attentionOf(row.id));
+    const favorite = row.favorite && shown.has('favorites');
+    const prior = previous ? placedGroup(previous, row.id) : undefined;
+    const live = favorite ? 'favorites' : sidebarStatusGroup(attentionOf(row.id));
+    let kept: SidebarPlacingGroup | '' | undefined;
+    if (held?.has(row.id)) kept = prior;
+    else if (open?.has(row.id) && live && !favorite && prior !== 'favorites') kept = prior;
+    else if (grace && prior === 'working' && live === '') {
+      const until = grace.until.get(row.id) ?? grace.now + WORKING_LEAVE_GRACE_MS;
+      if (until > grace.now) {
+        kept = 'working';
+        graced.add(row.id);
+        grace.until.set(row.id, until);
+      }
+    }
     const group = kept !== undefined && (kept === '' || shown.has(kept)) ? kept : live;
     if (group && shown.has(group)) placed[group].push(row.id);
   }
+  if (grace) for (const id of grace.until.keys()) if (!graced.has(id)) grace.until.delete(id);
   if (previous && PLACING_GROUPS.every((group) => sameIds(previous[group], placed[group]))) return previous;
   return { ...placed, placed: new Set(PLACING_GROUPS.flatMap((group) => placed[group])) };
 }

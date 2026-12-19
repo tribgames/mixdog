@@ -24,6 +24,12 @@ use crate::compose_legacy::{
 };
 use crate::compose_mcp::{AgentSeams, McpInputs, SetupSeams, build_agents, mcp_services};
 
+mod browser;
+mod builtin_tools;
+mod channels;
+mod code_graph;
+mod warm;
+
 /// A named stop step.
 pub type StopStep = (&'static str, std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>);
 
@@ -1259,8 +1265,8 @@ pub struct Real {
     pub core_state: mixdog_store::state::CoreState,
     /// `MIXDOG_DAEMON_SKIP_MEMORY=1` (daemon.mjs `registerMemoryRuntimeLazy`): no memory runtime in this process, so nothing starts PostgreSQL.
     pub skip_memory: bool,
-    /// Mixy's heartbeat, built here; start_heartbeat puts it on its timers once startup has finished.
-    pub heartbeat: Arc<mixdog_services::bots::beat::Heartbeat>,
+    /// Mixy's heartbeat and the bots', built here; start_heartbeat puts them on their timers once startup has finished.
+    pub heartbeat: Arc<mixdog_services::bots::beat::HeartbeatFleet>,
     /// The running timers, set by start_heartbeat; the stop steps read it (Node's stopHeartbeat?.() is null-safe: a stop before the start stops nothing).
     pub heartbeat_run: Arc<std::sync::OnceLock<mixdog_services::bots::beat::RunningHeartbeat>>,
     /// The sub-agent retention cycle, set by `start_sub_agent_retention`; the stop step takes and ends it.
@@ -1483,7 +1489,7 @@ impl Real {
         self.core_state.close();
     }
 
-    /// Mixy's heartbeat on its timers (daemon.mjs:1212, `startMixyHeartbeat`: first check after `FIRST_TICK`, then every `TICK`). Idempotent: a second call starts nothing.
+    /// The heartbeats on their timers (daemon.mjs:1212, `startMixyHeartbeat`: first check after `FIRST_TICK`, then every `TICK`). Idempotent: a second call starts nothing.
     pub fn start_heartbeat(&self) {
         self.heartbeat_run.get_or_init(|| {
             mixdog_services::bots::beat::start_mixy_heartbeat(
@@ -2061,12 +2067,13 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                 .with_enricher(enricher),
         )
     };
-    // The heartbeat state file: the user-activity probe and the `session` tool's suggestions share the one store.
+    // Mixy's heartbeat state file: the user-activity probe reads it, and it heads every bot's state (`heartbeat/<id>.json`) the checks and the `session` tool's suggestions share.
     let heartbeat_store = mixdog_services::bots::beat::HeartbeatStore::new(mixdog_services::bots::state_json::StateJson::new(
         b.data_dir.join("heartbeat.json"),
         b.tokens.durability_io,
     ));
-    // The one UserActivity: the setup/user-activity domain and Mixy's heartbeat both read it (heartbeat-1).
+    let heartbeat_stores = mixdog_services::bots::beat::HeartbeatStores::new(heartbeat_store.clone(), b.data_dir.clone(), b.tokens.durability_io);
+    // The one UserActivity: the setup/user-activity domain and every heartbeat read it (heartbeat-1).
     let user_activity = mixdog_services::bots::beat::UserActivity::new(heartbeat_store.clone(), Arc::new(mixdog_services::scheduler::SystemClock));
     // The lifecycle serving::start builds after compose() (flip-caller-1): the fencing ownership below, the service-call count, the memory-agent run watch, the sessions' hold on turn
     // starts and their busy turns, and the running background shells (exec_events) read it. The flip hands this Arc to ComposedCore (its lifecycle field) so serving::start binds the
@@ -2413,111 +2420,29 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         }),
         mixdog_core_domains::domains::ai_account::provider_changes::RETRY_DELAYS.to_vec(),
     );
-    // The one side-question store and what a capture reads; `SideWiring` hands out the request source, the next-request source (the warmer's and `TurnPathParts.next`) and the questions service.
-    let side_store = Arc::new(mixdog_core::run_host::side_question_store::SideQuestionStore::new());
-    let side_wiring = mixdog_core::run_host::side_wiring::SideWiring::new(mixdog_core::run_host::side_requests::SideRequests {
-        store: side_store.clone(),
-        caching: Arc::new({
-            let catalog = b.catalog.clone();
-            move |provider: &str, model: &str| catalog.prompt_caching(provider, model) // `getCachedModelInfo(model) ?? getModelMetadataSync(model, provider)` (catalog/service.rs)
-        }),
-        docs: documents.clone(),
-        reader: attachments.clone(),
-        facts: attachment_facts.clone(),
-        clock: clock_agent.clone(),
-    });
-    // wp-ai-svc-warm-1..-7: the gate a warm passes before it spends a model call.
-    let rotation = Arc::new(mixdog_ai::accounts::rotation::AccountRotation::new(
-        account_store.clone(),
-        Arc::new(oauth_usage.clone()),
-        Arc::new(mixdog_ai::oauth::SystemPace),
-    ));
-    // The sends of every account provider walk their roster with this one rotation (`createAccountPoolProvider`): a quota refusal blocks the account and the next one serves the same request.
-    default_builder.bind_account_rotation((*rotation).clone());
-    // A provider with no roster is refused before the wire on its stored plan reading once that proves the window spent.
-    default_builder.bind_usage_snapshots(oauth_usage.clone());
-    let account_gate = Arc::new(mixdog_ai::warmer::gate::AccountGate::new(
-        admission.clone(),
-        mixdog_ai::admission::provider_lane_settings((b.env)("MIXDOG_PROVIDER_ADMISSION_MAX_QUEUE").as_deref()),
-        account_store.clone(),
-        rotation.clone(),
-        mixdog_ai::warmer::gate::HostSeams {
-            switch: Arc::new(mixdog_ai::warmer::gate::GatedOff(gated_off)), // the registry's builder's own live reader (wp-ai-svc-warm-6)
-            resumes: quota_store.clone(),
-            snapshots: oauth_usage.clone(),
-            // The same rule a send follows: a provider the configuration redirects borrows no plan meter.
-            scope: Arc::new(mixdog_ai::warmer::gate::ScopeBy({
-                let (config, effective) = (config.clone(), effective.clone());
-                Arc::new(move |provider: &str| {
-                    let (config, effective, provider) = (config.clone(), effective.clone(), provider.to_owned());
-                    Box::pin(async move {
-                        // Judged on the merged settings a send builds from; an unreadable config proves no scope.
-                        let Ok(agent) = config.loaded_agent().await else { return false };
-                        let Ok(providers) = effective.load(&agent, false).await else { return false };
-                        providers.get(&provider).is_none_or(|cfg| mixdog_ai::registry::builder::plan_meters_describe(&provider, cfg))
-                    })
-                })
-            })),
+    let warm::WarmParts { side_store, side_wiring, rotation, account_gate, warm_touches, warmer } = warm::build_warm(
+        &b,
+        warm::WarmInputs {
+            boot: &boot,
+            config: &config,
+            documents: &documents,
+            attachments: &attachments,
+            attachment_facts: &attachment_facts,
+            clock_agent: &clock_agent,
+            account_store: &account_store,
+            oauth_usage: &oauth_usage,
+            default_builder: &default_builder,
+            admission: &admission,
+            gated_off,
+            quota_store: &quota_store,
+            effective: &effective,
+            registry: &registry,
+            process: &process,
+            ledger_source: &ledger_source,
+            now_ms_epoch: &now_ms_epoch,
         },
-    ));
-    // The warmer: `ProcessWarmDeps` over the ports of `run_host/warm_ports.rs`; `WarmProviders::send` goes through `account_gate`.
-    let now_wall: mixdog_ai::warmer::stores::Now = {
-        let epoch = now_ms_epoch.clone();
-        Arc::new(move || epoch() as f64)
-    }; // Date.now()
-    let warm_log: mixdog_ai::warmer::stores::Log = b.log.line_log();
-    boot.boot_mark("before-warm-touches");
-    let warm_touches = Arc::new(
-        mixdog_ai::warmer::stores::TouchStore::open(b.data_dir.join("prompt-cache-touches.json"), b.tokens.durability_io, warm_log.clone(), now_wall.clone())
-            .await
-            .map_err(ComposeError::WarmStore)?,
-    );
-    let warm_gaps = Arc::new(
-        mixdog_ai::warmer::stores::GapStore::open(
-            b.data_dir.join("prompt-cache-idle-gaps.json"),
-            b.tokens.durability_io,
-            mixdog_ai::warmer::stores::GapRules {
-                lookback_ms: mixdog_ai::warmer::plan::IDLE_RETURN_LOOKBACK_MS,
-                window_ms: mixdog_ai::warmer::plan::IDLE_RETURN_WINDOW_MS,
-                min_ms: mixdog_ai::warmer::plan::warm_delay_ms(5.0 * 60_000.0),
-            },
-            warm_log.clone(),
-            now_wall.clone(),
-        )
-        .await
-        .map_err(ComposeError::WarmStore)?,
-    );
-    let warm_sessions = Arc::new(mixdog_core::run_host::warm_ports::SessionsWarm::new(
-        side_wiring.next(), // the ONE `Arc<NextRequestSource>` that is `TurnPathParts.next`, bound by `build_directory`; read at call time
-        registry.clone(),
-        mixdog_core::run_host::builder_env::CatalogCaps::new(b.catalog.clone(), &*process.env),
-        side_wiring.next(), // as `Arc<dyn WarmStore>`: the session's stored request and its language and role per warm (`cache-warm.mjs:207`)
-    ));
-    let warmer: Arc<mixdog_ai::warmer::Warmer> = mixdog_ai::warmer::Warmer::new(
-        Arc::new(mixdog_ai::warmer::process::ProcessWarmDeps {
-            now: now_wall,
-            timers: mixdog_ai::warmer::process::TokioTimers,
-            config: Arc::new(mixdog_core::run_host::warm_ports::ConfigWarm::new(config.clone())),
-            sessions: warm_sessions.clone(),
-            providers: Arc::new(mixdog_core::run_host::warm_ports::ProvidersWarm::new(
-                registry.clone(),
-                b.catalog.clone(),
-                account_gate.clone(),
-                mixdog_ai::warmer::send::deadlines_from_env(|name| (b.env)(name)),
-                warm_log.clone(),
-            )),
-            pricing: Arc::new(mixdog_ai::catalog::pricing::CatalogPricing(b.catalog.clone())),
-            ledger: {
-                let ledger_source = ledger_source.clone();
-                Arc::new(move || (ledger_source.sink())())
-            },
-            log: warm_log,
-        }),
-        warm_touches.clone(),
-        warm_gaps,
-    );
-    // The store tells the warmer of every main-loop send (`side-question-store.mjs`): built before it, bound here.
-    side_store.bind_warm(Arc::new(mixdog_core::run_host::warm_ports::SessionWarmth::new(warmer.clone(), warm_sessions)));
+    )
+    .await?;
     let warm_rearm = warmer.clone();
     // ---- 4. the live gauge ---------------------------------------------------------------------
     let gauge = mixdog_core::run_host::live_gauge::LiveGauge::new(); // wu-context-status-13 (FILED)
@@ -3101,14 +3026,12 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let pre_late = pre.late.clone(); // the late domain table, for the terminal client's snapshot reads after `pre` is given to the post stage
     let output_styles = pre.output_styles.clone();
 
-    // The one quota auto-resume switch (config key `quotaAutoResume`, on unless `false`). It is built here, ahead of the goals
-    // that `SessionQuota::over_config` needs, because the providers status reader (step 7) reads it too: `SessionQuota { goals, auto_resume }`
+    // The one quota auto-resume switch (config key `quotaAutoResume`, on unless `false`): `SessionQuota { goals, auto_resume }`
     // below takes this same closure, as does the resume timer, so every reader sees one switch (wp-session-22 `auto_resume_enabled`).
     let auto_resume: Arc<dyn Fn() -> bool + Send + Sync> = {
         let config = config.clone();
         Arc::new(move || mixdog_core_session::session::quota_lane::auto_resume_enabled(&config))
     };
-    let _quota_switch = crate::compose_mcp::QuotaSwitch(auto_resume.clone()); // -> `ProvidersStatus::new(provider_setup, provider_admin, Arc::new(quota_switch))` (wp-ai-admin-5, a status reader below)
 
     // ---- 7. MCP / skills / agents / setup -----------------------------------------------------
     // The core's one FolderWatcher (`FolderWatcher::new(sink)` takes ONE `ChangeSink`): the sink fans out to every watch owner, each of which keeps only
@@ -3128,93 +3051,35 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     skills_watch.attach(core_watcher.clone()); // the skill and plugin roots are registered on it by the skill catalog's collections
     boot.boot_mark("before-bridge-files");
     bridge_files.start(core_watcher.clone()).await; // wp-mcp-4: nothing is up until the watcher exists
-    // flip-ce-misc + flip-gaps-agent: the ONE channel runtime and admin (`AgentEffects`' `ServiceChannels`, the doctor, `SetupSeams.automation`). Nothing here needs the directory
-    // except `LateRoutineSessions`, bound after `TurnPath::new`.
-    let channel_work = mixdog_services::channels::RunningWork::default();
-    let channel_clock: Arc<dyn mixdog_services::scheduler::Clock> = Arc::new(mixdog_services::scheduler::SystemClock);
-    let routine_sessions = Arc::new(mixdog_core::run_host::late_routine_sessions::LateRoutineSessions::default());
-    let routine_agents: Arc<dyn mixdog_core::run_host::routine_host::RoutineAgents> =
-        Arc::new(mixdog_core::run_host::routine_host::DefinitionAgents::new(agents.clone()));
-    let routine_host = mixdog_core::run_host::routine_host::SessionRoutineHost::new(routine_agents.clone(), routine_sessions.clone(), heartbeats.clone());
-    let routine_records: Arc<dyn mixdog_services::bots::runtime::RoutineRecords> =
-        Arc::new(mixdog_services::bots::runtime::StoreRoutineRecords::new(schedules.clone(), webhooks.clone()));
-    let local_tz: chrono_tz::Tz = mixdog_js::time::local_zone(); // the process zone Node's `Date` local fields use (`TZ`, else the OS zone)
-    let routines = mixdog_services::bots::runtime::RoutineRuntime::new(routine_host, routine_records.clone(), channel_clock.clone(), local_tz);
-    let scheduler = mixdog_services::scheduler::Scheduler::new(
-        schedule_store.clone(),
-        Arc::new(mixdog_services::bots::runner::HomeScheduleRunner::new(routines.clone())),
-        channel_clock.clone(),
-        channel_work.clone(),
-        local_tz,
-        Vec::new(),
-    );
-    scheduler.set_prompts_dir(b.data_dir.join("prompts"), b.tokens.durability_io); // schedule.prompt (or `<name>.md` when empty) names a file under <DATA_DIR>/prompts, or an absolute path
-    let channel_config = crate::domain_seams::channel_stack::ConfigChannelSettings::new(config.clone());
-    let relay_url_env = (b.env)("MIXDOG_RELAY_URL");
-    let public_base: Arc<dyn mixdog_services::channels::PublicBase> =
-        Arc::new(crate::domain_seams::channel_stack::HookIdentityBase::new(b.tokens.durability_io, b.data_dir.clone(), relay_url_env.clone()));
-    let channel_agent_runtime: Arc<dyn mixdog_services::channels::AgentRuntime> =
-        Arc::new(crate::domain_seams::channel_stack::RegistryAgentRuntime::new(readiness.clone()));
-    // The webhook event rules (`channels.events`): the queue under `<data>/events`, the pipeline, and the sink that hands a fired event to the Lead as a `webhook` channel notification.
-    // The Lead `webhook` channel injection (flip-channel-router-1): `injectAndRecord` + the daemon's channel router over the late directory. A webhook has no target session, as in Node's
-    // daemon (`getSessionId: () => null`), so the sink is not pinned.
-    let event_sink: Arc<dyn crate::event_pipeline::EventSink> = crate::channel_router::ChannelEventSink::over_directory(late.clone());
-    let event_pipeline = channel_config.event_pipeline(
-        crate::event_pipeline::QueueFiles {
-            fs: b.files.clone(),
-            read: b.tokens.interactive_io,
-            write: b.tokens.durability_io,
-            root: mixdog_core_api::domain::common::AbsPath::new(b.data_dir.join("events")).expect("the data dir is absolute"),
+    let channels::ChannelParts {
+        channel_work,
+        channel_clock,
+        routine_sessions,
+        routine_agents,
+        routine_records,
+        routines,
+        event_pipeline,
+        channel_runtime,
+        channel_config_follow,
+        channel_admin,
+    } = channels::build_channels(
+        &b,
+        channels::ChannelInputs {
+            config: &config,
+            agents: &agents,
+            heartbeats: &heartbeats,
+            schedule_store: &schedule_store,
+            schedules: &schedules,
+            webhook_store: &webhook_store,
+            webhooks: &webhooks,
+            late: &late,
+            readiness: &readiness,
+            now_ms: &now_ms,
+            close_requested: &close_requested,
+            agent_channels: &agent_channels,
         },
-        event_sink,
-        webhook_store.clone(),
-        now_ms.clone(),
-    );
-    let channel_settings: Arc<dyn mixdog_services::channels::ChannelSettings> = Arc::new(channel_config);
-    let webhook_events: Option<Arc<dyn mixdog_services::bots::runner::WebhookEvents>> = Some(event_pipeline.clone());
-    let webhook_service = Arc::new(mixdog_services::webhooks::handler::WebhookService::new(
-        webhook_store.clone(),
-        Arc::new(mixdog_services::bots::runner::HomeWebhookDispatch::new(routines.clone(), webhooks.clone(), webhook_events, channel_work.clone())),
-        channel_settings.webhook_config().await.map_err(ComposeError::Channels)?,
-        channel_work.clone(),
-        now_ms.clone(),
-    ));
-    let tunnels: Arc<dyn mixdog_services::webhooks::lifecycle::TunnelStarter> =
-        Arc::new(mixdog_services::webhooks::relay::RelayTunnelStarter::new(b.tokens.durability_io, b.data_dir.clone(), relay_url_env));
-    let webhook_automation: Arc<dyn mixdog_services::channels::ports::AutomationServices> = Arc::new(mixdog_services::channels::ports::WebhookAutomation::new(
-        channel_settings.clone(),
-        webhook_service.clone(),
-        Arc::new(crate::domain_seams::channel_stack::ServerListener::new(webhook_service.clone(), tunnels)),
-    ));
-    let channel_runtime = mixdog_services::channels::runtime::ChannelRuntime::new(scheduler, schedules.clone(), webhook_automation, channel_agent_runtime);
-    // `<data>/channels/status-snapshot.json` (cron next fire, deferred count, relay hook URL), written while the scheduler is armed.
-    channel_runtime.bind_status_snapshot(mixdog_services::channels::status_snapshot::StatusSnapshot::new(
-        channel_runtime.scheduler().clone(),
-        public_base.clone(),
-        channel_clock.clone(),
-        b.data_dir.join("channels").join("status-snapshot.json"),
-        b.tokens.durability_io,
-    ));
-    // The channels' config hot reload (Node's worker `configReloadWatch`): an edit of `channels` or `voice`, from any process, reloads the runtime.
-    let channel_config_follow = mixdog_core_config::config::ChannelConfigFollow::start(config.clone(), channel_runtime.clone());
-    let channel_admin = mixdog_services::channels::ChannelAdmin::new(mixdog_services::channels::AdminDeps {
-        schedules: schedules.clone(),
-        webhooks: webhooks.clone(),
-        owned: Arc::new(mixdog_services::channels::routines_db::OwnedRoutines::new(b.core_state.clone())),
-        routines: routines.clone(),
-        runtime: channel_runtime.clone(),
-        settings: channel_settings,
-        base: public_base,
-        probe: Arc::new(mixdog_services::channels::ports::ReqwestProbe::new(reqwest::Client::new())),
-        clock: channel_clock.clone(),
-        local_tz,
-        channel_start_disabled: mixdog_services::memory::cycles::config::env_flag((b.env)("MIXDOG_DISABLE_CHANNEL_START").as_deref(), false),
-        close_requested: close_requested.clone(),
-    });
-    // The effects' channel cell: the stack exists now (it was the cycle with `definitions`).
-    agent_channels
-        .bind(Arc::new(crate::domain_seams::agent_effects::ServiceChannels { admin: channel_admin.clone(), runtime: channel_runtime.clone() }))
-        .map_err(|_| ComposeError::AlreadyBound("agent channels"))?;
+    )
+    .await?;
     // `skills/skillsStatus{options:{projectPath}}`: bound with the workspace and the worktree manager, which are built after the skills.
     let project_workspaces = Arc::new(crate::project_workspaces::LateProjectWorkspaces::default());
     let mcp = mcp_services(McpInputs {
@@ -3330,6 +3195,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // sessions as the agent jobs are, and read by the same `task` tool.
     let call_board =
         mixdog_agent::agent_tool::board::JobBoard::of_tool_calls(clock_agent.clone(), Some(Arc::new(crate::compose_mcp::LateBoardNotifier(late.clone()))));
+    // A call moved to the background on new user input is its turn's work: the turn's undo stops it and drops its report.
+    call_board.set_provenance(work_provenance.clone());
     // An agent stopping its own turn cancels the agent jobs it started (`abortSession`, `session-turns.mjs`).
     {
         let board = job_board.clone();
@@ -3491,85 +3358,36 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // The one "a folder is going away" hook set: `project/delete` (workspace) and worktree removal run it; the terminals register here (`termDisposeUnder`), the language servers where they are built.
     let folder_releases = mixdog_workspace::release::FolderReleases::new();
     folder_releases.add(Arc::new(crate::terminal_folder_release::TerminalFolderRelease::new(terminal.tabs().clone())));
-    // Browser/handoff host: the desktop channel, its replies redacted, and the runtime-only secret actions served by the fill (compose-seams.md 'secret redaction in tool replies').
-    let browser_channel = match browser_timing.clone() {
-        Some(timing) => mixdog_tools::desktop::host::ChannelHostCommands::with_timing(b.host.clone(), timing),
-        None => mixdog_tools::desktop::host::ChannelHostCommands::new(b.host.clone()),
-    };
-    // The browser engine (s4-engine-runner, s4-tool-adapter, s4-core-events-service): its host lane over the desktop channel, the one blob
-    // store, the frame files, the one secret fill, the core takeover and the one approval path. It runs a Browser Use action only when the
-    // connected desktop serves `browserEngine` (`EngineHostCommands`); any other desktop is sent `host/browser/command` as before.
     let session_grants = mixdog_tools::policy::SessionGrantRegistry::new(); // the one "allow for this session" registry: the sessions' gates and the browser cards
     let definition_names = Arc::new(mixdog_core::run_host::member_names::DefinitionNames::new(agents.clone())); // the room labels, the thread list's room rows and the browser card's requester share it
-    let run_gates = Arc::new(crate::compose_browser_engine::RunGates::new(Arc::new(crate::held_requests::HeldGates(held_requests.clone())))); // every run's approval gate (the held layer in front of the session's port), kept while the run holds it: a bridge command raises its card on its session's running turn
-    let engine_catalog: Arc<std::sync::OnceLock<Arc<mixdog_store::sqlite::SqliteStore>>> = Arc::default(); // bound once the session catalog is opened (below)
-    let engine_blobs: Arc<dyn mixdog_browser_engine::BlobPort> =
-        Arc::new(crate::compose_browser_engine::StoreBlobPort { blobs: blobs.clone(), lane: b.tokens.interactive_io });
-    let engine_files: Arc<dyn mixdog_browser_engine::FilePort> = Arc::new(crate::compose_browser_engine::EngineFiles { lane: b.tokens.interactive_io });
-    let engine_lane = Arc::new(mixdog_browser_engine::lane::host_lane::HostLane::new(b.host.clone(), engine_blobs.clone()));
-    let engine = Arc::new(mixdog_browser_engine::runner::runner::BrowserEngine::new(
-        engine_lane.clone(),
-        mixdog_browser_engine::runner::runner::EnginePorts {
-            mirror: engine_lane.mirror().clone(),
-            hold: engine_lane.hold().clone(),
-            approvals: mixdog_tools::desktop::browser_bridge_run::BridgeApprovals::new(
-                Arc::new(
-                    mixdog_tools::desktop::browser_approval::BrowserApprovals::new_inner(
-                        grants.clone(),
-                        Arc::new(crate::compose_browser_engine::BrowserApprovalContext {
-                            late: late.clone(),
-                            allow_all: Arc::new(mixdog_core::run_host::mcp_seams::ConfigAllowAll(config.clone())),
-                            session_grants: session_grants.clone(),
-                            card_holds: card_holds.clone(),
-                            names: definition_names.clone(),
-                            catalog: engine_catalog.clone(),
-                            run_gates: run_gates.clone(),
-                            unattended: unattended.clone(),
-                        }),
-                        engine_files.clone(),
-                    )
-                    .with_io_lane(b.tokens.interactive_io)
-                    .with_snapshot_capturer(Arc::new(mixdog_tools::desktop::browser_approval::HostApprovalSnapshotCapturer::new(
-                        engine_lane.clone(),
-                        b.tokens.cpu_interactive,
-                    ))),
-                ),
-                grants.clone(),
-                session_grants.clone(),
-            ),
-            takeover: takeover.clone(),
-            blobs: engine_blobs,
-            files: engine_files,
-            secrets: Arc::new(crate::compose_browser_engine::FillSecretGuard { fill: fill.clone(), redactor: redactor.clone() }),
-            approval_policy: crate::compose_browser_engine::action_policy(&*b.env),
-            urls: crate::compose_browser_engine::url_policy(&*b.env),
-            frame_dir: crate::compose_browser_engine::frame_dir(&b.data_dir),
+    let browser::BrowserParts { run_gates, engine_catalog, engine, engine_sink, pool_host } = browser::build_browser(
+        &b,
+        browser::BrowserInputs {
+            config: &config,
+            late: &late,
+            blobs: &blobs,
+            browser_timing,
+            card_holds: &card_holds,
+            fill: &fill,
+            redactor: &redactor,
+            grants: &grants,
+            session_grants: &session_grants,
+            definition_names: &definition_names,
+            held_requests: &held_requests,
+            takeover: &takeover,
+            unattended: &unattended,
         },
-    ));
-    // `downloads` with `attach: true` reads the completed download through the core.
-    engine.set_download_files(Arc::new(crate::compose_browser_engine::EngineFiles { lane: b.tokens.interactive_io }));
-    // What the desktop pushes reaches the engine's facts memory first, then the lane's sink (`host/browser/events`, `page/facts`, `userInput`, host gone).
-    let engine_sink = engine.sink(Arc::new(mixdog_browser_engine::lane::sink::EngineSinkImpl::new(engine_lane.mirror().clone(), engine_lane.hold().clone())));
-    let pool_host: Arc<dyn mixdog_tools::desktop::host::HostCommands> = Arc::new(mixdog_core_session::session::secret_input::SecretHostCommands::new(
-        Arc::new(mixdog_core_session::session::secret_input::RedactingHostCommands::new(
-            match browser_timing {
-                Some(timing) => mixdog_tools::desktop::browser_engine::EngineHostCommands::with_timing(browser_channel, engine.clone(), b.host.clone(), timing),
-                None => mixdog_tools::desktop::browser_engine::EngineHostCommands::new(browser_channel, engine.clone(), b.host.clone()),
-            }
-            // Browser Use switched off in Settings fails the next command, and one in flight, as Node's `setBridgeEnabled(false)` did.
-            .switched(crate::compose_browser_engine::ConfigBrowserSwitch::new(config.clone())),
-            redactor.clone(),
-        )),
-        fill.clone(),
-    ));
+    );
     let (bridge_host, bridge_engine) = (pool_host.clone(), engine.clone()); // `browser/bridge/run` runs over the same host commands and engine
     #[cfg(feature = "test-hooks")]
     let engine_tool_host = pool_host.clone(); // `test/browserEngine/run` runs over the same host commands the `browser` tools are built over
     // The explorer (flip-agent-worlds-15): `AgentExplorer::standalone` over the shared lanes; the host is bound to the finished pool below.
-    let explorer_host = Arc::new(
-        mixdog_core::run_host::explorer_host::ConfigExplorerHost::new(config_snapshot.clone(), provider_facts.clone())
-            .with_prompt_sources(b.package_root.join("src"), b.data_dir.clone(), b.tokens.interactive_io),
-    );
+    let explorer_host =
+        Arc::new(mixdog_core::run_host::explorer_host::ConfigExplorerHost::new(config_snapshot.clone(), provider_facts.clone()).with_prompt_sources(
+            b.package_root.join("src"),
+            b.data_dir.clone(),
+            b.tokens.interactive_io,
+        ));
     let explorer = Arc::new(
         mixdog_core::run_host::explorer_env::ExplorerEnv {
             clock: clock_agent.clone(),
@@ -3626,7 +3444,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                 bots: bot_ids.clone(),
                 world: bot_world.clone(),
                 quota: quota_store.clone(),
-                suggestions: Arc::new(mixdog_core::run_host::tool_pool::session_port::HeartbeatSuggestions::new(heartbeat_store.clone(), now_ms.clone())),
+                suggestions: Arc::new(mixdog_core::run_host::tool_pool::session_port::HeartbeatSuggestions::new(heartbeat_stores.clone(), now_ms.clone())),
                 catalog: late_list_catalog.clone(),
                 clock: clock_agent.clone(),
                 listing: late_listing.clone(),
@@ -3736,34 +3554,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     if mixdog_mcp::skill_catalog::skills_disabled_by_env() {
         tool_pool.retain(|tool| tool.spec().name != "Skill");
     }
-    // The code graph helper (this executable run as `graph-worker`) owns the graphs and their cache; its one host serves the tool, the
-    // workspace `project/codeGraph` adapter, the prewarm timer, the write notices, the worktree cleanup and the stop step
-    // (`Real::session_shutdown_step`). Nothing but a call starts it.
-    let code_graph_dir = b.data_dir.join("code-graph-cache");
-    let (code_graph_host, code_graph_driver) = mixdog_graph_host::GraphHost::new(mixdog_graph_host::HostConfig::new(
-        mixdog_graph_host::OwnedCommand::new(b.js_runtime.core_program.clone()).arg("graph-worker").arg("--cache-dir").arg(code_graph_dir.clone()),
-        code_graph_drain_limit(),
-    ));
-    drop(mixdog_rt::spawn("code-graph-host", mixdog_rt::TaskClass::Work, code_graph_driver));
-    let code_graph_host = Arc::new(code_graph_host);
-    // The files the session's own tools write re-read themselves in a running helper's held graphs at its next query (no walk of the tree).
-    read_state.on_invalidated(Arc::new({
-        let host = code_graph_host.clone();
-        move |paths: &[String]| host.changed(mixdog_tools::code_graph::changed_files(paths))
-    }));
-    // The `code_graph` tool: built here (the pool's `Services` does not carry it) so the composition keeps the Arc the prewarm timer and the
-    // workspace adapter share.
-    let code_graph = Arc::new(
-        mixdog_tools::code_graph::CodeGraphTool::new(
-            Arc::new(crate::code_graph_trust::UserTrustedRoots {
-                registry: project_registry.clone(),
-                user_cwd: mixdog_core_session::session::UserCwd::new(b.data_dir.clone(), b.tokens.interactive_io),
-            }),
-            code_graph_host.clone(),
-        )
-        .with_state(read_state.clone()),
-    );
-    tool_pool.push(code_graph.clone());
+    let code_graph::CodeGraphParts { code_graph, code_graph_dir, code_graph_host } =
+        code_graph::build_code_graph(&b, &mut tool_pool, &project_registry, &read_state);
     // The built-in file, process, git and web tools, the explorer's bind and the ready rows follow the worktrees (below): the `git` tool needs them, and the ready rows and the explorer keep a snapshot of the finished pool.
 
     // ---- 9. the catalog index, memory, the thread store and worktrees, the built-in tools -------
@@ -3973,78 +3765,28 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         snapshot_cleanups.cancel_hook(),
     ));
     // ---- the built-in file, process, git and web tools (prompt-seed-1 §2) ------------------------------------------------------------------------------
-    // Node's `BUILTIN_TOOLS` in its order (`builtin-tools.mjs:95`: read, edit, shell, git, github, task, grep, glob, find, list) less `git` and `github`, whose
-    // work runs in the shell (`worktree` keeps the managed worktrees), then `PATCH_TOOL_DEFS` (`apply_patch`), then the web defs
-    // (`collectStandaloneToolDefs`: web_search, web_fetch, local_fetch, image_fetch), after `code_graph`; the surfaces sort them into route order (`session_tools::route_rank`).
-    // `read`, `edit` and `apply_patch` share the ONE `ReadState`; `shell` and `task` the ONE `ExecRuntime`; `worktree` the ONE `Worktrees`.
-    // Not here: `recall` and `memory`, which have no `Tool` implementation anywhere in the tree.
-    let ext_pool: Arc<dyn mixdog_core_api::domain::ext::ExtPool> = b.ext_host.clone();
-    let image_resizer: Arc<dyn mixdog_core_api::domain::ext::ImageResizer> = Arc::new(mixdog_exthost::ExtImageCodec::new(ext_pool.clone()));
-    tool_pool.push(Arc::new(mixdog_tools::fs::ReadTool::new(Some(ext_pool), Some(image_resizer)).with_state(read_state.clone())));
-    tool_pool.push(Arc::new(mixdog_tools::fs::EditTool::new().with_state(read_state.clone())));
-    tool_pool.push(Arc::new(mixdog_tools::fs::WriteTool::new().with_state(read_state.clone())));
-    // The shell is shared, so the foreign command names (`bash`, `run`) run the same tool.
-    let shell = Arc::new(mixdog_tools::exec::ShellTool::new(b.exec.clone()));
-    tool_pool.extend(mixdog_tools::exec::ForeignShellTool::of(&shell));
-    tool_pool.push(shell);
-    // Git runs in the shell; the managed worktrees are the deferred `worktree` tool's.
-    tool_pool.push(Arc::new(mixdog_tools::git::WorktreeTool::new().with_worktrees(Arc::new(mixdog_tools::git::WorktreeServices {
-        worktrees: worktrees.clone(),
-        stored: worktree_sessions.clone(),
-        live: {
-            let ids = live_ids.clone();
-            Arc::new(move || ids().into_iter().collect())
+    let search_usage = builtin_tools::push_builtin_tools(
+        &b,
+        &mut tool_pool,
+        builtin_tools::BuiltinToolInputs {
+            config: &config,
+            build_version: &build_version,
+            read_state: &read_state,
+            worktrees: &worktrees,
+            worktree_sessions: &worktree_sessions,
+            live_ids: &live_ids,
+            late_workspaces: &late_workspaces,
+            job_board: &job_board,
+            call_board: &call_board,
+            routes: &routes,
+            provider_facts: &provider_facts,
+            broker: &broker,
+            usage_sink: &usage_sink,
+            account_store: &account_store,
+            agy_ephemeral_deps,
+            acp_agents: &acp_agents,
         },
-        sessions: late_workspaces.clone(), // bound right after `SessionWorkspaces` is built; in `verify_bound`
-    }))));
-    // `task` also lists, reads, waits for and cancels the agent tasks (the job board's rows), as Node's did, and the tool calls
-    // that went on in the background.
-    tool_pool.push(Arc::new(
-        mixdog_tools::exec::TaskTool::new(b.exec.clone()).with_agent_tasks(Arc::new(job_board.clone())).with_agent_tasks(Arc::new(call_board.clone())),
-    ));
-    tool_pool.push(Arc::new(mixdog_tools::fs::GrepTool::new().with_state(read_state.clone())));
-    tool_pool.push(Arc::new(mixdog_tools::fs::GlobTool::new()));
-    tool_pool.push(Arc::new(mixdog_tools::fs::FindTool::new()));
-    tool_pool.push(Arc::new(mixdog_tools::fs::ListTool::new()));
-    tool_pool.push(Arc::new(mixdog_tools::fs::ApplyPatchTool::new().with_state(read_state.clone())));
-    // The web tools over one `WebService`: pages render in the shared render browser, and the page and search caches persist in `cache.local.json` of the data directory (`web-search/lib/config.mjs`).
-    // `search` stays unset: the hosted search needs a `SearchHost` (the live Main route and the asking session), which has no implementation in the tree yet, so `web_search` answers Node's
-    // "web search provider unavailable" (`web/search.rs`); `web_fetch`, `local_fetch` and `image_fetch` do not depend on it.
-    let web_lanes = mixdog_tools::web::WebLanes { extract: b.tokens.cpu_interactive, dns: b.tokens.interactive_io };
-    let page_extractor: Arc<dyn mixdog_tools::web::PageExtractor> = Arc::new(mixdog_tools::web::HostExtractor::new(b.ext_host.clone()));
-    let page_renderer: Arc<dyn mixdog_tools::web::PageRenderer> =
-        mixdog_tools::web::BrowserRenderer::extracting_with(Arc::new(b.ext_host.render_browser()), &build_version, web_lanes, page_extractor.clone())
-            .map_err(|e| ComposeError::Config(format!("the web page renderer could not be built: {e}")))?;
-    let mut web_config = mixdog_tools::web::WebConfig::new(build_version.clone(), web_lanes);
-    web_config.renderer = Some(page_renderer);
-    web_config.extractor = Some(page_extractor);
-    web_config.cache_file = Some(mixdog_tools::web::CacheFile { path: b.data_dir.join("cache.local.json"), lane: b.tokens.maintenance_io });
-    // The hosted web search (`createNativeWebSearch`, `boot/providers.mjs:201-222`): one host for every thread; the asking thread picks the route cell and the session.
-    let search_host = Arc::new(mixdog_core_domains::domains::ai_admin::web_search_host::RegistrySearchHost {
-        cells: routes.clone() as Arc<dyn mixdog_core_ports::ports::route::LiveRoute>, // the route cell of every conversation (the one `routes`)
-        config: config.clone(),
-        catalog: b.catalog.clone(),
-        facts: provider_facts.clone(),
-    });
-    let search_usage = mixdog_tools::web::NativeSearchUsageSinks::new();
-    let search_sender = mixdog_tools::web::ProviderSearchSender::with_acp(
-        search_host.clone(),
-        mixdog_tools::web::SenderDeps {
-            broker: broker.clone(), // the one broker (`broker.admission()` lanes, shared with the main sends)
-            pricing: Arc::new(mixdog_ai::catalog::CatalogPricing(b.catalog.clone())),
-            ledger: Some(usage_sink.clone()), // the one ledger source, asked per row
-            sinks: search_usage.clone(),      // the registry the runs register their turn in (`TurnPathParts.search_usage`)
-            lane: mixdog_tools::web::SenderDeps::default_lane(&broker),
-            account: Arc::new(account_store.clone()), // the roster each row's account is read from
-            now: mixdog_tools::web::SenderDeps::system_clock(),
-        },
-        crate::acp_tools::NativeAgySearchBackend::new(agy_ephemeral_deps, mixdog_acp::search::AgentWebSearch::new(acp_agents.clone())),
-    );
-    let hosted_search: Arc<dyn mixdog_tools::web::NativeWebSearch> =
-        mixdog_tools::web::HostedWebSearch::new(mixdog_tools::web::ConfiguredSearchRoutes::new(search_host), search_sender);
-    web_config.search = Some(hosted_search);
-    let web = mixdog_tools::web::WebService::new(web_config).map_err(|e| ComposeError::Config(format!("the web tools could not be built: {e}")))?;
-    tool_pool.extend(web.tools());
+    )?;
     // After `tools(..)` (the pool holds `explore`, which holds the host) and after the last read-only tool is registered: `bind` keeps one snapshot, and Node's
     // `readOnlyFilesystemTools()` (`tool-resolution.mjs:96`) is `code_graph, find, glob, list, grep, read`.
     explorer_host.bind(&tool_pool);
@@ -4209,7 +3951,9 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                 let main = main_route.clone();
                 Arc::new(move || main.route())
             })
-            .with_settings_changes(mixdog_core::run_host::settings_changes::SettingsChanges::start(config.clone(), secret_changes.clone())),
+            .with_settings_changes(mixdog_core::run_host::settings_changes::SettingsChanges::start(config.clone(), secret_changes.clone()))
+            .with_warmer(warmer.clone())
+            .with_catalog(b.catalog.clone()),
     ); // run-host-28
     let late_route_session = Arc::new(crate::late_session::LateRouteSession::default());
     // The route service is built after the directory and reads it: the route a `thread/start` thread begins on and the pick held for a turn start are late cells, bound where it is built.
@@ -4340,6 +4084,11 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                 )
             }
         }),
+        // The same whole window the run's compaction policy keeps its headroom in (`ConfigRunSeams::model_window`).
+        model_window: Arc::new({
+            let catalog = b.catalog.clone();
+            move |provider: &str, model: &str| mixdog_core::run_host::summary_host::stated_whole_window(&catalog, provider, model)
+        }),
     });
     // The route change of the session's route adapter and the fallback hop: context windows from the catalog, the route's cache policy,
     // the tool surface a new route rebuilds through the surface host. `prepare_tools` is Node's `_prepareResumeTools`.
@@ -4418,7 +4167,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             blobs: store_blobs.clone(),
             reuses: reuses.clone(),
         })
-        .with_warm_uses(warm_touches.clone()),
+        .with_warm_uses(warm_touches.clone())
+        .with_saved_requests(side_store.clone()),
     ); // the cache warmer's record: the idle auto-clear measures idleness from the last use of the prompt cache, warms included
     // A thread that unloads or closes lets go of the media meters its compaction prepared and any pinned ext-host worker state.
     side_store.on_end({
@@ -5143,6 +4893,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             b.shell_control.clone(),
             clock.clone(),
         )
+        .with_tool_calls(call_board.clone())
         .with_session_turns(session_turns.clone())
         .with_worker_turns(worker_turns.clone())
         .with_registry(agent_registry.clone()),
@@ -5719,9 +5470,10 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     }
     let heartbeat = mixdog_core::run_host::heartbeat_parts::production_heartbeat(mixdog_core::run_host::heartbeat_parts::HeartbeatHolds {
         clock: channel_clock.clone(),
-        store: heartbeat_store.clone(),
+        stores: heartbeat_stores.clone(),
         activity: user_activity.clone(),
         settings: mixdog_core_config::config::Settings::with_process_env(config.clone(), settings_effects.clone()),
+        routes: mixdog_core_config::config::AgentRoutes::new(config.clone(), b.data_dir.clone()),
         agents: routine_agents.clone(),
         directory: directory.clone(),
         summaries: summaries.clone(),

@@ -3578,6 +3578,26 @@
     },
     {
       "class": "C1",
+      "method": "instructions/previewModelRuleMatches",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "InstructionsPreviewModelRuleMatchesParams",
+      "result": "InstructionsPreviewModelRuleMatchesResult",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C1",
       "method": "instructions/listHarnessTools",
       "mutation": {
         "kind": "none"

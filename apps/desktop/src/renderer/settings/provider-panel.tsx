@@ -5,6 +5,7 @@ import { acpAgentGroups } from '../acp-agent-status';
 import { isSshConnectionWindow } from '../desktop-connection';
 import { t } from '../i18n';
 import { ErrorNotice, screenNoticeProps, verificationUrlOf } from '../ErrorNotice';
+import { OpenSelect } from '../OpenSelect';
 import { record } from '../record-utils';
 import { sectionStoreFor, useSection } from '../section-store';
 import { invalidateSidebarReferenceForMutation } from '../sidebar-reference-cache';
@@ -19,7 +20,7 @@ import {
   useProvidersWithoutAccounts,
 } from '../ProviderAccountsList';
 import { ProviderIcon } from '../provider-display';
-import { ActionButton, Group, ListEmpty, ResourceRow } from './capability-controls';
+import { ActionButton, Group, ListEmpty, ResourceRow, SettingsPanelPlaceholder } from './capability-controls';
 import { ClientManagedProviders } from './client-managed-providers';
 import { QuotaAutoResumeToggle } from './quota-auto-resume-toggle';
 import { CustomProvidersSection, providerPageGroups } from './custom-provider-section';
@@ -32,7 +33,6 @@ import {
   type RecordValue,
 } from './capability-data';
 import { desktopBridge, openExternalOn, openExternalUrl } from './desktop-bridge';
-import { emptyStateHost } from '../empty-state-host';
 
 export function preloadProviderPanel(api: PanelContext['api']): Promise<unknown> {
   return preloadCapabilitySettings(api).then((next) =>
@@ -190,112 +190,108 @@ function VertexKeyForm({
   const { formRef, error: keyError, setError: setKeyError, save } = useProviderKeySave(run, provider.id, onClose);
   return (
     <>
-      {/* biome-ignore lint/a11y/useSemanticElements: a div button group, same as the API key source picker. */}
-      <div className="mx-segmented mx-segmented-compact" role="group" aria-label={t('Vertex AI authentication')}>
-        {[
-          { mode: VERTEX_SERVICE_ACCOUNT, label: t('Service account key') },
-          { mode: VERTEX_ADC, label: t('gcloud login (ADC)') },
-          { mode: VERTEX_API_KEY, label: t('API key (express mode)') },
-        ].map((option) => (
-          <button
-            key={option.mode}
-            type="button"
-            aria-pressed={option.mode === mode}
-            disabled={busy}
-            onClick={() => {
-              setKeyError('');
-              onMode(option.mode);
-            }}
-          >
-            {option.label}
-          </button>
-        ))}
-      </div>
-      <form
-        ref={formRef}
-        className="settings-provider-secret"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (busy) return;
-          const fields = new FormData(event.currentTarget);
-          // Empty: unset, so the runtime follows the environment's region (then global).
-          const location = String(fields.get('location') || '').trim();
-          const projectId = String(fields.get('projectId') || '').trim();
-          // The gcloud login sends no secret.
-          if (mode === VERTEX_ADC) {
-            void save('', { authMode: VERTEX_ADC, location, projectId });
-            return;
-          }
-          // Express mode: the key alone (it serves the global location only).
-          if (mode === VERTEX_API_KEY) {
-            const secret = String(fields.get('secret') || '').trim();
-            if (!secret) {
-              setKeyError(t('API key required'));
+      <div className="settings-vertex-key">
+        <OpenSelect
+          className="settings-select"
+          ariaLabel={t('Vertex AI authentication')}
+          value={mode}
+          disabled={busy}
+          options={[
+            { value: VERTEX_SERVICE_ACCOUNT, label: t('Service account key') },
+            { value: VERTEX_ADC, label: t('gcloud login (ADC)') },
+            { value: VERTEX_API_KEY, label: t('API key (express mode)') },
+          ]}
+          onChange={(next) => {
+            setKeyError('');
+            onMode(next);
+          }}
+        />
+        <form
+          ref={formRef}
+          className="settings-provider-secret"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (busy) return;
+            const fields = new FormData(event.currentTarget);
+            // Empty: unset, so the runtime follows the environment's region (then global).
+            const location = String(fields.get('location') || '').trim();
+            const projectId = String(fields.get('projectId') || '').trim();
+            // The gcloud login sends no secret.
+            if (mode === VERTEX_ADC) {
+              void save('', { authMode: VERTEX_ADC, location, projectId });
               return;
             }
-            setKeyError('');
-            void save(secret, { authMode: VERTEX_API_KEY });
-            return;
-          }
-          const currentFile = () =>
-            formRef.current?.querySelector<HTMLInputElement>('input[name="secretFile"]')?.files?.[0];
-          const file = currentFile();
-          if (!file) return;
-          void file.text().then(
-            (secret) => {
-              if (currentFile() === file) return save(secret, { location, projectId });
-            },
-            () => {
-              if (currentFile() === file) setKeyError(t('Could not read the service-account key file.'));
+            // Express mode: the key alone (it serves the global location only).
+            if (mode === VERTEX_API_KEY) {
+              const secret = String(fields.get('secret') || '').trim();
+              if (!secret) {
+                setKeyError(t('API key required'));
+                return;
+              }
+              setKeyError('');
+              void save(secret, { authMode: VERTEX_API_KEY });
+              return;
             }
-          );
-        }}
-      >
-        {mode === VERTEX_SERVICE_ACCOUNT && (
-          <input
-            name="secretFile"
-            data-provider-key={String(provider.id)}
-            type="file"
-            accept="application/json,.json"
-            aria-label={t('Vertex AI service-account JSON key')}
-            required
-          />
-        )}
-        {mode === VERTEX_API_KEY ? (
-          <input
-            name="secret"
-            data-provider-key={String(provider.id)}
-            type="password"
-            autoComplete="off"
-            placeholder={t('API key')}
-            aria-label={t('Vertex AI express mode API key')}
-            aria-invalid={keyError ? true : undefined}
-          />
-        ) : (
-          <>
-            {/* A saved location fills the field; the environment's region
+            const currentFile = () =>
+              formRef.current?.querySelector<HTMLInputElement>('input[name="secretFile"]')?.files?.[0];
+            const file = currentFile();
+            if (!file) return;
+            void file.text().then(
+              (secret) => {
+                if (currentFile() === file) return save(secret, { location, projectId });
+              },
+              () => {
+                if (currentFile() === file) setKeyError(t('Could not read the service-account key file.'));
+              }
+            );
+          }}
+        >
+          {mode === VERTEX_SERVICE_ACCOUNT && (
+            <input
+              name="secretFile"
+              data-provider-key={String(provider.id)}
+              type="file"
+              accept="application/json,.json"
+              aria-label={t('Vertex AI service-account JSON key')}
+              required
+            />
+          )}
+          {mode === VERTEX_API_KEY ? (
+            <input
+              name="secret"
+              data-provider-key={String(provider.id)}
+              type="password"
+              autoComplete="off"
+              placeholder={t('API key')}
+              aria-label={t('Vertex AI express mode API key')}
+              aria-invalid={keyError ? true : undefined}
+            />
+          ) : (
+            <>
+              {/* A saved location fills the field; the environment's region
                 (or global) is only a hint, saved when the user enters it. */}
-            <input
-              name="location"
-              data-provider-key={mode === VERTEX_ADC ? String(provider.id) : undefined}
-              type="text"
-              defaultValue={vertexSavedLocation(provider)}
-              placeholder={String(provider.location || VERTEX_DEFAULT_LOCATION)}
-              aria-label={t('Vertex AI location')}
-            />
-            <input
-              name="projectId"
-              type="text"
-              defaultValue={String(provider.projectId || '')}
-              placeholder={t('Project ID override (optional)')}
-              aria-label={t('Vertex AI project ID override')}
-            />
-          </>
-        )}
-        <button type="submit" disabled={busy}>
-          {t('Save')}
-        </button>
-      </form>
+              <input
+                name="location"
+                data-provider-key={mode === VERTEX_ADC ? String(provider.id) : undefined}
+                type="text"
+                defaultValue={vertexSavedLocation(provider)}
+                placeholder={String(provider.location || VERTEX_DEFAULT_LOCATION)}
+                aria-label={t('Vertex AI location')}
+              />
+              <input
+                name="projectId"
+                type="text"
+                defaultValue={String(provider.projectId || '')}
+                placeholder={t('Project ID override (optional)')}
+                aria-label={t('Vertex AI project ID override')}
+              />
+            </>
+          )}
+          <button type="submit" disabled={busy}>
+            {t('Save')}
+          </button>
+        </form>
+      </div>
       {keyError && (
         <p className="settings-error" role="alert">
           {keyError}
@@ -588,12 +584,12 @@ export function ProvidersPanel({ api, data, pending, run, confirm }: PanelContex
   const oauthIds = setup.managedByClient === true ? [] : oauthProviders.map((provider) => String(provider.id));
   const poolsReady = useProviderPoolsReady(api, oauthIds);
   const withoutAccounts = useProvidersWithoutAccounts(api, oauthIds);
-  if (loading || !poolsReady) {
-    return (
-      <div className="settings-panel-placeholder mx-empty-state" ref={emptyStateHost} role="status" aria-busy="true">
-        <span>{t('Loading providers…')}</span>
-      </div>
-    );
+  // Once drawn, the page stays while a newly listed provider's roster is read:
+  // it never falls back to the placeholder and jumps back again.
+  const drawn = useRef(false);
+  if (!loading && poolsReady) drawn.current = true;
+  if (loading || !drawn.current) {
+    return <SettingsPanelPlaceholder label={t('Loading providers…')} />;
   }
   if (setup.managedByClient === true) {
     return (

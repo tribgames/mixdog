@@ -177,7 +177,7 @@ function DockMenuItemButton({
   const Glyph = item.icon;
   let glyph: ReactNode = null;
   if (item.checked && !sheet) glyph = <Check size={14} aria-hidden={true} />;
-  else if (Glyph) glyph = <Glyph size={15} aria-hidden={true} />;
+  else if (Glyph) glyph = <Glyph size={16} aria-hidden={true} />;
   return (
     // biome-ignore lint/a11y/useAriaPropsSupportedByRole: the role is menuitemcheckbox/menuitemradio whenever `checked` is set.
     <button
@@ -239,7 +239,7 @@ function DockInlineAction({ action }: { action: DockAction }) {
       disabled={action.disabled}
       onClick={action.onSelect}
     >
-      {Glyph ? <Glyph size={15} aria-hidden={true} /> : <span>{action.label}</span>}
+      {Glyph ? <Glyph size={16} aria-hidden={true} /> : <span>{action.label}</span>}
       {action.badge ? <span className="dock-action-badge">{badgeText}</span> : null}
     </button>
   );
@@ -394,7 +394,7 @@ export function DockOverflowMenu({
           })
         }
       >
-        <TriggerGlyph size={15} aria-hidden={true} />
+        <TriggerGlyph size={16} aria-hidden={true} />
         {!opener && items.some((item) => item.attention || item.badge) ? (
           <span className="dock-header-more-dot" aria-hidden="true" />
         ) : null}
@@ -491,7 +491,7 @@ export function DockHeaderRow({
             disabled={!external.onOpen}
             onClick={external.onOpen}
           >
-            <ExternalLink size={15} aria-hidden="true" />
+            <ExternalLink size={16} aria-hidden="true" />
           </button>
         )}
         {toggleExpanded && (
@@ -502,7 +502,7 @@ export function DockHeaderRow({
             data-tooltip={expandText}
             onClick={toggleExpanded}
           >
-            {isExpanded ? <Minimize2 size={15} aria-hidden="true" /> : <Maximize2 size={15} aria-hidden="true" />}
+            {isExpanded ? <Minimize2 size={16} aria-hidden="true" /> : <Maximize2 size={16} aria-hidden="true" />}
           </button>
         )}
         {menu.length > 0 && <DockOverflowMenu items={menu} />}
@@ -514,7 +514,7 @@ export function DockHeaderRow({
             data-tooltip={closeText}
             onClick={onClose}
           >
-            <X size={15} aria-hidden="true" />
+            <X size={16} aria-hidden="true" />
           </button>
         )}
       </div>

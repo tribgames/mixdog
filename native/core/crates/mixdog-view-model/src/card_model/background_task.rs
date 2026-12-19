@@ -33,7 +33,7 @@ const SHELL_TASK_SURFACES: [&str; 5] = ["shell", "bash", "bash_session", "shell_
 /// `isBackgroundTaskTool`.
 pub fn is_background_task_tool(normalized_name: &str) -> bool {
     let name = js_to_lowercase(normalized_name);
-    name == "web_search" || SHELL_TASK_SURFACES.contains(&name.as_str())
+    matches!(name.as_str(), "web_search" | "web_fetch" | "explore") || SHELL_TASK_SURFACES.contains(&name.as_str())
 }
 
 /// The background task a result envelope or the call's own args describe. Fields the call supplies stay as it supplied
@@ -203,11 +203,23 @@ pub fn background_task_args_elapsed(args: &Value, fallback: &str) -> String {
     elapsed_between(field(args, "startedAt"), field(args, "finishedAt"), fallback)
 }
 
+/// The display name of a tool whose call new user input moves to the background, as its own card names it.
+fn background_call_display_name(name: &str) -> Option<&'static str> {
+    match name {
+        "web_search" => Some("Web Search"),
+        "web_fetch" => Some("Fetch"),
+        "explore" => Some("Explore"),
+        _ => None,
+    }
+}
+
 fn background_task_display_name(normalized_name: &str, meta: &BackgroundMeta) -> String {
     let own = text_or_empty(Some(&meta.surface));
     let surface = js_to_lowercase(if own.is_empty() { normalized_name } else { &own });
-    if surface == "web_search" {
-        return "Web Search".to_owned();
+    // A call moved to the background is a row of the `tool` surface: its card names the tool.
+    let called = if surface == "tool" { js_to_lowercase(normalized_name) } else { surface.clone() };
+    if let Some(name) = background_call_display_name(&called) {
+        return name.to_owned();
     }
     if SHELL_TASK_SURFACES.contains(&surface.as_str()) {
         return "Shell".to_owned();
@@ -223,7 +235,6 @@ pub fn task_control_title(normalized_name: &str, args: &Value) -> &'static str {
     match js_to_lowercase(&text_or_empty(first_truthy(args, &["action", "type"]))).as_str() {
         "list" => "List tasks",
         "read" | "status" => "Read task",
-        "wait" => "Wait for task",
         "cancel" => "Cancel task",
         _ => "",
     }
@@ -331,8 +342,24 @@ mod tests {
         let done = parse_background_task_result("background task\nsurface: shell\nstatus: done\n\nout").expect("envelope");
         assert_eq!(background_task_result_title("task", &done), "Shell output");
         assert_eq!(background_task_action_title("task", &done), "Shell output");
-        assert_eq!(task_control_title("task", &json!({ "action": "wait" })), "Wait for task");
-        assert_eq!(task_control_title("shell", &json!({ "action": "wait" })), "");
+        assert_eq!(task_control_title("task", &json!({ "action": "cancel" })), "Cancel task");
+        assert_eq!(task_control_title("shell", &json!({ "action": "cancel" })), "");
+    }
+
+    /// A call moved to the background on new user input is a `tool` row: its card is titled by the tool, as the call's own
+    /// card is, not as a tool in general.
+    #[test]
+    fn a_call_moved_to_the_background_is_titled_by_its_tool() {
+        let running = |tool: &str| format!("background task\ntask_id: T1\nsurface: tool\ntool: {tool}\nstatus: running\n\nMoved to the background.");
+        for (tool, name, response) in
+            [("web_fetch", "Fetch", "Fetch response"), ("explore", "Explore", "Explore response"), ("web_search", "Web Search", "Web Search results")]
+        {
+            let meta = parse_background_task_result(&running(tool)).expect("envelope");
+            assert_eq!(background_task_action_title(tool, &meta), format!("Started {name}"));
+            assert_eq!(background_task_result_title(tool, &meta), response);
+        }
+        let read = parse_background_task_result(&running("web_fetch")).expect("envelope");
+        assert_eq!(background_task_action_title("task", &read), "Started Tool", "a task tool's card keeps the row's own surface");
     }
 
     #[test]

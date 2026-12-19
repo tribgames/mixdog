@@ -8,28 +8,22 @@
     "idempotentHint": false,
     "openWorldHint": false
   },
-  "description": "Manage background shell/agent tasks by task_id (from list, shell backgrounding, or agent spawn/send; sess_* rejected). Completions arrive automatically—never poll. Do independent work first, then wait for any needed result before your final answer. wait returns on completion, or early when new user input (if mid-turn steering is supported) or a deliverable task notification arrives (task keeps running; input arrives separately). Shell read/wait default to new output (tail prioritized on completion); read the log path for omitted output.",
+  "description": "Manage background shell/agent tasks by task_id (from list, shell backgrounding, or agent spawn/send; sess_* rejected). Completions and check-ins arrive automatically as notifications that start your next turn—never poll or sleep. When only waiting remains, say what is still running and end the turn; never state or predict a pending task's result. Read output only on a check-in or when the user asks for progress. Shell read defaults to new output (tail prioritized on completion); read the log path for omitted output.",
   "inputSchema": {
     "type": "object",
     "properties": {
       "task_id": {
         "type": "string",
-        "description": "Required for read/wait/cancel."
+        "description": "Required for read/cancel."
       },
       "action": {
         "type": "string",
         "enum": [
           "list",
           "read",
-          "wait",
           "cancel"
         ],
-        "description": "list: all; read: next output; wait: completion + output; cancel: stop task."
-      },
-      "timeout_ms": {
-        "type": "integer",
-        "minimum": 0,
-        "description": "Max wait in ms; on timeout returns available output. Default 240000; clamped to 10000-3600000."
+        "description": "list: all; read: next output; cancel: stop task."
       },
       "output": {
         "type": "string",
@@ -37,7 +31,7 @@
           "new",
           "tail"
         ],
-        "description": "read/wait: new (default) or tail (recent output without advancing cursor). Up to 6,000 chars shared across stdout/stderr; full logs preserved."
+        "description": "read: new (default) or tail (recent output without advancing cursor). Up to 6,000 chars shared across stdout/stderr; full logs preserved."
       }
     },
     "required": [

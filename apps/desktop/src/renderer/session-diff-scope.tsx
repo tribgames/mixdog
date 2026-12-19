@@ -58,7 +58,7 @@ function FocusFileScope({
           disabled={openPath === null}
           onClick={() => openPath !== null && onOpenFile(openPath)}
         >
-          <ArrowUpRight size={15} aria-hidden="true" />
+          <ArrowUpRight size={16} aria-hidden="true" />
         </button>
       )}
       <button
@@ -69,7 +69,7 @@ function FocusFileScope({
         disabled={!canRevert}
         onClick={onRevert}
       >
-        <Undo2 size={15} aria-hidden="true" />
+        <Undo2 size={16} aria-hidden="true" />
       </button>
     </>
   );

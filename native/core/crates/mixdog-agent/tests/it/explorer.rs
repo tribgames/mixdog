@@ -231,6 +231,7 @@ fn tool_env() -> ToolEnv {
         deadline_of: None,
         notify: None,
         review: None,
+        background: None,
     }
 }
 

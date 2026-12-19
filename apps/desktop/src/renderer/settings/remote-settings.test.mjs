@@ -88,7 +88,7 @@ test('main PC settings: one nav in five headed sections, no badge, display setti
   assert.equal(document.querySelector('.mixdog-settings__rail-group-label'), null);
   assert.deepEqual(
     [...document.querySelectorAll('.mixdog-settings__rail-section')].map((node) => node.textContent),
-    ['Basics', 'AI behavior', 'Integrations', 'Harness configuration', 'Support']
+    ['Basics', 'AI behavior', 'Integrations', 'Support', 'Harness configuration']
   );
   assert.equal(document.querySelector('.mixdog-settings__where'), null);
   assert.ok(railLabels(document).includes('Notifications'));

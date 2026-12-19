@@ -295,7 +295,9 @@ const PUBLISHER_ORIGIN: &str = "https://aiplatform.googleapis.com";
 
 /// One page of `publishers.models.list` (`GET /v1beta1/publishers/{publisher}/models`). The credential header is
 /// the adapter's. No `pageSize` is sent so the API uses its own default rather than a client-guessed cap.
-pub fn publisher_request(publisher: &str, page_token: Option<&str>) -> WireRequest {
+/// `user_project` is the project a gcloud user login bills: the path names none, and without it Google refuses the
+/// call for lacking a quota project.
+pub fn publisher_request(publisher: &str, page_token: Option<&str>, user_project: Option<&str>) -> WireRequest {
     let base = format!("{PUBLISHER_ORIGIN}/v1beta1/publishers/{publisher}/models");
     let url = match page_token {
         Some(token) => {
@@ -305,7 +307,8 @@ pub fn publisher_request(publisher: &str, page_token: Option<&str>) -> WireReque
         }
         None => base,
     };
-    WireRequest { transport: TransportKind::Http1, method: "GET".into(), url, headers: Vec::new(), body: Vec::new() }
+    let headers = user_project.map(|project| vec![("x-goog-user-project".to_owned(), project.to_owned())]).unwrap_or_default();
+    WireRequest { transport: TransportKind::Http1, method: "GET".into(), url, headers, body: Vec::new() }
 }
 
 /// A page's `publisherModels[]` and its `nextPageToken` (absent or empty ends the listing).

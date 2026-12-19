@@ -60,6 +60,7 @@ impl ExplorerEnv {
             deadline_of: Some(mixdog_agent::tools::read_only_io_deadline()),
             notify: None,
             review: None,
+            background: None,
         }
     }
 

@@ -322,11 +322,7 @@ export const ComposerIsland = memo(function ComposerIsland({
               hidden={mode === 'approval' || mode === 'flash' || ownPanel}
             >
               {quotaResume && (
-                <ResumeSegment
-                  resume={quotaResume}
-                  expanded={expanded === 'resume'}
-                  onClick={() => toggle('resume')}
-                />
+                <ResumeSegment resume={quotaResume} expanded={expanded === 'resume'} onClick={() => toggle('resume')} />
               )}
               {goal}
               {agentRows.length > 0 && (

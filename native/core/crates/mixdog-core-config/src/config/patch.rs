@@ -12,6 +12,8 @@
 use serde_json::Map;
 use serde_json::Value;
 
+use super::settings::DEFAULT_HEARTBEAT_INTERVAL_MINUTES;
+use super::settings::heartbeat_minutes;
 use crate::workflow::ids::truthy;
 use crate::workflow::presets::normalize_preset;
 use crate::workflow::presets::stored_web_search_route;
@@ -217,8 +219,6 @@ pub fn lead_route(agent: &Doc) -> Option<Value> {
 }
 
 const DEFAULT_ORCHESTRATION_MODE: &str = "balanced";
-const DEFAULT_HEARTBEAT_INTERVAL_MINUTES: i64 = 60;
-const HEARTBEAT_INTERVAL_CHOICES: [i64; 4] = [30, 60, 120, 240];
 pub(super) const DEFAULT_DISABLED_ROSTER: [&str; 9] =
     ["worker", "heavy-worker", "reviewer", "advisor", "security", "front-worker", "writer", "maintainer", "explore"];
 const PROVIDER_EPHEMERAL_KEYS: [&str; 4] = ["apiKey", "enabled", "baseURL", "credentialProbeUnavailable"];
@@ -314,11 +314,7 @@ pub fn stored_form(config: &Doc) -> Doc {
     if config.get("heartbeat") == Some(&Value::Bool(true)) {
         next.insert("heartbeat".into(), Value::Bool(true));
     }
-    let minutes = config
-        .get("heartbeatIntervalMinutes")
-        .and_then(Value::as_f64)
-        .filter(|m| HEARTBEAT_INTERVAL_CHOICES.iter().any(|c| *c as f64 == *m))
-        .map_or(DEFAULT_HEARTBEAT_INTERVAL_MINUTES, |m| m as i64);
+    let minutes = heartbeat_minutes(config.get("heartbeatIntervalMinutes"));
     if minutes != DEFAULT_HEARTBEAT_INTERVAL_MINUTES {
         next.insert("heartbeatIntervalMinutes".into(), Value::from(minutes));
     }
@@ -333,6 +329,9 @@ pub fn stored_form(config: &Doc) -> Doc {
     }
     if let Some(avatar) = config.get("leadAvatar").filter(|v| v.is_object()) {
         next.insert("leadAvatar".into(), avatar.clone());
+    }
+    if let Some(bots) = config.get("heartbeatBots").filter(|v| v.as_object().is_some_and(|m| !m.is_empty())) {
+        next.insert("heartbeatBots".into(), bots.clone());
     }
     strip_agent_section_defaults(&mut next);
     next

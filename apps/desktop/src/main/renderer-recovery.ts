@@ -1,5 +1,6 @@
 import { LINK_EVENTS } from '../../../../packages/protocol-client/src/link-log.mjs';
 import { VIEW_CHANGE_CAUSES, VIEW_TAB_KINDS } from '../shared/contract-workspace';
+import { record as recordOf } from '../shared/core-lanes/section-reads';
 import { MAX_SESSION_ID_LENGTH, SESSION_ID_PATTERN } from '../shared/session-link';
 
 const RECOVERY_WINDOW_MS = 60_000;
@@ -26,9 +27,6 @@ export function rendererRecoveryDecision(
     action: failures.length <= AUTO_RELOAD_LIMIT ? 'reload' : 'prompt',
   };
 }
-
-const recordOf = (input: unknown): Record<string, unknown> =>
-  input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
 
 function token(value: unknown, fallback: string, limit = 80): string {
   const normalized = String(value || '')
@@ -175,6 +173,43 @@ export function normalizeRendererFollowRearmDiagnostic(input: unknown): Record<s
   const reason = followReason(record.reason);
   if (!reason) return null;
   return { reason, top: pixels(record.top), distance: pixels(record.distance) };
+}
+
+/** A transcript's reading place moved past the jump threshold with no reader input (renderer/transcript-scroll-jump-log.ts). */
+export function normalizeRendererScrollJumpDiagnostic(input: unknown): Record<string, unknown> | null {
+  const record = recordOf(input);
+  if (record.kind !== 'scroll-jump') return null;
+  const place = (value: unknown) => {
+    const at = recordOf(value);
+    return {
+      scrollTop: pixels(at.scrollTop),
+      scrollHeight: pixels(at.scrollHeight),
+      clientHeight: pixels(at.clientHeight),
+      anchorKey: token(at.anchorKey, '', 160),
+      anchorOffset: pixels(at.anchorOffset),
+    };
+  };
+  const list = (value: unknown, limit: number) => (Array.isArray(value) ? value.slice(0, limit) : []);
+  // The line's own `at` is the time; `wallAt` is when the renderer saw the move.
+  return {
+    wallAt: pixels(record.at),
+    session: token(record.session, '', 160),
+    delta: pixels(record.delta),
+    following: record.following === true,
+    before: place(record.before),
+    after: place(record.after),
+    events: list(record.events, 10).map((value) => {
+      const event = recordOf(value);
+      return {
+        at: pixels(event.at),
+        kind: token(event.kind, 'unknown', 40),
+        key: token(event.key, '', 160),
+        a: pixels(event.a),
+        b: pixels(event.b),
+      };
+    }),
+    visible: list(record.visible, 12).map((key) => token(key, '', 160)),
+  };
 }
 
 export function normalizeRendererWhatsNewDiagnostic(input: unknown): Record<string, unknown> | null {

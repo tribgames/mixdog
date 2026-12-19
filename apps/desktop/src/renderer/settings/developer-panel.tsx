@@ -25,6 +25,7 @@ export function DeveloperPanel({ api, data, pending, run, confirm }: PanelContex
   if (!sections.length) {
     return (
       <ListEmpty
+        loading={!sectionLoaded(data, 'developer')}
         text={sectionLoaded(data, 'developer') ? t('No developer options available.') : t('Loading developer options…')}
       />
     );

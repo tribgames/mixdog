@@ -288,7 +288,6 @@ function useGuideDiskSync(
   setState: (update: (current: GuideState) => GuideState) => void,
   setDiskRead: (read: boolean) => void
 ) {
-  // biome-ignore lint/correctness/useExhaustiveDependencies: api is the window bridge read each render, listed so the read follows a replaced bridge
   useEffect(() => {
     let live = true;
     Promise.resolve(invokeOrHeld(api, { capability: 'getOnboardingStatus' }))
@@ -604,7 +603,7 @@ export function StarterGuide({
           aria-label={t('Dismiss')}
           onClick={() => setConfirmClose(true)}
         >
-          <X size={12} aria-hidden="true" />
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
     </section>

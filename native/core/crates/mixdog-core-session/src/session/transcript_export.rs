@@ -1,6 +1,11 @@
+use std::collections::HashMap;
+use std::hash::DefaultHasher;
+use std::hash::Hash;
+use std::hash::Hasher;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
 
 use async_trait::async_trait;
 use mixdog_core_api::CoreError;
@@ -45,11 +50,28 @@ pub struct TranscriptFiles {
     store: Arc<dyn ThreadStore>,
     lanes: SessionLanes,
     writes: MaintenanceIo,
+    written: Arc<Written>,
+}
+
+/// Per session, the hash and length of the export last written, so an unchanged session whose
+/// file is still in place is not rewritten.
+#[derive(Default)]
+struct Written {
+    exports: Mutex<HashMap<String, (u64, u64)>>,
+    /// Taken on the write lane around compare, write and record, so the record always describes
+    /// the write that landed last.
+    serial: Mutex<()>,
+}
+
+impl Written {
+    fn exports(&self) -> std::sync::MutexGuard<'_, HashMap<String, (u64, u64)>> {
+        self.exports.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 impl TranscriptFiles {
     pub fn new(data_dir: &Path, store: Arc<dyn ThreadStore>, lanes: SessionLanes, writes: MaintenanceIo) -> Self {
-        Self { data_dir: data_dir.to_owned(), store, lanes, writes }
+        Self { data_dir: data_dir.to_owned(), store, lanes, writes, written: Arc::default() }
     }
 
     /// The stored session's log id, header and model context; `None` for an unknown session.
@@ -77,17 +99,36 @@ impl TranscriptFiles {
         )))
     }
 
-    /// Writes the export; false when the session has no model context to export.
+    /// Writes the export unless the file last written holds it unchanged; false when the session
+    /// has no model context to export.
     async fn refresh(&self, id: &str) -> Result<bool, CoreError> {
-        let Some((log_id, header, messages)) = self.read(&ThreadId::from(id)).await? else { return Ok(false) };
+        let Some((log_id, header, messages)) = self.read(&ThreadId::from(id)).await? else {
+            self.written.exports().remove(id);
+            return Ok(false);
+        };
         if messages.is_empty() {
             return Ok(false);
         }
         let text = render(&log_id, id, &header, &messages);
-        let path = export_path(&self.data_dir, id);
-        on_lane(self.writes, &CancellationToken::new(), move |lane| write_atomic(lane, &path, text.as_bytes(), false))
-            .await?
-            .map_err(|failure| io_failure("session", &failure))?;
+        let hash = {
+            let mut hasher = DefaultHasher::new();
+            text.hash(&mut hasher);
+            hasher.finish()
+        };
+        let (path, written, id) = (export_path(&self.data_dir, id), self.written.clone(), id.to_owned());
+        on_lane(self.writes, &CancellationToken::new(), move |lane| {
+            let _serial = written.serial.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let len = text.len() as u64;
+            let kept = written.exports().get(&id) == Some(&(hash, len));
+            if kept && mixdog_statefile::metadata(lane, &path).is_ok_and(|meta| meta.len() == len) {
+                return Ok(());
+            }
+            write_atomic(lane, &path, text.as_bytes(), false)?;
+            written.exports().insert(id, (hash, len));
+            Ok(())
+        })
+        .await?
+        .map_err(|failure| io_failure("session", &failure))?;
         Ok(true)
     }
 }

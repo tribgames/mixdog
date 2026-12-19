@@ -347,6 +347,25 @@ fn unreported(session_id: &str, to: Option<&str>, accepted: bool, hop: u32) -> V
     Value::Object(out)
 }
 
+/// Why a send failed: `NoSession` when the target session does not exist, told apart where that lookup fails.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SendError {
+    NoSession(String),
+    Failed(String),
+}
+
+impl From<String> for SendError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<&str> for SendError {
+    fn from(message: &str) -> Self {
+        Self::Failed(message.to_owned())
+    }
+}
+
 impl SessionSend {
     async fn header(&self, session_id: &str) -> Option<Header> {
         self.directory.stored_header(&ThreadId::from(session_id)).await
@@ -393,7 +412,7 @@ impl SessionSend {
     }
 
     /// `sendToSession(args, context, sessionId, caller)`.
-    pub async fn send(&self, call: &ControlCall, session_id: &str) -> Result<Value, String> {
+    pub async fn send(&self, call: &ControlCall, session_id: &str) -> Result<Value, SendError> {
         let (args, caller) = (&call.args, call.caller_thread.as_str());
         assert_send_request(args, session_id)?;
         // A send to a room's log is a message to one member there (`to`, or a leading @name); the
@@ -481,7 +500,7 @@ impl SessionSend {
     }
 
     /// The menu's effort pick on the target: checked now, applied just before the prompt is queued.
-    async fn requested_effort(&self, args: &Value, in_room: bool, session_id: &str, this: &str, caller: &str) -> Result<Option<Option<String>>, String> {
+    async fn requested_effort(&self, args: &Value, in_room: bool, session_id: &str, this: &str, caller: &str) -> Result<Option<Option<String>>, SendError> {
         let Some(effort) = args.get("effort") else { return Ok(None) };
         if in_room {
             return Err("session: effort applies to a session, not a group room".into());
@@ -490,7 +509,7 @@ impl SessionSend {
             return Err("session: a bot may set the effort only of the task sessions it created".into());
         }
         let Some(target) = self.header(session_id).await else {
-            return Err(format!("session: {session_id} is unavailable"));
+            return Err(SendError::NoSession(format!("session: {session_id} is unavailable")));
         };
         let rows = self.catalog.rows().await?;
         Ok(Some(check_effort(effort, &clean(target.get("provider")), &clean(target.get("model")), &rows)?))
@@ -498,12 +517,12 @@ impl SessionSend {
 
     /// The effort goes on first, then the service takes the prompt: a session it does not hold is refused there
     /// (`submitSession`), after the effort check.
-    async fn apply_effort(&self, session_id: &str, level: Option<Option<String>>, in_room: bool) -> Result<(), String> {
+    async fn apply_effort(&self, session_id: &str, level: Option<Option<String>>, in_room: bool) -> Result<(), SendError> {
         if let Some(level) = level {
             self.effort.set_effort(&ThreadId::from(session_id), level.as_deref()).await?;
         }
         if !in_room && self.header(session_id).await.is_none() {
-            return Err(format!("session {session_id} is not available"));
+            return Err(SendError::NoSession(format!("session {session_id} is not available")));
         }
         Ok(())
     }

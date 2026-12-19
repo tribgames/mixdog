@@ -87,7 +87,7 @@ export function StudioRecentRow({
               data-tooltip={t('Remove from recent')}
               onClick={() => onForget(entry)}
             >
-              <X size={11} aria-hidden="true" />
+              <X size={12} aria-hidden="true" />
             </button>
           </span>
         );

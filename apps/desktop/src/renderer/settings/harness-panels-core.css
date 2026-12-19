@@ -1,93 +1,171 @@
 /* Layout helpers for core Harness configuration panels (system, model, tools, style, mode). */
 
-.mx-segmented.harness-core-segment {
-  display: inline-grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
-  align-items: stretch;
-  gap: 2px;
-  min-width: 0;
-  max-width: 100%;
+.harness-core-model-row .harness-row-trigger {
+  flex-wrap: wrap;
+  gap: 1px 7px;
+  padding-block: 8px;
 }
 
-.mx-segmented.harness-core-segment > button {
+.harness-core-rule-line {
+  flex: 0 0 100%;
   min-width: 0;
-  justify-content: center;
-  padding: 0 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-weight: var(--mx-weight-regular);
+  overflow-wrap: anywhere;
+}
+
+.harness-core-rule-target {
+  margin-top: 2px;
+  color: var(--mx-text-soft);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-ui);
+}
+
+.harness-core-rule-target s {
+  color: var(--mx-text-muted);
+  text-decoration-color: color-mix(in srgb, var(--mx-text-muted) 70%, transparent);
+}
+
+.harness-core-rule-target .harness-core-warning {
+  font-size: var(--mx-font-micro);
+}
+
+.harness-core-rule-scope {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-micro);
+  line-height: var(--mx-line-micro);
+}
+
+.harness-core-warning {
+  color: var(--mx-warning);
+}
+
+.harness-core-warning svg {
+  display: inline-block;
+  margin-right: 4px;
+  vertical-align: -1px;
+}
+
+/* Two columns once the dialog body is wide enough for both triggers' summaries. */
+.harness-core-target {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.harness-core-target-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+
+.harness-core-target-grid .settings-select.mx-select-root {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+}
+
+@container (min-width: 380px) {
+  .harness-core-target-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.harness-core-warn-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--mx-warning);
+}
+
+.harness-core-pattern-row {
+  display: flex;
+  gap: 6px;
+  padding: 2px 4px 4px;
+}
+
+.harness-core-pattern-row .settings-action {
+  flex: none;
   white-space: nowrap;
 }
 
-.harness-core-model-row .harness-row-badges {
-  flex: 0 1 auto;
-  flex-wrap: wrap;
-  justify-content: flex-end;
+.harness-core-pattern-row .harness-input {
+  height: 30px;
+  font-family: var(--mx-font-mono);
+  font-size: var(--mx-font-micro);
+}
+
+.harness-core-pattern-error {
+  padding: 0 10px 4px;
+}
+
+.harness-core-reach {
   min-width: 0;
+  padding: 10px 12px;
+  border-radius: var(--mx-radius-md);
+  background: var(--mx-popup-action-bg);
+  box-shadow: var(--mx-card-outline);
 }
 
-.harness-core-model-row .harness-badge-muted {
-  display: inline-block;
-  max-width: 180px;
-  line-height: 20px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.harness-core-field-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 12px;
-  min-width: 0;
-}
-
-.harness-modal-dialog .harness-core-field-grid {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.harness-core-field-span {
-  grid-column: 1 / -1;
-}
-
-.harness-core-picker-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.harness-core-picker-select {
-  min-width: 0;
-}
-
-.harness-core-roles {
+.harness-core-reach-head {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 14px;
-  min-height: 28px;
+  align-items: baseline;
+  gap: 8px;
 }
 
-.harness-core-role-option {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--mx-text);
+.harness-core-reach-head .harness-field-label {
+  flex: 1;
+}
+
+.harness-core-reach-count {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-micro);
+}
+
+.harness-core-reach ul,
+.harness-core-reach-empty {
+  margin: 6px 0 0;
+}
+
+.harness-core-reach ul {
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.harness-core-reach li,
+.harness-core-reach-empty {
+  min-width: 0;
+  color: var(--mx-text-soft);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-ui);
+  overflow-wrap: anywhere;
+}
+
+.harness-core-reach-note {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-micro);
+}
+
+.harness-core-reach code {
+  font: var(--mx-font-micro) / var(--mx-line-micro) var(--mx-font-mono);
+  color: var(--mx-text-muted);
+}
+
+.harness-core-model-dialog > footer {
+  flex-wrap: wrap;
+}
+
+.harness-core-model-note {
+  margin-right: auto;
+  color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
   line-height: var(--mx-line-meta);
-  cursor: pointer;
-}
-
-.harness-core-role-option input[type='checkbox'] {
-  width: 15px;
-  height: 15px;
-  margin: 0;
-  accent-color: var(--mx-accent-bg);
-}
-
-.harness-core-role-option input[type='checkbox']:disabled {
-  cursor: default;
 }
 
 .harness-core-tool-row--id .harness-row-title {
@@ -103,21 +181,40 @@
   gap: 1px 7px;
 }
 
-.harness-core-tool-row .harness-row-trigger .harness-row-title {
-  order: 0;
+/* The class picker stays at the top of the settings scroller. Sticking happens inside the
+   scroller's top padding, so the plate reaches up over that padding (8px, 20px at <=640px in
+   settings.css) to cover rows scrolling under it; the margin cancels it in the resting layout. */
+.harness-core-tools-page .harness-toolbar {
+  --harness-sticky-inset: 8px;
+  position: sticky;
+  top: calc(-1 * var(--harness-sticky-inset));
+  z-index: 2;
+  margin-block: calc(-1 * var(--harness-sticky-inset));
+  padding-block: var(--harness-sticky-inset);
+  background: var(--mx-bg-base);
 }
 
-.harness-core-tool-row .harness-row-trigger .harness-chevron {
-  order: 1;
+@media (max-width: 640px) {
+  .harness-core-tools-page .harness-toolbar {
+    --harness-sticky-inset: 20px;
+  }
 }
 
-.harness-core-tool-row .harness-row-trigger .harness-row-code {
-  order: 2;
-  margin-left: 3px;
+/* Badges centre on the switch, not the title baseline (the changed dot shifts a badge's baseline). */
+.harness-core-tool-row .harness-row-badges {
+  align-self: center;
 }
 
-.harness-core-tool-row .harness-row-trigger .harness-row-badges {
-  order: 3;
+.harness-core-tool-row .settings-status svg {
+  flex: none;
+}
+
+.harness-core-tool-row .settings-status[title] {
+  cursor: help;
+}
+
+.harness-core-tool-changed i {
+  background: var(--mx-accent);
 }
 
 .harness-core-tool-details {
@@ -169,14 +266,6 @@
 }
 
 @media (max-width: 640px) {
-  .mx-segmented.harness-core-segment {
-    width: 100%;
-  }
-
-  .harness-core-field-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .harness-core-tool-row .harness-row-trigger {
     flex-wrap: wrap;
     row-gap: 1px;
@@ -185,18 +274,6 @@
   .harness-core-tool-row .harness-row-trigger .harness-row-code {
     margin-left: 0;
   }
-}
-
-html[data-mixdog-mobile-tabs] .mx-segmented.harness-core-segment {
-  width: 100%;
-}
-
-html[data-mixdog-mobile-tabs] .mx-segmented.harness-core-segment > button {
-  min-height: 40px;
-}
-
-html[data-mixdog-mobile-tabs] .harness-core-field-grid {
-  grid-template-columns: minmax(0, 1fr);
 }
 
 html[data-mixdog-mobile-tabs] .harness-core-tool-row .harness-row-trigger {

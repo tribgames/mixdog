@@ -17,7 +17,6 @@ import { DeveloperPanel } from './developer-panel';
 import { writeDesktopStatus } from './desktop-status-cache';
 import { useDesktopStatus } from './use-desktop-status';
 import { DisplayPanel, GeneralPanel, WorkPanel } from './general-panel';
-import { HarnessFlowPanel } from './harness-flow-panel';
 import { HarnessModelPanel } from './harness-model-panel';
 import { HarnessRolesPanel } from './harness-roles-panel';
 import { HarnessDelegationPanel, HarnessOutputStylePanel } from './harness-style-mode-panels';
@@ -29,7 +28,16 @@ import { NotificationsPanel } from './notification-panel';
 import { NetworkProxyGroup } from './network-proxy-settings';
 import { WorktreesPanel } from './worktrees-panel';
 
-import { ActionButton, AutoSaveRow, Group, ResourceRow, SelectRow, ToggleRow } from './capability-controls';
+import {
+  ActionButton,
+  AutoSaveRow,
+  CompactSwitch,
+  Group,
+  ResourceRow,
+  SelectRow,
+  ToggleRow,
+} from './capability-controls';
+import { setScrollJumpLogEnabled, useScrollJumpLogEnabled } from '../transcript-scroll-jump-log';
 import { durationTextInput, rows, type CapabilityCategory, type PanelContext } from './capability-data';
 import { formatElapsed } from '../text-format';
 import { McpPanel, PluginExtensionsPanel, SkillsPanel } from './extension-panels';
@@ -48,7 +56,6 @@ export function CategoryPanel({ category, context }: { category: CapabilityCateg
   if (category === 'harness-tools') return <HarnessToolsPanel {...context} />;
   if (category === 'output-style') return <HarnessOutputStylePanel {...context} />;
   if (category === 'delegation') return <HarnessDelegationPanel {...context} />;
-  if (category === 'harness-flow') return <HarnessFlowPanel {...context} />;
   if (category === 'harness-roles') return <HarnessRolesPanel {...context} />;
   if (category === 'providers') return <ProvidersPanel {...context} />;
   if (category === 'models') return <ModelManagementPanel {...context} />;
@@ -148,7 +155,6 @@ function ShortcutsPanel() {
     </>
   );
 }
-
 
 function updaterInstallLabel(state: PanelContext['updaterState']): string {
   switch (state.status) {
@@ -445,6 +451,24 @@ function DesktopPowerGroup() {
   );
 }
 
+/** Records a transcript's reading place jumping with no reader input to the desktop diagnostics log. */
+function ScrollJumpLogRow() {
+  const on = useScrollJumpLogEnabled();
+  return (
+    <ResourceRow
+      title={t('Log transcript scroll jumps')}
+      actions={
+        <CompactSwitch
+          label={t('Log transcript scroll jumps')}
+          checked={on}
+          optimistic={false}
+          onChange={setScrollJumpLogEnabled}
+        />
+      }
+    />
+  );
+}
+
 function SystemPanel(context: PanelContext) {
   return (
     <>
@@ -458,6 +482,7 @@ function SystemPanel(context: PanelContext) {
           title={t('Runtime, providers and installation')}
           actions={<ActionButton onClick={requestOpenDoctor}>{t('Run diagnostics')}</ActionButton>}
         />
+        <ScrollJumpLogRow />
       </Group>
     </>
   );

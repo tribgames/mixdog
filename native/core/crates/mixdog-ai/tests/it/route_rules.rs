@@ -187,6 +187,12 @@ fn effort_auto_and_legacy_conversion_survive_route_resolution_and_workflow_norma
     assert_eq!((&unflagged_on["effort"], &unflagged_on["effortAuto"]), (&json!("high"), &json!(false)));
     let unflagged_off = resolve_route(&switch_off, &obj(json!({ "provider": "openai", "model": "gpt-5", "effort": "high" })), &known).unwrap();
     assert_eq!((&unflagged_off["effort"], &unflagged_off["effortAuto"]), (&json!("high"), &json!(false)));
+    let saved_unflagged_on_cfg = obj(json!({
+        "modules": { "autoEffort": { "enabled": true } },
+        "modelSettings": { "openai/gpt-5": { "effort": "high" } }
+    }));
+    let saved_unflagged_on = resolve_route(&saved_unflagged_on_cfg, &obj(json!({ "provider": "openai", "model": "gpt-5" })), &known).unwrap();
+    assert_eq!(saved_unflagged_on["effortAuto"], json!(false), "saved modelSettings without effortAuto stays Manual even when switch is on");
 
     // Pre-update legacy `autoEffort: true` is converted with the switch: OFF -> Manual, ON -> Auto.
     let legacy_true_off =

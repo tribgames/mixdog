@@ -140,7 +140,7 @@ pub(super) fn on_roster(
     }
     thread.provider = Some(word("provider")).filter(|s| !s.is_empty());
     thread.model = Some(word("model")).filter(|s| !s.is_empty());
-    thread.agent_session = (word("visibility") == "agent-only" || (word("owner") == "agent" && word("agent") != "lead")).then_some(true);
+    thread.agent_session = (word("visibility") == "agent-only" || (mixdog_store::agent_mode::is_agent_owner(row) && word("agent") != "lead")).then_some(true);
     thread.agent_home = Some(mixdog_store::agent_mode::agent_id_of_home_session(thread.id.as_str())).filter(|agent| !agent.is_empty());
     thread.created_at = number("createdAt").filter(|at| *at > 0.0).map(|at| at as i64);
     // The catalog's workspace record, its transition cut down to a state and the

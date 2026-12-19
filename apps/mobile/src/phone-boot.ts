@@ -395,7 +395,11 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
 
   let gapGeneration: number | undefined;
   // A relay pong permits the check; only the core's answer can establish that the feeds need no recovery.
-  const { wakeView, checking: feedCheckUnderWay, invalidate } = createWakeVerifier(
+  const {
+    wakeView,
+    checking: feedCheckUnderWay,
+    invalidate,
+  } = createWakeVerifier(
     () => view,
     () => lanes,
     () => {
@@ -490,7 +494,9 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
         resyncAfterProbe = false;
         ctx.limits.resetLearnedCaps();
         if (info.remote && !phone?.link.suspended) reportRemoteConnectionIssue('websocket-closed', undefined, code);
-        note((t) => t.closed(closeLabel(code, reason, info), redialInFront() && !terminalOfClose(code, reason, ctx.deviceKeys)));
+        note((t) =>
+          t.closed(closeLabel(code, reason, info), redialInFront() && !terminalOfClose(code, reason, ctx.deviceKeys))
+        );
       },
       dialing: () => {
         setRemoteRedialAt(null);

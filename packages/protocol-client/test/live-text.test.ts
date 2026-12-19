@@ -30,7 +30,8 @@ test('a reply streamed in deltas projects its completed lines and its unfinished
     }
     const cut = text.lastIndexOf('\n') + 1;
     const rest = text.slice(cut);
-    const identity = { id: 'a1', kind: 'assistant', streaming: true, textEpoch };
+    // `follows`: the row the text began after, none in an empty transcript.
+    const identity = { id: 'a1', kind: 'assistant', streaming: true, textEpoch, follows: null };
     let partial: { id: string; from: number; text: string; tail?: typeof identity } | null = null;
     if (cut > 0) {
       if (rest) partial = { id: 'a1', from: cut, text: rest };

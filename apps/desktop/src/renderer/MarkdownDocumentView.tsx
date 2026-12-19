@@ -125,9 +125,15 @@ const MarkdownDocumentUnit = memo(function MarkdownDocumentUnit({ unit }: { unit
   if (!bodyUnit && text.trim()) lastWaitingText.current = text;
   let shownText = text;
   if (!text.trim() && unit.pending) shownText = lastWaitingText.current;
-  const { parking } = scope;
+  const { parking, fadeTimeline } = scope;
   const parkingId = bodyUnit ? bodyUnit.key : null;
   useUnitParking(parking, parkingId, bodyNode, bodyUnit?.held ?? false);
+  // Text shown as its fallback is on screen: its parse, landing, does not fade it in again.
+  const fallbackShown = !bodyNode && Boolean(text.trim());
+  useLayoutEffect(() => {
+    if (fadeTimeline && fallbackShown)
+      fadeTimeline.appear({ from: unit.from, to: unit.end, stretches: [] }, performance.now());
+  }, [fadeTimeline, fallbackShown, unit.from, unit.end]);
   // The line breaks a whole parse keeps between blocks are no block: no element of their own, as in a reply read whole,
   // and no box beside a block that parks.
   if (bodyUnit && bodyNode && bodyNode.type !== 'element') {

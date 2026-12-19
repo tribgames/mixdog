@@ -1,0 +1,287 @@
+//! The spinner's stages and the prompt history.
+
+use super::*;
+
+/// The Rig's Goal timers fire at their time on the test runtime's clock (here paused, so exactly),
+/// and a cancelled one never fires.
+#[tokio::test(start_paused = true)]
+async fn the_rigs_goal_timers_follow_the_test_clock_and_cancel() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    use mixdog_core_goal::goal::GoalTimers;
+    use mixdog_core_goal::goal::TimerKind;
+
+    let fired = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (due, never) = (fired.clone(), fired.clone());
+    let timers = super::super::testing::RigGoalTimers;
+    let _due = timers.after(
+        TimerKind::Deadline,
+        60_000.0,
+        Box::new(move || {
+            due.fetch_add(1, SeqCst);
+        }),
+    );
+    let cancelled = timers.after(
+        TimerKind::Warning,
+        30_000.0,
+        Box::new(move || {
+            never.fetch_add(10, SeqCst);
+        }),
+    );
+    cancelled.cancel();
+    mixdog_rt::time::sleep(Duration::from_secs(59)).await;
+    assert_eq!(fired.load(SeqCst), 0, "not before its time");
+    mixdog_rt::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(fired.load(SeqCst), 1, "the due one fired once; the cancelled one never");
+}
+
+#[tokio::test(start_paused = true)]
+async fn prompt_history_follows_todays_derivation_and_updates_incrementally() {
+    let rig = Rig::new();
+    rig.set_script(echo());
+    let file = rig.prompts.file("/ws").expect("history file");
+    crate::session::fixture_fs::write(&file, br#"{"version":1,"entries":["older","one"]}"#);
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    eventually_on!(&[&handle.cell.stepped], || (prompt_list(&handle) == ["one", "older"]).then_some(())).await;
+
+    turn(&handle, "two", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    turn(&handle, "  one  ", "op-2").await;
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && rows(&handle).len() == 4).then_some(())).await;
+    eventually_on!(&[&handle.cell.stepped], || (prompt_list(&handle) == ["one", "two", "older"]).then_some(())).await;
+    // The persisted history of the cwd took both submits (`appendPromptHistory`), written behind
+    // the window (`WRITE_BEHIND_MS`) after the last of them.
+    let want = json!({ "version": 1, "entries": ["older", "two", "one"] });
+    tokio::time::advance(Duration::from_millis(super::super::prompt_history::WRITE_BEHIND_MS)).await;
+    let saved = eventually_on!(&[&*rig.prompts_wrote], || {
+        let text = crate::session::fixture_fs::read_to_string(&file).ok()?;
+        serde_json::from_str::<Value>(&text).ok().filter(|saved| *saved == want)
+    })
+    .await;
+    assert_eq!(saved, want);
+
+    let updates: Vec<Value> = rig
+        .feeds
+        .frames(handle.id.as_str())
+        .into_iter()
+        .filter(|(_, method, _)| method == "thread/promptHistory/updated")
+        .map(|(_, _, params)| params["value"].clone())
+        .collect();
+    assert!(updates.contains(&json!({ "kind": "added", "prompt": "two" })));
+    assert!(updates.contains(&json!({ "kind": "added", "prompt": "one" })));
+
+    // Rewind to the second prompt: its text returns to the composer and leaves the list.
+    let second = handle.cell.view.load_full().items[2].id().clone();
+    let reply = handle.request(request("thread/rewind", json!({ "threadId": handle.id, "opId": "op-3", "itemId": second }), "op-3")).await.expect("rewind");
+    let Reply::Value(value) = reply else { panic!() };
+    assert_eq!(value["text"], "one");
+    eventually_on!(&[&handle.cell.stepped], || (rows(&handle).len() == 2).then_some(())).await;
+    assert_eq!(prompt_list(&handle), ["two", "older"]);
+    let frames = rig.feeds.frames(handle.id.as_str());
+    let reset = frames.iter().find(|(_, method, _)| method == "thread/historyReset").expect("historyReset");
+    assert_eq!(reset.2["hasOlder"], false);
+    assert_eq!(
+        frames.iter().rev().find(|(_, method, _)| method == "thread/promptHistory/updated").map(|(_, _, p)| p["value"].clone()),
+        Some(json!({ "kind": "replaced", "prompts": ["two", "older"] }))
+    );
+}
+
+/// A bot's round trips with a target start over on a person's own message in its home (#529): the session tells of the message a
+/// client's composer sent, started or queued, and of no kickoff and no message a sender inside the core submits.
+#[tokio::test(start_paused = true)]
+async fn a_persons_own_message_is_told_and_a_kickoff_or_an_internal_submission_is_not() {
+    #[derive(Default)]
+    struct Typed(Mutex<Vec<String>>);
+    impl super::super::TurnStarts for Typed {
+        fn turn_started(&self, _: &ThreadId, _: &mixdog_core_api::ids::TurnId) {}
+        fn person_typed(&self, thread: &ThreadId) {
+            self.0.lock().unwrap().push(thread.as_str().to_owned());
+        }
+    }
+
+    let rig = Rig::new();
+    let typed = Arc::new(Typed::default());
+    assert!(rig.turn_starts.bind(typed.clone()).is_ok());
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    let start = |prompt: &str, op: &'static str, options: Value| {
+        request("turn/start", json!({ "threadId": handle.id, "opId": op, "input": { "prompt": prompt, "options": options } }), op)
+    };
+    handle.request(start("greet the user", "op-1", json!({ "clientSubmissionId": "sub-k", "kickoff": true }))).await.expect("started");
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    let mut internal = start("from a routine", "op-2", json!({}));
+    internal.ctx = CallContext::internal("test");
+    handle.request(internal).await.expect("started");
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    assert!(typed.0.lock().unwrap().is_empty(), "nobody typed these");
+
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let held = gate.clone();
+    rig.set_script(Arc::new(move |_| {
+        let held = held.clone();
+        Box::pin(async move {
+            held.acquire().await.expect("the gate stays open").forget();
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    turn(&handle, "typed", "op-3").await;
+    assert_eq!(*typed.0.lock().unwrap(), [handle.id.as_str().to_owned()]);
+    assert_eq!(turn(&handle, "typed while it runs", "op-4").await["kind"], "queued");
+    assert_eq!(typed.0.lock().unwrap().len(), 2, "a message queued behind the running turn is told too");
+    gate.add_permits(2);
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+}
+
+/// A kickoff pushes no user row in Node (drain.mjs `renderBatchItems` skips `suppressDisplay`), so it never reaches the prompt
+/// history, neither the session's list nor the cwd's file (recorded: `running-runtime-turn`'s states keep `promptHistoryList` empty).
+#[tokio::test(start_paused = true)]
+async fn a_kickoff_stays_out_of_the_prompt_history() {
+    let rig = Rig::new();
+    let file = rig.prompts.file("/ws").expect("history file");
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    handle
+        .request(request(
+            "turn/start",
+            json!({ "threadId": handle.id, "opId": "op-1", "input": { "prompt": "greet the user", "options": { "clientSubmissionId": "sub-k", "kickoff": true } } }),
+            "op-1",
+        ))
+        .await
+        .expect("started");
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    turn(&handle, "typed", "op-2").await;
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && prompt_list(&handle) == ["typed"]).then_some(())).await;
+    tokio::time::advance(Duration::from_millis(super::super::prompt_history::WRITE_BEHIND_MS)).await;
+    let want = json!({ "version": 1, "entries": ["typed"] });
+    let saved = eventually_on!(&[&*rig.prompts_wrote], || {
+        let text = crate::session::fixture_fs::read_to_string(&file).ok()?;
+        serde_json::from_str::<Value>(&text).ok().filter(|saved| *saved == want)
+    })
+    .await;
+    assert_eq!(saved, want);
+    let added: Vec<Value> = rig
+        .feeds
+        .frames(handle.id.as_str())
+        .into_iter()
+        .filter(|(_, method, _)| method == "thread/promptHistory/updated")
+        .map(|(_, _, params)| params["value"].clone())
+        .collect();
+    assert_eq!(added, vec![json!({ "kind": "added", "prompt": "typed" })]);
+}
+
+/// The spinner follows a tool batch as Node's turn sets it: `tool-use` as the batch opens (`openToolCalls`,
+/// `closeThinkingForToolBatch`), `tool-approval` while a call waits for the person (`approveToolRequest`), `requesting` once the
+/// batch is over (`onToolPhaseCompleted`; recorded: `running-approval-pending`'s states show `tool-approval`, then `tool-use`).
+#[tokio::test(start_paused = true)]
+async fn the_spinner_follows_a_tool_batch() {
+    use super::super::run::CallMark;
+    let rig = Rig::new();
+    rig.set_script(Arc::new(move |run| {
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            for mark in [CallMark::Streaming, CallMark::ToolCall, CallMark::ToolApproval, CallMark::ToolPhaseCompleted] {
+                run.port.call_mark(mark).await.expect("shown");
+            }
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "use a tool", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    let mut modes: Vec<String> = Vec::new();
+    for (_, method, params) in rig.feeds.frames(handle.id.as_str()) {
+        if method != "thread/runtime/updated" {
+            continue;
+        }
+        if let Some(mode) = params["value"]["spinner"]["mode"].as_str()
+            && modes.last().map(String::as_str) != Some(mode)
+        {
+            modes.push(mode.to_owned());
+        }
+    }
+    assert_eq!(modes, ["requesting", "responding", "tool-use", "tool-approval", "requesting"]);
+}
+
+/// A batch holding a `task wait` (no card of its own) shows as the spinner's `task-wait` until the wait settles, then `tool-use`
+/// again (`taskWaitSpinnerMode`, `refreshTaskWaitSpinner`): the turn reads as waiting, not thinking.
+#[tokio::test(start_paused = true)]
+async fn the_spinner_shows_a_task_wait_until_it_settles() {
+    use super::super::run::CallMark;
+    let rig = Rig::new();
+    rig.set_script(Arc::new(move |run| {
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            for mark in [CallMark::ToolCall, CallMark::TaskWait(true), CallMark::TaskWait(false), CallMark::ToolPhaseCompleted] {
+                run.port.call_mark(mark).await.expect("shown");
+            }
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "wait on a task", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    let mut modes: Vec<String> = Vec::new();
+    for (_, method, params) in rig.feeds.frames(handle.id.as_str()) {
+        if method != "thread/runtime/updated" {
+            continue;
+        }
+        if let Some(mode) = params["value"]["spinner"]["mode"].as_str()
+            && modes.last().map(String::as_str) != Some(mode)
+        {
+            modes.push(mode.to_owned());
+        }
+    }
+    assert_eq!(modes, ["requesting", "tool-use", "task-wait", "tool-use", "requesting"]);
+}
+
+/// The live output speed (`spinner.liveCall`) a tool call withdraws comes back with what the model streams once the calls are
+/// over, whether or not a usage report came in between: a run whose model reports its usage once, at the turn's end (an agent
+/// outside the loop), shows its speed after its first call as a provider's run does.
+#[tokio::test(start_paused = true)]
+async fn the_live_speed_comes_back_after_the_calls_without_a_usage_report_between() {
+    use super::super::run::CallMark;
+    let rig = Rig::new();
+    rig.set_script(Arc::new(move |run| {
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            for (id, mark) in [("a1", CallMark::ToolCall), ("a2", CallMark::ToolPhaseCompleted)] {
+                let item = ThreadItem::AgentMessage {
+                    id: ItemId::from(id.to_owned()),
+                    text: mixdog_protocol::MaybeBlob::Inline(String::new()),
+                    imported_tool_runs: Vec::new(),
+                    meta: Default::default(),
+                };
+                if id == "a2" {
+                    run.port.call_mark(mark).await.expect("shown");
+                }
+                run.port.item_started(item).await.expect("a reply begins");
+                run.port.delta(ItemId::from(id.to_owned()), format!("streamed by {id}")).await.expect("its text");
+                if id == "a1" {
+                    run.port.call_mark(mark).await.expect("shown");
+                }
+            }
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "stream, call, stream", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    let mut seen: Vec<(String, bool)> = Vec::new();
+    for (_, method, params) in rig.feeds.frames(handle.id.as_str()) {
+        let spinner = &params["value"]["spinner"];
+        if method != "thread/runtime/updated" || !spinner.is_object() {
+            continue;
+        }
+        let state = (spinner["mode"].as_str().unwrap_or_default().to_owned(), spinner["liveCall"].is_object());
+        if seen.last() != Some(&state) {
+            seen.push(state);
+        }
+    }
+    let after_calls = seen.iter().position(|(mode, _)| mode == "tool-use").expect("the calls were shown");
+    assert!(seen[..after_calls].iter().any(|(_, live)| *live), "the first reply's speed is shown: {seen:?}");
+    assert!(seen[after_calls..].iter().any(|(mode, live)| mode == "requesting" && *live), "the speed comes back after the calls: {seen:?}");
+}

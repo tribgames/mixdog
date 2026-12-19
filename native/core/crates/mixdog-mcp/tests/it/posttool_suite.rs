@@ -139,3 +139,26 @@ async fn a_bound_transcript_export_names_the_path_the_handlers_receive() {
     );
     hub.close_all().await;
 }
+
+/// A matching handler whose `if` rejects the call never runs, so the session's transcript is not
+/// exported for it; one whose `if` admits the call is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handler_its_if_skips_exports_no_transcript() {
+    let tokens = mixdog_rt::testing::tokens();
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("work").to_string_lossy().into_owned();
+    let handlers = json!([{"type": "mcp_tool", "server": "mock", "tool": "fixture_0", "if": "Bash(*)"}]);
+    std::fs::write(dir.path().join("hooks.json"), json!({"hooks": {"PostToolUse": [{"matcher": "*", "hooks": handlers}]}}).to_string()).unwrap();
+    let bus = HookBus::new(dir.path().to_path_buf(), tokens.maintenance_io, Arc::new(NoProcesses), None, None, None);
+    let export = Arc::new(CountedExport(std::sync::atomic::AtomicUsize::new(0)));
+    assert!(bus.bind_transcripts(export.clone()).is_ok());
+    let post = SessionPostTool::new(bus, Arc::new(|_: &str| HookCommon::default()));
+    let args = json!({"command": "ls"});
+
+    post.tool(&PostCall { session_id: "sess_t", call_id: "call_1", name: "edit", args: &args, cwd: &cwd, result: "ok" }).await;
+    post.tool(&PostCall { session_id: "sess_t", call_id: "call_2", name: "edit", args: &args, cwd: &cwd, result: "ok" }).await;
+    assert_eq!(export.0.load(std::sync::atomic::Ordering::SeqCst), 0, "the `if` rejected every call");
+
+    post.tool(&PostCall { session_id: "sess_t", call_id: "call_3", name: "Bash", args: &args, cwd: &cwd, result: "ok" }).await;
+    assert_eq!(export.0.load(std::sync::atomic::Ordering::SeqCst), 1, "the `if` admitted the call");
+}

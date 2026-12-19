@@ -39,7 +39,7 @@ pub struct RunSide {
     pub thread: ThreadId,
     pub provider_name: String,
     pub provider: Arc<dyn ProviderAdapter>,
-    /// `isAgentOwner(session)`: an agent session keeps nothing (`/btw` is a Lead command).
+    /// `isAgentOwner(session)`: an agent session's sends are kept for its compaction fork only (`/btw` is a Lead command).
     pub agent_owner: bool,
 }
 
@@ -114,10 +114,6 @@ struct Sent {
 
 impl SendTicket for Sent {
     fn settle(self: Box<Self>, response: &ModelResponse) {
-        if !self.capture.is_kept() {
-            self.side.store.settle_unkept(&self.capture, response);
-            return;
-        }
         *self.reply.lock().unwrap_or_else(PoisonError::into_inner) = Some(response.clone());
         // What a summary fork weighs against the window: the saved messages, the reply and the prompt.
         let owner = ProviderId::from(self.provider_name.as_str());
@@ -287,6 +283,7 @@ mod tests {
             provider_name: "mock".into(),
             model: "mock-model".into(),
             context_window: 100_000,
+            model_window: 100_000,
             calibration: 1.0,
             fast: false,
             effort: None,
@@ -342,6 +339,7 @@ mod tests {
             provider_name: "mock-next".into(),
             model: "mock-model".into(),
             context_window: 100_000,
+            model_window: 100_000,
             calibration: 1.0,
             fast: false,
             effort: None,
@@ -352,27 +350,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_discarded_send_puts_the_previous_request_back_and_an_agent_session_keeps_nothing() {
+    async fn a_discarded_send_puts_the_previous_request_back() {
         let dir = tempfile::tempdir().unwrap();
         let side = side(dir.path()).await;
         let provider = Arc::new(MockProvider::new([]));
-        let tap = side.tap(run(provider.clone(), false));
+        let tap = side.tap(run(provider, false));
         tap.begin(&request("one")).settle(&reply("ok"));
         tap.begin(&request("two")).discard();
         let thread = ThreadId::from("t");
         let kept = side.store.saved_request(&thread).unwrap();
         assert!(kept.settled);
         assert_eq!(kept.shared_prefix_messages, 1);
-        let agent = side.tap(run(provider, true));
-        agent.begin(&request("three")).settle(&reply("ok"));
-        let again = side.store.saved_request(&thread).unwrap();
-        assert!(again.settled, "the agent session's send replaced nothing");
     }
 
-    /// Unkept (agent-owned, `kept = false`) captures must skip reply/fork work while still delivering `warm.settled` with exact usage,
-    /// account, material, and send time; displaced kept captures must still settle normally.
+    /// An agent-owned send is kept, measured and forkable for its own compaction like Lead's, and still delivers
+    /// `warm.settled` with exact usage, account, material, and send time; displaced captures still settle normally.
     #[tokio::test]
-    async fn agent_owned_send_skips_summary_fork_while_still_delivering_warm_settled() {
+    async fn an_agent_owned_send_is_kept_for_its_compaction_fork_and_still_arms_the_warm() {
         use mixdog_core_api::domain::provider::AccountRouting;
 
         use super::super::side_question_store::SendWarmth;
@@ -396,7 +390,7 @@ mod tests {
         let warmth = Arc::new(RecordedWarmth::default());
         side.store.bind_warm(warmth.clone());
 
-        let provider: Arc<dyn ProviderAdapter> = Arc::new(MockProvider::new([]));
+        let provider = Arc::new(MockProvider::new([MockAttempt::Body(b"t:the agent summary\ndone\n".to_vec())]));
         let shared = Arc::new(request("agent-turn"));
         let response = ModelResponse {
             content: "agent-reply".into(),
@@ -404,37 +398,27 @@ mod tests {
             account_routing: Some(AccountRouting { provider: "mock".into(), account_id: "acct-7".into(), session_account_id: None }),
             ..ModelResponse::default()
         };
+        side.tap(run(provider, true)).begin_shared(&shared).settle(&response);
 
-        // Construct a `Sent` directly with an unkept capture so we can observe `self.reply` directly.
-        let reply_slot = Arc::new(Mutex::new(None));
-        let fork = Arc::new(RequestFork {
-            thread: ThreadId::from("t"),
+        let thread = ThreadId::from("t");
+        let saved = side.store.saved_request(&thread).expect("the agent's send is kept for its compaction");
+        assert!(saved.settled && saved.prompt_tokens > 0, "settled and measured for the fork's window check");
+        let route = SummaryRoute {
+            step: RouteStep::Session,
             provider_name: "mock".into(),
-            provider: provider.clone(),
-            request: shared.clone(),
-            reply: reply_slot.clone(),
-        });
-        let saved = SavedRequest {
-            provider_name: "mock".into(),
-            model: shared.model.clone(),
-            cache_strategy: None,
-            catalog_supports_prompt_caching: true,
-            sent_at: 42,
-            settled: false,
-            compacted: false,
-            prompt_tokens: 0,
-            shared_prefix_messages: 1,
+            model: "mock-model".into(),
+            context_window: 100_000,
+            model_window: 100_000,
+            calibration: 1.0,
+            fast: false,
+            effort: None,
+            sender: Arc::new(Quiet),
         };
-        let capture = side.store.capture(&ThreadId::from("t"), saved, fork.clone(), SideMaterial { request: shared.clone(), provider }, true);
-        assert!(!capture.is_kept());
-        Box::new(Sent { side: side.clone(), run_thread: ThreadId::from("t"), provider_name: "mock".into(), capture, fork, reply: reply_slot.clone() })
-            .settle(&response);
-
-        assert!(reply_slot.lock().unwrap().is_none(), "unkept agent send must not clone response into RequestFork.reply");
-        assert!(side.store.saved_request(&ThreadId::from("t")).is_none(), "agent send keeps no store slot");
+        let (_, fork) = side.store.compaction_fork(&thread).expect("forkable");
+        assert_eq!(fork.send(&route).await.unwrap().text, "the agent summary");
         let settled = warmth.settled.lock().unwrap();
-        assert_eq!(settled.len(), 1, "warm.settled must still fire for agent-owned sends");
-        assert_eq!(settled[0].0, ThreadId::from("t"));
+        assert_eq!(settled.len(), 1, "warm.settled fires for agent-owned sends");
+        assert_eq!(settled[0].0, thread);
         assert_eq!(settled[0].1, "mock");
         assert!(Arc::ptr_eq(&settled[0].2, &shared));
         assert_eq!(settled[0].3, 42);
@@ -443,14 +427,14 @@ mod tests {
         assert_eq!(settled[0].4.account_routing, response.account_routing);
         drop(settled);
 
-        // Kept capture displaced by a second capture must still settle and measure tokens so a discard restores it settled.
+        // A capture displaced by a second capture still settles and measures tokens so a discard restores it settled.
         let mock = Arc::new(MockProvider::new([]));
         let tap = side.tap(run(mock, false));
         let first = tap.begin(&request("first"));
         let second = tap.begin(&request("second"));
         first.settle(&response);
         second.discard();
-        let restored = side.store.saved_request(&ThreadId::from("t")).expect("displaced predecessor restored");
+        let restored = side.store.saved_request(&thread).expect("displaced predecessor restored");
         assert!(restored.settled);
         assert!(restored.prompt_tokens > 0);
     }

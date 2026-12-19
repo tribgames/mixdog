@@ -1,6 +1,7 @@
 import type { DesktopApi } from '../shared/contract';
 import { t } from './i18n';
 import { createKeyedReadCache } from './keyed-read-cache';
+import { OpenSelect } from './OpenSelect';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 
 type ConnectorToolsApi = Partial<Pick<DesktopApi, 'invokeCapability'>>;
@@ -85,28 +86,25 @@ export function ConnectorToolPermissions({
         </p>
       )}
       {tools.map((row) => (
-        <div key={row.tool} className="connector-tool" data-connector-tool={row.tool}>
+        <div key={row.tool} className="connector-tool" data-connector-tool={row.tool} data-permission={row.permission}>
           <span className="connector-tool-name" title={row.tool}>
             {row.tool}
           </span>
-          {/* biome-ignore lint/a11y/useSemanticElements: a fieldset's default border and padding would change the segmented control; only the group role is wanted */}
-          <span className="mx-segmented connector-tool-seg" role="group" aria-label={row.tool}>
-            {PERMISSIONS.map((choice) => (
-              <button
-                key={choice}
-                type="button"
-                data-permission={choice}
-                title={LABELS[choice]()}
-                aria-pressed={row.permission === choice}
-                disabled={!enabled || busy || (remote && row.permission !== choice && widens(row, choice))}
-                onClick={() => {
-                  if (row.permission !== choice) onChoose(row.tool, choice);
-                }}
-              >
-                <span>{LABELS[choice]()}</span>
-              </button>
-            ))}
-          </span>
+          <OpenSelect
+            className="connector-tool-select"
+            ariaLabel={row.tool}
+            value={row.permission}
+            disabled={!enabled || busy}
+            options={PERMISSIONS.map((choice) => ({
+              value: choice,
+              label: LABELS[choice](),
+              disabled: remote && row.permission !== choice && widens(row, choice),
+            }))}
+            onChange={(next) => {
+              const choice = PERMISSIONS.find((permission) => permission === next);
+              if (choice && choice !== row.permission) onChoose(row.tool, choice);
+            }}
+          />
         </div>
       ))}
     </div>

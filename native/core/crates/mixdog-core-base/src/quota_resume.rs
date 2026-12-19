@@ -532,5 +532,5 @@ pub fn is_agent_only_session(session: &Value) -> bool {
     };
     let parent = if truthy(map.get("parentSessionId")) { map.get("parentSessionId") } else { map.get("ownerSessionId") };
     let parent = text(parent);
-    lower("owner") == "agent" && lower("agent") != "lead" && !parent.is_empty() && parent != text(map.get("id"))
+    mixdog_store::agent_mode::is_agent_owner(map) && lower("agent") != "lead" && !parent.is_empty() && parent != text(map.get("id"))
 }

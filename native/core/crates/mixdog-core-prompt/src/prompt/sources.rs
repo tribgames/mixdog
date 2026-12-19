@@ -7,8 +7,6 @@ pub trait PromptSources {
     /// `loadScopedRoleInstructions(agent, provider)` (`role-instructions.mjs`): the
     /// `# Agent Role Catalog` / `# Agent Role Rules` text for the agent.
     fn role_catalog(&self, agent: Option<&str>, provider: Option<&str>) -> String;
-    /// `loadMixyRoleSection()`: Mixy's own `AGENT.md` as a one-role catalog.
-    fn mixy_role_section(&self) -> String;
     /// `loadAgentPersonaSection(agent)`: the `## Persona` section of `PERSONA.md`.
     fn persona_section(&self, agent: &str) -> String;
     /// `agentModeIdentityLine(agent)`: `You are <name>…`.

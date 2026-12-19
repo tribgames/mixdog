@@ -110,14 +110,15 @@ mod tests {
             fn setting_denied(&self) -> Vec<String> {
                 Vec::new()
             }
-            fn harness_disabled(&self) -> Vec<String> {
-                self.0.get().disabled_tools
+            fn harness_disabled(&self, class: mixdog_tools::policy::surface::SessionClass) -> Vec<String> {
+                self.0.get().disabled_tools_for(class).to_vec()
             }
         }
         let gates: Arc<dyn crate::run_host::mcp_seams::SettingGates> = Arc::new(CachedGates(cache.clone()));
-        assert_eq!(gates.harness_disabled(), ["shell"]);
+        let lead = mixdog_tools::policy::surface::SessionClass::Lead;
+        assert_eq!(gates.harness_disabled(lead), ["shell"]);
         let surface = mixdog_tools::policy::SessionSurface {
-            live_harness_disabled: Some(gates.harness_disabled()),
+            live_harness_disabled: Some(gates.harness_disabled(lead)),
             ..mixdog_tools::policy::SessionSurface::default()
         };
         assert!(surface.refusal("shell", None).is_some());

@@ -484,7 +484,7 @@ async fn caps_holding_every_account_rule_out_a_provider_whose_meters_prove_nothi
     use crate::accounts::AccountChange;
     use crate::accounts::QuotaWindowInput;
     use mixdog_core_api::domain::provider::QuotaHold;
-    const OPENAI: &str = "openai-oauth";
+    const GROK: &str = "grok-oauth";
     let tokens = mixdog_rt::testing::tokens();
     let dir = tempfile::tempdir().unwrap();
     let store = AccountStore::new(dir.path().to_path_buf(), CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
@@ -492,17 +492,57 @@ async fn caps_holding_every_account_rule_out_a_provider_whose_meters_prove_nothi
     let pace = Arc::new(FakePace { now: std::sync::atomic::AtomicU64::new(now as u64), ..FakePace::default() });
     let reading = |used: f64| vec![QuotaWindowInput { label: "5H".into(), used_pct: Some(used), reset_at: Some(now + 600_000), ..QuotaWindowInput::default() }];
     for id in [ID_A, ID_B] {
-        store.register(OPENAI, id, id, false).await.unwrap();
-        store.change(OPENAI, AccountChange { usage_cap: Some((id.into(), Some(80))), ..AccountChange::default() }).await.unwrap();
-        store.record_usage(OPENAI, id, reading(85.0)).await.unwrap();
+        store.register(GROK, id, id, false).await.unwrap();
+        store.change(GROK, AccountChange { usage_cap: Some((id.into(), Some(80))), ..AccountChange::default() }).await.unwrap();
+        store.record_usage(GROK, id, reading(85.0)).await.unwrap();
     }
     let (a, b) = (engine("a", None), engine("b", None));
     let rotation = AccountRotation::new(store.clone(), Arc::new(NoMeter), pace);
-    let pool = KeyPoolAdapter::with_engines(OPENAI, engine("primary", None), engines(Some(rotation), &[(ID_A, &a), (ID_B, &b)]));
+    let pool = KeyPoolAdapter::with_engines(GROK, engine("primary", None), engines(Some(rotation), &[(ID_A, &a), (ID_B, &b)]));
+    assert_eq!(pool.quota_eligibility("grok-4", None).await, Some(false));
+    assert_eq!(pool.quota_exhaustion_info("grok-4", None).await.and_then(|info| info.hold), Some(QuotaHold::Cap { percent: 80 }));
+    store.record_usage(GROK, ID_B, reading(40.0)).await.unwrap();
+    assert_eq!(pool.quota_eligibility("grok-4", None).await, None, "an account under its cap leaves the verdict to the send");
+}
+
+#[tokio::test]
+async fn openai_oauth_bound_plan_evidence_judges_only_matching_stamped_readings() {
+    use crate::accounts::AccountChange;
+    use crate::accounts::QuotaWindowInput;
+    const OPENAI: &str = "openai-oauth";
+    let tokens = mixdog_rt::testing::tokens();
+    let dir = tempfile::tempdir().unwrap();
+    let now = 1_800_000_000_000_i64;
+    let reset_at = now + 600_000;
+    let pace = Arc::new(FakePace { now: std::sync::atomic::AtomicU64::new(now as u64), ..FakePace::default() });
+    let store = AccountStore::new(dir.path().to_path_buf(), CredentialIo { read: tokens.interactive_io, write: tokens.durability_io }).with_clock(pace.clone());
+    store.register(OPENAI, ID_A, "A", false).await.unwrap();
+    store.change(OPENAI, AccountChange { use_credits: Some(true), ..AccountChange::default() }).await.unwrap();
+    store
+        .credential_file(OPENAI, ID_A)
+        .unwrap()
+        .save(&serde_json::json!({ "access_token": "tok", "refresh_token": "r", "account_id": "acct-1" }))
+        .await
+        .unwrap();
+    let stamp = store.quota_credential(OPENAI, ID_A).await.expect("codex stamp");
+    let window = |used: f64, credential: Option<String>| {
+        vec![QuotaWindowInput { label: "7D".into(), used_pct: Some(used), reset_at: Some(reset_at), credential, ..QuotaWindowInput::default() }]
+    };
+    let a = engine("a", None);
+    let rotation = AccountRotation::new(store.clone(), Arc::new(NoMeter), pace);
+    let pool = KeyPoolAdapter::with_engines(OPENAI, engine("primary", None), engines(Some(rotation), &[(ID_A, &a)]));
+
+    store.record_usage_with_credits(OPENAI, ID_A, window(100.0, Some(stamp.clone())), Some(false)).await.unwrap();
     assert_eq!(pool.quota_eligibility("gpt-5", None).await, Some(false));
-    assert_eq!(pool.quota_exhaustion_info("gpt-5", None).await.and_then(|info| info.hold), Some(QuotaHold::Cap { percent: 80 }));
-    store.record_usage(OPENAI, ID_B, reading(40.0)).await.unwrap();
-    assert_eq!(pool.quota_eligibility("gpt-5", None).await, None, "an account under its cap leaves the verdict to the send");
+    assert_eq!(pool.quota_exhaustion_info("gpt-5", None).await.and_then(|info| info.reset_at), Some(reset_at as u64));
+
+    for foreign in [None, Some("other-stamp".into())] {
+        store.record_usage_with_credits(OPENAI, ID_A, window(100.0, foreign), Some(false)).await.unwrap();
+        assert_eq!(pool.quota_eligibility("gpt-5", None).await, None);
+    }
+
+    store.record_usage_with_credits(OPENAI, ID_A, window(40.0, Some(stamp)), Some(false)).await.unwrap();
+    assert_eq!(pool.quota_eligibility("gpt-5", None).await, Some(true));
 }
 
 fn slot(state: &Option<ProviderState>) -> Option<&str> {

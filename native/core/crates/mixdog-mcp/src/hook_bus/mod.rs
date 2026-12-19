@@ -451,9 +451,9 @@ impl HookBus {
         handlers
     }
 
-    /// Runs one handler: the `if` condition, the supported-type check, the trust gate for
-    /// project hooks, then the runner of its type. `None`: nothing ran.
-    async fn run_one(&self, handler: &HookHandler, event: &str, payload: &Value, loaded: &SharedLoaded) -> Option<HandlerRun> {
+    /// The handler's `if` condition, the supported-type check and the trust gate for project
+    /// hooks: its type when it may run. `None`: it does not.
+    fn admitted<'h>(&self, handler: &'h HookHandler, event: &str, payload: &Value) -> Option<&'h str> {
         let tool_name = payload.get("tool_name").and_then(Value::as_str).unwrap_or_default();
         let error_name = if tool_name.is_empty() { event } else { tool_name };
         let tool_input = payload.get("tool_input").unwrap_or(&Value::Null);
@@ -475,6 +475,14 @@ impl HookBus {
             );
             return None;
         }
+        Some(kind)
+    }
+
+    /// Runs one [`Self::admitted`] handler of type `kind` through the runner of its type. `None`:
+    /// nothing ran.
+    async fn run_one(&self, handler: &HookHandler, kind: &str, event: &str, payload: &Value, loaded: &SharedLoaded) -> Option<HandlerRun> {
+        let tool_name = payload.get("tool_name").and_then(Value::as_str).unwrap_or_default();
+        let error_name = if tool_name.is_empty() { event } else { tool_name };
         let text = |key: &str| handler.raw.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
         // Dropping this future (the call was cancelled) cancels whatever the handler started.
         let cancel = CancellationToken::new();
@@ -524,20 +532,22 @@ impl HookBus {
     }
 
     /// Runs the standard handlers of `event` in order and folds their verdicts. Once a denial
-    /// lands on an event that can be denied, the remaining handlers do not run.
+    /// lands on an event that can be denied, the remaining handlers do not run. The session's
+    /// transcript is exported only once a handler is admitted to run.
     async fn run_event(&self, event: &str, payload: &Value, loaded: &SharedLoaded) -> Aggregate {
         let handlers = self.select_handlers(&loaded.config, event, payload);
         let session_id = payload.get("session_id").and_then(Value::as_str).filter(|id| !id.is_empty());
-        let exported = match (handlers.is_empty(), session_id, self.transcripts.get()) {
-            (false, Some(id), Some(export)) => Some(with_transcript_path(payload, export.transcript_path(id).await)),
-            _ => None,
-        };
-        let payload = exported.as_ref().unwrap_or(payload);
+        let transcripts = session_id.zip(self.transcripts.get());
+        let mut exported: Option<Value> = None;
         let mut agg = Aggregate { handlers_run: handlers.len(), ..Aggregate::default() };
         let short_circuit = output::EXIT2_BLOCK_EVENTS.contains(&event) || output::TOP_LEVEL_DECISION_EVENTS.contains(&event);
         let error_name = payload.get("tool_name").and_then(Value::as_str).filter(|n| !n.is_empty()).unwrap_or(event);
         for handler in handlers {
-            let Some(run) = self.run_one(handler, event, payload, loaded).await else { continue };
+            let Some(kind) = self.admitted(handler, event, payload) else { continue };
+            if let (None, Some((id, export))) = (&exported, transcripts) {
+                exported = Some(with_transcript_path(payload, export.transcript_path(id).await));
+            }
+            let Some(run) = self.run_one(handler, kind, event, exported.as_ref().unwrap_or(payload), loaded).await else { continue };
             let kind = rules::shell_count_for(handler);
             let what = ["command", "url"]
                 .iter()

@@ -22,6 +22,7 @@ use mixdog_core_rooms::rooms::RoomError;
 use mixdog_core_rooms::rooms::home::Presence;
 use mixdog_core_rooms::rooms::service::KnownAgent;
 use mixdog_core_rooms::rooms::sessions::AgentCatalog;
+use mixdog_core_session::session::EmptyToolSurface;
 use mixdog_core_session::session::SessionDirectory;
 use mixdog_core_session::session::StoreThreads;
 use mixdog_core_session::session::TaskWorkspace;
@@ -130,10 +131,28 @@ struct World {
 }
 
 async fn world() -> World {
+    world_over(Arc::new(mixdog_core_session::session::testing::NoEmptySurface)).await
+}
+
+/// The threads an emptied thread's prompt was composed again for, in order.
+#[derive(Default)]
+struct Reseeds(std::sync::Mutex<Vec<ThreadId>>);
+
+#[async_trait]
+impl EmptyToolSurface for Reseeds {
+    async fn refresh_empty(&self, thread: &ThreadId) -> Result<bool, String> {
+        self.0.lock().unwrap().push(thread.clone());
+        Ok(true)
+    }
+}
+
+async fn world_over(empty_surface: Arc<dyn EmptyToolSurface>) -> World {
     let data = tempfile::tempdir().expect("data dir");
     let (store, index) = real_store(data.path()).await;
     let rig = Rig::new();
-    let directory = Arc::new(SessionDirectory::new(rig.deps_on(store.clone())));
+    let mut parts = rig.deps_parts(store.clone());
+    parts.empty_surface = empty_surface;
+    let directory = Arc::new(SessionDirectory::new(Arc::new(parts)));
     let state: Arc<dyn ThreadState> = Arc::new(SessionThreads::new(directory.clone()));
     let sessions = Arc::new(DirectorySessions::new(directory.clone(), state.clone()));
     let rooms = Arc::new(Rooms::default());
@@ -322,6 +341,35 @@ async fn a_reset_keeps_the_old_conversation_archived_durable_and_restorable() {
     // An empty conversation keeps no copy.
     let again = homes.reset("ada").await.expect("resets again");
     assert_eq!(again, json!({ "sessionId": home, "archivedSessionId": null }));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_home_reset_composes_the_prompt_again_from_the_current_instructions() {
+    let reseeds = Arc::new(Reseeds::default());
+    let world = world_over(reseeds.clone()).await;
+    let homes = AgentHomeSessions::new(world.deps.clone());
+    let home = homes.open("ada").await.expect("opens")["sessionId"].as_str().unwrap().to_owned();
+    talk(&world, &home, "write a haiku").await;
+    let thread = world.directory.handle(&ThreadId::from(home.as_str())).expect("the home thread is loaded");
+    eventually(&thread, async || read(&world.directory, &home).await["state"]["runtime"]["busy"] != json!(true)).await;
+
+    let reset = homes.reset("ada").await.expect("resets");
+    let archive = reset["archivedSessionId"].as_str().expect("the conversation had a user turn");
+    assert!(user_texts(&read(&world.directory, &home).await).is_empty());
+    // The archive copy is a forked new thread, composed as one before its history lands; the home is composed again after its clear.
+    assert_eq!(reseeds.0.lock().unwrap().as_slice(), [ThreadId::from(archive), ThreadId::from(home.as_str())], "the emptied home's prompt is composed again");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_of_a_home_without_a_session_still_clears() {
+    let reseeds = Arc::new(Reseeds::default());
+    let world = world_over(reseeds.clone()).await;
+    let bare = ThreadId::from("sess_home_bare");
+    world.directory.create_with_id(bare.clone(), mixdog_store::schema::record::Header::new(), json!({})).await.expect("create");
+    assert!(!world.directory.holds_session(&bare).await.unwrap(), "no model and no rows: the thread has no session");
+
+    world.deps.clear_session(bare.as_str(), &world.deps.mint_archive_id()).await.expect("a home without a session still resets");
+    assert!(reseeds.0.lock().unwrap().is_empty(), "there is no prompt to compose again");
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deleted_agents_home_is_archived_and_named_then_brought_back_by_a_restore() {

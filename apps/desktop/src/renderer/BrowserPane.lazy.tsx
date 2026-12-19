@@ -22,7 +22,7 @@ import {
   KeyRound,
   Link2,
   PanelTop,
-  RotateCw,
+  RefreshCw,
   Smartphone,
   UserCheck,
   X,
@@ -478,7 +478,7 @@ function DesktopBrowserPane({
           aria-label={t('Back')}
           data-tooltip={t('Back')}
         >
-          <ArrowLeft size={15} />
+          <ArrowLeft size={16} />
         </button>
         {navLayout.forward && (
           <button
@@ -489,7 +489,7 @@ function DesktopBrowserPane({
             aria-label={t('Forward')}
             data-tooltip={t('Forward')}
           >
-            <ArrowRight size={15} />
+            <ArrowRight size={16} />
           </button>
         )}
         <button
@@ -505,7 +505,7 @@ function DesktopBrowserPane({
           aria-label={loading ? t('Stop loading') : t('Reload')}
           data-tooltip={loading ? t('Stop loading') : t('Reload')}
         >
-          {loading ? <X size={15} /> : <RotateCw size={15} />}
+          {loading ? <X size={16} /> : <RefreshCw size={16} />}
         </button>
         {browserAddressField({
           address,
@@ -526,7 +526,7 @@ function DesktopBrowserPane({
             aria-label={t('Import from browser')}
             data-tooltip={t('Import from browser')}
           >
-            <Link2 size={15} />
+            <Link2 size={16} />
           </button>
         )}
         {mainTab && <DockOverflowMenu items={headerActions} />}
@@ -578,7 +578,7 @@ function DesktopBrowserPane({
         {currentUrl && zoomBarVisible && <BrowserZoomPill level={zoomLevel} onChange={changeZoomLevel} />}
         {remoteDriving && (
           <div className="browser-pane-remote-driving" role="status">
-            <Smartphone size={13} aria-hidden="true" />
+            <Smartphone size={14} aria-hidden="true" />
             <span>{t('Controlled from phone')}</span>
           </div>
         )}

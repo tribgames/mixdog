@@ -171,8 +171,7 @@ pub fn next_turn_header(session: &Value) -> Value {
 /// `resolveSessionMode({ session })`: `(mode, agentId)`; `agentId` is the agent the session acts
 /// as — empty for a delegated worker, Mixy for a coding Lead.
 pub fn resolve_session_mode(session: &Value) -> (&'static str, String) {
-    let owner = clean_or_empty(session.get("owner")).to_lowercase();
-    if owner == "agent" || session.get("visibility").and_then(Value::as_str) == Some("agent-only") {
+    if session.as_object().is_some_and(mixdog_store::agent_mode::is_agent_owner) || session.get("visibility").and_then(Value::as_str) == Some("agent-only") {
         return (CODING_MODE, String::new());
     }
     let id = clean_or_empty(session.get("id"));
@@ -414,7 +413,9 @@ pub async fn route_fallback_position(session: &Value, config: &Obj, bots: &dyn B
                 .collect()
         })
         .unwrap_or_default();
-    let index = if live.promoted() && let Some(at) = chain.iter().position(|entry| same_route_model(Some(entry), Some(session))) {
+    let index = if live.promoted()
+        && let Some(at) = chain.iter().position(|entry| same_route_model(Some(entry), Some(session)))
+    {
         (at + 1) as f64
     } else {
         js_number(session.get("routeFallbackIndex"))
@@ -689,10 +690,7 @@ mod tests {
         let picked = next_turn_header(&bot);
         let settings = config.as_object().unwrap();
         let chain = owner_route_fallbacks(AGENT_MODE, "botty", "acp-antigravity-cli", "neon", settings, &NoBots).await.unwrap();
-        assert_eq!(chain, [
-            json!({ "provider": "openai", "model": "astra", "effort": "high" }),
-            json!({ "provider": "anthropic", "model": "opus" })
-        ]);
+        assert_eq!(chain, [json!({ "provider": "openai", "model": "astra", "effort": "high" }), json!({ "provider": "anthropic", "model": "opus" })]);
         assert_eq!(live_route_fallbacks(&picked, settings, &NoBots).await.unwrap(), (chain, true));
 
         config["agents"]["botty"]["fallbacks"] = json!([]);

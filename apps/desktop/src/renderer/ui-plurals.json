@@ -9,18 +9,12 @@
   "{{count}} checks pending": "{{count}} check pending",
   "{{count}} commands": "{{count}} command",
   "Change {{count}} files": "Change {{count}} file",
-  "Changed {{count}} files": "Changed {{count}} file",
   "Create {{count}} files": "Create {{count}} file",
-  "Created {{count}} files": "Created {{count}} file",
   "Delete {{count}} files": "Delete {{count}} file",
-  "Deleted {{count}} files": "Deleted {{count}} file",
   "Edit {{count}} files": "Edit {{count}} file",
-  "Edited {{count}} files": "Edited {{count}} file",
   "Run {{count}} commands": "Run {{count}} command",
-  "Ran {{count}} commands": "Ran {{count}} command",
   "{{count}} definitions": "{{count}} definition",
   "{{count}} entries": "{{count}} entry",
-  "{{count}} failed": "{{count}} failed",
   "{{count}} files": "{{count}} file",
   "{{count}} files changed": "{{count}} file changed",
   "{{count}} files have staged changes that differ from the working tree:": "{{count}} file has staged changes that differ from the working tree:",
@@ -70,5 +64,7 @@
   "{{count}} turns removed": "{{count}} turn removed",
   "{{count}} removed": "{{count}} removed",
   "{{count}} reverted": "{{count}} reverted",
-  "{{count}} kept": "{{count}} kept"
+  "{{count}} kept": "{{count}} kept",
+  "Applies to {{count}} routes": "Applies to {{count}} route",
+  "{{count}} routes": "{{count}} route"
 }

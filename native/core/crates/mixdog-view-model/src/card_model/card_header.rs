@@ -157,8 +157,8 @@ mod tests {
 
     #[test]
     fn a_task_control_keeps_its_verb() {
-        let header = header_of("task", json!({ "action": "wait", "task_id": "T1" }), json!({ "result": "background task\nstatus: running\ntask_id: T1" }));
-        assert_eq!(header.label_text, "Wait for task");
+        let header = header_of("task", json!({ "action": "read", "task_id": "T1" }), json!({ "result": "background task\nstatus: running\ntask_id: T1" }));
+        assert_eq!(header.label_text, "Read task");
     }
 
     #[test]

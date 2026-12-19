@@ -32,7 +32,7 @@ const { HarnessSystemPanel } = await import('./harness-system-panel.tsx');
 const { HarnessModelPanel } = await import('./harness-model-panel.tsx');
 const { HarnessToolsPanel } = await import('./harness-tools-panel.tsx');
 const { HarnessOutputStylePanel, HarnessDelegationPanel } = await import('./harness-style-mode-panels.tsx');
-const { defaultSessionLaneStore } = await import('../session-lane-store.ts');
+const { prefetchHarnessTools } = await import('./harness-state.ts');
 
 const makeFile = (group, id, body, extra = {}) => ({
   group,
@@ -125,9 +125,12 @@ async function setControlValue(node, value) {
   });
 }
 
-const findButton = (root, text) => [...root.querySelectorAll('button')].find((node) => node.textContent.trim() === text);
+const findButton = (root, text) =>
+  [...root.querySelectorAll('button')].find((node) => node.textContent.trim() === text);
 const findGroup = (root, title) =>
-  [...root.querySelectorAll('.settings-group')].find((group) => group.querySelector('header h3')?.textContent === title);
+  [...root.querySelectorAll('.settings-group')].find(
+    (group) => group.querySelector('header h3')?.textContent === title
+  );
 const rowTitles = (root) => [...root.querySelectorAll('.harness-row-title')].map((node) => node.textContent);
 
 function assertNoLeakage(root, forbiddenPaths = []) {
@@ -147,6 +150,7 @@ test('HarnessSystemPanel: language change, ordering, toggles, edit/cancel/reset,
       label: 'Tool Calls',
       path: '/secret/rules/shared/05-tool-calls.md',
       revision: 'tc-1',
+      tools: ['recall', 'memory'],
     }),
     makeFile('shared', '10-workflow', 'Follow workflow.', {
       label: 'Tool Workflow',
@@ -211,13 +215,22 @@ test('HarnessSystemPanel: language change, ordering, toggles, edit/cancel/reset,
   });
 
   const { host } = await mountPanel(ctx, HarnessSystemPanel, context);
-  assert.deepEqual(rowTitles(host), ['Tool Workflow', 'Tool Calls']);
+  assert.deepEqual(rowTitles(host), ['Tool Workflow', 'Tool calls']);
   assertNoLeakage(host, ['/secret/rules/shared/05-tool-calls.md', '05-tool-calls.md', '10-workflow.md']);
+  const blocks = [...host.querySelectorAll('.harness-block')];
+  assert.equal(blocks[0].querySelector('.harness-row-code'), null);
+  assert.equal(blocks[1].querySelector('.harness-row-code')?.textContent, 'recall, memory');
+  assert.deepEqual(
+    blocks.map((node) => node.querySelector('.harness-row > .settings-status-text')?.textContent),
+    [undefined, undefined]
+  );
 
   // Change language via SelectRow -> OpenSelect
   const langCombo = host.querySelector('button[role="combobox"][aria-label="Language"]');
   await pointerOpen(langCombo);
-  const koOption = [...document.querySelectorAll('[role="option"]')].find((node) => node.textContent.includes('Korean'));
+  const koOption = [...document.querySelectorAll('[role="option"]')].find((node) =>
+    node.textContent.includes('Korean')
+  );
   await click(koOption);
   assert.deepEqual(calls.at(-1), ['setProfile', [{ language: 'ko' }]]);
 
@@ -228,8 +241,8 @@ test('HarnessSystemPanel: language change, ordering, toggles, edit/cancel/reset,
   assert.deepEqual(calls.at(-1), ['saveHarnessMeta', [{ disabledBlocks: ['shared/10-workflow'] }]]);
   assert.equal(host.querySelector('input[type="checkbox"][aria-label="System rules"]'), null);
 
-  // The grip moves Tool Calls up ahead of Tool Workflow from the keyboard
-  const grip = host.querySelector('button.harness-system-grip[aria-label="Move Tool Calls"]');
+  // The grip moves Tool calls up ahead of Tool Workflow from the keyboard
+  const grip = host.querySelector('button.harness-system-grip[aria-label="Move Tool calls"]');
   await act(async () => {
     grip.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true }));
   });
@@ -237,7 +250,7 @@ test('HarnessSystemPanel: language change, ordering, toggles, edit/cancel/reset,
 
   // Non-overridden row has NO Reset to default and NO Delete
   const toolCallsTrigger = [...host.querySelectorAll('.harness-row-trigger')].find((node) =>
-    node.textContent.includes('Tool Calls')
+    node.textContent.includes('Tool calls')
   );
   await click(toolCallsTrigger);
   const toolCallsBlock = toolCallsTrigger.closest('.harness-block');
@@ -283,7 +296,7 @@ test('HarnessSystemPanel: language change, ordering, toggles, edit/cancel/reset,
   assert.equal(findButton(workflowBlock, 'Reset to default'), undefined);
 });
 
-test('HarnessSystemPanel: preview opens from Common settings, lists roles and tools, and Back keeps the unsaved draft', async (ctx) => {
+test('HarnessSystemPanel: preview opens from Common settings, shows the whole Lead prompt with tools, and Back keeps the unsaved draft', async (ctx) => {
   const calls = [];
   const file = makeFile('shared', '05-tool-calls', 'Original', { label: 'Tool Calls' });
   const context = makeContext({
@@ -294,7 +307,10 @@ test('HarnessSystemPanel: preview opens from Common settings, lists roles and to
         return {
           text: 'Preview text',
           blocks: { base: 'Preview text' },
-          tools: { immediate: [{ name: 'read', description: 'Read a file.', inputSchema: { type: 'object' } }], deferred: [] },
+          tools: {
+            immediate: [{ name: 'read', description: 'Read a file.', inputSchema: { type: 'object' } }],
+            deferred: [],
+          },
         };
       }
       return undefined;
@@ -313,23 +329,13 @@ test('HarnessSystemPanel: preview opens from Common settings, lists roles and to
   assert.ok(host.querySelector('textarea')?.closest('[hidden]'));
   assert.ok(host.querySelector('.harness-system-preview-code').textContent.includes('Preview text'));
 
-  await pointerOpen(host.querySelector('[aria-label="Category"]'));
-  const categories = [...document.querySelectorAll('[role="option"]')].map((node) => node.textContent);
-  assert.ok(categories.includes('Tools'), categories.join(','));
-  await click([...document.querySelectorAll('[role="option"]')].find((node) => node.textContent === 'Tools'));
-  assert.ok(host.querySelector('.harness-system-preview-code').textContent.includes('"name": "read"'));
-
-  await click(host.querySelector('.harness-system-preview-toggle'));
-  await pointerOpen(host.querySelector('[aria-label="Preview role"]'));
-  const choices = [...document.querySelectorAll('[role="option"]')];
-  assert.deepEqual(choices.map((node) => node.textContent), ['Lead', 'Bot', 'Mixy', 'Agent', 'Explorer']);
-  await click(choices.find((node) => node.textContent === 'Explorer'));
+  const code = host.querySelector('.harness-system-preview-code').textContent;
+  assert.ok(code.indexOf('Preview text') < code.indexOf('"name": "read"'), 'prompt first, then tools');
+  assert.equal(host.querySelector('.harness-system-preview [role="combobox"], .harness-system-preview select'), null);
+  assert.equal(host.querySelector('.harness-system-preview input'), null);
   assert.deepEqual(
     calls.filter(([capability]) => capability === 'previewHarness'),
-    [
-      ['previewHarness', [{ role: 'lead' }]],
-      ['previewHarness', [{ role: 'explorer' }]],
-    ]
+    [['previewHarness', [{ role: 'lead' }]]]
   );
   await click(host.querySelector('.harness-system-preview-back'));
   assert.equal(host.querySelector('textarea').closest('[hidden]'), null);
@@ -367,11 +373,10 @@ test('HarnessToolsPanel: mockup groups/labels, no category switches/delete/previ
           [
             '# Tool Calls',
             '<!-- omit: read -->',
-            '<!-- tools: explore -->',
             '- Run explore alone in its response.',
             '  omit: hidden_internal',
           ].join('\n'),
-          { label: 'Tool Calls', path: '/secret/rules/shared/05-tool-calls.md' }
+          { label: 'Tool Calls', path: '/secret/rules/shared/05-tool-calls.md', tools: ['explore'] }
         ),
       ],
       harnessMeta: { disabledBlocks: [], order: {}, disabledTools: ['web_fetch'] },
@@ -379,7 +384,7 @@ test('HarnessToolsPanel: mockup groups/labels, no category switches/delete/previ
     async run(capability, args) {
       calls.push([capability, args]);
       if (capability === 'saveHarnessMeta') {
-        return { disabledBlocks: [], order: {}, disabledTools: args[0].disabledTools ?? [] };
+        return { disabledBlocks: [], order: {}, disabledTools: ['web_fetch'], ...args[0] };
       }
       if (capability === 'resetHarnessCategory') {
         return { category: 'tools', removed: [], meta: { disabledBlocks: [], order: {}, disabledTools: [] } };
@@ -392,7 +397,9 @@ test('HarnessToolsPanel: mockup groups/labels, no category switches/delete/previ
 
   // No category-wide master switches, no preview toolbar, and no delete buttons anywhere
   assert.equal(host.querySelectorAll('.settings-group > header input[type="checkbox"]').length, 0);
-  assert.equal(host.querySelector('.harness-toolbar'), null);
+  const toolbar = host.querySelector('.harness-toolbar');
+  assert.equal(toolbar.querySelector('button[role="combobox"][aria-label="Session type"]').textContent, 'Leads');
+  assert.equal(findButton(toolbar, 'Reset to defaults'), undefined);
   assert.equal(findButton(host, 'Preview'), undefined);
   assert.equal(
     [...host.querySelectorAll('button')].find((node) => /delete/i.test(node.textContent || '')),
@@ -450,9 +457,16 @@ test('HarnessToolsPanel: mockup groups/labels, no category switches/delete/previ
   assert.ok(exploreBlock.textContent.includes('Run explore alone in its response.'));
   assert.equal(exploreBlock.querySelector('textarea'), null, 'excerpt is read-only');
 
-  // web_fetch has Feature off warning badge and alias note when expanded
+  // web_fetch is feature-blocked: Feature off warning badge, switch locked OFF without duplicate Inactive text
   const webFetchBlock = rowFor('web_fetch');
   assert.ok(webFetchBlock.querySelector('.settings-status--warning')?.textContent.includes('Feature off'));
+  const webFetchSwitch = webFetchBlock.querySelector('input[type="checkbox"]');
+  assert.equal(webFetchSwitch.checked, false);
+  assert.equal(webFetchSwitch.disabled, true);
+  assert.ok(webFetchBlock.classList.contains('is-disabled'));
+  const stateText = (node) => node.querySelector('.harness-row > .settings-status-text')?.textContent;
+  assert.equal(stateText(webFetchBlock), undefined);
+  assert.equal(stateText(readRow), undefined);
   await click(webFetchBlock.querySelector('.harness-row-trigger'));
   assert.ok(webFetchBlock.textContent.includes('Also applies to local_fetch and image_fetch'));
   assertNoLeakage(host, ['/secret/rules/shared/05-tool-calls.md', '05-tool-calls.md']);
@@ -461,16 +475,23 @@ test('HarnessToolsPanel: mockup groups/labels, no category switches/delete/previ
     undefined
   );
 
-  // Per-tool toggles for built-in, feature-blocked, MCP, and custom/other tools
+  // Per-tool toggles for built-in, MCP, and custom/other tools write the Lead list only; feature-blocked switch ignores clicks
   await click(readRow.querySelector('input[type="checkbox"]'));
-  assert.deepEqual(calls.at(-1), ['saveHarnessMeta', [{ disabledTools: ['web_fetch', 'read'] }]]);
-  await click(webFetchBlock.querySelector('input[type="checkbox"]'));
-  assert.deepEqual(calls.at(-1), ['saveHarnessMeta', [{ disabledTools: ['read'] }]]);
+  assert.deepEqual(calls.at(-1), ['saveHarnessMeta', [{ classDisabledTools: { lead: ['web_fetch', 'read'] } }]]);
+  assert.equal(readRow.querySelector('.harness-core-tool-changed')?.textContent, 'Changed');
+  const callCountBeforeLockedClick = calls.length;
+  await click(webFetchSwitch);
+  assert.equal(calls.length, callCountBeforeLockedClick);
   await click(rowFor('mcp__gmail__send_email').querySelector('input[type="checkbox"]'));
-  assert.deepEqual(calls.at(-1), ['saveHarnessMeta', [{ disabledTools: ['read', 'mcp__gmail__send_email'] }]]);
+  assert.deepEqual(calls.at(-1), [
+    'saveHarnessMeta',
+    [{ classDisabledTools: { lead: ['web_fetch', 'read', 'mcp__gmail__send_email'] } }],
+  ]);
   await click(rowFor('Agent').querySelector('input[type="checkbox"]'));
-  assert.deepEqual(calls.at(-1), ['saveHarnessMeta', [{ disabledTools: ['read', 'mcp__gmail__send_email', 'Agent'] }]]);
-
+  assert.deepEqual(calls.at(-1), [
+    'saveHarnessMeta',
+    [{ classDisabledTools: { lead: ['web_fetch', 'read', 'mcp__gmail__send_email', 'Agent'] } }],
+  ]);
   // Footer Reset calls resetHarnessCategory('tools') and disables once cleared
   const resetBtn = findButton(host, 'Reset');
   assert.equal(resetBtn.disabled, false);
@@ -481,6 +502,183 @@ test('HarnessToolsPanel: mockup groups/labels, no category switches/delete/previ
   await click(findButton(confirmDialog, 'Reset'));
   assert.ok(calls.some(([capability, args]) => capability === 'resetHarnessCategory' && args[0] === 'tools'));
   assert.equal(findButton(host, 'Reset').disabled, true);
+});
+
+test('HarnessToolsPanel: the session type dropdown edits one class list copied from disabledTools, with locked and changed rows', async (ctx) => {
+  const calls = [];
+  let serverMeta = {
+    disabledBlocks: [],
+    order: {},
+    disabledTools: ['shell'],
+    classDisabledTools: { bot: ['read'] },
+  };
+  const context = makeContext({
+    api: {
+      async invokeCapability(request) {
+        if (request.capability !== 'listHarnessTools') return { value: [] };
+        return {
+          value: [
+            { id: 'read', group: 'files', automatic: false, disabled: false, featureBlocked: false },
+            { id: 'shell', group: 'execution', automatic: false, disabled: true, featureBlocked: false },
+            {
+              id: 'agent',
+              group: 'agents',
+              automatic: false,
+              disabled: false,
+              featureBlocked: false,
+              classLocked: ['agent', 'readonlyAgent'],
+            },
+            { id: 'load_tool', group: 'bridge', automatic: true, disabled: false, featureBlocked: false },
+          ],
+        };
+      },
+    },
+    data: { harnessMeta: serverMeta },
+    async run(capability, args) {
+      calls.push([capability, args]);
+      if (capability === 'saveHarnessMeta') {
+        serverMeta = { ...serverMeta, ...args[0] };
+        return serverMeta;
+      }
+      return undefined;
+    },
+  });
+  const { host } = await mountPanel(ctx, HarnessToolsPanel, context);
+  const combo = () => host.querySelector('.harness-toolbar button[role="combobox"][aria-label="Session type"]');
+  const row = (id) =>
+    [...host.querySelectorAll('.harness-block')].find(
+      (node) => node.querySelector('.harness-row-code')?.textContent === id
+    );
+  const toggle = (id) => row(id).querySelector('input[type="checkbox"]');
+  const changedBadge = (id) => row(id).querySelector('.harness-core-tool-changed')?.textContent;
+  const classReset = () => findButton(host, 'Reset to defaults');
+  const pick = async (label) => {
+    await pointerOpen(combo());
+    const options = [...document.querySelectorAll('[role="option"]')];
+    assert.deepEqual(
+      options.map((node) => node.textContent.trim()),
+      ['Leads', 'Bots', 'Agents', 'Read-only agents']
+    );
+    await click(options.find((node) => node.textContent.trim() === label));
+    assert.equal(combo().textContent, label);
+  };
+
+  // Leads by default: follows disabledTools, nothing changed, no class reset, bridge stays automatic
+  assert.equal(combo().textContent, 'Leads');
+  assert.equal(toggle('read').checked, true);
+  assert.equal(toggle('shell').checked, false);
+  assert.equal(toggle('agent').disabled, false);
+  assert.equal(host.querySelector('.harness-core-tool-changed'), null);
+  assert.equal(classReset(), undefined);
+  assert.equal(row('load_tool').querySelector('input'), null);
+
+  // Bots has its own list: both differences from disabledTools read Changed
+  await pick('Bots');
+  assert.equal(toggle('read').checked, false);
+  assert.equal(toggle('shell').checked, true);
+  assert.deepEqual([changedBadge('read'), changedBadge('shell')], ['Changed', 'Changed']);
+  assert.equal(classReset().getAttribute('aria-label'), 'Reset Bots to defaults');
+
+  // Agents: the class-locked row reads Locked with its switch off, disabled and inert
+  await pick('Agents');
+  const lockBadge = row('agent').querySelector('.harness-row-badges .settings-status');
+  assert.equal(lockBadge.textContent, 'Locked');
+  assert.equal(lockBadge.getAttribute('title'), 'Always off for Agents.');
+  assert.equal(toggle('agent').checked, false);
+  assert.equal(toggle('agent').disabled, true);
+  assert.ok(row('agent').classList.contains('is-disabled'));
+  assert.equal(row('agent').querySelector('.harness-row > .settings-status-text'), null);
+  assert.equal(classReset(), undefined);
+  const callsBeforeLocked = calls.length;
+  await click(toggle('agent'));
+  assert.equal(calls.length, callsBeforeLocked);
+
+  // A toggle for Agents starts from a copy of disabledTools and writes only the agent key
+  await click(toggle('read'));
+  assert.deepEqual(calls.at(-1), [
+    'saveHarnessMeta',
+    [{ classDisabledTools: { bot: ['read'], agent: ['shell', 'read'] } }],
+  ]);
+  assert.equal(toggle('read').checked, false);
+  assert.equal(changedBadge('read'), 'Changed');
+  assert.equal(changedBadge('shell'), undefined);
+  assert.ok(classReset());
+
+  // Turning it back on matches disabledTools again: the agent key goes and Reset to defaults hides
+  await click(toggle('read'));
+  assert.deepEqual(calls.at(-1), ['saveHarnessMeta', [{ classDisabledTools: { bot: ['read'] } }]]);
+  assert.equal(toggle('read').checked, true);
+  assert.equal(changedBadge('read'), undefined);
+  assert.equal(classReset(), undefined);
+
+  // Read-only agents stay on the fallback and lock the same row
+  await pick('Read-only agents');
+  assert.equal(toggle('read').checked, true);
+  assert.equal(toggle('agent').disabled, true);
+  assert.equal(row('agent').querySelector('.harness-row-badges .settings-status').textContent, 'Locked');
+
+  // Reset to defaults on Bots removes only the bot key
+  await pick('Bots');
+  await click(classReset());
+  assert.deepEqual(calls.at(-1), ['saveHarnessMeta', [{ classDisabledTools: {} }]]);
+  assert.equal(classReset(), undefined);
+  assert.equal(toggle('read').checked, true);
+  assert.equal(toggle('shell').checked, false);
+  assert.equal(host.querySelector('.harness-core-tool-changed'), null);
+});
+
+test('HarnessToolsPanel: the first paint shows loading, never the empty list, until the tools arrive', async (ctx) => {
+  const listed = Promise.withResolvers();
+  const context = makeContext({
+    api: {
+      invokeCapability(request) {
+        return request.capability === 'listHarnessTools' ? listed.promise : Promise.resolve({ value: [] });
+      },
+    },
+  });
+  const painted = [];
+  function FirstPaint(props) {
+    const ref = React.useRef(null);
+    React.useLayoutEffect(() => {
+      painted.push(ref.current.textContent);
+    }, []);
+    return React.createElement('div', { ref }, React.createElement(HarnessToolsPanel, props));
+  }
+  const { host } = await mountPanel(ctx, FirstPaint, context);
+  assert.equal(painted.length, 1);
+  assert.match(painted[0], /Loading tools…/);
+  assert.doesNotMatch(painted[0], /No tools available\./);
+  assert.match(host.textContent, /Loading tools…/);
+
+  await act(async () => {
+    listed.resolve({
+      value: [{ id: 'read', group: 'files', automatic: false, disabled: false, featureBlocked: false }],
+    });
+  });
+  assert.deepEqual(rowTitles(host), ['Read file']);
+  assert.doesNotMatch(host.textContent, /Loading tools…|No tools available\./);
+});
+
+test('HarnessToolsPanel: tools fetched when Settings opened paint on the first frame', async (ctx) => {
+  const api = {
+    async invokeCapability(request) {
+      if (request.capability !== 'listHarnessTools') return { value: [] };
+      return { value: [{ id: 'read', group: 'files', automatic: false, disabled: false, featureBlocked: false }] };
+    },
+  };
+  await act(async () => {
+    prefetchHarnessTools(api);
+  });
+  const painted = [];
+  function FirstPaint(props) {
+    const ref = React.useRef(null);
+    React.useLayoutEffect(() => {
+      painted.push(ref.current.querySelector('.harness-row-title')?.textContent);
+    }, []);
+    return React.createElement('div', { ref }, React.createElement(HarnessToolsPanel, props));
+  }
+  await mountPanel(ctx, FirstPaint, makeContext({ api }));
+  assert.deepEqual(painted, ['Read file']);
 });
 
 test('HarnessToolsPanel: Korean catalog matches mockup labels and keeps custom tool names literal', async (ctx) => {
@@ -605,14 +803,17 @@ test('HarnessOutputStylePanel: radio selection, inline edit/reset without toggle
   assert.equal(host.querySelector('button[role="combobox"][aria-label="Expand tool activity"]'), null);
 });
 
-test('HarnessDelegationPanel: global default vs current session scope switcher and inline edit', async (ctx) => {
+test('HarnessDelegationPanel: edits only the default mode, with no scope switcher, and inline edit', async (ctx) => {
   const calls = [];
   const invoked = [];
   const context = makeContext({
     api: {
       async invokeCapability(request) {
         invoked.push(request);
-        return { value: { mode: request.args[0] }, snapshot: { sessionId: 'sess_1', orchestrationMode: request.args[0] } };
+        return {
+          value: { mode: request.args[0] },
+          snapshot: { sessionId: 'sess_1', orchestrationMode: request.args[0] },
+        };
       },
     },
     snapshot: { sessionId: 'sess_1', orchestrationMode: 'focused' },
@@ -640,26 +841,18 @@ test('HarnessDelegationPanel: global default vs current session scope switcher a
     },
   });
 
-  const { host, render } = await mountPanel(ctx, HarnessDelegationPanel, context);
+  const { host } = await mountPanel(ctx, HarnessDelegationPanel, context);
   assertNoLeakage(host, ['/secret/orchestration/none.md', 'none.md']);
   assert.equal(host.querySelectorAll('input[type="checkbox"]').length, 0);
 
-  // Default scope initially
-  assert.equal(findButton(host, 'Default value').getAttribute('aria-pressed'), 'true');
+  // No default / current-session switcher: an open session does not change what this page edits.
+  assert.equal(host.querySelector('[role="group"][aria-label="Scope"]'), null);
+  assert.equal(findButton(host, 'Default value'), undefined);
+  assert.equal(findButton(host, 'Current session'), undefined);
   assert.equal(host.querySelector('input[type="radio"][aria-label="Collaborative"]').checked, true);
   await click(host.querySelector('input[type="radio"][aria-label="Solo"]'));
   assert.deepEqual(calls.at(-1), ['setOrchestrationMode', ['none']]);
-
-  // Switch to Current session scope
-  await click(findButton(host, 'Current session'));
-  assert.equal(findButton(host, 'Current session').getAttribute('aria-pressed'), 'true');
-  assert.equal(host.querySelector('input[type="radio"][aria-label="Assisted"]').checked, true);
-  await click(host.querySelector('input[type="radio"][aria-label="Swarm"]'));
-  assert.deepEqual(invoked.at(-1), {
-    capability: 'setOrchestrationMode',
-    args: ['swarm', { scope: 'session' }],
-    sessionId: 'sess_1',
-  });
+  assert.deepEqual(invoked, []);
 
   // Inline edit works with no Delete button
   const swarmTrigger = [...host.querySelectorAll('.harness-row-trigger')].find((node) =>
@@ -674,30 +867,6 @@ test('HarnessDelegationPanel: global default vs current session scope switcher a
     'saveInstructionFile',
     [{ group: 'delegation', id: 'swarm', body: 'Updated swarm.', expectedRevision: 'swarm-1' }],
   ]);
-
-  await render({ ...context, snapshot: null });
-  assert.equal(findButton(host, 'Current session'), undefined);
-});
-
-test('HarnessDelegationPanel: an explicit empty navigation selection excludes a stale snapshot session', async (ctx) => {
-  const calls = [];
-  const context = makeContext({
-    sessionId: '',
-    snapshot: { sessionId: 'other', orchestrationMode: 'swarm' },
-    api: {
-      async invokeCapability(request) {
-        calls.push(request);
-      },
-    },
-    data: { orchestrationMode: 'balanced' },
-    async run(capability, args) {
-      calls.push([capability, args]);
-    },
-  });
-  const { host } = await mountPanel(ctx, HarnessDelegationPanel, context);
-  assert.equal(findButton(host, 'Current session')?.textContent, undefined);
-  await click(host.querySelector('input[aria-label="Solo"]'));
-  assert.deepEqual(calls, [['setOrchestrationMode', ['none']]]);
 });
 
 const selectedMode = (host) => host.querySelector('input[type="radio"]:checked')?.getAttribute('aria-label');
@@ -774,87 +943,6 @@ for (const { Panel, section, group, id, initial, recovered, selection } of [
   });
 }
 
-function publishMode(sessionId, orchestrationMode, snapshotRevision) {
-  return act(async () => {
-    defaultSessionLaneStore.apply({
-      sessionId,
-      frameSource: 'live',
-      snapshot: { sessionId, orchestrationMode, snapshotRevision, items: [] },
-    });
-  });
-}
-
-test('HarnessDelegationPanel: selected lane supersedes other snapshots and a late mode response', async (ctx) => {
-  const pending = Promise.withResolvers();
-  const requests = [];
-  const context = makeContext({
-    sessionId: 'selected',
-    snapshot: { sessionId: 'other', orchestrationMode: 'swarm' },
-    api: {
-      invokeCapability(request) {
-        requests.push(request);
-        return pending.promise;
-      },
-    },
-    data: { orchestrationMode: 'balanced' },
-  });
-  const { host } = await mountPanel(ctx, HarnessDelegationPanel, context);
-  ctx.after(() => defaultSessionLaneStore.clear());
-  await click(findButton(host, 'Current session'));
-  assert.equal(selectedMode(host), 'Collaborative');
-  await publishMode('selected', 'focused', 1);
-  assert.equal(selectedMode(host), 'Assisted');
-  await click(host.querySelector('input[aria-label="Swarm"]'));
-  assert.deepEqual(requests, [
-    { capability: 'setOrchestrationMode', args: ['swarm', { scope: 'session' }], sessionId: 'selected' },
-  ]);
-  await publishMode('selected', 'none', 2);
-  assert.equal(selectedMode(host), 'Solo');
-  await act(async () => pending.resolve({ snapshot: { sessionId: 'selected', orchestrationMode: 'swarm' } }));
-  assert.equal(selectedMode(host), 'Solo', 'a stale reply cannot replace the newer live mode');
-});
-
-test('HarnessDelegationPanel: switching A to B isolates pending actions and their answers', async (ctx) => {
-  const pending = { A: Promise.withResolvers(), B: Promise.withResolvers() };
-  const requests = [];
-  const context = makeContext({
-    sessionId: 'A',
-    snapshot: { sessionId: 'A', orchestrationMode: 'focused' },
-    api: {
-      invokeCapability(request) {
-        requests.push(request);
-        return pending[request.sessionId].promise;
-      },
-    },
-    data: { orchestrationMode: 'balanced' },
-  });
-  const { host, render } = await mountPanel(ctx, HarnessDelegationPanel, context);
-  ctx.after(() => defaultSessionLaneStore.clear());
-  await click(findButton(host, 'Current session'));
-  assert.equal(selectedMode(host), 'Assisted');
-  await click(host.querySelector('input[aria-label="Swarm"]'));
-  await render({ ...context, sessionId: 'B' });
-  await publishMode('B', 'none', 1);
-  assert.equal(selectedMode(host), 'Solo');
-  const pick = host.querySelector('input[aria-label="Collaborative"]');
-  assert.equal(pick.disabled, false, 'A must not block B');
-  await click(pick);
-  assert.deepEqual(requests, [
-    { capability: 'setOrchestrationMode', args: ['swarm', { scope: 'session' }], sessionId: 'A' },
-    { capability: 'setOrchestrationMode', args: ['balanced', { scope: 'session' }], sessionId: 'B' },
-  ]);
-  await act(async () => pending.A.resolve({ snapshot: { sessionId: 'A', orchestrationMode: 'swarm' } }));
-  assert.equal(selectedMode(host), 'Solo');
-  assert.equal(pick.disabled, true, 'A must not clear B’s pending state');
-  await act(async () => {
-    pending.B.resolve({ value: { mode: 'balanced' }, snapshot: { sessionId: 'A', orchestrationMode: 'swarm' } });
-  });
-  assert.equal(pick.disabled, false);
-  assert.equal(selectedMode(host), 'Collaborative');
-  await publishMode('B', 'focused', 2);
-  assert.equal(selectedMode(host), 'Assisted');
-});
-
 test('Harness labels: keep output style names and matching user names literal while localizing modes and roles', async (ctx) => {
   const { default: i18next } = await import('../i18n.ts');
   const previous = i18next.language;
@@ -914,5 +1002,217 @@ test('Harness labels: keep output style names and matching user names literal wh
   ]);
   const { host: models } = await mountPanel(ctx, HarnessModelPanel, context);
   assert.deepEqual(rowTitles(models), ['Agent']);
-  assert.equal(models.querySelector('.harness-badge-muted').textContent, 'Translated agent');
+  assert.match(models.querySelector('.harness-core-rule-scope').textContent, /^Translated agent/);
+});
+
+test('HarnessToolsPanel and HarnessSystemPanel cascade locked-OFF state and restore saved settings', async (ctx) => {
+  const calls = [];
+  let featureBlockedWeb = true;
+  const featureBlockedRecall = true;
+  let featureBlockedMemory = false;
+
+  const makeApi = () => ({
+    async invokeCapability(request) {
+      if (request.capability !== 'listHarnessTools') return { value: [] };
+      return {
+        value: [
+          { id: 'todo', group: 'execution', automatic: false, disabled: true, featureBlocked: false },
+          {
+            id: 'web_search',
+            group: 'extensions',
+            automatic: false,
+            disabled: false,
+            featureBlocked: featureBlockedWeb,
+          },
+          { id: 'recall', group: 'agents', automatic: false, disabled: false, featureBlocked: featureBlockedRecall },
+          { id: 'memory', group: 'agents', automatic: false, disabled: false, featureBlocked: featureBlockedMemory },
+        ],
+      };
+    },
+  });
+
+  const toolFiles = [makeFile('shared', '05-tool-calls', 'Always on.')];
+  const toolCtx = makeContext({
+    api: makeApi(),
+    data: { instructionFiles: toolFiles, harnessMeta: { disabledBlocks: [], order: {}, disabledTools: ['todo'] } },
+    async run(capability, args) {
+      calls.push([capability, args]);
+      return { ok: true };
+    },
+  });
+  const toolsMount = await mountPanel(ctx, HarnessToolsPanel, toolCtx);
+  const toolRow = (id) =>
+    [...toolsMount.host.querySelectorAll('.harness-block')].find(
+      (node) => node.querySelector('.harness-row-code')?.textContent === id
+    );
+  const webSwitch = toolRow('web_search').querySelector('input[type="checkbox"]');
+  assert.equal(webSwitch.checked, false);
+  assert.equal(webSwitch.disabled, true);
+  assert.ok(toolRow('web_search').classList.contains('is-disabled'));
+  assert.equal(toolRow('web_search').querySelector('.harness-row > .settings-status-text'), null);
+  assert.equal(toolRow('todo').querySelector('.harness-row > .settings-status-text')?.textContent, 'Inactive');
+  await act(async () => {
+    webSwitch.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await click(webSwitch);
+  assert.equal(calls.length, 0);
+
+  // Re-enabling the feature restores web_search to its last saved ON state without mutating harnessMeta
+  featureBlockedWeb = false;
+  await toolsMount.render({ ...toolCtx, api: makeApi() });
+  assert.equal(toolRow('web_search').querySelector('input[type="checkbox"]').checked, true);
+  assert.equal(toolRow('web_search').querySelector('input[type="checkbox"]').disabled, false);
+
+  // System panel: feature-off, tool-off (with Modified kept), multi-tool OR, and user-disabled preservation
+  featureBlockedWeb = true;
+  const ruleFiles = [
+    makeFile('shared', '52-plan', 'Plan with todo.', { tools: ['todo'], modified: true, userOverride: true }),
+    makeFile('shared', '54-research', 'Search web.', { tools: ['web_search'] }),
+    makeFile('shared', '70-recall', 'Recall or memory.', { tools: ['recall', 'memory'] }),
+    makeFile('shared', '72-memory', 'Save memory.', { tools: ['memory'] }),
+  ];
+  const makeSysCtx = (disabledTools, disabledBlocks, classDisabledTools) =>
+    makeContext({
+      api: makeApi(),
+      data: {
+        profile: { language: 'en', languages: [{ id: 'en', label: 'English' }] },
+        instructionFiles: ruleFiles,
+        harnessMeta: {
+          disabledBlocks,
+          order: {},
+          disabledTools,
+          ...(classDisabledTools ? { classDisabledTools } : {}),
+        },
+      },
+      async run(capability, args) {
+        calls.push([capability, args]);
+        return { ok: true };
+      },
+    });
+  const sysMount = await mountPanel(ctx, HarnessSystemPanel, makeSysCtx(['todo'], ['shared/72-memory']));
+  const ruleRow = (labelText) =>
+    [...sysMount.host.querySelectorAll('.harness-block')].find(
+      (node) => node.querySelector('.harness-row-title')?.textContent === labelText
+    );
+  const stateText = (node) => node.querySelector('.harness-row > .settings-status-text')?.textContent;
+
+  const plan = ruleRow('Plan');
+  assert.equal(plan.querySelector('input[type="checkbox"]').checked, false);
+  assert.equal(plan.querySelector('input[type="checkbox"]').disabled, true);
+  assert.equal(stateText(plan), undefined);
+  const planBadges = [...plan.querySelectorAll('.harness-row-badges .settings-status')];
+  assert.deepEqual(
+    planBadges.map((n) => n.textContent),
+    ['Modified', 'Tool off']
+  );
+  assert.equal(planBadges[1].classList.contains('settings-status--warning'), false);
+  await click(plan.querySelector('.harness-row-trigger'));
+  assert.ok(plan.textContent.includes('Excluded from the prompt while the tool is off.'));
+
+  const research = ruleRow('Research');
+  assert.equal(research.querySelector('input[type="checkbox"]').checked, false);
+  assert.equal(research.querySelector('input[type="checkbox"]').disabled, true);
+  assert.ok(research.querySelector('.settings-status--warning')?.textContent.includes('Feature off'));
+  assert.equal(stateText(research), undefined);
+  await click(research.querySelector('.harness-row-trigger'));
+  assert.ok(research.textContent.includes('Excluded from the prompt while the feature is off.'));
+
+  // Multi-tool rule stays unlocked while memory is still callable
+  assert.equal(ruleRow('Recall').querySelector('input[type="checkbox"]').checked, true);
+  assert.equal(ruleRow('Recall').querySelector('input[type="checkbox"]').disabled, false);
+
+  // Disabling memory in disabledTools locks Recall with Tool off (turning memory back on unlocks it)
+  await sysMount.render(makeSysCtx(['todo', 'memory'], ['shared/72-memory']));
+  assert.equal(ruleRow('Recall').querySelector('input[type="checkbox"]').checked, false);
+  assert.equal(ruleRow('Recall').querySelector('input[type="checkbox"]').disabled, true);
+  assert.equal(ruleRow('Recall').querySelector('.harness-row-badges .settings-status')?.textContent, 'Tool off');
+  assert.equal(ruleRow('Memory').querySelector('input[type="checkbox"]').disabled, true);
+
+  // Re-enabling memory feature/tool keeps Memory OFF (its saved setting) and unlocks it
+  featureBlockedMemory = true;
+  await sysMount.render(makeSysCtx(['todo'], ['shared/72-memory']));
+  assert.ok(ruleRow('Memory').querySelector('.settings-status--warning')?.textContent.includes('Feature off'));
+  featureBlockedMemory = false;
+  await sysMount.render(makeSysCtx(['todo'], ['shared/72-memory']));
+  assert.equal(ruleRow('Memory').querySelector('input[type="checkbox"]').checked, false);
+  assert.equal(ruleRow('Memory').querySelector('input[type="checkbox"]').disabled, false);
+  assert.equal(stateText(ruleRow('Memory')), 'Inactive');
+
+  // Per-class lists: Tool off only when every class has the tool off (a class list overrides disabledTools)
+  const planLocked = () => ruleRow('Plan').querySelector('input[type="checkbox"]').disabled;
+  await sysMount.render(makeSysCtx(['todo'], ['shared/72-memory'], { bot: [] }));
+  assert.equal(planLocked(), false);
+  await sysMount.render(
+    makeSysCtx([], ['shared/72-memory'], { lead: ['todo'], bot: ['todo'], agent: ['todo'], readonlyAgent: ['todo'] })
+  );
+  assert.equal(planLocked(), true);
+  assert.deepEqual(
+    [...ruleRow('Plan').querySelectorAll('.harness-row-badges .settings-status')].map((n) => n.textContent),
+    ['Modified', 'Tool off']
+  );
+  await sysMount.render(makeSysCtx([], ['shared/72-memory'], { lead: ['todo'], bot: ['todo'], agent: ['todo'] }));
+  assert.equal(planLocked(), false);
+});
+
+test('HarnessSystemPanel guards tool-gated toggles while loading/failing and discards stale prefetch/setup cache', async (ctx) => {
+  const calls = [];
+  let mode = 'pending';
+  const resolvers = [];
+  const api = {
+    invokeCapability(request) {
+      if (request.capability !== 'listHarnessTools') return Promise.resolve({ value: [] });
+      if (mode === 'fail') return Promise.reject(new Error('boom'));
+      return new Promise((resolve) => resolvers.push(resolve));
+    },
+  };
+  const files = [
+    makeFile('shared', '05-tool-calls', 'Always on.'),
+    makeFile('shared', '54-research', 'Search web.', { tools: ['web_search'] }),
+  ];
+  const makeCtx = () =>
+    makeContext({
+      api,
+      data: {
+        profile: { language: 'en', languages: [{ id: 'en', label: 'English' }] },
+        instructionFiles: files,
+        harnessMeta: { disabledBlocks: [], order: {}, disabledTools: [] },
+      },
+      async run(capability, args) {
+        calls.push([capability, args]);
+        return { ok: true };
+      },
+    });
+
+  // Start a slow prefetch, then mount (which starts a newer fetchTools) and resolve the newer fetch first.
+  prefetchHarnessTools(api);
+  const mount = await mountPanel(ctx, HarnessSystemPanel, makeCtx());
+  const switchFor = (title) =>
+    [...mount.host.querySelectorAll('.harness-block')]
+      .find((node) => node.querySelector('.harness-row-title')?.textContent === title)
+      .querySelector('input[type="checkbox"]');
+
+  assert.equal(switchFor('Research').disabled, true, 'tool-gated rule stays disabled while tools load');
+  assert.equal(switchFor('Tool calls').disabled, false, 'ungated rule stays editable while tools load');
+
+  // Resolve newer fetchTools with featureBlocked: true, then settle stale prefetch with featureBlocked: false.
+  await act(async () => {
+    resolvers[1]({
+      value: [{ id: 'web_search', group: 'extensions', automatic: false, disabled: false, featureBlocked: true }],
+    });
+  });
+  await act(async () => {
+    resolvers[0]({
+      value: [{ id: 'web_search', group: 'extensions', automatic: false, disabled: false, featureBlocked: false }],
+    });
+  });
+  assert.equal(switchFor('Research').disabled, true);
+  assert.equal(switchFor('Research').checked, false);
+
+  // Setup change invalidates the cached tool list on the same api; a failing fetch keeps the tool-gated rule disabled.
+  mode = 'fail';
+  await act(async () => {
+    window.dispatchEvent(new Event('mixdog:setup-changed'));
+  });
+  assert.equal(switchFor('Research').disabled, true, 'tool-gated rule stays disabled when tool list fails');
+  assert.equal(calls.length, 0);
 });

@@ -313,15 +313,7 @@ function GeneratedMedia({
 }
 
 /** A generated sound on the same plate as a picture: the player above its name. */
-function AudioFigure({
-  artifact,
-  src,
-  actions,
-}: {
-  artifact: TranscriptArtifact;
-  src: string;
-  actions: ReactNode;
-}) {
+function AudioFigure({ artifact, src, actions }: { artifact: TranscriptArtifact; src: string; actions: ReactNode }) {
   const resume = useMediaResume(`artifact\0${artifact.assetId || artifact.path || artifact.name}`);
   return (
     <figure
@@ -330,7 +322,7 @@ function AudioFigure({
       style={{ '--artifact-width': `${AUDIO_CARD_WIDTH}px` } as CSSProperties}
     >
       <div className="transcript-artifact-audio">
-        <AudioLines size={22} aria-hidden="true" />
+        <AudioLines size={24} aria-hidden="true" />
         {src ? (
           // biome-ignore lint/a11y/useMediaCaption: generated media carries no caption track to offer.
           <audio ref={resume} src={src} controls preload="none" />

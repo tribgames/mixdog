@@ -598,6 +598,8 @@ impl SessionActor {
             // `cancelQuotaResumeOnUserInput`: new user input supersedes the stopped turn.
             self.supersede_quota_resume();
             self.archive_goal_on_user_input();
+            // The user's new turn starts the quiet check-ins of the session's background shells over from the shortest wait.
+            self.deps.wakes.user_prompt(&self.id);
         }
         // A turn starting or still settling, or the scheduled compaction's gate, holds the
         // next one back: it is queued and starts after. A previous turn that is not saved yet holds it too, but as a
@@ -906,6 +908,7 @@ impl SessionActor {
     /// Today's `rewindToItem`: the target is a user row; it and everything after it leave the
     /// lineage, and its text goes back to the composer (and out of the Up-arrow list).
     pub(super) fn rewind(&mut self, req: &CoreRequest) -> Result<Plan, CoreError> {
+        self.disarm_idle_prep();
         if self.pending_undo_blocking() {
             return Err(undo_pending());
         }

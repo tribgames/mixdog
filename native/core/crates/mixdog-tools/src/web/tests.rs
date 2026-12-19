@@ -1039,6 +1039,7 @@ mod search_semantics {
     use super::super::search::SearchArgs;
     use super::super::search::SearchHit;
     use super::super::search::SearchPayload;
+    use super::super::search::build_prompt;
     use super::super::search::cache_key;
     use super::super::search::collapse;
     use super::super::search::format_results;
@@ -1137,5 +1138,12 @@ mod search_semantics {
         assert!(rendered.contains("https://a.example/1") && !rendered.contains("https://b.example/2"), "{rendered}");
         let empty_answer = SearchPayload { provider: "xai".into(), answer: String::new(), results: vec![bare], warnings: Vec::new(), model: None, usage: None };
         assert_eq!(format_results(&empty_answer), "1. https://b.example/2");
+    }
+
+    #[test]
+    fn the_search_request_states_the_current_date() {
+        let args = SearchArgs { query: "q".into(), listed: false, site: None, locale: None, context_size: String::new(), max_results: 5 };
+        let prompt = build_prompt(&args, chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap());
+        assert!(prompt.starts_with("Perform a concise web research task for Mixdog web search.\nCurrent date: 2026-12-19\n\nQuery: q\n"), "{prompt}");
     }
 }

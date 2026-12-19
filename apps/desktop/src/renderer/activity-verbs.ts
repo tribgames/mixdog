@@ -1,5 +1,5 @@
 import { t, uiFormatLocale, type UiLanguage } from './i18n';
-import { formatElapsed, formatElapsedOrZero } from './text-format';
+import { formatElapsed } from './text-format';
 // @ts-expect-error The shared TUI module is plain ESM and has no declaration file.
 import { SPINNER_MODE_OVERRIDE_VERBS, SPINNER_VERBS, spinnerVerbFor } from '../../../../src/tui/spinner-verbs.mjs';
 
@@ -216,9 +216,8 @@ export function activityVerb({
   }
   if (isResponsePhaseMode(mode) && response) {
     if (response.phase === 'waiting') return localizedOrFallback('Waiting for response', language);
-    if (response.phase === 'quiet') {
-      return t('No new response for {{duration}}', { duration: formatElapsedOrZero(response.elapsedMs) });
-    }
+    // Keep the verb fixed: changing it every second restarted its sweep.
+    if (response.phase === 'quiet') return localizedOrFallback('No new response', language);
   }
   if (mode === 'model-thinking') return localizedOrFallback(MODE_VERB_KEYS['model-thinking'], language);
   return localizedOrFallback(String(spinnerVerbFor(anchor, now, activityVerbPool(language))), language);

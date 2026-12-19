@@ -5156,6 +5156,47 @@ async fn an_index_of_version_20_gains_the_boundary_columns_in_place() {
     reopened.close();
 }
 
+/// An index of version 21 gains the guarded `session_search_update` in place, as a new index declares it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_index_of_version_21_gains_the_guarded_search_trigger_in_place() {
+    let env = Env::new();
+    let w = env.create("s1", None).await;
+    drop(env.commit(w, vec![item("a")]).await);
+    env.store.close();
+    let trigger = |conn: &rusqlite::Connection| -> String {
+        conn.query_row("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'session_search_update'", [], |r| r.get(0)).unwrap()
+    };
+    let guarded = {
+        let old = rusqlite::Connection::open(env.data.join(INDEX_FILE)).unwrap();
+        let guarded = trigger(&old);
+        old.execute_batch(
+            "DROP TRIGGER session_search_update;
+             CREATE TRIGGER session_search_update
+                 AFTER UPDATE OF title_fold, preview_fold, cwd_fold, project_fold, id_fold, model_fold, source_fold ON sessions
+             BEGIN
+                 INSERT INTO session_search(session_search, rowid, title_fold, preview_fold, cwd_fold, project_fold, id_fold,
+                         model_fold, source_fold)
+                     VALUES ('delete', OLD.sid, OLD.title_fold, OLD.preview_fold, OLD.cwd_fold, OLD.project_fold, OLD.id_fold,
+                             OLD.model_fold, OLD.source_fold);
+                 INSERT INTO session_search(rowid, title_fold, preview_fold, cwd_fold, project_fold, id_fold, model_fold, source_fold)
+                     VALUES (NEW.sid, NEW.title_fold, NEW.preview_fold, NEW.cwd_fold, NEW.project_fold, NEW.id_fold,
+                             NEW.model_fold, NEW.source_fold);
+             END;
+             PRAGMA user_version = 21;",
+        )
+        .unwrap();
+        guarded
+    };
+    let reopened = open_index(&env.data).unwrap();
+    assert!(reopened.boot_steps().iter().any(|(step, _)| *step == "upgraded-in-place"), "{:?}", reopened.boot_steps().iter().map(|s| s.0).collect::<Vec<_>>());
+    assert!(!reopened.rebuilding(), "the index is brought up in place, not rebuilt");
+    reopened.close();
+    let conn = rusqlite::Connection::open(env.data.join(INDEX_FILE)).unwrap();
+    assert_eq!(trigger(&conn), guarded);
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+    assert_eq!(version, i64::from(crate::schema::sql::INDEX_USER_VERSION));
+}
+
 /// A writer in a pending rollback that lost the log refuses `append` and `retry_storage` before it cuts the file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_append_and_a_retry_check_ownership_before_they_run_a_pending_rollback() {

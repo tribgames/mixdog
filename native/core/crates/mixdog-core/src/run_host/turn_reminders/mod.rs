@@ -61,7 +61,7 @@ pub fn carried_mode(header: &Header) -> Option<String> {
 
 /// `todoStartReminder(session)` of a genuine prompt: a delegated agent's brief with no open list asks for one.
 fn todo_start(header: &Header, hidden_agent: bool) -> Option<String> {
-    let delegated = header.get("owner").and_then(Value::as_str) == Some("agent");
+    let delegated = mixdog_store::agent_mode::is_agent_owner(header);
     let has_todo_tool =
         header.get("tools").and_then(Value::as_array).is_some_and(|tools| tools.iter().any(|tool| tool.get("name").and_then(Value::as_str) == Some(TODO_TOOL)));
     let open = mixdog_core_ports::ports::todo_list::list_of(header).open_items().len();

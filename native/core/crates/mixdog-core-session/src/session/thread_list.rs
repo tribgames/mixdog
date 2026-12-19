@@ -131,7 +131,7 @@ fn working_agent_owner(handle: &super::SessionHandle) -> Option<String> {
 fn agent_owner(header: &mixdog_store::schema::record::Header) -> Option<String> {
     let owner = clean_text(header.get("ownerSessionId").filter(|v| truthy(v)).or_else(|| header.get("parentSessionId")), false);
     let agent = clean_text(header.get("agent"), true);
-    (clean_text(header.get("owner"), true) == "agent" || (!agent.is_empty() && agent != "lead")).then_some(owner)
+    (mixdog_store::agent_mode::is_agent_owner(header) || (!agent.is_empty() && agent != "lead")).then_some(owner)
 }
 
 /// The page's catalog cursor, an `EINVALIDCURSOR` failure when it does not decode.

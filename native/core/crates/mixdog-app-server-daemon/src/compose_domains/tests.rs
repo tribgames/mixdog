@@ -644,7 +644,12 @@ fn every_method_of_the_domains_built_here_has_a_real_service() {
             );
             let composed = crate::compose_domains::compose_domains_post(
                 &inputs,
-                crate::compose_domains::PostSeams { session_attachments: quiet.clone(), doctor: quiet.clone(), import_sessions: quiet.clone(), harness_tools: quiet.clone() },
+                crate::compose_domains::PostSeams {
+                    session_attachments: quiet.clone(),
+                    doctor: quiet.clone(),
+                    import_sessions: quiet.clone(),
+                    harness_tools: quiet.clone(),
+                },
                 pre,
             )
             .await
@@ -766,7 +771,26 @@ async fn daemon_harness_preview_catalog_and_refresh_order() {
     let events = Arc::new(std::sync::Mutex::new(Vec::new()));
     let tools: Arc<dyn crate::compose_domains::HarnessToolSource> = Arc::new(RecordingTools(events.clone()));
     let plugin_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
-    let preview = super::adapters::DaemonHarnessPreview::new(plugin_root, data, config, tools.clone(), tokens.interactive_io);
+    let metadata = mixdog_ai::catalog::ModelsDevSource::new(
+        crate::compose_test_support::offline_http(),
+        dir.path().join("catalog"),
+        mixdog_ai::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io },
+    );
+    let catalog = Arc::new(mixdog_ai::catalog::CatalogService::cold_start(Default::default(), Vec::new(), metadata).await);
+    let preview = super::adapters::DaemonHarnessPreview::new(plugin_root, data, config, tools.clone(), catalog, Arc::new(Quiet), tokens.interactive_io);
+
+    // No route is configured: nothing is reached and a provider the config does not hold is stale.
+    let matches = preview
+        .model_rule_matches(mixdog_app_protocol::v2::params::InstructionsPreviewModelRuleMatchesParams {
+            thread_id: None,
+            provider: vec!["openai-oauth".into()],
+            model: vec!["gpt-6.3*".into()],
+            role: Vec::new(),
+            language: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(matches, json!({ "routes": [], "count": 0, "staleProviders": ["openai-oauth"], "staleModels": ["gpt-6.3*"] }));
 
     let out = preview
         .preview(HarnessPreviewRequest { role: Some("lead".into()), project_id: Some("acme".into()), ..HarnessPreviewRequest::default() })
@@ -791,4 +815,120 @@ async fn daemon_harness_preview_catalog_and_refresh_order() {
     let wrapped = super::adapters::RefreshingInstructionsChanged::new(Arc::new(RecordingChanged(events.clone())), tools);
     wrapped.changed().await;
     assert_eq!(*events.lock().unwrap(), ["refresh", "changed"]);
+}
+
+#[tokio::test]
+#[allow(clippy::disallowed_methods, reason = "test setup writes temporary fixture files")]
+async fn daemon_harness_preview_uses_provider_setup_and_catalog_snapshot() {
+    use mixdog_core_domains::domains::instructions::HarnessPreview as _;
+
+    struct StaticSetup(Value);
+    #[async_trait]
+    impl DoctorHost for StaticSetup {
+        async fn node_runtime(&self) -> Probe {
+            Ok(None)
+        }
+        async fn provider_setup(&self) -> Probe {
+            Ok(Some(self.0.clone()))
+        }
+        async fn provider_route(&self, _: Option<&ThreadId>) -> Probe {
+            Ok(None)
+        }
+        async fn channel_worker_status(&self) -> Probe {
+            Ok(None)
+        }
+        async fn automation_active(&self) -> Result<bool, mixdog_core_domains::domains::diagnostics::ProbeFailed> {
+            Err(mixdog_core_domains::domains::diagnostics::ProbeFailed)
+        }
+        async fn hooks_status(&self) -> Probe {
+            Ok(None)
+        }
+        async fn session_log_migration(&self) -> Probe {
+            Ok(None)
+        }
+        async fn bridge(&self, _: &str) -> mixdog_core_domains::domains::diagnostics::BridgeState {
+            mixdog_core_domains::domains::diagnostics::BridgeState::Off
+        }
+        async fn notice(&self, _: Option<&ThreadId>, _: &str) {}
+    }
+
+    struct EmptyTools;
+    #[async_trait]
+    impl crate::compose_domains::HarnessToolSource for EmptyTools {
+        async fn tool_ids(&self) -> (Vec<String>, Vec<String>) {
+            (Vec::new(), Vec::new())
+        }
+        async fn feature_blocked(&self) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+        async fn refresh_harness(&self) {}
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("mixdog-config.json"),
+        json!({ "agent": { "profile": { "language": "ko" }, "providers": { "openrouter": { "enabled": true } } } }).to_string(),
+    )
+    .unwrap();
+    let tokens = mixdog_rt::testing::tokens();
+    let lanes = mixdog_core_config::config::ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
+    let (config, _) =
+        mixdog_core_config::config::Config::open(data.join("mixdog-config.json"), Arc::new(mixdog_core_api::mock::MockStatePublisher::default()), lanes)
+            .await
+            .unwrap();
+    let metadata = mixdog_ai::catalog::ModelsDevSource::new(
+        crate::compose_test_support::offline_http(),
+        dir.path().join("catalog"),
+        mixdog_ai::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io },
+    );
+    let mut initial = mixdog_ai::catalog::CatalogSnapshot::default();
+    let anthropic = mixdog_protocol::ProviderId::from("anthropic-oauth");
+    initial.models.entry(anthropic.clone()).or_insert_with(|| vec![mixdog_ai::catalog::ModelRecord::new(anthropic.clone(), "claude-opus-5-5")].into());
+    initial.status.insert(anthropic, mixdog_ai::catalog::ProviderStatus::Ok);
+    let catalog = Arc::new(mixdog_ai::catalog::CatalogService::cold_start(initial, Vec::new(), metadata).await);
+    let setup = json!({
+        "api": [{ "id": "openrouter", "enabled": true }],
+        "oauth": [{ "id": "anthropic-oauth", "authenticated": true, "usable": true }],
+        "local": [{ "id": "mixdog-local", "enabled": false, "usable": false }],
+    });
+    let plugin_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
+    let preview = super::adapters::DaemonHarnessPreview::new(
+        plugin_root,
+        data,
+        config,
+        Arc::new(EmptyTools),
+        catalog,
+        Arc::new(StaticSetup(setup)),
+        tokens.interactive_io,
+    );
+
+    // OAuth sign-in outside agent.providers is known; pattern matches its snapshot model; ghost is stale.
+    let oauth = preview
+        .model_rule_matches(mixdog_app_protocol::v2::params::InstructionsPreviewModelRuleMatchesParams {
+            thread_id: None,
+            provider: vec!["anthropic-oauth".into(), "ghost".into()],
+            model: vec!["claude-opus*".into(), "claude-haiku*".into()],
+            role: Vec::new(),
+            language: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(oauth["staleProviders"], json!(["ghost"]));
+    assert_eq!(oauth["staleModels"], json!(["claude-haiku*"]));
+
+    // OpenRouter has no roster file and no Ok snapshot listing yet: never flagged stale.
+    let openrouter = preview
+        .model_rule_matches(mixdog_app_protocol::v2::params::InstructionsPreviewModelRuleMatchesParams {
+            thread_id: None,
+            provider: vec!["openrouter".into()],
+            model: vec!["anthropic/claude-opus-5-5".into()],
+            role: Vec::new(),
+            language: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(openrouter["staleProviders"], json!([]));
+    assert_eq!(openrouter["staleModels"], json!([]));
 }

@@ -124,8 +124,7 @@ export function PaneDockToggles({
   const shown = toggles
     .filter(({ root }) => isVisible(root))
     .map(({ root, descriptor }) => {
-      const active =
-        activeRoot !== null && (groups.find((group) => group[0] === root)?.includes(activeRoot) ?? false);
+      const active = activeRoot !== null && (groups.find((group) => group[0] === root)?.includes(activeRoot) ?? false);
       const unavailable = !sessionBound && SESSION_BOUND_VIEWS.includes(root);
       const toggle = () => {
         if (unavailable) return;
@@ -192,7 +191,7 @@ export function PaneDockToggles({
           data-tooltip={t('Find in conversation')}
           onClick={find.toggle}
         >
-          <Search size={15} aria-hidden="true" />
+          <Search size={16} aria-hidden="true" />
         </button>
       )}
       {files && isVisible('files') && !phone && (
@@ -206,7 +205,7 @@ export function PaneDockToggles({
           }
           onClick={() => toggleFiles(files)}
         >
-          <FolderTree size={15} aria-hidden="true" />
+          <FolderTree size={16} aria-hidden="true" />
         </button>
       )}
       {inStrip.map(({ root, descriptor, active, unavailable, label, toggle }) => {
@@ -228,7 +227,7 @@ export function PaneDockToggles({
             }}
             onClick={toggle}
           >
-            <Icon size={15} aria-hidden="true" />
+            <Icon size={16} aria-hidden="true" />
             {root === 'terminal' && terminalDot(active)}
           </button>
         );
@@ -299,7 +298,7 @@ function PanelOverflowMenu({ items, pressed, dot }: { items: ScmContextMenuItem[
           setPoint({ x: rect.right, y: rect.bottom, flipY: rect.top });
         }}
       >
-        <MoreHorizontal size={15} aria-hidden="true" />
+        <MoreHorizontal size={16} aria-hidden="true" />
         {dot}
       </button>
       <ScmContextMenu
@@ -333,7 +332,7 @@ function SessionPanelToggle({ shown, unavailable, onShow }: { shown: boolean; un
         else onShow();
       }}
     >
-      <Icon size={15} aria-hidden="true" />
+      <Icon size={16} aria-hidden="true" />
     </button>
   );
 }

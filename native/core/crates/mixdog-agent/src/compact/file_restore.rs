@@ -25,17 +25,17 @@ pub const MAX_INDEX_LINES: usize = 20;
 /// Maximum file lines (modified + read/referenced) inside the exploration index.
 const MAX_INDEX_FILES: usize = 10;
 /// Maximum files restored with fresh disk excerpts per compaction.
-pub const MAX_RESTORED_FILES: usize = 3;
+pub const MAX_RESTORED_FILES: usize = 5;
 /// Maximum disk read attempts per compaction (bounds latency when many files are missing/unavailable).
 const MAX_DISK_READ_ATTEMPTS: usize = 8;
-/// Window share ceiling for post-compaction file restoration (4% -> ~10k at 256k).
-const RESTORE_BUDGET_CONTEXT_RATIO: f64 = 0.04;
+/// Share of the post-compaction target restored excerpts may take, so a small window keeps room for the work.
+const RESTORE_BUDGET_TARGET_RATIO: f64 = 0.5;
 /// Hard token ceiling for post-compaction file restoration across all window sizes.
-pub const RESTORE_BUDGET_MAX_TOKENS: u64 = 10_000;
+pub const RESTORE_BUDGET_MAX_TOKENS: u64 = 50_000;
 /// Per-file token ceiling for a restored excerpt.
-pub const PER_FILE_MAX_TOKENS: u64 = 2_500;
+pub const PER_FILE_MAX_TOKENS: u64 = 5_000;
 /// Character cap aligned with [`PER_FILE_MAX_TOKENS`] (~4 chars/token).
-const PER_FILE_MAX_CHARS: usize = 10_000;
+const PER_FILE_MAX_CHARS: usize = 20_000;
 /// Do not read files larger than 2 MiB into memory during compaction restore.
 const MAX_DISK_READ_BYTES: u64 = 2 * 1024 * 1024;
 /// Maximum grep result headers scanned per tool call to surface active files.
@@ -729,7 +729,8 @@ pub(super) struct FileRestoreState {
 /// Budget and mode controls for [`FileRestoreState::build`].
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RestoreOptions {
-    pub(super) context_window: u64,
+    /// The post-compaction target the rebuilt conversation is sized to.
+    pub(super) target_tokens: u64,
     pub(super) available_budget: u64,
     pub(super) reclaimed_cap: u64,
     pub(super) preview: bool,
@@ -1099,12 +1100,7 @@ impl FileRestoreState {
             return None;
         }
         let excerpt_cap = opts.available_budget.min(opts.reclaimed_cap);
-        let window_cap = if opts.context_window > 0 {
-            ((opts.context_window as f64 * RESTORE_BUDGET_CONTEXT_RATIO).floor() as u64).min(RESTORE_BUDGET_MAX_TOKENS)
-        } else {
-            RESTORE_BUDGET_MAX_TOKENS
-        };
-        let restore_budget = window_cap.min(excerpt_cap);
+        let restore_budget = restore_budget_tokens(opts.target_tokens).min(excerpt_cap);
 
         let restorer = restorer.filter(|r| r.reads_disk());
         let visible_in_tail = tail_visible_read_windows(tail_volatile, self.cwd.as_deref(), restorer).await;
@@ -1270,6 +1266,13 @@ impl FileRestoreState {
 
         (lines.join("\n"), json!({ "files": files_json, "queries": queries_json }))
     }
+}
+
+/// Total tokens restored excerpts may take after a compaction to `target_tokens`: half the target, at most
+/// [`RESTORE_BUDGET_MAX_TOKENS`]. The room the target leaves after the summary, tail and skills, and half the
+/// tokens the compaction reclaimed, bound it further; each file takes at most [`PER_FILE_MAX_TOKENS`] of what remains.
+pub fn restore_budget_tokens(target_tokens: u64) -> u64 {
+    ((target_tokens as f64 * RESTORE_BUDGET_TARGET_RATIO).floor() as u64).min(RESTORE_BUDGET_MAX_TOKENS)
 }
 
 fn format_excerpt(path: &str, slice: &DiskFileSlice) -> String {

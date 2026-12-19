@@ -55,6 +55,9 @@ pub struct Finished {
     pub notification: String,
     /// The report's hold on the turn loops waiting on the job, until the owner's queue has the report.
     pub hold: Option<mixdog_core_api::work_provenance::WorkLease>,
+    /// Not a report: the notification of `task_id` (a quiet check-in) is to be taken back out of the owner's queue. It goes
+    /// through the same channel so it lands after the notification it takes back.
+    pub withdraw: bool,
 }
 
 /// The runtime's `TaskNotifier`: completions go into the channel the session directory drains.
@@ -98,10 +101,27 @@ impl TaskNotifier for ChannelNotifier {
                 status: status.to_owned(),
                 notification,
                 hold,
+                withdraw: false,
             })
             .await;
         // Hand-off to the channel is not delivery; `exec_events::completions` marks delivery once the owner takes it.
         false
+    }
+
+    async fn withdraw(&self, owner: &ThreadId, execution_id: &str) {
+        let _ = self
+            .0
+            .send(Finished {
+                owner: owner.clone(),
+                surface: String::new(),
+                task_id: execution_id.to_owned(),
+                incarnation: None,
+                status: String::new(),
+                notification: String::new(),
+                hold: None,
+                withdraw: true,
+            })
+            .await;
     }
 }
 

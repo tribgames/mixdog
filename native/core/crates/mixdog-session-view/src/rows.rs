@@ -236,12 +236,25 @@ fn escape_field(value: &str) -> String {
     value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// `parseTaskNotification`'s outer fields (task id, status, surface) of one envelope, as the `execution` record a row reads.
+/// `parseTaskNotification`'s outer fields (task id, status, surface) of one envelope, as the `execution` record a row reads. A
+/// check-in's envelope says `running`; its delivery's status is `check-in` (mixdog-tools `CHECK_IN_STATUS`), from a shell.
 fn envelope_execution(envelope: &str) -> Value {
-    match mixdog_view_model::card_model::background_task::parse_background_task_result(envelope) {
-        Some(parsed) => json!({ "id": parsed.task_id, "status": parsed.status, "surface": parsed.surface }),
-        None => json!({}),
+    if let Some(parsed) = mixdog_view_model::card_model::background_task::parse_background_task_result(envelope) {
+        return json!({ "id": parsed.task_id, "status": parsed.status, "surface": parsed.surface });
     }
+    let head = envelope.split("\n<result>\n").next().unwrap_or_default();
+    let field = |name: &str| {
+        head.lines()
+            .find_map(|line| line.strip_prefix(&format!("<{name}>"))?.strip_suffix(&format!("</{name}>")))
+            .filter(|value| !value.contains('<'))
+            .map(|value| value.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&"))
+            .unwrap_or_default()
+    };
+    let id = field("task-id");
+    if !id.is_empty() && field("status") == "running" && field("summary").starts_with("Check-in, not a completion: ") {
+        return json!({ "id": id, "status": "check-in", "surface": "shell" });
+    }
+    json!({})
 }
 
 /// The completions of a turn input row, located in its text. A row the core wrote for a batch carries them as data
@@ -1274,10 +1287,22 @@ fn user_message_row(item: &Value, meta: Opt) -> Option<Map<String, Value>> {
             Some(row)
         }
         "task-notification" => Some(completion_card_row(id, message_id, meta, fld(ext, "execution"), text(body.get("text")))),
-        // `import` renders verbatim, as a plain prompt
-        _ => Some(body),
+        // `import` renders verbatim, as a plain prompt; any other source names the runtime's own message to the model.
+        source => {
+            let runtime = (!source.is_empty() && !PERSON_SOURCES.contains(&source))
+                || fld(ext, "synthetic") == Some(&json!(true))
+                || fld(ext, "retryContinuation") == Some(&json!(true));
+            let mut row = body;
+            if runtime && row.get("typed") != Some(&json!(true)) {
+                row.insert("synthetic".to_owned(), json!(true));
+            }
+            Some(row)
+        }
     }
 }
+
+/// The user-row sources whose text is a person's (or a routine's marker), shown as a prompt.
+const PERSON_SOURCES: [&str; 2] = ["import", "routine-trigger"];
 
 /// `completionCardFromExecution` (agent-envelope.mjs), from the typed execution record.
 fn completion_card_row(id: Opt, message_id: Opt, meta: Opt, exec: Opt, result: &str) -> Map<String, Value> {
@@ -1361,6 +1386,9 @@ fn user_row(item: &Value, meta: Opt) -> Map<String, Value> {
     let details = fld(item_ref, "details");
     put_text(&mut row, "sender", fld(details, "sender"));
     put_text(&mut row, "fromAgent", fld(details, "fromAgent"));
+    if fld(details, "typed") == Some(&json!(true)) {
+        row.insert("typed".to_owned(), json!(true));
+    }
     put_routine_trigger(&mut row, fld(details, "routineTrigger"));
     put_reactions(&mut row, fld(details, "reactions"));
     // restore.mjs `restoredTranscriptMetadata`: the stored attachments (`meta.transcript.attachments`, the core's
@@ -1568,6 +1596,24 @@ mod tests {
     }
 
     #[test]
+    fn a_runtime_written_user_message_is_marked_synthetic_and_a_persons_prompt_is_not() {
+        let user = |details: Value, meta: Value| {
+            row_of(&json!({ "type": "userMessage", "id": "u", "content": [{ "type": "text", "text": "go" }], "details": details, "meta": meta })).unwrap().value
+        };
+        let marked = |row: &Value| row.get("synthetic") == Some(&json!(true));
+        assert!(marked(&user(json!({ "source": "goal-continuation" }), json!({}))));
+        assert!(marked(&user(json!({}), json!({ "ext": { "synthetic": true } }))));
+        assert!(marked(&user(json!({}), json!({ "ext": { "retryContinuation": true } }))));
+        assert!(!marked(&user(json!({}), json!({}))));
+        assert!(!marked(&user(json!({ "source": "import" }), json!({}))));
+        assert!(!marked(&user(json!({ "source": "routine-trigger" }), json!({}))));
+        let typed = user(json!({ "source": "goal-continuation", "typed": true }), json!({}));
+        assert!(!marked(&typed));
+        assert_eq!(typed["typed"], json!(true));
+        assert_eq!(user(json!({ "source": "steering" }), json!({}))["steered"], json!(true));
+    }
+
+    #[test]
     fn posted_task_reports_restore_the_typed_stamp_and_downloadable_artifact() {
         let id = "a".repeat(64);
         let attachment = json!({ "id": id, "name": "report.txt", "kind": "file", "mimeType": "text/plain", "size": 5 });
@@ -1674,6 +1720,19 @@ mod tests {
         assert_eq!(rows_of(&batch_item(json!({ "consumedExecutionIds": ["t-ok", null, "t-sh"] }), &joined)).len(), 1);
         assert_eq!(rows_of(&batch_item(json!({ "consumedExecutionIds": ["t-ok", "restart:t-bad", "t-sh"] }), &joined)).len(), 1);
         assert_eq!(rows_of(&batch_item(json!({ "consumedExecutionIds": ["t-ok"] }), &ok)).len(), 1);
+    }
+
+    #[test]
+    fn a_stored_batchs_shell_check_in_keeps_the_check_in_status_and_shell_surface() {
+        let summary = "Check-in, not a completion: background shell task t-ci wrote no output for 5m: npm run dev";
+        let check_in = envelope("t-ci", "running", summary, "This is a check-in; the task is still running.");
+        let quoting = envelope("t-q", "running", "Shell task running: rg", &format!("<summary>{summary}</summary>"));
+        assert_eq!(envelope_execution(&check_in), json!({ "id": "t-ci", "status": "check-in", "surface": "shell" }));
+        assert_eq!(envelope_execution(&quoting), json!({}));
+        let ok = envelope("t-ok", "completed", "Agent \"rev\" completed", "done");
+        let rows = rows_of(&batch_item(json!({ "consumedExecutionIds": ["t-ok", "t-ci"] }), &[ok.as_str(), check_in.as_str()].join("\n")));
+        let card = &rows[1].value;
+        assert_eq!((&card["name"], &card["args"]["status"], &card["args"]["surface"]), (&json!("shell"), &json!("check-in"), &json!("shell")));
     }
     #[test]
     fn a_tool_call_still_running_is_its_own_card_and_reasoning_has_no_row() {

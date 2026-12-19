@@ -578,7 +578,7 @@ export default function RemoteScreenPane({ display, onClose, onPickAgain }: Remo
           aria-label={t('Stop viewing')}
           data-tooltip={t('Stop viewing')}
         >
-          <Square size={15} aria-hidden="true" />
+          <Square size={16} aria-hidden="true" />
         </button>
       </div>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the touch layer drives this surface; typing goes through the keyboard bar. */}

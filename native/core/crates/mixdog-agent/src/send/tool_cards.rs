@@ -736,6 +736,7 @@ mod provisional_tool_call_tests {
             deadline_of: None,
             notify: None,
             review: None,
+            background: None,
         };
         let config = RunConfig::new(ThreadId::from("t-cut"), TurnId::from("r-cut"), "test-model");
         let run = Run::new(
@@ -1215,6 +1216,7 @@ mod provisional_tool_call_tests {
             deadline_of: None,
             notify: None,
             review: None,
+            background: None,
         };
         let config = RunConfig::new(ThreadId::from("t-prov"), TurnId::from("r-prov"), "test-model");
         let run = Run::new(

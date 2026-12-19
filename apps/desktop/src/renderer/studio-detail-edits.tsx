@@ -1,4 +1,14 @@
-import { Brush, Eraser, Expand, Film, Gauge, ImageUpscale, Layers, SlidersHorizontal, type LucideIcon } from 'lucide-react';
+import {
+  Brush,
+  Eraser,
+  Expand,
+  Film,
+  Gauge,
+  ImageUpscale,
+  Layers,
+  SlidersHorizontal,
+  type LucideIcon,
+} from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 
 import { OpenSelect } from './OpenSelect';
@@ -47,7 +57,7 @@ function StudioDetailEditChoice({
 }) {
   return (
     <div className="studio-detail-edit">
-      <Icon size={15} aria-hidden="true" />
+      <Icon size={16} aria-hidden="true" />
       <span>{label}</span>
       {setting}
       <span className="studio-detail-edit-sizes">
@@ -60,7 +70,7 @@ function StudioDetailEditChoice({
       <OpenSelect
         className="studio-detail-edit-pick"
         ariaLabel={label}
-        leading={<Icon size={15} aria-hidden="true" />}
+        leading={<Icon size={16} aria-hidden="true" />}
         displayValue={label}
         value=""
         options={values.map((value) => ({ value, label: valueLabel(value) }))}
@@ -152,9 +162,7 @@ export function StudioDetailEdits({
         />
       ) : null}
       {creditLimit !== null ? (
-        <p className="studio-detail-edit-note">
-          {t('Dreamina · up to {{credits}} credits', { credits: creditLimit })}
-        </p>
+        <p className="studio-detail-edit-note">{t('Dreamina · up to {{credits}} credits', { credits: creditLimit })}</p>
       ) : null}
     </section>
   );
@@ -205,8 +213,7 @@ export function StudioDetailImageEdits({
       ? { id: 'upscale', resolution: value, detail }
       : { id: 'upscale', resolution: value };
   };
-  const spend =
-    creditLimit !== null ? t('Dreamina · up to {{credits}} credits', { credits: creditLimit }) : undefined;
+  const spend = creditLimit !== null ? t('Dreamina · up to {{credits}} credits', { credits: creditLimit }) : undefined;
   return (
     <section className="studio-detail-block studio-detail-block--edits studio-detail-block--image-edits">
       <div className="studio-detail-block-head">
@@ -235,13 +242,13 @@ export function StudioDetailImageEdits({
       <div className="studio-detail-edit-tools">
         {cutout ? (
           <button type="button" className="studio-detail-edit" onClick={() => onEdit(asset, { id: 'cutout' })}>
-            <Eraser size={15} aria-hidden="true" />
+            <Eraser size={16} aria-hidden="true" />
             <span>{t('Remove background')}</span>
           </button>
         ) : null}
         {area || retouch ? (
           <button type="button" className="studio-detail-edit" onClick={() => onPaint(asset)}>
-            <Brush size={15} aria-hidden="true" />
+            <Brush size={16} aria-hidden="true" />
             <span>{t('Edit area')}</span>
           </button>
         ) : null}
@@ -249,7 +256,7 @@ export function StudioDetailImageEdits({
           <OpenSelect
             className="studio-detail-edit-menu"
             ariaLabel={t('Upscale')}
-            leading={<ImageUpscale size={15} aria-hidden="true" />}
+            leading={<ImageUpscale size={16} aria-hidden="true" />}
             displayValue={t('Upscale')}
             value=""
             options={[
@@ -261,7 +268,7 @@ export function StudioDetailImageEdits({
         ) : null}
         {detailRange || upscaleModels.length ? (
           <div className="studio-detail-edit studio-detail-edit-upscale-settings">
-            <SlidersHorizontal size={15} aria-hidden="true" />
+            <SlidersHorizontal size={16} aria-hidden="true" />
             {detailRange ? (
               <label className="studio-detail-edit-detail">
                 <span>{t('Detail')}</span>
@@ -293,7 +300,7 @@ export function StudioDetailImageEdits({
           <OpenSelect
             className="studio-detail-edit-menu"
             ariaLabel={t('Expand image')}
-            leading={<Expand size={15} aria-hidden="true" />}
+            leading={<Expand size={16} aria-hidden="true" />}
             displayValue={t('Expand image')}
             value=""
             menuMinWidth={232}

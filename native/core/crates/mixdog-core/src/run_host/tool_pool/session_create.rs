@@ -2,8 +2,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use mixdog_agent::agent_tool::flow::handoff::handoff_content;
+use mixdog_ai::service::admin_route::resolve_route;
 use mixdog_core_api::CoreError;
 use mixdog_core_api::ids::ThreadId;
+use mixdog_core_base::rooms::ids::agent_home_session_id;
 use mixdog_core_base::rooms::ids::agent_id_of_home_session;
 use mixdog_core_base::rooms::ids::room_member_of_session;
 use mixdog_core_session::session::SessionDirectory;
@@ -537,12 +539,17 @@ impl SessionSend {
     /// `createTaskSession(args, caller)`: `attended` is the caller's worktree scope.
     pub async fn create(&self, call: &ControlCall, attended: bool) -> Result<Value, String> {
         let (args, caller) = (&call.args, call.caller_thread.as_str());
-        // A bot's conversation owns the task session and gets its result reported back; any other caller (a Lead session, a
-        // delegated worker, a task session, a schedule or webhook run) starts an independent session it follows by reading it.
-        let agent_id = call.caller.attended_agent.as_str();
+        // A bot's conversation owns the task session and gets its result reported back, and so does a bot's own home chat in
+        // a schedule or webhook run; any other caller (a Lead session, a delegated worker, a task session, another session's
+        // run) starts an independent session it follows by reading it.
+        let attended_agent = call.caller.attended_agent.as_str();
+        let acting_bot = call.caller.acting_bot.as_str();
+        let home_run = attended_agent.is_empty() && agent_home_session_id(acting_bot).as_deref() == Some(caller);
+        let agent_id = if home_run { acting_bot } else { attended_agent };
         let owned = !agent_id.is_empty();
-        // Every session a session creates is one step further down its chain, so creates cannot go on without the user.
-        let independent_hop = if owned { 0 } else { super::session_send::chained_hop(self.chains.hop(caller) + 1, (self.hop_limit)())? };
+        // Every session a session creates without the user is one step further down its chain, so creates cannot go on
+        // without them.
+        let independent_hop = if attended_agent.is_empty() { super::session_send::chained_hop(self.chains.hop(caller) + 1, (self.hop_limit)())? } else { 0 };
         let brief = args.get("brief").and_then(Value::as_str).map(|b| mixdog_js::js_trim(b).to_owned()).unwrap_or_default();
         if brief.is_empty() {
             return Err("session: brief is required for action=create".into());
@@ -617,13 +624,43 @@ fn task_title(args: &Value, brief: &str) -> String {
 }
 
 /// `taskOriginSuffix(taskOrigin)`: where a bot created its task session, after its id in the
-/// session's `sourceName`. A create comes only from an attended conversation, so never a run's.
+/// session's `sourceName`. A create is owned only from a bot's conversation or its own home chat's run.
 fn task_origin_suffix(origin: &Value) -> &'static str {
     let from = clean(origin.get("sessionId"));
     if room_member_of_session(&from).is_some() {
         return "@room";
     }
     if agent_id_of_home_session(&from).unwrap_or_default() == clean(origin.get("agentId")) { "@home" } else { "" }
+}
+
+/// The header a task session is created with. Its window is the one its model's saved settings give (`resolveRoute` of its
+/// provider and model): the session records it, and a recorded session never looks the saved one up again.
+fn task_session_header(params: &Value, config: &Map<String, Value>, now: i64) -> Map<String, Value> {
+    let origin = params.pointer("/sessionProfile/taskOrigin").cloned().unwrap_or(Value::Null);
+    // A session no bot owns is a Lead session of its own: no origin, the source name of any other.
+    let source_name = if origin.is_object() { format!("agent:{}{}", clean(origin.get("agentId")), task_origin_suffix(&origin)) } else { String::new() };
+    let mut header = hidden_session_header(params, &json!({ "sourceName": source_name }), now);
+    let request = Map::from_iter(["provider", "model"].map(|key| (key.to_owned(), params.get(key).cloned().unwrap_or(Value::Null))));
+    if let Ok(saved) = resolve_route(config, &request, &|_, _| false) {
+        for key in ["contextPercent", "contextTokens", "contextDefaultPercent"] {
+            if let Some(window) = saved.get(key) {
+                header.insert(key.into(), window.clone());
+            }
+        }
+    }
+    if let Some(source) = params.get("routeFallbackSource") {
+        header.insert("routeFallbackSource".into(), source.clone());
+    }
+    header.insert("cwd".into(), params.get("cwd").cloned().unwrap_or(Value::Null));
+    header.insert("desktopSession".into(), params.get("desktopSession").cloned().unwrap_or(Value::Null));
+    if origin.is_object() {
+        header.insert("taskOrigin".into(), origin);
+    }
+    header.insert("title".into(), params.pointer("/sessionProfile/title").cloned().unwrap_or(Value::Null));
+    header.insert("titleLocked".into(), json!(true));
+    header.insert("titleSource".into(), json!("ai"));
+    header.insert("titleUpdatedAt".into(), json!(now));
+    header
 }
 
 /// [`CreateHost`] over the session directory, the registered Projects, the config, the route
@@ -692,23 +729,8 @@ impl CreateHost for DirectoryCreate {
     }
 
     async fn create_session(&self, params: Value) -> Result<String, String> {
-        let origin = params.pointer("/sessionProfile/taskOrigin").cloned().unwrap_or(Value::Null);
         let now = self.directory.deps().clock.now_ms();
-        // A session no bot owns is a Lead session of its own: no origin, the source name of any other.
-        let source_name = if origin.is_object() { format!("agent:{}{}", clean(origin.get("agentId")), task_origin_suffix(&origin)) } else { String::new() };
-        let mut header = hidden_session_header(&params, &json!({ "sourceName": source_name }), now);
-        if let Some(source) = params.get("routeFallbackSource") {
-            header.insert("routeFallbackSource".into(), source.clone());
-        }
-        header.insert("cwd".into(), params.get("cwd").cloned().unwrap_or(Value::Null));
-        header.insert("desktopSession".into(), params.get("desktopSession").cloned().unwrap_or(Value::Null));
-        if origin.is_object() {
-            header.insert("taskOrigin".into(), origin.clone());
-        }
-        header.insert("title".into(), params.pointer("/sessionProfile/title").cloned().unwrap_or(Value::Null));
-        header.insert("titleLocked".into(), json!(true));
-        header.insert("titleSource".into(), json!("ai"));
-        header.insert("titleUpdatedAt".into(), json!(now));
+        let header = task_session_header(&params, &self.config.agent(), now);
         let id = self.directory.create_session(header, params).await.map_err(|e| format!("{e:?}"))?;
         self.directory.start_on_ready_route(&id).await;
         Ok(id.as_str().to_owned())
@@ -811,6 +833,24 @@ mod tests {
         assert_eq!(header.get("account"), Some(&json!("acct-b")));
         let unpinned = route_fields(json!({ "provider": "openai-oauth", "model": "gpt-x" }).as_object().unwrap());
         assert_eq!(unpinned.get("account"), None);
+    }
+
+    /// #638: a task session on an explicitly named model starts on the window the user saved for that model.
+    #[test]
+    fn a_task_session_starts_on_its_models_saved_context_window() {
+        let config = json!({ "modelSettings": { "openai-oauth/gpt-x": { "contextPercent": 60 }, "openai/gpt-5": { "contextTokens": 200000 } } });
+        let config = config.as_object().unwrap();
+        let params = |model: &str| {
+            let (provider, model) = model.split_once('/').unwrap();
+            json!({ "provider": provider, "model": model, "sessionProfile": { "taskOrigin": null, "title": "t" } })
+        };
+        let window = |model: &str| {
+            let header = task_session_header(&params(model), config, 1);
+            (header.get("contextPercent").and_then(Value::as_f64), header.get("contextTokens").and_then(Value::as_f64))
+        };
+        assert_eq!(window("openai-oauth/gpt-x"), (Some(60.0), None));
+        assert_eq!(window("openai/gpt-5"), (None, Some(200000.0)));
+        assert_eq!(window("openai/unsaved"), (None, None), "no saved window: the model's default");
     }
 
     #[test]

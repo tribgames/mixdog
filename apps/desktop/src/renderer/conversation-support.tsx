@@ -699,7 +699,6 @@ function toolActivityRowNode(
             items={row.items}
             disclosureScope={disclosureScope}
             turnKey={row.turnKey}
-            running={row.open === true}
             liveOutput={row.open === true ? liveShellOutput : undefined}
           />
         </HeightSeat>
@@ -720,7 +719,6 @@ function toolActivityRowNode(
                 items={part.tools}
                 disclosureScope={disclosureScope}
                 turnKey={row.turnKey}
-                running={row.open === true && part === lastPart}
                 liveOutput={row.open === true && part === lastPart ? liveShellOutput : undefined}
               />
             );
@@ -771,8 +769,7 @@ function assistantRowNode(
     item: row.item,
     live: Boolean(row.live),
     revealKey: row.key,
-    // The coding transcript paces its live text; agent chat shows it whole.
-    paced: !quietTools,
+    paced: true,
     completion: row.completion,
     backgroundWork: isLatestCompletion ? backgroundWorkCounts(snapshot) : undefined,
     completionActivityKey: completionActivityKey(sessionId, turnIdentity),

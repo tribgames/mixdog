@@ -33,6 +33,7 @@ use mixdog_core_ports::ports::route_facts::{RouteFacts, RouteSender};
 use mixdog_core_run::run_host::hop_host::{ConfigSnapshot, RegisteredEligibility, RouteEligibilitySource};
 use mixdog_core_run::run_host::route_chain::{BotRoutes, RouteReadUnavailable};
 use mixdog_core_run::run_host::route_fallback::{HopHost, HopWrite, RouteEligibility, RouteHop, Runner};
+use mixdog_tools::policy::surface::SessionClass;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
@@ -42,6 +43,8 @@ use crate::run_host::summary_host::trimmed;
 
 /// The settings agent the hidden `explore-agent` runs on (`ROLE_BY_MAINT_KEY.explore`).
 const EXPLORE_ROLE: &str = "explore";
+/// The session class whose `harness.json` tool list the explorer follows: a sub-agent that writes no files.
+pub(crate) const EXPLORER_CLASS: SessionClass = SessionClass::ReadOnlyAgent;
 
 /// What the tool answers when no route is saved.
 pub const NO_MODEL: &str = "Explore has no model; pick one under Workflows → Built-in agents → Explore";
@@ -405,11 +408,11 @@ impl ExplorerHost for ConfigExplorerHost {
             return default_set.clone();
         };
         let meta = sources.harness.get();
-        if meta.disabled_tools.is_empty() {
+        if meta.disabled_tools_for(EXPLORER_CLASS).is_empty() {
             return default_set.clone();
         }
         let bound = self.bound_tools.get().expect("the explorer's tools are bound before a query");
-        ToolSet::new(bound.iter().filter(|tool| !meta.is_tool_disabled(&tool.spec().name)).cloned().collect())
+        ToolSet::new(bound.iter().filter(|tool| !meta.is_tool_disabled_for(EXPLORER_CLASS, &tool.spec().name)).cloned().collect())
     }
 }
 
@@ -719,11 +722,7 @@ mod key_provider_tests {
             fn spec(&self) -> &mixdog_core_api::domain::tool::ToolSpec {
                 &self.0
             }
-            async fn call(
-                &self,
-                _: &mixdog_core_api::domain::tool::ToolContext,
-                _: Value,
-            ) -> mixdog_core_api::domain::tool::ToolOutcome {
+            async fn call(&self, _: &mixdog_core_api::domain::tool::ToolContext, _: Value) -> mixdog_core_api::domain::tool::ToolOutcome {
                 unreachable!("stub tool is not called")
             }
         }
@@ -773,6 +772,13 @@ mod key_provider_tests {
         let updated = host.tools();
         assert!(updated.get("read").is_none());
         assert!(updated.get("grep").is_some(), "re-enabled grep returns after async refresh");
+
+        // The explorer follows the read-only agent class's own list once it has one.
+        std::fs::write(data.join("harness.json"), r#"{"disabledTools":["read"],"classDisabledTools":{"readonlyAgent":["find"],"agent":["grep"]}}"#).unwrap();
+        host.refresh_harness().await;
+        let classed = host.tools();
+        assert!(classed.get("read").is_some() && classed.get("grep").is_some());
+        assert!(classed.get("find").is_none());
 
         std::fs::remove_file(data.join("harness.json")).unwrap();
         host.system_prompt_template().await;

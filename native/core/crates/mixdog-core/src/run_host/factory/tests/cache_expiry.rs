@@ -66,6 +66,122 @@ async fn cache_expiry_a_fresh_host_judges_the_first_send_by_the_persisted_book()
     assert!(!first.contains(OLD_PAYLOAD) && first.contains("now wait"), "compacted before the first send after the restart: {first}");
 }
 
+/// A Lead or delegated session whose every request measures 95,000 of its 100,000-token trigger, under the saved
+/// `compaction` section in `config` (empty: the default config).
+struct NearTrigger {
+    world: World,
+    id: ThreadId,
+    handle: Arc<mixdog_core_session::session::SessionHandle>,
+    endpoint: Arc<CacheEndpoint>,
+    config: Arc<CacheConfig>,
+}
+
+impl NearTrigger {
+    /// The session after its first turn ended.
+    async fn after_a_turn(owner: Option<&'static str>, compaction: Value) -> Self {
+        let endpoint = Arc::new(CacheEndpoint::with_input_tokens(95_000));
+        let clock = Arc::new(Moving(AtomicI64::new(1_700_000_000_000)));
+        let config = Arc::new(CacheConfig { auto: true, auto_clear: None, compaction: Mutex::new(compaction) });
+        let world = turn_world_at(
+            cache_adapter(&endpoint),
+            Arc::new(NoMcp),
+            Vec::new(),
+            false,
+            None,
+            Some(answering_pool(1)),
+            Arc::new(MockFileService::default()),
+            true,
+            clock,
+            config.clone(),
+            true,
+            None,
+        )
+        .await;
+        let (id, handle) = started_thread(&world, cache_thread_header(owner)).await;
+        let session = Self { world, id, handle, endpoint, config };
+        session.turn(1, "read the log").await;
+        session
+    }
+
+    /// Turn `n` with `prompt`, returned once it ended.
+    async fn turn(&self, n: usize, prompt: &str) {
+        let op = format!("op-{n}");
+        let completed = || self.world.rig.feeds.frames(self.id.as_str()).into_iter().filter(|(_, m, _)| m == "turn/completed").count();
+        let params = json!({ "threadId": self.id, "opId": op, "input": { "prompt": prompt } });
+        self.handle.request(request("turn/start", params, &op)).await.expect("turn/start");
+        eventually_on_awaiting(|| format!("turn {n}'s end"), &[self.handle.stepped()], || (completed() >= n).then_some(())).await;
+    }
+
+    /// Requests the endpoint saw.
+    fn sent(&self) -> usize {
+        lock(&self.endpoint.bodies).len()
+    }
+
+    /// Waits until `done` holds, at most 30 s.
+    async fn until(&self, what: &str, done: impl Fn() -> bool) {
+        let reached = mixdog_rt::time::timeout(Duration::from_secs(30), async {
+            while !done() {
+                mixdog_rt::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(reached.is_ok(), "{what}: {} requests sent", self.sent());
+    }
+
+    fn idle_prep_at(&self) -> Option<f64> {
+        let header = self.handle.header_snapshot();
+        self.world.manual.as_ref().expect("the host's manual compaction").idle_prep_at(&self.id, &header)
+    }
+}
+
+/// With the default config a Lead session near its trigger writes its summary ahead on the warm fork (one request more
+/// than the turn's own two, `grep` then the answer), and its idle summary before the cache expires never arms;
+/// `compaction.idlePrecompute` arms it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn default_config_a_lead_near_the_trigger_writes_ahead_and_never_arms_the_idle_summary() {
+    let lead = NearTrigger::after_a_turn(None, json!({})).await;
+    lead.until("the summary ahead was sent", || lead.sent() > 2).await;
+    assert_eq!(lead.idle_prep_at(), None, "no idle summary arms by default");
+
+    let lead = NearTrigger::after_a_turn(None, json!({ "idlePrecompute": true })).await;
+    assert!(lead.idle_prep_at().is_some(), "the switch arms it");
+}
+
+/// With the default config a delegated agent near its trigger writes no summary ahead. A summary is registered as the
+/// response settles, before the turn ends: by the turn's end none is written or held, and none has spent anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn default_config_a_delegated_agent_near_the_trigger_writes_no_summary_ahead() {
+    let agent = NearTrigger::after_a_turn(Some("agent"), json!({})).await;
+    let prep = agent.world.store.summary_prep(&agent.id);
+    assert!(!prep.holds() && !prep.unbilled(), "no summary ahead was started");
+    assert_eq!(agent.sent(), 2, "only the turn's own requests");
+}
+
+/// Both switches turned off mid-session are honoured: the summary started ahead (held or still in flight) is let go at the
+/// next run, that run near the trigger starts none, the idle summary no longer arms, and one asked for anyway sends
+/// nothing. Its spend is billed however it ends (`compact::prep` tests).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switching_the_summaries_ahead_off_mid_session_lets_the_held_one_go_and_starts_none() {
+    let lead = NearTrigger::after_a_turn(None, json!({ "idlePrecompute": true })).await;
+    let prep = lead.world.store.summary_prep(&lead.id);
+    // The summary ahead is registered before its request goes out and kept by the turn's later responses.
+    lead.until("the summary ahead was sent", || lead.sent() == 3).await;
+    assert!(prep.holds(), "the summary ahead is held or in flight");
+    assert!(lead.idle_prep_at().is_some(), "armed while the switch is on");
+    let sent = lead.sent();
+    assert_eq!(sent, 3, "the turn's two requests and the summary ahead");
+
+    *lock(&lead.config.compaction) = json!({ "precompute": false, "idlePrecompute": false });
+    lead.turn(2, "and then?").await;
+    assert!(!prep.holds(), "the held summary is let go");
+    assert_eq!(lead.sent(), sent + 1, "the next turn's answer only, no new summary ahead");
+
+    assert_eq!(lead.idle_prep_at(), None, "the idle summary no longer arms");
+    lead.world.manual.as_ref().expect("the host's manual compaction").prepare_idle(&lead.id, &|| true).await;
+    assert!(!prep.holds(), "no idle summary is written");
+    assert_eq!(lead.sent(), sent + 1, "nothing sent");
+}
+
 /// A cold side question on an idle Lead session answers on the session's transcript without compacting it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cache_expiry_a_cold_side_question_on_a_lead_session_answers_without_compacting() {

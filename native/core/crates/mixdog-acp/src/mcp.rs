@@ -239,8 +239,8 @@ pub(crate) fn delivery_tag(queued_ids: &[mixdog_core_api::ids::QueuedId]) -> Opt
 pub fn kept(tool: &str, task: &str) -> String {
     format!(
         "background task\ntask_id: {task}\ntool: {tool}\nstatus: running\nThis call has not ended within the time the agent waits for a Mixdog \
-call: Mixdog goes on with it and keeps its result, which is delivered to you automatically when it ends. Do not make the call again, and do not cancel it for taking long: it may be waiting on the user (an approval, an answer). To \
-read the result sooner, use the Mixdog tool `task` with action `wait` and task_id `{task}`, only if no other work remains."
+call: Mixdog goes on with it and keeps its result, which is delivered to you automatically when it ends. Do not make the call again, and do not cancel it for taking long: it may be waiting on the user (an approval, an answer). \
+Never poll or wait for it: when no other work remains, say what is still running and end the turn; its result starts your next turn."
     )
 }
 
@@ -248,7 +248,7 @@ read the result sooner, use the Mixdog tool `task` with action `wait` and task_i
 pub fn kept_again(tool: &str, task: &str) -> String {
     format!(
         "The same call of `{tool}` is still running as Mixdog background task `{task}`: it was not run again. Its result is delivered to you \
-automatically when it ends; use the Mixdog tool `task` with action `wait` and task_id `{task}` only if no other work remains."
+automatically when it ends and starts your next turn; when no other work remains, say what is still running and end the turn."
     )
 }
 

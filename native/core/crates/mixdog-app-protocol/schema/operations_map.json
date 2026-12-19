@@ -3556,6 +3556,14 @@
     },
     {
       "list": "actions",
+      "name": "previewModelRuleMatches",
+      "target": {
+        "kind": "method",
+        "target": "instructions/previewModelRuleMatches"
+      }
+    },
+    {
+      "list": "actions",
       "name": "listHarnessTools",
       "target": {
         "kind": "method",

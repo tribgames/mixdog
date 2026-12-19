@@ -47,6 +47,13 @@ impl UserActivity {
         self.last_app_input_at.load(Ordering::SeqCst)
     }
 
+    /// The user's latest operation as this process saw it or the state file kept it (it survives
+    /// a crash or restart); every bot's check reads it here.
+    pub async fn latest_at(&self) -> i64 {
+        let kept = self.store.state().await;
+        self.user_turn_at().max(self.app_input_at()).max(kept.last_user_input_at).max(kept.last_app_input_at)
+    }
+
     /// A turn the user sent (the session service's submit): not awaited, a submit never waits
     /// for the file. A write that fails is logged here and written again with the next one.
     pub fn note_user_turn(&self, at: i64) {

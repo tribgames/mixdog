@@ -147,7 +147,7 @@ const HARNESS = `
     },
     // Replays the chunks as lane frames 'gapMs' apart, then completes the
     // item 120 ms after the last one. From chunk 'holdFrom' on, the reader
-    // holds the table in view.
+    // holds the table in view once the paced reveal shows it.
     play(id, chunks, gapMs, holdFrom = Infinity) {
       return new Promise((resolve) => {
         let next = 0;
@@ -157,7 +157,11 @@ const HARNESS = `
           next += 1;
           publish({ kind: 'assistant', id, text, streaming: true });
           // The table's block id is learned while it is mounted.
-          requestAnimationFrame(() => (next >= holdFrom ? window.placeTable() : window.tableBlock()));
+          requestAnimationFrame(() => {
+            if (!window.tableBlock() || next < holdFrom) return;
+            window.placeTable();
+            window.tableHeld = true;
+          });
           if (next < chunks.length) {
             setTimeout(step, gapMs);
             return;
@@ -548,6 +552,7 @@ test('a table in view always shows its content', async (t) => {
     // Once the table streamed in, the reader holds it in view to the end.
     const holdFrom = blocksOf(REPLY).findIndex((block) => block.startsWith(AFTER_TABLE)) + 1;
     const { page, errors } = await openReply(t, browser, assets, { session: 'table-on-screen', holdFrom });
+    assert.equal(await page.evaluate('window.tableHeld'), true, 'the reader held the table while the reply streamed');
     await expectShown(page, 'settled with the table in view');
     for (const ratio of [0, 1]) {
       await settle(page, `window.scrollToRatio(${ratio})`, `scrolled to ${ratio}`);

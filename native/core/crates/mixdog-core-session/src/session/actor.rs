@@ -154,6 +154,7 @@ use mixdog_core_ports::ports::threads::Section;
 /// The notice a safety refusal ends a turn with (`completeTurn`, `turn.mjs`); the desktop translates it by this text.
 const REFUSAL_NOTICE: &str = "The model refused to respond (safety refusal) — retry or rephrase your prompt.";
 
+mod approvals;
 mod compaction_reminder;
 mod display_rows;
 mod draft;
@@ -168,6 +169,7 @@ mod lifecycle;
 mod loop_state;
 mod mutation;
 mod offload_prune;
+mod owner_opens;
 mod producer;
 mod project_move;
 #[cfg(test)]
@@ -175,10 +177,12 @@ mod prompt_start_tests;
 mod prompts;
 #[cfg(test)]
 mod provisional_tool_call_tests;
+mod publication;
 mod queue;
 #[cfg(test)]
 mod race_tests;
 mod recovery;
+mod release;
 mod run_end;
 mod run_shown;
 #[cfg(test)]
@@ -186,6 +190,7 @@ mod show_rule_tests;
 mod status;
 #[cfg(test)]
 mod step_publication_tests;
+mod turn_end_amend;
 mod turn_ops;
 mod turn_start;
 mod undo_ops;
@@ -459,6 +464,15 @@ pub(super) fn history_conflict() -> CoreError {
             expected: "unchanged history".into(),
             actual: "history changed or has pending writes".into(),
         },
+    }
+}
+
+/// The idle summary's timer, or the host task it started: ended when dropped, so a closed or unloaded thread sends none.
+struct IdlePrepTask(tokio::task::JoinHandle<()>);
+
+impl Drop for IdlePrepTask {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -1611,6 +1625,11 @@ pub(in crate::session) enum JobDone {
     /// The idle auto-clear's compaction ended (`None`) or was given up: the turn waiting to start goes on, and a skipped
     /// clear says why.
     IdleClearEnded(Option<String>),
+    /// The idle thread's cache is about to expire: its background summary starts, unless a turn started since (`.0`, the
+    /// arm's generation).
+    IdlePrepDue(u64),
+    /// The meter answered for the idle summary of generation `.0`: `.1`, the context is worth one.
+    IdlePrepChecked(u64, bool),
     /// The claim window of the desktop request `id` ended.
     SetupUiExpired(String),
     /// `retainedRetryInput()` for a `turn/retryFailed` that passed its first gates.
@@ -1987,6 +2006,12 @@ pub(crate) struct SessionActor {
     move_base: Option<Vec<String>>,
     /// The idle auto-clear has run for the start about to be taken again: it is decided once, never twice for one start.
     idle_cleared: bool,
+    /// The arm of the idle thread's background summary: bumped by each arm and each turn start, so a timer or meter read
+    /// of an earlier one starts nothing.
+    /// Shared with the host's summary task, which asks it right before the fork starts.
+    idle_prep: Arc<std::sync::atomic::AtomicU64>,
+    /// The timer, or the host's summary task once it runs.
+    idle_prep_timer: Option<IdlePrepTask>,
     /// The admitted start that already attempted a pre-switch compaction.
     pre_switch_compacted: Option<String>,
     /// Even the absence of a pending pick is frozen across the asynchronous start gates.
@@ -2503,6 +2528,8 @@ impl SessionActor {
             projects: None,
             move_base: None,
             idle_cleared: false,
+            idle_prep: Arc::default(),
+            idle_prep_timer: None,
             pre_switch_compacted: None,
             admitted_pick: None,
             start_hold: deps.start_hold.clone(),
@@ -2862,6 +2889,9 @@ impl SessionActor {
         self.cancel_toast_timers();
         self.deps.runtime_hooks.stopped(&self.id, self.runtime);
         self.deps.snapshots.runtime_stopped(&self.id);
+        // What its background summaries spent reaches the usage log as a run's summaries do: no run will bill it now.
+        let (spent, header) = (self.deps.gateway_usage.clone(), self.acked.header.clone());
+        self.deps.compaction.close_prep(&self.id, Box::new(move |spends| spent.record_summaries(&header, &spends)));
         let usage = self.deps.gateway_usage.clone();
         tokio::spawn(async move { usage.settle().await });
         let stopped = self.unload_stopped.take();
@@ -3587,6 +3617,8 @@ impl SessionActor {
             }
             JobDone::IdleClearChecked(due) => self.idle_clear_checked(due),
             JobDone::IdleClearEnded(skipped) => self.idle_clear_ended(skipped),
+            JobDone::IdlePrepDue(generation) => self.idle_prep_due(generation),
+            JobDone::IdlePrepChecked(generation, worth) => self.idle_prep_checked(generation, worth),
             JobDone::SetupUiExpired(id) => self.setup_ui_settled(&id),
             JobDone::RetryChecked { op, tx, key, retained, provenance } => self.retry_checked(op, tx, key, retained, provenance),
             JobDone::QuotaSettlementFinished => {
@@ -3788,790 +3820,6 @@ impl SessionActor {
         self.start_run_with(DeferredStart { input, body, op_ref, reply, prompt, wake, retried: false, work });
     }
 
-    /// Hands encoded records to the durability task in order, releases what is ready, and
-    /// publishes the released frames and the storage state.
-    fn pump(&mut self) {
-        if let Some(error) = self.exit_failed.clone()
-            && !self.outbox.is_empty()
-        {
-            self.fail_all(error);
-        }
-        if !self.hand_off() {
-            return;
-        }
-        let (notes, header_moved) = self.release_ready();
-        self.publish_released(notes, header_moved);
-        // A history change that took a loop is stored: the loop is gone with the turn that opened it.
-        if !self.loop_removal_pending() {
-            self.loop_removed = None;
-        }
-        self.begin_due_move();
-        self.follow_move_hold();
-        if !self.starts_gated() {
-            // The loop settles before a start the gate held resumes: one nothing holds any more (its work ended while the start
-            // waited) closes as of then, and the turn opens a loop of its own rather than joining it.
-            let deferred = self.deferred_start.take();
-            if deferred.is_some() || (self.drain_held && !self.drain_gated()) {
-                self.settle_idle_loop();
-            }
-            if let Some(start) = deferred {
-                self.start_run_with(start);
-            } else if !self.drain_gated() && std::mem::take(&mut self.drain_held) {
-                self.start_next_queued();
-            }
-        }
-    }
-
-    /// `false` when the durability task is gone and every entry was failed.
-    fn hand_off(&mut self) -> bool {
-        let units = if self.draft_fenced() { Vec::new() } else { self.outbox.handoff(self.ch.dur_tx.capacity(), std::mem::take(&mut self.retry_due)) };
-        for unit in units {
-            let msg = ToDurability::Append { generation: self.generation, records: unit.records };
-            if self.ch.dur_tx.try_send(msg).is_err() {
-                self.indeterminate = true;
-                tracing::error!(
-                    session = self.id.as_str(),
-                    generation = self.generation,
-                    unsaved = self.outbox.unsaved_records().count(),
-                    retained = ?self.save_risk.retained,
-                    unknown = ?self.save_risk.unknown,
-                    "durability task lost at handoff"
-                );
-                self.fail_all(CoreError::StorageIndeterminate { scope: "thread".into() });
-                return false;
-            }
-        }
-        true
-    }
-
-    fn release_ready(&mut self) -> (Vec<Note>, bool) {
-        let mut notes = Vec::new();
-        let mut header_moved = false;
-        self.releasing = true;
-        loop {
-            // A turn's terminal record is released once the line has delivered everything stored before it: no state,
-            // in a frame or in a snapshot, shows the turn ended without its last output and its end. What is released
-            // so far goes out first, then the line; a read still in flight leaves the record for the pump that follows it.
-            // It waits for the line as it stood then, not for what is asked of the line meanwhile. A compaction's divider
-            // is delivered the same way before anything released after its record (the runtime leaving `compacting`).
-            let closing = self.outbox.closes_turn_next();
-            if closing.is_some() || self.closing_pending > 0 {
-                self.publish_then_read_line(&mut notes);
-                // Marked once for each terminal record: one withdrawn since leaves the next turn's its own mark.
-                if closing.is_some() && self.closing_pending == 0 && self.close_marked != closing && (self.unit_reading || !self.unit_jobs.is_empty()) {
-                    self.close_marked = closing;
-                    self.closing_pending += 1;
-                    self.unit_jobs.push_back(units::UnitJob::Closing);
-                }
-                if self.closing_pending > 0 {
-                    break;
-                }
-            }
-            // An atomic dequeue+row unit goes out when nothing waits in the line: the unit of the row it stored then
-            // follows the frame that takes the entry off the queue before any other frame, so no client holds the entry in
-            // neither the queue nor the rows. What is released so far goes out first, then the line; a read in flight holds
-            // the dequeue for the pump that follows it.
-            if self.outbox.dequeue_unit_next() && self.line_busy() {
-                self.publish_then_read_line(&mut notes);
-                if self.line_busy() {
-                    break;
-                }
-            }
-            let Some(ready) = self.outbox.pop_ready() else { break };
-            match ready {
-                Ready::Release(entry, ordinal) => header_moved |= self.release(entry, ordinal, &mut notes),
-                Ready::Show(entry) => header_moved |= self.release(entry, None, &mut notes),
-                Ready::Settle(entry, ordinal) => self.settle(entry, ordinal),
-            }
-            // A history change is out, and the grants rebased ([`Self::publish_notes`]), before anything released after
-            // it: no frame of the new lineage is delivered by a grant of the old one.
-            if self.rebase_cut.is_some() {
-                fold_room_view(&mut notes);
-                self.publish(std::mem::take(&mut notes));
-            }
-        }
-        self.releasing = false;
-        // Both states have folded everything accepted, each into a copy of its own header: they say the same again, and hold
-        // it once.
-        if self.outbox.is_empty() && !Arc::ptr_eq(&self.projected.header, &self.acked.header) && self.projected.header == self.acked.header {
-            self.projected.header = self.acked.header.clone();
-        }
-        if self.outbox.is_empty() {
-            self.projected.share_window(&self.acked);
-            self.projected.share_prompts(&self.acked);
-        }
-        if !self.writes_landed.is_empty() {
-            let (landed, waiting): (Vec<_>, Vec<_>) =
-                std::mem::take(&mut self.writes_landed).into_iter().partition(|(through, _)| !self.outbox.unwritten_through(*through));
-            self.writes_landed = waiting;
-            for (_, tx) in landed {
-                let _ = tx.send(Ok(()));
-            }
-        }
-        (notes, header_moved)
-    }
-
-    /// What [`Self::release_ready`] released so far goes out, then the line of unit reads takes its next job.
-    fn publish_then_read_line(&mut self, notes: &mut Vec<Note>) {
-        if !notes.is_empty() {
-            fold_room_view(notes);
-            self.publish(std::mem::take(notes));
-        }
-        self.releasing = false;
-        self.next_unit_job();
-        self.releasing = true;
-    }
-
-    fn publish_released(&mut self, mut notes: Vec<Note>, header_moved: bool) {
-        fold_room_view(&mut notes);
-        let storage = self.storage();
-        if storage != self.published_storage {
-            self.published_storage = storage;
-            notes.push(self.storage_note());
-        }
-        if !notes.is_empty() || header_moved {
-            self.publish(notes);
-        }
-        // The units of the records this release stored go out behind the frames it published.
-        self.next_unit_job();
-        for released in self.after_publish.drain(..) {
-            let _ = released.send(Ok(()));
-        }
-        self.publish_cell();
-        for (tx, value) in self.replies_after_publish.drain(..) {
-            let _ = tx.send(Ok(Reply::Value(value)));
-        }
-    }
-
-    /// An entry shown before it settled (or held by a failed barrier) settles: a record's rows get the ordinal it was written
-    /// at, and the effects it still holds run (a held entry ran its own at the failure).
-    fn settle(&mut self, entry: Entry, ordinal: Option<u64>) {
-        self.saved(&entry, ordinal);
-        // What [`Self::release`] does at a durable compaction's ordinal: the rows it took out of the context show it.
-        if entry.shown && archives_rows(&entry.change, ordinal) {
-            self.mark_archived();
-        }
-        if let Some(ordinal) = ordinal {
-            self.stored(&entry.change, entry.unit, ordinal);
-        }
-        for effect in entry.effects {
-            self.effect_done(effect);
-        }
-    }
-
-    /// A record released unsaved is durable now: its rows get the ordinal it was written at.
-    fn saved(&mut self, entry: &Entry, ordinal: Option<u64>) {
-        let Some(ordinal) = ordinal else { return };
-        self.acked_end = self.acked_end.max(ordinal + 1);
-        if let Change::Record { display, .. } = &entry.change {
-            for item in display.iter_shown().filter_map(ShownRef::into_item) {
-                for state in [&mut self.acked, &mut self.projected] {
-                    if let Some(row) = state.window.iter_mut().find(|row| row.item.id() == item.id()) {
-                        row.ordinal = Some(ordinal);
-                    }
-                }
-            }
-        }
-    }
-
-    fn storage(&self) -> StorageState {
-        if self.indeterminate {
-            StorageState::Indeterminate
-        } else if self.pending {
-            StorageState::DurabilityPending
-        } else {
-            StorageState::Ok
-        }
-    }
-
-    /// Applies a released entry to the acked state; `true` when it changed the stored header. The view (`thread/read`, a
-    /// snapshot's summary) is published then even when no note carries the change: Node's rows read the live session
-    /// (`session-catalog.mjs`), as after a compaction that shows nothing live.
-    fn release(&mut self, mut entry: Entry, ordinal: Option<u64>, notes: &mut Vec<Note>) -> bool {
-        let first_note = notes.len();
-        // The workspace shown carries the Project move of the header as released, whatever was accepted since it was read: a
-        // move whose record is not released, or whose save failed, is never shown.
-        if let Change::Section(Section::Workspace(workspace)) = &mut entry.change {
-            *workspace = super::thread_settings::with_project_move(workspace.take(), &self.acked.header);
-        }
-        let title = self.acked.sections.title.clone();
-        let prompts = self.acked.prompt_history.clone();
-        let queue_rows = self.acked.queued_rows();
-        let asked = |acked: &SessionState| acked.sections.approvals.as_ref().and_then(|approvals| approvals.handoff_questions.clone());
-        let asked_before = asked(&self.acked);
-        // A settled segment shows only when no row of its item is in view now (`Change::Settled`): its note is told then.
-        // A positioned subscription is sent no row by it: the text is its reply's record's, which reaches it as that
-        // record's unit, and until then it holds the text as it streamed.
-        if let Change::Settled { turn, item } = &entry.change
-            && !self.acked.window.iter().any(|row| row.item.id() == item.id())
-        {
-            let told = ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item: item.clone(), room_view: None };
-            notes.push(Note::new("item/completed", &told).of_record(self.acked.history_rev, &self.id, turn));
-        }
-        let header_before = self.acked.header.clone();
-        let browser_approval_resolved = matches!(
-            &entry.change,
-            Change::Record { record, .. }
-                if matches!(
-                    &**record,
-                    Record::Approval(approval)
-                        if approval.phase != ApprovalPhase::Requested
-                            && self.acked.approvals.get(approval.aid.as_str()).is_some_and(|row| row.browser)
-                )
-        );
-        if let Change::Record { record, .. } = &entry.change
-            && let Record::Rewind(rewind) = &**record
-        {
-            self.rebase_cut = Some(self.rebase_cut.map_or(rewind.to_ordinal, |cut| cut.min(rewind.to_ordinal)));
-            // The stored tail a positioned snapshot carries ends where the history now ends.
-            self.tail.retain(|unit| unit.ordinal < rewind.to_ordinal);
-            // A record committed and not yet sent that the rewind removed is no occurrence of the new lineage.
-            self.unit_jobs.retain(|job| !matches!(job, units::UnitJob::Unit(unit) if unit.ordinal >= rewind.to_ordinal));
-        }
-        // An earlier result can still be in the outbox when the withdrawal is queued.
-        if let Change::LiveEnded(id) = &entry.change
-            && let Some(ThreadItem::ToolCall { run, .. }) = self.acked.live.iter().find(|live| live.item.id() == id).map(|live| &live.item)
-            && let Some(call_id) = run.call_id.as_deref()
-        {
-            self.early_results.remove(call_id);
-            Arc::make_mut(&mut self.calls).released(call_id);
-        }
-        self.acked.apply(&entry.change, ordinal);
-        if let Change::Archived(ordinals) = &entry.change {
-            self.share_archived_with_tail(ordinals);
-        }
-        // A room member's handed-off questions moved: its room is published again once this view
-        // is out (`noteMemberRows`).
-        if asked(&self.acked) != asked_before && mixdog_core_base::rooms::ids::room_member_of_session(self.id.as_str()).is_some() {
-            self.room_questions_moved = true;
-        }
-        // A room member's approval resolved: its room stops showing it once this view is out.
-        if let Change::Record { record, .. } = &entry.change
-            && let Record::Approval(approval) = &**record
-            && approval.phase != ApprovalPhase::Requested
-            && mixdog_core_base::rooms::ids::room_member_of_session(self.id.as_str()).is_some()
-        {
-            self.room_approvals_resolved.push(approval.aid.as_str().to_owned());
-        }
-        if let Some(ordinal) = ordinal {
-            self.acked_end = self.acked_end.max(ordinal + 1);
-        }
-        if let Change::EarlyResult { row, update } = &entry.change {
-            self.early_result(row, update.clone(), notes);
-            if let Some(turn) = self.running(row) {
-                self.call_ended(turn, update, false);
-            }
-        }
-        self.fold_shown_items(&entry.change, ordinal, notes);
-        let header_moved = matches!(&entry.change, Change::Record { record, .. } if matches!(**record, Record::Meta(_) | Record::Session(_)));
-        let queue_moved = matches!(&entry.change, Change::Record { record, .. } if matches!(**record, Record::Queue(_) | Record::WorkStop(_)));
-        if header_moved {
-            self.publish_live_header();
-            self.refresh_surface();
-            // `sessionRecords.onChange`: this session's stored record changed.
-            self.deps.agent_signals.session_record(self.id.as_str());
-            self.sync_wake_pending();
-        } else if !Arc::ptr_eq(&header_before, &self.acked.header) {
-            // A fold of its own changed the header (a completion's receipt, a Stop's `stoppedWork` and `owedStops`): the cell
-            // is the acked header for its readers, and would otherwise keep the map from before for good.
-            self.publish_live_header();
-            self.sync_wake_pending();
-        } else if queue_moved {
-            self.sync_wake_pending();
-        }
-        notes.extend(entry.notes);
-        self.tell_visible_items(&entry.change, notes);
-        // A note that tells a record's rows is, for a positioned subscription, the feed moving on and no row: the record
-        // reaches it as its unit, once stored and by its grant alone ([`Self::stored`]).
-        if matches!(&entry.change, Change::Record { .. } | Change::EarlyResult { .. } | Change::Archived(_) | Change::Card(_)) {
-            let lineage = self.acked.history_rev;
-            for note in notes[first_note..].iter_mut().filter(|note| note.method == "item/completed" && note.positioned.is_none()) {
-                *note = note.clone().of_record(lineage, &self.id, &TurnId::from(""));
-            }
-        }
-        if let Some(ordinal) = ordinal {
-            self.stored(&entry.change, entry.unit, ordinal);
-        }
-        self.derived_notes(&entry.change, &title, &queue_rows, browser_approval_resolved, notes);
-        // The list is replaced whole when an entry moves it: the same list is no change, with nothing compared.
-        if !Arc::ptr_eq(&prompts, &self.acked.prompt_history)
-            && let Some(change) = prompt_history::change(&prompts, &self.acked.prompt_history)
-        {
-            notes.push(Note::new("thread/promptHistory/updated", &ThreadSectionParams { thread_id: self.id.clone(), value: change }));
-        }
-        // A durable compaction that took rows out of the context: the rows in view show it, as a reopened window does.
-        if archives_rows(&entry.change, ordinal) {
-            self.mark_archived();
-        }
-        for effect in entry.effects {
-            self.effect_done(effect);
-        }
-        header_moved
-    }
-
-    fn fold_shown_items(&mut self, change: &Change, ordinal: Option<u64>, notes: &mut Vec<Note>) {
-        let Change::Record { record, display } = change else { return };
-        if !display.has_items() {
-            return;
-        }
-        match &**record {
-            Record::Item(row) => {
-                for shown in display.iter_shown() {
-                    match shown {
-                        ShownRef::Item(item, _) => {
-                            let folded = match item {
-                                ThreadItem::ToolCall { run, .. } => {
-                                    run.call_id.as_ref().and_then(|call| self.early_results.remove(call)).and_then(|(_, update)| self.fold_early(&update))
-                                }
-                                _ => None,
-                            };
-                            self.track_active_tool(folded.as_ref().unwrap_or(item));
-                            if let Some(ordinal) = ordinal
-                                && let Some(projected) = self.projected.window.iter_mut().find(|projected| projected.item.id() == item.id())
-                            {
-                                projected.ordinal = Some(ordinal);
-                            }
-                        }
-                        ShownRef::Update(update) => {
-                            if let ThreadItem::ToolCall { run, .. } = update
-                                && let Some(call) = &run.call_id
-                            {
-                                self.early_results.remove(call);
-                            }
-                            self.track_active_tool(update);
-                            if let Some(merged) = self.acked.shown_for(update) {
-                                notes.push(item_completed(&self.id, row, &merged));
-                            }
-                        }
-                    }
-                }
-            }
-            Record::Amend(_) => {
-                for shown in display.iter_shown() {
-                    match shown {
-                        ShownRef::Update(update @ ThreadItem::ToolCall { run, .. }) => {
-                            if let Some(call) = &run.call_id {
-                                self.early_results.remove(call);
-                            }
-                            self.track_active_tool(update);
-                            if let Some(merged) = self.acked.shown_for(update) {
-                                let turn_id = match &*merged {
-                                    ThreadItem::ToolCall { meta, .. } => meta.turn_id.clone().unwrap_or_else(|| TurnId::from("")),
-                                    _ => TurnId::from(""),
-                                };
-                                notes.push(Note::new(
-                                    "item/completed",
-                                    &ItemNotificationParams { thread_id: self.id.clone(), turn_id, item: (*merged).clone(), room_view: None },
-                                ));
-                            }
-                        }
-                        ShownRef::Update(update @ ThreadItem::TurnEnd { .. }) => {
-                            let item = self.acked.shown_for(update).map_or_else(|| update.clone(), |merged| (*merged).clone());
-                            let turn_id = match &item {
-                                ThreadItem::TurnEnd { meta, .. } => meta.turn_id.clone().unwrap_or_else(|| TurnId::from("")),
-                                _ => TurnId::from(""),
-                            };
-                            notes.push(Note::new("item/completed", &ItemNotificationParams { thread_id: self.id.clone(), turn_id, item, room_view: None }));
-                        }
-                        _ => continue,
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn tell_visible_items(&self, change: &Change, notes: &mut Vec<Note>) {
-        if let Change::Record { record, display } = change
-            && display.has_items()
-            && let Record::Item(row) = &**record
-            && row.visible
-        {
-            for shown in display.iter_shown() {
-                let ShownRef::Item(item, _) = shown else { continue };
-                let told = self.acked.window.iter().find(|held| held.item.id() == item.id()).map_or(item, |held| held.item.as_ref());
-                notes.push(item_completed(&self.id, row, told));
-            }
-        }
-    }
-
-    fn derived_notes(&self, change: &Change, title_before: &Option<String>, queue_before: &[Value], browser_approval_resolved: bool, notes: &mut Vec<Note>) {
-        let thread = &self.id;
-        match change {
-            Change::Record { record, .. } => match &**record {
-                Record::Run(run) => {
-                    if let Some(mut turn) = turn_of(run) {
-                        if let Some((_, stop, termination)) =
-                            self.completed_reasons.as_ref().filter(|(rid, ..)| run.phase == RunPhase::Completed && rid == run.rid.as_str())
-                        {
-                            turn.stop_reason = stop.clone();
-                            turn.termination_reason = termination.clone();
-                        }
-                        let method = if run.phase == RunPhase::Started { "turn/started" } else { "turn/completed" };
-                        notes.push(Note::new(method, &TurnNotificationParams { thread_id: thread.clone(), turn }));
-                        // The runtime changes at both ends: busy with its spinner as the turn begins, idle as it ends. A hidden
-                        // input's start is published with the runtime's next change (`RunSlot::hidden`).
-                        let hidden_start =
-                            run.phase == RunPhase::Started && self.run.as_ref().is_some_and(|slot| slot.hidden && slot.turn.as_str() == run.rid.as_str());
-                        if hidden_start {
-                            self.runtime_held.store(true, SeqCst);
-                        } else {
-                            notes.push(self.runtime_note());
-                        }
-                    }
-                }
-                // Publish `thread/queue/changed` whenever the visible queue projection changes (including
-                // `QueueAction::Update` transitioning an unknown-outcome entry to held); unchanged edits emit nothing.
-                Record::Queue(queue) => {
-                    if self.acked.queued_rows() != queue_before {
-                        notes
-                            .push(Note::new("thread/queue/changed", &ThreadQueueChangedParams { thread_id: thread.clone(), queued: self.acked.queued_rows() }));
-                    }
-                    if matches!(queue.action, QueueAction::Enqueue | QueueAction::Prioritize)
-                        && let Some(active) = self.cell.run.load_full()
-                    {
-                        active.signals.notify_queue_durable();
-                    }
-                }
-                Record::Approval(approval) if approval.phase != ApprovalPhase::Requested && !browser_approval_resolved => {
-                    notes.push(self.section_note(&Section::Approvals(self.acked.sections.approvals.clone().unwrap_or_default())));
-                }
-                Record::Meta(_) | Record::Session(_) => {
-                    if let Record::Meta(meta) = &**record
-                        && let mixdog_store::schema::blob::Slot::Inline(header) = &meta.change
-                    {
-                        // `toolMode` is runtime state (Node's `runtime.toolMode`), moved by `thread/setToolMode` in the header.
-                        if header.set.contains_key("toolMode") {
-                            notes.push(self.runtime_note());
-                        }
-                        if WORKFLOW_KEYS.iter().any(|key| header.set.contains_key(*key) || header.unset.iter().any(|unset| unset.as_str() == *key)) {
-                            notes.push(self.workflow_note());
-                        }
-                    }
-                    if self.acked.sections.title != *title_before
-                        && let Some(title) = &self.acked.sections.title
-                    {
-                        notes.push(Note::new("thread/name/updated", &ThreadNameUpdatedParams { thread_id: thread.clone(), title: title.clone() }));
-                    }
-                }
-                _ => {}
-            },
-            Change::Section(section) => notes.push(self.section_note(section)),
-            _ => {}
-        }
-    }
-
-    fn section_note(&self, section: &Section) -> Note {
-        fn note<T: Serialize>(method: &'static str, thread: &ThreadId, value: T) -> Note {
-            Note::new(method, &ThreadSectionParams { thread_id: thread.clone(), value })
-        }
-        let t = &self.id;
-        match section {
-            Section::Runtime(_)
-            | Section::ProgressHint(_)
-            | Section::Spinner(_)
-            | Section::SpinnerQuiet(_)
-            | Section::Command(_)
-            | Section::Toasts(_)
-            | Section::ActiveTools(_)
-            | Section::SetupChanged(_)
-            | Section::TurnLoop(_) => self.runtime_note(),
-            Section::Route(_) | Section::TurnEffort(_) => note("thread/route/updated", t, self.acked.route()),
-            Section::Context(_) => note("thread/context/updated", t, self.acked.context()),
-            Section::Todo(v) => note("thread/todo/updated", t, v),
-            Section::Goal(Some(v)) => Note::new("thread/goal/updated", &ThreadValueParams { thread_id: t.clone(), value: v.clone() }),
-            Section::Goal(None) => Note::new("thread/goal/cleared", &ThreadIdParams { thread_id: t.clone() }),
-            Section::QuotaResume(v) => note("thread/quotaResume/updated", t, v),
-            Section::Agents(v) => note("thread/agents/updated", t, v),
-            Section::ShellJobs(v) => note("thread/shellJobs/updated", t, v),
-            Section::Workspace(v) => note("thread/workspace/updated", t, v),
-            Section::Approvals(v) => note("thread/approvals/updated", t, v),
-            Section::PromptRestore(v) => note("thread/promptRestore", t, v),
-            Section::PendingUndo(v) => note("thread/pendingUndo/updated", t, v),
-            Section::UndoScope(v) => note("thread/undoScope/updated", t, v),
-            Section::ProviderAccount(v) => note("thread/providerAccount/changed", t, v),
-            Section::Remote(v) => note("thread/remote/updated", t, v),
-            Section::SetupUiRequest(v) => note("thread/setupUiRequest/updated", t, v),
-            Section::RoomView(v) => note("thread/roomView/updated", t, v),
-        }
-    }
-
-    /// The runtime section with the storage state as it is now, the held start still held (see [`Self::view`]).
-    fn storage_note(&self) -> Note {
-        let mut value = self.acked.runtime(self.storage());
-        if self.runtime_held.load(SeqCst) {
-            value.busy = false;
-            value.spinner = None;
-        }
-        Note::new("thread/runtime/updated", &ThreadSectionParams { thread_id: self.id.clone(), value })
-    }
-
-    /// The workflow section as the header and a staged workflow's published meta give it ([`SessionState::workflow`]).
-    fn workflow_note(&self) -> Note {
-        Note::new("thread/workflow/updated", &ThreadSectionParams { thread_id: self.id.clone(), value: self.acked.workflow() })
-    }
-
-    fn runtime_note(&self) -> Note {
-        self.runtime_held.store(false, SeqCst);
-        Note::new("thread/runtime/updated", &ThreadSectionParams { thread_id: self.id.clone(), value: self.acked.runtime(self.storage()) })
-    }
-
-    fn effect_done(&mut self, effect: Effect) {
-        match effect {
-            // A stored receipt's entry is withdrawn by a failed barrier, never held: it comes here at its record's ordinal.
-            Effect::Kept { tx, value } => self.effect_done(Effect::Reply { op: None, tx, value }),
-            Effect::Stored { op, tx, value } => self.effect_done(Effect::Reply { op, tx, value }),
-            Effect::Reply { op, tx, value } => {
-                // The first reply of a created thread is its `session` record's: the thread exists.
-                self.uncreated = false;
-                if let Some(seed) = self.seed.take() {
-                    seed.keep();
-                }
-                if let Some(op) = &op {
-                    self.ops.applied(op, &value);
-                }
-                // A change released by the pump is answered once its view is published (`replies_after_publish`).
-                match tx {
-                    Some(tx) if self.releasing => self.replies_after_publish.push((tx, value)),
-                    Some(tx) => {
-                        let _ = tx.send(Ok(Reply::Value(value)));
-                    }
-                    None => {}
-                }
-            }
-            Effect::InputDurable => {
-                if let Some(run) = &self.run {
-                    run.input.send_replace(InputState::Durable);
-                }
-            }
-            Effect::ItemAck(tx) | Effect::MarkAck(tx) => {
-                let _ = tx.send(Ok(()));
-            }
-            Effect::PublishApproval(request) => {
-                self.deps.server_requests.publish(request);
-                // `approveToolRequest` sets the spinner's `tool-approval` before `requestToolApproval` (turn.mjs:295-296): the
-                // request's frame shows that mode, however the run's mark and this effect reached the actor.
-                if self.run.is_some() && self.spinner().is_some_and(|spinner| spinner.get("mode").and_then(Value::as_str) != Some("tool-approval")) {
-                    self.patch_spinner([("mode", json!("tool-approval"))]);
-                }
-                // `set({ toolApproval })` flushes immediately (`draft-store.mjs:69-71`).
-                let mark = super::phone_frame::Mark { immediate: true, ..Default::default() };
-                let flushed = self.frames.mark(mark, tokio::time::Instant::now());
-                self.publish_frame(flushed);
-            }
-            Effect::Resolved(aid, resolution) => {
-                self.book.resolved(aid, &resolution);
-                self.deps.server_requests.resolved(&aid.request_id(), resolved_frame(&self.id, aid, &resolution));
-            }
-            Effect::RecomputePrompts { publish } => self.recompute_prompts(publish),
-            // The failed end is in the acked window, where the settlement reads it; the Goal settles after.
-            Effect::TurnClosed { turn, settle } => {
-                self.begin_quota_settlement(&turn);
-                self.settle_goal(settle);
-            }
-            Effect::AfterPublish(tx) => self.after_publish.push(tx),
-            Effect::Decided(_) => {}
-            Effect::Draft(write, ack) => self.draft_push(write, ack),
-            Effect::WakeNotification { qid, task_id } => self.wake_queued_notification(&qid, task_id.as_deref()),
-            Effect::ChainUndo { .. } => {}
-            Effect::SteerCommit(commit) => self.complete_steer_commit(*commit),
-        }
-    }
-
-    fn rebuild_projected(&mut self) {
-        let mut projected = self.acked.clone();
-        for change in self.outbox.changes() {
-            projected.apply(change, None);
-        }
-        projected.sections.workspace = super::thread_settings::with_project_move(projected.sections.workspace.take(), &projected.header);
-        self.projected = projected;
-    }
-
-    /// A step began (a replay's settled signal, `replay_settled.rs`).
-    fn stepping(&self) {
-        #[cfg(feature = "replay-settled")]
-        if let Some(lane) = &self.ch.settled {
-            lane.stepping();
-        }
-    }
-
-    /// A step ended (a replay's settled signal): idle when it left nothing in flight, every record acknowledged by the store, every
-    /// job reported (the actor holds the only strong sender left: a job waiting on the clock or a registration holds a weak one).
-    fn stepped(&self) {
-        #[cfg(feature = "replay-settled")]
-        if let Some(lane) = &self.ch.settled {
-            let left = if !self.outbox.is_empty() {
-                Some("a record not yet acknowledged by its store")
-            } else if self.jobs_tx.strong_count() > 1 {
-                Some("a job in flight")
-            } else if !self.jobs_rx.is_empty() {
-                Some("a job's answer not yet taken")
-            } else {
-                None
-            };
-            lane.stepped(left);
-        }
-    }
-
-    fn publish(&mut self, notes: Vec<Note>) {
-        let now = tokio::time::Instant::now();
-        let mut out = Vec::with_capacity(notes.len() + 1);
-        // `settleTurn` flushes after the turn's close was set (`publishTurnClose`, turn.mjs:605-664: the idle runtime among
-        // it), so the runtime note the close put right behind the completion goes in the completion's frame, not in one of its own.
-        // That frame goes out there, before anything the chain changes next (`flushEmit`): what the same release holds after it (the
-        // next turn's start, whose rows a positioned subscription gets as their unit behind the release) waits for a frame of its own.
-        let mut settling = false;
-        for note in notes {
-            let Some(mut mark) = super::phone_frame::mark_of(&note) else {
-                out.push(note);
-                continue;
-            };
-            if settling && note.method != "thread/runtime/updated" {
-                settling = false;
-                let flushed = self.frames.flush();
-                self.push_frame(flushed, &mut out);
-            }
-            let closes = settling;
-            settling = std::mem::take(&mut mark.now);
-            self.frames.mark(mark, now);
-            out.push(note);
-            if closes {
-                let flushed = self.frames.flush();
-                self.push_frame(flushed, &mut out);
-            }
-        }
-        if settling {
-            let flushed = self.frames.flush();
-            self.push_frame(flushed, &mut out);
-        }
-        self.publish_notes(out);
-    }
-
-    fn publish_frame(&mut self, flushed: Option<bool>) {
-        let mut notes = Vec::new();
-        self.push_frame(flushed, &mut notes);
-        if !notes.is_empty() {
-            self.publish_notes(notes);
-        }
-    }
-
-    /// `thread/frame`: one of Node's publications of the session's state (`phone_frame.rs`). None once a delete closed the thread:
-    /// Node's host dropped a deleted session's subscription and projection (`forgetDeletedSession`, `session-host-lifecycle.ts` at
-    /// b6f10295a), so the turn the delete stopped published no further state to a phone.
-    fn push_frame(&mut self, flushed: Option<bool>, notes: &mut Vec<Note>) {
-        let Some(structure_changed) = flushed else { return };
-        if self.deleting {
-            return;
-        }
-        let previews = self.tool_args_shown();
-        let structure_changed = structure_changed || !previews.is_empty();
-        notes.extend(previews);
-        let params = mixdog_app_protocol::v2::thread::ThreadFrameParams { thread_id: self.id.clone(), structure_changed };
-        notes.push(Note::new("thread/frame", &params));
-    }
-
-    /// The provisional cards whose streamed arguments changed since the last frame, each as its `item/started` with a bounded
-    /// preview of them for input. Display only: the card the session keeps, stores and replays has none of them.
-    fn tool_args_shown(&mut self) -> Vec<Note> {
-        let live = &self.projected.live;
-        let changed = self.tool_args.take_changed(|item| provisional_card(live, item).is_some());
-        changed
-            .into_iter()
-            .filter_map(|(item, preview)| {
-                let card = provisional_card(live, &item)?;
-                let mut shown = card.item.clone();
-                if let ThreadItem::ToolCall { input, .. } = &mut shown {
-                    *input = preview;
-                }
-                let params = ItemNotificationParams { thread_id: self.id.clone(), turn_id: card.turn.clone(), item: shown, room_view: None };
-                Some(Note::new("item/started", &params))
-            })
-            .collect()
-    }
-
-    /// What a started call shows of its streaming arguments, for its card while it is a provisional one the session shows.
-    pub(super) fn on_tool_args(&mut self, turn: &TurnId, item: mixdog_core_api::ids::ItemId, preview: Value) {
-        if !self.active(turn) || provisional_card(&self.projected.live, &item).is_none() {
-            return;
-        }
-        self.tool_args.set(item, preview);
-        self.frames.mark(super::phone_frame::Mark::default(), tokio::time::Instant::now());
-    }
-
-    /// The view's items, each provisional card with the preview of its streaming arguments for input: a snapshot taken
-    /// now shows what the last frame told.
-    fn items_with_previews(&self) -> Option<Arc<[Arc<ThreadItem>]>> {
-        if self.tool_args.is_empty() {
-            return None;
-        }
-        let items = SessionView::items_of(&self.acked);
-        Some(
-            items
-                .iter()
-                .map(|item| match self.tool_args.current(item.id()) {
-                    Some(preview) if provisional_card(&self.acked.live, item.id()).is_some() => {
-                        let mut shown = (**item).clone();
-                        if let ThreadItem::ToolCall { input, .. } = &mut shown {
-                            *input = preview.clone();
-                        }
-                        Arc::new(shown)
-                    }
-                    _ => item.clone(),
-                })
-                .collect(),
-        )
-    }
-
-    fn publish_notes(&mut self, mut notes: Vec<Note>) {
-        // A deleted session leaves its viewers before its turn is stopped (`deleteSessionLocked`
-        // drops the projection first): the stopped turn's rows reach no client.
-        if self.deleting {
-            notes.retain(|note| !(note.method.starts_with("item/") || note.method.starts_with("turn/")));
-        }
-        let start = self.seq + 1;
-        let frames: Vec<FeedFrame> = notes
-            .iter()
-            .enumerate()
-            .map(|(i, note)| {
-                let seq = start + i as u64;
-                super::frames::feed_frame(note, &self.feed_id, &self.epoch, seq)
-            })
-            .collect();
-        self.seq += frames.len() as u64;
-        let now = self.deps.clock.now_ms();
-        let streaming_only = !notes.is_empty() && notes.iter().all(|note| STREAMING_DELTAS.contains(&note.method));
-        if streaming_only
-            && self.feed.defers()
-            && self.deferred_frames + frames.len() <= VIEW_DEFER_FRAMES
-            && now.saturating_sub(self.view_built_ms) < VIEW_DEFER_MS
-        {
-            self.deferred_frames += frames.len();
-            // The actor is the feed's only producer and assigns contiguous seqs.
-            let _ = self.feed.publish_deferred(&frames);
-        } else {
-            let view = Arc::new(self.view());
-            self.cell.view.store(view.clone());
-            // The actor is the feed's only producer and assigns contiguous seqs.
-            let _ = self.feed.publish(&frames, Some(view));
-            self.deferred_frames = 0;
-            self.view_built_ms = now;
-            // The history change is out: no frame of the new lineage is delivered by a grant of the old one.
-            if let Some(cut) = self.rebase_cut.take() {
-                self.rebase_grants(cut);
-            }
-        }
-        let resolved = std::mem::take(&mut self.room_approvals_resolved);
-        let moved = std::mem::take(&mut self.room_questions_moved);
-        if let Some(member) = mixdog_core_base::rooms::ids::room_member_of_session(self.id.as_str()) {
-            for approval in &resolved {
-                self.deps.room_members.approval_resolved(&member.room_id, approval);
-            }
-            if moved {
-                self.deps.room_members.questions_moved(&member.room_id);
-            }
-        }
-    }
-
     /// After a rewind or a clear that removed the records from `cut` on: each positioned subscription keeps what it held
     /// below `cut` in the new lineage. A range cut through ends where the transcript now ends; one wholly removed is
     /// retired; a followed tail follows on from `cut`, the removed rows' surviving predecessor or the new start.
@@ -4635,138 +3883,6 @@ impl SessionActor {
         view
     }
 
-    fn update_turn_end_changes(&mut self, patch: TurnChangesPatch, tx: oneshot::Sender<Result<(), CoreError>>) {
-        if let TurnChangesPatch::Checkpoint { checkpoint_id, changes } = &patch {
-            let cp = checkpoint_id.trim();
-            if cp.is_empty() {
-                let _ = tx.send(Ok(()));
-                return;
-            }
-            let active_matches = self.run.as_ref().is_some_and(|run| {
-                run.transcript.get("checkpointId").and_then(Value::as_str).map(str::trim) == Some(cp)
-                    || run.review.checkpoint().as_deref().map(str::trim) == Some(cp)
-            });
-            if active_matches {
-                self.late_turn_changes.insert(cp.to_owned(), changes.clone());
-                let _ = tx.send(Ok(()));
-                return;
-            }
-        }
-        self.turn_end_amends.push_back((patch, tx));
-        self.next_turn_end_amend();
-    }
-
-    /// Starts the next waiting amend. One runs at a time and a checkpoint's value is read from the review when its
-    /// turn comes, so a value captured before a later state change is never stored over it. A checkpoint whose
-    /// record is gone keeps its stored end: that is the turn's history, the record only what can still be undone.
-    fn next_turn_end_amend(&mut self) {
-        if self.turn_end_amending {
-            return;
-        }
-        let Some((patch, tx)) = self.turn_end_amends.pop_front() else {
-            return;
-        };
-        self.turn_end_amending = true;
-        let (ltx, landed) = oneshot::channel();
-        self.when_writes_landed(ltx);
-        let (store, lanes, id, jobs) = (self.deps.store.clone(), self.deps.lanes, self.id.clone(), self.jobs_tx.clone());
-        let review = self.deps.turn_review.clone();
-        drop(mixdog_rt::spawn("turn-end-changes-lookup", TaskClass::Work, async move {
-            let _ = landed.await;
-            let patch = match patch {
-                TurnChangesPatch::Checkpoint { checkpoint_id, .. } => {
-                    match super::turn_snapshot::read_turn_changes_outcome(&review, id.as_str(), &checkpoint_id).await {
-                        super::turn_snapshot::TurnChangesOutcome::Ready(changes) => Some(TurnChangesPatch::Checkpoint { checkpoint_id, changes }),
-                        super::turn_snapshot::TurnChangesOutcome::Missing | super::turn_snapshot::TurnChangesOutcome::Unchanged => None,
-                    }
-                }
-                TurnChangesPatch::ClearAll => Some(TurnChangesPatch::ClearAll),
-            };
-            let rows = if let Some(patch) = &patch {
-                store.unheld(&id).await;
-                let token = CancellationToken::new();
-                let thread = id.clone();
-                let checkpoint_id = match patch {
-                    TurnChangesPatch::Checkpoint { checkpoint_id, .. } => Some(checkpoint_id.clone()),
-                    TurnChangesPatch::ClearAll => None,
-                };
-                mixdog_core_base::support::on_lane_wait(lanes.io, &token, move |lane| store.turn_end_rows_for_amend(lane, &thread, checkpoint_id.as_deref()))
-                    .await
-                    .and_then(|read| read)
-            } else {
-                Ok(Vec::new())
-            };
-            let _ = jobs.send(JobDone::TurnEndRowsForAmend { rows, patch, tx });
-        }));
-    }
-
-    fn apply_turn_end_amends(&mut self, rows: Vec<ItemRecord>, patch: TurnChangesPatch, tx: oneshot::Sender<Result<(), CoreError>>) {
-        let mut amends: Vec<(Record, Vec<Shown>)> = Vec::new();
-        for record in rows {
-            if record.form != Form::Display {
-                continue;
-            }
-            let Slot::Inline(Value::Object(mut body)) = record.body.clone() else {
-                continue;
-            };
-            if body.get("kind").and_then(Value::as_str) != Some("turndone") {
-                continue;
-            }
-            let desired: Option<Value> = match &patch {
-                TurnChangesPatch::Checkpoint { checkpoint_id, changes } => {
-                    let row_cp = body.get("checkpointId").and_then(Value::as_str).map(str::trim);
-                    if row_cp != Some(checkpoint_id.trim()) {
-                        continue;
-                    }
-                    changes.as_ref().filter(|c| !c.files.is_empty()).and_then(|c| serde_json::to_value(c).ok())
-                }
-                TurnChangesPatch::ClearAll => {
-                    if !body.contains_key("changes") {
-                        continue;
-                    }
-                    None
-                }
-            };
-            if body.get("changes") == desired.as_ref() {
-                continue;
-            }
-            match desired {
-                Some(val) => {
-                    body.insert("changes".into(), val);
-                }
-                None => {
-                    body.shift_remove("changes");
-                }
-            }
-            let next = Value::Object(body);
-            let updated_record = ItemRecord { body: Slot::Inline(next.clone()), ..record.clone() };
-            let shown: Vec<Shown> = super::transcript::display_item(&updated_record, &next).map(Shown::Update).into_iter().collect();
-            let amend = Record::Amend(AmendRecord { iid: record.iid, op: None, refs: record.refs, body: Slot::Inline(next) });
-            amends.push((amend, shown));
-        }
-        if amends.is_empty() {
-            let _ = tx.send(Ok(()));
-            return;
-        }
-        let last = amends.len() - 1;
-        let (ack_tx, ack_rx) = oneshot::channel();
-        let mut ack_tx = Some(ack_tx);
-        self.outbox.begin_unit(false);
-        for (idx, (amend, shown)) in amends.into_iter().enumerate() {
-            let effects = if idx == last { ack_tx.take().map(Effect::MarkAck).into_iter().collect() } else { Vec::new() };
-            self.accept_record(amend, Class::Normal, Display::Items(shown), Vec::new(), effects);
-        }
-        self.outbox.end_unit();
-        tokio::spawn(async move {
-            let res = match ack_rx.await {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(err)) => Err(CoreError::Internal { incident_id: format!("turn-end-amend: {err:?}").into() }),
-                Err(_) => Err(CoreError::Internal { incident_id: "turn-end-amend ack dropped".into() }),
-            };
-            let _ = tx.send(res);
-        });
-    }
-
     /// The control cell follows the projected state.
     fn publish_cell(&self) {
         // A test reads the queue with the unacknowledged count: the count it finds is never older than the queue beside it.
@@ -4802,141 +3918,6 @@ impl SessionActor {
         if was_outstanding && !self.save_risk.outstanding() {
             tracing::info!(session = self.id.as_str(), "the conversation save failure is resolved: the session's warning is withdrawn");
             self.deps.notices.save_resolved(self.id.as_str());
-        }
-    }
-
-    fn on_durability(&mut self, msg: FromDurability) {
-        match msg {
-            FromDurability::Acked { generation, ordinals } => self.durability_acked(generation, ordinals),
-            FromDurability::Failed { generation, entries, error } => self.durability_failed(generation, entries, error),
-            FromDurability::Pending(pending) => self.pending = pending,
-            FromDurability::Retried(result) => self.durability_retried(result),
-            FromDurability::Redacted => {}
-        }
-    }
-
-    fn durability_acked(&mut self, generation: u64, ordinals: Vec<(u64, u64)>) {
-        if generation != self.generation {
-            return;
-        }
-        self.indeterminate = false;
-        let owed = self.save_risk.outstanding();
-        self.save_risk.acked(&ordinals);
-        for &(id, ordinal) in &ordinals {
-            self.outbox.acked(id, ordinal);
-            if let Some((rid, call)) = self.draft_results.remove(&id) {
-                let journal = match self.run.as_mut().filter(|run| run.turn.as_str() == rid) {
-                    Some(run) => Some(&mut run.journal),
-                    None => self.ended_drafts.get_mut(&rid).map(|(journal, _)| journal),
-                };
-                if let Some(journal) = journal {
-                    journal.result_landed(&call);
-                }
-            }
-        }
-        if owed {
-            tracing::info!(
-                session = self.id.as_str(),
-                generation,
-                records = ordinals.len(),
-                ?ordinals,
-                unsaved = self.save_risk.retained.len(),
-                "a commit was acknowledged while earlier records were unsaved"
-            );
-        }
-        if !self.outbox.has_unsaved() {
-            for rid in std::mem::take(&mut self.drafts_after_save) {
-                self.ended_drafts.remove(&rid);
-                self.draft_push(super::turn_draft::DraftWrite::Remove { rid }, None);
-            }
-        }
-        self.settle_save_notice(owed);
-    }
-
-    fn durability_failed(&mut self, generation: u64, entries: Vec<u64>, error: super::seams::BarrierError) {
-        if generation != self.generation {
-            return;
-        }
-        let (units, kinds) = self.outbox.batch_summary(&entries);
-        let (outcome, stage, said) = match &error {
-            super::seams::BarrierError::Failed { io_kind, cause } => ("not_applied", io_kind.clone(), cause.clone()),
-            super::seams::BarrierError::Indeterminate { io_kind, cause } => ("unknown", io_kind.clone(), cause.clone()),
-        };
-        tracing::warn!(
-            session = self.id.as_str(),
-            generation,
-            ?units,
-            ?entries,
-            records = kinds.len(),
-            ?kinds,
-            stage = &*stage,
-            outcome,
-            cause = &*said,
-            "a commit failed"
-        );
-        let retain = matches!(error, super::seams::BarrierError::Failed { .. });
-        if !retain {
-            self.save_risk.unknown.extend(self.outbox.attempted_conversation(&entries));
-        }
-        let (error, cause) = match error {
-            super::seams::BarrierError::Failed { io_kind, cause } => (CoreError::BarrierFailed { scope: "thread".into(), io_kind }, cause),
-            super::seams::BarrierError::Indeterminate { cause, .. } => {
-                self.indeterminate = true;
-                (CoreError::StorageIndeterminate { scope: "thread".into() }, cause)
-            }
-        };
-        if self.cell.closed.load(SeqCst) && !self.close_undone() {
-            self.exit_unwritten(error, &cause);
-            return;
-        }
-        if std::mem::take(&mut self.unload_due) {
-            tracing::warn!("session {}: its close failed on a write; it stays open with its unwritten records held", self.id.as_str());
-            self.unload_owed = true;
-            self.answer_idle();
-        }
-        self.answer_closes();
-        self.hold_failed(&error, cause, retain);
-        self.save_risk.retained.extend(self.outbox.unsaved_conversation());
-        tracing::warn!(
-            session = self.id.as_str(),
-            generation,
-            unsaved = self.outbox.unsaved_records().count(),
-            unknown = self.save_risk.unknown.len(),
-            "records left unsaved by the failed commit"
-        );
-        if self.save_risk.outstanding() {
-            self.deps.notices.save_failed(self.id.as_str());
-        }
-    }
-
-    fn durability_retried(&mut self, result: Result<(), super::seams::BarrierError>) {
-        self.indeterminate = result.is_err();
-        for told in self.reconciles.drain(..) {
-            let _ = told.send(result.as_ref().map(|_| ()).map_err(|_| CoreError::StorageIndeterminate { scope: "thread".into() }));
-        }
-        match &result {
-            Ok(()) => {
-                let owed = self.save_risk.outstanding();
-                tracing::info!(
-                    session = self.id.as_str(),
-                    reconciled = ?self.save_risk.unknown,
-                    unsaved = self.save_risk.retained.len(),
-                    "the log's unknown outcome was reconciled"
-                );
-                self.save_risk.unknown.clear();
-                self.settle_save_notice(owed);
-            }
-            Err(error) => {
-                tracing::warn!(session = self.id.as_str(), ?error, "the log's unknown outcome could not be reconciled");
-                if self.outbox.is_empty() && std::mem::take(&mut self.unload_due) {
-                    if self.cell.closed.load(SeqCst) {
-                        self.close_undone();
-                    }
-                    self.unload_owed = true;
-                    self.answer_closes();
-                    self.answer_idle();
-                }
-            }
         }
     }
 
@@ -5060,77 +4041,6 @@ impl SessionActor {
                 let _ = done.send(self.close_work("exit"));
             }
         }
-    }
-
-    fn abort_requests(&mut self, turn: TurnId) {
-        self.show_stopping(&turn);
-        self.signal_attempts_stop_or_end(&turn);
-        if let Some(text) = self.run.as_ref().filter(|run| run.turn == turn).map(|run| format!("Error: {}", run.cancel.reason())) {
-            for call in self.book.open_asks().filter_map(|ask| ask.call_id.as_ref()) {
-                Arc::make_mut(&mut self.abort_ended).insert(call.as_str().to_owned(), text.clone());
-            }
-            let now = self.deps.clock.now_ms();
-            for aid in self.book.take_run(&turn) {
-                let interrupted = ApprovalResolution::Interrupted { at: now };
-                self.book.answer(aid, &interrupted);
-                self.resolve(aid, &turn, interrupted);
-            }
-        }
-    }
-
-    fn decided(&mut self, decision: mixdog_core_api::thread::Decision, arbitrated: Option<oneshot::Sender<Result<bool, CoreError>>>) {
-        let device = self.deps.devices.describe(decision.connection);
-        let at = self.deps.clock.now_ms();
-        let shown = self.cell.shown_approval.load_full();
-        let refused = super::approval_notification::refuses_remote_allow(decision.origin, shown.as_deref(), &decision.request, &decision.result);
-        let outcome = match (!refused).then(|| self.book.validate(&decision.request, &decision.result, device, at)) {
-            Some(Ok(Some(mut accepted))) => {
-                mixdog_core_base::approvals::word_as_the_persons(&mut accepted.resolution);
-                self.resolve(accepted.aid, &accepted.rid, accepted.resolution);
-                Ok(true)
-            }
-            None | Some(Ok(None)) => Ok(false),
-            Some(Err(error)) => Err(error),
-        };
-        match (arbitrated, outcome) {
-            (Some(arbitrated), outcome) => {
-                let _ = arbitrated.send(outcome);
-            }
-            (None, Err(error)) => self.deps.server_requests.response_rejected(decision.connection, error),
-            (None, Ok(_)) => {}
-        }
-    }
-
-    /// Re-derives the tool-policy surface from the acked header; runs see the new value on
-    /// their next authorize.
-    fn refresh_surface(&self) {
-        let next = self.deps.surfaces.surface(&self.id, &self.acked.header);
-        self.surface.send_if_modified(|current| {
-            let changed = **current != next;
-            if changed {
-                *current = Arc::new(next);
-            }
-            changed
-        });
-    }
-
-    /// Persists a resolution through the control reserve; applied at its ack.
-    fn resolve(&mut self, aid: ApprovalId, rid: &TurnId, resolution: ApprovalResolution) {
-        let (phase, by_client) = match &resolution {
-            ApprovalResolution::TimedOut { .. } => (ApprovalPhase::Expired, None),
-            ApprovalResolution::Decided { device, .. } => (ApprovalPhase::Decided, Text::try_from(device.as_str()).ok()),
-            _ => (ApprovalPhase::Decided, None),
-        };
-        let record = Record::Approval(ApprovalRecord {
-            aid: id(&aid.0.to_string()),
-            rid: id(rid.as_str()),
-            phase,
-            by_client,
-            at: self.deps.clock.now_ms(),
-            op: None,
-            body: Some(Slot::Inline(serde_json::to_value(&resolution).expect("protocol types serialize"))),
-        });
-        self.accept_record(record, Class::Control, Display::None, Vec::new(), vec![Effect::Resolved(aid, resolution)]);
     }
 
     fn on_deadline(&mut self) {
@@ -5866,85 +4776,6 @@ impl SessionActor {
         }))
     }
 
-    /// The id comes from the durable allocator off the actor, and a sub-agent's surface (`approvalSurface`, read by the
-    /// queue's `delegationSurface`) from its record and the agents' names; the request continues in [`Self::approval_id`].
-    /// Only a request of a delegated kind looks its surface up: a question's card never carries one, so it does not wait on it.
-    fn request_approval(&mut self, turn: TurnId, ask: ApprovalAsk, reply: oneshot::Sender<ApprovalResolution>) {
-        let ids = self.deps.approval_ids.clone();
-        let jobs = self.jobs_tx.clone();
-        let lookup = super::room_approval::is_delegated(&ask).then(|| (self.ch.directory.clone(), self.deps.agent_names.clone(), self.id.clone()));
-        tokio::spawn(async move {
-            let result = ids.next().await;
-            let lookup = lookup.and_then(|(directory, names, thread)| Some((directory.upgrade()?.outer()?, names, thread)));
-            let surface = match lookup {
-                Some((directory, names, thread)) => super::delegation::approval_surface(thread.as_str(), &directory, &*names).await,
-                None => None,
-            };
-            let _ = jobs.send(JobDone::ApprovalId { turn, ask, reply, result, surface });
-        });
-    }
-
-    /// An allocator failure fails the ask like a cancelled one: no request was shown.
-    fn approval_id(
-        &mut self,
-        turn: TurnId,
-        ask: ApprovalAsk,
-        reply: oneshot::Sender<ApprovalResolution>,
-        result: Result<ApprovalId, CoreError>,
-        surface: Option<super::delegation::ApprovalSurface>,
-    ) {
-        let aid = match result {
-            Ok(aid) if self.asks_for(&turn, &ask) => aid,
-            _ => {
-                let _ = reply.send(ApprovalResolution::Cancelled { at: self.deps.clock.now_ms() });
-                return;
-            }
-        };
-        // A sub-agent's request is shown where Node's `approvalSurface` puts it, the delegation's root (its own surface, a room
-        // seat's log), however many of the ancestors between are loaded: `lineage` reaches only the loaded parents.
-        let lineage = match &surface {
-            Some(root) => Lineage {
-                surface: super::delegation::room_log_surface(&root.session_id).unwrap_or_else(|| ThreadId::from(root.session_id.as_str())),
-                chain: self.lineage.chain.clone(),
-            },
-            None => self.lineage.clone(),
-        };
-        let request = ApprovalBook::request(aid, &self.id, &lineage, ask, self.deps.clock.now_ms());
-        let mut params = request_params(&request, &turn);
-        // Browser approvals use their own card (`params.request`, `BrowserApprovalHost`) and carry no tool card.
-        if request.ask.kind != ApprovalKind::Browser {
-            // Node's card of the request (`state.toolApproval`, `normalizeToolApprovalRequest` of the hook request:
-            // `room_approval.rs` `tool_approval`), which the phone shows as Node's did.
-            params["card"] = super::room_approval::tool_approval(&request);
-            params["card"]["id"] = json!(super::room_approval::card_id(&request.id.0.to_string()));
-            if let Some(surface) = &surface {
-                super::room_approval::delegate_card(&mut params["card"], surface);
-            }
-        }
-        let method = request.ask.kind.method();
-        let pending = PendingServerRequest {
-            id: aid.request_id(),
-            method,
-            thread: self.id.clone(),
-            surface: lineage.surface.clone(),
-            order: aid.0,
-            frame: request_frame(&request, params.clone()),
-        };
-        let mut persisted_params = params;
-        strip_ephemeral_approval_media(&mut persisted_params);
-        let record = Record::Approval(ApprovalRecord {
-            aid: id(&aid.0.to_string()),
-            rid: id(turn.as_str()),
-            phase: ApprovalPhase::Requested,
-            by_client: None,
-            at: self.deps.clock.now_ms(),
-            op: None,
-            body: Some(Slot::Inline(json!({ "method": method.as_str(), "params": persisted_params }))),
-        });
-        self.book.insert(request, turn, Some(reply));
-        self.accept_record(record, Class::Control, Display::None, Vec::new(), vec![Effect::PublishApproval(pending)]);
-    }
-
     fn on_inbox(&mut self, msg: Inbox) {
         match msg {
             Inbox::GoalChanged(goal) => self.goal_changed(goal),
@@ -6140,81 +4971,6 @@ impl SessionActor {
             },
             msg => self.on_inbox(msg),
         }
-    }
-
-    /// The card `key` of a visualize open a session working for this one drew in its panel. The header holds every card the
-    /// thread keeps, the pending ones included, so a card told again is no second one: that telling is answered once what
-    /// is stored before it, the first telling's record included, is durable.
-    fn owner_open(&mut self, key: String, row: Value, stored: oneshot::Sender<Result<(), RunError>>) {
-        if super::owner_opens::entry(&self.projected.header, &key).is_some() {
-            self.outbox.push(None, Change::Barrier, Vec::new(), vec![Effect::ItemAck(stored)]);
-            return;
-        }
-        // A row of a valid id always makes a record; `stored`, dropped otherwise, tells its waiter it was not stored.
-        let Some([(meta, _), (row, shown)]) = self.owner_open_records(&key, row, 0) else { return };
-        self.outbox.begin_unit(false);
-        self.accept_record(meta, Class::Normal, Display::None, Vec::new(), Vec::new());
-        self.accept_record(row, Class::Normal, shown, Vec::new(), vec![Effect::ItemAck(stored)]);
-        self.outbox.end_unit();
-    }
-
-    /// The records of card `key`: its header entry, then its `generation`th row.
-    fn owner_open_records(&self, key: &str, mut row: Value, generation: u64) -> Option<[(Record, Display); 2]> {
-        let iid = super::owner_opens::row_id(key, generation);
-        row["id"] = json!(iid);
-        let change = super::owner_opens::kept(key, &row, self.acked_end, generation);
-        let (record, shown) = Self::display_record(None, &iid, row)?;
-        Some([(Record::Meta(MetaRecord { op: None, change: Slot::Inline(change) }), Display::None), (Record::Item(record), Display::Items(shown))])
-    }
-
-    /// What a rewind to `to` makes of the cards whose rows it takes (those written at or after it): a card whose turn the
-    /// rewind keeps is shown again by a new row, one of a turn it takes (`cut` of the card's turn) leaves the header.
-    pub(super) fn owner_opens_after_rewind(&self, to: u64, cut: &dyn Fn(Option<&str>) -> bool) -> Vec<(Record, Display)> {
-        let mut gone = Vec::new();
-        let mut records = Vec::new();
-        for (key, entry) in super::owner_opens::entries(&self.projected.header) {
-            if entry.since < to {
-                continue;
-            }
-            if cut(entry.owner_turn()) {
-                gone.push(key.to_owned());
-            } else {
-                records.extend(self.owner_open_records(key, entry.row.clone(), entry.generation + 1).into_iter().flatten());
-            }
-        }
-        if !gone.is_empty() {
-            let change = super::owner_opens::forgotten(gone);
-            records.insert(0, (Record::Meta(MetaRecord { op: None, change: Slot::Inline(change) }), Display::None));
-        }
-        records
-    }
-
-    /// [`Self::owner_opens_after_rewind`], accepted after the rewind, with [`Self::skill_grants_after_rewind`].
-    pub(super) fn reshow_owner_opens(&mut self, to: u64, cut: &dyn Fn(Option<&str>) -> bool) {
-        let grants = self.skill_grants_after_rewind(cut);
-        for (record, display) in grants.into_iter().map(|record| (record, Display::None)).chain(self.owner_opens_after_rewind(to, cut)) {
-            self.accept_record(record, Class::Normal, display, Vec::new(), Vec::new());
-        }
-    }
-
-    /// The record by which a rewind forgets the user's invocations of skills reserved for them made in the turns it takes
-    /// (`cut`); `None` when it takes none of them.
-    pub(super) fn skill_grants_after_rewind(&self, cut: &dyn Fn(Option<&str>) -> bool) -> Option<Record> {
-        let change = super::skill_grants::after_rewind(&self.projected.header, cut)?;
-        Some(Record::Meta(MetaRecord { op: None, change: Slot::Inline(change) }))
-    }
-
-    /// The turns a rewind to ordinal `to` takes of the rows in view: those shown and those not yet stored (a running turn's rows
-    /// can be in only one of the two). Every cleanup of what those turns leave (the loop one of them opened, the user's invocations
-    /// of skills, the cards of work they launched) goes by this one set.
-    pub(super) fn turns_from(&self, to: u64) -> std::collections::HashSet<String> {
-        self.projected
-            .window
-            .iter()
-            .chain(&self.acked.window)
-            .filter(|row| row.ordinal.is_none_or(|ordinal| ordinal >= to))
-            .filter_map(|row| super::view::meta(&row.item).turn_id.as_ref().map(|turn| turn.as_str().to_owned()))
-            .collect()
     }
 
     #[allow(clippy::too_many_arguments)]

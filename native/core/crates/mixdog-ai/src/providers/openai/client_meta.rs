@@ -99,7 +99,9 @@ impl Metadata {
         let thread = options.thread.as_ref();
         let thread_id_raw = thread.map(|t| t.id.to_string().trim().to_owned()).filter(|s| !s.is_empty());
         let raw_thread = thread_id_raw.as_deref().or(Some(cache_key).filter(|s| !s.is_empty())).unwrap_or(raw_session);
-        let session_id = codex_uuid_v7(raw_session);
+        // The backend routes the prompt cache by the session id: an agent-owned session sends its owner-and-role identity,
+        // as its body's cache key does, and keeps its own thread id.
+        let session_id = super::cache_key::shared_session(options).unwrap_or_else(|| codex_uuid_v7(raw_session));
         let thread_id = codex_uuid_v7(raw_thread);
         let kind = Some(clean(options.request_kind.as_deref())).filter(|k| !k.is_empty()).unwrap_or(if raw_session.contains(":compact") {
             "compaction"

@@ -281,11 +281,14 @@ html[data-mixdog-mobile-tabs] .remote-claim-notice button {
   white-space: nowrap;
 }
 .mx-toast-close {
-  width: 20px;
-  height: 20px;
-  padding: 2px;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: 0;
   border: 0;
-  border-radius: var(--mx-radius-sm);
+  border-radius: var(--mx-radius-md);
   color: var(--mx-icon-muted);
   background: transparent;
 }

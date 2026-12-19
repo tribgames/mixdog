@@ -50,6 +50,7 @@ pub mod agent_world;
 pub mod auto_effort;
 pub mod boot;
 pub mod bot_work_summaries;
+pub mod builtin_agent_prompt;
 pub mod compact_hooks;
 pub mod compaction_follow;
 pub mod compaction_redactor;

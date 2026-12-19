@@ -1,7 +1,7 @@
 // Name/value pair rows shared by the MCP server editor and the custom
 // provider's HTTP headers: the row look (`extensions-mcp-list-row
 // extensions-mcp-pair-row`), the "+ Add" button and the row <-> record helpers.
-import { X } from 'lucide-react';
+import { Plus, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { t } from '../i18n';
 import { record } from '../record-utils';
@@ -99,7 +99,8 @@ export function PairRows({
           ])
         }
       >
-        + {t('Add')}
+        <Plus aria-hidden="true" size={16} />
+        {t('Add')}
       </button>
     </>
   );

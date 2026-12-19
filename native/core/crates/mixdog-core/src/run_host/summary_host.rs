@@ -90,6 +90,7 @@ impl SummaryDeps {
             deadline_of: None,
             notify: None,
             review: None,
+            background: None,
         };
         OneShot::standalone(self.clock.clone(), Arc::new(RandomJitter), Arc::new(TimerWait), Arc::new(StandardRetryDecider), tool_env, provider, cancel)
     }
@@ -192,6 +193,24 @@ fn attributed_session(thread: &ThreadId, attributed: bool) -> Option<String> {
     attributed.then(|| format!("{}:compact", thread.as_str()))
 }
 
+/// `resolveSessionContextMeta(provider, model, {}, { wholeWindow: true }).contextWindow`: the model's whole window, whatever
+/// share of it a session chose; `None` when nothing states it.
+pub fn whole_window(catalog: &CatalogService, provider: &str, model: &str) -> Option<u64> {
+    session_context_meta_with(catalog, provider, model, &json!({}), true)
+        .and_then(|meta| meta.context_window.as_f64())
+        .filter(|window| *window >= 1.0)
+        .map(|window| window as u64)
+}
+
+/// [`whole_window`] when the provider or the catalog states it; `None` where only a guess by model name would answer, so a
+/// guessed window never caps the trigger.
+pub fn stated_whole_window(catalog: &CatalogService, provider: &str, model: &str) -> Option<u64> {
+    mixdog_core_run::run_host::session_context_meta::stated_whole_window_meta(catalog, provider, model)
+        .and_then(|meta| meta.context_window.as_f64())
+        .filter(|window| *window >= 1.0)
+        .map(|window| window as u64)
+}
+
 /// `String(value || '').trim()`.
 pub(crate) fn trimmed(value: Option<&Value>) -> String {
     match value {
@@ -248,9 +267,7 @@ impl SummaryHost for ProcessSummaryHost {
     }
 
     fn whole_window(&self, provider: &str, model: &str) -> u64 {
-        session_context_meta_with(&self.deps.catalog, provider, model, &json!({}), true)
-            .and_then(|meta| meta.context_window.as_f64())
-            .map_or(0, |window| window as u64)
+        whole_window(&self.deps.catalog, provider, model).unwrap_or(0)
     }
 
     fn calibration(&self, provider: &str, _model: &str) -> f64 {

@@ -1430,7 +1430,8 @@ impl Writer {
         // An index the upgrade cannot read or write is the rebuild's, as any other it cannot open.
         // Each step in turn: an index of version 18 takes them all.
         let steps_taken = upgrade_from_18(data, path).and_then(|from_18| Ok(upgrade_from_19(path)? || from_18));
-        match steps_taken.and_then(|earlier| Ok(upgrade_from_20(path)? || earlier)) {
+        let steps_taken = steps_taken.and_then(|earlier| Ok(upgrade_from_20(path)? || earlier));
+        match steps_taken.and_then(|earlier| Ok(upgrade_from_21(path)? || earlier)) {
             Ok(true) => steps.push(("upgraded-in-place", Instant::now())),
             Ok(false) => {}
             Err(_) => steps.push(("in-place-upgrade-refused", Instant::now())),

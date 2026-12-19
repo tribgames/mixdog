@@ -215,18 +215,21 @@ struct Settings {
 
 #[async_trait]
 impl HeartbeatSettings for Settings {
-    async fn is_enabled(&self) -> Result<bool, String> {
+    async fn is_enabled(&self, _agent_id: &str) -> Result<bool, String> {
         self.asked.fetch_add(1, Ordering::SeqCst);
         if self.held.load(Ordering::SeqCst) {
             self.freed.notified().await;
         }
         Ok(self.enabled.load(Ordering::SeqCst))
     }
-    async fn mixy_exists(&self) -> Result<bool, String> {
+    async fn exists(&self, _agent_id: &str) -> Result<bool, String> {
         Ok(self.mixy.load(Ordering::SeqCst))
     }
-    async fn interval_ms(&self) -> Result<i64, String> {
+    async fn interval_ms(&self, _agent_id: &str) -> Result<i64, String> {
         Ok(INTERVAL)
+    }
+    async fn bot_ids(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
     }
 }
 
@@ -343,6 +346,7 @@ async fn rig(model: Option<&str>, seed: Option<Value>) -> Rig {
     *f.host.marks.lock().unwrap() = Some(marks.clone());
     let wake = Arc::new(MixyWake::new(f.rt.clone(), sessions.clone(), marks, store.clone()));
     let hb = Heartbeat::new(HeartbeatParts {
+        agent_id: MIXY_AGENT_ID.to_owned(),
         clock: clock.clone(),
         store: store.clone(),
         activity: activity.clone(),
@@ -420,7 +424,7 @@ impl Rig {
 async fn the_first_tick_comes_after_its_wait_and_the_rest_at_the_tick() {
     let r = rig(None, None).await;
     r.settings.enabled.store(false, Ordering::SeqCst);
-    let running = start_mixy_heartbeat(r.hb.clone(), Duration::from_millis(100), Duration::from_millis(400));
+    let running = start_mixy_heartbeat(HeartbeatFleet::solo(r.hb.clone()), Duration::from_millis(100), Duration::from_millis(400));
     run_for(&r, 50).await;
     assert_eq!(asked(&r), 0, "nothing before the first wait");
     run_for(&r, 200).await;
@@ -439,7 +443,7 @@ async fn the_first_tick_comes_after_its_wait_and_the_rest_at_the_tick() {
 async fn the_timers_follow_the_injected_clock_not_the_runtime_timer_alone() {
     let r = rig(None, None).await;
     r.settings.enabled.store(false, Ordering::SeqCst);
-    let running = start_mixy_heartbeat(r.hb.clone(), Duration::from_millis(100), Duration::from_millis(400));
+    let running = start_mixy_heartbeat(HeartbeatFleet::solo(r.hb.clone()), Duration::from_millis(100), Duration::from_millis(400));
     tokio::time::advance(Duration::from_secs(10)).await;
     for _ in 0..32 {
         tokio::task::yield_now().await;
@@ -453,7 +457,7 @@ async fn the_timers_follow_the_injected_clock_not_the_runtime_timer_alone() {
 #[tokio::test(start_paused = true)]
 async fn a_heartbeat_stopped_before_its_first_tick_never_ticks() {
     let r = rig(None, None).await;
-    let running = start_mixy_heartbeat(r.hb.clone(), Duration::from_millis(100), Duration::from_millis(400));
+    let running = start_mixy_heartbeat(HeartbeatFleet::solo(r.hb.clone()), Duration::from_millis(100), Duration::from_millis(400));
     run_for(&r, 50).await;
     running.stop().await;
     run_for(&r, 2_000).await;
@@ -464,7 +468,7 @@ async fn a_halt_is_at_once_and_the_wait_ends_with_the_check_running() {
     let r = rig(None, None).await;
     r.settings.enabled.store(false, Ordering::SeqCst);
     r.settings.held.store(true, Ordering::SeqCst);
-    let running = Arc::new(start_mixy_heartbeat(r.hb.clone(), Duration::from_millis(100), Duration::from_millis(400)));
+    let running = Arc::new(start_mixy_heartbeat(HeartbeatFleet::solo(r.hb.clone()), Duration::from_millis(100), Duration::from_millis(400)));
     for _ in 0..32 {
         tokio::task::yield_now().await; // both timers register at the start, not 10 ms into the first step
     }
@@ -670,6 +674,40 @@ async fn nineteen_unclosed_sessions_still_let_a_check_run() {
     r.step("woke", 1, 1, Some("Reported."), 19).await;
     assert_eq!(r.wakes(), [routine_item()]);
     assert_eq!(r.store.state().await.unreleased.len(), 19);
+}
+
+/// A bot's check sees only its own task sessions and the routines it owns, never its own chat
+/// or the held requests no bot owns; Mixy's sees everything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bots_check_reads_only_its_own_sessions_and_routines() {
+    let world = Arc::new(World::default());
+    let row =
+        |id: &str, source: &str| CatalogRow { id: id.into(), title: id.into(), source_name: source.into(), last_used_at: SEEN_FAR_AHEAD, ..Default::default() };
+    let scout_home = agent_home_session_id("scout").unwrap();
+    *world.rows.lock().unwrap() =
+        vec![row("sess_lead_1", ""), row("sess_task_scout", "agent:scout@run"), row("sess_task_other", "agent:other@run"), row(&scout_home, "")];
+    let routine = |name: &str, owner: &str| RoutineState {
+        name: name.into(),
+        owner_agent_id: owner.into(),
+        enabled: true,
+        consecutive_failures: 0,
+        last_failed_at: None,
+        result_delivery: None,
+    };
+    *world.routines.lock().unwrap() = vec![routine("scout-daily", "scout"), routine("mixy-daily", "lead")];
+    world.held.store(2, Ordering::SeqCst);
+    let facts = FactSources { catalog: world.clone(), watches: world.clone(), held: world.clone(), routines: world.clone() };
+
+    let scout = facts.collect(0, "scout").await.unwrap();
+    assert_eq!(scout.tasks.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["sess_task_scout"]);
+    assert!(scout.sessions.is_empty(), "its own chat is never news to it: {:?}", scout.sessions);
+    assert_eq!(scout.approvals, 0);
+    assert_eq!(scout.routines.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["scout-daily"]);
+
+    let mixy = facts.collect(0, MIXY_AGENT_ID).await.unwrap();
+    assert_eq!(mixy.tasks.len(), 2);
+    assert_eq!(mixy.approvals, 2);
+    assert_eq!(mixy.routines.len(), 2);
 }
 
 #[test]

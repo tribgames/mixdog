@@ -67,7 +67,7 @@ export const desktopExtraRoots = (platform) => (platform === 'linux' ? ['sharp',
  *   package.json                  compose_domains/rows.rs `package_version`
  *   src/skill-script-entry.mjs    compose.rs, mixdog-cli main.rs (and the office worker's script runtime reads src/runtime/office/authoring/pptx-script-entry.mjs)
  *   src/runtime/channels/data/voice-runtime-manifest.json   compose_flip.rs
- *   src/rules          run_host/rules.rs (shared, routes, lead, agent-mode, agent)
+ *   src/rules          run_host/rules.rs (shared, routes, lead, bot-mode, agent)
  *   src/output-styles  run_host/rules_lead.rs; compose_domains.rs; compose_mcp.rs
  *   src/agents         compose_flip.rs / compose_mcp.rs `build_agents`; mixdog-core-prompt real_sources.rs
  *   src/defaults       compose_mcp.rs `skill_roots` (the built-in skills);

@@ -103,6 +103,49 @@ fn a_model_family_drops_its_date_and_routing_prefix_so_snapshots_share_a_rule() 
 }
 
 #[test]
+fn a_trailing_star_is_a_prefix_of_the_folded_id_and_a_family_is_its_prefix() {
+    use mixdog_agent::tail_rules::model_tag_matches;
+    for model in ["gpt-6.3-astra", "gpt-6.3-mini", "GPT-6.3-Mini-20260101", "openrouter/gpt-6.3-astra"] {
+        assert!(model_tag_matches("gpt-6.3*", model), "{model}");
+    }
+    assert!(!model_tag_matches("gpt-6.3*", "gpt-6.2-astra"));
+    assert!(!model_tag_matches("gpt-6.3", "gpt-6.3-astra"), "a plain tag stays the exact family");
+    assert!(model_tag_matches("claude-opus*", "claude-opus-5-5"));
+    assert!(model_tag_matches("claude-opus*", "us.anthropic.claude-opus-5-5-v1:0"));
+    assert!(!model_tag_matches("claude-opus*", "claude-sonnet-5"));
+}
+
+#[test]
+fn a_tag_with_a_colon_names_the_raw_id_exactly() {
+    use mixdog_agent::tail_rules::model_tag_matches;
+    assert!(model_tag_matches("qwen3:32b", "qwen3:32b"));
+    assert!(model_tag_matches("Qwen3:32B", "qwen3:32b"));
+    assert!(!model_tag_matches("qwen3:32b", "qwen3:8b"));
+    assert!(!model_tag_matches("qwen3:32b", "qwen3"));
+    assert!(model_tag_matches("qwen3", "qwen3:8b"), "a plain tag still names the folded family");
+}
+
+#[test]
+fn provider_tags_match_case_insensitively() {
+    let rules = vec![OwnedTailRule { id: "p".into(), provider: vec!["OpenAI-OAuth".into()], text: "Nudge.".into(), ..Default::default() }];
+    let ctx = |provider: &str| TailContext { provider: provider.into(), language: None, role: TailRole::Lead };
+    assert_eq!(match_owned_tail_reminders(&ctx("openai-oauth"), "gpt-6.3", &rules).len(), 1);
+    assert!(match_owned_tail_reminders(&ctx("openai"), "gpt-6.3", &rules).is_empty());
+    let family = vec![OwnedTailRule { id: "a".into(), provider: vec!["Anthropic".into()], text: "Nudge.".into(), ..Default::default() }];
+    assert_eq!(match_owned_tail_reminders(&ctx("anthropic-oauth"), "claude-opus-5-5", &family).len(), 1);
+}
+
+#[test]
+fn a_route_provider_replaces_the_sessions_for_provider_scoped_rules() {
+    let reminder = mixdog_agent::tail_rules::DynamicTailReminder {
+        context: TailContext { provider: "anthropic-oauth".into(), language: None, role: TailRole::Lead },
+        rules: vec![OwnedTailRule { id: "o".into(), provider: vec!["openai-oauth".into()], text: "Hop nudge.".into(), ..Default::default() }],
+    };
+    assert_eq!(reminder.text("gpt-6.3-astra"), None);
+    assert_eq!(reminder.route_text(Some("openai-oauth"), "gpt-6.3-astra").as_deref(), Some("<system-reminder>Hop nudge.</system-reminder>"));
+}
+
+#[test]
 fn a_tool_loading_result_with_a_native_payload_gives_its_references_and_a_summary() {
     let result = json!({ "nativeToolSearch": { "provider": " OpenAI ", "toolReferences": [" read ", "", "grep"] } }).to_string();
     let parsed = parse_native_tool_search("tool_search", &result).unwrap();

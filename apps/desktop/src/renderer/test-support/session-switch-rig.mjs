@@ -210,7 +210,11 @@ export async function openSwitchPage(browser, { width = 1180, height = 820, phon
             for (let y = box.top; y < box.bottom; y += 1) {
               for (let x = box.left; x < box.right; x += 1) {
                 const at = (y * width + x) * 4;
-                if (Math.abs(data[at] - r) <= 60 && Math.abs(data[at + 1] - g) <= 60 && Math.abs(data[at + 2] - b) <= 60)
+                if (
+                  Math.abs(data[at] - r) <= 60 &&
+                  Math.abs(data[at + 1] - g) <= 60 &&
+                  Math.abs(data[at + 2] - b) <= 60
+                )
                   count += 1;
               }
             }

@@ -26,11 +26,14 @@ const HARNESS = `
   import { SteerContext } from './steer-actions';
   import { registerSentAttachments } from './attachment-menu';
   import { ConversationFindQueryContext } from './conversation-find-hint';
+  import { setScrollJumpLogEnabled } from './transcript-scroll-jump-log';
 
   const releases = [];
+  const diagnostics = [];
   window.mixdogDesktop = {
     invokeCapability: async () => ({ value: null }),
     perfLog(line) { if (line.startsWith('transcript-follow-release')) releases.push(line); },
+    rendererDiagnostic(record) { diagnostics.push(record); },
   };
   const steer = { actions: { sendNow() {}, cancel() {}, retry() {} }, draft: { current: null }, canSendNow: true };
   const noop = () => {};
@@ -79,6 +82,7 @@ const HARNESS = `
               markProgrammaticScroll={follow.markProgrammaticScroll} hasScrollGesture={follow.hasScrollGesture}
               hasTouchScroll={follow.holdsScrollCorrections} touchHoldsCorrections={follow.touchHoldsCorrections}
               onSelectionAutoScroll={follow.handleSelectionAutoScroll} onSelectionHold={follow.handleSelectionHold}
+              onFollowYield={follow.pause} onFollowReturn={follow.resume}
               renderRow={renderTranscriptRow} />
           </div>
         </div>
@@ -239,6 +243,16 @@ const HARNESS = `
       });
     },
     clicked: () => watchedClick,
+    // The scroll-jump log switched on or off (the settings switch), and the jump records it wrote since the last read.
+    jumpLog(on) { setScrollJumpLogEnabled(on); return watch(2); },
+    jumpRecords: () => diagnostics.splice(0).filter((record) => record.kind === 'scroll-jump'),
+    // Something other than the reader moves the view \`px\` in one step, as a stale offset restored would.
+    async shift(px) {
+      // Once the reader's last wheel has ended, momentum included.
+      while (pane.follow.hasScrollGesture()) await nextFrame();
+      document.querySelector('.transcript').scrollTop += px;
+      return watch(4);
+    },
   };
 `;
 
@@ -405,36 +419,31 @@ test('follow holds through a long turn: streaming, tool groups growing and foldi
   assert.deepEqual(errors, []);
 });
 
-test('a tool group or tool row the reader toggles at the followed end stays under the pointer; the end decides follow after', async (t) => {
+test('a tool group or tool row the reader toggles at the followed end keeps follow: the end stays in view every frame', async (t) => {
   const { page, errors } = await openPage(t);
   const settled = { items: [...history, prompt, reply('r0', 90, 2_000), ...tools('t0-', 5, 2_010)], busy: false };
   const mounted = await page.evaluate((s) => window.fixture.mount(s), settled);
   assert.ok(mounted.at(-1).following, 'mounted at the end, following');
   const toggle = async (selector, label) => {
     const { before, frames } = await page.evaluate((s) => window.fixture.toggle(s), selector);
+    assertHeld(frames, label);
     for (const [at, frame] of frames.entries()) {
-      // Within the end's own pixel: follow taken back lands the end exactly.
-      assert.ok(
-        frame.top !== null && Math.abs(frame.top - before) <= 1,
-        `${label} frame ${at}: the toggled header moved from ${before} to ${frame.top}`
-      );
+      assert.ok(Math.abs(frame.gap) <= 1, `${label} frame ${at}: the end is ${frame.gap}px below the viewport`);
     }
-    return frames.at(-1);
+    return { before, frames };
   };
   const group = '.tool-activity-header';
   const opened = await toggle(group, 'group opened');
-  assert.ok(opened.gap > 1, 'the opened group reaches below the view');
-  assert.equal(opened.following, false, 'the view left at the opened group follows no more');
-  const closed = await toggle(group, 'group closed');
-  assert.ok(closed.following && Math.abs(closed.gap) <= 1, 'closed again, the view stands at the end and follows');
-
-  await toggle(group, 'group opened again');
-  assert.ok((await page.evaluate(() => window.fixture.resume())).at(-1).following, 'back at the end, following');
+  const rise = opened.before - opened.frames.at(-1).top;
+  assert.ok(rise > 1, 'the opened group took its room above the end');
+  // Eased: the header rises over several frames, not in one step.
+  const steps = opened.frames.map((frame, at) => (at ? opened.frames[at - 1].top : opened.before) - frame.top);
+  assert.ok(steps.filter((step) => step > 0.5).length >= 2, `the header rose in one step: ${steps}`);
+  await toggle(group, 'group closed');
   const row = '.tool-activity-item-header[data-disclosure="true"]';
-  const rowOpened = await toggle(row, 'row opened');
-  assert.equal(rowOpened.following, false, 'the opened row reaches below the view');
-  const rowClosed = await toggle(row, 'row closed');
-  assert.ok(rowClosed.following && Math.abs(rowClosed.gap) <= 1, 'the row closed, the view follows at the end');
+  await toggle(group, 'group opened again');
+  await toggle(row, 'row opened');
+  await toggle(row, 'row closed');
   assert.deepEqual(errors, []);
 });
 
@@ -492,36 +501,18 @@ test('a tool group the reader closes at the followed end while a reply streams k
   assert.deepEqual(errors, []);
 });
 
-test('a tool group opened over the end and closed again while a reply streams gives follow back', async (t) => {
+test('a tool group the reader opens at the followed end while a reply streams keeps follow and the end in view', async (t) => {
   const { page, errors } = await openPage(t);
   const done = [...history, prompt, reply('r0', 90, 2_000), ...tools('t0-', 5, 2_010)];
   const streaming = (count) =>
     running(history, done.slice(history.length + 1), { liveItem: reply('r1', count, 3_000, true) });
   assert.ok((await page.evaluate((s) => window.fixture.mount(s), streaming(10))).at(-1).following, 'mounted following');
-  const opened = await page.evaluate(() => window.fixture.toggle('.tool-activity-header'));
-  assert.equal(opened.frames.at(-1).following, false, 'the opened group took the end out of view');
-  // The reply outruns the closing rows: the view never stands at the end on its own.
   const states = Array.from({ length: 12 }, (_, at) => streaming(20 + at * 30));
   const frames = await page.evaluate((s) => window.fixture.toggleStreaming('.tool-activity-header', s), states);
-  const settled = await page.evaluate((s) => window.fixture.step(s, 4), streaming(400));
-  assert.ok(frames.at(-1).following, 'closed again, the view follows');
-  assert.ok(settled.at(-1).following && Math.abs(settled.at(-1).gap) <= 1, 'the reply stays in view as it grows');
-  assert.deepEqual(errors, []);
-});
-
-test('a row closed while another the reader opened after it stays open does not take the view to the end', async (t) => {
-  const { page, errors } = await openPage(t);
-  const settled = { items: [...history, prompt, reply('r0', 90, 2_000), ...tools('t0-', 5, 2_010)], busy: false };
-  assert.ok((await page.evaluate((s) => window.fixture.mount(s), settled)).at(-1).following, 'mounted following');
-  await page.evaluate(() => window.fixture.toggle('.tool-activity-header'));
-  assert.ok((await page.evaluate(() => window.fixture.resume())).at(-1).following, 'the group open, back at the end');
-  const row = '.tool-activity-item-header[data-disclosure="true"]';
-  const last = await page.evaluate((s) => window.fixture.toggle(s), row);
-  assert.equal(last.frames.at(-1).following, false, 'the last row opened over the end');
-  const other = await page.evaluate((s) => window.fixture.toggle(s, 40, 0), row);
-  const closed = await page.evaluate((s) => window.fixture.toggle(s), row);
-  assert.equal(closed.frames.at(-1).following, false, 'the other row is still open: the view stays with it');
-  assert.ok(other.frames.at(-1).top !== null, 'the other row is on the page');
+  assertHeld(frames, 'opened while streaming');
+  for (const [at, frame] of frames.entries()) {
+    assert.ok(Math.abs(frame.gap) <= 1, `frame ${at}: the end is ${frame.gap}px below the viewport`);
+  }
   assert.deepEqual(errors, []);
 });
 
@@ -969,6 +960,39 @@ test('a wheel up by the reader still releases follow while the turn streams', as
   const after = await page.evaluate((s) => window.fixture.step(s), turn()[2]);
   assert.equal(after.at(-1).following, false, 'the wheel let go of the end');
   assert.ok(after.at(-1).gap > 100, 'and the end stays below the viewport');
+  assert.deepEqual(errors, []);
+});
+
+// The scroll-jump log (Settings → Diagnostics): off it writes nothing; on, a move of the reader's place past 200px with
+// no reader input, off the end, writes one record with what the list did before it; the reader's own wheel writes none.
+test('the scroll-jump log writes one record for a jump the reader did not make, only while on', async (t) => {
+  const { page, errors } = await mountedAtEnd(t);
+  await page.evaluate((s) => window.fixture.step(s), running(history, [reply('r', 90, 1_100)]));
+  await page.mouse.move(600, 300);
+  await page.mouse.wheel({ deltaY: -600 });
+  const off = await page.evaluate((s) => window.fixture.step(s), running(history, [reply('r', 90, 1_100)]));
+  assert.equal(off.at(-1).following, false, 'the reader is off the end');
+  await page.evaluate(() => window.fixture.shift(300));
+  assert.deepEqual(await page.evaluate(() => window.fixture.jumpRecords()), [], 'off: nothing recorded');
+
+  await page.evaluate(() => window.fixture.jumpLog(true));
+  await page.mouse.wheel({ deltaY: -250 });
+  await page.evaluate((s) => window.fixture.step(s), running(history, [reply('r', 90, 1_100)]));
+  assert.deepEqual(await page.evaluate(() => window.fixture.jumpRecords()), [], "the reader's wheel: no record");
+
+  const before = await page.evaluate(() => window.fixture.sample());
+  assert.ok(before.gap > 500, `room to jump down without reaching the end (${before.gap})`);
+  await page.evaluate(() => window.fixture.shift(400));
+  const records = await page.evaluate(() => window.fixture.jumpRecords());
+  assert.equal(records.length, 1, JSON.stringify(records));
+  const [record] = records;
+  assert.equal(record.session, 's1');
+  assert.ok(record.delta <= -300, `the rows moved up by the jump (${record.delta})`);
+  assert.equal(record.before.scrollTop, before.scrollTop);
+  assert.equal(record.after.scrollTop, before.scrollTop + 400);
+  assert.ok(record.before.anchorKey && record.visible.length > 0, 'the anchor and visible rows are named');
+  assert.ok(record.events.length > 0, 'the list events before the jump ride along');
+  await page.evaluate(() => window.fixture.jumpLog(false));
   assert.deepEqual(errors, []);
 });
 

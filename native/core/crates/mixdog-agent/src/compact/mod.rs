@@ -17,6 +17,7 @@ pub mod image;
 pub mod ingest;
 pub mod messages;
 pub mod observation;
+pub mod prep;
 pub mod pressure;
 pub mod redact;
 pub mod settings;

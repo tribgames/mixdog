@@ -274,6 +274,7 @@ struct Sending {
     efforts: Arc<Efforts>,
     host: Arc<Host>,
     chains: Arc<Chains>,
+    runs: Arc<UnattendedRunRegistry>,
     _data: tempfile::TempDir,
 }
 
@@ -353,7 +354,8 @@ async fn sending_with_listing(configure: impl FnOnce(&mut Host), listing: Arc<dy
     }))
     .expect("bind");
     let threads: Arc<dyn ThreadState> = Arc::new(SessionThreads::new(directory.clone()));
-    let callers = || Arc::new(ThreadCallers::new(threads.clone(), HeartbeatSessions::new(), UnattendedRunRegistry::new(Arc::new(NoStamps))));
+    let runs = UnattendedRunRegistry::new(Arc::new(NoStamps));
+    let callers = || Arc::new(ThreadCallers::new(threads.clone(), HeartbeatSessions::new(), runs.clone()));
     let port = DirectorySessionPort::new(SessionPortParts {
         callers: callers(),
         threads: threads.clone(),
@@ -372,7 +374,7 @@ async fn sending_with_listing(configure: impl FnOnce(&mut Host), listing: Arc<dy
         bot_sources: Arc::new(LateBotSources::default()),
         io: mixdog_rt::testing::tokens().interactive_io,
     });
-    Sending { tool: SessionTool::new(Arc::new(port), callers()), turns, homes, efforts, host: create, chains, _data: data }
+    Sending { tool: SessionTool::new(Arc::new(port), callers()), turns, homes, efforts, host: create, chains, runs, _data: data }
 }
 
 /// A folder the host sends sessions to, spelled as an absolute path of the system the test runs on.
@@ -704,6 +706,60 @@ async fn a_session_that_is_no_bots_starts_an_independent_session_one_hop_further
     assert_eq!(created[0]["sessionProfile"], json!({ "taskOrigin": null, "title": "Port the parser." }), "no bot owns it");
     let turns = world.turns.0.lock().expect("turns");
     assert_eq!((turns.len(), turns[0].session.as_str(), &turns[0].prompt, turns[0].hop, turns[0].settled), (1, TASK, &json!("Port the parser."), 1, false));
+}
+
+/// #629: a bot's own home chat in a webhook or schedule run owns the task session it creates and gets its result reported back,
+/// as its attended turn does; the worktree gate stays a run's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bots_home_chat_in_an_unattended_run_owns_its_task_session_and_gets_the_report() {
+    let world = sending(|_| {}).await;
+    let _run = world.runs.mark(BOT_HOME, mixdog_tools::policy::RunKind::Webhook, "botty", "hook");
+    let answer = world.answer(json!({ "action": "create", "brief": "Port the parser." })).await;
+    assert_eq!(answer, json!({ "session_id": TASK, "status": "started", "title": "Port the parser.", "project": null }), "no reportsBack: false");
+    {
+        let created = world.host.created.lock().expect("created");
+        let origin = &created[0]["sessionProfile"]["taskOrigin"];
+        assert_eq!((&origin["agentId"], &origin["sessionId"], &origin["notify"]), (&json!("botty"), &json!(BOT_HOME), &json!(true)));
+        let turns = world.turns.0.lock().expect("turns");
+        assert_eq!((turns[0].session.as_str(), turns[0].hop, turns[0].settled), (TASK, 0, true));
+    }
+    world.wait_home(|h| h.reports.lock().expect("reports").iter().any(|agent| agent == "botty"), "the run's task reported to the bot's home").await;
+    assert_eq!(
+        world.as_bot(json!({ "action": "create", "brief": "x", "project": "App", "worktree": { "mode": "worktree" } })).await,
+        (false, "session: create with a worktree changes worktrees only in a conversation session (a Lead session or a bot chat); schedule, webhook, routine and room runs may only list them".to_owned())
+    );
+}
+
+/// A bot's home chat in a run is still one hop further down its chain: past the limit its create is refused and nothing starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bots_home_chat_in_an_unattended_run_cannot_create_past_the_hop_limit() {
+    let world = sending(|_| {}).await;
+    let _run = world.runs.mark(BOT_HOME, mixdog_tools::policy::RunKind::Schedule, "botty", "daily");
+    world.turn_of(BOT_HOME, 3, &["ann"]);
+    assert_eq!(
+        world.as_bot(json!({ "action": "create", "brief": "Port the parser." })).await,
+        (false, "session: Bot-to-bot chain limit reached; ask the user before continuing.".to_owned())
+    );
+    assert!(world.host.created.lock().expect("created").is_empty() && world.turns.0.lock().expect("turns").is_empty());
+}
+
+/// A run in a bot's session other than its home chat still starts an independent session that reports nothing back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bots_other_session_in_an_unattended_run_starts_an_independent_session() {
+    const SIDE: &str = "sess_botty_side";
+    let world = sending(|_| {}).await;
+    world.session(SIDE, json!({ "cwd": "/ws", "provider": "openai", "model": "gpt-5", "title": "Botty side", "ownerAgentId": "botty" })).await;
+    let _run = world.runs.mark(SIDE, mixdog_tools::policy::RunKind::Webhook, "botty", "hook");
+    let (ok, text) = world.call(SIDE, SurfaceKind::Bot, json!({ "action": "create", "brief": "Port the parser." })).await;
+    assert!(ok, "{text}");
+    let answer: Value = serde_json::from_str(&text).expect("a JSON answer");
+    assert_eq!(
+        (&answer["reportsBack"], &answer["reportsBackReason"]),
+        (&json!(false), &json!("only a bot conversation gets session results reported back; check that session for the result"))
+    );
+    assert_eq!(world.host.created.lock().expect("created")[0]["sessionProfile"]["taskOrigin"], Value::Null);
+    let turns = world.turns.0.lock().expect("turns");
+    assert_eq!((turns[0].session.as_str(), turns[0].hop, turns[0].settled), (TASK, 1, false));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

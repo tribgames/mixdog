@@ -2835,16 +2835,16 @@ i.dock-pr-row-checks[data-checks="pending"] {
   white-space: nowrap;
 }
 .diff-icon-button {
-  height: 26px;
+  height: 28px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
-  width: 26px;
+  width: 28px;
   padding: 0;
   border: 0;
-  border-radius: var(--mx-radius-sm);
-  color: var(--mx-text-muted);
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-icon-muted);
   background: transparent;
   font: inherit;
   cursor: pointer;

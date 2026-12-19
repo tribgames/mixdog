@@ -1,6 +1,7 @@
-//! The live decode speed of the model call streaming now (`spinner.liveCall`), as `turn-live-call.mjs` (b6f10295a) keeps it:
-//! the runtime's token estimate of the text and reasoning streamed so far, from the call's first visible token, published at
-//! most every [`PUBLISH_MS`] with its own sample time. A tool call withdraws it until the next call; the call's usage ends it.
+//! The live output speed of the model call streaming now (`spinner.liveCall`): the runtime's token estimate of the text
+//! and reasoning streamed so far over the time since the call's request started, the same request time the settled readout
+//! and the usage ledger divide by (wait for the first token included), published at most every [`PUBLISH_MS`] with its own
+//! sample time. A tool call withdraws it until the next call; the call's usage ends it.
 
 use mixdog_js::token_estimate::estimate_tokens;
 use serde_json::Value;
@@ -21,15 +22,28 @@ pub(crate) struct LiveCall {
     call: Option<Call>,
     /// A figure is on the spinner (Node reads `spinner.liveCall`).
     shown: bool,
+    /// When the request of the next call started; a call whose start was not told is timed from its first chunk.
+    requested_at: Option<i64>,
 }
 
 impl LiveCall {
+    /// A run whose model has the turn from `now`.
+    pub(crate) fn requested(now: i64) -> Self {
+        Self { requested_at: Some(now), ..Self::default() }
+    }
+
+    /// The request of the next call started at `now`.
+    pub(crate) fn request(&mut self, now: i64) {
+        self.requested_at = Some(now);
+    }
+
     /// `noteLiveCallText`: the figure to publish, when this chunk is due one.
     pub(crate) fn text(&mut self, chunk: &str, now: i64) -> Option<Value> {
         if chunk.is_empty() || self.withdrawn {
             return None;
         }
-        let call = self.call.get_or_insert_with(|| Call { started_at: now, text: String::new(), published_at: 0 });
+        let started_at = self.requested_at.unwrap_or(now);
+        let call = self.call.get_or_insert_with(|| Call { started_at, text: String::new(), published_at: 0 });
         call.text.push_str(chunk);
         if call.published_at != 0 && now - call.published_at < PUBLISH_MS {
             return None;
@@ -44,6 +58,7 @@ impl LiveCall {
         let had = self.call.is_some() || self.shown;
         self.call = None;
         self.shown = false;
+        self.requested_at = None;
         had
     }
 
@@ -77,5 +92,18 @@ mod tests {
         assert_eq!(live.text("next", 6000).map(|v| v["startedAt"].clone()), Some(json!(6000)));
         assert!(live.next());
         assert!(!live.next());
+    }
+
+    /// The figure is timed from the request's start, as the settled readout and the ledger time the call, so the speed does
+    /// not drop when the call ends; a call whose request start was not told is timed from its first chunk.
+    #[test]
+    fn a_figure_is_timed_from_its_requests_start() {
+        let mut live = LiveCall::requested(500);
+        assert_eq!(live.text("Hello ", 1000).map(|v| v["startedAt"].clone()), Some(json!(500)));
+        assert!(live.next());
+        live.request(2000);
+        assert_eq!(live.text("again", 2600).map(|v| v["startedAt"].clone()), Some(json!(2000)));
+        assert!(live.next());
+        assert_eq!(live.text("untold", 4000).map(|v| v["startedAt"].clone()), Some(json!(4000)), "a usage report ends the told start");
     }
 }

@@ -3,8 +3,8 @@
 // as tall as its inline `height`, else as `boxHeight(element, stacked)` says (`stacked()`: its children's heights
 // added up), else as its children stacked.
 
-/** The approved motion (design/mockups/smooth-row-height): 180ms on cubic-bezier(0.2, 0.8, 0.2, 1). */
-export const MOTION_MS = 180;
+/** The row-height motion (transcript-height-motion.tsx): 200ms on cubic-bezier(0.2, 0, 0, 1), the island slot's. */
+export const MOTION_MS = 200;
 
 /** CSS `cubic-bezier(x1, y1, x2, y2)` at `x`, by bisection on the curve's x (CSS Easing Functions §3.2). */
 export function cssCubicBezier(x1, y1, x2, y2) {
@@ -23,9 +23,9 @@ export function cssCubicBezier(x1, y1, x2, y2) {
   };
 }
 
-export const emphasized = cssCubicBezier(0.2, 0.8, 0.2, 1);
+export const emphasized = cssCubicBezier(0.2, 0, 0, 1);
 
-/** Where a motion from `from` to `to` px puts a box at `elapsed` ms of the approved clock. */
+/** Where a motion from `from` to `to` px puts a box at `elapsed` ms of the motion's clock. */
 export const easedAt = (from, to, elapsed) => from + (to - from) * emphasized(Math.min(1, elapsed / MOTION_MS));
 
 export function installHeightMotion(window, boxHeight, { reduced = false } = {}) {

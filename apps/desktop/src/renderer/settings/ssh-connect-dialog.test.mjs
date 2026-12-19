@@ -1005,22 +1005,47 @@ test('per-server settings: the models this server can use list the providers ena
   await settle();
   const dialog = document.querySelector('.conn-dialog');
   assert.equal(dialog.querySelector('.ssh-providers legend').textContent, 'Models this server can use');
-  const all = () => dialog.querySelector('.ssh-providers input[type="checkbox"]');
-  assert.equal(all().checked, true, 'every provider enabled on this PC until restricted');
-  const providerLabels = () => [...dialog.querySelectorAll('.ssh-providers label.ssh-check')];
-  assert.equal(providerLabels().length, 1, 'the list is hidden while everything is allowed');
-  await click(all());
-  const labels = providerLabels().map((label) => label.textContent);
+  const select = () =>
+    dialog.querySelector('.ssh-providers [role="combobox"][aria-label="Models this server can use"]');
+  const menuOptions = () => [
+    ...(document.getElementById(select().getAttribute('aria-controls'))?.querySelectorAll('[role="option"]') || []),
+  ];
+  const chosen = () => menuOptions().map((option) => [option.textContent, option.getAttribute('aria-selected')]);
+  assert.equal(select().textContent, 'Every provider enabled on this PC', 'every provider until restricted');
+  await click(select());
+  assert.equal(
+    document.getElementById(select().getAttribute('aria-controls')).getAttribute('aria-multiselectable'),
+    'true'
+  );
+  const labels = chosen().map(([label]) => label);
   assert.equal(labels.length, 3);
   assert.equal(
     labels.some((label) => /google/i.test(label)),
     false,
     'a provider that is not signed in is not offered'
   );
-  const boxes = providerLabels()
-    .map((label) => label.querySelector('input'))
-    .slice(1);
-  await click(boxes[0]);
+  assert.deepEqual(
+    chosen().map(([, selected]) => selected),
+    ['true', 'false', 'false']
+  );
+  await click(menuOptions()[0]);
+  assert.equal(select().getAttribute('aria-expanded'), 'true', 'a multi-select menu stays open');
+  assert.deepEqual(
+    chosen().map(([, selected]) => selected),
+    ['false', 'false', 'false'],
+    'unchecking every provider leaves the restriction, as before'
+  );
+  assert.equal(select().textContent, 'None');
+  await click(menuOptions()[1]);
+  await click(menuOptions()[2]);
+  assert.equal(select().textContent, `${labels[1]} and 1 more`);
+  await click(menuOptions()[2]);
+  assert.equal(select().textContent, labels[1]);
+  await act(async () =>
+    menuOptions()[0].dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  );
+  assert.equal(select().getAttribute('aria-expanded'), 'false', 'the first Escape closes only the menu');
+  assert.ok(document.querySelector('.conn-dialog'), 'the dialog stays open');
   await click(buttonNamed(document, 'Save'));
   await settle();
   const [, , saved] = calls[0];

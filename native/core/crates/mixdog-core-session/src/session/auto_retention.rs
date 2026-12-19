@@ -560,7 +560,7 @@ fn text(value: Option<&Value>) -> String {
 /// `agent:<id>@<from>` in `sourceName`.
 fn task_from(row: &Map<String, Value>) -> (String, String) {
     let task_row = text(row.get("sourceType")).to_lowercase() == "lead"
-        && row.get("owner").and_then(Value::as_str) != Some("agent")
+        && !mixdog_store::agent_mode::is_agent_owner(row)
         && row.get("visibility").and_then(Value::as_str) != Some("agent-only");
     let name = text(row.get("sourceName"));
     match (task_row, name.strip_prefix("agent:")) {
@@ -574,7 +574,7 @@ fn task_from(row: &Map<String, Value>) -> (String, String) {
 
 fn is_agent_session(row: &Map<String, Value>) -> bool {
     text(row.get("visibility")) == "agent-only"
-        || (text(row.get("owner")) == "agent" && text(row.get("agent")) != "lead")
+        || (mixdog_store::agent_mode::is_agent_owner(row) && text(row.get("agent")) != "lead")
         || mixdog_core_base::quota_resume::is_agent_only_session(&Value::Object(row.clone()))
 }
 

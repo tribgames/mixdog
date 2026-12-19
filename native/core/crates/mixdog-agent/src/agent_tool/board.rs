@@ -105,6 +105,13 @@ pub struct JobOwner {
     pub host_pid: Option<u64>,
 }
 
+impl JobOwner {
+    /// The session a job of this owner notifies: its caller, else its owner.
+    pub fn notify_session(&self) -> Option<String> {
+        self.caller_session_id.clone().filter(|s| !s.is_empty()).or_else(|| self.owner_session_id.clone().filter(|s| !s.is_empty()))
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct NewJob {
     /// Taken from the board's sequence when absent.
@@ -831,6 +838,13 @@ impl JobBoard {
         self.register_with(job, false)
     }
 
+    /// A new id of this board's kind for a row started later under it ([`NewJob::task_id`]), for work whose launch is
+    /// recorded before its row exists.
+    pub fn new_task_id(&self) -> String {
+        let mut state = self.lock();
+        self.allocate_id(&mut state, None).expect("an id the board makes is new")
+    }
+
     fn register_with(&self, job: NewJob, run_active: bool) -> Result<String, String> {
         let mut state = self.lock();
         self.prune(&mut state, &Scope::default(), false);
@@ -841,7 +855,7 @@ impl JobBoard {
             _ => registered,
         };
         let session_id = job.owner.caller_session_id.clone().filter(|s| !s.is_empty());
-        let notify_session = session_id.clone().or_else(|| job.owner.owner_session_id.clone().filter(|s| !s.is_empty()));
+        let notify_session = job.owner.notify_session();
         if let Some(worker_session) = job.meta.session_id.as_deref().map(js_trim).filter(|s| !s.is_empty()) {
             state.evicted_delivered.remove(worker_session);
         }
@@ -961,6 +975,11 @@ impl JobBoard {
     /// `getBackgroundTask(id, { surface: 'agent', context })`.
     pub fn get(&self, task_id: &str, scope: &Scope) -> Option<JobSnapshot> {
         self.get_scoped(task_id, scope).map(|(task, _)| task)
+    }
+
+    /// The session `task_id`'s completion is delivered to.
+    pub fn notify_session(&self, task_id: &str) -> Option<String> {
+        self.lock().tasks.iter().find(|t| t.task_id == task_id).and_then(|t| t.notify_session.clone())
     }
 
     /// Like [`Self::list_jobs`], pairing each row with whether `scope` may attach live response activity.
@@ -1656,7 +1675,7 @@ fn images_of(task: &JobSnapshot) -> Vec<mixdog_core_api::domain::tool::ToolPart>
     result["images"].as_array().into_iter().flatten().filter_map(image).collect()
 }
 
-/// The board's rows as the `task` tool lists, reads, waits for and cancels them (Node `task-tool.mjs` over the
+/// The board's rows as the `task` tool lists, reads and cancels them (Node `task-tool.mjs` over the
 /// `surface: 'agent'` rows of `background-tasks.mjs`), under the board's surface.
 #[async_trait::async_trait]
 impl mixdog_tools::exec::AgentTasks for JobBoard {
@@ -1683,10 +1702,6 @@ impl mixdog_tools::exec::AgentTasks for JobBoard {
             status: task.status,
             images,
         })
-    }
-
-    async fn settled(&self, task_id: &str) {
-        self.wait_terminal(task_id).await;
     }
 
     fn cancel(&self, owner: &ThreadId, task_id: &str, reason: &str) -> Option<mixdog_tools::exec::AgentTaskCancellation> {

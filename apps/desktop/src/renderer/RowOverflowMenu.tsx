@@ -374,7 +374,7 @@ export function RowOverflowMenu({
         }}
         onPointerCancel={clickGuard.clearPointerActivation}
       >
-        <MoreHorizontal size={18} aria-hidden="true" />
+        <MoreHorizontal size={16} aria-hidden="true" />
       </button>
       {menuOpen &&
         renderRowOverflowPanel({

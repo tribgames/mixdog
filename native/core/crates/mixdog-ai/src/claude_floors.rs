@@ -118,6 +118,8 @@ pub enum Feature {
     /// Mid-conversation effort updates (`markEffortConfigurationUnsupported`): a model that rejects one is sent each
     /// request's own effort from then on.
     EffortUpdates,
+    /// `context_management` (`clear_thinking_20251015`) edits and their beta header.
+    ContextManagement,
 }
 
 impl Feature {
@@ -127,6 +129,7 @@ impl Feature {
             Self::TurnScopedSystem => "turnScopedSystem",
             Self::MessageThreads => "messageThreads",
             Self::EffortUpdates => "effortUpdates",
+            Self::ContextManagement => "contextManagement",
         }
     }
 }
@@ -136,6 +139,8 @@ impl Feature {
 static PROGRESS_REJECTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i-u)\bthinking\.(?:adaptive\.)?display\b|thinking-display-updates").expect("static pattern"));
 static TURN_SCOPED_REJECTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)clear[_-]at|turn-scoped").expect("static pattern"));
+static CONTEXT_MANAGEMENT_REJECTION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i-u)\bcontext_management\b|clear_thinking_20251015|context-management-2025-06-27").expect("static pattern"));
 // What a turn-scoped message may hold: the model takes the message.
 static TURN_SCOPED_CONTENT_RULE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i-u)supports text blocks only|not permitted on a turn-scoped").expect("static pattern"));
@@ -152,11 +157,14 @@ pub fn rejection(status: Option<u16>, text: &str) -> Option<Feature> {
     if TURN_SCOPED_REJECTION.is_match(text) {
         return (!TURN_SCOPED_CONTENT_RULE.is_match(text)).then_some(Feature::TurnScopedSystem);
     }
+    if CONTEXT_MANAGEMENT_REJECTION.is_match(text) {
+        return Some(Feature::ContextManagement);
+    }
     effort_update_rejection(text).then_some(Feature::EffortUpdates)
 }
 
 static EFFORT_UPDATE_NAMED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i-u)mid-conversation|configuration_update|reasoning_effort_update|per-turn effort").expect("static pattern"));
+    LazyLock::new(|| Regex::new(r"(?i-u)mid-conversation|configuration_update|reasoning_effort_update|per-turn(?: effort|-control)").expect("static pattern"));
 static EFFORT_FIELD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)output_config\.effort\b").expect("static pattern"));
 static QUOTED_EFFORT_LEVEL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i-u)['"`](?:none|minimal|low|medium|high|xhigh|max|ultra)['"`]"#).expect("static pattern"));
@@ -239,3 +247,5 @@ pub const MAX_FLOOR: f64 = 405.0;
 pub const ADAPTIVE_FLOOR: f64 = 406.0;
 /// `.manualThinkingRejected`: `thinking: {type: "enabled", budget_tokens}` is refused from here on.
 pub const MANUAL_REJECTED_FLOOR: f64 = 407.0;
+/// Adaptive models from this generation onward accept `thinking.display` and default to omitted output.
+pub const DISPLAY_FLOOR: f64 = 407.0;

@@ -168,6 +168,13 @@ fn the_start_output_keeps_a_failure_whole_and_only_the_tail_of_a_flood() {
     assert!(kept.ends_with(b"the last line"));
 }
 
+/// A Linux runtime child gets no `LD_LIBRARY_PATH`: the `/bin/sh` that `pg_ctl` starts would load the bundled `libreadline` (#642).
+#[cfg(target_os = "linux")]
+#[test]
+fn the_linux_runtime_env_sets_no_library_path() {
+    assert!(!PgRuntime::new("/runtime").env().contains_key("LD_LIBRARY_PATH"));
+}
+
 /// The start failure's output text is Node's `r.stderr || r.stdout` trimmed after the choice (`process.mjs:459-467`): a stderr of only whitespace is
 /// chosen, so stdout is not shown; an empty stderr falls back to stdout.
 #[test]

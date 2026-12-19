@@ -269,7 +269,13 @@ test('the agent editor shows the stored "Read-only" switch and saves what the bo
     [{ id: 'worker', name: 'Worker', body: 'Work.', route }, false],
   ]) {
     await render(
-      React.createElement(AgentEditorDialog, { agent, models: [], busy: false, onCancel() {}, onSave: (value) => saved.push(value) })
+      React.createElement(AgentEditorDialog, {
+        agent,
+        models: [],
+        busy: false,
+        onCancel() {},
+        onSave: (value) => saved.push(value),
+      })
     );
     assert.equal(box().checked, stored, agent.id);
     await submit();
@@ -355,6 +361,68 @@ test('registration explains why no further provider can be added', async (t) => 
   assert.equal(dialog.querySelector('[aria-label="Add fallback model"]').disabled, true);
   assert.equal(dialog.querySelector('.route-chain-hint'), null);
   assert.match(dialog.querySelector('[role="status"]').textContent, /No other models are available to add/);
+});
+
+test('a built-in agent edits its own AGENT.md and PERSONA.md and restores both defaults', async (t) => {
+  const render = harness(t);
+  const files = {
+    explorer: {
+      id: 'explorer',
+      body: 'Edited explorer',
+      defaultBody: 'Shipped explorer',
+      userOverride: true,
+      revision: 'r1',
+    },
+    'explorer-persona': { id: 'explorer-persona', body: '', defaultBody: '', userOverride: false, revision: 'r2' },
+  };
+  const reads = [];
+  const api = {
+    invokeCapability: async ({ capability, args }) => {
+      reads.push([capability, args]);
+      return { ok: true, value: files[args[1]] };
+    },
+  };
+  const saved = [];
+  await render(
+    React.createElement(RouteEditorDialog, {
+      target: {
+        id: 'explore',
+        label: 'Explore',
+        modelKind: 'agent',
+        readOnlyDefinition: true,
+        route,
+        instructions: { agent: 'explorer', persona: 'explorer-persona' },
+      },
+      api,
+      models,
+      busy: false,
+      onCancel() {},
+      onSave(_nextRoute, edits) {
+        saved.push(edits);
+      },
+    })
+  );
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  assert.deepEqual(reads, [
+    ['getInstructionFile', ['role', 'explorer']],
+    ['getInstructionFile', ['role', 'explorer-persona']],
+  ]);
+  const dialog = document.querySelector('[role="dialog"]');
+  assert.equal(dialog.querySelector('textarea[aria-label="AGENT.md"]').value, 'Edited explorer');
+  assert.equal(dialog.querySelector('textarea[aria-label="PERSONA.md"]').value, '');
+  const reset = [...dialog.querySelectorAll('footer button')].find(
+    (button) => button.textContent === 'Reset to default'
+  );
+  await act(async () => reset.click());
+  assert.equal(dialog.querySelector('textarea[aria-label="AGENT.md"]').value, 'Shipped explorer');
+  await act(async () => dialog.querySelector('form').requestSubmit());
+  assert.deepEqual(
+    saved[0].map(({ body, loaded }) => [loaded.id, body]),
+    [
+      ['explorer', 'Shipped explorer'],
+      ['explorer-persona', ''],
+    ]
+  );
 });
 
 test('Web Search adds from its own catalog and excludes the occupied provider', async (t) => {
@@ -556,7 +624,11 @@ test('an agent row says Ultrafast only while the model still offers it', () => {
   assert.equal(kept.fast, true);
   assert.equal(kept.ultra, false, 'a tier saved under another account is not shown');
   assert.equal(agentRouteSummary(route, [{ ...fastOnly, modelParameterOptions: [speed] }]).ultra, true);
-  assert.equal(agentRouteSummary(route, []).ultra, true, 'a catalog that has not loaded the model keeps the saved tier');
+  assert.equal(
+    agentRouteSummary(route, []).ultra,
+    true,
+    'a catalog that has not loaded the model keeps the saved tier'
+  );
 });
 
 test('Web Search row and dialog ignore Main savedEffort and show what search actually sends', async (t) => {

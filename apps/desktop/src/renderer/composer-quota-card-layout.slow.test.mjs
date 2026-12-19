@@ -287,7 +287,8 @@ test('phone quota states share a single compact row with a full touch target in 
                 ? '10/13 13:24'
                 : '13:24';
             if (!title.textContent.includes(time) && !action.textContent.includes(time)) cut.push('missing time');
-            if (!state.reserved && !window.resumeLabels(time).includes(action.textContent)) cut.push('missing resume action');
+            if (!state.reserved && !window.resumeLabels(time).includes(action.textContent))
+              cut.push('missing resume action');
           }
           if (state.hold?.kind === 'cap' && !title.textContent.includes('80')) cut.push('missing cap');
           if (cut.length) issues.push(`${name}: ${cut.join(', ')}`);
@@ -378,7 +379,9 @@ test('the reset separator hides whenever the countdown wraps on narrow widths an
     if (dangerFlips > 0) problems.push(`${language} boundary ${dangerWidth}px: oscillated (${dangerFlips} flips)`);
     if (!danger.resetWrapped) problems.push(`${language} boundary ${dangerWidth}px: reset pulled back onto line 1`);
     if (danger.resetSepDisplay !== 'none') {
-      problems.push(`${language} boundary ${dangerWidth}px: separator visible while wrapped (${danger.resetSepDisplay})`);
+      problems.push(
+        `${language} boundary ${dangerWidth}px: separator visible while wrapped (${danger.resetSepDisplay})`
+      );
     }
     if (danger.resetLeftDelta > 0.5) {
       problems.push(`${language} boundary ${dangerWidth}px: wrapped reset misaligned by ${danger.resetLeftDelta}px`);
@@ -503,7 +506,8 @@ test('the reset separator restores at the exact first fitting width regardless o
     await page.evaluate((next) => window.setConversationWidth(next), fitWidth);
     await settled(page);
     const { flips: upFitFlips, card: upAtFit } = await page.evaluate(() => window.watchStability(6));
-    if (upFitFlips > 0) problems.push(`${language} 320->${fitWidth - 1}->${fitWidth}px: oscillated (${upFitFlips} flips)`);
+    if (upFitFlips > 0)
+      problems.push(`${language} 320->${fitWidth - 1}->${fitWidth}px: oscillated (${upFitFlips} flips)`);
     if (upAtFit.resetWrapped || upAtFit.resetAttr !== null || upAtFit.resetSepDisplay === 'none') {
       problems.push(`${language} 320->${fitWidth - 1}->${fitWidth}px: stayed wrapped at first fitting width`);
     }

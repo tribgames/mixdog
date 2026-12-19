@@ -121,6 +121,10 @@ function LoginList({
   const shown = filterAuthRows(rows, activeFilter, query);
   const filters: Array<[AuthFilter, string, number]> = [['password', t('Saved password'), counts.password]];
   if (counts.cookies > 0) filters.push(['cookies', t('Stay signed in only'), counts.cookies]);
+  let emptyMessage: string | null = null;
+  if (!loaded) emptyMessage = t('Loading…');
+  else if (noLogins) emptyMessage = t('No logins yet. Import from Chrome for agent sign-in (1 approval).');
+  else if (shown.length === 0) emptyMessage = query.trim() ? t('No results found.') : t('No saved logins yet.');
   return (
     <>
       {loaded && !noLogins && (
@@ -142,7 +146,7 @@ function LoginList({
             ))}
           </div>
           <label className="auth-search">
-            <Search size={13} aria-hidden="true" />
+            <Search size={14} aria-hidden="true" />
             <input
               type="search"
               value={query}
@@ -158,24 +162,16 @@ function LoginList({
           </label>
         </>
       )}
-      {!loaded ? (
+      {emptyMessage !== null ? (
         <p className="settings-empty mx-empty-state" ref={emptyStateHost}>
-          {t('Loading…')}
-        </p>
-      ) : noLogins ? (
-        <p className="settings-empty mx-empty-state" ref={emptyStateHost}>
-          {t('No logins yet. Import from Chrome for agent sign-in (1 approval).')}
-        </p>
-      ) : shown.length === 0 ? (
-        <p className="settings-empty mx-empty-state" ref={emptyStateHost}>
-          {query.trim() ? t('No results found.') : t('No saved logins yet.')}
+          {emptyMessage}
         </p>
       ) : (
         <ul className="auth-list">
           {shown.slice(0, visible).map((row) => (
             <li key={row.key} className="auth-row">
               <span className="auth-row-icon" aria-hidden="true">
-                <Globe size={15} />
+                <Globe size={16} />
               </span>
               <span className="auth-row-copy">
                 <b>{row.host}</b>
@@ -184,7 +180,7 @@ function LoginList({
                   {row.username ? <span className="auth-user">{row.username}</span> : null}
                   {row.hasPassword && (
                     <span className="auth-pill auth-pill-key">
-                      <KeyRound size={10} aria-hidden="true" /> {t('Password')}
+                      <KeyRound size={12} aria-hidden="true" /> {t('Password')}
                     </span>
                   )}
                   {row.hasTotp && <span className="auth-pill auth-pill-otp">{t('Authenticator key')}</span>}
@@ -205,7 +201,7 @@ function LoginList({
                   onOpenMenu(row, { x: rect.right, y: rect.bottom });
                 }}
               >
-                <MoreHorizontal size={15} aria-hidden="true" />
+                <MoreHorizontal size={16} aria-hidden="true" />
               </button>
             </li>
           ))}

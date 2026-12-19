@@ -675,13 +675,21 @@ html[data-mixdog-mobile-tabs] .visualize-pane:has(> .browser-zoom-pill) > .visua
   font-weight: var(--mx-weight-strong);
 }
 .visualize-elements-head button {
-  display: inline-flex;
-  padding: 2px;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
   border: 0;
-  border-radius: 4px;
-  color: var(--mx-text-muted);
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-icon-muted);
   background: transparent;
   cursor: pointer;
+}
+.visualize-elements-head .visualize-elements-close {
+  width: 24px;
+  height: 24px;
 }
 .visualize-elements-head button:hover {
   color: var(--mx-text);

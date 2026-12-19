@@ -286,11 +286,13 @@ html[data-mixdog-mobile-tabs] button.inline-diff-fold {
 }
 /* Controls that own their row in a sheet take the 44px touch tier: the context
    card's actions, the Changes source picker, each file's open and undo, the
-   Settings categories and its pickers. */
+   Settings categories and its pickers, the usage period and a bot's per-tool
+   permission dropdowns. */
 html[data-mixdog-mobile-tabs] .session-context-popover > .context-action,
 html[data-mixdog-mobile-tabs] .session-diff-source-select .mx-select-trigger,
 html[data-mixdog-mobile-tabs] .mixdog-settings__rail-group button,
-html[data-mixdog-mobile-tabs] .mixdog-settings-v2 .mx-select-trigger {
+html[data-mixdog-mobile-tabs] .mixdog-settings-v2 .mx-select-trigger,
+html[data-mixdog-mobile-tabs] :is(.stats-period-select, .connector-tool-select) .mx-select-trigger {
   min-height: var(--mx-touch);
 }
 html[data-mixdog-mobile-tabs] .session-diff-section-actions > .browser-pane-nav-button {
@@ -300,6 +302,7 @@ html[data-mixdog-mobile-tabs] .session-diff-section-actions > .browser-pane-nav-
 html[data-mixdog-mobile-tabs]
   :is(
     .session-panel-action,
+    .mx-icon-button,
     .browser-pane-nav-button,
     .dock-scm-context-pin,
     .changes-file-open,
@@ -439,8 +442,8 @@ html[data-mixdog-mobile-tabs] .side-file-status-items button {
   min-height: var(--mx-touch-min);
   margin-block: -10px;
 }
-/* The usage popover's credit switch is a 28x16 track; its knob owns ::after,
-   so the 40dp hit frame hangs off ::before. */
+/* The usage popover's credit switch is a 32x20 track; its knob owns the
+   span's ::after, so the 40dp hit frame hangs off the label's ::before. */
 html[data-mixdog-mobile-tabs] .sidebar-usage-credit-switch::before {
   content: "";
   position: absolute;

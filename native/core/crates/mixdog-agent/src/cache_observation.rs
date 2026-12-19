@@ -127,7 +127,7 @@ pub(crate) fn settle(previous: &mut Option<Observation>, request: Request<'_>, c
         let baseline = old.read.saturating_add(old.written);
         *previous = Some(old);
         let read = counters.read?;
-        (read < baseline.div_ceil(2) && baseline.saturating_sub(read) >= 4096).then_some(Miss { read, previous_prefix: baseline, idle_ms: idle })
+        mixdog_ai::providers::anthropic::prefix_trace::read_short_of(read, baseline).then_some(Miss { read, previous_prefix: baseline, idle_ms: idle })
     });
     if let (Some(read), Some(written)) = (counters.read, counters.created) {
         *previous = Some(Observation {

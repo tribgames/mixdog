@@ -603,6 +603,41 @@ fn session_search_matches_the_desktop_contract() {
     assert_eq!(search("spec"), ["sess_e", "sess_c"]);
 }
 
+/// An upsert that leaves every folded column as it was (an activity or status write) leaves the search index's pages
+/// untouched; one that changes a folded column still reaches the search.
+#[test]
+fn session_search_is_rewritten_only_when_a_folded_column_changes() {
+    let conn = Connection::open_in_memory().expect("open");
+    conn.execute_batch(INDEX_DDL).expect("index ddl");
+    let upsert = "INSERT INTO sessions (id, dirty, status, deleted, log_id, newest_file_no, projected_file_no,
+            projected_offset, projected_ordinal, history_rev, row_count, visible_count, activity, closed,
+            classification, archived, id_key, title_fold, preview_fold, cwd_fold, project_fold, id_fold,
+            model_fold, source_fold, summary)
+        VALUES (?1, 0, 'ok', 0, 'l', 0, 0, 0, 0, 0, 0, 0, ?2, 0, 'task', 0, ?3, ?4, 'preview', 'c:/x', NULL, lower(?1),
+            'gpt-5', NULL, ?1)
+        ON CONFLICT(id) DO UPDATE SET activity = excluded.activity, title_fold = excluded.title_fold,
+            preview_fold = excluded.preview_fold, cwd_fold = excluded.cwd_fold, project_fold = excluded.project_fold,
+            id_fold = excluded.id_fold, model_fold = excluded.model_fold, source_fold = excluded.source_fold";
+    let pages = || -> Vec<(i64, Vec<u8>)> {
+        let mut stmt =
+            conn.prepare("SELECT id, block FROM session_search_data UNION ALL SELECT -id, sz FROM session_search_docsize ORDER BY 1").expect("prepare");
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).expect("query").map(|row| row.expect("row")).collect()
+    };
+    let search = |needle: &str| -> Vec<String> {
+        let mut stmt = conn.prepare("SELECT s.id FROM session_search f JOIN sessions s ON s.sid = f.rowid WHERE session_search MATCH ?1").expect("prepare");
+        stmt.query_map([format!("\"{needle}\"")], |row| row.get(0)).expect("query").map(|row| row.expect("row")).collect()
+    };
+    conn.execute(upsert, rusqlite::params!["sess_a", 1.0_f64, session_id_key("sess_a"), "store spec"]).expect("row");
+    let before = pages();
+    conn.execute(upsert, rusqlite::params!["sess_a", 2.0_f64, session_id_key("sess_a"), "store spec"]).expect("activity");
+    assert_eq!(pages(), before, "an activity-only upsert rewrote the search index");
+    assert_eq!(search("spec"), ["sess_a"]);
+    conn.execute(upsert, rusqlite::params!["sess_a", 3.0_f64, session_id_key("sess_a"), "renamed draft"]).expect("title");
+    assert_ne!(pages(), before);
+    assert_eq!(search("spec"), Vec::<String>::new());
+    assert_eq!(search("draft"), ["sess_a"]);
+}
+
 #[test]
 fn state_ddl_creates_the_core_state() {
     let conn = Connection::open_in_memory().expect("open");

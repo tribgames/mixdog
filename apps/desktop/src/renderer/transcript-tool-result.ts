@@ -257,10 +257,7 @@ export function localizeToolFailureReason(error: unknown): string {
 
 /** Localizes a structured tool card failure (`kind`, `reasonKind`, `duration`)
  *  produced by `backgroundTaskFailureStatusParts`, never re-parsing English labels. */
-export function localizeToolHeaderFailure(
-  failure: ToolHeaderFailure | null | undefined,
-  rawError?: unknown
-): string {
+export function localizeToolHeaderFailure(failure: ToolHeaderFailure | null | undefined, rawError?: unknown): string {
   if (!failure) return '';
   let head: string;
   let isTimeout = false;
@@ -397,8 +394,8 @@ type ToolActivityBackgroundTask = {
   reason: string;
 };
 
-export function toolActivityBackgroundTask(text: string, waitResult = false): ToolActivityBackgroundTask | null {
-  const parsed = parseBackgroundTaskEnvelope(text, waitResult);
+export function toolActivityBackgroundTask(text: string): ToolActivityBackgroundTask | null {
+  const parsed = parseBackgroundTaskEnvelope(text);
   if (!parsed) return null;
   const result = toolActivityBackgroundOutcome(parsed);
   // A shell job still running is "in the background" to the reader; the row's
@@ -407,10 +404,7 @@ export function toolActivityBackgroundTask(text: string, waitResult = false): To
   const statusLabel = background ? TOOL_DETAIL_LABELS.background : result.statusLabel;
   const failureHint = toolActivityBackgroundFailureHint(parsed);
   return {
-    meta: toolActivityCompact([
-      result.failed ? result.outcome : statusLabel,
-      shortMachineId(parsed.taskId),
-    ]),
+    meta: toolActivityCompact([result.failed ? result.outcome : statusLabel, shortMachineId(parsed.taskId)]),
     body: toolActivityFailureBody(parsed.bodyText, parsed.error, failureHint),
     failed: result.failed,
     running: parsed.running,

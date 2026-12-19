@@ -133,14 +133,7 @@ export function AgentPanel({
         className="agent-panel-view"
         hidden={tab !== 'profile' || undefined}
       >
-        <AgentProfilePane
-          key={sessionId}
-          sessionId={sessionId}
-          active={active}
-          shown={tab === 'profile'}
-          api={api}
-          leafId={leafId}
-        />
+        <AgentProfilePane sessionId={sessionId} active={active} shown={tab === 'profile'} api={api} leafId={leafId} />
       </div>
       <div
         id={`${ids}-routines`}

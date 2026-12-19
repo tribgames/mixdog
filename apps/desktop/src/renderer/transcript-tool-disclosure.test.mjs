@@ -95,7 +95,7 @@ test('a call opened by hand eases its body open from nothing; closed, it eases s
   assertNear(round.height('.tool-activity-item-body'), easedAt(0, full, 45), 'a quarter of the clock in');
   await round.run(45);
   assertNear(round.height('.tool-activity-item-body'), easedAt(0, full, 90), 'halfway');
-  await round.run(90);
+  await round.run(MOTION_MS - 90);
   assert.equal(round.height('.tool-activity-item-body'), full, 'it lands open in full');
   assert.equal(round.document.querySelector('.tool-activity-item-body').getAttribute('style'), null, 'nothing held');
   assert.equal(round.motion.queued(), 0, 'no frame is asked for once it rests');
@@ -110,7 +110,7 @@ test('a call opened by hand eases its body open from nothing; closed, it eases s
     /out-line-12\b/,
     'drawn as it was'
   );
-  await round.run(120);
+  await round.run(MOTION_MS - 60);
   assert.equal(round.document.querySelector('.tool-activity-item-body'), null, 'shut, the body goes');
   assert.equal(round.motion.queued(), 0);
 });
@@ -134,7 +134,7 @@ test('a call toggled again mid-motion turns back from the height it had reached'
   await round.click('.tool-activity-item-toggle');
   await round.run(90);
   assertNear(round.height('.tool-activity-item-body'), easedAt(shutting, full, 90), 'and open again from there');
-  await round.run(90);
+  await round.run(MOTION_MS - 90);
   assert.equal(round.height('.tool-activity-item-body'), full);
   assert.equal(round.motion.queued(), 0);
 });
@@ -167,18 +167,18 @@ test('a running command’s one line growing until it wraps eases the call’s b
     return run ? Math.ceil(run[0].length / 40) : 0;
   };
   const body = () => round.height('.tool-activity-item-body');
-  await round.show([call], { running: true, liveOutput: '#'.repeat(30) });
+  await round.show([call], { liveOutput: '#'.repeat(30) });
   await round.run(MOTION_MS);
   await round.run(MOTION_MS);
   assert.equal(tailLines(), 1);
   const oneLine = body();
 
-  await round.show([call], { running: true, liveOutput: '#'.repeat(60) });
+  await round.show([call], { liveOutput: '#'.repeat(60) });
   assert.equal(tailLines(), 2, 'the line has wrapped');
   assert.equal(body(), oneLine, 'from the height it had');
   await round.run(90);
   assertNear(body(), easedAt(oneLine, oneLine + LINE, 90), 'halfway');
-  await round.run(90);
+  await round.run(MOTION_MS - 90);
   assert.equal(body(), oneLine + LINE);
 });
 
@@ -191,14 +191,14 @@ test('the round’s call list eases open, and eases on as the round gains a call
   assert.equal(round.height('.tool-activity-reveal'), 0, 'the list opens from nothing');
   await round.run(90);
   assertNear(round.height('.tool-activity-reveal'), easedAt(0, list, 90), 'halfway');
-  await round.run(90);
+  await round.run(MOTION_MS - 90);
   assert.equal(round.height('.tool-activity-reveal'), list);
 
-  await round.show([shellCall('c-list-1'), shellCall('c-list-2', 'running')], { running: true });
+  await round.show([shellCall('c-list-1'), shellCall('c-list-2', 'running')]);
   assert.equal(round.height('.tool-activity-reveal'), list, 'the new call’s line starts hidden');
   await round.run(90);
   assertNear(round.height('.tool-activity-reveal'), easedAt(list, list + 34, 90), 'the list grows to it');
-  await round.run(90);
+  await round.run(MOTION_MS - 90);
   assert.equal(round.height('.tool-activity-reveal'), list + 34);
   assert.equal(round.motion.queued(), 0);
 });
@@ -463,7 +463,7 @@ test('a previewed call closed by hand eases shut from its preview, and opens aga
   assertNear(round.height('.tool-activity-item-body'), easedAt(preview, 0, 90), 'the preview eases shut');
   assert.match(shown(), /out-line-5\b/, 'the closing body is still the preview');
   assert.doesNotMatch(shown(), /out-line-6\b/, 'not the full output');
-  await round.run(90);
+  await round.run(MOTION_MS - 90);
   assert.doesNotMatch(shown(), /out-line-1\b/, 'the closed call draws no body');
 
   await round.click('.tool-activity-item-toggle');
@@ -473,7 +473,7 @@ test('a previewed call closed by hand eases shut from its preview, and opens aga
   assert.ok(full > preview);
   await round.run(90);
   assertNear(round.height('.tool-activity-item-body'), easedAt(0, full, 90), 'and eases open to it');
-  await round.run(90);
+  await round.run(MOTION_MS - 90);
   assert.equal(round.height('.tool-activity-item-body'), full);
 });
 
@@ -481,18 +481,18 @@ test('a live call that opens its round eases the list open without taking the re
   const round = await mountRound(t, { expansion: 'commands' });
   const readCall = { id: 'c1', kind: 'tool', name: 'read', args: { path: 'a.ts' }, result: 'ok', status: 'done' };
   const liveCall = { id: 'c2', kind: 'tool', name: 'shell', args: { command: 'echo hi' }, status: 'running' };
-  await round.show([readCall], { running: true });
+  await round.show([readCall]);
   assert.equal(round.document.querySelector('.tool-activity')?.getAttribute('data-open'), 'false');
   assert.equal(round.document.querySelector('.tool-activity-reveal'), null);
 
-  await round.show([readCall, liveCall], { running: true });
+  await round.show([readCall, liveCall]);
   assert.ok(round.document.querySelector('.tool-activity-reveal'), 'the list is drawn at once');
   const open = round.height('.tool-activity-reveal-clip');
   assert.ok(open > 10, 'with its calls in it');
   assert.equal(round.height('.tool-activity-reveal'), 0, 'from nothing');
   await round.run(90);
   assertNear(round.height('.tool-activity-reveal'), easedAt(0, open, 90), 'halfway');
-  await round.run(90);
+  await round.run(MOTION_MS - 90);
   assert.equal(round.height('.tool-activity-reveal'), open);
   assert.deepEqual(round.toggles, [], 'an opening the reader did not make holds no row for them');
 });

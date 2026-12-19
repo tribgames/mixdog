@@ -184,7 +184,7 @@ const CONFIGURE_ACTIONS: [&str; 178] = [
     "diagnostics/runDoctor",
 ];
 
-const READ_ACTIONS: [&str; 93] = [
+const READ_ACTIONS: [&str; 94] = [
     "config/getSettingsSnapshot",
     "thread/contextStatus",
     "thread/getSessionUsage",
@@ -217,6 +217,7 @@ const READ_ACTIONS: [&str; 93] = [
     "instructions/getInstructionFile",
     "instructions/getHarnessMeta",
     "instructions/previewHarness",
+    "instructions/previewModelRuleMatches",
     "instructions/listHarnessTools",
     "connector/listConnectorTools",
     "config/getAutoClear",

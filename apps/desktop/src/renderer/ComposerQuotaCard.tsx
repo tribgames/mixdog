@@ -212,8 +212,7 @@ function useResetWrapped(
       const iconWidth = head.firstElementChild?.getBoundingClientRect().width ?? 0;
       const titleWidth = titleEl.getBoundingClientRect().width;
       const headWidth = iconWidth + headGap + titleWidth;
-      const fullResetWidth =
-        full.current.text === resetText ? full.current.width : resetWidth + full.current.sepWidth;
+      const fullResetWidth = full.current.text === resetText ? full.current.width : resetWidth + full.current.sepWidth;
       setWrapped(rowWidth <= wrapFloor.current.rowWidth || rowWidth < headWidth + rowGap + fullResetWidth);
     };
     measure();

@@ -26,6 +26,7 @@ use mixdog_core_config::workflow::ids::truthy;
 use mixdog_core_config::workflow::pack::read_document;
 use mixdog_rt::DurabilityIo;
 use mixdog_rt::InLane;
+use mixdog_rt::time::now_ms;
 use mixdog_statefile as state;
 use serde_json::Map;
 use serde_json::Value;
@@ -680,6 +681,80 @@ mod tests {
         assert!(kept.get("route").is_none() && kept.get("homeSessionId").is_none(), "the store-only keys do not go back to agents/");
         assert_eq!(read_json(&path.join(KIND_RECORD)).unwrap()["restored"], serde_json::json!(["delegate"]));
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn migrating_mixy_agent_body_appends_to_shipped_removes_legacy_and_is_idempotent() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let shipped = root.path().join("shipped");
+        write(&shipped.join("rules/bot-mode/MIXY.md"), "- Shipped rule.\n");
+        write(&data.join("bots/migration.json"), "{\"version\":1,\"bots\":[]}\n");
+        write(&data.join("bots/mixy/AGENT.md"), "  - Check calendar first.\r\n  ");
+        let (d, s) = (data.clone(), shipped.clone());
+        let first = run_on(move |lane| migrate_mixy_agent_body(lane, &d, &s)).await;
+        assert_eq!(first, MixyBodyReport { migrated: true, failed: false });
+        assert_eq!(read_text(&data.join("rules/bot-mode/MIXY.md")), "- Shipped rule.\n\n- Check calendar first.\n");
+        assert!(!data.join("bots/mixy/AGENT.md").exists());
+        let (d, s) = (data.clone(), shipped.clone());
+        let second = run_on(move |lane| migrate_mixy_agent_body(lane, &d, &s)).await;
+        assert_eq!(second, MixyBodyReport { migrated: false, failed: false });
+        assert_eq!(read_text(&data.join("rules/bot-mode/MIXY.md")), "- Shipped rule.\n\n- Check calendar first.\n");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn migrating_mixy_agent_body_appends_to_existing_user_override() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let shipped = root.path().join("shipped");
+        write(&shipped.join("rules/bot-mode/MIXY.md"), "- Shipped rule.\n");
+        write(&data.join("rules/bot-mode/MIXY.md"), "- Custom rule.\n");
+        write(&data.join("bots/migration.json"), "{\"version\":1,\"bots\":[]}\n");
+        write(&data.join("bots/mixy/AGENT.md"), "- Extra profile note.\n");
+        let (d, s) = (data.clone(), shipped.clone());
+        let report = run_on(move |lane| migrate_mixy_agent_body(lane, &d, &s)).await;
+        assert_eq!(report, MixyBodyReport { migrated: true, failed: false });
+        assert_eq!(read_text(&data.join("rules/bot-mode/MIXY.md")), "- Custom rule.\n\n- Extra profile note.\n");
+        assert!(!data.join("bots/mixy/AGENT.md").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn migrating_mixy_agent_body_skips_missing_and_blank_files() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let shipped = root.path().join("shipped");
+        write(&shipped.join("rules/bot-mode/MIXY.md"), "- Shipped rule.\n");
+        write(&data.join("bots/migration.json"), "{\"version\":1,\"bots\":[]}\n");
+        let (d, s) = (data.clone(), shipped.clone());
+        assert_eq!(run_on(move |lane| migrate_mixy_agent_body(lane, &d, &s)).await, MixyBodyReport::default());
+        write(&data.join("bots/mixy/AGENT.md"), "   \r\n\t\u{00a0} ");
+        let (d, s) = (data.clone(), shipped.clone());
+        assert_eq!(run_on(move |lane| migrate_mixy_agent_body(lane, &d, &s)).await, MixyBodyReport::default());
+        assert!(!data.join("rules/bot-mode/MIXY.md").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn migrating_mixy_agent_body_leaves_legacy_file_on_write_or_size_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let shipped = root.path().join("shipped");
+        write(&shipped.join("rules/bot-mode/MIXY.md"), "- Shipped.\n");
+        write(&data.join("bots/migration.json"), "{\"version\":1,\"bots\":[]}\n");
+        write(&data.join("bots/mixy/AGENT.md"), "- Keep me.\n");
+        // A directory at the target path forces the atomic write to fail across platforms.
+        std::fs::create_dir_all(data.join("rules/bot-mode/MIXY.md")).unwrap();
+        let (d, s) = (data.clone(), shipped.clone());
+        let failed = run_on(move |lane| migrate_mixy_agent_body(lane, &d, &s)).await;
+        assert_eq!(failed, MixyBodyReport { migrated: false, failed: true });
+        assert_eq!(read_text(&data.join("bots/mixy/AGENT.md")), "- Keep me.\n");
+        std::fs::remove_dir(data.join("rules/bot-mode/MIXY.md")).unwrap();
+        // Combined text exceeding 256 KB would be rejected by the rule reader; leave the legacy file untouched.
+        write(&data.join("bots/mixy/AGENT.md"), &"a".repeat(super::super::lead::LEAD_FILE_MAX_BYTES - 5));
+        let (d, s) = (data.clone(), shipped.clone());
+        let oversized = run_on(move |lane| migrate_mixy_agent_body(lane, &d, &s)).await;
+        assert_eq!(oversized, MixyBodyReport { migrated: false, failed: true });
+        assert!(!data.join("rules/bot-mode/MIXY.md").exists());
+        assert!(data.join("bots/mixy/AGENT.md").exists());
+    }
 }
 
 /// `BOT_MIGRATION_LOCK`: beside, never inside, `bots/` and `agents/`.
@@ -705,7 +780,6 @@ fn newest_change(dir: &Path) -> f64 {
         .map(|age| age.as_secs_f64() * 1000.0)
         .fold(0.0, f64::max)
 }
-use mixdog_rt::time::now_ms;
 /// `migrateBotsToOwnStore`: the split, and on every later start the re-sync (`backup` first whenever something is to
 /// be copied). Runs under the cross-process migration lock: a second process waits, then reads the profile as it is.
 pub fn migrate_bots_to_own_store(
@@ -785,50 +859,64 @@ fn mixy_manifest(lead_dir: &Path, current: &Map<String, Value>, first_copy: bool
     manifest.insert("homeSessionId".into(), Value::String(MIXY_HOME_SESSION_ID.into()));
     manifest
 }
-fn migrate_locked(lane: &InLane<DurabilityIo>, data: &Path, facts: &Facts, now_iso: &str, backup: &dyn Fn(&InLane<DurabilityIo>)) -> SplitReport {
-    let bots_root = data.join(BOTS_DIR);
-    let done = read_manifest_now(&bots_root);
-    let run_tag = format!("{}-{}", std::process::id(), now_ms());
-    let mut changes: Vec<Change> = Vec::new();
-    let mut backed_up = false;
-    let outcome = (|| -> io::Result<Map<String, Value>> {
-        let mut before_copy = || {
-            if !backed_up {
-                backed_up = true;
-                backup(lane);
-            }
-        };
-        // `stage`: a copy of `source` (or an empty folder) to swap in; `swap_in`: atomic renames, the replaced
-        // folder set aside as `.old` until the commit.
-        let stage = |id: &str, source: Option<&Path>| -> io::Result<PathBuf> {
-            let staging = bots_root.join(format!(".{id}.{run_tag}.staging"));
-            remove_best_effort(&staging);
-            match source {
-                Some(source) => copy_dir(source, &staging)?,
-                None => std::fs::create_dir_all(&staging)?,
-            }
-            Ok(staging)
-        };
-        let swap_in = |changes: &mut Vec<Change>, id: &str, staging: PathBuf, replace: bool| -> io::Result<()> {
-            let target = bots_root.join(id);
-            let mut old = None;
-            if replace && target.exists() {
-                let aside = bots_root.join(format!(".{id}.{run_tag}.old"));
-                std::fs::rename(&target, &aside)?;
-                old = Some(aside);
-            }
-            if let Err(error) = std::fs::rename(&staging, &target) {
-                remove_best_effort(&staging);
-                // Should this fail too, the next start's sweep puts the `.old` back.
-                if let Some(old) = &old {
-                    std::fs::rename(old, &target)?;
-                }
-                return Err(error);
-            }
-            changes.push(Change { target, old });
-            Ok(())
-        };
+/// One migration run under the lock: its staging names, the backup taken once before the first copy, and the swaps made
+/// so far (undone when the run fails before its commit).
+struct SplitRun<'a> {
+    lane: &'a InLane<DurabilityIo>,
+    bots_root: PathBuf,
+    run_tag: String,
+    backup: &'a dyn Fn(&InLane<DurabilityIo>),
+    backed_up: bool,
+    changes: Vec<Change>,
+}
 
+impl SplitRun<'_> {
+    fn before_copy(&mut self) {
+        if !self.backed_up {
+            self.backed_up = true;
+            (self.backup)(self.lane);
+        }
+    }
+
+    /// A copy of `source` (or an empty folder) to swap in.
+    fn stage(&self, id: &str, source: Option<&Path>) -> io::Result<PathBuf> {
+        let staging = self.bots_root.join(format!(".{id}.{}.staging", self.run_tag));
+        remove_best_effort(&staging);
+        match source {
+            Some(source) => copy_dir(source, &staging)?,
+            None => std::fs::create_dir_all(&staging)?,
+        }
+        Ok(staging)
+    }
+
+    /// Atomic renames, the replaced folder set aside as `.old` until the commit.
+    fn swap_in(&mut self, id: &str, staging: PathBuf, replace: bool) -> io::Result<()> {
+        let target = self.bots_root.join(id);
+        let mut old = None;
+        if replace && target.exists() {
+            let aside = self.bots_root.join(format!(".{id}.{}.old", self.run_tag));
+            std::fs::rename(&target, &aside)?;
+            old = Some(aside);
+        }
+        if let Err(error) = std::fs::rename(&staging, &target) {
+            remove_best_effort(&staging);
+            // Should this fail too, the next start's sweep puts the `.old` back.
+            if let Some(old) = &old {
+                std::fs::rename(old, &target)?;
+            }
+            return Err(error);
+        }
+        self.changes.push(Change { target, old });
+        Ok(())
+    }
+
+    fn record(&self, copies: &mut Map<String, Value>, id: &str, source: &Path) {
+        copies.insert(id.to_owned(), serde_json::json!({ "source": folder_hash(source), "copy": folder_hash(&self.bots_root.join(id)), "at": now_ms() }));
+    }
+
+    /// The run up to its commit point; returns the manifest it committed.
+    fn migrate(&mut self, data: &Path, facts: &Facts, now_iso: &str, done: &Option<Map<String, Value>>) -> io::Result<Map<String, Value>> {
+        let bots_root = self.bots_root.clone();
         std::fs::create_dir_all(&bots_root)?;
         let retired_names: HashSet<String> = strings(done.as_ref().and_then(|m| m.get("retired"))).into_iter().collect();
         sweep_leftovers(&bots_root, &retired_names)?;
@@ -836,81 +924,16 @@ fn migrate_locked(lane: &InLane<DurabilityIo>, data: &Path, facts: &Facts, now_i
         let mut retired: Vec<String> = retired_names.iter().filter(|name| bots_root.join(name).exists()).cloned().collect();
         let mut copies = done.as_ref().and_then(|m| m.get("copies")).and_then(Value::as_object).cloned().unwrap_or_default();
         let mut bots: BTreeSet<String> = strings(done.as_ref().and_then(|m| m.get("bots"))).into_iter().collect();
-        let record = |copies: &mut Map<String, Value>, id: &str, source: &Path| {
-            copies.insert(id.to_owned(), serde_json::json!({ "source": folder_hash(source), "copy": folder_hash(&bots_root.join(id)), "at": now_ms() }));
-        };
-        let own_route = |id: &str| complete_route(facts.routes.get(id));
 
-        // 1. Bots in agents/ not yet in the store.
-        for id in classify_bot_ids(data, facts) {
-            if bots.contains(&id) {
-                continue;
-            }
-            let source = data.join("agents").join(&id);
-            if !bots_root.join(&id).exists() {
-                before_copy();
-                let staging = stage(&id, Some(&source))?;
-                write_staged_manifest(lane, &staging, own_route(&id).as_ref())?;
-                swap_in(&mut changes, &id, staging, false)?;
-            }
-            bots.insert(id.clone());
-            record(&mut copies, &id, &source);
+        self.copy_new_bots(data, facts, &mut bots, &mut copies)?;
+        if done.is_some() {
+            self.resync_edited_bots(data, &bots, &mut copies)?;
         }
-        // 2. Migrated bots edited in agents/ after their copy (a 1.3.0 round trip).
-        for id in if done.is_some() { bots.iter().cloned().collect() } else { Vec::new() } {
-            let source = data.join("agents").join(&id);
-            let target = bots_root.join(&id);
-            let Some(entry) = copies.get(&id).cloned() else { continue };
-            if !target.exists() || !source.exists() {
-                continue;
-            }
-            let at = entry.get("at").and_then(Value::as_f64).unwrap_or(0.0);
-            let source_changed = Some(folder_hash(&source)) != entry.get("source").and_then(Value::as_str).map(str::to_owned) && newest_change(&source) > at;
-            if !source_changed {
-                continue;
-            }
-            if Some(folder_hash(&target)) != entry.get("copy").and_then(Value::as_str).map(str::to_owned) {
-                tracing::warn!("[bot-split] {id}: edited in both agents/ and bots/; the bots/ copy is kept");
-                continue;
-            }
-            before_copy();
-            let route = read_json(&target.join("agent.json")).and_then(|manifest| manifest.get("route").cloned());
-            let staging = stage(&id, Some(&source))?;
-            write_staged_manifest(lane, &staging, route.as_ref())?;
-            swap_in(&mut changes, &id, staging, true)?;
-            record(&mut copies, &id, &source);
-        }
-        // 3. Mixy: made or used in agents/lead; bots/mixy keeps what it has.
-        let mut mixy = done.as_ref().is_some_and(|m| m.get("mixy") == Some(&Value::Bool(true)));
-        let lead_dir = data.join("agents").join("lead");
-        let mixy_dir = bots_root.join(MIXY_BOT_ID);
-        let mixy_entry = copies.get(MIXY_BOT_ID).cloned();
-        let lead_edited = mixy_entry.as_ref().is_some_and(|entry| {
-            mixy_dir.exists()
-                && Some(folder_hash(&lead_dir)) != entry.get("source").and_then(Value::as_str).map(str::to_owned)
-                && newest_change(&lead_dir) > entry.get("at").and_then(Value::as_f64).unwrap_or(0.0)
-        });
-        if mixy_to_migrate(data, facts) && (mixy_entry.is_none() || lead_edited) {
-            let current = if mixy_dir.exists() { read_json(&mixy_dir.join("agent.json")).unwrap_or_default() } else { Map::new() };
-            let untouched =
-                mixy_entry.as_ref().is_some_and(|entry| Some(folder_hash(&mixy_dir)) == entry.get("copy").and_then(Value::as_str).map(str::to_owned));
-            if mixy_entry.is_some() && !untouched {
-                tracing::warn!("[bot-split] Mixy: edited in both agents/lead and bots/mixy; bots/mixy is kept");
-            } else {
-                before_copy();
-                // A first copy fills what bots/mixy lacks (the host may have written its flag or route there); a
-                // re-sync takes agents/lead's identity.
-                let first_copy = mixy_entry.is_none();
-                let staging = stage(MIXY_BOT_ID, (mixy_dir.exists() && first_copy).then_some(mixy_dir.as_path()))?;
-                copy_lead_files(&lead_dir, &staging, first_copy)?;
-                write_plain_json(lane, &staging.join("agent.json"), &mixy_manifest(&lead_dir, &current, first_copy, facts))?;
-                swap_in(&mut changes, MIXY_BOT_ID, staging, true)?;
-                record(&mut copies, MIXY_BOT_ID, &lead_dir);
-                mixy = true;
-            }
-        }
-        retired
-            .extend(changes.iter().filter_map(|change| change.old.as_ref()).filter_map(|old| old.file_name()).map(|name| name.to_string_lossy().into_owned()));
+        let mixy = self.sync_mixy(data, facts, done.as_ref().is_some_and(|m| m.get("mixy") == Some(&Value::Bool(true))), &mut copies)?;
+
+        retired.extend(
+            self.changes.iter().filter_map(|change| change.old.as_ref()).filter_map(|old| old.file_name()).map(|name| name.to_string_lossy().into_owned()),
+        );
         retired.sort();
         let mut next = Map::new();
         next.insert("version".into(), Value::from(MANIFEST_VERSION));
@@ -926,15 +949,100 @@ fn migrate_locked(lane: &InLane<DurabilityIo>, data: &Path, facts: &Facts, now_i
             next.insert("retired".into(), Value::from(retired));
         }
         // The commit point: once this lands, nothing of this run is undone.
-        if done.is_none() || !changes.is_empty() || done.as_ref() != Some(&next) {
-            write_json(lane, &bots_root.join(MANIFEST), &Value::Object(next.clone()))?;
+        if done.is_none() || !self.changes.is_empty() || done.as_ref() != Some(&next) {
+            write_json(self.lane, &bots_root.join(MANIFEST), &Value::Object(next.clone()))?;
         }
         Ok(next)
-    })();
-    let next = match outcome {
+    }
+
+    /// Bots in agents/ not yet in the store.
+    fn copy_new_bots(&mut self, data: &Path, facts: &Facts, bots: &mut BTreeSet<String>, copies: &mut Map<String, Value>) -> io::Result<()> {
+        for id in classify_bot_ids(data, facts) {
+            if bots.contains(&id) {
+                continue;
+            }
+            let source = data.join("agents").join(&id);
+            if !self.bots_root.join(&id).exists() {
+                self.before_copy();
+                let staging = self.stage(&id, Some(&source))?;
+                write_staged_manifest(self.lane, &staging, complete_route(facts.routes.get(&id)).as_ref())?;
+                self.swap_in(&id, staging, false)?;
+            }
+            bots.insert(id.clone());
+            self.record(copies, &id, &source);
+        }
+        Ok(())
+    }
+
+    /// Migrated bots edited in agents/ after their copy (a 1.3.0 round trip).
+    fn resync_edited_bots(&mut self, data: &Path, bots: &BTreeSet<String>, copies: &mut Map<String, Value>) -> io::Result<()> {
+        for id in bots {
+            let source = data.join("agents").join(id);
+            let target = self.bots_root.join(id);
+            let Some(entry) = copies.get(id).cloned() else { continue };
+            if !target.exists() || !source.exists() {
+                continue;
+            }
+            let at = entry.get("at").and_then(Value::as_f64).unwrap_or(0.0);
+            let source_changed = Some(folder_hash(&source)) != entry.get("source").and_then(Value::as_str).map(str::to_owned) && newest_change(&source) > at;
+            if !source_changed {
+                continue;
+            }
+            if Some(folder_hash(&target)) != entry.get("copy").and_then(Value::as_str).map(str::to_owned) {
+                tracing::warn!("[bot-split] {id}: edited in both agents/ and bots/; the bots/ copy is kept");
+                continue;
+            }
+            self.before_copy();
+            let route = read_json(&target.join("agent.json")).and_then(|manifest| manifest.get("route").cloned());
+            let staging = self.stage(id, Some(&source))?;
+            write_staged_manifest(self.lane, &staging, route.as_ref())?;
+            self.swap_in(id, staging, true)?;
+            self.record(copies, id, &source);
+        }
+        Ok(())
+    }
+
+    /// Mixy, made or used in agents/lead; bots/mixy keeps what it has. Returns whether the store holds Mixy, starting from
+    /// `mixy`, what the last commit said.
+    fn sync_mixy(&mut self, data: &Path, facts: &Facts, mixy: bool, copies: &mut Map<String, Value>) -> io::Result<bool> {
+        let lead_dir = data.join("agents").join("lead");
+        let mixy_dir = self.bots_root.join(MIXY_BOT_ID);
+        let mixy_entry = copies.get(MIXY_BOT_ID).cloned();
+        let lead_edited = mixy_entry.as_ref().is_some_and(|entry| {
+            mixy_dir.exists()
+                && Some(folder_hash(&lead_dir)) != entry.get("source").and_then(Value::as_str).map(str::to_owned)
+                && newest_change(&lead_dir) > entry.get("at").and_then(Value::as_f64).unwrap_or(0.0)
+        });
+        if !mixy_to_migrate(data, facts) || (mixy_entry.is_some() && !lead_edited) {
+            return Ok(mixy);
+        }
+        let current = if mixy_dir.exists() { read_json(&mixy_dir.join("agent.json")).unwrap_or_default() } else { Map::new() };
+        let untouched = mixy_entry.as_ref().is_some_and(|entry| Some(folder_hash(&mixy_dir)) == entry.get("copy").and_then(Value::as_str).map(str::to_owned));
+        if mixy_entry.is_some() && !untouched {
+            tracing::warn!("[bot-split] Mixy: edited in both agents/lead and bots/mixy; bots/mixy is kept");
+            return Ok(mixy);
+        }
+        self.before_copy();
+        // A first copy fills what bots/mixy lacks (the host may have written its flag or route there); a
+        // re-sync takes agents/lead's identity.
+        let first_copy = mixy_entry.is_none();
+        let staging = self.stage(MIXY_BOT_ID, (mixy_dir.exists() && first_copy).then_some(mixy_dir.as_path()))?;
+        copy_lead_files(&lead_dir, &staging, first_copy)?;
+        write_plain_json(self.lane, &staging.join("agent.json"), &mixy_manifest(&lead_dir, &current, first_copy, facts))?;
+        self.swap_in(MIXY_BOT_ID, staging, true)?;
+        self.record(copies, MIXY_BOT_ID, &lead_dir);
+        Ok(true)
+    }
+}
+
+fn migrate_locked(lane: &InLane<DurabilityIo>, data: &Path, facts: &Facts, now_iso: &str, backup: &dyn Fn(&InLane<DurabilityIo>)) -> SplitReport {
+    let bots_root = data.join(BOTS_DIR);
+    let done = read_manifest_now(&bots_root);
+    let mut run = SplitRun { lane, bots_root, run_tag: format!("{}-{}", std::process::id(), now_ms()), backup, backed_up: false, changes: Vec::new() };
+    let next = match run.migrate(data, facts, now_iso, &done) {
         Ok(next) => next,
         Err(error) => {
-            undo_run(&bots_root, &run_tag, std::mem::take(&mut changes));
+            undo_run(&run.bots_root, &run.run_tag, std::mem::take(&mut run.changes));
             tracing::warn!("[bot-split] migration failed; the profile is unchanged: {error}");
             return SplitReport {
                 failed: true,
@@ -944,6 +1052,7 @@ fn migrate_locked(lane: &InLane<DurabilityIo>, data: &Path, facts: &Facts, now_i
             };
         }
     };
+    let changes = run.changes;
     // Committed. Removing the set-aside copies is best-effort: the manifest names them as retired.
     for change in &changes {
         if let Some(old) = &change.old {
@@ -1110,4 +1219,116 @@ pub fn finish_kind_stamp(lane: &InLane<DurabilityIo>, data: &Path, stage: &KindS
             KindReport { failed: true, ..Default::default() }
         }
     }
+}
+
+/// How a run of the Mixy `AGENT.md` -> `rules/bot-mode/MIXY.md` migration ended.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct MixyBodyReport {
+    pub migrated: bool,
+    pub failed: bool,
+}
+
+/// One-time migration from Mixy's identity-folder `AGENT.md` into `<data>/rules/bot-mode/MIXY.md`:
+/// writes `(current effective MIXY.md) + blank line + legacy text`, then removes the old `AGENT.md`.
+/// Any failure leaves the old file in place for the next start.
+pub fn migrate_mixy_agent_body(lane: &InLane<DurabilityIo>, data: &Path, shipped: &Path) -> MixyBodyReport {
+    let opts = state::LockOpts { timeout: Some(LOCK_WAIT), ..Default::default() };
+    let outcome = state::with_lock(lane, &data.join(LOCK_FILE), &opts, || -> io::Result<bool> {
+        let identity_dir =
+            if read_manifest_now(&data.join(BOTS_DIR)).is_some() { data.join(BOTS_DIR).join(MIXY_BOT_ID) } else { data.join("agents").join("lead") };
+        let legacy_path = identity_dir.join(super::lead::AGENT_FILE);
+        let bytes = match std::fs::read(&legacy_path) {
+            Ok(bytes) => bytes,
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let raw = match super::lead::decode_rule_bytes(&bytes) {
+            Ok(text) => text,
+            Err("empty") => return Ok(false),
+            Err(problem) => return Err(io::Error::new(io::ErrorKind::InvalidData, format!("legacy AGENT.md cannot be migrated ({problem})"))),
+        };
+        let normalized = raw.replace("\r\n", "\n");
+        let legacy = mixdog_js::js_trim(&normalized);
+        if legacy.is_empty() {
+            return Ok(false);
+        }
+        let (_, user_rule) = super::lead::mixy_rule_paths(shipped, data);
+        super::lead::lock_rule(&user_rule, || {
+            adopt_agent_mode_rule(lane, data, &user_rule)?;
+            // An override that exists but cannot be read is the user's text too: leave both files for a person to fix.
+            let previous = match std::fs::read(&user_rule) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            if let Some(Err(problem)) = previous.as_deref().map(super::lead::decode_rule_bytes)
+                && problem != "empty"
+            {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("MIXY.md override cannot take the legacy text ({problem})")));
+            }
+            let current = super::lead::effective_mixy_rule(shipped, data);
+            let combined = if current.is_empty() { format!("{legacy}\n") } else { format!("{current}\n\n{legacy}\n") };
+            if combined.len() > super::lead::LEAD_FILE_MAX_BYTES {
+                return Err(io::Error::other("combined MIXY.md override is larger than 256 KB"));
+            }
+            state::write_file(lane, &user_rule, combined.as_bytes(), &super::edit::definition_write())
+                .map(|_| ())
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            match std::fs::remove_file(&legacy_path) {
+                Ok(()) => Ok(true),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+                Err(error) => {
+                    // Roll back so the next start does not append the legacy text a second time.
+                    if let Some(prev) = previous {
+                        let _ = state::write_file(lane, &user_rule, &prev, &state::Opts { mode: 0o644, ..Default::default() });
+                    } else {
+                        let _ = std::fs::remove_file(&user_rule);
+                    }
+                    Err(error)
+                }
+            }
+        })
+    });
+    match outcome {
+        Ok(Ok(migrated)) => MixyBodyReport { migrated, failed: false },
+        Ok(Err(error)) => {
+            tracing::warn!("[mixy-body] migration failed; it is retried next start: {error}");
+            MixyBodyReport { migrated: false, failed: true }
+        }
+        Err(error) => {
+            tracing::warn!("[mixy-body] migration failed; it is retried next start: {error}");
+            MixyBodyReport { migrated: false, failed: true }
+        }
+    }
+}
+
+/// Mixy's rule edited before its folder became `bot-mode` (`agent-mode/MIXY.md`), taken over with its backup while the
+/// new path has none: the legacy text then joins the user's edit whether this or the shared-rule migration, which
+/// moves the same file under the same lock, runs first.
+fn adopt_agent_mode_rule(lane: &InLane<DurabilityIo>, data: &Path, user_rule: &Path) -> io::Result<()> {
+    let backup = |path: &Path| {
+        let mut backup = path.as_os_str().to_owned();
+        backup.push(".bak");
+        PathBuf::from(backup)
+    };
+    let old = data.join("rules").join("agent-mode").join("MIXY.md");
+    let (old_backup, new_backup) = (backup(&old), backup(user_rule));
+    if user_rule.exists() || !(old.is_file() || old_backup.is_file()) {
+        return Ok(());
+    }
+    if let Err(error) = std::fs::remove_file(&new_backup)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(error);
+    }
+    if let Some(parent) = user_rule.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if old_backup.is_file() {
+        state::rename_with_retry(lane, &old_backup, &new_backup)?;
+    }
+    if old.is_file() {
+        state::rename_with_retry(lane, &old, user_rule)?;
+    }
+    Ok(())
 }

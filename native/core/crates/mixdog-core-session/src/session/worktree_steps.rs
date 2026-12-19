@@ -61,7 +61,7 @@ impl Inner {
                 !c.id.is_empty()
                     && c.id != session
                     && !c.closed
-                    && c.owner.as_deref() == Some("agent")
+                    && c.owner.as_deref().is_some_and(mixdog_store::agent_mode::is_agent_owner_text)
                     && (c.owner_session_id.as_deref() == Some(session) || c.parent_session_id.as_deref() == Some(session))
                     && !c.cwd.as_deref().is_some_and(|worker_cwd| same_path(worker_cwd, cwd))
             })

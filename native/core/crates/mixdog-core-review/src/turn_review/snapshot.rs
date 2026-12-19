@@ -78,6 +78,7 @@ struct Snap {
     start_stat_dirty_tracked: Vec<String>,
     stat_dirty_tracked: Vec<String>,
     last_capture_error: Option<String>,
+    last_capture_interrupted: bool,
 }
 
 pub(super) struct ShadowSnapshot {
@@ -136,6 +137,7 @@ impl ShadowSnapshot {
                 start_stat_dirty_tracked,
                 stat_dirty_tracked: Vec::new(),
                 last_capture_error: None,
+                last_capture_interrupted: false,
             }),
             gate: SerialChain::new(),
         }))
@@ -186,6 +188,7 @@ impl ShadowSnapshot {
                 start_stat_dirty_tracked: Vec::new(),
                 stat_dirty_tracked: Vec::new(),
                 last_capture_error: None,
+                last_capture_interrupted: false,
             }),
             gate: SerialChain::new(),
         };
@@ -363,11 +366,11 @@ impl ShadowSnapshot {
         let _lock = self.root.lock().await;
         if let Some(owner) = self.owner_session.as_deref() {
             if let Err(err) = self.root.ensure_state().await {
-                self.snap().last_capture_error = Some(err.clone());
+                self.note_capture_error(&err);
                 return Err(err);
             }
             if let Err(err) = self.root.register_session_owner(Some(owner)).await {
-                self.snap().last_capture_error = Some(err.clone());
+                self.note_capture_error(&err);
                 return Err(err);
             }
         }
@@ -391,10 +394,11 @@ impl ShadowSnapshot {
                     }
                 }
                 snap.last_capture_error = None;
+                snap.last_capture_interrupted = false;
                 tree
             }
             Err(err) => {
-                self.snap().last_capture_error = Some(err.clone());
+                self.note_capture_error(&err);
                 return Err(err);
             }
         };
@@ -409,6 +413,13 @@ impl ShadowSnapshot {
         }
         self.snap().captured = Some(mark);
         Ok(())
+    }
+
+    fn note_capture_error(&self, err: &str) {
+        let interrupted = self.root.removed();
+        let mut snap = self.snap();
+        snap.last_capture_error = Some(err.to_owned());
+        snap.last_capture_interrupted = interrupted;
     }
 }
 
@@ -444,6 +455,10 @@ impl WorktreeBase for ShadowSnapshot {
 
     fn last_capture_error(&self) -> Option<String> {
         self.snap().last_capture_error.clone()
+    }
+
+    fn last_capture_interrupted(&self) -> bool {
+        self.snap().last_capture_interrupted
     }
 
     fn baseline_files(&self) -> Vec<Value> {

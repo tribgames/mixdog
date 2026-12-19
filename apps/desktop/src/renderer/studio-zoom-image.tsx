@@ -306,7 +306,7 @@ export function StudioZoomImage({
               data-tooltip={t('Zoom out')}
               onClick={() => (view.scale / STEP <= 1 ? fit() : zoomTo(view.scale / STEP))}
             >
-              <Minus size={15} aria-hidden="true" />
+              <Minus size={16} aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -323,10 +323,10 @@ export function StudioZoomImage({
               data-tooltip={t('Zoom in')}
               onClick={() => zoomTo(view.scale * STEP)}
             >
-              <Plus size={15} aria-hidden="true" />
+              <Plus size={16} aria-hidden="true" />
             </button>
             <button type="button" aria-label={t('Fit to window')} data-tooltip={t('Fit to window')} onClick={fit}>
-              <Shrink size={15} aria-hidden="true" />
+              <Shrink size={16} aria-hidden="true" />
             </button>
           </div>
         </>

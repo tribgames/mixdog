@@ -138,6 +138,8 @@ pub struct QueuedView {
     pub agent: Option<String>,
     pub queue_depth: Option<u64>,
     pub note: Option<String>,
+    /// The turn that takes the message reports its completion to the caller.
+    pub notifies: bool,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -493,6 +495,9 @@ pub fn render_queued(v: &QueuedView) -> String {
     put(&mut lines, "agent", &v.agent);
     lines.push(format!("queueDepth: {}", v.queue_depth.unwrap_or(1)));
     put(&mut lines, "note", &v.note);
+    if v.notifies {
+        lines.push("notification: completion of the turn that takes this message will be delivered automatically.".to_owned());
+    }
     lines.join("\n")
 }
 
@@ -775,6 +780,10 @@ mod tests {
         assert_eq!(
             render_queued(&QueuedView { tag: Some("w".into()), session_id: Some("s".into()), ..QueuedView::default() }),
             "agent message queued\ntarget: w s\nqueueDepth: 1"
+        );
+        assert_eq!(
+            render_queued(&QueuedView { tag: Some("w".into()), session_id: Some("s".into()), notifies: true, ..QueuedView::default() }),
+            "agent message queued\ntarget: w s\nqueueDepth: 1\nnotification: completion of the turn that takes this message will be delivered automatically."
         );
         assert_eq!(
             render_closed(&ClosedView { closed: true, tag: Some("w".into()), forgotten: true, ..ClosedView::default() }),

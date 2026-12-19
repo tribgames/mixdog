@@ -58,12 +58,19 @@ pub struct MixyWake {
     marks: Arc<HeartbeatSessions>,
     /// Where a close that did not land is kept for a later retry.
     state: Arc<HeartbeatStore>,
+    /// The bot whose check this wake runs: Mixy unless [`Self::for_agent`] names another.
+    agent_id: String,
 }
 
 impl MixyWake {
     /// `marks` is the process's one `HeartbeatSessions`, the instance every reader of the mark shares.
     pub fn new(routines: Arc<RoutineRuntime>, host: Arc<dyn WakeHost>, marks: Arc<HeartbeatSessions>, state: Arc<HeartbeatStore>) -> Self {
-        Self { routines, host, marks, state }
+        Self { routines, host, marks, state, agent_id: MIXY_AGENT_ID.to_owned() }
+    }
+
+    /// The same wake for bot `agent_id`'s check: its hidden session, its turn, its home chat.
+    pub fn for_agent(self, agent_id: &str) -> Self {
+        Self { agent_id: agent_id.to_owned(), ..self }
     }
 
     pub async fn wake(&self, items: &WakeItems) -> Result<WakeOutcome, String> {
@@ -71,13 +78,13 @@ impl MixyWake {
             return Err("the session service is not running".into());
         }
         let lead = self.host.lead_route().await?.ok_or("no Lead model is chosen")?;
-        // A hidden session of Mixy: agent mode as Mixy, listed nowhere (an exec run).
-        let profile = json!({ "ownerAgentId": MIXY_AGENT_ID, "sourceType": "exec", "sourceName": HEARTBEAT_SOURCE });
+        // A hidden session of the bot: agent mode as that bot, listed nowhere (an exec run).
+        let profile = json!({ "ownerAgentId": self.agent_id, "sourceType": "exec", "sourceName": HEARTBEAT_SOURCE });
         let session_id = self.host.create_hidden_session(&lead, &profile).await?;
         if session_id.is_empty() {
             return Err("the hidden session was not created".into());
         }
-        self.marks.mark(&session_id);
+        self.marks.mark_for(&session_id, &self.agent_id);
         let outcome = self.turn(&session_id, items).await;
         // Nothing runs on in it: delegation is refused there, and the close stops the shell
         // commands it left running. A keep that fails supersedes the outcome, as a throw in
@@ -93,7 +100,7 @@ impl MixyWake {
         let args = TurnArgs {
             kind: RoutineKind::Schedule,
             name: HEARTBEAT_SOURCE.into(),
-            owner_agent_id: Some(MIXY_AGENT_ID.into()),
+            owner_agent_id: Some(self.agent_id.clone()),
             prompt: wake_prompt(items),
             // The items quote other sessions: they never select skills.
             skill_selection: Some(String::new()),
@@ -109,7 +116,7 @@ impl MixyWake {
         if text.is_empty() || text == HEARTBEAT_QUIET {
             return Ok(WakeOutcome { quiet: true, session_id: session_id.into(), text: None });
         }
-        self.host.deliver(MIXY_AGENT_ID, &format!("heartbeat_{session_id}"), text).await?;
+        self.host.deliver(&self.agent_id, &format!("heartbeat_{session_id}"), text).await?;
         Ok(WakeOutcome { quiet: false, session_id: session_id.into(), text: Some(text.into()) })
     }
 
@@ -170,6 +177,8 @@ mod tests {
         lands: Mutex<bool>,
         delivered: Mutex<Vec<(String, String, String)>>,
         marks: Mutex<Option<Arc<HeartbeatSessions>>>,
+        /// The bot the hidden session must belong to.
+        owner: Mutex<String>,
     }
 
     #[async_trait]
@@ -182,7 +191,8 @@ mod tests {
         }
         async fn create_hidden_session(&self, lead: &Value, profile: &Value) -> Result<String, String> {
             assert_eq!(lead["model"], "opus");
-            assert_eq!(*profile, json!({ "ownerAgentId": "lead", "sourceType": "exec", "sourceName": "heartbeat" }));
+            let owner = self.owner.lock().unwrap().clone();
+            assert_eq!(*profile, json!({ "ownerAgentId": owner, "sourceType": "exec", "sourceName": "heartbeat" }));
             Ok("sess_hidden_beat".into())
         }
         async fn close_hidden_session(&self, session_id: &str) -> Result<bool, String> {
@@ -206,6 +216,7 @@ mod tests {
         *f.host.marks.lock().unwrap() = Some(marks.clone());
         let sessions = Arc::new(Sessions::default());
         *sessions.lands.lock().unwrap() = lands;
+        *sessions.owner.lock().unwrap() = MIXY_AGENT_ID.into();
         *sessions.marks.lock().unwrap() = Some(marks.clone());
         let store = HeartbeatStore::new(StateJson::new(f._dir.path().join("heartbeat.json"), mixdog_rt::testing::tokens().durability_io));
         let wake = MixyWake::new(f.rt.clone(), sessions.clone(), marks.clone(), store.clone());
@@ -251,5 +262,19 @@ mod tests {
         assert_eq!(wake.wake(&items()).await.unwrap_err(), "boom");
         assert_eq!(sessions.closes.lock().unwrap().len(), 1);
         assert!(!marks.is_marked("sess_hidden_beat"));
+    }
+
+    /// A bot's check runs in a hidden session of that bot, marked as its, and its reply goes to
+    /// that bot's chat.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bots_wake_runs_as_that_bot_and_reports_in_its_chat() {
+        let (f, sessions, marks, _store, wake) = rig(false).await;
+        let wake = wake.for_agent("scout");
+        *sessions.owner.lock().unwrap() = "scout".into();
+        f.host.settles.lock().unwrap().push_back(TurnSettle::Done { result: "A scout task failed.".into() });
+        wake.wake(&items()).await.unwrap();
+        assert_eq!(f.host.turns()[0].agent_id, "scout");
+        assert_eq!(marks.agent_of("sess_hidden_beat").as_deref(), Some("scout"), "the open session stays marked as the bot's");
+        assert_eq!(*sessions.delivered.lock().unwrap(), [("scout".to_string(), "heartbeat_sess_hidden_beat".to_string(), "A scout task failed.".to_string())]);
     }
 }

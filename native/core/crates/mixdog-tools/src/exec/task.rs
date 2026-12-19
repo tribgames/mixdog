@@ -1,13 +1,10 @@
 //! Texts follow `task-tool.mjs` and `background-tasks.mjs` byte for byte.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use mixdog_core_api::domain::process::ProcessError;
 use mixdog_core_api::domain::process::ProcessManager;
-use mixdog_core_api::domain::tool::SurfaceKind;
 use mixdog_core_api::domain::tool::Tool;
 use mixdog_core_api::domain::tool::ToolContext;
 use mixdog_core_api::domain::tool::ToolError;
@@ -24,12 +21,10 @@ use super::jobs::Job;
 use super::jobs::JobStatus;
 use super::jobs::ReadOptions;
 use super::jobs::label_of;
-use super::wake::WakeReason;
 use crate::orch::util::spec_from_def;
 
-const WAIT_DEFAULT_MS: u64 = 240_000;
-const WAIT_MIN_MS: u64 = 10_000;
-const WAIT_MAX_MS: u64 = 3_600_000;
+/// The answer to the removed blocking `task wait`: what the model does instead.
+const WAIT_REMOVED: &str = "Error: task action \"wait\" was removed. Completions and check-ins arrive automatically as a task notification that starts your next turn: say what is still running and end the turn instead of waiting.";
 
 /// One agent task of the caller as `task list` shows it (`renderBackgroundTaskList`).
 #[derive(Clone, PartialEq, Debug)]
@@ -41,7 +36,7 @@ pub struct AgentTaskRow {
     pub error: Option<String>,
 }
 
-/// One agent task of the caller as `task read` and `task wait` show it (`renderBackgroundTask`).
+/// One agent task of the caller as `task read` shows it (`renderBackgroundTask`).
 #[derive(Clone, PartialEq, Debug)]
 pub struct AgentTaskView {
     pub operation: String,
@@ -60,7 +55,7 @@ pub enum AgentTaskCancellation {
 }
 
 /// The agent tool's background tasks (Node's `surface: 'agent'` rows of `background-tasks.mjs`), which the `task` tool lists,
-/// reads, waits for and cancels beside the shell jobs. The agent runtime owns them; `task` only asks.
+/// reads and cancels beside the shell jobs. The agent runtime owns them; `task` only asks.
 #[async_trait]
 pub trait AgentTasks: Send + Sync {
     /// The execution surface the tasks are listed and cancelled under, as `<surface>/<operation>`.
@@ -71,8 +66,6 @@ pub trait AgentTasks: Send + Sync {
     fn list(&self, owner: &mixdog_protocol::ThreadId) -> Vec<AgentTaskRow>;
     /// `None`: no such task of `owner`.
     fn view(&self, owner: &mixdog_protocol::ThreadId, task_id: &str) -> Option<AgentTaskView>;
-    /// Resolves once the task is over (at once for one already over or gone).
-    async fn settled(&self, task_id: &str);
     /// The actual cancellation transition, or `None` when `owner` has no such task.
     fn cancel(&self, owner: &mixdog_protocol::ThreadId, task_id: &str, reason: &str) -> Option<AgentTaskCancellation>;
     /// A terminal read is the consumer's ACK.
@@ -81,7 +74,7 @@ pub trait AgentTasks: Send + Sync {
 
 pub struct TaskTool {
     spec: ToolSpec,
-    /// What a delegated agent's session is sent: the same tool with the agent's wait default.
+    /// What a delegated agent's session is sent: the same tool with the agent's description.
     agent_spec: ToolSpec,
     runtime: Arc<ExecRuntime>,
     agent_tasks: Vec<Arc<dyn AgentTasks>>,
@@ -97,7 +90,7 @@ impl TaskTool {
         }
     }
 
-    /// A table of tasks `task` lists, reads, waits for and cancels beside the shell jobs, after the tables given before it.
+    /// A table of tasks `task` lists, reads and cancels beside the shell jobs, after the tables given before it.
     pub fn with_agent_tasks(mut self, tasks: Arc<dyn AgentTasks>) -> Self {
         self.agent_tasks.push(tasks);
         self
@@ -178,7 +171,7 @@ async fn list(runtime: &ExecRuntime, tables: &[Arc<dyn AgentTasks>], ctx: &ToolC
 }
 
 /// `executeTaskTool` for a task this runtime does not hold (task-tool.mjs:411-444): the record the runtime that ran it kept
-/// answers for it. Nothing can wait on or control a process after a restart, so a wait reads what is kept.
+/// answers for it. Nothing can control a process after a restart, so a read shows what is kept.
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 async fn kept_task(runtime: &ExecRuntime, ctx: &ToolContext, id: &str, cancelling: bool, tail: bool) -> ToolOutcome {
     let Some(kept) = runtime.kept(&ctx.thread_id, id, &ctx.cancel).await else {
@@ -190,76 +183,9 @@ async fn kept_task(runtime: &ExecRuntime, ctx: &ToolContext, id: &str, cancellin
         (None, false) => unavailable(format!("Error: task state is unavailable after restart: {id}")),
         (Some(end), false) => {
             let job = runtime.recovered_job(&kept, end, &ctx.cancel).await;
-            read_or_wait(runtime, ctx, Arc::new(job), false, None, tail).await
+            read_task(runtime, ctx, Arc::new(job), tail)
         }
     }
-}
-
-/// `resolveTaskWaitTimeoutMs`.
-fn wait_ceiling_ms(timeout: Option<f64>, default: u64) -> u64 {
-    match timeout {
-        Some(raw) if raw.is_finite() && raw > 0.0 => (raw.floor() as u64).clamp(WAIT_MIN_MS, WAIT_MAX_MS),
-        _ => default,
-    }
-}
-
-/// How a wait that did not see its task end stopped: new user input, a queued notification, or else its ceiling.
-#[derive(Default)]
-struct WaitEnd {
-    wake: Option<WakeReason>,
-}
-
-impl WaitEnd {
-    fn note(&self, task_id: &str) -> Option<String> {
-        match self.wake.as_ref()? {
-            WakeReason::UserInput => {
-                Some("\n\nWait ended by new user input; task still running in the background. Answer the message before any further wait.".to_owned())
-            }
-            WakeReason::Notification(notified_id) => {
-                let from = match notified_id.as_deref() {
-                    Some(id) if !id.is_empty() && id != task_id => format!(" (task_id: {id})"),
-                    _ => String::new(),
-                };
-                Some(format!(
-                    "\n\nWait ended because a notification arrived{from}; it is delivered to you now. This task ({task_id}) is still running in the background."
-                ))
-            }
-        }
-    }
-}
-
-/// The note of a wait that reached its ceiling for the first time: an agent waits again once nothing else is left.
-fn ceiling_note(surface: SurfaceKind) -> &'static str {
-    if surface == SurfaceKind::Agent {
-        "\n\nWait ceiling reached; task still running and its result is delivered automatically. Continue independent work, or wait again if nothing else is left."
-    } else {
-        "\n\nWait ceiling reached; task still running. Give any requested progress update. Continue independent work or wait again if the result is required."
-    }
-}
-
-#[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
-async fn hold_wait(
-    runtime: &ExecRuntime,
-    ctx: &ToolContext,
-    task_id: &str,
-    settled: impl std::future::Future,
-    timeout: Option<f64>,
-) -> Result<WaitEnd, ToolOutcome> {
-    let ceiling = Duration::from_millis(wait_ceiling_ms(timeout, WAIT_DEFAULT_MS));
-    // A caller that must have the answer sooner gets it when the ceiling would come then.
-    let ceiling = ctx.options.answer_by.map_or(ceiling, |by| ceiling.min(by.saturating_duration_since(std::time::Instant::now())));
-    let wait = runtime.config.wake.begin_with_options(&ctx.thread_id, Some(task_id), !ctx.options.ignore_user_input_wake);
-    let mut end = WaitEnd::default();
-    tokio::select! {
-        biased;
-        _ = settled => {}
-        () = ctx.cancel.cancelled() => {
-            return Err(refused(ToolErrorCode::Cancelled, "Error: wait cancelled".into()));
-        }
-        () = mixdog_rt::time::sleep(ceiling) => {}
-        reason = wait.released() => end.wake = Some(reason),
-    }
-    Ok(end)
 }
 
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
@@ -272,41 +198,14 @@ fn task_completion(text: String, id: &str, status: &str) -> ToolOutcome {
 }
 
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
-async fn read_or_wait(runtime: &ExecRuntime, ctx: &ToolContext, job: Arc<Job>, waiting: bool, timeout: Option<f64>, tail: bool) -> ToolOutcome {
-    let end = if waiting && job.status() == JobStatus::Running {
-        match hold_wait(runtime, ctx, &job.id, job.settled(), timeout).await {
-            Ok(end) => end,
-            Err(outcome) => return outcome,
-        }
-    } else {
-        WaitEnd::default()
-    };
+fn read_task(runtime: &ExecRuntime, ctx: &ToolContext, job: Arc<Job>, tail: bool) -> ToolOutcome {
     let status = job.status();
     let running = status == JobStatus::Running;
     let pending = if !running && !tail { job.pending_completion_output() } else { None };
-    let body = if job.survivors { Some(job.survivor_body(tail)) } else { pending }.unwrap_or_else(|| {
-        job.read_output(ReadOptions {
-            tail,
-            terminal: !running,
-            digest: waiting && running,
-            initial: false,
-            hung: if waiting && running { job.silence_note(runtime.now_ms()) } else { None },
-        })
-    });
+    let body = if job.survivors { Some(job.survivor_body(tail)) } else { pending }
+        .unwrap_or_else(|| job.read_output(ReadOptions { tail, terminal: !running, ..ReadOptions::default() }));
     let silence = if running { job.silence_note(runtime.now_ms()) } else { None };
-    let mut rendered = job.render_with(false, Some(&body), silence.as_deref());
-    if waiting && running {
-        if let Some(note) = end.note(&job.id) {
-            rendered.push_str(&note);
-        } else {
-            let hits = job.wait_hits.fetch_add(1, Ordering::Relaxed) + 1;
-            rendered.push_str(&if hits > 1 {
-                format!("\n\nWait ceiling reached again ({hits} times); task still running. Check progress (task read output:tail or the log file). If stuck, cancel it; otherwise continue independent work or wait again if the result is required.")
-            } else {
-                ceiling_note(ctx.surface).to_owned()
-            });
-        }
-    }
+    let rendered = job.render_with(false, Some(&body), silence.as_deref());
     if !running {
         job.acknowledge();
         runtime.config.wake.clear_notification(&ctx.thread_id, &job.id);
@@ -315,18 +214,10 @@ async fn read_or_wait(runtime: &ExecRuntime, ctx: &ToolContext, job: Arc<Job>, w
     ok(rendered)
 }
 
-/// `executeTaskTool` for a task of the agent tool (`task-tool.mjs:466-514`, the non-shell branches): a read shows it, a wait ends
-/// as a shell wait does (the task is over, the ceiling, the turn cancelled, new user input, or a queued notification), a cancel stops it.
+/// `executeTaskTool` for a task of the agent tool (`task-tool.mjs:466-514`, the non-shell branches): a read shows it, a cancel
+/// stops it.
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
-async fn agent_task(
-    runtime: &ExecRuntime,
-    tasks: &dyn AgentTasks,
-    ctx: &ToolContext,
-    id: &str,
-    view: AgentTaskView,
-    action: &str,
-    timeout: Option<f64>,
-) -> ToolOutcome {
+fn agent_task(runtime: &ExecRuntime, tasks: &dyn AgentTasks, ctx: &ToolContext, id: &str, view: AgentTaskView, action: &str) -> ToolOutcome {
     if action == "cancel" {
         return match tasks.cancel(&ctx.thread_id, id, "cancelled by task control") {
             Some(AgentTaskCancellation::Cancelled { operation }) => ok(format!("status: completed\ntask_id: {id}\ncancelled: {}/{operation}", tasks.surface())),
@@ -335,21 +226,8 @@ async fn agent_task(
             None => not_found(id),
         };
     }
-    let waiting = action == "wait";
-    let end = if waiting && view.status == "running" {
-        match hold_wait(runtime, ctx, id, tasks.settled(id), timeout).await {
-            Ok(end) => end,
-            Err(outcome) => return outcome,
-        }
-    } else {
-        WaitEnd::default()
-    };
-    let Some(AgentTaskView { status, text: mut rendered, images, .. }) = tasks.view(&ctx.thread_id, id) else { return not_found(id) };
-    let running = status == "running";
-    if waiting && running {
-        rendered.push_str(end.note(id).as_deref().unwrap_or_else(|| ceiling_note(ctx.surface)));
-    }
-    let answer = if running {
+    let AgentTaskView { status, text: rendered, images, .. } = view;
+    let answer = if status == "running" {
         ok(rendered)
     } else {
         tasks.acknowledge(id);
@@ -506,8 +384,8 @@ pub(crate) fn normalize_string_list_args(a: &mut serde_json::Map<String, JsonVal
     }
 }
 
-/// Whether a `task` call may change something: every action but `list`, as [`TaskTool::execute`] reads it. `read` and
-/// `wait` move the output cursors and acknowledge a finished task, `cancel` stops it.
+/// Whether a `task` call may change something: every action but `list`, as [`TaskTool::execute`] reads it. `read` moves the
+/// output cursors and acknowledges a finished task, `cancel` stops it.
 pub fn task_call_mutates(args: &JsonValue) -> bool {
     args.get("action").and_then(JsonValue::as_str).map(str::to_lowercase).as_deref() != Some("list")
 }
@@ -528,9 +406,10 @@ fn guard_task_args(args: JsonValue) -> Result<JsonValue, String> {
     };
     a.retain(|_, v| !v.is_null());
     let action = task_action(a.get("action"));
-    if matches!(action.as_str(), "list" | "read" | "cancel") {
-        a.shift_remove("timeout_ms");
+    if action == "wait" {
+        return Err(WAIT_REMOVED.to_owned());
     }
+    a.shift_remove("timeout_ms");
     if action == "list" && a.get("task_id").and_then(JsonValue::as_str).is_some_and(|s| mixdog_js::js_trim(s).is_empty()) {
         a.shift_remove("task_id");
     }
@@ -538,15 +417,15 @@ fn guard_task_args(args: JsonValue) -> Result<JsonValue, String> {
     let Some(raw_action) = a.get("action") else {
         return Err("Error: task requires explicit \"action\"".to_owned());
     };
-    if !matches!(action.as_str(), "list" | "read" | "wait" | "cancel") {
-        return Err(format!("Error: task arg \"action\" must be one of list|read|wait|cancel (got {})", serde_json::to_string(raw_action).unwrap_or_default()));
+    if !matches!(action.as_str(), "list" | "read" | "cancel") {
+        return Err(format!("Error: task arg \"action\" must be one of list|read|cancel (got {})", serde_json::to_string(raw_action).unwrap_or_default()));
     }
-    if let Some(key) = a.keys().find(|k| !matches!(k.as_str(), "action" | "task_id" | "timeout_ms" | "output")) {
-        return Err(format!("Error: task arg \"{key}\" is unsupported; use only action, task_id, timeout_ms, and output"));
+    if let Some(key) = a.keys().find(|k| !matches!(k.as_str(), "action" | "task_id" | "output")) {
+        return Err(format!("Error: task arg \"{key}\" is unsupported; use only action, task_id, and output"));
     }
     if let Some(output) = a.get("output") {
-        if action != "read" && action != "wait" {
-            return Err("Error: task arg \"output\" is only valid for action=read or wait".to_owned());
+        if action != "read" {
+            return Err("Error: task arg \"output\" is only valid for action=read".to_owned());
         }
         if !matches!(output.as_str(), Some("new" | "tail")) {
             return Err("Error: task arg \"output\" must be new or tail".to_owned());
@@ -560,12 +439,6 @@ fn guard_task_args(args: JsonValue) -> Result<JsonValue, String> {
     };
     if !id.as_str().is_some_and(|s| !mixdog_js::js_trim(s).is_empty()) {
         return Err(format!("Error: task arg \"task_id\" must be a non-empty string (got {})", describe_type(id)));
-    }
-    if let Some(timeout) = a.get("timeout_ms") {
-        let whole = timeout.as_f64().is_some_and(|n| n.is_finite() && n.fract() == 0.0 && n >= 0.0);
-        if !whole {
-            return Err(format!("Error: task arg \"timeout_ms\" must be a non-negative integer (got {})", describe_type(timeout)));
-        }
     }
     Ok(JsonValue::Object(a))
 }
@@ -594,26 +467,24 @@ impl TaskTool {
                 ),
             );
         }
-        // The guard trims for its check only: a padded action is refused here for every id, before the task is looked up.
-        if !matches!(action.as_str(), "read" | "wait" | "cancel") {
-            let got = serde_json::to_string(&args["action"]).unwrap_or_default();
-            return invalid("action", format!("Error: task action must be one of list|read|wait|cancel (got {got})"));
+        if action == "wait" {
+            return invalid("action", WAIT_REMOVED.to_owned());
         }
-        if action == "wait" && !ctx.options.ignore_user_input_wake && self.runtime.config.wake.user_pending(&ctx.thread_id) {
-            return ok("Not waiting: a user message is waiting and must be answered first. It is delivered to you right after this result; reply to it, then wait only if nothing else is left.".to_owned());
+        // The guard trims for its check only: a padded action is refused here for every id, before the task is looked up.
+        if !matches!(action.as_str(), "read" | "cancel") {
+            let got = serde_json::to_string(&args["action"]).unwrap_or_default();
+            return invalid("action", format!("Error: task action must be one of list|read|cancel (got {got})"));
         }
         let tail = args.get("output").and_then(JsonValue::as_str) == Some("tail");
         let Some(job) = self.runtime.get(&ctx.thread_id, id) else {
             if let Some((tasks, view)) = self.agent_tasks.iter().find_map(|tasks| Some((tasks, tasks.view(&ctx.thread_id, id)?))) {
-                let timeout = args.get("timeout_ms").and_then(JsonValue::as_f64);
-                return agent_task(&self.runtime, tasks.as_ref(), ctx, id, view, &action, timeout).await;
+                return agent_task(&self.runtime, tasks.as_ref(), ctx, id, view, &action);
             }
             return kept_task(&self.runtime, ctx, id, action == "cancel", tail).await;
         };
         if action == "cancel" {
             return cancel(&self.runtime, ctx, job).await;
         }
-        let timeout = args.get("timeout_ms").and_then(JsonValue::as_f64);
-        read_or_wait(&self.runtime, ctx, job, action == "wait", timeout, tail).await
+        read_task(&self.runtime, ctx, job, tail)
     }
 }

@@ -57,6 +57,10 @@ pub trait WorktreeBase: Send + Sync {
     fn last_capture_error(&self) -> Option<String> {
         None
     }
+    /// Whether that failure was the snapshot being removed mid-capture rather than a scan failure.
+    fn last_capture_interrupted(&self) -> bool {
+        false
+    }
 }
 
 /// One path excluded during a snapshot `capture_tree`, with optional `lstat` stamp so seal can

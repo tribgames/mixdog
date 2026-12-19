@@ -1,0 +1,155 @@
+//! Approval asks of a running turn: their ids, the person's decisions and their resolution.
+
+use super::*;
+
+impl SessionActor {
+    pub(super) fn abort_requests(&mut self, turn: TurnId) {
+        self.show_stopping(&turn);
+        self.signal_attempts_stop_or_end(&turn);
+        if let Some(text) = self.run.as_ref().filter(|run| run.turn == turn).map(|run| format!("Error: {}", run.cancel.reason())) {
+            for call in self.book.open_asks().filter_map(|ask| ask.call_id.as_ref()) {
+                Arc::make_mut(&mut self.abort_ended).insert(call.as_str().to_owned(), text.clone());
+            }
+            let now = self.deps.clock.now_ms();
+            for aid in self.book.take_run(&turn) {
+                let interrupted = ApprovalResolution::Interrupted { at: now };
+                self.book.answer(aid, &interrupted);
+                self.resolve(aid, &turn, interrupted);
+            }
+        }
+    }
+
+    pub(super) fn decided(&mut self, decision: mixdog_core_api::thread::Decision, arbitrated: Option<oneshot::Sender<Result<bool, CoreError>>>) {
+        let device = self.deps.devices.describe(decision.connection);
+        let at = self.deps.clock.now_ms();
+        let shown = self.cell.shown_approval.load_full();
+        let refused = super::super::approval_notification::refuses_remote_allow(decision.origin, shown.as_deref(), &decision.request, &decision.result);
+        let outcome = match (!refused).then(|| self.book.validate(&decision.request, &decision.result, device, at)) {
+            Some(Ok(Some(mut accepted))) => {
+                mixdog_core_base::approvals::word_as_the_persons(&mut accepted.resolution);
+                self.resolve(accepted.aid, &accepted.rid, accepted.resolution);
+                Ok(true)
+            }
+            None | Some(Ok(None)) => Ok(false),
+            Some(Err(error)) => Err(error),
+        };
+        match (arbitrated, outcome) {
+            (Some(arbitrated), outcome) => {
+                let _ = arbitrated.send(outcome);
+            }
+            (None, Err(error)) => self.deps.server_requests.response_rejected(decision.connection, error),
+            (None, Ok(_)) => {}
+        }
+    }
+
+    /// Re-derives the tool-policy surface from the acked header; runs see the new value on
+    /// their next authorize.
+    pub(super) fn refresh_surface(&self) {
+        let next = self.deps.surfaces.surface(&self.id, &self.acked.header);
+        self.surface.send_if_modified(|current| {
+            let changed = **current != next;
+            if changed {
+                *current = Arc::new(next);
+            }
+            changed
+        });
+    }
+
+    /// Persists a resolution through the control reserve; applied at its ack.
+    pub(super) fn resolve(&mut self, aid: ApprovalId, rid: &TurnId, resolution: ApprovalResolution) {
+        let (phase, by_client) = match &resolution {
+            ApprovalResolution::TimedOut { .. } => (ApprovalPhase::Expired, None),
+            ApprovalResolution::Decided { device, .. } => (ApprovalPhase::Decided, Text::try_from(device.as_str()).ok()),
+            _ => (ApprovalPhase::Decided, None),
+        };
+        let record = Record::Approval(ApprovalRecord {
+            aid: id(&aid.0.to_string()),
+            rid: id(rid.as_str()),
+            phase,
+            by_client,
+            at: self.deps.clock.now_ms(),
+            op: None,
+            body: Some(Slot::Inline(serde_json::to_value(&resolution).expect("protocol types serialize"))),
+        });
+        self.accept_record(record, Class::Control, Display::None, Vec::new(), vec![Effect::Resolved(aid, resolution)]);
+    }
+
+    /// The id comes from the durable allocator off the actor, and a sub-agent's surface (`approvalSurface`, read by the
+    /// queue's `delegationSurface`) from its record and the agents' names; the request continues in [`Self::approval_id`].
+    /// Only a request of a delegated kind looks its surface up: a question's card never carries one, so it does not wait on it.
+    pub(super) fn request_approval(&mut self, turn: TurnId, ask: ApprovalAsk, reply: oneshot::Sender<ApprovalResolution>) {
+        let ids = self.deps.approval_ids.clone();
+        let jobs = self.jobs_tx.clone();
+        let lookup = super::super::room_approval::is_delegated(&ask).then(|| (self.ch.directory.clone(), self.deps.agent_names.clone(), self.id.clone()));
+        tokio::spawn(async move {
+            let result = ids.next().await;
+            let lookup = lookup.and_then(|(directory, names, thread)| Some((directory.upgrade()?.outer()?, names, thread)));
+            let surface = match lookup {
+                Some((directory, names, thread)) => super::super::delegation::approval_surface(thread.as_str(), &directory, &*names).await,
+                None => None,
+            };
+            let _ = jobs.send(JobDone::ApprovalId { turn, ask, reply, result, surface });
+        });
+    }
+
+    /// An allocator failure fails the ask like a cancelled one: no request was shown.
+    pub(super) fn approval_id(
+        &mut self,
+        turn: TurnId,
+        ask: ApprovalAsk,
+        reply: oneshot::Sender<ApprovalResolution>,
+        result: Result<ApprovalId, CoreError>,
+        surface: Option<super::super::delegation::ApprovalSurface>,
+    ) {
+        let aid = match result {
+            Ok(aid) if self.asks_for(&turn, &ask) => aid,
+            _ => {
+                let _ = reply.send(ApprovalResolution::Cancelled { at: self.deps.clock.now_ms() });
+                return;
+            }
+        };
+        // A sub-agent's request is shown where Node's `approvalSurface` puts it, the delegation's root (its own surface, a room
+        // seat's log), however many of the ancestors between are loaded: `lineage` reaches only the loaded parents.
+        let lineage = match &surface {
+            Some(root) => Lineage {
+                surface: super::super::delegation::room_log_surface(&root.session_id).unwrap_or_else(|| ThreadId::from(root.session_id.as_str())),
+                chain: self.lineage.chain.clone(),
+            },
+            None => self.lineage.clone(),
+        };
+        let request = ApprovalBook::request(aid, &self.id, &lineage, ask, self.deps.clock.now_ms());
+        let mut params = request_params(&request, &turn);
+        // Browser approvals use their own card (`params.request`, `BrowserApprovalHost`) and carry no tool card.
+        if request.ask.kind != ApprovalKind::Browser {
+            // Node's card of the request (`state.toolApproval`, `normalizeToolApprovalRequest` of the hook request:
+            // `room_approval.rs` `tool_approval`), which the phone shows as Node's did.
+            params["card"] = super::super::room_approval::tool_approval(&request);
+            params["card"]["id"] = json!(super::super::room_approval::card_id(&request.id.0.to_string()));
+            if let Some(surface) = &surface {
+                super::super::room_approval::delegate_card(&mut params["card"], surface);
+            }
+        }
+        let method = request.ask.kind.method();
+        let pending = PendingServerRequest {
+            id: aid.request_id(),
+            method,
+            thread: self.id.clone(),
+            surface: lineage.surface.clone(),
+            order: aid.0,
+            frame: request_frame(&request, params.clone()),
+        };
+        let mut persisted_params = params;
+        strip_ephemeral_approval_media(&mut persisted_params);
+        let record = Record::Approval(ApprovalRecord {
+            aid: id(&aid.0.to_string()),
+            rid: id(turn.as_str()),
+            phase: ApprovalPhase::Requested,
+            by_client: None,
+            at: self.deps.clock.now_ms(),
+            op: None,
+            body: Some(Slot::Inline(json!({ "method": method.as_str(), "params": persisted_params }))),
+        });
+        self.book.insert(request, turn, Some(reply));
+        self.accept_record(record, Class::Control, Display::None, Vec::new(), vec![Effect::PublishApproval(pending)]);
+    }
+}

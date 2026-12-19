@@ -512,10 +512,32 @@ fn an_adaptive_model_sends_adaptive_thinking_and_the_effort_it_takes() {
     let (sent, betas) = with_effort(adaptive(&["low", "medium", "high"]), Some("medium"), None);
     assert_eq!(sent["thinking"], json!({ "type": "adaptive" }));
     assert_eq!(sent["output_config"], json!({ "effort": "medium" }));
+    assert_eq!(sent["context_management"], json!({ "edits": [{ "type": "clear_thinking_20251015", "keep": "all" }] }));
+    assert!(betas.contains("context-management-2025-06-27"));
     assert!(betas.contains("effort-2025-11-24"));
     let keys: Vec<&String> = sent.as_object().unwrap().keys().collect();
     let at = |k: &str| keys.iter().position(|key| *key == k).unwrap();
     assert!(at("output_config") < at("thinking"), "{keys:?}");
+    // Compaction requests omit context_management.
+    let compact_opts = RequestOptions { effort: Some("medium".into()), request_kind: Some("compaction".into()), ..RequestOptions::default() };
+    let compact = body(
+        &codec(Flavor::ApiKey, Some(adaptive(&["low", "medium", "high"]))),
+        &request("claude-sonnet-4-6", vec![text(Role::User, "hi")], Vec::new(), compact_opts),
+    );
+    assert!(compact.get("context_management").is_none());
+    // Adaptive 4.7+ defaults to summarized display; explicit thinkingDisplay="updates" opts into progress updates when supported.
+    let opus47 = wire(
+        &codec(Flavor::ApiKey, Some(adaptive(&["low", "high", "xhigh"]))),
+        &request("claude-opus-4-7", vec![text(Role::User, "hi")], Vec::new(), RequestOptions::default()),
+    );
+    assert_eq!(body_of(&opus47)["thinking"], json!({ "type": "adaptive", "display": "summarized" }));
+    assert!(!beta(&opus47).contains("thinking-display-updates"));
+    let mut updates_caps = adaptive(&["low", "high"]);
+    updates_caps.thinking_display_updates = true;
+    let updates_opts = RequestOptions { model_parameters: Some(json!({ "thinkingDisplay": "updates" })), ..RequestOptions::default() };
+    let updates = wire(&codec(Flavor::ApiKey, Some(updates_caps)), &request("claude-sonnet-5-5", vec![text(Role::User, "hi")], Vec::new(), updates_opts));
+    assert_eq!(body_of(&updates)["thinking"], json!({ "type": "adaptive", "display": "updates" }));
+    assert!(beta(&updates).contains("thinking-display-updates-2026-08-18"));
 }
 
 #[test]
@@ -616,9 +638,9 @@ fn max_tokens_follows_the_override_then_the_catalog_then_the_family() {
     };
     assert_eq!(max("claude-sonnet-4-6", Some(manual(20000)), RequestOptions { max_output_tokens_override: Some(500), ..RequestOptions::default() }), 500);
     assert_eq!(max("claude-sonnet-4-6", Some(manual(20000)), RequestOptions::default()), 20000);
-    assert_eq!(max("claude-sonnet-4-6", Some(manual(900_000)), RequestOptions::default()), 65536, "the safety cap");
+    assert_eq!(max("claude-sonnet-4-6", Some(manual(900_000)), RequestOptions::default()), 128_000, "the safety cap");
     assert_eq!(max("claude-opus-4-1", None, RequestOptions::default()), 65536);
-    assert_eq!(max("claude-sonnet-4-6", None, RequestOptions::default()), 16384);
+    assert_eq!(max("claude-sonnet-4-6", None, RequestOptions::default()), 64000);
     assert_eq!(max("claude-haiku-3", None, RequestOptions::default()), 8192);
     // `max_output_tokens_at_most` only narrows what Anthropic would already send.
     assert_eq!(max("claude-sonnet-4-6", Some(manual(64_000)), RequestOptions { max_output_tokens_at_most: Some(45_000), ..RequestOptions::default() }), 45_000);

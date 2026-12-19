@@ -77,7 +77,13 @@ export function followSessionStates(
     const entry = client.store.thread(threadId);
     if (!sub.followed || !entry) return false;
     observed.set(threadId, entry.feed);
-    if (holding(threadId) || sub.restoring || sub.replayPending || sub.snapshotPending || !client.feedPosition(threadId)) {
+    if (
+      holding(threadId) ||
+      sub.restoring ||
+      sub.replayPending ||
+      sub.snapshotPending ||
+      !client.feedPosition(threadId)
+    ) {
       const due = defer(threadId);
       // A joined/forced resume can settle with the subscription unchanged, without another store change.
       if (!holding(threadId) && !sub.restoring && sub.snapshotPending && !due.waiting) {

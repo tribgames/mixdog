@@ -55,7 +55,9 @@ async function mountMotionSidebar(t, { reduced = false } = {}) {
   let handle = null;
 
   const visualShiftOf = (element) => {
-    const active = [...animations].reverse().find((item) => item.element === element && !item.cancelled && !item.finished);
+    const active = [...animations]
+      .reverse()
+      .find((item) => item.element === element && !item.cancelled && !item.finished);
     if (!active) return 0;
     const match = /translateY\((-?\d+(?:\.\d+)?)px\)/.exec(String(active.keyframes[0]?.transform ?? ''));
     // Mid-flight sample at halfway between start and resting position.
@@ -83,19 +85,16 @@ async function mountMotionSidebar(t, { reduced = false } = {}) {
   function Sidebar({ rows, attention, favorites = [], open = true, panelActive = false, sessionsReady = true }) {
     const scrollerRef = React.useRef(null);
     const placementRef = React.useRef(undefined);
-    placementRef.current = placeStatusSessions(
-      rows,
-      (id) => attention[id] ?? '',
-      ALL,
-      placementRef.current
-    );
+    placementRef.current = placeStatusSessions(rows, (id) => attention[id] ?? '', ALL, placementRef.current);
     const statusPlacement = placementRef.current;
+    const rowOrder = rows.map((row) => row.id);
     handle = useSidebarCategoryMotionCapture({
       scrollerRef,
       open,
       panelActive,
       sessionsReady,
       statusPlacement,
+      rowOrder,
     });
     useSidebarCategoryMotionPlay(handle);
     const attach = (element) => {
@@ -128,6 +127,7 @@ async function mountMotionSidebar(t, { reduced = false } = {}) {
         panelActive,
         sessionsReady,
         statusPlacement,
+        rowOrder,
       }),
       React.createElement('div', { ref: attach, className: 'session-sidebar-scroll' }, [
         favorites.length > 0 &&
@@ -200,6 +200,26 @@ test('moving a session into Working animates the moving row, new heading, and sh
   for (const entry of view.animations) entry.finish();
   assert.equal(movedRow.element.style.zIndex, '', 'zIndex clears when travel finishes');
   assert.equal(view.scroller().dataset.sidebarMotion, undefined);
+});
+
+test('new activity re-sorting a list glides its rows to their new places', async (t) => {
+  const view = await mountMotionSidebar(t);
+  await view.render({ rows, attention: {} });
+  // s3 gets new activity: Recent re-sorts to s3, s1, s2 (rows at 28, 60, 92).
+  await view.render({ rows: ['s3', 's1', 's2'].map((id) => ({ id })), attention: {} });
+  const shift = (id) =>
+    view.animations.find((entry) => entry.element.dataset.sessionId === id)?.keyframes[0].transform ?? 'none';
+  assert.deepEqual(['s3', 's1', 's2'].map(shift), ['translateY(64px)', 'translateY(-32px)', 'translateY(-32px)']);
+  assert.equal(
+    view.animations.some((entry) => entry.element.classList.contains('sidebar-category-header')),
+    false,
+    'the heading stays put'
+  );
+  for (const entry of view.animations) entry.finish();
+  // Activity that keeps the order moves nothing.
+  const before = view.animations.length;
+  await view.render({ rows: ['s3', 's1', 's2'].map((id) => ({ id })), attention: {} });
+  assert.equal(view.animations.length, before);
 });
 
 test('a mid-flight status change cancels the prior animation and continues from live coordinates', async (t) => {

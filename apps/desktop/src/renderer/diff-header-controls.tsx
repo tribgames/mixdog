@@ -94,7 +94,7 @@ export function DiffHeaderControls({ viewMode, onViewModeChange, splitAvailable 
           aria-expanded={moreOpen}
           onClick={() => setMoreOpen((open) => !open)}
         >
-          <MoreHorizontal size={14} aria-hidden="true" />
+          <MoreHorizontal size={16} aria-hidden="true" />
         </button>
         {moreOpen && (
           <div ref={moreMenu} className="diff-scope-menu diff-more-menu" role="menu">

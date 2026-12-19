@@ -2554,6 +2554,13 @@
     "ConfigGetHeartbeatSettingsParams": {
       "description": "Params of `config/getHeartbeatSettings`.",
       "properties": {
+        "agentId": {
+          "description": "The bot whose check-ins are read; none for Mixy.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "threadId": {
           "type": [
             "string",
@@ -3113,6 +3120,13 @@
       "additionalProperties": false,
       "description": "Params of `config/setHeartbeatEnabled`.",
       "properties": {
+        "agentId": {
+          "description": "The bot whose check-ins change; none for Mixy.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "enabled": {
           "type": "boolean"
         },
@@ -3136,6 +3150,13 @@
       "additionalProperties": false,
       "description": "Params of `config/setHeartbeatInterval`.",
       "properties": {
+        "agentId": {
+          "description": "The bot whose check-ins change; none for Mixy.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "minutes": {
           "format": "int64",
           "type": "integer"
@@ -7334,6 +7355,19 @@
       "additionalProperties": false,
       "description": "Patch payload for `instructions/saveHarnessMeta`.",
       "properties": {
+        "classDisabledTools": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "The whole per-class map (`lead`, `bot`, `agent`, `readonlyAgent`), replacing the stored one; other keys are dropped.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "disabledBlocks": {
           "items": {
             "type": "string"
@@ -7515,6 +7549,80 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "InstructionsPreviewModelRuleMatchesParams": {
+      "additionalProperties": false,
+      "description": "Params of `instructions/previewModelRuleMatches`: the tags of a model rule being edited, each list empty for \"any\".",
+      "properties": {
+        "language": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "model": {
+          "description": "Exact ids, `family*` / `prefix*` patterns, or raw ids with `:`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "provider": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "role": {
+          "description": "`lead`, `mixy`, `bot`, `agent`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "InstructionsPreviewModelRuleMatchesResult": {
+      "description": "Result of `instructions/previewModelRuleMatches`.",
+      "properties": {
+        "count": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "routes": {
+          "items": {
+            "$ref": "#/definitions/ModelRuleMatchedRoute"
+          },
+          "type": "array"
+        },
+        "staleModels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "staleProviders": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "count",
+        "routes",
+        "staleModels",
+        "staleProviders"
+      ],
       "type": "object"
     },
     "InstructionsProjectInstructionInput": {
@@ -10472,6 +10580,60 @@
         "runId"
       ],
       "type": "object"
+    },
+    "ModelRuleMatchedRoute": {
+      "description": "A configured route reached by `instructions/previewModelRuleMatches`.",
+      "properties": {
+        "agentId": {
+          "description": "Agent or bot id for `agent`, `bot`, and `mixy` routes; omitted for `lead`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fallback": {
+          "description": "True when this entry is in the route's fallback chain rather than its primary route.",
+          "type": "boolean"
+        },
+        "languageUnknown": {
+          "description": "True when the route's effective response language is unknown; only a rule without a `language` filter reaches such a route.",
+          "type": "boolean"
+        },
+        "model": {
+          "type": "string"
+        },
+        "name": {
+          "description": "Stored display name for `bot` and `mixy` routes when set; omitted when absent so the renderer translates by `role`/`agentId`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/definitions/ModelRuleRole"
+        }
+      },
+      "required": [
+        "fallback",
+        "languageUnknown",
+        "model",
+        "provider",
+        "role"
+      ],
+      "type": "object"
+    },
+    "ModelRuleRole": {
+      "description": "Session role of a route in `instructions/previewModelRuleMatches`.",
+      "enum": [
+        "lead",
+        "mixy",
+        "bot",
+        "agent"
+      ],
+      "type": "string"
     },
     "ModelSelection": {
       "description": "Today's `DesktopModelSelection`.",
@@ -28218,6 +28380,14 @@
         "$ref": "#/definitions/InstructionsPreviewHarnessParams"
       },
       "result": true
+    },
+    "instructions/previewModelRuleMatches": {
+      "params": {
+        "$ref": "#/definitions/InstructionsPreviewModelRuleMatchesParams"
+      },
+      "result": {
+        "$ref": "#/definitions/InstructionsPreviewModelRuleMatchesResult"
+      }
     },
     "instructions/resetHarnessCategory": {
       "params": {

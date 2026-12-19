@@ -1800,7 +1800,12 @@ impl AnthropicAdapter {
         let Some(feature) = claude_floors::rejection(status, text) else { return false };
         // A 400 can name `output_config` or the beta for another reason: only a request that carried an effort update
         // was refused one. Any other surfaces as it is, and the model keeps its updates.
-        if feature == Feature::EffortUpdates && !super::codec::beta_names(wire).iter().any(|beta| beta == super::effort_updates::BETA) {
+        if feature == Feature::EffortUpdates
+            && !super::codec::beta_names(wire).iter().any(|beta| beta == super::effort_updates::BETA || beta == super::effort_updates::OAUTH_BETA)
+        {
+            return false;
+        }
+        if feature == Feature::ContextManagement && !super::codec::beta_names(wire).iter().any(|beta| beta == super::betas::CONTEXT_MANAGEMENT) {
             return false;
         }
         if replayed.contains(&feature) {
@@ -1966,7 +1971,7 @@ impl AnthropicAdapter {
         let secret = self.credentials.current().await?;
         let mut headers = vec![("anthropic-version".to_owned(), ANTHROPIC_VERSION.to_owned())];
         let exchange = if flavor == Flavor::OAuth {
-            headers.push(("anthropic-beta".to_owned(), beta_header(flavor, BetaFeatures::default())));
+            headers.push(("anthropic-beta".to_owned(), beta_header(flavor, BetaFeatures { context_management: true, ..BetaFeatures::default() })));
             headers.push(("anthropic-dangerous-direct-browser-access".to_owned(), "true".to_owned()));
             headers.push(("user-agent".to_owned(), self.codec.resolve_cli_user_agent().await));
             headers.push(("x-app".to_owned(), "cli".to_owned()));
@@ -2027,7 +2032,7 @@ impl AnthropicAdapter {
             let mut plan = self.plan(&request, &plain, &secret, directive);
             let Plain { wire: plain_wire, prefix, manifest, known_tools, mut speed, .. } = plain;
             if self.engine.is_none() {
-                super::prefix_trace::record(session, prefix);
+                super::prefix_trace::record_send(session, &options.send_identity, prefix);
             }
             let mut wire = match &plan {
                 Some(plan) if plan.mode != Mode::None => threaded_owned(plain_wire, &plan.body, &plan.betas),
@@ -2114,6 +2119,7 @@ impl AnthropicAdapter {
                     wire.body = standard;
                     speed_dropped = true;
                     speed = "";
+                    super::prefix_trace::drop_setting(session, &request.options.send_identity, "speed");
                     continue;
                 }
                 // "input length and `max_tokens` exceed context limit": `max_tokens` shrinks to what the context has room

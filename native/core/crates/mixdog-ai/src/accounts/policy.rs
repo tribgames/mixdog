@@ -213,7 +213,7 @@ pub fn block_covered_by_credits(usage: &Option<Usage>, block: &Block) -> bool {
 
 /// A refusal earned by one model must not idle a model drawing on another
 /// meter. With no scoped meter to attribute it to, the block is account-wide.
-fn block_applies_to_model(usage: &Option<Usage>, block: &Block, model: &str) -> bool {
+pub(super) fn block_applies_to_model(usage: &Option<Usage>, block: &Block, model: &str) -> bool {
     let earned = js_trim(block.blocked_model.as_deref().unwrap_or(""));
     if model.is_empty() {
         return true;

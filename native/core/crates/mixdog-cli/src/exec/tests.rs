@@ -459,6 +459,66 @@ async fn a_progress_notification_is_not_a_completion() {
     assert_eq!((code, launcher.prompts()), (0, vec!["fix it".to_owned()]));
 }
 
+/// The session's runtime section with its turn loop: `Some` while background work the session launched holds it open.
+fn turn_loop(open: Option<Value>) -> RpcNotification {
+    let mut value = json!({ "busy": false });
+    if let Some(open) = open {
+        value["turnLoop"] = open;
+    }
+    notif("thread/runtime/updated", json!({ "threadId": "t", "value": value }))
+}
+
+/// A turn that leaves background work running ends without ending the run: the run waits on the feed, a check-in and each
+/// completion that arrive meanwhile get one follow-up ask each, and the run ends once the turn loop closes.
+#[tokio::test]
+async fn the_run_waits_for_its_background_work_and_asks_once_per_completion_and_check_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || turn_loop(Some(json!({ "startedAt": T, "turnId": "turn_1", "running": 1, "queued": 0, "shells": 1, "reports": 0 })));
+    let launcher = FakeLauncher::new(
+        "sess_waits",
+        vec![
+            Turn::Paced(vec![
+                Paced::Send(open()),
+                Paced::Send(assistant("started the build and a reviewer")),
+                Paced::Send(completed()),
+                Paced::Send(completion("Check-in, not a completion: background shell task task-b1 wrote no output for 5m", "check-in")),
+            ]),
+            Turn::Paced(vec![
+                Paced::Send(assistant("the build is progressing")),
+                Paced::Send(completed()),
+                Paced::Send(completion("background task completed", "completed")),
+            ]),
+            Turn::Events(vec![assistant("final result"), completed(), turn_loop(None)]),
+        ],
+    );
+    let mut opts = options(dir.path());
+    opts.message = "build and review".into();
+    let (code, sink) = run_with(opts, &launcher, dir.path(), never()).await;
+
+    assert_eq!(code, 0, "{:?}", sink.stderr());
+    assert_eq!(sink.stderr(), Vec::<String>::new());
+    assert_eq!(launcher.prompts(), ["build and review", "", ""]);
+    assert_eq!(sink.stdout(), ["final result\n"]);
+}
+
+/// Background work still running at the ceiling is not waited for any longer: the run says what still runs, exits with the
+/// answer it has, and its shutdown closes the session with the work.
+#[tokio::test(start_paused = true)]
+async fn background_work_past_the_ceiling_is_named_and_cancelled_with_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = turn_loop(Some(json!({ "startedAt": T, "turnId": "turn_1", "running": 1, "queued": 0, "shells": 2, "reports": 0 })));
+    let launcher = FakeLauncher::new("sess_ceiling", vec![Turn::Events(vec![open, assistant("started"), completed()])]);
+    let started = tokio::time::Instant::now();
+    let (code, sink) = run_with(options(dir.path()), &launcher, dir.path(), never()).await;
+
+    assert_eq!(code, 0);
+    assert!(started.elapsed() >= super::run::BACKGROUND_CEILING, "the run waited for the ceiling");
+    assert_eq!(sink.stderr(), ["mixdog: 1 agent(s) at work, 2 shell job(s) still running after 60 minutes; cancelling it and exiting\n"]);
+    assert_eq!(sink.stdout(), ["started\n"]);
+    assert_eq!(launcher.prompts(), ["fix it"]);
+    assert!(launcher.order.lock().unwrap().contains(&"close"), "the shutdown closed the session");
+}
+
 fn lifecycle_script() -> Vec<RpcNotification> {
     let call = json!({ "command": "echo ok" });
     let marks = json!({

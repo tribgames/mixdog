@@ -101,8 +101,10 @@
 /* Navigation progress is delayed globally: warm/short switches stay visually
    silent, while a genuinely slow cold load still gains a bounded indicator.
    Only the cold-boot window cover opts out: it owns the window from the first
-   frame, so it has nothing to flash against. */
-.desktop-loading-surface--delayed {
+   frame, so it has nothing to flash against. `.mx-loading-delayed` is the same
+   delay for an in-flow loading line, which keeps its box meanwhile. */
+.desktop-loading-surface--delayed,
+.mx-loading-delayed {
   opacity: 0;
   animation: cover-spinner-reveal var(--mx-motion-chrome) 600ms forwards;
 }
@@ -112,7 +114,8 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .desktop-loading-surface--delayed {
+  .desktop-loading-surface--delayed,
+  .mx-loading-delayed {
     animation: cover-spinner-reveal 1ms linear 600ms forwards;
   }
 }

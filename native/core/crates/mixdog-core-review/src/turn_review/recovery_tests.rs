@@ -660,6 +660,34 @@ async fn acceptance_2_truthful_outcomes_oversize_gitignore_unreadable_interrupte
     }
 }
 
+/// A capture that fails on its own (unreadable shadow ownership manifest) is a scan failure even
+/// when its message happens to contain cancellation wording.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn capture_failure_mentioning_cancel_is_scan_failed() {
+    let rig = RecoveryRig::new_git();
+    rig.write_bytes("a.txt", b"v1\n");
+    rig.git(&["add", "."]);
+    rig.git(&["commit", "-q", "-m", "init"]);
+    let token = rig.begin("s1", "cp-cancel-text").await;
+    rig.wait_start_capture_done("s1").await;
+    let shadow_root = rig.data.join("turn-worktree-snapshots-v1");
+    let shadow_dir = std::fs::read_dir(&shadow_root).unwrap().next().unwrap().unwrap().path();
+    std::fs::write(shadow_dir.join(super::shadow::SHADOW_OWNERSHIP_FILE), b"\"cancelled\"").unwrap();
+    rig.write_bytes("a.txt", b"v2\n");
+    let snapshot = rig.review.inner.tracker_of("s1").unwrap().snapshot().unwrap();
+    snapshot.refresh(true).await;
+    let err = snapshot.last_capture_error().expect("unreadable manifest fails the capture");
+    assert!(err.to_lowercase().contains("cancel"), "the failure must mention cancellation: {err}");
+    rig.seal("s1", &token).await;
+
+    let listed = rig.changes("s1", "cp-cancel-text").await;
+    let rev = listed["revision"].as_f64().unwrap();
+    let undone = rig.review.revert_turn_changes("s1", "cp-cancel-text", None, rev).await.unwrap();
+    let res = parse_undo_result(&undone);
+    assert_eq!(res.outcomes.len(), 1, "{res:?}");
+    assert_eq!(res.outcomes[0].excluded_reason, Some(RecoveryExcludedReason::ScanFailed));
+}
+
 // ── Acceptance Test 3 ──────────────────────────────────────────────────────
 // Shell deletes a file and the user recreates it — before seal, after seal, and between undo's
 // check and its placement, also with identical bytes: the user's file is untouched.

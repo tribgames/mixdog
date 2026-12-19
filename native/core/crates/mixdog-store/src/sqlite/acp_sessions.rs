@@ -295,13 +295,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn older_schema_version_stays_21_when_acp_sessions_table_is_present() {
+    async fn older_schema_version_stays_22_when_acp_sessions_table_is_present() {
         let dir = tempfile::tempdir().unwrap();
         let store = open_store(dir.path()).await;
         store.upsert(head_with_acp("s1", Some(("antigravity", "11111111-1111-4111-8111-111111111111"))), DirtyMark::Clear).await.unwrap();
         let version: i32 = store.read(Need::All, |c| Ok(c.pragma_query_value(None, "user_version", |r| r.get(0))?)).await.unwrap();
         assert_eq!(version, crate::schema::sql::INDEX_USER_VERSION);
-        assert_eq!(version, 21);
+        assert_eq!(version, 22);
         store.close();
     }
 

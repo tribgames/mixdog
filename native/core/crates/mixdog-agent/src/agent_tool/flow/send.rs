@@ -588,8 +588,11 @@ impl SendFlowImpl {
         let prompt = prepared.prompt.clone().unwrap_or_default();
         let tag = self.registry.tag_for_session(&id).await;
         let busy = self.world.is_busy(&id).await;
+        let runs = self.world.surface_runs(&session).await;
+        // The surface's queue reports the turn that runs a prompt by its submission id; the manager's pending queue does not.
+        let submission = (runs && busy).then(|| format!("agent-message-{}", mixdog_ai::registry::accounting::random_uuid()));
         // Queued work runs as the worker's own later turn (or steers into the running one): the
-        // owner follows it from that turn's start and receives its result if it runs as a later turn.
+        // owner follows it from that turn's start and receives the result of the turn that runs it.
         let mut admitted_queued_task_id: Option<String> = None;
         let mut queued_lease = None;
         let queued_watch = if busy {
@@ -617,6 +620,7 @@ impl SendFlowImpl {
                     agent,
                     queued_task_id: admitted_queued_task_id.clone(),
                     lease: queued_lease.take(),
+                    submission: submission.clone(),
                 },
             ))
         } else {
@@ -631,6 +635,8 @@ impl SendFlowImpl {
             let running = label(&session);
             format!("agent is running on {running}; {asked} applies from its next turn, so this brief may still run on {running}")
         });
+        // The turn that runs the prompt is known only by its submission: then its completion reaches this sender.
+        let notifies = submission.is_some() && queued_watch.as_ref().is_some_and(|watch| watch.armed());
         let queued_view = |queue_depth: Option<u64>| {
             AgentReply::Queued(QueuedView {
                 reused: options.reused,
@@ -640,10 +646,13 @@ impl SendFlowImpl {
                 agent: text(&session, "agent"),
                 queue_depth,
                 note: deferred_route.clone(),
+                notifies,
             })
         };
-        let runs = self.world.surface_runs(&session).await;
-        let enqueued = if runs && busy { self.world.enqueue_turn(&session, &prompt, &attachments, context).await } else { Ok(None) };
+        let enqueued = match submission.as_deref() {
+            Some(submission) => self.world.enqueue_turn(&session, submission, &prompt, &attachments, context).await,
+            None => Ok(None),
+        };
         let refused = match enqueued {
             Ok(Some(queued)) => {
                 if let (Some(prov), Some(qt), Some(qid)) =
@@ -798,8 +807,8 @@ mod auto_effort_match_tests {
         assert!(!route_field_matches("effortAuto", &explicit_true, &absent, &off));
         assert!(route_field_matches("effortAuto", &explicit_false, &absent, &off));
         assert!(route_field_matches("effortAuto", &explicit_false, &legacy_true, &off), "legacy autoEffort: true resolves to false when switch is off");
-        assert!(route_field_matches("effortAuto", &explicit_true, &absent, &on), "absent effortAuto follows switch when switch is on");
+        assert!(!route_field_matches("effortAuto", &explicit_true, &absent, &on), "absent effortAuto resolves to false even when switch is on");
         assert!(route_field_matches("effortAuto", &explicit_true, &legacy_true, &on), "legacy autoEffort: true resolves to true when switch is on");
-        assert!(!route_field_matches("effortAuto", &explicit_false, &absent, &on));
+        assert!(route_field_matches("effortAuto", &explicit_false, &absent, &on));
     }
 }

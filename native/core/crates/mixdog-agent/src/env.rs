@@ -457,13 +457,15 @@ pub enum RunEvent {
         id: u64,
     },
     /// The summary model's usage of a compaction pass (`accumulateCompactUsage`): one usage report of the turn,
-    /// at the loop's next iteration index, with the reasoning figure `reasoningUsage(usage)` reads of it.
+    /// at the loop's next iteration index, with the reasoning figure `reasoningUsage(usage)` reads of it. `request_ms`: the
+    /// summary request's time, the `requestMs` of a model call.
     CompactUsage {
         iteration: u32,
         usage: Usage,
         reasoning_tokens: Option<u64>,
         reasoning_tokens_complete: bool,
         input_excludes_cache: bool,
+        request_ms: u64,
     },
     /// A call that ran settled (Node's early notice, `notifyEarlyResult`: `onToolResult` with `__earlyNotify`), the
     /// instant it does and in completion order, before its result commits in call order: the UI's live row and the
@@ -695,6 +697,9 @@ pub trait TranscriptSink: Send + Sync {
     }
 }
 
+/// Why a held summary was not swapped in: the compactor, or the route's replay, cannot lay one out.
+pub const SWAP_UNSUPPORTED: &str = "swap_unsupported";
+
 pub struct CompactRequest<'a> {
     pub messages: &'a [AgentMessage],
     pub budget_tokens: u64,
@@ -906,6 +911,41 @@ pub trait Compactor: Send + Sync {
         let _ = seated;
         None
     }
+
+    /// The session's background summary, when its summaries can be written ahead of the trigger.
+    fn summary_prep(&self) -> Option<Arc<crate::compact::prep::SummaryPrep>> {
+        None
+    }
+
+    /// `Ok` when a summary written now would fork the session's warm cached request; else the skip reason.
+    fn can_prepare_summary(&self) -> Result<(), &'static str> {
+        Err(SWAP_UNSUPPORTED)
+    }
+
+    /// A compactor whose summary forks the request settled now, for a background summary written later; `None` when it
+    /// writes none.
+    fn pin_summary(&self) -> Option<Arc<dyn Compactor>> {
+        None
+    }
+
+    /// The summary of `messages` written by a fork of the session's warm cached request only; `None` when no fork can
+    /// write it. Cancel-safe.
+    async fn prepare_summary(
+        &self,
+        messages: &[AgentMessage],
+        budget_tokens: u64,
+        spent: Option<&SummarySpendLog>,
+    ) -> Option<Result<crate::compact::compactor::Handoff, CompactError>> {
+        let _ = (messages, budget_tokens, spent);
+        None
+    }
+
+    /// [`Self::compact`] with a held summary of the conversation before `prepared.anchor`, the messages from there kept
+    /// verbatim. A compactor that cannot swap one in fails with [`SWAP_UNSUPPORTED`], and the pass writes its own.
+    async fn compact_prepared(&self, request: CompactRequest<'_>, prepared: &crate::compact::prep::PreparedSummary) -> Result<CompactOutput, CompactError> {
+        let _ = (request, prepared);
+        Err(CompactError::Failed(SWAP_UNSUPPORTED.to_owned()))
+    }
 }
 
 /// The route a run moved to (`advanceAgentRoute`): the session header as the hop wrote it, and the compaction settings
@@ -1043,6 +1083,11 @@ pub trait RouteFallback: Send + Sync {
         let _ = last_usage;
         Ok(None)
     }
+
+    /// The run's transcript was just rewritten (a compaction), so the request about to be built writes the prompt cache
+    /// anew on whatever route takes it: a move the host held back to keep the old cache may be taken at the next
+    /// [`Self::reconsider`].
+    fn cache_broke(&self) {}
 
     /// `routeUsageSegments` at the end of the turn: the turn's usage split per model when the
     /// route switched mid-turn (empty when it did not). `current` is the model the turn ended on.
@@ -1254,7 +1299,13 @@ pub trait Reactions: Send + Sync {
 /// The per-request tail reminder text for the session's route, if any rule
 /// matches. It is appended to the request only and never stored as a message.
 pub trait TailReminder: Send + Sync {
-    fn text(&self, model: &str) -> Option<String>;
+    /// `provider` is the route's when the run was seated on another route than the session's own (a fallback hop);
+    /// `None` is the session's provider.
+    fn route_text(&self, provider: Option<&str>, model: &str) -> Option<String>;
+
+    fn text(&self, model: &str) -> Option<String> {
+        self.route_text(None, model)
+    }
 }
 
 /// The run's session MCP catalog (Node `refreshDeferredMcpToolCatalog(session)`): the connected names,

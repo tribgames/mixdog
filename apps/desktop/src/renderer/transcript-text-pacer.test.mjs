@@ -9,7 +9,9 @@ installTestDom(null, {
   jsdom: { pretendToBeVisual: true },
   expose: ['HTMLElement', 'navigator'],
 });
-const { REVEAL_END_MS, revealRate, useTranscriptTextReveal } = await import('./use-transcript-text-reveal.ts');
+const { REVEAL_END_MS, REVEAL_LAG_MAX_MS, REVEAL_LAG_MS, revealLag, useTranscriptTextReveal } = await import(
+  './use-transcript-text-reveal.ts'
+);
 const { countCharacterWork } = await import('./test-support/character-work.mjs');
 
 /** Words of five characters ("w000 "), `count` of them. */
@@ -66,68 +68,216 @@ async function mount(t) {
   return { render, advance, frames, shown, host };
 }
 
-test('while text waits every animation frame reveals some, a few characters at a time', async (t) => {
+test('while text waits every animation frame reveals some, picking up speed gradually, all of it within the lag', async (t) => {
   const view = await mount(t);
   await view.render({ text: 'Hi ' });
   await view.advance(40);
   assert.equal(view.shown(), 3);
   await view.render({ text: `Hi ${words(40)}` });
   assert.equal(view.shown(), 3, 'nothing before the next frame');
-  const grew = await view.frames(20);
+  const grew = await view.frames(Math.ceil(REVEAL_LAG_MS / FRAME_MS) + 1);
+  assert.equal(view.shown(), 203, `all of it within ${REVEAL_LAG_MS} ms: ${grew}`);
+  const revealing = grew.filter((chars) => chars > 0);
   assert.ok(
-    grew.every((chars) => chars >= 1 && chars <= 6),
-    `one to six characters every frame: ${grew}`
+    revealing.every((chars) => chars >= 1),
+    `every frame reveals some until it is all shown: ${grew}`
   );
-  assert.ok(grew[0] > grew.at(-1), `faster while more waits: ${grew}`);
+  assert.ok(grew[0] <= 6, `it starts slow: ${grew}`);
+  const jumps = revealing.slice(1, -1).map((chars, index) => chars - revealing[index]);
+  assert.ok(Math.max(...jumps) <= 10, `no frame takes more than two words over the one before: ${grew}`);
 });
 
-test('the rate follows the backlog: backlog / 550 ms, at least 22 per 150 ms; ended, even to its deadline', () => {
-  assert.equal(revealRate(550), 1);
-  assert.equal(revealRate(1100), 2);
-  assert.equal(revealRate(20), 22 / 150, 'a short backlog at the floor');
-  assert.equal(revealRate(100, 50), 2, 'ended: 100 waiting, 50 ms left');
-  assert.equal(revealRate(1100, 1000), 2, 'the lag is faster than the deadline needs');
+test('the lag: 300 ms, growing a tenth of the time streamed, stretched to span the gap between deliveries, at most 1.2 s', () => {
+  assert.equal(revealLag(0, 0), 300);
+  assert.equal(revealLag(2000, 0), 500, 'a tenth of the 2 s streamed');
+  assert.equal(revealLag(0, 20), 300, 'deliveries close together keep it');
+  assert.equal(revealLag(0, 400), 720, 'a relayed stream: one and a half gaps, and the ease');
+  assert.equal(revealLag(60_000, 0), REVEAL_LAG_MAX_MS);
+  assert.equal(revealLag(0, 5000), REVEAL_LAG_MAX_MS);
 });
 
-test('a first text up to 400 characters shows its first character; a longer one shows at once', async (t) => {
+test('a first text of any length shows its first character, then reveals over frames within the lag', async (t) => {
   const short = await mount(t);
   await short.render({ text: `  ${words(79)}` });
   assert.equal(short.host.textContent, '  w', 'leading space and the first character');
   const long = await mount(t);
-  await long.render({ text: words(81) });
-  assert.equal(long.shown(), 405, 'whole');
+  await long.render({ text: words(200) });
+  assert.equal(long.shown(), 1, 'not at once: its first character');
+  const grew = await long.frames(Math.ceil(REVEAL_LAG_MS / FRAME_MS) + 1);
+  assert.equal(long.shown(), 1000, `all of it within ${REVEAL_LAG_MS} ms: ${grew}`);
+  assert.ok(grew.filter((chars) => chars > 0).length >= 12, `spread over frames: ${grew}`);
+  assert.ok(Math.max(...grew) < 1000 / 6, `no frame takes most of it: ${grew}`);
 });
 
-test('a growing backlog reveals more each frame, in proportion, with no jump', async (t) => {
-  const view = await mount(t);
-  await view.render({ text: 'Hi ' });
-  await view.advance(40);
-  await view.render({ text: `Hi ${words(40)}` });
-  const before = await view.frames(3);
-  // 500 more: a burst, not a rejoin (that takes over 600).
-  await view.render({ text: `Hi ${words(140)}` });
-  const after = await view.frames(3);
-  const waiting = 703 - view.shown();
-  assert.ok(Math.min(...after) > Math.max(...before), `faster: ${before} then ${after}`);
-  assert.ok(Math.max(...after) <= Math.ceil((720 * FRAME_MS) / 550), `in proportion: ${after}`);
-  assert.ok(waiting > 600, `most of it still waits (${waiting})`);
-});
-
-test('one delivery of more than 600 over a backlog of more than 600 shows at once', async (t) => {
+test('one large delivery over a backlog reveals over frames, picking up speed, within the lag', async (t) => {
   const view = await mount(t);
   await view.render({ text: 'Hi ' });
   await view.advance(5);
-  await view.render({ text: `Hi ${words(130)}` });
-  assert.equal(view.shown(), 653, '650 in one delivery: rejoined');
-  const paced = await mount(t);
-  await paced.render({ text: 'Hi ' });
-  await paced.advance(5);
-  await paced.render({ text: `Hi ${words(100)}` });
-  await paced.advance(30);
-  const before = paced.shown();
-  assert.ok(before > 3);
-  await paced.render({ text: `Hi ${words(150)}` });
-  assert.equal(paced.shown(), before, 'a delivery of 250 over a backlog past 600 keeps pacing');
+  await view.render({ text: `Hi ${words(100)}` });
+  await view.advance(30);
+  const before = view.shown();
+  assert.ok(before > 3 && 503 - before > 400, `a backlog waits (${503 - before})`);
+  // 1,000 more in one delivery.
+  await view.render({ text: `Hi ${words(300)}` });
+  assert.equal(view.shown(), before, 'nothing shows at once');
+  const grew = await view.frames(Math.ceil(revealLag(60, 0) / FRAME_MS) + 1);
+  assert.equal(view.shown(), 1503, `all of it within the lag: ${grew}`);
+  assert.ok(grew.filter((chars) => chars > 0).length >= 12, `spread over frames: ${grew}`);
+  assert.ok(Math.max(...grew) < (1503 - before) / 6, `no frame takes most of it: ${grew}`);
+});
+
+test('a steady stream with a burst: every frame shows all that arrived a lag ago, and the burst lands on no frame', async (t) => {
+  const view = await mount(t);
+  let text = 'Hi ';
+  await view.render({ text });
+  // What had arrived by each time.
+  const arrived = [[performance.now(), text.length]];
+  const lagging = [];
+  const grew = [];
+  for (let delivery = 0; delivery < 120; delivery += 1) {
+    text += delivery === 60 ? words(200) : words(2);
+    await view.render({ text });
+    arrived.push([performance.now(), text.length]);
+    for (let frame = 0; frame < 2; frame += 1) {
+      const before = view.shown();
+      await view.advance(FRAME_MS);
+      grew.push(view.shown() - before);
+      const now = performance.now();
+      const due = arrived.findLast(([at]) => at <= now - REVEAL_LAG_MAX_MS)?.[1] ?? 0;
+      if (view.shown() < due) lagging.push(`${now}: ${view.shown()} < ${due}`);
+    }
+  }
+  assert.deepEqual(lagging, [], `the lag stays within ${REVEAL_LAG_MAX_MS} ms`);
+  assert.ok(Math.max(...grew) < 1000 / 6, `the burst of 1,000 lands on no frame: ${Math.max(...grew)}`);
+  const drops = grew.slice(1).map((chars, index) => grew[index] - chars);
+  assert.ok(Math.max(...drops) <= 30, `no frame halves the pace after the burst: ${grew}`);
+});
+
+test('deliveries a round trip apart (a relayed stream) each reveal over the gap to the next, with no stall', async (t) => {
+  const view = await mount(t);
+  let text = 'Hi ';
+  await view.render({ text });
+  const grew = [];
+  for (let delivery = 0; delivery < 10; delivery += 1) {
+    text += words(30);
+    await view.render({ text });
+    // 450 ms to the next delivery.
+    grew.push(await view.frames(28));
+    await view.advance(2);
+  }
+  // The lag spans the gap from the second gap on.
+  const settled = grew.slice(2);
+  for (const frames of settled) {
+    assert.ok(
+      frames.every((chars) => chars >= 1),
+      `every frame between deliveries reveals some: ${frames}`
+    );
+    assert.ok(Math.max(...frames) <= 150 / 6, `no delivery lands whole: ${frames}`);
+  }
+});
+
+test('deliveries speeding up after a slow stretch: the lag shrinks gradually, no frame catches up in one jump', async (t) => {
+  const view = await mount(t);
+  let text = 'Hi ';
+  await view.render({ text });
+  // A relayed stretch: 150 characters every 700 ms stretches the lag to about a second.
+  for (let delivery = 0; delivery < 6; delivery += 1) {
+    text += words(30);
+    await view.render({ text });
+    await view.frames(43);
+    await view.advance(12);
+  }
+  // Then a local stream: 10 characters every 32 ms (about 5 a frame).
+  const grew = [];
+  for (let delivery = 0; delivery < 60; delivery += 1) {
+    text += words(2);
+    await view.render({ text });
+    grew.push(...(await view.frames(2)));
+  }
+  assert.ok(Math.max(...grew) <= 20, `no frame takes more than a few frames' pace: ${grew}`);
+});
+
+test('each frame ends on a word boundary: no word shows part of itself once all of it arrived', async (t) => {
+  for (const [name, body] of [
+    ['latin', words(40)],
+    ['korean', '안녕하세요 오늘은 스트리밍 텍스트가 어절 단위로 자연스럽게 나타나는지 확인합니다 '.repeat(4)],
+  ]) {
+    const view = await mount(t);
+    await view.render({ text: 'Hi ' });
+    await view.advance(40);
+    const text = `Hi ${body}`;
+    await view.render({ text });
+    const inside = [];
+    for (let frame = 0; frame < 30 && view.shown() < text.length; frame += 1) {
+      await view.advance(FRAME_MS);
+      const at = view.shown();
+      if (at < text.length && text[at] !== ' ' && text[at - 1] !== ' ') inside.push(text.slice(at - 6, at + 6));
+    }
+    assert.deepEqual(inside, [], `${name}: frames cut inside a word`);
+  }
+});
+
+test('a row in a pane out of view reveals every 100 ms, not every frame; back in view, every frame again', async (t) => {
+  const { EntryOnScreenContext } = await import('./use-session-entry-trace.ts');
+  clock(t);
+  const id = `pacer-offscreen-${probes++}`;
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(() => act(async () => root.unmount()));
+  const render = (text, onScreen) =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          EntryOnScreenContext.Provider,
+          { value: onScreen },
+          React.createElement(Probe, { id, text })
+        )
+      )
+    );
+  const frames = async (count) => {
+    const grew = [];
+    for (let frame = 0; frame < count; frame += 1) {
+      const before = host.textContent.length;
+      await advanceClock(t, FRAME_MS);
+      grew.push(host.textContent.length - before);
+    }
+    return grew;
+  };
+  await render('Hi ', false);
+  await advanceClock(t, 40);
+  const text = `Hi ${words(100)}`;
+  await render(text, false);
+  const away = await frames(19);
+  assert.ok(away.filter((chars) => chars > 0).length <= 4, `out of view, a reveal every 100 ms: ${away}`);
+  await render(`${text}${words(100, 100)}`, true);
+  const back = await frames(6);
+  assert.ok(
+    back.every((chars) => chars > 0),
+    `in view, every frame: ${back}`
+  );
+});
+
+test('a held line that reveals whole is paid back from the frames after it', async (t) => {
+  const view = await mount(t);
+  await view.render({ text: 'Intro words here.\n' });
+  await view.advance(400);
+  const row = `\n| ${'cell '.repeat(14)}|\n`;
+  let text = 'Intro words here.\n';
+  const grew = [];
+  for (let delivery = 0; delivery < 31; delivery += 1) {
+    text += delivery % 6 === 5 ? row : 'plain words ';
+    await view.render({ text });
+    grew.push(...(await view.frames(2)));
+  }
+  grew.push(...(await view.frames(60)));
+  const total = grew.reduce((sum, chars) => sum + chars, 0);
+  const jumps = grew.filter((chars) => chars >= row.length - 2).length;
+  // Each row shows whole; the frames after it reveal less, so the reveal keeps its pace instead of running ahead.
+  const after = grew.flatMap((chars, index) => (chars >= row.length - 2 ? grew.slice(index + 1, index + 4) : []));
+  assert.ok(jumps >= 3, `the rows showed whole: ${grew}`);
+  assert.ok(after.filter((chars) => chars === 0).length >= jumps, `paid back after each row: ${grew}`);
+  assert.equal(total, text.length - 'Intro words here.\n'.length + 0, 'all of it showed');
 });
 
 test('drained, the reveal idles; the next arrival reveals from the next frame, timed from its arrival', async (t) => {
@@ -137,7 +287,7 @@ test('drained, the reveal idles; the next arrival reveals from the next frame, t
   await view.render({ text: `Hi ${words(4)}` });
   assert.equal(view.shown(), 3);
   const grew = await view.frames(1);
-  assert.ok(grew[0] >= 1 && grew[0] <= 3, `a frame's worth, not the second idle (${grew})`);
+  assert.ok(grew[0] >= 1 && grew[0] <= 5, `a word, not the second idle (${grew})`);
 });
 
 test('the part ending reveals the rest over frames, all of it within 250 ms; a remount before that continues where it was', async (t) => {
@@ -163,7 +313,7 @@ test('the part ending reveals the rest over frames, all of it within 250 ms; a r
   assert.ok(revealing.length >= 10, `spread over frames: ${grew}`);
   // The last frame takes what is left.
   const steady = revealing.slice(0, -1);
-  assert.ok(Math.max(...steady) <= Math.min(...steady) + 2, `at an even rate: ${grew}`);
+  assert.ok(Math.max(...steady) <= Math.min(...steady) + 5, `at an even rate, a word either way: ${grew}`);
   await view.advance(200);
   assert.equal(view.shown(), 203, 'and stays whole');
   // Streaming again after it settled goes on from what shows; nothing starts
@@ -174,7 +324,7 @@ test('the part ending reveals the rest over frames, all of it within 250 ms; a r
   assert.equal(view.shown(), 208);
 });
 
-test('an end delivering more than 600 over a backlog past 600 still reveals over frames, all of it within 250 ms', async (t) => {
+test('the part ending with 700 more over a backlog past 220 reveals it over frames, all of it within 250 ms', async (t) => {
   const view = await mount(t);
   await view.render({ text: 'Hi ' });
   await view.advance(5);
@@ -324,7 +474,7 @@ test("deleting a session drops its rows' reveals and fade timelines", async (t) 
   await view.unmount();
 });
 
-test('unpaced (chat): what arrived shows whole, at most one paint per 33 ms', async (t) => {
+test('unpaced (a row of an entering conversation): what arrived shows whole, at most one paint per 33 ms', async (t) => {
   const view = await mount(t);
   await view.render({ text: 'Hi', paced: false });
   assert.equal(view.shown(), 2);
@@ -345,8 +495,9 @@ async function revealWork(t, opening, length) {
   let text = opening;
   for (let index = 0; text.length < length; index += 1) text += line(index);
   await view.mount({ text, source });
-  await advanceClock(t, 32);
-  // A first delivery reads what the part had (once): the deliveries after it are counted.
+  // The first text reveals within the lag, and a first delivery reads what the part had (once): the deliveries after
+  // them are counted.
+  await advanceClock(t, REVEAL_LAG_MAX_MS);
   text += `${'x'.repeat(39)} `;
   await view.render({ text, source });
   await advanceClock(t, 32);
@@ -397,7 +548,10 @@ test('with no source word, a line not shown yet replaced by a fence opener revea
   await view.mount({ text: `${intro}A plain prose line follows here and goes on for a while.\n` });
   await advanceClock(t, 1);
   const before = view.text();
-  assert.ok(before.length > 0 && before.length <= intro.length, `only the intro shows so far (${JSON.stringify(before)})`);
+  assert.ok(
+    before.length > 0 && before.length <= intro.length,
+    `only the intro shows so far (${JSON.stringify(before)})`
+  );
   // What showed reads the same: the text goes on from it, its unshown line now a fence.
   const replaced = `${intro}\`\`\`js\n| col | x`;
   await view.render({ text: replaced });

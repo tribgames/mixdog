@@ -88,9 +88,11 @@ impl OpenAiCodec {
                 } else {
                     if !ctx.flag("MIXDOG_OAI_STATELESS_HTTP") {
                         let key = body_cache_key.unwrap_or_default().to_owned();
+                        // A session sharing its owner's cache identity still names its own thread.
+                        let thread = request.options.cache_session_id.as_ref().and_then(|_| super::cache_key::thread_key(&request.options));
                         push("session_id", key.clone());
                         push("session-id", key.clone());
-                        push("thread-id", key);
+                        push("thread-id", thread.unwrap_or(key));
                     }
                     if let Some(state) = self.turn_state(request) {
                         push("x-codex-turn-state", state);

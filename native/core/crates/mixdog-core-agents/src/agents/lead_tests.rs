@@ -58,6 +58,7 @@ struct Rig {
     _dir: tempfile::TempDir,
     service: LeadService,
     published: Arc<Published>,
+    shipped: std::path::PathBuf,
     data: std::path::PathBuf,
     n: std::sync::atomic::AtomicU64,
 }
@@ -85,7 +86,7 @@ async fn rig() -> Rig {
     )
     .with_writes(tokens.durability_io, published.clone(), Arc::new(String::new));
     let service = LeadService::new(Arc::new(agents), LeadAppearance::new(config), scopes(&state, "agent").await);
-    Rig { _dir: dir, service, published, data, n: 1.into() }
+    Rig { _dir: dir, service, published, shipped, data, n: 1.into() }
 }
 
 impl Rig {
@@ -100,6 +101,16 @@ impl Rig {
 
     fn lead(&self, file: &str) -> Option<Vec<u8>> {
         std::fs::read(self.data.join("agents/lead").join(file)).ok()
+    }
+
+    fn write_shipped_mixy(&self, text: &str) {
+        let file = self.shipped.join("rules/bot-mode/MIXY.md");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    fn mixy_rule(&self) -> Option<Vec<u8>> {
+        std::fs::read(self.data.join("rules/bot-mode/MIXY.md")).ok()
     }
 }
 
@@ -123,13 +134,48 @@ async fn saving_the_persona_writes_the_text_and_an_empty_one_removes_the_file() 
 }
 
 #[tokio::test]
-async fn the_way_of_working_has_its_own_file_and_a_text_over_256_kb_is_refused() {
+async fn the_way_of_working_uses_the_mixy_rule_overlay_and_rejects_invalid_or_oversized_text() {
     let rig = rig().await;
-    assert_eq!(rig.send("agent/saveLeadAgentBody", json!({ "text": "Be careful" })).await.unwrap(), json!("Be careful"));
-    assert_eq!(rig.lead("AGENT.md").unwrap(), b"Be careful\n");
+    rig.write_shipped_mixy("- Shipped default.\n- Line two.\n");
+    assert_eq!(rig.get("agent/getLeadAgentBody").await, json!("- Shipped default.\n- Line two."));
+    assert!(rig.mixy_rule().is_none());
+
+    // Saving an edit writes the MIXY.md override (not agents/lead/AGENT.md) and publishes the change.
+    assert_eq!(rig.send("agent/saveLeadAgentBody", json!({ "text": "  Be careful\r\nnow  " })).await.unwrap(), json!("Be careful\nnow"));
+    assert_eq!(rig.mixy_rule().unwrap(), b"Be careful\nnow\n");
+    assert!(rig.lead("AGENT.md").is_none());
     assert!(rig.lead("PERSONA.md").is_none());
-    let refused = rig.send("agent/saveLeadAgentBody", json!({ "text": "x".repeat(256 * 1024 + 1) })).await.unwrap_err();
-    assert_eq!(message(&refused), "AGENT.md is larger than 256 KB");
+    assert_eq!(rig.get("agent/getLeadAgentBody").await, json!("Be careful\nnow"));
+    assert_eq!(rig.published.0.load(Ordering::SeqCst), 1);
+
+    // Saving text equal to the shipped default (modulo CRLF and trailing spaces) drops the override and its backup.
+    assert_eq!(
+        rig.send("agent/saveLeadAgentBody", json!({ "text": "- Shipped default.  \r\n- Line two." })).await.unwrap(),
+        json!("- Shipped default.\n- Line two.")
+    );
+    assert!(rig.mixy_rule().is_none());
+    assert!(!rig.data.join("rules/bot-mode/MIXY.md.bak").exists());
+    assert_eq!(rig.published.0.load(Ordering::SeqCst), 2);
+
+    // Saving empty or whitespace drops the override and falls back to shipped.
+    rig.send("agent/saveLeadAgentBody", json!({ "text": "Temporary override" })).await.unwrap();
+    assert_eq!(rig.send("agent/saveLeadAgentBody", json!({ "text": "   " })).await.unwrap(), json!("- Shipped default.\n- Line two."));
+    assert!(rig.mixy_rule().is_none());
+
+    // Unusable override on disk falls back to the shipped default.
+    std::fs::create_dir_all(rig.data.join("rules/bot-mode")).unwrap();
+    std::fs::write(rig.data.join("rules/bot-mode/MIXY.md"), b"bad\0text").unwrap();
+    assert_eq!(rig.get("agent/getLeadAgentBody").await, json!("- Shipped default.\n- Line two."));
+
+    // NUL bytes and texts whose saved form exceeds 256 KB are refused without changing the count.
+    let before_refused = rig.published.0.load(Ordering::SeqCst);
+    let nul = rig.send("agent/saveLeadAgentBody", json!({ "text": "bad\0text" })).await.unwrap_err();
+    assert_eq!(message(&nul), "instruction text must be plain text");
+    for len in [256 * 1024, 256 * 1024 + 1] {
+        let refused = rig.send("agent/saveLeadAgentBody", json!({ "text": "x".repeat(len) })).await.unwrap_err();
+        assert_eq!(message(&refused), "AGENT.md is larger than 256 KB");
+    }
+    assert_eq!(rig.published.0.load(Ordering::SeqCst), before_refused);
 }
 
 #[tokio::test]

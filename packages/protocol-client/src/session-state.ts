@@ -400,10 +400,15 @@ function applyPositioned(s: SessionFold, held: HeldWindow, n: JsonRpcNotificatio
       const rows = notifiedRows(n, item);
       const [row] = rows;
       if (row === undefined || shownIn(held, item.id)) return live === s.live ? s : withLive(s, live);
-      if (item.type === 'agentMessage' && n.method === 'item/started') return withLive(s, liveOf(item, row));
+      if (item.type === 'agentMessage' && n.method === 'item/started') {
+        return withLive(s, liveOf(item, row, rowBefore(s.items)));
+      }
       ownNotifiedRows(rows, item, n.method);
       let loose: readonly Obj[] = s.loose ?? [];
-      for (const folded of rows) loose = upsert(loose, folded).items;
+      const place = placeOf(s, loose, item, n.method);
+      rows.forEach((folded, index) => {
+        loose = upsert(loose, folded, place < 0 ? -1 : place + index).items;
+      });
       const fields = withRoomViewField(s.fields, p.roomView);
       return { ...withHeld(s, held, loose, false, NO_POSITIONS), live, fields };
     }
@@ -678,14 +683,41 @@ function oweTranscript(
  * says older rows exist (`transcriptHasOlder`), which paging reads back as it reads rows above any window. */
 export const FOLD_MAX_ITEMS = 8_192;
 
-/** `items` with `row` in the place of the row of its id, or after them all; `at` is where it went. */
-function upsert(items: readonly Obj[], row: Obj): { items: Obj[]; at: number } {
+/** `items` with `row` in the place of the row of its id, or else at `place` (-1: after them all); `at` is where it went. */
+function upsert(items: readonly Obj[], row: Obj, place = -1): { items: Obj[]; at: number } {
   let at = items.length - 1;
   while (at >= 0 && items[at]?.id !== row.id) at--;
+  if (at < 0 && place >= 0) return { items: [...items.slice(0, place), row, ...items.slice(place)], at: place };
   if (at < 0) return { items: [...items, row], at: items.length };
   const next = items.slice();
   next[at] = row;
   return { items: next, at };
+}
+
+/** The id of the row a live text begun now follows: the newest row shown (null: none). The text's row stands after it. */
+const rowBefore = (items: readonly Obj[]): Json => (items.at(-1)?.id as Json | undefined) ?? null;
+
+/** Where in `rows`, the newest rows of `shown`, the row of the live text that ends now goes when no row of it is held:
+ *  before the first call shown since the text began, where its record stands (the text is told ended after calls that
+ *  began after it); -1, after them all, when none came or the row it followed is gone. */
+function settledPlace(shown: readonly Obj[], rows: readonly Obj[], live: Live): number {
+  const follows = live.identity.follows;
+  if (follows === undefined) return -1;
+  let begin = 0;
+  if (follows !== null) {
+    let at = shown.length - 1;
+    while (at >= 0 && shown[at]?.id !== follows) at -= 1;
+    if (at < 0) return -1;
+    begin = Math.max(0, at + 1 - (shown.length - rows.length));
+  }
+  for (let at = begin; at < rows.length; at += 1) if (rows[at]?.kind === 'tool') return at;
+  return -1;
+}
+
+/** The place of the rows `item` folds to: a live text that ends is placed by `settledPlace`. */
+function placeOf(s: SessionFold, rows: readonly Obj[], item: Obj, method: string): number {
+  const ending = method === 'item/completed' && item.type === 'agentMessage' && s.live?.id === item.id;
+  return ending && s.live ? settledPlace(s.items, rows, s.live) : -1;
 }
 
 /** The queue as clients hold it, Node's projection of a queue entry (`session-state-projection.mjs:33-49`): `id`, `submittedAt`,
@@ -736,12 +768,12 @@ function notifiedRows(n: JsonRpcNotification, item: Obj): Obj[] {
   return rows;
 }
 
-/** The live text of an `agentMessage` item: the row it settles as, without its text. */
-function liveOf(item: Obj, row: Obj): Live {
+/** The live text of an `agentMessage` item: the row it settles as, without its text. `follows`: the row it began after. */
+function liveOf(item: Obj, row: Obj, follows: Json): Live {
   const { text, ...identity } = row;
   return {
     id: String(item.id),
-    identity: { ...identity, kind: 'assistant', streaming: true, textEpoch: newTextEpoch() },
+    identity: { ...identity, kind: 'assistant', streaming: true, textEpoch: newTextEpoch(), follows },
     ...splitLive(typeof text === 'string' ? text : ''),
   };
 }
@@ -799,7 +831,8 @@ function* initialSteps(snapshot: Json): Generator<void, SessionFold, void> {
   const source = Array.isArray(p.items) ? p.items : [];
   const items: Obj[] = [];
   const coreItems: string[] = [];
-  let live: Live | null = null;
+  // The reply streaming, and how many of the snapshot's rows came before it.
+  let streaming: { item: Obj; row: Obj; after: number } | null = null;
   for (let i = 0; i < source.length; i++) {
     const item = asObj(source[i]);
     const id = typeof item.id === 'string' ? item.id : undefined;
@@ -807,7 +840,7 @@ function* initialSteps(snapshot: Json): Generator<void, SessionFold, void> {
     // The reply the turn is streaming (the core's in-progress item, its text so far) is the live row `item/started` and its deltas
     // made, not a settled row: a snapshot taken mid-stream folds to the state the live feed had, and the next delta extends it.
     const row = item.type === 'agentMessage' && asObj(item.meta).status === 'inProgress' ? rowOf(item) : null;
-    if (row) live = liveOf(item, row);
+    if (row) streaming = { item, row, after: items.length };
     else {
       const provisional = isProvisionalToolItem(item, 'snapshot');
       for (const folded of rowsOf(item)) {
@@ -827,6 +860,11 @@ function* initialSteps(snapshot: Json): Generator<void, SessionFold, void> {
     window = { held, loose };
   }
   transcriptCache.set(shown, yield* mergeToolRowsSteps(shown));
+  // The text follows the newest row shown that the snapshot did not list after it: a window's records stand above it.
+  const later = new Set(streaming ? items.slice(streaming.after) : []);
+  const live = streaming
+    ? liveOf(streaming.item, streaming.row, rowBefore(later.size ? shown.filter((row) => !later.has(row)) : shown))
+    : null;
   // Node's store begins at 0 (initial-state.mjs:18) and a snapshot's rows enter it as one structure change (transcript-store.mjs:74,
   // a restore's `replaceItems`; a new task's first row is a push, frame-batched-store.mjs:37): a snapshot with rows is revision 1.
   // `origin` is a fresh object for each snapshot and is never replaced by a later step (`SessionFold.origin`).
@@ -904,18 +942,21 @@ export const sessionReducer: ThreadReducer<SessionFold> = {
         const coreItems = holding(s.coreItems ?? [], item);
         const held = coreItems === s.coreItems ? s : { ...s, coreItems };
         if (row === undefined) return live === s.live ? held : withLive(held, live);
-        if (item.type === 'agentMessage' && n.method === 'item/started') return withLive(held, liveOf(item, row));
+        if (item.type === 'agentMessage' && n.method === 'item/started') {
+          return withLive(held, liveOf(item, row, rowBefore(s.items)));
+        }
         ownNotifiedRows(rows, item, n.method);
         // A room log's row and the view that landed with it are one revision: the view rides on the row's notification
         // (`roomView`), so both are folded here, before any subscriber is told.
         const viewed = withRoomViewField(s.fields, p.roomView);
+        const place = placeOf(s, s.items, item, n.method);
         let upserted: readonly Obj[] = s.items;
         let from = s.items.length;
-        for (const folded of [row, ...batched]) {
-          const placed = upsert(upserted, folded);
+        [row, ...batched].forEach((folded, index) => {
+          const placed = upsert(upserted, folded, place < 0 ? -1 : place + index);
           upserted = placed.items;
           from = Math.min(from, placed.at);
-        }
+        });
         const drop = upserted.length - FOLD_MAX_ITEMS;
         const revision = s.structureRevision + 1;
         if (drop <= 0) {
@@ -949,7 +990,14 @@ export const sessionReducer: ThreadReducer<SessionFold> = {
         } else {
           live = {
             id,
-            identity: { id, kind: 'assistant', streaming: true, ...(turnId ? { turnId } : {}), textEpoch: newTextEpoch() },
+            identity: {
+              id,
+              kind: 'assistant',
+              streaming: true,
+              ...(turnId ? { turnId } : {}),
+              textEpoch: newTextEpoch(),
+              follows: rowBefore(s.items),
+            },
             ...splitLive(delta),
           };
         }

@@ -351,12 +351,12 @@
   /* Messages built as lines (reset modes, file lists) keep their breaks. */
   white-space: pre-line;
 }
-/* Close affordance: the same 28px ghost square on every card. The panel
-   editors group it with a status switch, so the close box is matched by
-   DESCENT — a child-only selector skipped every card that has that group and
-   left those buttons on the platform default. The built-in feature card's
-   Install/Retry (.extensions-action) shares that group and keeps its own
-   plate; the 28px square would clip its label. */
+/* Close affordance: the same 24px ghost square on every card (the onboarding
+   top actions keep 28px). The panel editors group it with a status switch, so
+   the close box is matched by DESCENT — a child-only selector skipped every
+   card that has that group and left those buttons on the platform default.
+   The built-in feature card's Install/Retry (.extensions-action) shares that
+   group and keeps its own plate; the square would clip its label. */
 /* The back arrow is a phone's face for a dialog that fills the screen (07-mobile-chrome.css). */
 .dialog-close-back {
   display: none;
@@ -366,8 +366,8 @@
 .settings-oauth-dialog > header > button,
 .mx-dialog > header > button,
 .onboarding-top-actions > button {
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   flex: none;
   display: grid;
   place-items: center;
@@ -377,6 +377,10 @@
   color: var(--mx-icon-muted);
   background: transparent;
   cursor: pointer;
+}
+.onboarding-top-actions > button {
+  width: 28px;
+  height: 28px;
 }
 .schedules-dialog > header button:not(.extensions-action):hover:not(:disabled),
 .settings-confirm-dialog > header > button:hover:not(:disabled),
@@ -404,27 +408,26 @@
   flex: 0 0 auto;
   margin: 0;
 }
-/* One button ladder: quiet plate, contrast primary, ghost secondary, danger.
-   The quiet plate is the context card's action tint — the card itself now
-   sits on the base plate, so a base-coloured button would vanish into it. */
+/* Footer buttons wear the shared text-button spec (--mx-btn-*, ui/tokens.css):
+   secondary plate, accent primary, danger plate. */
 .schedules-dialog footer button,
 .settings-confirm-dialog > footer button,
 .settings-oauth-dialog > footer button,
 .onboarding-dialog > footer button,
 .mx-dialog > footer button {
-  min-height: 32px;
-  padding: 0 13px;
+  min-height: var(--mx-btn-height);
+  padding: 0 var(--mx-btn-pad);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-popup-action-bg);
-  box-shadow: var(--mx-popup-action-ring);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-regular);
+  border-radius: var(--mx-btn-radius);
+  color: var(--mx-btn-fg);
+  background: var(--mx-btn-bg);
+  box-shadow: var(--mx-btn-ring);
+  font-size: var(--mx-btn-font-size);
+  font-weight: var(--mx-btn-weight);
   cursor: pointer;
   transition:
     background-color var(--mx-motion-ink),
@@ -435,17 +438,17 @@
 .settings-oauth-dialog > footer button:hover:not(:disabled),
 .onboarding-dialog > footer button:hover:not(:disabled),
 .mx-dialog > footer button:hover:not(:disabled) {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-  box-shadow: var(--mx-popup-action-ring-hover);
+  color: var(--mx-btn-fg);
+  background: var(--mx-btn-bg-hover);
+  box-shadow: var(--mx-btn-ring);
 }
 .schedules-dialog footer button:active:not(:disabled),
 .settings-confirm-dialog > footer button:active:not(:disabled),
 .settings-oauth-dialog > footer button:active:not(:disabled),
 .onboarding-dialog > footer button:active:not(:disabled),
 .mx-dialog > footer button:active:not(:disabled) {
-  background: linear-gradient(var(--mx-pressed), var(--mx-pressed)), var(--mx-action-bg);
-  box-shadow: var(--mx-popup-action-ring);
+  background: var(--mx-btn-bg-press);
+  box-shadow: var(--mx-btn-ring);
 }
 /* Submit IS the primary action of the panel editors. */
 .schedules-dialog footer button[type="submit"],
@@ -454,10 +457,10 @@
 .settings-oauth-dialog > footer button.primary,
 .onboarding-dialog > footer button.primary,
 .mx-dialog > footer button.primary {
-  color: var(--mx-grey-100);
-  background: var(--mx-bg-contrast);
-  box-shadow: var(--mx-button-contrast);
-  font-weight: var(--mx-weight-semibold);
+  color: var(--mx-btn-primary-fg);
+  background: var(--mx-btn-primary-bg);
+  box-shadow: none;
+  font-weight: var(--mx-btn-primary-weight);
 }
 .schedules-dialog footer button[type="submit"]:hover:not(:disabled),
 .schedules-dialog footer button.primary:hover:not(:disabled),
@@ -465,8 +468,9 @@
 .settings-oauth-dialog > footer button.primary:hover:not(:disabled),
 .onboarding-dialog > footer button.primary:hover:not(:disabled),
 .mx-dialog > footer button.primary:hover:not(:disabled) {
-  background: var(--mx-flat-hover-contrast);
-  box-shadow: var(--mx-button-contrast);
+  color: var(--mx-btn-primary-fg);
+  background: var(--mx-btn-primary-bg-hover);
+  box-shadow: none;
 }
 .schedules-dialog footer button[type="submit"]:active:not(:disabled),
 .schedules-dialog footer button.primary:active:not(:disabled),
@@ -474,26 +478,7 @@
 .settings-oauth-dialog > footer button.primary:active:not(:disabled),
 .onboarding-dialog > footer button.primary:active:not(:disabled),
 .mx-dialog > footer button.primary:active:not(:disabled) {
-  background: var(--mx-flat-press-contrast);
-  box-shadow: var(--mx-button-contrast);
-}
-/* Quiet exits (Cancel/Skip/Later) never compete with the primary plate. */
-.schedules-dialog footer button.secondary,
-.settings-confirm-dialog > footer button.secondary,
-.settings-oauth-dialog > footer button.secondary,
-.onboarding-dialog > footer button.secondary,
-.mx-dialog > footer button.secondary {
-  color: var(--mx-text-muted);
-  background: transparent;
-  box-shadow: none;
-}
-.schedules-dialog footer button.secondary:hover:not(:disabled),
-.settings-confirm-dialog > footer button.secondary:hover:not(:disabled),
-.settings-oauth-dialog > footer button.secondary:hover:not(:disabled),
-.onboarding-dialog > footer button.secondary:hover:not(:disabled),
-.mx-dialog > footer button.secondary:hover:not(:disabled) {
-  color: var(--mx-text);
-  background: var(--mx-hover);
+  background: var(--mx-btn-primary-bg-press);
   box-shadow: none;
 }
 .schedules-dialog footer button.danger,
@@ -501,8 +486,8 @@
 .settings-oauth-dialog > footer button.danger,
 .onboarding-dialog > footer button.danger,
 .mx-dialog > footer button.danger {
-  color: var(--mx-danger);
-  background: var(--mx-danger-bg);
+  color: var(--mx-btn-danger-fg);
+  background: var(--mx-btn-danger-bg);
   box-shadow: none;
 }
 .schedules-dialog footer button.danger:hover:not(:disabled),
@@ -510,8 +495,8 @@
 .settings-oauth-dialog > footer button.danger:hover:not(:disabled),
 .onboarding-dialog > footer button.danger:hover:not(:disabled),
 .mx-dialog > footer button.danger:hover:not(:disabled) {
-  color: var(--mx-danger);
-  background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-danger-bg);
+  color: var(--mx-btn-danger-fg);
+  background: var(--mx-btn-danger-bg-hover);
   box-shadow: none;
 }
 /* The solid pressed plate carries the danger read — drop the resting ring. */
@@ -520,7 +505,7 @@
 .settings-oauth-dialog > footer button.danger:active:not(:disabled),
 .onboarding-dialog > footer button.danger:active:not(:disabled),
 .mx-dialog > footer button.danger:active:not(:disabled) {
-  background: var(--mx-flat-press-danger);
+  background: var(--mx-btn-danger-bg-press);
   box-shadow: none;
 }
 /* Default look: hovered and pressed, the hover and press washes over the danger plate leave the danger ink short

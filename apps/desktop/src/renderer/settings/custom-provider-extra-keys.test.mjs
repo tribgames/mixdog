@@ -93,9 +93,9 @@ test('a new provider adds and removes masked additional keys below the API key a
   assert.ok(following(title, form().querySelector('.settings-model-check')));
   assert.ok(form().textContent.includes('Additional keys are used in order when one hits its usage limit.'));
   assert.deepEqual(keyRows(), []);
-  await click(button('+ Add key'));
-  await click(button('+ Add key'));
-  await click(button('+ Add key'));
+  await click(button('Add key'));
+  await click(button('Add key'));
+  await click(button('Add key'));
   assert.ok(keyRows().every((input) => input.type === 'password'));
   await type(keyRows()[0], 'sk-second');
   await type(keyRows()[1], 'sk-dropped');
@@ -106,7 +106,7 @@ test('a new provider adds and removes masked additional keys below the API key a
     ['sk-second', 'sk-third']
   );
   // A blank new row is not sent.
-  await click(button('+ Add key'));
+  await click(button('Add key'));
   await submit();
   assert.deepEqual(lastSave(calls).extraApiKeys, [{ apiKey: 'sk-second' }, { apiKey: 'sk-third' }]);
   assert.equal(lastSave(calls).apiKey, 'sk-primary');
@@ -132,7 +132,7 @@ test('an existing provider shows its saved keys blank, keeps them, and saves rem
   await open();
   await type(keyRows()[1], 'sk-new-b');
   await click(button('Remove additional key 1'));
-  await click(button('+ Add key'));
+  await click(button('Add key'));
   await type(keyRows()[1], 'sk-added');
   await submit();
   assert.deepEqual(lastSave(calls).extraApiKeys, [{ id: KEY_B, apiKey: 'sk-new-b' }, { apiKey: 'sk-added' }]);

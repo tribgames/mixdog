@@ -277,9 +277,7 @@ function reconcileAgentInspection(rawInspection: ContextInspection, used: number
     };
   }
   const divided =
-    gap > 0
-      ? dividedAmong(categories, targetUsed, categoryTotal)
-      : dividedAfterAgentCompaction(categories, targetUsed);
+    gap > 0 ? dividedAmong(categories, targetUsed, categoryTotal) : dividedAfterAgentCompaction(categories, targetUsed);
   const nextTokensByCategory = new Map<string, number>(divided.map((category) => [category.key, category.tokens]));
   const scaledCategories = categories.map((category) => {
     const nextTokens = nextTokensByCategory.get(category.key) ?? 0;
@@ -467,7 +465,7 @@ export function ContextBody({
     breakdown = (
       <section className="context-mix" aria-labelledby="context-mix-title">
         <h3 id="context-mix-title">{t('Estimated usage by category')}</h3>
-        <p className="settings-loading mx-empty-state" ref={emptyStateHost} role="status">
+        <p className="settings-loading mx-empty-state mx-loading-delayed" ref={emptyStateHost} role="status">
           {t('Loading…')}
         </p>
       </section>

@@ -93,6 +93,8 @@ pub struct ContextSnapshot {
     pub model: String,
     /// `route.contextWindow`, `Null` when the route states none.
     pub context_window: Value,
+    /// The whole window of the session's model, whose headroom the trigger keeps free; `None` when unknown.
+    pub model_window: Option<u64>,
     /// `getCurrentCwd()` and `getMode()`.
     pub cwd: Value,
     pub mode: Value,
@@ -176,7 +178,12 @@ impl LiveContextStatus {
         let breakdown = tool_schema_breakdown(&request_tools, &|name| snapshot.annotations.get(name).cloned().unwrap_or_default());
         let input = StatusInput {
             session: &snapshot.header,
-            route: Route { provider: &snapshot.provider, model: &snapshot.model, context_window: snapshot.context_window.clone() },
+            route: Route {
+                provider: &snapshot.provider,
+                model: &snapshot.model,
+                context_window: snapshot.context_window.clone(),
+                model_window: snapshot.model_window.map(|window| window as f64),
+            },
             cwd: snapshot.cwd.clone(),
             mode: snapshot.mode.clone(),
             messages: &snapshot.messages,
@@ -253,6 +260,7 @@ mod tests {
                 provider: "openai".into(),
                 model: "m".into(),
                 context_window: json!(200_000),
+                model_window: None,
                 cwd: Value::Null,
                 mode: Value::Null,
                 messages: Vec::new(),

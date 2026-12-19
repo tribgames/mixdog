@@ -12,13 +12,18 @@ use tokio::process::Command;
 use crate::model_install::fsio;
 
 /// What `tar` is asked from the archive's own folder: its name is relative to the working
-/// directory, because GNU tar reads `C:\runtime.tar.gz` as a remote host path.
-async fn tar(args: &[&str], cwd: &Path) -> Option<std::process::Output> {
+/// directory, because GNU tar reads `C:\runtime.tar.gz` as a remote host path. The C locale keeps
+/// the listing that `validate_entries` parses (` link to `) untranslated.
+fn tar_command(args: &[&str], cwd: &Path) -> Command {
     let mut command = Command::new("tar");
-    command.args(args).current_dir(cwd).stdin(Stdio::null());
+    command.args(args).current_dir(cwd).env("LC_ALL", "C").stdin(Stdio::null());
     #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW, as Node's windowsHide
-    command.output().await.ok()
+    command
+}
+
+async fn tar(args: &[&str], cwd: &Path) -> Option<std::process::Output> {
+    tar_command(args, cwd).output().await.ok()
 }
 
 /// A `tar` run that exited 0; else its stderr (empty when it did not start).
@@ -155,4 +160,29 @@ pub async fn extract(lane: DurabilityIo, archive: &Path, dest: &Path) -> Result<
     validate_entries(&lines(&listed), &lines(&detailed), dest)?;
     let relative = format!("../{name}");
     tar_ok(&["-xzf", &relative], dest).await.map(drop).map_err(|e| format!("[runtime-fetcher] tar extraction failed: {}", or(e, "unknown error")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tar_runs_in_the_c_locale() {
+        let command = tar_command(&["-tvzf", "runtime.tar.gz"], Path::new("."));
+        let lc_all = command.as_std().get_envs().find(|(key, _)| *key == "LC_ALL").and_then(|(_, value)| value);
+        assert_eq!(lc_all, Some(std::ffi::OsStr::new("C")));
+    }
+
+    #[test]
+    fn a_translated_hard_link_line_is_refused() {
+        let base = std::env::temp_dir().join("staging");
+        let entries = vec!["./zone/A".to_owned(), "./zone/B".to_owned()];
+        let details = vec![
+            "-rw-r--r-- root/root 100 2024-01-01 00:00 ./zone/A".to_owned(),
+            "hrw-r--r-- root/root 0 2024-01-01 00:00 ./zone/B ссылка на ./zone/A".to_owned(),
+        ];
+        assert_eq!(validate_entries(&entries, &details, &base), Err("[runtime-fetcher] tar link target is unsafe: ./zone/B".to_owned()));
+        let english = vec![details[0].clone(), "hrw-r--r-- root/root 0 2024-01-01 00:00 ./zone/B link to ./zone/A".to_owned()];
+        assert_eq!(validate_entries(&entries, &english, &base), Ok(()));
+    }
 }

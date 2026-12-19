@@ -15,6 +15,7 @@ const {
   liveTokensPerSecond,
   readoutVariants,
   usageReadoutParts,
+  composerReadoutParts,
   sessionUsageTotals,
   outputTokensPerSecond,
   totalTokens,
@@ -240,6 +241,20 @@ test('the usage line keeps its form when a call starts streaming and when it end
     seen.add(idle);
   }
   assert.ok(seen.has('worded 3') && seen.has('icons 1'), `every form is reached: ${[...seen]}`);
+});
+
+// The PC composer takes its card once the readout's worded form outgrows the
+// line (useOneLineOverflow): a total or share growing mid-turn must not be what
+// tips it, so every form is chosen against the widest figure it can draw.
+test('a token total or cache share growing keeps the width the composer line reserves for it', () => {
+  const reserved = (usage) =>
+    readoutVariants(composerReadoutParts(sessionUsageTotals({ usageReadout: { ...totals, ...usage } }))).map((items) =>
+      items.map((item) => item.fit?.text ?? item.text)
+    );
+  const early = reserved({ input: 10, cacheRead: 5, cacheWrite: 0, output: 20 });
+  const late = reserved({ input: 600_000, cacheRead: 9_000_000, output: 80_000 });
+  assert.deepEqual(late, early);
+  assert.equal(formatCompactTokens(999_949_999).length <= '000.0M'.length, true);
 });
 
 test('tok/s is timed output over request time; cache hit is read over the whole prompt', () => {

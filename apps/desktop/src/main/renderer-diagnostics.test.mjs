@@ -10,9 +10,38 @@ import {
   normalizeRendererDiagnostic,
   normalizeRendererFollowReleaseDiagnostic,
   normalizeRendererFollowRearmDiagnostic,
+  normalizeRendererScrollJumpDiagnostic,
   normalizeRendererWhatsNewDiagnostic,
   rendererRecoveryDecision,
 } from './renderer-recovery.ts';
+
+test('a transcript scroll jump is recorded with both places, the list events before it and the rows in view', () => {
+  const place = { scrollTop: 840.4, scrollHeight: 4000, clientHeight: 800, anchorKey: 's1:h4', anchorOffset: 12.6 };
+  const events = Array.from({ length: 14 }, (_, at) => ({ at, kind: 'row-height', key: `s1:h${at}`, a: 40, b: 120 }));
+  const record = normalizeRendererScrollJumpDiagnostic({
+    kind: 'scroll-jump',
+    at: 1_700_000_000_000,
+    session: 's1',
+    delta: -400.2,
+    following: false,
+    before: place,
+    after: { ...place, scrollTop: 1240.4, anchorKey: 's1:h6 <b>' },
+    events,
+    visible: ['s1:h6', 's1:h7'],
+  });
+  assert.equal(record.delta, -400);
+  assert.deepEqual(record.before, {
+    scrollTop: 840,
+    scrollHeight: 4000,
+    clientHeight: 800,
+    anchorKey: 's1:h4',
+    anchorOffset: 13,
+  });
+  assert.equal(record.after.anchorKey, 's1:h6b', 'free text is stripped from keys');
+  assert.equal(record.events.length, 10, 'at most ten events');
+  assert.deepEqual(record.visible, ['s1:h6', 's1:h7']);
+  assert.equal(normalizeRendererScrollJumpDiagnostic({ kind: 'follow-rearm' }), null);
+});
 
 test('a renderer the system ended is reloaded, and one that keeps ending is offered a reload', () => {
   // out of memory, the OS ends the renderer: Electron reports it killed or evicted, not crashed

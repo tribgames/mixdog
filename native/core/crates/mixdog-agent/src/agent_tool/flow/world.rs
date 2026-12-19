@@ -171,8 +171,15 @@ pub trait SendWorld: Send + Sync {
     fn hold_session_route(&self, session_id: &str, route: Option<&Value>);
     /// The surface queues a prompt behind the running turn; the queue's own fields on success,
     /// `Ok(None)` when no turn is running any more. A closed session or a refused follow-up is an
-    /// error (`enqueueTurn` throws).
-    async fn enqueue_turn(&self, session: &Value, prompt: &str, attachments: &[Value], context: Option<&Value>) -> Result<Option<Value>, String>;
+    /// error (`enqueueTurn` throws). `submission` is the prompt's client submission id: the turn that runs it reports it.
+    async fn enqueue_turn(
+        &self,
+        session: &Value,
+        submission: &str,
+        prompt: &str,
+        attachments: &[Value],
+        context: Option<&Value>,
+    ) -> Result<Option<Value>, String>;
     /// `mgr.enqueuePendingMessage`: the queue depth; `None` when the manager has no such queue.
     fn enqueue_pending(&self, session_id: &str, prompt: &str, attachments: &[Value]) -> Option<u64>;
     /// The calling session hands the worker new work: from now on it acts as the caller does.

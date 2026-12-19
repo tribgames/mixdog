@@ -291,16 +291,23 @@
   position: relative;
   display: inline-flex;
 }
-/* The editor hangs off its own chip instead of pushing the cards down a row.
-   It opens toward the start edge because that chip closes the range row. */
+.stats-period-select {
+  flex: none;
+  width: 140px;
+}
+.stats-period-select .mx-select-trigger {
+  padding: 0 6px 0 10px;
+  font-size: var(--mx-font-meta);
+}
+/* The editor hangs off the period dropdown instead of pushing the cards down a row. */
 .stats-custom-range {
   position: absolute;
   z-index: 3;
   top: calc(100% + 6px);
-  inset-inline-end: 0;
+  inset-inline-start: 0;
   display: grid;
-  /* An absolute panel shrink-to-fits its CHIP, which is far narrower than the
-     calendar it holds. Sizing by the content is what keeps the grid whole. */
+  /* An absolute panel shrink-to-fits the dropdown, which is far narrower than
+     the calendar it holds. Sizing by the content is what keeps the grid whole. */
   width: max-content;
   gap: 10px;
   padding: 10px;
@@ -313,10 +320,9 @@
   justify-self: end;
   height: 30px;
 }
-/* Phone: the finger-sized calendar is wider than the room left of the
-   "custom" chip, so the editor hangs off the whole range row instead and
-   spans it edge to edge. */
-html[data-mixdog-mobile-tabs] .stats-ranges {
+/* Phone: the finger-sized calendar is wider than the dropdown, so the editor
+   hangs off the whole controls row instead and spans it edge to edge. */
+html[data-mixdog-mobile-tabs] .stats-controls {
   position: relative;
 }
 html[data-mixdog-mobile-tabs] .stats-custom {
@@ -1661,6 +1667,10 @@ button.quota-chart-slot[aria-expanded="true"] {
   .stats-table td:first-child {
     padding-inline: 8px 4px;
   }
+  /* The last figure keeps the first column's gap to the card's edge. */
+  .stats-table:not(.usage-two-line) :is(th, td):last-child {
+    padding-inline-end: 8px;
+  }
   .stats-provider-toggle {
     flex-wrap: wrap;
   }
@@ -1777,6 +1787,54 @@ button.quota-chart-slot[aria-expanded="true"] {
     overflow: hidden;
     clip-path: inset(50%);
   }
+}
+/* The request log on a phone: the model and its cost lead each row, and the
+   time, session, tokens, time taken and status follow on the line under them.
+   Each value names itself, so the header band stays for assistive technology. */
+.usage-two-line.request-log-table > thead {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.usage-table.usage-two-line.request-log-table td {
+  order: 3;
+  flex: none;
+  margin-top: 2px;
+}
+.usage-table.usage-two-line.request-log-table td.request-log-model {
+  order: 0;
+  display: flex;
+  flex: 1 1 0;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 0;
+  font-size: inherit;
+}
+.usage-two-line .request-log-model > :is(b, .request-log-pair) {
+  min-width: 0;
+}
+.usage-two-line .request-log-model > small {
+  flex: none;
+}
+.usage-table.usage-two-line.request-log-table td:nth-child(5) {
+  order: 1;
+  margin-top: 0;
+  font-size: var(--mx-font-minor);
+}
+.usage-table.usage-two-line.request-log-table td.request-log-session {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.usage-two-line .usage-empty > .mx-empty-state {
+  position: static;
+  width: auto;
+}
+.usage-table.usage-two-line tbody tr.request-log-more {
+  padding: 0;
+  border-top: 0;
 }
 /* A 12px mark, as in the composer readout, 2px before its value. */
 .usage-figure-mark {

@@ -460,9 +460,8 @@ mod tests {
         }));
         directory.create_with_id(thread.clone(), header, json!({})).await.unwrap();
         let threads = Arc::new(SessionThreads::new(directory.clone()));
-        let adapter = SessionRouteAdapter::new(
-            directory, threads.clone(), Arc::new(NullWire), Arc::new(Quiet), Arc::new(Quiet), Arc::new(Main), rig.clock.clone(),
-        );
+        let adapter =
+            SessionRouteAdapter::new(directory, threads.clone(), Arc::new(NullWire), Arc::new(Quiet), Arc::new(Quiet), Arc::new(Main), rig.clock.clone());
         let routes = SessionRoutes::new(threads.clone(), threads.clone(), Arc::new(adapter), Arc::new(Live(obj(pick.clone()))));
         routes.apply_admitted(&thread, Some(&pick)).await.unwrap();
         let seated = threads.header(&thread).await.unwrap();

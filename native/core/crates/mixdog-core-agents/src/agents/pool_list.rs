@@ -657,9 +657,9 @@ impl Assembly<'_> {
             return None;
         }
         let header = self.header(&session_id).cloned();
-        let owner = lower(header.as_ref().and_then(|header| header.get("owner")));
+        let owner_is_agent = header.as_ref().is_some_and(mixdog_store::agent_mode::is_agent_owner);
         let agent = lower(header.as_ref().and_then(|header| header.get("agent")));
-        if owner == "agent" || (!agent.is_empty() && agent != "lead") {
+        if owner_is_agent || (!agent.is_empty() && agent != "lead") {
             return None;
         }
         let life = lifecycle(row);
@@ -721,7 +721,7 @@ impl Assembly<'_> {
             }
             let header = self.header(&owner);
             let lead_conversation = header.is_some_and(|header| {
-                lower(header.get("owner")) != "agent" && (lower(header.get("agent")) == "lead" || lower(header.get("sourceType")) == "lead")
+                !mixdog_store::agent_mode::is_agent_owner(header) && (lower(header.get("agent")) == "lead" || lower(header.get("sourceType")) == "lead")
             });
             if !lead_conversation || status_is(&WORKING, &lifecycle(&row)) {
                 continue;

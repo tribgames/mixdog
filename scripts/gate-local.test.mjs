@@ -19,7 +19,10 @@ async function stubbedCheckout(t, { desktopScripts = {} } = {}) {
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, 'scripts', 'lib'), { recursive: true });
   await mkdir(join(root, 'scripts', 'ci'), { recursive: true });
-  await copyFile(join(here, 'ci', 'desktop-shard-weights.json'), join(root, 'scripts', 'ci', 'desktop-shard-weights.json'));
+  await copyFile(
+    join(here, 'ci', 'desktop-shard-weights.json'),
+    join(root, 'scripts', 'ci', 'desktop-shard-weights.json')
+  );
   await mkdir(join(root, 'apps', 'desktop'), { recursive: true });
   await copyFile(join(here, 'gate-local.mjs'), join(root, 'scripts', 'gate-local.mjs'));
   for (const name of [
@@ -38,7 +41,10 @@ async function stubbedCheckout(t, { desktopScripts = {} } = {}) {
   ])
     await copyFile(join(here, 'lib', name), join(root, 'scripts', 'lib', name));
   await writeFile(join(root, 'scripts', 'check-changelog-locales.mjs'), '');
-  await writeFile(join(root, 'scripts', 'check-machine-paths.mjs'), 'if (process.env.STUB_PRECHECK_FAIL) process.exit(1);\n');
+  await writeFile(
+    join(root, 'scripts', 'check-machine-paths.mjs'),
+    'if (process.env.STUB_PRECHECK_FAIL) process.exit(1);\n'
+  );
   // Stand-in for scripts/test.mjs: `--list` prints one file of the selected
   // lane in the real runner's `<lane> <file>` form, so every lane gets a
   // shard; running a shard passes without running anything. With
@@ -329,7 +335,10 @@ test('an @test-exclusive file runs while no other unit of the gate runs', async 
   );
   const exclusive = recorded.filter((entry) => entry.files.some((file) => file.endsWith('exclusive.test.mjs')));
   assert.equal(exclusive.length, 1, JSON.stringify(recorded));
-  assert.deepEqual(exclusive[0].files.map((file) => file.split(/[\\/]/).at(-1)), ['exclusive.test.mjs']);
+  assert.deepEqual(
+    exclusive[0].files.map((file) => file.split(/[\\/]/).at(-1)),
+    ['exclusive.test.mjs']
+  );
   const others = recorded.filter((entry) => entry !== exclusive[0]);
   assert.equal(others.length, 4, JSON.stringify(recorded));
   for (const other of others) {
@@ -429,7 +438,11 @@ test('--changed-since runs one partial preflight via scripts/test.mjs, forwards 
   });
 
   assert.equal(run.code, 0, `${run.stdout}\n${run.stderr}`);
-  assert.deepEqual((await readFile(execLog, 'utf8')).trim().split('\n').sort(), ['desk-slow', 'root-excl', 'root-slow'], run.stdout);
+  assert.deepEqual(
+    (await readFile(execLog, 'utf8')).trim().split('\n').sort(),
+    ['desk-slow', 'root-excl', 'root-slow'],
+    run.stdout
+  );
   assert.deepEqual(
     (await readFile(cmdLog, 'utf8')).trim().split('\n').sort(),
     ['desktop-build', 'desktop-pretest', 'desktop-typecheck', 'packages'],
@@ -439,7 +452,10 @@ test('--changed-since runs one partial preflight via scripts/test.mjs, forwards 
   assert.match(run.stdout, /SKIP {2}desktop-tests-fast {2}0 selected test file\(s\)/);
   assert.match(run.stdout, /Result: PREFLIGHT PASS \(partial; NOT a full pass\)/);
   assert.match(run.stdout, /Pass record: untouched/);
-  assert.match(run.stderr, /\[gate:local\] runtime \(--changed-since HEAD~1\.\.HEAD\):\n--changed: \d+ changed file\(s\) not accounted for/);
+  assert.match(
+    run.stderr,
+    /\[gate:local\] runtime \(--changed-since HEAD~1\.\.HEAD\):\n--changed: \d+ changed file\(s\) not accounted for/
+  );
   assert.match(run.stderr, / {2}docs\/note\.md \(outside this package\)/);
   assert.match(run.stderr, / {2}src\/untested\.mjs \(no test reaches it\)/);
   assert.match(run.stderr, /\[gate:local\] desktop-tests-fast \(--changed-since HEAD~1\.\.HEAD\):/);

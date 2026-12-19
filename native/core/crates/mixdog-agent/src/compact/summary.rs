@@ -71,6 +71,8 @@ Rules:
 - Update Done, In Progress and Blocked from those recorded outcomes, moving finished work to Done; write \"(none)\" in one only when the history shows nothing for it.
 - Under Critical Context, record findings as \"`path` / symbol — what this result confirmed or ruled out\", label hypotheses with the evidence still missing, and keep reading a file distinct from establishing a fact and from implementing a change. For each key file tied to unfinished work, record `path:symbol` or the delivered line range (when known), what the read confirmed or ruled out, and what remains unknown—without inferring findings from omitted lines—so the next turn reuses answered facts or reads only the narrow missing range.
 - Never word a finished action as still to do: write what its result showed under Critical Context. Running it again is a next step only when what it depends on changed since (a file edited after it was read, a fix to verify).
+- The next turn cannot see this history: under Progress, record each check that ran (test, build, lint, type check, a verifying command) with its exact command and whether it passed or failed, and each change made to something the agent did not create itself (the user's files, shared code, settings, external state) with what changed.
+- Under In Progress and Next Steps, quote verbatim from the most recent messages the latest user request (the sentences that name the task when it is long) and the step the agent was in the middle of, so the work resumes exactly where it stopped without drifting from what was asked.
 - Under Constraints & Preferences, quote each user constraint or prohibition still in force in the user's own words with who said it; never paraphrase or merge them, and drop only one the user withdrew.
 - Under Constraints & Preferences, also quote the user's own words that grant, limit or withdraw permission for an action (commit, push, deploy, delete), with what they cover. An approval the user was asked for and has not answered is not authorized: record that, and record separately what the recorded outcomes show ran; only an action that did not run goes under Next Steps as \"awaiting the user's approval, not run\".
 - Under User Messages, keep every real user message of the summarized span in order (verbatim when short, tightly paraphrased when long), giving explicit weight to feedback and corrections (\"do it differently\", \"not like that\"); tighten older paraphrases first if needed to fit {output_budget}.
@@ -145,7 +147,7 @@ pub fn build_compaction_prompt_with_budget(
         lines.extend([
             "".to_owned(),
             "<active-request>".to_owned(),
-            "Orientation only: the active user request below is kept verbatim after your summary. Do not answer it or repeat it verbatim; use it to judge which facts in the conversation history matter.".to_owned(),
+            "Orientation only: the active user request below is kept verbatim after your summary. Do not answer it; quote from it only what the In Progress and Next Steps rule asks for, and use it to judge which facts in the conversation history matter.".to_owned(),
             active.to_owned(),
             "</active-request>".to_owned(),
         ]);

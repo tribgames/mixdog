@@ -27,8 +27,9 @@
  * never held at its end.
  *
  * A paced reveal (coding transcript) holds less: a line that is only a list
- * or heading marker, a closing fence still being typed, and a table row until
- * its newline arrives (a half row makes the columns jitter sideways);
+ * or heading marker, a closing fence still being typed, a table row until
+ * its newline arrives (a half row makes the columns jitter sideways) and a
+ * table header until its delimiter row is whole;
  * everything else reveals character by character (pacedRevealCeiling,
  * pacedRevealStep).
  */
@@ -100,7 +101,8 @@ function lastFenceLine(text: string, start: number, scan: RevealHoldScan): LastF
   if (!scan.fence) {
     // A backtick fence's info string holds no backtick; a tilde fence's anything.
     if (!isFence) last = { ...last, read: text.length, open: '', settled: run < text.length };
-    else if (marker === TILDE || run === text.length) last = { ...last, read: text.length, open: text.slice(head, run) };
+    else if (marker === TILDE || run === text.length)
+      last = { ...last, read: text.length, open: text.slice(head, run) };
     else {
       const tick = text.indexOf('`', Math.max(last.read, run));
       last =
@@ -184,7 +186,8 @@ function startsBlock(line: string): boolean {
 
 /** Nesting depth of the blockquote a line sits in (its leading `>` markers). */
 function quoteDepth(line: string): number {
-  return CONTAINER_PREFIX.exec(line)![0].split('>').length - 1;
+  const prefixLength = line.length - line.replace(CONTAINER_PREFIX, '').length;
+  return line.slice(0, prefixLength).split('>').length - 1;
 }
 
 /** A delimiter row sits among the non-blank lines right above `lineStart`
@@ -346,13 +349,14 @@ function wholeChar(text: string, at: number): number {
 }
 
 /** How far the paced reveal of live `text` may go: everything but a last
- *  line that is only a marker, a closing fence being typed or a table row
- *  without its newline. Code lines and heading text stream within their
+ *  line that is only a marker, a closing fence being typed, a table row
+ *  without its newline, or a table header until its delimiter row is whole (it would paint as a pipe paragraph,
+ *  then turn into a table). Code lines and heading text stream within their
  *  line; the streaming healer closes their inline syntax. `scan`: a fence scan (createRevealHoldScan) kept while
  *  `text` only grows. */
 export function pacedRevealCeiling(text: string, scan?: RevealHoldScan): number {
   const held = pacedHoldStart(text, text.length, scan);
-  return wholeChar(text, held === -1 ? text.length : held);
+  return wholeChar(text, tableHeadHold(text, held === -1 ? text.length : held, true, scan));
 }
 
 /** `size` characters on from `from`, never past `ceiling` nor ending inside
@@ -379,6 +383,35 @@ export function pacedRevealStep(
     if (end >= ceiling) return ceiling;
     end = charStep(text, end, ceiling, size);
   }
+  return end;
+}
+
+/** A word longer than this is cut inside it: a URL or a run of code. */
+const WORD_MAX = 24;
+/** Scripts written without spaces between words: any character starts or ends one. */
+const UNSPACED_SCRIPT = /[\u2e80-\u2fff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/;
+const SPACE = /\s/;
+
+function wordBoundary(text: string, at: number): boolean {
+  const before = text[at - 1] ?? ' ';
+  const after = text[at] ?? ' ';
+  return SPACE.test(before) || SPACE.test(after) || UNSPACED_SCRIPT.test(before) || UNSPACED_SCRIPT.test(after);
+}
+
+/** Where a paced step from `from` that would end at `end` ends on a word boundary, so a word never grows a letter at a
+ *  time and jumps to the next line once it no longer fits (prose keeps words whole when it wraps): on at the end of the
+ *  word `end` is in, when that end is within WORD_MAX and before `ceiling`; else, while the text still `streams` and that
+ *  word runs to the ceiling, back at its start when that is past `from`. */
+export function pacedWordEnd(text: string, from: number, end: number, ceiling: number, streams: boolean): number {
+  // The end of the received text is a boundary once nothing more comes, or when what is before it ends a word.
+  const boundary = (at: number) =>
+    at < text.length
+      ? wordBoundary(text, at)
+      : !streams || SPACE.test(text[at - 1] ?? ' ') || UNSPACED_SCRIPT.test(text[at - 1] ?? '');
+  if (end <= from || end >= ceiling || boundary(end)) return end;
+  for (let at = end + 1; at <= Math.min(ceiling, end + WORD_MAX); at += 1) if (boundary(at)) return at;
+  if (!streams) return end;
+  for (let at = end - 1; at > from && at > end - WORD_MAX; at -= 1) if (boundary(at)) return at;
   return end;
 }
 

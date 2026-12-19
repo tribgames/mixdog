@@ -1297,6 +1297,7 @@ fn build_harness(scenario: &Value, defined: &[Value]) -> (Run, Harness) {
         deadline_of: None,
         notify: None,
         review: None,
+        background: None,
     };
     let run = Run::new(
         env,

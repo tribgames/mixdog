@@ -2076,6 +2076,13 @@
     "ConfigGetHeartbeatSettingsParams": {
       "description": "Params of `config/getHeartbeatSettings`.",
       "properties": {
+        "agentId": {
+          "description": "The bot whose check-ins are read; none for Mixy.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "threadId": {
           "type": [
             "string",
@@ -2626,6 +2633,13 @@
       "additionalProperties": false,
       "description": "Params of `config/setHeartbeatEnabled`.",
       "properties": {
+        "agentId": {
+          "description": "The bot whose check-ins change; none for Mixy.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "enabled": {
           "type": "boolean"
         },
@@ -2649,6 +2663,13 @@
       "additionalProperties": false,
       "description": "Params of `config/setHeartbeatInterval`.",
       "properties": {
+        "agentId": {
+          "description": "The bot whose check-ins change; none for Mixy.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "minutes": {
           "format": "int64",
           "type": "integer"
@@ -5874,6 +5895,19 @@
       "additionalProperties": false,
       "description": "Patch payload for `instructions/saveHarnessMeta`.",
       "properties": {
+        "classDisabledTools": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "The whole per-class map (`lead`, `bot`, `agent`, `readonlyAgent`), replacing the stored one; other keys are dropped.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "disabledBlocks": {
           "items": {
             "type": "string"
@@ -6047,6 +6081,45 @@
               "type": "null"
             }
           ]
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "InstructionsPreviewModelRuleMatchesParams": {
+      "additionalProperties": false,
+      "description": "Params of `instructions/previewModelRuleMatches`: the tags of a model rule being edited, each list empty for \"any\".",
+      "properties": {
+        "language": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "model": {
+          "description": "Exact ids, `family*` / `prefix*` patterns, or raw ids with `:`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "provider": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "role": {
+          "description": "`lead`, `mixy`, `bot`, `agent`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "threadId": {
           "type": [
@@ -19373,6 +19446,29 @@
         },
         "params": {
           "$ref": "#/definitions/InstructionsPreviewHarnessParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Session read action `previewModelRuleMatches`: the configured routes a model rule's tags reach.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "instructions/previewModelRuleMatches"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/InstructionsPreviewModelRuleMatchesParams"
         }
       },
       "required": [

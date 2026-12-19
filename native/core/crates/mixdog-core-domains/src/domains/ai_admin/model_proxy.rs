@@ -344,6 +344,8 @@ fn options_in(o: w::ProxyOptions) -> Result<p::RequestOptions, Invalid> {
             turn_started_at_ms: None,
         }),
         parent_session_id: o.parent_session_id,
+        // The proxy wire does not carry it: a remote send keys the cache on its own session.
+        cache_session_id: None,
         parallel_tool_calls: o.parallel_tool_calls,
         temperature: match o.temperature {
             None => None,

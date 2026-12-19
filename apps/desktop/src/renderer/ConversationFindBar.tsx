@@ -377,7 +377,7 @@ export function ConversationFindBar({ find, docked = false }: { find: Conversati
           disabled={total === 0}
           onClick={() => find.step(-1)}
         >
-          <ChevronUp size={15} aria-hidden="true" />
+          <ChevronUp size={16} aria-hidden="true" />
         </button>
         <button
           type="button"
@@ -387,7 +387,7 @@ export function ConversationFindBar({ find, docked = false }: { find: Conversati
           disabled={total === 0}
           onClick={() => find.step(1)}
         >
-          <ChevronDown size={15} aria-hidden="true" />
+          <ChevronDown size={16} aria-hidden="true" />
         </button>
         <button
           type="button"
@@ -396,7 +396,7 @@ export function ConversationFindBar({ find, docked = false }: { find: Conversati
           data-tooltip={t('Close')}
           onClick={find.close}
         >
-          <X size={15} aria-hidden="true" />
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
       {older && (

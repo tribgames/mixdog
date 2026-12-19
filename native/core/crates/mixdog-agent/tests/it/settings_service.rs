@@ -128,6 +128,39 @@ async fn saving_compaction_settings_from_a_thread_stores_them_and_invalidates_it
     }
 }
 
+/// The summary-ahead switches are config-owned and round-trip as booleans; anything else is dropped to the default.
+#[test]
+fn the_precompute_switches_round_trip_as_booleans() {
+    use mixdog_agent::compact::pressure::COMPACTION_CONFIG_KEYS;
+    use mixdog_agent::compact::settings::normalize_compaction;
+    for key in ["precompute", "idlePrecompute"] {
+        assert!(compaction_config_keys().contains(&key) && COMPACTION_CONFIG_KEYS.contains(&key), "{key}");
+    }
+    let saved = serde_json::json!({ "precompute": false, "idlePrecompute": true });
+    let normalized = normalize_compaction(Some(&saved));
+    assert_eq!((normalized["precompute"].clone(), normalized["idlePrecompute"].clone()), (Value::Bool(false), Value::Bool(true)));
+    assert_eq!(normalize_compaction(Some(&Value::Object(normalized.clone())))["idlePrecompute"], Value::Bool(true), "stable on a second pass");
+    let garbled = normalize_compaction(Some(&serde_json::json!({ "precompute": "yes" })));
+    assert!(!garbled.contains_key("precompute"));
+}
+
+/// `config/setCompactionSettings` saves the summary-ahead switches as booleans, unsets one with null back to its default,
+/// and refuses anything else, saving nothing.
+#[tokio::test]
+async fn saving_the_precompute_switches_stores_them_as_booleans() {
+    let store = Arc::new(Store(Mutex::new(Doc::new())));
+    let service = CompactionSettingsService::new(store.clone(), Arc::new(Host::new(None, None)));
+    let set = |input: Value| request("config/setCompactionSettings", serde_json::json!({ "threadId": "t1", "input": input }));
+    service.call(set(serde_json::json!({ "precompute": false, "idlePrecompute": true }))).await.unwrap();
+    let saved = store.agent()["compaction"].clone();
+    assert_eq!((saved["precompute"].clone(), saved["idlePrecompute"].clone()), (Value::Bool(false), Value::Bool(true)));
+    service.call(set(serde_json::json!({ "precompute": null }))).await.unwrap();
+    let unset = store.agent()["compaction"].clone();
+    assert!(unset.get("precompute").is_none() && unset["idlePrecompute"] == Value::Bool(true), "null unsets one switch: {unset}");
+    assert!(service.call(set(serde_json::json!({ "idlePrecompute": "yes" }))).await.is_err());
+    assert_eq!(store.agent()["compaction"]["idlePrecompute"], Value::Bool(true), "a refused value saves nothing");
+}
+
 /// The auto-clear window of a conversation with no route is global; with a provider it is that provider's. A request the
 /// global window cannot take (`unlimited` with no route) is refused with the usage line and saves nothing.
 #[tokio::test]

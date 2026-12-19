@@ -1,40 +1,34 @@
-import { ChevronRight, Plus, X } from 'lucide-react';
-import { type FormEvent, type KeyboardEvent, type ReactNode, type Ref, useEffect, useId, useRef, useState } from 'react';
+import { ChevronRight, X } from 'lucide-react';
+import {
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  type Ref,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react';
 import { createPortal } from 'react-dom';
 
-import type { DesktopProjectSummary } from '../../shared/contract';
 import { ErrorNotice } from '../ErrorNotice';
 import { t } from '../i18n';
 import { registerMobileBack } from '../mobile-back';
 import { isImeKey } from '../question-card-keys';
 import { scrimDismiss } from '../scrim-dismiss';
 import { acquireTitleBarDim } from '../titlebar-dim';
+import { IconButton } from '../ui/primitives';
 import { ActionButton, CompactSwitch, SettingsConfirmDialog } from './capability-controls';
 import { FOCUSABLE_SELECTOR, openModal, portaledMenuOpen, trapTab } from './dialog-modality';
 import {
-  COMMON_PROJECT_INSTRUCTION_ID,
   HARNESS_PREVIEW_TIERS,
   type HarnessCategoryKey,
   type HarnessPreviewResult,
-  type HarnessPreviewRole,
   type HarnessPreviewTier,
-  toHarnessSlug,
 } from './harness-types';
 import './harness.css';
 
 // Caller-supplied names and markdown bodies render literally; only component chrome uses `t(...)`.
-
-export interface HarnessPreviewModelOption {
-  value: string;
-  label: string;
-  provider?: string;
-  model?: string;
-}
-
-export interface HarnessPreviewProjectOption {
-  id: string;
-  label: string;
-}
 
 export interface HarnessPageShellProps {
   category: HarnessCategoryKey;
@@ -119,6 +113,7 @@ export interface HarnessRowRadio {
 export interface HarnessRowToggle {
   checked: boolean;
   disabled?: boolean;
+  hideInactive?: boolean;
   label?: string;
   optimistic?: boolean;
   onChange: (enabled: boolean) => void;
@@ -131,7 +126,6 @@ export interface HarnessAccordionRowProps {
   badges?: ReactNode;
   disabled?: boolean;
   radio?: HarnessRowRadio;
-  radioPlacement?: 'start' | 'end';
   toggle?: HarnessRowToggle;
   expanded?: boolean;
   defaultExpanded?: boolean;
@@ -154,7 +148,6 @@ export function HarnessAccordionRow({
   badges,
   disabled = false,
   radio,
-  radioPlacement = 'start',
   toggle,
   expanded,
   defaultExpanded = false,
@@ -202,7 +195,6 @@ export function HarnessAccordionRow({
     >
       <div className="harness-row">
         {leading}
-        {radioPlacement !== 'end' && radioControl}
         {isCollapsible ? (
           <button
             type="button"
@@ -213,8 +205,8 @@ export function HarnessAccordionRow({
             onClick={toggleExpanded}
           >
             <span className="harness-row-title">{title}</span>
-            {code && <code className="harness-row-code">{code}</code>}
             <ChevronRight aria-hidden="true" size={14} className="harness-chevron" />
+            {code && <code className="harness-row-code">{code}</code>}
             {hint && <span className="harness-row-hint">{hint}</span>}
             {badges && <span className="harness-row-badges">{badges}</span>}
           </button>
@@ -227,15 +219,22 @@ export function HarnessAccordionRow({
           </div>
         )}
         {trailing}
-        {radioPlacement === 'end' && radioControl}
+        {radioControl}
         {toggle && (
-          <CompactSwitch
-            label={toggle.label ?? title}
-            checked={toggle.checked}
-            disabled={toggle.disabled}
-            optimistic={toggle.optimistic}
-            onChange={toggle.onChange}
-          />
+          <>
+            {!toggle.checked && !toggle.hideInactive && (
+              <span className="settings-status-text" aria-hidden="true">
+                {t('Inactive')}
+              </span>
+            )}
+            <CompactSwitch
+              label={toggle.label ?? title}
+              checked={toggle.checked}
+              disabled={toggle.disabled}
+              optimistic={toggle.optimistic}
+              onChange={toggle.onChange}
+            />
+          </>
         )}
       </div>
       {isExpanded && hasChildren && (
@@ -396,16 +395,14 @@ export interface HarnessAddButtonProps {
 
 export function HarnessAddButton({ ariaLabel, tooltip, disabled = false, onClick }: HarnessAddButtonProps) {
   return (
-    <button
-      type="button"
-      className="settings-action harness-add-btn"
-      aria-label={ariaLabel}
+    <IconButton
+      icon="plus"
+      label={ariaLabel}
+      className="harness-add-btn"
       data-tooltip={tooltip ?? ariaLabel}
       disabled={disabled}
       onClick={onClick}
-    >
-      <Plus aria-hidden="true" size={14} />
-    </button>
+    />
   );
 }
 
@@ -551,34 +548,6 @@ export function HarnessModalDialog({ open = true, ...props }: HarnessModalDialog
   return <HarnessModalDialogContent {...props} />;
 }
 
-export function previewRoleLabel(role: HarnessPreviewRole): string {
-  switch (role) {
-    case 'lead':
-      return t('Lead');
-    case 'bot':
-      return t('Bot');
-    case 'mixy':
-      return 'Mixy';
-    case 'agent':
-      return t('Agent');
-    case 'explorer':
-      return t('Explorer');
-  }
-}
-
-export function previewTierLabel(tier: HarnessPreviewTier): string {
-  switch (tier) {
-    case 'base':
-      return t('Base rules');
-    case 'stable':
-      return t('Skills and tools');
-    case 'core':
-      return t('Conversation rules');
-    case 'request-end':
-      return t('Model rules');
-  }
-}
-
 export function renderHighlightedPrompt(text: string): ReactNode[] {
   const regex = /(\{\{[a-z0-9_]+\}\})/gi;
   const parts: ReactNode[] = [];
@@ -656,20 +625,4 @@ export function buildPreviewStages(preview: HarnessPreviewResult): PreviewStageG
     });
   }
   return groups;
-}
-
-export function normalizeProjectOptions(
-  projects?: ReadonlyArray<HarnessPreviewProjectOption | DesktopProjectSummary>
-): HarnessPreviewProjectOption[] {
-  if (!projects?.length) return [];
-  const seen = new Set<string>([COMMON_PROJECT_INSTRUCTION_ID]);
-  const out: HarnessPreviewProjectOption[] = [];
-  for (const entry of projects) {
-    const id = 'id' in entry ? entry.id.trim() : toHarnessSlug(entry.name);
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    const label = 'id' in entry ? entry.label || id : entry.alias || entry.name || id;
-    out.push({ id, label });
-  }
-  return out;
 }

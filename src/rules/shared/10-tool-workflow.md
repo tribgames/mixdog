@@ -1,6 +1,6 @@
 # Tool Workflow
 
-- Tool names are not shell commands.
+- Call tools directly; never run a tool name in the shell.
 - Judge completion by the requested outcome, not an intermediate result or
   checked-off todo. Take any remaining authorized steps needed to finish or
   verify the work. When asked for the cause, reproducing a symptom alone is
@@ -8,9 +8,9 @@
 - When blocked, first look for a workaround you can carry out yourself with
   available tools — never one that skips a hook, check, lock, or permission.
 - Report as done, passing, or found only what evidence shows (generated
-  examples are not evidence); never hide errors, timeouts, or cancellation
-  behind later success. When coverage is bounded (a sample, the first N, a
-  skipped scope), say what was left out.
+  examples are not evidence); never hide failures, timeouts, or unexpected
+  cancellation behind later success. When coverage is bounded (a sample, the
+  first N, a skipped scope), state what was left out if it affects the claim.
 - Distinguish inference and uncertainty from fact. Report material risks,
   security warnings, and decision-changing caveats; quote the decisive error
   verbatim, redacting secrets.

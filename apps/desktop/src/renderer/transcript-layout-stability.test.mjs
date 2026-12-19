@@ -491,7 +491,9 @@ test('media cards keep the requested ratio until decoded and turn four or more i
   // A call recorded before the settings moved into options names the ratio at the top.
   await act(async () =>
     root.render(
-      React.createElement(TranscriptArtifacts, { items: [generated('wide', wideCall), generated('tall', { aspect: '9:16' })] })
+      React.createElement(TranscriptArtifacts, {
+        items: [generated('wide', wideCall), generated('tall', { aspect: '9:16' })],
+      })
     )
   );
   assert.ok(document.querySelector('.transcript-artifact-row'));
@@ -1266,7 +1268,10 @@ test('entry overscan over short or collapsed rows stays stable across post-revea
   }
 });
 
-async function mountClampingTranscript(t, { sessionKey, heights, viewportHeight = 700, dockHeight = 0, withDock = false }) {
+async function mountClampingTranscript(
+  t,
+  { sessionKey, heights, viewportHeight = 700, dockHeight = 0, withDock = false }
+) {
   const html = withDock
     ? "<!doctype html><section class='conversation'><div class='transcript-shell'>" +
       "<div class='transcript'><div class='thread'></div></div></div>" +
@@ -1291,7 +1296,8 @@ async function mountClampingTranscript(t, { sessionKey, heights, viewportHeight 
     const space = viewport.querySelector('.transcript-virtual-space');
     const tops = new Map();
     if (!space) return { tops, total: 0 };
-    const topSpacer = Number.parseFloat(space.querySelector('.transcript-virtual-spacer-top')?.style.height || '0') || 0;
+    const topSpacer =
+      Number.parseFloat(space.querySelector('.transcript-virtual-spacer-top')?.style.height || '0') || 0;
     const bottomSpacer =
       Number.parseFloat(space.querySelector('.transcript-virtual-spacer-bottom')?.style.height || '0') || 0;
     let cursor = topSpacer;
@@ -1438,7 +1444,11 @@ async function mountClampingTranscript(t, { sessionKey, heights, viewportHeight 
                 : target === dock
                   ? currentDockHeight
                   : (heights.get(target.dataset?.timelineKey) ?? 0);
-            return { target, borderBoxSize: [{ blockSize: height, inlineSize: 600 }], contentRect: { height, width: 600 } };
+            return {
+              target,
+              borderBoxSize: [{ blockSize: height, inlineSize: 600 }],
+              contentRect: { height, width: 600 },
+            };
           });
         if (entries.length) observer.callback(entries, observer);
       }
@@ -1528,7 +1538,11 @@ test('shrinking a row above the reading anchor near the bottom accounts for brow
   heights.set('c1:b15', 80);
   assert.equal(rig.maxTop(), 3409);
   await rig.deliver();
-  assert.equal(rig.viewport.scrollTop, 3259, 'compensates only the remaining -150px instead of double-counting to 2889');
+  assert.equal(
+    rig.viewport.scrollTop,
+    3259,
+    'compensates only the remaining -150px instead of double-counting to 2889'
+  );
   assert.equal(rig.rowTop(anchorKey), anchorTopBefore, 'reading anchor stays at the exact same screen offset');
 
   // Shrinking a row below the anchor near the bottom clamps scrollTop without a redundant write,
@@ -1540,7 +1554,11 @@ test('shrinking a row above the reading anchor near the bottom accounts for brow
   const clampedAfterBelow = rig.maxTop();
   await rig.deliver();
   assert.equal(rig.viewport.scrollTop, clampedAfterBelow);
-  assert.equal(rig.writes.length, writesBeforeBelowShrink, 'no redundant scrollTop write when already clamped at maxTop');
+  assert.equal(
+    rig.writes.length,
+    writesBeforeBelowShrink,
+    'no redundant scrollTop write when already clamped at maxTop'
+  );
   const clampedTop = rig.rowTop(belowAnchor);
   heights.set('c1:b19', 200);
   await rig.deliver();
@@ -1569,7 +1587,12 @@ test('clamped shrink stays accurate when a dock growth extends the bottom spacer
     turnKey: `d1:b${i}`,
   }));
   const heights = new Map(rows.map((row, i) => [row.key, i === 15 ? 600 : 200]));
-  const rig = await mountClampingTranscript(t, { sessionKey: 'clamp-dock-grow', heights, dockHeight: 112, withDock: true });
+  const rig = await mountClampingTranscript(t, {
+    sessionKey: 'clamp-dock-grow',
+    heights,
+    dockHeight: 112,
+    withDock: true,
+  });
   await rig.render(rows, false);
   await rig.deliver();
   await rig.scrollToAndEmit(Number.MAX_SAFE_INTEGER);

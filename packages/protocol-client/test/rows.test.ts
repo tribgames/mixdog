@@ -268,7 +268,10 @@ test('provisional live tool calls take their rows as they start, keep them throu
   const merged = mergeToolRows([prompt, provRead, provEdit, provShell].flatMap(rowsOf));
   assert.deepEqual(members(merged), ['c-read*', 'c-edit*', 'c-shell*']);
 
-  const streaming = { ...provEdit, meta: { ...(provEdit.meta as Obj), ext: { provisional: true, inputStreaming: true } } };
+  const streaming = {
+    ...provEdit,
+    meta: { ...(provEdit.meta as Obj), ext: { provisional: true, inputStreaming: true } },
+  };
   const writing = (edit: Obj) =>
     mergeToolRows([prompt, provRead, edit].flatMap(rowsOf))
       .flatMap((row) => (row.toolMembers as Obj[] | undefined) ?? [row])
@@ -699,6 +702,27 @@ test('a batch stored before the entries existed is located by its execution ids;
   ]);
 });
 
+test("a stored batch's shell check-in keeps the check-in status its delivery carried; another running envelope has none", () => {
+  const checkIn = envelope(
+    't-ci',
+    'running',
+    'Check-in, not a completion: background shell task t-ci wrote no output for 5m: npm run dev',
+    'This is a check-in; the task is still running.'
+  );
+  const running = envelope('t-run', 'running', 'Shell task running: npm run dev', 'still going');
+  const rows = rowsOf(
+    batchItem({ consumedExecutionIds: ['t-ok', 't-ci', 't-run'] }, [okEnvelope, checkIn, running].join('\n'))
+  );
+  assert.deepEqual(
+    rows.map((r) => [r.name, (r.args as Obj).task_id, (r.args as Obj).status, (r.args as Obj).surface, r.isError]),
+    [
+      ['agent', 't-ok', 'completed', 'agent', false],
+      ['shell', 't-ci', 'check-in', 'shell', false],
+      ['task', undefined, undefined, 'task', false],
+    ]
+  );
+});
+
 test('a batch row whose entries cannot all be located stays one card; a single completion is never split', () => {
   assert.equal(rowsOf(batchItem({ consumedExecutionIds: ['t-ok', null, 't-sh'] })).length, 1);
   assert.equal(rowsOf(batchItem({ consumedExecutionIds: ['t-ok', 'restart:t-bad', 't-sh'] })).length, 1);
@@ -840,6 +864,29 @@ test('a posted task report restores its typed stamp and downloadable artifact', 
     routine,
     attachments: [{ ...attachment, attachmentRef: id }],
   });
+});
+
+test("a runtime-written user message is marked synthetic; a person's prompt, an import and a routine fire are not", () => {
+  const user = (details: Obj, ext: Obj = {}): Obj | null =>
+    rowOf({
+      type: 'userMessage',
+      id: 'u',
+      content: [{ type: 'text', text: 'Keep going.' }],
+      details,
+      meta: { at: 1, ext },
+    });
+  assert.equal(user({ source: 'goal-continuation' })?.synthetic, true);
+  assert.equal(user({ source: 'max-output-recovery' })?.synthetic, true);
+  assert.equal(user({}, { retryContinuation: true })?.synthetic, true);
+  assert.equal(user({}, { synthetic: true })?.synthetic, true);
+  assert.equal(user({})?.synthetic, undefined);
+  assert.equal(user({ source: 'import' })?.synthetic, undefined);
+  assert.equal(
+    user({ source: 'routine-trigger', routineTrigger: { kind: 'schedule', name: 'n' } })?.synthetic,
+    undefined
+  );
+  assert.equal(user({ source: 'goal-continuation', typed: true })?.synthetic, undefined);
+  assert.equal(user({ source: 'steering' })?.synthetic, undefined);
 });
 
 test('a recovered outcome-unknown tool call is neither a row error nor counted as completed in an aggregate', () => {

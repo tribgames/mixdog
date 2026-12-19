@@ -414,8 +414,8 @@
   margin-left: auto;
 }
 .row-overflow-trigger {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   display: grid;
   place-items: center;
   padding: 0;
@@ -1308,13 +1308,6 @@ html[data-mixdog-mobile-tabs] .settings-oauth-code button {
   outline-offset: 2px;
 }
 
-/* An agent switched on without a model: the note under the picker says why
-   Save is held back. */
-.schedules-field > small.workflows-route-required {
-  margin-top: 6px;
-  color: var(--mx-warning);
-}
-
 /* The agent editor's one checkbox ("Read-only"): box and words on one line. */
 .workflows-dialog-check {
   justify-self: start;
@@ -1497,6 +1490,9 @@ html[data-mixdog-mobile-tabs] .settings-oauth-code button {
   background: transparent;
   font-size: var(--mx-font-meta);
   cursor: pointer;
+}
+.agent-instruction-head > button + button {
+  margin-left: 0;
 }
 .agent-instruction-head > button:hover:not(:disabled) {
   color: var(--mx-text);

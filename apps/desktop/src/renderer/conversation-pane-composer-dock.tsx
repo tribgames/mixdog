@@ -435,9 +435,7 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
   const contextControls = Boolean(showProjectSelector) && !agentMode;
   const railHeld = useRailHeld(panelShown);
   useDockInsetResync(onScreen, composerRailShown);
-  const identityScope = draftMode
-    ? `draft:${draftId || 'default'}`
-    : selectedSessionId || sessionAddress || routeScope;
+  const identityScope = draftMode ? `draft:${draftId || 'default'}` : selectedSessionId || sessionAddress || routeScope;
   const visibleSteerItems = held ? NOTHING_LOADED : submission.steerItems;
   const visibleHeldItems = held ? NOTHING_LOADED : (props.heldItems ?? NOTHING_LOADED);
   const heldTraySnap = useHeldPromotionSnap(

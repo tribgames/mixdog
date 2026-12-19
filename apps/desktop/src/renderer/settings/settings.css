@@ -80,20 +80,6 @@
   .settings-group > header {
     display: grid;
   }
-  .mixdog-settings__switch {
-    position: relative;
-    display: inline-flex;
-    flex: 0 0 auto;
-  }
-  .mixdog-settings__switch input {
-    position: absolute;
-    opacity: 0;
-    pointer-events: none;
-  }
-  .mixdog-settings__switch span::after {
-    display: block;
-    content: "";
-  }
   .settings-empty,
   .settings-loading {
     margin: 0;
@@ -1178,14 +1164,14 @@ html[data-mixdog-mobile-tabs] .mixdog-settings-v2 .settings-resource-meta {
   font-size: var(--mx-font-meta);
 }
 .conn-btn {
-  height: 32px;
-  padding: 0 12px;
+  height: var(--mx-btn-height);
+  padding: 0 var(--mx-btn-pad);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
   border: 0;
-  border-radius: var(--mx-radius-md);
+  border-radius: var(--mx-btn-radius);
   color: var(--mx-text);
   background: var(--mx-hover);
   font: inherit;
@@ -1202,16 +1188,45 @@ html[data-mixdog-mobile-tabs] .mixdog-settings-v2 .settings-resource-meta {
   opacity: 0.4;
   cursor: default;
 }
-.conn-btn--primary {
-  color: var(--mx-bg-base);
-  background: var(--mx-text);
+/* Text actions wear the shared text-button spec (--mx-btn-*, ui/tokens.css).
+   Icon squares keep their wash. */
+.conn-btn:not(.conn-btn--icon) {
+  color: var(--mx-btn-fg);
+  background: var(--mx-btn-bg);
+  box-shadow: var(--mx-btn-ring);
+  font-size: var(--mx-btn-font-size);
+  font-weight: var(--mx-btn-weight);
 }
-.conn-btn--danger {
+.conn-btn:not(.conn-btn--icon):hover:not(:disabled) {
+  background: var(--mx-btn-bg-hover);
+  filter: none;
+}
+.conn-btn:not(.conn-btn--icon):active:not(:disabled) {
+  background: var(--mx-btn-bg-press);
+}
+.conn-btn.conn-btn--primary {
+  color: var(--mx-btn-primary-fg);
+  background: var(--mx-btn-primary-bg);
+  box-shadow: none;
+  font-weight: var(--mx-btn-primary-weight);
+}
+.conn-btn.conn-btn--primary:hover:not(:disabled) {
+  background: var(--mx-btn-primary-bg-hover);
+}
+.conn-btn.conn-btn--primary:active:not(:disabled) {
+  background: var(--mx-btn-primary-bg-press);
+}
+.conn-btn.conn-btn--danger {
   color: var(--mx-danger);
   background: color-mix(in srgb, var(--mx-danger) 16%, transparent);
+  box-shadow: none;
+}
+.conn-btn.conn-btn--danger:hover:not(:disabled),
+.conn-btn.conn-btn--danger:active:not(:disabled) {
+  background: color-mix(in srgb, var(--mx-danger) 24%, transparent);
 }
 .conn-btn--sm {
-  height: 28px;
+  height: var(--mx-btn-height-compact);
   padding: 0 10px;
 }
 .conn-btn--icon {
@@ -1731,6 +1746,41 @@ html[data-mixdog-mobile-tabs] .conn-qr-row {
   padding: 0 0 6px;
   color: var(--mx-text-muted);
 }
+/* Vertex AI: its open key form is wider than the value column, so it takes the
+   whole row under the label: the sign-in method dropdown, then that method's
+   fields, with Cancel beside Save. */
+.settings-resource:has(.settings-vertex-key) > .settings-resource-control {
+  grid-column: 1 / -1;
+  justify-content: flex-start;
+}
+.settings-resource:has(.settings-vertex-key) .settings-resource-actions {
+  flex: 1 1 auto;
+  width: 100%;
+  align-items: flex-end;
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+.settings-vertex-key {
+  flex: 1 1 0;
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  min-width: 0;
+}
+.settings-vertex-key > .settings-provider-secret {
+  justify-self: stretch;
+  justify-content: flex-start;
+}
+html[data-mixdog-mobile-tabs] .settings-vertex-key {
+  justify-items: stretch;
+}
+html[data-mixdog-mobile-tabs] .settings-vertex-key > .settings-select.mx-select-root {
+  justify-self: start;
+}
+.ssh-providers-select.settings-select.mx-select-root {
+  width: min(260px, 100%);
+  max-width: 100%;
+}
 /* Model login: two cards as one radio group, the chosen one's options under it. */
 .ssh-login-choice {
   display: grid;
@@ -1866,10 +1916,11 @@ html[data-mixdog-mobile-tabs] .conn-qr-row {
   overflow-wrap: anywhere;
   user-select: text;
 }
-/* Cold-open placeholders: they occupy the space the loaded page will, so the
-   data landing never pushes anything that is already on screen. */
+/* Cold-open placeholders: they occupy the space the loaded page will (its last
+   drawn height, CapabilitySettings.tsx), so the data landing never pushes
+   anything that is already on screen. */
 .settings-panel-placeholder {
-  min-height: 320px;
+  min-height: var(--settings-panel-reserved-height, 320px);
   color: var(--mx-text-faint, var(--mx-text-muted));
   font-size: var(--mx-font-supporting, 12px);
 }

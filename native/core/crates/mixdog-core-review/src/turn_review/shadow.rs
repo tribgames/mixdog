@@ -1645,9 +1645,14 @@ impl Root {
         self.st().last_stat_dirty_tracked.clone()
     }
 
+    /// Whether the snapshot's shadow state was removed (`forget_root`): what ends a capture as interrupted.
+    pub(super) fn removed(&self) -> bool {
+        self.st().forgotten
+    }
+
     /// `assertStateLive`.
     fn assert_live(&self) -> R<()> {
-        if self.st().forgotten {
+        if self.removed() {
             return Err(format!("turn worktree snapshot for {} was removed ({REMOVED_CODE})", self.root));
         }
         Ok(())

@@ -40,7 +40,7 @@ export function ScreenHeaderRow({
           data-tooltip={t('Close panel')}
           onClick={onClose}
         >
-          <X size={15} aria-hidden="true" />
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
     </div>

@@ -9,6 +9,7 @@ use mixdog_js::js_trim;
 use mixdog_store::agent_mode::session_mode_of;
 use mixdog_store::schema::record::Header;
 use mixdog_tools::policy::ConnectorPermissions;
+use mixdog_tools::policy::surface::SessionClass;
 use serde_json::Value;
 use serde_json::json;
 
@@ -80,10 +81,7 @@ pub(crate) fn normalized_harness_tools(raw: &[String]) -> Vec<String> {
 
 /// Returns the sorted subset of `harness_disabled` owned by the harness (excluding any tool in `independent`).
 pub(crate) fn owned_harness_tools(harness_disabled: &[String], independent: &[String]) -> Vec<String> {
-    let mut owned: Vec<String> = normalized_harness_tools(harness_disabled)
-        .into_iter()
-        .filter(|name| !contains_ci(independent, name))
-        .collect();
+    let mut owned: Vec<String> = normalized_harness_tools(harness_disabled).into_iter().filter(|name| !contains_ci(independent, name)).collect();
     owned.sort();
     owned
 }
@@ -106,10 +104,13 @@ fn gates(session: &Header, feature_only: &[String], file_write: &[String], harne
     let requested_harness = normalized_harness_tools(harness_disabled);
     let previous_harness = strings(session.get("harnessDisabledTools"));
     let disallowed = strings(session.get("disallowedTools"));
-    // Denials that are not harness/settings toggles: the caller's, `react` outside a bot chat,
-    // workflow-disallowed `agent`, and env-disabled `Skill`.
+    // Denials that are not harness/settings toggles: the caller's, class-denied tools,
+    // `react` outside a bot chat, workflow-disallowed `agent`, and env-disabled `Skill`.
+    let owner_is_agent = is_agent_owner(&Value::Object(session.clone()));
+    let class = SessionClass::from_flags(owner_is_agent, session_mode_of(session) == "agent", false);
     let mut fixed: HashSet<String> = strings(session.get("callerDisallowedTools")).into_iter().map(|name| name.to_lowercase()).collect();
-    if reaction_disabled(session, is_agent_owner(&Value::Object(session.clone()))) {
+    fixed.extend(class.policy().denied_tools.iter().map(|name| name.to_lowercase()));
+    if reaction_disabled(session, owner_is_agent) {
         fixed.insert("react".to_owned());
     }
     if session.get("workflow").is_some_and(|workflow| workflow_disallows_agent_tool(workflow, session_mode_of(session) == "agent")) {
@@ -139,7 +140,8 @@ fn gates(session: &Header, feature_only: &[String], file_write: &[String], harne
         .collect();
     let managed = |name: &str| gated(name) || contains_ci(&previous_harness, name);
     let closed = live.iter().filter(|name| !contains_ci(&disallowed, name)).cloned().collect();
-    let opened = disallowed.iter().filter(|name| managed(name.as_str()) && !contains_ci(&live, name) && !fixed.contains(&name.to_lowercase())).cloned().collect();
+    let opened =
+        disallowed.iter().filter(|name| managed(name.as_str()) && !contains_ci(&live, name) && !fixed.contains(&name.to_lowercase())).cloned().collect();
     Gates { live, harness, disallowed, closed, opened }
 }
 
@@ -393,5 +395,25 @@ mod tests {
         // Removing them from `harness.json` leaves all three independent denials intact.
         assert!(stage_tool_availability_with_harness(&mut header, &feature_only, &[], &[], &[], 2).is_none());
         assert_eq!(header["disallowedTools"], json!(["git", "worktree", "agent"]));
+    }
+
+    #[test]
+    fn class_denied_tools_stay_closed_and_unadopted_on_agent_sessions() {
+        let mut header: Header = json!({
+            "id": "t-agent",
+            "owner": "agent",
+            "tools": [{ "name": "read" }, { "name": "recall" }],
+            "disallowedTools": ["memory"],
+            "callerDisallowedTools": [],
+        })
+        .as_object()
+        .cloned()
+        .expect("object");
+        let harness = vec!["memory".to_owned(), "setup".to_owned(), "goal".to_owned()];
+        assert!(missing_definitions_with_harness(&header, &[], &[], &harness).is_empty());
+        assert!(stage_tool_availability_with_harness(&mut header, &[], &[], &harness, &[], 1).is_some());
+        assert!(header.get("harnessDisabledTools").is_none());
+        // Turning `memory` back on in settings does not reopen it for a sub-agent.
+        assert!(stage_tool_availability_with_harness(&mut header, &[], &[], &[], &[], 2).is_none());
     }
 }

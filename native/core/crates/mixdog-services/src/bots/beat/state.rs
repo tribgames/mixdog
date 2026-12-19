@@ -11,14 +11,17 @@
 //! Node also flushes a dirty state synchronously from a process `exit` hook; here shutdown
 //! awaits [`HeartbeatStore::flush`] instead (decisions.md, "Heartbeat state flush").
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use mixdog_js::{json_number, to_number_of};
-use mixdog_rt::TaskClass;
+use mixdog_rt::{DurabilityIo, TaskClass};
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
 use super::digest::quoted_text;
+use crate::bots::ids::MIXY_AGENT_ID;
 use crate::bots::state_json::StateJson;
 
 pub const HOUR_MS: i64 = 60 * 60_000;
@@ -459,6 +462,38 @@ impl HeartbeatStore {
             inner.dirty || !inner.pending.is_empty()
         };
         if unsettled { self.update(Change::Settle).await.map(drop) } else { Ok(()) }
+    }
+}
+
+/// Every bot's heartbeat state, one store per file: Mixy's `heartbeat.json`, a store bot's
+/// `heartbeat/<id>.json`. Everyone that writes a bot's state takes its store here, so one writer
+/// serializes each file.
+pub struct HeartbeatStores {
+    mixy: Arc<HeartbeatStore>,
+    dir: PathBuf,
+    lane: DurabilityIo,
+    bots: Mutex<HashMap<String, Arc<HeartbeatStore>>>,
+}
+
+impl HeartbeatStores {
+    /// `mixy` is the store of `heartbeat.json`; the bots' files go under `data_dir/heartbeat/`.
+    pub fn new(mixy: Arc<HeartbeatStore>, data_dir: PathBuf, lane: DurabilityIo) -> Arc<Self> {
+        Arc::new(Self { mixy, dir: data_dir.join("heartbeat"), lane, bots: Mutex::new(HashMap::new()) })
+    }
+
+    pub fn mixy(&self) -> Arc<HeartbeatStore> {
+        Arc::clone(&self.mixy)
+    }
+
+    /// The store of `agent_id`'s check: Mixy's for her id or one that is no bot id.
+    pub fn of(&self, agent_id: &str) -> Arc<HeartbeatStore> {
+        if agent_id == MIXY_AGENT_ID || crate::bots::ids::agent_home_session_id(agent_id).is_none() {
+            return self.mixy();
+        }
+        let mut bots = self.bots.lock().unwrap_or_else(PoisonError::into_inner);
+        let store =
+            bots.entry(agent_id.to_owned()).or_insert_with(|| HeartbeatStore::new(StateJson::new(self.dir.join(format!("{agent_id}.json")), self.lane)));
+        Arc::clone(store)
     }
 }
 

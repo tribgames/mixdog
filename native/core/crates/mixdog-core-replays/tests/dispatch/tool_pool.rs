@@ -276,6 +276,8 @@ struct Requests {
     interrupted: bool,
     /// The stored transcript `thread/…` reads answer: `ThreadItem`s as the protocol writes them.
     transcript: Vec<Value>,
+    /// The incident a `thread/items/list` read fails with, when set.
+    failed_read: Option<&'static str>,
 }
 
 #[async_trait]
@@ -286,6 +288,9 @@ impl ThreadRequests for Requests {
     async fn request(&self, thread: &ThreadId, method: &'static str, params: Value) -> Result<Value, CoreError> {
         // A page of the stored transcript, newest first, as `thread/items/list` answers it.
         if method == "thread/items/list" {
+            if let Some(incident) = self.failed_read {
+                return Err(CoreError::Internal { incident_id: incident.into() });
+            }
             let items: Vec<mixdog_protocol::ThreadItem> =
                 self.transcript.iter().map(|item| serde_json::from_value(item.clone()).expect("a protocol item")).collect();
             let end = match params.get("cursor").and_then(Value::as_str) {
@@ -408,7 +413,7 @@ struct Suggested(Mutex<Vec<(String, String, bool)>>);
 
 #[async_trait]
 impl Suggestions for Suggested {
-    async fn record(&self, key: &str, text: &str, dismissed: bool) -> Result<Value, String> {
+    async fn record(&self, _agent_id: &str, key: &str, text: &str, dismissed: bool) -> Result<Value, String> {
         self.0.lock().expect("suggested").push((key.to_owned(), text.to_owned(), dismissed));
         Ok(json!({ "recorded": true }))
     }
@@ -660,4 +665,18 @@ async fn read_quotes_the_stored_transcript_from_its_newest_row() {
         let message = read(args).await.expect_err("refused");
         assert!(message.contains(want), "{message}");
     }
+}
+
+/// A bot-shaped id with no session reads as an unknown bot; a failure of a session that exists stays itself, even when its
+/// text calls that id unavailable.
+#[tokio::test]
+async fn only_a_missing_session_reads_as_an_unknown_bot() {
+    let p = port(&[("sess_main", json!({})), ("bob", json!({}))], Requests { failed_read: Some("bob is unavailable"), ..Requests::default() });
+    let tool = session_tool(&p);
+    let context = ctx();
+    let unknown = answer(&tool, &context, json!({ "action": "read", "session_id": "zed" })).await.expect_err("unknown bot");
+    assert!(unknown.contains("session: \"zed\" is neither a session nor a known bot id; bot ids: lead, ann;"), "{unknown}");
+    let failed = answer(&tool, &context, json!({ "action": "read", "session_id": "bob" })).await.expect_err("store failure");
+    assert!(failed.contains("internal error (incident bob is unavailable)"), "{failed}");
+    assert!(!failed.contains("known bot id"), "{failed}");
 }

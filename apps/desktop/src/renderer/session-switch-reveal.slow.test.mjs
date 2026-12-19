@@ -312,39 +312,54 @@ test('phone: rereading a tail folded into one tool group keeps the filled view w
   });
   assert.ok(before.first.offset <= 0, 'the conversation fills the phone');
   const held = paneFrames(
-    await p.frames(({ core }) => {
-      core.hold();
-      core.reread('A');
-    }, { count: 18, rest: false })
+    await p.frames(
+      ({ core }) => {
+        core.hold();
+        core.reread('A');
+      },
+      { count: 18, rest: false }
+    )
   );
   assert.ok(await p.run(() => window.rig.core.pendingCount() > 0), 'the page above the group is in flight');
   const landed = paneFrames(await p.frames(({ core }) => core.release()));
   assertStill([...held, ...landed], before, 'reread with no new messages');
 
   const live = paneFrames(
-    await p.frames(({ core, watch }) => {
-      watch('A:A-r101');
-      core.hold();
-      core.reread('A');
-    }, { count: 18, rest: false, at: { 5: ({ core }) => core.stream('A', 'Here') } })
+    await p.frames(
+      ({ core, watch }) => {
+        watch('A:A-r101');
+        core.hold();
+        core.reread('A');
+      },
+      { count: 18, rest: false, at: { 5: ({ core }) => core.stream('A', 'Here') } }
+    )
   );
   assert.ok(await p.run(() => window.rig.core.pendingCount() > 0), 'history is still held');
-  assert.ok(live.every((view) => view.shown && view.first.offset <= 0), 'history still fills the phone');
-  assert.ok(live.some((view) => 'A:A-r101' in view.offsets && view.watched?.includes('H')), 'the new reply shows');
+  assert.ok(
+    live.every((view) => view.shown && view.first.offset <= 0),
+    'history still fills the phone'
+  );
+  assert.ok(
+    live.some((view) => 'A:A-r101' in view.offsets && view.watched?.includes('H')),
+    'the new reply shows'
+  );
   await p.act(() => window.rig.core.release());
 });
 
 test('phone: a long live table opens at its parsed position without waiting for the stream to end', async (t) => {
   const p = await rig(t, { width: 360, height: 800, phone: true });
   const frames = paneFrames(
-    await p.frames(({ core, ws }) => {
-      core.seed('Z', 100);
-      core.prompt('Z');
-      const row = '| service/route.ts | A pending stream preview wraps here and differs from the table. |\n';
-      core.stream('Z', `| Path | Reason |\n|---|---|\n${row.repeat(132)}`);
-      core.holdParses();
-      ws.open(ws.session('Z'));
-    }, { count: 32, at: { 18: ({ core }) => core.releaseParses() } })
+    await p.frames(
+      ({ core, ws }) => {
+        core.seed('Z', 100);
+        core.prompt('Z');
+        const row = '| service/route.ts | A pending stream preview wraps here and differs from the table. |\n';
+        core.stream('Z', `| Path | Reason |\n|---|---|\n${row.repeat(132)}`);
+        core.holdParses();
+        ws.open(ws.session('Z'));
+      },
+      { count: 32, at: { 18: ({ core }) => core.releaseParses() } }
+    )
   );
   const seen = assertStillAfterReveal(t, frames, 'Z', 'restored live table');
   const first = frames[seen.revealed - 1];

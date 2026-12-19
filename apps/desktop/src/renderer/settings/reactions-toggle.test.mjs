@@ -20,7 +20,7 @@ function mount(t) {
   return { render, toggle: () => switchNamed('Reactions'), switchNamed, runs, document: dom.window.document };
 }
 
-test('the Reactions switch sits right after Regular check-ins, reads getReactionSettings and writes setReactionsEnabled', async (t) => {
+test('the Reactions switch stays in Bots settings without Regular check-ins, reads getReactionSettings and writes setReactionsEnabled', async (t) => {
   const { render, toggle, switchNamed, runs, document } = mount(t);
   const requests = [];
   const api = {
@@ -33,9 +33,8 @@ test('the Reactions switch sits right after Regular check-ins, reads getReaction
   assert.deepEqual(requests, [{ capability: 'getReactionSettings', args: [] }]);
   await render(data);
   const switches = [...document.querySelectorAll('input[aria-label]')].map((input) => input.getAttribute('aria-label'));
-  const at = switches.indexOf(translate('Regular check-ins'));
-  assert.equal(switches[at + 1], translate('Reactions'));
-  assert.ok(switchNamed('Regular check-ins'));
+  assert.equal(switchNamed('Regular check-ins'), null);
+  assert.equal(switches[0], translate('Reactions'));
   assert.equal(toggle().checked, false);
   await act(async () => toggle().click());
   assert.deepEqual(runs, [['setReactionsEnabled', [true]]]);

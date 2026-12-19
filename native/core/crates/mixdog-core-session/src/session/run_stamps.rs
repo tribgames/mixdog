@@ -71,7 +71,7 @@ fn clean(value: Option<&Value>) -> String {
 }
 
 fn agent_owned(record: &Header) -> bool {
-    clean(record.get("owner")).to_lowercase() == "agent" || clean(record.get("visibility")).to_lowercase() == "agent-only"
+    mixdog_store::agent_mode::is_agent_owner(record) || clean(record.get("visibility")).to_lowercase() == "agent-only"
 }
 
 /// The session that spawned `record`, or empty for a top-level session.

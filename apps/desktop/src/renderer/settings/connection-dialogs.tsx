@@ -66,6 +66,9 @@ export function ConnDialog({
     const previous = document.activeElement as HTMLElement | null;
     const onKeyDown = (event: KeyboardEvent) => {
       const dialog = ref.current;
+      // A select menu portaled out of the dialog owns its keys: the first Escape closes only the menu.
+      const target = event.target as HTMLElement | null;
+      if (dialog && target && !dialog.contains(target) && target.closest?.('.mx-menu[role="listbox"]')) return;
       if (event.key === 'Tab' && dialog) {
         const items = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)];
         if (items.length === 0) return;

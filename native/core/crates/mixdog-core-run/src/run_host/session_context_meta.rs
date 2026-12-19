@@ -321,6 +321,19 @@ pub fn session_context_meta_with(catalog: &CatalogService, provider: &str, model
     Some(resolve_context_meta(info.as_ref(), meta.as_ref(), provider, model, seed, whole_window))
 }
 
+/// [`session_context_meta_with`] for the model's whole window, only when the provider's row or the catalog states a window:
+/// `None` where only a guess by model name would answer.
+pub fn stated_whole_window_meta(catalog: &CatalogService, provider: &str, model: &str) -> Option<ContextMeta> {
+    if provider.is_empty() || model.is_empty() {
+        return None;
+    }
+    let name = provider.to_lowercase();
+    let info = cached_row(catalog, provider, model);
+    let meta = catalog.sync_meta(model, &name);
+    provider_raw_window(info.as_ref(), meta.as_ref(), None, is_acp_antigravity(&name))?;
+    Some(resolve_context_meta(info.as_ref(), meta.as_ref(), provider, model, &Value::Null, true))
+}
+
 /// `resolveSessionContextMeta(provider, model, seed)`: the window a session starts with.
 pub fn session_context_meta(catalog: &CatalogService, provider: &str, model: &str, seed: &Value) -> Option<ContextMeta> {
     session_context_meta_with(catalog, provider, model, seed, false)
@@ -653,6 +666,27 @@ mod tests {
             let row = self.0.lock().unwrap().clone()?;
             (row.get("id").and_then(Value::as_str) == Some(model)).then(|| Arc::new(row))
         }
+    }
+
+    /// The whole window that caps the compaction trigger is one the catalog states; a model it does not list (a custom
+    /// OpenRouter model, a local qwen) has none, where the session window would fall back to a guess by name.
+    #[tokio::test]
+    async fn only_a_stated_whole_window_is_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = mixdog_rt::testing::tokens();
+        let io = CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
+        let metadata = ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io);
+        let mut listed = ModelRecord::new(ProviderId::from("openrouter"), "listed-model");
+        listed.context_window = Some(200_000);
+        let mut snapshot = CatalogSnapshot::default();
+        snapshot.models.insert(ProviderId::from("openrouter"), vec![listed]);
+        let catalog = CatalogService::cold_start(snapshot, Vec::new(), metadata).await;
+
+        let stated = stated_whole_window_meta(&catalog, "openrouter", "listed-model").expect("a listed window");
+        assert_eq!(stated.raw_context_window, json!(200_000));
+        assert!(stated_whole_window_meta(&catalog, "openrouter", "custom/unlisted").is_none(), "no guess for an unlisted model");
+        assert!(stated_whole_window_meta(&catalog, "mixdog-local", "qwen3-8b").is_none(), "no 8,192 guess for a local model");
+        assert!(session_context_meta_with(&catalog, "mixdog-local", "qwen3-8b", &json!({}), true).is_some(), "the session window still guesses");
     }
 
     #[tokio::test]

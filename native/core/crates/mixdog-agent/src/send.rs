@@ -100,15 +100,26 @@ struct Failure {
     provisional_tool_shown: bool,
 }
 
-fn fail(
-    error: ProviderError,
-    builder: ResponseBuilder,
-    midstream: bool,
-    shown_chars: usize,
-    reasoning_shown: bool,
+/// What an attempt has shown the owner so far.
+#[derive(Clone, Copy, Default)]
+struct Shown {
+    chars: usize,
+    reasoning: bool,
     reasoning_marked: bool,
-    provisional_tool_shown: bool,
-) -> Result<ModelResponse, Box<Failure>> {
+    provisional_tool: bool,
+}
+
+/// The tool cards one attempt's stream has shown: an id resolver matching the response builder's `ToolCallIds`, so
+/// provisional start events carry the exact resolved call id that `ToolCallDone` will emit once arguments finish
+/// streaming; the starts still in flight; and the calls observed done.
+struct StreamCards {
+    ids: ToolCallIds,
+    in_flight: Vec<InFlightToolStart>,
+    observed: Vec<ObservedToolCard>,
+    done_ids: std::collections::HashSet<String>,
+}
+
+fn fail(error: ProviderError, builder: ResponseBuilder, midstream: bool, shown: Shown) -> Result<ModelResponse, Box<Failure>> {
     let mut partial = builder.finish();
     if partial.replay.is_empty()
         && let Some(replay) = &error.partial_replay
@@ -118,7 +129,15 @@ fn fail(
     if partial.thinking_blocks.is_none() && !error.partial_thinking_blocks.is_empty() {
         partial.thinking_blocks = Some(serde_json::Value::Array(error.partial_thinking_blocks.clone()));
     }
-    Err(Box::new(Failure { error, partial, midstream, shown_chars, reasoning_shown, reasoning_marked, provisional_tool_shown }))
+    Err(Box::new(Failure {
+        error,
+        partial,
+        midstream,
+        shown_chars: shown.chars,
+        reasoning_shown: shown.reasoning,
+        reasoning_marked: shown.reasoning_marked,
+        provisional_tool_shown: shown.provisional_tool,
+    }))
 }
 
 fn is_thinking_or_blank_block(block: &serde_json::Value) -> bool {
@@ -316,16 +335,18 @@ fn request_policy<'a>(provider: &'a dyn ProviderAdapter, model: &str, retry_529:
     std::borrow::Cow::Owned(policy)
 }
 
-/// The one assembly of a send's request: [`wire_request`] with the reminder `tail`'s rules give for `model` (also
+/// The one assembly of a send's request: [`wire_request`] with the reminder `tail`'s rules give for `provider` and
+/// `model` (`provider` is the live route's when seated by a hop, `None` for the session's own; the reminder is also
 /// returned, the turn keeps its text). The loop's sends and the request snapshot both build their request here.
 pub fn assemble_request(
+    provider: Option<&str>,
     model: &str,
     options: mixdog_core_api::domain::provider::RequestOptions,
     messages: Vec<mixdog_core_api::domain::provider::Message>,
     tail: Option<&dyn crate::env::TailReminder>,
     tools: Vec<mixdog_core_api::domain::provider::ToolDefinition>,
 ) -> (ModelRequest, Option<String>) {
-    let reminder = tail.and_then(|t| t.text(model));
+    let reminder = tail.and_then(|t| t.route_text(provider, model));
     (wire_request(model, options, messages, reminder.as_deref(), tools), reminder)
 }
 
@@ -407,7 +428,8 @@ impl Run {
         let messages = self.with_image_choices(messages);
         // The tail reminder rides on this request only; the assistant turn it
         // produces keeps its text.
-        let (request, reminder) = assemble_request(&self.model, options, messages, self.env.tail.as_deref(), self.request_tools());
+        let (request, reminder) =
+            assemble_request(self.route_provider.as_deref(), &self.model, options, messages, self.env.tail.as_deref(), self.request_tools());
         self.last_reminder = reminder;
         request
     }
@@ -773,6 +795,18 @@ impl Run {
             prefix: self.carry.prefix_guard.as_ref(),
             wire_prefix: fingerprint.as_ref(),
         };
+        // Always on, unlike the trace below: the daemon log names what changed when a warm prefix came back cold.
+        let served = mixdog_ai::providers::anthropic::prefix_trace::Served {
+            at_ms: request.dispatched_at,
+            read: counters.read,
+            written: counters.created,
+            account,
+            wire,
+            expected_change: request.changed_intentionally,
+        };
+        if let Some(summary) = mixdog_ai::providers::anthropic::prefix_trace::settle(thread, &self.send_identity, served) {
+            mixdog_rt::node_stderr!("[cache-miss] session={thread} provider={provider} model={} {summary}", self.model);
+        }
         let had_observation = cache.observation.is_some();
         let miss = cache_observation::settle(&mut cache.observation, request, counters);
         cache.changed |= had_observation && cache.observation.is_none();
@@ -813,7 +847,7 @@ impl Run {
     }
 
     #[inline(never)]
-    #[allow(clippy::type_complexity)]
+    #[allow(clippy::type_complexity, reason = "the boxed attempt future keeps the send loop's own future small")]
     fn attempt_once_boxed(
         &mut self,
         request: Arc<ModelRequest>,
@@ -827,7 +861,7 @@ impl Run {
     }
 
     #[inline(never)]
-    #[allow(clippy::type_complexity)]
+    #[allow(clippy::type_complexity, reason = "the boxed exchange future keeps the caller's own future small")]
     fn exchange_boxed(
         &mut self,
         request: Arc<ModelRequest>,
@@ -843,7 +877,7 @@ impl Run {
         let builder = ResponseBuilder::new(&self.model, ToolCallIds::new(&self.messages).in_session(epoch));
         let request = match self.prepare_request(request).await? {
             Ok(request) => request,
-            Err(error) => return Ok(fail(*error, builder, false, 0, false, false, false)),
+            Err(error) => return Ok(fail(*error, builder, false, Shown::default())),
         };
         let Some(slot) = self.config.slot.clone() else { return self.exchange_boxed(request, builder).await };
         let mut settled = None;
@@ -1016,21 +1050,18 @@ impl Run {
                 identity.observe(mixdog_core_api::domain::provider::Boundary::AttemptFailed);
                 identity.deliver_pending(|stage, payload| self.deliver_raised(stage, payload));
                 self.show_notices(&error);
-                return Ok(fail(error, builder, false, 0, false, false, false));
+                return Ok(fail(error, builder, false, Shown::default()));
             }
             Some(Ok(stream)) => stream,
         };
         self.emit(RunEvent::Stage(Stage::Streaming));
-        let mut shown_chars = 0usize;
-        let mut reasoning_shown = false;
-        let mut reasoning_marked = false;
-        let mut provisional_tool_shown = false;
-        // Shadow id resolver matching `builder`'s `ToolCallIds` so provisional start events carry the exact resolved call id
-        // that `ToolCallDone` will emit once arguments finish streaming.
-        let mut provisional_ids = ToolCallIds::new(&self.messages).in_session(self.call_epoch());
-        let mut in_flight_starts = Vec::<InFlightToolStart>::new();
-        let mut observed_cards = Vec::<ObservedToolCard>::new();
-        let mut observed_done_ids = std::collections::HashSet::<String>::new();
+        let mut shown = Shown::default();
+        let mut cards = StreamCards {
+            ids: ToolCallIds::new(&self.messages).in_session(self.call_epoch()),
+            in_flight: Vec::new(),
+            observed: Vec::new(),
+            done_ids: std::collections::HashSet::new(),
+        };
         let gate = WireGate::arm(&self.settle_gate, &mut *stream);
         let mut streamed_step = crate::batch::StepCalls::default();
         let steer = self.env.steer.clone();
@@ -1082,7 +1113,7 @@ impl Run {
                     self.show_notices(&error);
                     // The stream is issued anew by the retry: the provider's once-per-ladder `requesting` is raised again.
                     identity.reissue();
-                    return Ok(fail(error, builder, true, shown_chars, reasoning_shown, reasoning_marked, provisional_tool_shown));
+                    return Ok(fail(error, builder, true, shown));
                 }
                 Some(Ok(event)) => event,
             };
@@ -1101,80 +1132,7 @@ impl Run {
                 identity.observe(mixdog_core_api::domain::provider::Boundary::FirstSemanticOutput);
             }
             identity.deliver_pending(|stage, payload| self.deliver_raised(stage, payload));
-            if let StreamEvent::ChunkProgress(kind) = &event {
-                self.emit(RunEvent::Chunk(*kind));
-            }
-            if let StreamEvent::Progress(kind) = &event {
-                self.emit(RunEvent::ToolStream(*kind));
-            }
-            if let StreamEvent::ItemStart { kind, .. } = &event {
-                self.emit(RunEvent::ItemStart(*kind));
-            }
-            match &event {
-                StreamEvent::TextDelta(text) => {
-                    shown_chars += mixdog_js::utf16_len(text);
-                    self.emit(RunEvent::TextDelta(text.clone()));
-                }
-                StreamEvent::ReasoningDelta(text) => {
-                    reasoning_shown = true;
-                    self.emit(RunEvent::ReasoningDelta(text.clone()));
-                }
-                // Thinking updates: shown, but no part of the turn's content, so they expose like reasoning, not like text.
-                StreamEvent::ProgressDelta(text) => {
-                    reasoning_shown = true;
-                    self.emit(RunEvent::ProgressDelta(text.clone()));
-                }
-                StreamEvent::Progress(mixdog_core_api::domain::provider::ProgressKind::Reasoning) => reasoning_marked = true,
-                // Informational only: never progress, never death.
-                StreamEvent::ProviderKeepalive => {
-                    self.emit(RunEvent::Stage(Stage::WaitingOnProvider));
-                }
-                // The provider changed the session's state; later requests of
-                // the turn (a replay included) carry it, and the host persists it.
-                StreamEvent::ProviderState(state) => {
-                    self.provider_state = Some(state.clone());
-                    self.provider_state_changed = true;
-                }
-                StreamEvent::ServedModel(model) => {
-                    self.served_model = (!model.is_empty()).then(|| model.clone());
-                }
-                // `onStageChange('notice', { tone, message })`: shown in the transcript, nothing else.
-                StreamEvent::Notice { message, warn, notice } => self.show_notice(message, *warn, notice.clone()),
-                // The account pool's `onStageChange`, in the order the pool raised it.
-                StreamEvent::AccountStage(stage) => self.emit(RunEvent::Stage(match stage {
-                    mixdog_core_api::domain::provider::AccountStage::Switching { message } => Stage::AccountSwitching { message: message.clone() },
-                    mixdog_core_api::domain::provider::AccountStage::Changed { provider, account_id, at } => {
-                        Stage::AccountChanged { provider: provider.clone(), account_id: account_id.clone(), at: *at }
-                    }
-                })),
-                // `sendOnRoute`'s reroute: a session whose pin named this provider and model takes the new route; the
-                // turn's later sends read it, and the host saves it with the carry.
-                StreamEvent::WireRerouted(route) => {
-                    let new = mixdog_core_api::domain::provider::WirePin::from_route(route);
-                    if let (Some(pin), Some(new)) = (&self.config.options.wire_pin, new)
-                        && pin.provider == new.provider
-                        && pin.model == new.model
-                    {
-                        self.config.options.wire_pin = Some(new);
-                        self.carry.wire_route = Some(route.clone());
-                    }
-                }
-                StreamEvent::ToolCallStart { id, name } => {
-                    if let Some(provisional) = provisional_tool_call(&mut provisional_ids, &mut in_flight_starts, id, name) {
-                        provisional_tool_shown = true;
-                        self.emit(RunEvent::ToolCallObserved { call: provisional, provisional: true, replaces: None });
-                    }
-                }
-                StreamEvent::ToolCallIdRenamed { from, to } => {
-                    record_in_flight_id_rename(&mut in_flight_starts, from, to);
-                }
-                StreamEvent::ToolCallArgsDelta { id, delta } => {
-                    if let Some((call_id, preview)) = record_in_flight_args_delta(&mut in_flight_starts, id, delta) {
-                        self.emit(RunEvent::ToolCallArgsPreview { id: call_id, preview });
-                    }
-                }
-                _ => {}
-            }
+            self.show_stream_event(&event, &mut shown, &mut cards);
             let raw_done_id = match &event {
                 StreamEvent::ToolCallDone(call) => Some(call.id.clone()),
                 _ => None,
@@ -1182,65 +1140,165 @@ impl Run {
             let is_returned_calls = matches!(&event, StreamEvent::ReturnedCalls(_));
             builder.push(event);
             if let Some(raw_id) = raw_done_id
-                && let Some(call) = builder.so_far().tool_calls.last().cloned()
+                && self.observe_done_call(&raw_id, &builder, &mut cards, &mut streamed_step, &identity).await
             {
-                let observed = sync_provisional_ids_on_done(&mut provisional_ids, &mut in_flight_starts, &raw_id, &call);
-                if !observed.call.id.is_empty() {
-                    observed_done_ids.insert(observed.call.id.clone());
-                    observed_cards.push(ObservedToolCard {
-                        resolved_id: observed.call.id.clone(),
-                        name: observed.call.name.clone(),
-                        arguments: observed.call.arguments.clone(),
-                    });
-                }
-                if !call.id.is_empty() {
-                    self.streamed_ids.insert(call.id.clone());
-                }
-                provisional_tool_shown = true;
-                self.emit(RunEvent::ToolCallObserved { call: observed.call, provisional: false, replaces: observed.replaces });
-                let started_in = self.live_cwd();
-                // Starting the call is this run's own work while the response stays unread: not the provider's silence.
-                // Defer eager `computer` execution (direct or projected through `call_tool`) only when the provider
-                // may resolve an alias/router to a different coordinate space and the served model is not yet known.
-                let _local = identity.local_work();
-                let streamed = &builder.so_far().tool_calls;
-                let k = streamed.len() - 1;
-                if streamed_step.len() + 1 == streamed.len() {
-                    self.push_step_call(&mut streamed_step, &streamed[k]);
-                } else {
-                    streamed_step = self.step_calls(streamed);
-                }
-                let awaiting_served_space = streamed_step.projected_name(k) == Some("computer")
-                    && self.computer_coordinate_space.is_none()
-                    && self.served_model.is_none()
-                    && self.provider.served_model_may_change_coordinate_space(&self.model);
-                if !awaiting_served_space {
-                    self.try_eager(&call, &started_in, &streamed_step, k, crate::batch::Decided::default(), None).await;
-                }
+                shown.provisional_tool = true;
             }
-            if is_returned_calls {
-                let final_calls = builder.so_far().tool_calls.clone();
-                self.give_up_unlisted(&final_calls);
-                for observed in reconcile_returned_calls(&mut in_flight_starts, &mut observed_cards, &mut observed_done_ids, &final_calls) {
-                    if !observed.call.id.is_empty() {
-                        self.streamed_ids.insert(observed.call.id.clone());
-                    }
-                    provisional_tool_shown = true;
-                    self.emit(RunEvent::ToolCallObserved { call: observed.call, provisional: false, replaces: observed.replaces });
-                }
+            if is_returned_calls && self.observe_returned_calls(&builder, &mut cards) {
+                shown.provisional_tool = true;
             }
         }
         if !builder.completed() {
             // A stream may only end with its terminal event.
             let mut error = ProviderError::transport(TransportFault::TruncatedStream, stream.delivery());
-            error.exposure.text_emitted = shown_chars > 0;
-            return Ok(fail(error, builder, true, shown_chars, reasoning_shown, reasoning_marked, provisional_tool_shown));
+            error.exposure.text_emitted = shown.chars > 0;
+            return Ok(fail(error, builder, true, shown));
         }
-        self.last_streamed_chars = shown_chars;
+        self.last_streamed_chars = shown.chars;
         if keeps_its_run(provider.id().as_str()) {
             *self.open_run.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(stream);
         }
         Ok(Ok(builder.finish()))
+    }
+
+    /// What the owner is shown of one stream event, and what it changes of the run's provider state and route.
+    fn show_stream_event(&mut self, event: &StreamEvent, shown: &mut Shown, cards: &mut StreamCards) {
+        if let StreamEvent::ChunkProgress(kind) = event {
+            self.emit(RunEvent::Chunk(*kind));
+        }
+        if let StreamEvent::Progress(kind) = event {
+            self.emit(RunEvent::ToolStream(*kind));
+        }
+        if let StreamEvent::ItemStart { kind, .. } = event {
+            self.emit(RunEvent::ItemStart(*kind));
+        }
+        match event {
+            StreamEvent::TextDelta(text) => {
+                shown.chars += mixdog_js::utf16_len(text);
+                self.emit(RunEvent::TextDelta(text.clone()));
+            }
+            StreamEvent::ReasoningDelta(text) => {
+                shown.reasoning = true;
+                self.emit(RunEvent::ReasoningDelta(text.clone()));
+            }
+            // Thinking updates: shown, but no part of the turn's content, so they expose like reasoning, not like text.
+            StreamEvent::ProgressDelta(text) => {
+                shown.reasoning = true;
+                self.emit(RunEvent::ProgressDelta(text.clone()));
+            }
+            StreamEvent::Progress(mixdog_core_api::domain::provider::ProgressKind::Reasoning) => shown.reasoning_marked = true,
+            // Informational only: never progress, never death.
+            StreamEvent::ProviderKeepalive => {
+                self.emit(RunEvent::Stage(Stage::WaitingOnProvider));
+            }
+            // The provider changed the session's state; later requests of
+            // the turn (a replay included) carry it, and the host persists it.
+            StreamEvent::ProviderState(state) => {
+                self.provider_state = Some(state.clone());
+                self.provider_state_changed = true;
+            }
+            StreamEvent::ServedModel(model) => {
+                self.served_model = (!model.is_empty()).then(|| model.clone());
+            }
+            // `onStageChange('notice', { tone, message })`: shown in the transcript, nothing else.
+            StreamEvent::Notice { message, warn, notice } => self.show_notice(message, *warn, notice.clone()),
+            // The account pool's `onStageChange`, in the order the pool raised it.
+            StreamEvent::AccountStage(stage) => self.emit(RunEvent::Stage(match stage {
+                mixdog_core_api::domain::provider::AccountStage::Switching { message } => Stage::AccountSwitching { message: message.clone() },
+                mixdog_core_api::domain::provider::AccountStage::Changed { provider, account_id, at } => {
+                    Stage::AccountChanged { provider: provider.clone(), account_id: account_id.clone(), at: *at }
+                }
+            })),
+            // `sendOnRoute`'s reroute: a session whose pin named this provider and model takes the new route; the
+            // turn's later sends read it, and the host saves it with the carry.
+            StreamEvent::WireRerouted(route) => {
+                let new = mixdog_core_api::domain::provider::WirePin::from_route(route);
+                if let (Some(pin), Some(new)) = (&self.config.options.wire_pin, new)
+                    && pin.provider == new.provider
+                    && pin.model == new.model
+                {
+                    self.config.options.wire_pin = Some(new);
+                    self.carry.wire_route = Some(route.clone());
+                }
+            }
+            StreamEvent::ToolCallStart { id, name } => {
+                if let Some(provisional) = provisional_tool_call(&mut cards.ids, &mut cards.in_flight, id, name) {
+                    shown.provisional_tool = true;
+                    self.emit(RunEvent::ToolCallObserved { call: provisional, provisional: true, replaces: None });
+                }
+            }
+            StreamEvent::ToolCallIdRenamed { from, to } => {
+                record_in_flight_id_rename(&mut cards.in_flight, from, to);
+            }
+            StreamEvent::ToolCallArgsDelta { id, delta } => {
+                if let Some((call_id, preview)) = record_in_flight_args_delta(&mut cards.in_flight, id, delta) {
+                    self.emit(RunEvent::ToolCallArgsPreview { id: call_id, preview });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A streamed call whose arguments finished (`raw_id` as the provider named it): its card is shown final, and the call
+    /// may start at once. Returns whether a card was shown.
+    async fn observe_done_call(
+        &mut self,
+        raw_id: &str,
+        builder: &ResponseBuilder,
+        cards: &mut StreamCards,
+        streamed_step: &mut crate::batch::StepCalls,
+        identity: &mixdog_core_api::domain::provider::SendIdentity,
+    ) -> bool {
+        let Some(call) = builder.so_far().tool_calls.last().cloned() else { return false };
+        let observed = sync_provisional_ids_on_done(&mut cards.ids, &mut cards.in_flight, raw_id, &call);
+        if !observed.call.id.is_empty() {
+            cards.done_ids.insert(observed.call.id.clone());
+            cards.observed.push(ObservedToolCard {
+                resolved_id: observed.call.id.clone(),
+                name: observed.call.name.clone(),
+                arguments: observed.call.arguments.clone(),
+            });
+        }
+        if !call.id.is_empty() {
+            self.streamed_ids.insert(call.id.clone());
+        }
+        self.emit(RunEvent::ToolCallObserved { call: observed.call, provisional: false, replaces: observed.replaces });
+        let started_in = self.live_cwd();
+        // Starting the call is this run's own work while the response stays unread: not the provider's silence.
+        // Defer eager `computer` execution (direct or projected through `call_tool`) only when the provider
+        // may resolve an alias/router to a different coordinate space and the served model is not yet known.
+        let _local = identity.local_work();
+        let streamed = &builder.so_far().tool_calls;
+        let k = streamed.len() - 1;
+        if streamed_step.len() + 1 == streamed.len() {
+            self.push_step_call(streamed_step, &streamed[k]);
+        } else {
+            *streamed_step = self.step_calls(streamed);
+        }
+        let awaiting_served_space = streamed_step.projected_name(k) == Some("computer")
+            && self.computer_coordinate_space.is_none()
+            && self.served_model.is_none()
+            && self.provider.served_model_may_change_coordinate_space(&self.model);
+        if !awaiting_served_space {
+            self.try_eager(&call, &started_in, streamed_step, k, crate::batch::Decided::default(), None).await;
+        }
+        true
+    }
+
+    /// The provider's final list of the response's calls: cards for the calls the stream never finished are shown final.
+    /// Returns whether any card was shown.
+    fn observe_returned_calls(&mut self, builder: &ResponseBuilder, cards: &mut StreamCards) -> bool {
+        let final_calls = builder.so_far().tool_calls.clone();
+        self.give_up_unlisted(&final_calls);
+        let mut any = false;
+        for observed in reconcile_returned_calls(&mut cards.in_flight, &mut cards.observed, &mut cards.done_ids, &final_calls) {
+            if !observed.call.id.is_empty() {
+                self.streamed_ids.insert(observed.call.id.clone());
+            }
+            any = true;
+            self.emit(RunEvent::ToolCallObserved { call: observed.call, provisional: false, replaces: observed.replaces });
+        }
+        any
     }
 
     /// What the run shows of a stage the provider raised from inside its attempt or its stream. `requesting` is the request
@@ -1514,20 +1572,7 @@ impl Run {
             self.emit(RunEvent::Stage(Stage::ModelFallback { model }));
         }
         if let Some((delay, reason)) = wait {
-            let row_max = |class| mixdog_ai::retry::effective_row_max_retries(self.env.decider.as_ref(), &policy, class, &self.model);
-            // A failure that goes on to the recovery ladder counts its provider row and the recovery laps as one
-            // run (B-11: the user reads one rising n/N); any other wait counts its own row.
-            let first = first_class(midstream);
-            let recovery_max = row_max(RetryClass::Recovery);
-            let (used, raw_max) = match escalate(first, &decide_on, &policy) {
-                Some(RetryClass::Recovery) if next.class() != RetryClass::Transport && recovery_max > 0 => (
-                    self.retry.get(first).count(None).retries + self.retry.get(RetryClass::Recovery).count(None).retries,
-                    row_max(first).saturating_add(recovery_max),
-                ),
-                _ => (next.count(None).retries, row_max(next.class())),
-            };
-            let prior = self.retry.sequence_retries().saturating_sub(used.max(1));
-            let max = raw_max.min(sequence_cap.saturating_sub(prior)).max(used.max(1));
+            let (used, max) = self.retry_count(&next, &decide_on, &policy, midstream, sequence_cap);
             let mut payload = mixdog_ai::retry::stage::reconnecting(&decide_on, used, max, delay, u64::try_from(self.env.clock.now_ms()).unwrap_or(0));
             self.scheduled(&mut payload, &next, delay, &format!("{reason:?}"), replay_safe);
             self.emit(RunEvent::Stage(Stage::Reconnecting { attempt: used, max, delay, reason, payload: Some(payload) }));
@@ -1544,6 +1589,24 @@ impl Run {
             }
         }
         Ok(if loop_replay || retractable || split_notice { Recovery::LoopReplay } else { Recovery::Replay })
+    }
+
+    /// The `n/N` a scheduled retry shows. A failure that goes on to the recovery ladder counts its provider row and the
+    /// recovery laps as one run (B-11: the user reads one rising n/N); any other wait counts its own row. `N` stays within
+    /// the sequence cap the earlier retries left.
+    fn retry_count(&self, next: &RetryState, decide_on: &ProviderError, policy: &RetryPolicy, midstream: bool, sequence_cap: u32) -> (u32, u32) {
+        let row_max = |class| mixdog_ai::retry::effective_row_max_retries(self.env.decider.as_ref(), policy, class, &self.model);
+        let first = first_class(midstream);
+        let recovery_max = row_max(RetryClass::Recovery);
+        let (used, raw_max) = match escalate(first, decide_on, policy) {
+            Some(RetryClass::Recovery) if next.class() != RetryClass::Transport && recovery_max > 0 => (
+                self.retry.get(first).count(None).retries + self.retry.get(RetryClass::Recovery).count(None).retries,
+                row_max(first).saturating_add(recovery_max),
+            ),
+            _ => (next.count(None).retries, row_max(next.class())),
+        };
+        let prior = self.retry.sequence_retries().saturating_sub(used.max(1));
+        (used, raw_max.min(sequence_cap.saturating_sub(prior)).max(used.max(1)))
     }
 
     /// Kept text from the dead attempt commits as its own finished segment; the cards it showed (`cards_shown`, none
@@ -1757,12 +1820,14 @@ impl Run {
         }
         self.carry.cache.messages_ttl_ms = crate::run::CacheReadings::messages_ttl(&switch.request.header);
         self.provider = switch.provider;
+        let named = switch.request.header.get("provider").and_then(|provider| provider.as_str()).map(|name| name.trim().to_owned());
+        let route_provider = named.filter(|name| !name.is_empty()).unwrap_or_else(|| self.provider.id().as_str().to_owned());
         // The requests captured for the session's side questions and compaction forks from here on are on the destination.
         if let Some(tap) = &self.env.side {
-            let named = switch.request.header.get("provider").and_then(|provider| provider.as_str()).map(|name| name.trim().to_owned());
-            let name = named.filter(|name| !name.is_empty()).unwrap_or_else(|| self.provider.id().as_str().to_owned());
-            tap.route_changed(&name, &self.provider);
+            tap.route_changed(&route_provider, &self.provider);
         }
+        // The tail reminder's provider-scoped rules are judged against the route that now serves the requests.
+        self.route_provider = Some(route_provider);
         // The departing provider owns nothing of the new route's work.
         self.emit(RunEvent::SubmissionStarted { id: mixdog_core_api::domain::provider::next_submission_id() });
         self.fixed_surface = None;
@@ -1782,6 +1847,7 @@ impl Run {
             options.thread = next.thread;
             options.session_id = next.session_id;
             options.parent_session_id = next.parent_session_id;
+            options.cache_session_id = next.cache_session_id;
         }
         self.config.escalated_max_output_tokens = switch.request.escalated_max_output_tokens;
         let mut compact = switch.request.compact;
@@ -2177,6 +2243,7 @@ mod retry_escalation_tests {
             deadline_of: None,
             notify: None,
             review: None,
+            background: None,
         };
         let config = RunConfig::new(ThreadId::from("t-retry"), TurnId::from("r-retry"), "test-model");
         let run = Run::new(
@@ -2570,6 +2637,7 @@ mod retry_escalation_tests {
                 deadline_of: None,
                 notify: None,
                 review: None,
+                background: None,
             };
             let config = RunConfig::new(ThreadId::from("t-space"), TurnId::from("r-space"), requested_model);
             let run = Run::new(
@@ -2767,6 +2835,7 @@ mod retry_escalation_tests {
                 deadline_of: None,
                 notify: None,
                 review: None,
+                background: None,
             };
             let config = RunConfig::new(ThreadId::from("t-prefix"), TurnId::from("r-prefix"), "claude-sonnet-4-6");
             Run::new(env, CancellationToken::new(), provider, ToolSet::with_builtins(Vec::new(), Vec::new()), tool_env, config, messages, carry)

@@ -9,6 +9,13 @@
   background: var(--mx-island-frame);
   box-shadow: inset 0 0 0 0.5px var(--mx-border);
 }
+/* A long queue opened scrolls inside its tray instead of pushing the dock,
+   and the transcript with it, up the pane. */
+.composer-queue[data-expanded] {
+  max-height: min(300px, 40dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .composer-queue-row {
   display: flex;
   align-items: center;

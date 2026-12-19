@@ -137,8 +137,9 @@ pub trait SessionPort: Send + Sync {
     /// Returns the new session id and whether the copy was compacted.
     async fn fork(&self, thread: &ThreadId, compact: bool) -> Result<(String, bool), PortError>;
     async fn sidebar(&self, thread: &ThreadId, flag: SidebarFlag, value: bool) -> Result<(), PortError>;
-    /// Mixy's proposal to the user, kept so none repeats; returns the receipt fields.
-    async fn suggest(&self, key: &str, text: &str, dismissed: bool) -> Result<Value, PortError>;
+    /// A bot's proposal to the user, kept in the state of the bot `thread` acts for so none
+    /// repeats; returns the receipt fields.
+    async fn suggest(&self, thread: &ThreadId, key: &str, text: &str, dismissed: bool) -> Result<Value, PortError>;
 }
 
 #[derive(Serialize)]
@@ -375,7 +376,7 @@ impl SessionTool {
         if !caller.is_mixy_chat && !self.facts.is_heartbeat(thread).await {
             return Err(denied("session: suggest belongs to Mixy's chat"));
         }
-        let receipt = self.port.suggest(&field(args, "key"), &field(args, "title"), args.get("value") == Some(&Value::Bool(false))).await?;
+        let receipt = self.port.suggest(thread, &field(args, "key"), &field(args, "title"), args.get("value") == Some(&Value::Bool(false))).await?;
         text(pretty(&Suggested { action: "suggest", receipt: &receipt }))
     }
 

@@ -64,6 +64,8 @@ pub struct HostParts {
     pub search_usage: Arc<mixdog_tools::web::NativeSearchUsageSinks>,
     /// The agents that run turns outside the loop; `None` runs every turn in it.
     pub outside: Option<Arc<dyn super::factory::OutsideAgents>>,
+    /// Where a call new user input moves out of the foreground goes on; `None` keeps every call in the foreground.
+    pub background: Option<mixdog_agent::tools::ToolBackground>,
 }
 
 /// The session directory over `deps`, whose `runs` is the real run factory.
@@ -102,9 +104,11 @@ pub fn build_directory(
             liveness,
             search_usage,
             outside,
+            background,
         } = host;
         let services = HostServices {
             outside,
+            background,
             facts,
             clock,
             files,

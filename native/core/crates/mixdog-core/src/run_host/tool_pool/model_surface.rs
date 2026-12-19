@@ -4,7 +4,7 @@ use std::sync::Arc;
 use mixdog_core_api::domain::tool::Tool;
 use mixdog_store::agent_mode::session_mode_of;
 use mixdog_store::schema::record::Header;
-use mixdog_tools::policy::surface::AGENT_DENIED_TOOLS;
+use mixdog_tools::policy::surface::SessionClass;
 use serde_json::Value;
 
 use mixdog_core_config::workflow::ids::truthy;
@@ -57,10 +57,11 @@ pub fn workflow_allows_agents(inputs: &SurfaceInputs<'_>) -> bool {
 /// tools.
 pub fn model_internal_tools(standalone: &[Arc<dyn Tool>], agent_tools: &HashSet<&str>, inputs: &SurfaceInputs<'_>) -> Vec<Arc<dyn Tool>> {
     let name = |tool: &Arc<dyn Tool>| tool.spec().name.clone();
-    let agent_owned = inputs
-        .session
-        .is_some_and(|s| s.get("owner").and_then(Value::as_str) == Some("agent") || s.get("visibility").and_then(Value::as_str) == Some("agent-only"));
-    let hide_agent_tool = agent_owned || !workflow_allows_agents(inputs);
+    let agent_owned =
+        inputs.session.is_some_and(|s| mixdog_store::agent_mode::is_agent_owner(s) || s.get("visibility").and_then(Value::as_str) == Some("agent-only"));
+    let bot_mode = inputs.session.is_some_and(|s| session_mode_of(s) == "agent");
+    let class = SessionClass::from_flags(agent_owned, bot_mode, false);
+    let hide_agent_tool = class.is_agent() || !workflow_allows_agents(inputs);
     let allowed_by_profile = |tool: &Arc<dyn Tool>| {
         inputs.profile_allowed.is_none_or(|allowed| {
             let key = mixdog_js::js_trim(&name(tool)).to_lowercase();
@@ -74,7 +75,7 @@ pub fn model_internal_tools(standalone: &[Arc<dyn Tool>], agent_tools: &HashSet<
         .filter(|tool| tool.spec().public)
         .filter(|tool| allowed_by_profile(tool))
         .filter(|tool| !hide_agent_tool || !agent_tools.contains(name(tool).as_str()))
-        .filter(|tool| !agent_owned || !AGENT_DENIED_TOOLS.contains(&name(tool).to_lowercase().as_str()))
+        .filter(|tool| !class.denies_tool_name(&name(tool)))
         .filter(|tool| !denied.contains(name(tool).as_str()))
         .cloned()
         .collect()

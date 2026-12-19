@@ -586,7 +586,7 @@ export function createChatAdapter(options: {
    *  states (session-lane-store.ts). A page whose host hands it no client (`onClient`) has none. */
   const followers = new WeakMap<object, SessionStateFollower>();
   const followerOf = (host: PhoneProtocolHost): SessionStateFollower | undefined => followers.get(host.ctx);
-  const deleteSession = calls.deleteSession!;
+  const deleteSession = calls.deleteSession;
   // A deleted thread is gone for the page too (Node's host ended its lane with `laneEnd: 'gone'`). The answer is the client's that
   // sent the delete: it ends that client's lane, and nothing if that client was replaced meanwhile (its follower is stopped).
   calls.deleteSession = async (params, host) => {

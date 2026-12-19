@@ -243,8 +243,8 @@
   flex: none;
   display: grid;
   place-items: center;
-  border-radius: 50%;
-  color: var(--mx-text-muted);
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-icon-muted);
 }
 .starter-guide-close:hover {
   color: var(--mx-text);

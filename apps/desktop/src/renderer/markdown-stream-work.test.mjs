@@ -5,10 +5,14 @@ import assert from 'node:assert/strict';
 
 import React, { act } from 'react';
 
-import { LiveMarkdownDocument } from './markdown-document';
+import { finishDocument, LiveMarkdownDocument } from './markdown-document';
 import { MarkdownResponse } from './MarkdownResponse';
 import { installTestDom } from './test-support/test-dom.mjs';
-import { preloadSyncMarkdownParser, SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS, syncMarkdownParser } from './markdown-worker-client';
+import {
+  preloadSyncMarkdownParser,
+  SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS,
+  syncMarkdownParser,
+} from './markdown-worker-client';
 import { countCharacterWork } from './test-support/character-work.mjs';
 
 const never = () => new Promise(() => {});
@@ -17,7 +21,9 @@ const liveDocument = () => new LiveMarkdownDocument(() => {}, { block: never, op
 const textOf = (node) => (node.type === 'text' ? String(node.value ?? '') : (node.children ?? []).map(textOf).join(''));
 /** The text the pages show: each unit's parse, or its text while that waits. */
 const pagesText = (page) =>
-  page.items.map((item) => ('items' in item ? pagesText(item) : item.node ? textOf(item.node) : (item.text ?? ''))).join('');
+  page.items
+    .map((item) => ('items' in item ? pagesText(item) : item.node ? textOf(item.node) : (item.text ?? '')))
+    .join('');
 
 const LINES = Array.from({ length: 4_000 }, (_, index) => `const value${index} = ${index}; // line ${index}`);
 const fence = (count) => `\`\`\`js\n${LINES.slice(0, count).join('\n')}\n`;
@@ -32,14 +38,64 @@ test('an open block the chunker finds rewritten, the blocks before it kept, show
   assert.ok(!shown.includes('Open tail'), shown);
 });
 
+/** The units of `page`, in order. */
+const unitsIn = (page) => page.items.flatMap((item) => ('items' in item ? unitsIn(item) : [item]));
+
+test('a finished reply keeps the node of each block whose final parse shows it the same', async () => {
+  await preloadSyncMarkdownParser();
+  const doc = liveDocument();
+  const text = 'First paragraph.\n\n- one\n- two\n\nSecond **bold** words.\n\nThe last words';
+  doc.update(text);
+  const shown = doc.current();
+  const before = new Map(unitsIn(shown).map((unit) => [unit.slotKey ?? unit.key, unit.node]));
+  const finished = unitsIn(finishDocument(shown, syncMarkdownParser()(text), text.length));
+  const kept = finished.filter((unit) => unit.node && before.get(unit.slotKey ?? unit.key) === unit.node);
+  assert.deepEqual(
+    kept.map((unit) => textOf(unit.node).trim()),
+    finished.filter((unit) => unit.node?.type === 'element').map((unit) => textOf(unit.node).trim()),
+    'every block the final parse shows alike keeps its node'
+  );
+});
+
+test('a long open paragraph growing a few characters a frame parses about what was added, not the whole block each time', async () => {
+  await preloadSyncMarkdownParser();
+  const parse = syncMarkdownParser();
+  let parsed = 0;
+  const doc = new LiveMarkdownDocument(() => {}, {
+    block: never,
+    open: never,
+    sync: () => (text) => {
+      parsed += text.length;
+      return parse(text);
+    },
+  });
+  let text = 'Intro.\n\n';
+  while (text.length < 3_000) text += 'Words of a **long** paragraph that keeps on going. ';
+  doc.update(text);
+  parsed = 0;
+  const deliveries = 200;
+  for (let index = 0; index < deliveries; index += 1) {
+    text += index % 2 ? 'more ' : 'word ';
+    doc.update(text);
+  }
+  assert.ok(parsed / deliveries < 600, `${Math.round(parsed / deliveries)} characters parsed per delivery`);
+  const shown = pagesText(doc.current());
+  assert.ok(shown.includes(`going. ${'word more '.repeat(100).trimEnd()}`), `all of it shows: ${shown.slice(-80)}`);
+  assert.ok(!shown.includes('**'), 'its emphasis shows parsed, not as markers');
+});
+
 /** The characters a visible streamed reply's render reads per delivery while a code block of `lines` lines past the
  *  live-parse cap grows a line at a time; and what its Copy code control copies at the end. */
 async function codeBlockRenders(t, lines) {
   const { root, document } = installTestDom(t, { rootId: 'root' });
   await preloadSyncMarkdownParser();
-  const render = (text) => act(async () => root.render(React.createElement(MarkdownResponse, { text, streaming: true })));
+  const render = (text) =>
+    act(async () => root.render(React.createElement(MarkdownResponse, { text, streaming: true })));
   await render(fence(40));
-  const deliveries = Array.from({ length: 41 }, (_, index) => `${fence(lines)}${LINES.slice(lines, lines + index).join('\n')}`);
+  const deliveries = Array.from(
+    { length: 41 },
+    (_, index) => `${fence(lines)}${LINES.slice(lines, lines + index).join('\n')}`
+  );
   assert.ok(deliveries[0].length > 64 * 1024, 'past the live-parse cap');
   await render(deliveries[0]);
   let read = 0;
@@ -123,7 +179,8 @@ test('a code block grown from its parse past the live-parse cap, then rewritten 
 async function coldCodeBlockRenders(t, lines) {
   const { root, document } = installTestDom(t, { rootId: 'root' });
   await preloadSyncMarkdownParser();
-  const render = (text) => act(async () => root.render(React.createElement(MarkdownResponse, { text, streaming: true })));
+  const render = (text) =>
+    act(async () => root.render(React.createElement(MarkdownResponse, { text, streaming: true })));
   const deliveries = Array.from({ length: 41 }, (_, index) => `${fence(lines + index)}`);
   assert.ok(deliveries[0].length > 64 * 1024, 'past the live-parse cap');
   await render(deliveries[0]);
@@ -164,7 +221,8 @@ async function longLineRenders(t, length) {
   const { root } = installTestDom(t, { rootId: 'root' });
   await preloadSyncMarkdownParser();
   const json = Array.from({ length: Math.ceil(length / 12) + 200 }, (_, index) => `"k${index}":${index},`).join('');
-  const render = (text) => act(async () => root.render(React.createElement(MarkdownResponse, { text, streaming: true })));
+  const render = (text) =>
+    act(async () => root.render(React.createElement(MarkdownResponse, { text, streaming: true })));
   await render(`\`\`\`json\n{${json.slice(0, 400)}`);
   await render(`\`\`\`json\n{${json.slice(0, length)}`);
   let read = 0;

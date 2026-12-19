@@ -101,6 +101,7 @@ impl RouteResolver for StalledRoute {
             provider_name: "p".into(),
             model: "m".into(),
             context_window: 200_000,
+            model_window: 200_000,
             calibration: 1.0,
             fast: false,
             effort: None,
@@ -220,6 +221,25 @@ async fn a_summary_past_the_sessions_deadline_fails_the_compaction() {
     let messages = conversation();
     let error = compactor.compact(request(&messages)).await.err().expect("the summary never answers");
     assert!(matches!(error, CompactError::RouteFailed(ref m, _) if m == "The operation was aborted due to timeout"), "{error:?}");
+}
+
+/// A summary written in the background is swapped in at the trigger: it stands for the messages before its anchor, the
+/// messages since are kept verbatim after it, and no summary request is sent.
+#[tokio::test]
+async fn the_swap_lays_the_held_summary_before_the_verbatim_tail() {
+    let asked = Arc::new(Asked::default());
+    let compactor = FreshCompactor::for_session(session(settings(Some(200_000)), Some(1), asked.clone())).expect("a compactor");
+    let messages = conversation();
+    let prepared = mixdog_agent::compact::prep::PreparedSummary { text: "HELD SUMMARY of questions 0-3".into(), summary_ms: 1.0, route: None, anchor: 8 };
+    let output = compactor.compact_prepared(request(&messages), &prepared).await.expect("the held summary is swapped in");
+    assert!(!output.skipped);
+    assert!(asked.0.lock().unwrap().is_empty(), "the swap asks for no summary route");
+    let texts: Vec<String> = output.messages.iter().map(|m| format!("{:?}", m.message)).collect();
+    assert!(texts.iter().any(|t| t.contains("HELD SUMMARY of questions 0-3")), "{texts:#?}");
+    let tail: Vec<String> = messages[8..].iter().map(|m| format!("{:?}", m.message)).collect();
+    let at = texts.iter().position(|t| *t == tail[0]).expect("the tail is kept verbatim");
+    assert_eq!(texts[at..at + tail.len()], tail[..], "the messages since the anchor follow in order");
+    assert!(texts.iter().position(|t| t.contains("HELD SUMMARY")).is_some_and(|summary| summary < at), "the summary comes before the tail");
 }
 
 #[tokio::test]

@@ -8,7 +8,7 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
-import { easedAt, installHeightMotion } from './test-support/height-motion.mjs';
+import { easedAt, installHeightMotion, MOTION_MS } from './test-support/height-motion.mjs';
 
 const { dom } = installTestDom(null, {
   html: '<!doctype html><html><body></body></html>',
@@ -194,7 +194,7 @@ test('the chat card eases to the height its new status line takes', async (t) =>
   assert.equal(seat(), 40, 'from the height it had');
   await act(async () => motion.frame(90));
   assert.ok(Math.abs(seat() - easedAt(40, failed, 90)) < 0.01, 'halfway it is where the curve puts it');
-  await act(async () => motion.frame(90));
+  await act(async () => motion.frame(MOTION_MS - 90));
   assert.equal(seat(), failed, 'it ends at the failure’s height');
   assert.equal(motion.queued(), 0);
 });

@@ -302,11 +302,13 @@ mod tests {
     }
 }
 
-/// The delta `accumulateCompactUsage` reports for a compaction pass's summary (`pre-send-compact.mjs`), key for key:
-/// no request facts, the source `fresh_context_compact`. The turn and epoch are the session's (`usage_books`).
+/// The delta `accumulateCompactUsage` reports for a compaction pass's summary (`pre-send-compact.mjs`): no request facts
+/// but the summary request's time, which times its output in the session's speed as any call's is; the source
+/// `fresh_context_compact`. The turn and epoch are the session's (`usage_books`).
 pub(crate) fn compact_usage_delta(session_id: &str, report: &super::run::CompactUsageReport, ts: i64) -> Value {
     let usage = &report.usage;
     json!({
+        "requestMs": report.request_ms,
         "sessionId": session_id,
         "iterationIndex": report.iteration,
         "deltaInput": usage.input_tokens,

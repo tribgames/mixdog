@@ -11,6 +11,7 @@ import { useBootFailure, useBootProgress, useBootUpdating } from './boot-progres
 import { isSshConnectionWindow } from './desktop-connection';
 import { useLocalCoreLink, useLocalCoreLinkFailure } from './local-core-link';
 import { ownScrollWrites } from './own-scroll-writes';
+import { noteScrollJumpEvent } from './transcript-scroll-jump-log';
 import { DesktopBootFailure, DesktopLoadingSurface } from './RendererRecovery';
 import { t } from './i18n';
 import { currentRemoteConnectionState, subscribeRemoteConnectionState } from './remote-connection-state';
@@ -151,23 +152,63 @@ export function scheduleStableSurfaceCommit(commit: () => void): () => void {
   };
 }
 
-function useStableSurfaceReveal(ready: boolean, transitionKey: string | number = ''): boolean {
+/** The shared loader delay (18-surface-states.css `.desktop-loading-surface--delayed`). */
+const SURFACE_LOADER_DELAY_MS = 600;
+/** A loader that has begun to show stays this long, so a load ending just
+ *  past the delay never blinks it in and straight out. */
+const SURFACE_LOADER_MIN_SHOWN_MS = 300;
+
+const surfaceNow = () => (typeof performance === 'undefined' ? Date.now() : performance.now());
+
+/** Runs the style and layout pass the next frame would, so the incoming
+ *  surface requests every font subset it uses now; true when none is left
+ *  to load. */
+function fontsSettledAfterLayout(content: HTMLElement | null): boolean {
+  void content?.getBoundingClientRect();
+  const fonts = document.fonts;
+  return !fonts || fonts.status === 'loaded';
+}
+
+function useStableSurfaceReveal(
+  ready: boolean,
+  transitionKey: string | number = '',
+  fresh?: { current: HTMLElement | null }
+): boolean {
   const [reveal, setReveal] = useState(() => ({
     key: transitionKey,
     revealed: ready,
+    since: surfaceNow(),
   }));
   const sameKey = Object.is(reveal.key, transitionKey);
   const revealed = sameKey ? reveal.revealed : ready;
   useLayoutEffect(() => {
     if (!sameKey) {
-      setReveal({ key: transitionKey, revealed: ready });
+      setReveal({ key: transitionKey, revealed: ready, since: surfaceNow() });
       return undefined;
     }
     if (!ready || reveal.revealed) return undefined;
-    return scheduleStableSurfaceCommit(() =>
-      setReveal((current) => (Object.is(current.key, transitionKey) ? { ...current, revealed: true } : current))
-    );
-  }, [ready, reveal.revealed, sameKey, transitionKey]);
+    const commit = () =>
+      setReveal((current) => (Object.is(current.key, transitionKey) ? { ...current, revealed: true } : current));
+    const elapsed = surfaceNow() - reveal.since;
+    // Ready while its loader is still unseen: the hidden surface is all the
+    // frame shows, so the composed-frame settle would only lengthen a blank.
+    if (fresh && elapsed < SURFACE_LOADER_DELAY_MS && fontsSettledAfterLayout(fresh.current)) {
+      commit();
+      return undefined;
+    }
+    const held = SURFACE_LOADER_DELAY_MS + SURFACE_LOADER_MIN_SHOWN_MS - elapsed;
+    if (fresh && elapsed >= SURFACE_LOADER_DELAY_MS && held > 0) {
+      let cancelSettle = () => {};
+      const timer = window.setTimeout(() => {
+        cancelSettle = scheduleStableSurfaceCommit(commit);
+      }, held);
+      return () => {
+        window.clearTimeout(timer);
+        cancelSettle();
+      };
+    }
+    return scheduleStableSurfaceCommit(commit);
+  }, [ready, reveal.revealed, reveal.since, sameKey, transitionKey, fresh]);
   return revealed;
 }
 
@@ -387,7 +428,11 @@ export function DesktopBootGate({
 
 /**
  * Mount a cold surface behind an opaque, geometry-stable cover and reveal it
- * only after data/DOM readiness has survived two composed frames.
+ * only after data/DOM readiness has survived two composed frames. Ready while
+ * its delayed loader is still unseen, with no font left to load, it shows in
+ * that commit: there is nothing on screen yet to protect; a loader that has
+ * begun to show stays its minimum. A `fallback` stands in for the surface
+ * itself, so it always keeps the plain settle.
  */
 export function PaneSurfaceGate({
   ready,
@@ -406,7 +451,8 @@ export function PaneSurfaceGate({
   onRevealedChange?(revealed: boolean): void;
   children: ReactNode;
 }) {
-  const revealed = useStableSurfaceReveal(ready, transitionKey);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const revealed = useStableSurfaceReveal(ready, transitionKey, fallback ? undefined : contentRef);
   const onRevealedChangeRef = useRef(onRevealedChange);
   onRevealedChangeRef.current = onRevealedChange;
   useLayoutEffect(() => {
@@ -414,7 +460,7 @@ export function PaneSurfaceGate({
   }, [revealed]);
   return (
     <div className="pane-surface-gate" data-ready={revealed ? 'true' : 'false'}>
-      <div className="pane-surface-gate-content" aria-hidden={revealed ? undefined : true}>
+      <div className="pane-surface-gate-content" ref={contentRef} aria-hidden={revealed ? undefined : true}>
         {children}
       </div>
       {!revealed &&
@@ -536,7 +582,10 @@ function movePersistentPaneHost(host: HTMLElement, target: HTMLElement, scrollOf
   for (const [element, offset] of scrollOffsets.entries()) {
     if (!host.contains(element)) continue;
     // The saved offset trails by up to a frame: a transcript that pinned its end since must not read it as its reader's.
-    if (element.scrollTop !== offset.top) ownScrollWrites(element, () => (element.scrollTop = offset.top));
+    if (element.scrollTop !== offset.top) {
+      noteScrollJumpEvent('pane-restore', undefined, element.scrollTop, offset.top);
+      ownScrollWrites(element, () => (element.scrollTop = offset.top));
+    }
     if (element.scrollLeft !== offset.left) element.scrollLeft = offset.left;
   }
   if (refocus && document.activeElement !== refocus) {

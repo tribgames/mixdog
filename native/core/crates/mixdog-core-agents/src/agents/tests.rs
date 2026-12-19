@@ -362,6 +362,33 @@ async fn a_shipped_default_holds_until_the_users_copy_says_otherwise() {
 }
 
 #[tokio::test]
+async fn shipped_security_agent_is_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = mixdog_rt::testing::tokens();
+    let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
+    let path = dir.path().join("mixdog-config.json");
+    std::fs::write(&path, serde_json::to_vec(&mixdog_core_config::config::agent_routes::stored_file_of(&json!({}))).unwrap()).unwrap();
+    let (config, _) = Config::open(path, Arc::new(MockStatePublisher::default()), lanes).await.unwrap();
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
+    let agents = AgentDefinitions::new(
+        shipped,
+        dir.path().join("data"),
+        tokens.interactive_io,
+        AgentRoutes::new(config, dir.path().join("data")),
+        Arc::new(Evidence { greeted: HashMap::new(), chatted: HashMap::new(), owns: false }),
+        Arc::new(|| Value::Null),
+        dir.path().join("workspace"),
+    );
+    let security = agents.load("security").await.unwrap().expect("shipped security agent");
+    assert!(security.no_file_edits);
+    assert!(!security.body.contains("unless the brief explicitly requests remediation"));
+    assert!(security.body.contains("Lead"));
+    let catalog = agents.catalog().await.unwrap();
+    let row = catalog.as_array().unwrap().iter().find(|row| row["id"] == "security").expect("security catalog row");
+    assert_eq!(row["definition"]["noFileEdits"], json!(true));
+}
+
+#[tokio::test]
 async fn unreadable_mixy_home_does_not_abort_other_agents_migration() {
     struct UnreadableMixyHome;
 
@@ -491,4 +518,45 @@ async fn reset_refuses_and_preserves_archived_tombstoned_and_purging_starters() 
     let no_override_err = agents.reset("security").await.unwrap_err().to_string();
     assert_eq!(no_override_err, "agent \"security\" has no user override to reset");
     assert!(data.join("agents/security/agent.json").exists());
+}
+
+#[tokio::test]
+async fn migrate_agent_store_moves_mixy_agent_body_into_mixy_rule_after_bot_split_and_stays_idempotent() {
+    struct NoEvidence;
+
+    #[async_trait]
+    impl AgentEvidence for NoEvidence {
+        async fn home_greeted(&self, _: &str) -> bool {
+            false
+        }
+        async fn home_chatted(&self, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+        async fn mixy_owns_routines(&self) -> Result<bool, String> {
+            Ok(false)
+        }
+    }
+
+    let (dir, agents) = writable(json!({})).await;
+    let shipped = dir.path().join("shipped");
+    let data = dir.path().join("data");
+    write_files(&shipped, &json!({ "rules/bot-mode/MIXY.md": "- Default Mixy rule.\n" }));
+    write_files(
+        &data,
+        &json!({
+            "agents/lead/agent.json": "{\"created\":true,\"name\":\"Mixy\"}\n",
+            "agents/lead/AGENT.md": "- User profile rule.\n",
+        }),
+    );
+
+    let (_, split) = agents.migrate_agent_store(&NoEvidence, Arc::new(|_, _| {})).await.unwrap();
+    assert!(split.mixy);
+    assert!(!data.join("bots/mixy/AGENT.md").exists());
+    assert_eq!(agents.lead_agent_body().await.unwrap(), "- Default Mixy rule.\n\n- User profile rule.");
+    assert_eq!(std::fs::read_to_string(data.join("rules/bot-mode/MIXY.md")).unwrap(), "- Default Mixy rule.\n\n- User profile rule.\n");
+
+    let (_, again) = agents.migrate_agent_store(&NoEvidence, Arc::new(|_, _| {})).await.unwrap();
+    assert!(again.skipped);
+    assert!(!data.join("bots/mixy/AGENT.md").exists());
+    assert_eq!(std::fs::read_to_string(data.join("rules/bot-mode/MIXY.md")).unwrap(), "- Default Mixy rule.\n\n- User profile rule.\n");
 }

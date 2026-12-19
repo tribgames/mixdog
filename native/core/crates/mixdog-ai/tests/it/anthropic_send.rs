@@ -399,8 +399,8 @@ async fn a_refused_thinking_display_is_switched_off_for_the_model_and_the_reques
     assert_eq!(send(&adapter, ask(model, "hi", RequestOptions::default())).await.unwrap(), "fine");
     let sent = endpoint.sent();
     assert_eq!(sent.len(), 2);
-    assert_eq!(thinking(&sent[0]), json!({ "type": "adaptive", "display": "updates" }));
-    assert!(header(&sent[0], "anthropic-beta").unwrap().contains("thinking-display-updates"));
+    assert_eq!(thinking(&sent[0]), json!({ "type": "adaptive", "display": "summarized" }));
+    assert!(!header(&sent[0], "anthropic-beta").unwrap().contains("thinking-display-updates"));
     assert_eq!(thinking(&sent[1]), json!({ "type": "adaptive" }));
     assert!(!header(&sent[1], "anthropic-beta").unwrap().contains("thinking-display-updates"));
     assert!(!claude_floors::enabled(Feature::ProgressUpdates, "anthropic", model));
@@ -410,6 +410,23 @@ async fn a_refused_thinking_display_is_switched_off_for_the_model_and_the_reques
     send(&adapter, ask(model, "again", RequestOptions::default())).await.unwrap();
     assert_eq!(endpoint.sent().len(), 3);
     assert_eq!(thinking(&endpoint.sent()[2]), json!({ "type": "adaptive" }));
+}
+
+#[tokio::test]
+async fn a_refused_context_management_is_replayed_once_without_it_and_without_its_beta() {
+    let model = "claude-sonnet-4-6-cm-test";
+    let refused = "context_management: Extra inputs are not permitted";
+    let endpoint = Endpoint::new([refusal(400, "invalid_request_error", refused), reply(200, OK), reply(200, OK)]);
+    let caps = ModelCaps { adaptive_thinking: true, effort_levels: vec!["low".into(), "high".into()], ..ModelCaps::default() };
+    let adapter = adapter(config(caps), &endpoint);
+    assert_eq!(send(&adapter, ask(model, "hi", RequestOptions::default())).await.unwrap(), "fine");
+    let sent = endpoint.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(plain_body(&sent[0])["context_management"], json!({ "edits": [{ "type": "clear_thinking_20251015", "keep": "all" }] }));
+    assert!(header(&sent[0], "anthropic-beta").unwrap().contains("context-management-2025-06-27"));
+    assert!(plain_body(&sent[1]).get("context_management").is_none());
+    assert!(!header(&sent[1], "anthropic-beta").unwrap().contains("context-management-2025-06-27"));
+    assert!(!claude_floors::enabled(Feature::ContextManagement, "anthropic", model));
 }
 
 #[tokio::test]

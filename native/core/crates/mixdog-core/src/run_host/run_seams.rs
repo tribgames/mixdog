@@ -34,11 +34,27 @@ pub struct ConfigRunSeams {
     /// The settings changes this process announced (`announceSettingsChange`); none for a configuration nobody follows.
     settings: Option<Arc<crate::run_host::settings_changes::SettingsChanges>>,
     main_route: Option<Arc<dyn Fn() -> serde_json::Map<String, Value> + Send + Sync>>,
+    /// The process's cache warmer, whose reads keep a session's written cache alive past its last send.
+    warmer: Option<Arc<mixdog_ai::warmer::Warmer>>,
+    /// The model catalog, for the whole window of a session's model.
+    catalog: Option<Arc<mixdog_ai::catalog::CatalogService>>,
 }
 
 impl ConfigRunSeams {
     pub fn new(config: Config, agents: Arc<AgentDefinitions>, plugin_root: PathBuf, data_dir: PathBuf, env: EnvReader) -> Self {
-        Self { config, agents, plugin_root, data_dir, env, injected_config: false, settings: None, main_route: None }
+        Self { config, agents, plugin_root, data_dir, env, injected_config: false, settings: None, main_route: None, warmer: None, catalog: None }
+    }
+
+    /// The process's cache warmer.
+    pub fn with_warmer(mut self, warmer: Arc<mixdog_ai::warmer::Warmer>) -> Self {
+        self.warmer = Some(warmer);
+        self
+    }
+
+    /// The model catalog the whole window of a session's model is read from.
+    pub fn with_catalog(mut self, catalog: Arc<mixdog_ai::catalog::CatalogService>) -> Self {
+        self.catalog = Some(catalog);
+        self
     }
 
     /// The configured Main route (`resolveRoute(config)`), the route of a thread with no session yet.
@@ -105,6 +121,8 @@ impl ConfigRunSeams {
         };
         let stated = |session_key: &str, cfg_key: &str| positive_int(first_stated(&[header.get(session_key), cfg.get(cfg_key)]));
         settings.context_window = stated("contextWindow", "contextWindow");
+        settings.model_window = self.model_window(header);
+        (settings.precompute, settings.idle_precompute) = mixdog_agent::compact::settings::precompute_switches(&cfg, agent_owner);
         settings.explicit_boundary = stated("compactBoundaryTokens", "boundaryTokens");
         settings.auto_limit = stated("autoCompactTokenLimit", "autoCompactTokenLimit");
         settings.last_context_tokens = header
@@ -240,8 +258,17 @@ impl ConfigSeams for ConfigRunSeams {
         super::compaction_follow::sync_change(header, &self.saved_compaction()).set.shift_remove("compaction")
     }
 
+    fn model_window(&self, header: &Header) -> Option<u64> {
+        let route = |key: &str| header.get(key).and_then(Value::as_str).unwrap_or("");
+        self.catalog.as_ref().and_then(|catalog| super::summary_host::stated_whole_window(catalog, route("provider"), route("model")))
+    }
+
     fn synced_cache_opts(&self, header: &Header) -> Option<Value> {
-        super::session_cache_opts::refreshed_cache_opts(header)
+        let field = |key: &str| header.get(key).and_then(Value::as_str).unwrap_or("");
+        // Every warm read went to the account the session's sends planned to at that moment, as `lastProviderSendAt`'s send did.
+        let warmed_at =
+            self.warmer.as_ref().and_then(|warmer| super::warm_ports::warm_read(warmer, field("id"), field("provider"), field("model"))).map(|read| read.at);
+        super::session_cache_opts::refreshed_cache_opts(header, warmed_at)
     }
 
     fn settings_changes(&self, thread: &mixdog_core_api::ids::ThreadId) -> Option<mixdog_core_session::session::turn_ops::SettingsFeed> {

@@ -244,8 +244,7 @@ pub(super) fn permitted_by_session_policy(session: &Value, name: &str) -> bool {
 
 /// `filterDisallowedTools`: old session catalogs must not resurrect the separate staging schema.
 pub(super) fn filter_disallowed_tools(tools: &[Value], disallowed: &[String]) -> Vec<Value> {
-    let deny: HashSet<String> =
-        std::iter::once("git_stage".to_owned()).chain(disallowed.iter().map(|s| s.to_lowercase())).filter(|s| !s.is_empty()).collect();
+    let deny: HashSet<String> = std::iter::once("git_stage".to_owned()).chain(disallowed.iter().map(|s| s.to_lowercase())).filter(|s| !s.is_empty()).collect();
     tools
         .iter()
         .filter(|t| {

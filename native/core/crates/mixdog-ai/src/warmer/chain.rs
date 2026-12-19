@@ -542,6 +542,25 @@ impl Warmer {
         chain
     }
 
+    /// A request outside the chain read the session's cached prefix at `at` (a compaction fork): the entry lives from that
+    /// read, so the chain's next warm is planned from it and the warm the chain had planned before it is not sent.
+    pub fn note_read(self: &Arc<Self>, session_id: &str, at: f64) {
+        let Some(chain) = self.state().chains.get(session_id).cloned() else { return };
+        let timer = {
+            let mut c = chain.inner();
+            if !(at > c.touch_at) || c.controller.is_some() {
+                return;
+            }
+            c.touch_at = at;
+            c.timer.take()
+        };
+        if let Some(timer) = timer {
+            timer.cancel();
+        }
+        self.record_touch(session_id, &chain);
+        self.schedule(session_id, &chain);
+    }
+
     fn schedule(self: &Arc<Self>, session_id: &str, chain: &Arc<Chain>) {
         let (refresh_at, delay) = {
             let c = chain.inner();

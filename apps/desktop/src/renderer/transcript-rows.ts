@@ -841,6 +841,8 @@ export function appendLiveTranscriptRows({
   pendingItems = [],
   steerItems = [],
   liveItem,
+  callsAfterLive = [],
+  afterLiveTurnKeys,
   thinking = false,
   opening = false,
   turnRunning = false,
@@ -859,6 +861,10 @@ export function appendLiveTranscriptRows({
    *  output, where their durable rows land once the model reads them. */
   steerItems?: readonly TranscriptItem[];
   liveItem?: TranscriptItem | null;
+  /** The calls the live reply announced after its text, left out of `settled`: they follow it, as they will settle. */
+  callsAfterLive?: readonly TranscriptItem[];
+  /** The turn key each of `callsAfterLive` settles under, by index. */
+  afterLiveTurnKeys?: readonly string[];
   thinking?: boolean;
   /** The session reports a running turn: the tool group it ends in stays open. */
   turnRunning?: boolean;
@@ -882,6 +888,23 @@ export function appendLiveTranscriptRows({
   const openTurnKey = pendingItems.length > 0 ? '' : settled.openTurnKey;
   const activeTurnKey = (!opening && (openTurnKey || builder.currentTurnKey)) || `${sessionKey}:active`;
   if (liveItem) pushLiveAssistantRow(builder, sessionKey, settled, liveItem, activeTurnKey);
+  // The calls group as they will settle; anything else that came after them (a steered prompt, a notice, the turn's end)
+  // keeps a row of its own, under the turn it will settle in.
+  let calls: PendingToolActivityItem[] = [];
+  let shown = 0;
+  callsAfterLive.forEach((item, at) => {
+    if (!isVisibleTranscriptItem(item)) return;
+    const index = itemCount + pendingItems.length + shown;
+    shown += 1;
+    if (item.kind === 'tool') {
+      calls.push({ item, index, turnKey: activeTurnKey });
+      return;
+    }
+    pushToolActivity(builder, sessionKey, calls);
+    calls = [];
+    pushBuilderItem(builder, sessionKey, item, index, afterLiveTurnKeys?.[at] ?? activeTurnKey);
+  });
+  pushToolActivity(builder, sessionKey, calls);
 
   // Unread prompts are not output of the running turn.
   const opened = turnRunning && !opening ? openTailToolActivity(builder.rows) : -1;
@@ -1033,7 +1056,8 @@ export function turnPromptText(items: readonly TranscriptItem[], turnKeys: reado
   return '';
 }
 
-const stamp = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0);
+const stamp = (value: unknown): number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 
 /** Whether a row shows the user an item: the gap between turns and the working band show none. */
 function rowShowsItem(row: TranscriptRowModel): boolean {

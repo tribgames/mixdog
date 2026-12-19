@@ -91,8 +91,15 @@ test('phone composer follows the keyboard-shrunk viewport without a double offse
       }
       await frame();
     }, height);
+  // The home-bar room the dock gives up or takes back with the keyboard eases (07-mobile-chrome.css): read where it lands.
   const measure = (page) =>
-    page.evaluate(() => {
+    page.evaluate(async () => {
+      await Promise.all(
+        document
+          .querySelector('.composer-region')
+          .getAnimations()
+          .map((motion) => motion.finished)
+      );
       const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
       const transcript = document.querySelector('.transcript');
       transcript.scrollTop = transcript.scrollHeight;

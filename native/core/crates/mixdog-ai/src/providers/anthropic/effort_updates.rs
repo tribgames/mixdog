@@ -22,8 +22,10 @@ use super::lowering::WireMessage;
 use super::lowering::lower_messages;
 use super::lowering::text_block;
 
-/// The beta that admits the update messages.
+/// The beta that admits mid-conversation effort updates on API-key routes.
 pub(crate) const BETA: &str = "mid-conversation-output-config-2026-07-01";
+/// The beta that admits mid-conversation effort updates on subscription OAuth routes.
+pub(crate) const OAUTH_BETA: &str = "per-turn-control-2026-07-01";
 
 /// The first model version of a family checked on the wire (update accepted,
 /// prompt cache kept); every later version of the family takes it too.

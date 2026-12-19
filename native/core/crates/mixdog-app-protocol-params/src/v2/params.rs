@@ -1411,6 +1411,9 @@ pub struct InstructionsHarnessMetaPatch {
     pub order: Option<std::collections::BTreeMap<String, Vec<String>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled_tools: Option<Vec<String>>,
+    /// The whole per-class map (`lead`, `bot`, `agent`, `readonlyAgent`), replacing the stored one; other keys are dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class_disabled_tools: Option<std::collections::BTreeMap<String, Vec<String>>>,
 }
 
 /// Params of `instructions/saveHarnessMeta`.
@@ -1519,6 +1522,69 @@ pub struct InstructionsPreviewHarnessParams {
     pub thread_id: Option<ThreadId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<InstructionsHarnessPreviewOptions>,
+}
+
+/// Params of `instructions/previewModelRuleMatches`: the tags of a model rule being edited, each list empty for "any".
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct InstructionsPreviewModelRuleMatchesParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provider: Vec<String>,
+    /// Exact ids, `family*` / `prefix*` patterns, or raw ids with `:`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model: Vec<String>,
+    /// `lead`, `mixy`, `bot`, `agent`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub role: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub language: Vec<String>,
+}
+
+/// Session role of a route in `instructions/previewModelRuleMatches`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum ModelRuleRole {
+    Lead,
+    Mixy,
+    Bot,
+    Agent,
+}
+
+/// A configured route reached by `instructions/previewModelRuleMatches`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct ModelRuleMatchedRoute {
+    pub role: ModelRuleRole,
+    /// Agent or bot id for `agent`, `bot`, and `mixy` routes; omitted for `lead`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    /// Stored display name for `bot` and `mixy` routes when set; omitted when absent so the renderer translates by `role`/`agentId`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// True when this entry is in the route's fallback chain rather than its primary route.
+    pub fallback: bool,
+    pub provider: String,
+    pub model: String,
+    /// True when the route's effective response language is unknown; only a rule without a `language` filter reaches such a route.
+    pub language_unknown: bool,
+}
+
+/// Result of `instructions/previewModelRuleMatches`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct InstructionsPreviewModelRuleMatchesResult {
+    pub routes: Vec<ModelRuleMatchedRoute>,
+    pub count: u32,
+    pub stale_providers: Vec<String>,
+    pub stale_models: Vec<String>,
 }
 
 /// Params of `instructions/listHarnessTools`.
@@ -1710,6 +1776,9 @@ pub struct ConfigGetSessionTitleSettingsParams {
 pub struct ConfigGetHeartbeatSettingsParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<ThreadId>,
+    /// The bot whose check-ins are read; none for Mixy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
 }
 
 /// Params of `config/getReactionSettings`.
@@ -1895,6 +1964,9 @@ pub struct ConfigSetHeartbeatEnabledParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<ThreadId>,
     pub enabled: bool,
+    /// The bot whose check-ins change; none for Mixy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
 }
 
 has_op_id!(ConfigSetHeartbeatEnabledParams);
@@ -2012,6 +2084,9 @@ pub struct ConfigSetHeartbeatIntervalParams {
     pub thread_id: Option<ThreadId>,
     #[cfg_attr(feature = "codegen", ts(type = "number"))]
     pub minutes: i64,
+    /// The bot whose check-ins change; none for Mixy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
 }
 
 has_op_id!(ConfigSetHeartbeatIntervalParams);

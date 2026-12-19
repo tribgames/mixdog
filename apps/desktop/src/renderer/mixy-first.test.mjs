@@ -10,6 +10,7 @@ const { readMixyStatus, resetMixyStatus } = await import('./mixy-identity.ts');
 
 const AGENTS = [{ id: 'maintainer', label: 'Maintainer', locked: true }];
 const MODELS = [{ provider: 'openai', model: 'test-model', display: 'Test model', effortOptions: [] }];
+const DEFAULT_MIXY_BODY = '- Default Mixy rule.';
 
 async function settle() {
   await act(async () => {
@@ -45,7 +46,7 @@ async function waitFor(find) {
   return null;
 }
 
-function mount(t, { created, name = '', failedStatusReads = 0 }) {
+function mount(t, { created, name = '', failedStatusReads = 0, failBodyRead = false }) {
   resetMixyStatus();
   const { dom, root } = installTestDom(t, {
     jsdom: { url: 'http://localhost/' },
@@ -87,6 +88,10 @@ function mount(t, { created, name = '', failedStatusReads = 0 }) {
         throw new Error('Service control session is unavailable.');
       }
       if (capability === 'getLeadStatus') return status();
+      if (capability === 'getLeadAgentBody') {
+        if (failBodyRead) throw new Error('rules unreadable');
+        return { value: DEFAULT_MIXY_BODY };
+      }
       if (capability === 'saveLeadIdentity') {
         lead = { name: args[0].name ?? lead.name, avatar: args[0].avatar ?? lead.avatar };
         return status();
@@ -184,6 +189,10 @@ test('no Mixy: the pane is empty, the dialog does not auto-open, and on request 
   assert.ok(shown.querySelector('.mixy-create-face .agent-contact-badge'), 'the face carries the star');
   assert.doesNotMatch(shown.textContent, /fixed/);
   assert.equal(shown.querySelector('input[name="agent-description"]').value, 'Primary assistant');
+  await settle();
+  const body = shown.querySelector('textarea[aria-label="AGENT.md"]');
+  assert.equal(body.value, DEFAULT_MIXY_BODY, 'prefilled with effective MIXY.md rules');
+  assert.equal(body.placeholder, 'Write how the representative bot works.');
   assert.equal(
     calls.some(([call]) => call === 'openAgentHome'),
     false,
@@ -397,6 +406,50 @@ test('creating a renamed representative saves its name and face', async (t) => {
     calls.some(([call]) => call === 'saveAgentDefinition'),
     false,
     'the representative is not a custom agent'
+  );
+});
+
+test('creating the representative without editing AGENT.md skips saveLeadAgentBody; clearing it restores default', async (t) => {
+  const untouched = mount(t, { created: false });
+  await untouched.render();
+  assert.ok(await openFromEmptyState(untouched.document));
+  await settle();
+  await untouched.submit();
+  assert.equal(
+    untouched.calls.some(([call]) => call === 'saveLeadAgentBody'),
+    false,
+    'unchanged prefilled default is not rewritten'
+  );
+
+  const cleared = mount(t, { created: false });
+  await cleared.render();
+  assert.ok(await openFromEmptyState(cleared.document));
+  await settle();
+  await cleared.type(dialog(cleared.document).querySelector('textarea[aria-label="AGENT.md"]'), '   ');
+  await cleared.submit();
+  assert.deepEqual(
+    cleared.calls.filter(([call]) => call === 'saveLeadAgentBody'),
+    [['saveLeadAgentBody', '']]
+  );
+});
+
+test('if loading Mixy rules fails, AGENT.md is locked so creating does not overwrite default rules', async (t) => {
+  const { document, calls, render, submit } = mount(t, { created: false, failBodyRead: true });
+  await render();
+  const shown = await openFromEmptyState(document);
+  await settle();
+  const body = shown.querySelector('textarea[aria-label="AGENT.md"]');
+  assert.equal(body.disabled, true);
+  assert.equal(body.value, '');
+  assert.match(shown.textContent, /Something went wrong\./);
+  await submit();
+  assert.equal(
+    calls.some(([call]) => call === 'saveLeadAgentBody'),
+    false
+  );
+  assert.equal(
+    calls.some(([call]) => call === 'setLeadCreated'),
+    true
   );
 });
 

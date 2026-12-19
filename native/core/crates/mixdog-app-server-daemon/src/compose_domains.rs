@@ -446,7 +446,8 @@ pub async fn compose_domains_pre(inputs: &DomainInputs) -> Result<PreDomains, Co
 /// system, diagnostics).
 pub async fn compose_domains_post(inputs: &DomainInputs, post: PostSeams, pre: PreDomains) -> Result<ComposedDomains, ComposeDomainsError> {
     let PreDomains { mut services, mut transfer_sources, state, config, tool_modules, watcher, late, extensions, setup_requests, update_cell, .. } = pre;
-    let rows = rows::build(inputs, &config, state.publisher.clone(), tool_modules.clone(), post.session_attachments, post.harness_tools).await?;
+    let rows =
+        rows::build(inputs, &config, state.publisher.clone(), tool_modules.clone(), post.session_attachments, post.harness_tools, post.doctor.clone()).await?;
     update_cell.bind(rows.update.clone());
     // Node starts its self-update controller's boot check with the runtime (`wireSelfUpdate`).
     drop(rows.update.start_boot_check());

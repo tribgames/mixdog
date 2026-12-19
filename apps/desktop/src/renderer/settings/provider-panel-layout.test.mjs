@@ -82,6 +82,16 @@ async function mountPanel(t, setup = SETUP, saveKey = async () => true, extraDat
 }
 const click = (el) => act(async () => el.dispatchEvent(new window.MouseEvent('click', { bubbles: true })));
 const buttonIn = (scope, label) => [...scope.querySelectorAll('button')].find((el) => el.textContent.trim() === label);
+const vertexMode = (row) => row.querySelector('[role="combobox"][aria-label="Vertex AI authentication"]');
+/** The open Vertex AI authentication menu's options. */
+const vertexModeOptions = async (row) => {
+  if (vertexMode(row).getAttribute('aria-expanded') !== 'true') await click(vertexMode(row));
+  return [
+    ...document.getElementById(vertexMode(row).getAttribute('aria-controls')).querySelectorAll('[role="option"]'),
+  ];
+};
+const pickVertexMode = async (row, label) =>
+  click((await vertexModeOptions(row)).find((option) => option.textContent === label));
 
 test('the page runs OAuth, API-key, custom providers and ends with the usage-limits group', async (t) => {
   await mountPanel(t);
@@ -215,9 +225,9 @@ test('Vertex AI switches to gcloud login, shows the detected login and saves wit
   });
   const row = [...document.querySelectorAll('.settings-resource')].find((r) => r.textContent.includes('Vertex AI'));
   await click(buttonIn(row, 'Connect'));
-  const modes = [...row.querySelectorAll('[role="group"][aria-label="Vertex AI authentication"] button')];
+  assert.equal(vertexMode(row).textContent, 'Service account key');
   assert.deepEqual(
-    modes.map((button) => [button.textContent, button.getAttribute('aria-pressed')]),
+    (await vertexModeOptions(row)).map((option) => [option.textContent, option.getAttribute('aria-selected')]),
     [
       ['Service account key', 'true'],
       ['gcloud login (ADC)', 'false'],
@@ -227,8 +237,9 @@ test('Vertex AI switches to gcloud login, shows the detected login and saves wit
   assert.ok(row.querySelector('input[aria-label="Vertex AI service-account JSON key"]'));
   assert.equal(row.querySelector('.settings-resource-meta'), null);
 
-  await click(modes[1]);
-  assert.equal(modes[1].getAttribute('aria-pressed'), 'true');
+  await pickVertexMode(row, 'gcloud login (ADC)');
+  assert.equal(vertexMode(row).textContent, 'gcloud login (ADC)');
+  assert.equal(vertexMode(row).getAttribute('aria-expanded'), 'false');
   assert.equal(row.querySelector('input[aria-label="Vertex AI service-account JSON key"]'), null);
   assert.equal(
     row.querySelector('.settings-resource-meta')?.textContent,
@@ -255,8 +266,8 @@ test('Vertex AI saves an express-mode API key for the global location, without l
   });
   const row = [...document.querySelectorAll('.settings-resource')].find((r) => r.textContent.includes('Vertex AI'));
   await click(buttonIn(row, 'Connect'));
-  await click(buttonIn(row, 'API key (express mode)'));
-  assert.equal(buttonIn(row, 'API key (express mode)').getAttribute('aria-pressed'), 'true');
+  await pickVertexMode(row, 'API key (express mode)');
+  assert.equal(vertexMode(row).textContent, 'API key (express mode)');
   assert.equal(row.querySelector('input[aria-label="Vertex AI service-account JSON key"]'), null);
   assert.equal(row.querySelector('input[aria-label="Vertex AI location"]'), null);
   assert.equal(row.querySelector('input[aria-label="Vertex AI project ID override"]'), null);
@@ -293,7 +304,7 @@ test('Vertex AI shows the environment region only as a hint and saves a location
   });
   const row = [...document.querySelectorAll('.settings-resource')].find((r) => r.textContent.includes('Vertex AI'));
   await click(buttonIn(row, 'Connect'));
-  await click(buttonIn(row, 'gcloud login (ADC)'));
+  await pickVertexMode(row, 'gcloud login (ADC)');
   const findLocation = () => row.querySelector('input[aria-label="Vertex AI location"]');
   const location = findLocation();
   assert.equal(location.value, '');
@@ -303,7 +314,7 @@ test('Vertex AI shows the environment region only as a hint and saves a location
     act(async () => findLocation().form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
   await submit();
   await click(buttonIn(row, 'Connect'));
-  await click(buttonIn(row, 'gcloud login (ADC)'));
+  await pickVertexMode(row, 'gcloud login (ADC)');
   await act(async () => {
     findLocation().value = 'europe-west4';
   });
@@ -635,7 +646,13 @@ test('OAuthControl for acp-antigravity supports manual redirect paste, wait labe
   await act(async () => codeInput.form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
   assert.deepEqual(
     runs.filter(([capability]) => capability === 'completeOAuthProviderLogin'),
-    [['completeOAuthProviderLogin', ['flow-acp-1', 'http://127.0.0.1:41234/callback?code=abc'], 'oauth-complete-acp-antigravity']]
+    [
+      [
+        'completeOAuthProviderLogin',
+        ['flow-acp-1', 'http://127.0.0.1:41234/callback?code=abc'],
+        'oauth-complete-acp-antigravity',
+      ],
+    ]
   );
   await act(async () =>
     pushLoginUpdate({

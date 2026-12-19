@@ -25,11 +25,11 @@ function BrowserTabGlyph({ tab }: { tab: DesktopBrowserTab }) {
   const [favicon, onFaviconError] = useLoadableFavicon(
     useBrowserSiteFavicon(tab.kind === 'popup' ? undefined : tab.url)
   );
-  if (tab.kind === 'popup') return <ExternalLink size={15} aria-hidden="true" />;
+  if (tab.kind === 'popup') return <ExternalLink size={16} aria-hidden="true" />;
   if (favicon) {
     return <img className="browser-tab-favicon" src={favicon} alt="" draggable={false} onError={onFaviconError} />;
   }
-  return <Globe size={15} aria-hidden="true" />;
+  return <Globe size={16} aria-hidden="true" />;
 }
 
 export function BrowserTabStrip({
@@ -140,7 +140,7 @@ export function BrowserTabStrip({
                   openMenu(tab, title, elementMenuPoint(event.currentTarget));
                 }}
               >
-                {tab.loading ? <ProgressSpinner size={15} aria-hidden="true" /> : <BrowserTabGlyph tab={tab} />}
+                {tab.loading ? <ProgressSpinner size={16} aria-hidden="true" /> : <BrowserTabGlyph tab={tab} />}
                 {tab.owner ? (
                   <span>
                     <span className="browser-tab-owner">{tab.owner}</span> · {pageTitle}
@@ -174,7 +174,7 @@ export function BrowserTabStrip({
           data-tooltip={t('New tab')}
           onClick={() => void run(onCreate)}
         >
-          <Plus size={15} />
+          <Plus size={16} />
         </button>
       )}
     </div>

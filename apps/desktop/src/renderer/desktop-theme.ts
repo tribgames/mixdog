@@ -307,7 +307,9 @@ export function adoptHostThemePreference(value: string): boolean {
 function applyDesktopTheme(value: unknown): string {
   const resolved = resolveRegisteredThemeId(themeId(value)) ?? DEFAULT_THEME_ID;
   const root = document.documentElement;
-  suppressThemeSwapTransitions(root);
+  // Re-applying the painted theme (boot) swaps nothing: holding every
+  // transition for two frames would only restyle the whole document twice.
+  if (root.dataset.mixdogTheme !== resolved || !builtinTheme(resolved)) suppressThemeSwapTransitions(root);
   root.dataset.mixdogTheme = resolved;
   root.style.colorScheme = resolved === 'light' ? 'light' : 'dark';
   document

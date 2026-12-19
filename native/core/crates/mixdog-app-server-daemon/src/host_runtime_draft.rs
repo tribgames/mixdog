@@ -138,7 +138,7 @@ impl HostRuntime for LiveHostRuntime {
         self.reuses.clear_session(id);
         self.read_state.forget_session(id);
         let header = self.directory.handle(&ThreadId::from(id)).map(|handle| handle.header_snapshot()).unwrap_or_default();
-        let owner_is_agent = header.get("owner").and_then(Value::as_str) == Some("agent");
+        let owner_is_agent = mixdog_store::agent_mode::is_agent_owner(&header);
         // Node `getMemoryAgentId()` = `resolveSessionMode({ session, sessionId, profile }).agentId`: the reserved id, then the owning agent; a Lead created with a
         // `homeAgent` profile keeps that agent in its header `agent` (never the `lead` default), which is the profile's seat in the resolver.
         let memory_agent_id = memory_agent_id(id, &header);

@@ -124,6 +124,21 @@ public final class MixdogNativeHost implements WebViewCompat.WebMessageListener 
     return false;
   }
 
+  /**
+   * An http(s) page in the device's browser. A native intent needs no user gesture, unlike the
+   * page's window.open after an await (sign-in links open once the server answered).
+   */
+  private boolean openExternalUrl(String url) {
+    if (!NavigationPolicy.isExternalWebUrl(url)) return false;
+    try {
+      activity.startActivity(
+          new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+      return true;
+    } catch (Exception e) {
+      return false;
+    }
+  }
+
   void onDestroy() {
     updater.close();
     fileSave.onDestroy();
@@ -181,7 +196,9 @@ public final class MixdogNativeHost implements WebViewCompat.WebMessageListener 
       }
       if (MixdogDictation.handles(method)) {
         dictation.handle(
-            method, safeArgs, result -> activity.runOnUiThread(() -> reply(replyProxy, id, result)));
+            method,
+            safeArgs,
+            result -> activity.runOnUiThread(() -> reply(replyProxy, id, result)));
         return;
       }
       reply(replyProxy, id, handle(method, safeArgs, OriginPolicy.isBundled(origin)));
@@ -277,7 +294,9 @@ public final class MixdogNativeHost implements WebViewCompat.WebMessageListener 
           MixdogOrigins.save(activity, OriginPolicy.sanitize(list));
           return "true";
         case "getNativeCapabilities":
-          return "{\"fileSave\":1}";
+          return "{\"fileSave\":1,\"openExternal\":1}";
+        case "openExternalUrl":
+          return openExternalUrl(args.optString("url", "")) ? "true" : "false";
         case "getPushState":
           return state().toString();
         case "requestPush":

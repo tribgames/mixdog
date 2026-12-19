@@ -45,9 +45,12 @@ use mixdog_protocol::TurnId;
 use mixdog_rt::Scope;
 use mixdog_rt::Scoped;
 use mixdog_rt::TaskClass;
+use mixdog_tools::orch::agent::TaskResult;
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
+use crate::agent_tool::board::JobOwner;
+use crate::agent_tool::board::NewJob;
 use crate::env::Clock;
 use crate::env::GateAsk;
 use crate::env::GateCall;
@@ -108,6 +111,22 @@ pub struct ToolEnv {
     pub notify: Option<ToolNotify>,
     /// The turn review the edit tools publish their per-call card diff to (`registerEditToolUiDiff`).
     pub review: Option<Arc<dyn mixdog_core_api::turn_review::TurnReviewApi>>,
+    /// Where a call that new user input moves out of the foreground goes on ([`detaches_on_input`]); `None` keeps every
+    /// call in the foreground.
+    pub background: Option<ToolBackground>,
+}
+
+/// What a call moved to the background on new user input needs: the wake that tells of the input and the table of
+/// background tool calls that runs it on, delivers its result to the session and cancels it.
+#[derive(Clone)]
+pub struct ToolBackground {
+    pub wake: Arc<mixdog_tools::exec::WakeHub>,
+    pub calls: crate::agent_tool::board::JobBoard,
+}
+
+/// The calls new user input moves to the background: long reads whose result can arrive later as a task notification.
+fn detaches_on_input(name: &str) -> bool {
+    matches!(name, "explore" | "web_search" | "web_fetch")
 }
 
 /// Node `path.resolve(cwd, value)`: the path against `cwd`, with `.` and `..` removed and no file system consulted.
@@ -361,11 +380,39 @@ fn cancelled_text(signal: &crate::cancel::Cancel) -> String {
 
 /// Aborts a spawned task when its waiter stops waiting for it: a tool task's dispatcher, whether it
 /// ended the wait (cancel, deadline) or was itself dropped by the batch, or an [`on_own_task`](crate::one_shot::on_own_task) caller.
-pub(crate) struct AbortOnDrop(pub(crate) tokio::task::AbortHandle);
+pub(crate) struct AbortOnDrop(Option<tokio::task::AbortHandle>);
+
+impl AbortOnDrop {
+    pub(crate) fn new(handle: tokio::task::AbortHandle) -> Self {
+        Self(Some(handle))
+    }
+
+    /// The task outlives its waiter: it was handed on to run in the background.
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
-        self.0.abort();
+        if let Some(handle) = &self.0 {
+            handle.abort();
+        }
+    }
+}
+
+/// The execution of a call, over as its tool task ends or when the call is handed on to the background, whichever comes first.
+type SharedExecution = Arc<std::sync::Mutex<Option<crate::execution::Execution>>>;
+
+fn end_execution(execution: &SharedExecution) {
+    drop(execution.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
+}
+
+struct EndsExecution(SharedExecution);
+
+impl Drop for EndsExecution {
+    fn drop(&mut self) {
+        end_execution(&self.0);
     }
 }
 
@@ -736,6 +783,7 @@ mod tests {
             response: None,
             computer_coordinate_space: Default::default(),
             ignore_user_input_wake: false,
+            artifacts: None,
             live_cwd: None,
             clock: Arc::new(NoClock),
             tool_env: ToolEnv {
@@ -751,6 +799,7 @@ mod tests {
                 deadline_of: deadline.map(|d| Arc::new(move |_: &ToolSpec| Some(d)) as DeadlineFn),
                 notify: None,
                 review: None,
+                background: None,
             },
             signal: crate::cancel::Cancel::from_token(&cancel),
             cancel,
@@ -1020,6 +1069,8 @@ pub(crate) struct CallEnv {
     pub(crate) computer_coordinate_space: mixdog_core_api::domain::computer::CoordinateSpace,
     /// Passive tool waits ignore queued `UserInput` wakes ([`CallOptions::ignore_user_input_wake`]).
     pub(crate) ignore_user_input_wake: bool,
+    /// Where the run offloads a large result; a call moved to the background offloads its result here too.
+    pub(crate) artifacts: Option<Arc<dyn crate::offload::ArtifactStore>>,
 }
 /// When an agent outside the loop must have the answer to the call it waits on ([`CallOptions::answer_by`]), shared by a run
 /// and its calls: cleared for a call that agent no longer waits on, which a tool that has not started yet then never sees.
@@ -1461,6 +1512,13 @@ async fn execute_gated(
     let execution = execution.unwrap_or_else(|| crate::execution::Execution::start(&env.tool_env.progress, &call.id));
     let mut ctx = tool_context(env, &call.id, spec, cwd, timeout, &target, edit_occurrence);
     ctx.progress = execution.reports();
+    let background = env.tool_env.background.clone().filter(|_| !env.ignore_user_input_wake && detaches_on_input(&spec.name));
+    // A call that may go on in the background holds a token of its own: the turn's stop reaches it only while it is in the
+    // foreground, and once it is handed on only its task's cancel, its session's close or the turn's undo ends it.
+    if background.is_some() {
+        ctx.cancel = CancellationToken::new();
+    }
+    let parent_task_id = ctx.options.parent_task_id.clone();
     let unchanged = name == target.name && call.arguments == target.args && target.schema_name.is_none() && target.connector_account.is_none();
     let mut args = target.args;
     crate::coerce::coerce_args_to_schema(&mut args, &spec.input_schema);
@@ -1493,14 +1551,69 @@ async fn execute_gated(
     let execution_started_at = env.clock.now_ms();
     // The call's lane jobs name the tool when one waits past the lanes' slow-wait threshold.
     let label = mixdog_rt::tool_label(&execution_name);
-    let turn = env.cancel.clone();
+    let turn = if background.is_some() { tool_cancel.clone() } else { env.cancel.clone() };
+    let execution: SharedExecution = Arc::new(std::sync::Mutex::new(Some(execution)));
+    let ends = EndsExecution(Arc::clone(&execution));
     let mut handle = mixdog_rt::spawn("agent.tool", TaskClass::Work, async move {
         // Over as the tool returns, before anything waits to learn of it, or as this task is dropped.
-        let _execution = execution;
+        let _execution = ends;
         crate::compact::blob_reads::within_turn(turn, mixdog_rt::in_tool_call(label, tool.call(&ctx, args))).await
     });
-    let _abort = AbortOnDrop(handle.abort_handle());
-    let (waited, past_deadline) = wait_for_tool(&mut handle, read_only_io, &env.cancel, deadline, &tool_cancel).await;
+    let mut abort = AbortOnDrop::new(handle.abort_handle());
+    // What the call's tool left running ends with the call when it ends in the foreground, dropped or settled; handed on, it
+    // ends with its task.
+    let mut held = background.as_ref().map(|_| tool_cancel.clone().drop_guard());
+    let (waited, past_deadline) = match &background {
+        None => wait_for_tool(&mut handle, read_only_io, &env.cancel, deadline, &tool_cancel).await,
+        Some(background) => {
+            let input = background.wake.watch_user_input(&env.tool_env.thread_id);
+            let foreground = tokio::select! {
+                biased;
+                waited = wait_for_tool(&mut handle, read_only_io, &env.cancel, deadline, &tool_cancel) => Some(Some(waited)),
+                () = env.cancel.cancelled() => Some(None),
+                _ = input.released() => None,
+            };
+            drop(input);
+            let label = background_label(&target_args_for_hook);
+            let admitted = match foreground {
+                Some(waited) => Err(waited),
+                None => {
+                    let launch = Launch { call_id: &call.id, tool: &execution_name, label: label.as_deref(), parent_task_id: parent_task_id.as_deref() };
+                    admitted(env, background, launch).await.map_err(|()| None)
+                }
+            };
+            match admitted {
+                Ok(admission) => {
+                    abort.disarm();
+                    if let Some(held) = held.take() {
+                        drop(held.disarm());
+                    }
+                    end_execution(&execution);
+                    // The placeholder answer is no result of the call: nothing of it is kept for reuse.
+                    drop(reuse_write);
+                    drop(mutation_guard);
+                    let running = Running { handle, cancel: tool_cancel, label };
+                    return detached(
+                        env,
+                        &call.id,
+                        &execution_name,
+                        execution_cwd.as_path(),
+                        background,
+                        running,
+                        admission,
+                        (dispatch_started_at, execution_started_at),
+                    );
+                }
+                Err(Some(waited)) => waited,
+                // Stopped by the turn, or refused the background (its turn is being undone): the call ends in the foreground.
+                Err(None) => {
+                    tool_cancel.cancel();
+                    wait_for_tool(&mut handle, read_only_io, &env.cancel, deadline, &tool_cancel).await
+                }
+            }
+        }
+    };
+    drop(held);
     let execution_completed_at = env.clock.now_ms();
     let timing = |postprocess_started_at: i64| ToolTiming {
         dispatch_started_at,
@@ -1546,6 +1659,140 @@ async fn execute_gated(
             executed
         }
     }
+}
+
+/// A call's tool task as it is handed on to the background.
+struct Running {
+    handle: tokio::task::JoinHandle<ToolOutcome>,
+    /// The call's own token, which the task's cancel fires.
+    cancel: CancellationToken,
+    label: Option<String>,
+}
+
+/// What a background call names its work by: the address it fetches or the question it asks.
+fn background_label(args: &JsonValue) -> Option<String> {
+    let label = match args.get("url").or_else(|| args.get("query"))? {
+        JsonValue::String(text) => text.clone(),
+        JsonValue::Array(items) => items.iter().filter_map(JsonValue::as_str).collect::<Vec<_>>().join(", "),
+        _ => return None,
+    };
+    (!label.is_empty()).then_some(label)
+}
+
+/// What a call handed on to the background launches, as the turn's undo finds it.
+struct Launch<'a> {
+    call_id: &'a str,
+    tool: &'a str,
+    label: Option<&'a str>,
+    parent_task_id: Option<&'a str>,
+}
+
+/// The task a call handed on to the background runs as, with its launch recorded where the turn's other background work is.
+struct Admission {
+    task_id: String,
+    lease: Option<mixdog_core_api::work_provenance::WorkLease>,
+}
+
+/// Records the launch of the call's task under the turn that made it, so that undoing the turn stops the task and drops its
+/// report. `Err` when the record is refused (the turn is being undone) or cannot be kept.
+async fn admitted(env: &CallEnv, background: &ToolBackground, launch: Launch<'_>) -> Result<Admission, ()> {
+    let task_id = background.calls.new_task_id();
+    let Some(provenance) = background.calls.provenance() else {
+        return Ok(Admission { task_id, lease: None });
+    };
+    let (thread, turn) = (env.tool_env.thread_id.as_str(), env.tool_env.turn_id.as_str());
+    let parent_task_id = launch.parent_task_id.map(str::to_owned).or_else(|| provenance.parent_task_for_turn(thread, turn));
+    provenance.check_admission(thread, Some(turn), parent_task_id.as_deref()).map_err(drop)?;
+    let record = mixdog_core_api::work_provenance::LaunchProvenance {
+        task_id: task_id.clone(),
+        kind: mixdog_core_api::work_provenance::WorkKind::AgentTask,
+        origin_thread: thread.to_owned(),
+        turn_id: Some(turn.to_owned()),
+        tool_call_id: Some(launch.call_id.to_owned()),
+        parent_task_id,
+        operation: Some(launch.tool.to_owned()),
+        label: launch.label.map(str::to_owned),
+        worker_session_id: None,
+        worker_turn_id: None,
+        queued_id: None,
+        owns_worker_session: false,
+        promoted: false,
+        has_survivors: false,
+        host_pid: std::process::id(),
+        runtime_id: provenance.runtime_id().to_owned(),
+        state: mixdog_core_api::work_provenance::WorkState::Running,
+        admitted_at_ms: u64::try_from(env.clock.now_ms()).unwrap_or(0),
+        settled_at_ms: None,
+        completion_qid: None,
+    };
+    let lease = provenance.admit(record).await.map_err(drop)?;
+    Ok(Admission { task_id, lease: Some(lease) })
+}
+
+/// Hands a call whose tool still runs on to the session's table of background tool calls: the task ends with the call,
+/// its result reaches the session as a task notification, and a cancel of the task, the session's close or the turn's undo
+/// stops the call. The call answers now with the task's running row.
+#[allow(clippy::too_many_arguments, reason = "One hand-off of the call's parts.")]
+fn detached(
+    env: &CallEnv,
+    call_id: &str,
+    tool: &str,
+    cwd: &std::path::Path,
+    background: &ToolBackground,
+    running: Running,
+    admission: Admission,
+    (dispatch_started_at, execution_started_at): (i64, i64),
+) -> Executed {
+    let Running { handle, cancel, label } = running;
+    let Admission { task_id, lease } = admission;
+    let stop = handle.abort_handle();
+    let leftovers = cancel.clone().drop_guard();
+    let job = NewJob {
+        task_id: Some(task_id),
+        operation: tool.to_owned(),
+        label,
+        owner: JobOwner { caller_session_id: Some(env.tool_env.thread_id.as_str().to_owned()), ..JobOwner::default() },
+        cancel: Some(Arc::new(move || {
+            cancel.cancel();
+            stop.abort();
+        })),
+        cwd: Some(cwd.to_string_lossy().into_owned()),
+        ..NewJob::default()
+    };
+    let (name, artifacts) = (tool.to_owned(), env.artifacts.clone());
+    let task_id = background
+        .calls
+        .start(job, move |_| async move {
+            let _leftovers = leftovers;
+            let outcome = handle.await.map_err(|_| "The call was stopped before it ended.".to_owned())?;
+            background_result(outcome, &name, artifacts.as_deref()).await
+        })
+        .expect("the id the table made for the task is new");
+    if let Some(lease) = lease {
+        background.calls.lease_run(&task_id, lease);
+    }
+    let now = env.clock.now_ms();
+    let text = format!(
+        "background task\ntask_id: {task_id}\nsurface: tool\ntool: {tool}\nstatus: running\n\n{}",
+        mixdog_tools::exec::user_input_background_message(u64::try_from(now - execution_started_at).unwrap_or(0))
+    );
+    let mut message = AgentMessage::tool_text(call_id, text, ToolKind::Normal);
+    message.tool_timing =
+        Some(ToolTiming { dispatch_started_at, execution_started_at, execution_completed_at: now, postprocess_started_at: now, result_completed_at: now });
+    Executed { message, failed: false, ..Executed::error(call_id, String::new()) }
+}
+
+/// A background call's result as its task keeps it: the text the call would have answered with, a large body offloaded as
+/// the turn's results are, and a failure as the error the call would have answered with.
+async fn background_result(outcome: ToolOutcome, tool: &str, artifacts: Option<&dyn crate::offload::ArtifactStore>) -> Result<Option<TaskResult>, String> {
+    let mut output = outcome.map_err(|error| crate::agent_tool::dispatch::error_line(&error.message_for_model))?;
+    let mut content = render_output(std::mem::take(&mut output.parts));
+    let failed = result_text_failed(&content, tool, output.explicit_success);
+    if let Some(store) = artifacts {
+        content = crate::offload::offload_result(store, tool, &content, false).await;
+    }
+    let text = crate::message::content_text(&content);
+    if failed { Err(text) } else { Ok(Some(TaskResult::Content(text))) }
 }
 
 /// A tool's returned output as the call's answer.

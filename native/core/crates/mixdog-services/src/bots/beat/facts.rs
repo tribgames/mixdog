@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use mixdog_core_base::rooms::ids::{MIXY_AGENT_ID, agent_home_session_id, agent_id_of_home_session, room_id_of_session, room_member_of_session};
 
 use super::digest::{Entry, Facts, RoutineFact};
+use crate::bots::ids::schedule_owner_agent_id;
 use crate::bots::routine::{HEARTBEAT_SOURCE, RoutineKind};
 use crate::bots::runtime::RoutineRecords;
 
@@ -67,7 +68,7 @@ impl CatalogRow {
     fn user_facing(&self) -> bool {
         self.source_name != HEARTBEAT_SOURCE
             && self.source_type.to_lowercase() != "exec"
-            && (self.owner != "agent" || self.root_lead)
+            && (!mixdog_store::agent_mode::is_agent_owner_text(&self.owner) || self.root_lead)
             && self.visibility != "agent-only"
             && (self.bot().is_empty() || agent_id_of_home_session(&self.id).is_some())
     }
@@ -137,6 +138,7 @@ async fn scan_catalog(catalog: &dyn SessionCatalog, keep: impl Fn(&CatalogRow) -
     }
 }
 
+#[derive(Clone)]
 pub struct FactSources {
     pub catalog: Arc<dyn SessionCatalog>,
     pub watches: Arc<dyn TaskWatches>,
@@ -146,16 +148,19 @@ pub struct FactSources {
 }
 
 impl FactSources {
-    /// What happened since `since`. Rejects when any source cannot be read.
-    pub async fn collect(&self, since: i64) -> Result<Facts, String> {
+    /// What happened since `since` for `agent_id`'s check: everything for Mixy; for another bot
+    /// only its own task sessions, the approvals they wait on and the routines it owns. Rejects
+    /// when any source cannot be read.
+    pub async fn collect(&self, since: i64, agent_id: &str) -> Result<Facts, String> {
+        let mixy = agent_id == MIXY_AGENT_ID;
         let watched: std::collections::HashSet<String> = self.watches.task_session_ids().await?.into_iter().filter(|id| !id.is_empty()).collect();
         // A heartbeat's hidden session is an exec run the catalog never lists; its source keeps
         // it out here too.
         let scan = scan_catalog(self.catalog.as_ref(), |row| {
-            row.source_name != HEARTBEAT_SOURCE && room_member_of_session(&row.id).is_none() && row.activity() > since
+            row.source_name != HEARTBEAT_SOURCE && room_member_of_session(&row.id).is_none() && row.activity() > since && (mixy || row.bot() == agent_id)
         })
         .await?;
-        let home = agent_home_session_id(MIXY_AGENT_ID).unwrap_or_default();
+        let home = agent_home_session_id(agent_id).unwrap_or_default();
         let mut sessions = Vec::new();
         let mut tasks = Vec::new();
         for row in &scan.rows {
@@ -169,7 +174,7 @@ impl FactSources {
             };
             if bot.is_empty() || agent_id_of_home_session(&row.id).is_some() {
                 // Only a session the user talks in: never an exec or memory run or a Lead's
-                // delegated agent. Mixy's own chat is hers and the user's: it is never news to her.
+                // delegated agent. The bot's own chat is its and the user's: it is never news to it.
                 let room = room_id_of_session(&row.id).is_some();
                 if row.id != home && row.user_facing() {
                     sessions.push(Entry { room, ..entry });
@@ -179,12 +184,15 @@ impl FactSources {
             }
             // A task session still working is told once it finishes.
         }
-        let held = self.held.pending().await?;
+        // The held requests of unattended runs name no bot: only Mixy's check counts them.
+        let held = if mixy { self.held.pending().await? } else { 0 };
         let approvals = held + scan.rows.iter().filter(|row| self.catalog.awaiting_approval(&row.id)).count();
         let mut routines = Vec::new();
         for kind in [RoutineKind::Schedule, RoutineKind::Webhook] {
             for row in self.routines.list(kind).await? {
-                routines.push(RoutineFact { kind, name: row.name, enabled: row.enabled, failures: row.consecutive_failures });
+                if mixy || schedule_owner_agent_id(Some(&row.owner_agent_id)) == agent_id {
+                    routines.push(RoutineFact { kind, name: row.name, enabled: row.enabled, failures: row.consecutive_failures });
+                }
             }
         }
         Ok(Facts { sessions, tasks, approvals: approvals as u64, routines })

@@ -76,11 +76,24 @@ public class QueueCheck {
     eq(NavigationPolicy.allowMainFrame("https://relay.example.com.evil.net/", saved), false, "lookalike redirect target");
     eq(NavigationPolicy.allowMainFrame("http://relay.example.com/", saved), false, "downgrade redirect target");
     eq(NavigationPolicy.allowMainFrame("javascript:alert(1)", saved), false, "script url");
+    eq(NavigationPolicy.isExternalWebUrl("https://accounts.example.com/o/oauth2/auth?client_id=a&scope=x%20y#f"), true, "https page opens outside");
+    eq(NavigationPolicy.isExternalWebUrl("HTTP://example.com"), true, "http without a path, any case");
+    eq(NavigationPolicy.isExternalWebUrl("http://localhost:8080/cb"), true, "loopback is still a web page");
+    eq(NavigationPolicy.isExternalWebUrl("javascript:alert(1)"), false, "script url never leaves");
+    eq(NavigationPolicy.isExternalWebUrl("intent://scan/#Intent;scheme=zxing;end"), false, "intent url");
+    eq(NavigationPolicy.isExternalWebUrl("file:///sdcard/x"), false, "file url");
+    eq(NavigationPolicy.isExternalWebUrl("mailto:a@b.c"), false, "mailto url");
+    eq(NavigationPolicy.isExternalWebUrl("https:///path"), false, "no host");
+    eq(NavigationPolicy.isExternalWebUrl("https://exa mple.com/"), false, "space in host");
+    eq(NavigationPolicy.isExternalWebUrl("https://example.com/a\\nb"), false, "control character");
+    eq(NavigationPolicy.isExternalWebUrl(" https://example.com/"), false, "leading space");
+    eq(NavigationPolicy.isExternalWebUrl(""), false, "empty");
+    eq(NavigationPolicy.isExternalWebUrl(null), false, "null");
     eq(Arrays.toString(WebViewInsets.margins(12, 80, 12, 48, 0)), "[12, 80, 12, 48]", "closed keyboard keeps the bars");
     eq(Arrays.toString(WebViewInsets.margins(0, 80, 0, 0, 900)), "[0, 80, 0, 900]", "keyboard lifts the bottom");
     eq(Arrays.toString(WebViewInsets.margins(0, 80, 0, 48, 900)), "[0, 80, 0, 900]", "keyboard covers the navigation bar, never stacks");
     if (failures > 0) System.exit(1);
-    System.out.println("pending queue + navigation policy + webview insets (java): ok");
+    System.out.println("pending queue + navigation policy + external url + webview insets (java): ok");
   }
 }
 `;

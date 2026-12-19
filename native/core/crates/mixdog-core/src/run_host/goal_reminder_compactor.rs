@@ -92,18 +92,36 @@ impl Compactor for GoalReminderCompactor {
     }
 
     async fn compact(&self, request: CompactRequest<'_>) -> Result<CompactOutput, CompactError> {
-        let reminder = self.port.compaction_goal_reminder(false).await.ok().flatten();
-        let prefix = reminder.as_ref().map(|reminder| reminder.content.clone()).unwrap_or_default();
-        let carried = reminder.map(|reminder| Carried { port: Some(self.port.clone()), revision: reminder.revision });
-        let outcome = self.inner.compact(with_prefix(&request, &prefix)).await;
-        let adopted = match &outcome {
-            Ok(output) => !output.skipped && output.messages != request.messages,
-            Err(_) => true,
-        };
-        if let Some(carried) = carried {
-            if adopted { carried.acknowledge().await } else { carried.keep() }
-        }
-        outcome
+        self.compact_with(request, None).await
+    }
+
+    async fn compact_prepared(
+        &self,
+        request: CompactRequest<'_>,
+        prepared: &mixdog_agent::compact::prep::PreparedSummary,
+    ) -> Result<CompactOutput, CompactError> {
+        self.compact_with(request, Some(prepared)).await
+    }
+
+    fn summary_prep(&self) -> Option<Arc<mixdog_agent::compact::prep::SummaryPrep>> {
+        self.inner.summary_prep()
+    }
+
+    fn can_prepare_summary(&self) -> Result<(), &'static str> {
+        self.inner.can_prepare_summary()
+    }
+
+    fn pin_summary(&self) -> Option<Arc<dyn Compactor>> {
+        self.inner.pin_summary()
+    }
+
+    async fn prepare_summary(
+        &self,
+        messages: &[AgentMessage],
+        budget_tokens: u64,
+        spent: Option<&mixdog_agent::env::SummarySpendLog>,
+    ) -> Option<Result<mixdog_agent::compact::compactor::Handoff, CompactError>> {
+        self.inner.prepare_summary(messages, budget_tokens, spent).await
     }
 
     async fn adopted(&self, messages: &[AgentMessage]) {
@@ -121,5 +139,30 @@ impl Compactor for GoalReminderCompactor {
     fn resized(&self, seated: &mixdog_agent::env::SeatedRoute) -> Option<Arc<dyn Compactor>> {
         let inner = self.inner.resized(seated)?;
         Some(Arc::new(Self::new(inner, self.port.clone())))
+    }
+}
+
+impl GoalReminderCompactor {
+    /// The pass with the Goal reminder carried on the kept latest request: its own summary, or the held one.
+    async fn compact_with(
+        &self,
+        request: CompactRequest<'_>,
+        prepared: Option<&mixdog_agent::compact::prep::PreparedSummary>,
+    ) -> Result<CompactOutput, CompactError> {
+        let reminder = self.port.compaction_goal_reminder(false).await.ok().flatten();
+        let prefix = reminder.as_ref().map(|reminder| reminder.content.clone()).unwrap_or_default();
+        let carried = reminder.map(|reminder| Carried { port: Some(self.port.clone()), revision: reminder.revision });
+        let outcome = match prepared {
+            Some(prepared) => self.inner.compact_prepared(with_prefix(&request, &prefix), prepared).await,
+            None => self.inner.compact(with_prefix(&request, &prefix)).await,
+        };
+        let adopted = match &outcome {
+            Ok(output) => !output.skipped && output.messages != request.messages,
+            Err(_) => true,
+        };
+        if let Some(carried) = carried {
+            if adopted { carried.acknowledge().await } else { carried.keep() }
+        }
+        outcome
     }
 }

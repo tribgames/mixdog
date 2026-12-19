@@ -54,6 +54,9 @@ pub enum Obs {
         status: TurnStatus,
         result: ResultInfo,
     },
+    /// The session's open turn loop as its runtime section shows it (`turnLoop`: what holds it by kind), `None` once it
+    /// closed: background work the session launched still runs while it is open.
+    Background(Option<Value>),
     /// A notification of a known method that does not fit its contract.
     Malformed(String),
 }
@@ -236,6 +239,7 @@ pub fn observe(notification: &RpcNotification) -> Vec<Obs> {
             vec![Obs::Stage { stage: text_of(params.get("stage")), detail: params.get("detail").cloned().filter(|detail| !detail.is_null()) }]
         }
         "thread/notification" => vec![Obs::Notification { content: text_of(params.get("content")), meta: params.get("meta").cloned().unwrap_or(Value::Null) }],
+        "thread/runtime/updated" => vec![Obs::Background(params.pointer("/value/turnLoop").filter(|open| !open.is_null()).cloned())],
         _ => Vec::new(),
     }
 }

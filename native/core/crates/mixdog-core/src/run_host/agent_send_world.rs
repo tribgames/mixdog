@@ -268,7 +268,8 @@ fn is_agent_child(session: &Value) -> bool {
     if !is_session_id(&parent) || parent == id {
         return false;
     }
-    either(session, "visibility", "sessionVisibility").to_lowercase() == "agent-only" || text(session, "owner").to_lowercase() == "agent"
+    either(session, "visibility", "sessionVisibility").to_lowercase() == "agent-only"
+        || session.as_object().is_some_and(mixdog_store::agent_mode::is_agent_owner)
 }
 
 pub struct AgentSendWorld {
@@ -415,7 +416,14 @@ impl SendWorld for AgentSendWorld {
 
     /// `agentSurface.enqueueTurn` (`agent-tree.mjs:170`): the cancel epoch is read first (:173)
     /// and checked again once the runtime took the prompt (:185).
-    async fn enqueue_turn(&self, session: &Value, prompt: &str, attachments: &[Value], context: Option<&Value>) -> Result<Option<Value>, String> {
+    async fn enqueue_turn(
+        &self,
+        session: &Value,
+        submission: &str,
+        prompt: &str,
+        attachments: &[Value],
+        context: Option<&Value>,
+    ) -> Result<Option<Value>, String> {
         let id = self.open_child(session).await.map_err(|e| e.to_string())?;
         let epoch = self.sessions.assert_admission(&id, None)?;
         if !self.runtime.facts(&id).is_some_and(|facts| facts.state_busy()) {
@@ -425,7 +433,6 @@ impl SendWorld for AgentSendWorld {
             Value::String(text) => text.clone(),
             other => mixdog_js::value_to_string(other),
         });
-        let submission = format!("agent-message-{}", uuid::Uuid::new_v4());
         let content = handoff_content(prompt, attachments);
         // `attachmentsForIntake` sizes a stored attachment's record by its file, the claimed size
         // only when the file is not there; the content part keeps the claimed size.
@@ -436,7 +443,7 @@ impl SendWorld for AgentSendWorld {
                 sizes.insert(reference.to_owned(), u32::try_from(size).map_err(|_| format!("attachment {reference} is too large"))?);
             }
         }
-        let queued_id = match self.queue.submit_next(&id, content, &submission, context, sizes).await.map_err(|e| e.to_string())? {
+        let queued_id = match self.queue.submit_next(&id, content, submission, context, sizes).await.map_err(|e| e.to_string())? {
             Submitted::Queued(id) => id,
             Submitted::Idle => return Ok(None),
             Submitted::Refused => return Err(SendWorldError::NotAccepted.to_string()),
@@ -705,12 +712,12 @@ pub(super) mod tests {
         let live = Live { work: vec!["sess_c".into()], ..Live::default() };
         let rig = rig(vec![child("sess_c")], live, true, vec![]);
         let session = rig.world.session("sess_c").await.unwrap();
-        let queued = rig.world.enqueue_turn(&session, "next", &[], None).await.unwrap();
+        let queued = rig.world.enqueue_turn(&session, "agent-message-next", "next", &[], None).await.unwrap();
         assert_eq!(queued, Some(json!({ "queueDepth": 1 })));
         assert_eq!(*rig.queue.submitted.lock().unwrap(), [("sess_c".to_owned(), json!("next"), None)]);
 
         let idle = self::rig(vec![child("sess_c")], Live::default(), true, vec![]);
-        assert_eq!(idle.world.enqueue_turn(&session, "x", &[], None).await.unwrap(), None, "an idle session runs a job instead");
+        assert_eq!(idle.world.enqueue_turn(&session, "agent-message-x", "x", &[], None).await.unwrap(), None, "an idle session runs a job instead");
     }
 
     #[tokio::test]
@@ -738,8 +745,8 @@ pub(super) mod tests {
         world.queue = Arc::new(DirectoryQueue { directory: directory.clone() });
         let session = world.session(id).await.unwrap();
         assert!(world.is_busy(id).await);
-        let keep = world.enqueue_turn(&session, "keep", &[], None).await.unwrap().unwrap();
-        let undo = world.enqueue_turn(&session, "undo", &[], None).await.unwrap().unwrap();
+        let keep = world.enqueue_turn(&session, "agent-message-keep", "keep", &[], None).await.unwrap().unwrap();
+        let undo = world.enqueue_turn(&session, "agent-message-undo", "undo", &[], None).await.unwrap().unwrap();
         let retained = keep["queuedId"].as_str().expect("first queue id");
         let removed = undo["queuedId"].as_str().expect("second queue id");
         assert_ne!(retained, removed);
@@ -769,7 +776,7 @@ pub(super) mod tests {
         let mut rig = rig(vec![child("sess_c")], live, true, vec![]);
         rig.world.queue = Arc::new(Queue { accept: true, ended: true, submitted: Mutex::default(), sizes: Mutex::default() });
         let session = rig.world.session("sess_c").await.unwrap();
-        assert_eq!(rig.world.enqueue_turn(&session, "next", &[], None).await.unwrap(), None);
+        assert_eq!(rig.world.enqueue_turn(&session, "agent-message-next", "next", &[], None).await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -778,7 +785,7 @@ pub(super) mod tests {
         let rig = rig(vec![child("sess_c")], live, true, vec![]);
         let reference = "a".repeat(64);
         let file = json!({ "type": "file", "attachmentRef": reference, "sizeBytes": 3, "mimeType": "text/plain", "filename": "n.txt", "data": "inline" });
-        rig.world.enqueue_turn(&json!({ "id": "sess_c" }), "x", &[file], Some(&json!("more"))).await.unwrap();
+        rig.world.enqueue_turn(&json!({ "id": "sess_c" }), "agent-message-x", "x", &[file], Some(&json!("more"))).await.unwrap();
         let want = json!([{ "type": "text", "text": "x" }, { "type": "file", "attachmentRef": reference, "sizeBytes": 3, "mimeType": "text/plain", "filename": "n.txt" }]);
         assert_eq!(*rig.queue.submitted.lock().unwrap(), [("sess_c".to_owned(), want, Some("more".to_owned()))], "the part keeps its claimed size");
         assert_eq!(rig.queue.sizes.lock().unwrap()[0], BTreeMap::from([(reference, 11_u32)]), "the record takes the stored file's size");
@@ -789,7 +796,7 @@ pub(super) mod tests {
         let live = Live { work: vec!["sess_c".into()], ..Live::default() };
         let rig = rig(vec![child("sess_c")], live, true, vec![]);
         let file = json!({ "type": "file", "attachmentRef": "d".repeat(64), "sizeBytes": 3, "mimeType": "x/y", "filename": "f" });
-        rig.world.enqueue_turn(&json!({ "id": "sess_c" }), "x", &[file], None).await.unwrap();
+        rig.world.enqueue_turn(&json!({ "id": "sess_c" }), "agent-message-x", "x", &[file], None).await.unwrap();
         assert_eq!(rig.queue.submitted.lock().unwrap()[0].1[1]["sizeBytes"], json!(3));
         assert!(rig.queue.sizes.lock().unwrap()[0].is_empty(), "nothing stored: the claimed size stands");
     }
@@ -799,7 +806,7 @@ pub(super) mod tests {
         let live = Live { work: vec!["sess_c".into()], ..Live::default() };
         let mut rig = rig(vec![child("sess_c")], live, true, vec![]);
         rig.world.sessions = Arc::new(Rows(vec![child("sess_c")], true));
-        let error = rig.world.enqueue_turn(&json!({ "id": "sess_c" }), "x", &[], None).await.unwrap_err();
+        let error = rig.world.enqueue_turn(&json!({ "id": "sess_c" }), "agent-message-x", "x", &[], None).await.unwrap_err();
         assert_eq!(error, "agent session sess_c was cancelled during admission");
     }
 

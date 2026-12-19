@@ -318,9 +318,9 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
 .workspace-tabs[data-group-dragging="true"] {
   cursor: grabbing;
 }
-/* The tab X wears solid ink; the + takes the dock toggles' ink (above). */
+/* The tab X rests at the muted icon ink and lifts to solid ink on hover. */
 .workspace-tab-close {
-  color: var(--mx-text);
+  color: var(--mx-icon-muted);
 }
 /* 02-base pins every lucide stroke to 1px in CSS, which beats the element's
    strokeWidth attribute — a 1px cross reads as a lighter grey than solid
@@ -344,12 +344,10 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
   font-size: var(--mx-font-micro);
   line-height: var(--mx-line-micro);
 }
-.workspace-tab.dirty .workspace-tab-close:hover .workspace-tab-dirty-glyph::before {
-  content: "×";
-  font-size: 16px;
-}
+/* A dirty tab shows its dot; hover swaps in the same 14px X as a clean tab. */
+.workspace-tab.dirty .workspace-tab-close:not(:hover) .workspace-tab-dirty-close,
 .workspace-tab.dirty .workspace-tab-close:hover .workspace-tab-dirty-glyph {
-  font-size: 0;
+  display: none;
 }
 .workbench-explorer {
   min-height: 0;
@@ -501,11 +499,11 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
    stands in its reply. */
 [data-stream-fade],
 [data-stream-fade-box="box"] {
-  animation: markdown-stream-fade var(--mx-fade-ms, 150ms) linear backwards;
+  animation: markdown-stream-fade var(--mx-fade-ms, 280ms) ease-out backwards;
   animation-delay: var(--mx-fade-delay, 0ms);
 }
 [data-stream-fade-box="marker"]::marker {
-  animation: markdown-stream-fade-marker var(--mx-fade-ms, 150ms) linear backwards;
+  animation: markdown-stream-fade-marker var(--mx-fade-ms, 280ms) ease-out backwards;
   animation-delay: var(--mx-fade-delay, 0ms);
 }
 @keyframes markdown-stream-fade {
@@ -870,12 +868,14 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
   gap: 8px;
   margin-bottom: 6px;
 }
+/* A fixed frame from the first paint: the loading box, the picture once it loads and a box held across mounts are the
+   same size, so a picture arriving moves nothing around it. */
 .markdown-local-image {
   display: inline-block;
   vertical-align: middle;
-  min-width: 48px;
-  min-height: 48px;
-  max-width: min(100%, 360px);
+  width: 360px;
+  max-width: 100%;
+  height: 240px;
   appearance: none;
   padding: 0;
   border: 0;
@@ -890,9 +890,9 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
 }
 .markdown-local-image img {
   display: block;
-  max-width: 100%;
-  max-height: 240px;
-  object-fit: contain;
+  width: 100%;
+  height: 100%;
+  object-fit: scale-down;
 }
 /* Links wear the inline-code ink:
    the underline and, for files, the type glyph carry the affordance, and a

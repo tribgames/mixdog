@@ -62,6 +62,12 @@ pub trait MaintainerModel: Send + Sync {
 
     /// The reply and the model that answered it, within the caller's single deadline.
     async fn send(&self, routes: &[MaintainerRoute], system: &str, user: &str, max_output_tokens: u32) -> Result<(String, String), String>;
+
+    /// The user's own instructions and persona, added after the fixed system text (whose reply
+    /// format the parsers depend on); empty when there are none.
+    async fn instructions(&self) -> String {
+        String::new()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -189,7 +195,9 @@ impl Maintainer {
             return Ok(None);
         }
         let began = Instant::now();
-        let (reply, model) = mixdog_rt::time::timeout(TIMEOUT, self.model.send(&routes, &prompt.0, &prompt.1, max_output_tokens))
+        let extra = self.model.instructions().await;
+        let system = if extra.is_empty() { prompt.0 } else { format!("{}\n\n{extra}", prompt.0) };
+        let (reply, model) = mixdog_rt::time::timeout(TIMEOUT, self.model.send(&routes, &system, &prompt.1, max_output_tokens))
             .await
             .map_err(|_| "The operation was aborted due to timeout".to_owned())??;
         Ok(Some((reply, model, began.elapsed().as_millis())))
@@ -227,5 +235,40 @@ impl Maintainer {
         };
         mixdog_rt::node_stderr!("[heartbeat] review model={model} ms={ms} result={result}");
         Ok(review)
+    }
+}
+
+#[cfg(test)]
+mod instruction_tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    struct Recorder(Mutex<Vec<String>>, &'static str);
+
+    #[async_trait]
+    impl MaintainerModel for Recorder {
+        fn routes(&self) -> Vec<MaintainerRoute> {
+            vec![MaintainerRoute { provider: "fake".into(), model: "m".into(), ..Default::default() }]
+        }
+        async fn send(&self, _: &[MaintainerRoute], system: &str, _: &str, _: u32) -> Result<(String, String), String> {
+            self.0.lock().unwrap().push(system.to_owned());
+            Ok((NOTHING.to_owned(), "m".to_owned()))
+        }
+        async fn instructions(&self) -> String {
+            self.1.to_owned()
+        }
+    }
+
+    #[tokio::test]
+    async fn user_instructions_follow_the_fixed_system_text() {
+        for extra in ["", "# Additional Instructions\n\nFlag billing errors."] {
+            let model = Arc::new(Recorder(Mutex::default(), extra));
+            let answer = Maintainer::new(model.clone()).decide(&DecideInput::default()).await;
+            assert_eq!(answer, Ok(Some(Decision::Nothing)));
+            let sent = model.0.lock().unwrap()[0].clone();
+            let expected = if extra.is_empty() { system() } else { format!("{}\n\n{extra}", system()) };
+            assert_eq!(sent, expected);
+        }
     }
 }

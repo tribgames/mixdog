@@ -16,6 +16,7 @@ import {
   subscribeSshCleanupProgress,
 } from '../connections-core-api';
 import { t } from '../i18n';
+import { OpenSelect } from '../OpenSelect';
 import { record } from '../record-utils';
 import { providerLabel, rows, type CapabilityApi } from './capability-data';
 import { ConfirmDialog, ConnDialog } from './connection-dialogs';
@@ -82,35 +83,62 @@ function useModelAccess(api: CapabilityApi, settings: DesktopSshHostSettings | u
       return next;
     });
   };
-  return { providers, allowAll, setAllowAll, allowed, toggleProvider };
+  return { providers, allowAll, setAllowAll, allowed, setAllowed, toggleProvider };
 }
 
 type ModelAccess = ReturnType<typeof useModelAccess>;
 
-function ProviderChoices({ access }: { access: ModelAccess }) {
+const ALL_PROVIDERS = '';
+
+/** "Claude and 2 more": the first chosen provider and how many follow it. */
+function accessSummary(access: ModelAccess): string {
+  if (access.allowAll) return t('Every provider enabled on this PC');
+  const chosen = (access.providers ?? []).filter((provider) => access.allowed.has(provider.id));
+  if (!chosen.length) return t('None');
+  if (chosen.length === 1) return chosen[0].label;
+  return `${chosen[0].label} ${t('and {{n}} more', { n: chosen.length - 1 })}`;
+}
+
+function ProviderNote({ access }: { access: ModelAccess }) {
   const { providers } = access;
   if (access.allowAll) return null;
   if (providers === null) return <p className="conn-note">{t('Loading providers…')}</p>;
   if (providers.length === 0) return <p className="conn-note">{t('No provider is enabled on this PC.')}</p>;
-  return providers.map((provider) => (
-    <CheckRow
-      key={provider.id}
-      checked={access.allowed.has(provider.id)}
-      onChange={(on) => access.toggleProvider(provider.id, on)}
-    >
-      {provider.label}
-    </CheckRow>
-  ));
+  return null;
 }
 
 function ModelAccessFieldset({ access }: { access: ModelAccess }) {
+  const legend = t('Models this server can use');
+  const providers = access.providers ?? [];
   return (
     <fieldset className="ssh-providers">
-      <legend>{t('Models this server can use')}</legend>
-      <CheckRow checked={access.allowAll} onChange={access.setAllowAll}>
-        {t('Every provider enabled on this PC')}
-      </CheckRow>
-      <ProviderChoices access={access} />
+      <legend>{legend}</legend>
+      <OpenSelect
+        className="settings-select ssh-providers-select"
+        ariaLabel={legend}
+        multiple
+        values={access.allowAll ? [ALL_PROVIDERS] : [...access.allowed]}
+        displayValue={accessSummary(access)}
+        options={[
+          { value: ALL_PROVIDERS, label: t('Every provider enabled on this PC') },
+          ...providers.map((provider, index) => ({
+            value: provider.id,
+            label: provider.label,
+            separatorBefore: index === 0,
+          })),
+        ]}
+        onChange={(id) => {
+          if (id === ALL_PROVIDERS) {
+            access.setAllowAll(!access.allowAll);
+          } else if (access.allowAll) {
+            access.setAllowAll(false);
+            access.setAllowed(new Set([id]));
+          } else {
+            access.toggleProvider(id, !access.allowed.has(id));
+          }
+        }}
+      />
+      <ProviderNote access={access} />
       <p className="conn-note">{t('The server uses your accounts through this PC only while it is connected.')}</p>
     </fieldset>
   );

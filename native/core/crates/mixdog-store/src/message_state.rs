@@ -60,8 +60,10 @@ impl MessageRow {
         let conversational = matches!(role(message), Some("user" | "assistant"));
         let content = message.get("content").unwrap_or(&Value::Null);
         let routine_result = is_routine_result_message(message);
+        // A message the runtime wrote for the model (`meta.synthetic`) is no one's words to preview.
+        let synthetic = message.pointer("/meta/synthetic") == Some(&Value::Bool(true));
         // The preview and the last-message line of a message are cuts of one cleaned text.
-        let shown = (conversational && !routine_result).then(|| preview_text(&session_message_text(content))).flatten();
+        let shown = (conversational && !routine_result && !synthetic).then(|| preview_text(&session_message_text(content))).flatten();
         let cut = |text: Option<&str>, max| text.map_or_else(String::new, |text| summary_preview_cut(text, max));
         let preview = if role(message) == Some("user") && !routine_result { cut(shown.as_deref(), 240) } else { String::new() };
         let line = if !conversational {
@@ -96,7 +98,7 @@ pub struct StatsRows {
 impl StatsRows {
     pub fn into_stats(self, session: &str) -> MessageStats {
         let (last, last_routine) = match self.last {
-            Some((line, routine)) => (line, serde_json::from_str(&routine).expect("stored routine")),
+            Some((line, routine)) => (line, serde_json::from_str(&routine).unwrap_or(Value::Null)),
             None => (String::new(), Value::Null),
         };
         MessageStats {
@@ -164,5 +166,27 @@ mod tests {
         });
         let row = MessageRow::of(&routine);
         assert_eq!((row.preview.as_str(), row.line.as_str()), ("", "⏱ Schedule · nightly — all green"));
+    }
+
+    /// A runtime-written message (the quota retry's continuation) leaves neither a preview nor a last-message line.
+    #[test]
+    fn a_synthetic_message_has_no_preview_or_line() {
+        let row = MessageRow::of(&json!({
+            "role": "user",
+            "content": "Continue from where you left off.",
+            "meta": { "synthetic": true, "transcript": { "retryContinuation": true } },
+        }));
+        assert_eq!((row.preview.as_str(), row.line.as_str()), ("", ""));
+        assert!(row.counted);
+    }
+
+    /// A stored routine that does not parse reads as no routine, like a session without a last row.
+    #[test]
+    fn an_unparsable_stored_routine_reads_as_null() {
+        let rows =
+            |routine: &str| StatsRows { count: 1, real: 1, incoming: Vec::new(), preview: String::new(), last: Some(("line".to_owned(), routine.to_owned())) };
+        let stats = rows("{not json").into_stats("s1");
+        assert_eq!((stats.last.as_str(), &stats.last_routine), ("line", &Value::Null));
+        assert_eq!(rows(r#"{"kind":"schedule"}"#).into_stats("s1").last_routine, json!({ "kind": "schedule" }));
     }
 }

@@ -80,15 +80,10 @@
 .provider-accounts-policy .k {
   color: var(--mx-text-muted);
 }
-.provider-accounts-policy svg,
-.provider-accounts-refresh svg {
+.provider-accounts-policy svg {
   width: 14px;
   height: 14px;
   flex: none;
-}
-.provider-accounts-refresh {
-  background: transparent !important;
-  color: var(--mx-icon-muted) !important;
 }
 .row-overflow-menu.provider-accounts-policy-menu {
   width: 320px;
@@ -133,16 +128,16 @@
   padding: 0;
   border: 0;
   border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-action-bg);
-  box-shadow: var(--mx-action-ring);
+  color: var(--mx-icon-muted);
+  background: transparent;
   cursor: pointer;
 }
 .provider-account-add-button:hover:not(:disabled) {
-  background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-action-bg);
+  color: var(--mx-text);
+  background: var(--mx-hover);
 }
 .provider-account-add-button:active:not(:disabled) {
-  background: linear-gradient(var(--mx-pressed), var(--mx-pressed)), var(--mx-action-bg);
+  background: var(--mx-pressed);
 }
 .provider-account-add-button:disabled {
   opacity: var(--mx-op-disabled);

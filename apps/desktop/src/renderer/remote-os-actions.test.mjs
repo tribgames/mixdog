@@ -132,3 +132,140 @@ test('the remote openExternal routes loopback to the PC and the rest to the devi
     globalThis.window = previousWindow;
   }
 });
+
+async function withPhoneShell(answer, run) {
+  const previousWindow = globalThis.window;
+  globalThis.window = new JSDOM('', { url: 'https://relay.test/' }).window;
+  const opened = [];
+  const calls = [];
+  window.open = (url) => {
+    opened.push(url);
+    return null;
+  };
+  window.mixdogNative = {
+    platform: 'ios',
+    version: '1.0.0',
+    call: async (method, args) => {
+      calls.push([method, args]);
+      return answer(method, args);
+    },
+  };
+  try {
+    await run({ opened, calls });
+  } finally {
+    globalThis.window = previousWindow;
+  }
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test('the phone app opens web pages natively, the PC’s loopback pages still in its panel', async () => {
+  const { createRemoteApi } = await import('./remote-shim-api.ts');
+  await withPhoneShell(
+    (method) => (method === 'getNativeCapabilities' ? { fileSave: 1, openExternal: 1 } : true),
+    async ({ opened, calls }) => {
+      const revealed = [];
+      const stop = onBrowserPageRevealRequested((request) => revealed.push(request));
+      try {
+        const api = createRemoteApi({ call: async () => undefined, lastVisibleSessionIds: ['s9'] });
+        await api.openExternal('https://accounts.example.com/auth?x=1');
+        await api.openExternal('http://localhost:8000/docs');
+        assert.deepEqual(calls, [
+          ['getNativeCapabilities', undefined],
+          ['openExternalUrl', { url: 'https://accounts.example.com/auth?x=1' }],
+        ]);
+        assert.deepEqual(opened, [], 'no window.open when the shell opened it');
+        assert.deepEqual(revealed, [{ sessionId: 's9', url: 'http://localhost:8000/docs' }]);
+      } finally {
+        stop();
+      }
+    }
+  );
+});
+
+test('a native open that fails falls back to window.open', async () => {
+  for (const [label, result] of [
+    ['refused', () => false],
+    ['older answer', () => null],
+    ['bridge error', () => Promise.reject(new Error('gone'))],
+  ]) {
+    await withPhoneShell(
+      (method) => (method === 'getNativeCapabilities' ? { openExternal: 1 } : result()),
+      async ({ opened, calls }) => {
+        await REMOTE_BROWSER_FALLBACKS.openExternal('https://example.com/');
+        assert.deepEqual(
+          calls.map(([method]) => method),
+          ['getNativeCapabilities', 'openExternalUrl'],
+          label
+        );
+        assert.deepEqual(opened, ['https://example.com/'], label);
+      }
+    );
+  }
+});
+
+test('a shell without the capability keeps window.open inside the tap', async () => {
+  for (const capabilities of [{ fileSave: 1 }, null]) {
+    await withPhoneShell(
+      () => capabilities,
+      async ({ opened, calls }) => {
+        const { probeNativeExternalOpen } = await import('./remote-browser-fallbacks.ts');
+        probeNativeExternalOpen();
+        await settle();
+        const pending = REMOTE_BROWSER_FALLBACKS.openExternal('https://example.com/');
+        assert.deepEqual(opened, ['https://example.com/'], 'opened synchronously, before any await');
+        await pending;
+        assert.deepEqual(
+          calls.map(([method]) => method),
+          ['getNativeCapabilities']
+        );
+      }
+    );
+  }
+});
+
+test('a tap before the shell answered waits for it, then opens once', async () => {
+  let answer;
+  await withPhoneShell(
+    (method) => (method === 'getNativeCapabilities' ? new Promise((resolve) => (answer = resolve)) : true),
+    async ({ opened, calls }) => {
+      const pending = REMOTE_BROWSER_FALLBACKS.openExternal('https://example.com/');
+      await settle();
+      assert.deepEqual(opened, []);
+      answer({ openExternal: 1 });
+      await pending;
+      assert.deepEqual(calls[1], ['openExternalUrl', { url: 'https://example.com/' }]);
+      assert.deepEqual(opened, []);
+    }
+  );
+});
+
+test('only http(s) addresses leave the app', async () => {
+  await withPhoneShell(
+    (method) => (method === 'getNativeCapabilities' ? { openExternal: 1 } : true),
+    async ({ opened, calls }) => {
+      for (const url of ['javascript:alert(1)', 'file:///etc/passwd', 'intent://x#Intent;end', 'not a url']) {
+        await assert.rejects(REMOTE_BROWSER_FALLBACKS.openExternal(url), TypeError, url);
+      }
+      assert.deepEqual(calls, []);
+      assert.deepEqual(opened, []);
+    }
+  );
+});
+
+test('a plain phone browser keeps window.open', async () => {
+  const previousWindow = globalThis.window;
+  globalThis.window = new JSDOM('', { url: 'https://relay.test/' }).window;
+  const opened = [];
+  window.open = (url) => {
+    opened.push(url);
+    return null;
+  };
+  try {
+    const pending = REMOTE_BROWSER_FALLBACKS.openExternal('https://example.com/');
+    assert.deepEqual(opened, ['https://example.com/']);
+    await pending;
+  } finally {
+    globalThis.window = previousWindow;
+  }
+});

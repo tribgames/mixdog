@@ -215,3 +215,44 @@ test('a QuestionCard inside a scrolled-away transcript neither steals focus nor 
     rootEl.removeAttribute('data-following');
   }
 });
+
+test('a QuestionCard still fully in sight after a small scroll up answers document shortcuts; one out of sight does not', async () => {
+  const doc = dom.window.document;
+  const rootEl = doc.getElementById('root');
+  rootEl.className = 'transcript';
+  rootEl.setAttribute('data-following', 'true');
+  doc.activeElement?.blur();
+  const rect = (top, bottom) => () => ({ top, bottom, height: bottom - top, left: 0, right: 100, width: 100 });
+  rootEl.getBoundingClientRect = rect(0, 600);
+  const decisions = [];
+  const ui = await mount(
+    React.createElement(QuestionCard, {
+      questions: [questions[1]],
+      resolve: async (d) => {
+        decisions.push(d);
+        return true;
+      },
+    })
+  );
+  const press = (key) =>
+    act(async () => {
+      doc.body.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    });
+  try {
+    const card = doc.querySelector('.question-card');
+    card.blur();
+    rootEl.setAttribute('data-following', 'false');
+    card.getBoundingClientRect = rect(700, 900);
+    await press('1');
+    assert.deepEqual(decisions, [], 'a card below the viewport ignores shortcuts from body');
+
+    card.getBoundingClientRect = rect(300, 500);
+    await press('1');
+    assert.deepEqual(decisions, [{ approved: true, answers: [{ selected: ['Yes'] }] }]);
+  } finally {
+    await ui.done();
+    delete rootEl.getBoundingClientRect;
+    rootEl.removeAttribute('class');
+    rootEl.removeAttribute('data-following');
+  }
+});

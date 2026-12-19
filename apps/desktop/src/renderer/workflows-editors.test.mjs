@@ -13,6 +13,7 @@ const { dom } = installTestDom(null, {
 });
 const { createRoot } = await import('react-dom/client');
 const { useWorkflowEditors, routeEditorModels } = await import('./workflows-editors.tsx');
+const { RouteEditorDialog } = await import('./workflow-dialogs.tsx');
 const { routeWithEditedFallbacks } = await import('./RouteChainEditor.tsx');
 test.after(() => dom.window.close());
 
@@ -21,7 +22,7 @@ const OTHER = { provider: 'openai', model: 'gpt-5.4' };
 // Stored: main on anthropic-oauth, whose own provider is repeated by a fallback.
 const STORED = { provider: 'anthropic-oauth', model: 'claude-opus-5-5', fallbacks: [DUPLICATE, OTHER] };
 
-function mount(t, api = {}) {
+function mount(t, api = {}, run = async () => ({}), renderDialog = null) {
   const calls = [];
   const mainRoutes = [];
   let editors;
@@ -31,13 +32,13 @@ function mount(t, api = {}) {
       active: true,
       run: async (capability, args) => {
         calls.push([capability, args]);
-        return {};
+        return run(capability, args);
       },
       setError() {},
       setMainRoute: (route) => mainRoutes.push(route),
       onDismiss() {},
     });
-    return null;
+    return renderDialog ? renderDialog(editors) : null;
   }
   const host = document.createElement('main');
   document.body.append(host);
@@ -208,4 +209,157 @@ test('saving an agent definition omits unchanged fallbacks and sends an edited l
   assert.equal('fallbacks' in saved().route, false);
   await act(async () => harness.editors().saveAgent({ id: 'reviewer', route: { ...STORED, fallbacks: [OTHER] } }));
   assert.deepEqual(saved().route.fallbacks, [OTHER]);
+});
+
+// A fake core for role files: a write names the revision it was based on, and a
+// stale one is refused as a conflict (the runner then returns undefined).
+function roleFiles(initial) {
+  const files = Object.fromEntries(initial.map((file) => [file.id, { ...file }]));
+  const conflicts = [];
+  const failOnce = new Set();
+  let next = 0;
+  const write = (id, expectedRevision, body, userOverride) => {
+    if (failOnce.delete(id)) return undefined;
+    if (expectedRevision !== files[id].revision) {
+      conflicts.push(id);
+      return undefined;
+    }
+    files[id] = { ...files[id], body, userOverride, revision: `w${++next}` };
+    return { ...files[id] };
+  };
+  return {
+    files,
+    conflicts,
+    failOnce,
+    async run(capability, args) {
+      if (capability === 'saveInstructionFile') {
+        const [{ id, body, expectedRevision }] = args;
+        return write(id, expectedRevision, body, true);
+      }
+      if (capability === 'resetInstructionFile') {
+        const [, id, expectedRevision] = args;
+        return write(id, expectedRevision, files[id].defaultBody ?? '', false);
+      }
+      return {};
+    },
+  };
+}
+
+const AGENT_TARGET = {
+  id: 'explore',
+  label: 'Explore',
+  route: { provider: 'openai', model: 'gpt-5.4' },
+  capability: 'setAgentRoute',
+  modelKind: 'agent',
+  description: '',
+  readOnlyDefinition: true,
+  instructions: { agent: 'explorer', persona: 'explorer-persona' },
+};
+
+test('saving a route writes only changed instruction files and resets only a cleared user copy', async (t) => {
+  const core = roleFiles([
+    { id: 'same', body: 'Kept', revision: 'r1', userOverride: true },
+    { id: 'edited', body: 'Old', revision: 'r2', userOverride: false },
+    { id: 'cleared-own', body: 'Mine', defaultBody: '', revision: 'r3', userOverride: true },
+    { id: 'cleared-default', body: 'Shipped', revision: 'r4', userOverride: false },
+  ]);
+  const harness = mount(t, {}, core.run);
+  await harness.render();
+  const adopted = [];
+  const edit = (id, body) => ({ body, loaded: { ...core.files[id] }, adopt: (file) => adopted.push(file) });
+  await act(async () => harness.editors().openRoute(AGENT_TARGET));
+  await act(async () =>
+    harness
+      .editors()
+      .saveRoute(AGENT_TARGET.route, [
+        edit('same', '  Kept\n'),
+        edit('edited', 'New'),
+        edit('cleared-own', '   '),
+        edit('cleared-default', ''),
+      ])
+  );
+  assert.deepEqual(
+    harness.calls.slice(1),
+    [
+      ['saveInstructionFile', [{ group: 'role', id: 'edited', body: 'New', expectedRevision: 'r2' }]],
+      ['resetInstructionFile', ['role', 'cleared-own', 'r3']],
+    ],
+    'unchanged files and a cleared file with no user copy are not written'
+  );
+  assert.deepEqual(
+    adopted.map(({ id, revision }) => [id, revision]),
+    [
+      ['edited', 'w1'],
+      ['cleared-own', 'w2'],
+    ]
+  );
+  assert.equal(harness.editors().routeEditor, null, 'a fully saved route closes its dialog');
+});
+
+test('a failed instruction write keeps the route dialog open', async (t) => {
+  const core = roleFiles([{ id: 'edited', body: 'Old', revision: 'r1', userOverride: false }]);
+  core.failOnce.add('edited');
+  const harness = mount(t, {}, core.run);
+  await harness.render();
+  await act(async () => harness.editors().openRoute(AGENT_TARGET));
+  await act(async () =>
+    harness.editors().saveRoute(AGENT_TARGET.route, [{ body: 'New', loaded: core.files.edited, adopt() {} }])
+  );
+  assert.equal(harness.editors().routeEditor, AGENT_TARGET);
+});
+
+test('a retry after PERSONA.md failed resends only PERSONA.md, without a revision conflict', async (t) => {
+  const core = roleFiles([
+    { id: 'explorer', body: 'Old rules', defaultBody: 'Shipped', revision: 'r1', userOverride: true },
+    { id: 'explorer-persona', body: 'Old tone', defaultBody: '', revision: 'r2', userOverride: true },
+  ]);
+  const api = {
+    async invokeCapability({ capability, args }) {
+      assert.equal(capability, 'getInstructionFile');
+      return { value: { ...core.files[args[1]] } };
+    },
+  };
+  const harness = mount(t, api, core.run, (editors) =>
+    editors.routeEditor
+      ? React.createElement(RouteEditorDialog, {
+          target: editors.routeEditor,
+          api,
+          models: [{ provider: 'openai', model: 'gpt-5.4', display: 'GPT-5.4', effortOptions: [] }],
+          busy: false,
+          onCancel() {},
+          onSave: (route, instructions) => void editors.saveRoute(route, instructions),
+        })
+      : null
+  );
+  await harness.render();
+  await act(async () => harness.editors().openRoute(AGENT_TARGET));
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  const type = async (label, value) => {
+    const area = document.querySelector(`textarea[aria-label="${label}"]`);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set.call(area, value);
+      area.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+  };
+  const submit = async () => {
+    await act(async () => document.querySelector('[role="dialog"] form').requestSubmit());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  };
+  await type('AGENT.md', 'New rules');
+  await type('PERSONA.md', 'New tone');
+  core.failOnce.add('explorer-persona');
+  await submit();
+  assert.equal(core.files.explorer.body, 'New rules');
+  assert.notEqual(harness.editors().routeEditor, null, 'the failed write leaves the dialog open');
+
+  await submit();
+  assert.deepEqual(core.conflicts, [], 'the retry is based on the revisions the first save wrote');
+  assert.equal(core.files['explorer-persona'].body, 'New tone');
+  assert.deepEqual(
+    harness.calls.filter(([capability]) => capability === 'saveInstructionFile').map(([, [{ id }]]) => id),
+    ['explorer', 'explorer-persona', 'explorer-persona'],
+    'AGENT.md, saved once, is not resent'
+  );
+  assert.equal(harness.editors().routeEditor, null);
+  assert.equal(document.querySelector('[role="dialog"]'), null);
 });

@@ -181,6 +181,28 @@ mod tests {
         }
     }
 
+    /// A fork (a compaction, a side question on its own transport scope) keys the Codex prompt cache as the request it
+    /// forks: the same `prompt_cache_key`, which the HTTP `session-id` repeats, under the same thread; only its send is new.
+    #[test]
+    fn a_fork_keys_the_codex_cache_as_the_request_it_forks() {
+        use mixdog_ai::providers::openai::cache_key::{Prefix, codex_prompt_cache_key};
+        let thread = mixdog_core_api::domain::provider::RequestThread { id: "sess_w1".into(), window: 0, turn: None, turn_started_at_ms: None };
+        let prefix = Prefix { model: "gpt-5.4", instructions: "Be concise.", tools: &[], effort: None, service_tier: None };
+        let key = |options: &RequestOptions| codex_prompt_cache_key(options, &|_| None, &prefix);
+        for cache_session_id in [None, Some("sess_lead:worker".to_owned())] {
+            let mut parent = saved();
+            parent.options.session_id = Some("sess_w1".into());
+            parent.options.thread = Some(thread.clone());
+            parent.options.cache_session_id = cache_session_id;
+            let mut fork = forked_request(&parent, None, "summarize");
+            fork.options.request_kind = Some("compaction".into());
+            fork.options.transport_scope = Some("sess_w1#side:1".into());
+            assert_eq!(key(&fork.options), key(&parent.options));
+            assert_eq!(fork.options.thread, parent.options.thread);
+            assert!(!fork.options.send_identity.same_send(&parent.options.send_identity));
+        }
+    }
+
     #[test]
     fn a_request_with_no_settled_reply_forks_to_its_messages_and_the_prompt() {
         let fork = forked_request(&saved(), None, "summarize");

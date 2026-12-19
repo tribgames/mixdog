@@ -19,7 +19,6 @@ import {
   readModelManagementCatalog,
   subscribeModelManagementCatalog,
 } from '../model-catalog-cache';
-import { providerDisplayName } from '../provider-display';
 import { record } from '../record-utils';
 import { Group, ListEmpty, SelectRow } from './capability-controls';
 import { label, type PanelContext, rows, sectionError } from './capability-data';
@@ -27,13 +26,18 @@ import {
   HarnessAccordionRow,
   HarnessMarkdownEditor,
   HarnessPageShell,
-  type HarnessPreviewModelOption,
   type HarnessRowRadio,
   type HarnessRowToggle,
 } from './harness-shared';
 import { type HarnessMutationOutcome, useHarnessController } from './harness-state';
 import { HarnessSystemPreview } from './harness-system-preview';
-import { applyBlockOrder, type InstructionFile } from './harness-types';
+import {
+  applyBlockOrder,
+  HARNESS_TOOL_CLASSES,
+  type HarnessMeta,
+  type InstructionFile,
+  isToolDisabledForClass,
+} from './harness-types';
 import { InstructionBadges } from './instruction-editor';
 import './harness-system-panel.css';
 
@@ -60,7 +64,8 @@ function normalizeCatalogModels(raw: unknown): HarnessCatalogModel[] {
     if (seen.has(key)) continue;
     seen.add(key);
     const display = String(item.display || model).trim() || model;
-    const providerName = typeof item.providerName === 'string' && item.providerName.trim() ? item.providerName.trim() : undefined;
+    const providerName =
+      typeof item.providerName === 'string' && item.providerName.trim() ? item.providerName.trim() : undefined;
     out.push({ provider, model, display, ...(providerName ? { providerName } : {}) });
   }
   return out;
@@ -71,8 +76,6 @@ export function useHarnessModelCatalog(
   loadOnMount = false
 ): {
   models: HarnessCatalogModel[];
-  previewModels: HarnessPreviewModelOption[];
-  loadCatalog: () => void;
 } {
   const hasApi = Boolean(api);
   const subscribe = useCallback(
@@ -95,22 +98,65 @@ export function useHarnessModelCatalog(
 
   const rawModels = held ?? (hasDataModels ? data.models : undefined);
   const models = useMemo(() => normalizeCatalogModels(rawModels), [rawModels]);
-  const previewModels = useMemo<HarnessPreviewModelOption[]>(
-    () =>
-      models.map((entry) => ({
-        value: `${entry.provider}:${entry.model}`,
-        provider: entry.provider,
-        model: entry.model,
-        label: `${entry.display} · ${entry.providerName || providerDisplayName(entry.provider)}`,
-      })),
-    [models]
-  );
-  return { models, previewModels, loadCatalog };
+  return { models };
 }
 
 // `InstructionBadges` only reads `modified` and `problem`, but narrows `group` to legacy groups.
 export function badgeFileFor(file?: InstructionFile) {
   return file ? { ...file, group: 'delegation' as const } : undefined;
+}
+
+function ruleCondition(file: InstructionFile): string | undefined {
+  return [...(file.tools ?? []), ...(file.audience ?? [])].join(', ') || undefined;
+}
+
+type RuleLockReason = 'feature-off' | 'tool-off';
+
+function ruleLockReason(
+  file: InstructionFile,
+  meta: HarnessMeta,
+  featureBlockedTools: ReadonlySet<string>
+): RuleLockReason | undefined {
+  if (!file.tools?.length) return undefined;
+  const names = file.tools.map((name) => name.trim().toLowerCase()).filter(Boolean);
+  if (names.length === 0) return undefined;
+  let allFeatureBlocked = true;
+  for (const name of names) {
+    const featureBlocked = featureBlockedTools.has(name);
+    if (!featureBlocked && !HARNESS_TOOL_CLASSES.every((toolClass) => isToolDisabledForClass(meta, toolClass, name)))
+      return undefined;
+    if (!featureBlocked) allFeatureBlocked = false;
+  }
+  return allFeatureBlocked ? 'feature-off' : 'tool-off';
+}
+
+const SHARED_RULE_TITLES: Record<string, () => string> = {
+  '05-tool-calls': () => t('Tool calls'),
+  '10-tool-workflow': () => t('Tool workflow'),
+  '15-exploration': () => t('Exploration'),
+  '20-implementation': () => t('Implementation'),
+  '25-editing': () => t('File editing'),
+  '30-destructive': () => t('Destructive actions'),
+  '35-execution': () => t('Execution'),
+  '40-verification': () => t('Verification'),
+  '45-delivery': () => t('Delivery'),
+  '50-skills': () => t('Skills'),
+  '52-plan': () => t('Plan'),
+  '54-research': () => t('Research'),
+  '56-explore-calls': () => t('Explore calls'),
+  '58-explore-scope': () => t('Explore scope'),
+  '60-agents': () => t('Agent management'),
+  '62-edit-authoring': () => t('Edit authoring'),
+  '64-patch-authoring': () => t('Patch authoring'),
+  '66-worktrees': () => t('Worktrees'),
+  '68-showing-visuals': () => t('Showing visuals'),
+  '70-recall': () => t('Recall'),
+  '72-memory': () => t('Memory'),
+  '90-bot-mode': () => t('Bot mode'),
+};
+
+export function sharedRuleTitle(file: InstructionFile): string {
+  return SHARED_RULE_TITLES[file.id]?.() ?? (file.label || file.id);
 }
 
 export function moveOrderId(ids: readonly string[], from: number, to: number): string[] {
@@ -268,7 +314,9 @@ function syncedDraft(file: InstructionFile): InstructionDraftState {
 export interface HarnessInstructionRowProps {
   file: InstructionFile;
   title?: string;
+  code?: string;
   badges?: ReactNode;
+  note?: string;
   disabled?: boolean;
   busy?: boolean;
   radio?: HarnessRowRadio;
@@ -282,7 +330,9 @@ export interface HarnessInstructionRowProps {
 export function HarnessInstructionRow({
   file,
   title,
+  code,
   badges,
+  note,
   disabled = false,
   busy = false,
   radio,
@@ -370,6 +420,7 @@ export function HarnessInstructionRow({
   return (
     <HarnessAccordionRow
       title={rowTitle}
+      code={code}
       badges={badges ?? <InstructionBadges file={badgeFileFor(file)} />}
       disabled={disabled}
       radio={radio}
@@ -378,6 +429,7 @@ export function HarnessInstructionRow({
       onExpandedChange={handleExpandedChange}
       {...drag}
     >
+      {note && <p className="harness-system-lock-note">{note}</p>}
       <HarnessMarkdownEditor
         value={state.draft}
         onChange={(next) => setState((current) => ({ ...current, draft: next, conflictFrom: null }))}
@@ -397,8 +449,7 @@ export function HarnessInstructionRow({
 }
 
 export function HarnessSystemPanel(context: PanelContext) {
-  const controller = useHarnessController(context, { loadProjects: true });
-  const { previewModels, loadCatalog } = useHarnessModelCatalog(context);
+  const controller = useHarnessController(context, { loadTools: true });
   const [previewOpen, setPreviewOpen] = useState(false);
   const [resetEpoch, setResetEpoch] = useState(0);
 
@@ -411,6 +462,11 @@ export function HarnessSystemPanel(context: PanelContext) {
         label: t(label(entry)),
       })),
     [profile.languages]
+  );
+
+  const featureBlockedTools = useMemo(
+    () => new Set(controller.tools.filter((tool) => tool.featureBlocked).map((tool) => tool.id.trim().toLowerCase())),
+    [controller.tools]
   );
 
   const rawShared = controller.filesFor('shared');
@@ -435,11 +491,6 @@ export function HarnessSystemPanel(context: PanelContext) {
     if (result) setResetEpoch((value) => value + 1);
   };
 
-  const openPreview = () => {
-    loadCatalog();
-    setPreviewOpen(true);
-  };
-
   return (
     <HarnessPageShell
       category="system"
@@ -448,12 +499,7 @@ export function HarnessSystemPanel(context: PanelContext) {
       onReset={handleResetCategory}
       preview={
         previewOpen ? (
-          <HarnessSystemPreview
-            fetchPreview={controller.fetchPreview}
-            models={previewModels}
-            projects={controller.projects}
-            onBack={() => setPreviewOpen(false)}
-          />
+          <HarnessSystemPreview fetchPreview={controller.fetchPreview} onBack={() => setPreviewOpen(false)} />
         ) : undefined
       }
       error={controller.error}
@@ -462,7 +508,7 @@ export function HarnessSystemPanel(context: PanelContext) {
       <Group
         title={t('Common settings')}
         actions={
-          <button type="button" className="harness-system-preview-btn" onClick={openPreview}>
+          <button type="button" className="harness-system-preview-btn" onClick={() => setPreviewOpen(true)}>
             {t('Preview')}
             <ArrowRight aria-hidden="true" size={14} />
           </button>
@@ -482,23 +528,51 @@ export function HarnessSystemPanel(context: PanelContext) {
       </Group>
       <Group title={t('System rules')}>
         {sharedFiles.length === 0 ? (
-          <ListEmpty text={controller.loading ? t('Loading rules…') : t('No system rules available.')} />
+          <ListEmpty
+            loading={controller.loading}
+            text={controller.loading ? t('Loading rules…') : t('No system rules available.')}
+          />
         ) : (
           sharedFiles.map((file) => {
-            const disabled = controller.isBlockDisabled('shared', file.id);
-            const title = file.label || file.id;
+            const blockDisabled = controller.isBlockDisabled('shared', file.id);
+            const lockReason = ruleLockReason(file, controller.meta, featureBlockedTools);
+            const locked = lockReason !== undefined;
+            const awaitingTools =
+              Boolean(file.tools?.length) && (controller.loadingTools || Boolean(controller.toolsError));
+            const checked = locked ? false : !blockDisabled;
+            const title = sharedRuleTitle(file);
+            let statusBadge: ReactNode = null;
+            let lockNote: string | undefined;
+            if (lockReason === 'feature-off') {
+              statusBadge = <span className="settings-status settings-status--warning">{t('Feature off')}</span>;
+              lockNote = t('Excluded from the prompt while the feature is off.');
+            } else if (lockReason === 'tool-off') {
+              statusBadge = <span className="settings-status">{t('Tool off')}</span>;
+              lockNote = t('Excluded from the prompt while the tool is off.');
+            }
             return (
               <HarnessInstructionRow
                 key={file.id}
                 file={file}
                 title={title}
-                disabled={disabled}
+                code={ruleCondition(file)}
+                badges={
+                  statusBadge ? (
+                    <>
+                      <InstructionBadges file={badgeFileFor(file)} />
+                      {statusBadge}
+                    </>
+                  ) : undefined
+                }
+                note={lockNote}
+                disabled={locked || blockDisabled}
                 busy={controller.busy}
                 resetEpoch={resetEpoch}
                 drag={dragProps(file.id, title)}
                 toggle={{
-                  checked: !disabled,
-                  disabled: controller.busy,
+                  checked,
+                  disabled: controller.busy || locked || awaitingTools,
+                  hideInactive: locked,
                   optimistic: false,
                   onChange: (enabled) => void controller.toggleBlock('shared', file.id, enabled),
                 }}

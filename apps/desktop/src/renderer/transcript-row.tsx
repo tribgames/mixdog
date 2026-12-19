@@ -44,7 +44,7 @@ import {
   syncMarkdownParserLoad,
 } from './markdown-worker-client';
 import { CopyControl } from './transcript-primitives';
-import { REVEAL_JOIN_CHARS, useTranscriptTextReveal } from './use-transcript-text-reveal';
+import { useTranscriptTextReveal } from './use-transcript-text-reveal';
 import { type BackgroundWorkCounts, CompletionStatus, ModelSwitchDivider } from './transcript-status';
 import { loopWaitingOf, replyEndedAt, useTurnLoopEnd } from './turn-loop';
 import { ToolCard } from './transcript-tool-ui';
@@ -134,12 +134,12 @@ function useStreamFade(
   text: string,
   streaming: boolean,
   revision: number,
-  resumed: boolean,
+  joined: boolean,
   row: RefObject<HTMLElement | null>
 ): { timeline: StreamFadeTimeline | null; live: boolean } {
-  // A first text past REVEAL_JOIN_CHARS showed at once, and a row mounting again shows what showed before: it opens
+  // What shows as the row mounts was not revealed here (it showed before, or arrived before the row was seen): it opens
   // unfaded.
-  const joinedText = text.length > REVEAL_JOIN_CHARS || resumed ? text : undefined;
+  const joinedText = joined ? text : undefined;
   const timeline = key ? streamFadeTimeline(key, streaming, joinedText) : null;
   const now = performance.now();
   const live =
@@ -367,7 +367,11 @@ export function TranscriptResponseFooter({
       role="group"
       aria-label={t('Response details')}
     >
-      <CompletionStatus item={completion} completionActivityKey={completionActivityKey} backgroundWork={backgroundWork} />
+      <CompletionStatus
+        item={completion}
+        completionActivityKey={completionActivityKey}
+        backgroundWork={backgroundWork}
+      />
       {trailingAction}
       {endedAt ? <MessageTime at={endedAt} className="response-time" /> : null}
       {text && <CopyControl value={text} label="Copy response" className="message-actions response-copy" />}
@@ -507,7 +511,7 @@ function useRowStreaming(item: TranscriptItem, revealKey: string, paced: boolean
     revealed.text,
     streaming,
     revealed.revision,
-    revealed.resumed,
+    revealed.joined,
     row
   );
   const live = assistant && fade.live;
@@ -657,7 +661,7 @@ export const TranscriptRow = memo(
           {dayDividerAt ? <TranscriptDayDivider at={dayDividerAt} /> : null}
           <article className={`message user ${item.pending ? 'pending' : ''}`}>
             <div className="message-body island-git-request">
-              <RequestIcon size={15} aria-hidden="true" />
+              <RequestIcon size={14} aria-hidden="true" />
               <b>{gitRequest.label}</b>
               {gitRequest.meta ? <span className="island-git-request-meta">{gitRequest.meta}</span> : null}
             </div>

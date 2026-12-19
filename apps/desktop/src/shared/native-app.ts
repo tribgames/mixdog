@@ -112,6 +112,9 @@ export interface MixdogNativeCalls extends NativeFileSaveCalls {
    *  older shells answer `null`. The shell fires `mixdognativepush` when the
    *  app returns to the foreground. */
   openNotificationSettings: [undefined, boolean | null];
+  /** Opens an http(s) page in the system browser with no user gesture needed (capability `openExternal`).
+   *  False when the shell refused the address or nothing could open it; older shells answer `null`. */
+  openExternalUrl: [{ url: string }, boolean | null];
   /** The approval notification actions' words, in the web app's language
    *  (the card's 거부 / 이번만 허용); older shells answer `null`. */
   setNotificationLabels: [{ deny: string; allowOnce: string }, boolean | null];

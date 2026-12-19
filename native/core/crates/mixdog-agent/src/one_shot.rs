@@ -316,7 +316,7 @@ where
 {
     let (work, _caller) = mixdog_ai::task_context::carry(work);
     let handle = mixdog_rt::spawn(name, mixdog_rt::TaskClass::Work, work);
-    let _abort = crate::tools::AbortOnDrop(handle.abort_handle());
+    let _abort = crate::tools::AbortOnDrop::new(handle.abort_handle());
     match handle.await {
         Ok(output) => Some(output),
         Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),

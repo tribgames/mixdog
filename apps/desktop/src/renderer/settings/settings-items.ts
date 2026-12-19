@@ -15,7 +15,7 @@ export const SETTINGS_ITEMS = [
   // SettingsSection type; App.openSettings reroutes it to the page.
   { value: 'workflow', label: 'Workflow', description: 'Active agent routing profile.', kind: 'open' },
   { value: 'output-style', label: 'Output style', description: 'Response tone and format.', kind: 'open' },
-  { value: 'profile', label: 'Profile', description: 'Your title and response language.', kind: 'open' },
+  { value: 'profile', label: 'Profile', description: 'Your title and experience level.', kind: 'open' },
   { value: 'theme', label: 'Theme', description: 'App color theme.', kind: 'open' },
   {
     value: 'web-search-enabled',
@@ -101,7 +101,6 @@ export type SettingsCategory =
   | 'harness-system'
   | 'harness-model'
   | 'harness-tools'
-  | 'harness-flow'
   | 'harness-roles'
   | 'providers'
   | 'models'
@@ -126,7 +125,6 @@ export type HarnessSettingsCategory =
   | 'harness-tools'
   | 'output-style'
   | 'delegation'
-  | 'harness-flow'
   | 'harness-roles';
 
 export type SettingsCategoryGroup = 'Basics' | 'AI behavior' | 'Integrations' | 'Harness configuration' | 'Support';
@@ -254,49 +252,6 @@ export const SETTINGS_CATEGORIES = [
     items: ['plugins'],
   },
   {
-    value: 'harness-system',
-    label: 'System prompt',
-    group: 'Harness configuration',
-    items: [],
-  },
-  {
-    value: 'harness-model',
-    label: 'Model instructions',
-    group: 'Harness configuration',
-    items: [],
-  },
-  {
-    value: 'harness-tools',
-    label: 'Tool use',
-    group: 'Harness configuration',
-    items: [],
-  },
-  {
-    value: 'output-style',
-    label: 'Output style',
-    group: 'Harness configuration',
-    items: ['output-style'],
-  },
-  // The full text of each orchestration mode (the mode itself is chosen in the composer).
-  {
-    value: 'delegation',
-    label: 'Delegation mode',
-    group: 'Harness configuration',
-    items: [],
-  },
-  {
-    value: 'harness-flow',
-    label: 'Project workflow',
-    group: 'Harness configuration',
-    items: [],
-  },
-  {
-    value: 'harness-roles',
-    label: 'Agent roles',
-    group: 'Harness configuration',
-    items: [],
-  },
-  {
     value: 'system',
     label: 'System',
     group: 'Support',
@@ -322,6 +277,43 @@ export const SETTINGS_CATEGORIES = [
     value: 'about',
     label: 'About',
     group: 'Support',
+    items: [],
+  },
+  {
+    value: 'harness-system',
+    label: 'System prompt',
+    group: 'Harness configuration',
+    items: [],
+  },
+  {
+    value: 'harness-roles',
+    label: 'Role instructions',
+    group: 'Harness configuration',
+    items: [],
+  },
+  {
+    value: 'harness-tools',
+    label: 'Tool use',
+    group: 'Harness configuration',
+    items: [],
+  },
+  {
+    value: 'output-style',
+    label: 'Output style',
+    group: 'Harness configuration',
+    items: ['output-style'],
+  },
+  // The full text of each orchestration mode (the mode itself is chosen in the composer).
+  {
+    value: 'delegation',
+    label: 'Delegation mode',
+    group: 'Harness configuration',
+    items: [],
+  },
+  {
+    value: 'harness-model',
+    label: 'Model instructions',
+    group: 'Harness configuration',
     items: [],
   },
 ] as const satisfies ReadonlyArray<SettingsCategoryItem>;
@@ -362,7 +354,10 @@ export function settingsCategoryForSurface(
 ): SettingsCategory {
   // The retired "Themes and fonts" page now lives on the Theme page; the retired
   // "Instruction control" page split into Delegation and Output style.
-  const category = requested === 'appearance' ? 'skin' : requested === 'instructions' ? 'delegation' : requested;
+  let category: SettingsCategory;
+  if (requested === 'appearance') category = 'skin';
+  else if (requested === 'instructions') category = 'delegation';
+  else category = requested;
   if (MOVED_EXTENSION_CATEGORIES.has(category)) return 'general';
   return remote && !hostOpenAccess && LEGACY_REMOTE_HIDDEN_SETTINGS_CATEGORIES.has(category) ? 'general' : category;
 }
@@ -371,11 +366,8 @@ export function settingsCategoriesForSurface(
   remote: boolean,
   hostOpenAccess = false
 ): ReadonlyArray<SettingsCategoryItem> {
-  return remote
-    ? hostOpenAccess
-      ? REMOTE_OPEN_SETTINGS_CATEGORIES
-      : REMOTE_LEGACY_SETTINGS_CATEGORIES
-    : LOCAL_SETTINGS_CATEGORIES;
+  if (!remote) return LOCAL_SETTINGS_CATEGORIES;
+  return hostOpenAccess ? REMOTE_OPEN_SETTINGS_CATEGORIES : REMOTE_LEGACY_SETTINGS_CATEGORIES;
 }
 
 const HARNESS_CATEGORIES: ReadonlySet<string> = new Set<HarnessSettingsCategory>([
@@ -384,7 +376,6 @@ const HARNESS_CATEGORIES: ReadonlySet<string> = new Set<HarnessSettingsCategory>
   'harness-tools',
   'output-style',
   'delegation',
-  'harness-flow',
   'harness-roles',
 ]);
 

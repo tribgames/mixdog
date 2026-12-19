@@ -187,7 +187,7 @@ export function StudioPriceCheck({
         aria-label={label}
         aria-haspopup="dialog"
       >
-        {className === 'studio-price' && <Zap size={13} aria-hidden="true" />}?
+        {className === 'studio-price' && <Zap size={14} aria-hidden="true" />}?
       </button>
       {popover.panel(
         label,

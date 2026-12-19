@@ -121,6 +121,32 @@ fn a_first_turn_without_text_gets_a_fresh_session_each_time_and_a_request_with_n
     assert!(err.err().expect("refused").message.contains("No messages to send"));
 }
 
+/// A session's id is hashed from the session, not its first message: a compaction that rewrites the first user turn
+/// keeps it, and sub-agents of one owner and role share their owner-and-role id whatever their briefs say.
+#[test]
+fn the_session_id_follows_the_session_across_compaction_and_is_shared_by_same_role_siblings() {
+    let session_id = |first: &str, options: RequestOptions| {
+        built("gemini-3.6-flash", vec![message(Role::User, first), message(Role::Assistant, "ok"), message(Role::User, "next")], vec![], options)["request"]
+            ["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let lead = || RequestOptions { session_id: Some("sess_lead".into()), ..RequestOptions::default() };
+    assert_eq!(session_id("hello", lead()), session_of("sess_lead"));
+    assert_eq!(session_id("[summary of the earlier turns]", lead()), session_of("sess_lead"), "a compacted transcript keeps the id");
+
+    let agent = |own: &str, role: &str| RequestOptions {
+        session_id: Some(own.into()),
+        cache_session_id: Some(format!("sess_lead:{role}")),
+        ..RequestOptions::default()
+    };
+    let first = session_id("brief one", agent("sess_w1", "worker"));
+    assert_eq!(first, session_of("sess_lead:worker"));
+    assert_eq!(session_id("brief two", agent("sess_w2", "worker")), first, "a same-role sibling shares it");
+    assert_ne!(session_id("brief one", agent("sess_r1", "reviewer")), first, "another role keys apart");
+}
+
 #[test]
 fn system_messages_are_joined_into_the_system_instruction_and_kept_out_of_the_contents() {
     let body = built(

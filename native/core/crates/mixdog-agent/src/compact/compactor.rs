@@ -31,6 +31,7 @@ use super::fresh::projected_fresh_replay_bytes;
 use super::skills::CurrentSkills;
 use super::summary_run::ForkSource;
 use super::summary_run::Generated;
+use super::summary_run::Plan;
 use super::summary_run::RouteResolver;
 use super::summary_run::RouteStep;
 use super::summary_run::SummarizeContext;
@@ -112,6 +113,30 @@ pub trait HandoffSource: Send + Sync {
     /// whatever it resolves from the session's route following the seated provider; `None` when it follows nothing.
     fn resized(&self, seated: &SeatedRoute) -> Option<Arc<dyn HandoffSource>> {
         let _ = seated;
+        None
+    }
+
+    /// The session's background summary; `None` for a source that holds none.
+    fn summary_prep(&self) -> Option<Arc<super::prep::SummaryPrep>> {
+        None
+    }
+
+    /// `Ok` when a summary written now would fork the session's warm cached request (a mode that forks, a warm cache);
+    /// else the skip reason.
+    fn can_prepare(&self) -> Result<(), &'static str> {
+        Err(crate::env::SWAP_UNSUPPORTED)
+    }
+
+    /// This summary with the request it forks taken now: a background summary written later forks the request settled
+    /// when it was decided on, not whichever the session sent since. `None`: no background summary is written.
+    fn pinned(&self) -> Option<Arc<dyn HandoffSource>> {
+        None
+    }
+
+    /// The summary written by a fork of the session's warm cached request only, never a route's own request; `None` when
+    /// no fork can write it. Cancel-safe.
+    async fn prepared_handoff(&self, messages: &[AgentMessage], budget_tokens: u64, spent: Option<&SummarySpendLog>) -> Option<Result<Handoff, CompactError>> {
+        let _ = (messages, budget_tokens, spent);
         None
     }
 }
@@ -481,6 +506,81 @@ impl Compactor for FreshCompactor {
             }
         }
     }
+
+    fn summary_prep(&self) -> Option<Arc<super::prep::SummaryPrep>> {
+        self.summary.as_ref()?.summary_prep()
+    }
+
+    fn can_prepare_summary(&self) -> Result<(), &'static str> {
+        // A byte-limited replay is planned whole: a held summary could not be swapped in.
+        if antigravity_fresh_replay_limit(self.parts.replay_meter(&CompactTrigger::Auto).replay_owner.as_str()).is_some() {
+            return Err(crate::env::SWAP_UNSUPPORTED);
+        }
+        self.summary.as_ref().map_or(Err(crate::env::SWAP_UNSUPPORTED), |summary| summary.can_prepare())
+    }
+
+    fn pin_summary(&self) -> Option<Arc<dyn Compactor>> {
+        let summary = self.summary.as_ref()?.pinned()?;
+        Some(Arc::new(FreshCompactor { parts: self.parts.clone(), triggers: None, summary: Some(summary), config: self.config.clone() }))
+    }
+
+    async fn prepare_summary(&self, messages: &[AgentMessage], budget_tokens: u64, spent: Option<&SummarySpendLog>) -> Option<Result<Handoff, CompactError>> {
+        self.prepare(messages).await;
+        self.summary.as_ref()?.prepared_handoff(messages, budget_tokens, spent).await
+    }
+
+    /// The held summary over the conversation before its anchor, laid out as a compaction then would have been, with the
+    /// messages since kept verbatim after it. A byte-limited replay is planned whole, so compacts as usual.
+    async fn compact_prepared(&self, request: CompactRequest<'_>, prepared: &super::prep::PreparedSummary) -> Result<CompactOutput, CompactError> {
+        let meter = self.parts.replay_meter(&request.trigger);
+        if antigravity_fresh_replay_limit(meter.replay_owner.as_str()).is_some() || prepared.anchor > request.messages.len() {
+            return Err(CompactError::Failed(crate::env::SWAP_UNSUPPORTED.to_owned()));
+        }
+        self.prepare(request.messages).await;
+        let started = tokio::time::Instant::now();
+        let ctx = self.parts.context(&meter, false);
+        // The turn goes on in the verbatim messages: the head takes no active-turn continuation.
+        let options = FreshOptions { active_turn: false, ..self.options(&request, prepared.text.clone(), false, false) };
+        let result = super::fresh::fresh_context_compact_anchored(
+            &ctx,
+            request.messages,
+            prepared.anchor,
+            request.budget_tokens,
+            &options,
+            self.parts.skills.as_deref(),
+            self.parts.file_restore.as_deref(),
+        )
+        .await
+        .map_err(failure)?;
+        let reduces = !request.require_reduction || meter.compact_messages(&result.messages) < meter.compact_messages(request.messages);
+        let pipeline_ms = elapsed_ms(started);
+        if !reduces {
+            return Ok(CompactOutput {
+                messages: request.messages.to_vec(),
+                usage: None,
+                input_excludes_cache: false,
+                dropped_count: 0,
+                dropped: None,
+                skipped: true,
+                pipeline_ms,
+                summary_ms: None,
+                summary_route: None,
+            });
+        }
+        let (dropped_count, dropped) = self.dropped_by(request.messages, &result.messages).await?;
+        // The summary's usage was billed when it was written.
+        Ok(CompactOutput {
+            messages: result.messages,
+            usage: None,
+            input_excludes_cache: false,
+            dropped_count,
+            dropped,
+            skipped: false,
+            pipeline_ms,
+            summary_ms: Some(prepared.summary_ms),
+            summary_route: prepared.route.clone(),
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -579,20 +679,50 @@ impl HandoffSource for PlannedHandoff {
 
     async fn handoff(&self, messages: &[AgentMessage], budget_tokens: u64, spent: Option<&SummarySpendLog>) -> Result<Handoff, CompactError> {
         let (step, generated) = self.summarize_logged(messages, budget_tokens, spent).await?;
-        let route = SummaryRouteUsed {
-            step: step.name(),
-            forked: generated.mode == "shared-prefix",
-            provider: generated.provider_name,
-            model: generated.model,
-            stop: generated.stop.as_ref().map(crate::response::stop_text),
-        };
-        Ok(Handoff {
-            text: generated.summary,
-            usage: generated.usage,
-            input_excludes_cache: generated.input_excludes_cache,
-            summary_ms: generated.duration_ms,
-            route: Some(route),
-        })
+        Ok(handoff_of(step, generated))
+    }
+
+    fn can_prepare(&self) -> Result<(), &'static str> {
+        if self.config.mode == SummaryMode::Maintainer {
+            return Err("maintainer_mode");
+        }
+        // A route whose requests leave no forkable cached request.
+        if self.fork.request().is_none() {
+            return Err(crate::env::SWAP_UNSUPPORTED);
+        }
+        if !self.fork.warm() {
+            return Err("cold_cache");
+        }
+        Ok(())
+    }
+
+    async fn prepared_handoff(&self, messages: &[AgentMessage], budget_tokens: u64, spent: Option<&SummarySpendLog>) -> Option<Result<Handoff, CompactError>> {
+        if self.can_prepare().is_err() {
+            return None;
+        }
+        let forked_only = Plan { fork_first: true, steps: Vec::new() };
+        Some(self.summarize_on(messages, budget_tokens, spent, forked_only).await.map(|(step, generated)| handoff_of(step, generated)))
+    }
+
+    fn pinned(&self) -> Option<Arc<dyn HandoffSource>> {
+        Some(Arc::new(PlannedHandoff { parts: self.parts.clone(), fork: self.fork.clone(), resolver: self.resolver.clone(), config: self.config.clone() }))
+    }
+}
+
+fn handoff_of(step: RouteStep, generated: Generated) -> Handoff {
+    let route = SummaryRouteUsed {
+        step: step.name(),
+        forked: generated.mode == "shared-prefix",
+        provider: generated.provider_name,
+        model: generated.model,
+        stop: generated.stop.as_ref().map(crate::response::stop_text),
+    };
+    Handoff {
+        text: generated.summary,
+        usage: generated.usage,
+        input_excludes_cache: generated.input_excludes_cache,
+        summary_ms: generated.duration_ms,
+        route: Some(route),
     }
 }
 
@@ -610,12 +740,20 @@ impl PlannedHandoff {
         budget_tokens: u64,
         spent: Option<&SummarySpendLog>,
     ) -> Result<(RouteStep, Generated), CompactError> {
+        self.summarize_on(messages, budget_tokens, spent, plan(self.config.mode, self.fork.warm())).await
+    }
+
+    async fn summarize_on(
+        &self,
+        messages: &[AgentMessage],
+        budget_tokens: u64,
+        spent: Option<&SummarySpendLog>,
+        route_plan: Plan,
+    ) -> Result<(RouteStep, Generated), CompactError> {
         let meter = self.parts.meter();
         let ctx = self.parts.context(&meter, false);
         let input = conversation_summary_input(&ctx, messages).await?;
         let hard = 1.max((self.config.context_window as f64 / self.calibration()).floor() as u64);
-        let mode = self.config.mode;
-        let warm = self.fork.warm();
         let cx = SummarizeContext {
             fresh: &ctx,
             fork: &*self.fork,
@@ -629,6 +767,6 @@ impl PlannedHandoff {
             timeout_ms: self.config.timeout_ms,
             spent,
         };
-        summarize_on_plan_with_trim_plan(&cx, &plan(mode, warm), input.trim_plan.as_ref()).await
+        summarize_on_plan_with_trim_plan(&cx, &route_plan, input.trim_plan.as_ref()).await
     }
 }

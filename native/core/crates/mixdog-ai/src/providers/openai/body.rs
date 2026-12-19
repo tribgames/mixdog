@@ -141,7 +141,8 @@ fn build_resolved(config: &OpenAiConfig, request: &ModelRequest, resolved: &Reso
         }),
         store: config.store,
         stream: true,
-        stream_options: (codex && caps.reasoning && caps.reasoning_summaries).then(|| serde_json::json!({"reasoning_summary_delivery": "sequential_cutoff"})),
+        // Omit sequential_cutoff by default so in-flight reasoning summaries are not canceled when reasoning closes.
+        stream_options: None,
         include_encrypted_reasoning: caps.reasoning,
         service_tier: tier.map(str::to_owned),
         prompt_cache_key: true,

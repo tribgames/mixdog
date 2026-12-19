@@ -24,7 +24,8 @@ export function bodyPendingInView(root: HTMLElement, space: HTMLElement, below =
   const bottom = view.bottom - transcriptDockInset(root);
   for (const marker of markers) {
     const row = marker.closest<HTMLElement>(ROW);
-    if (!row || (marker.getAttribute('data-transcript-pending') !== 'live-entry' && row.querySelector(STREAMING))) continue;
+    if (!row || (marker.getAttribute('data-transcript-pending') !== 'live-entry' && row.querySelector(STREAMING)))
+      continue;
     const box = row.getBoundingClientRect();
     if (box.bottom > view.top && (below || box.top < bottom)) return true;
   }

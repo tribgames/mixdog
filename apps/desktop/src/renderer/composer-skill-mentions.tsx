@@ -343,13 +343,50 @@ interface MirrorStyleCache {
   values: string[];
   lastPaddingRight: number;
   lastLeft: number;
-  lastTop: number;
+  lastBottom: number;
   lastWidth: number;
   lastHeight: number;
   lastScrollTop: number;
 }
 
 const mirrorStyleCache = new WeakMap<HTMLDivElement, MirrorStyleCache>();
+
+/** The textarea's mirrored style on `layer`, read and written again when the source changed or `refreshStyles` asks. */
+function mirroredStyle(source: HTMLTextAreaElement, layer: HTMLDivElement, refreshStyles: boolean): MirrorStyleCache {
+  const cached = mirrorStyleCache.get(layer);
+  if (cached && cached.source === source && !refreshStyles) return cached;
+  const style = window.getComputedStyle(source);
+  const nextValues: string[] = MIRRORED_STYLE.map((property) => style[property]);
+  const borders = (Number.parseFloat(style.borderLeftWidth) || 0) + (Number.parseFloat(style.borderRightWidth) || 0);
+  const basePaddingRight = Number.parseFloat(style.paddingRight) || 0;
+  const previousValues = cached?.source === source ? cached.values : null;
+  for (let index = 0; index < MIRRORED_STYLE.length; index += 1) {
+    const value = nextValues[index];
+    if (!previousValues || previousValues[index] !== value) {
+      layer.style[MIRRORED_STYLE[index]] = value;
+    }
+  }
+  if (!cached || cached.source !== source) {
+    const fresh: MirrorStyleCache = {
+      source,
+      borders,
+      paddingRight: basePaddingRight,
+      values: nextValues,
+      lastPaddingRight: Number.NaN,
+      lastLeft: Number.NaN,
+      lastBottom: Number.NaN,
+      lastWidth: Number.NaN,
+      lastHeight: Number.NaN,
+      lastScrollTop: Number.NaN,
+    };
+    mirrorStyleCache.set(layer, fresh);
+    return fresh;
+  }
+  cached.borders = borders;
+  cached.paddingRight = basePaddingRight;
+  cached.values = nextValues;
+  return cached;
+}
 
 export function mirrorTextareaBox(source: HTMLTextAreaElement, layer: HTMLDivElement, refreshStyles = false): void {
   // Read all textarea geometry before writing layer.style to avoid forced reflow.
@@ -358,52 +395,13 @@ export function mirrorTextareaBox(source: HTMLTextAreaElement, layer: HTMLDivEle
   const offsetLeft = source.offsetLeft;
   const offsetTop = source.offsetTop;
   const offsetHeight = source.offsetHeight;
+  // Anchored by its bottom as the textarea is (its field's floor), so an easing field height moves neither.
+  const bottom = ((source.offsetParent as HTMLElement | null)?.clientHeight ?? 0) - offsetTop - offsetHeight;
   const scrollTop = source.scrollTop;
-
-  let cached = mirrorStyleCache.get(layer);
-  const needsStyleRefresh = !cached || cached.source !== source || refreshStyles;
-  let nextValues: string[] | null = null;
-  let borders = cached?.borders ?? 0;
-  let basePaddingRight = cached?.paddingRight ?? 0;
-  if (needsStyleRefresh) {
-    const style = window.getComputedStyle(source);
-    nextValues = MIRRORED_STYLE.map((property) => style[property]);
-    borders = (Number.parseFloat(style.borderLeftWidth) || 0) + (Number.parseFloat(style.borderRightWidth) || 0);
-    basePaddingRight = Number.parseFloat(style.paddingRight) || 0;
-  }
-
-  if (needsStyleRefresh && nextValues) {
-    const previousValues = cached?.source === source ? cached.values : null;
-    for (let index = 0; index < MIRRORED_STYLE.length; index += 1) {
-      const value = nextValues[index];
-      if (!previousValues || previousValues[index] !== value) {
-        layer.style[MIRRORED_STYLE[index]] = value;
-      }
-    }
-    if (!cached || cached.source !== source) {
-      cached = {
-        source,
-        borders,
-        paddingRight: basePaddingRight,
-        values: nextValues,
-        lastPaddingRight: Number.NaN,
-        lastLeft: Number.NaN,
-        lastTop: Number.NaN,
-        lastWidth: Number.NaN,
-        lastHeight: Number.NaN,
-        lastScrollTop: Number.NaN,
-      };
-      mirrorStyleCache.set(layer, cached);
-    } else {
-      cached.borders = borders;
-      cached.paddingRight = basePaddingRight;
-      cached.values = nextValues;
-    }
-  }
+  const activeCache = mirroredStyle(source, layer, refreshStyles);
 
   // A vertical scrollbar narrows the textarea's line box; the layer has none,
   // so its right padding absorbs the scrollbar width instead.
-  const activeCache = cached!;
   const scrollbar = Math.max(0, offsetWidth - clientWidth - (activeCache.borders || 0));
   const paddingRight = activeCache.paddingRight + scrollbar;
   if (activeCache.lastPaddingRight !== paddingRight) {
@@ -414,9 +412,9 @@ export function mirrorTextareaBox(source: HTMLTextAreaElement, layer: HTMLDivEle
     layer.style.left = `${offsetLeft}px`;
     activeCache.lastLeft = offsetLeft;
   }
-  if (activeCache.lastTop !== offsetTop) {
-    layer.style.top = `${offsetTop}px`;
-    activeCache.lastTop = offsetTop;
+  if (activeCache.lastBottom !== bottom) {
+    layer.style.bottom = `${bottom}px`;
+    activeCache.lastBottom = bottom;
   }
   if (activeCache.lastWidth !== offsetWidth) {
     layer.style.width = `${offsetWidth}px`;

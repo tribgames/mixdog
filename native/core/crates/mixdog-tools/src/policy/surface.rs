@@ -24,23 +24,146 @@ pub const READONLY_TOOL_NAMES: [&str; 10] = ["read", "list", "grep", "find", "gl
 /// The `tools:readonly` schema bundle (the file-system tools that only read).
 pub const READONLY_FS_TOOL_NAMES: [&str; 6] = ["code_graph", "find", "glob", "list", "grep", "read"];
 
-/// Lead-only control tools: refused to agent workers and sub-agents. This is
-/// not the `agentHidden` annotation (which marks more tools and leaves
-/// `agent` visible); the refusal is exactly these four.
-pub const AGENT_DENIED_TOOLS: [&str; 4] = ["agent", "ask_user", "handoff_user", "session"];
-
 /// The exclusion group the tools that write files share (`edit`, `apply_patch` and the unlisted `write`): what marks a
 /// tool as one that writes files.
 pub const FILE_WRITE_GROUP: &str = "fs-write";
 
-fn writes_files(spec: &ToolSpec) -> bool {
-    spec.exclusive_with.iter().any(|group| group.0 == FILE_WRITE_GROUP)
+/// Tools that delegated sub-agents (`Agent` and `ReadOnlyAgent`) never get.
+/// Distinct from the `agentHidden` annotation (which marks more tools and leaves
+/// `agent` and `memory` visible); `recall` stays available.
+pub const AGENT_DENIED_TOOLS: [&str; 7] = ["agent", "ask_user", "handoff_user", "session", "setup", "memory", "goal"];
+
+const READ_ONLY_AGENT_DENIED_GROUPS: [&str; 1] = [FILE_WRITE_GROUP];
+
+/// The four session classes whose base tool surface differs by policy.
+///
+/// Conditions outside this table stay separate:
+/// - `react` is gated by `reaction_disabled` (bot home chat or room-seat session id, not strictly every `Bot` session).
+/// - `agent` on `Lead`/`Bot` can be denied by workflow config (`delegatesAgents: false` or an empty `agents` list).
+/// - `noFileEdits` on a `Bot` session's assigned agent denies the same [`FILE_WRITE_GROUP`] tools via `feature_denied_parts`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum SessionClass {
+    /// Coding Lead session (the default when a header marks no agent owner).
+    #[default]
+    Lead,
+    /// Bot-mode chat (including Mixy, bot home chats, and group-room seats).
+    Bot,
+    /// Writable delegated sub-agent / agent worker session.
+    Agent,
+    /// Delegated sub-agent / agent worker session with `noFileEdits: true`.
+    ReadOnlyAgent,
 }
 
-/// The own names of the tools of `pool` that write files (those of the [`FILE_WRITE_GROUP`]). A call by one of their
-/// aliases is judged by the name of the tool it resolves to ([`SessionSurface::refusal_for_tool`]).
+/// Declared base tool-policy entry for one [`SessionClass`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SessionClassPolicy {
+    pub class: SessionClass,
+    /// The class's key in `harness.json` `classDisabledTools` and in the harness tool catalog's `classLocked`.
+    pub harness_key: &'static str,
+    pub denied_tools: &'static [&'static str],
+    pub denied_groups: &'static [&'static str],
+    /// Whether `SessionToolBuilder` includes standalone internal tools as live dispatch candidates.
+    pub standalone_internal: bool,
+}
+
+/// Single declared table of per-class tool differences.
+pub const SESSION_CLASS_POLICIES: [SessionClassPolicy; 4] = [
+    SessionClassPolicy { class: SessionClass::Lead, harness_key: "lead", denied_tools: &[], denied_groups: &[], standalone_internal: true },
+    SessionClassPolicy { class: SessionClass::Bot, harness_key: "bot", denied_tools: &[], denied_groups: &[], standalone_internal: true },
+    SessionClassPolicy { class: SessionClass::Agent, harness_key: "agent", denied_tools: &AGENT_DENIED_TOOLS, denied_groups: &[], standalone_internal: false },
+    SessionClassPolicy {
+        class: SessionClass::ReadOnlyAgent,
+        harness_key: "readonlyAgent",
+        denied_tools: &AGENT_DENIED_TOOLS,
+        denied_groups: &READ_ONLY_AGENT_DENIED_GROUPS,
+        standalone_internal: false,
+    },
+];
+
+/// The session header key the turn start stamps the session's [`SessionClass::harness_key`] under.
+pub const SESSION_CLASS_HEADER_KEY: &str = "toolClass";
+
+/// Tools only a bot's own chat (its home chat or a room seat) is given (`reaction_disabled`): every other class never holds them.
+pub const BOT_CHAT_ONLY_TOOLS: [&str; 1] = ["react"];
+
+impl SessionClass {
+    /// Every class, in [`SESSION_CLASS_POLICIES`] order.
+    pub const ALL: [SessionClass; 4] = [Self::Lead, Self::Bot, Self::Agent, Self::ReadOnlyAgent];
+
+    /// Resolves the session class from ownership, bot-mode, and `noFileEdits` flags.
+    pub const fn from_flags(agent_owned: bool, bot_mode: bool, no_file_edits: bool) -> Self {
+        match (agent_owned, no_file_edits) {
+            (true, true) => Self::ReadOnlyAgent,
+            (true, false) => Self::Agent,
+            (false, _) if bot_mode => Self::Bot,
+            (false, _) => Self::Lead,
+        }
+    }
+
+    /// The class a declared [`SessionClassPolicy::harness_key`] names.
+    pub fn from_harness_key(key: &str) -> Option<Self> {
+        SESSION_CLASS_POLICIES.iter().find(|entry| entry.harness_key == key).map(|entry| entry.class)
+    }
+
+    /// [`SessionClassPolicy::harness_key`] of `self`.
+    pub const fn harness_key(self) -> &'static str {
+        self.policy().harness_key
+    }
+
+    /// Whether `self` is a delegated sub-agent class (`Agent` or `ReadOnlyAgent`).
+    pub const fn is_agent(self) -> bool {
+        matches!(self, Self::Agent | Self::ReadOnlyAgent)
+    }
+
+    /// Returns the declared policy entry for `self` from [`SESSION_CLASS_POLICIES`].
+    pub const fn policy(self) -> SessionClassPolicy {
+        let mut i = 0;
+        while i < SESSION_CLASS_POLICIES.len() {
+            if SESSION_CLASS_POLICIES[i].class as u8 == self as u8 {
+                return SESSION_CLASS_POLICIES[i];
+            }
+            i += 1;
+        }
+        unreachable!()
+    }
+
+    /// Whether `name` is denied by name for this class (ASCII case-insensitive).
+    pub fn denies_tool_name(self, name: &str) -> bool {
+        self.policy().denied_tools.iter().any(|denied| denied.eq_ignore_ascii_case(name))
+    }
+
+    /// Whether `spec` belongs to an exclusion group denied to this class.
+    pub fn denies_tool_group(self, spec: &ToolSpec) -> bool {
+        let groups = self.policy().denied_groups;
+        !groups.is_empty() && spec.exclusive_with.iter().any(|group| groups.contains(&group.0.as_str()))
+    }
+
+    /// Whether `spec` is denied to this class by name or by exclusion group.
+    pub fn denies_tool(self, spec: &ToolSpec) -> bool {
+        self.denies_tool_name(&spec.name) || self.denies_tool_group(spec)
+    }
+
+    /// Whether code always keeps the tool `name` off this class (no setting can give it): its denied tools, its denied
+    /// file-writing group (`writes_files`: the tool is in [`FILE_WRITE_GROUP`]), and the bot-chat-only tools outside `Bot`.
+    pub fn locks_tool(self, name: &str, writes_files: bool) -> bool {
+        self.denies_tool_name(name)
+            || (writes_files && self.policy().denied_groups.contains(&FILE_WRITE_GROUP))
+            || (self != Self::Bot && BOT_CHAT_ONLY_TOOLS.iter().any(|tool| tool.eq_ignore_ascii_case(name)))
+    }
+}
+
+/// The own names of the tools of `pool` belonging to any of `groups`.
+pub fn group_tool_names(pool: &[Arc<dyn Tool>], groups: &[&str]) -> Vec<String> {
+    if groups.is_empty() {
+        return Vec::new();
+    }
+    pool.iter().filter(|tool| tool.spec().exclusive_with.iter().any(|group| groups.contains(&group.0.as_str()))).map(|tool| tool.spec().name.clone()).collect()
+}
+
+/// The own names of the tools of `pool` that write files (the group denied to [`SessionClass::ReadOnlyAgent`]). A call
+/// by one of their aliases is judged by the name of the tool it resolves to ([`SessionSurface::refusal_for_tool`]).
 pub fn file_write_tool_names(pool: &[Arc<dyn Tool>]) -> Vec<String> {
-    pool.iter().filter(|tool| writes_files(tool.spec())).map(|tool| tool.spec().name.clone()).collect()
+    group_tool_names(pool, SessionClass::ReadOnlyAgent.policy().denied_groups)
 }
 
 /// Skill-list plumbing that runs in any read-only session.
@@ -139,6 +262,8 @@ pub struct SessionSurface {
     pub catalog_tools: Vec<String>,
     /// The call bridge is on (its discovery tool is never allowlisted away).
     pub bridge: bool,
+    /// The class the header stamps under [`SESSION_CLASS_HEADER_KEY`]; read through [`Self::session_class`].
+    pub class: SessionClass,
     /// An agent worker or sub-agent session.
     pub agent_owned: bool,
     /// Tools the provider's route left out of this session's requests, with
@@ -191,6 +316,17 @@ fn refused(rule: &str, text: String) -> ToolError {
 }
 
 impl SessionSurface {
+    /// The session's class: the one its header stamps ([`SESSION_CLASS_HEADER_KEY`], written at each turn start once the agent's
+    /// `noFileEdits` is known), kept consistent with its ownership flag (an agent-owned session is a sub-agent class, any other is not).
+    pub const fn session_class(&self) -> SessionClass {
+        match (self.agent_owned, self.class) {
+            (true, SessionClass::ReadOnlyAgent) => SessionClass::ReadOnlyAgent,
+            (true, _) => SessionClass::Agent,
+            (false, SessionClass::Bot) => SessionClass::Bot,
+            (false, _) => SessionClass::Lead,
+        }
+    }
+
     /// The refusal for a call to `name` (`schema_name` is the name it has in
     /// the schema when routing renamed it), or `None` when the session may
     /// call it.
@@ -232,10 +368,9 @@ impl SessionSurface {
             ));
         }
         if let Some(denied) = std::iter::once(schema).chain(tool.map(|spec| spec.name.as_str())).find(|candidate| listed(&self.disallowed, candidate)) {
-            let harness_off = tool_disabled_in(denied, self.active_harness_disabled()).is_some()
-                || tool_disabled_in(denied, &self.harness_disabled).is_some();
+            let harness_off = tool_disabled_in(denied, self.active_harness_disabled()).is_some() || tool_disabled_in(denied, &self.harness_disabled).is_some();
             // A file-writing tool denied outside `harness.json` is an agent whose definition allows no file edits.
-            let writes_files = tool.is_some_and(|spec| spec.name == denied && writes_files(spec));
+            let writes_files = tool.is_some_and(|spec| spec.name == denied && SessionClass::ReadOnlyAgent.denies_tool_group(spec));
             return Some(if writes_files && !harness_off {
                 refused(
                     "agent-no-file-edits",
@@ -264,8 +399,11 @@ impl SessionSurface {
         if has_compacted_patch_placeholder(name, args) {
             return Some(refused("compacted-patch", COMPACTED_PATCH_REFUSAL.into()));
         }
-        if self.agent_owned && AGENT_DENIED_TOOLS.contains(&name) {
-            return Some(refused("lead-only", format!("Error: control-plane tool \"{name}\" is Lead-only and not available to agent workers.")));
+        let class = self.session_class();
+        if let Some(denied) =
+            std::iter::once(name).chain(std::iter::once(schema)).chain(tool.map(|spec| spec.name.as_str())).find(|candidate| class.denies_tool_name(candidate))
+        {
+            return Some(refused("lead-only", format!("Error: control-plane tool \"{denied}\" is Lead-only and not available to agent workers.")));
         }
         // Node's dispatch check (`tool-exec/dispatch.mjs:125`) runs after `preDispatchDenyForSession` has passed the call: a tool
         // the session does not hold at all is refused above as "not available in this session", never as a user's setting.
@@ -278,17 +416,16 @@ impl SessionSurface {
 
     /// `settingDisabledTool`: the refusal for a tool the live gate list or `harness.json` `disabledTools` switches off.
     fn live_refusal(&self, name: &str, schema: &str, tool: Option<&ToolSpec>) -> Option<ToolError> {
-        let off = self
-            .live_feature_denied
-            .as_ref()
-            .and_then(|denied| setting_disabled_in(name, denied).or_else(|| setting_disabled_in(schema, denied)))
-            .or_else(|| {
-                let disabled = self.active_harness_disabled();
-                std::iter::once(name)
-                    .chain(std::iter::once(schema))
-                    .chain(tool.map(|spec| spec.name.as_str()))
-                    .find_map(|candidate| tool_disabled_in(candidate, disabled))
-            })?;
+        let off =
+            self.live_feature_denied.as_ref().and_then(|denied| setting_disabled_in(name, denied).or_else(|| setting_disabled_in(schema, denied))).or_else(
+                || {
+                    let disabled = self.active_harness_disabled();
+                    std::iter::once(name)
+                        .chain(std::iter::once(schema))
+                        .chain(tool.map(|spec| spec.name.as_str()))
+                        .find_map(|candidate| tool_disabled_in(candidate, disabled))
+                },
+            )?;
         Some(refused(
             "disabled-in-settings",
             format!("Error: tool \"{off}\" is disabled in settings by the user; do not retry unless the user turns it back on"),
@@ -330,7 +467,8 @@ impl SessionSurface {
             active_tools: tool_names("tools"),
             catalog_tools,
             bridge: text("toolExposureMode") == BRIDGE_EXPOSURE,
-            agent_owned: text("scope").starts_with("agent:") || mixdog_js::js_trim(text("owner")).to_lowercase() == "agent",
+            class: SessionClass::from_harness_key(text(SESSION_CLASS_HEADER_KEY)).unwrap_or_default(),
+            agent_owned: text("scope").starts_with("agent:") || mixdog_store::agent_mode::is_agent_owner(header),
             workflow_name: overlay.and_then(|o| o.pointer("/workflow/name")).and_then(Value::as_str).unwrap_or_default().to_owned(),
             workflow_denied: overlay
                 .and_then(|o| o.get("deniedTools"))
@@ -506,16 +644,77 @@ mod tests {
     }
 
     #[test]
-    fn agent_workers_lose_exactly_the_four_control_tools() {
+    fn agent_workers_lose_declared_agent_denied_tools() {
         let surface = SessionSurface { agent_owned: true, ..SessionSurface::default() };
-        for name in AGENT_DENIED_TOOLS {
-            assert_eq!(text(surface.refusal(name, None)), format!("Error: control-plane tool \"{name}\" is Lead-only and not available to agent workers."));
+        for name in ["agent", "ask_user", "handoff_user", "session", "setup", "memory", "goal"] {
+            let err = surface.refusal(name, None).expect(name);
+            assert!(matches!(err.code, ToolErrorCode::DeniedByPolicy { ref rule } if rule == "lead-only"), "{name}: {err:?}");
+            assert_eq!(err.message_for_model, format!("Error: control-plane tool \"{name}\" is Lead-only and not available to agent workers."));
         }
-        // Hidden by annotation but not refused: load_tool, goal, react, setup, call_tool.
-        for name in ["load_tool", "goal", "react", "setup", "call_tool", "todo"] {
+        assert!(surface.refusal("Memory", None).is_some(), "class denial is case-insensitive");
+        assert!(surface.refusal("alias", Some("setup")).is_some(), "schema name is checked");
+        // Kept for writable sub-agents: recall, shell, and annotation-hidden tools outside AGENT_DENIED_TOOLS.
+        for name in ["recall", "shell", "edit", "load_tool", "react", "call_tool", "todo"] {
             assert!(surface.refusal(name, None).is_none(), "{name}");
         }
-        assert!(SessionSurface::default().refusal("agent", None).is_none());
+        // Lead and Bot headers keep all agent-denied tools.
+        let lead = SessionSurface::from_header(&header(serde_json::json!({ "sessionMode": "coding" })), Vec::new());
+        let bot = SessionSurface::from_header(&header(serde_json::json!({ "id": "sess_home_mixy", "sessionMode": "agent" })), Vec::new());
+        for open in [&SessionSurface::default(), &lead, &bot] {
+            for name in ["agent", "ask_user", "handoff_user", "session", "setup", "memory", "goal", "recall", "shell"] {
+                assert!(open.refusal(name, None).is_none(), "{name}");
+            }
+        }
+        // Read-only agent header refuses both file-writing tools and agent-denied tools, while keeping recall and shell.
+        let edit_spec = crate::fs::EditTool::new().spec().clone();
+        let ro = SessionSurface::from_header(&header(serde_json::json!({ "owner": "agent", "disallowedTools": ["edit", "apply_patch", "write"] })), Vec::new());
+        let edit_err = ro.refusal_for_tool("edit", None, &Value::Null, Some(&edit_spec)).expect("edit refused");
+        assert!(matches!(edit_err.code, ToolErrorCode::DeniedByPolicy { ref rule } if rule == "agent-no-file-edits"));
+        for name in ["setup", "memory", "goal"] {
+            let err = ro.refusal(name, None).expect(name);
+            assert!(matches!(err.code, ToolErrorCode::DeniedByPolicy { ref rule } if rule == "lead-only"), "{name}");
+        }
+        assert!(ro.refusal("recall", None).is_none());
+        assert!(ro.refusal("shell", None).is_none());
+    }
+
+    /// Harness keys round-trip through the table; the header stamp names the class, kept consistent with ownership.
+    #[test]
+    fn the_session_class_comes_from_the_header_stamp_and_ownership() {
+        for class in SessionClass::ALL {
+            assert_eq!(SessionClass::from_harness_key(class.harness_key()), Some(class));
+        }
+        assert_eq!(SessionClass::from_harness_key("worker"), None);
+        let class_of = |value: Value| SessionSurface::from_header(&header(value), Vec::new()).session_class();
+        assert_eq!(class_of(serde_json::json!({})), SessionClass::Lead);
+        assert_eq!(class_of(serde_json::json!({ "toolClass": "bot" })), SessionClass::Bot);
+        assert_eq!(class_of(serde_json::json!({ "owner": "agent" })), SessionClass::Agent);
+        assert_eq!(class_of(serde_json::json!({ "owner": "agent", "toolClass": "readonlyAgent" })), SessionClass::ReadOnlyAgent);
+        assert_eq!(class_of(serde_json::json!({ "owner": "agent", "toolClass": "bot" })), SessionClass::Agent, "an agent owner is a sub-agent");
+        assert_eq!(class_of(serde_json::json!({ "toolClass": "agent" })), SessionClass::Lead, "a stamp cannot make a Lead a sub-agent");
+    }
+
+    #[test]
+    fn session_class_policies_match_all_four_classes() {
+        let all = [SessionClass::Lead, SessionClass::Bot, SessionClass::Agent, SessionClass::ReadOnlyAgent];
+        assert_eq!(SESSION_CLASS_POLICIES.len(), all.len());
+        let edit_spec = crate::fs::EditTool::new().spec().clone();
+        for class in all {
+            assert_eq!(SESSION_CLASS_POLICIES.iter().filter(|entry| entry.class == class).count(), 1, "{class:?}");
+            assert_eq!(class.policy().class, class);
+            assert!(!class.denies_tool_name("recall"), "{class:?}");
+            assert!(!class.denies_tool_name("shell"), "{class:?}");
+        }
+        assert_eq!(SessionClass::Lead.policy().denied_tools, &[] as &[&str]);
+        assert_eq!(SessionClass::Bot.policy().denied_tools, &[] as &[&str]);
+        assert!(SessionClass::Lead.policy().standalone_internal && SessionClass::Bot.policy().standalone_internal);
+        assert!(!SessionClass::Agent.policy().standalone_internal && !SessionClass::ReadOnlyAgent.policy().standalone_internal);
+        assert_eq!(SessionClass::Agent.policy().denied_tools, &AGENT_DENIED_TOOLS);
+        assert_eq!(SessionClass::Agent.policy().denied_groups, &[] as &[&str]);
+        assert!(!SessionClass::Agent.denies_tool(&edit_spec));
+        assert_eq!(SessionClass::ReadOnlyAgent.policy().denied_tools, &AGENT_DENIED_TOOLS);
+        assert_eq!(SessionClass::ReadOnlyAgent.policy().denied_groups, &[FILE_WRITE_GROUP]);
+        assert!(SessionClass::ReadOnlyAgent.denies_tool(&edit_spec));
     }
 
     fn header(value: Value) -> Map<String, Value> {
@@ -597,10 +796,7 @@ mod tests {
 
     #[test]
     fn harness_disabled_tools_refuse_dispatch_and_exempt_bridge_tools() {
-        let surface = SessionSurface {
-            live_harness_disabled: Some(names(&["grep", "web_fetch", "load_tool", "call_tool"])),
-            ..SessionSurface::default()
-        };
+        let surface = SessionSurface { live_harness_disabled: Some(names(&["grep", "web_fetch", "load_tool", "call_tool"])), ..SessionSurface::default() };
         let grep_err = text(surface.refusal("grep", None));
         assert!(grep_err.contains("\"grep\" is disabled in settings"), "{grep_err}");
         // Routed fetch transports follow `web_fetch`.
@@ -614,10 +810,7 @@ mod tests {
         // Unrelated tools stay permitted.
         assert!(surface.refusal("read", None).is_none());
         // Persisted `harnessDisabledTools` applies when `live_harness_disabled` is `None`.
-        let staged = SessionSurface::from_header(
-            &header(serde_json::json!({ "disallowedTools": ["shell"], "harnessDisabledTools": ["shell"] })),
-            vec![],
-        );
+        let staged = SessionSurface::from_header(&header(serde_json::json!({ "disallowedTools": ["shell"], "harnessDisabledTools": ["shell"] })), vec![]);
         assert!(text(staged.refusal("shell", None)).contains("disabled in settings"));
         // File-writing tool denied via `harnessDisabledTools` is reported as disabled-in-settings, not `agent-no-file-edits`.
         let edit_spec = ToolSpec {

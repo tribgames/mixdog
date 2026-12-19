@@ -1,7 +1,7 @@
 // Smooth vertical FLIP motion when a session's status moves it between sidebar
-// categories (확인 필요, 작업 중, 최근, project folders): travelling rows glide
-// to their new category and surrounding headers/rows slide to make or close
-// space instead of jumping in one frame.
+// categories (확인 필요, 작업 중, 최근, project folders), or new activity re-sorts
+// a list: travelling rows glide to their new place and surrounding
+// headers/rows slide to make or close space instead of jumping in one frame.
 import React, { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import type { SidebarStatusPlacement } from './session-sidebar-status-groups';
 
@@ -25,8 +25,8 @@ interface CapturedItem {
 }
 
 interface MotionSnapshot {
-  from: SidebarStatusPlacement;
   to: SidebarStatusPlacement;
+  order: readonly string[];
   byElement: Map<HTMLElement, CapturedItem>;
   bySessionId: Map<string, CapturedItem[]>;
   byKey: Map<string, CapturedItem>;
@@ -42,10 +42,20 @@ interface MotionGate {
   panelActive: boolean;
   sessionsReady: boolean;
   statusPlacement: SidebarStatusPlacement;
+  /** The sessions in activity order: a re-sort moves rows like a category change. */
+  rowOrder: readonly string[];
 }
 
 function motionLive(gate: Pick<MotionGate, 'open' | 'panelActive' | 'sessionsReady'>): boolean {
   return gate.open && !gate.panelActive && gate.sessionsReady;
+}
+
+function sameOrder(left: readonly string[], right: readonly string[]): boolean {
+  return left === right || (left.length === right.length && left.every((id, index) => id === right[index]));
+}
+
+function snapshotOf(snapshot: MotionSnapshot, gate: Pick<MotionGate, 'statusPlacement' | 'rowOrder'>): boolean {
+  return snapshot.to === gate.statusPlacement && snapshot.order === gate.rowOrder;
 }
 
 function sectionKeyOf(section: Element | null): string {
@@ -143,7 +153,11 @@ export class SidebarMotionCapture extends React.Component<SidebarMotionCapturePr
     return this.props.motion.captureBeforeUpdate(prevProps, this.props);
   }
 
-  override componentDidUpdate(_prevProps: SidebarMotionCaptureProps, _prevState: unknown, snapshot: MotionSnapshot | null) {
+  override componentDidUpdate(
+    _prevProps: SidebarMotionCaptureProps,
+    _prevState: unknown,
+    snapshot: MotionSnapshot | null
+  ) {
     this.props.motion.prepareAfterMutation(snapshot, this.props);
   }
 
@@ -161,6 +175,7 @@ export function useSidebarCategoryMotionCapture({
   panelActive,
   sessionsReady,
   statusPlacement,
+  rowOrder,
 }: {
   scrollerRef: React.RefObject<HTMLDivElement | null>;
 } & MotionGate): SidebarCategoryMotionHandle {
@@ -197,7 +212,8 @@ export function useSidebarCategoryMotionCapture({
 
   const captureBeforeUpdate = useCallback(
     (prev: MotionGate, next: MotionGate): MotionSnapshot | null => {
-      if (!motionLive(prev) || !motionLive(next) || prev.statusPlacement === next.statusPlacement) return null;
+      const unmoved = prev.statusPlacement === next.statusPlacement && sameOrder(prev.rowOrder, next.rowOrder);
+      if (!motionLive(prev) || !motionLive(next) || unmoved) return null;
       const scroller = scrollerRef.current;
       if (!scroller || scroller.clientHeight <= 0 || prefersReducedMotion(scroller)) return null;
       const { elements } = collectVisibleItems(scroller);
@@ -220,7 +236,7 @@ export function useSidebarCategoryMotionCapture({
           byKey.set(item.key, captured);
         }
       }
-      return { from: prev.statusPlacement, to: next.statusPlacement, byElement, bySessionId, byKey };
+      return { to: next.statusPlacement, order: next.rowOrder, byElement, bySessionId, byKey };
     },
     [scrollerRef]
   );
@@ -232,7 +248,7 @@ export function useSidebarCategoryMotionCapture({
         cancel();
         return;
       }
-      if (snapshot && snapshot.to === next.statusPlacement) {
+      if (snapshot && snapshotOf(snapshot, next)) {
         pendingSnapshotRef.current = snapshot;
         cancel();
       } else {
@@ -245,7 +261,8 @@ export function useSidebarCategoryMotionCapture({
   const playAfterScrollAnchor = useCallback(() => {
     const snapshot = pendingSnapshotRef.current;
     pendingSnapshotRef.current = null;
-    if (!snapshot || snapshot.to !== statusPlacement || !motionLive({ open, panelActive, sessionsReady })) return;
+    const current = { statusPlacement, rowOrder };
+    if (!snapshot || !snapshotOf(snapshot, current) || !motionLive({ open, panelActive, sessionsReady })) return;
     const scroller = scrollerRef.current;
     if (!scroller || scroller.clientHeight <= 0 || prefersReducedMotion(scroller)) return;
     cancel();
@@ -343,7 +360,7 @@ export function useSidebarCategoryMotionCapture({
       animation.oncancel = cleanup;
     }
     syncMarker();
-  }, [cancel, open, panelActive, scrollerRef, sessionsReady, statusPlacement, syncMarker]);
+  }, [cancel, open, panelActive, rowOrder, scrollerRef, sessionsReady, statusPlacement, syncMarker]);
 
   useEffect(() => {
     const view = scrollerRef.current?.ownerDocument.defaultView ?? (typeof window !== 'undefined' ? window : null);
@@ -367,15 +384,16 @@ export function useSidebarCategoryMotionCapture({
     panelActive,
     sessionsReady,
     statusPlacement,
+    rowOrder,
   };
 }
 
 /** Runs after `useSidebarListScroll` so FLIP starts from the post-anchor
  *  resting coordinates. */
 export function useSidebarCategoryMotionPlay(motion: SidebarCategoryMotionHandle): void {
-  const { playAfterScrollAnchor, open, panelActive, sessionsReady, statusPlacement } = motion;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: placement and visibility gates drive each FLIP pass
+  const { playAfterScrollAnchor, open, panelActive, sessionsReady, statusPlacement, rowOrder } = motion;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: placement, order and visibility gates drive each FLIP pass
   useLayoutEffect(() => {
     playAfterScrollAnchor();
-  }, [playAfterScrollAnchor, open, panelActive, sessionsReady, statusPlacement]);
+  }, [playAfterScrollAnchor, open, panelActive, sessionsReady, statusPlacement, rowOrder]);
 }

@@ -684,7 +684,7 @@ test('the live status line picks up spinner.response transitions and clearing on
   assert.equal(shimmer(), '모델 생각 중');
   assert.match(document.querySelector('.live-activity-quiet')?.textContent ?? '', /슬롯 대기/);
 
-  // Stalled quiet embeds its own duration, dedupes covered quiet text, preserves escalated Stop, and keeps the turn-total clock.
+  // Stalled quiet holds its fixed verb without a silence duration, dedupes covered quiet text, preserves escalated Stop, and keeps the turn-total clock.
   await push(
     'lead-r',
     frame(
@@ -693,8 +693,9 @@ test('the live status line picks up spinner.response transitions and clearing on
       { quiet: { since: Date.now() - 150_100, wait: 'model', warnMs: 600_000 } }
     )
   );
-  assert.equal(shimmer(), '2분 30초 동안 새 응답 없음');
+  assert.equal(shimmer(), '새 응답 없음');
   assert.match(meta(), /^5분/);
+  assert.doesNotMatch(meta(), /·/);
   assert.equal(document.querySelector('.live-activity-quiet'), null);
 
   await push(
@@ -706,8 +707,9 @@ test('the live status line picks up spinner.response transitions and clearing on
     )
   );
   const quietEl = document.querySelector('.live-activity-quiet');
-  assert.equal(shimmer(), '10분 50초 동안 새 응답 없음');
+  assert.equal(shimmer(), '새 응답 없음');
   assert.match(meta(), /^5분/);
+  assert.doesNotMatch(meta(), /·/);
   assert.equal(quietEl?.dataset.escalated, 'true');
   assert.equal(quietEl?.textContent, '중지');
   await act(async () => quietEl?.querySelector('.quiet-cue-stop')?.click());

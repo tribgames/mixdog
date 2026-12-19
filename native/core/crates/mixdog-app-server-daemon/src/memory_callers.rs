@@ -61,8 +61,7 @@ impl MemoryCallers for ThreadMemoryCallers {
                 caller("room-member", &agent_id)
             }
             CallerScope::Headless => {
-                let owner = header.get("owner").and_then(Value::as_str).map(|owner| js_trim(owner).to_lowercase());
-                let delegated = owner.as_deref() == Some("agent") || truthy(header.get("parentSessionId"));
+                let delegated = mixdog_store::agent_mode::is_agent_owner(&header) || truthy(header.get("parentSessionId"));
                 let owner_agent = valid_agent_id(header.get("ownerAgentId"));
                 let agent_id = if owner_agent.is_empty() && delegated { valid_agent_id(header.get("agent")) } else { owner_agent };
                 caller("headless", &agent_id)

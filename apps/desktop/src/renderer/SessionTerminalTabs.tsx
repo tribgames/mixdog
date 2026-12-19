@@ -143,7 +143,7 @@ function TerminalTabRename({ title, onDone }: { title: string; onDone(name: stri
   }, []);
   return (
     <div className="browser-tab is-active is-renaming">
-      <Terminal size={15} aria-hidden="true" />
+      <Terminal size={16} aria-hidden="true" />
       <input
         ref={input}
         className="browser-tab-rename"
@@ -220,7 +220,7 @@ function TerminalTabItem({
           onMenu(title, elementMenuPoint(event.currentTarget));
         }}
       >
-        <Terminal size={15} aria-hidden="true" />
+        <Terminal size={16} aria-hidden="true" />
         <span>{title}</span>
         {(activity === 'running' || activity === 'finished') && (
           <i
@@ -503,7 +503,7 @@ export function SessionTerminalTabs({
               data-tooltip={t('New tab')}
               onClick={() => openTab('')}
             >
-              <Plus size={15} />
+              <Plus size={16} />
             </button>
           </div>
         }

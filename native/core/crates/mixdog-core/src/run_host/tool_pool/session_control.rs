@@ -263,12 +263,9 @@ pub fn unknown_bot_error(target: &str, bots: &[String]) -> String {
     format!("session: \"{}\" is neither a session nor a known bot id; bot ids: {named}{more}; session action=list finds session ids", quoted_text(target, 64))
 }
 
-/// Whether a failed `action` on `target` is answered as an unknown bot: a bot-shaped id the
-/// session service found no session for.
-pub fn is_unknown_bot(action: &str, target: &str, message: &str) -> bool {
-    BOT_TARGET_ACTIONS.contains(&action)
-        && agent_home_session_id(target).is_some()
-        && [format!("{target} is not available"), format!("{target} is unavailable")].iter().any(|text| message.contains(text.as_str()))
+/// Whether `action` on a `target` that has no session is answered as an unknown bot: the id is bot-shaped.
+pub fn is_unknown_bot(action: &str, target: &str) -> bool {
+    BOT_TARGET_ACTIONS.contains(&action) && agent_home_session_id(target).is_some()
 }
 
 /// `TOP_CURSOR`: the keyset position before every catalog row.

@@ -103,6 +103,87 @@ test('a warm revisit that reveals inside the grace never flashes the cover', asy
   assert.equal(view.document.querySelector('.pane-surface-cover'), null, 'the released hold never fires late');
 });
 
+test('a gate ready while its loader is unseen shows in that commit; pending fonts or a fallback keep the settle', async (t) => {
+  const { root, window, document } = installTestDom(t, { rootId: 'root', globals: {} });
+  // No frame ever runs: a reveal that waits for one stays hidden.
+  window.requestAnimationFrame = () => 1;
+  window.cancelAnimationFrame = () => {};
+  let fontsStatus = 'loaded';
+  let laidOut = 0;
+  Object.defineProperty(document, 'fonts', {
+    configurable: true,
+    value: {
+      get status() {
+        return fontsStatus;
+      },
+      ready: new Promise(() => {}),
+    },
+  });
+  const rect = window.HTMLElement.prototype.getBoundingClientRect;
+  window.HTMLElement.prototype.getBoundingClientRect = function measure() {
+    laidOut += 1;
+    // The layout pass is where the incoming surface asks for its fonts.
+    if (this.querySelector('[data-needs-font]')) fontsStatus = 'loading';
+    return rect.call(this);
+  };
+  t.after(() => {
+    window.HTMLElement.prototype.getBoundingClientRect = rect;
+  });
+  const { PaneSurfaceGate } = await import('./PaneSurfaceGate.tsx');
+  const gate = (props, child = {}) =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          PaneSurfaceGate,
+          { label: 'Loading', ...props },
+          React.createElement('div', { 'data-needs-font': child.font ? 'true' : undefined }, 'content')
+        )
+      )
+    );
+  const ready = () => document.querySelector('.pane-surface-gate').dataset.ready;
+
+  await gate({ ready: false, transitionKey: 'a' });
+  assert.equal(ready(), 'false');
+  await gate({ ready: true, transitionKey: 'a' });
+  assert.equal(ready(), 'true', 'no composed frames before a fast reveal');
+  assert.ok(laidOut > 0, 'layout ran before the font check');
+
+  await gate({ ready: false, transitionKey: 'b' }, { font: true });
+  await gate({ ready: true, transitionKey: 'b' }, { font: true });
+  assert.equal(ready(), 'false', 'a font still loading keeps the cover');
+
+  fontsStatus = 'loaded';
+  await gate({ ready: false, transitionKey: 'c', fallback: 'placeholder' });
+  await gate({ ready: true, transitionKey: 'c', fallback: 'placeholder' });
+  assert.equal(ready(), 'false', 'a stand-in fallback keeps its settle');
+});
+
+test('a gate whose loader began to show keeps it up for its minimum before revealing', async (t) => {
+  const { root, window } = installTestDom(t, { rootId: 'root', globals: {} });
+  window.requestAnimationFrame = (callback) => setTimeout(() => callback(0), 0);
+  window.cancelAnimationFrame = (id) => clearTimeout(id);
+  let clock = 0;
+  const now = performance.now;
+  performance.now = () => clock;
+  t.after(() => {
+    performance.now = now;
+  });
+  const { PaneSurfaceGate } = await import('./PaneSurfaceGate.tsx');
+  const gate = (ready) =>
+    act(async () =>
+      root.render(React.createElement(PaneSurfaceGate, { label: 'Loading', ready, transitionKey: 'slow' }, 'content'))
+    );
+  const wait = (ms) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
+  const ready = () => document.querySelector('.pane-surface-gate').dataset.ready;
+  await gate(false);
+  clock = 650;
+  await gate(true);
+  await wait(60);
+  assert.equal(ready(), 'false', 'the loader that just appeared does not blink out');
+  await wait(400);
+  assert.equal(ready(), 'true');
+});
+
 test('cold surface commit waits for layout frame before checking document.fonts.ready even if fonts status was initially loaded', async (t) => {
   const { window, document } = installTestDom(t, { rootId: false, globals: {} });
   const frames = new Map();

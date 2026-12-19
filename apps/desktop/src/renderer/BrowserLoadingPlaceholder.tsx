@@ -10,12 +10,14 @@ function browserHostLabel(url: string): string {
   }
 }
 
+/** The themed sheet covers the blank page at once; its spinner and host wait
+ *  out the shared loader delay, so a page that paints quickly flashes neither. */
 export function BrowserLoadingPlaceholder({ url }: { url: string }) {
   const host = browserHostLabel(url);
   return (
     <div className="browser-pane-loading" role="status" aria-label={t('Loading browser…')}>
-      <ProgressSpinner size={24} aria-hidden="true" />
-      {host && <span className="browser-pane-loading-host">{host}</span>}
+      <ProgressSpinner size={24} className="mx-loading-delayed" aria-hidden="true" />
+      {host && <span className="browser-pane-loading-host mx-loading-delayed">{host}</span>}
     </div>
   );
 }

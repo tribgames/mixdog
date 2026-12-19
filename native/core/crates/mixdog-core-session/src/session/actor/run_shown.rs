@@ -105,6 +105,12 @@ impl SessionActor {
                 self.accept_view(Change::Barrier, vec![note]);
             }
             RunShown::ModelRequest { request_index, phase, tool_calls } => {
+                if matches!(phase, mixdog_app_protocol::v2::thread::ModelRequestPhase::Started) {
+                    let now = self.deps.clock.now_ms();
+                    if let Some(run) = self.run.as_mut() {
+                        run.live_call.request(now);
+                    }
+                }
                 let params = mixdog_app_protocol::v2::thread::ModelRequestUpdatedParams {
                     thread_id: self.id.clone(),
                     turn_id: turn.clone(),
@@ -137,6 +143,8 @@ impl SessionActor {
                 self.usage_incremental = true;
                 let change = super::super::usage_books::compact_usage_change(&self.projected.header, report.input_excludes_cache, &usage, now as f64);
                 self.accept_header(change);
+                self.stats.fold_readout(&usage);
+                self.publish_stats();
                 let mut usage = usage;
                 usage["usageMetricsTurnId"] = self.projected.header.get("usageMetricsTurnId").cloned().unwrap_or(json!(0));
                 usage["usageMetricsEpoch"] = self.projected.header.get("usageMetricsEpoch").cloned().unwrap_or(json!(0));
@@ -317,9 +325,16 @@ impl SessionActor {
                 }
             }
             super::super::run::CallMark::ToolPhaseCompleted => {
-                // The model takes the turn back: what it streams next is timed afresh, as a call after a usage report is. A
-                // run whose model reports its usage once, at the turn's end (an agent outside the loop), has no report in between.
-                if self.run.as_mut().is_some_and(|run| run.live_call.next()) {
+                // The model takes the turn back: what it streams next is timed afresh, from now, as a call after a usage report
+                // is from its request. A run whose model reports its usage once, at the turn's end (an agent outside the loop),
+                // has no report in between.
+                let now = self.deps.clock.now_ms();
+                let had = self.run.as_mut().is_some_and(|run| {
+                    let had = run.live_call.next();
+                    run.live_call.request(now);
+                    had
+                });
+                if had {
                     self.patch_spinner([("liveCall", Value::Null)]);
                 }
                 let mode = self.spinner().and_then(|spinner| spinner.get("mode")).and_then(Value::as_str);

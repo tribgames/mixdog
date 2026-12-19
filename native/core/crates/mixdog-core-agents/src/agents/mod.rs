@@ -653,6 +653,13 @@ impl AgentDefinitions {
                 .await?;
             report
         };
+        if !split.failed && !split.busy {
+            let (data, shipped) = (data.clone(), self.folders.shipped.clone());
+            let (mixy_body, _) = self.write_job(&writes, None, move |_, lane| store_migration::migrate_mixy_agent_body(lane, &data, &shipped)).await?;
+            if mixy_body.migrated {
+                writes.effects.agents_changed().await;
+            }
+        }
         Ok((kinds, split))
     }
 

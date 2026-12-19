@@ -113,7 +113,11 @@ async function mountSendPane(t, { queuedAtSubmit = false } = {}) {
   const view = { rows: [], actions: null, followed: 0 };
   const host = { reply: null };
   const refs = {
-    armFollowOnSubmitRef: { current: () => { view.followed += 1; } },
+    armFollowOnSubmitRef: {
+      current: () => {
+        view.followed += 1;
+      },
+    },
     composerActions: {
       current: {
         invokeResult: (action) => action(),
@@ -176,7 +180,9 @@ test('continuing a failed response follows the live tail without an optimistic p
   const pane = await mountSendPane(t);
   await pane.show({ settledItems: [] });
   window.mixdogDesktop = { invokeCapability: async () => ({ value: true }) };
-  await act(async () => { await pane.view.actions.composerResumeTurn('attempt:failed'); });
+  await act(async () => {
+    await pane.view.actions.composerResumeTurn('attempt:failed');
+  });
   assert.equal(pane.view.followed, 1);
   assert.deepEqual(pane.shape(), []);
 });
@@ -614,7 +620,7 @@ test('the steer line keeps one box through every state: waiting, failed, sending
     { ...base, fromQueue: true },
   ];
   for (const [height, isCoarse] of [
-    ['20px', false],
+    ['24px', false],
     ['44px', true],
   ]) {
     coarse = isCoarse;
@@ -634,9 +640,11 @@ test('the steer line keeps one box through every state: waiting, failed, sending
       const slot = line.firstElementChild;
       assert.equal(slot.className, 'message-steer-slot', `${label}: the control slot leads the line`);
       assert.equal(window.getComputedStyle(line).height, height, `${label}: line height`);
-      // The read ✓ is no tap target: its slot stays narrow, beside the row's actions. Touch's ✕ takes the 28px tier.
+      // The read ✓ is no tap target: its slot is its 14px glyph, beside the row's actions. The ✕ takes the 24px
+      // icon button, on touch the 28px tier.
       const read = line.dataset.steer === 'read';
-      const width = read || !isCoarse ? '20px' : '28px';
+      let width = isCoarse ? '28px' : '24px';
+      if (read) width = '14px';
       assert.equal(window.getComputedStyle(slot).width, width, `${label}: slot width`);
       assert.equal(window.getComputedStyle(slot).height, height, `${label}: slot height`);
     }

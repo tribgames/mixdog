@@ -11,3 +11,4 @@ pub use self::denials::FeatureProbes;
 pub use self::surface::FeatureEnv;
 pub use self::surface::RunWorkflowSurface;
 pub use self::surface::SurfaceParts;
+pub use self::surface::session_class;

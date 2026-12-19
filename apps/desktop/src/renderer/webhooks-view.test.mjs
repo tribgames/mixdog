@@ -66,6 +66,34 @@ test('a legacy webhook without a stored parser lists and opens as the same parse
   assert.equal(edited, 'GitHub');
 });
 
+test('the list and "+" do not wait for the projects list the core has not published yet', async (t) => {
+  const api = {
+    async invokeCapability() {
+      return { value: undefined };
+    },
+    sections: {
+      snapshot: async () => ({ status: 'ready', entries: [] }),
+      subscribe: () => () => {},
+    },
+  };
+  resetSidebarReferenceCache();
+  adoptSidebarReferenceHost(api);
+  updateSidebarReference('channelSetup', { webhooks: [{ name: 'pending-projects', enabled: true, secretSet: true }] });
+  updateSidebarReference('workflows', []);
+  updateSidebarReference('agents', []);
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    resetSidebarReferenceCache();
+  });
+  await act(async () => root.render(React.createElement(WebhooksPane, { api, active: true })));
+  assert.equal(host.querySelector('.routines-row b')?.textContent, 'pending-projects');
+  assert.equal(document.querySelector('.webhooks-add').disabled, false);
+});
+
 /** Mount the pane over `webhooks` and a catalog holding one user agent; records every capability call. */
 async function mountWithAgents(t, webhooks) {
   const calls = [];

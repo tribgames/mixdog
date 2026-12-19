@@ -23,8 +23,7 @@ fn convert_route_with_fallbacks(route: &mut Map<String, Value>, legacy_switch_on
 
 /// Load normalization for stored routes in `agent` (`modelSettings`, `presets`, `agents`,
 /// `workflowRoutes`, `maintenance`): converts legacy `autoEffort` to `effortAuto` and drops
-/// `autoEffort`, while leaving routes without either flag unflagged so they keep following the
-/// master switch.
+/// `autoEffort`, while leaving routes without either flag unflagged (resolved as `Manual`).
 pub(super) fn convert_stored_routes(agent: &mut Doc) {
     let legacy_switch_on = config_default_auto_effort(agent);
     if let Some(settings) = agent.get_mut("modelSettings").and_then(Value::as_object_mut) {

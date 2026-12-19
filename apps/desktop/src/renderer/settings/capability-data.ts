@@ -2,7 +2,6 @@ import type {
   DesktopApi,
   DesktopCapability,
   DesktopCapabilityReadRequest,
-  DesktopModelOption,
   DesktopReadCapability,
   DesktopUpdaterState,
   SessionSnapshot,
@@ -27,8 +26,6 @@ export type CapabilityApi = Partial<
     | 'listProviderModels'
     | 'listProjects'
     | 'sections'
-    | 'setModelRoute'
-    | 'setFast'
     | 'getSnapshot'
     | 'subscribeState'
     | 'getUpdaterState'
@@ -70,7 +67,6 @@ export type CapabilityApi = Partial<
 export interface CapabilitySettingsProps {
   api: CapabilityApi;
   category: CapabilityCategory;
-  sessionId?: string;
   refreshNonce?: number;
   /** False while the host keeps the panel mounted but hidden (prewarm):
    *  it adopts the shared sweep and re-reads only once shown. */
@@ -91,7 +87,6 @@ export interface PanelContext {
   api: CapabilityApi;
   data: Record<string, unknown>;
   snapshot: SessionSnapshot;
-  sessionId?: string;
   pending: string;
   run<T = unknown>(
     capability: DesktopCapability,
@@ -105,8 +100,6 @@ export interface PanelContext {
   refreshExtensions(): Promise<void>;
   /** Re-read just the instruction-file and harness-meta sections, without a full sweep. */
   refreshHarness(): Promise<void>;
-  route(model: DesktopModelOption): Promise<void>;
-  setFast(enabled: boolean): Promise<void>;
   confirm(options: SettingsConfirmation): void;
   notice(message: string, tone?: 'info' | 'warn'): void;
   updaterState: DesktopUpdaterState;
@@ -150,7 +143,6 @@ export const SECTION_READS: ReadonlyArray<readonly [string, DesktopCapability, u
   ['recap', 'getRecapSettings'],
   ['sessionTitles', 'getSessionTitleSettings'],
   ['cacheWarming', 'getCacheWarmingSettings'],
-  ['heartbeat', 'getHeartbeatSettings'],
   ['reactions', 'getReactionSettings'],
   ['toolModules', 'getToolModuleSettings'],
   ['update', 'getUpdateSettings'],

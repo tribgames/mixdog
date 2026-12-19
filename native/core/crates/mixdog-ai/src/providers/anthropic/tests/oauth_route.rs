@@ -154,6 +154,7 @@ async fn a_subscription_send_posts_the_claude_code_identity_first_and_names_mess
     assert_eq!(body["system"][1]["text"], "\n\nYou are a fixture assistant.");
     assert_eq!(body["system"][1]["cache_control"], json!({ "type": "ephemeral", "ttl": "1h" }));
     assert_eq!(body["thinking"], json!({ "type": "adaptive" }));
+    assert_eq!(body["context_management"], json!({ "edits": [{ "type": "clear_thinking_20251015", "keep": "all" }] }));
 }
 
 #[tokio::test]
@@ -230,8 +231,8 @@ async fn a_refused_thinking_display_is_replayed_once_without_it_and_remembered_f
     assert_eq!(text_of(&adapter, ask(model, RequestOptions::default())).await.unwrap(), "fine");
     let sent = http.sent();
     assert_eq!(sent.len(), 2);
-    assert_eq!(body_of(&sent[0])["thinking"], json!({ "type": "adaptive", "display": "updates" }));
-    assert!(find(&sent[0].headers, "anthropic-beta").unwrap().contains("thinking-display-updates"));
+    assert_eq!(body_of(&sent[0])["thinking"], json!({ "type": "adaptive", "display": "summarized" }));
+    assert!(!find(&sent[0].headers, "anthropic-beta").unwrap().contains("thinking-display-updates"));
     assert_eq!(body_of(&sent[1])["thinking"], json!({ "type": "adaptive" }));
     assert!(!find(&sent[1].headers, "anthropic-beta").unwrap().contains("thinking-display-updates"));
     assert!(!claude_floors::enabled(Feature::ProgressUpdates, "anthropic-oauth", model));
@@ -294,7 +295,10 @@ async fn a_refused_effort_update_is_replayed_once_without_it_and_never_sent_to_t
     assert_eq!(sent.len(), 2);
     let controls = |i: usize| body_of(&sent[i])["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "system").count();
     assert_eq!((controls(0), &body_of(&sent[0])["output_config"]["effort"]), (1, &json!("low")));
+    assert!(find(&sent[0].headers, "anthropic-beta").unwrap().contains("per-turn-control-2026-07-01"));
+    assert!(!find(&sent[0].headers, "anthropic-beta").unwrap().contains("mid-conversation-output-config"));
     assert_eq!((controls(1), &body_of(&sent[1])["output_config"]["effort"]), (0, &json!("high")));
+    assert!(!find(&sent[1].headers, "anthropic-beta").unwrap().contains("per-turn-control"));
     assert!(!find(&sent[1].headers, "anthropic-beta").unwrap().contains("mid-conversation-output-config"));
     assert!(!claude_floors::enabled(Feature::EffortUpdates, "anthropic-oauth", model));
     text_of(&adapter, asked()).await.expect("the next turn is served at once");

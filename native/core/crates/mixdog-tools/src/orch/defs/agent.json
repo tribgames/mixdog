@@ -67,7 +67,7 @@
       },
       "context": {
         "type": "string",
-        "description": "spawn/send: user decisions and verified facts (path:line); constraints go in prompt."
+        "description": "spawn/send: user decisions, verified facts (path:line), what was ruled out, and files worth reading; constraints go in prompt."
       },
       "attachments": {
         "type": "array",

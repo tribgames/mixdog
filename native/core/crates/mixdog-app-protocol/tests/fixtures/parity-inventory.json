@@ -445,6 +445,7 @@
   "getInstructionFile",
   "getHarnessMeta",
   "previewHarness",
+  "previewModelRuleMatches",
   "listHarnessTools",
   "getAgentAvatarImage",
   "getAgentConnectors",

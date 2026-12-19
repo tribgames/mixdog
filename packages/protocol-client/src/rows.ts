@@ -209,12 +209,14 @@ function envelopeExecution(envelope: string): Obj | null {
       .replaceAll('&gt;', '>')
       .replaceAll('&amp;', '&') ?? '';
   const id = field('task-id');
-  const status = field('status');
   const summary = field('summary');
-  if (!id || !summary || !/^(completed|failed|cancelled)$/.test(status)) return null;
+  // A check-in's envelope says `running`; its delivery's status is `check-in` (mixdog-tools `CHECK_IN_STATUS`).
+  const status =
+    field('status') === 'running' && summary.startsWith('Check-in, not a completion: ') ? 'check-in' : field('status');
+  if (!id || !summary || !/^(completed|failed|cancelled|check-in)$/.test(status)) return null;
   let surface: string;
   if (summary.startsWith('Agent "')) surface = 'agent';
-  else if (summary.startsWith('Shell task ')) surface = 'shell';
+  else if (summary.startsWith('Shell task ') || status === 'check-in') surface = 'shell';
   else surface = /^(\S+) task /.exec(summary)?.[1] || 'tool';
   return { id, status, surface };
 }
@@ -1306,7 +1308,8 @@ function userMessageRow(item: Obj, m: Obj): Obj | null {
     ...(finite(m.at) && m.at ? { at: m.at } : {}),
     ...postedField(m.posted ?? ext.posted, messageId),
   };
-  switch (m.source ?? details.source) {
+  const source = m.source ?? details.source;
+  switch (source) {
     case 'schedule-result':
       return { kind: 'notice', id, ...routineNotice(ext, body.attachments), ...stamp };
     case 'held-request':
@@ -1316,10 +1319,19 @@ function userMessageRow(item: Obj, m: Obj): Obj | null {
       return { ...body, steered: true };
     case 'task-notification':
       return taskNotificationCard(id, asObj(ext.execution), text(body.text), messageId, m);
-    default: // `import` renders verbatim, as a plain prompt
-      return body;
+    default: {
+      // `import` renders verbatim, as a plain prompt; any other source names the runtime's own message to the model.
+      const runtime =
+        (typeof source === 'string' && !PERSON_SOURCES.has(source)) ||
+        ext.synthetic === true ||
+        ext.retryContinuation === true;
+      return runtime && body.typed !== true ? { ...body, synthetic: true } : body;
+    }
   }
 }
+
+/** The user-row sources whose text is a person's (or a routine's marker), shown as a prompt. */
+const PERSON_SOURCES = new Set(['import', 'routine-trigger']);
 
 function attachmentPart(p: Obj): Obj {
   const blob = asObj(p.blob);

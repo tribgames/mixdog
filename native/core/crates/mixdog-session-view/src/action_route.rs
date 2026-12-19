@@ -351,6 +351,21 @@ mod tests {
     }
 
     #[test]
+    fn heartbeat_setters_take_the_generated_client_order() {
+        const GENERATED: &str = include_str!("../../../../../packages/protocol-client/src/actions/method-args.generated.mjs");
+        for method in ["config/setHeartbeatEnabled", "config/setHeartbeatInterval"] {
+            let prefix = format!("'{method}': {{ thread: true, args: ");
+            let line = GENERATED.lines().map(str::trim).find_map(|line| line.strip_prefix(prefix.as_str())).expect(method);
+            let generated: Vec<String> = serde_json::from_str(line.strip_suffix(" },").expect(method)).expect(method);
+            assert_eq!(method_args()[method].args, generated, "{method}");
+        }
+        let r = resolve_action("setHeartbeatEnabled", &[json!(true), json!("a1")], &BOUND).unwrap();
+        assert_eq!((r.method.as_str(), r.params), ("config/setHeartbeatEnabled", json!({ "threadId": "t1", "enabled": true, "agentId": "a1" })));
+        let r = resolve_action("setHeartbeatInterval", &[json!(15), json!("a1")], &BOUND).unwrap();
+        assert_eq!((r.method.as_str(), r.params), ("config/setHeartbeatInterval", json!({ "threadId": "t1", "minutes": 15, "agentId": "a1" })));
+    }
+
+    #[test]
     fn every_override_is_a_listed_action() {
         let actions = session_actions();
         assert!(OVERRIDES.iter().all(|o| actions.contains(o)));

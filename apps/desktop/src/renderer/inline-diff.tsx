@@ -101,18 +101,6 @@ export function buildDiffItems(hunks: readonly string[], fold = true): DiffItem[
   return items;
 }
 
-export function hunkStats(hunks: readonly string[]): { additions: number; deletions: number } {
-  let additions = 0;
-  let deletions = 0;
-  for (const hunk of hunks) {
-    for (const line of parseHunk(hunk).lines) {
-      if (line.kind === 'add') additions += 1;
-      else if (line.kind === 'del') deletions += 1;
-    }
-  }
-  return { additions, deletions };
-}
-
 function unmodifiedLabel(count: number): string {
   return count === 1 ? t('1 unmodified line') : t('{{count}} unmodified lines', { count });
 }
@@ -250,7 +238,7 @@ export function ChangeFileRow({
     <li className="changes-file" data-open={open || undefined}>
       <div className="changes-file-row">
         <button type="button" className="changes-file-main" title={path} aria-expanded={open} onClick={onToggle}>
-          <Chevron size={13} aria-hidden="true" />
+          <Chevron size={14} aria-hidden="true" />
           <b>{fileBaseName(path)}</b>
           {directory && <span className="changes-file-dir">{directory}</span>}
           <span className="changes-file-stats">

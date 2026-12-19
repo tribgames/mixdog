@@ -15,7 +15,9 @@ pub const INDEX_APPLICATION_ID: i32 = 0x4D58_4958;
 /// `compactions_cid` index, by which a page lists a compaction's boundary as an occurrence of its own; an index of
 /// version 20 gains them in place at open (`upgrade_from_20`): no log an index of 20 was projected from holds an end
 /// form.
-pub const INDEX_USER_VERSION: i32 = 21;
+/// 22: `session_search_update` fires only when a folded column changes; an index of version 21 gains it in place at
+/// open (`upgrade_from_21`), its search rows kept.
+pub const INDEX_USER_VERSION: i32 = 22;
 /// The first released index version: an index of it is brought to [`INDEX_USER_VERSION`] in place at open, never rebuilt
 /// from the logs (on a long-used data directory the rebuild held the first start after an update for minutes).
 pub const FIRST_RELEASED_INDEX_VERSION: i32 = 18;

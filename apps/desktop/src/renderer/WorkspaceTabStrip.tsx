@@ -395,7 +395,7 @@ export function WorkspaceTabStrip({
           {/* 15px: a ~8.8px cross on the strip's 1.5px line, on the dock toggles' own 28px plate (22-markdown.css),
               centred in this full-height hit slot. */}
           <span className="workspace-tab-new-mark">
-            <Plus size={15} aria-hidden="true" />
+            <Plus size={16} aria-hidden="true" />
           </span>
         </button>
       )}

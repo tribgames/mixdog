@@ -1387,6 +1387,14 @@ html[data-mixdog-mobile-tabs] .conversation {
 }
 html[data-mixdog-mobile-tabs] .composer-region {
   padding-bottom: max(var(--mx-mobile-floor-main), env(safe-area-inset-bottom, 0px));
+  /* The home-bar room given up or taken back with the keyboard eases on the
+     island slot's motion (SLOT_MOTION), and the transcript's tail rides it. */
+  transition: padding-bottom 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-mixdog-mobile-tabs] .composer-region {
+    transition: none;
+  }
 }
 /* The keyboard covers the home indicator (shell-viewport.ts marks it): the
    composer sits on the keyboard's edge, not one home-bar height above it. */
@@ -1790,11 +1798,8 @@ html[data-mixdog-mobile-tabs] .attachment-card-edit {
    status island), so copy, stop and revert were 18-24px pointer targets. They
    take the COMPACT tier, not the row tier: every one of them is a small mark
    pinned beside a line of text, and at 36 with a 20 glyph the mark stopped
-   reading as a mark and started dominating the sentence it belongs to. Their glyphs keep the designed 14px —
+   reading as a mark and started dominating the sentence it belongs to. Their glyphs keep the designed size —
    the box grows for the finger, the mark stays a mark. */
-html[data-mixdog-mobile-tabs] .message .message-actions,
-html[data-mixdog-mobile-tabs] .message.assistant .response-footer .message-actions,
-html[data-mixdog-mobile-tabs] .response-footer-trailing .message-actions,
 html[data-mixdog-mobile-tabs] .tool-detail-copy,
 html[data-mixdog-mobile-tabs] .markdown-code-copy,
 html[data-mixdog-mobile-tabs] .markdown-code-run,
@@ -1804,13 +1809,18 @@ html[data-mixdog-mobile-tabs] .turn-review-revert {
   height: var(--mx-touch-fixed-main);
   flex-basis: var(--mx-touch-fixed-main);
 }
-/* A sent message's Copy and Undo rest under its bubble beside the time, not inside a line of text, so they take the
-   row tier the spec names for copy: 36dp boxes, the 14px glyph kept. The foot line stays 24px; the boxes hang 6px past
-   it (12-transcript.css), and a bot chat's time makes room for them (agent-chat.css). */
-html[data-mixdog-mobile-tabs] .message.user .message-user-actions .message-actions {
+/* A message's meta-line actions (a sent message's Copy and Undo, a reply's Copy response) rest beside its time, not
+   inside a line of text, so they take the row tier the spec names for copy: 36dp boxes, the 14px glyph kept. The
+   lines keep their height; the boxes hang past them (12-transcript.css), and a bot chat's time makes room for them
+   (agent-chat.css). */
+html[data-mixdog-mobile-tabs] .message.user .message-user-actions .message-actions,
+html[data-mixdog-mobile-tabs] :is(.message.assistant .response-footer, .response-footer-trailing) .message-actions {
   width: var(--mx-touch-row-main);
   height: var(--mx-touch-row-main);
   flex-basis: var(--mx-touch-row-main);
+}
+html[data-mixdog-mobile-tabs] :is(.message.assistant .response-footer, .response-footer-trailing) .message-actions {
+  margin-block: calc((var(--mx-touch-fixed-main) - var(--mx-touch-row-main)) / 2);
 }
 html[data-mixdog-mobile-tabs] .message .response-footer,
 html[data-mixdog-mobile-tabs] .message.assistant .response-footer:has(.turn-status),
@@ -1851,12 +1861,8 @@ html[data-mixdog-mobile-tabs] .turn-changes-title {
 }
 
 /* ── 4. Session drawer ─────────────────────────────────────────────────────
-   Primary links keep the full touch tier; session rows use the compact row
-   tier so more conversations fit without shrinking their controls. */
-html[data-mixdog-mobile-tabs] .session-sidebar .task-link {
-  height: var(--mx-touch);
-  min-height: var(--mx-touch);
-}
+   Session rows use the compact row tier so more conversations fit without
+   shrinking their controls. */
 html[data-mixdog-mobile-tabs] .session-sidebar .session-row {
   height: var(--mx-touch-row);
   min-height: var(--mx-touch-row);
@@ -2142,14 +2148,14 @@ html[data-mixdog-mobile-tabs] :is(.studio-detail-stage-close, .studio-detail-nav
   flex: none;
   width: var(--mx-touch-row, 36px);
   height: var(--mx-touch-row, 36px);
+  display: grid;
+  place-items: center;
   margin: -8px -8px 0 0;
   padding: 0;
   border: 0;
-  border-radius: var(--mx-radius-sm);
+  border-radius: var(--mx-radius-md);
   color: var(--mx-icon-muted);
   background: transparent;
-  font-size: 16px;
-  line-height: 20px;
   cursor: pointer;
 }
 

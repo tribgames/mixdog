@@ -99,7 +99,7 @@ fn status_in<'a>(
 ) -> StatusInput<'a> {
     StatusInput {
         session,
-        route: Route { provider: "openai", model: "m", context_window: Value::Null },
+        route: Route { provider: "openai", model: "m", context_window: Value::Null, model_window: None },
         cwd: Value::Null,
         mode: Value::Null,
         messages,
@@ -211,6 +211,23 @@ fn an_explicit_boundary_below_the_window_is_what_the_gauge_measures_free_space_a
     assert_eq!(shown["effectiveContextWindow"], 200_000);
     assert_eq!(shown["freeTokens"], 100_000 - used);
     assert_eq!(shown["compaction"]["boundaryTokens"], 100_000);
+}
+
+/// The gauge shows the trigger the run compacts at: a window reaching into the model's headroom triggers before it.
+#[test]
+fn the_gauge_shows_the_trigger_the_models_headroom_sets() {
+    books!(meter, signer);
+    let messages = small_conversation();
+    let trigger_on = |window: u64, model_window: Option<f64>| {
+        let session = header(json!({ "id": "s1", "provider": "openai", "model": "m", "contextWindow": window }));
+        let mut input = status(&session, &messages, true, &[], &meter, &signer);
+        input.route.model_window = model_window;
+        context_status(&input)["compaction"]["triggerTokens"].as_u64()
+    };
+    assert_eq!(trigger_on(200_000, Some(200_000.0)), Some(170_000), "a whole 200k window keeps 30k free");
+    assert_eq!(trigger_on(1_000_000, Some(1_000_000.0)), Some(950_000), "a whole 1M window keeps 5% free");
+    assert_eq!(trigger_on(120_000, Some(200_000.0)), Some(120_000), "a reduced window keeps its own trigger");
+    assert_eq!(trigger_on(200_000, None), Some(200_000), "an unknown model window adds no headroom");
 }
 
 // ---- the plan of a compaction -------------------------------------------------------------------------------
@@ -442,7 +459,7 @@ fn provider_usage_reaches_pressure_status_as_prompt_and_output_evidence() {
 #[test]
 fn a_turns_summed_usage_never_anchors_the_pressure_baseline_or_the_meter() {
     books!(meter, signer);
-    let books = Books { signer: &signer, native: &[], agent_mode: false, env: &NoVars };
+    let books = Books { signer: &signer, native: &[], agent_mode: false, env: &NoVars, model_window: None };
     // A batch that handed over a tool call: output only, the checkpoint's occupancy beside it.
     let batch = |occupancy: u64| Usage {
         output_tokens: 134,
@@ -509,7 +526,7 @@ fn a_turns_summed_usage_never_anchors_the_pressure_baseline_or_the_meter() {
 #[test]
 fn a_multi_hop_call_reads_the_same_in_the_run_as_in_the_session() {
     books!(meter, signer);
-    let books = Books { signer: &signer, native: &[], agent_mode: false, env: &NoVars };
+    let books = Books { signer: &signer, native: &[], agent_mode: false, env: &NoVars, model_window: None };
     let hops = Usage {
         input_tokens: 1_000,
         cache_read_tokens: 900,
@@ -583,7 +600,7 @@ fn pass(request: &[AgentMessage], stage: PassStage) -> CompactPass {
 #[test]
 fn a_pass_records_its_stages_and_an_adopted_one_restarts_the_metrics_and_voids_the_old_reading() {
     books!(meter, signer);
-    let books = Books { signer: &signer, native: &[], agent_mode: false, env: &NoVars };
+    let books = Books { signer: &signer, native: &[], agent_mode: false, env: &NoVars, model_window: None };
     let before = small_conversation();
     let mut session = header(json!({
         "id": "s1", "provider": "openai", "model": "m", "contextWindow": 100_000,
@@ -644,7 +661,7 @@ fn a_pass_records_its_stages_and_an_adopted_one_restarts_the_metrics_and_voids_t
 #[test]
 fn the_context_shown_after_a_compaction_is_in_the_providers_tokens_and_what_decides_stays_the_estimate() {
     books!(meter, signer);
-    let books = Books { signer: &signer, native: &[], agent_mode: false, env: &NoVars };
+    let books = Books { signer: &signer, native: &[], agent_mode: false, env: &NoVars, model_window: None };
     let before = small_conversation();
     let bare = header(json!({ "id": "s1", "provider": "openai", "model": "m", "contextWindow": 100_000 }));
     let estimated = context_status(&status(&bare, &before, true, &[], &meter, &signer))["usedTokens"].as_f64().unwrap();
@@ -762,7 +779,7 @@ fn the_calibration_variable_scales_what_the_gauge_estimates_too() {
 
 fn checks_under(auto_header: Option<bool>, agent_mode: bool, vars: &MapVars) -> bool {
     books!(meter, signer);
-    let books = Books { signer: &signer, native: &[], agent_mode, env: vars };
+    let books = Books { signer: &signer, native: &[], agent_mode, env: vars, model_window: None };
     let mut session = header(json!({ "id": "s1", "provider": "openai", "model": "m", "contextWindow": 100_000 }));
     if let Some(auto) = auto_header {
         session.insert("compaction".into(), json!({ "auto": auto }));

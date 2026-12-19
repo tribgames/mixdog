@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'rea
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { DateRangePicker, type DayRange } from './DateRangePicker';
 import { t } from './i18n';
+import { OpenSelect } from './OpenSelect';
 import { localDayKey, shiftCustomRange, type Row } from './usage-stats-model';
 
 type PeriodOption = { key: string; label: string };
@@ -147,52 +148,37 @@ export function UsagePeriodControls({
     ...(customEndTime ? { endTime: customEndTime } : {}),
   };
   const chips = (
-    // biome-ignore lint/a11y/useSemanticElements: chip group is a div styled by .stats-ranges; a fieldset would change the DOM
-    <div className="stats-ranges" role="group" aria-label={t('Period')}>
-      {views.map((option) => {
-        const chip = (
-          <button
-            key={option.key}
-            type="button"
-            className={`stats-range ${option.key === activeView ? 'is-active' : ''}`}
-            aria-pressed={option.key === activeView}
-            disabled={waiting}
-            aria-expanded={option.key === 'custom' ? customOpen : undefined}
-            onClick={() => {
-              if (option.key === 'custom') {
-                if (customOpen) setCustomOpen(false);
-                else openCustom();
-              } else {
-                setCustomOpen(false);
-                if (option.key !== view) onLoad(option.key);
-              }
-            }}
-          >
-            {option.label}
+    <div className="stats-ranges stats-custom" ref={customHost}>
+      <OpenSelect
+        className="stats-period-select"
+        ariaLabel={t('Period')}
+        value={activeView}
+        options={views.map((option) => ({ value: option.key, label: option.label }))}
+        disabled={waiting}
+        onChange={(next) => {
+          if (next === 'custom') {
+            if (!customOpen) openCustom();
+          } else {
+            setCustomOpen(false);
+            if (next !== view) onLoad(next);
+          }
+        }}
+      />
+      {customOpen && (
+        <form
+          className="stats-custom-range"
+          aria-label={t('Custom')}
+          onSubmit={(event) => {
+            event.preventDefault();
+            applyCustom(customRange);
+          }}
+        >
+          <DateRangePicker value={customRange} maxDay={today} disabled={waiting} onChange={seedCustomRange} />
+          <button className="stats-range" type="submit" disabled={waiting || customInvalid}>
+            {t('Apply')}
           </button>
-        );
-        if (option.key !== 'custom') return chip;
-        return (
-          <div className="stats-custom" key={option.key} ref={customHost}>
-            {chip}
-            {customOpen && (
-              <form
-                className="stats-custom-range"
-                aria-label={t('Custom')}
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  applyCustom(customRange);
-                }}
-              >
-                <DateRangePicker value={customRange} maxDay={today} disabled={waiting} onChange={seedCustomRange} />
-                <button className="stats-range" type="submit" disabled={waiting || customInvalid}>
-                  {t('Apply')}
-                </button>
-              </form>
-            )}
-          </div>
-        );
-      })}
+        </form>
+      )}
     </div>
   );
   const pager = (

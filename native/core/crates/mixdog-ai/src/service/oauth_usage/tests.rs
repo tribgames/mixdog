@@ -477,11 +477,40 @@ async fn a_rejected_token_is_refreshed_once_and_asked_again() {
     assert_eq!(*r.source.forced.lock().unwrap(), vec![false, true]);
 }
 
-/// Codex's stored meters are not bound to the sign-in that measured them, so a refused credential's reading must go. A
-/// provider whose meters are bound (`uses_bound_plan_evidence`, anthropic-oauth among them) keeps its reading: another
-/// sign-in's stamp never matches it, so it steers nothing that credential did not measure.
+/// Grok's stored meters are not bound to the sign-in that measured them, so a refused credential's reading must go. A
+/// provider whose meters are bound (`uses_bound_plan_evidence`, openai-oauth and anthropic-oauth among them) keeps its
+/// reading: another sign-in's stamp never matches it, so it steers nothing that credential did not measure.
 #[tokio::test]
 async fn a_credential_refused_after_refresh_drops_the_recorded_quota() {
+    const BILLING: &str = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
+    let r = rig().await;
+    r.store.register("grok-oauth", ID, "A", false).await.unwrap();
+    r.store
+        .credential_file("grok-oauth", ID)
+        .unwrap()
+        .save(&serde_json::json!({ "access_token": "tok", "refresh_token": "r", "user_id": "u1" }))
+        .await
+        .unwrap();
+    let route = RouteInfo { provider: "grok-oauth".into(), model: "grok-4".into(), account_id: ID.into() };
+    let full = serde_json::json!({
+        "currentPeriod": { "type": "USAGE_PERIOD_TYPE_WEEKLY", "end": 4_070_908_800_i64 },
+        "weeklyLimit": { "val": 200 },
+        "used": { "val": 200 },
+    });
+    r.http.queue(BILLING, Ok((200, full.to_string())));
+    r.usage.fetch_snapshot(&route, true).await.unwrap();
+    assert!(r.store.pool("grok-oauth").await.unwrap().account(ID).unwrap().usage.is_some());
+    r.http.queue(BILLING, Ok((401, String::new())));
+    r.http.queue(BILLING, Ok((401, String::new())));
+    assert!(r.usage.fetch_snapshot(&route, true).await.is_none());
+    assert!(r.store.pool("grok-oauth").await.unwrap().account(ID).unwrap().usage.is_none());
+    // An empty answer is remembered: no request until the negative entry ages out.
+    assert!(r.usage.fetch_snapshot(&route, false).await.is_none());
+    assert_eq!(r.http.urls().iter().filter(|url| *url == BILLING).count(), 3);
+}
+
+#[tokio::test]
+async fn a_bound_codex_reading_stays_recorded_after_refusal() {
     const WHAM: &str = "https://chatgpt.com/backend-api/wham/usage";
     let r = rig().await;
     r.store.register("openai-oauth", ID, "A", false).await.unwrap();
@@ -492,10 +521,7 @@ async fn a_credential_refused_after_refresh_drops_the_recorded_quota() {
     r.http.queue(WHAM, Ok((403, String::new())));
     r.http.queue(WHAM, Ok((403, String::new())));
     assert!(r.usage.fetch_snapshot(&route, true).await.is_none());
-    assert!(r.store.pool("openai-oauth").await.unwrap().account(ID).unwrap().usage.is_none());
-    // An empty answer is remembered: no request until the negative entry ages out.
-    assert!(r.usage.fetch_snapshot(&route, false).await.is_none());
-    assert_eq!(r.http.urls().iter().filter(|url| *url == WHAM).count(), 3);
+    assert!(r.store.pool("openai-oauth").await.unwrap().account(ID).unwrap().usage.is_some());
 }
 
 #[tokio::test]

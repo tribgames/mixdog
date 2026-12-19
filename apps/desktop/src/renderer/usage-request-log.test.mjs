@@ -137,7 +137,8 @@ function sessionKindsApi(_context, kinds) {
 }
 const tab = (label) => [...document.querySelectorAll('[role="tab"]')].find((node) => node.textContent === t(label));
 const bodyRows = () => [...document.querySelectorAll('.request-log-table tbody tr:not(.request-log-more)')];
-const retry = () => [...document.querySelectorAll('.stats-error button')].find((node) => node.textContent === t('Retry'));
+const retry = () =>
+  [...document.querySelectorAll('.stats-error button')].find((node) => node.textContent === t('Retry'));
 // Under `table-layout: fixed` a row that spans more or fewer columns than the
 // header adds a phantom column, or leaves one short: a blank band on the right.
 function assertRowsSpanTheHeader() {
@@ -179,9 +180,9 @@ test('the request log tab lists requests with every column', async (context) => 
     ['Time', 'Session', 'Model', 'Tokens', 'Cost', 'Time taken', 'Status'].map((label) => t(label))
   );
   assert.equal(
-    document.querySelector('.stats-ranges [aria-pressed="true"]').textContent,
+    document.querySelector(`.stats-ranges [role="combobox"][aria-label="${t('Period')}"]`).textContent,
     t('Last 24 hours'),
-    'the shared period chips, on the same default'
+    'the shared period dropdown, on the same default'
   );
   assert.equal(bodyRows().length, 50);
   assertRowsSpanTheHeader();

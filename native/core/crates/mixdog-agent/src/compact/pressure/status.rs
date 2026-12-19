@@ -31,6 +31,7 @@ use crate::compact::tool_schema::estimate_request_reserve_tokens;
 use crate::compact::tool_schema::tool_schema_signature;
 use crate::message::AgentMessage;
 use mixdog_ai::registry::keys::Environment as Vars;
+use mixdog_store::agent_mode::is_agent_owner;
 
 const SYSTEM_REMINDER_OPEN: &str = "<system-reminder>";
 const COMPACT_SAFETY_PERCENT: f64 = 1.0;
@@ -48,6 +49,8 @@ pub struct Route<'a> {
     pub model: &'a str,
     /// `route.contextWindow`, `null` when the route states none.
     pub context_window: Value,
+    /// The model's whole window, whatever share of it the session chose; `None` when unknown.
+    pub model_window: Option<f64>,
 }
 
 /// Everything one status computation reads.
@@ -122,10 +125,6 @@ fn first_positive(values: &[Option<&Value>]) -> Option<f64> {
 
 fn finite(value: f64) -> bool {
     value.is_finite()
-}
-
-fn is_agent_owner(session: &Header) -> bool {
-    string_or_empty(get(session, "owner")).trim().to_lowercase() == "agent"
 }
 
 // --- Compaction buffer policy (context-compaction-policy.mjs) -----------------
@@ -394,7 +393,7 @@ enum Worker {
     Policy(Box<Policy>),
 }
 
-fn worker_policy(env: &dyn Vars, session: &Header, tools: &RequestTools<'_>, agent_mode: bool) -> Option<Worker> {
+fn worker_policy(env: &dyn Vars, session: &Header, tools: &RequestTools<'_>, agent_mode: bool, model_window: Option<f64>) -> Option<Worker> {
     let empty = Map::new();
     let cfg = get(session, "compaction").filter(|v| truthy(Some(v))).and_then(Value::as_object).unwrap_or(&empty);
     let auto = (get(cfg, "auto") != Some(&Value::Bool(false)) || agent_mode) && env_flag(env, "MIXDOG_AGENT_COMPACT_AUTO", true);
@@ -418,13 +417,19 @@ fn worker_policy(env: &dyn Vars, session: &Header, tools: &RequestTools<'_>, age
     let target = compact_target_tokens(env, compact_boundary, cfg).unwrap_or(compact_boundary);
     let legacy_target = (target + reserve).min(compact_boundary).max(1.0);
     let policy_trigger = policy.trigger_tokens.unwrap_or(f64::NAN);
+    let margin = (compact_boundary * 0.01).floor().clamp(1.0, 1024.0);
+    // The trigger `CompactPolicy::resolve` compacts at: a chosen window reaching into the model's headroom triggers before it.
+    let headroom_cap = model_window
+        .filter(|max| finite(*max) && *max >= 1.0)
+        .map(|max| crate::boundary::headroom_trigger_cap(max.max(context_window.unwrap_or(0.0)) as u64, target.max(0.0) as u64, margin as u64) as f64);
+    let policy_trigger = headroom_cap.map_or(policy_trigger, |cap| policy_trigger.min(cap));
     let single_shot = reserve >= policy_trigger;
     let base_trigger = if !single_shot && !is_agent_owner(session) && policy.auto_compact_token_limit.is_none() {
-        let margin = (compact_boundary * 0.01).floor().clamp(1.0, 1024.0);
         policy_trigger.max(compact_boundary.min(legacy_target + margin))
     } else {
         policy_trigger
     };
+    let base_trigger = headroom_cap.map_or(base_trigger, |cap| base_trigger.min(cap));
     let trigger = (base_trigger - configured).max(1.0);
     let buffer = (compact_boundary - trigger).max(0.0);
     Some(Worker::Policy(Box::new(Policy {
@@ -542,7 +547,7 @@ pub fn provider_token_ratio(input: &StatusInput<'_>) -> Option<f64> {
         let snapshot = usage_snapshot(session, &contextual_policy(session, input, boundary), input.messages, input.signer)?;
         return Some(positive_int(get(snapshot, "shownTokens"))? / positive_int(get(snapshot, "usedTokens"))?);
     };
-    let Some(Worker::Policy(policy)) = worker_policy(input.env, session, &input.request_tools, true) else { return None };
+    let Some(Worker::Policy(policy)) = worker_policy(input.env, session, &input.request_tools, true, input.route.model_window) else { return None };
     if !baseline_tools_are(session, &policy) {
         return None;
     }
@@ -942,7 +947,7 @@ fn finite_or_null(value: Option<f64>) -> Value {
 /// `emptyContextStatus(session, route, env)`.
 fn empty_status(input: &StatusInput<'_>) -> Value {
     let session = input.session;
-    let policy = worker_policy(input.env, session, &input.session_tools, input.agent_mode);
+    let policy = worker_policy(input.env, session, &input.session_tools, input.agent_mode, input.route.model_window);
     let route_window = number_or_zero(or(get(session, "compactBoundaryTokens"), or(get(session, "contextWindow"), Some(&input.route.context_window)))).max(0.0);
     let window = if route_window != 0.0 { num(route_window) } else { Value::Null };
     let boundary = {
@@ -991,7 +996,7 @@ fn empty_status(input: &StatusInput<'_>) -> Value {
 /// The fallback policy when no worker policy has a boundary: the session's own buffer policy with the
 /// provider's calibration.
 fn contextual_policy(session: &Header, input: &StatusInput<'_>, compact_boundary: f64) -> Policy {
-    if let Some(Worker::Policy(p)) = worker_policy(input.env, session, &input.request_tools, input.agent_mode)
+    if let Some(Worker::Policy(p)) = worker_policy(input.env, session, &input.request_tools, input.agent_mode, input.route.model_window)
         && p.boundary_tokens.is_some_and(|b| b != 0.0)
     {
         return *p;
@@ -1203,7 +1208,7 @@ pub fn compaction_plan(input: &StatusInput<'_>, auto_mode: bool, force: bool) ->
         return if force { Err(COMPACT_NO_WINDOW) } else { Ok(None) };
     };
     // `resolveSessionCompactionPolicy`: the session's policy with automatic compaction on.
-    let aligned = match worker_policy(input.env, session, &input.request_tools, true) {
+    let aligned = match worker_policy(input.env, session, &input.request_tools, true, input.route.model_window) {
         Some(Worker::Policy(policy)) => Some(*policy),
         // `{ auto: false }`: an object with none of the policy's fields.
         Some(Worker::Off) => Some(Policy::default()),
@@ -1288,7 +1293,7 @@ impl CompactionPlan {
 
 /// The budget a forced (manual) compaction asks its summary to fit, for a session header.
 pub fn forced_target_budget(input: &StatusInput<'_>) -> Option<f64> {
-    match worker_policy(input.env, input.session, &input.request_tools, true) {
+    match worker_policy(input.env, input.session, &input.request_tools, true, input.route.model_window) {
         Some(Worker::Policy(policy)) => compact_target_budget(&policy, true),
         _ => None,
     }

@@ -150,6 +150,10 @@
 .extensions-mcp-list-add {
   width: 100%;
   min-height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   border: 0;
   border-radius: var(--mx-radius-md);
   color: var(--mx-text-muted);

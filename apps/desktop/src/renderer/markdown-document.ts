@@ -413,7 +413,8 @@ function readOn(read: FenceRead, start: number, text: string): FenceRead {
   }
   if (!closed && !failed) {
     const from = line - start;
-    const to = text.length > from && text.charCodeAt(text.length - 1) === CARRIAGE_RETURN ? text.length - 1 : text.length;
+    const to =
+      text.length > from && text.charCodeAt(text.length - 1) === CARRIAGE_RETURN ? text.length - 1 : text.length;
     if (taken >= 0) {
       if (to > taken - start) take(text.slice(taken - start, to));
       taken = Math.max(taken, start + to);
@@ -664,7 +665,10 @@ function keeps(
       const left = whole ? [at, Math.min(until, whole[0])] : [at, until];
       const right = whole ? [Math.max(at, whole[1]), until] : [until, until];
       for (const [x, y] of [left, right]) {
-        if (x < y && (x < textStart || y > textStart + text.length || text.slice(x - textStart, y - textStart).trim())) {
+        if (
+          x < y &&
+          (x < textStart || y > textStart + text.length || text.slice(x - textStart, y - textStart).trim())
+        ) {
           return false;
         }
       }
@@ -690,7 +694,9 @@ function sharedLength(a: string, b: string, from = 0): number {
   return at;
 }
 
-/** Text at `offset` no parse has placed yet, shown as written until its block's parse does. */
+/** Text at `offset` no parse has placed yet, shown as written until its block's parse does. The white space it ends on
+ *  is left out, as the parse leaves it out: kept under `pre-wrap` (`.message-body p`), the line breaks closing a block
+ *  drew it a line taller than its parse. */
 function sourceRun(value: string, offset: number | undefined): MarkdownAstChild {
   const at = offset === undefined ? {} : { offset };
   return {
@@ -698,7 +704,7 @@ function sourceRun(value: string, offset: number | undefined): MarkdownAstChild 
     tagName: 'span',
     ...at,
     properties: { className: ['markdown-source'] },
-    children: [{ type: 'text', value, ...at }],
+    children: [{ type: 'text', value: value.trimEnd(), ...at }],
   };
 }
 
@@ -733,7 +739,10 @@ function extended(
   const end = start + text.length;
   const last = rows[rows.length - 1];
   if (last && !last.node) {
-    return [...rows.slice(0, -1), waitingUnit(last.from, text.slice(last.from - start), last.pending ?? false, last.slotKey)];
+    return [
+      ...rows.slice(0, -1),
+      waitingUnit(last.from, text.slice(last.from - start), last.pending ?? false, last.slotKey),
+    ];
   }
   // A parse drops the white space its text ended on: the rest takes it back.
   let from = Math.max(0, through - start);
@@ -752,12 +761,16 @@ function extended(
       // Text run on before goes on in the same run.
       const previous = children[children.length - 1];
       const runAt = isSourceRun(previous) ? previous.offset : undefined;
-      const cell = (tag === 'td' || tag === 'th') && inner.offset !== undefined ? last.base + inner.offset - start : null;
+      const cell =
+        (tag === 'td' || tag === 'th') && inner.offset !== undefined ? last.base + inner.offset - start : null;
       let at = start + rowRestFrom(text, cell, from) - last.base;
       const joined = runAt !== undefined && runAt <= at && runAt + textOf(previous).length >= at;
       if (joined) at = runAt;
       const run = sourceRun(text.slice(at + last.base - start), at);
-      const node = replacedOnPath(path, level, { ...inner, children: [...children.slice(0, joined ? -1 : undefined), run] });
+      const node = replacedOnPath(path, level, {
+        ...inner,
+        children: [...children.slice(0, joined ? -1 : undefined), run],
+      });
       return [...rows.slice(0, -1), { ...last, node, end }];
     }
   }
@@ -815,6 +828,34 @@ const fromFirstBlock = (children: readonly MarkdownAstChild[]) => {
 /** Where the line holding `index` starts in `text`. */
 const lineStartIn = (text: string, index: number) => (index <= 0 ? 0 : text.lastIndexOf('\n', index - 1) + 1);
 
+/** Whether `left` (offsets counting from `leftBase` in the reply) and `right` (from `rightBase`) show the same: the same
+ *  tree, each node at the same place in the reply. A node run on with text its parse had not read (`jumps`) is no
+ *  parse's. */
+function sameNode(left: MarkdownAstChild, leftBase: number, right: MarkdownAstChild, rightBase: number): boolean {
+  if (left === right && leftBase === rightBase) return true;
+  const a = left as unknown as Record<string, unknown>;
+  const b = right as unknown as Record<string, unknown>;
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const key of keys) {
+    const x = a[key];
+    const y = b[key];
+    if (key === 'offset') {
+      if ((x === undefined) !== (y === undefined)) return false;
+      if (x !== undefined && (x as number) + leftBase !== (y as number) + rightBase) return false;
+    } else if (key === 'children') {
+      const xs = (x ?? []) as MarkdownAstChild[];
+      const ys = (y ?? []) as MarkdownAstChild[];
+      if (xs.length !== ys.length) return false;
+      for (let at = 0; at < xs.length; at += 1) if (!sameNode(xs[at], leftBase, ys[at], rightBase)) return false;
+    } else if (key === 'jumps') {
+      if (x !== undefined || y !== undefined) return false;
+    } else if (x !== y && JSON.stringify(x) !== JSON.stringify(y)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** The pages of a finished reply, parsed whole as `root` from text of
  *  `length`. Each child the pages `shown` held (by key: role and place in the
  *  text) stays in its page under its key and takes its final node; the others
@@ -825,12 +866,15 @@ export function finishDocument(shown: MarkdownPage | null, root: MarkdownAstRoot
   if (!shown || shown.items.length === 0) return markdownPagesOf(units);
   const leafOf = new Map<string, number>();
   const leafOfSlot = new Map<string, number>();
+  const shownBySlot = new Map<string, MarkdownUnit>();
   let leaves = 0;
   const index = (page: MarkdownPage, level: number) => {
     if (level === 1) {
       for (const item of page.items) {
         leafOf.set(item.key, leaves);
-        if (!isMarkdownPage(item) && item.slotKey) leafOfSlot.set(item.slotKey, leaves);
+        if (isMarkdownPage(item)) continue;
+        if (item.slotKey) leafOfSlot.set(item.slotKey, leaves);
+        shownBySlot.set(item.slotKey ?? item.key, item);
       }
       leaves += 1;
       return;
@@ -840,7 +884,13 @@ export function finishDocument(shown: MarkdownPage | null, root: MarkdownAstRoot
   index(shown, PAGE_LEVELS);
   const placed: MarkdownUnit[][] = Array.from({ length: leaves }, () => []);
   let leaf = 0;
-  for (const unit of units) {
+  for (const final of units) {
+    // A block whose final parse shows it as it showed keeps its node: its elements and fades stay as they are.
+    const before = shownBySlot.get(final.slotKey ?? final.key);
+    const unit =
+      before?.node && final.node && sameNode(before.node, before.base, final.node, final.base)
+        ? { ...final, node: before.node, base: before.base }
+        : final;
     const at = leafOf.get(unit.key) ?? (unit.slotKey ? leafOfSlot.get(unit.slotKey) : undefined);
     if (at !== undefined && at >= leaf) leaf = at;
     placed[leaf].push(unit);
@@ -914,6 +964,11 @@ export interface MarkdownReplacement {
 }
 
 export const NO_REPLACEMENT: MarkdownReplacement = { count: 0, from: 0 };
+
+/** An open block past this many characters parses whole again only now and then (tailParseWaits). */
+const OPEN_BLOCK_REPARSE_FROM = 1024;
+/** And then once this many characters came since its last parse, if no line ended before. */
+const OPEN_BLOCK_REPARSE_AFTER = 256;
 
 /** Where a live reply's parses run: off the render for completed blocks and for the open block, and the main-thread
  *  parser once it is loaded. */
@@ -1209,19 +1264,16 @@ export class LiveMarkdownDocument {
       this.tailShownLength = 0;
       this.tailRequested = null;
     }
-    if (this.wantsTailParse()) {
+    if (this.wantsTailParse() && !this.tailParseWaits()) {
       const root = this.parseNow(this.tailParseText, true);
       if (root) this.showTail(root, this.tailParseText, this.tailText.length);
     }
     if (changed) return true;
     const nextTailFromUnits = this.tailText !== '' && this.usesTailUnits();
-    if (prevTailFromUnits && nextTailFromUnits) return this.tailUnits !== prevTailUnits || this.tailText !== prevTailText;
+    if (prevTailFromUnits && nextTailFromUnits)
+      return this.tailUnits !== prevTailUnits || this.tailText !== prevTailText;
     if (prevTailFromUnits !== nextTailFromUnits) return true;
-    return (
-      this.tailText !== prevTailText ||
-      this.tailParse !== prevTailParse ||
-      this.tailCapped !== prevTailCapped
-    );
+    return this.tailText !== prevTailText || this.tailParse !== prevTailParse || this.tailCapped !== prevTailCapped;
   }
 
   private usesTailUnits(): boolean {
@@ -1230,6 +1282,17 @@ export class LiveMarkdownDocument {
 
   private wantsTailParse(): boolean {
     return this.tailParse && this.tailText !== '' && this.tailParseText !== this.tailShownText;
+  }
+
+  /** A long open block parses whole in the render again only once a line of it ends or OPEN_BLOCK_REPARSE_AFTER
+   *  characters came since its last parse (the worker is asked meanwhile): until then that parse runs on with what came
+   *  after it (withUnparsedRest), which parses about what was added, so a frame's parse stays small however long the
+   *  block grew. */
+  private tailParseWaits(): boolean {
+    if (this.tailShownText === null || this.tailUnits.length === 0) return false;
+    if (this.tailParseText.length <= OPEN_BLOCK_REPARSE_FROM) return false;
+    const added = this.tailText.slice(this.tailShownLength);
+    return added.length < OPEN_BLOCK_REPARSE_AFTER && !added.includes('\n');
   }
 
   /** `text`'s parse, if it can be had in this render. The open block, parsed
@@ -1315,7 +1378,12 @@ export class LiveMarkdownDocument {
       // visible presentation: show the current tail text instead of freezing
       // on a stale partial AST until final parse.
       const slotKey = this.tailCapped ? `cap@${this.tailStart}` : undefined;
-      return { rows: [waitingUnit(this.tailStart, this.tailText, false, slotKey)], through: end, ahead: '', whole: null };
+      return {
+        rows: [waitingUnit(this.tailStart, this.tailText, false, slotKey)],
+        through: end,
+        ahead: '',
+        whole: null,
+      };
     }
     if (!this.usesTailUnits()) {
       return { rows: [waitingUnit(this.tailStart, this.tailText, true)], through: end, ahead: '', whole: null };
@@ -1462,7 +1530,8 @@ export class LiveMarkdownDocument {
       const headText = text.slice(head, headEnd);
       const rowsAt = start + rowStart - headText.length;
       const table = soleElement(parsedWithin(headText + text.slice(rowStart), rowsAt));
-      const parsedBody = table?.tagName === 'table' ? table.children?.find((part) => part.tagName === 'tbody') : undefined;
+      const parsedBody =
+        table?.tagName === 'table' ? table.children?.find((part) => part.tagName === 'tbody') : undefined;
       if (!parsedBody) continue;
       const added = fromFirstBlock(parsedBody.children ?? []).map((item) => shifted(item, rowsAt - base));
       return used(replacedOnPath(path, level + 1, { ...body, children: [...rows.slice(0, row), ...added] }));

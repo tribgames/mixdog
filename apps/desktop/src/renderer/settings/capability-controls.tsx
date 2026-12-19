@@ -147,10 +147,13 @@ export function CompactSwitch({
     <label className={`mixdog-settings__switch compact-switch ${className}`.trim()}>
       <input
         type="checkbox"
+        role="switch"
         aria-label={label}
+        aria-checked={value}
         checked={value}
         disabled={blocked}
         onChange={(event) => {
+          if (blocked) return;
           const next = event.currentTarget.checked;
           if (optimistic) setOverride(next);
           onChange(next);
@@ -507,10 +510,27 @@ export function Empty({ text }: { text: string }) {
   return <p className="settings-empty">{text}</p>;
 }
 
-export function ListEmpty({ text }: { text: string }) {
+/** `loading`: the line holds its place unseen for the shared loader delay, so a
+ *  list that lands quickly never flashes it. */
+export function ListEmpty({ text, loading = false }: { text: string; loading?: boolean }) {
   return (
-    <p className="settings-empty settings-empty-list mx-empty-state" ref={emptyStateHost}>
+    <p
+      className={`settings-empty settings-empty-list mx-empty-state${loading ? ' mx-loading-delayed' : ''}`}
+      ref={emptyStateHost}
+      role={loading ? 'status' : undefined}
+    >
       {text}
     </p>
+  );
+}
+
+/** A panel's cold-open stand-in: the loaded page's last height (or a calm
+ *  default) so the landing data moves nothing, and a line that waits out the
+ *  shared loader delay. */
+export function SettingsPanelPlaceholder({ label }: { label: string }) {
+  return (
+    <div className="settings-panel-placeholder mx-empty-state" ref={emptyStateHost} role="status" aria-busy="true">
+      <span className="mx-loading-delayed">{label}</span>
+    </div>
   );
 }

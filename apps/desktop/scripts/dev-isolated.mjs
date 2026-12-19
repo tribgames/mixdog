@@ -1463,7 +1463,7 @@ export function areBuildInputsFresh(
   }
   for (const target of targets) {
     const section = manifest?.[target];
-    if (!section || !section.files || typeof section.files !== 'object') {
+    if (!section?.files || typeof section.files !== 'object') {
       return { fresh: false, reason: `missing-target:${target}` };
     }
     for (const [filePath, recorded] of Object.entries(section.files)) {
@@ -1554,10 +1554,7 @@ function formatCoreBuildCommand({ gatePath, platform = process.platform }) {
  *  local crate `Cargo.toml` in its dependency closure, using the newest of `<bin>`, `<bin>.d`, and
  *  cargo-gate's `<bin>.checked` stamp (cargo leaves `<bin>` and unchanged `<bin>.d` untouched on no-op builds).
  *  Returns `null` when up to date, or a structured warning describing the newer sources and build command. */
-function inspectCoreBinaryFreshness(
-  binPath,
-  { repo = repoDir, gatePath = null, platform = process.platform } = {}
-) {
+function inspectCoreBinaryFreshness(binPath, { repo = repoDir, gatePath = null, platform = process.platform } = {}) {
   const resolvedBin = resolve(binPath);
   const builtMs = statSync(resolvedBin).mtimeMs;
   const buildCommand = formatCoreBuildCommand({ gatePath, platform });
@@ -1752,7 +1749,27 @@ export async function stageInstanceCore({
   const sourceDir = dirname(resolvedSource);
   const sourceManifest = join(sourceDir, JS_RUNTIME_MANIFEST);
   if (existsSync(sourceManifest)) {
-    await copyFile(sourceManifest, join(coreDir, JS_RUNTIME_MANIFEST));
+    const raw = await readFile(sourceManifest, 'utf8');
+    let manifest = null;
+    try {
+      manifest = JSON.parse(raw);
+    } catch {
+      manifest = null;
+    }
+    // A shared cargo pool's js-runtime.json can point packageRoot at a stale staged copy or another checkout.
+    if (
+      manifest &&
+      typeof manifest === 'object' &&
+      manifest.electron === false &&
+      existsSync(join(repo, 'src', 'rules'))
+    ) {
+      await writeFile(
+        join(coreDir, JS_RUNTIME_MANIFEST),
+        `${JSON.stringify({ ...manifest, packageRoot: repo }, null, 2)}\n`
+      );
+    } else {
+      await copyFile(sourceManifest, join(coreDir, JS_RUNTIME_MANIFEST));
+    }
   } else {
     const ortLibrary = findOrtLibrary(repo, desktop, platform, arch);
     if (ortLibrary) {

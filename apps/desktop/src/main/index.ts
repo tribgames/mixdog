@@ -200,6 +200,7 @@ import {
   normalizeRendererFollowReleaseDiagnostic,
   normalizeRendererFollowRearmDiagnostic,
   normalizeRendererLongTaskDiagnostic,
+  normalizeRendererScrollJumpDiagnostic,
   normalizeRendererWhatsNewDiagnostic,
   normalizeRendererViewChangeDiagnostic,
   normalizeRendererViewObservedDiagnostic,
@@ -999,8 +1000,9 @@ const pcNotificationView = createPcNotificationView({ snapshot: () => localProto
 let notificationVolume = NOTIFICATION_VOLUME_DEFAULT;
 const playNotificationSound = async (): Promise<string> => {
   if (notificationVolume === 0) return 'suppressed:volume-muted';
-  const { notificationSoundPath, playWindowsNotificationSound, scaledNotificationSound } =
-    await import('./notification-sound');
+  const { notificationSoundPath, playWindowsNotificationSound, scaledNotificationSound } = await import(
+    './notification-sound'
+  );
   return playWindowsNotificationSound(
     scaledNotificationSound(
       notificationSoundPath({
@@ -2421,6 +2423,11 @@ function rendererDiagnosticListener(
     const followRearm = normalizeRendererFollowRearmDiagnostic(payload);
     if (followRearm) {
       diagnostics?.write('renderer-follow-rearm', followRearm);
+      return;
+    }
+    const scrollJump = normalizeRendererScrollJumpDiagnostic(payload);
+    if (scrollJump) {
+      diagnostics?.write('renderer-scroll-jump', scrollJump);
       return;
     }
     const whatsNew = normalizeRendererWhatsNewDiagnostic(payload);

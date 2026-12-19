@@ -1,22 +1,30 @@
 //! Only the in-process mark makes a heartbeat session: the stored fields (source, owner) can be
 //! supplied by any session create, so heartbeat limits and delegation refusals key on this set.
+//! The mark also names the bot whose check the session runs.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::ids::MIXY_AGENT_ID;
+
 pub struct HeartbeatSessions {
-    marked: Mutex<HashSet<String>>,
+    marked: Mutex<HashMap<String, String>>,
 }
 
 impl HeartbeatSessions {
     pub fn new() -> Arc<Self> {
-        Arc::new(Self { marked: Mutex::new(HashSet::new()) })
+        Arc::new(Self { marked: Mutex::new(HashMap::new()) })
     }
 
-    /// `markHeartbeatSession(id)`: an empty id marks nothing.
+    /// `markHeartbeatSession(id)` for Mixy's check.
     pub fn mark(&self, session_id: &str) {
+        self.mark_for(session_id, MIXY_AGENT_ID);
+    }
+
+    /// Marks `session_id` as `agent_id`'s check: an empty id marks nothing.
+    pub fn mark_for(&self, session_id: &str, agent_id: &str) {
         if !session_id.is_empty() {
-            self.marked.lock().unwrap_or_else(PoisonError::into_inner).insert(session_id.to_owned());
+            self.marked.lock().unwrap_or_else(PoisonError::into_inner).insert(session_id.to_owned(), agent_id.to_owned());
         }
     }
 
@@ -27,7 +35,12 @@ impl HeartbeatSessions {
 
     /// `isHeartbeatSession(id)`: the id matches exactly (no trimming).
     pub fn is_marked(&self, session_id: &str) -> bool {
-        self.marked.lock().unwrap_or_else(PoisonError::into_inner).contains(session_id)
+        self.marked.lock().unwrap_or_else(PoisonError::into_inner).contains_key(session_id)
+    }
+
+    /// The bot whose check `session_id` runs; `None` for a session that is no heartbeat's.
+    pub fn agent_of(&self, session_id: &str) -> Option<String> {
+        self.marked.lock().unwrap_or_else(PoisonError::into_inner).get(session_id).cloned()
     }
 }
 
@@ -50,5 +63,10 @@ mod tests {
         sessions.unmark(id);
         sessions.mark("");
         assert!(!sessions.is_marked(""), "a blank id is never a heartbeat session");
+        sessions.mark_for("sess_daemon_bot", "scout");
+        assert_eq!(sessions.agent_of("sess_daemon_bot").as_deref(), Some("scout"));
+        sessions.mark(id);
+        assert_eq!(sessions.agent_of(id).as_deref(), Some(MIXY_AGENT_ID));
+        assert_eq!(sessions.agent_of("sess_daemon_other"), None);
     }
 }

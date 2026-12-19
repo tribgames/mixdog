@@ -12,7 +12,7 @@ import {
   type FileDownloadTransfer,
 } from '../shared/file-downloads';
 import { browserProfile, newBrowserId } from './remote-browser-identity';
-import { LEGACY_HOST_FALLBACKS, REMOTE_BROWSER_FALLBACKS } from './remote-browser-fallbacks';
+import { LEGACY_HOST_FALLBACKS, REMOTE_BROWSER_FALLBACKS, probeNativeExternalOpen } from './remote-browser-fallbacks';
 import { recoverableCreation } from './recoverable-creation';
 import type { SendAttempt, SendLink } from './remote-shim-call-watch';
 import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
@@ -92,6 +92,7 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     readCatalog,
     fire,
   } = ctx;
+  probeNativeExternalOpen();
   // A linked file's grant that ended under a held token is granted again once;
   // the records survive a reload in this device's pairing storage.
   const relayRead = <T>(method: string, params?: unknown[], signal?: AbortSignal): Promise<T> =>

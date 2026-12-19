@@ -26,7 +26,7 @@ export function SteerStatus({ item }: { item: TranscriptItem }) {
       'read',
       null,
       <span className="message-steer-read" role="img" aria-label={label} data-tooltip={label}>
-        <Check size={12} aria-hidden="true" />
+        <Check size={14} aria-hidden="true" />
       </span>
     );
   }
@@ -71,7 +71,7 @@ export function SteerStatus({ item }: { item: TranscriptItem }) {
         data-tooltip={t('Cancel message')}
         onClick={() => actions.cancel(id)}
       >
-        <X size={12} aria-hidden="true" />
+        <X size={14} aria-hidden="true" />
       </button>
     )
   );

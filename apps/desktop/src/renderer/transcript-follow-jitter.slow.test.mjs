@@ -209,6 +209,16 @@ async function streamingPane(t, { reply = true } = {}) {
 test('a reader just above the end stays on the same lines when the band behind the dock moves', async (t) => {
   const { p } = await streamingPane(t, { reply: false });
   await p.act(() => window.rig.core.stream('A', 'A long paragraph that fills the transcript. '.repeat(110)));
+  // The whole paragraph written and laid out, so the reader leaves an end that has stopped growing: its last words drawn,
+  // then the panes at rest by their own signals.
+  const written = (ending) =>
+    p.run(async (ending) => {
+      const reply = () => document.querySelector('.transcript[data-session-key="A"] .message.streaming');
+      while (!reply().textContent.trimEnd().endsWith(ending))
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      await window.rig.settle();
+    }, ending);
+  await written('fills the transcript.');
   await p.run(() => window.rig.wheel('pane-1', -80));
   const read = () => {
     const view = document.querySelector('.transcript[data-session-key="A"]');
@@ -227,13 +237,15 @@ test('a reader just above the end stays on the same lines when the band behind t
   const before = await p.run(read);
   assert.equal(before.following, 'false');
   assert.ok(before.fills && before.covered, JSON.stringify(before));
-  await p.act(() => window.rig.core.stream('A', '\n\nAnother line of the answer. '.repeat(25)));
+  await p.act(() => window.rig.core.stream('A', `${'\n\nAnother line of the answer. '.repeat(24)}\n\nThe last line.`));
+  // The paced reveal writes the new lines over the frames after the stream lands.
+  await written('The last line.');
   const after = await p.run(read);
   assert.ok(after.bottom - after.top > before.bottom - before.top, 'the reply grew');
   assert.equal(after.top, before.top, 'a hidden band is not a reading anchor');
 });
 
-test('opening a long changes list keeps its heading in view, and closing it returns to the end', async (t) => {
+test('opening a long changes list at the followed end follows until the clicked card heading reaches the top, and closing it comes back to the end', async (t) => {
   const { p } = await streamingPane(t, { reply: false });
   await p.act(() => {
     const { core } = window.rig;
@@ -258,10 +270,32 @@ test('opening a long changes list keeps its heading in view, and closing it retu
     }),
     'the card is visible under a reply starting above the viewport'
   );
+  const atEnd = () => {
+    const view = document.querySelector('.turn-changes-card').closest('.transcript');
+    return Math.abs(view.scrollHeight - view.clientHeight - view.scrollTop) <= 1;
+  };
+  // Where the card's heading, above the list and its "more" toggle the reader clicks, stands under the view's top.
+  const fromTop = () => {
+    const card = document.querySelector('.turn-changes-card');
+    return card.getBoundingClientRect().top - card.closest('.transcript').getBoundingClientRect().top;
+  };
+  const start = await p.run(fromTop);
+  assert.ok(start > 0, 'the heading starts in view');
   await p.act(() => document.querySelector('.turn-changes-more').click());
-  assert.equal(await p.run(heading), before, 'the reader keeps the top of the card');
+  assert.ok((await p.run(heading)) < before, 'the opened list took its room above the end');
+  // The list opens taller than the room above the heading: the view rises with it until the heading reaches the top,
+  // stops there and lets follow go.
+  const opened = await p.run(fromTop);
+  assert.ok(opened >= -1 && opened <= 4, `opened, the heading rests at the top (${opened})`);
+  assert.equal((await p.run(() => window.__jitter.sample())).following, false, 'opened, follow let go at the heading');
+  assert.equal(await p.run(atEnd), false, 'opened, the rest of the list runs on below the view');
   await p.act(() => document.querySelector('.turn-changes-more').click());
-  assert.equal((await p.run(() => window.__jitter.sample())).following, true);
+  // Closed, too little stands below the card to keep it at the top: the view comes back to the end it left, the
+  // heading where it stood before it opened, and follows it again.
+  const closed = await p.run(fromTop);
+  assert.ok(Math.abs(closed - start) <= 1, `closed, the heading is back where it stood (${closed}, was ${start})`);
+  assert.ok(await p.run(atEnd), 'closed, the end in view');
+  assert.equal((await p.run(() => window.__jitter.sample())).following, true, 'closed, following again');
 });
 
 test('a turn that ends hands its live band to its footer without the spacer shrinking first or the tail moving', async (t) => {
@@ -670,6 +704,25 @@ test("a long reply's text waiting for its parse off the page is drawn as tall as
   const waiting = await replyHeight();
   await p.act(() => window.rig.core.releaseParses());
   const parsed = await replyHeight();
+  // The followed reply let go of whatever its waiting text held for it: no floor stands above its content, and nothing
+  // eases. Read by its own signals, frame by frame.
+  await p.run(
+    () =>
+      new Promise((done) => {
+        const look = () => {
+          const row = document.querySelector(
+            '.persistent-pane-surface:not([data-retained]) [data-timeline-key="A:A-r31"]'
+          );
+          const floor = Number.parseFloat(row.style.minHeight) || 0;
+          const content = row.firstElementChild.getBoundingClientRect().height;
+          if (floor <= Math.ceil(content) && !row.style.height && !row.querySelector('[data-disclosure-animating]'))
+            done();
+          else requestAnimationFrame(look);
+        };
+        look();
+      })
+  );
+  await p.act(() => {});
   const rest = await p.run(lineProbe, 'Zanzibar');
   assert.equal(rest.following, true, 'the pane follows the running turn');
   // The turn then ends: nothing it held for the waiting text lands then.

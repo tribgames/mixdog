@@ -140,8 +140,8 @@ test('a user message keeps one 24px line and 12px of room under its bubble for i
         oneLine:
           (!steerLine || Math.abs(centre(steerLine) - centre(actions)) < 1) &&
           (!time || Math.abs(centre(time) - centre(actions)) < 1),
-        // The actions end where the time begins, short of the bubble's right edge.
-        beside: time ? time.left - actions.right <= 4 && time.right <= bubble.right + 0.5 : null,
+        // The actions end one 6px gap before the time begins, short of the bubble's right edge.
+        beside: time ? Math.abs(time.left - actions.right - 6) < 0.5 && time.right <= bubble.right + 0.5 : null,
         time: content.querySelector('.message-time')?.textContent ?? null,
         shown: getComputedStyle(control).opacity === '1',
       };

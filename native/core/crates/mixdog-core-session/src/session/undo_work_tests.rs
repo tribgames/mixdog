@@ -1183,3 +1183,71 @@ async fn stop_turns_waits_for_worker_detached_tool_after_worker_run_clears() {
     let report2 = h.controller.stop_turns("lead", &["turn-2".to_owned()], "undo-w-2").await;
     assert!(report2.all_confirmed(), "after worker tool finishes, stop_turns must confirm: {report2:?}");
 }
+
+/// A call that new user input moved to the background is the work of the turn that made it: undoing that turn stops the
+/// call on the session's table of background tool calls and drops its report, late or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn undo_stops_a_call_moved_to_the_background_and_drops_its_report() {
+    let h = UndoHarness::new(None).await;
+    let lead = crate::session::tests::start_thread(&h.directory).await;
+    let lead_id = lead.id.as_str().to_owned();
+    let calls = JobBoard::of_tool_calls(FixedClock::new(1_700_000_000_000), Some(h.directory.clone()));
+    calls.set_provenance(h.provenance.clone());
+    let controller = UndoWorkController::new(h.provenance.clone(), h.directory.clone(), h.board.clone(), h.shells.clone(), FixedClock::new(1_700_000_000_000))
+        .with_tool_calls(calls.clone());
+
+    // The launch the call records as it is handed on, then its row, as the call does it.
+    let task_id = calls.new_task_id();
+    let lease = h
+        .provenance
+        .admit(LaunchProvenance {
+            task_id: task_id.clone(),
+            kind: WorkKind::AgentTask,
+            origin_thread: lead_id.clone(),
+            turn_id: Some("turn-2".into()),
+            tool_call_id: Some("c2".into()),
+            parent_task_id: None,
+            operation: Some("explore".into()),
+            label: Some("where is it".into()),
+            worker_session_id: None,
+            worker_turn_id: None,
+            queued_id: None,
+            owns_worker_session: false,
+            promoted: false,
+            has_survivors: false,
+            host_pid: std::process::id(),
+            runtime_id: h.provenance.runtime_id().to_owned(),
+            state: WorkState::Running,
+            admitted_at_ms: 100,
+            settled_at_ms: None,
+            completion_qid: None,
+        })
+        .await
+        .unwrap();
+    let call = CancellationToken::new();
+    let (cancel, running) = (call.clone(), call.clone());
+    calls
+        .start(
+            NewJob {
+                task_id: Some(task_id.clone()),
+                operation: "explore".into(),
+                owner: JobOwner { caller_session_id: Some(lead_id.clone()), ..JobOwner::default() },
+                cancel: Some(Arc::new(move || cancel.cancel())),
+                ..NewJob::default()
+            },
+            move |_| async move {
+                running.cancelled().await;
+                Err("The call was stopped before it ended.".to_owned())
+            },
+        )
+        .unwrap();
+    calls.lease_run(&task_id, lease);
+
+    let report = controller.stop_turns(&lead_id, &["turn-2".to_owned()], "undo-call").await;
+    assert!(report.all_confirmed(), "{report:?}");
+    assert_eq!(report.suppressed_tasks, vec![task_id.clone()]);
+    assert!(call.is_cancelled(), "the undo stops the call");
+    assert!(!calls.is_active(&task_id));
+    let late = h.directory.finished_at_hop(&lead.id, "tool", &task_id, "completed", "late explore result".into(), 0).await;
+    assert!(!late, "the undone call's report never reaches the session");
+}

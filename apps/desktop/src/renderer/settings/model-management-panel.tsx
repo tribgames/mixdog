@@ -5,6 +5,7 @@ import type { DesktopModelOption } from '../../shared/contract';
 import { errorMessage } from '../editor-pane-session-errors';
 import { t } from '../i18n';
 import { useMobileBack } from '../mobile-back';
+import { OpenSelect } from '../OpenSelect';
 import { scrimDismiss } from '../scrim-dismiss';
 import { describeError, ErrorNotice, errorMessageText, errorSummary } from '../ErrorNotice';
 import {
@@ -37,7 +38,7 @@ import {
 import { agentServiceProvider, modelDisplayName, providerDisplayRank } from '../provider-display';
 import { offersPersistent } from '../persistent-effort';
 import { record } from '../record-utils';
-import { ActionButton, Group, ListEmpty } from './capability-controls';
+import { ActionButton, Group, ListEmpty, SettingsPanelPlaceholder } from './capability-controls';
 import { DialogCloseGlyphs } from '../ui/primitives';
 import { sectionLoaded, type PanelContext, type RecordValue } from './capability-data';
 import { providerPageOrder } from './custom-provider-section';
@@ -82,11 +83,7 @@ function agentGroupId(provider: string): string {
 
 function matchesManagedProvider(provider: ManagedProvider, id: string): boolean {
   if (!id) return false;
-  return (
-    provider.id === id ||
-    (provider.providerIds?.includes(id) ?? false) ||
-    provider.id === agentGroupId(id)
-  );
+  return provider.id === id || (provider.providerIds?.includes(id) ?? false) || provider.id === agentGroupId(id);
 }
 
 /** The provider's console lists no model this account can use (`console_no_models`). */
@@ -159,7 +156,11 @@ export function modelManagementProviders(data: Record<string, unknown>): Managed
     return index < 0 ? order.length : index;
   };
   const connected = connectedProviderEntries(setup).sort((a, b) => rank(a) - rank(b));
-  const managedRow = (option: DesktopModelOption, hidden: boolean, hiddenFavorites: ReadonlySet<string>): ManagedModel => ({
+  const managedRow = (
+    option: DesktopModelOption,
+    hidden: boolean,
+    hiddenFavorites: ReadonlySet<string>
+  ): ManagedModel => ({
     provider: option.provider,
     model: option.model,
     name: modelDisplayName(option.model, option.provider, option.display),
@@ -218,7 +219,10 @@ export function modelManagementProviders(data: Record<string, unknown>): Managed
     connected.filter((entry) => entry.group === 'oauth').map((entry) => String(entry.id || entry.provider || ''))
   );
   // External ACP agents are not setup providers; group presets of one service into one card, as /model does.
-  const agentGroups = new Map<string, { id: string; primaryProvider: string; providers: string[]; options: DesktopModelOption[] }>();
+  const agentGroups = new Map<
+    string,
+    { id: string; primaryProvider: string; providers: string[]; options: DesktopModelOption[] }
+  >();
   for (const option of catalog) {
     if (option.runner !== 'acp' || connectedIds.has(option.provider)) continue;
     const key = agentGroupId(option.provider);
@@ -277,6 +281,12 @@ function shownLabel(shown: number, total: number): string {
   return t('{{shown}} / {{total}} shown', { shown, total });
 }
 
+function providerCountLabel(provider: ManagedProvider): string {
+  if (provider.loading) return t('Loading models…');
+  if (provider.unloaded) return t("Couldn't load models");
+  return shownLabel(provider.shown, provider.models.length);
+}
+
 export function ModelManagementPanel({ api, data, snapshot, run, openCategory }: PanelContext) {
   const subscribe = useCallback((listener: () => void) => subscribeModelManagementCatalog(api, listener), [api]);
   const getModels = useCallback(() => heldModelManagementCatalog(api), [api]);
@@ -316,13 +326,7 @@ export function ModelManagementPanel({ api, data, snapshot, run, openCategory }:
     (openId && openSnapshot.current && matchesManagedProvider(openSnapshot.current, openId)
       ? openSnapshot.current
       : null);
-  if (!ready && !open) {
-    return (
-      <div className="settings-panel-placeholder mx-empty-state" ref={emptyStateHost} role="status" aria-busy="true">
-        <span>{t('Loading providers…')}</span>
-      </div>
-    );
-  }
+  if (!ready && !open && providers.length === 0) return <SettingsPanelPlaceholder label={t('Loading providers…')} />;
   const active = record(snapshot);
   const activeProvider = String(active.provider || '');
   const openMatchesActive = open != null && matchesManagedProvider(open, activeProvider);
@@ -370,11 +374,7 @@ export function ModelManagementPanel({ api, data, snapshot, run, openCategory }:
               )}
             </span>
             <span className="model-mgmt-provider-count" aria-busy={provider.loading || undefined}>
-              {provider.loading
-                ? t('Loading models…')
-                : provider.unloaded
-                  ? t("Couldn't load models")
-                  : shownLabel(provider.shown, provider.models.length)}
+              {providerCountLabel(provider)}
             </span>
             <ChevronRight size={16} aria-hidden="true" />
           </button>
@@ -404,7 +404,14 @@ export function ModelManagementPanel({ api, data, snapshot, run, openCategory }:
           onRefresh={() => void refresh()}
           onOpenProviders={openCategory && (() => openCategory('providers'))}
           onSave={async (group) => {
-            await run('setModelPreferences', [group.provider, group.changes], 'model-preferences', true, false, 'throw');
+            await run(
+              'setModelPreferences',
+              [group.provider, group.changes],
+              'model-preferences',
+              true,
+              false,
+              'throw'
+            );
           }}
           onReadStored={() => readStoredModelPreferences(api)}
           onClose={() => setOpenId('')}
@@ -445,6 +452,227 @@ interface RejectedSave {
   reason: unknown;
 }
 
+/** The card's edits over what is stored. The baseline is each row's catalog `saved`, overridden by the card's own
+ *  read-back of the row until the catalog reads the row again. */
+function useModelPreferenceDrafts(
+  provider: ManagedProvider,
+  onReadStored: () => Promise<readonly DesktopModelOption[]>
+) {
+  const [edits, setEdits] = useState<ReadonlyMap<string, Partial<ModelPreferenceState>>>(new Map());
+  const [readBack, setReadBack] = useState<ReadonlyMap<string, StoredRead>>(new Map());
+  const latestModels = useRef(provider.models);
+  latestModels.current = provider.models;
+  const rowProvider = (row: ManagedModel) => row.provider ?? provider.id;
+  const rowKey = (row: ManagedModel) => modelKey(rowProvider(row), row.model);
+  const readOf = (row: ManagedModel, stored = readBack): StoredFields | undefined => {
+    const read = stored.get(rowKey(row));
+    return read && read.source === row.source ? read.fields : undefined;
+  };
+  const baselineOf = (row: ManagedModel, stored = readBack) => ({ ...row.saved, ...readOf(row, stored) });
+  const stateOf = (row: ManagedModel, stored = readBack): ModelPreferenceState => {
+    const base = baselineOf(row, stored);
+    const draft = edits.get(rowKey(row));
+    return {
+      shown: draft?.shown ?? base.shown ?? row.saved.shown,
+      favorite: draft?.favorite ?? base.favorite ?? row.saved.favorite,
+    };
+  };
+  const byProvider = (models: readonly ManagedModel[]) => {
+    const groups = new Map<string, ManagedModel[]>();
+    for (const row of models) {
+      const pid = rowProvider(row);
+      const list = groups.get(pid);
+      if (list) list.push(row);
+      else groups.set(pid, [row]);
+    }
+    return groups;
+  };
+  /** Per provider, the changes that differ from what is stored; a field not confirmed is written again. */
+  const pendingChanges = (stored = readBack, models = provider.models) => {
+    const groups: ProviderModelPreferenceChanges[] = [];
+    for (const [pid, groupModels] of byProvider(models)) {
+      const draft = new Map(groupModels.map((row) => [row.model, stateOf(row, stored)]));
+      const saved = new Map(
+        groupModels.map((row) => {
+          const base = baselineOf(row, stored);
+          const next = stateOf(row, stored);
+          return [row.model, { shown: base.shown ?? !next.shown, favorite: base.favorite ?? !next.favorite }];
+        })
+      );
+      const groupChanges = modelPreferenceChanges(saved, draft);
+      if (groupChanges.length > 0) groups.push({ provider: pid, changes: groupChanges });
+    }
+    return groups;
+  };
+  const edit = (targets: readonly ManagedModel[], patch: Partial<ModelPreferenceState>) =>
+    setEdits((current) => {
+      const next = new Map(current);
+      for (const row of targets) {
+        const key = rowKey(row);
+        const base = baselineOf(row);
+        const draft = { ...current.get(key), ...patch };
+        if (patch.shown === base.shown) delete draft.shown;
+        if (patch.favorite === base.favorite) delete draft.favorite;
+        next.set(key, draft);
+      }
+      return next;
+    });
+  /** Reads the stored state back into the baseline: every row the read answers, and each field `groups` wrote that it
+   *  does not (a failed read, a provider missing from a partial answer, a custom provider's hidden flag) as not confirmed. */
+  const readStored = async (groups: readonly ProviderModelPreferenceChanges[]) => {
+    let rows: readonly DesktopModelOption[] = [];
+    try {
+      rows = await onReadStored();
+    } catch {
+      // Nothing is confirmed.
+    }
+    // The rows as they are now: a catalog read that landed during the save is older than this read-back.
+    const next = new Map(readBack);
+    for (const row of latestModels.current) {
+      const key = rowKey(row);
+      const found = rows.find((option) => option.provider === rowProvider(row) && option.model === row.model);
+      const written = groups
+        .find((group) => group.provider === rowProvider(row))
+        ?.changes.find((change) => change.model === row.model);
+      const fields: StoredFields = { ...readOf(row, next) };
+      if (found) fields.favorite = found.favorite === true;
+      else if (written?.favorite !== undefined) fields.favorite = null;
+      // A model with no stored choice keeps the family limit's default; a custom provider's flag is not on its row.
+      if (found && !provider.custom)
+        fields.shown = found.savedHidden === undefined ? row.saved.shown : !found.savedHidden;
+      else if (written?.hidden !== undefined) fields.shown = null;
+      next.set(key, { fields, source: row.source });
+    }
+    setReadBack(next);
+    return next;
+  };
+  return {
+    latestModels,
+    rowProvider,
+    rowKey,
+    baselineOf,
+    stateOf,
+    modelsByProvider: byProvider(provider.models),
+    pendingChanges,
+    edit,
+    readStored,
+  };
+}
+
+/** The rejected Save's models by the newest stored state the card has: saved, not saved, or not confirmed. */
+function RejectedSaveNotice({
+  rejected,
+  storedOf,
+  nameOf,
+  saving,
+  onCheckAgain,
+}: {
+  rejected: RejectedSave;
+  storedOf(provider: string, model: string): StoredFields | undefined;
+  nameOf(provider: string, model: string): string;
+  saving: boolean;
+  onCheckAgain(): void;
+}) {
+  const outcomes = { saved: [] as string[], unsaved: [] as string[], unknown: [] as string[] };
+  for (const group of rejected.groups) {
+    for (const change of group.changes) {
+      const stored = storedOf(group.provider, change.model);
+      const fields = [
+        ...(change.hidden === undefined ? [] : [[stored?.shown, !change.hidden] as const]),
+        ...(change.favorite === undefined ? [] : [[stored?.favorite, change.favorite] as const]),
+      ];
+      let outcome: keyof typeof outcomes = 'unsaved';
+      if (fields.some(([value]) => value == null)) outcome = 'unknown';
+      else if (fields.every(([value, written]) => value === written)) outcome = 'saved';
+      outcomes[outcome].push(nameOf(group.provider, change.model));
+    }
+  }
+  const savedList = outcomes.saved.length > 0 && t('Saved: {{models}}.', { models: outcomes.saved.join(', ') });
+  const unsavedList =
+    outcomes.unsaved.length > 0 && t('Not saved: {{models}}.', { models: outcomes.unsaved.join(', ') });
+  const unknownList =
+    outcomes.unknown.length > 0 && t('Not confirmed: {{models}}.', { models: outcomes.unknown.join(', ') });
+  let summary: string | undefined = savedList || undefined;
+  if (unknownList) summary = t("Couldn't confirm which changes were saved.");
+  else if (savedList && unsavedList) summary = t('Only some changes were saved.');
+  return (
+    <ErrorNotice
+      error={errorMessage(rejected.reason)}
+      role={unsavedList || unknownList ? 'alert' : 'status'}
+      summary={summary}
+      recovery={
+        unsavedList || unknownList ? [savedList, unsavedList, unknownList].filter(Boolean).join(' ') : undefined
+      }
+      action={
+        unknownList && (
+          <button type="button" disabled={saving} onClick={onCheckAgain}>
+            {t('Check again')}
+          </button>
+        )
+      }
+    />
+  );
+}
+
+function ModelRow({
+  row,
+  state,
+  inUse,
+  saving,
+  visibilityLocked,
+  onEdit,
+}: {
+  row: ManagedModel;
+  state: ModelPreferenceState;
+  inUse: boolean;
+  saving: boolean;
+  visibilityLocked?: boolean;
+  onEdit(patch: Partial<ModelPreferenceState>): void;
+}) {
+  return (
+    <li className="model-mgmt-row" data-model-row={row.model} data-shown={state.shown ? 'true' : 'false'}>
+      <input
+        type="checkbox"
+        checked={state.shown}
+        disabled={saving || visibilityLocked}
+        aria-label={t('Show {{name}} in /model', { name: row.name })}
+        onChange={(event) => onEdit({ shown: event.target.checked })}
+      />
+      <span className="model-mgmt-main">
+        <span className="model-mgmt-name">{row.name}</span>
+        {row.name !== row.model && <code className="model-mgmt-id">{row.model}</code>}
+      </span>
+      <span className="model-mgmt-badges">
+        {inUse && (
+          <span className="model-mgmt-badge" data-tone="ok">
+            <i aria-hidden="true" />
+            {t('In use')}
+          </span>
+        )}
+        {!state.shown && row.autoHidden && (
+          <span
+            className="model-mgmt-badge"
+            title={t('Hidden automatically because a newer model of the same family exists.')}
+          >
+            {t('Auto-hidden (family)')}
+          </span>
+        )}
+        {!state.shown && !row.autoHidden && <span className="model-mgmt-badge">{t('Hidden')}</span>}
+      </span>
+      <button
+        type="button"
+        className="model-mgmt-star"
+        aria-pressed={state.favorite}
+        aria-label={t('{{name}} favorite', { name: row.name })}
+        disabled={saving}
+        onClick={() => onEdit({ favorite: !state.favorite })}
+      >
+        <Star size={16} aria-hidden="true" />
+      </button>
+    </li>
+  );
+}
+
 /** The provider's card over the list (settings detail dialog). Save writes each provider whose models differ from what
  *  is stored, one call per provider. When a write is rejected, the stored state is read back and the card says which
  *  models are saved, not saved, or not confirmed, keeping every edit; the next Save writes only what still differs or
@@ -483,86 +711,15 @@ export function ModelManagementCard({
   const titleId = useId();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<ModelFilter>('all');
-  const [edits, setEdits] = useState<ReadonlyMap<string, Partial<ModelPreferenceState>>>(new Map());
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [saving, setSaving] = useState(false);
   const [rejected, setRejected] = useState<RejectedSave | null>(null);
-  /** The card's own read-backs, by row: each overrides the catalog's `saved` until the catalog reads the row again. */
-  const [readBack, setReadBack] = useState<ReadonlyMap<string, StoredRead>>(new Map());
-  const latestModels = useRef(provider.models);
-  latestModels.current = provider.models;
-  const rowProvider = (row: ManagedModel) => row.provider ?? provider.id;
-  const rowKey = (row: ManagedModel) => modelKey(rowProvider(row), row.model);
-  /** The newest stored state the card has for the row: its own read-back, unless the catalog read the row since. */
-  const readOf = (row: ManagedModel, stored = readBack): StoredFields | undefined => {
-    const read = stored.get(rowKey(row));
-    return read && read.source === row.source ? read.fields : undefined;
-  };
-  const baselineOf = (row: ManagedModel, stored = readBack) => ({ ...row.saved, ...readOf(row, stored) });
-  const stateOf = (row: ManagedModel, stored = readBack): ModelPreferenceState => {
-    const base = baselineOf(row, stored);
-    const draft = edits.get(rowKey(row));
-    return {
-      shown: draft?.shown ?? base.shown ?? row.saved.shown,
-      favorite: draft?.favorite ?? base.favorite ?? row.saved.favorite,
-    };
-  };
+  const drafts = useModelPreferenceDrafts(provider, onReadStored);
+  const { rowKey, stateOf, modelsByProvider, edit } = drafts;
   const isInUse = (row: ManagedModel) =>
-    Boolean(inUse) && row.model === inUse && (!inUseProvider || rowProvider(row) === inUseProvider);
-  const byProvider = (models: readonly ManagedModel[]) => {
-    const groups = new Map<string, ManagedModel[]>();
-    for (const row of models) {
-      const pid = rowProvider(row);
-      const list = groups.get(pid);
-      if (list) list.push(row);
-      else groups.set(pid, [row]);
-    }
-    return groups;
-  };
-  const modelsByProvider = byProvider(provider.models);
-  /** Per provider, the changes that differ from what is stored; a field not confirmed is written again. */
-  const pendingChanges = (stored = readBack, models = provider.models) => {
-    const groups: ProviderModelPreferenceChanges[] = [];
-    for (const [pid, groupModels] of byProvider(models)) {
-      const draft = new Map(groupModels.map((row) => [row.model, stateOf(row, stored)]));
-      const saved = new Map(
-        groupModels.map((row) => {
-          const base = baselineOf(row, stored);
-          const next = stateOf(row, stored);
-          return [row.model, { shown: base.shown ?? !next.shown, favorite: base.favorite ?? !next.favorite }];
-        })
-      );
-      const groupChanges = modelPreferenceChanges(saved, draft);
-      if (groupChanges.length > 0) groups.push({ provider: pid, changes: groupChanges });
-    }
-    return groups;
-  };
-  const changesByProvider = pendingChanges();
-  const nameOf = (pid: string, model: string) =>
-    modelsByProvider.get(pid)?.find((row) => row.model === model)?.name ?? model;
-  /** The rejected Save's models by the newest stored state the card has. */
-  const outcomes = { saved: [] as string[], unsaved: [] as string[], unknown: [] as string[] };
-  for (const group of rejected?.groups ?? []) {
-    for (const change of group.changes) {
-      const row = modelsByProvider.get(group.provider)?.find((entry) => entry.model === change.model);
-      const stored = row ? baselineOf(row) : undefined;
-      const fields = [
-        ...(change.hidden === undefined ? [] : [[stored?.shown, !change.hidden] as const]),
-        ...(change.favorite === undefined ? [] : [[stored?.favorite, change.favorite] as const]),
-      ];
-      const outcome = fields.some(([value]) => value == null)
-        ? 'unknown'
-        : fields.every(([value, written]) => value === written)
-          ? 'saved'
-          : 'unsaved';
-      outcomes[outcome].push(nameOf(group.provider, change.model));
-    }
-  }
-  const savedList = outcomes.saved.length > 0 && t('Saved: {{models}}.', { models: outcomes.saved.join(', ') });
-  const unsavedList =
-    outcomes.unsaved.length > 0 && t('Not saved: {{models}}.', { models: outcomes.unsaved.join(', ') });
-  const unknownList =
-    outcomes.unknown.length > 0 && t('Not confirmed: {{models}}.', { models: outcomes.unknown.join(', ') });
+    Boolean(inUse) && row.model === inUse && (!inUseProvider || drafts.rowProvider(row) === inUseProvider);
+  const changesByProvider = drafts.pendingChanges();
+  const rowOf = (pid: string, model: string) => modelsByProvider.get(pid)?.find((row) => row.model === model);
   const changes = changesByProvider.flatMap((group) => group.changes);
   const shown = provider.models.filter((row) => stateOf(row).shown).length;
   const failedEmpty = provider.catalogError != null && provider.models.length === 0;
@@ -579,47 +736,6 @@ export function ModelManagementCard({
     if (filter === 'inuse') return isInUse(row);
     return true;
   });
-  const edit = (targets: readonly ManagedModel[], patch: Partial<ModelPreferenceState>) =>
-    setEdits((current) => {
-      const next = new Map(current);
-      for (const row of targets) {
-        const key = rowKey(row);
-        const base = baselineOf(row);
-        const draft = { ...current.get(key), ...patch };
-        if (patch.shown === base.shown) delete draft.shown;
-        if (patch.favorite === base.favorite) delete draft.favorite;
-        next.set(key, draft);
-      }
-      return next;
-    });
-  /** Reads the stored state back into the baseline: every row the read answers, and each field `groups` wrote that it
-   *  does not (a failed read, a provider missing from a partial answer, a custom provider's hidden flag) as not confirmed. */
-  const readStored = async (groups: readonly ProviderModelPreferenceChanges[]) => {
-    let rows: readonly DesktopModelOption[] = [];
-    try {
-      rows = await onReadStored();
-    } catch {
-      // Nothing is confirmed.
-    }
-    // The rows as they are now: a catalog read that landed during the save is older than this read-back.
-    const next = new Map(readBack);
-    for (const row of latestModels.current) {
-      const key = rowKey(row);
-      const found = rows.find((option) => option.provider === rowProvider(row) && option.model === row.model);
-      const written = groups
-        .find((group) => group.provider === rowProvider(row))
-        ?.changes.find((change) => change.model === row.model);
-      const fields: StoredFields = { ...readOf(row, next) };
-      if (found) fields.favorite = found.favorite === true;
-      else if (written?.favorite !== undefined) fields.favorite = null;
-      // A model with no stored choice keeps the family limit's default; a custom provider's flag is not on its row.
-      if (found && !provider.custom) fields.shown = found.savedHidden === undefined ? row.saved.shown : !found.savedHidden;
-      else if (written?.hidden !== undefined) fields.shown = null;
-      next.set(key, { fields, source: row.source });
-    }
-    setReadBack(next);
-    return next;
-  };
   const save = async () => {
     const groups = changesByProvider;
     setSaving(true);
@@ -627,7 +743,7 @@ export function ModelManagementCard({
     try {
       for (const group of groups) await onSave(group);
     } catch (reason) {
-      await readStored(groups);
+      await drafts.readStored(groups);
       setRejected({ groups, reason });
       setSaving(false);
       return;
@@ -638,9 +754,9 @@ export function ModelManagementCard({
   const checkAgain = async () => {
     if (!rejected) return;
     setSaving(true);
-    const stored = await readStored(rejected.groups);
+    const stored = await drafts.readStored(rejected.groups);
     setSaving(false);
-    if (pendingChanges(stored, latestModels.current).length === 0) onClose();
+    if (drafts.pendingChanges(stored, drafts.latestModels.current).length === 0) onClose();
   };
   useMobileBack(
     true,
@@ -696,26 +812,23 @@ export function ModelManagementCard({
                   }}
                 />
               </label>
+              <OpenSelect
+                className="settings-select model-mgmt-filter"
+                ariaLabel={t('Filter')}
+                value={filter}
+                options={FILTERS.map(([value, label]) => ({ value, label: t(label) }))}
+                onChange={(next) => {
+                  const picked = FILTERS.find(([value]) => value === next);
+                  if (!picked) return;
+                  setFilter(picked[0]);
+                  setLimit(PAGE_SIZE);
+                }}
+              />
               <ActionButton disabled={refreshing || saving} onClick={onRefresh}>
                 <RefreshCw size={14} aria-hidden="true" />
                 {t('Refresh models')}
               </ActionButton>
             </div>
-            <fieldset className="model-mgmt-chips" aria-label={t('Filter')}>
-              {FILTERS.map(([value, label]) => (
-                <button
-                  type="button"
-                  key={value}
-                  aria-pressed={filter === value}
-                  onClick={() => {
-                    setFilter(value);
-                    setLimit(PAGE_SIZE);
-                  }}
-                >
-                  {t(label)}
-                </button>
-              ))}
-            </fieldset>
             <div className="model-mgmt-bulk">
               <span>{t('{{count}} items', { count: rows.length })}</span>
               <ActionButton
@@ -758,62 +871,23 @@ export function ModelManagementCard({
             // A failed list is explained by the notice above; "No matching models" would hide it.
             !failedEmpty && (
               <div className="model-mgmt-empty mx-empty-state" ref={emptyStateHost}>
-                <b>{emptyText}</b>
+                <b className={!needle && provider.loading ? 'mx-loading-delayed' : undefined}>{emptyText}</b>
                 {needle && <ActionButton onClick={() => setQuery('')}>{t('Clear search')}</ActionButton>}
               </div>
             )
           ) : (
             <ul className="model-mgmt-list">
-              {rows.slice(0, limit).map((row) => {
-                const state = stateOf(row);
-                return (
-                  <li
-                    key={rowKey(row)}
-                    className="model-mgmt-row"
-                    data-model-row={row.model}
-                    data-shown={state.shown ? 'true' : 'false'}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={state.shown}
-                      disabled={saving || provider.clientManagedVisibility}
-                      aria-label={t('Show {{name}} in /model', { name: row.name })}
-                      onChange={(event) => edit([row], { shown: event.target.checked })}
-                    />
-                    <span className="model-mgmt-main">
-                      <span className="model-mgmt-name">{row.name}</span>
-                      {row.name !== row.model && <code className="model-mgmt-id">{row.model}</code>}
-                    </span>
-                    <span className="model-mgmt-badges">
-                      {isInUse(row) && (
-                        <span className="model-mgmt-badge" data-tone="ok">
-                          <i aria-hidden="true" />
-                          {t('In use')}
-                        </span>
-                      )}
-                      {!state.shown && row.autoHidden && (
-                        <span
-                          className="model-mgmt-badge"
-                          title={t('Hidden automatically because a newer model of the same family exists.')}
-                        >
-                          {t('Auto-hidden (family)')}
-                        </span>
-                      )}
-                      {!state.shown && !row.autoHidden && <span className="model-mgmt-badge">{t('Hidden')}</span>}
-                    </span>
-                    <button
-                      type="button"
-                      className="model-mgmt-star"
-                      aria-pressed={state.favorite}
-                      aria-label={t('{{name}} favorite', { name: row.name })}
-                      disabled={saving}
-                      onClick={() => edit([row], { favorite: !state.favorite })}
-                    >
-                      <Star size={16} aria-hidden="true" />
-                    </button>
-                  </li>
-                );
-              })}
+              {rows.slice(0, limit).map((row) => (
+                <ModelRow
+                  key={rowKey(row)}
+                  row={row}
+                  state={stateOf(row)}
+                  inUse={isInUse(row)}
+                  saving={saving}
+                  visibilityLocked={provider.clientManagedVisibility}
+                  onEdit={(patch) => edit([row], patch)}
+                />
+              ))}
             </ul>
           )}
           {rows.length > limit && (
@@ -824,26 +898,15 @@ export function ModelManagementCard({
             </div>
           )}
           {rejected && (
-            <ErrorNotice
-              error={errorMessage(rejected.reason)}
-              role={unsavedList || unknownList ? 'alert' : 'status'}
-              summary={
-                unknownList
-                  ? t("Couldn't confirm which changes were saved.")
-                  : savedList && unsavedList
-                    ? t('Only some changes were saved.')
-                    : savedList || undefined
-              }
-              recovery={
-                unsavedList || unknownList ? [savedList, unsavedList, unknownList].filter(Boolean).join(' ') : undefined
-              }
-              action={
-                unknownList && (
-                  <button type="button" disabled={saving} onClick={() => void checkAgain()}>
-                    {t('Check again')}
-                  </button>
-                )
-              }
+            <RejectedSaveNotice
+              rejected={rejected}
+              storedOf={(pid, model) => {
+                const row = rowOf(pid, model);
+                return row ? drafts.baselineOf(row) : undefined;
+              }}
+              nameOf={(pid, model) => rowOf(pid, model)?.name ?? model}
+              saving={saving}
+              onCheckAgain={() => void checkAgain()}
             />
           )}
         </div>

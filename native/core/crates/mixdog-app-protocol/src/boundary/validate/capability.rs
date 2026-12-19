@@ -145,6 +145,7 @@ const CAPABILITIES: &[(&str, &str, &[&str])] = &[
     ("instructions/listHarnessTools", "listHarnessTools", &[]),
     ("instructions/listInstructionFiles", "listInstructionFiles", &[]),
     ("instructions/previewHarness", "previewHarness", &[]),
+    ("instructions/previewModelRuleMatches", "previewModelRuleMatches", &[]),
     ("instructions/resetHarnessCategory", "resetHarnessCategory", &["category"]),
     ("instructions/resetInstructionFile", "resetInstructionFile", &["group", "id"]),
     ("instructions/saveHarnessMeta", "saveHarnessMeta", &["input"]),

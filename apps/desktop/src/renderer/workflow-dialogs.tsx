@@ -1,6 +1,6 @@
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 
-import type { DesktopCapability, DesktopModelOption } from '../shared/contract';
+import type { DesktopApi, DesktopCapability, DesktopModelOption } from '../shared/contract';
 import { AgentInstructionEditors } from './agent-instruction-editors';
 import type { ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
@@ -25,7 +25,71 @@ export type RouteEditorTarget = {
   description: string;
   disabled?: boolean;
   readOnlyDefinition: boolean;
+  /** A built-in agent's own instruction files (`role` items): its AGENT.md and PERSONA.md. */
+  instructions?: { agent: string; persona: string };
 };
+
+/** An edited instruction file: the text in the editor, the file as it was loaded, and how the dialog takes the
+ *  file a write returns (its new revision is the base of a retry). */
+export type InstructionEdit = { body: string; loaded: RecordValue; adopt(file: RecordValue): void };
+
+function useBuiltinInstructions(
+  api: Partial<Pick<DesktopApi, 'invokeCapability'>> | undefined,
+  ids: RouteEditorTarget['instructions']
+) {
+  const [files, setFiles] = useState<{ agent: RecordValue; persona: RecordValue } | null>(null);
+  const [error, setError] = useState<ScreenNotice>('');
+  const [body, setBody] = useState('');
+  const [persona, setPersona] = useState('');
+  const agentId = ids?.agent;
+  const personaId = ids?.persona;
+  useEffect(() => {
+    if (!agentId || !personaId || !api?.invokeCapability) return;
+    let live = true;
+    const read = (id: string) =>
+      Promise.resolve(
+        api.invokeCapability?.<RecordValue>({ capability: 'getInstructionFile', args: ['role', id] })
+      ).then((result) => record(result?.value));
+    Promise.all([read(agentId), read(personaId)])
+      .then(([agent, personaFile]) => {
+        if (!live) return;
+        setFiles({ agent, persona: personaFile });
+        setBody(String(agent.body ?? ''));
+        setPersona(String(personaFile.body ?? ''));
+      })
+      .catch((reason: unknown) => {
+        if (live) setError({ error: reason });
+      });
+    return () => {
+      live = false;
+    };
+  }, [api, agentId, personaId]);
+  return {
+    files,
+    error,
+    body,
+    persona,
+    setBody,
+    setPersona,
+    restoreDefaults() {
+      if (!files) return;
+      setBody(String(files.agent.defaultBody ?? ''));
+      setPersona(String(files.persona.defaultBody ?? ''));
+    },
+    edits(): InstructionEdit[] {
+      return files
+        ? [
+            { body, loaded: files.agent, adopt: (agent) => setFiles((current) => current && { ...current, agent }) },
+            {
+              body: persona,
+              loaded: files.persona,
+              adopt: (personaFile) => setFiles((current) => current && { ...current, persona: personaFile }),
+            },
+          ]
+        : [];
+    },
+  };
+}
 
 const NEW_WORKFLOW_BODY = [
   '# New Workflow',
@@ -357,6 +421,7 @@ export function AgentEditorDialog({
 
 export function RouteEditorDialog({
   target,
+  api,
   models,
   providerNames,
   busy,
@@ -366,16 +431,20 @@ export function RouteEditorDialog({
   onToggle,
 }: {
   target: RouteEditorTarget;
+  api?: Partial<Pick<DesktopApi, 'invokeCapability'>>;
   models: DesktopModelOption[];
   providerNames?: Record<string, string>;
   busy: boolean;
   error?: ScreenNotice;
   onCancel(): void;
-  onSave(route: RecordValue): void;
+  onSave(route: RecordValue, instructions: InstructionEdit[]): void;
   onToggle?(enabled: boolean, route: RecordValue): void;
 }) {
   const [route, setRoute] = useState<RecordValue>(() => target.route);
   const [enabled, setEnabled] = useState(() => target.disabled !== true);
+  const instructions = useBuiltinInstructions(api, target.instructions);
+  // Save waits for the files only while they load; a failed read leaves the route editable.
+  const instructionsPending = Boolean(target.instructions) && !instructions.files && !instructions.error;
   const usageEditable = target.modelKind === 'agent';
   const routeSet = routeChainComplete(route);
   // Same rule as the agent editor: on means a model, so an empty one blocks
@@ -411,7 +480,7 @@ export function RouteEditorDialog({
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            onSave(usageEditable && !enabled ? { disabled: true } : route);
+            onSave(usageEditable && !enabled ? { disabled: true } : route, instructions.edits());
           }}
         >
           {/* A built-in definition is read, not edited: its name is the title and
@@ -443,7 +512,31 @@ export function RouteEditorDialog({
               />
             </div>
           </div>
-          <EditorDialogFooter error={error} busy={busy} onCancel={onCancel} saveDisabled={needsModel} />
+          {instructions.files && (
+            <div className="schedules-field workflows-md-field">
+              <span>{t('Personality and how it works')}</span>
+              <AgentInstructionEditors
+                persona={instructions.persona}
+                body={instructions.body}
+                disabled={busy}
+                bodyPlaceholder={t('Write how it works. Left empty, it works the default way.')}
+                onPersona={instructions.setPersona}
+                onBody={instructions.setBody}
+              />
+            </div>
+          )}
+          <EditorDialogFooter
+            error={error || instructions.error}
+            busy={busy}
+            onCancel={onCancel}
+            saveDisabled={needsModel || instructionsPending}
+          >
+            {instructions.files && (
+              <button type="button" className="secondary" disabled={busy} onClick={instructions.restoreDefaults}>
+                {t('Reset to default')}
+              </button>
+            )}
+          </EditorDialogFooter>
         </form>
       </section>
     </SidebarDialogLayer>

@@ -121,7 +121,7 @@ const visualizeVersionNumber = (value: unknown): number => {
 /** The renderer's visualize tab click/close/version step:
  *  `{ sessionId, tabId, action, version?, compare? }`. */
 export function requiredVisualizeTabCommand(value: unknown): DesktopVisualizeTabCommand {
-  const command = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+  const command = optionalPlainRecord(value) ?? {};
   const action = command.action;
   if (
     action !== 'activate' &&
@@ -308,7 +308,7 @@ function visualizeRestoreCommand(base: VisualizeTabBase, command: VisualizeComma
 
 /** The pane a `data-choice` pick came from: `{ sessionId, tabId, pane }`. */
 export function requiredVisualizeGestureTarget(value: unknown): { sessionId: string; tabId: string; pane: number } {
-  const target = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+  const target = optionalPlainRecord(value) ?? {};
   const { sessionId, tabId } = requiredVisualizeTabCommand({ ...target, action: 'activate' });
   const pane = target.pane;
   if (!isVisualizePaneIndex(pane)) {
@@ -319,7 +319,7 @@ export function requiredVisualizeGestureTarget(value: unknown): { sessionId: str
 
 /** A visualize pin's crop area: `{ x, y, width, height }` in window CSS px. */
 export function requiredVisualizeCaptureRect(value: unknown): { x: number; y: number; width: number; height: number } {
-  const rect = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+  const rect = optionalPlainRecord(value) ?? {};
   const coordinate = (key: 'x' | 'y' | 'width' | 'height', min: number): number => {
     const number = rect[key];
     if (typeof number !== 'number' || !Number.isFinite(number) || number < min || number > 100_000) {
@@ -337,7 +337,7 @@ export function requiredVisualizeCaptureRect(value: unknown): { x: number; y: nu
 
 /** The visualize panel's content size: `{ width, height }` in CSS px. */
 export function requiredVisualizePanelSize(value: unknown): { width: number; height: number } {
-  const size = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+  const size = optionalPlainRecord(value) ?? {};
   const side = (key: 'width' | 'height'): number => {
     const number = size[key];
     if (typeof number !== 'number' || !Number.isFinite(number) || number < 1 || number > 100_000) {
@@ -469,9 +469,9 @@ export const CAPABILITY_ARITY = {
   setAiSessionTitles: [1, 1],
   getCacheWarmingSettings: [0, 0],
   setCacheWarmingEnabled: [1, 1],
-  getHeartbeatSettings: [0, 0],
-  setHeartbeatEnabled: [1, 1],
-  setHeartbeatInterval: [1, 1],
+  getHeartbeatSettings: [0, 1],
+  setHeartbeatEnabled: [1, 2],
+  setHeartbeatInterval: [1, 2],
   noteUserInput: [1, 1],
   noteDraftProviders: [1, 1],
   getReactionSettings: [0, 0],
@@ -577,6 +577,7 @@ export const CAPABILITY_ARITY = {
   saveModelRule: [1, 1],
   deleteModelRule: [1, 2],
   previewHarness: [0, 1],
+  previewModelRuleMatches: [0, 4],
   listHarnessTools: [0, 0],
   saveProjectInstruction: [1, 1],
   deleteProjectInstruction: [1, 2],
@@ -1106,7 +1107,8 @@ function promptImagePart(part: Record<string, unknown>) {
   }
   const data = requiredBase64Data(part.data, MAX_PROMPT_IMAGE_BASE64_LENGTH, 'image data is invalid.');
   // The id of the pasted entry this image is, which ties the entry's name to it; anything else is not an id and is left out.
-  const pasteId = Number.isSafeInteger(part.pasteId) && (part.pasteId as number) > 0 ? (part.pasteId as number) : undefined;
+  const pasteId =
+    Number.isSafeInteger(part.pasteId) && (part.pasteId as number) > 0 ? (part.pasteId as number) : undefined;
   return { type: 'image' as const, data, mimeType, ...(pasteId === undefined ? {} : { pasteId }) };
 }
 
@@ -1326,6 +1328,7 @@ function validateCapabilityArgs(
   validateCredentialCapabilityArgs(capability, args);
   validateTurnCapabilityArgs(capability, args);
   validateMediaBoardCapabilityArgs(capability, args);
+  if (capability === 'previewModelRuleMatches') validateModelRuleTargetArgs(args);
   // The core takes the field's lines as they are (any count or length), trimmed and without the blank ones.
   if (
     capability === 'setVoiceVocabulary' &&
@@ -1381,11 +1384,22 @@ function validateCapabilityArgs(
   }
 }
 
-function requiredForwardedProjectPath(
-  value: unknown,
-  isAbsolutePath: AbsolutePathCheck,
-  name = 'projectPath'
-): void {
+/** A model rule's target lists (provider, model, role, language); the thread comes from the addressed session. */
+const MODEL_RULE_TARGET_FIELDS = ['provider', 'model', 'role', 'language'] as const;
+const MAX_MODEL_RULE_TARGET_VALUES = 64;
+const MAX_MODEL_RULE_TARGET_VALUE_LENGTH = 256;
+function validateModelRuleTargetArgs(args: readonly unknown[]): void {
+  MODEL_RULE_TARGET_FIELDS.forEach((field, index) => {
+    const list = args[index];
+    if (list === undefined) return;
+    if (!Array.isArray(list) || list.length > MAX_MODEL_RULE_TARGET_VALUES) {
+      throw new TypeError(`model rule ${field} must be a list of at most ${MAX_MODEL_RULE_TARGET_VALUES} values.`);
+    }
+    for (const value of list) requiredString(value, `model rule ${field}`, MAX_MODEL_RULE_TARGET_VALUE_LENGTH);
+  });
+}
+
+function requiredForwardedProjectPath(value: unknown, isAbsolutePath: AbsolutePathCheck, name = 'projectPath'): void {
   if (typeof value !== 'string') throw new TypeError(`${name} must be a string.`);
   if (!value.trim() || value.length > 4_096 || value.includes('\0') || !isAbsolutePath(value)) {
     throw new TypeError(`${name} is invalid.`);
@@ -1514,6 +1528,14 @@ function validateSettingCapabilityArgs(capability: DesktopCapability, args: read
   }
   if (capability === 'setHeartbeatInterval' && !HEARTBEAT_INTERVAL_CHOICES.includes(args[0] as number)) {
     throw new TypeError(`setHeartbeatInterval requires ${HEARTBEAT_INTERVAL_CHOICES.join(', ')} minutes.`);
+  }
+  if (
+    capability === 'getHeartbeatSettings' ||
+    capability === 'setHeartbeatEnabled' ||
+    capability === 'setHeartbeatInterval'
+  ) {
+    const agentId = capability === 'getHeartbeatSettings' ? args[0] : args[1];
+    if (agentId !== undefined) requiredString(agentId, 'agent id', 200);
   }
   if (capability === 'setInstructionFiles' && !['all', 'agents', 'claude', 'off'].includes(args[0] as string)) {
     throw new TypeError('setInstructionFiles requires all, agents, claude, or off.');

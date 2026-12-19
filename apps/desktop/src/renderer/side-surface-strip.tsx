@@ -293,7 +293,7 @@ export function SideFileStrip({
                     title={file.preview ? `${file.rel}\n${t('Preview tab — the next link replaces it')}` : file.rel}
                     onClick={() => onSelect(key)}
                   >
-                    <FileIcon size={15} aria-hidden="true" />
+                    <FileIcon size={16} aria-hidden="true" />
                     <span>{name}</span>
                     {dirty && <i className="browser-tab-dirty" role="img" aria-label={t('Unsaved')} />}
                   </button>
@@ -303,7 +303,7 @@ export function SideFileStrip({
                     aria-label={`${t('Close tab')}: ${name}`}
                     onClick={() => onCloseTab(key)}
                   >
-                    <X size={15} aria-hidden="true" />
+                    <X size={14} aria-hidden="true" />
                   </button>
                 </div>
               );

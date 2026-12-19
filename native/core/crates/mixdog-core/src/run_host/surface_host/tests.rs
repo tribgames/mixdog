@@ -389,6 +389,7 @@ mod unloading {
                 &request.denied,
                 request.allow.as_deref(),
                 false,
+                false,
             );
             assert_eq!(rules.contains(rule), kept, "{mode}: {:?}", request.denied);
             for other in ["# Plan", "Work of several steps keeps a step list with `todo`", "`memory` holds durable user preferences"] {
@@ -1021,13 +1022,16 @@ mod unloading {
             Ok(self.current.lock().expect("gates").combined())
         }
 
-        async fn harness_disabled(&self) -> Result<Vec<String>, String> {
+        async fn harness_disabled(&self, _: SessionClass) -> Result<Vec<String>, String> {
             Ok(self.current.lock().expect("gates").harness.clone())
         }
 
-        async fn snapshot(&self, _: Option<&Header>) -> Result<GateSnapshot, String> {
+        /// The scripted lists, under the class the session's header makes it (`noFileEdits` is never scripted).
+        async fn snapshot(&self, session: Option<&Header>) -> Result<GateSnapshot, String> {
             self.snapshot_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(self.current.lock().expect("gates").clone())
+            let mut snap = self.current.lock().expect("gates").clone();
+            snap.class = crate::run_host::workflow_surface::session_class(session, false);
+            Ok(snap)
         }
     }
 
@@ -1118,6 +1122,7 @@ mod unloading {
         let gates = ScriptedGates::new(GateSnapshot {
             feature_only: vec!["worktree".into()],
             harness: vec!["grep".into(), "git".into(), "find".into(), "worktree".into()],
+            ..GateSnapshot::default()
         });
         let pool = vec![stub_tool("read"), stub_tool("grep"), stub_tool("find"), stub_tool("web_fetch"), stub_tool("worktree")];
         let host = host_with_harness(store.clone(), prompt.clone(), gates.clone(), pool);
@@ -1139,7 +1144,7 @@ mod unloading {
         assert!(!header_tool_names(&seeded_agent, "tools").iter().any(|n| n == "grep"));
 
         // Lead seed performs one snapshot read; disabling `worktree` in harness alone keeps `git_context == true`.
-        gates.set(GateSnapshot { feature_only: Vec::new(), harness: vec!["grep".into(), "worktree".into()] });
+        gates.set(GateSnapshot { feature_only: Vec::new(), harness: vec!["grep".into(), "worktree".into()], ..GateSnapshot::default() });
         let lead_header: Header = json!({ "toolMode": "lead", "callerDisallowedTools": [] }).as_object().cloned().unwrap();
         let mut seeded_lead = host.seed_imported(&thread, &lead_header).await.unwrap();
         assert_eq!(gates.snapshot_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
@@ -1158,15 +1163,59 @@ mod unloading {
         assert!(after.get("harnessDisabledTools").is_none());
 
         // Turning off the Git feature itself (`feature_only`) sets `git_context == false`.
-        gates.set(GateSnapshot { feature_only: vec!["worktree".into()], harness: Vec::new() });
+        gates.set(GateSnapshot { feature_only: vec!["worktree".into()], harness: Vec::new(), ..GateSnapshot::default() });
         host.reconcile_empty(&thread).await.unwrap();
         assert!(!prompt.requests.lock().unwrap().last().unwrap().git_context);
 
         // `rebuild_request` also keys `git_context` solely on `feature_only`.
-        gates.set(GateSnapshot { feature_only: Vec::new(), harness: vec!["worktree".into()] });
+        gates.set(GateSnapshot { feature_only: Vec::new(), harness: vec!["worktree".into()], ..GateSnapshot::default() });
         let current = store.0.lock().unwrap().clone();
         let (req, _) = host.rebuild_request(&thread, &current).await.unwrap();
         assert!(req.git_context);
+    }
+
+    #[tokio::test]
+    async fn seed_agent_hides_setup_memory_goal_and_keeps_recall_while_lead_and_bot_keep_them() {
+        let store = Arc::new(Store(Mutex::new(Header::new())));
+        let prompt = RecordingPrompt::new();
+        let gates = ScriptedGates::new(GateSnapshot { feature_only: Vec::new(), harness: vec!["memory".into(), "setup".into()], ..GateSnapshot::default() });
+        let pool = vec![
+            stub_tool("read"),
+            stub_tool("shell"),
+            stub_tool("agent"),
+            stub_tool("ask_user"),
+            stub_tool("handoff_user"),
+            stub_tool("session"),
+            stub_tool("setup"),
+            stub_tool("memory"),
+            stub_tool("goal"),
+            stub_tool("recall"),
+        ];
+        let host = host_with_harness(store, prompt, gates.clone(), pool);
+
+        let agent_header: Header = json!({ "id": "t-agent", "owner": "agent", "callerDisallowedTools": [] }).as_object().cloned().unwrap();
+        let seeded_agent = host.seed_agent(&ThreadId::from("t-agent"), &agent_header).await.unwrap();
+        let agent_tools = header_tool_names(&seeded_agent, "tools");
+        for denied in ["agent", "ask_user", "handoff_user", "session", "setup", "memory", "goal"] {
+            assert!(!agent_tools.iter().any(|n| n == denied), "seeded agent kept {denied}: {agent_tools:?}");
+        }
+        assert!(agent_tools.iter().any(|n| n == "recall"));
+        assert!(agent_tools.iter().any(|n| n == "shell"));
+        assert!(seeded_agent.get("harnessDisabledTools").is_none(), "class-denied tools must not be adopted by harnessDisabledTools");
+
+        gates.set(GateSnapshot::default());
+        let all_visible = |seeded: &Header| -> Vec<String> {
+            header_tool_names(seeded, "tools").into_iter().chain(header_tool_names(seeded, "deferredToolCatalog")).collect()
+        };
+        let lead_header: Header = json!({ "toolMode": "lead", "callerDisallowedTools": [] }).as_object().cloned().unwrap();
+        let seeded_lead = all_visible(&host.seed_imported(&ThreadId::from("t-lead"), &lead_header).await.unwrap());
+        let bot_header: Header = json!({ "toolMode": "lead", "sessionMode": "agent", "callerDisallowedTools": [] }).as_object().cloned().unwrap();
+        let seeded_bot = all_visible(&host.seed_imported(&ThreadId::from("sess_home_mixy"), &bot_header).await.unwrap());
+        for visible in [&seeded_lead, &seeded_bot] {
+            for kept in ["setup", "memory", "goal", "recall", "shell"] {
+                assert!(visible.iter().any(|n| n == kept), "lead/bot lost {kept}: {visible:?}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -1194,7 +1243,7 @@ mod unloading {
         assert_eq!(prefix(&store.0.lock().unwrap()), prefix(&before));
 
         // Disabling `grep` (eager) and `web_fetch` drops schemas/aliases and rebuilds the warm prompt once.
-        gates.set(GateSnapshot { feature_only: Vec::new(), harness: vec!["grep".into(), "web_fetch".into()] });
+        gates.set(GateSnapshot { feature_only: Vec::new(), harness: vec!["grep".into(), "web_fetch".into()], ..GateSnapshot::default() });
         host.reconcile(&thread, true).await.unwrap();
         assert_eq!(prompt.requests.lock().unwrap().len(), 1);
         let disabled = store.0.lock().unwrap().clone();
@@ -1258,7 +1307,7 @@ mod unloading {
 
         // Record the initial baseline in `applied_to`, then fail a staged disable and revert back to baseline.
         host.reconcile(&thread, true).await.unwrap();
-        gates.set(GateSnapshot { feature_only: Vec::new(), harness: vec!["git".into(), "grep".into()] });
+        gates.set(GateSnapshot { feature_only: Vec::new(), harness: vec!["git".into(), "grep".into()], ..GateSnapshot::default() });
         prompt.fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(host.reconcile(&thread, true).await.is_err());
         let after_fail = store.0.lock().unwrap().clone();
@@ -1278,7 +1327,7 @@ mod unloading {
         assert!(!revert_denied.iter().any(|n| n == "grep"), "{revert_denied:?}");
 
         // Fail a staged disable again, then retry with the same harness set unchanged.
-        gates.set(GateSnapshot { feature_only: Vec::new(), harness: vec!["git".into(), "grep".into()] });
+        gates.set(GateSnapshot { feature_only: Vec::new(), harness: vec!["git".into(), "grep".into()], ..GateSnapshot::default() });
         prompt.fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(host.reconcile(&thread, true).await.is_err());
         assert_eq!(store.0.lock().unwrap()["harnessFoldPending"], json!(true));
@@ -1309,6 +1358,48 @@ mod unloading {
         let last_denied = prompt.requests.lock().unwrap().last().unwrap().denied.clone();
         assert!(last_denied.iter().any(|n| n == "git"), "{last_denied:?}");
         assert!(!last_denied.iter().any(|n| n == "grep"), "{last_denied:?}");
+    }
+
+    #[tokio::test]
+    async fn harness_toggle_keeps_an_agents_stored_full_surface_mode() {
+        let schema = json!({ "type": "object", "properties": {} });
+        let doc = |name: &str| json!({ "name": name, "description": format!("{name}."), "inputSchema": schema });
+        for identity in [true, false] {
+            let mut initial = compacted(json!({
+                "owner": "agent",
+                "provider": "openai-oauth",
+                "model": "m",
+                "deferredSurfaceMode": "full",
+                "callerDisallowedTools": [],
+                "disallowedTools": [],
+                "tools": [doc("read"), doc("grep")],
+                "deferredToolCatalog": [doc("read"), doc("grep"), doc("shell")],
+            }));
+            if !identity {
+                initial.shift_remove("promptIdentity");
+            }
+            let store = Arc::new(Store(Mutex::new(initial)));
+            let gates = ScriptedGates::new(GateSnapshot::default());
+            let pool = vec![stub_tool("read"), stub_tool("grep"), stub_tool("shell")];
+            let host = host_with_harness(store.clone(), RecordingPrompt::new(), gates.clone(), pool);
+            let thread = ThreadId::from("t-agent-harness");
+            host.reconcile(&thread, true).await.unwrap();
+
+            gates.set(GateSnapshot { feature_only: Vec::new(), harness: vec!["grep".into()], ..GateSnapshot::default() });
+            host.reconcile(&thread, true).await.unwrap();
+            let disabled = store.0.lock().unwrap().clone();
+            assert_eq!(disabled["deferredSurfaceMode"], "full", "identity={identity}");
+            assert!(!header_tool_names(&disabled, "tools").iter().any(|n| n == "grep" || n == "shell"), "identity={identity}: {:?}", disabled["tools"]);
+
+            gates.set(GateSnapshot::default());
+            host.reconcile(&thread, true).await.unwrap();
+            let restored = store.0.lock().unwrap().clone();
+            assert_eq!(restored["deferredSurfaceMode"], "full", "identity={identity}");
+            let tools = header_tool_names(&restored, "tools");
+            assert!(tools.iter().any(|n| n == "grep") && !tools.iter().any(|n| n == "shell"), "identity={identity}: {tools:?}");
+            let defaults = names(&restored, "deferredDefaultTools");
+            assert!(!defaults.iter().any(|n| n == "shell"), "identity={identity}: {defaults:?}");
+        }
     }
 
     /// The configured selection is the "configured" pack in Solo (`none`); a thread names its own. `.0` holds each

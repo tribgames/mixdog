@@ -24,7 +24,7 @@ export function TurnChangesLine({ notice, onDismiss }: { notice: ScreenNotice; o
               aria-expanded={open}
               onClick={() => setOpen(!open)}
             >
-              <ChevronRight size={11} aria-hidden="true" data-open={open} />
+              <ChevronRight size={12} aria-hidden="true" data-open={open} />
               {t('More details')}
             </button>
           )}
@@ -59,7 +59,7 @@ export function TurnUndoResultLine({ summary, onDismiss }: { summary: TurnUndoSu
               aria-expanded={open}
               onClick={() => setOpen(!open)}
             >
-              <ChevronRight size={11} aria-hidden="true" data-open={open} />
+              <ChevronRight size={12} aria-hidden="true" data-open={open} />
               {summary.leftAlone.length > 0 ? t('Show files') : t('More details')}
             </button>
           )}

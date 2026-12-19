@@ -1050,16 +1050,35 @@ impl HandoffSource for FoldHandoff {
         }))
     }
     async fn handoff(&self, messages: &[AgentMessage], budget_tokens: u64, spent: Option<&SummarySpendLog>) -> Result<Handoff, CompactError> {
-        let (saved, sender) = fork_on_seated(&self.seated, self.store.compaction_fork(&self.thread));
-        // The loop can settle more tool rounds after assembly. Warmth, sizing and the send
-        // must all use this fold's entry, not independently look up whatever is latest.
-        let planned = PlannedHandoff {
+        self.forking(false).handoff(messages, budget_tokens, spent).await
+    }
+
+    fn summary_prep(&self) -> Option<Arc<mixdog_agent::compact::prep::SummaryPrep>> {
+        Some(self.store.summary_prep(&self.thread))
+    }
+
+    fn can_prepare(&self) -> Result<(), &'static str> {
+        self.forking(true).can_prepare()
+    }
+
+    fn pinned(&self) -> Option<Arc<dyn HandoffSource>> {
+        Some(Arc::new(self.forking(true)))
+    }
+}
+
+impl FoldHandoff {
+    /// The plan over this fold's entry of the store: the loop can settle more tool rounds after assembly, so warmth,
+    /// sizing and the send all use the entry taken here, not whatever is latest when each looks. A background summary
+    /// (`background`) keeps forking that entry after the loop sent a newer request.
+    fn forking(&self, background: bool) -> PlannedHandoff {
+        let offered = if background { self.store.prep_fork(&self.thread) } else { self.store.compaction_fork(&self.thread) };
+        let (saved, sender) = fork_on_seated(&self.seated, offered);
+        PlannedHandoff {
             fork: Arc::new(SessionFork::new(saved, self.clock.clone(), sender)),
             parts: self.planned.parts.clone(),
             resolver: self.planned.resolver.clone(),
             config: self.planned.config.clone(),
-        };
-        planned.handoff(messages, budget_tokens, spent).await
+        }
     }
 }
 

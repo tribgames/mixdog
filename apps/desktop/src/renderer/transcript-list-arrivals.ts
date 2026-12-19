@@ -28,9 +28,13 @@ function liveArrivals(
     if (known.has(row.key)) continue;
     if (row._tag === 'TurnGap') {
       const next = rows[at + 1];
-      if (next?._tag !== 'AssistantPart' || !isThreadDivider(next.item)) continue;
+      // A queued prompt arriving eases in with the gap it stands under; a sent prompt's gap takes its room at once, with
+      // the room the composer clearing gives back.
+      const prompt = next?._tag === 'UserMessage' && Boolean(next.item.steer) && !known.has(next.key);
+      if (!prompt && (next?._tag !== 'AssistantPart' || !isThreadDivider(next.item))) continue;
       // A divider replacing the working line inherits its gap as well as its height.
       if (
+        !prompt &&
         at === rows.length - 2 &&
         committed.rows.at(-1)?._tag === 'Thinking' &&
         committed.rows.at(-2)?._tag === 'TurnGap'

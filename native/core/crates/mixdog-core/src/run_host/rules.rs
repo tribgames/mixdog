@@ -17,7 +17,10 @@ use mixdog_core_config::config::harness::parse_project_instruction;
 use mixdog_core_config::config::harness::project_instruction_path;
 use mixdog_core_config::config::harness::project_instruction_slug;
 use mixdog_core_config::config::hidden_agents::hidden_agents;
+use mixdog_core_domains::domains::instructions::SharedRuleCondition;
 use mixdog_core_domains::domains::instructions::decode_file;
+use mixdog_core_domains::domains::instructions::shared_rule_body;
+use mixdog_core_domains::domains::instructions::shared_rule_condition;
 use mixdog_core_prompt::prompt::compose::PART_SEPARATOR;
 use mixdog_core_prompt::prompt::compose::PROJECT_INSTRUCTIONS_HEADING;
 use mixdog_core_prompt::prompt::source_files::LiveFiles;
@@ -26,9 +29,11 @@ use mixdog_js::{JsRegex, js_trim};
 use mixdog_services::memory::project::MarkerRead;
 use mixdog_services::memory::project::resolve_project_id_with;
 use mixdog_store::agent_mode::session_mode_of;
+use mixdog_tools::policy::surface::SessionClass;
 use serde_json::Value;
 use serde_json::json;
 
+use super::route_surface::is_agent_owner;
 use super::rules_lead::LeadPaths;
 use super::rules_lead::build_lead_language;
 use super::rules_lead::build_lead_meta_content;
@@ -63,12 +68,15 @@ fn markdown_names(files: &dyn PromptFiles, dir: &Path) -> Option<Vec<String>> {
 
 const LEAD_REL: &str = "lead/LEAD.md";
 const LEAD_IDENTITY_REL: &str = "lead/identity.md";
-const LEAD_PROGRESS_REL: &str = "lead/progress.md";
-const AGENT_MODE_REL: &str = "agent-mode/AGENT_MODE.md";
-const AGENT_MODE_PROGRESS_REL: &str = "agent-mode/progress.md";
-const MIXY_REL: &str = "agent-mode/MIXY.md";
+const MIXY_REL: &str = "bot-mode/MIXY.md";
 const AGENT_REL: &str = "agent/AGENT.md";
 const EXPLORER_REL: &str = "agent/EXPLORER.md";
+const LEAD_PERSONA_REL: &str = "lead/PERSONA.md";
+const EXPLORER_PERSONA_REL: &str = "agent/EXPLORER_PERSONA.md";
+pub const MAINTAINER_REL: &str = "agent/MAINTAINER.md";
+pub const MAINTAINER_PERSONA_REL: &str = "agent/MAINTAINER_PERSONA.md";
+pub const WEB_SEARCH_REL: &str = "agent/WEB_SEARCH.md";
+pub const WEB_SEARCH_PERSONA_REL: &str = "agent/WEB_SEARCH_PERSONA.md";
 
 /// Reads `data_dir/harness.json` through `files`, returning defaults when absent or invalid.
 pub fn read_harness_meta_files(files: &dyn PromptFiles, data_dir: &Path) -> HarnessMeta {
@@ -81,18 +89,32 @@ fn prewarm_overlay(files: &dyn PromptFiles, plugin_root: &Path, data_dir: &Path,
     files.read(&plugin_root.join("rules").join(rel));
 }
 
+/// The user's `data_dir/rules/<rel>`, trimmed, when present, valid and not empty.
+fn read_user_rule(files: &dyn PromptFiles, data_dir: &Path, rel: &Path) -> Option<String> {
+    let text = decode_file(&files.read(&data_dir.join("rules").join(rel))?).ok()?;
+    let trimmed = js_trim(&text.replace("\r\n", "\n")).to_owned();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
 /// Reads `data_dir/rules/<rel>` when present and valid, falling back to `plugin_root/rules/<rel>`.
 fn read_overlay_optional(files: &dyn PromptFiles, plugin_root: &Path, data_dir: Option<&Path>, rel: &Path) -> String {
-    if let Some(data_dir) = data_dir
-        && let Some(bytes) = files.read(&data_dir.join("rules").join(rel))
-        && let Ok(text) = decode_file(&bytes)
-    {
-        let trimmed = js_trim(&text.replace("\r\n", "\n")).to_owned();
-        if !trimmed.is_empty() {
-            return trimmed;
-        }
+    if let Some(text) = data_dir.and_then(|dir| read_user_rule(files, dir, rel)) {
+        return text;
     }
     read_optional(files, &plugin_root.join("rules").join(rel))
+}
+
+/// The persona section of a built-in agent's persona file (the user's, over a shipped one); empty without one.
+fn builtin_persona(files: &dyn PromptFiles, plugin_root: &Path, data_dir: Option<&Path>, rel: &str) -> String {
+    mixdog_core_prompt::prompt::real_sources::persona_block(&read_overlay_optional(files, plugin_root, data_dir, Path::new(rel)))
+}
+
+/// A built-in agent whose prompt is fixed in code: the user's text for it (empty keeps the code's) and the
+/// persona section of the user's persona file.
+pub fn builtin_agent_user_text(files: &dyn PromptFiles, data_dir: &Path, agent_rel: &str, persona_rel: &str) -> (String, String) {
+    let body = read_user_rule(files, data_dir, Path::new(agent_rel)).unwrap_or_default();
+    let persona = read_user_rule(files, data_dir, Path::new(persona_rel)).unwrap_or_default();
+    (body, mixdog_core_prompt::prompt::real_sources::persona_block(&persona))
 }
 
 fn heading_or_fallback(text: &str, fallback: &str) -> String {
@@ -120,20 +142,17 @@ pub fn read_base_rule_files(files: &dyn PromptFiles, plugin_root: &Path, data_di
 }
 
 /// Reads, through `files`, `harness.json` and the shipped/user role files a session asks for.
-pub fn read_role_rule_files(files: &dyn PromptFiles, plugin_root: &Path, data_dir: &Path, owner_is_agent: bool, agent_mode: bool, mixy: bool) {
+pub fn read_role_rule_files(files: &dyn PromptFiles, plugin_root: &Path, data_dir: &Path, owner_is_agent: bool, mixy_bot: bool) {
     files.read(&harness_meta_path(data_dir));
     if owner_is_agent {
         prewarm_overlay(files, plugin_root, data_dir, Path::new(AGENT_REL));
     } else {
-        for rel in [LEAD_REL, LEAD_IDENTITY_REL, LEAD_PROGRESS_REL, AGENT_MODE_PROGRESS_REL] {
+        for rel in [LEAD_REL, LEAD_IDENTITY_REL, LEAD_PERSONA_REL] {
             prewarm_overlay(files, plugin_root, data_dir, Path::new(rel));
         }
     }
-    if agent_mode {
-        prewarm_overlay(files, plugin_root, data_dir, Path::new(AGENT_MODE_REL));
-        if mixy {
-            prewarm_overlay(files, plugin_root, data_dir, Path::new(MIXY_REL));
-        }
+    if mixy_bot {
+        prewarm_overlay(files, plugin_root, data_dir, Path::new(MIXY_REL));
     }
 }
 
@@ -146,30 +165,16 @@ pub fn lead_role_file(plugin_root: &Path) -> PathBuf {
 pub fn lead_identity_file(plugin_root: &Path) -> PathBuf {
     plugin_root.join("rules").join(LEAD_IDENTITY_REL)
 }
-
-/// The shipped file [`build_lead_role_content`] reads for `LeadPart::Coding`.
-pub fn lead_progress_file(plugin_root: &Path) -> PathBuf {
-    plugin_root.join("rules").join(LEAD_PROGRESS_REL)
-}
-
-/// The shipped file [`build_lead_role_content`] reads for `LeadPart::Agent`.
-pub fn agent_mode_progress_file(plugin_root: &Path) -> PathBuf {
-    plugin_root.join("rules").join(AGENT_MODE_PROGRESS_REL)
-}
-
-/// The shipped file [`build_agent_mode_content`] reads for `part`; an unknown name reads as `conduct`.
-pub fn agent_mode_file(plugin_root: &Path, part: &str) -> PathBuf {
-    plugin_root.join("rules").join(if part == "mixy" { MIXY_REL } else { AGENT_MODE_REL })
-}
-
 /// The shipped file [`build_agent_role_content`] reads.
 pub fn agent_role_file(plugin_root: &Path) -> PathBuf {
     plugin_root.join("rules").join(AGENT_REL)
 }
 
-/// Resolves `rules/agent/EXPLORER.md` with user override over the shipped file.
+/// Resolves `rules/agent/EXPLORER.md` with user override over the shipped file, followed by Explore's persona.
 pub fn build_explorer_prompt_template(files: &dyn PromptFiles, plugin_root: &Path, data_dir: Option<&Path>) -> String {
-    read_overlay_optional(files, plugin_root, data_dir, Path::new(EXPLORER_REL))
+    let template = read_overlay_optional(files, plugin_root, data_dir, Path::new(EXPLORER_REL));
+    let persona = builtin_persona(files, plugin_root, data_dir, EXPLORER_PERSONA_REL);
+    if template.is_empty() || persona.is_empty() { template } else { format!("{template}\n\n{persona}") }
 }
 /// `stripFrontmatter`.
 pub(super) fn strip_frontmatter(markdown: &str) -> String {
@@ -233,11 +238,38 @@ fn key_set(names: &[String]) -> std::collections::HashSet<String> {
     names.iter().map(|n| n.to_lowercase()).filter(|n| !n.is_empty()).collect()
 }
 
+/// Which tool names the session may call; `lead` stands for the user-facing agent.
+struct ToolPermit {
+    deny: std::collections::HashSet<String>,
+    allow: Option<std::collections::HashSet<String>>,
+    owner_is_agent: bool,
+}
+
+impl ToolPermit {
+    fn new(omit_tools: &[String], allow_tools: Option<&[String]>, owner_is_agent: bool) -> Self {
+        Self { deny: key_set(omit_tools), allow: allow_tools.map(key_set), owner_is_agent }
+    }
+
+    fn tool(&self, name: &str) -> bool {
+        let name = name.to_lowercase();
+        if name == "lead" {
+            return !self.owner_is_agent;
+        }
+        !self.deny.contains(&name) && self.allow.as_ref().is_none_or(|a| a.contains(&name))
+    }
+
+    /// A shared rule's frontmatter holds: one of its `tools` is callable, and `for: bots` only in bot mode.
+    fn condition(&self, condition: &SharedRuleCondition, bot_mode: bool) -> bool {
+        let tools = condition.tools.is_empty() || condition.tools.iter().any(|t| self.tool(t));
+        let roles = condition.roles.is_empty() || condition.roles.iter().any(|role| role == "bots" && bot_mode);
+        tools && roles
+    }
+}
+
 /// `omitToolRoutes`: drops the marked blocks none of whose tools the session may call.
 pub fn omit_tool_routes(text: &str, omit_tools: &[String], allow_tools: Option<&[String]>, owner_is_agent: bool) -> String {
-    let deny = key_set(omit_tools);
-    let allow = allow_tools.map(key_set);
-    let permitted = |name: &str| if name == "lead" { !owner_is_agent } else { !deny.contains(name) && allow.as_ref().is_none_or(|a| a.contains(name)) };
+    let permit = ToolPermit::new(omit_tools, allow_tools, owner_is_agent);
+    let permitted = |name: &str| permit.tool(name);
     let lines = split_lines(text);
     let mut kept: Vec<&str> = Vec::new();
     let mut index = 0;
@@ -263,7 +295,15 @@ pub fn omit_tool_routes(text: &str, omit_tools: &[String], allow_tools: Option<&
     js_trim(&joined).to_owned()
 }
 
-fn shared_rule_entries(files: &dyn PromptFiles, plugin_root: &Path, data_dir: Option<&Path>, meta: &HarnessMeta) -> Vec<(String, String, String)> {
+struct SharedRuleEntry {
+    stem: String,
+    label: String,
+    body: String,
+    condition: SharedRuleCondition,
+}
+
+/// The enabled shared rules in order; the condition is the shipped file's, so an override edits only the text.
+fn shared_rule_entries(files: &dyn PromptFiles, plugin_root: &Path, data_dir: Option<&Path>, meta: &HarnessMeta) -> Vec<SharedRuleEntry> {
     let dir = plugin_root.join("rules").join("shared");
     let Some(names) = markdown_names(files, &dir) else { return Vec::new() };
     let enabled: Vec<(String, String)> = names
@@ -277,20 +317,18 @@ fn shared_rule_entries(files: &dyn PromptFiles, plugin_root: &Path, data_dir: Op
     ordered
         .into_iter()
         .filter_map(|(stem, name)| {
-            let text = read_overlay_optional(files, plugin_root, data_dir, &Path::new("shared").join(&name));
-            if text.is_empty() {
+            let rel = Path::new("shared").join(&name);
+            let body = data_dir
+                .and_then(|data| read_user_rule(files, data, &rel))
+                .unwrap_or_else(|| shared_rule_body(&read_optional(files, &plugin_root.join("rules").join(&rel))));
+            if body.is_empty() {
                 return None;
             }
-            let label = heading_or_fallback(&text, &stem);
-            Some((stem, label, text))
+            let condition = shared_rule_condition(&read_optional(files, &dir.join(&name)));
+            let label = heading_or_fallback(&body, &stem);
+            Some(SharedRuleEntry { stem, label, body, condition })
         })
         .collect()
-}
-
-fn effective_omit(omit_tools: &[String], meta: &HarnessMeta) -> Vec<String> {
-    let mut omit = omit_tools.to_vec();
-    extend_with_harness_disabled(&mut omit, &meta.disabled_tools);
-    omit
 }
 
 /// A single resolved project-instruction slice (`common` or `<project-slug>`).
@@ -365,7 +403,8 @@ pub fn format_project_instructions(parts: &[ProjectInstructionPart]) -> String {
     parts.iter().map(|part| part.content.as_str()).collect::<Vec<_>>().join("\n\n")
 }
 
-/// `buildSharedToolContent`: reads shared rules with user overlay, honoring `HarnessMeta` disable, order, and `disabled_tools`.
+/// `buildSharedToolContent`: reads shared rules with user overlay, honoring `HarnessMeta` disable and order. `omit_tools`
+/// carries the tools the session is denied, its class's `harness.json` list included (`GateSnapshot::harness`).
 pub fn build_shared_tool_content(
     files: &dyn PromptFiles,
     plugin_root: &Path,
@@ -373,11 +412,17 @@ pub fn build_shared_tool_content(
     omit_tools: &[String],
     allow_tools: Option<&[String]>,
     owner_is_agent: bool,
+    bot_mode: bool,
 ) -> String {
     let meta = data_dir.map(|dir| read_harness_meta_files(files, dir)).unwrap_or_default();
-    let omit = effective_omit(omit_tools, &meta);
-    let combined = shared_rule_entries(files, plugin_root, data_dir, &meta).into_iter().map(|(_, _, text)| text).collect::<Vec<_>>().join("\n\n");
-    omit_tool_routes(&combined, &omit, allow_tools, owner_is_agent)
+    let permit = ToolPermit::new(omit_tools, allow_tools, owner_is_agent);
+    let combined = shared_rule_entries(files, plugin_root, data_dir, &meta)
+        .into_iter()
+        .filter(|entry| permit.condition(&entry.condition, bot_mode))
+        .map(|entry| entry.body)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    omit_tool_routes(&combined, omit_tools, allow_tools, owner_is_agent)
 }
 /// `parseRouteFrontmatter`: lower-cased keys to raw values.
 fn parse_route_frontmatter(markdown: &str) -> Vec<(String, String)> {
@@ -459,12 +504,11 @@ pub fn build_route_rules_content(
             parts.push(body);
         }
     }
-    let meta = data_dir.map(|dir| read_harness_meta_files(files, dir)).unwrap_or_default();
-    let omit = effective_omit(omit_tools, &meta);
-    omit_tool_routes(&parts.join("\n"), &omit, allow_tools, false)
+    omit_tool_routes(&parts.join("\n"), omit_tools, allow_tools, false)
 }
 
 /// `_buildBaseRules` (BP1): the shared tool policy, then this route's rules.
+#[allow(clippy::too_many_arguments, reason = "each input selects which rules apply")]
 pub fn build_base_rules(
     files: &dyn PromptFiles,
     plugin_root: &Path,
@@ -474,9 +518,10 @@ pub fn build_base_rules(
     omit_tools: &[String],
     allow_tools: Option<&[String]>,
     owner_is_agent: bool,
+    bot_mode: bool,
 ) -> String {
     [
-        build_shared_tool_content(files, plugin_root, data_dir, omit_tools, allow_tools, owner_is_agent),
+        build_shared_tool_content(files, plugin_root, data_dir, omit_tools, allow_tools, owner_is_agent, bot_mode),
         build_route_rules_content(files, plugin_root, data_dir, provider, model, omit_tools, allow_tools),
     ]
     .into_iter()
@@ -489,58 +534,53 @@ pub fn build_base_rules(
 pub enum LeadPart {
     Common,
     Identity,
-    Coding,
-    Agent,
 }
 
-/// `buildLeadRoleContent`: reads the split Lead files with user overlay and `HarnessMeta` disable.
-pub fn build_lead_role_content(files: &dyn PromptFiles, plugin_root: &Path, data_dir: Option<&Path>, include_lead_brief: bool, part: LeadPart) -> String {
-    let (role_id, rel) = match part {
-        LeadPart::Common => ("lead", LEAD_REL),
-        LeadPart::Identity => ("lead-identity", LEAD_IDENTITY_REL),
-        LeadPart::Coding => ("lead-progress", LEAD_PROGRESS_REL),
-        LeadPart::Agent => ("bot-progress", AGENT_MODE_PROGRESS_REL),
-    };
-    let meta = data_dir.map(|dir| read_harness_meta_files(files, dir)).unwrap_or_default();
-    if meta.is_block_disabled("role", role_id) {
-        return String::new();
-    }
-    let raw = read_overlay_optional(files, plugin_root, data_dir, Path::new(rel));
-    if raw.is_empty() {
-        return String::new();
-    }
-    if part == LeadPart::Identity {
-        return raw;
-    }
-    let mut omit: Vec<String> = if include_lead_brief { Vec::new() } else { vec!["agent".to_owned()] };
-    extend_with_harness_disabled(&mut omit, &meta.disabled_tools);
-    let body = omit_tool_routes(&raw, &omit, None, false);
-    if matches!(part, LeadPart::Coding | LeadPart::Agent) {
-        if body.is_empty() { String::new() } else { format!("# Progress and Reports\n\n{body}") }
-    } else {
-        body
-    }
-}
-
-/// `buildAgentModeContent`'s `part`; an unknown name reads as `conduct`.
-pub fn build_agent_mode_content(
+/// `buildLeadRoleContent`: reads the split Lead files with user overlay and `HarnessMeta` disable; `class` (a Lead's or a
+/// bot's) picks the `harness.json` tool list whose routes it leaves out.
+pub fn build_lead_role_content(
     files: &dyn PromptFiles,
     plugin_root: &Path,
     data_dir: Option<&Path>,
-    part: &str,
+    include_lead_brief: bool,
+    part: LeadPart,
+    class: SessionClass,
+) -> String {
+    let (role_id, rel) = match part {
+        LeadPart::Common => ("lead", LEAD_REL),
+        LeadPart::Identity => ("lead-identity", LEAD_IDENTITY_REL),
+    };
+    let meta = data_dir.map(|dir| read_harness_meta_files(files, dir)).unwrap_or_default();
+    let raw = if meta.is_block_disabled("role", role_id) { String::new() } else { read_overlay_optional(files, plugin_root, data_dir, Path::new(rel)) };
+    if part == LeadPart::Identity {
+        let persona =
+            if meta.is_block_disabled("role", "lead-persona") { String::new() } else { builtin_persona(files, plugin_root, data_dir, LEAD_PERSONA_REL) };
+        return [raw, persona].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n\n");
+    }
+    if raw.is_empty() {
+        return String::new();
+    }
+    let mut omit: Vec<String> = if include_lead_brief { Vec::new() } else { vec!["agent".to_owned()] };
+    extend_with_harness_disabled(&mut omit, meta.disabled_tools_for(class));
+    omit_tool_routes(&raw, &omit, None, false)
+}
+
+/// Mixy's role file (`# Your Role`) with user overlay, its tool-marked blocks kept only for callable tools.
+pub fn build_mixy_role_content(
+    files: &dyn PromptFiles,
+    plugin_root: &Path,
+    data_dir: Option<&Path>,
     omit_tools: &[String],
     allow_tools: Option<&[String]>,
     owner_is_agent: bool,
 ) -> String {
-    let (role_id, rel, heading) = if part == "mixy" { ("mixy", MIXY_REL, "# Your Role\n\n") } else { ("bot", AGENT_MODE_REL, "") };
     let meta = data_dir.map(|dir| read_harness_meta_files(files, dir)).unwrap_or_default();
-    if meta.is_block_disabled("role", role_id) {
+    if meta.is_block_disabled("role", "mixy") {
         return String::new();
     }
-    let raw = read_overlay_optional(files, plugin_root, data_dir, Path::new(rel));
-    let omit = effective_omit(omit_tools, &meta);
-    let body = omit_tool_routes(&raw, &omit, allow_tools, owner_is_agent);
-    if body.is_empty() { String::new() } else { format!("{heading}{body}") }
+    let raw = read_overlay_optional(files, plugin_root, data_dir, Path::new(MIXY_REL));
+    let body = omit_tool_routes(&raw, omit_tools, allow_tools, owner_is_agent);
+    if body.is_empty() { String::new() } else { format!("# Your Role\n\n{body}") }
 }
 
 /// `buildAgentRoleContent`.
@@ -618,6 +658,36 @@ pub struct HarnessPreviewOptions<'a> {
 }
 
 /// Builds a preview payload (`text`, `totalChars`, `blocks`, `sections`, `tailReminders`, `tools`) for `instructions/previewHarness`.
+/// The explorer's preview: its one system prompt, the shipped template rendered or the built-in one.
+fn preview_explorer_prompt(
+    files: &dyn PromptFiles,
+    plugin_root: &Path,
+    data_dir: &Path,
+    options: &HarnessPreviewOptions<'_>,
+    project_slug: Option<String>,
+) -> Value {
+    let template = build_explorer_prompt_template(files, plugin_root, Some(data_dir));
+    let text = if template.is_empty() {
+        mixdog_agent::explorer::system_prompt()
+    } else {
+        mixdog_agent::explorer::render_system_prompt(&template, EXPLORER_MAX_TOOL_ROUNDS)
+    };
+    let mut sections = Vec::new();
+    push_section(&mut sections, "role/explorer".into(), "role", "Explorer".into(), "core", &text);
+    json!({
+        "role": options.role,
+        "provider": options.provider,
+        "model": options.model,
+        "projectId": project_slug,
+        "text": text,
+        "totalChars": text.chars().count(),
+        "blocks": { "base": "", "stable": "", "core": text, "requestEnd": "" },
+        "sections": sections,
+        "tailReminders": [],
+        "tools": preview_tools_json(options.tools),
+    })
+}
+
 pub fn preview_harness_prompt(files: &dyn PromptFiles, plugin_root: &Path, data_dir: &Path, options: &HarnessPreviewOptions<'_>) -> Result<Value, String> {
     let (role, provider, model) = (options.role, options.provider, options.model);
     if !is_valid_preview_role(role) {
@@ -628,43 +698,30 @@ pub fn preview_harness_prompt(files: &dyn PromptFiles, plugin_root: &Path, data_
         None => None,
     };
     if role == "explorer" {
-        let template = build_explorer_prompt_template(files, plugin_root, Some(data_dir));
-        let text = if template.is_empty() {
-            mixdog_agent::explorer::system_prompt()
-        } else {
-            mixdog_agent::explorer::render_system_prompt(&template, EXPLORER_MAX_TOOL_ROUNDS)
-        };
-        let mut sections = Vec::new();
-        push_section(&mut sections, "role/explorer".into(), "role", "Explorer".into(), "core", &text);
-        return Ok(json!({
-            "role": role,
-            "provider": provider,
-            "model": model,
-            "projectId": project_slug,
-            "text": text,
-            "totalChars": text.chars().count(),
-            "blocks": { "base": "", "stable": "", "core": text, "requestEnd": "" },
-            "sections": sections,
-            "tailReminders": [],
-            "tools": preview_tools_json(options.tools),
-        }));
+        return Ok(preview_explorer_prompt(files, plugin_root, data_dir, options, project_slug));
     }
     let owner_is_agent = role == "agent";
     let agent_mode = matches!(role, "bot" | "mixy");
     let mixy = role == "mixy";
     let meta = read_harness_meta_files(files, data_dir);
+    // The previewed role's class: an agent preview is a writable sub-agent, a bot or Mixy preview a bot chat.
+    let class = SessionClass::from_flags(owner_is_agent, agent_mode, false);
     let mut omit_tools = Vec::new();
-    extend_with_harness_disabled(&mut omit_tools, &meta.disabled_tools);
+    extend_with_harness_disabled(&mut omit_tools, meta.disabled_tools_for(class));
     let unused_edit = unused_model_edit_tool_name(model);
     if !omit_tools.iter().any(|tool| tool.eq_ignore_ascii_case(unused_edit)) {
         omit_tools.push(unused_edit.to_owned());
     }
     let mut sections = Vec::new();
     let mut shared_parts = Vec::new();
-    for (stem, label, raw) in shared_rule_entries(files, plugin_root, Some(data_dir), &meta) {
-        let rendered = omit_tool_routes(&raw, &omit_tools, None, owner_is_agent);
+    let permit = ToolPermit::new(&omit_tools, None, owner_is_agent);
+    for entry in shared_rule_entries(files, plugin_root, Some(data_dir), &meta) {
+        if !permit.condition(&entry.condition, agent_mode) {
+            continue;
+        }
+        let rendered = omit_tool_routes(&entry.body, &omit_tools, None, owner_is_agent);
         if !rendered.is_empty() {
-            push_section(&mut sections, format!("shared/{stem}"), "shared", label, "base", &rendered);
+            push_section(&mut sections, format!("shared/{}", entry.stem), "shared", entry.label, "base", &rendered);
             shared_parts.push(rendered);
         }
     }
@@ -685,29 +742,15 @@ pub fn preview_harness_prompt(files: &dyn PromptFiles, plugin_root: &Path, data_
     let mut role_slots: Vec<(&'static str, &'static str, String)> = if owner_is_agent {
         vec![("agent", "Agent", build_agent_role_content(files, plugin_root, Some(data_dir)))]
     } else {
-        let mut slots = vec![
-            ("lead", "Lead", omit_tool_routes(&build_lead_role_content(files, plugin_root, Some(data_dir), true, LeadPart::Common), &omit_tools, None, false)),
-            if agent_mode {
-                (
-                    "bot-progress",
-                    "Bot Progress",
-                    omit_tool_routes(&build_lead_role_content(files, plugin_root, Some(data_dir), true, LeadPart::Agent), &omit_tools, None, false),
-                )
-            } else {
-                (
-                    "lead-progress",
-                    "Lead Progress",
-                    omit_tool_routes(&build_lead_role_content(files, plugin_root, Some(data_dir), true, LeadPart::Coding), &omit_tools, None, false),
-                )
-            },
-        ];
-        if agent_mode {
-            slots.push(("bot", "Bot", build_agent_mode_content(files, plugin_root, Some(data_dir), "conduct", &omit_tools, None, false)));
-            if mixy {
-                slots.push(("mixy", "Mixy", build_agent_mode_content(files, plugin_root, Some(data_dir), "mixy", &omit_tools, None, false)));
-            }
-        } else {
-            let identity = build_lead_role_content(files, plugin_root, Some(data_dir), true, LeadPart::Identity);
+        let mut slots = vec![(
+            "lead",
+            "Lead",
+            omit_tool_routes(&build_lead_role_content(files, plugin_root, Some(data_dir), true, LeadPart::Common, class), &omit_tools, None, false),
+        )];
+        if mixy {
+            slots.push(("mixy", "Mixy", build_mixy_role_content(files, plugin_root, Some(data_dir), &omit_tools, None, false)));
+        } else if !agent_mode {
+            let identity = build_lead_role_content(files, plugin_root, Some(data_dir), true, LeadPart::Identity, class);
             let identity_block = if identity.is_empty() { String::new() } else { format!("# Identity\n\n{identity}") };
             slots.push(("lead-identity", "Lead Identity", identity_block));
         }
@@ -803,10 +846,6 @@ impl RulesPolicy for ConfigRulesPolicy {
 
 use mixdog_js::truthy_opt as truthy_text;
 
-fn is_agent_owner(session: &Value) -> bool {
-    session.as_object().is_some_and(mixdog_store::agent_mode::is_agent_owner)
-}
-
 /// `_refreshSessionRuleVariantsForModel`: the BP1 block is identified by its exact previous
 /// content (rebuilt from the same inputs) and replaced by the new route's variant; a custom prompt
 /// without that block, and a same-variant switch, are left alone. Whether a message was replaced.
@@ -829,8 +868,10 @@ pub fn refresh_rule_variants(session: &mut Value, plugin_root: &Path, previous_m
     let (provider, model) = (text("provider"), text("model"));
     let previous_provider = previous_provider.map_or_else(|| provider.clone(), str::to_owned);
     let omit = |model: &str| -> Vec<String> { deny.iter().cloned().chain(std::iter::once(unused_model_edit_tool_name(model).to_owned())).collect() };
-    let previous = build_base_rules(&LiveFiles, plugin_root, None, &previous_provider, previous_model, &omit(previous_model), allow.as_deref(), owner_is_agent);
-    let next = build_base_rules(&LiveFiles, plugin_root, None, &provider, &model, &omit(&model), allow.as_deref(), owner_is_agent);
+    let bot_mode = !owner_is_agent && session.as_object().is_some_and(|header| session_mode_of(header) == "agent");
+    let previous =
+        build_base_rules(&LiveFiles, plugin_root, None, &previous_provider, previous_model, &omit(previous_model), allow.as_deref(), owner_is_agent, bot_mode);
+    let next = build_base_rules(&LiveFiles, plugin_root, None, &provider, &model, &omit(&model), allow.as_deref(), owner_is_agent, bot_mode);
     if previous.is_empty() || previous == next {
         return false;
     }
@@ -852,6 +893,52 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// Mixy's rule edited under `agent-mode/`, its backup and a legacy profile body all survive the upgrade whichever
+    /// of the agent-store (body) and shared-rule (folder) migrations runs first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_agent_mode_mixy_edit_survives_both_migrations_in_either_order() {
+        use mixdog_core_agents::agents::store_migration::MixyBodyReport;
+        use mixdog_core_agents::agents::store_migration::migrate_mixy_agent_body;
+        use mixdog_core_domains::domains::instructions::migrate_shared_rules;
+        let write = |path: &Path, text: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        for body_first in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let (data, shipped) = (root.path().join("data"), root.path().join("shipped"));
+            write(&shipped.join("rules/bot-mode/MIXY.md"), "- Shipped rule.\n");
+            write(&data.join("rules/agent-mode/MIXY.md"), "- Custom rule.\n");
+            write(&data.join("rules/agent-mode/MIXY.md.bak"), "- Older custom rule.\n");
+            write(&data.join("bots/migration.json"), "{\"version\":1,\"bots\":[]}\n");
+            write(&data.join("bots/mixy/AGENT.md"), "- Extra profile note.\n");
+            let tokens = mixdog_rt::testing::tokens();
+            let cancel = mixdog_rt::CancellationToken::new();
+            let body = || {
+                let (d, s) = (data.clone(), shipped.clone());
+                mixdog_core_base::support::on_lane(tokens.durability_io, &cancel, move |lane| migrate_mixy_agent_body(lane, &d, &s))
+            };
+            let report = if body_first {
+                let report = body().await.unwrap();
+                migrate_shared_rules(data.clone(), &tokens).await.unwrap();
+                report
+            } else {
+                migrate_shared_rules(data.clone(), &tokens).await.unwrap();
+                body().await.unwrap()
+            };
+            assert_eq!(report, MixyBodyReport { migrated: true, failed: false }, "body first: {body_first}");
+            assert_eq!(
+                std::fs::read_to_string(data.join("rules/bot-mode/MIXY.md")).unwrap(),
+                "- Custom rule.\n\n- Extra profile note.\n",
+                "body first: {body_first}"
+            );
+            assert!(data.join("rules/bot-mode/MIXY.md.bak").is_file(), "body first: {body_first}");
+            assert!(!data.join("rules/agent-mode/MIXY.md").exists() && !data.join("rules/agent-mode/MIXY.md.bak").exists());
+            assert!(!data.join("bots/mixy/AGENT.md").exists());
+        }
+    }
+
     /// `delegationDisabled`: a lead whose workflow names no agent has no `agent` tool; an agent-owned session is never asked, and a session with no workflow keeps it.
     #[test]
     fn delegation_is_disabled_by_the_workflow_the_session_holds() {
@@ -884,45 +971,69 @@ mod tests {
         let shared = |omit: &[&str], allow: Option<&[&str]>| {
             let omit: Vec<String> = omit.iter().map(|name| (*name).to_owned()).collect();
             let allow: Option<Vec<String>> = allow.map(|names| names.iter().map(|name| (*name).to_owned()).collect());
-            build_shared_tool_content(&LiveFiles, &plugin_root, None, &omit, allow.as_deref(), false)
+            build_shared_tool_content(&LiveFiles, &plugin_root, None, &omit, allow.as_deref(), false, false)
         };
         assert!(shared(&[], None).contains(rule), "a session whose catalog holds worktree reads the rule");
         assert!(shared(&[], Some(&["read", "shell", "worktree"])).contains(rule));
         assert!(!shared(&["worktree"], None).contains(rule), "Git feature off: the tool is denied, the rule goes");
         assert!(!shared(&[], Some(&["read", "shell"])).contains(rule), "an allowlist without worktree drops the rule");
-        let raw =
-            shared_rule_entries(&LiveFiles, &plugin_root, None, &HarnessMeta::default()).into_iter().map(|(_, _, text)| text).collect::<Vec<_>>().join("\n\n");
-        assert!(
-            split_lines(&raw).iter().all(|line| marker_tools(line).is_none_or(|tools| !tools.iter().any(|tool| tool == "git"))),
-            "no rule is marked for git"
-        );
+        for entry in shared_rule_entries(&LiveFiles, &plugin_root, None, &HarnessMeta::default()) {
+            assert!(!entry.condition.tools.iter().any(|tool| tool.eq_ignore_ascii_case("git")), "{} is marked for git", entry.stem);
+            assert!(split_lines(&entry.body).iter().all(|line| marker_tools(line).is_none()), "{} keeps an inline marker", entry.stem);
+        }
     }
 
+    /// A shared rule's frontmatter decides the whole file: `tools` keeps it while one named tool is callable, `for: bots`
+    /// only in bot mode. The condition is the shipped file's; an override's own frontmatter is text.
     #[test]
-    fn bundled_lead_reads_split_files_for_coding_and_agent_modes() {
+    fn shared_rule_frontmatter_decides_the_whole_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path().join("plugin");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(plugin.join("rules/shared")).unwrap();
+        std::fs::create_dir_all(data.join("rules/shared")).unwrap();
+        std::fs::write(plugin.join("rules/shared/01-plain.md"), "# Plain\n\n- Always here.\n").unwrap();
+        std::fs::write(plugin.join("rules/shared/02-memory.md"), "---\ntools: Recall, memory\n---\n\n# Memory\n\n- Memory rule.\n").unwrap();
+        std::fs::write(plugin.join("rules/shared/03-bots.md"), "---\nfor: bots\n---\n\n# Bots\n\n- Bot rule.\n").unwrap();
+        std::fs::write(data.join("rules/shared/02-memory.md"), "# Memory\n\n- Edited memory rule.\n").unwrap();
+        let shared = |omit: &[&str], allow: Option<&[&str]>, owner_is_agent: bool, bot_mode: bool| {
+            let omit: Vec<String> = omit.iter().map(|name| (*name).to_owned()).collect();
+            let allow: Option<Vec<String>> = allow.map(|names| names.iter().map(|name| (*name).to_owned()).collect());
+            build_shared_tool_content(&LiveFiles, &plugin, Some(&data), &omit, allow.as_deref(), owner_is_agent, bot_mode)
+        };
+
+        assert_eq!(shared(&[], None, false, false), "# Plain\n\n- Always here.\n\n# Memory\n\n- Edited memory rule.");
+        assert!(shared(&["memory"], None, false, false).contains("Edited memory rule."), "recall alone keeps it");
+        assert!(!shared(&["recall", "memory"], None, false, false).contains("# Memory"));
+        assert!(!shared(&[], Some(&["read"]), false, false).contains("# Memory"));
+        assert!(shared(&[], None, true, false).contains("Edited memory rule."));
+        assert!(shared(&[], None, false, true).ends_with("# Bots\n\n- Bot rule."), "bot mode adds the bots rule");
+
+        // A user shared-rule override starting with `---` stays literal text instead of being stripped as frontmatter.
+        std::fs::write(data.join("rules/shared/01-plain.md"), "---\nfoo\n---").unwrap();
+        assert!(shared(&[], None, false, false).starts_with("---\nfoo\n---"));
+    }
+
+    /// The bundled Lead common rules carry the one progress rule every user-facing session shares; delegation and bot
+    /// conduct are shared rules gated by the `agent` tool and bot mode.
+    #[test]
+    fn bundled_rules_split_lead_agents_and_bot_mode() {
         let plugin_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
-        let identity = build_lead_role_content(&LiveFiles, &plugin_root, None, true, LeadPart::Identity);
+        let identity = build_lead_role_content(&LiveFiles, &plugin_root, None, true, LeadPart::Identity, SessionClass::Lead);
         assert_eq!(identity, "You are Mixdog, a coding agent.");
-        for include_lead_brief in [true, false] {
-            let common = build_lead_role_content(&LiveFiles, &plugin_root, None, include_lead_brief, LeadPart::Common);
-            let coding = build_lead_role_content(&LiveFiles, &plugin_root, None, include_lead_brief, LeadPart::Coding);
-            let agent = build_lead_role_content(&LiveFiles, &plugin_root, None, include_lead_brief, LeadPart::Agent);
+        let common = build_lead_role_content(&LiveFiles, &plugin_root, None, true, LeadPart::Common, SessionClass::Lead);
+        assert!(common.contains("Before longer work"), "{common}");
+        assert!(!common.contains("You are Mixdog, a coding agent."));
+        assert!(!common.contains("Brief in English"), "delegation moved to the agents rule");
 
-            assert!(!common.is_empty(), "bundled LEAD.md was not read");
-            assert!(!common.contains("You are Mixdog, a coding agent."));
-            assert!(!common.contains("Before your first tool call"));
-            assert!(!common.contains("When a review is due"));
-
-            assert!(coding.starts_with("# Progress and Reports\n\n"));
-            assert!(coding.contains("Before your first tool call"));
-            assert_eq!(coding.contains("When a review is due"), include_lead_brief);
-            assert!(!coding.contains("Answer chat directly."));
-
-            assert!(agent.starts_with("# Progress and Reports\n\n"));
-            assert!(agent.contains("Answer chat directly."));
-            assert_eq!(agent.contains("Relay agent reports faithfully."), include_lead_brief);
-            assert!(!agent.contains("Before your first tool call"));
-        }
+        let shared = |omit: &[&str], bot_mode: bool| {
+            let omit: Vec<String> = omit.iter().map(|name| (*name).to_owned()).collect();
+            build_shared_tool_content(&LiveFiles, &plugin_root, None, &omit, None, false, bot_mode)
+        };
+        assert!(shared(&[], false).contains("Brief in English"));
+        assert!(!shared(&["agent"], false).contains("Brief in English"), "no agent tool, no delegation rules");
+        assert!(!shared(&[], false).contains("HEARTBEAT_QUIET"), "a coding Lead never reads bot conduct");
+        assert!(shared(&[], true).contains("HEARTBEAT_QUIET"));
     }
 
     #[test]
@@ -943,12 +1054,43 @@ mod tests {
         std::fs::write(data.join("rules/shared/01-first.md"), b"bad\0file").unwrap();
         std::fs::write(data.join("harness.json"), r#"{"disabledBlocks":["shared/03-third","role/lead"],"order":{"shared":["02-second","01-first"]}}"#).unwrap();
 
-        let shared = build_shared_tool_content(&LiveFiles, &plugin, Some(&data), &[], None, false);
+        let shared = build_shared_tool_content(&LiveFiles, &plugin, Some(&data), &[], None, false, false);
         let pos_second = shared.find("User second.").expect("user override applied");
         let pos_first = shared.find("Shipped first.").expect("invalid override fell back to shipped");
         assert!(pos_second < pos_first, "order honored: {shared}");
         assert!(!shared.contains("Third"), "disabled block omitted: {shared}");
-        assert!(build_lead_role_content(&LiveFiles, &plugin, Some(&data), true, LeadPart::Common).is_empty());
+        assert!(build_lead_role_content(&LiveFiles, &plugin, Some(&data), true, LeadPart::Common, SessionClass::Lead).is_empty());
+    }
+
+    /// Built-in agents keep their own AGENT.md and PERSONA.md: the Lead's persona follows its identity, Explore's
+    /// follows its template, and a fixed-prompt agent reads only the user's files.
+    #[test]
+    fn builtin_agents_read_their_own_persona_and_instructions() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path().join("plugin");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(plugin.join("rules/lead")).unwrap();
+        std::fs::create_dir_all(plugin.join("rules/agent")).unwrap();
+        std::fs::create_dir_all(data.join("rules/lead")).unwrap();
+        std::fs::create_dir_all(data.join("rules/agent")).unwrap();
+        std::fs::write(plugin.join("rules/lead/identity.md"), "You are Mixdog.\n").unwrap();
+        std::fs::write(plugin.join("rules/agent/EXPLORER.md"), "Explore read-only.\n").unwrap();
+        assert_eq!(build_lead_role_content(&LiveFiles, &plugin, Some(&data), true, LeadPart::Identity, SessionClass::Lead), "You are Mixdog.");
+        assert_eq!(build_explorer_prompt_template(&LiveFiles, &plugin, Some(&data)), "Explore read-only.");
+        assert_eq!(builtin_agent_user_text(&LiveFiles, &data, MAINTAINER_REL, MAINTAINER_PERSONA_REL), (String::new(), String::new()));
+
+        std::fs::write(data.join("rules/lead/PERSONA.md"), "Warm and brief.\n").unwrap();
+        std::fs::write(data.join("rules/agent/EXPLORER_PERSONA.md"), "Terse.\n").unwrap();
+        std::fs::write(data.join("rules/agent/MAINTAINER.md"), "Flag billing errors.\n").unwrap();
+        let identity = build_lead_role_content(&LiveFiles, &plugin, Some(&data), true, LeadPart::Identity, SessionClass::Lead);
+        assert!(identity.starts_with("You are Mixdog.\n\n## Persona\n"), "{identity}");
+        assert!(identity.ends_with("Warm and brief."), "{identity}");
+        let explorer = build_explorer_prompt_template(&LiveFiles, &plugin, Some(&data));
+        assert!(explorer.starts_with("Explore read-only.\n\n## Persona\n") && explorer.ends_with("Terse."), "{explorer}");
+        assert_eq!(builtin_agent_user_text(&LiveFiles, &data, MAINTAINER_REL, MAINTAINER_PERSONA_REL), ("Flag billing errors.".to_owned(), String::new()));
+
+        std::fs::write(data.join("harness.json"), r#"{"disabledBlocks":["role/lead-persona"]}"#).unwrap();
+        assert_eq!(build_lead_role_content(&LiveFiles, &plugin, Some(&data), true, LeadPart::Identity, SessionClass::Lead), "You are Mixdog.");
     }
 
     #[test]
@@ -992,8 +1134,8 @@ mod tests {
         assert!(pos_common < pos_demo, "common precedes project: {core}");
 
         let tails = preview["tailReminders"].as_array().unwrap();
-        assert_eq!(tails.len(), 1, "{tails:?}");
-        assert_eq!(tails[0]["id"], "z-custom");
+        let ids: Vec<&str> = tails.iter().map(|tail| tail["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["z-custom", "opus-5-5-language"], "the ordered custom rule, then the shipped one: {tails:?}");
         assert!(tails[0]["text"].as_str().unwrap().contains("Korean") || tails[0]["text"].as_str().unwrap().contains("한국어"));
         assert!(preview["text"].as_str().unwrap().contains("# Request End"));
         assert!(!preview["blocks"]["requestEnd"].as_str().unwrap().is_empty());

@@ -313,8 +313,9 @@ async fn settings_call(settings: &Settings, method: &str, params: &Value, relay:
             detail: None,
         });
     }
+    let agent_id = params.get("agentId").and_then(Value::as_str);
     let result = match method {
-        "config/getHeartbeatSettings" => return Ok(settings.heartbeat()),
+        "config/getHeartbeatSettings" => settings.heartbeat_of(agent_id).await,
         "config/getReactionSettings" => return Ok(settings.reactions()),
         "config/getSessionTitleSettings" => return Ok(settings.session_titles()),
         "config/getCacheWarmingSettings" => return Ok(settings.cache_warming()),
@@ -325,8 +326,8 @@ async fn settings_call(settings: &Settings, method: &str, params: &Value, relay:
         "config/setTheme" => settings.set_theme(&arg("id"), &arg("options")).await,
         "config/getProfile" => return Ok(settings.profile()),
         "config/setProfile" => settings.set_profile(&arg("input")).await,
-        "config/setHeartbeatEnabled" => settings.set_heartbeat_enabled(&arg("enabled")).await,
-        "config/setHeartbeatInterval" => settings.set_heartbeat_interval(&arg("minutes")).await,
+        "config/setHeartbeatEnabled" => settings.set_heartbeat_enabled_of(agent_id, &arg("enabled")).await,
+        "config/setHeartbeatInterval" => settings.set_heartbeat_interval_of(agent_id, &arg("minutes")).await,
         "config/setReactionsEnabled" => settings.set_reactions_enabled(&arg("enabled")).await,
         "config/setAiSessionTitles" => settings.set_ai_session_titles(&arg("enabled")).await,
         "config/setCacheWarmingEnabled" => settings.set_cache_warming_enabled(&arg("enabled")).await,

@@ -32,6 +32,7 @@ use mixdog_ai::registry::providers::OAUTH_PROVIDER_NAMES;
 use mixdog_ai::registry::vertex_metadata;
 use mixdog_ai::service::admin_models::model_proxy_client_mode;
 use mixdog_ai::service::admin_route::{ensure_provider_enabled, provider_switched_off};
+use mixdog_ai::service::routes::{CacheLifetime, request_cache_lifetime};
 use mixdog_ai::transport::HttpSend;
 use mixdog_ai::transport::link::ReqwestLink;
 use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
@@ -1098,6 +1099,12 @@ impl HopHost for RegistryHopHost {
 
     async fn unavailable_cause(&self, provider: &str) -> (Option<String>, bool) {
         (self.deps.facts.init_error(provider), provider_switched_off(&self.config(), provider))
+    }
+
+    fn prompt_cache_lifetime(&self, route: &Value) -> Option<CacheLifetime> {
+        let provider = text(route.get("provider"));
+        let strategy = route.get("providerCacheOpts").and_then(|opts| opts.get("cacheStrategy"));
+        Some(request_cache_lifetime(&provider, strategy, self.deps.catalog.prompt_caching(&provider, &text(route.get("model")))))
     }
 
     fn raw_context_window(&self, provider: &str, model: &str, route: &Value) -> Option<u64> {

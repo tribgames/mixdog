@@ -81,10 +81,15 @@ function setOffByReader(box: HTMLElement): boolean {
   return row.contains(input);
 }
 
-/** The approved row-height motion (design/mockups/smooth-row-height, "height only"): the shell's slow clock on its
- *  emphasized curve (--mx-motion-slow, --mx-ease-emphasized). */
-export const HEIGHT_MOTION_MS = 180;
-const ease = cubicBezier(0.2, 0.8, 0.2, 1);
+/** The row-height motion ("height only"), on the composer island slot's clock and curve (composer-island-layout.ts
+ *  SLOT_MOTION): rows the dock pushes or pulls move in step with it, and the curve takes no large first step. */
+export const HEIGHT_MOTION_MS = 200;
+const FRAME_MS = 1000 / 60;
+const ease = cubicBezier(0.2, 0, 0, 1);
+/** A change drawn from the commit that makes it (a prompt sent) starts at speed: the shell's slow clock on its emphasized
+ *  curve (--mx-motion-slow, --mx-ease-emphasized), so its first frame covers what the composer clearing gave back. */
+const LEAD_MOTION_MS = 180;
+const leadEase = cubicBezier(0.2, 0.8, 0.2, 1);
 
 /** The progress a CSS `cubic-bezier(x1, y1, x2, y2)` timing function gives at `x` of its clock. */
 function cubicBezier(x1: number, y1: number, x2: number, y2: number): (x: number) => number {
@@ -130,7 +135,10 @@ interface Motion {
   to: number | null;
   /** The height last written to the box. */
   shown: number;
-  start: number;
+  /** null: a lead step already drawn, timed from the first frame (a frame's clock can stand before the commit's). */
+  start: number | null;
+  curve: (x: number) => number;
+  duration: number;
   host: HeightMotionHost | null;
   /** Keeps the end height on the box: a collapse whose owner then takes the content away. */
   hold: boolean;
@@ -187,7 +195,8 @@ function step(now: number): void {
       continue;
     }
     const before = motion.shown;
-    const progress = Math.min(1, Math.max(0, (now - motion.start) / HEIGHT_MOTION_MS));
+    motion.start ??= now - FRAME_MS;
+    const progress = Math.min(1, Math.max(0, (now - motion.start) / motion.duration));
     const done = progress >= 1 || atOnce;
     if (done) {
       motions.delete(box);
@@ -196,7 +205,7 @@ function step(now: number): void {
       motion.shown = target;
       landed.push(motion);
     } else {
-      motion.shown = motion.from + (target - motion.from) * ease(progress);
+      motion.shown = motion.from + (target - motion.from) * motion.curve(progress);
       box.style.height = `${motion.shown}px`;
       view = box.ownerDocument.defaultView;
     }
@@ -227,6 +236,7 @@ export function easeHeight(
     hold = false,
     host = null,
     instant = false,
+    lead = false,
     onLand,
   }: {
     from: number;
@@ -234,6 +244,8 @@ export function easeHeight(
     hold?: boolean;
     host?: HeightMotionHost | null;
     instant?: boolean;
+    /** The first frame's step is drawn with the change itself, so the change shows in the frame that makes it. */
+    lead?: boolean;
     onLand?: () => void;
   }
 ): void {
@@ -256,7 +268,11 @@ export function easeHeight(
     return;
   }
   box.setAttribute(MOTION_MARK, 'true');
-  motions.set(box, { box, content, from, to, shown: from, start: view.performance.now(), host, hold, onLand });
+  const [curve, duration] = lead ? [leadEase, LEAD_MOTION_MS] : [ease, HEIGHT_MOTION_MS];
+  const shown = lead ? from + (target - from) * curve(FRAME_MS / duration) : from;
+  if (lead) box.style.height = `${shown}px`;
+  const start = lead ? null : view.performance.now();
+  motions.set(box, { box, content, from, to, shown, start, curve, duration, host, hold, onLand });
   schedule(view);
 }
 /** Drops `box`'s motion (its seat is leaving, or its change is only being measured), leaving no frame queued once
@@ -320,6 +336,8 @@ export interface HeightSeatProps {
   /** Content added under a transcript row's own: mounted into a row already shown it grows from nothing; mounted with
    *  its row it is drawn as it is. */
   arrives?: boolean;
+  /** Growing in, shows from the commit that mounts it (the first frame's step drawn with it): a prompt sent. */
+  leads?: boolean;
   /** The content is laid out only to be measured, before any paint: the box takes its height at once and no motion
    *  starts. The state kept after it eases from the height painted before the trial. */
   trial?: boolean;
@@ -367,7 +385,7 @@ export class HeightSeat extends Component<HeightSeatProps> {
     if (!appears) return;
     // Mounted by a trial: once kept, it grows from nothing.
     if (this.props.trial) this.beforeTrial = 0;
-    else this.ease(this.props.initialHeight ?? 0);
+    else this.ease(this.props.initialHeight ?? 0, this.props.leads);
   }
 
   /** Whether this seat, mounting now, grows from nothing: told so, come into a transcript row that arrived live, or
@@ -420,11 +438,13 @@ export class HeightSeat extends Component<HeightSeatProps> {
     const box = this.box.current;
     if (box) stopHeight(box);
     this.releaseDisclosure?.();
+    // A seat easing shut that goes from the page (its row scrolled out of the window) has shut: its owner lets it go.
+    if (this.props.collapsed) this.props.onLanded?.();
     if (this.watchedView) unwatchReaderInput(this.watchedView);
     this.watchedView = null;
   }
 
-  private ease(from: number): void {
+  private ease(from: number, lead = false): void {
     const box = this.box.current;
     const content = this.content.current;
     if (!box || !content) return;
@@ -441,6 +461,7 @@ export class HeightSeat extends Component<HeightSeatProps> {
       hold: collapsed,
       host: this.context,
       instant,
+      lead,
       onLand: this.landed,
     });
   }

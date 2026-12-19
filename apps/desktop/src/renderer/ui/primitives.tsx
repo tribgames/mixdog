@@ -52,19 +52,21 @@ export function Button({
 export function IconButton({
   icon,
   label,
+  size = 'md',
   className,
   ...props
 }: ButtonHTMLAttributes<HTMLButtonElement> & {
   icon: string;
   label: string;
+  size?: 'sm' | 'md';
 }) {
   return (
     <button
+      data-tooltip={label}
       {...props}
       type={props.type || 'button'}
-      className={classes('mx-icon-button', className)}
+      className={classes('mx-icon-button', size === 'sm' && 'is-sm', className)}
       aria-label={label}
-      data-tooltip={label}
     >
       <MxIcon name={icon} size={16} />
     </button>
@@ -175,7 +177,7 @@ export function DialogFrame({
       <section className="mx-dialog" role="dialog" aria-modal="true" aria-label={title}>
         <header>
           <h2>{title}</h2>
-          <IconButton icon="close-small" label={t('Close')} onClick={onClose} />
+          <IconButton icon="close-small" label={t('Close')} size="sm" onClick={onClose} />
         </header>
         <div className="mx-dialog-body">{children}</div>
         {footer && <footer>{footer}</footer>}

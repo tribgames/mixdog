@@ -105,7 +105,7 @@ export function ProviderAccountsList({
                 title={t('Refresh usage')}
                 onClick={() => void refreshUsage()}
               >
-                <RefreshCw size={14} aria-hidden="true" />
+                <RefreshCw size={16} aria-hidden="true" />
               </button>
             )}
             {headerAction}
@@ -260,7 +260,11 @@ export function ProviderAccountsList({
                             </span>
                           )}
                         </div>
-                        {meta && <small className="provider-account-meta" title={meta}>{meta}</small>}
+                        {meta && (
+                          <small className="provider-account-meta" title={meta}>
+                            {meta}
+                          </small>
+                        )}
                         {usageNote && <small className="provider-account-meta">{usageNote}</small>}
                       </div>
                     </div>
@@ -270,9 +274,7 @@ export function ProviderAccountsList({
                         name={account.label}
                         cap={account.usageCap ?? null}
                         disabled={pending}
-                        onCap={
-                          source ? undefined : (percent) => void change({ usageCap: { id: account.id, percent } })
-                        }
+                        onCap={source ? undefined : (percent) => void change({ usageCap: { id: account.id, percent } })}
                       />
                     )}
                     <div className="settings-resource-actions">

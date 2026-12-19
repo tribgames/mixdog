@@ -60,7 +60,7 @@ pub(crate) const OAUTH_SYSTEM_PREFIX: &str = "You are Claude Code, Anthropic's o
 
 const MAX_CACHE_BREAKPOINTS: usize = 4;
 const MAX_TOKENS_FLOOR: u32 = 8192;
-const MAX_TOKENS_SAFETY_CAP: u32 = 65536;
+const MAX_TOKENS_SAFETY_CAP: u32 = 128000;
 const MIN_THINKING_BUDGET: u64 = 1024;
 
 // Cache strategy
@@ -639,7 +639,13 @@ fn family_max_tokens(model: &str) -> u32 {
     if let Some(rest) = id.strip_prefix("claude-sonnet-") {
         let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
         if let Ok(version) = digits.parse::<u64>() {
-            return if version >= 5 { 65536 } else { 16384 };
+            return if version >= 5 {
+                65536
+            } else if version == 4 {
+                64000
+            } else {
+                16384
+            };
         }
     }
     if id.contains("sonnet") {
@@ -708,6 +714,24 @@ fn manual_budget(request: &ModelRequest) -> Option<u64> {
     request.options.model_parameters.as_ref().and_then(|p| p.get("thinkingBudgetTokens")).and_then(Value::as_u64).filter(|b| *b > 0)
 }
 
+fn thinking_display(cfg: &BodyConfig<'_>, request: &ModelRequest, caps: &ModelCaps) -> Option<&'static str> {
+    if !cfg.first_party || cfg.custom_endpoint || !claude_floors::enabled(claude_floors::Feature::ProgressUpdates, cfg.floors, &request.model) {
+        return None;
+    }
+    let wants_updates = request
+        .options
+        .model_parameters
+        .as_ref()
+        .and_then(|p| p.get("thinkingDisplay"))
+        .and_then(Value::as_str)
+        .is_some_and(|v| v.eq_ignore_ascii_case("updates"));
+    if wants_updates && (cfg.flavor == Flavor::OAuth || cfg.beta_headers) && caps.thinking_display_updates {
+        return Some("updates");
+    }
+    let supports_display = caps.thinking_display_updates || claude_floors::claude_generation(&request.model).is_some_and(|g| g >= claude_floors::DISPLAY_FLOOR);
+    supports_display.then_some("summarized")
+}
+
 /// Whether [`build_body_map`] asks for thinking display progress updates (`thinking-display-updates` beta) for
 /// `request`, without lowering messages or encoding the body.
 pub(crate) fn relays_display_updates(cfg: &BodyConfig<'_>, request: &ModelRequest) -> bool {
@@ -720,9 +744,7 @@ pub(crate) fn relays_display_updates(cfg: &BodyConfig<'_>, request: &ModelReques
     if manual_budget(request).is_some() || !(caps.adaptive_thinking && caps.supports_effort()) {
         return false;
     }
-    (cfg.flavor == Flavor::OAuth || cfg.beta_headers)
-        && caps.thinking_display_updates
-        && claude_floors::enabled(claude_floors::Feature::ProgressUpdates, cfg.floors, &request.model)
+    thinking_display(cfg, request, caps) == Some("updates")
 }
 
 /// `effort` is the turn's effort: the request's, or the projection's initial
@@ -741,11 +763,12 @@ fn reasoning(cfg: &BodyConfig<'_>, request: &ModelRequest, effort: Option<&str>,
     }
     let effort = effort.map(str::trim).filter(|raw| !raw.is_empty()).and_then(|raw| normalize_effort(raw, caps));
     if caps.adaptive_thinking && caps.supports_effort() {
-        // A model that rejected the display is off for it on this route (`anthropicCapabilityEnabled`).
-        let display_updates = (cfg.flavor == Flavor::OAuth || cfg.beta_headers)
-            && caps.thinking_display_updates
-            && claude_floors::enabled(claude_floors::Feature::ProgressUpdates, cfg.floors, &request.model);
-        let thinking = if display_updates { json!({ "type": "adaptive", "display": "updates" }) } else { json!({ "type": "adaptive" }) };
+        let display = thinking_display(cfg, request, caps);
+        let display_updates = display == Some("updates");
+        let thinking = match display {
+            Some(mode) => json!({ "type": "adaptive", "display": mode }),
+            None => json!({ "type": "adaptive" }),
+        };
         return Ok(Reasoning { output_config: effort.map(|level| json!({ "effort": level })), thinking: Some(thinking), effort_beta: true, display_updates });
     }
     let Some(level) = effort else {
@@ -880,11 +903,22 @@ pub(crate) fn build_body_map(cfg: &BodyConfig<'_>, request: &ModelRequest) -> Re
     }
     // The engine's own effort places `output_config` first (`applyAnthropicEffortToBody`), a custom endpoint's
     // `thinking` first (`applyRequestReasoning`).
+    let thinking_active = reasoning.thinking_active();
     let output_config = reasoning.output_config.map(|value| ("output_config", value));
     let thinking = reasoning.thinking.map(|value| ("thinking", value));
     let placed = if cfg.custom_reasoning.is_some() { [thinking, output_config] } else { [output_config, thinking] };
     for (key, value) in placed.into_iter().flatten() {
         body.insert(key.into(), value);
+    }
+    let context_management_allowed = claude_floors::enabled(claude_floors::Feature::ContextManagement, cfg.floors, &request.model);
+    let keep_thinking = cfg.first_party
+        && !cfg.custom_endpoint
+        && cfg.custom_reasoning.is_none()
+        && request.options.request_kind.as_deref() != Some("compaction")
+        && thinking_active
+        && context_management_allowed;
+    if keep_thinking {
+        body.insert("context_management".into(), json!({ "edits": [{ "type": "clear_thinking_20251015", "keep": "all" }] }));
     }
     let speed = if fast {
         body.insert("speed".into(), json!("fast"));
@@ -905,6 +939,7 @@ pub(crate) fn build_body_map(cfg: &BodyConfig<'_>, request: &ModelRequest) -> Re
             fast_mode: fast,
             tool_search: request.tools.iter().any(|t| t.defer_loading),
             server_fallback: fallback,
+            context_management: keep_thinking || (cfg.flavor == Flavor::OAuth && context_management_allowed),
             effort: reasoning.effort_beta,
             thinking_display_updates: reasoning.display_updates,
             turn_scoped_system,

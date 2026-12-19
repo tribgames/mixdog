@@ -345,7 +345,7 @@ export function BottomPanel({
         </div>
         <div className="bottom-panel-tabs-spacer" />
         {headerActions && <div className="bottom-panel-header-actions">{headerActions}</div>}
-        <IconButton icon="close-small" label={t('Close panel')} className="bottom-panel-close" onClick={onClose} />
+        <IconButton icon="close-small" label={t('Close panel')} size="sm" onClick={onClose} />
       </div>
       {actions && <div className="bottom-panel-toolbar">{actions}</div>}
       <div className="bottom-panel-body">{children}</div>
