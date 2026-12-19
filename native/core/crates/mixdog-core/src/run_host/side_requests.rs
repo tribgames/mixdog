@@ -355,6 +355,8 @@ mod tests {
         use mixdog_core_api::domain::provider::{ModelStream, ProviderError, WireCodec};
         use mixdog_core_api::domain::retry::RetryPolicy;
 
+        let _ = mixdog_rt::testing::tokens();
+
         struct Refusing(MockProvider, TailRefusal);
         #[async_trait]
         impl ProviderAdapter for Refusing {
