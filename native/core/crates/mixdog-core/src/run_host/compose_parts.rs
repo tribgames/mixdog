@@ -232,7 +232,7 @@ impl GoalTitles for LateGoalTitles {
         let Some(model) = self.0.get() else { return Err(GoalError::new("the Goal title model is not bound yet")) };
         model.generate(objective, "", "", cancel).await.map_err(|error| match error {
             TitleError::RouteUnresolved => GoalError::new("MAINTENANCE_ROUTE_UNRESOLVED"),
-            TitleError::Failed(message) => GoalError::new(message),
+            TitleError::Failed(message) | TitleError::Unusable(message) => GoalError::new(message),
         })
     }
 }

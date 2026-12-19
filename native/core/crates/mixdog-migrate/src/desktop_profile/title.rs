@@ -161,17 +161,14 @@ pub(super) fn normalize(value: &str, fallback: &str, max_length: usize) -> Strin
         return fallback.to_owned();
     }
     let limit = max_length.max(16);
-    let units: Vec<u16> = text.encode_utf16().collect();
-    if units.len() <= limit {
+    if mixdog_js::utf16_len(&text) <= limit {
         return text;
     }
-    let clipped = &units[..limit - 1];
-    let boundary = clipped.iter().rposition(|&unit| unit == u16::from(b' '));
-    let head = match boundary {
-        Some(at) if at >= limit * 6 / 10 => &clipped[..at],
+    let clipped = mixdog_js::cut_utf16(&text, limit - 1).head;
+    let head = match clipped.rfind(' ') {
+        Some(at) if mixdog_js::utf16_len(&clipped[..at]) >= limit * 6 / 10 => &clipped[..at],
         _ => clipped,
     };
-    let head = String::from_utf16_lossy(head);
     format!("{}…", head.trim_end_matches(is_space))
 }
 

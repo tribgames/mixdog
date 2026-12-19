@@ -147,7 +147,7 @@ impl MaintainerModel for HeartbeatMaintainer {
     }
 
     async fn send(&self, routes: &[MaintainerRoute], system: &str, user: &str, max_output_tokens: u32) -> Result<(String, String), String> {
-        MaintenanceCall::Heartbeat.send(&self.deps, routes, system, user, max_output_tokens, &CancellationToken::new()).await
+        MaintenanceCall::Heartbeat.send(&self.deps, routes, system, user, max_output_tokens, &CancellationToken::new()).await.map_err(|failure| failure.message)
     }
 
     async fn instructions(&self) -> String {

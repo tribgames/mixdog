@@ -201,7 +201,8 @@ export function normalizeSessionTitle(value, fallback = DEFAULT_SESSION_TITLE, m
   if (!text) return String(fallback);
   const limit = Math.max(16, Number(maxLength) || 100);
   if (text.length <= limit) return text;
-  const clipped = text.slice(0, limit - 1);
+  const cut = text.slice(0, limit - 1);
+  const clipped = /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
   const boundary = clipped.lastIndexOf(' ');
   const head = boundary >= Math.floor(limit * 0.6) ? clipped.slice(0, boundary) : clipped;
   return `${head.trimEnd()}…`;

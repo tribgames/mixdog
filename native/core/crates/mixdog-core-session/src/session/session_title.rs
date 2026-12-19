@@ -133,6 +133,9 @@ pub enum TitleError {
     RouteUnresolved,
     /// Any other failure, as the text Node logs (`error.stack`).
     Failed(String),
+    /// Every route answered, each with no usable title (cut by its output cap or stream, or undecodable): the same
+    /// source would get the same answer.
+    Unusable(String),
 }
 
 /// `generateSessionTitle(source, { sessionId, signal, locale })`.
@@ -223,6 +226,8 @@ struct State {
     disposed: bool,
     /// The sessions the "no route" line was written for.
     said_unrouted: HashSet<String>,
+    /// `(session, source)` of the third titles that failed: the same exchanges are not sent again each turn.
+    failed_third: VecDeque<(String, String)>,
 }
 
 impl State {
@@ -454,13 +459,25 @@ impl SessionTitles {
             }
             // Read before the attempt is forgotten: a disposal that cancels under that lock afterwards does not rename the failure.
             let cancelled = outcome.is_err() && session.is_cancelled();
-            // A dropped, unrouted, timed-out or failed generation may run again on the next trigger.
-            titles.state().forget(stage, &id);
+            // A dropped, unrouted, timed-out or failed generation may run again on the next trigger; a third one no route
+            // answered usably only once its exchanges differ.
+            let mut state = titles.state();
+            state.forget(stage, &id);
+            // Cancelled is read again under the lock: a disposal in between has already cleared this session's failures.
+            if stage == Stage::Third && !session.is_cancelled() && matches!(outcome, Err(TitleError::Unusable(_))) {
+                state.failed_third.push_back((id.clone(), source));
+                while state.failed_third.len() > ATTEMPT_LIMIT {
+                    state.failed_third.pop_front();
+                }
+            }
+            drop(state);
             match outcome {
                 Ok(_) => titles.dropped(&id, stage),
                 Err(_) if cancelled => titles.dropped(&id, stage),
                 Err(TitleError::RouteUnresolved) => titles.say_unrouted(&id, stage),
-                Err(TitleError::Failed(text)) => titles.log(&format!("failed id={id} stage={} error={text}", stage.name())),
+                Err(TitleError::Failed(text) | TitleError::Unusable(text)) => {
+                    titles.log(&format!("failed id={id} stage={} error={text}", stage.name()));
+                }
             }
         });
     }
@@ -557,7 +574,7 @@ impl SessionTitles {
         }
         let id = session.id.as_str();
         let source = third_source(&session.messages);
-        if source.is_empty() {
+        if source.is_empty() || self.state().failed_third.iter().any(|(seen, failed)| seen == id && *failed == source) {
             return false;
         }
         let token = {
@@ -578,6 +595,7 @@ impl SessionTitles {
         state.first.clear();
         state.third.clear();
         state.said_unrouted.clear();
+        state.failed_third.clear();
     }
 
     /// A session left the runtime (closed or deleted): its title work, waiting or running, is dropped, and nothing of it
@@ -585,6 +603,7 @@ impl SessionTitles {
     pub fn dispose_session(&self, id: &str) {
         let mut state = self.state();
         state.said_unrouted.remove(id);
+        state.failed_third.retain(|(seen, _)| seen != id);
         if let Some(slot) = state.sessions.remove(id) {
             slot.token.cancel();
         }
@@ -632,8 +651,7 @@ pub fn gather_exchanges(held: &mut Vec<Value>, rows: impl IntoIterator<Item = Va
 pub(super) fn normalize_title(title: &str) -> String {
     let squeezed = SPACES.replace_all_with(title, |_| " ".to_owned());
     let trimmed = js_trim(&squeezed);
-    let units: Vec<u16> = trimmed.encode_utf16().take(100).collect();
-    String::from_utf16_lossy(&units)
+    mixdog_js::cut_utf16(trimmed, 100).head.to_owned()
 }
 
 fn port(error: PortError) -> String {
@@ -829,6 +847,13 @@ mod tests {
     use super::*;
 
     const ID: &str = "sess_1";
+
+    #[test]
+    fn a_title_cut_at_its_length_keeps_whole_characters() {
+        let head = "가".repeat(99);
+        assert_eq!(normalize_title(&format!("{head}🚀")), head);
+        assert_eq!(normalize_title(&format!("{head}깔끔한")), format!("{head}깔"));
+    }
 
     /// One stored session's header, written as the actor writes it: a patch lands only while its `expect` holds.
     /// `rename_once`: the user renames the session just before the next conditional write lands.
@@ -1156,6 +1181,30 @@ mod tests {
         assert_eq!(rig.lines("failed").as_slice(), ["[mixdog] llm-title failed id=sess_1 stage=first error=Error: refused by the provider"]);
         assert_eq!(rig.store.field("title"), json!("Why does the parser crash"));
         assert_eq!(rig.store.field("generatedTitleStage"), Value::Null);
+    }
+
+    #[tokio::test]
+    async fn a_third_title_with_no_usable_answer_is_not_asked_again_for_the_same_exchanges() {
+        let rig = Rig::new(Err(TitleError::Unusable("Session title answer was cut off before it ended".into())), json!({ "title": "Parser crash fix", "generatedTitleStage": "first" }));
+        assert_eq!(rig.turn_end(exchanges(3)), Some(true));
+        rig.until("the failure", |rig| !rig.lines("failed").is_empty()).await;
+        assert_eq!(rig.turn_end(exchanges(4)), Some(false), "the next turn holds the same first three exchanges");
+        assert_eq!(rig.turn_end(exchanges(5)), Some(false));
+        assert_eq!(rig.asked(), 1);
+
+        let mut edited = exchanges(3);
+        edited[0] = user("A different first question about the lexer");
+        assert_eq!(rig.turn_end(edited), Some(true), "other exchanges are asked");
+        rig.until("the second failure", |rig| rig.lines("failed").len() == 2).await;
+        assert_eq!(rig.asked(), 2);
+
+        // A timeout or a provider or network failure may pass: the next completed turn asks again.
+        let rig = Rig::new(Err(TitleError::Failed("Error: connection reset".into())), json!({ "title": "Parser crash fix", "generatedTitleStage": "first" }));
+        assert_eq!(rig.turn_end(exchanges(3)), Some(true));
+        rig.until("the failure", |rig| !rig.lines("failed").is_empty()).await;
+        assert_eq!(rig.turn_end(exchanges(4)), Some(true), "a transient failure is retried");
+        rig.until("the second failure", |rig| rig.lines("failed").len() == 2).await;
+        assert_eq!(rig.asked(), 2);
     }
 
     #[tokio::test]

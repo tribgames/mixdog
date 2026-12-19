@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
+use mixdog_js::cut_utf16;
 use mixdog_js::is_js_space;
 use mixdog_js::js_trim;
 use mixdog_js::js_words;
@@ -199,13 +200,11 @@ pub fn normalize_session_title(value: &str, fallback: &str, max_length: usize) -
     if utf16_len(&text) <= limit {
         return text;
     }
-    let units: Vec<u16> = text.encode_utf16().take(limit - 1).collect();
-    let space = u16::from(b' ');
-    let head = match units.iter().rposition(|&u| u == space) {
-        Some(b) if b >= limit * 6 / 10 => &units[..b],
-        _ => &units[..],
+    let clipped = cut_utf16(&text, limit - 1).head;
+    let head = match clipped.rfind(' ') {
+        Some(b) if utf16_len(&clipped[..b]) >= limit * 6 / 10 => &clipped[..b],
+        _ => clipped,
     };
-    let head = String::from_utf16_lossy(head);
     format!("{}…", head.trim_end_matches(is_js_space))
 }
 
@@ -414,6 +413,9 @@ mod tests {
         assert_eq!(t(None, Some("[Image: artistic direction]")), "[Image: artistic direction]");
         assert_eq!(t(None, Some("<system-reminder>x</system-reminder> real   words")), "real words");
         assert_eq!(t(None, Some("one two three four five six seven eight nine")), "one two three four five six…");
+        let korean = "가나다라마바사아자차카타파하";
+        assert_eq!(normalize_session_title(&format!("{korean}🚀끝"), "", 16), format!("{korean}…"));
+        assert_eq!(normalize_session_title(&format!("{korean}거너더"), "", 16), format!("{korean}거…"));
         let (shown, kind) =
             session_display_title(None, Some("[Video #1]"), &PlaceholderLabels { image: "이미지".into(), video: "영상".into(), file: "파일".into() });
         assert_eq!((shown.as_str(), kind), ("영상", Some(TitleKind::Video)));

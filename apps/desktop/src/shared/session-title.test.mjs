@@ -21,6 +21,12 @@ test('repeated titling of the same preview normalizes it once', () => {
   assert.equal(sessionTitleNormalizationStats.cleaned, afterFirst);
 });
 
+test('a clipped title never ends in half of a character', () => {
+  const korean = '가나다라마바사아자차카타파하';
+  assert.equal(normalizeSessionTitle(`${korean}🚀끝`, '', 16), `${korean}…`);
+  assert.equal(normalizeSessionTitle(`${korean}거너더`, '', 16), `${korean}거…`);
+});
+
 test('a second catalog build over a few thousand sessions cleans no title again', () => {
   const previews = Array.from(
     { length: 3000 },

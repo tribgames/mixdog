@@ -13,7 +13,7 @@ use crate::run_host::summary_host::SummaryDeps;
 const TITLE_AGENT: &str = "title-agent";
 const TITLE_SYSTEM_PROMPT: &str = "Create a concise, natural session title of 3-7 words that captures the main topic or goal of the provided message or conversation. Output only one title on one line, at most 32 characters; no quotes, markdown, or trailing period.";
 /// The title request's output cap.
-const MAX_OUTPUT_TOKENS: u32 = 128;
+const MAX_OUTPUT_TOKENS: u32 = 512;
 
 /// `titleSystemPrompt(locale)`.
 fn system_prompt(locale: &str) -> String {
@@ -74,7 +74,7 @@ impl TitleModel for TitleCompletion {
         let (answer, _) = MaintenanceCall::Title { session_id }
             .send(&self.deps, &routes, &system_prompt(locale), text, MAX_OUTPUT_TOKENS, cancel)
             .await
-            .map_err(TitleError::Failed)?;
+            .map_err(|failure| if failure.unusable { TitleError::Unusable(failure.message) } else { TitleError::Failed(failure.message) })?;
         Ok(mixdog_js::js_trim(&answer).to_owned())
     }
 }
@@ -189,21 +189,23 @@ mod tests {
             }
         }
 
-        struct RecordingAgent(Mutex<Vec<(String, Option<String>)>>);
+        /// The second field, when set, is the text and stop reason model `capped` answers with.
+        struct RecordingAgent(Mutex<Vec<(String, Option<String>)>>, Mutex<Option<(&'static str, &'static str)>>);
         #[async_trait]
         impl AgentAsk for RecordingAgent {
             async fn ask(&self, model: &str, effort: Option<&str>, _system: &str, _prompt: &str) -> Result<AgentAnswer, String> {
                 self.0.lock().unwrap().push((model.to_owned(), effort.map(str::to_owned)));
+                let (text, stop) = self.1.lock().unwrap().filter(|_| model == "capped").unwrap_or(("  Concise Title  ", "end_turn"));
                 Ok(AgentAnswer {
-                    text: "  Concise Title  ".into(),
-                    stop_reason: Some("end_turn".into()),
+                    text: text.into(),
+                    stop_reason: Some(stop.into()),
                     usage: Some(Usage { input_tokens: 120, output_tokens: 12, cache_read_tokens: 40, cache_write_tokens: 20, ..Usage::default() }),
                     input_excludes_cache: true,
                 })
             }
         }
 
-        struct Limited(MockProvider, Mutex<Vec<String>>);
+        struct Limited(MockProvider, Mutex<Vec<String>>, Mutex<Vec<Option<u32>>>);
         #[async_trait]
         impl ProviderAdapter for Limited {
             fn release_send(&self, _: &str) {}
@@ -221,6 +223,7 @@ mod tests {
             }
             async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
                 self.1.lock().unwrap().push(request.model.clone());
+                self.2.lock().unwrap().push(request.options.max_output_tokens_override);
                 let kind = if request.model == "blocked" { ErrorKind::Policy } else { ErrorKind::QuotaExhausted };
                 Err(ProviderError::new(kind, DeliveryState::NotSent))
             }
@@ -263,8 +266,8 @@ mod tests {
         let tokens = mixdog_rt::testing::tokens();
         let catalog = crate::run_host::compaction_world::tests::cold_catalog(dir.path()).await;
         let ledger = Arc::new(RecordingLedger(Mutex::new(Vec::new())));
-        let agent = Arc::new(RecordingAgent(Mutex::new(Vec::new())));
-        let limited = Arc::new(Limited(MockProvider::new([]), Mutex::default()));
+        let agent = Arc::new(RecordingAgent(Mutex::new(Vec::new()), Mutex::new(None)));
+        let limited = Arc::new(Limited(MockProvider::new([]), Mutex::default(), Mutex::default()));
         let active_cfg = Arc::new(Mutex::new(config(json!({ "agents": { "maintainer": {
             "provider": "limited", "model": "full",
             "fallbacks": [{ "provider": "acp-agent", "model": "m", "effort": "high" }, { "provider": "limited", "model": "unused" }]
@@ -302,11 +305,13 @@ mod tests {
         *active_cfg.lock().unwrap() = config(json!({ "agents": { "maintainer": {
             "provider": "limited", "model": "blocked", "fallbacks": [{ "provider": "acp-agent", "model": "m" }]
         } } }));
-        assert!(title.generate("Blocked", "", "en", &CancellationToken::new()).await.is_err());
+        assert!(matches!(title.generate("Blocked", "", "en", &CancellationToken::new()).await, Err(TitleError::Failed(_))));
         let cancelled = CancellationToken::new();
         cancelled.cancel();
         assert!(title.generate("Cancelled", "", "en", &cancelled).await.is_err());
         assert_eq!(*limited.1.lock().unwrap(), ["full", "full", "other", "blocked"]);
+        // Room for a reasoning route's thinking before the title; a title the cap stops is refused.
+        assert_eq!(*limited.2.lock().unwrap(), [Some(512); 4]);
         assert_eq!(*agent.0.lock().unwrap(), vec![("m".to_owned(), Some("high".to_owned())), ("m".to_owned(), Some("low".to_owned()))]);
 
         let rows = ledger.0.lock().unwrap();
@@ -318,5 +323,20 @@ mod tests {
         assert_eq!((rows[0].input, rows[0].output, rows[0].cache_read, rows[0].cache_write), (120.0, 12.0, 40.0, 20.0));
         assert_eq!(rows[1].session_id, "");
         assert_eq!(rows[1].source_type, "session-title");
+        drop(rows);
+
+        // The cap stopped the answer inside a character, which the provider sent as U+FFFD, or a finished answer holds
+        // one: no title is made of it, and the next configured route is asked.
+        for cut in [("깔끔한 대시보드와 \u{FFFD}", "max_tokens"), ("Ship the launch 🚀 \u{FFFD}", "max_tokens"), ("깔끔한 \u{FFFD} 대시보드", "end_turn")] {
+            *agent.1.lock().unwrap() = Some(cut);
+            *active_cfg.lock().unwrap() = config(json!({ "agents": { "maintainer": { "provider": "acp-agent", "model": "capped" } } }));
+            let out = title.generate("깔끔한 대시보드를 만들어 주세요 🚀", "sess_cut", "ko", &CancellationToken::new()).await;
+            assert!(matches!(out, Err(TitleError::Unusable(_))), "{cut:?} became {out:?}");
+            *active_cfg.lock().unwrap() = config(json!({ "agents": { "maintainer": {
+                "provider": "acp-agent", "model": "capped", "fallbacks": [{ "provider": "acp-agent", "model": "m" }]
+            } } }));
+            let out = title.generate("깔끔한 대시보드를 만들어 주세요 🚀", "sess_cut", "ko", &CancellationToken::new()).await;
+            assert_eq!(out.ok().as_deref(), Some("Concise Title"), "{cut:?}: the fallback's title");
+        }
     }
 }

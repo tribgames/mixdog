@@ -1,8 +1,9 @@
 use mixdog_agent::AgentError;
+use mixdog_agent::response::is_output_limit;
 use mixdog_agent::one_shot::{CallShape, OneShotCall, PromptCache};
 use mixdog_ai::service::admin_route::{find_preset, normalize_workflow_route, primary_route_fields, provider_switched_off, route_account};
 use mixdog_ai::service::routes::execution_fallbacks;
-use mixdog_core_api::domain::provider::RequestOptions;
+use mixdog_core_api::domain::provider::{RequestOptions, StopReason};
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_config::config::{agent_disabled, agent_routes::route_of};
 use mixdog_core_ports::ports::route_facts::{AgentAskError, RouteSender};
@@ -79,6 +80,19 @@ pub(super) enum MaintenanceCall<'a> {
     Heartbeat,
 }
 
+/// Why a maintenance call made nothing; `unusable` when every route answered, each with an unusable title (asking again
+/// sends the same request for the same answer), rather than failing in a way a later try may not.
+pub(super) struct MaintenanceFailure {
+    pub message: String,
+    pub unusable: bool,
+}
+
+impl From<String> for MaintenanceFailure {
+    fn from(message: String) -> Self {
+        Self { message, unusable: false }
+    }
+}
+
 impl MaintenanceCall<'_> {
     pub(super) async fn send(
         &self,
@@ -88,15 +102,16 @@ impl MaintenanceCall<'_> {
         user: &str,
         max_output_tokens: u32,
         cancel: &CancellationToken,
-    ) -> Result<(String, String), String> {
+    ) -> Result<(String, String), MaintenanceFailure> {
         let (thread, turn, label, source_type) = match self {
             Self::Title { session_id } => (*session_id, "title", "Session title", "session-title"),
             Self::Heartbeat => ("heartbeat", "heartbeat", "Heartbeat", ""),
         };
         let mut last_error = String::new();
+        let (mut unusable, mut other) = (false, false);
         for route in routes {
             if cancel.is_cancelled() {
-                return Err(AgentError::Aborted.to_string());
+                return Err(AgentError::Aborted.to_string().into());
             }
             let effort = mixdog_js::js_trim(&route.effort);
             let effort = if effort.is_empty() { "low" } else { effort };
@@ -108,9 +123,10 @@ impl MaintenanceCall<'_> {
                         Ok(answer) => answer,
                         Err(error) if agent_can_fallback(&error) => {
                             last_error = error.into_message();
+                            other = true;
                             continue;
                         }
-                        Err(error) => return Err(error.into_message()),
+                        Err(error) => return Err(error.into_message().into()),
                     };
                     deps.record_acp_completion(
                         AcpUsageScope {
@@ -124,15 +140,21 @@ impl MaintenanceCall<'_> {
                         &answer,
                     )
                     .await;
-                    return Ok((answer.text, route.model.clone()));
+                    let stop = answer.stop_reason.as_deref().map(|reason| StopReason::Other(reason.to_owned()));
+                    match self.unusable(&answer.text, false, stop.as_ref(), label) {
+                        Some(error) => (last_error, unusable) = (error, true),
+                        None => return Ok((answer.text, route.model.clone())),
+                    }
+                    continue;
                 }
                 Ok(None) => {
                     last_error = format!("{label} provider is unavailable: {}", route.provider);
+                    other = true;
                     continue;
                 }
-                Err(error) if classify_notice_reason(&error) == "aborted" => return Err(error),
+                Err(error) if classify_notice_reason(&error) == "aborted" => return Err(error.into()),
                 Err(error) => {
-                    last_error = error;
+                    (last_error, other) = (error, true);
                     continue;
                 }
             };
@@ -159,13 +181,28 @@ impl MaintenanceCall<'_> {
                 shape: CallShape { request_kind: None, effort: effort.to_owned(), retry_529: false, prompt_cache },
             };
             match one_shot.call_prompt(&call, system, user).await {
-                Ok(out) => return Ok((out.text, route.model.clone())),
+                Ok(out) => match self.unusable(&out.text, out.cut, out.stop.as_ref(), label) {
+                    Some(error) => (last_error, unusable) = (error, true),
+                    None => return Ok((out.text, route.model.clone())),
+                },
                 Err(AgentError::Provider(error)) if matches!(route_fallback_verdict(&error), RouteVerdict::Hop) => {
-                    last_error = mixdog_ai::service::error_text::provider_cause_text(&error);
+                    (last_error, other) = (mixdog_ai::service::error_text::provider_cause_text(&error), true);
                 }
-                Err(error) => return Err(error.to_string()),
+                Err(error) => return Err(error.to_string().into()),
             }
         }
-        Err(last_error)
+        Err(MaintenanceFailure { message: last_error, unusable: unusable && !other })
+    }
+
+    /// Why a title answer is no title, so the next route is asked: the output cap or a broken stream stopped it (a
+    /// fragment, often ending in half a character the provider decoded as U+FFFD), or it holds U+FFFD anyway.
+    fn unusable(&self, text: &str, cut: bool, stop: Option<&StopReason>, label: &str) -> Option<String> {
+        if !matches!(self, Self::Title { .. }) {
+            return None;
+        }
+        if cut || is_output_limit(stop) {
+            return Some(format!("{label} answer was cut off before it ended"));
+        }
+        text.contains('\u{FFFD}').then(|| format!("{label} answer holds an undecodable character"))
     }
 }
