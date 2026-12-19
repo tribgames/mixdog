@@ -249,7 +249,7 @@ function counted<T>() {
 }
 
 /** A phone session over the sockets `sockets` hands out in turn, recording what it delivers and how it ends. */
-function phone(far: Awaited<ReturnType<typeof pc>>, sockets: Socket[]) {
+function phone(far: Awaited<ReturnType<typeof pc>>, sockets: Socket[], visible = () => true) {
   const state: ConnectorState = { active: null, current: null, parked: null };
   const messages = counted<unknown>();
   const closed: Array<{ code: number; reason: string }> = [];
@@ -257,6 +257,7 @@ function phone(far: Awaited<ReturnType<typeof pc>>, sockets: Socket[]) {
   const resumes = counted<number>();
   let dials = 0;
   const deps: RelayConnectorDeps = {
+    visible,
     pairing: () => relayE2EEPairingMaterial(far.identity),
     socketUrl: () => 'wss://relay.invalid/d/dev',
     createSocket: () => {
@@ -311,6 +312,39 @@ function phone(far: Awaited<ReturnType<typeof pc>>, sockets: Socket[]) {
 }
 
 const request = (id: number) => JSON.stringify({ id, method: 'thread/list', params: {} });
+
+test('a socket loss while parking leaves the peer available for wake', async (t) => {
+  const far = await pc({ resume: true, binaryRecords: true });
+  const first = far.socket();
+  const next = far.socket();
+  let visible = false;
+  const me = phone(far, [first, next], () => visible);
+  far.challenge(first);
+  const writer = await me.ready;
+  t.after(() => writer.close(1000, 'done'));
+  const session = me.state.current!;
+  const peer = me.state.active!;
+  const close = t.mock.method(peer, 'close');
+  let finishPark!: () => void;
+  const parking = new Promise<void>((started) => {
+    t.mock.method(peer, 'park', (notify: boolean) => notify && new Promise<void>((resolve) => {
+      finishPark = resolve;
+      started();
+    }));
+  });
+  session.suspend();
+  await parking;
+  first.onclose?.({ code: 1006, reason: '' });
+  finishPark();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(me.sinkClosed, []);
+  assert.equal(close.mock.callCount(), 0);
+  assert.equal(me.dials(), 0);
+  visible = true;
+  assert.equal(session.woke(), true);
+  far.challenge(next);
+  await me.taken();
+});
 
 test('a lost leg of a resumable session is taken up on the next leg with one proof: no hello, no close, each message once', async (t) => {
   const far = await pc({ resume: true, binaryRecords: true });
