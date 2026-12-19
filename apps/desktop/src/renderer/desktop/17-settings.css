@@ -904,7 +904,10 @@ html[data-mixdog-mobile-tabs] .desktop-loading-cancel {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-html[data-mixdog-mobile-tabs] .model-mgmt-dialog-body {
+/* The phone card's no-shrink children (shell-overrides.css) left this body a scroller with nothing to scroll,
+   and its contain kept a touch swipe from reaching the card: the body shrinks to scroll its rows itself. */
+html[data-mixdog-mobile-tabs] .model-mgmt-dialog > .model-mgmt-dialog-body {
+  flex-shrink: 1;
   padding-inline: var(--mx-dialog-inset);
 }
 .model-mgmt-head {

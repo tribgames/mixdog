@@ -477,6 +477,7 @@
   appearance: none;
   background: transparent;
   cursor: pointer;
+  touch-action: pan-y;
 }
 .provider-account-cap input::-webkit-slider-thumb {
   appearance: none;
