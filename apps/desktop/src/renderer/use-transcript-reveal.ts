@@ -9,6 +9,12 @@ import { transcriptScrollPosition } from './use-transcript-follow';
 const readerPlaced = () => true;
 const notAsking = () => false;
 
+/** How long a visit stays hidden on what settles its rows' boxes (a parse, a relearn, the dock's inset, a font, the
+ *  list's layout, older pages filling the view) before it is shown as it stands; past the entry's `entry-waiting` record
+ *  (use-conversation-timeline.ts `TRANSCRIPT_ENTRY_REPORT_MS`), so the waits are on file first. Where the reader is put
+ *  is never given up on: shown elsewhere, the rows would jump once it lands. */
+export const TRANSCRIPT_REVEAL_SETTLE_BOUND_MS = 6_000;
+
 /** A body still to parse (a reply's Markdown), not a turn's changes read: those draw from the turn's records. */
 export const BODY_PENDING = '[data-transcript-pending]:not([data-transcript-pending="read"])';
 // A reply still streaming: its box changes for as long as it streams, and is never waited for.
@@ -72,8 +78,8 @@ function fontLoadingInView(root: HTMLElement, space: HTMLElement): boolean {
  * kept their boxes is shown in the frame of the switch, one that must lay out again (the pane resized, the text size
  * changed while away) once it has. What changes only out of view, or arrives later (a body parsed above the view, a
  * page of older rows above a full view, a dock band whose read answers, the dock's height moving on), is not waited
- * for: the list keeps its reader's anchor, or its end, as each lands (TranscriptList.tsx). No elapsed time presents a
- * view. No scroll is written here.
+ * for: the list keeps its reader's anchor, or its end, as each lands (TranscriptList.tsx). Elapsed time presents a view
+ * only past `TRANSCRIPT_REVEAL_SETTLE_BOUND_MS`, and never before its reader is placed. No scroll is written here.
  */
 export function useTranscriptReveal({
   identity,
@@ -143,6 +149,8 @@ export function useTranscriptReveal({
   growingRef.current = growing;
   const askingRef = useRef(asking);
   askingRef.current = asking;
+  /** When this visit's rows were first looked at: its settle bound counts from there. */
+  const lookedSince = useRef({ key: '', at: 0 });
   useLayoutEffect(() => {
     if (revealedTimeline === visitKey) return undefined;
     if (waits) waits.current = null;
@@ -151,6 +159,8 @@ export function useTranscriptReveal({
       return undefined;
     }
     if (!enabled || provisional) return undefined;
+    const lookKey = `${visitKey}\n${reentry ?? ''}`;
+    if (lookedSince.current.key !== lookKey) lookedSince.current = { key: lookKey, at: performance.now() };
     let frame = 0;
     let cancelled = false;
     // A gesture still under way when the visit began was made on an earlier one (the reader scrolled, then switched
@@ -163,6 +173,7 @@ export function useTranscriptReveal({
         ? position.maxScrollTop - position.top <= 1 || root.scrollHeight - root.clientHeight - root.scrollTop <= 1
         : placedRef.current();
       if (!set) return 'reader';
+      if (performance.now() - lookedSince.current.at >= TRANSCRIPT_REVEAL_SETTLE_BOUND_MS) return null;
       if (position.maxScrollTop < 1 && (growingRef.current || askingRef.current())) return 'read-older';
       if (root.hasAttribute(TRANSCRIPT_RELEARN_ATTRIBUTE)) return 'relearn';
       if (!dockInsetMatches(root)) return 'dock-inset';
@@ -220,6 +231,6 @@ export function useTranscriptReveal({
       cancelAnimationFrame(frame);
       stopInset?.();
     };
-  }, [content, draft, enabled, hasScrollGesture, provisional, revealedTimeline, viewport, visitKey, waits]);
+  }, [content, draft, enabled, hasScrollGesture, provisional, reentry, revealedTimeline, viewport, visitKey, waits]);
   return draft || !enabled || revealedTimeline === visitKey;
 }

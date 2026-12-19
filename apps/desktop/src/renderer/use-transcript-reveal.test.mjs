@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
-import { useTranscriptReveal } from './use-transcript-reveal';
+import { TRANSCRIPT_REVEAL_SETTLE_BOUND_MS, useTranscriptReveal } from './use-transcript-reveal';
 
-// Longer than any wait the reveal once gave up after: no elapsed time presents a view.
+// Longer than any settle bound: elapsed time never puts a visit up before its reader is placed.
 const LONG_MS = 60_000;
 
 // A visit is shown once its rows are mounted where they rest: its reader where the visit puts it (on the end, or on its
@@ -42,6 +42,7 @@ function mount(t, { scrollHeight = 100, pinned = false, draft = false, hasScroll
   let visit = 0;
   let placed = true;
   let provisional = false;
+  let enabled = true;
   function Harness() {
     revealed = useTranscriptReveal({
       identity,
@@ -49,7 +50,7 @@ function mount(t, { scrollHeight = 100, pinned = false, draft = false, hasScroll
       pinned,
       placed: () => placed,
       provisional,
-      enabled: true,
+      enabled,
       draft,
       viewport,
       content,
@@ -92,6 +93,11 @@ function mount(t, { scrollHeight = 100, pinned = false, draft = false, hasScroll
     },
     preview: () => {
       provisional = true;
+      render();
+    },
+    /** The list's rows are in hand (`enabled`), or not yet. */
+    rows: (next) => {
+      enabled = next;
       render();
     },
     scrollOffEnd: () => {
@@ -315,4 +321,48 @@ test('clearing relearn before a requested window commits stays held via data-ent
   space.setAttribute('data-entry-layout', 'ready');
   entry.tick(32);
   assert.equal(entry.revealed(), true);
+});
+
+test('rows that never settle in view are shown at the settle bound, not before', async (t) => {
+  const entry = mount(t);
+  pendingRow(entry, { height: 140, top: 0, bottom: 140 });
+  const view = entry.document.getElementById('viewport');
+  view.setAttribute('data-transcript-relearn', '');
+  entry.visit('other');
+  await entry.settleCommit();
+  entry.tick(TRANSCRIPT_REVEAL_SETTLE_BOUND_MS - 1);
+  assert.equal(entry.revealed(), false, 'still settling inside the bound');
+  assert.deepEqual(entry.waits.current, ['relearn']);
+  entry.tick(TRANSCRIPT_REVEAL_SETTLE_BOUND_MS);
+  assert.equal(entry.revealed(), true, 'shown as it stands once the bound passes');
+});
+
+test('the settle bound counts from the first look at the rows, not from the visit', async (t) => {
+  const entry = mount(t);
+  await entry.settleCommit();
+  entry.document.getElementById('viewport').setAttribute('data-transcript-relearn', '');
+  entry.rows(false);
+  entry.visit('late-rows');
+  entry.tick(LONG_MS);
+  entry.rows(true);
+  await entry.settleCommit();
+  entry.tick(LONG_MS + 16);
+  assert.equal(entry.revealed(), false, 'rows that arrive late still get the whole bound to settle');
+  entry.tick(LONG_MS + TRANSCRIPT_REVEAL_SETTLE_BOUND_MS);
+  assert.equal(entry.revealed(), true);
+});
+
+test('the settle bound never shows a visit whose reader is not placed', async (t) => {
+  const entry = mount(t);
+  await entry.settleCommit();
+  entry.place(false);
+  entry.document.getElementById('viewport').setAttribute('data-transcript-relearn', '');
+  entry.visit('other');
+  await entry.settleCommit();
+  entry.tick(LONG_MS);
+  assert.equal(entry.revealed(), false);
+  assert.deepEqual(entry.waits.current, ['reader']);
+  entry.place(true);
+  entry.tick(LONG_MS + 16);
+  assert.equal(entry.revealed(), true, 'placed past the bound, the rows still settling are shown');
 });
