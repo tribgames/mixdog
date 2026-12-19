@@ -383,7 +383,7 @@ fn preflight_destination_ops(dest_root: &Path, ops: &[DiffOp], symlinks_enabled:
         if creates_new {
             let target = join_repo_rel(dest_root, &op.new_path);
             if let Ok(meta) = std::fs::symlink_metadata(&target) {
-                if meta.is_dir() || include::is_junction(&meta) {
+                if meta.is_dir() || include::is_directory_link(&meta) {
                     bad_paths.insert(op.new_path.clone());
                     reasons.push(format!("{}: directory already exists at target path", op.new_path));
                 } else if !removed_keys.contains(&fs_path_key(&op.new_path)) {
@@ -404,7 +404,7 @@ fn preflight_destination_ops(dest_root: &Path, ops: &[DiffOp], symlinks_enabled:
             let source = join_repo_rel(dest_root, &op.old_path);
             match std::fs::symlink_metadata(&source) {
                 Ok(meta) => {
-                    if meta.is_dir() || include::is_junction(&meta) {
+                    if meta.is_dir() || include::is_directory_link(&meta) {
                         bad_paths.insert(op.old_path.clone());
                         reasons.push(format!("{}: destination path is a directory", op.old_path));
                     } else if op.old_mode == "120000" && symlinks_enabled && !meta.file_type().is_symlink() {

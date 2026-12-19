@@ -499,6 +499,20 @@ pub(crate) fn is_junction(_: &std::fs::Metadata) -> bool {
     false
 }
 
+/// A reparse point Windows marks as a directory: a junction or a directory symlink. A file symlink is a reparse point
+/// too, but not a directory.
+#[cfg(windows)]
+pub(crate) fn is_directory_link(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    let attributes = meta.file_attributes();
+    attributes & 0x400 != 0 && attributes & 0x10 != 0
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_directory_link(_: &std::fs::Metadata) -> bool {
+    false
+}
+
 /// Puts back the links `remove_include_links` took away after a removal that did not go
 /// through. A path that exists again is left alone; an earlier version's dependency link is
 /// never put back.
