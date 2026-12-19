@@ -10,6 +10,7 @@ import {
   useState,
 } from 'react';
 import { flushSync } from 'react-dom';
+import { currentMatchRect } from './conversation-find-highlight';
 import { useActiveRowIndexes } from './transcript-list-active-rows';
 import { useSessionAttentionIndex } from './session-attention-index';
 import { useSurfaceActive } from './surface-activity';
@@ -20,6 +21,7 @@ import {
   mountedFlowRows,
   TranscriptFlowModel,
 } from './transcript-flow-virtualizer';
+import { END_TOLERANCE_PX } from './transcript-follow-rules';
 import { dockInsetMatches, useDockInset } from './transcript-list-dock-inset';
 import type { MarkdownParseOffscreenMode } from './markdown-parse-offscreen';
 import { useTranscriptRowEstimates } from './transcript-list-estimates';
@@ -184,7 +186,7 @@ export function TranscriptList({
   const easingPaintedRef = useRef(new Map<unknown, number>());
   const domTop = useRef<number | null>(null);
   /** A reader's place the list put as near as the rows allowed and still owes: its row and the offset asked for. */
-  const owedPlaceRef = useRef<{ key: unknown; index: number; top: number } | null>(null);
+  const owedPlaceRef = useRef<{ key: unknown; index: number; top: number; find?: string } | null>(null);
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
 
@@ -445,7 +447,8 @@ export function TranscriptList({
       if (!dockInsetMatches(element)) return { flow: false, entry: false };
       const readerSettled =
         followingRef.current && !heldEndRef.current
-          ? !endPinRafRef.current && Math.max(0, element.scrollHeight - element.clientHeight) - element.scrollTop <= 1.5
+          ? !endPinRafRef.current &&
+            Math.max(0, element.scrollHeight - element.clientHeight) - element.scrollTop <= END_TOLERANCE_PX
           : !pendingPlaceRef.current;
       if (!readerSettled) return { flow: false, entry: false };
       return mountedRowsReadiness({
@@ -888,7 +891,7 @@ export function TranscriptList({
     getRowStart: (index) => model.rowStart(index),
     getRowSize: (index) => model.sizeAt(index),
     findRowEndingAfter: (y) => model.findRowEndingAfter(y),
-    landReaderPlace: (index, key, topSpec) => {
+    landReaderPlace: (index, key, topSpec, find) => {
       const element = viewport.current;
       if (!element?.isConnected) return null;
       const rowEl = rowElementsRef.current.get(key);
@@ -903,7 +906,18 @@ export function TranscriptList({
       const rowRect = rowEl.getBoundingClientRect();
       if (viewRect.height <= 0) return null;
       const shownHeight = Math.max(0, viewRect.height - bottomInset.current);
-      const top = topSpec === 'center' ? Math.max(0, (shownHeight - rowRect.height) / 2) : topSpec;
+      // A row taller than the view would hide a find's match deep in it: the match is put mid-view instead.
+      const finding = topSpec === 'center' ? find : undefined;
+      const match = finding && rowRect.height > shownHeight ? currentMatchRect(rowEl, finding) : null;
+      const top =
+        topSpec !== 'center'
+          ? topSpec
+          : match
+            ? shownHeight / 2 - (match.top - rowRect.top + match.height / 2)
+            : Math.max(0, (shownHeight - rowRect.height) / 2);
+      // The match is not where it will show yet (its text still to parse, or in a block parked out of the DOM): the
+      // find's place stays owed until it does.
+      const awaitsMatch = Boolean(finding) && (match ? match.parked : rowEl.querySelector(BODY_PENDING) !== null);
       const inset = readScrollInset();
       const targetViewportOffset = inset + top;
       const drift = rowRect.top - viewRect.top - targetViewportOffset;
@@ -935,8 +949,8 @@ export function TranscriptList({
       // An offset the extent cannot reach yet (the rows under it, or the row itself, not grown to it) stays owed: it is
       // put again as the rows change (`landOwedPlace`), until it is reached.
       const reached = Math.abs(settledRect.top - viewRect.top - targetViewportOffset) < 0.5;
-      owedPlaceRef.current = reached ? null : { key, index, top };
-      if (reached) settleOwedPlaceRef.current();
+      owedPlaceRef.current = awaitsMatch ? { key, index, top, find } : reached ? null : { key, index, top };
+      if (!owedPlaceRef.current) settleOwedPlaceRef.current();
       return top;
     },
     owesReaderPlace: () => owedPlaceRef.current !== null,
@@ -958,6 +972,7 @@ export function TranscriptList({
     const index = model.indexOfKey(owed.key, owed.index);
     const past =
       rowEl?.isConnected === true &&
+      owed.find === undefined &&
       -owed.top >= rowEl.getBoundingClientRect().height &&
       !rowEl.querySelector(BODY_PENDING);
     if (followingRef.current || hasScrollGestureRef.current() || index < 0 || !rowEl?.isConnected || past) {
@@ -965,7 +980,7 @@ export function TranscriptList({
       return false;
     }
     noteScrollJumpEvent('owed-place', owed.key, owed.top);
-    hostRef.current.landReaderPlace(index, owed.key, owed.top);
+    hostRef.current.landReaderPlace(index, owed.key, owed.find === undefined ? owed.top : 'center', owed.find);
     if (owedPlaceRef.current && !spacer.current?.querySelector(BODY_PENDING)) letGoOwedPlace();
     return true;
   };

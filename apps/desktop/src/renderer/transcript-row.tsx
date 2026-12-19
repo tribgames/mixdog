@@ -90,6 +90,17 @@ export { MarkdownBody };
 
 export const SENT_PASTE_PREVIEW_LINES = 20;
 
+/** A paste's first `SENT_PASTE_PREVIEW_LINES` lines, and the lines after them (null when it has no more), each joined by
+ *  '\n' as split: only the line breaks up to the cut are looked for. */
+export function sentPastePreview(text: string): { head: string; rest: string | null } {
+  let cut = -1;
+  for (let line = 0; line < SENT_PASTE_PREVIEW_LINES; line += 1) {
+    cut = text.indexOf('\n', cut + 1);
+    if (cut < 0) return { head: text, rest: null };
+  }
+  return { head: text.slice(0, cut), rest: text.slice(cut + 1) };
+}
+
 /** A sent paste inline; past 20 lines only the first 20 are rendered until expanded. */
 export function SentPasteBlock({ text }: { text?: string }) {
   const id = useId();
@@ -97,14 +108,14 @@ export function SentPasteBlock({ text }: { text?: string }) {
   const keepReadingPoint = useKeepReadingPoint();
   const control = useRef<HTMLButtonElement>(null);
   const full = text ?? '';
-  const lines = full.split('\n');
-  const long = lines.length > SENT_PASTE_PREVIEW_LINES;
+  const { head, rest } = sentPastePreview(full);
+  const long = rest !== null;
   const collapsed = long && !expanded;
   const toggle = (point: Element) => keepReadingPoint(point, () => setExpanded((value) => !value));
   return (
     <>
       <p id={id} className={collapsed ? 'message-pasted-text message-pasted-text-collapsed' : 'message-pasted-text'}>
-        {collapsed ? lines.slice(0, SENT_PASTE_PREVIEW_LINES).join('\n') : full}
+        {collapsed ? head : full}
       </p>
       {long && (
         <button
@@ -122,7 +133,7 @@ export function SentPasteBlock({ text }: { text?: string }) {
       {/* The hint goes as the paste opens: the toggle, which stays, holds the reader's place. */}
       <FoldedFindHint
         folded={collapsed}
-        text={() => lines.slice(SENT_PASTE_PREVIEW_LINES).join('\n')}
+        text={() => rest ?? ''}
         onOpen={() => control.current && toggle(control.current)}
       />
     </>

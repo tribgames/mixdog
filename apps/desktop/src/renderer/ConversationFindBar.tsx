@@ -176,7 +176,7 @@ export function useConversationFind({
 
   const view = useCallback(() => (viewport.current ? readerRows(viewport.current) : null), [viewport]);
   const jump = useCallback(
-    (match: FindMatch) => {
+    (match: FindMatch, text: string) => {
       setCurrentKey(match.key);
       if (match.position === undefined) {
         toEnd();
@@ -184,7 +184,7 @@ export function useConversationFind({
       }
       if (!readerPane) return;
       pauseFollow();
-      openReaderPlace(readerPane, sessionKey, { position: match.position, key: match.key, top: 'center' });
+      openReaderPlace(readerPane, sessionKey, { position: match.position, key: match.key, top: 'center', find: text });
     },
     [readerPane, pauseFollow, sessionKey, toEnd]
   );
@@ -199,7 +199,7 @@ export function useConversationFind({
         setCurrentKey(null);
         return;
       }
-      if (move === 'always' || (move === 'new' && !held)) jump(match);
+      if (move === 'always' || (move === 'new' && !held)) jump(match, text);
       else setCurrentKey(match.key);
     },
     [jump, matchesFor, view]
@@ -222,9 +222,9 @@ export function useConversationFind({
   const step = useCallback(
     (direction: 1 | -1) => {
       const match = stepMatch(matches, currentRef.current, direction, view());
-      if (match) jump(match);
+      if (match) jump(match, query);
     },
-    [jump, matches, view]
+    [jump, matches, query, view]
   );
   // With no current match among the rows (a first one streaming in for a query that had none, the current one rewound
   // away), the nearest the reader's view becomes current where it is.

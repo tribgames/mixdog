@@ -32,38 +32,108 @@ function registry(): { hits: HighlightSet; current: HighlightSet } | null {
   return { hits, current };
 }
 
-/** The ranges of `needle` (folded) in the text `scope` shows, its controls (a fold's own toggle or hint) left out. */
-function rangesIn(scope: Element, needle: string): Range[] {
-  const document = scope.ownerDocument;
-  const walker = document.createTreeWalker(scope, 4 /* NodeFilter.SHOW_TEXT */);
-  const nodes: { node: Text; start: number }[] = [];
-  let text = '';
+/** The text each block parked out of the DOM showed, by the box standing for it (markdown-block.tsx). */
+const parkedTexts = new WeakMap<Element, string>();
+
+export function rememberParkedText(box: Element, text: string): void {
+  parkedTexts.set(box, text);
+}
+
+/** The pieces of text `scope` shows in reading order: its text nodes, its controls (a fold's own toggle or hint) left
+ *  out, and a parked block's box as the text the block showed. */
+function piecesOf(scope: Element): { node: Node; text: string; parked: boolean }[] {
+  const walker = scope.ownerDocument.createTreeWalker(scope, 1 | 4 /* NodeFilter.SHOW_ELEMENT | SHOW_TEXT */);
+  const pieces: { node: Node; text: string; parked: boolean }[] = [];
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.nodeType !== 3) {
+      const parked = parkedTexts.get(node as Element);
+      if (parked !== undefined) pieces.push({ node, text: parked, parked: true });
+      continue;
+    }
     if (node.parentElement?.closest('button')) continue;
-    nodes.push({ node: node as Text, start: text.length });
-    text += node.nodeValue ?? '';
+    pieces.push({ node, text: node.nodeValue ?? '', parked: false });
   }
-  const ranges: Range[] = [];
-  if (!nodes.length) return ranges;
+  return pieces;
+}
+
+/** The text `element` shows, as find reads it. */
+export function shownTextOf(element: Element): string {
+  return piecesOf(element)
+    .map((piece) => piece.text)
+    .join('');
+}
+
+/** A match in a parked block: the block's box, and how far into the box's text it begins. */
+interface ParkedHit {
+  readonly box: Element;
+  readonly ratio: number;
+}
+type Hit = Range | ParkedHit;
+const inDom = (hit: Hit): hit is Range => !('box' in hit);
+
+/** The matches of `needle` (folded) in the text `scope` shows, in reading order. */
+function hitsIn(scope: Element, needle: string): Hit[] {
+  const document = scope.ownerDocument;
+  const pieces: { node: Node; text: string; parked: boolean; start: number }[] = [];
+  let text = '';
+  for (const piece of piecesOf(scope)) {
+    pieces.push({ ...piece, start: text.length });
+    text += piece.text;
+  }
+  const hits: Hit[] = [];
+  if (!pieces.length) return hits;
   const folded = foldCase(text);
-  const at = (offset: number, end: boolean): { node: Text; offset: number } => {
-    let index = nodes.length - 1;
-    while (index > 0 && (nodes[index] as { start: number }).start > offset - (end ? 1 : 0)) index -= 1;
-    const entry = nodes[index] as { node: Text; start: number };
-    return { node: entry.node, offset: offset - entry.start };
+  const at = (offset: number, end: boolean) => {
+    let index = pieces.length - 1;
+    while (index > 0 && (pieces[index] as { start: number }).start > offset - (end ? 1 : 0)) index -= 1;
+    const piece = pieces[index] as (typeof pieces)[number];
+    return { piece, offset: offset - piece.start };
   };
   for (let from = folded.indexOf(needle); from >= 0; from = folded.indexOf(needle, from + needle.length)) {
     const start = at(from, false);
     const end = at(from + needle.length, true);
-    const range = document.createRange();
-    range.setStart(start.node, start.offset);
-    range.setEnd(end.node, end.offset);
-    ranges.push(range);
+    if (start.piece.parked) {
+      hits.push({ box: start.piece.node as Element, ratio: start.offset / Math.max(1, start.piece.text.length) });
+    } else if (end.piece.parked) {
+      hits.push({ box: end.piece.node as Element, ratio: 0 });
+    } else {
+      const range = document.createRange();
+      range.setStart(start.piece.node, start.offset);
+      range.setEnd(end.piece.node, end.offset);
+      hits.push(range);
+    }
   }
-  return ranges;
+  return hits;
 }
 
 const ROW = '.transcript-virtual-row';
+
+/** Every match of `needle` (folded) in the text `row` shows, in reading order. */
+function rowHits(row: Element, needle: string): Hit[] {
+  const hits: Hit[] = [];
+  for (const scope of row.querySelectorAll(TEXT_SCOPES)) {
+    if (scope.parentElement?.closest(TEXT_SCOPES)) continue;
+    hits.push(...hitsIn(scope, needle));
+  }
+  return hits;
+}
+
+/** Where on screen the match of `query` the find bar marks current in `row` (its first) stands, or null when the row
+ *  shows none. `parked`: it is in a parked block, where only the box's height tells its place. */
+export function currentMatchRect(
+  row: Element,
+  query: string
+): { top: number; height: number; parked: boolean } | null {
+  const needle = foldCase(query);
+  const first = needle ? rowHits(row, needle)[0] : undefined;
+  if (!first) return null;
+  if (inDom(first)) {
+    const rect = first.getBoundingClientRect();
+    return { top: rect.top, height: rect.height, parked: false };
+  }
+  const rect = first.box.getBoundingClientRect();
+  return { top: rect.top + rect.height * first.ratio, height: 0, parked: true };
+}
 
 /** One find bar's marks over the rows of `root`: painted whole when the query or the current row changes, and row by
  *  row after that, only for the rows a change in the list touched (a row mounted, a reply streaming in). */
@@ -84,17 +154,15 @@ export function createFindPainter(root: Element) {
   const paintRow = (row: HTMLElement): void => {
     clearRow(row);
     if (!needle || !row.isConnected) return;
-    const hits: Range[] = [];
-    for (const scope of row.querySelectorAll(TEXT_SCOPES)) {
-      if (scope.parentElement?.closest(TEXT_SCOPES)) continue;
-      hits.push(...rangesIn(scope, needle));
-    }
+    const found = rowHits(row, needle);
+    const hits = found.filter(inDom);
     const current: Range[] = [];
     if (currentKey !== '' && row.dataset.timelineKey === currentKey) {
       // Whether the row shows its match, or its fold hint takes the mark.
-      row.setAttribute('data-find-current', hits.length ? 'text' : 'fold');
-      const first = hits.shift();
-      if (first) current.push(first);
+      row.setAttribute('data-find-current', found.length ? 'text' : 'fold');
+      // One in a parked block is marked once the block is back.
+      const first = found[0];
+      if (first && inDom(first)) current.push(hits.shift() as Range);
     }
     if (!hits.length && !current.length) return;
     painted.set(row, { hits, current });

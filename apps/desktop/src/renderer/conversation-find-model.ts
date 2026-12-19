@@ -8,7 +8,7 @@ import { isMarkdownPage, type MarkdownPageItem, type MarkdownUnit, publishedPage
 import { renderedFallbackCode } from './MarkdownSourceFallback';
 import { readCachedStreamingMarkdownAst, syncMarkdownParser } from './markdown-worker-client';
 import { extractPastedTextMarkers, sentPastes, storedPasteRead } from './transcript-attachments';
-import { isVisibleTranscriptItem, SENT_PASTE_PREVIEW_LINES, userTranscriptDisplayText } from './transcript-row';
+import { isVisibleTranscriptItem, sentPastePreview, userTranscriptDisplayText } from './transcript-row';
 import type { TranscriptRowModel } from './transcript-rows';
 
 /** A row that holds the query. `index` is the row's place in the rows it was found in, read at once and never kept. */
@@ -79,9 +79,9 @@ function userText(item: TranscriptItem, session: string): PromptText {
   for (const index of chips.keys()) {
     const pasted = pastes[index]?.text ?? '';
     if (!pasted) continue;
-    const lines = pasted.split('\n');
-    shown.push(lines.slice(0, SENT_PASTE_PREVIEW_LINES).join('\n'));
-    folded.push(lines.slice(SENT_PASTE_PREVIEW_LINES).join('\n'));
+    const { head, rest } = sentPastePreview(pasted);
+    shown.push(head);
+    folded.push(rest ?? '');
   }
   const waiting = pastes.filter((paste) => paste.text === undefined && paste.id).map((paste) => paste.id);
   return { text: { shown: foldCase(shown.join('\n')), folded: foldCase(folded.join('\n')) }, waiting };

@@ -1,4 +1,5 @@
 import { createContext } from 'react';
+import { shownTextOf } from './conversation-find-highlight';
 import { markdownWorkCounts } from './markdown-work-counts';
 
 /** Attribute of a top-level block's element: the block's id. */
@@ -22,6 +23,8 @@ export interface ParkedBlock {
   beside: readonly [string, string];
   /** Width and type of the reply when measured. */
   basis: string;
+  /** The text the block showed: a find still reads it there (conversation-find-highlight.ts). */
+  text: string;
 }
 
 /** The blocks one element holds, and which of them are parked. */
@@ -152,7 +155,7 @@ function measureBlock(element: HTMLElement, rect: DOMRect, basis: string): Parke
   const before = rect.top - aboveRect.bottom;
   const after = belowRect.top - rect.bottom;
   if (before < 0 || after < 0 || rect.height <= 0) return null;
-  return { height: rect.height, before, after, beside: [above, below], basis };
+  return { height: rect.height, before, after, beside: [above, below], basis, text: shownTextOf(element) };
 }
 
 /** Whether the scroller's box tells distances (a hidden surface has none). */

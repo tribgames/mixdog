@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type MutableRefObject, type RefObjec
 import { flushSync } from 'react-dom';
 import type { TranscriptEntryWait } from '../shared/transcript-read-diagnostics';
 import { syncScrollProgress } from './scroll-progress';
+import { END_TOLERANCE_PX } from './transcript-follow-rules';
 import { dockInsetMatches, onDockInsetLaidOut, transcriptDockInset } from './transcript-list-dock-inset';
 import { TRANSCRIPT_ENTRY_LAYOUT_ATTRIBUTE, TRANSCRIPT_RELEARN_ATTRIBUTE } from './transcript-virtual-cache';
 import { transcriptScrollPosition } from './use-transcript-follow';
@@ -161,7 +162,8 @@ export function useTranscriptReveal({
     const holding = (root: HTMLElement, space: HTMLElement): TranscriptEntryWait | null => {
       const position = transcriptScrollPosition(root);
       const set = pinnedRef.current
-        ? position.maxScrollTop - position.top <= 1 || root.scrollHeight - root.clientHeight - root.scrollTop <= 1
+        ? position.maxScrollTop - position.top <= END_TOLERANCE_PX ||
+          root.scrollHeight - root.clientHeight - root.scrollTop <= END_TOLERANCE_PX
         : placedRef.current();
       if (!set) return 'reader';
       if (position.maxScrollTop < 1 && (growingRef.current || askingRef.current())) return 'read-older';

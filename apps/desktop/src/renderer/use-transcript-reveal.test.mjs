@@ -221,6 +221,15 @@ test('a visit that follows its end is not revealed before its end pin lands, how
   assert.equal(entry.revealed(), true, 'revealed in the frame the end is reached');
 });
 
+// At fractional display scaling the end pin's whole-pixel write can leave the reader short of the end by a fraction of a
+// pixel or two: the follow logic counts that as the end (transcript-follow-rules.ts END_TOLERANCE_PX).
+test('a visit that follows its end is revealed when its end pin lands within the end tolerance', async (t) => {
+  const entry = mount(t, { pinned: true, scrollHeight: 101.5 });
+  await entry.settleCommit();
+  entry.tick(16);
+  assert.equal(entry.revealed(), true);
+});
+
 test('a visit handed a place is not revealed before its reader is on its row, however long that takes', async (t) => {
   const entry = mount(t);
   await entry.settleCommit();

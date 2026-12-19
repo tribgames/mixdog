@@ -104,11 +104,48 @@ class FakeHighlight extends Set {
   priority = 0;
 }
 
+/** The markdown worker, answering the parses it was sent only when told to. There from the start: the worker host
+ *  remembers one it could not make for good. */
+const markdownWorker = (() => {
+  const sent = [];
+  let worker = null;
+  globalThis.Worker = class FakeMarkdownWorker {
+    handlers = new Map();
+    constructor() {
+      worker = this;
+    }
+    addEventListener(type, listener) {
+      this.handlers.set(type, listener);
+    }
+    postMessage(message) {
+      sent.push(message);
+    }
+    terminate() {}
+  };
+  return {
+    answerAll: () =>
+      act(async () => {
+        const { parseMarkdownToHast } = await import('./markdown-ast.ts');
+        // The host sends its next parse once the one before is answered.
+        while (sent.length) {
+          const message = sent.shift();
+          worker?.handlers.get('message')?.({ data: { id: message.id, root: parseMarkdownToHast(message.text) } });
+        }
+      }),
+  };
+})();
+
 let mounts = 0;
 
 /** `panel`: the conversation is a dock's sub-agent panel, in no pane, under its own reader scope. `follow`: the pane's
- *  real follow (use-transcript-follow.ts) drives the list's end and the find's moves, on the clock `follow` gives. */
-async function mountFind(t, texts, { older = null, panel = false, follow: clock = null } = {}) {
+ *  real follow (use-transcript-follow.ts) drives the list's end and the find's moves, on the clock `follow` gives.
+ *  `sizes`: a row's height by its index, where it is not `ROW`. `body`: what a row's message body shows, where it is not
+ *  its text in one paragraph (null). */
+async function mountFind(
+  t,
+  texts,
+  { older = null, panel = false, follow: clock = null, sizes = {}, body = null } = {}
+) {
   mounts += 1;
   const session = `s${mounts}`;
   const dom = new JSDOM("<div id='viewport'></div><div id='bar'></div><textarea id='composer'></textarea>", {
@@ -149,7 +186,7 @@ async function mountFind(t, texts, { older = null, panel = false, follow: clock 
   const made = new Map();
   const rowOf = (index, text, room) => {
     const key = `row-${index}`;
-    heights.set(key, ROW);
+    heights.set(key, sizes[index] ?? ROW);
     const held = made.get(key);
     if (held?.item.text === text && held.item.room === room) return held;
     const item = room ? { kind: 'notice', id: `m-${index}`, text, room } : { kind: 'assistant', id: `m-${index}`, text };
@@ -168,7 +205,7 @@ async function mountFind(t, texts, { older = null, panel = false, follow: clock 
     h(
       'article',
       { className: 'message assistant' },
-      h('div', { className: 'message-body' }, h('p', null, row.item.text))
+      h('div', { className: 'message-body' }, body?.(row) ?? h('p', null, row.item.text))
     );
   const state = { find: null, follow: null, paused: 0, ends: 0, ranges: 0 };
   // Every range the marks are built from.
@@ -344,6 +381,105 @@ test('a match in a row the list has not mounted is opened mid-view and marked on
   const [current] = view.marked('conversation-find-current');
   assert.equal(current?.toString(), 'Needle');
   assert.ok(row.contains(current.startContainer));
+});
+
+/** Ranges lie where their text runs down a row `tall` high: as far into the row as they are into its text. Returns a
+ *  range's top on screen. */
+function layTextDown(view, tall) {
+  const rangeTop = (range) => {
+    const row = range.startContainer.parentElement.closest('.transcript-virtual-row');
+    const walker = view.dom.window.document.createTreeWalker(row, 4 /* NodeFilter.SHOW_TEXT */);
+    let before = 0;
+    let total = 0;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node === range.startContainer) before = total + range.startOffset;
+      total += node.nodeValue.length;
+    }
+    return view.rowTop(row) + (tall * before) / total;
+  };
+  view.dom.window.Range.prototype.getBoundingClientRect = function getBoundingClientRect() {
+    const top = rangeTop(this);
+    return { top, bottom: top + 20, height: 20, left: 0, right: 60, width: 60, x: 0, y: top };
+  };
+  return rangeTop;
+}
+
+test('a match deep in a row taller than the view is put mid-view, not the row’s top', async (t) => {
+  const TALL = 2000;
+  const text = `${'Long reply line. '.repeat(100)}The Needle is here. ${'Tail line. '.repeat(10)}`;
+  const view = await mountFind(t, filler(40, { 35: text }), { sizes: { 35: TALL } });
+  const rangeTop = layTextDown(view, TALL);
+  await act(async () => view.state.find.openFind());
+  await view.type('needle');
+  assert.equal(view.count(), '1/1 messages');
+  const row = view.rowElement('row-35');
+  assert.ok(row, 'the matching row is mounted');
+  const [current] = view.marked('conversation-find-current');
+  assert.equal(current?.toString(), 'Needle');
+  const middle = rangeTop(current) + 10;
+  assert.ok(Math.abs(middle - VIEWPORT / 2) <= 1, `the match is mid-view (its middle at ${middle})`);
+});
+
+test('a long reply not parsed yet when the find opens it is put mid-view at its match once its text shows', async (t) => {
+  const TALL = 2000;
+  const { SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS } = await import('./markdown-worker-client.ts');
+  const { MarkdownResponse } = await import('./MarkdownResponse.tsx');
+  const text = `${'Long reply line. '.repeat(300)}The Needle is here. ${'Tail line. '.repeat(30)}`;
+  assert.ok(text.length > SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS, 'the reply parses off the main thread');
+  await markdownWorker.answerAll();
+  // An older reply, far from where the list enters and from the rows it parses ahead: never mounted, never parsed.
+  const view = await mountFind(t, filler(80, { 60: text }), {
+    sizes: { 60: TALL },
+    body: (row) => (row.key === 'row-60' ? h(MarkdownResponse, { text: row.item.text, streaming: false }) : null),
+  });
+  assert.equal(view.rowElement('row-60'), null, 'the reply starts unmounted');
+  const rangeTop = layTextDown(view, TALL);
+  await act(async () => view.state.find.openFind());
+  await view.type('needle');
+  assert.equal(view.count(), '1/1 messages');
+  const row = view.rowElement('row-60');
+  assert.ok(row?.querySelector('[data-transcript-pending]'), 'the reply had no parse when the reader was put on it');
+  await markdownWorker.answerAll();
+  await view.settle();
+  assert.equal(row.querySelector('[data-transcript-pending]'), null, 'the reply shows its parse');
+  const [current] = view.marked('conversation-find-current');
+  assert.equal(current?.toString(), 'Needle');
+  const middle = rangeTop(current) + 10;
+  assert.ok(Math.abs(middle - VIEWPORT / 2) <= 1, `the match is mid-view (its middle at ${middle})`);
+});
+
+test('a match in a block parked out of the DOM is put mid-view where it falls in the block’s box', async (t) => {
+  const TALL = 6 * VIEWPORT;
+  const BOX_TOP = 200;
+  const { MarkdownBlock } = await import('./markdown-block.tsx');
+  const block = `${'Parked line. '.repeat(200)}The Needle is here. ${'Parked line. '.repeat(200)}`;
+  const box = { height: 2000, before: 0, after: 0, beside: ['intro', 'outro'], basis: '', text: block };
+  const parking = { subscribe: () => () => {}, parked: (id) => (id === 'middle' ? box : null), sync: () => {} };
+  const view = await mountFind(t, filler(40, { 35: block }), {
+    sizes: { 35: TALL },
+    body: (row) =>
+      row.key === 'row-35'
+        ? [
+            h('p', { key: 'intro' }, 'Intro.'),
+            h(MarkdownBlock, { key: 'middle', id: 'middle', parking }, h('p', null, block)),
+            h('p', { key: 'outro' }, 'Outro.'),
+          ]
+        : null,
+  });
+  const proto = view.dom.window.HTMLElement.prototype;
+  const laidOut = proto.getBoundingClientRect;
+  proto.getBoundingClientRect = function getBoundingClientRect() {
+    if (!this.hasAttribute('data-md-parked')) return laidOut.call(this);
+    const top = view.rowTop(this.closest('.transcript-virtual-row')) + BOX_TOP;
+    return { top, bottom: top + box.height, height: box.height, left: 0, right: 600, width: 600, x: 0, y: top };
+  };
+  await act(async () => view.state.find.openFind());
+  await view.type('needle');
+  assert.equal(view.count(), '1/1 messages');
+  const row = view.rowElement('row-35');
+  assert.ok(row?.querySelector('[data-md-parked]'), 'the block holding the match is parked');
+  const match = view.rowTop(row) + BOX_TOP + (box.height * block.indexOf('Needle')) / block.length;
+  assert.ok(Math.abs(match - VIEWPORT / 2) <= 1, `the match is mid-view (at ${match})`);
 });
 
 test('Enter and Shift+Enter step through the matching messages and wrap at either end', async (t) => {

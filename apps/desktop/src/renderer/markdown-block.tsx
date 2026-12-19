@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode, useCallback, useLayoutEffect, useSyncExternalStore } from 'react';
+import { rememberParkedText } from './conversation-find-highlight';
 import { PARKED_ATTRIBUTE, type ParkedBlocks } from './markdown-block-parking';
 
 /** One block of a reply: its element, or while it is parked the box that
@@ -15,6 +16,9 @@ export function MarkdownBlock({ id, parking, children }: { id: string; parking: 
     return (
       <div
         key="parked"
+        ref={(box) => {
+          if (box) rememberParkedText(box, parked.text);
+        }}
         {...{ [PARKED_ATTRIBUTE]: id }}
         aria-hidden="true"
         style={{ height: parked.height, marginTop: parked.before, marginBottom: parked.after }}
