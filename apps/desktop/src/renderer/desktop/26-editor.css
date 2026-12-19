@@ -1362,6 +1362,21 @@ html[data-mixdog-mobile-tabs] .editor-call-hierarchy-row {
   overflow: hidden;
   background: var(--mx-terminal-bg);
 }
+/* xterm's layers (up to z-index 10) paint over the surface's own drop-zone outline, so the
+   same outline (drag-feedback.css) is drawn again on a layer above them. */
+.dock-terminal-surface.mx-drop-zone {
+  position: relative;
+}
+.dock-terminal-surface.mx-drop-zone::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 11;
+  pointer-events: none;
+  outline: 1.5px solid var(--mx-accent);
+  outline-offset: -1.5px;
+  border-radius: var(--mx-radius-md);
+}
 /* Find in terminal (Ctrl+F): one row floating at the terminal's top right. */
 .dock-terminal-surface:has(> :is(.terminal-find, .terminal-link-hint)) {
   position: relative;

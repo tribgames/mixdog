@@ -683,6 +683,9 @@ test('Settings shortcut list matches the live keymap and omits no bound key', as
   assert.equal(renderedSet.has('Alt+Z'), true);
   assert.equal(renderedSet.has('Ctrl+←'), false, 'stale Ctrl+← must not be listed');
   assert.equal(renderedSet.has('Ctrl+→'), false, 'stale Ctrl+→ must not be listed');
+  // Surface-owned moves: the tab strip's and every reorderable list's.
+  for (const label of ['Ctrl+Shift+PageUp', 'Ctrl+Shift+PageDown', 'Alt+↑', 'Alt+↓'])
+    assert.equal(renderedSet.has(label), true, `Settings shortcut list is missing ${label}`);
 
   // Sweep the live keymap across modifier+key combinations so any key bound by
   // `useWorkspaceShortcuts` outside Settings fails immediately.

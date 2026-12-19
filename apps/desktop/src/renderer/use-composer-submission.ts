@@ -305,8 +305,8 @@ interface ComposerSubmissionOptions {
   selectedSkill?: string;
   onSkillSubmitted?(name: string): void;
   /** Called right after submission clears input-tray items (`attachments` for React state, `store` for external
-   *  stores) so the tray snaps closed in the matching commit rather than easing. */
-  onTrayCleared?(kind: 'attachments' | 'store'): void;
+   *  stores) or the draft (`draft`) so the tray or field snaps closed in the matching commit rather than easing. */
+  onTrayCleared?(kind: 'attachments' | 'store' | 'draft'): void;
   /** The pane's session: its queued visualize feedback rides with the send. */
   sessionId?: string;
   /** The conversation the composer shows (`draft:<id>` for a new-task draft,
@@ -425,6 +425,7 @@ export function useComposerSubmission({
         return;
       }
       const origin = routeRef.current;
+      if (editorDraft && draftRef.current === editorDraft) onTrayCleared?.('draft');
       setDraft((current) => (current === editorDraft ? '' : current));
       const removedAttachments = new Set(submittedAttachments.map((attachment) => attachment.id));
       removeAttachments(removedAttachments);
@@ -454,6 +455,7 @@ export function useComposerSubmission({
     [
       attachmentsRef,
       commandBusy,
+      draftRef,
       executeSlash,
       historyNavigation,
       mergeRestoredAttachments,
@@ -642,6 +644,7 @@ export function useComposerSubmission({
           },
           sessionId
         );
+        if (editorDraft && draftRef.current === editorDraft) onTrayCleared?.('draft');
         setDraft((current) => (current === editorDraft ? '' : current));
         if (quotes.length && sessionId) {
           const beforeCount = replyQuotesFor(sessionId).length;

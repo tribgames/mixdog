@@ -445,6 +445,10 @@ html[data-mixdog-mobile-tabs] .studio-panel .studio-board-count {
   box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-muted);
   cursor: pointer;
 }
+/* A draggable tile's open button keeps the tile's grab cursor (drag-feedback.css). */
+.studio-tile[data-drag-handle] .studio-tile-open {
+  cursor: inherit;
+}
 .studio-tile.selected .studio-tile-open {
   box-shadow: inset 0 0 0 1px var(--mx-border-strong);
 }
@@ -1014,26 +1018,13 @@ html[data-mixdog-mobile-tabs] .studio-tile[data-size="tiny"] .studio-tile-warnin
   position: relative;
   width: 44px;
   height: 44px;
-  cursor: grab;
 }
-.studio-ref:active {
-  cursor: grabbing;
-}
-.studio-ref[data-dragging="true"],
-.studio-slot[data-dragging="true"] {
-  opacity: var(--mx-op-dim);
-}
+/* The shared column drop line (drag-feedback.css) in the gap beside a tile. */
 .studio-ref[data-drop-position]::before,
 .studio-slot[data-drop-position]::before {
-  content: "";
-  position: absolute;
   z-index: 2;
   top: 3px;
   bottom: 3px;
-  width: 8px;
-  background:
-    radial-gradient(circle 4px at 4px 4px, var(--mx-accent) 98%, transparent) top / 8px 8px no-repeat,
-    linear-gradient(var(--mx-accent), var(--mx-accent)) center / 2px 100% no-repeat;
 }
 .studio-ref[data-drop-position="before"]::before,
 .studio-slot[data-drop-position="before"]::before {
@@ -1177,9 +1168,6 @@ html[data-mixdog-mobile-tabs] .studio-tile[data-size="tiny"] .studio-tile-warnin
 }
 .studio-slot[data-tile] {
   width: 54px;
-}
-.studio-slot[draggable="true"] {
-  cursor: grab;
 }
 .studio-slot-box {
   position: relative;
@@ -1423,9 +1411,6 @@ html[data-mixdog-mobile-tabs] .studio-tile[data-size="tiny"] .studio-tile-warnin
 :root[data-mixdog-theme="light"]:not([data-mixdog-user-theme]):not([data-mixdog-skin]) .studio-drag-say {
   --mx-danger: #b61d1c;
   --mx-danger-bg: color-mix(in srgb, #fdeaea 70%, #fcfcfc);
-}
-.studio-tile[data-source] {
-  opacity: 0.45;
 }
 /* The held attachments the way in use does not send: a chip of their count, opening what each is. */
 .studio-kept {
@@ -1827,7 +1812,7 @@ html[data-mixdog-mobile-tabs] .studio-popover[data-phone-sheet] .studio-slider-e
   outline: 1.5px solid var(--mx-accent);
   outline-offset: -1.5px;
 }
-.dock-terminal-surface[data-dropping="true"],
+/* The .mx-drop-zone look (drag-feedback.css), on the stack inside the cell the drop props mark. */
 .pane-cell[data-file-dropping="true"] .pane-surface-stack {
   outline: 1.5px solid var(--mx-accent);
   outline-offset: -1.5px;
@@ -2174,7 +2159,6 @@ html[data-mixdog-mobile-tabs] .studio-composer[data-layout="stacked"] textarea {
   color: var(--mx-icon-muted);
   background: var(--mx-bg-layer-2);
   opacity: var(--mx-op-dim);
-  cursor: grab;
 }
 .studio-recent-item:is(:hover, :focus-within) .studio-recent-pick {
   opacity: 1;

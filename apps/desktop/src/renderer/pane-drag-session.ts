@@ -30,13 +30,18 @@ export type PaneDragFrame = PaneDragSession & {
   target: Element | null;
 };
 
-const listeners = new Set<(frame: PaneDragFrame) => void>();
+/** A listener returns false when the point it was shown takes no drop there. */
+type PaneDragListener = (frame: PaneDragFrame) => unknown;
+
+const listeners = new Set<PaneDragListener>();
 let activeSession: PaneDragSession | null = null;
 let settled = false;
 let previewActive = false;
 let sourceCleanup: (() => void) | null = null;
 type PaneDragPoint = { x: number; y: number; target: Element | null };
 let lastPoint: PaneDragPoint | null = null;
+/** The last real point was refused: a synthetic point keeps that answer. */
+let pointRefused = false;
 
 function paneDragPoint(event: DragEvent): PaneDragPoint | null {
   const x = event.clientX;
@@ -51,14 +56,16 @@ function paneDragPoint(event: DragEvent): PaneDragPoint | null {
   };
 }
 
-function publishPaneDrag(frame: PaneDragFrame): void {
+function publishPaneDrag(frame: PaneDragFrame): boolean {
+  let refused = false;
   for (const listener of [...listeners]) {
     try {
-      listener(frame);
+      if (listener(frame) === false) refused = true;
     } catch {
       // One consumer fault must not break the drag gesture.
     }
   }
+  return !refused;
 }
 
 function resetPaneDrag(): void {
@@ -68,6 +75,7 @@ function resetPaneDrag(): void {
   previewActive = false;
   sourceCleanup = null;
   lastPoint = null;
+  pointRefused = false;
   try {
     cleanup?.();
   } catch {
@@ -88,6 +96,7 @@ export function beginPaneDrag(
   previewActive = false;
   sourceCleanup = onFinish ?? null;
   lastPoint = null;
+  pointRefused = false;
   if (!event.dataTransfer) return;
   event.dataTransfer.effectAllowed = 'move';
   event.dataTransfer.setData(PANE_DRAG_MIME, session.key);
@@ -127,20 +136,23 @@ export function movePaneDrag(event: DragEvent): boolean {
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
     return false;
   }
-  event.preventDefault();
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
   const point = paneDragPoint(event);
-  if (!point) return true;
-  lastPoint = point;
-  previewActive = true;
-  publishPaneDrag({
-    ...session,
-    phase: 'move',
-    x: point.x,
-    y: point.y,
-    target: point.target,
-  });
-  return true;
+  if (point) {
+    lastPoint = point;
+    previewActive = true;
+    pointRefused = !publishPaneDrag({
+      ...session,
+      phase: 'move',
+      x: point.x,
+      y: point.y,
+      target: point.target,
+    });
+  }
+  // Claimed with "none" where no pane takes the drop: the OS shows its no-drop cursor, no drop
+  // follows, and a text field under the point does not take the dragged title instead.
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = pointRefused ? 'none' : 'move';
+  return !pointRefused;
 }
 
 export function dropPaneDrag(event: DragEvent): boolean {
@@ -188,7 +200,7 @@ export function finishPaneDrag(): void {
   resetPaneDrag();
 }
 
-export function subscribePaneDrag(listener: (frame: PaneDragFrame) => void): () => void {
+export function subscribePaneDrag(listener: PaneDragListener): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);

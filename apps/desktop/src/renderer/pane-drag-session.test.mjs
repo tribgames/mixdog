@@ -135,6 +135,26 @@ test('pane drag: cancelling the preview twice still accepts the drag and ends in
   assert.deepEqual(phases(), ['move', 'cancel']);
 });
 
+test('pane drag: a point no pane takes is claimed as no-drop, and a synthetic point keeps that answer', async (t) => {
+  const { beginPaneDrag, movePaneDrag, subscribePaneDrag, dragEvent, session, source } = await dragHarness(t);
+  let takes = false;
+  t.after(subscribePaneDrag(() => takes));
+  beginPaneDrag(dragEvent(10, 10, source), session, source);
+  const over = (x, y) => {
+    const event = dragEvent(x, y);
+    let prevented = false;
+    event.preventDefault = () => {
+      prevented = true;
+    };
+    return { taken: movePaneDrag(event), prevented, effect: event.dataTransfer.dropEffect };
+  };
+  assert.deepEqual(over(30, 50), { taken: false, prevented: true, effect: 'none' });
+  assert.deepEqual(over(0, 0), { taken: false, prevented: true, effect: 'none' });
+  takes = true;
+  assert.deepEqual(over(40, 60), { taken: true, prevented: true, effect: 'move' });
+  assert.deepEqual(over(0, 0), { taken: true, prevented: true, effect: 'move' });
+});
+
 test('pane drop zones follow the current pointer geometry', () => {
   const rect = {
     left: 0,

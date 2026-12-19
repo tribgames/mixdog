@@ -213,13 +213,13 @@ test('pinned icons drag before and after one another, keep More last, and restor
     Object.defineProperty(event, 'clientY', { value: clientY });
     return event;
   };
-  const drag = async (source, clientY) => {
+  const drag = async (source, clientY, accepted = true) => {
     measure();
     await act(async () => button(source).dispatchEvent(dragEvent('dragstart', 0)));
     const over = dragEvent('dragover', clientY);
     await act(async () => bar().dispatchEvent(over));
-    assert.equal(over.defaultPrevented, true);
-    assert.equal(dataTransfer.dropEffect, 'move');
+    assert.equal(over.defaultPrevented, accepted);
+    assert.equal(dataTransfer.dropEffect, accepted ? 'move' : 'none');
     await act(async () => bar().dispatchEvent(dragEvent('drop', clientY)));
     await act(async () => button(source).dispatchEvent(dragEvent('dragend', clientY)));
   };
@@ -243,17 +243,28 @@ test('pinned icons drag before and after one another, keep More last, and restor
     assert.deepEqual(selections, []);
     assert.equal(bar().querySelector('[data-drop-position]'), null);
 
-    // Self-drops and external payloads cannot reorder or open a destination.
-    await drag('sessions', 10);
+    // Self-drops and external payloads cannot reorder or open a destination; a drop
+    // that keeps the order is refused (no line, the no-drop cursor).
+    await drag('sessions', 10, false);
     await act(async () => bar().dispatchEvent(dragEvent('drop', 240)));
     assert.deepEqual(order(), expected);
     assert.deepEqual(selections, []);
     measure();
+    assert.equal(button('projects').dataset.dragHandle, '');
+    assert.equal(bar().querySelector('[data-activity-more]').hasAttribute('data-drag-handle'), false);
+    assert.equal(button('projects').hasAttribute('data-reordering'), false);
     await act(async () => button('projects').dispatchEvent(dragEvent('dragstart', 154)));
+    assert.equal(button('projects').dataset.reordering, 'true', 'the held icon dims in place');
     await act(async () => bar().dispatchEvent(dragEvent('dragover', 10)));
     assert.equal(button('sessions').dataset.dropPosition, 'before');
+    const overSelf = dragEvent('dragover', 154);
+    await act(async () => bar().dispatchEvent(overSelf));
+    assert.equal(overSelf.defaultPrevented, false);
+    assert.equal(dataTransfer.dropEffect, 'none');
+    assert.equal(bar().querySelector('[data-drop-position]'), null, 'no line where the order would stay');
     await act(async () => button('projects').dispatchEvent(dragEvent('dragend', 10)));
     assert.equal(bar().querySelector('[data-drop-position]'), null);
+    assert.equal(bar().querySelector('[data-reordering]'), null);
     assert.deepEqual(order(), expected);
 
     await drag('projects', 10);
@@ -264,6 +275,24 @@ test('pinned icons drag before and after one another, keep More last, and restor
     await act(async () => root.render(view()));
     assert.deepEqual(order(), saved);
     assert.equal(bar().lastElementChild.hasAttribute('data-activity-more'), true);
+
+    // Alt+ArrowUp/Down moves the focused icon one place and keeps focus on it.
+    const press = async (id, key) => {
+      const event = new window.KeyboardEvent('keydown', { key, altKey: true, bubbles: true, cancelable: true });
+      await act(async () => button(id).dispatchEvent(event));
+      return event.defaultPrevented;
+    };
+    assert.equal(button('projects').getAttribute('aria-keyshortcuts'), 'Alt+ArrowUp Alt+ArrowDown');
+    assert.equal(await press('projects', 'ArrowUp'), false, 'the first icon has nowhere up to go');
+    await act(async () => button('projects').focus());
+    assert.equal(await press('projects', 'ArrowDown'), true);
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    const moved = ['sessions', 'projects', 'agents', 'schedules', 'workflows'];
+    assert.deepEqual(order(), moved);
+    assert.deepEqual(JSON.parse(window.localStorage.getItem(storageKey)), moved);
+    assert.equal(document.activeElement, button('projects'));
+    assert.equal(await press('workflows', 'ArrowDown'), false, 'More stays last');
+    assert.deepEqual(order(), moved);
   } finally {
     await act(async () => root.unmount());
     restore();

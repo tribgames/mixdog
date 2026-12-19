@@ -230,51 +230,6 @@ html[data-mixdog-mobile-tabs] .session-sidebar-panels .schedules-page > .sidebar
   :is(.model-route-label-model, .model-route-label-effort) {
   color: inherit;
 }
-.session-sidebar-panels .schedules-row[draggable="true"] {
-  cursor: grab;
-}
-.session-sidebar-panels .schedules-row[draggable="true"]:active {
-  cursor: grabbing;
-}
-.session-sidebar-panels .schedules-row[data-reordering="true"] {
-  opacity: var(--mx-op-dim);
-}
-/* Accent insertion line with a left dot, same as session rows. */
-.session-sidebar-panels .schedules-row[data-drop-position] {
-  position: relative;
-}
-.session-sidebar-panels .schedules-row[data-drop-position]::before,
-.session-sidebar-panels .schedules-row[data-drop-position]::after {
-  content: "";
-  position: absolute;
-  z-index: 2;
-  pointer-events: none;
-  background: var(--mx-accent);
-}
-.session-sidebar-panels .schedules-row[data-drop-position]::after {
-  left: 0;
-  right: 0;
-  height: 2px;
-  border-radius: 1px;
-}
-.session-sidebar-panels .schedules-row[data-drop-position]::before {
-  left: 0;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-.session-sidebar-panels .schedules-row[data-drop-position="before"]::after {
-  top: -1px;
-}
-.session-sidebar-panels .schedules-row[data-drop-position="before"]::before {
-  top: -4px;
-}
-.session-sidebar-panels .schedules-row[data-drop-position="after"]::after {
-  bottom: -1px;
-}
-.session-sidebar-panels .schedules-row[data-drop-position="after"]::before {
-  bottom: -4px;
-}
 /* One rail gap between Common Memory and the first project card — the same
    rhythm the cards keep among themselves. The page's
    own gap no longer reaches here: the Projects/Workflows section wrapper is
@@ -340,6 +295,9 @@ html[data-mixdog-mobile-tabs] .session-sidebar-panels .schedules-page > .sidebar
   align-items: center;
   color: inherit;
   text-align: left;
+}
+/* A reorderable row shows the grab cursor (data-drag-handle, drag-feedback.css) instead. */
+.session-sidebar-panels .schedules-row.utilities-row:not([data-drag-handle]) {
   cursor: pointer;
 }
 /* Settings-style resources use one functional glyph, one title/status line,
@@ -788,18 +746,18 @@ html:not([data-mixdog-mobile-tabs]) .utility-dock > .utility-dock-header.session
   color: inherit;
   font: inherit;
   text-align: left;
-  cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
+}
+/* A draggable row shows the grab cursor (drag-feedback.css) instead. */
+.utility-dock .agent-chat-row-main:not([data-drag-handle]) {
+  cursor: pointer;
 }
 .utility-dock .agent-chat-row-main:disabled {
   cursor: default;
 }
 .utility-dock .agent-chat-row-main:focus-visible {
   outline: none;
-}
-.utility-dock .agent-chat-row-main[data-dragging="true"] {
-  opacity: var(--mx-op-dim);
 }
 /* Contacts, messenger style. Silver throughout: only a failure mark is red.
    The avatar is the bare mark, sized so a two-line row stays near the
@@ -1318,9 +1276,10 @@ html:not([data-mixdog-mobile-tabs]) .utility-dock > .utility-dock-header.session
   text-align: left;
   cursor: pointer;
 }
-.session-row[data-dragging="true"],
-.session-row[data-dragging="true"] .session-row-main {
-  cursor: grabbing;
+/* A session row is its own drag handle (drag-feedback.css): its main button
+   shows the row's grab cursor instead of its own. */
+.session-row[data-drag-handle] .session-row-main {
+  cursor: inherit;
 }
 .session-row-actions {
   position: absolute;
@@ -1935,94 +1894,18 @@ html[data-mixdog-mobile-tabs]
   margin-left: -2px;
 }
 /* Sections and project folders reorder by drag (shared
-   usePersistedListOrder): the heading/folder row is the grip, the whole
-   section/folder group is the drop target and carries the drop line. */
-.session-sidebar-sessions .sidebar-category-header[draggable="true"]:active {
-  cursor: grabbing;
+   usePersistedListOrder): the heading/folder row is the grip (data-drag-handle:
+   grab and grabbing, drag-feedback.css), its toggle keeps that cursor, the
+   whole section/folder group is the drop target and carries the shared drop
+   line, as session rows in a custom order do. */
+.session-sidebar-sessions .sidebar-category-header[data-drag-handle] .sidebar-heading-toggle {
+  cursor: inherit;
 }
-.session-sidebar-sessions :is(.sidebar-recent, .project-group)[data-reordering="true"] {
-  opacity: var(--mx-op-dim);
-}
-/* Session rows reorder inside their own list (custom order): same drop line. */
-.session-sidebar-sessions .session-row[data-reordering="true"] {
-  opacity: var(--mx-op-dim);
-}
-/* A straight accent line between rows (not a band bent by the row radius),
-   with the same left dot as the folder insertion line. */
-.session-sidebar-sessions .session-row[data-drop-position] {
-  position: relative;
-}
-.session-sidebar-sessions .session-row[data-drop-position]::before,
-.session-sidebar-sessions .session-row[data-drop-position]::after {
-  content: "";
-  position: absolute;
-  z-index: 2;
-  pointer-events: none;
-  background: var(--mx-accent);
-}
-.session-sidebar-sessions .session-row[data-drop-position]::after {
-  left: 0;
-  right: 0;
-  height: 2px;
-  border-radius: 1px;
-}
-.session-sidebar-sessions .session-row[data-drop-position]::before {
-  left: 0;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-.session-sidebar-sessions .session-row[data-drop-position="before"]::after {
-  top: -1px;
-}
-.session-sidebar-sessions .session-row[data-drop-position="before"]::before {
-  top: -4px;
-}
-.session-sidebar-sessions .session-row[data-drop-position="after"]::after {
-  bottom: -1px;
-}
-.session-sidebar-sessions .session-row[data-drop-position="after"]::before {
-  bottom: -4px;
-}
-/* Folder reorder: an accent insertion line with a dot at its left end sits in
-   the gap at the drop position (replacing the plain inset bar above). */
 .session-sidebar-sessions :is(.sidebar-recent, .project-group) {
   position: relative;
 }
 .session-sidebar-sessions :is(.sidebar-recent, .project-group)[data-drop-position] {
   box-shadow: none;
-}
-.session-sidebar-sessions :is(.sidebar-recent, .project-group)[data-drop-position]::before,
-.session-sidebar-sessions :is(.sidebar-recent, .project-group)[data-drop-position]::after {
-  content: "";
-  position: absolute;
-  z-index: 2;
-  pointer-events: none;
-  background: var(--mx-accent);
-}
-.session-sidebar-sessions :is(.sidebar-recent, .project-group)[data-drop-position]::after {
-  left: 0;
-  right: 0;
-  height: 2px;
-  border-radius: 1px;
-}
-.session-sidebar-sessions :is(.sidebar-recent, .project-group)[data-drop-position]::before {
-  left: 0;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-.session-sidebar-sessions :is(.sidebar-recent, .project-group)[data-drop-position="before"]::after {
-  top: -1px;
-}
-.session-sidebar-sessions :is(.sidebar-recent, .project-group)[data-drop-position="before"]::before {
-  top: -4px;
-}
-.session-sidebar-sessions :is(.sidebar-recent, .project-group)[data-drop-position="after"]::after {
-  bottom: -1px;
-}
-.session-sidebar-sessions :is(.sidebar-recent, .project-group)[data-drop-position="after"]::before {
-  bottom: -4px;
 }
 /* A session dragged over a valid project folder (or Favorites, or Recent)
    outlines the whole group (header + its sessions); invalid targets get

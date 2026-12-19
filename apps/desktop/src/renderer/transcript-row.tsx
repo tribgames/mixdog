@@ -53,7 +53,7 @@ import { AppliedSkills, SkillMentionText, appliedSkillsOf } from './composer-ski
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { isInternalTranscriptDisplayText, isProcessRestartStatusText, isTranscriptCancelledStatusText } from '../../../../packages/protocol-client/src/shared/tool-execution-contract.mjs';
-import { historyPositionOf, isTranscriptHiddenToolRow } from '../../../../packages/protocol-client/src/rows.ts';
+import { historyPositionOf, isTranscriptUndrawnToolRow } from '../../../../packages/protocol-client/src/rows.ts';
 import { stripInjectedDisplayText, stripSessionEnvelope } from '../shared/session-title.mjs';
 import { routineNoticeText } from './routine-notice';
 import { RoomAddressChip, RoomTranscriptRow } from './agent-room-transcript';
@@ -65,7 +65,6 @@ import { MessageReactions, messageReactionsOf } from './message-reactions';
 import { asRecord } from './text-format';
 import { draftWithReplyQuotes, splitLeadingQuotes } from './reply-quotes';
 import { isUndoTarget, useMessageUndo } from './message-undo';
-import { workerOpenOf } from './visualize-card-model';
 import { FoldedFindHint } from './conversation-find-hint';
 
 export { routineNoticeText };
@@ -246,7 +245,7 @@ const visibleItems = new WeakMap<TranscriptItem, boolean>();
 function readsVisible(item: TranscriptItem): boolean {
   if (item.kind === 'tool') {
     // Another session's open shows as a card of the turn that launched its work (`withWorkerOpens`), not where it arrived.
-    const hiddenTool = (entry: TranscriptItem) => isTranscriptHiddenToolRow(entry) || workerOpenOf(entry) !== null;
+    const hiddenTool = (entry: TranscriptItem) => isTranscriptUndrawnToolRow(entry);
     const members = Array.isArray(item.toolMembers) ? item.toolMembers : [];
     const hiddenAggregate = item.aggregate === true && members.length > 0 && members.every(hiddenTool);
     return !hiddenTool(item) && !hiddenAggregate;

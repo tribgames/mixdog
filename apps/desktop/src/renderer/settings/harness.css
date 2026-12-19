@@ -12,6 +12,13 @@
   display: none;
 }
 
+.harness-page-note {
+  margin: 0 0 -4px;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
+
 .harness-page .settings-group-head {
   align-items: center;
 }

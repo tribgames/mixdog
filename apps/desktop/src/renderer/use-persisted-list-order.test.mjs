@@ -77,3 +77,63 @@ test('drag edge scrolling accelerates toward and beyond the bottom edge', () => 
   assert.equal(dragEdgeScrollDelta(500, 100, 500), 18);
   assert.equal(dragEdgeScrollDelta(520, 100, 500), 18);
 });
+
+function mountKeyed(t, ids, options) {
+  const { root, document, window } = installTestDom(t, { rootId: 'root' });
+  window.localStorage.clear();
+  function List() {
+    const order = usePersistedListOrder('test:keyed-order', ids, options);
+    return React.createElement(
+      'ul',
+      null,
+      order.orderedIds.map((id) =>
+        React.createElement(
+          'li',
+          { key: id, id, ...order.getReorderProps(id) },
+          React.createElement('button', { type: 'button' }, id),
+          React.createElement('input', { 'aria-label': id })
+        )
+      )
+    );
+  }
+  const shown = () => [...document.querySelectorAll('li')].map((row) => row.id);
+  const key = async (target, init) => {
+    const event = new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+    await act(async () => target.dispatchEvent(event));
+    return event;
+  };
+  return { render: () => act(async () => root.render(React.createElement(List))), document, window, shown, key };
+}
+
+// HTML5-dragged lists (Projects, Workflows, the sidebar) had no keyboard path of their own.
+test('Alt+Arrow from a row moves it one place into the saved order, not from its text field', async (t) => {
+  const list = mountKeyed(t, ['a', 'b', 'c']);
+  await list.render();
+  const button = (id) => list.document.querySelector(`#${id} button`);
+  assert.equal(list.document.getElementById('a').getAttribute('aria-keyshortcuts'), 'Alt+ArrowUp Alt+ArrowDown');
+  // Projects and Workflows rows showed a pointer at rest: the grip itself carries the grab cursor's mark.
+  assert.equal(list.document.getElementById('a').getAttribute('data-drag-handle'), '');
+  const down = await list.key(button('a'), { key: 'ArrowDown', altKey: true });
+  assert.equal(down.defaultPrevented, true);
+  assert.deepEqual(list.shown(), ['b', 'a', 'c']);
+  assert.deepEqual(JSON.parse(list.window.localStorage.getItem('test:keyed-order')), ['b', 'a', 'c']);
+  await list.key(button('b'), { key: 'ArrowUp', altKey: true });
+  await list.key(button('c'), { key: 'ArrowDown' });
+  assert.deepEqual(list.shown(), ['b', 'a', 'c'], 'no place above the first row; a plain arrow is not a move');
+  const typed = await list.key(list.document.querySelector('#c input'), { key: 'ArrowUp', altKey: true });
+  assert.equal(typed.defaultPrevented, false, 'a text field keeps Alt+Arrow');
+  assert.deepEqual(list.shown(), ['b', 'a', 'c']);
+});
+
+test('a keyboard move steps over ids the list refuses and reports through onCommit', async (t) => {
+  const commits = [];
+  const list = mountKeyed(t, ['a', 'hidden', 'c'], {
+    accepts: (_source, target) => target !== 'hidden',
+    onCommit: (next, source) => commits.push([next, source]),
+  });
+  await list.render();
+  await list.key(list.document.querySelector('#a button'), { key: 'ArrowDown', altKey: true });
+  assert.deepEqual(commits, [[['hidden', 'c', 'a'], 'a']]);
+  await list.key(list.document.querySelector('#c button'), { key: 'ArrowDown', altKey: true });
+  assert.equal(commits.length, 1, 'nothing below the last row');
+});

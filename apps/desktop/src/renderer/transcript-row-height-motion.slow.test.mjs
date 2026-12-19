@@ -50,7 +50,7 @@ const HARNESS = `
     pane.follow = follow;
     const { transcriptRows, settledTurnKeys, turnPastEnd, pastLastEnd } = useTranscriptRows({
       identity: sessionId, sessionKey: sessionId, settledItems: items, settledRowItems: items, failedTurnKeys: [],
-      precomputedTurnKeys: null, pendingItems: [], steerItems: [], liveItem: state.liveItem ?? null, busy, commandBusy: false,
+      precomputedTurnKeys: null, pendingItems: [], steerItems: state.steerItems ?? [], liveItem: state.liveItem ?? null, busy, commandBusy: false,
       commandActivityVisible: activityAt > 0, commandActivityStartedAt: activityAt, optimisticActivityStartedAt: 0,
     });
     const links = useConversationLinkSurfaces({}, {
@@ -239,6 +239,24 @@ const HARNESS = `
         frames.push(measure());
       }
       return { before, startedAt, frames };
+    },
+    /** A prompt is sent: every frame after, where its bubble stands under the view's top and how far the view is
+     *  from its end. */
+    async send(next, count = 20) {
+      flushSync(() => {
+        state = next;
+        for (const listener of listeners) listener();
+      });
+      const top = () => {
+        const bubble = [...view().querySelectorAll('.message.user')].at(-1);
+        return bubble.getBoundingClientRect().top - view().getBoundingClientRect().top;
+      };
+      const frames = [];
+      for (let at = 0; at < count; at += 1) {
+        await frame();
+        frames.push({ top: top(), offEnd: view().scrollHeight - view().clientHeight - view().scrollTop });
+      }
+      return frames;
     },
     /** The next state comes in: every frame after, the new round's row and how far the view is from its end. */
     async step(next, key, count = 30) {
@@ -470,6 +488,43 @@ test('a first reply awaiting markdown does not push the prompt up by its estimat
   const run = await page.evaluate((s) => window.fixture.arrival(s), { ...base, liveItem, parsing: true });
   assert.equal(run.frames[0].box, run.before.box, 'a pending first line starts at the height already shown');
   assert.ok(run.frames.at(-1).box > run.before.box);
+  assert.deepEqual(errors, []);
+});
+
+test('a prompt sent at the followed end paints where it rests from its first frame', async (t) => {
+  const { page, errors } = await openPage(t);
+  const items = history(6, 3);
+  await page.evaluate((s) => window.fixture.mount(s), { items, busy: false });
+  const frames = await page.evaluate((s) => window.fixture.send(s), {
+    items: [...items, { kind: 'user', id: 'u9', text: 'Build it', at: 9_000 }],
+    busy: true,
+    activityAt: 9_000,
+  });
+  const rest = frames.at(-1).top;
+  for (const [at, frame] of frames.entries()) {
+    assert.ok(Math.abs(frame.top - rest) <= 0.5, `frame ${at}: bubble at ${frame.top}, rests at ${rest}`);
+    assert.ok(Math.abs(frame.offEnd) <= 1, `frame ${at}: followed end stays pinned`);
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('a prompt sent while a reply streams paints where it rests from its first frame', async (t) => {
+  const { page, errors } = await openPage(t);
+  const items = [...history(6, 3), { kind: 'user', id: 'u9', text: 'Build it', at: 9_000 }];
+  const liveItem = { kind: 'assistant', id: 'a9', text: paragraph(9), streaming: true, at: 9_001 };
+  const base = { busy: true, activityAt: 9_000, liveItem };
+  await page.evaluate((s) => window.fixture.mount(s), { ...base, items });
+  // Sent while the turn runs, the prompt waits after the live reply until the model reads it.
+  const frames = await page.evaluate((s) => window.fixture.send(s), {
+    ...base,
+    items,
+    steerItems: [{ kind: 'user', id: 'u10', text: 'And test it', at: 9_002, pending: true }],
+  });
+  const rest = frames.at(-1).top;
+  for (const [at, frame] of frames.entries()) {
+    assert.ok(Math.abs(frame.top - rest) <= 0.5, `frame ${at}: bubble at ${frame.top}, rests at ${rest}`);
+    assert.ok(Math.abs(frame.offEnd) <= 1, `frame ${at}: followed end stays pinned`);
+  }
   assert.deepEqual(errors, []);
 });
 

@@ -3,8 +3,7 @@ import type React from 'react';
 import type { AgentContact } from './agent-contacts-model';
 import { moveBot } from './bot-order-store';
 import { acceptPaneDrag, cancelPaneDragPreview, currentPaneDrag } from './pane-drag-session';
-import { usePersistedListOrder } from './use-persisted-list-order';
-import './bot-reorder.css';
+import { altArrowDelta, usePersistedListOrder } from './use-persisted-list-order';
 
 /** Marks a list whose bot rows reorder by drag. The pane workspace leaves
  *  session drags over such a list to it (no split preview, no drop into the
@@ -64,7 +63,7 @@ function listReorder(
         if (from && to) spec.move(from, to);
       },
     },
-    /** Row attribute: where a drop would land. */
+    /** Where a drop would land beside the row (drag-feedback.css insertion line). */
     dropMark: (id: string) => (mark?.id === id ? mark.edge : undefined),
     /** Move `id` one place (-1 up, +1 down); false when it cannot. */
     step(id: string, delta: -1 | 1): boolean {
@@ -73,13 +72,6 @@ function listReorder(
       return index >= 0 && neighbour !== undefined && spec.move(id, neighbour);
     },
   };
-}
-
-/** -1 / +1 for Alt+ArrowUp / Alt+ArrowDown (the event is claimed), else 0. */
-function altArrowDelta(event: React.KeyboardEvent<HTMLElement>): -1 | 0 | 1 {
-  if (!event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return 0;
-  event.preventDefault();
-  return event.key === 'ArrowUp' ? -1 : 1;
 }
 
 function refocusMovedRow(event: React.KeyboardEvent<HTMLElement>): void {
@@ -115,7 +107,10 @@ export function useBotReorder() {
       });
       return {
         listProps: list.listProps,
-        rowProps: (contact: AgentContact) => ({ 'data-bot-drop': list.dropMark(contact.agentId) }),
+        rowProps: (contact: AgentContact) => ({
+          'data-drop-line': 'row' as const,
+          'data-drop-position': list.dropMark(contact.agentId),
+        }),
         /** Alt+ArrowUp / Alt+ArrowDown on a bot row moves it one place. */
         onKeyDown(contact: AgentContact, event: React.KeyboardEvent<HTMLElement>) {
           const delta = altArrowDelta(event);
@@ -163,17 +158,22 @@ export function usePaneBotReorder(contacts: readonly AgentContact[]) {
         acceptPaneDrag(); // settled here, whatever the outcome: never also a pane drop
       },
     },
-    /** The row's drop target and drag-state marks (the drag itself starts on the row's button). */
+    /** The row's drop target and drag-state marks (the drag itself starts on the row's button, the keys go to onKeyDown). */
     rowProps(contact: AgentContact) {
       if (contact.mixy) return {};
-      const { draggable: _grip, ...props } = order.getReorderProps(contact.agentId);
+      const {
+        draggable: _grip,
+        'data-drag-handle': _handle,
+        onKeyDownCapture: _keys,
+        'aria-keyshortcuts': _shortcuts,
+        ...props
+      } = order.getReorderProps(contact.agentId);
       return props;
     },
     /** Alt+ArrowUp / Alt+ArrowDown on a bot row moves it one place. */
     onKeyDown(contact: AgentContact, event: React.KeyboardEvent<HTMLElement>) {
       const delta = altArrowDelta(event);
-      const neighbour = shownIds[shownIds.indexOf(contact.agentId) + delta];
-      if (!delta || !neighbour || !moveBot(shownIds, contact.agentId, neighbour)) return;
+      if (!delta || !order.move(contact.agentId, delta)) return;
       refocusMovedRow(event);
     },
   };

@@ -1,0 +1,110 @@
+/* Drag-and-drop feedback: the one look every drag surface uses. Mark the DOM
+   with these attributes; a surface's own layer keeps only its offsets.
+
+   Affordance  [data-drag-handle] on what the user presses: grab cursor, and
+               grabbing while pressed or while its drag runs
+               ([data-dragging="true"], set by usePointerReorder; its pointer
+               capture keeps that cursor off the handle). A handle that takes
+               touch drags is data-drag-handle="touch", so a press drags
+               instead of scrolling.
+   Source      [data-reordering="true"] on the item being moved: dimmed in place.
+   Insertion   data-drop-line="row" on each item of a vertical list (a 2px
+               accent line with an 8px dot at its left end) or "column" on each
+               item of a horizontal strip (the dot on top), and
+               data-drop-position="before" | "after" on the item a drop lands
+               beside. usePersistedListOrder sets all three on its rows.
+   Zone        .mx-drop-zone on an area that takes the whole drop (files, a
+               folder) while the drag is over it: a 1.5px accent outline.
+   Invalid     A target that refuses what is held carries no line or zone.
+               Pointer-driven drags (usePointerReorder) mark it
+               [data-drag-invalid]: not-allowed cursor, over the grabbing one of
+               a held handle. HTML5 drags show the OS cursor, which follows
+               dropEffect and ignores CSS: refuse by leaving dragover
+               unprevented with dropEffect "none"; the target may carry
+               data-drag-invalid as its state, but that changes no cursor there. */
+
+[data-drag-handle] {
+  cursor: grab;
+}
+[data-drag-handle]:not([data-drag-invalid]):active,
+[data-drag-handle][data-dragging="true"]:not([data-drag-invalid]) {
+  cursor: grabbing;
+}
+[data-drag-handle~="touch"] {
+  touch-action: none;
+}
+[data-drag-invalid] {
+  cursor: not-allowed;
+}
+
+[data-reordering="true"] {
+  opacity: var(--mx-op-dim);
+}
+
+[data-drop-line="row"][data-drop-position] {
+  position: relative;
+}
+[data-drop-line="row"][data-drop-position]::before,
+[data-drop-line="row"][data-drop-position]::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  background: var(--mx-accent);
+}
+[data-drop-line="row"][data-drop-position]::after {
+  left: 0;
+  right: 0;
+  height: 2px;
+  border-radius: 1px;
+}
+[data-drop-line="row"][data-drop-position]::before {
+  left: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+[data-drop-line="row"][data-drop-position="before"]::after {
+  top: -1px;
+}
+[data-drop-line="row"][data-drop-position="before"]::before {
+  top: -4px;
+}
+[data-drop-line="row"][data-drop-position="after"]::after {
+  bottom: -1px;
+}
+[data-drop-line="row"][data-drop-position="after"]::before {
+  bottom: -4px;
+}
+
+/* One 8px-wide pseudo carries the 2px line centred and the dot on top; each
+   strip places it (top/bottom, left/right, z-index). Workspace tabs mark the
+   side by class: a left drop draws on the right neighbour's ::after. */
+[data-drop-line="column"][data-drop-position]::before,
+.workspace-tab.drop-target-left::after,
+.workspace-tab.drop-target-right::before {
+  content: "";
+  position: absolute;
+  width: 8px;
+  background:
+    radial-gradient(circle 4px at 4px 4px, var(--mx-accent) 98%, transparent) top / 8px 8px no-repeat,
+    linear-gradient(var(--mx-accent), var(--mx-accent)) center / 2px 100% no-repeat;
+}
+
+/* The workbench view buttons' ::before/::after are their selection tile and
+   bar, so their line is painted as the button's background; each bar
+   orientation places it (06-activity-rail.css, 08-mobile-tabs.css). */
+.workbench-side-icon-bar:is(.is-vertical, .is-horizontal)
+  > button:is([data-drop-position="before"], [data-drop-position="after"]) {
+  background-image:
+    radial-gradient(circle 4px at 4px 4px, var(--mx-accent) 98%, transparent),
+    linear-gradient(var(--mx-accent), var(--mx-accent));
+  background-repeat: no-repeat;
+}
+
+.mx-drop-zone,
+.workbench-side-icon-bar:is(.is-vertical, .is-horizontal) > button[data-drop-position="inside"] {
+  outline: 1.5px solid var(--mx-accent);
+  outline-offset: -1.5px;
+  border-radius: var(--mx-radius-md);
+}

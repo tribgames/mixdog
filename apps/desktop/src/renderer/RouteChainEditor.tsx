@@ -1,5 +1,4 @@
 import { GripVertical, Plus, X } from 'lucide-react';
-import { useRef } from 'react';
 import type { DesktopModelOption, DesktopModelSelection } from '../shared/contract';
 import { canonicalJson } from '../shared/remote-view-resume';
 import type { RecordValue } from './desktop-types';
@@ -10,6 +9,7 @@ import {
   routeChain,
   routeIdentity,
 } from '../shared/core-src/runtime/shared/model-route-chain.mjs';
+import { usePointerReorder } from './pointer-reorder';
 import './route-chain-editor.css';
 
 // The shared route helpers are untyped (.mjs): a model option or selection is read as the route record they take.
@@ -56,31 +56,39 @@ export function RouteChainEditor({
   onChange(route: RecordValue): void;
 }) {
   const rows = allowFallbacks ? routeChain(route) : routeChain(route).slice(0, 1);
-  const list = useRef<HTMLDivElement>(null);
-  const grabbed = useRef<number | null>(null);
   const save = (next: RecordValue[]) => {
     const [primary, ...rest] = next;
     // A pin belongs to the primary: a row moved down leaves it behind.
     const fallbacks = rest.map(({ account: _pin, ...leaf }) => leaf);
     onChange(allowFallbacks ? { ...primary, fallbacks } : primary);
   };
-  const move = (from: number, to: number) => {
-    if (disabled || to < 0 || to >= rows.length || from === to) return;
+  const moved = (from: number, to: number) => {
     const next = [...rows];
     const [entry] = next.splice(from, 1);
     next.splice(to, 0, entry);
     // Follow-Main is a primary-only choice.
-    if (next.slice(1).some((row) => row.provider === 'default')) return;
-    save(next);
-    grabbed.current = to;
+    return next.slice(1).some((row) => row.provider === 'default') ? null : next;
   };
+  const move = (from: number, to: number) => {
+    if (from === to) return;
+    const next = moved(from, to);
+    if (next) save(next);
+  };
+  const { drag, listRef, beginDrag, moveDrag, endDrag, clearGesture, keyDown, rowStyle } = usePointerReorder<HTMLOListElement>({
+    ids: rows.map((_, index) => String(index)),
+    disabled: disabled || !allowFallbacks || rows.length < 2,
+    onReorder: move,
+    touch: true,
+  });
+  const lift = drag?.moved ? drag : null;
+  const refused = lift !== null && lift.to !== lift.from && moved(lift.from, lift.to) === null;
   const occupied = new Set(rows.filter((entry) => entry.provider && entry.model).map((entry) => routeIdentity(entry)));
   const hasAvailableProvider = models.some(
     (model) => model.provider !== 'default' && !occupied.has(routeIdentity(asRoute(model)))
   );
   const canAdd = routeChainComplete(route) && hasAvailableProvider;
   return (
-    <div className="route-chain-editor" ref={list}>
+    <div className={lift ? 'route-chain-editor is-dragging' : 'route-chain-editor'}>
       <header className="route-chain-heading">
         <div className="schedules-field">
           <span>{t('Model')}</span>
@@ -99,13 +107,15 @@ export function RouteChainEditor({
           </button>
         )}
       </header>
-      <ol className="route-chain-list">
+      <ol className="route-chain-list" ref={listRef}>
         {rows.map((entry, index) => (
           <li
-            className="route-chain-row"
+            className={lift?.from === index ? 'route-chain-row is-lifted' : 'route-chain-row'}
             // biome-ignore lint/suspicious/noArrayIndexKey: fallback entries have no id; rows are positional (reordered by index) and edits save the whole list.
             key={index}
             data-route-index={index}
+            // A refused slot keeps the other rows where they are.
+            style={refused ? undefined : rowStyle(index)}
           >
             {allowFallbacks && (
               <button
@@ -113,36 +123,15 @@ export function RouteChainEditor({
                 className="route-chain-handle"
                 disabled={disabled || rows.length < 2}
                 aria-label={t('Reorder model {{number}}', { number: index + 1 })}
+                aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
                 title={t('Drag or use Alt + arrow keys to reorder')}
-                onPointerDown={(event) => {
-                  if (event.button !== 0) return;
-                  grabbed.current = index;
-                  event.currentTarget.setPointerCapture(event.pointerId);
-                }}
-                onPointerMove={(event) => {
-                  if (grabbed.current === null) return;
-                  const elements = list.current?.querySelectorAll<HTMLElement>('.route-chain-row');
-                  elements?.forEach((element, target) => {
-                    const rect = element.getBoundingClientRect();
-                    if (event.clientY >= rect.top && event.clientY < rect.bottom && grabbed.current !== null)
-                      move(grabbed.current, target);
-                  });
-                }}
-                onPointerUp={() => {
-                  grabbed.current = null;
-                }}
-                onPointerCancel={() => {
-                  grabbed.current = null;
-                }}
-                onLostPointerCapture={() => {
-                  grabbed.current = null;
-                }}
-                onKeyDown={(event) => {
-                  if (!event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
-                  event.preventDefault();
-                  move(index, index + (event.key === 'ArrowUp' ? -1 : 1));
-                  grabbed.current = null;
-                }}
+                data-drag-handle={disabled || rows.length < 2 ? undefined : 'touch'}
+                data-drag-invalid={refused && lift.from === index ? '' : undefined}
+                onPointerDown={(event) => beginDrag(event, String(index))}
+                onPointerMove={moveDrag}
+                onPointerUp={endDrag}
+                onPointerCancel={clearGesture}
+                onKeyDown={(event) => keyDown(event, String(index))}
               >
                 <GripVertical size={14} aria-hidden="true" />
               </button>

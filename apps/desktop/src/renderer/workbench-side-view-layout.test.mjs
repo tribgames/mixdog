@@ -674,6 +674,92 @@ test('the right activity bar belongs to the pane: its icons cannot be picked up 
   assert.deepEqual(moves, []);
 });
 
+test('a left activity icon shows its grab handle, dims while held, refuses itself and moves with Alt+Arrow', async (t) => {
+  const { moves, dragEvent, dataTransfer, renderBar } = iconBarHarness(t);
+  await renderBar('left');
+  const bar = document.querySelector('.workbench-side-icon-bar');
+  const [projects, extensions] = bar.querySelectorAll('button');
+  projects.getBoundingClientRect = () => ({ top: 0, bottom: 48, left: 0, right: 48, width: 48, height: 48 });
+  extensions.getBoundingClientRect = () => ({ top: 48, bottom: 96, left: 0, right: 48, width: 48, height: 48 });
+  assert.equal(projects.dataset.dragHandle, '');
+  assert.equal(projects.getAttribute('aria-keyshortcuts'), 'Alt+ArrowUp Alt+ArrowDown');
+  await act(async () => projects.dispatchEvent(dragEvent('dragstart', 24)));
+  assert.equal(projects.dataset.reordering, 'true');
+  const overSelf = dragEvent('dragover', 10);
+  await act(async () => bar.dispatchEvent(overSelf));
+  assert.equal(overSelf.defaultPrevented, false);
+  assert.equal(dataTransfer.dropEffect, 'none');
+  assert.equal(bar.querySelector('[data-drop-position]'), null);
+  await act(async () => projects.dispatchEvent(dragEvent('dragend', 10)));
+  assert.equal(bar.querySelector('[data-reordering]'), null);
+  assert.deepEqual(moves, []);
+
+  const press = async (element, key) => {
+    const event = new window.KeyboardEvent('keydown', { key, altKey: true, bubbles: true, cancelable: true });
+    await act(async () => element.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  assert.equal(await press(projects, 'ArrowUp'), false);
+  assert.equal(await press(projects, 'ArrowDown'), true);
+  assert.equal(await press(extensions, 'ArrowUp'), true);
+  assert.deepEqual(moves, [
+    ['projects', 'left', 'extensions', 'after'],
+    ['extensions', 'left', 'projects', 'before'],
+  ]);
+
+  await renderBar('right');
+  assert.equal(bar.querySelector('[data-drag-handle], [aria-keyshortcuts]'), null);
+  assert.equal(await press(bar.querySelector('button'), 'ArrowDown'), false);
+});
+
+test('a left view held by its title dims in place, and the body refuses a drop that changes nothing', async (t) => {
+  const { root, document, window } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement'] });
+  const dataTransfer = {
+    types: [],
+    dropEffect: 'none',
+    setData(type) {
+      this.types.push(type);
+    },
+    getData: () => '',
+    setDragImage() {},
+  };
+  const dragEvent = (type) => {
+    const event = new window.Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'dataTransfer', { value: dataTransfer });
+    Object.defineProperty(event, 'clientY', { value: 10 });
+    return event;
+  };
+  await act(async () =>
+    root.render(
+      React.createElement(WorkbenchSidePanel, {
+        side: 'left',
+        open: true,
+        embedded: true,
+        groups: [['sessions']],
+        activeRoot: 'sessions',
+        descriptors: new Map([['sessions', { id: 'sessions', label: 'Sessions', icon: () => null }]]),
+        onSelect() {},
+        onMoveGroup() {},
+        onMoveView() {},
+        renderView: (_id, _active, titleDragProps) =>
+          React.createElement('header', { ...titleDragProps, 'data-title': true }, 'Sessions'),
+      })
+    )
+  );
+  const title = document.querySelector('[data-title]');
+  const section = title.closest('.workbench-side-section');
+  await act(async () => title.dispatchEvent(dragEvent('dragstart')));
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  assert.equal(section.dataset.reordering, 'true');
+  const over = dragEvent('dragover');
+  await act(async () => section.dispatchEvent(over));
+  assert.equal(over.defaultPrevented, false, 'a lone view dropped on itself stays put');
+  assert.equal(dataTransfer.dropEffect, 'none');
+  assert.equal(document.querySelector('.workbench-side-pane-drop-overlay'), null);
+  await act(async () => title.dispatchEvent(dragEvent('dragend')));
+  assert.equal(section.hasAttribute('data-reordering'), false);
+});
+
 async function mountControlledResize(t) {
   const { root, document, window } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement', 'Element'] });
   window.Element.prototype.setPointerCapture = () => {};

@@ -12,6 +12,11 @@ interface SidebarSwipeState {
 const IOS_TAB_EDGE_INSET_PX = 24;
 const DOCK_SELECTOR = '.pane-side-dock';
 
+/** The pane dock (the phone's right sheet) that is open, if any. */
+export function openPaneDock(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`${DOCK_SELECTOR}[data-open="true"]`);
+}
+
 /** Edge swipes for the phone's two sheets: the session drawer (left) and the
  *  files dock (right). The dock's open state lives per pane, so it is read off
  *  the DOM and driven through the shell's dock event. */
@@ -19,9 +24,7 @@ export function useEdgeSwipeDrawers(state: SidebarSwipeState): void {
   const latest = useRef(state);
   latest.current = state;
   useEffect(() => {
-    const dock = (): HTMLElement | null =>
-      document.querySelector<HTMLElement>(`${DOCK_SELECTOR}[data-open="true"]`) ??
-      document.querySelector<HTMLElement>(DOCK_SELECTOR);
+    const dock = (): HTMLElement | null => openPaneDock() ?? document.querySelector<HTMLElement>(DOCK_SELECTOR);
     const drawers: DrawerControl[] = [
       {
         side: 'left',

@@ -48,6 +48,60 @@ test('a text told ended after the call it announced stands above that call, and 
   assert.deepEqual(ids(s), ['prompt', 'say', 'call:c1', 'more']);
 });
 
+const tool = (id: string, name: string, input: O, output?: string): O => ({
+  type: 'toolCall',
+  id,
+  name,
+  input,
+  ...(output === undefined ? {} : { output }),
+  run: { live: true, callId: id },
+  meta: { status: output === undefined ? 'inProgress' : 'completed' },
+});
+const grep = (id: string, output?: string) => tool(id, 'grep', { pattern: 'x' }, output);
+const shownIds = (s: SessionFold) => (desktopSessionState(s, []) as O).items.map((row: O) => row.id);
+
+test('a text begun after a call the transcript hides names the row shown before it, and ends where it did', () => {
+  let s = fresh([user('prompt'), tool('plan', 'todo', { items: [] }, 'ok')]);
+  s = at(s, 'item/started', { item: text('say', '', 'inProgress') });
+  s = at(s, 'item/agentMessage/delta', { itemId: 'say', delta: 'Let me look.\n' });
+  assert.equal(tail(s)?.follows, 'prompt');
+  s = at(s, 'item/started', { item: grep('e1') });
+  s = at(s, 'item/completed', { item: text('say', 'Let me look.\n') });
+  assert.deepEqual(ids(s), ['prompt', 'plan', 'say', 'e1']);
+});
+
+test('a call of the bucket a card before the text holds shows on a card of its own while the text streams', () => {
+  let s = fresh([user('prompt'), grep('g1', 'a.ts')]);
+  s = at(s, 'item/started', { item: text('say', '', 'inProgress') });
+  s = at(s, 'item/agentMessage/delta', { itemId: 'say', delta: 'Let me look.\n' });
+  s = at(s, 'item/started', { item: grep('e1') });
+  assert.equal(tail(s)?.follows, 'g1');
+  assert.deepEqual(shownIds(s), ['prompt', 'g1', 'e1']);
+  s = at(s, 'item/completed', { item: text('say', 'Let me look.\n') });
+  assert.deepEqual(shownIds(s), ['prompt', 'g1', 'say', 'e1']);
+});
+
+test('a text of only whitespace cuts no card: the calls around it stay on one', () => {
+  let s = fresh([user('prompt'), grep('g1', 'a.ts')]);
+  s = at(s, 'item/started', { item: text('say', '', 'inProgress') });
+  s = at(s, 'item/agentMessage/delta', { itemId: 'say', delta: '\n' });
+  s = at(s, 'item/started', { item: grep('e1') });
+  assert.deepEqual(shownIds(s), ['prompt', 'g1']);
+  s = at(s, 'item/agentMessage/delta', { itemId: 'say', delta: 'Found it.' });
+  assert.deepEqual(shownIds(s), ['prompt', 'g1', 'e1'], 'once it paints, it does');
+});
+
+test('a text begun after another session’s open names the row shown before it', () => {
+  const open: O = {
+    ...tool('open1', 'visualize', { action: 'open', input: { targets: ['/w/a.html'] } }, 'Showing a.html'),
+    meta: { status: 'completed', ext: { openedBy: { taskId: 'task_w1', callId: 'call_w', tabs: [] } } },
+  };
+  let s = fresh([user('prompt'), grep('g1', 'a.ts'), open]);
+  s = at(s, 'item/started', { item: text('say', '', 'inProgress') });
+  s = at(s, 'item/agentMessage/delta', { itemId: 'say', delta: 'Let me look.\n' });
+  assert.equal(tail(s)?.follows, 'g1');
+});
+
 test('a text that began after a call ends below it', () => {
   let s = fresh([user('prompt'), call('call:c1', true)]);
   s = at(s, 'item/started', { item: text('say', '', 'inProgress') });

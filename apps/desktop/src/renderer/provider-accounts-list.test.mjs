@@ -50,6 +50,12 @@ test('inline accounts support drag-and-drop priority and keyboard reorder', asyn
   const lifted = document.querySelector('[data-account-id="c"]');
   assert.ok(lifted.classList.contains('is-lifted'), 'the grabbed row itself lifts');
   assert.match(lifted.style.transform, /translateY\(-?\d+px\)/, 'lifted row follows the pointer');
+  assert.equal(
+    document.querySelector('.provider-accounts-list').classList.contains('mx-drop-zone'),
+    true,
+    'the list is marked as the drop zone'
+  );
+  assert.equal(lifted.querySelector('.provider-account-row').dataset.dragging, 'true');
   assert.match(
     document.querySelector('[data-account-id="a"]').style.transform,
     /translateY\(32px\)/,
@@ -59,6 +65,7 @@ test('inline accounts support drag-and-drop priority and keyboard reorder', asyn
   await act(async () => choice.dispatchEvent(pointer('pointerup', 10)));
   assert.deepEqual(accountOrder(state), ['c', 'a', 'b']);
   assert.equal(document.querySelector('.is-lifted') === null, true);
+  assert.equal(document.querySelector('.mx-drop-zone') === null, true, 'the zone leaves with the drag');
   assert.equal(state.pool.selectedId, 'a', 'reordering does not unexpectedly change the active account');
   await act(async () =>
     document
@@ -67,6 +74,49 @@ test('inline accounts support drag-and-drop priority and keyboard reorder', asyn
   );
   assert.deepEqual(accountOrder(state), ['c', 'b', 'a']);
   assert.equal(state.writes.length, 2);
+});
+
+test('account rows show the grab cursor, and refuse a drag while a change is saving', async (t) => {
+  const render = harness(t);
+  const { state, api } = inlineAccountsFixture();
+  let release;
+  const invoke = api.invokeCapability;
+  api.invokeCapability = async (request) => {
+    if (request.capability === 'updateProviderAccounts') await new Promise((resolve) => (release = resolve));
+    return invoke(request);
+  };
+  await render(React.createElement(ProviderAccountsList, { api, provider: 'pending-oauth', title: 'Pending' }));
+  const ROW = 80;
+  layoutRows(ROW);
+  const rowOf = (id) => document.querySelector(`[data-account-id="${id}"] .provider-account-row`);
+  assert.equal(rowOf('a').dataset.dragHandle, '');
+  assert.equal(rowOf('a').dataset.dragInvalid, undefined);
+  await act(async () =>
+    document
+      .querySelector('[data-account-id="b"] .provider-account-name')
+      .dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true }))
+  );
+  assert.equal(rowOf('c').dataset.dragInvalid, '', 'a saving list shows the not-allowed cue');
+  assert.equal(rowOf('c').dataset.dragHandle, undefined);
+  await press(rowOf('c').querySelector('.provider-account-usage'), [ROW * 2 + 60, ROW * 2 + 50, 30]);
+  assert.equal(document.querySelector('.is-lifted') === null, true, 'no drag starts while saving');
+  await act(async () => release());
+  assert.deepEqual(accountOrder(state), ['b', 'a', 'c']);
+  assert.equal(state.writes.length, 1, 'only the keyboard move was written');
+  assert.equal(rowOf('c').dataset.dragInvalid, undefined);
+});
+
+test('Alt+arrow in the rename field moves the caret, not the account', async (t) => {
+  const render = harness(t);
+  const { state, api } = inlineAccountsFixture();
+  await render(React.createElement(ProviderAccountsList, { api, provider: 'rename-oauth', title: 'Rename' }));
+  await act(async () => document.querySelector('[data-account-id="b"] .provider-account-name').click());
+  const input = document.querySelector('[data-account-id="b"] input');
+  await act(async () =>
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true }))
+  );
+  assert.deepEqual(accountOrder(state), ['a', 'b', 'c']);
+  assert.equal(state.writes.length, 0);
 });
 
 test('an account row drags from anywhere but its actions, and a press without movement stays a click', async (t) => {

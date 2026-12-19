@@ -604,7 +604,7 @@ test('the composer text field eases to the textarea border box, and the dock wit
   assert.equal(field.hasAttribute('data-motion'), true);
   onField()[0].onfinish?.();
   assert.equal(field.hasAttribute('data-motion'), false);
-  // Cleared after a send: it eases back down too.
+  // Shrunk by anything but a send (a block cut away): it eases back down too.
   report(32);
   assert.equal(onField().length, 2);
   assert.deepEqual(onField()[1].keyframes, [{ [SLOT_HEIGHT]: '152px' }, { [SLOT_HEIGHT]: '32px' }]);
@@ -637,6 +637,50 @@ test('the composer text field eases to the textarea border box, and the dock wit
   assert.equal(field.style.height, `round(var(${SLOT_HEIGHT}), 1px)`);
   assert.equal(field.style.getPropertyValue(SLOT_HEIGHT), '104px');
   assert.equal(onField().length, 3, 'shown again at once, with no motion');
+});
+
+test('a sent draft clears the text field in the send commit, with no easing for the transcript to ride', async (t) => {
+  const view = dockFixture(t);
+  await view.render({ sessionId: 'field-send' });
+  const area = view.host.querySelector('form.composer textarea');
+  const field = area.parentElement;
+  const report = (blockSize, inlineSize = 400) => {
+    for (const observer of [...resizeObservers]) {
+      if (!observer.targets.has(area)) continue;
+      observer.callback(
+        [
+          {
+            target: area,
+            contentRect: { width: inlineSize - 20, height: blockSize - 8 },
+            borderBoxSize: [{ inlineSize, blockSize }],
+          },
+        ],
+        observer
+      );
+    }
+  };
+  const onField = () => view.metrics.animations.filter((anim) => anim.target === field);
+  report(32);
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+  await act(async () => {
+    setValue.call(area, 'one\ntwo\nthree');
+    area.dispatchEvent(new window.InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+  });
+  report(80);
+  onField().at(-1)?.onfinish?.();
+  const before = onField().length;
+  await act(async () => {
+    view.host
+      .querySelector('form.composer')
+      .dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  });
+  await settleMicrotasks(6);
+  assert.equal(area.value, '', 'the draft cleared');
+  assert.equal(field.style.height, '', 'released before the cleared draft is laid out');
+  report(32);
+  assert.equal(onField().length, before, 'no motion for the cleared draft');
+  assert.equal(field.hasAttribute('data-motion'), false);
+  assert.equal(field.style.getPropertyValue(SLOT_HEIGHT), '32px');
 });
 
 test('ConversationComposerDock snaps the queue tray on promotion to settled or steer, not on cancel', async (t) => {

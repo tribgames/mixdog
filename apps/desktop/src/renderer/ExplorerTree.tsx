@@ -42,8 +42,10 @@ import { SetiFileIcon } from './SetiFileIcon';
 import { ProjectRecoverySurface } from './ProjectRecoverySurface';
 import { explorerContextMenu, useExplorerMenu } from './explorer-context-menu';
 import { explorerTreeKeyDown } from './explorer-tree-keys';
+import { onWindowDragExit } from './file-drag';
 
 const DRAG_EXPAND_DELAY_MS = 500;
+const NO_RELS: ReadonlySet<string> = new Set();
 
 export { SetiFileIcon };
 
@@ -216,7 +218,8 @@ export const FilesRootPane = memo(function FilesRootPane({
   const [editValue, setEditValue] = useState('');
   const [mutationError, setMutationError] = useState<ScreenNotice>('');
   const [clipboard, setClipboard] = useState<{ rels: string[]; cut: boolean } | null>(null);
-  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ rel: string; invalid: boolean } | null>(null);
+  const [dragSource, setDragSource] = useState<ReadonlySet<string>>(NO_RELS);
   const rowEls = useRef(new Map<string, HTMLButtonElement>());
   const registerRowEl = useCallback((rel: string, element: HTMLButtonElement | null) => {
     if (element) rowEls.current.set(rel, element);
@@ -242,6 +245,22 @@ export const FilesRootPane = memo(function FilesRootPane({
   const cutRels = useMemo(() => new Set(clipboard?.cut ? clipboard.rels : []), [clipboard]);
   const dragRels = useRef<string[]>([]);
   const hoverExpandTimer = useRef(0);
+  const clearHoverExpand = useCallback(() => {
+    if (hoverExpandTimer.current) {
+      window.clearTimeout(hoverExpandTimer.current);
+      hoverExpandTimer.current = 0;
+    }
+  }, []);
+  const leaveDrop = useCallback(() => {
+    clearHoverExpand();
+    setDropTarget(null);
+  }, [clearHoverExpand]);
+  const endDrag = useCallback(() => {
+    leaveDrop();
+    dragRels.current = [];
+    setDragSource(NO_RELS);
+  }, [leaveDrop]);
+  useEffect(() => onWindowDragExit(leaveDrop, endDrag), [leaveDrop, endDrag]);
   const typeAhead = useRef({ buffer: '', at: 0 });
   // Folder listing, expansion and refresh live in their own state module; the
   // pane drives them and adds the selection/mutation grammar on top.
@@ -270,6 +289,7 @@ export const FilesRootPane = memo(function FilesRootPane({
       setEditing(null);
       setClipboard(null);
       setMutationError('');
+      endDrag();
     },
   });
   /** Single-row selection: range anchor, selection and focus land together. */
@@ -472,17 +492,29 @@ export const FilesRootPane = memo(function FilesRootPane({
     if (firstError !== undefined) setMutationError(transferNotice(firstError, failed, copy));
     settleTransfer(targetDirRel, ops);
   };
-  const clearHoverExpand = () => {
-    if (hoverExpandTimer.current) {
-      window.clearTimeout(hoverExpandTimer.current);
-      hoverExpandTimer.current = 0;
+  /** Marks the folder a drag is over: one the held entries can land in takes the drop; one they
+   *  cannot (itself, its own subtree, a move to where they already are) refuses it. */
+  const hoverDrop = (event: React.DragEvent, targetDirRel: string, expandRel: string | null) => {
+    const copy = event.ctrlKey || event.altKey;
+    const invalid = explorerTransferRels(dragRels.current, targetDirRel, copy).length === 0;
+    if (invalid) {
+      event.dataTransfer.dropEffect = 'none';
+    } else {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = copy ? 'copy' : 'move';
     }
+    if (dropTarget?.rel !== targetDirRel) {
+      clearHoverExpand();
+      if (expandRel !== null) {
+        hoverExpandTimer.current = window.setTimeout(() => expandDir(expandRel), DRAG_EXPAND_DELAY_MS);
+      }
+    }
+    if (dropTarget?.rel !== targetDirRel || dropTarget.invalid !== invalid)
+      setDropTarget({ rel: targetDirRel, invalid });
   };
   const performDrop = async (targetDirRel: string, copy: boolean) => {
     const rels = explorerTransferRels(dragRels.current, targetDirRel, copy);
-    dragRels.current = [];
-    clearHoverExpand();
-    setDropTarget(null);
+    endDrag();
     if (rels.length === 0) return;
     setMutationError('');
     if (!copy) {
@@ -589,31 +621,25 @@ export const FilesRootPane = memo(function FilesRootPane({
       if (!withinSelection) selectOnly(row.rel);
       dragRels.current = rels;
       fillRowDrag(event, projectPath, rels);
+      // A row taken out of the document mid-drag still gets the native dragend, which never reaches React's root listener.
+      event.currentTarget.addEventListener('dragend', endDrag, { once: true });
+      // A frame later, so the drag image is taken from the rows before they dim.
+      window.requestAnimationFrame(() => {
+        if (dragRels.current === rels) setDragSource(new Set(rels));
+      });
     },
     onDragOver: (event, row) => {
       if (dragRels.current.length === 0) return;
-      event.preventDefault();
       event.stopPropagation();
-      event.dataTransfer.dropEffect = event.ctrlKey || event.altKey ? 'copy' : 'move';
-      const target = rowDirRel(row);
-      if (dropTarget !== target) {
-        clearHoverExpand();
-        setDropTarget(target);
-        if (row.dir && !row.expanded) {
-          hoverExpandTimer.current = window.setTimeout(() => expandDir(row.rel), DRAG_EXPAND_DELAY_MS);
-        }
-      }
+      hoverDrop(event, rowDirRel(row), row.dir && !row.expanded ? row.rel : null);
     },
     onDrop: (event, row) => {
+      if (dragRels.current.length === 0) return;
       event.preventDefault();
       event.stopPropagation();
       void performDrop(rowDirRel(row), event.ctrlKey || event.altKey);
     },
-    onDragEnd: () => {
-      dragRels.current = [];
-      clearHoverExpand();
-      setDropTarget(null);
-    },
+    onDragEnd: endDrag,
     onClick: (event, row) => {
       if (event.ctrlKey || event.metaKey) {
         anchorRel.current = row.rel;
@@ -665,7 +691,9 @@ export const FilesRootPane = memo(function FilesRootPane({
         selected={selected.has(row.rel)}
         focused={focusedRel === row.rel}
         cut={cutRels.has(row.rel)}
-        dropTarget={dropTarget !== null && row.dir && row.rel === dropTarget}
+        dragging={dragSource.has(row.rel)}
+        dropTarget={row.dir && dropTarget?.rel === row.rel && !dropTarget.invalid}
+        dropInvalid={row.dir && dropTarget?.rel === row.rel && dropTarget.invalid}
         tabbable={firstFocusableRel === row.rel}
         registerEl={registerRowEl}
         actions={rowActions}
@@ -713,7 +741,8 @@ export const FilesRootPane = memo(function FilesRootPane({
           </div>
         )}
         <div
-          className={`dock-files-tree${dropTarget === '' ? ' explorer-drop-root' : ''}`}
+          className={`dock-files-tree${dropTarget?.rel === '' && !dropTarget.invalid ? ' mx-drop-zone' : ''}`}
+          data-drag-invalid={dropTarget?.rel === '' && dropTarget.invalid ? '' : undefined}
           role="tree"
           tabIndex={-1}
           onKeyDown={onTreeKeyDown}
@@ -729,15 +758,13 @@ export const FilesRootPane = memo(function FilesRootPane({
           }}
           onDragOver={(event) => {
             if (dragRels.current.length === 0) return;
-            event.preventDefault();
-            event.dataTransfer.dropEffect = event.ctrlKey || event.altKey ? 'copy' : 'move';
-            if (dropTarget !== '') {
-              clearHoverExpand();
-              setDropTarget('');
-            }
+            event.stopPropagation();
+            hoverDrop(event, '', null);
           }}
           onDrop={(event) => {
+            if (dragRels.current.length === 0) return;
             event.preventDefault();
+            event.stopPropagation();
             void performDrop('', event.ctrlKey || event.altKey);
           }}
           onDragLeave={(event) => {

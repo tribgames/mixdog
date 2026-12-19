@@ -3,6 +3,24 @@ import type { Root } from 'react-dom/client';
 
 const pendingSurfaceRenders = new WeakMap<Root, number>();
 
+/** A session's persistent browser surface: rendered in the parking host and
+ *  placed over the slot its sheet holds, both keyed by `data-browser-session-id`. */
+export const BROWSER_SURFACE_CLASS = 'session-browser-surface-container';
+export const BROWSER_SLOT_CLASS = 'session-browser-slot';
+
+/** Whether `sheet` shows the browser surface `element` is rendered in: it
+ *  holds that surface's slot (or the element itself). */
+export function sheetHoldsBrowserSurface(sheet: Element, element: Element): boolean {
+  if (sheet.contains(element)) return true;
+  const sessionId = element.closest<HTMLElement>(`.${BROWSER_SURFACE_CLASS}`)?.dataset.browserSessionId;
+  return Boolean(
+    sessionId &&
+      [...sheet.querySelectorAll<HTMLElement>(`.${BROWSER_SLOT_CLASS}`)].some(
+        (slot) => slot.dataset.browserSessionId === sessionId
+      )
+  );
+}
+
 /** Renders a persistent surface's own root; on the phone from the next frame
  *  as a transition (the newest element of a frame wins), so the sheet and the
  *  placed container paint before the tree. */

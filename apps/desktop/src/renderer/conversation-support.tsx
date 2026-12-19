@@ -691,12 +691,16 @@ function toolActivityRowNode(
   // answer or brought by the state) eases the row.
   const settled = isSettledQuestionCard(questionCard);
   const shape = parts.map((part) => (part.tools ? 't' : part.asked || settled ? 'a' : 'w')).join('');
-  if (parts.length === 1 && parts[0]?.tools) {
+  if (!parts.length) return null;
+  const only = parts.length === 1 ? parts[0]?.tools : undefined;
+  if (only) {
+    // A question left out of the row (no card of its own) leaves its calls without it; an untouched row keeps its array.
+    const kept = only.length === row.items.length && only.every((item, at) => item === row.items[at]);
     return quietTools ? null : (
       <ToolTurnProvider {...record} visualized={turnCards?.visualized}>
         <HeightSeat motionKey={shape}>
           <ToolActivityGroup
-            items={row.items}
+            items={kept ? row.items : only}
             disclosureScope={disclosureScope}
             turnKey={row.turnKey}
             liveOutput={row.open === true ? liveShellOutput : undefined}

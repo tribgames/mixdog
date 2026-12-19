@@ -66,7 +66,7 @@ function assertQuietEnd(view, when) {
   const text = endRowText(view);
   assert.ok(text, `${when}: the turn's end is drawn`);
   assert.doesNotMatch(text, /Cancel|Interrupt/i, `${when}: no cancelled wording: ${text}`);
-  assert.match(text, /Thought for 14m 28s/, `${when}: its duration: ${text}`);
+  assert.match(text, /Worked for 14m 28s/, `${when}: its duration: ${text}`);
   assert.equal(view.status('.turn-status.interrupted').length, 0, `${when}: no cross mark`);
 }
 

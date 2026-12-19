@@ -4,7 +4,11 @@ import React, { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CompletionStatus, backgroundWorkCounts } from './transcript-status';
 import { EMPTY_SNAPSHOT } from './desktop-types';
-import { desktopConversationShellSnapshotsEqual, desktopHeaderSnapshotsEqual } from './desktop-snapshot-store';
+import {
+  desktopConversationShellSnapshotsEqual,
+  desktopHeaderSnapshotsEqual,
+  paneConversationView,
+} from './desktop-snapshot-store';
 import { createSessionLaneStore, useSessionLane } from './session-lane-store';
 import { installTestDom } from './test-support/test-dom.mjs';
 
@@ -26,6 +30,17 @@ test('a streaming spinner sample leaves the shell and header selections; a new a
   assert.equal(desktopConversationShellSnapshotsEqual(before, { ...before, spinner: { ...working, active: false } }), false);
   assert.equal(desktopConversationShellSnapshotsEqual(before, { ...before, spinner: null }), false);
 });
+test('the pane keeps the open loop, and its shell hears a loop start the spinner alone changes', () => {
+  const working = { active: true, mode: 'responding', startedAt: 100 };
+  const loop = { startedAt: 50, turnId: 't1', running: 2, queued: 0, shells: 0, reports: 0 };
+  const before = { sessionId: 's', busy: true, items: [item], spinner: working, turnLoop: loop };
+  assert.equal(paneConversationView(before).turnLoop, loop, 'the pane’s view keeps the open loop');
+  assert.equal(desktopConversationShellSnapshotsEqual(before, { ...before, spinner: { ...working, loopStartedAt: 50 } }), false);
+  assert.equal(desktopConversationShellSnapshotsEqual(before, { ...before, turnLoop: { ...loop } }), true, 'a copy');
+  const reported = { ...before, turnLoop: { ...loop, running: 0, reports: 2 } };
+  assert.equal(desktopConversationShellSnapshotsEqual(before, reported), false);
+  assert.equal(desktopConversationShellSnapshotsEqual(before, { ...before, turnLoop: null }), false);
+});
 
 const render = (props) => {
   document.body.innerHTML = renderToStaticMarkup(React.createElement(CompletionStatus, { item, ...props }));
@@ -46,7 +61,7 @@ test('latest completion waits on background work, then returns to completed in p
     const done = render({});
     assert.ok(!done.classList.contains('waiting'));
     assert.ok(done.classList.contains('complete'));
-    assert.equal(done.textContent, 'Work complete in 12s');
+    assert.equal(done.textContent, 'Worked for 12s');
     assert.ok(waiting.className.includes('turn-status complete'));
   } finally {
     restore();
@@ -88,15 +103,15 @@ test('background subscribers update independently and a later completion still r
       React.createElement(React.Fragment, null, React.createElement(Completion), React.createElement(BackgroundStatus))
     )
   );
-  assert.equal(document.querySelector('.turn-status').textContent, 'Work complete in 12s');
+  assert.equal(document.querySelector('.turn-status').textContent, 'Worked for 12s');
   assert.equal(document.querySelector('output').textContent, '0/0/0');
   await publish({ shellJobs: { count: 2, jobs: [] }, agentJobs: [{ id: 'a' }], agentWorkers: [{ id: 'w' }] });
   assert.equal(document.querySelector('output').textContent, '2/1/1');
-  assert.equal(document.querySelector('.turn-status').textContent, 'Work complete in 12s');
+  assert.equal(document.querySelector('.turn-status').textContent, 'Worked for 12s');
   await publish({ items: [{ ...item, elapsedMs: 24_000 }] });
-  assert.equal(document.querySelector('.turn-status').textContent, 'Work complete in 24s');
+  assert.equal(document.querySelector('.turn-status').textContent, 'Worked for 24s');
   assert.equal(document.querySelector('output').textContent, '2/1/1');
   await publish({ shellJobs: { count: 0, jobs: [] }, agentJobs: [], agentWorkers: [] });
   assert.equal(document.querySelector('output').textContent, '0/0/0');
-  assert.equal(document.querySelector('.turn-status').textContent, 'Work complete in 24s');
+  assert.equal(document.querySelector('.turn-status').textContent, 'Worked for 24s');
 });

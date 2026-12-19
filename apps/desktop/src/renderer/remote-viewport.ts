@@ -145,6 +145,24 @@ export function zoomView(
   );
 }
 
+/** Past this multiple of its contained scale a view is zoomed in; a page
+ *  fitted to the stage is shown within it. */
+export const ZOOMED_IN_LEVEL = 1.05;
+/** A double tap on a view not zoomed in zooms to this multiple of its contained scale. */
+export const DOUBLE_TAP_ZOOM_LEVEL = 2;
+
+export function zoomedIn(view: RemoteView, layout: RemoteViewLayout): boolean {
+  return view.scale > containScale(layout) * ZOOMED_IN_LEVEL;
+}
+
+/** A double tap at stage point `at`: a zoomed-in view goes back to the whole
+ *  picture, any other zooms in about `at`. */
+export function toggleZoom(view: RemoteView, layout: RemoteViewLayout, at: ViewPoint, maxScale?: number): RemoteView {
+  const contain = containScale(layout);
+  const scale = zoomedIn(view, layout) ? contain : contain * DOUBLE_TAP_ZOOM_LEVEL;
+  return zoomView(view, layout, scale / view.scale, at, undefined, maxScale);
+}
+
 /** The centre of the area the insets leave visible, in stage px. */
 export function visibleCenter(layout: RemoteViewLayout): ViewPoint {
   const insets = insetsOf(layout);

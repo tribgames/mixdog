@@ -2594,6 +2594,56 @@ test('Ctrl+F in the terminal opens find over its output instead of reaching the 
   }
 });
 
+test('files dragged over the terminal show the drop zone and paste their paths; files with no path are refused', async () => {
+  xtermState.terminals.length = 0;
+  installFakeDesktop();
+  const pane = await mountPane({ terminalId: 'drop-tab' });
+  try {
+    const surface = pane.host.querySelector('.dock-terminal-surface');
+    const drag = async (type, { types = [], items = [], data = {} } = {}) => {
+      const event = new window.Event(type, { bubbles: true, cancelable: true });
+      const dataTransfer = { types, items, files: [], getData: (key) => data[key] ?? '', dropEffect: '' };
+      Object.assign(event, { dataTransfer, relatedTarget: null });
+      await act(async () => surface.dispatchEvent(event));
+      return event;
+    };
+
+    const files = await drag('dragover', { types: ['Files'] });
+    assert.equal(files.defaultPrevented, true);
+    assert.equal(files.dataTransfer.dropEffect, 'copy');
+    assert.equal(surface.classList.contains('mx-drop-zone'), true);
+    // The drag leaving the window clears the zone.
+    await act(async () => window.dispatchEvent(Object.assign(new window.Event('dragleave'), { relatedTarget: null })));
+    assert.equal(surface.classList.contains('mx-drop-zone'), false);
+
+    const pathless = await drag('dragover', { items: [{ kind: 'file', type: 'image/png' }] });
+    assert.equal(pathless.defaultPrevented, false, 'a file with no path has nothing to paste');
+    assert.equal(pathless.dataTransfer.dropEffect, 'none');
+    assert.equal(surface.hasAttribute('data-drag-invalid'), true);
+    assert.equal(surface.classList.contains('mx-drop-zone'), false);
+    await drag('dragleave');
+
+    const text = await drag('dragover', { types: ['text/plain'] });
+    assert.equal(text.defaultPrevented, false);
+    assert.equal(text.dataTransfer.dropEffect, '', 'a drag with no files is left alone');
+    assert.equal(surface.hasAttribute('data-drag-invalid'), false);
+
+    const paths = { types: ['application/x-mixdog-folder-paths'] };
+    await drag('dragover', paths);
+    await drag('drop', {
+      ...paths,
+      data: { 'application/x-mixdog-folder-paths': JSON.stringify(['C:/proj/a b.txt']) },
+    });
+    assert.ok(
+      xtermState.terminals.some((term) => term.writes.includes('"C:/proj/a b.txt"')),
+      'the dropped path is pasted as before'
+    );
+    assert.equal(surface.classList.contains('mx-drop-zone'), false);
+  } finally {
+    await pane.unmount();
+  }
+});
+
 function bufferLine(text) {
   return {
     length: text.length,

@@ -466,6 +466,7 @@ html[data-mixdog-mobile-tabs] .mixdog-settings__close,
 html[data-mixdog-mobile-tabs] .schedules-dialog > header button:not(.extensions-action),
 html[data-mixdog-mobile-tabs] .settings-confirm-dialog > header > button,
 html[data-mixdog-mobile-tabs] .settings-oauth-dialog > header > button,
+html[data-mixdog-mobile-tabs] .conn-dialog > header > button,
 html[data-mixdog-mobile-tabs] .mx-dialog > header > button {
   width: 44px;
   height: 44px;

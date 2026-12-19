@@ -421,14 +421,14 @@ test('a streaming call’s samples reach the session panel’s Usage row, not th
   const { defaultSessionLaneStore: store } = await import('./session-lane-store.ts');
   const sessionId = 'rail-live-rate';
   store.setShownSessionIds([sessionId]);
-  const push = (outputTokens, label, busy = true) =>
+  const push = (outputTokens, at, label, busy = true) =>
     store.apply({
       sessionId,
       snapshot: {
         sessionId,
         busy,
         stats: { usageReadout: { input: 1200, output: 300 } },
-        spinner: { active: true, label, liveCall: { startedAt: 1000, at: 3000, outputTokens } },
+        spinner: { active: true, label, liveCall: { startedAt: 1000, at, outputTokens } },
       },
       frameSource: 'live',
     });
@@ -436,7 +436,7 @@ test('a streaming call’s samples reach the session panel’s Usage row, not th
   const mounted = mountComposer();
   const usage = () => document.querySelector('[data-category="info"] .session-rail-usage')?.textContent ?? '';
   try {
-    await act(async () => push(200, 'Thinking'));
+    await act(async () => push(50, 1000, 'Thinking'));
     await mounted.render(
       React.createElement(SessionRail, {
         sessionId,
@@ -470,15 +470,17 @@ test('a streaming call’s samples reach the session panel’s Usage row, not th
       })
     );
     await settle();
+    await act(async () => push(250, 3000, 'Thinking'));
+    await settle();
     assert.match(usage(), /100 tok\/s/);
     const panel = count('SessionRailCategories');
-    await act(async () => push(200, 'Reading files'));
+    await act(async () => push(250, 3000, 'Reading files'));
     await settle();
-    await act(async () => push(400, 'Reading files'));
+    await act(async () => push(850, 5000, 'Reading files'));
     await settle();
-    assert.match(usage(), /200 tok\/s/, 'the live rate follows each sample');
+    assert.match(usage(), /200 tok\/s/, 'the live rate follows the samples');
     assert.equal(count('SessionRailCategories'), panel, 'the rest of the panel is not drawn again');
-    await act(async () => push(400, 'Reading files', false));
+    await act(async () => push(850, 5000, 'Reading files', false));
     await settle();
     assert.ok(count('SessionRailCategories') > panel, 'what the panel shows still reaches it');
   } finally {

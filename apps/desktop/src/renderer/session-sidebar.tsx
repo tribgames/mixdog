@@ -36,6 +36,7 @@ import {
   sessionsSurface,
   type SessionRowContext,
   type SidebarSectionContext,
+  sidebarSectionShown,
 } from './session-sidebar-render';
 import { sessionAttentionOf, useSessionAttentionIndex } from './session-attention-index';
 import {
@@ -57,6 +58,7 @@ import {
   groupProjectSessions,
   projectBranchKey,
   splitBranchRows,
+  shownProjectGroups,
   type ProjectSessionGroup,
   type SectionSessionDrop,
   type SessionGapDrop,
@@ -455,6 +457,7 @@ function useProjectGroups({
   customOrders,
   updateProjectOpen,
   statusPlacement,
+  folderShown,
 }: {
   allRows: readonly DesktopSessionSummary[];
   projects: readonly DesktopProjectSummary[];
@@ -463,6 +466,8 @@ function useProjectGroups({
   customOrders: CustomSessionOrders;
   updateProjectOpen: (update: (current: OpenMap) => OpenMap) => void;
   statusPlacement: SidebarStatusPlacement;
+  /** Whether a folder shows, for Alt+Arrow to step over the ones that do not. */
+  folderShown(key: string): boolean;
 }) {
   // Membership holds every unarchived session of the project (drops, menus,
   // the custom order); the folder shows only the ones resting there.
@@ -481,7 +486,7 @@ function useProjectGroups({
     SIDEBAR_PROJECT_PREFIX,
     'mixdog:session-sidebar-project-order',
     activityProjectKeys,
-    { dropAnchor: ':scope > .project-folder' }
+    { dropAnchor: ':scope > .project-folder', accepts: (_source, target) => folderShown(target) }
   );
   const projectOrders = useMemo(() => {
     const orders = new Map<string, DesktopSessionSummary[]>();
@@ -1019,7 +1024,12 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     SIDEBAR_SECTION_PREFIX,
     'mixdog:session-sidebar-section-order',
     SIDEBAR_SECTIONS,
-    { dropAnchor: ':scope > .sidebar-category-header', placeNewAtDefault: true }
+    {
+      dropAnchor: ':scope > .sidebar-category-header',
+      placeNewAtDefault: true,
+      // Alt+Arrow steps over the categories that are not shown.
+      accepts: (_source, target) => !hiddenSections.has(target) && sidebarSectionShown(target, sectionContext),
+    }
   );
   const folders = useProjectFolderState();
   const { activityProjectGroups, projectOrder, projectGroups, projectOrders } = useProjectGroups({
@@ -1030,6 +1040,8 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     customOrders,
     updateProjectOpen: folders.updateProjectOpen,
     statusPlacement,
+    folderShown: (key) =>
+      shownProjectGroups(projectGroups, Boolean(sessionDrop?.dragging)).some((group) => group.key === key),
   });
   const {
     sessionGroupKeys,

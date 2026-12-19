@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import test, { afterEach, beforeEach } from 'node:test';
 
 import React, { act } from 'react';
@@ -101,6 +102,18 @@ const { createRemoteTouchController, DOUBLE_TAP_TIMEOUT_MS, TOUCH_LONG_PRESS_MS 
   './remote-browser-touch.ts'
 );
 const { STREAM_RENEW_MS } = await import('./use-remote-browser-stream.ts');
+const { sheetWentBack } = await import('./touch-gestures.ts');
+// The surface host imports its stylesheet; styles play no part here.
+const cssStub = registerHooks({
+  resolve: (specifier, context, nextResolve) =>
+    specifier.endsWith('.css')
+      ? { url: 'data:text/javascript,', shortCircuit: true }
+      : nextResolve(specifier, context),
+});
+const { SessionBrowserParkingHost, SessionBrowserSlot, useSessionBrowserSurfaces } = await import(
+  './session-browser-surfaces.tsx'
+);
+cssStub.deregister();
 /** A fresh clock per test; panes a test left mounted are unmounted (on that
  *  clock) before everything it replaced is restored. */
 let clock = null;
@@ -648,7 +661,7 @@ test('phone: a split-screen resize with nothing focused refits, never an inset',
   );
 });
 
-test('phone: typing, a composing Korean syllable included, stays in the bar; send delivers it whole, once, with no Enter', async () => {
+test('phone: typing, a composing Korean syllable included, stays in the bar; send delivers it whole, once, then Enter', async () => {
   const screen = surface();
   const state = fakeApi();
   const pane = await mount();
@@ -678,13 +691,20 @@ test('phone: typing, a composing Korean syllable included, stays in the bar; sen
     await act(async () => send.click());
     await flush();
     const sent = state.controls.slice(before).map(({ input }) => input);
-    assert.deepEqual(sent, [{ type: 'text', text: 'hi 하', documentId: 'd1' }], 'the whole text once, no Enter');
+    assert.deepEqual(
+      sent,
+      [
+        { type: 'text', text: 'hi 하', documentId: 'd1' },
+        { type: 'key', key: 'Enter', documentId: 'd1' },
+      ],
+      'the whole text once, and its Enter in the same send'
+    );
     assert.equal(document.activeElement, textarea, 'focus is kept');
     assert.equal(textarea.value.replaceAll('\u200b', ''), '', 'the bar is cleared');
     // The IME's late end of the same composition sends nothing more.
     await fire('onCompositionEnd', '하');
     await flush();
-    assert.equal(state.controls.length, before + 1);
+    assert.equal(state.controls.length, before + 2);
   } finally {
     await pane.unmount();
     screen.restore();
@@ -704,7 +724,10 @@ test('phone: a Gboard line break after a composition sends the text once', async
       await bar.fire(lineBreak);
       await flush();
       assert.equal(lineBreak.defaultPrevented, true);
-      assert.deepEqual(bar.sent(), [{ type: 'text', text: '한', documentId: 'd1' }]);
+      assert.deepEqual(bar.sent(), [
+        { type: 'text', text: '한', documentId: 'd1' },
+        { type: 'key', key: 'Enter', documentId: 'd1' },
+      ]);
     },
     { phone: true }
   );
@@ -717,7 +740,10 @@ test('phone: a Samsung newline in the input event sends the text once', async ()
       bar.textarea.value += 'ls\n';
       await bar.input();
       await flush();
-      assert.deepEqual(bar.sent(), [{ type: 'text', text: 'ls', documentId: 'd1' }]);
+      assert.deepEqual(bar.sent(), [
+        { type: 'text', text: 'ls', documentId: 'd1' },
+        { type: 'key', key: 'Enter', documentId: 'd1' },
+      ]);
     },
     { phone: true }
   );
@@ -789,7 +815,7 @@ test('phone: a multi-line paste stays text in the bar until send', async () => {
   );
 });
 
-test('phone: the soft keyboard’s Enter sends the bar’s text, and Backspace edits a bar that has text', async () => {
+test('phone: the soft keyboard’s one Enter sends the bar’s text and presses Enter; Backspace edits a bar that has text', async () => {
   await withPane(
     async ({ state }) => {
       const bar = await typingBar(state);
@@ -800,7 +826,10 @@ test('phone: the soft keyboard’s Enter sends the bar’s text, and Backspace e
       assert.deepEqual(bar.sent(), [], 'Backspace edits a bar that has text');
       await bar.keydown({ key: 'Enter' });
       await flush();
-      assert.deepEqual(bar.sent(), [{ type: 'text', text: 'ls -la', documentId: 'd1' }]);
+      assert.deepEqual(bar.sent(), [
+        { type: 'text', text: 'ls -la', documentId: 'd1' },
+        { type: 'key', key: 'Enter', documentId: 'd1' },
+      ]);
     },
     { phone: true }
   );
@@ -902,7 +931,7 @@ test('phone touch: a tap is a left click whose ring appears once it was sent', a
   );
 });
 
-test('phone touch: a long-press holds the left button, a move drags it and lifting releases', async () => {
+test('phone touch: a long-press is a right click where the finger rests; moving on drags nothing', async () => {
   await withPane(
     async ({ state }) => {
       const touch = touchOn(await showFrame(state));
@@ -914,16 +943,16 @@ test('phone touch: a long-press holds the left button, a move drags it and lifti
       await flush();
       assert.deepEqual(pointerPhases(state), [
         ['mouseMoved', 'none', 60],
-        ['mousePressed', 'left', 60],
-        ['mouseMoved', 'left', 90],
-        ['mouseReleased', 'left', 90],
+        ['mousePressed', 'right', 60],
+        ['mouseReleased', 'right', 60],
       ]);
+      assert.equal(wheelsSent(state).length, 0);
     },
     { phone: true }
   );
 });
 
-test('phone touch: one finger moves the view, never the page', async () => {
+test('phone touch: on a view zoomed in past the whole page one finger moves the view, never the page', async () => {
   await withPane(
     async ({ state }) => {
       const touch = touchOn(await showFrame(state));
@@ -997,57 +1026,201 @@ test('phone touch: a swipe inward from the screen’s edge is the system’s and
   );
 });
 
-for (const [what, loseStream] of [
-  ['the window loses focus', () => window.dispatchEvent(new window.Event('blur'))],
-  ['the pointer capture is lost', (touch, id) => touch('lostpointercapture', id, 90, 40)],
-  [
-    'the page is hidden',
-    () => {
-      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
-      document.dispatchEvent(new window.Event('visibilitychange'));
-    },
-  ],
-]) {
-  test(`phone: a long-press drag whose touch stream is lost releases the PC’s button (${what})`, async () => {
-    const visibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
-    try {
-      await withPane(
-        async ({ state }) => {
-          const touch = touchOn(await showFrame(state));
-          const released = () => pointers(state).filter((input) => input.phase === 'mouseReleased');
-          await act(async () => touch('pointerdown', 11, 60, 30));
-          await act(async () => wait(TOUCH_LONG_PRESS_MS));
-          await act(async () => touch('pointermove', 11, 90, 40));
-          await flush();
-          assert.deepEqual(
-            pointers(state).map((input) => [input.phase, input.buttons]),
-            [
-              ['mouseMoved', 0],
-              ['mousePressed', 1],
-              ['mouseMoved', 1],
-            ],
-            'held and dragging'
-          );
-          await act(async () => loseStream(touch, 11));
-          assert.deepEqual(
-            released().map((input) => [input.button, input.buttons, input.x]),
-            [['left', 0, 90]],
-            'released where it was dragged'
-          );
-          await act(async () => touch('pointermove', 11, 120, 40));
-          await act(async () => touch('pointerup', 11, 120, 40));
-          await flush();
-          assert.equal(released().length, 1, 'released once');
-          assert.equal(pointers(state).at(-1).phase, 'mouseReleased');
-        },
-        { phone: true }
-      );
-    } finally {
-      if (visibility) Object.defineProperty(document, 'visibilityState', visibility);
-      else delete document.visibilityState;
-    }
-  });
+/** A frame of a page fitted to the 390x700 phone stage: client px == page px. */
+async function showFittedFrame(state, overrides = {}) {
+  await act(async () =>
+    state.listener(streamFrame({ width: 195, height: 350, viewportWidth: 390, viewportHeight: 700, ...overrides }))
+  );
+  await flush();
+  const box = { left: 0, top: 0, right: 390, bottom: 700, width: 390, height: 700, x: 0, y: 0, toJSON() {} };
+  pictureOf().getBoundingClientRect = () => box;
+  const content = document.querySelector('.browser-remote-content');
+  content.getBoundingClientRect = () => box;
+  content.setPointerCapture = () => {};
+  return content;
 }
+
+/** A finger drawn in 4 frame-paced steps; `rest` ms held still before lifting (no fling). */
+const drawFinger = async (touch, id, from, to, rest = 0) => {
+  await act(async () => touch('pointerdown', id, from.x, from.y));
+  for (let step = 1; step <= 4; step += 1) {
+    await act(async () => wait(FRAME_MS));
+    const x = from.x + ((to.x - from.x) * step) / 4;
+    const y = from.y + ((to.y - from.y) * step) / 4;
+    await act(async () => touch('pointermove', id, x, y));
+  }
+  if (rest) await act(async () => wait(rest));
+  await act(async () => touch('pointerup', id, to.x, to.y));
+};
+
+test('phone touch: on a page shown whole one finger scrolls the page, flinging on, and the view stays', async () => {
+  await withPane(
+    async ({ state }) => {
+      const touch = touchOn(await showFittedFrame(state));
+      assert.match(pictureOf().style.transform, /translate\(0px, 0px\) scale\(1\)/);
+      await drawFinger(touch, 1, { x: 100, y: 500 }, { x: 100, y: 400 });
+      await flush();
+      const dragged = wheelsSent(state).reduce((sum, wheel) => sum + wheel.deltaY, 0);
+      assert.ok(dragged >= 100, `the page scrolled with the finger (${dragged})`);
+      await act(async () => wait(1_000));
+      const wheels = wheelsSent(state);
+      assert.ok(wheels.reduce((sum, wheel) => sum + wheel.deltaY, 0) > dragged, 'the scroll coasts on');
+      assert.ok(wheels.every((wheel) => wheel.deltaY > 0 && wheel.deltaX === 0));
+      assert.equal(pointers(state).length, 0, 'no click, no press');
+      assert.match(pictureOf().style.transform, /translate\(0px, 0px\) scale\(1\)/, 'the view stayed');
+    },
+    { phone: true }
+  );
+});
+
+test('phone touch: a double tap zooms the view in about it and back out, never a double-click; zoomed, one finger pans', async () => {
+  await withPane(
+    async ({ state }) => {
+      const touch = touchOn(await showFittedFrame(state));
+      const doubleTap = async (x, y) => {
+        await act(async () => touch('pointerdown', 1, x, y));
+        await act(async () => touch('pointerup', 1, x, y));
+        await act(async () => wait(100));
+        await act(async () => touch('pointerdown', 2, x + 20, y));
+        await act(async () => touch('pointerup', 2, x + 20, y));
+        await flush();
+      };
+      await doubleTap(100, 200);
+      assert.match(pictureOf().style.transform, /translate\(-120px, -200px\) scale\(2\)/, 'zoomed in about the tap');
+      assert.deepEqual(
+        pointers(state).map((input) => [input.phase, input.button, input.clickCount]),
+        [
+          ['mouseMoved', 'none', 1],
+          ['mousePressed', 'left', 1],
+          ['mouseReleased', 'left', 1],
+        ],
+        'the first tap clicked once; the second only zoomed'
+      );
+      await act(async () => wait(1_000));
+      state.controls.length = 0;
+      await drawFinger(touch, 3, { x: 200, y: 300 }, { x: 250, y: 300 }, 200);
+      await flush();
+      assert.match(pictureOf().style.transform, /translate\(-70px, -200px\) scale\(2\)/, 'the zoomed view panned');
+      assert.equal(wheelsSent(state).length, 0, 'the page did not scroll');
+      await act(async () => wait(1_000));
+      await doubleTap(200, 300);
+      assert.match(pictureOf().style.transform, /translate\(0px, 0px\) scale\(1\)/, 'back out to the whole page');
+    },
+    { phone: true }
+  );
+});
+
+test('phone touch: two quick taps on controls a finger apart are two clicks, not a zoom', async () => {
+  await withPane(
+    async ({ state }) => {
+      const touch = touchOn(await showFittedFrame(state));
+      await act(async () => touch('pointerdown', 1, 100, 200));
+      await act(async () => touch('pointerup', 1, 100, 200));
+      await act(async () => wait(100));
+      await act(async () => touch('pointerdown', 2, 160, 200));
+      await act(async () => touch('pointerup', 2, 160, 200));
+      await flush();
+      assert.deepEqual(
+        pointers(state)
+          .filter((input) => input.phase === 'mousePressed')
+          .map((input) => [input.x, input.clickCount]),
+        [
+          [100, 1],
+          [160, 1],
+        ]
+      );
+      assert.match(pictureOf().style.transform, /translate\(0px, 0px\) scale\(1\)/, 'no zoom');
+    },
+    { phone: true }
+  );
+});
+
+test('phone: a tap never raises the keyboard, a takeover’s or a focused field’s either; typing starts from the bar', async () => {
+  await withPane(
+    async ({ state }) => {
+      const { holdBrowserTakeover } = await import('./browser-takeover-input.ts');
+      const release = holdBrowserTakeover('s', '');
+      try {
+        const touch = touchOn(await showFrame(state));
+        const textarea = document.querySelector('.browser-remote-keyboard textarea');
+        await act(async () => state.listener(streamFrame({ seq: 2, fieldFocus: 0, image: undefined })));
+        await act(async () => touch('pointerdown', 1, 50, 25));
+        await act(async () => touch('pointerup', 1, 50, 25));
+        await flush();
+        await act(async () => state.listener(streamFrame({ seq: 3, fieldFocus: 1, image: undefined })));
+        await flush();
+        assert.equal(pointers(state).filter((input) => input.phase === 'mousePressed').length, 1, 'the tap clicked');
+        assert.notEqual(document.activeElement, textarea, 'no focus outside the tap: iOS would open no keyboard');
+        assert.equal(textarea.placeholder !== '', true, 'the bar under the page is where typing starts');
+      } finally {
+        release();
+      }
+    },
+    { phone: true }
+  );
+});
+
+test('phone: Back or a swipe on the sheet holding the page’s slot goes back while it can; a failed stream or another sheet closes', async () => {
+  const screen = surface();
+  const state = fakeApi();
+  const proto = window.HTMLElement.prototype;
+  const measure = proto.getBoundingClientRect;
+  proto.getBoundingClientRect = function getBoundingClientRect() {
+    return this.classList.contains('session-browser-slot')
+      ? { left: 0, top: 0, right: 390, bottom: 700, width: 390, height: 700, x: 0, y: 0, toJSON() {} }
+      : measure.call(this);
+  };
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  // As the app places it: the sheet holds only the slot; the page renders in
+  // the parking host and is positioned over the slot.
+  function Sheets() {
+    const controller = useSessionBrowserSurfaces((props) =>
+      React.createElement(RemoteBrowserPane, { sessionId: props.sessionId, active: props.active })
+    );
+    return React.createElement(
+      React.Fragment,
+      null,
+      React.createElement(
+        'div',
+        { className: 'pane-side-dock', 'data-open': 'true' },
+        React.createElement(SessionBrowserSlot, { controller, sessionId: 's', active: true, foreground: true })
+      ),
+      React.createElement('div', { className: 'pane-side-dock other-sheet' }),
+      React.createElement(SessionBrowserParkingHost, { controller })
+    );
+  }
+  try {
+    await act(async () => root.render(React.createElement(Sheets)));
+    await flush();
+    const sheet = document.querySelector('.pane-side-dock[data-open="true"]');
+    const other = document.querySelector('.other-sheet');
+    const pane = document.querySelector('.browser-remote-pane');
+    assert.ok(pane && !sheet.contains(pane), 'the page is not inside the sheet');
+    await showFrame(state);
+    const backs = () => state.controls.filter(({ input }) => input.type === 'back');
+    assert.equal(sheetWentBack(sheet), false, 'no history: the sheet closes');
+    await act(async () => state.listener(streamFrame({ seq: 2, canGoBack: true, image: undefined })));
+    assert.equal(sheetWentBack(other), false, 'a sheet that does not hold the page');
+    assert.equal(sheetWentBack(sheet), true, 'the sheet stays');
+    await flush();
+    assert.equal(backs().length, 1, 'the page went back');
+    window.mixdogDesktop.remoteBrowserStream = async () => {
+      throw new Error('stream gone');
+    };
+    await act(async () => state.renew());
+    await flush();
+    assert.equal(sheetWentBack(sheet), false, 'a failed stream no longer holds the sheet');
+    assert.equal(backs().length, 1);
+  } finally {
+    await act(async () => root.unmount());
+    await flush();
+    host.remove();
+    proto.getBoundingClientRect = measure;
+    screen.restore();
+  }
+});
 
 function withTakeover(body) {
   return withPane(async ({ state }) => {

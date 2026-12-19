@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
-import { installEdgeSwipe, installKeyboardFlick } from './touch-gestures.ts';
+import { installEdgeSwipe, installKeyboardFlick, SHEET_BACK_EVENT } from './touch-gestures.ts';
 
 function setup(edgeInset = 0) {
   const dom = new JSDOM(
@@ -256,6 +256,36 @@ test('the open dock is swiped shut from the streamed browser page only through i
   assert.deepEqual(env.calls, [], 'a drag on the page stays the PC page input');
   drag(env, grip, 10, 400, 50);
   assert.deepEqual(env.calls, ['right:false']);
+  env.dispose();
+});
+
+test('a swipe that would close the sheet asks the sheet itself, from wherever on it it began; going back keeps it open', () => {
+  const env = setup();
+  env.state.right = true;
+  const dock = env.doc.getElementById('dock');
+  const grip = env.doc.createElement('div');
+  grip.setAttribute('data-edge-swipe-grip', '');
+  const header = env.doc.createElement('div');
+  dock.append(header, grip);
+  let canGoBack = true;
+  const asked = [];
+  env.doc.addEventListener(
+    SHEET_BACK_EVENT,
+    (event) => {
+      asked.push(event.target.id);
+      if (canGoBack) event.preventDefault();
+    },
+    true
+  );
+  drag(env, grip, 10, 400, 50);
+  drag(env, header, 10, 400, 50);
+  assert.deepEqual(env.calls, [], 'the page went back; the sheet stays');
+  assert.deepEqual(asked, ['dock', 'dock'], 'the grip and the sheet’s header ask alike');
+  drag(env, grip, 10, 40, 400);
+  assert.equal(asked.length, 2, 'a swipe that snaps back asks nothing');
+  canGoBack = false;
+  drag(env, header, 10, 400, 50);
+  assert.deepEqual(env.calls, ['right:false'], 'nothing to go back to: the sheet closes');
   env.dispose();
 });
 

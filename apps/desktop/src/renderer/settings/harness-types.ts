@@ -20,6 +20,9 @@ export const HARNESS_TOOL_CLASSES = ['lead', 'bot', 'agent', 'readonlyAgent'] as
 export type HarnessToolClass = (typeof HARNESS_TOOL_CLASSES)[number];
 /** Per-class tool lists; a class without a key uses `HarnessMeta.disabledTools`. */
 export type HarnessClassDisabledTools = Partial<Record<HarnessToolClass, string[]>>;
+export type HarnessToolLoading = 'eager' | 'deferred';
+/** Per-class loading overrides; only entries that differ from the tool's `defaultLoading` are kept. */
+export type HarnessClassToolLoading = Partial<Record<HarnessToolClass, Record<string, HarnessToolLoading>>>;
 
 const AUTOMATIC_BRIDGE_TOOLS: ReadonlySet<string> = new Set(['load_tool', 'call_tool']);
 const INSTRUCTION_GROUP_SET: ReadonlySet<string> = new Set(INSTRUCTION_GROUPS);
@@ -27,6 +30,7 @@ const TOOL_GROUP_SET: ReadonlySet<string> = new Set(HARNESS_TOOL_GROUPS);
 const PREVIEW_ROLE_SET: ReadonlySet<string> = new Set(HARNESS_PREVIEW_ROLES);
 const TOOL_CLASS_SET: ReadonlySet<string> = new Set(HARNESS_TOOL_CLASSES);
 const PREVIEW_TIER_SET: ReadonlySet<string> = new Set(HARNESS_PREVIEW_TIERS);
+const TOOL_LOADING_SET: ReadonlySet<string> = new Set(['eager', 'deferred']);
 
 export interface InstructionFile {
   group: InstructionGroup;
@@ -55,12 +59,14 @@ export interface HarnessMeta {
   order: Record<string, string[]>;
   disabledTools: string[];
   classDisabledTools: HarnessClassDisabledTools;
+  classToolLoading?: HarnessClassToolLoading;
 }
 
 export interface HarnessMetaPatch {
   disabledBlocks?: string[];
   order?: Record<string, string[]>;
   classDisabledTools?: HarnessClassDisabledTools;
+  classToolLoading?: HarnessClassToolLoading;
 }
 
 export interface HarnessResetCategoryResult {
@@ -77,6 +83,7 @@ export interface HarnessTool {
   featureBlocked: boolean;
   /** Classes where the tool is fixed off in code. */
   classLocked?: HarnessToolClass[];
+  defaultLoading?: Partial<Record<HarnessToolClass, HarnessToolLoading>>;
 }
 
 export interface HarnessPreviewOptions {
@@ -299,6 +306,83 @@ function parseClassDisabledTools(value: unknown): HarnessClassDisabledTools {
   return out;
 }
 
+function isToolLoading(value: unknown): value is HarnessToolLoading {
+  return typeof value === 'string' && TOOL_LOADING_SET.has(value);
+}
+
+function parseClassToolLoading(value: unknown): HarnessClassToolLoading {
+  const source = asObject(value);
+  const out: HarnessClassToolLoading = {};
+  if (!source) return out;
+  for (const toolClass of HARNESS_TOOL_CLASSES) {
+    const entries = asObject(source[toolClass]);
+    if (!entries) continue;
+    const loading: Record<string, HarnessToolLoading> = {};
+    for (const [rawName, mode] of Object.entries(entries)) {
+      const name = rawName.trim();
+      if (name && !isAutomaticBridgeTool(name) && isToolLoading(mode)) loading[name] = mode;
+    }
+    if (Object.keys(loading).length > 0) out[toolClass] = loading;
+  }
+  return out;
+}
+
+/** No value when the tool is automatic, fixed off for the class, or listed without a default for it. */
+export function defaultToolLoading(tool: HarnessTool, toolClass: HarnessToolClass): HarnessToolLoading | undefined {
+  if (tool.automatic || tool.classLocked?.includes(toolClass)) return undefined;
+  return tool.defaultLoading?.[toolClass];
+}
+
+/** The override or the class default; no value when the tool has no default for the class (not movable). */
+export function effectiveToolLoading(
+  meta: HarnessMeta,
+  tool: HarnessTool,
+  toolClass: HarnessToolClass
+): HarnessToolLoading | undefined {
+  const fallback = defaultToolLoading(tool, toolClass);
+  return fallback && (meta.classToolLoading?.[toolClass]?.[tool.id] ?? fallback);
+}
+
+/** Sets one tool's loading for `toolClass`; a choice equal to the default drops the override. */
+export function updateClassToolLoading(
+  meta: HarnessMeta,
+  tool: HarnessTool,
+  toolClass: HarnessToolClass,
+  loading: HarnessToolLoading
+): HarnessClassToolLoading {
+  const classMap = { ...meta.classToolLoading?.[toolClass] };
+  if (loading === defaultToolLoading(tool, toolClass)) delete classMap[tool.id];
+  else classMap[tool.id] = loading;
+  const next = { ...meta.classToolLoading };
+  if (Object.keys(classMap).length > 0) next[toolClass] = classMap;
+  else delete next[toolClass];
+  return next;
+}
+
+export function removeClassToolLoading(
+  loading: HarnessClassToolLoading | undefined,
+  toolClass: HarnessToolClass
+): HarnessClassToolLoading {
+  const next = { ...loading };
+  delete next[toolClass];
+  return next;
+}
+
+/** Whether `toolClass` (or any class) holds an override for a listed tool it can move; keys naming no listed tool
+ *  are ignored. */
+export function hasClassToolLoading(
+  meta: HarnessMeta,
+  tools: readonly HarnessTool[],
+  toolClass?: HarnessToolClass
+): boolean {
+  return (toolClass ? [toolClass] : HARNESS_TOOL_CLASSES).some((cls) => {
+    const overrides = meta.classToolLoading?.[cls];
+    return Boolean(
+      overrides && tools.some((tool) => overrides[tool.id] !== undefined && defaultToolLoading(tool, cls) !== undefined)
+    );
+  });
+}
+
 export function parseHarnessMeta(value: unknown): HarnessMeta {
   const source = asObject(value);
   if (!source) return { disabledBlocks: [], order: {}, disabledTools: [], classDisabledTools: {} };
@@ -312,11 +396,13 @@ export function parseHarnessMeta(value: unknown): HarnessMeta {
       if (ids.length > 0) order[group] = ids;
     }
   }
+  const classToolLoading = parseClassToolLoading(source.classToolLoading);
   return {
     disabledBlocks: dedupStrings(source.disabledBlocks),
     order,
     disabledTools: toolNameList(source.disabledTools),
     classDisabledTools: parseClassDisabledTools(source.classDisabledTools),
+    ...(Object.keys(classToolLoading).length > 0 ? { classToolLoading } : {}),
   };
 }
 
@@ -378,6 +464,12 @@ export function parseHarnessTools(value: unknown): HarnessTool[] {
     const classLocked = automatic
       ? []
       : dedupStrings(source.classLocked).filter((entry): entry is HarnessToolClass => TOOL_CLASS_SET.has(entry));
+    const rawLoading = automatic ? null : asObject(source.defaultLoading);
+    const defaultLoading: Partial<Record<HarnessToolClass, HarnessToolLoading>> = {};
+    for (const toolClass of HARNESS_TOOL_CLASSES) {
+      const mode = rawLoading?.[toolClass];
+      if (isToolLoading(mode)) defaultLoading[toolClass] = mode;
+    }
     out.push({
       id,
       group,
@@ -385,6 +477,7 @@ export function parseHarnessTools(value: unknown): HarnessTool[] {
       disabled: !automatic && source.disabled === true,
       featureBlocked: !automatic && source.featureBlocked === true,
       ...(classLocked.length > 0 ? { classLocked } : {}),
+      ...(Object.keys(defaultLoading).length > 0 ? { defaultLoading } : {}),
     });
   }
   return out;

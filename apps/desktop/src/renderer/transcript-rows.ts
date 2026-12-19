@@ -216,6 +216,36 @@ function pushBuilderItem(
   builder.previousRowWasUser = false;
 }
 
+/** The names a background task's report card takes (protocol-client `taskNotificationCard`). */
+const REPORT_CARD_NAMES = new Set(['agent', 'shell', 'web_search', 'task']);
+
+/** A background task's report card, or a card a restore merged from reports alone: it stands where the report landed,
+ *  which can be after an ended turn's last reply and before that turn's end. The name is read first, so most calls'
+ *  arguments are never read. */
+export function isTaskReportCard(item: TranscriptItem): boolean {
+  if (item.kind !== 'tool') return false;
+  if (item.aggregate === true) {
+    const members = item.toolMembers;
+    return Array.isArray(members) && members.length > 0 && members.every((member) => isTaskReportCard(member));
+  }
+  return (
+    REPORT_CARD_NAMES.has(String(item.name)) && (item.args as { type?: unknown } | null | undefined)?.type === 'result'
+  );
+}
+
+/** Where `rows` end before the report cards that close them, and before the gap that opens their turn when they open
+ *  one: a turn's end holds what it holds by the rows before them. */
+export function endBeforeTrailingReports(rows: readonly TranscriptRowModel[]): number {
+  let end = rows.length;
+  while (end > 0) {
+    const row = rows[end - 1];
+    if (row?._tag !== 'ToolActivity' || !row.items.every(isTaskReportCard)) break;
+    end -= 1;
+  }
+  const gap = rows[end - 1];
+  return end < rows.length && gap?._tag === 'TurnGap' && gap.turnKey === rows[end]?.turnKey ? end - 1 : end;
+}
+
 interface PendingToolActivityItem {
   item: TranscriptItem;
   index: number;
@@ -292,6 +322,9 @@ interface SettledTranscriptProjection {
    *  no item). It is not always `currentTurnKey`: a prompt that places no row (a hidden wake kickoff) opens a turn
    *  after the last row's turn has ended. */
   openTurnKey: string;
+  /** The turn the settled rows end in when they end with reports an ended turn passed on and nothing followed its end:
+   *  the turn opening next opens under it ('' otherwise). */
+  afterEndTurnKey: string;
   hasSettledItem(id: unknown): boolean;
   /** Whether a settled message row carries `key`. */
   hasRowKey(key: string): boolean;
@@ -527,8 +560,14 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
       const facts = turns.get(turnKey);
       let next: TurnFacts = facts ?? { first: index, lastAssistant: undefined, dones: NO_DONES, lastEnd: undefined };
       if (item?.kind === 'assistant' && isVisibleTranscriptItem(item)) next = { ...next, lastAssistant: index };
-      else if (item?.kind === 'tool' && isVisibleTranscriptItem(item) && next.lastAssistant !== undefined) {
-        // A visible tool round after a preamble leaves no trailing reply for turndone to fold back onto.
+      else if (
+        item?.kind === 'tool' &&
+        isVisibleTranscriptItem(item) &&
+        next.lastAssistant !== undefined &&
+        !isTaskReportCard(item)
+      ) {
+        // A visible tool round after a preamble leaves no trailing reply for turndone to fold back onto; a report that
+        // landed meanwhile is none of the turn's work.
         next = { ...next, lastAssistant: undefined };
       } else if (item?.kind === 'turndone') {
         next = closesReply(item)
@@ -730,6 +769,20 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
       pushToolActivity(builder, sessionKey, pendingToolActivity);
       pendingToolActivity = [];
     };
+    /** The turn the reports a turn's end passed on stand under when nothing after that end is theirs to join. */
+    let afterEndKey = '';
+    // Reports alone still open at an end that placed no row are none of the ended turn's work: they belong with what
+    // follows the end (the wake they started), under its gap. A prompt after the end opens a turn of its own below them.
+    const passReportsOn = (index: number, turnKey: string) => {
+      if (pendingToolActivity[0]?.turnKey !== turnKey) return;
+      if (!pendingToolActivity.every(({ item }) => isTaskReportCard(item))) return;
+      const next = items[index + 1];
+      if (next && keyAt(index + 1) === turnKey) return;
+      const joins = next !== undefined && !(next.kind === 'user' && isVisibleTranscriptItem(next));
+      const key = joins ? keyAt(index + 1) : `${turnKey}:after-end`;
+      if (!joins) afterEndKey = key;
+      pendingToolActivity = pendingToolActivity.map((pending) => ({ ...pending, turnKey: key }));
+    };
     const placeItem = (item: TranscriptItem, index: number, turnKey: string) => {
       if (failed(turnKey) && isCompletionTranscriptItem(item)) {
         // One status row per failed turn, at its last completion marker.
@@ -740,6 +793,7 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
         return;
       }
       if (folded(item, index, turnKey)) {
+        passReportsOn(index, turnKey);
         return;
       }
       if (item?.kind === 'user' && isTranscriptCancelledStatusText(item.text)) {
@@ -806,6 +860,7 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
       endsWithFoldedCompletion: last >= 0 && folded(lastItem, last, lastTurnKey),
       endsWithCompletion: last >= 0 && lastItem?.kind === 'turndone' && !failed(lastTurnKey) && closesReply(lastItem),
       openTurnKey: last < 0 && items.length > 0 ? keyAt(items.length - 1) : '',
+      afterEndTurnKey: afterEndKey && builder.rows.at(-1)?.turnKey === afterEndKey ? afterEndKey : '',
       // The projector's own sets answer for its newest projection; an older one still read answers from its own rows.
       hasSettledItem(id) {
         if (id === undefined || id === null) return false;
@@ -886,7 +941,9 @@ export function appendLiveTranscriptRows({
   // The live rows are the open turn's: a pending prompt's, else the one the settled items leave open, else (they close
   // with an end still winding down) the last row's.
   const openTurnKey = pendingItems.length > 0 ? '' : settled.openTurnKey;
-  const activeTurnKey = (!opening && (openTurnKey || builder.currentTurnKey)) || `${sessionKey}:active`;
+  // A turn opening after reports its end passed on opens under them: they are what woke it.
+  const openingKey = (pendingItems.length === 0 && settled.afterEndTurnKey) || `${sessionKey}:active`;
+  const activeTurnKey = (!opening && (openTurnKey || builder.currentTurnKey)) || openingKey;
   if (liveItem) pushLiveAssistantRow(builder, sessionKey, settled, liveItem, activeTurnKey);
   // The calls group as they will settle; anything else that came after them (a steered prompt, a notice, the turn's end)
   // keeps a row of its own, under the turn it will settle in.

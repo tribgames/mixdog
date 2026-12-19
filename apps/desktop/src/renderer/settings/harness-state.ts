@@ -8,9 +8,11 @@ import { type CapabilityApi, type PanelContext, sectionLoaded, text } from './ca
 import { type HarnessMutationOutcome, useInstructionFiles } from './harness-instruction-files';
 import {
   blockKey,
+  effectiveToolLoading,
   HARNESS_TOOL_CLASSES,
   type HarnessCategoryKey,
   type HarnessClassDisabledTools,
+  type HarnessClassToolLoading,
   type HarnessMeta,
   type HarnessMetaPatch,
   type HarnessPreviewOptions,
@@ -18,11 +20,13 @@ import {
   type HarnessResetCategoryResult,
   type HarnessTool,
   type HarnessToolClass,
+  type HarnessToolLoading,
   type InstructionFile,
   type InstructionGroup,
   type InstructionSaveInput,
   isBlockDisabled as isBlockDisabledInMeta,
   isToolDisabled,
+  isToolDisabledForClass,
   type ModelRuleDraft,
   type ModelRulePreview,
   type ModelRuleTarget,
@@ -31,7 +35,9 @@ import {
   parseHarnessTools,
   parseModelRulePreview,
   removeClassDisabledTools,
+  removeClassToolLoading,
   updateClassDisabledTools,
+  updateClassToolLoading,
   updateDisabledBlocks,
   updateGroupOrder,
 } from './harness-types';
@@ -111,6 +117,8 @@ export interface HarnessController {
   error: string;
   toolsError: string;
   busy: boolean;
+  /** A category reset is in flight: meta edits wait for it, since one queued behind it would overwrite it. */
+  resetting: boolean;
   fileFor(group: InstructionGroup, id: string): InstructionFile | undefined;
   filesFor(group: InstructionGroup): InstructionFile[];
   isBlockDisabled(group: string, id: string): boolean;
@@ -118,7 +126,13 @@ export interface HarnessController {
   setGroupBlocksEnabled(group: string, ids: readonly string[], enabled: boolean): Promise<HarnessMeta | undefined>;
   /** Writes only `classDisabledTools[toolClass]`. */
   toggleClassTool(toolClass: HarnessToolClass, toolId: string, enabled: boolean): Promise<HarnessMeta | undefined>;
-  /** Drops the class's own list so it follows `disabledTools` again. */
+  /** Writes only `classToolLoading[toolClass]`; off or locked tools stay where they are. */
+  setClassToolLoading(
+    toolClass: HarnessToolClass,
+    toolId: string,
+    loading: HarnessToolLoading
+  ): Promise<HarnessMeta | undefined>;
+  /** Drops the class's own list and loading overrides so it follows the defaults again. */
   resetClassTools(toolClass: HarnessToolClass): Promise<HarnessMeta | undefined>;
   saveGroupOrder(group: string, ids: readonly string[]): Promise<HarnessMeta | undefined>;
   saveInstruction(input: InstructionSaveInput): Promise<HarnessMutationOutcome<InstructionFile>>;
@@ -156,11 +170,23 @@ function sameClassLists(left: HarnessClassDisabledTools, right: HarnessClassDisa
   });
 }
 
+function sameClassLoading(left: HarnessClassToolLoading = {}, right: HarnessClassToolLoading = {}): boolean {
+  return HARNESS_TOOL_CLASSES.every((toolClass) => {
+    const leftMap = left[toolClass] ?? {};
+    const rightMap = right[toolClass] ?? {};
+    const leftKeys = Object.keys(leftMap);
+    return (
+      leftKeys.length === Object.keys(rightMap).length && leftKeys.every((name) => leftMap[name] === rightMap[name])
+    );
+  });
+}
+
 function sameMeta(left: HarnessMeta, right: HarnessMeta): boolean {
   return (
     sameList(left.disabledBlocks, right.disabledBlocks) &&
     sameList(left.disabledTools, right.disabledTools) &&
     sameClassLists(left.classDisabledTools, right.classDisabledTools) &&
+    sameClassLoading(left.classToolLoading, right.classToolLoading) &&
     sameOrder(left.order, right.order)
   );
 }
@@ -214,6 +240,8 @@ export function useHarnessController(context: PanelContext, options: HarnessCont
   metaReadyRef.current = metaReady;
   const metaSeqRef = useRef(0);
   const pendingMetaRef = useRef(0);
+  const resettingRef = useRef(false);
+  const [resetting, setResetting] = useState(false);
   const toolsSeqRef = useRef(0);
   const toolsRef = useRef(tools);
   toolsRef.current = tools;
@@ -275,14 +303,17 @@ export function useHarnessController(context: PanelContext, options: HarnessCont
 
   const patchMeta = useCallback(
     async (patch: HarnessMetaPatch): Promise<HarnessMeta | undefined> => {
-      if (!metaReadyRef.current) return undefined;
+      if (!metaReadyRef.current || resettingRef.current) return undefined;
       const previous = metaRef.current;
+      const classToolLoading =
+        patch.classToolLoading !== undefined ? patch.classToolLoading : previous.classToolLoading;
       const next: HarnessMeta = {
         disabledBlocks: patch.disabledBlocks !== undefined ? patch.disabledBlocks : previous.disabledBlocks,
         order: patch.order !== undefined ? patch.order : previous.order,
         disabledTools: previous.disabledTools,
         classDisabledTools:
           patch.classDisabledTools !== undefined ? patch.classDisabledTools : previous.classDisabledTools,
+        ...(classToolLoading && Object.keys(classToolLoading).length > 0 ? { classToolLoading } : {}),
       };
       if (sameMeta(previous, next)) return previous;
 
@@ -349,9 +380,35 @@ export function useHarnessController(context: PanelContext, options: HarnessCont
     [patchMeta]
   );
 
+  const setClassToolLoading = useCallback(
+    (toolClass: HarnessToolClass, toolId: string, loading: HarnessToolLoading) => {
+      const meta = metaRef.current;
+      const tool = toolsRef.current.find((entry) => entry.id === toolId);
+      const current = tool && effectiveToolLoading(meta, tool, toolClass);
+      if (
+        !tool ||
+        !current ||
+        current === loading ||
+        tool.featureBlocked ||
+        isToolDisabledForClass(meta, toolClass, tool.id)
+      ) {
+        return Promise.resolve(undefined);
+      }
+      return patchMeta({ classToolLoading: updateClassToolLoading(meta, tool, toolClass, loading) });
+    },
+    [patchMeta]
+  );
+
   const resetClassTools = useCallback(
-    (toolClass: HarnessToolClass) =>
-      patchMeta({ classDisabledTools: removeClassDisabledTools(metaRef.current.classDisabledTools, toolClass) }),
+    (toolClass: HarnessToolClass) => {
+      const meta = metaRef.current;
+      return patchMeta({
+        classDisabledTools: removeClassDisabledTools(meta.classDisabledTools, toolClass),
+        ...(meta.classToolLoading?.[toolClass] !== undefined
+          ? { classToolLoading: removeClassToolLoading(meta.classToolLoading, toolClass) }
+          : {}),
+      });
+    },
     [patchMeta]
   );
 
@@ -363,6 +420,8 @@ export function useHarnessController(context: PanelContext, options: HarnessCont
 
   const resetCategory = useCallback(
     async (category: HarnessCategoryKey): Promise<HarnessResetCategoryResult | undefined> => {
+      resettingRef.current = true;
+      setResetting(true);
       try {
         const raw = await run<unknown>('resetHarnessCategory', [category], 'harness-reset', false, false, 'throw');
         if (raw === undefined) return undefined;
@@ -382,6 +441,9 @@ export function useHarnessController(context: PanelContext, options: HarnessCont
       } catch (reason) {
         showLocalizedErrorToast(reason, { scope: 'harness' });
         return undefined;
+      } finally {
+        resettingRef.current = false;
+        if (mountedRef.current) setResetting(false);
       }
     },
     [reload, run]
@@ -431,12 +493,14 @@ export function useHarnessController(context: PanelContext, options: HarnessCont
       error,
       toolsError,
       busy,
+      resetting,
       fileFor,
       filesFor,
       isBlockDisabled,
       toggleBlock,
       setGroupBlocksEnabled,
       toggleClassTool,
+      setClassToolLoading,
       resetClassTools,
       saveGroupOrder,
       saveInstruction,
@@ -450,6 +514,7 @@ export function useHarnessController(context: PanelContext, options: HarnessCont
     }),
     [
       busy,
+      resetting,
       deleteModelRule,
       error,
       fetchPreview,
@@ -468,6 +533,7 @@ export function useHarnessController(context: PanelContext, options: HarnessCont
       saveGroupOrder,
       saveInstruction,
       saveModelRule,
+      setClassToolLoading,
       setGroupBlocksEnabled,
       toggleBlock,
       toggleClassTool,

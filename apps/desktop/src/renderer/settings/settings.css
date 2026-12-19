@@ -1268,6 +1268,16 @@ html[data-mixdog-mobile-tabs] .mixdog-settings-v2 .settings-resource-meta {
   box-shadow: var(--mx-popup-shadow), var(--mx-card-outline);
   animation: mx-dialog-in var(--mx-motion-chrome);
 }
+/* Title and description lead; the close button holds the title's first line. */
+.conn-dialog > header {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.conn-dialog > header > div {
+  flex: 1;
+  min-width: 0;
+}
 .conn-dialog header h3 {
   margin: 0;
   font-size: var(--mx-font-body);

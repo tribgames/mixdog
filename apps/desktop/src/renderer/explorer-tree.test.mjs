@@ -441,3 +441,112 @@ test('the tree answers a launch confirmation before the file is opened', async (
   await settle();
   assert.deepEqual(calls.at(-1), ['C:/demo', 'run.sh', undefined, 'C:/demo/run.sh']);
 });
+
+const drag = async (target, type, init = {}) => {
+  const event = new window.Event(type, { bubbles: true, cancelable: true });
+  const dataTransfer = { setData() {}, getData: () => '', setDragImage() {}, effectAllowed: '', dropEffect: '' };
+  Object.assign(event, { dataTransfer, relatedTarget: null, ctrlKey: false, altKey: false, ...init });
+  await act(async () => target.dispatchEvent(event));
+  return event;
+};
+
+test('a dragged row dims; a folder it can land in shows the drop zone, one it cannot refuses the drop', async (t) => {
+  const view = fixture(t, {
+    listings: {
+      '': [
+        { name: 'docs', dir: true },
+        { name: 'src', dir: true },
+        { name: 'notes.md', dir: false },
+      ],
+    },
+  });
+  await view.render();
+  const tree = document.querySelector('.dock-files-tree');
+  assert.ok(
+    treeRows().every((row) => row.hasAttribute('data-drag-handle')),
+    'every row shows the grab cursor'
+  );
+  await drag(rowFor('src'), 'dragstart');
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 40)));
+  assert.equal(rowFor('src').dataset.reordering, 'true', 'the dragged row dims');
+  assert.equal(rowFor('docs').dataset.reordering, undefined);
+
+  const self = await drag(rowFor('src'), 'dragover');
+  assert.equal(self.defaultPrevented, false, 'a folder never takes itself');
+  assert.equal(self.dataTransfer.dropEffect, 'none');
+  assert.equal(rowFor('src').hasAttribute('data-drag-invalid'), true);
+  assert.equal(rowFor('src').classList.contains('mx-drop-zone'), false);
+
+  const docs = await drag(rowFor('docs'), 'dragover');
+  assert.equal(docs.defaultPrevented, true);
+  assert.equal(docs.dataTransfer.dropEffect, 'move');
+  assert.equal(rowFor('docs').classList.contains('mx-drop-zone'), true);
+  assert.equal(rowFor('src').hasAttribute('data-drag-invalid'), false);
+
+  // A root file stands for the root, where src already lives: a move there is refused, a copy taken.
+  const move = await drag(rowFor('notes.md'), 'dragover');
+  assert.equal(move.defaultPrevented, false);
+  assert.equal(move.dataTransfer.dropEffect, 'none');
+  assert.equal(tree.hasAttribute('data-drag-invalid'), true);
+  assert.equal(tree.classList.contains('mx-drop-zone'), false);
+  assert.equal(rowFor('docs').classList.contains('mx-drop-zone'), false);
+  const copy = await drag(rowFor('notes.md'), 'dragover', { ctrlKey: true });
+  assert.equal(copy.defaultPrevented, true);
+  assert.equal(copy.dataTransfer.dropEffect, 'copy');
+  assert.equal(tree.classList.contains('mx-drop-zone'), true);
+  assert.equal(tree.hasAttribute('data-drag-invalid'), false);
+
+  await drag(rowFor('src'), 'dragend');
+  assert.equal(rowFor('src').dataset.reordering, undefined);
+  assert.equal(document.querySelector('.mx-drop-zone, [data-drag-invalid]'), null);
+});
+
+test('a row drag stays with the tree and its marks end with the drag, wherever that ends', async (t) => {
+  const view = fixture(t, {
+    listings: {
+      '': [
+        { name: 'docs', dir: true },
+        { name: 'src', dir: true },
+      ],
+    },
+  });
+  await view.render();
+  const bubbled = [];
+  const record = (event) => bubbled.push(event.type);
+  for (const type of ['dragover', 'drop']) document.body.addEventListener(type, record);
+  t.after(() => {
+    for (const type of ['dragover', 'drop']) document.body.removeEventListener(type, record);
+  });
+  const tree = document.querySelector('.dock-files-tree');
+  const frame = () => act(async () => new Promise((resolve) => setTimeout(resolve, 40)));
+
+  await drag(rowFor('src'), 'dragstart');
+  await frame();
+  // Empty tree space stands for the root, where src already lives: refused, and no pane under the tree takes it.
+  const background = await drag(tree, 'dragover');
+  assert.equal(background.dataTransfer.dropEffect, 'none');
+  assert.equal(tree.hasAttribute('data-drag-invalid'), true);
+  assert.deepEqual(bubbled, [], 'the tree keeps its row drags from what holds it');
+
+  // The drag leaving the window drops the target mark; the dragged row stays dimmed while it is held.
+  await act(async () => window.dispatchEvent(Object.assign(new window.Event('dragleave'), { relatedTarget: null })));
+  assert.equal(tree.hasAttribute('data-drag-invalid'), false);
+  assert.equal(rowFor('src').dataset.reordering, 'true');
+
+  // A row taken out of the document gets its dragend alone: React never sees it.
+  await act(async () => rowFor('src').dispatchEvent(new window.Event('dragend')));
+  assert.equal(rowFor('src').dataset.reordering, undefined);
+
+  await drag(rowFor('docs'), 'dragstart');
+  await frame();
+  const copy = await drag(tree, 'dragover', { ctrlKey: true });
+  assert.equal(copy.defaultPrevented, true);
+  await drag(tree, 'drop', { ctrlKey: true });
+  assert.deepEqual(bubbled, [], 'a drop the tree takes stays its own');
+
+  await drag(rowFor('docs'), 'dragstart');
+  await frame();
+  await drag(rowFor('src'), 'dragover');
+  await act(async () => window.dispatchEvent(new window.Event('dragend')));
+  assert.equal(document.querySelector('[data-reordering], .mx-drop-zone, [data-drag-invalid]'), null);
+});

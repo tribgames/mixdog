@@ -98,12 +98,31 @@ html[data-mixdog-mobile-tabs] .route-chain-row > .route-editor {
   background: transparent;
   color: var(--mx-text-muted);
 }
-.route-chain-handle {
-  cursor: grab;
-  touch-action: none;
+/* Pointer reorder: the rows it passes glide out of the way; the lifted row
+   rides above them on the dialog's surface with the popup elevation and no
+   transition, so it tracks the pointer 1:1. */
+.route-chain-editor.is-dragging .route-chain-row {
+  transition: transform var(--mx-motion-base) var(--mx-ease-emphasized);
 }
-.route-chain-handle:active {
-  cursor: grabbing;
+.route-chain-editor.is-dragging .route-chain-row.is-lifted {
+  position: relative;
+  z-index: 2;
+  transition: none;
+  will-change: transform;
+  border-bottom-color: transparent;
+  border-radius: var(--mx-radius-md);
+  background: var(--mx-popup-bg);
+  box-shadow:
+    var(--mx-popup-shadow),
+    inset 0 0 0 var(--mx-hairline) var(--mx-border);
+}
+.route-chain-editor.is-dragging .route-chain-list {
+  user-select: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .route-chain-editor.is-dragging .route-chain-row {
+    transition: none;
+  }
 }
 .route-chain-remove {
   width: 28px;

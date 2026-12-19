@@ -285,22 +285,16 @@
   }
 }
 /* Tab DnD: the source tab stays in
-   place; a text-only ghost label rides the cursor and a 2px accent border
-   marks the insertion index between tabs (drop-target-left/right). */
+   place, dimmed (data-reordering); a text-only ghost label rides the cursor and the shared column drop
+   line (drag-feedback.css) marks the insertion index between tabs
+   (drop-target-left/right). */
 .workspace-tab.dragging {
   cursor: grabbing;
 }
 .workspace-tab.drop-target-left::after,
 .workspace-tab.drop-target-right::before {
-  content: "";
-  position: absolute;
   top: 0;
   height: 100%;
-  width: 8px;
-  /* 2px accent line centred in the box with an 8px dot at its top end. */
-  background:
-    radial-gradient(circle 4px at 4px 4px, var(--mx-accent) 98%, transparent) top / 8px 8px no-repeat,
-    linear-gradient(var(--mx-accent), var(--mx-accent)) center / 2px 100% no-repeat;
   pointer-events: none;
   z-index: 11;
 }

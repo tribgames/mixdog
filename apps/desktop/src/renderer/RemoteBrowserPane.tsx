@@ -39,6 +39,8 @@ import {
 } from './use-remote-browser-stream';
 import { useRemoteBrowserTabs } from './use-remote-browser-tabs';
 import { browserTakeoverCovers } from './browser-takeover-input';
+import { sheetHoldsBrowserSurface } from './surface-slots';
+import { SHEET_BACK_EVENT } from './touch-gestures';
 import { stepZoom } from './zoom-range';
 import { useZoomBarVisible, zoomBarAction } from './zoom-bar-pref';
 import { t } from './i18n';
@@ -63,6 +65,8 @@ type TouchView = {
   panning(): boolean;
   fitted(): boolean;
   fit(): void;
+  /** The phone's double tap at client point (x, y): zoom in about it, or back out. */
+  toggle(x: number, y: number): void;
   press(): void;
 };
 
@@ -142,6 +146,8 @@ function useRemoteTouch({
     }
     return createPhoneTouchController({
       ...shared,
+      panning: () => gestureRef.current.panning(),
+      zoomToggle: (x, y) => gestureRef.current.toggle(x, y),
       screen: () => ({ width: window.innerWidth, height: window.innerHeight }),
       indicator: (x, y, radius) => dot(x, y, radius * 2),
     });
@@ -621,6 +627,9 @@ export default function RemoteBrowserPane({
 
   const tapRef = useRef(() => {});
   tapRef.current = () => {
+    // The phone raises its keyboard from its typing bar only: a focus once the
+    // page has answered comes outside the tap, where iOS opens no keyboard.
+    if (phone) return;
     const field = keyboardRef.current;
     if (!field || !browserTakeoverCovers(ownerSessionId, frameRef.current?.documentId ?? '')) return;
     // Already focused after the keyboard was dismissed: focus again to re-raise it.
@@ -633,6 +642,7 @@ export default function RemoteBrowserPane({
     panning: () => false,
     fitted: () => true,
     fit: () => {},
+    toggle: () => {},
     press: () => {},
   });
   const { inputQueue, input, touch, touchLost, resetDocumentInput, finishComposition } = useRemotePageInput({
@@ -668,9 +678,10 @@ export default function RemoteBrowserPane({
     ? {
         pinch: remoteView.pinch,
         pan: remoteView.pan,
-        panning: () => true,
+        panning: remoteView.zoomed,
         fitted: () => true,
         fit: () => {},
+        toggle: remoteView.toggle,
         press: finishComposition,
       }
     : {
@@ -685,6 +696,7 @@ export default function RemoteBrowserPane({
         panning: () => frameZoom.zoomRef.current > 1,
         fitted: () => frameZoom.zoomRef.current === 1,
         fit: () => frameZoom.zoom.set(1),
+        toggle: () => {},
         press: finishComposition,
       };
   // Geometry is the host's; a phone takes the page at its own size on open
@@ -728,6 +740,26 @@ export default function RemoteBrowserPane({
     },
     [api, inputQueue]
   );
+
+  // The sheet holding this page asks before Back or its swipe closes it: while
+  // the shown page can go back, it goes back instead.
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  const pageBack = useRef((): boolean => false);
+  pageBack.current = () => {
+    if (!phone || !active || failure || !frame?.canGoBack || frame.dialog) return false;
+    void control({ type: 'back' });
+    return true;
+  };
+  useEffect(() => {
+    const onSheetBack = (event: Event) => {
+      const pane = paneRef.current;
+      const sheet = event.target as Element | null;
+      if (pane && sheet && sheetHoldsBrowserSurface(sheet, pane) && pageBack.current())
+        event.preventDefault();
+    };
+    document.addEventListener(SHEET_BACK_EVENT, onSheetBack, true);
+    return () => document.removeEventListener(SHEET_BACK_EVENT, onSheetBack, true);
+  }, []);
 
   const navigate = useCallback(
     (raw: string) => {
@@ -813,7 +845,7 @@ export default function RemoteBrowserPane({
   });
 
   return (
-    <div className="browser-pane browser-remote-pane" data-surface-active={active ? 'true' : 'false'}>
+    <div ref={paneRef} className="browser-pane browser-remote-pane" data-surface-active={active ? 'true' : 'false'}>
       {phone && (
         <RemotePhoneHeader
           streamId={streamId}

@@ -42,10 +42,13 @@ export function useBrowserPageInput(
   const pressKeyRef = useRef<(press: SendBarKey) => void>(() => {});
   const bar = useMemo(
     () =>
-      createSendBar({
-        text: (text) => clientRef.current.fire({ type: 'text', text }),
-        key: (press) => pressKeyRef.current(press),
-      }),
+      createSendBar(
+        {
+          text: (text) => clientRef.current.fire({ type: 'text', text }),
+          key: (press) => pressKeyRef.current(press),
+        },
+        { enterAfterText: true }
+      ),
     []
   );
   // `beforeinput` is native only (React's onBeforeInput is another event): a

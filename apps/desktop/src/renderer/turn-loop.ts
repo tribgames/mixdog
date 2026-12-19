@@ -3,18 +3,16 @@ import type { Snapshot, TranscriptItem } from './desktop-types';
 
 /** What an open loop waits on as its footer names it: shell jobs and agents (at work or waiting to start). */
 export type LoopWaiting = { shell: number; agent: number };
-/** A turn end's place in its turn loop (the core's turn_loop.rs): when the loop's first turn started, whether a later
- *  turn of the loop follows it, whether an earlier one came before, when the loop settled once its closing row is held,
- *  and what the open loop waits on (`null`: nothing, it is closed or a turn follows; absent: an end with no loop facts). */
+/** A turn end's place in its turn loop (the core's turn_loop.rs): whether a later turn of the loop follows it, when the loop
+ *  settled once its closing row is held, and what the open loop waits on (`null`: nothing, it is closed or a turn follows;
+ *  absent: an end with no loop facts). Each turn shows its own time: the loop only dates a reply and names the work it waits on. */
 export type TurnLoopEnd = {
-  startedAt: number;
   continues: boolean;
-  spans: boolean;
   settledAt?: number;
   waiting?: LoopWaiting | null;
 };
-/** The transcript's turn ends by id, and the loop start the running turn continues (0: none known). */
-export type TurnLoop = { ends: ReadonlyMap<string, TurnLoopEnd>; liveStartedAt: number };
+/** The transcript's turn ends by id. */
+export type TurnLoop = { ends: ReadonlyMap<string, TurnLoopEnd> };
 /** What the core publishes of the session's loops now: the loop a running (or just submitted) turn is of, and the open loop
  *  (the runtime section's `turnLoop`), absent while none is open. */
 export type LiveLoop = {
@@ -22,7 +20,7 @@ export type LiveLoop = {
   open: { startedAt: number; agents: number; shells: number } | null;
 };
 
-const NO_TURN_LOOP: TurnLoop = { ends: new Map(), liveStartedAt: 0 };
+const NO_TURN_LOOP: TurnLoop = { ends: new Map() };
 export const NO_LIVE_LOOP: LiveLoop = { runningStartedAt: 0, open: null };
 export const TurnLoopContext = createContext<TurnLoop>(NO_TURN_LOOP);
 
@@ -53,8 +51,8 @@ export function sameLiveLoop(a: LiveLoop, b: LiveLoop): boolean {
   );
 }
 
-/** Every fact is one the core wrote: an end's own loop start, elapsed time and end, a later end or closing row of the same
- *  loop, and the live loop. An end stored before loops were recorded has none. */
+/** Every fact is one the core wrote: an end's own loop start, a later end or closing row of the same loop, and the live loop.
+ *  An end stored before loops were recorded has none. */
 export function turnLoopOf(items: readonly TranscriptItem[], live: LiveLoop): TurnLoop {
   const settled = new Map<number, number>();
   const ends: TranscriptItem[] = [];
@@ -65,8 +63,7 @@ export function turnLoopOf(items: readonly TranscriptItem[], live: LiveLoop): Tu
     const settledAt = positive(item.loopSettledAt);
     if (settledAt && (item.kind === 'turndone' || item.kind === 'loopdone')) settled.set(startedAt, settledAt);
   }
-  const liveStartedAt = live.runningStartedAt;
-  if (!ends.length) return liveStartedAt ? { ends: new Map(), liveStartedAt } : NO_TURN_LOOP;
+  if (!ends.length) return NO_TURN_LOOP;
   const byId = new Map<string, TurnLoopEnd>();
   ends.forEach((end, index) => {
     if (!end.id) return;
@@ -75,29 +72,23 @@ export function turnLoopOf(items: readonly TranscriptItem[], live: LiveLoop): Tu
     const open = live.open?.startedAt === startedAt && settledAt === undefined ? live.open : null;
     const followed = ends.slice(index + 1).some((later) => positive(later.loopStartedAt) === startedAt);
     // An open loop that waits on no agent or shell job waits on a report or continuation owed: a turn of it follows.
-    const continues = followed || liveStartedAt === startedAt || Boolean(open && open.agents + open.shells === 0);
-    // The end's own turn started at its end less its elapsed time; a loop started earlier had a turn before it.
-    const turnStartedAt = positive(end.at) - Math.max(0, Number(end.elapsedMs) || 0);
+    const continues = followed || live.runningStartedAt === startedAt || Boolean(open && open.agents + open.shells === 0);
     byId.set(String(end.id), {
-      startedAt,
       continues,
-      spans: positive(end.at) > 0 && startedAt < turnStartedAt,
       ...(settledAt === undefined ? {} : { settledAt }),
       waiting: open && !continues ? { shell: open.shells, agent: open.agents } : null,
     });
   });
-  return { ends: byId, liveStartedAt };
+  return { ends: byId };
 }
 
 export function sameTurnLoop(a: TurnLoop, b: TurnLoop): boolean {
-  if (a.liveStartedAt !== b.liveStartedAt || a.ends.size !== b.ends.size) return false;
+  if (a.ends.size !== b.ends.size) return false;
   for (const [id, end] of a.ends) {
     const other = b.ends.get(id);
     if (
       !other ||
-      other.startedAt !== end.startedAt ||
       other.continues !== end.continues ||
-      other.spans !== end.spans ||
       other.settledAt !== end.settledAt ||
       other.waiting?.agent !== end.waiting?.agent ||
       other.waiting?.shell !== end.waiting?.shell
@@ -124,10 +115,6 @@ export function replyEndedAt(
   loop: TurnLoopEnd | undefined
 ): number {
   return (loop && !loop.continues ? positive(loop.settledAt) : 0) || positive(completion?.at) || positive(item.at);
-}
-
-export function useLiveLoopStart(): number {
-  return useContext(TurnLoopContext).liveStartedAt;
 }
 
 /** What the footer of an end waits on: the core's open loop for an end with loop facts, else the counts the caller read from

@@ -426,7 +426,8 @@ function StudioAssetTile({
       data-studio-asset-id={asset.id}
       data-size={tileSizeBucket(tile.width)}
       data-bundle={bundle}
-      data-source={dragging ? '' : undefined}
+      data-reordering={dragging ? 'true' : undefined}
+      data-drag-handle={onDragStart ? '' : undefined}
       style={tileStyle(tile, lastRow, gridWidth)}
       draggable={Boolean(onDragStart)}
       onDragStart={onDragStart && ((event) => onDragStart(event, asset))}

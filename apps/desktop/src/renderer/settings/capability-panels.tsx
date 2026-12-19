@@ -89,8 +89,14 @@ const workspaceShortcutRows = (
 export const SHORTCUT_GROUPS: ReadonlyArray<
   readonly [string, ReadonlyArray<readonly [ReadonlyArray<string>, string]>]
 > = [
-  ['Tasks and tabs', workspaceShortcutRows('Tasks and tabs')],
-  ['Find and move', workspaceShortcutRows('Find and move')],
+  [
+    'Tasks and tabs',
+    [...workspaceShortcutRows('Tasks and tabs'), [['Ctrl+Shift+PageUp', 'Ctrl+Shift+PageDown'], 'Move tab']],
+  ],
+  [
+    'Find and move',
+    [...workspaceShortcutRows('Find and move'), [['Alt+↑', 'Alt+↓'], 'Move focused item in its list']],
+  ],
   [
     'Layout',
     [

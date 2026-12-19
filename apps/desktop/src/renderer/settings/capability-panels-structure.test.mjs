@@ -80,6 +80,7 @@ test('shortcuts: grouped in order, every key its own kbd joined by "or"', async 
           ['Next tab', ['Ctrl+Shift+]']],
           ['Previous tab', ['Ctrl+Shift+[']],
           ['Go back / forward', ['Alt+←', 'Alt+→', 'Ctrl+[', 'Ctrl+]']],
+          ['Move tab', ['Ctrl+Shift+PageUp', 'Ctrl+Shift+PageDown']],
         ],
       ],
       [
@@ -91,6 +92,7 @@ test('shortcuts: grouped in order, every key its own kbd joined by "or"', async 
           ['Search sessions (no tab open)', ['Ctrl+F']],
           ['Switch tab / pane', ['Ctrl+PageUp', 'Ctrl+PageDown']],
           ['Focus pane above / below', ['Ctrl+↑', 'Ctrl+↓']],
+          ['Move focused item in its list', ['Alt+↑', 'Alt+↓']],
         ],
       ],
       [

@@ -532,7 +532,7 @@ test('the live status line shows the published quiet state and escalates with St
   const quiet = document.querySelector('.live-activity-quiet');
   assert.match(quiet.textContent, /waiting on provider/);
   assert.equal(quiet.querySelector('.quiet-cue-stop'), null);
-  assert.equal(document.querySelector('.live-activity-tokens'), null, 'the stalled token count yields to the cue');
+  assert.ok(document.querySelector('.live-activity-tokens'), 'the token count stays beside the cue');
   await act(async () =>
     root.render(
       React.createElement(LiveActivity, {

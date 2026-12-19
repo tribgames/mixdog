@@ -1293,7 +1293,8 @@ test('the spinner byline is translated on the desktop', async (t) => {
       dom.root.render(
         React.createElement(LiveActivity, {
           snapshot: {
-            spinner: { active: true, startedAt: now, mode: 'thinking', outputTokens: 340 },
+            // Past the 2 s the row waits before it names the turn's output.
+            spinner: { active: true, startedAt: now - 2_000, mode: 'thinking', outputTokens: 340 },
             ...snapshot,
           },
         })

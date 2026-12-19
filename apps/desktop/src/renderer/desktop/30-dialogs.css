@@ -364,6 +364,7 @@
 .schedules-dialog > header button:not(.extensions-action),
 .settings-confirm-dialog > header > button,
 .settings-oauth-dialog > header > button,
+.conn-dialog > header > button,
 .mx-dialog > header > button,
 .onboarding-top-actions > button {
   width: 24px;
@@ -385,6 +386,7 @@
 .schedules-dialog > header button:not(.extensions-action):hover:not(:disabled),
 .settings-confirm-dialog > header > button:hover:not(:disabled),
 .settings-oauth-dialog > header > button:hover:not(:disabled),
+.conn-dialog > header > button:hover:not(:disabled),
 .mx-dialog > header > button:hover:not(:disabled),
 .onboarding-top-actions > button:hover:not(:disabled) {
   color: var(--mx-icon);
@@ -539,7 +541,8 @@
 .settings-confirm-dialog > footer button:disabled,
 .settings-oauth-dialog > footer button:disabled,
 .onboarding-dialog > footer button:disabled,
-.mx-dialog > footer button:disabled {
+.mx-dialog > footer button:disabled,
+.conn-dialog > header > button:disabled {
   opacity: var(--mx-op-disabled);
   cursor: default;
 }
@@ -574,6 +577,7 @@
 .schedules-dialog > header button:focus-visible,
 .settings-confirm-dialog > header > button:focus-visible,
 .settings-oauth-dialog > header > button:focus-visible,
+.conn-dialog > header > button:focus-visible,
 .mx-dialog > header > button:focus-visible,
 .onboarding-top-actions > button:focus-visible,
 .schedules-dialog footer button:focus-visible,

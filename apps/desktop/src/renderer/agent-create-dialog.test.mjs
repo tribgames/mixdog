@@ -236,6 +236,72 @@ test('switching back to 마스코트 shows the mascot preview; removing the base
   );
 });
 
+test('a state row shows the drop zone only for an accepted image file and refuses other drags', async (t) => {
+  const render = harness(t);
+  const prepared = [];
+  const props = {
+    models,
+    initialRoute: { provider: 'openai', model: 'test-model' },
+    busy: false,
+    onCancel() {},
+    onSave() {},
+    prepareImage: async (file) => {
+      prepared.push(file.type);
+      return IDLE_UPLOAD;
+    },
+  };
+  // Stands in for a pane that opens dropped files (the Profile dock holds the form in one).
+  const bubbled = [];
+  const inPane = (formProps) =>
+    React.createElement(
+      'div',
+      { onDragOver: (event) => bubbled.push(event.type), onDrop: (event) => bubbled.push(event.type) },
+      React.createElement(AgentCreateForm, formProps)
+    );
+  await render(inPane(props));
+  await act(async () => dialog().querySelectorAll('.agent-create-segments > button')[1].click());
+  const row = () => dialog().querySelector('.agent-avatar-state[data-state="idle"]');
+  const drag = async (type, items, files = []) => {
+    const event = new dom.window.Event(type, { bubbles: true, cancelable: true });
+    const types = items.some((item) => item.kind === 'file') ? ['Files'] : items.map((item) => item.type);
+    Object.assign(event, { dataTransfer: { items, types, files, dropEffect: '' }, relatedTarget: null });
+    await act(async () => row().dispatchEvent(event));
+    return event;
+  };
+  const png = [{ kind: 'file', type: 'image/png' }];
+
+  const accepted = await drag('dragover', png);
+  assert.equal(accepted.defaultPrevented, true);
+  assert.equal(accepted.dataTransfer.dropEffect, 'copy');
+  assert.equal(row().classList.contains('mx-drop-zone'), true);
+  assert.equal(row().hasAttribute('data-drag-invalid'), false);
+
+  for (const items of [[{ kind: 'file', type: 'image/svg+xml' }], [{ kind: 'string', type: 'text/plain' }]]) {
+    const refused = await drag('dragover', items);
+    assert.equal(refused.defaultPrevented, false, items[0].type);
+    assert.equal(refused.dataTransfer.dropEffect, 'none');
+    assert.equal(row().classList.contains('mx-drop-zone'), false);
+    assert.equal(row().hasAttribute('data-drag-invalid'), true);
+  }
+  // The drag leaving the window clears the mark.
+  await act(async () =>
+    dom.window.dispatchEvent(Object.assign(new dom.window.Event('dragleave'), { relatedTarget: null }))
+  );
+  assert.equal(row().hasAttribute('data-drag-invalid'), false);
+
+  await drag('dragover', png);
+  await drag('drop', png, [{ type: 'image/png', size: 100 }]);
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  assert.deepEqual(prepared, ['image/png'], 'the dropped image is taken as before');
+  assert.equal(row().classList.contains('mx-drop-zone'), false);
+
+  await render(inPane({ ...props, busy: true }));
+  const busy = await drag('dragover', png);
+  assert.equal(busy.defaultPrevented, false, 'a disabled row takes nothing');
+  assert.equal(row().hasAttribute('data-drag-invalid'), true);
+  assert.deepEqual(bubbled, [], 'no drag over a row reaches the pane, taken or refused');
+});
+
 test('"성격과 일하는 방식" expands to PERSONA.md (empty) and AGENT.md (default body); files load into the right editor', async (t) => {
   const render = harness(t);
   const saved = [];

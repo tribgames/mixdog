@@ -6,13 +6,16 @@
 //
 // The gesture map (both strategies):
 // - tap: 1 finger = left click, 2 = right click, 3 = middle click;
-// - long-press: the left button held; moving drags; lifting releases;
+// - long-press: the left button held; moving drags; lifting releases
+//   (`longPress: 'context'`: a right click, and the touch ends there);
 // - one-finger drag: pans the view (direct) or moves the cursor (trackpad);
+//   while `dragScrolls()` holds (direct), it wheels the target instead;
 // - two fingers: decided once as a swipe (wheel) or a pinch (zoom);
 // - lift-off with speed: the pan or the wheel coasts on (fling), never after
 //   a long-press drag or a touch that began at the screen edge;
 // - a second tap close to the first, soon after it, clicks the first one's
-//   point again (direct), so a double-click lands on one spot;
+//   point again (direct), so a double-click lands on one spot; with
+//   `doubleTap` it calls that instead and clicks nothing;
 // - a touch that begins within EDGE_SLOP_PX of the screen edge and then
 //   moves past the slop is the system's back/home swipe: from then on none of
 //   it reaches the PC or the view. Held still there, it taps and long-presses
@@ -108,6 +111,14 @@ export interface TouchGestureOptions {
    *  (dx, dy). Absent: two fingers always swipe. */
   zoom?(factor: number, x: number, y: number, dx: number, dy: number): void;
   cursor?: TouchCursor;
+  /** Direct: whether a one-finger drag starting now wheels the target
+   *  instead of panning the view; absent: it pans. */
+  dragScrolls?(): boolean;
+  /** 'hold' (default): a long-press holds the left button; 'context': it right-clicks. */
+  longPress?: 'hold' | 'context';
+  /** Direct: a double tap's second tap, at its client point, instead of a
+   *  double-click. */
+  doubleTap?(x: number, y: number): void;
   emit(action: TouchGestureAction): void;
   /** Called before any press or click goes out (finish IME composition). */
   beforePress?(): void;
@@ -139,7 +150,7 @@ export interface TouchGestures {
   dispose(): void;
 }
 
-type Mode = 'idle' | 'pan' | 'held' | 'two' | 'scroll' | 'pinch' | 'multi' | 'ended';
+type Mode = 'idle' | 'pan' | 'wheel' | 'held' | 'two' | 'scroll' | 'pinch' | 'multi' | 'ended';
 type Touch = { x: number; y: number; startX: number; startY: number; lastX: number; lastY: number };
 
 const BUTTONS: Partial<Record<number, TouchButton>> = { 1: 'left', 2: 'right', 3: 'middle' };
@@ -355,6 +366,11 @@ export function createTouchGestures(options: TouchGestureOptions): TouchGestures
         tappedAt - lastTap.at <= DOUBLE_TAP_TIMEOUT_MS &&
         Math.hypot(first.x - lastTap.client.x, first.y - lastTap.client.y) <= DOUBLE_TAP_SLOP_PX
       ) {
+        if (options.doubleTap) {
+          lastTap = null;
+          options.doubleTap(first.x, first.y);
+          return;
+        }
         at = lastTap.target;
         ring = lastTap.client;
         clicks = 2;
@@ -381,6 +397,13 @@ export function createTouchGestures(options: TouchGestureOptions): TouchGestures
       return;
     }
     options.beforePress?.();
+    if (options.longPress === 'context') {
+      mode = 'ended';
+      lastTap = null;
+      emit({ type: 'click', button: 'right', at, count: 1 });
+      feedback(trackpad ? trackpad.client() : first, radius.press);
+      return;
+    }
     mode = 'held';
     held = at;
     suppressFling = true;
@@ -402,6 +425,7 @@ export function createTouchGestures(options: TouchGestureOptions): TouchGestures
     swipeRelease = null;
     snapshotSeen = false;
     carry = { x: 0, y: 0 };
+    wheelAt = null;
     held = null;
     timer = setTimeout(longPress, options.longPressMs ?? TOUCH_LONG_PRESS_MS);
   };
@@ -439,15 +463,20 @@ export function createTouchGestures(options: TouchGestureOptions): TouchGestures
     if (touches.size !== 1) return;
     if (mode === 'idle' && !tap) {
       if (edgeSwipe()) return;
-      mode = 'pan';
+      mode = !trackpad && options.dragScrolls?.() ? 'wheel' : 'pan';
     }
-    if (mode !== 'pan' && mode !== 'held') return;
+    if (mode !== 'pan' && mode !== 'wheel' && mode !== 'held') return;
     const dx = x - touch.lastX;
     const dy = y - touch.lastY;
     touch.lastX = x;
     touch.lastY = y;
     sample({ x, y });
     if (!dx && !dy) return;
+    if (mode === 'wheel') {
+      // The finger moving up scrolls the content down.
+      wheel(-dx, -dy, options.toTarget(x, y) ?? wheelAt);
+      return;
+    }
     if (mode === 'pan' || trackpad) {
       travel(dx, dy);
       return;
@@ -484,7 +513,7 @@ export function createTouchGestures(options: TouchGestureOptions): TouchGestures
     up(id, x, y) {
       const touch = touches.get(id);
       if (!touch) return;
-      if (!ignored && touches.size === 1 && (mode === 'pan' || mode === 'held')) move(id, x, y);
+      if (!ignored && touches.size === 1 && (mode === 'pan' || mode === 'wheel' || mode === 'held')) move(id, x, y);
       if (!ignored && mode === 'scroll' && touches.size === 2)
         swipeRelease = { at: now(), velocity: flingVelocity(samples, now()) };
       touches.delete(id);
@@ -508,6 +537,7 @@ export function createTouchGestures(options: TouchGestureOptions): TouchGestures
       }
       if (suppressFling) return;
       if (ending === 'pan') fling('pan', flingVelocity(samples, now()));
+      else if (ending === 'wheel') fling('scroll', flingVelocity(samples, now()));
       else if (ending === 'scroll' && swipeRelease && now() - swipeRelease.at <= FLING_SAMPLE_MS) {
         fling('scroll', swipeRelease.velocity);
       }

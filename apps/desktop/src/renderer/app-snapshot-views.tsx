@@ -51,7 +51,7 @@ import { contextMetrics, ContextUsageIndicator } from './transcript-status';
 import { agentIdOfHomeSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
 import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
 import { ComposerRoutineReadout } from './composer-routine-readout';
-import { ComposerUsageReadout, liveTokensPerSecond } from './composer-usage-readout';
+import { ComposerUsageReadout, sameLiveSample } from './composer-usage-readout';
 import {
   ContextPrefetchOwnerContext,
   contextRouteKey,
@@ -840,13 +840,10 @@ function PaneCodingUsageReadout({
   onOpenUsage(): void;
 }) {
   const snapshot = usePaneIslandSnapshot(sessionId, hidden);
-  const spinner = usePaneSpinner(hidden ? '' : sessionId, undefined, sameLiveRate);
+  const spinner = usePaneSpinner(hidden ? '' : sessionId, undefined, sameLiveSample);
   const live = useMemo(() => (spinner === undefined ? snapshot : { ...snapshot, spinner }), [snapshot, spinner]);
   return <ComposerUsageReadout snapshot={live} onOpenUsage={onOpenUsage} />;
 }
-
-const sameLiveRate = (left: Snapshot['spinner'], right: Snapshot['spinner']) =>
-  liveTokensPerSecond(left) === liveTokensPerSecond(right);
 
 type SnapshotUtilityDockProps = Omit<
   React.ComponentProps<typeof import('./UtilityDock')['UtilityDock']>,

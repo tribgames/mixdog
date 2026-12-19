@@ -1,5 +1,5 @@
 import { Check, Pencil, RefreshCw } from 'lucide-react';
-import { useRef, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { ErrorNotice, screenNoticeProps } from './ErrorNotice';
 import { t } from './i18n';
 import type { UsageApi } from './usage-dashboard-store';
@@ -14,7 +14,7 @@ import {
 } from './provider-account-pool';
 import { AccountUsage } from './provider-account-usage';
 import { AccountPolicyMenu } from './provider-account-policy-menu';
-import { type DragState, usePointerReorder } from './provider-account-reorder';
+import { usePointerReorder } from './pointer-reorder';
 import './provider-accounts.css';
 
 export { PROVIDER_ACCOUNTS_CHANGED } from './usage-account-pools';
@@ -53,8 +53,6 @@ export function ProviderAccountsList({
   );
   const [editing, setEditing] = useState<string | null>(null);
   const [name, setName] = useState('');
-  const [drag, setDrag] = useState<DragState | null>(null);
-  const listRef = useRef<HTMLOListElement>(null);
   const reorder = (from: number, to: number) => {
     if (!pool || from === to) return;
     const order = pool.accounts.map((row) => row.id);
@@ -68,11 +66,13 @@ export function ProviderAccountsList({
     setEditing(null);
   };
 
-  const { beginDrag, moveDrag, endDrag, clearGesture, rowStyle } = usePointerReorder(pool, pending, reorder, {
-    drag,
-    setDrag,
-    listRef,
-  });
+  const { drag, listRef, beginDrag, moveDrag, endDrag, clearGesture, keyDown, rowStyle } =
+    usePointerReorder<HTMLOListElement>({
+      ids: pool ? pool.accounts.map((account) => account.id) : null,
+      disabled: pending,
+      onReorder: reorder,
+      ignore: '.settings-resource-actions, input',
+    });
 
   return (
     <section
@@ -122,7 +122,7 @@ export function ProviderAccountsList({
           {t('No connected accounts.')}
         </div>
       )}
-      <ol className="provider-accounts-list" ref={listRef}>
+      <ol className={`provider-accounts-list${drag?.moved ? ' mx-drop-zone' : ''}`} ref={listRef}>
         {pool?.accounts.map((account, index) => {
           const selected = pool.selectedId === account.id;
           const selectable = !selected && account.authenticated && !account.reauthRequired;
@@ -149,17 +149,13 @@ export function ProviderAccountsList({
               {/* biome-ignore lint/a11y/noStaticElementInteractions: the row's own controls stay the interactive elements; the row adds only the mouse drag and Alt+arrow from whichever of them has focus. */}
               <div
                 className="provider-account-row"
-                onPointerDown={(event) => beginDrag(event, index, account.id)}
+                data-drag-handle={pool.accounts.length > 1 && !pending ? '' : undefined}
+                data-drag-invalid={pool.accounts.length > 1 && pending ? '' : undefined}
+                onPointerDown={(event) => beginDrag(event, account.id)}
                 onPointerMove={moveDrag}
                 onPointerUp={endDrag}
                 onPointerCancel={clearGesture}
-                onKeyDown={(event) => {
-                  if (!event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
-                  if (!event.currentTarget.contains(event.target as Node)) return;
-                  event.preventDefault();
-                  const to = index + (event.key === 'ArrowUp' ? -1 : 1);
-                  if (to >= 0 && to < pool.accounts.length) reorder(index, to);
-                }}
+                onKeyDown={(event) => keyDown(event, account.id)}
               >
                 {listOnly && (
                   <button

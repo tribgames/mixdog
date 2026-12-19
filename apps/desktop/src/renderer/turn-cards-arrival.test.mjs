@@ -291,6 +291,35 @@ test('an end written while the session still winds down: its footer waits for it
   assert.ok(first > 0, 'the end waits while the session winds down');
 });
 
+test('a report landing between the reply and its end: the band still keeps the footer’s place until the end is shown', async (t) => {
+  const view = await mountPane(t);
+  view.files = [file('src/a.ts')];
+  await act(async () =>
+    applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs: [tab('v1', 'site/a.html')], active: 'v1' } })
+  );
+  const report = {
+    kind: 'tool',
+    id: 'report',
+    name: 'agent',
+    args: { type: 'result', status: 'completed', task_id: 'task_1', surface: 'agent' },
+    result: 'All done.',
+    rawResult: 'All done.',
+    count: 1,
+    completedCount: 1,
+  };
+  const ended = [prompt, openOf(), edit('e1', 'src/a.ts', 1_300), reply, report, end];
+  view.renderSync({ items: ended, busy: true, activityAt: 1_000 });
+  const winding = seen(view);
+  assert.deepEqual(
+    winding,
+    { band: true, footer: false, changes: null, tiles: 0, tileStates: [] },
+    'the band keeps the footer’s place while the session winds down'
+  );
+  view.renderSync({ items: ended, busy: false });
+  await view.settleReads();
+  assert.deepEqual(seen(view), { band: false, footer: true, changes: '1', tiles: 1, tileStates: ['open'] });
+});
+
 test("a sub-agent's turn ends while its owner's turn holds the owner's panel: its end is drawn whole at once", async (t) => {
   const view = await mountPane(t);
   view.files = [file('src/a.ts')];

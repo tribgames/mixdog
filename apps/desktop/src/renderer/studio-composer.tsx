@@ -139,7 +139,8 @@ export function StudioReferenceChips({
         data-clip={clip.kind}
         data-target={cue ? '' : undefined}
         title={clip.name}
-        data-dragging={drag.isDragging(target) ? 'true' : undefined}
+        data-reordering={drag.isDragging(target) ? 'true' : undefined}
+        data-drop-line="column"
         data-drop-position={drag.dropSide(target)}
         {...drag.drag(entry)}
         {...drag.drop(target, true)}
@@ -175,7 +176,8 @@ export function StudioReferenceChips({
             key={referenceKeys[index]}
             className="studio-ref"
             data-target={cue ? '' : undefined}
-            data-dragging={drag.isDragging(target) ? 'true' : undefined}
+            data-reordering={drag.isDragging(target) ? 'true' : undefined}
+            data-drop-line="column"
             data-drop-position={drag.dropSide(target)}
             {...drag.drag(entry)}
             {...drag.drop(target, true)}

@@ -267,7 +267,8 @@ export function RemoteKeyboardBar({
   phone: boolean;
   onClose(): void;
   /** Send: a running composition is committed, then the bar's whole text goes
-   *  to the page in one piece (an Enter key when the bar is empty). */
+   *  to the page in one piece, followed by an Enter key (only the Enter when
+   *  the bar is empty). */
   onSend(): void;
   input: PageInput;
 }) {

@@ -293,10 +293,6 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   const [attachmentTraySnap, setAttachmentTraySnap] = useState(0);
   // External-store clears (quotes, visualize feedback) can flush in a sync lane ahead of React state updates.
   const storeTraySnapRef = useRef(0);
-  const onTrayCleared = useCallback((kind: 'attachments' | 'store') => {
-    if (kind === 'attachments') setAttachmentTraySnap((count) => count + 1);
-    else storeTraySnapRef.current += 1;
-  }, []);
   const submittingRef = useRef(false);
   const mountedRef = useRef(true);
   // A failed transport acknowledgement may still have landed in the session.
@@ -316,8 +312,17 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   recoveryScopeRef.current = recoveryScope;
   const skillSelection = useComposerSkill(identityScope);
   const textarea = useRef<HTMLTextAreaElement>(null);
-  // A pasted block, a cleared or restored draft eases the field, and the dock with it; a keystroke's line lands at once.
+  // A pasted block or a restored draft eases the field, and the dock with it; a keystroke's line and a sent draft's
+  // clear land at once, so the transcript pinned above the dock does not ride the clear.
   const followTyping = useEasedHeight(textarea, identityScope);
+  const onTrayCleared = useCallback(
+    (kind: 'attachments' | 'store' | 'draft') => {
+      if (kind === 'attachments') setAttachmentTraySnap((count) => count + 1);
+      else if (kind === 'draft') followTyping();
+      else storeTraySnapRef.current += 1;
+    },
+    [followTyping]
+  );
   const paletteAnchor = useRef<HTMLFormElement>(null);
   const composingRef = useRef(false);
   const suppressImeLineBreakRef = useRef(false);

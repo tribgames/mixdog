@@ -19,6 +19,7 @@ import { t } from '../i18n';
 import { OpenSelect } from '../OpenSelect';
 import { record } from '../record-utils';
 import { providerLabel, rows, type CapabilityApi } from './capability-data';
+import { CompactSwitch } from './capability-controls';
 import { ConfirmDialog, ConnDialog } from './connection-dialogs';
 import { SshAskpassPrompt, useSshAskpass } from './ssh-askpass-prompt';
 import { sshErrorText } from './ssh-error-text';
@@ -387,9 +388,15 @@ export function SshHostSettingsDialog({
             onChange={(event) => setIdentityFile(event.currentTarget.value)}
           />
         </label>
-        <CheckRow checked={autoReconnect} onChange={setAutoReconnect}>
-          {t('Reconnect automatically when the connection drops')}
-        </CheckRow>
+        <div className="ssh-check">
+          <CompactSwitch
+            label={t('Reconnect automatically when the connection drops')}
+            checked={autoReconnect}
+            optimistic={false}
+            onChange={setAutoReconnect}
+          />
+          <span>{t('Reconnect automatically when the connection drops')}</span>
+        </div>
         <label className="conn-field">
           <span>{t('Keep the server’s work after the connection drops (minutes)')}</span>
           <input
@@ -443,6 +450,7 @@ function CleanupRunningDialog({ host, step }: { host: DesktopSshHost; step: Desk
       description={host.target}
       viewKey="cleanup-running"
       scrimCloses={false}
+      closeDisabled
       onEscape={() => undefined}
       footer={
         <>

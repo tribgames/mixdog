@@ -62,34 +62,23 @@
   height: 2px;
   background: var(--mx-text);
 }
+/* Reorder: the shared line and dot (drag-feedback.css) painted on the
+   button's left or right edge. */
 .workbench-side-icon-bar.is-horizontal > button[data-drop-position="before"] {
-  background-image:
-    radial-gradient(circle 4px at 4px 4px, var(--mx-accent) 98%, transparent),
-    linear-gradient(var(--mx-accent), var(--mx-accent));
   background-position:
     0 0,
     3px 0;
   background-size:
     8px 8px,
     2px 100%;
-  background-repeat: no-repeat;
 }
 .workbench-side-icon-bar.is-horizontal > button[data-drop-position="after"] {
-  background-image:
-    radial-gradient(circle 4px at 4px 4px, var(--mx-accent) 98%, transparent),
-    linear-gradient(var(--mx-accent), var(--mx-accent));
   background-position:
     100% 0,
     calc(100% - 3px) 0;
   background-size:
     8px 8px,
     2px 100%;
-  background-repeat: no-repeat;
-}
-.workbench-side-icon-bar.is-horizontal > button[data-drop-position="inside"] {
-  outline: 1.5px solid var(--mx-accent);
-  outline-offset: -1.5px;
-  border-radius: var(--mx-radius-md);
 }
 .workbench-side-icon-drag-image {
   position: fixed;
@@ -140,14 +129,14 @@
   left: 0;
   right: 0;
   pointer-events: none;
-  background: color-mix(in srgb, var(--mx-focus) 12%, transparent);
+  background: color-mix(in srgb, var(--mx-accent) 12%, transparent);
 }
 .workbench-side-pane-drop-overlay > span {
   position: absolute;
   left: 0;
   right: 0;
   height: 2px;
-  background: var(--mx-focus);
+  background: var(--mx-accent);
 }
 .workbench-side-section-body {
   position: relative;

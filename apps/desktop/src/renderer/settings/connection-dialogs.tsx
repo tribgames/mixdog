@@ -11,7 +11,7 @@ import { scrimDismiss } from '../scrim-dismiss';
 import { setRemoteClaimPromptActive } from '../remote-claim-prompt-state';
 import { claimDisplay, resolveClaim, useClaimQueue } from '../remote-claim-store';
 import { acquireTitleBarDim } from '../titlebar-dim';
-import { DialogBackButton } from '../ui/primitives';
+import { DialogCloseGlyphs } from '../ui/primitives';
 import type { CapabilityApi } from './capability-data';
 import { ConnRow, KindIcon } from './connection-ui';
 import { AddressRow, PairCodeBlock, usePairCode } from './pair-code';
@@ -21,11 +21,12 @@ import { joinHostPath, parentHostPath } from '../HostFolderBrowser';
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled)';
 
 /** The one dialog frame of the Connection page: 480 wide, 24 padding, title
- *  with a muted description, body, footer. No close button on the card —
- *  Escape, a press on the dimmed backdrop and the cancel button close it; a
- *  phone fills the screen with it under a back arrow that takes the Escape
- *  path. Focus stays inside while it shows and returns to where it was
- *  afterwards. */
+ *  with a muted description and the shared close button, body, footer.
+ *  Escape, the close button, a press on the dimmed backdrop and the cancel
+ *  button close it; a phone fills the screen with it under a back arrow (the
+ *  close button's phone face). An alert dialog has no close button: it is
+ *  answered from its footer. Focus stays inside while it shows and returns to
+ *  where it was afterwards. */
 export function ConnDialog({
   title,
   description,
@@ -33,6 +34,7 @@ export function ConnDialog({
   onEscape,
   onScrim,
   scrimCloses = true,
+  closeDisabled = false,
   viewKey = '',
   role = 'dialog',
   children,
@@ -41,18 +43,22 @@ export function ConnDialog({
   description?: string;
   footer: ReactNode;
   onEscape(): void;
-  /** A press on the backdrop; defaults to onEscape. Set it where Escape first
-   *  folds an inner popup, so the backdrop still closes the dialog at once. */
+  /** A press on the backdrop or the close button; defaults to onEscape. Set it
+   *  where Escape first folds an inner popup, so these still close the dialog
+   *  at once. */
   onScrim?(): void;
   /** Off where closing is an answer (a pairing request is declined), so a
    *  stray press beside the dialog never decides it. */
   scrimCloses?: boolean;
+  /** While the dialog cannot be left (a cleanup is running). */
+  closeDisabled?: boolean;
   /** Changes when the content is swapped for another view in place. */
   viewKey?: string;
   role?: 'dialog' | 'alertdialog';
   children?: ReactNode;
 }) {
   const ref = useRef<HTMLElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
   const escapeRef = useRef(onEscape);
   escapeRef.current = onEscape;
   const scrimRef = useRef(onScrim ?? onEscape);
@@ -98,7 +104,13 @@ export function ConnDialog({
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog || dialog.contains(document.activeElement)) return;
-    (dialog.querySelector<HTMLElement>('[data-autofocus]') ?? dialog.querySelector<HTMLElement>(FOCUSABLE))?.focus();
+    // The header close button is the last resort: focus opens on the dialog's own controls.
+    const controls = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)];
+    (
+      dialog.querySelector<HTMLElement>('[data-autofocus]') ??
+      controls.find((control) => control !== closeRef.current) ??
+      controls[0]
+    )?.focus();
   }, [viewKey]);
   return (
     <div
@@ -115,14 +127,24 @@ export function ConnDialog({
         role={role}
         aria-modal="true"
         aria-labelledby={`${id}-title`}
-        data-settings-nested-dialog
+        data-settings-nested-dialog="own-escape"
       >
         <header>
-          {role === 'dialog' && <DialogBackButton onClick={() => escapeRef.current()} />}
           <div>
             <h3 id={`${id}-title`}>{title}</h3>
             {description && <p>{description}</p>}
           </div>
+          {role === 'dialog' && (
+            <button
+              ref={closeRef}
+              type="button"
+              aria-label={t('Close')}
+              disabled={closeDisabled}
+              onClick={() => scrimRef.current()}
+            >
+              <DialogCloseGlyphs />
+            </button>
+          )}
         </header>
         {children}
         <footer>{footer}</footer>

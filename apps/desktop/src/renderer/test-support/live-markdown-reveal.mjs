@@ -7,8 +7,8 @@ import { isPendingLocalPathMention } from '../markdown-plugins';
 import { syncMarkdownParser } from '../markdown-worker-client';
 
 /* I2's oracle. What a streamed reply shows is compared character by character from one moment to the next, by the DOM
- * alone (no healing, no parse of the reply): a character that showed must show again, in the same order. The only
- * changes allowed are:
+ * alone (no healing, no parse of the reply): a character that showed must show again, in the same order (one an escape
+ * showed may show again as that escape written, its backslash before it). The only changes allowed are:
  * - white space outside code blocks: Markdown collapses it, and it is not compared;
  * - in a code block (`pre`) every character counts, white space and line breaks at its end included;
  * - outside code, a Markdown syntax character may go only as the structure it writes forms: the shown character next to
@@ -48,6 +48,8 @@ const SYNTAX = {
   '\\': ['escape'],
 };
 const DESTINATION = ['href', 'img'];
+/** The ASCII punctuation a backslash escapes. */
+const ESCAPABLE = /^[!-/:-@[-`{-~]$/;
 const ELEMENTS = {
   STRONG: 'strong',
   B: 'strong',
@@ -192,7 +194,7 @@ function formed(before, after, match, matched, index) {
   // What shows right after where it stood, when it is new.
   const fresh = matched.has(from + 1) ? undefined : after[from + 1];
   return before[index].writes.some((kind) => {
-    if (kind === 'escape') return /^[!-/:-@[-`{-~]$/.test(after[from + 1]?.ch ?? '');
+    if (kind === 'escape') return ESCAPABLE.test(after[from + 1]?.ch ?? '');
     // A bare URL may link before its brackets close: they go as the autolink takes it.
     if (kind === 'autolink') return count(after[from], 'href') > 0 || count(after[to], 'href') > 0;
     const objects = (list, start, end) => list.slice(start + 1, end).filter((entry) => entry.object === kind).length;
@@ -238,7 +240,7 @@ export function lostFrom(before, after) {
   let lastAfter = after.length;
   while (last > head && lastAfter > head && same(before[last - 1], after[lastAfter - 1])) match[--last] = --lastAfter;
   // Between those, what may not go shows again in order; then what may go shows again right where it stood, after what
-  // showed before it.
+  // showed before it, or right after a backslash there: shown from an escape, it shows again as that escape, written.
   let at = head;
   for (let index = head; index < last; index += 1) {
     const entry = before[index];
@@ -252,10 +254,32 @@ export function lostFrom(before, after) {
   const matched = new Set(match);
   at = head;
   for (let index = head; index < last; index += 1) {
-    if (match[index] >= 0) at = match[index] + 1;
-    else if (before[index].writes && at < lastAfter && !matched.has(at) && after[at].ch === before[index].ch && !after[at].object) {
-      matched.add(at);
-      match[index] = at++;
+    if (match[index] >= 0) {
+      at = match[index] + 1;
+      continue;
+    }
+    if (!before[index].writes) continue;
+    // Only text shown as written again (no parse placing it) and on one line: the backslash, then the same punctuation.
+    const slash =
+      at + 1 < lastAfter &&
+      !matched.has(at) &&
+      !before[index].raw &&
+      ESCAPABLE.test(before[index].ch) &&
+      before[index - 1]?.ch !== '\\' &&
+      after[at].ch === '\\' &&
+      after[at].raw &&
+      !after[at].code &&
+      after[at + 1].ch === before[index].ch &&
+      after[at + 1].raw &&
+      !after[at + 1].code &&
+      !after[at + 1].gap &&
+      after[at + 1].line === after[at].line;
+    const place = slash ? at + 1 : at;
+    if (place < lastAfter && !matched.has(place) && after[place].ch === before[index].ch && !after[place].object) {
+      if (slash) matched.add(at);
+      matched.add(place);
+      match[index] = place;
+      at = place + 1;
     }
   }
   for (let index = 0; index < before.length; index += 1) {

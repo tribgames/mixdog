@@ -44,6 +44,32 @@ export function dataTransferHasDroppableFiles(transfer: DataTransfer): boolean {
   return false;
 }
 
+/** A file-drop target's answer to the drag over it: it takes the drop, or it refuses the files held. */
+export type FileDropState = 'zone' | 'invalid';
+
+/** For a target that takes local paths (a terminal, a pane): OS files and path payloads are taken;
+ *  files offered only as file items carry no path and are refused; a drag with no files is not its own. */
+export function localPathDropState(transfer: DataTransfer): FileDropState | null {
+  if (dataTransferHasLocalFiles(transfer)) return 'zone';
+  return dataTransferHasDroppableFiles(transfer) ? 'invalid' : null;
+}
+
+/** Runs `left` when a drag leaves the window (a dragleave entering no element) and `ended` when it
+ *  ends: a drop no target kept to itself, or a dragend. Returns the unsubscribe. */
+export function onWindowDragExit(left: () => void, ended: () => void = left): () => void {
+  const leave = (event: DragEvent) => {
+    if (!event.relatedTarget) left();
+  };
+  window.addEventListener('dragleave', leave);
+  window.addEventListener('drop', ended);
+  window.addEventListener('dragend', ended);
+  return () => {
+    window.removeEventListener('dragleave', leave);
+    window.removeEventListener('drop', ended);
+    window.removeEventListener('dragend', ended);
+  };
+}
+
 export function readFileDragPayload(transfer: DataTransfer): MixdogFileDragPayload | null {
   if (transferTypes(transfer).includes(MIXDOG_PROJECT_PATHS_MIME)) {
     try {

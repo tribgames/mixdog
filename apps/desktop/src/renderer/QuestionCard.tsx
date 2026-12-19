@@ -262,7 +262,7 @@ export function QuestionCard({
           ?
         </span>
         <span className="question-title">
-          <strong>{question.header || t('Question')}</strong>
+          {question.header && <strong>{question.header}</strong>}
           {meta && <span className="question-meta">{meta}</span>}
         </span>
         <button type="button" className="question-close" aria-label={t('Close question')} onClick={() => void close()}>

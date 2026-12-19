@@ -119,10 +119,11 @@ test('a live reply keeps all it showed and shows all it was delivered after ever
   const { root, document } = installTestDom(t, { rootId: 'root' });
   await preloadSyncMarkdownParser();
   // Every third run each main-thread parse takes longer than its budget, so the reply parses on the worker from there.
+  // The clock moves only as the test says: no other parse runs past its budget, however busy the machine.
   // A plain replacement, not t.mock: a mock keeps a record of every call.
   let lag = 0;
   const now = performance.now;
-  performance.now = () => now.call(performance) + lag;
+  performance.now = () => lag;
   t.after(() => {
     performance.now = now;
   });

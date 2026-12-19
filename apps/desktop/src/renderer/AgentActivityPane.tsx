@@ -161,6 +161,7 @@ function AgentContactRow({
       data-agent-disabled={contact.disabled ? 'true' : undefined}
       {...subtreeRowAttr(hasSubAgents && Boolean(onToggleSub))}
       {...reorderProps}
+      data-reordering={dragProps['data-dragging']}
       data-name-only={contact.preview || contact.indicator || contact.at > 0 ? undefined : 'true'}
       {...contextMenuRowProps((point) =>
         onOpenMenu({ label: t('Actions for {{title}}', { title: contact.name }), ...point, items: buildItems() })
@@ -182,6 +183,7 @@ function AgentContactRow({
         aria-haspopup="menu"
         aria-label={contact.name}
         aria-describedby={`${describedBy}-preview ${describedBy}-status`}
+        data-drag-handle={dragProps.draggable ? '' : undefined}
         {...dragProps}
         aria-keyshortcuts={onReorderKey ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
         title={onReorderKey ? t('Drag or use Alt + arrow keys to reorder') : undefined}

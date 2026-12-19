@@ -27,7 +27,9 @@ export const ExplorerRowButton = memo(function ExplorerRowButton({
   selected,
   focused,
   cut,
+  dragging,
   dropTarget,
+  dropInvalid,
   tabbable,
   registerEl,
   actions,
@@ -39,7 +41,12 @@ export const ExplorerRowButton = memo(function ExplorerRowButton({
   selected: boolean;
   focused: boolean;
   cut: boolean;
+  /** Held by the drag in progress: dimmed in place. */
+  dragging: boolean;
+  /** A folder the drag can land in. */
   dropTarget: boolean;
+  /** A folder that refuses what the drag holds. */
+  dropInvalid: boolean;
   tabbable: boolean;
   registerEl(rel: string, element: HTMLButtonElement | null): void;
   actions: ExplorerRowActions;
@@ -54,7 +61,7 @@ export const ExplorerRowButton = memo(function ExplorerRowButton({
   if (selected) className += ' explorer-selected';
   if (focused) className += ' explorer-focused';
   if (cut) className += ' explorer-cut';
-  if (dropTarget) className += ' explorer-drop-target';
+  if (dropTarget) className += ' mx-drop-zone';
   // Indent guides: the CSS rule paints one hairline per ancestor level and
   // only needs the covered width (guides render on hover).
   const guides = row.level > 0 ? ({ '--guide-size': `${row.level * 8}px 100%` } as React.CSSProperties) : undefined;
@@ -68,6 +75,9 @@ export const ExplorerRowButton = memo(function ExplorerRowButton({
       title={row.dir ? undefined : row.rel}
       tabIndex={tabbable ? 0 : -1}
       data-guides={row.level > 0 ? 'true' : undefined}
+      data-drag-handle=""
+      data-reordering={dragging ? 'true' : undefined}
+      data-drag-invalid={dropInvalid ? '' : undefined}
       ref={register}
       className={className}
       style={{ paddingLeft: `calc(var(--mx-explorer-inset, 12px) + ${row.level * 8}px)`, ...guides }}

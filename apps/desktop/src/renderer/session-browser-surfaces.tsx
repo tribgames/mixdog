@@ -13,6 +13,8 @@ import { SurfaceActiveContext } from './surface-activity';
 import { useSlotRemeasure } from './surface-slot-remeasure';
 import {
   applySurfaceInteractivity,
+  BROWSER_SLOT_CLASS,
+  BROWSER_SURFACE_CLASS,
   expandedSurfaceRect,
   placeFixedSurface,
   preferredSurfaceSlot,
@@ -150,7 +152,7 @@ export function useSessionBrowserSurfaces(
     (sessionId: string) => {
       if (surfaces.current.has(sessionId)) return;
       const container = document.createElement('div');
-      container.className = 'session-browser-surface-container';
+      container.className = BROWSER_SURFACE_CLASS;
       container.dataset.browserSessionId = sessionId;
       const surface: BrowserSurface = {
         sessionId,
@@ -278,5 +280,5 @@ export function SessionBrowserSlot({
     return () => controller.unregisterSlot(sessionId, node);
   }, [active, controller, exiting, foreground, sessionId]);
   useSlotRemeasure(slotRef, active, controller, sessionId, true);
-  return <div ref={slotRef} className="session-browser-slot" data-browser-session-id={sessionId} />;
+  return <div ref={slotRef} className={BROWSER_SLOT_CLASS} data-browser-session-id={sessionId} />;
 }

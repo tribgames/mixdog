@@ -23,6 +23,31 @@ test('an answered question stands between the calls made before and after it', (
   assert.deepEqual(toolActivityParts([read, shell], true), [{ tools: [read, shell] }]);
 });
 
+test('a waiting question without its card shows no tool row; a waiting handoff keeps its row', () => {
+  const read = { kind: 'tool', id: 'read', name: 'read', args: {}, result: 'ok' };
+  const streaming = { kind: 'tool', id: 'wait', callId: 'wait', name: 'ask_user', args: {} };
+  assert.deepEqual(toolActivityParts([read, streaming], false), [{ tools: [read] }]);
+  assert.deepEqual(toolActivityParts([streaming], false), []);
+  assert.deepEqual(toolActivityParts([read, streaming], true, 'other'), [{ tools: [read] }]);
+  const bridged = { kind: 'tool', id: 'b', name: 'call_tool', args: { name: 'ask_user', arguments: {} } };
+  assert.deepEqual(toolActivityParts([bridged], false), []);
+  const handoff = { kind: 'tool', id: 'h', name: 'handoff_user', args: { handoff: { kind: 'takeover' } } };
+  assert.deepEqual(toolActivityParts([handoff], false), [{ tools: [handoff] }]);
+  const aggregate = {
+    kind: 'tool',
+    id: 'g',
+    aggregate: true,
+    count: 2,
+    completedCount: 1,
+    toolMembers: [read, streaming],
+  };
+  const [part] = toolActivityParts([aggregate], false);
+  assert.deepEqual(
+    [part.tools[0].toolMembers.map((member) => member.id), part.tools[0].count, part.tools[0].completedCount],
+    [['read'], 1, 1]
+  );
+});
+
 test('an answered question inside a roll-up stands between the members before and after it', () => {
   const plan = (id) => ({ kind: 'tool', id, name: 'update_plan', args: {}, result: 'ok', count: 1, completedCount: 1 });
   const ask = {

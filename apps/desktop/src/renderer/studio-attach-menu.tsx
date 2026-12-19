@@ -65,6 +65,7 @@ export function StudioRecentRow({
               aria-disabled={refused ? true : undefined}
               data-tooltip={refused ?? undefined}
               data-source={dragged ? '' : undefined}
+              data-drag-handle={!refused && hub ? '' : undefined}
               draggable={!refused && Boolean(hub)}
               onDragStart={(event) => {
                 draggingRef.current = true;

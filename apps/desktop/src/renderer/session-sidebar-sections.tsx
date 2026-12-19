@@ -171,6 +171,7 @@ function SectionHeadingToggle({
   status,
   className = '',
   unreadLabel,
+  keyShortcuts,
 }: {
   label: string;
   open: boolean;
@@ -178,12 +179,15 @@ function SectionHeadingToggle({
   status: SessionAttention | '';
   className?: string;
   unreadLabel?: string;
+  /** The section's reorder keys (its header takes them from this button). */
+  keyShortcuts?: string;
 }) {
   return (
     <button
       type="button"
       className={`sidebar-recent-heading sidebar-heading-toggle ${className}`.trim()}
       aria-expanded={open}
+      aria-keyshortcuts={keyShortcuts}
       onClick={toggleHeading(onToggleOpen)}
     >
       <span>{label}</span>
@@ -223,7 +227,7 @@ function AgentBotRow({
   contact: AgentContact;
   selected: boolean;
   status: SessionAttention | '';
-  reorderProps: { 'data-bot-drop'?: string };
+  reorderProps: ReturnType<ReturnType<ReturnType<typeof useBotReorder>['bind']>['rowProps']>;
   onReorderKey?(event: React.KeyboardEvent<HTMLElement>): void;
   onOpenAgent(contact: AgentContact): void;
   onOpenMenu?(contact: AgentContact, point: { x: number; y: number }): void;
@@ -238,6 +242,7 @@ function AgentBotRow({
       className={`session-row agent-session-row${selected ? ' selected' : ''}${status === 'running' ? ' working' : ''}`}
       data-agent-contact={contact.agentId}
       {...reorderProps}
+      data-reordering={dragProps['data-dragging']}
       {...(onOpenMenu ? contextMenuRowProps((point) => onOpenMenu(contact, point)) : {})}
     >
       <button
@@ -246,6 +251,7 @@ function AgentBotRow({
         aria-current={selected ? 'page' : undefined}
         aria-haspopup={onOpenMenu ? 'menu' : undefined}
         aria-keyshortcuts={onReorderKey ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+        data-drag-handle={dragProps.draggable ? '' : undefined}
         {...dragProps}
         onKeyDown={onReorderKey}
         onClick={() => {
@@ -304,7 +310,13 @@ function AgentsSection({
   return (
     <section className="sidebar-recent sidebar-agents" aria-label={t('Bots')} {...reorder}>
       <div className="sidebar-category-header" {...reorderHandle(headerProps)}>
-        <SectionHeadingToggle label={t('Bots')} open={open} onToggleOpen={onToggleOpen} status={headingStatus} />
+        <SectionHeadingToggle
+          label={t('Bots')}
+          open={open}
+          onToggleOpen={onToggleOpen}
+          status={headingStatus}
+          keyShortcuts={headerProps?.['aria-keyshortcuts']}
+        />
       </div>
       {open && (
         <nav className="session-list agent-session-list" aria-label={t('Bots')} {...botList.listProps}>
@@ -417,7 +429,13 @@ export function favoritesSection({
       {...sectionDropHandlers(sessionDrop, reorder)}
     >
       <div className="sidebar-category-header" {...reorderHandle(headerProps)}>
-        <SectionHeadingToggle label={t('Favorites')} open={open} onToggleOpen={onToggleOpen} status={headingStatus} />
+        <SectionHeadingToggle
+          label={t('Favorites')}
+          open={open}
+          onToggleOpen={onToggleOpen}
+          status={headingStatus}
+          keyShortcuts={headerProps?.['aria-keyshortcuts']}
+        />
       </div>
       {open && (
         <nav className="session-list favorite-session-list" aria-label={t('Favorites')}>
@@ -463,7 +481,13 @@ export function statusSection({
       {...reorderTarget(headerProps)}
     >
       <div className="sidebar-category-header" {...reorderHandle(headerProps)}>
-        <SectionHeadingToggle label={label} open={open} onToggleOpen={onToggleOpen} status={headingStatus} />
+        <SectionHeadingToggle
+          label={label}
+          open={open}
+          onToggleOpen={onToggleOpen}
+          status={headingStatus}
+          keyShortcuts={headerProps?.['aria-keyshortcuts']}
+        />
       </div>
       {open && (
         <nav className="session-list status-session-list" aria-label={label}>
@@ -529,6 +553,7 @@ export function recentSection({
           onToggleOpen={onToggleOpen}
           status={headingStatus}
           unreadLabel={t('Recent has new activity')}
+          keyShortcuts={headerProps?.['aria-keyshortcuts']}
         />
         <RowOverflowMenu
           label={t('Actions')}
@@ -566,14 +591,31 @@ export const PROJECT_SESSION_PAGE_ROWS = 5;
  *  or a project folder row. */
 type ReorderProps = ReturnType<ReturnType<typeof usePersistedListOrder>['getReorderProps']>;
 
-/** The heading/folder row is the grip; the whole section/folder group is the
- *  drop target, so releasing over its rows still reorders. */
+/** The heading/folder row is the grip (drag, and Alt+Arrow from its focused
+ *  button, which names the keys); the whole section/folder group is the drop
+ *  target, so releasing over its rows still reorders. */
 function reorderHandle(props?: ReorderProps) {
-  return props && { draggable: props.draggable, onDragStart: props.onDragStart, onDragEnd: props.onDragEnd };
+  return (
+    props && {
+      draggable: props.draggable,
+      'data-drag-handle': props['data-drag-handle'],
+      onDragStart: props.onDragStart,
+      onDragEnd: props.onDragEnd,
+      onKeyDownCapture: props.onKeyDownCapture,
+    }
+  );
 }
 function reorderTarget(props?: ReorderProps) {
   if (!props) return undefined;
-  const { draggable: _grip, onDragStart: _start, onDragEnd: _end, ...target } = props;
+  const {
+    draggable: _grip,
+    'data-drag-handle': _handle,
+    onDragStart: _start,
+    onDragEnd: _end,
+    'aria-keyshortcuts': _shortcuts,
+    onKeyDownCapture: _keys,
+    ...target
+  } = props;
   return target;
 }
 
@@ -788,6 +830,7 @@ function projectFolderGroup(
           className="sidebar-recent-heading sidebar-heading-toggle project-folder-toggle"
           aria-expanded={expanded}
           aria-haspopup={onFolderMenu ? 'menu' : undefined}
+          aria-keyshortcuts={reorder['aria-keyshortcuts']}
           data-tooltip={group.path}
           hidden={rename?.key === group.key}
           onClick={toggleHeading(() => onToggleProject(group.key))}
@@ -860,14 +903,16 @@ function projectFolderGroup(
   );
 }
 
+/** The project folders that show: a project with no sessions has none,
+ *  except while a session is dragged, so it can be dropped into one. */
+export function shownProjectGroups(groups: readonly ProjectSessionGroup[], sessionDragging: boolean) {
+  return sessionDragging ? groups : groups.filter((group) => group.rows.length > 0 || group.shownElsewhere);
+}
+
 /** One top-level category per registered project. The heading is the drag
  *  handle for reordering and its hover + starts a task in that project. */
 export function projectsSection(props: ProjectsSectionProps) {
-  // A project with no sessions has no folder, except while a session is
-  // dragged, so it can be dropped into one.
-  const groups = props.sessionDrop?.dragging
-    ? props.groups
-    : props.groups.filter((group) => group.rows.length > 0 || group.shownElsewhere);
+  const groups = shownProjectGroups(props.groups, Boolean(props.sessionDrop?.dragging));
   return (
     <>
       {groups.map((group, index) =>
@@ -925,6 +970,7 @@ export function archivedSection({
           open={open}
           onToggleOpen={onToggleOpen}
           status={headingStatus}
+          keyShortcuts={headerProps?.['aria-keyshortcuts']}
         />
         <RowOverflowMenu
           label={t('Actions')}

@@ -22,6 +22,7 @@ import {
   favoritesSection,
   projectsSection,
   recentSection,
+  shownProjectGroups,
   statusSection,
   type ProjectSessionGroup,
   type RenderForkRows,
@@ -88,8 +89,8 @@ export function createRowReorderCache(): RowReorderCache {
   return { latest: new Map(), shown: new Map() };
 }
 
-const REORDER_HANDLERS = ['onDragStart', 'onDragOver', 'onDrop', 'onDragEnd'] as const;
-type ReorderHandler = (event: React.DragEvent<HTMLElement>) => void;
+const REORDER_HANDLERS = ['onDragStart', 'onDragOver', 'onDrop', 'onDragEnd', 'onKeyDownCapture'] as const;
+type ReorderHandler = (event: React.SyntheticEvent<HTMLElement>) => void;
 
 /** Same drag marks and the same handlers present: only closures differ. */
 function sameReorderShape(left: Partial<SessionRowReorder>, right: Partial<SessionRowReorder>): boolean {
@@ -501,84 +502,20 @@ export interface SidebarSectionContext {
   onNewTask(): void;
 }
 
-/** One session category through its section builder; the heading row is its
- *  drag handle for the persisted category order. */
-function renderSidebarSection(section: string, ctx: SidebarSectionContext): React.ReactNode {
-  const { openState, folders, rows, archivedRows, bulkAction } = ctx;
-  const { onNewProjectTask, onNewTask } = ctx;
-  const headerProps = ctx.sectionOrder.getReorderProps(section);
-  const renderUnorderedRows: RenderForkRows = (list, limit, sentinelRef) =>
-    renderForkRows(ctx, list, limit, undefined, sentinelRef);
+/** Whether a session category shows at all: an empty one stays out, except
+ *  where a drag can drop its first row. */
+export function sidebarSectionShown(section: string, ctx: SidebarSectionContext): boolean {
   switch (section) {
     case 'agents':
-      return (
-        (ctx.agentContacts.length > 0 || ctx.agentRooms.length > 0) &&
-        agentsSection({
-          contacts: ctx.agentContacts,
-          rooms: ctx.agentRooms,
-          onOpenRoom: ctx.onOpenRoom,
-          open: openState.agentsOpen,
-          onToggleOpen: () => openState.toggleSection('agents'),
-          selectedSessionId: ctx.selection.kind === 'session' ? ctx.selection.id : '',
-          onOpenAgent: ctx.onOpenAgent,
-          onOpenMenu: ctx.onOpenAgentMenu,
-          onOpenRoomMenu: ctx.onOpenRoomMenu,
-          attentionOf: ctx.attentionOf,
-          headerProps,
-        })
-      );
+      return ctx.agentContacts.length > 0 || ctx.agentRooms.length > 0;
     case 'favorites':
-      // With no favorites yet the section still appears while a session is
-      // dragged, so the first one can be dropped onto it.
-      return (
-        (ctx.favoriteRows.length > 0 || ctx.favoriteDrop.available) &&
-        favoritesSection({
-          rows: ctx.favoriteRows,
-          sessionDrop: ctx.favoriteDrop,
-          open: openState.favoritesOpen,
-          onToggleOpen: () => openState.toggleSection('favorites'),
-          headerProps,
-          attentionOf: ctx.attentionOf,
-          renderRows: (list, limit) => renderForkRows(ctx, list, limit, 'favorites'),
-        })
-      );
+      return ctx.favoriteRows.length > 0 || ctx.favoriteDrop.available;
     case 'needs':
-    case 'working': {
-      const needs = section === 'needs';
-      const list = needs ? ctx.needsRows : ctx.workingRows;
-      return (
-        list.length > 0 &&
-        statusSection({
-          group: section,
-          label: needs ? t('Needs you') : t('Working'),
-          rows: list,
-          open: needs ? openState.needsOpen : openState.workingOpen,
-          onToggleOpen: () => openState.toggleSection(section),
-          headerProps,
-          attentionOf: ctx.attentionOf,
-          renderRows: renderUnorderedRows,
-        })
-      );
-    }
+      return ctx.needsRows.length > 0;
+    case 'working':
+      return ctx.workingRows.length > 0;
     case 'projects':
-      return (
-        ctx.projectGroups.length > 0 &&
-        projectsSection({
-          sessionDrop: ctx.sessionDrop,
-          groups: ctx.projectGroups,
-          projectOpen: folders.projectOpen,
-          onToggleProject: folders.toggleProject,
-          rowLimits: folders.projectRowLimits,
-          onShowMore: folders.showMoreProjectRows,
-          onNewTask: (projectPath) => (onNewProjectTask ? onNewProjectTask(projectPath) : onNewTask()),
-          folderReorderProps: ctx.projectOrder.getReorderProps,
-          sectionReorder: headerProps,
-          attentionOf: ctx.attentionOf,
-          renderRows: (list, limit, groupKey) => renderForkRows(ctx, list, limit, `project:${groupKey}`),
-          onFolderMenu: ctx.openProjectMenu,
-          rename: ctx.projectRenameEditor,
-        })
-      );
+      return shownProjectGroups(ctx.projectGroups, Boolean(ctx.sessionDrop?.dragging)).length > 0;
     case 'recent': {
       // Empty Recent stays only as the whole list's empty state: with sessions
       // in another section it appears while a drag can drop a row back here.
@@ -587,7 +524,80 @@ function renderSidebarSection(section: string, ctx: SidebarSectionContext): Reac
         ctx.needsRows.length > 0 ||
         ctx.workingRows.length > 0 ||
         ctx.projectGroups.some((group) => group.rows.length > 0);
-      if (rows.length === 0 && ctx.sessionsReady && elsewhere && !ctx.recentDrop.available) return false;
+      return ctx.rows.length > 0 || !ctx.sessionsReady || !elsewhere || ctx.recentDrop.available;
+    }
+    case 'archived':
+      return ctx.archivedRows.length > 0;
+  }
+  return false;
+}
+
+/** One session category through its section builder; the heading row is its
+ *  drag handle for the persisted category order. */
+function renderSidebarSection(section: string, ctx: SidebarSectionContext): React.ReactNode {
+  if (!sidebarSectionShown(section, ctx)) return false;
+  const { openState, folders, rows, archivedRows, bulkAction } = ctx;
+  const { onNewProjectTask, onNewTask } = ctx;
+  const headerProps = ctx.sectionOrder.getReorderProps(section);
+  const renderUnorderedRows: RenderForkRows = (list, limit, sentinelRef) =>
+    renderForkRows(ctx, list, limit, undefined, sentinelRef);
+  switch (section) {
+    case 'agents':
+      return agentsSection({
+        contacts: ctx.agentContacts,
+        rooms: ctx.agentRooms,
+        onOpenRoom: ctx.onOpenRoom,
+        open: openState.agentsOpen,
+        onToggleOpen: () => openState.toggleSection('agents'),
+        selectedSessionId: ctx.selection.kind === 'session' ? ctx.selection.id : '',
+        onOpenAgent: ctx.onOpenAgent,
+        onOpenMenu: ctx.onOpenAgentMenu,
+        onOpenRoomMenu: ctx.onOpenRoomMenu,
+        attentionOf: ctx.attentionOf,
+        headerProps,
+      });
+    case 'favorites':
+      return favoritesSection({
+        rows: ctx.favoriteRows,
+        sessionDrop: ctx.favoriteDrop,
+        open: openState.favoritesOpen,
+        onToggleOpen: () => openState.toggleSection('favorites'),
+        headerProps,
+        attentionOf: ctx.attentionOf,
+        renderRows: (list, limit) => renderForkRows(ctx, list, limit, 'favorites'),
+      });
+    case 'needs':
+    case 'working': {
+      const needs = section === 'needs';
+      const list = needs ? ctx.needsRows : ctx.workingRows;
+      return statusSection({
+        group: section,
+        label: needs ? t('Needs you') : t('Working'),
+        rows: list,
+        open: needs ? openState.needsOpen : openState.workingOpen,
+        onToggleOpen: () => openState.toggleSection(section),
+        headerProps,
+        attentionOf: ctx.attentionOf,
+        renderRows: renderUnorderedRows,
+      });
+    }
+    case 'projects':
+      return projectsSection({
+        sessionDrop: ctx.sessionDrop,
+        groups: ctx.projectGroups,
+        projectOpen: folders.projectOpen,
+        onToggleProject: folders.toggleProject,
+        rowLimits: folders.projectRowLimits,
+        onShowMore: folders.showMoreProjectRows,
+        onNewTask: (projectPath) => (onNewProjectTask ? onNewProjectTask(projectPath) : onNewTask()),
+        folderReorderProps: ctx.projectOrder.getReorderProps,
+        sectionReorder: headerProps,
+        attentionOf: ctx.attentionOf,
+        renderRows: (list, limit, groupKey) => renderForkRows(ctx, list, limit, `project:${groupKey}`),
+        onFolderMenu: ctx.openProjectMenu,
+        rename: ctx.projectRenameEditor,
+      });
+    case 'recent':
       return recentSection({
         sessionsReady: ctx.sessionsReady,
         rowCount: rows.length,
@@ -610,31 +620,27 @@ function renderSidebarSection(section: string, ctx: SidebarSectionContext): Reac
         allRows: rows,
         renderRows: (list, limit, sentinelRef) => renderForkRows(ctx, list, limit, 'recent', sentinelRef),
       });
-    }
     case 'archived':
-      return (
-        archivedRows.length > 0 &&
-        archivedSection({
-          visibleRows: ctx.visibleArchivedRows,
-          hasMoreRows: ctx.hasMoreArchivedRows,
-          sentinelRef: ctx.archivedSentinelRef,
-          open: openState.archivedOpen,
-          onToggleOpen: () => {
-            ctx.setArchivedRowLimit(RECENT_SESSION_INITIAL_ROWS);
-            openState.toggleSection('archived');
-          },
-          actionsDisabled: Boolean(bulkAction) || archivedRows.length === 0,
-          onRestoreAll: () => {
-            void ctx.updateSessionArchives('restore', archivedRows, false);
-          },
-          onDeleteAll: () => {
-            void ctx.deleteAllArchived();
-          },
-          headerProps,
-          attentionOf: ctx.attentionOf,
-          allRows: archivedRows,
-          renderRows: renderUnorderedRows,
-        })
-      );
+      return archivedSection({
+        visibleRows: ctx.visibleArchivedRows,
+        hasMoreRows: ctx.hasMoreArchivedRows,
+        sentinelRef: ctx.archivedSentinelRef,
+        open: openState.archivedOpen,
+        onToggleOpen: () => {
+          ctx.setArchivedRowLimit(RECENT_SESSION_INITIAL_ROWS);
+          openState.toggleSection('archived');
+        },
+        actionsDisabled: Boolean(bulkAction) || archivedRows.length === 0,
+        onRestoreAll: () => {
+          void ctx.updateSessionArchives('restore', archivedRows, false);
+        },
+        onDeleteAll: () => {
+          void ctx.deleteAllArchived();
+        },
+        headerProps,
+        attentionOf: ctx.attentionOf,
+        allRows: archivedRows,
+        renderRows: renderUnorderedRows,
+      });
   }
 }

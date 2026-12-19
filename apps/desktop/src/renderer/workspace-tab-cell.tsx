@@ -131,6 +131,7 @@ function workspaceTabNode(
       data-working={working || undefined}
       data-attention={attention || undefined}
       aria-grabbed={dragging}
+      data-reordering={dragging ? 'true' : undefined}
       draggable={!editing && !closing}
       style={
         pinnedTabWidth
@@ -230,6 +231,7 @@ function workspaceTabNode(
         aria-current={active ? 'page' : undefined}
         // Compact tabs hide the title text; the name must not depend on it.
         aria-label={tab.title}
+        aria-keyshortcuts="Control+Shift+PageUp Control+Shift+PageDown"
         data-tooltip={tab.title}
       >
         {/* The tab GLYPH carries the strongest status: the needs-you or

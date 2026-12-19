@@ -25,7 +25,7 @@ import { isPersistentEffort, PersistentGlyph } from './persistent-effort';
 import { modelDisplayName, modelRouteDisplayParts } from './provider-display';
 import { uiCurrency } from './ui-format';
 import { useClock } from './use-clock';
-import { loopWaitingOf, useLiveLoopStart, useTurnLoopEnd } from './turn-loop';
+import { loopWaitingOf, useTurnLoopEnd } from './turn-loop';
 import { lockDecorativeLoops } from './decorative-motion-sync';
 import { liveAgentRows } from './agent-activity-model';
 import { onSessionPreviewsDeleted } from './image-preview-store';
@@ -33,14 +33,8 @@ import { goalHasBackgroundWork } from './session-goal-presentation';
 import { MxIcon } from './MxIcon';
 import { NoticeDetailDisclosure } from './ErrorNotice';
 import { showLocalizedErrorToast } from './notifications';
-import { asRecord, formatElapsed, publicThinkingSummary } from './text-format';
-import {
-  BandDividerContext,
-  completionTone,
-  formatTokenCount,
-  isTakenOverTurnEnd,
-  TextShimmer,
-} from './transcript-primitives';
+import { asRecord, formatElapsed, formatTurnDuration, publicThinkingSummary } from './text-format';
+import { BandDividerContext, completionTone, formatTokenCount, TextShimmer } from './transcript-primitives';
 import { defaultSessionLaneStore } from './session-lane-store';
 import {
   effectiveSessionCompactEpoch,
@@ -702,27 +696,63 @@ function thinkingPartsLabel(
   return thinkingEffortLabel(effortWord, language);
 }
 
-/** Time the turn spent waiting on a tool approval, which its elapsed clock
- *  excludes: closed spans accumulate in `pause.total`, an open one runs from
- *  `pause.since`. A new turn (`startedAt`) starts from zero. */
-function approvalPausedMs(
-  pause: { turn: number; total: number; since: number },
-  startedAt: number,
-  approvalPaused: boolean,
-  nowMs: number
-): number {
-  if (pause.turn !== startedAt) {
-    pause.turn = startedAt;
-    pause.total = 0;
-    pause.since = 0;
+/** How long the running turn has worked before its live row names its time and output. */
+const LIVE_META_AFTER_MS = 2_000;
+/** The live output count reaches a new figure in TOKEN_STEPS steps of TOKEN_STEP_MS. */
+const TOKEN_STEP_MS = 100;
+const TOKEN_STEPS = 4;
+
+/** The waits on the person (an approval, a question it asked) the core published for the running turn, which its clock
+ *  leaves out: the closed ones, and the one open since `pausedSince`. */
+function personWaitMs(activity: unknown, nowMs: number): number {
+  const record = asRecord(activity);
+  const closed = Number(record?.pausedMs) || 0;
+  const since = Number(record?.pausedSince) || 0;
+  return Math.max(0, closed) + (since > 0 ? Math.max(0, nowMs - since) : 0);
+}
+
+/** The turn's output so far: what its finished model requests used (`outputTokens`) and the estimate of the one streaming
+ *  now (`liveCall.outputTokens`). */
+function liveOutputTokens(activity: unknown): number {
+  const record = asRecord(activity);
+  const settled = Number(record?.outputTokens || record?.tokens) || 0;
+  const streaming = Number(asRecord(record?.liveCall)?.outputTokens) || 0;
+  return Math.max(0, settled) + Math.max(0, streaming);
+}
+
+/** The turn's output count as its row shows it: never below a figure it showed for the turn `key` (a finished request's
+ *  usage can read below its streamed estimate), the first one at once, a higher one reached in TOKEN_STEPS steps, one
+ *  every TOKEN_STEP_MS from the climb's start however often the row is drawn meanwhile. */
+function useTurnTokens(key: string, target: number): number {
+  const ref = useRef({ key: '', shown: 0, target: 0, step: 0, stepAt: 0 });
+  const nowMs = Date.now();
+  const state = ref.current;
+  if (state.key !== key) {
+    state.key = key;
+    state.shown = target;
+    state.target = target;
+  } else {
+    const due = state.shown < state.target ? Math.floor((nowMs - state.stepAt) / TOKEN_STEP_MS) : 0;
+    if (due > 0) {
+      state.shown = Math.min(state.target, state.shown + due * state.step);
+      state.stepAt += due * TOKEN_STEP_MS;
+    }
+    if (target > state.target) {
+      // A climb under way keeps its pace: a figure that grows each frame never slows it.
+      const climbing = state.shown < state.target;
+      if (!climbing) state.stepAt = nowMs;
+      state.target = target;
+      state.step = Math.max(climbing ? state.step : 1, Math.ceil((target - state.shown) / TOKEN_STEPS));
+    }
   }
-  if (approvalPaused && !pause.since) {
-    pause.since = nowMs;
-  } else if (!approvalPaused && pause.since) {
-    pause.total += Math.max(0, nowMs - pause.since);
-    pause.since = 0;
-  }
-  return pause.total + (pause.since ? Math.max(0, nowMs - pause.since) : 0);
+  const stepIn = state.shown < state.target ? Math.max(0, state.stepAt + TOKEN_STEP_MS - nowMs) : -1;
+  const [, wake] = useReducer((count: number) => count + 1, 0);
+  useEffect(() => {
+    if (stepIn < 0) return;
+    const timer = setTimeout(wake, stepIn);
+    return () => clearTimeout(timer);
+  });
+  return state.shown;
 }
 
 /** The entrance belongs to work that starts on screen, once per turn: a
@@ -774,6 +804,7 @@ function liveActivityMeta({
   activity,
   snapshot,
   elapsedMs,
+  tokens,
   autoShown,
   quiet,
   suppressThinking,
@@ -782,19 +813,21 @@ function liveActivityMeta({
 }: {
   activity: NonNullable<Snapshot['spinner'] | Snapshot['commandStatus']> | null;
   snapshot: Snapshot;
+  /** The time to name; 0 names none. */
   elapsedMs: number;
+  /** The output count to name; 0 names none. */
+  tokens: number;
   autoShown: ReturnType<typeof useAutoEffortShown>;
   quiet: ReturnType<typeof useLaneSpinnerQuiet>;
   suppressThinking: boolean;
   nowMs: number;
   language: Parameters<typeof thinkingEffortLabel>[1];
 }): { line: ReactNode; quietParts: QuietProgressParts | null } {
-  const elapsed = formatElapsed(elapsedMs);
-  const outputTokens = Math.max(0, Number(activity?.outputTokens || activity?.tokens || 0));
+  const elapsed = formatTurnDuration(elapsedMs);
   const activityRecord = asRecord(activity) || {};
   const meta = buildSpinnerMeta({
     elapsedMs,
-    outputTokens,
+    outputTokens: tokens,
     thinking: suppressThinking ? false : Boolean(activityRecord.thinking || snapshot.thinking),
     thinkingSince: suppressThinking ? 0 : Number(activityRecord.thinkingSegmentStartedAt || 0),
     thinkingMs: Number(activityRecord.thinkingAccumulatedMs || 0),
@@ -810,9 +843,7 @@ function liveActivityMeta({
     meta.thinkingParts as { kind: 'thinking'; effort: string } | { kind: 'thought'; seconds: number } | null,
     language
   );
-  // While the quiet cue shows nothing counted moves, so the token readout
-  // yields its room to the cue and the line stays one row (#326).
-  const tokensLabel = meta.showTokens && !quietParts ? t('{{tokens}} tokens', { tokens: meta.tokensCount }) : '';
+  const tokensLabel = meta.showTokens ? t('{{tokens}} tokens', { tokens: meta.tokensCount }) : '';
   if (!elapsed && !tokensLabel && !thinkingLabel) return { line: null, quietParts };
   const tokensSeparator = elapsed ? ' · ' : '';
   const afterSeparator = elapsed || tokensLabel ? ' · ' : '';
@@ -948,9 +979,6 @@ export function LiveActivity({
     activityStartedAt,
     submitStartedAt,
   });
-  // A turn of a loop still open (an agent's report, a message while the work runs) counts from the loop's first turn.
-  const loopStartedAt = useLiveLoopStart();
-  const countedFrom = startedAt > 0 && loopStartedAt > 0 && loopStartedAt < startedAt ? loopStartedAt : startedAt;
   const liveKey = liveSessionId && turnKey ? liveTurnKey(liveSessionId, turnKey) : '';
   const animateEnter = useActivityEntrance(liveKey, startedAt);
   // The phase the activity names; '' when it publishes none (between two
@@ -1010,8 +1038,14 @@ export function LiveActivity({
   const anchorRef = useRef(0);
   // The activity the band last read, with the start it counted from: the core drops its activity a moment before the
   // band closes (and the turn may take its settled key then), and that moment keeps the turn's count and clock.
-  const heldActivityRef = useRef<{ session: string; activity: NonNullable<typeof activity>; from: number } | null>(
-    null
+  const heldActivityRef = useRef<{ session: string; activity: NonNullable<typeof activity>; from: number } | null>(null);
+  const heldTurn =
+    !activity && !optimisticActivity && heldActivityRef.current?.session === liveSessionId ? heldActivityRef.current : null;
+  // The turn the count belongs to is the one the clock counts: its row may take another key mid-turn (its first row
+  // committed, a steer, the settled key as the band closes).
+  const tokens = useTurnTokens(
+    `${liveSessionId}\0${heldTurn?.from || startedAt}`,
+    liveOutputTokens(activity ?? heldTurn?.activity)
   );
   const logoGradientId = `live-logo-${useId().replace(/:/g, '')}`;
   // Auto replaces the saved level: until the runtime resolves this turn's
@@ -1021,25 +1055,11 @@ export function LiveActivity({
     String(snapshot.effort || ''),
     snapshot.effortAuto
   );
-  const pauseRef = useRef({ turn: 0, total: 0, since: 0 });
-  // The verb's anchor is not cleared here: a turn the core stamps a moment after its send would reseed the verb
-  // mid-sentence; the anchor moves below once the start differs by more than a few seconds.
-  if (clockReset) {
-    pauseRef.current.turn = 0;
-    pauseRef.current.total = 0;
-    pauseRef.current.since = 0;
-  }
   const response = useLaneSpinnerResponse(liveSessionId, spinner ? asRecord(spinner)?.response : null);
   // The readout below reads Date.now() itself; the shared clock only
   // re-renders the band once a second while the turn's clock or a quiet
   // no-response readout runs.
-  const heldClock = Boolean(
-    !activity &&
-      !optimisticActivity &&
-      heldActivityRef.current?.session === liveSessionId &&
-      heldActivityRef.current.from
-  );
-  useClock(Boolean(startedAt || heldClock || response?.phase === 'quiet') && !clockPaused);
+  useClock(Boolean(startedAt || heldTurn?.from || response?.phase === 'quiet') && !clockPaused);
   const quiet = useLaneSpinnerQuiet(liveSessionId, asRecord(activity)?.quiet);
   const activeTurn = Boolean(
     snapshot.busy ||
@@ -1110,21 +1130,26 @@ export function LiveActivity({
     now: nowMs,
     language,
   });
-  const pausedMs = approvalPausedMs(pauseRef.current, startedAt, Boolean(snapshot.toolApproval), nowMs);
   const compactingSince = mode === 'compacting' ? compactingClockRef.current.since : 0;
   let elapsedMs = 0;
   if (compactingSince > 0) elapsedMs = Math.max(0, nowMs - compactingSince);
-  else if (startedAt) elapsedMs = Math.max(0, nowMs - countedFrom - pausedMs);
+  else if (heldTurn?.from) elapsedMs = Math.max(0, nowMs - heldTurn.from - personWaitMs(heldTurn.activity, nowMs));
+  else if (startedAt) elapsedMs = Math.max(0, nowMs - startedAt - personWaitMs(activity, nowMs));
   let metaActivity = activity;
-  if (activity) heldActivityRef.current = { session: liveSessionId, activity, from: startedAt ? countedFrom : 0 };
-  else if (!optimisticActivity && heldActivityRef.current?.session === liveSessionId) {
-    metaActivity = heldActivityRef.current.activity;
-    if (!startedAt && heldActivityRef.current.from) elapsedMs = Math.max(0, nowMs - heldActivityRef.current.from);
+  if (activity) {
+    heldActivityRef.current = { session: liveSessionId, activity, from: startedAt };
+  } else if (heldTurn) {
+    metaActivity = heldTurn.activity;
   }
+  // The row names the turn's time and output once it has worked LIVE_META_AFTER_MS; the clock hides while the turn waits on
+  // the person, whose wait its time leaves out.
+  const metaShown = elapsedMs >= LIVE_META_AFTER_MS;
+  const waitingOnPerson = compactingSince === 0 && Number(asRecord(metaActivity)?.pausedSince) > 0;
   const { line: activityMeta, quietParts } = liveActivityMeta({
     activity: metaActivity,
     snapshot,
-    elapsedMs,
+    elapsedMs: metaShown && !waitingOnPerson ? elapsedMs : 0,
+    tokens: metaShown ? tokens : 0,
     autoShown,
     quiet,
     suppressThinking: Boolean(stalledResponse),
@@ -1400,16 +1425,10 @@ function compactionDivider(item: TranscriptItem, label: string): ReactNode {
 
 function completedLabel(item: TranscriptItem, label: string): string {
   if (item.kind !== 'turndone') return translateStatusLabel(label) || label || t('Complete');
-  const elapsed = formatElapsed(item.elapsedMs);
-  const elapsedMs = Math.max(0, Number(item.elapsedMs || 0));
-  // A turn a message took over did not complete its work: its end names only how long it ran.
-  const takenOver = isTakenOverTurnEnd(item);
-  if (!takenOver && Number(item.toolCount || 0) > 0) {
-    return elapsed ? t('Work complete in {{elapsed}}', { elapsed }) : t('Work complete');
-  }
-  if (!takenOver && elapsedMs > 0 && elapsedMs < 10_000) return t('Response complete');
-  const doneVerb = String(item.verb || item.label || 'Thought').trim() || 'Thought';
-  return elapsed ? t('{{verb}} for {{elapsed}}', { verb: t(doneVerb), elapsed }) : t(doneVerb);
+  // The turn's own working time, its waits on the person left out (the core's `elapsedMs`), in whole seconds and at least one.
+  const elapsedMs = Number(item.elapsedMs);
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return t('Complete');
+  return t('Worked for {{elapsed}}', { elapsed: formatTurnDuration(Math.max(1, Math.round(elapsedMs / 1_000)) * 1_000) });
 }
 
 export function CompletionStatus({
@@ -1427,25 +1446,13 @@ export function CompletionStatus({
   }, [activityKey]);
   const loop = useTurnLoopEnd(item);
   const waitingOn = loopWaitingOf(loop, backgroundWork);
-  const waiting = Boolean(waitingOn);
-  // A loop still waiting counts from its first turn's start, with no end yet; the clock only draws it again.
-  useClock(waiting && Boolean(loop));
   const tone = completionTone(item);
   const label = String(item.label || item.status || '');
   const divider = item.kind === 'statusdone' ? sessionChangeDivider(item) : null;
   if (divider) return divider;
   if (tone === 'failed' || tone === 'interrupted') return stoppedStatus(item, tone, label);
   if (tone === 'compaction') return compactionDivider(item, label);
-  // A later turn of the same loop goes on with its work: this end finished none of it.
-  if (loop?.continues) return null;
-  // The loop's end once its closing row is held: a loop that closed between turns settled after this end.
-  const endedAt = loop?.settledAt || Number(item.at) || 0;
-  const completionLabel =
-    loop && (loop.spans || endedAt > (Number(item.at) || 0)) && endedAt > loop.startedAt
-      ? t('Work complete in {{elapsed}}', { elapsed: formatElapsed(endedAt - loop.startedAt) })
-      : completedLabel(item, label);
   if (waitingOn) {
-    const loopElapsed = loop ? formatElapsed(Date.now() - loop.startedAt) : '';
     return (
       <div className="turn-status complete waiting" role="status">
         <span className="turn-status-dots" aria-hidden="true">
@@ -1454,7 +1461,6 @@ export function CompletionStatus({
           <span />
         </span>
         <span>{backgroundWaitingLabel(waitingOn)}</span>
-        {loopElapsed && <small>{loopElapsed}</small>}
       </div>
     );
   }
@@ -1462,7 +1468,7 @@ export function CompletionStatus({
   return (
     <div className="turn-status complete" role="status">
       <MxIcon name="check" className="turn-status-icon" size={16} />
-      <span>{completionLabel}</span>
+      <span>{completedLabel(item, label)}</span>
       {item.kind === 'statusdone' && displayDetail && <small>· {displayDetail}</small>}
     </div>
   );

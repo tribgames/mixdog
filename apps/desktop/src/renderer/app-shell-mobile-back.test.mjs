@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
 import { isConversationTabSelection, useAppMobileBack } from './app-shell-mobile-back.ts';
 import { useMobileBack } from './mobile-back.ts';
+import { SHEET_BACK_EVENT } from './touch-gestures.ts';
 
 function afterPopState(dom, trigger) {
   return new Promise((resolve, reject) => {
@@ -500,6 +501,86 @@ test('mobile Back preserves tier order when Studio opens from an open drawer and
     await act(async () => {
       root.unmount();
     });
+    dom.window.close();
+    for (const [key, descriptor] of prior) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
+});
+
+test('Back on an open dock lets its content go back first and keeps the dock armed; then it closes the dock', async () => {
+  const dom = new JSDOM('<!doctype html><div id="root"></div><div class="pane-side-dock" data-open="true"></div>', {
+    url: 'https://mixdog.test/',
+  });
+  dom.window.document.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
+  const prior = new Map(
+    ['window', 'document', 'history', 'IS_REACT_ACT_ENVIRONMENT'].map((key) => [
+      key,
+      Object.getOwnPropertyDescriptor(globalThis, key),
+    ])
+  );
+  for (const [key, value] of Object.entries({
+    window: dom.window,
+    document: dom.window.document,
+    history: dom.window.history,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  }))
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  const events = [];
+  let pageHistory = 1;
+  dom.window.document.addEventListener(
+    SHEET_BACK_EVENT,
+    (event) => {
+      if (!event.target.classList.contains('pane-side-dock') || pageHistory === 0) return;
+      pageHistory -= 1;
+      events.push('page-back');
+      event.preventDefault();
+    },
+    true
+  );
+  let dockOpen = true;
+  function TestHarness() {
+    useAppMobileBack({
+      sidebarOpen: false,
+      applySidebarOpen: () => {},
+      bottomPanelOpen: false,
+      setBottomPanelOpen: () => {},
+      focusedPaneDockOpen: dockOpen,
+      closeFocusedPaneDock: () => {
+        events.push('close-dock');
+        dockOpen = false;
+      },
+      settingsOpen: false,
+      setSettingsOpen: () => {},
+      commandSurface: null,
+      closeCommandSurface: () => {},
+      onboardingOpen: false,
+      setOnboardingOpen: () => {},
+      quickAccessMode: null,
+      closeQuickAccess: () => {},
+      pendingUnsavedClose: false,
+      cancelPendingTabClose: () => {},
+      updateDialogOpen: false,
+      updaterState: { status: 'idle' },
+      closeDesktopUpdate: () => {},
+    });
+    return null;
+  }
+  const root = createRoot(dom.window.document.getElementById('root'));
+  const rerender = () => act(async () => root.render(React.createElement(TestHarness)));
+  try {
+    await rerender();
+    assert.equal(dom.window.history.state?.mixdogBack, 1);
+    await afterPopState(dom, () => dom.window.history.back());
+    await rerender();
+    assert.deepEqual(events, ['page-back']);
+    assert.equal(dom.window.history.state?.mixdogBack, 1, 'the dock stays armed');
+    await afterPopState(dom, () => dom.window.history.back());
+    await rerender();
+    assert.deepEqual(events, ['page-back', 'close-dock']);
+  } finally {
+    await act(async () => root.unmount());
     dom.window.close();
     for (const [key, descriptor] of prior) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);

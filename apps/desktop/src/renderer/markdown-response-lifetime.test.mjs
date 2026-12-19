@@ -1189,6 +1189,18 @@ test('I2’s oracle lets syntax go only as its structure forms, a destination or
       true,
       'a destination with its link',
     ],
+    ['<p>or a |</p>', '<p>or a <span class="markdown-source">\\| b</span></p>', true, 'an escape shown as written again'],
+    ['<p>or a |</p>', '<p>or a <span class="markdown-source">\\ b</span></p>', false, 'an escaped pipe gone'],
+    ['<p>or a |</p>', '<p>or a \\| b</p>', false, 'an escape parsed, not shown as written'],
+    ['<p>or a |</p>', '<p>or a <span class="markdown-source">\\<code>|</code> b</span></p>', false, 'a pipe moved into code'],
+    ['<p>or a |</p>', '<p>or a <span class="markdown-source">\\<br>| b</span></p>', false, 'a backslash a line before'],
+    ['<p>Total\n42. </p>', '<p>Total\n<span class="markdown-source">\\42. x</span></p>', false, 'a backslash before a digit'],
+    [
+      '<p>[a](https://e.co</p>',
+      '<p>[a](<span class="markdown-source">\\https://e.co x</span></p>',
+      false,
+      'a backslash before a destination letter',
+    ],
     ['<p>[a](https://e.co "Tip"</p>', '<p>[a](https://e.co</p>', false, 'a title without its link'],
     [
       '<p>[a](https://e.co "Tip")</p>',
@@ -1366,4 +1378,59 @@ test('a parse of an open block’s last lines slower than the budget is not run 
     `no parse at or past the slow length ${slowAt}: ${run.live.parsedNow}`
   );
   assert.match(run.shownNow(), /added item! .*another item done$/);
+});
+
+test('an escaped pipe shown parsed keeps showing when one slow parse leaves its grown line to show as written', async (t) => {
+  const { root, document } = installTestDom(t, { rootId: 'root' });
+  await preloadSyncMarkdownParser();
+  let lag = 0;
+  t.mock.method(performance, 'now', () => lag);
+  let slow = false;
+  const live = heldLiveDocument(() => {
+    if (slow) lag += SYNC_MARKDOWN_PARSE_BUDGET_MS + 1;
+  });
+  const lead = `Opening ${'word '.repeat(830)}Run \`ls | wc -l\` to`;
+  assert.ok(lead.length > SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS, 'the open paragraph parses on the worker');
+  // The parse of ` count, ` after the landed parse runs slowly: no last line that long parses again in the render. The
+  // pipe's line after `or` parses (`x a \| `, shorter) and shows `a |`; once ` b a` follows, it is too long and shows as
+  // written, `a \| b a`: the pipe shows again behind its backslash.
+  const steps = [
+    { text: lead, answer: true },
+    { text: `${lead} count, `, answer: true, slow: true },
+    { text: `${lead} count, or`, answer: true },
+    { text: `${lead} count, or a \\| `, shows: 'ora|' },
+    { text: `${lead} count, or a \\| b a`, shows: 'ora\\|ba' },
+    { text: `${lead} count, or a \\| b as text.\n\nAfter.` },
+  ];
+  let before = [];
+  const check = (when, delivered) => {
+    const shown = shownOf(document.getElementById('root'));
+    assertKept(before, shown, when);
+    before = shown;
+    const owed = owedLetters(delivered);
+    assert.equal(lettersShown(owed, shownTextOf(shown)), owed.length, `${when}: shows all it owes`);
+    return shownTextOf(shown);
+  };
+  const show = () => act(async () => root.render(viewOf('escaped-pipe', live.doc.current())));
+  for (const step of steps) {
+    slow = Boolean(step.slow);
+    live.doc.update(step.text);
+    await show();
+    live.doc.flush();
+    const shown = check(`delivered …${JSON.stringify(step.text.slice(-12))}`, step.text);
+    if (step.shows) assert.ok(shown.endsWith(step.shows), `shows …${shown.slice(-20)}, not …${step.shows}`);
+    while (step.answer && live.pending.length > 0) {
+      await live.answer(live.pending[0]);
+      await show();
+      check(`answer after …${JSON.stringify(step.text.slice(-12))}`, step.text);
+    }
+    slow = false;
+  }
+  while (live.pending.length > 0) {
+    await live.answer(live.pending[0]);
+    await show();
+    check('a later answer', steps.at(-1).text);
+  }
+  assert.ok(shownTextOf(before).endsWith('ora|bastext.After.'), shownTextOf(before).slice(-30));
+  live.doc.retire();
 });

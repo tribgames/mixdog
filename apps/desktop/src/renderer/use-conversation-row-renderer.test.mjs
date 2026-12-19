@@ -132,6 +132,40 @@ test('renderTranscriptRow keeps a stable identity across unrelated Conversation 
   assert.notEqual(seenRenderers[3], readOnlyRenderer, 'busy/live spinner change invalidates renderTranscriptRow');
 });
 
+test('a round holding only a question still waiting for its card paints nothing', async (t) => {
+  const { root } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement'] });
+  const { useConversationRowRenderer } = await import('./use-conversation-row-renderer.ts');
+  const ask = {
+    kind: 'tool',
+    id: 'item-q',
+    callId: 'q',
+    name: 'ask_user',
+    args: { questions: [{ question: 'Which?' }] },
+  };
+  const settledItems = [{ id: 'u1', kind: 'user', text: 'hello' }, ask];
+  const row = { _tag: 'ToolActivity', key: 'tools-q', turnKey: 'turn:u1', items: [ask] };
+  let renderRow;
+  function Harness() {
+    renderRow = useConversationRowRenderer({
+      snapshot: { sessionId: 's1', busy: true, queued: [], activeTools: {} },
+      disclosureScope: 's1',
+      readOnly: false,
+      transitioning: false,
+      renderAssistantRow: () => null,
+      onOpenSettings() {},
+      settledItems,
+      settledTurnKeys: ['turn:u1', 'turn:u1'],
+      optimisticActivityStartedAt: 0,
+      submit: async () => true,
+      questionCard: null,
+      agentMode: false,
+    }).renderTranscriptRow;
+    return null;
+  }
+  await act(async () => root.render(React.createElement(Harness)));
+  assert.equal(createTranscriptRowNodes([row], renderRow).paints(0), false);
+});
+
 test('a streaming spinner sample reaches the working band without drawing the transcript rows again', async (t) => {
   const { root, document } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement'] });
   const { useConversationRowRenderer } = await import('./use-conversation-row-renderer.ts');
@@ -139,7 +173,8 @@ test('a streaming spinner sample reaches the working band without drawing the tr
   const sessionId = 'row-renderer-live-spinner';
   store.setShownSessionIds([sessionId]);
   t.after(() => store.setShownSessionIds([]));
-  const startedAt = Date.now();
+  // Past the 2 s before the row names its output.
+  const startedAt = Date.now() - 3_000;
   const publish = (outputTokens) =>
     act(async () => {
       store.apply({
@@ -179,6 +214,8 @@ test('a streaming spinner sample reaches the working band without drawing the tr
   const tokens = () => document.querySelector('.live-activity-tokens')?.textContent ?? '';
   assert.match(tokens(), /10 tokens/);
   await publish(42);
+  // A higher count is reached in four 100 ms steps.
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 500)));
   assert.match(tokens(), /42 tokens/, 'the band follows the sample');
   assert.equal(renderers.length, 1, 'the rows are not drawn again');
 });

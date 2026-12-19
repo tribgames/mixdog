@@ -78,6 +78,12 @@ type WorkbenchSideMove = (
 
 type BarDrop = { root: WorkbenchSideViewId; placement: 'before' | 'after' };
 
+/** Alt with these moves an icon one place back, then forward, along its bar. */
+const barMoveKeys: Record<'vertical' | 'horizontal', readonly string[]> = {
+  vertical: ['ArrowUp', 'ArrowDown'],
+  horizontal: ['ArrowLeft', 'ArrowRight'],
+};
+
 let activeWorkbenchSideDrag: WorkbenchSideDragPayload | null = null;
 
 /** The drag carries a side group or view this layout can seat. */
@@ -211,6 +217,7 @@ export function WorkbenchSideIconBar({
     root: WorkbenchSideViewId;
     placement: WorkbenchSideViewPlacement;
   } | null>(null);
+  const [source, setSource] = useState<WorkbenchSideViewId | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
   const { isVisible } = useDockIconVisibility();
   const renderedGroups = groups.filter((group) => descriptors.has(group[0]) && isVisible(group[0]));
@@ -246,9 +253,15 @@ export function WorkbenchSideIconBar({
       aria-label={side === 'left' ? t('Sidebar') : t('Utility panel tabs')}
       onDragOver={(event) => {
         if (!acceptsDrag(event)) return;
+        const target = targetAt(event.clientX, event.clientY, barDropHint(drop));
+        setDrop(target);
+        // A group let go beside itself stays put: the bar refuses it there.
+        if (target && activeWorkbenchSideDrag?.type === 'group' && activeWorkbenchSideDrag.id === target.root) {
+          event.dataTransfer.dropEffect = 'none';
+          return;
+        }
         event.preventDefault();
         event.dataTransfer.dropEffect = 'move';
-        setDrop((current) => targetAt(event.clientX, event.clientY, barDropHint(current)));
       }}
       onDragLeave={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
@@ -263,9 +276,10 @@ export function WorkbenchSideIconBar({
         const target = targetAt(event.clientX, event.clientY, barDropHint(drop));
         dropSidePayload(payload, side, target?.root ?? null, target?.placement ?? 'after', onMoveGroup, onMoveView);
         setDrop(null);
+        setSource(null);
       }}
     >
-      {renderedGroups.map((group) => {
+      {renderedGroups.map((group, index) => {
         const root = group[0];
         const descriptor = descriptors.get(root);
         if (!descriptor) return null;
@@ -280,7 +294,10 @@ export function WorkbenchSideIconBar({
             aria-label={descriptor.label}
             aria-current={active ? 'page' : undefined}
             data-tooltip={descriptor.tooltip || descriptor.label}
-            data-drop-position={drop?.root === root ? drop.placement : undefined}
+            data-drop-position={drop?.root === root && source !== root ? drop.placement : undefined}
+            data-drag-handle={movable ? '' : undefined}
+            data-reordering={source === root ? 'true' : undefined}
+            aria-keyshortcuts={movable ? barMoveKeys[orientation].map((key) => `Alt+${key}`).join(' ') : undefined}
             draggable={movable}
             onPointerEnter={descriptor.onPrefetch}
             onFocus={descriptor.onPrefetch}
@@ -294,10 +311,22 @@ export function WorkbenchSideIconBar({
               event.dataTransfer.setData(WORKBENCH_SIDE_GROUP_MIME, root);
               event.dataTransfer.setData('text/plain', root);
               setWorkbenchSideIconDragImage(event);
+              setSource(root);
             }}
             onDragEnd={() => {
               activeWorkbenchSideDrag = null;
               setDrop(null);
+              setSource(null);
+            }}
+            onKeyDown={(event) => {
+              const step = movable && event.altKey ? barMoveKeys[orientation].indexOf(event.key) : -1;
+              const neighbour = step < 0 ? undefined : renderedGroups[index + (step ? 1 : -1)]?.[0];
+              if (!neighbour) return;
+              event.preventDefault();
+              const button = event.currentTarget;
+              onMoveGroup(root, side, neighbour, step ? 'after' : 'before');
+              // The icon moved in the document, which drops focus: it keeps it.
+              requestAnimationFrame(() => button.focus());
             }}
             onClick={() => onSelect(root)}
           >
@@ -347,25 +376,33 @@ const WorkbenchSideSection = memo(function WorkbenchSideSection({
   basis,
   children,
 }: WorkbenchSideSectionProps) {
+  const sectionRef = useRef<HTMLElement>(null);
   const titleDragProps = useMemo<WorkbenchSideTitleDragProps>(
     () => ({
       draggable: movable,
       onDragStart: (event) => {
         if (!movable) return;
-        activeWorkbenchSideDrag = { type: 'view', id };
+        const drag: WorkbenchSideDragPayload = { type: 'view', id };
+        activeWorkbenchSideDrag = drag;
         event.dataTransfer.effectAllowed = 'move';
         event.dataTransfer.setData(WORKBENCH_SIDE_VIEW_MIME, id);
         event.dataTransfer.setData('text/plain', id);
         event.dataTransfer.setDragImage(event.currentTarget, 0, 0);
+        // After the browser has taken the title's picture: the view dims in place.
+        requestAnimationFrame(() => {
+          if (activeWorkbenchSideDrag === drag) sectionRef.current?.setAttribute('data-reordering', 'true');
+        });
       },
       onDragEnd: () => {
         activeWorkbenchSideDrag = null;
+        sectionRef.current?.removeAttribute('data-reordering');
       },
     }),
     [id, movable]
   );
   return (
     <section
+      ref={sectionRef}
       className="workbench-side-section"
       style={
         {
@@ -932,15 +969,17 @@ export function WorkbenchSidePanel({
               aria-hidden={!selected || surfacesActive ? true : undefined}
               onDragOver={(event) => {
                 if (!selected || !movable || !carriesSideDrag(event)) return;
-                event.preventDefault();
-                event.dataTransfer.dropEffect = 'move';
                 const payload = dragPayload(event);
                 const body = panelBodyRef.current;
-                if (!payload || !body) {
-                  setPaneDrop(null);
+                const target = payload && body ? measurePaneDrop(body, selectedGroup, payload, event) : null;
+                setPaneDrop(target);
+                // Where a drop would change nothing the body refuses it: no line, the no-drop cursor.
+                if (!target) {
+                  event.dataTransfer.dropEffect = 'none';
                   return;
                 }
-                setPaneDrop(measurePaneDrop(body, selectedGroup, payload, event));
+                event.preventDefault();
+                event.dataTransfer.dropEffect = 'move';
               }}
               onDragLeave={(event) => {
                 if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {

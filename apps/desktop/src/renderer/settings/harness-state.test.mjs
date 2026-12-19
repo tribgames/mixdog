@@ -19,11 +19,15 @@ const { HarnessSystemPreview } = await import('./harness-system-preview.tsx');
 const {
   applyBlockOrder,
   blockKey,
+  defaultToolLoading,
+  effectiveToolLoading,
+  hasClassToolLoading,
   parseHarnessMeta,
   parseHarnessPreview,
   parseHarnessTools,
   parseInstructionFiles,
   toHarnessSlug,
+  updateClassToolLoading,
   updateDisabledBlocks,
   updateDisabledTools,
   updateGroupOrder,
@@ -499,6 +503,159 @@ test('useHarnessController class tool lists copy disabledTools once, write only 
     await controller.current.toggleClassTool('agent', 'READ', true);
   });
   assert.deepEqual(calls.at(-1), ['saveHarnessMeta', [{ classDisabledTools: {} }]]);
+  assert.deepEqual(controller.current.meta.classDisabledTools, {});
+});
+
+test('parseHarnessMeta keeps only valid per-class loading overrides; parseHarnessTools reads defaultLoading', () => {
+  const meta = parseHarnessMeta({
+    disabledTools: [],
+    classToolLoading: {
+      lead: { ' read ': 'deferred', grep: 'eager', load_tool: 'deferred', shell: 'lazy', ' ': 'deferred' },
+      bot: {},
+      agent: 'deferred',
+      mixy: { read: 'deferred' },
+    },
+  });
+  assert.deepEqual(meta.classToolLoading, { lead: { read: 'deferred', grep: 'eager' } });
+  assert.equal('classToolLoading' in parseHarnessMeta({ classToolLoading: { bot: {} } }), false);
+
+  assert.deepEqual(
+    parseHarnessTools([
+      { id: 'read', group: 'files', defaultLoading: { lead: 'eager', bot: 'deferred', agent: 'nope', mixy: 'deferred' } },
+      { id: 'shell', group: 'execution', defaultLoading: 'deferred' },
+      { id: 'load_tool', group: 'bridge', defaultLoading: { lead: 'deferred' } },
+    ]).map((tool) => tool.defaultLoading),
+    [{ lead: 'eager', bot: 'deferred' }, undefined, undefined]
+  );
+});
+
+test('effective loading is the override or the class default; moving back to the default drops the override', () => {
+  const tool = {
+    id: 'read',
+    group: 'files',
+    automatic: false,
+    disabled: false,
+    featureBlocked: false,
+    defaultLoading: { lead: 'eager', bot: 'deferred' },
+  };
+  const base = { disabledBlocks: [], order: {}, disabledTools: [], classDisabledTools: {} };
+  assert.equal(defaultToolLoading(tool, 'lead'), 'eager');
+  assert.equal(effectiveToolLoading(base, tool, 'bot'), 'deferred');
+  const moved = { ...base, classToolLoading: updateClassToolLoading(base, tool, 'lead', 'deferred') };
+  assert.deepEqual(moved.classToolLoading, { lead: { read: 'deferred' } });
+  assert.equal(effectiveToolLoading(moved, tool, 'lead'), 'deferred');
+  assert.equal(effectiveToolLoading(moved, tool, 'bot'), 'deferred');
+  assert.deepEqual(updateClassToolLoading(moved, tool, 'lead', 'eager'), {});
+  assert.deepEqual(updateClassToolLoading(moved, tool, 'bot', 'eager'), {
+    lead: { read: 'deferred' },
+    bot: { read: 'eager' },
+  });
+});
+
+test('a class without a default loading (missing or class-locked) has no loading, never eager, and its overrides do not count', () => {
+  const base = { disabledBlocks: [], order: {}, disabledTools: [], classDisabledTools: {} };
+  const unlisted = { id: 'mystery', group: 'other', automatic: false, disabled: false, featureBlocked: false };
+  const locked = {
+    id: 'react',
+    group: 'agents',
+    automatic: false,
+    disabled: false,
+    featureBlocked: false,
+    classLocked: ['lead'],
+    defaultLoading: { lead: 'eager', bot: 'eager' },
+  };
+  const meta = { ...base, classToolLoading: { lead: { mystery: 'deferred', react: 'deferred', ghost: 'deferred' } } };
+  assert.equal(defaultToolLoading(unlisted, 'lead'), undefined);
+  assert.equal(effectiveToolLoading(meta, unlisted, 'lead'), undefined);
+  assert.equal(defaultToolLoading(locked, 'lead'), undefined);
+  assert.equal(effectiveToolLoading(meta, locked, 'lead'), undefined);
+  assert.equal(effectiveToolLoading(meta, locked, 'bot'), 'eager');
+  assert.equal(hasClassToolLoading(meta, [unlisted, locked]), false);
+  assert.equal(hasClassToolLoading(meta, [unlisted, locked], 'lead'), false);
+  const read = { ...unlisted, id: 'read', defaultLoading: { lead: 'eager' } };
+  assert.equal(hasClassToolLoading({ ...meta, classToolLoading: { lead: { read: 'deferred' } } }, [read], 'lead'), true);
+});
+
+test('useHarnessController setClassToolLoading writes minimal overrides, skips off/locked tools, and class reset clears them', async (t) => {
+  const calls = [];
+  const resetDone = deferred();
+  const api = {
+    async invokeCapability(request) {
+      if (request.capability !== 'listHarnessTools') return { value: [] };
+      return {
+        value: [
+          { id: 'read', group: 'files', defaultLoading: { lead: 'eager', bot: 'deferred' } },
+          { id: 'shell', group: 'execution', defaultLoading: { lead: 'eager', bot: 'eager' } },
+          { id: 'web_fetch', group: 'extensions', featureBlocked: true, defaultLoading: { lead: 'eager' } },
+          { id: 'agent', group: 'agents', classLocked: ['agent'], defaultLoading: { lead: 'eager' } },
+          { id: 'mystery', group: 'other' },
+          { id: 'load_tool', group: 'bridge', automatic: true },
+        ],
+      };
+    },
+  };
+  let server = {
+    disabledBlocks: [],
+    order: {},
+    disabledTools: [],
+    classDisabledTools: { lead: ['shell'] },
+    classToolLoading: { bot: { shell: 'deferred' } },
+  };
+  const context = {
+    api,
+    data: { instructionFiles: [], harnessMeta: server, __loadedSections: ['instructionFiles', 'harnessMeta'] },
+    pending: '',
+    async run(capability, args) {
+      calls.push([capability, args]);
+      if (capability === 'resetHarnessCategory') return resetDone.promise;
+      server = { ...server, ...args[0] };
+      return server;
+    },
+    async refreshHarness() {},
+    notice() {},
+  };
+  const controller = await mountController(t, context, { loadTools: true });
+  const write = (...args) => act(async () => controller.current.setClassToolLoading(...args));
+
+  await write('lead', 'read', 'deferred');
+  assert.deepEqual(calls.at(-1), [
+    'saveHarnessMeta',
+    [{ classToolLoading: { bot: { shell: 'deferred' }, lead: { read: 'deferred' } } }],
+  ]);
+  await write('lead', 'read', 'eager');
+  assert.deepEqual(calls.at(-1), ['saveHarnessMeta', [{ classToolLoading: { bot: { shell: 'deferred' } } }]]);
+  assert.deepEqual(controller.current.meta.classToolLoading, { bot: { shell: 'deferred' } });
+
+  // Off for the class, feature-blocked, class-locked, automatic, unknown, or already there: no write
+  const before = calls.length;
+  await write('lead', 'shell', 'deferred');
+  await write('lead', 'web_fetch', 'deferred');
+  await write('agent', 'agent', 'deferred');
+  await write('lead', 'load_tool', 'deferred');
+  await write('lead', 'missing', 'deferred');
+  await write('lead', 'mystery', 'deferred');
+  await write('bot', 'read', 'deferred');
+  assert.equal(calls.length, before);
+
+  // Class reset drops the class's loading map with its own list
+  await act(async () => controller.current.resetClassTools('bot'));
+  assert.deepEqual(calls.at(-1), ['saveHarnessMeta', [{ classDisabledTools: { lead: ['shell'] }, classToolLoading: {} }]]);
+  assert.equal(controller.current.meta.classToolLoading, undefined);
+
+  // A move during a category reset never queues behind it; the reset result clears the overrides
+  await write('bot', 'shell', 'deferred');
+  let resetting;
+  await act(async () => {
+    resetting = controller.current.resetCategory('tools');
+  });
+  const duringReset = calls.length;
+  await write('lead', 'read', 'deferred');
+  assert.equal(calls.length, duringReset);
+  await act(async () => {
+    resetDone.resolve({ category: 'tools', removed: [], meta: { disabledBlocks: [], order: {}, disabledTools: [] } });
+    await resetting;
+  });
+  assert.equal(controller.current.meta.classToolLoading, undefined);
   assert.deepEqual(controller.current.meta.classDisabledTools, {});
 });
 

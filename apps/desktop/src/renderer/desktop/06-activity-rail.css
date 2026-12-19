@@ -223,36 +223,23 @@
 .activity-rail > button:focus-visible {
   box-shadow: var(--mx-list-focus-ring);
 }
-/* Reorder: 2px accent line with an 8px dot at its left end, drawn on the
-   button itself; "inside" outlines the whole target. */
+/* Reorder: the shared line and dot (drag-feedback.css) painted on the
+   button's top or bottom edge. */
 .workbench-side-icon-bar.is-vertical > button[data-drop-position="before"] {
-  background-image:
-    radial-gradient(circle 4px at 4px 4px, var(--mx-accent) 98%, transparent),
-    linear-gradient(var(--mx-accent), var(--mx-accent));
   background-position:
     0 0,
     0 3px;
   background-size:
     8px 8px,
     100% 2px;
-  background-repeat: no-repeat;
 }
 .workbench-side-icon-bar.is-vertical > button[data-drop-position="after"] {
-  background-image:
-    radial-gradient(circle 4px at 4px 4px, var(--mx-accent) 98%, transparent),
-    linear-gradient(var(--mx-accent), var(--mx-accent));
   background-position:
     0 100%,
     0 calc(100% - 3px);
   background-size:
     8px 8px,
     100% 2px;
-  background-repeat: no-repeat;
-}
-.workbench-side-icon-bar.is-vertical > button[data-drop-position="inside"] {
-  outline: 1.5px solid var(--mx-accent);
-  outline-offset: -1.5px;
-  border-radius: var(--mx-radius-md);
 }
 /* Plain browser tab (no title band): the PC switcher heads the rail as one
    more 44px cell with the same tile grammar; the link dot rides the glyph's

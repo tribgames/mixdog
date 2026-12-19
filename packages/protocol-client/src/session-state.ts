@@ -15,6 +15,7 @@ import type { Obj } from './obj.ts';
 import {
   heldInPlace,
   historyPositionOf,
+  isTranscriptUndrawnToolRow,
   itemRows,
   mergeToolRows,
   mergeToolRowsFrom,
@@ -22,6 +23,7 @@ import {
   rowOf,
   rowsOf,
   setHistoryPositions,
+  textPaints,
 } from './rows.ts';
 import {
   adoptHeldText,
@@ -56,6 +58,8 @@ interface Live {
   readonly identity: Obj;
   readonly lines: string;
   readonly rest: string;
+  /** The newest row held when the text began, shown or not (null: none): its row is placed after it when it ends. */
+  readonly after: Json;
 }
 
 let liveTextEpochs = 0;
@@ -401,7 +405,7 @@ function applyPositioned(s: SessionFold, held: HeldWindow, n: JsonRpcNotificatio
       const [row] = rows;
       if (row === undefined || shownIn(held, item.id)) return live === s.live ? s : withLive(s, live);
       if (item.type === 'agentMessage' && n.method === 'item/started') {
-        return withLive(s, liveOf(item, row, rowBefore(s.items)));
+        return withLive(s, liveOf(item, row, s.items));
       }
       ownNotifiedRows(rows, item, n.method);
       let loose: readonly Obj[] = s.loose ?? [];
@@ -645,22 +649,38 @@ function withRoomViewField(fields: Readonly<Obj>, roomView: Json | undefined): R
 }
 
 /** `fold.items` holds one row per item; the transcript the UI reads merges runs of tool rows into aggregate cards. The merge is
- * memoized on the identity of the (never mutated) row array, so a render that changed nothing costs nothing. */
-const transcriptCache = new WeakMap<readonly Obj[], Obj[]>();
+ * memoized on the identity of the (never mutated) row array and the row a live text is drawn after, so a render that changed
+ * nothing costs nothing. */
+interface Merged {
+  rows: Obj[];
+  follows: Json | undefined;
+}
+const transcriptCache = new WeakMap<readonly Obj[], Merged>();
 /** A row array not merged yet, by the array: the merged transcript of an earlier one it holds the same rows as before
  *  `from`. However many notifications changed rows since that transcript was read, the next read merges once, from there. */
 const transcriptOwed = new WeakMap<
   readonly Obj[],
-  { held: Obj[]; from: number; same?: { until: number; moved: number } }
+  { held: Merged; from: number; same?: { until: number; moved: number } }
 >();
-function transcriptOf(items: readonly Obj[]): Obj[] {
-  let rows = transcriptCache.get(items);
-  if (!rows) {
-    const owed = transcriptOwed.get(items);
-    rows = owed ? mergeToolRowsFrom(owed.held, items, owed.from, owed.same) : mergeToolRows(items);
-    transcriptOwed.delete(items);
-    transcriptCache.set(items, rows);
+function transcriptOf(items: readonly Obj[], follows: Json | undefined): Obj[] {
+  const cached = transcriptCache.get(items);
+  if (cached && cached.follows === follows) return cached.rows;
+  const owed = cached ? { held: cached, from: items.length, same: undefined } : transcriptOwed.get(items);
+  let rows: Obj[];
+  if (!owed) rows = mergeToolRows(items, follows);
+  else if (owed.held.follows === follows) rows = mergeToolRowsFrom(owed.held.rows, items, owed.from, owed.same, follows);
+  else {
+    // A live text begun or ended cuts or joins the run at the row it is drawn after: the merge goes on from there.
+    const cut = (id: Json | undefined): number => {
+      let at = id == null ? -1 : items.length - 1;
+      while (at >= 0 && items[at]?.id !== id) at -= 1;
+      return at < 0 ? items.length : at;
+    };
+    const from = Math.min(owed.from, cut(owed.held.follows), cut(follows));
+    rows = mergeToolRowsFrom(owed.held.rows, items, from, undefined, follows);
   }
+  transcriptOwed.delete(items);
+  transcriptCache.set(items, { rows, follows });
   return rows;
 }
 /** `next` holds the rows of `prior` before `from`: its transcript is owed from the one `prior` has, or is owed from.
@@ -694,15 +714,24 @@ function upsert(items: readonly Obj[], row: Obj, place = -1): { items: Obj[]; at
   return { items: next, at };
 }
 
-/** The id of the row a live text begun now follows: the newest row shown (null: none). The text's row stands after it. */
+/** The id of the newest row held (null: none). */
 const rowBefore = (items: readonly Obj[]): Json => (items.at(-1)?.id as Json | undefined) ?? null;
+/** The id of the newest row of `items` the transcript draws (null: none): the row a live text is drawn after. */
+function drawnRowBefore(items: readonly Obj[]): Json {
+  let at = items.length - 1;
+  for (let row = items[at]; row?.kind === 'tool' && isTranscriptUndrawnToolRow(row); row = items[at]) at -= 1;
+  return (items[at]?.id as Json | undefined) ?? null;
+}
+/** The row the live text is drawn after once it paints (`textPaints`): a text of only whitespace or markers draws no
+ *  row, so the calls on either side of it stay on one card. */
+const drawnFollows = (live: Live | null): Json | undefined =>
+  live && (textPaints(live.lines) || textPaints(live.rest)) ? live.identity.follows : undefined;
 
 /** Where in `rows`, the newest rows of `shown`, the row of the live text that ends now goes when no row of it is held:
  *  before the first call shown since the text began, where its record stands (the text is told ended after calls that
  *  began after it); -1, after them all, when none came or the row it followed is gone. */
 function settledPlace(shown: readonly Obj[], rows: readonly Obj[], live: Live): number {
-  const follows = live.identity.follows;
-  if (follows === undefined) return -1;
+  const follows = live.after;
   let begin = 0;
   if (follows !== null) {
     let at = shown.length - 1;
@@ -768,13 +797,14 @@ function notifiedRows(n: JsonRpcNotification, item: Obj): Obj[] {
   return rows;
 }
 
-/** The live text of an `agentMessage` item: the row it settles as, without its text. `follows`: the row it began after. */
-function liveOf(item: Obj, row: Obj, follows: Json): Live {
+/** The live text of an `agentMessage` item begun after `before`: the row it settles as, without its text. */
+function liveOf(item: Obj, row: Obj, before: readonly Obj[]): Live {
   const { text, ...identity } = row;
   return {
     id: String(item.id),
-    identity: { ...identity, kind: 'assistant', streaming: true, textEpoch: newTextEpoch(), follows },
+    identity: { ...identity, kind: 'assistant', streaming: true, textEpoch: newTextEpoch(), follows: drawnRowBefore(before) },
     ...splitLive(typeof text === 'string' ? text : ''),
+    after: rowBefore(before),
   };
 }
 
@@ -859,12 +889,13 @@ function* initialSteps(snapshot: Json): Generator<void, SessionFold, void> {
     shown = positionedItems(held, loose).items;
     window = { held, loose };
   }
-  transcriptCache.set(shown, yield* mergeToolRowsSteps(shown));
   // The text follows the newest row shown that the snapshot did not list after it: a window's records stand above it.
   const later = new Set(streaming ? items.slice(streaming.after) : []);
   const live = streaming
-    ? liveOf(streaming.item, streaming.row, rowBefore(later.size ? shown.filter((row) => !later.has(row)) : shown))
+    ? liveOf(streaming.item, streaming.row, later.size ? shown.filter((row) => !later.has(row)) : shown)
     : null;
+  const follows = drawnFollows(live);
+  transcriptCache.set(shown, { rows: yield* mergeToolRowsSteps(shown, undefined, follows), follows });
   // Node's store begins at 0 (initial-state.mjs:18) and a snapshot's rows enter it as one structure change (transcript-store.mjs:74,
   // a restore's `replaceItems`; a new task's first row is a push, frame-batched-store.mjs:37): a snapshot with rows is revision 1.
   // `origin` is a fresh object for each snapshot and is never replaced by a later step (`SessionFold.origin`).
@@ -943,7 +974,7 @@ export const sessionReducer: ThreadReducer<SessionFold> = {
         const held = coreItems === s.coreItems ? s : { ...s, coreItems };
         if (row === undefined) return live === s.live ? held : withLive(held, live);
         if (item.type === 'agentMessage' && n.method === 'item/started') {
-          return withLive(held, liveOf(item, row, rowBefore(s.items)));
+          return withLive(held, liveOf(item, row, s.items));
         }
         ownNotifiedRows(rows, item, n.method);
         // A room log's row and the view that landed with it are one revision: the view rides on the row's notification
@@ -996,9 +1027,10 @@ export const sessionReducer: ThreadReducer<SessionFold> = {
               streaming: true,
               ...(turnId ? { turnId } : {}),
               textEpoch: newTextEpoch(),
-              follows: rowBefore(s.items),
+              follows: drawnRowBefore(s.items),
             },
             ...splitLive(delta),
+            after: rowBefore(s.items),
           };
         }
         return withLive(s, live);
@@ -1490,7 +1522,7 @@ export function desktopSessionState(
     agentScope: null,
     ...fold.fields,
     sessionId: fold.sessionId,
-    items: withHeldQuestions(transcriptOf(fold.items), fold.heldQuestions),
+    items: withHeldQuestions(transcriptOf(fold.items, drawnFollows(fold.live)), fold.heldQuestions),
     structureRevision: fold.structureRevision,
     streamingTail: null,
     ...(fold.partialShown ? { streamingPartial: null } : {}),

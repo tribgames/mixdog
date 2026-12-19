@@ -216,7 +216,13 @@ const CONVERSATION_FIELDS = [
   'activeTools',
   'progressHint',
 ];
-export const paneConversationView = snapshotView([...CONVERSATION_FIELDS, 'spinner', 'streamingTail', 'shellJobs']);
+export const paneConversationView = snapshotView([
+  ...CONVERSATION_FIELDS,
+  'spinner',
+  'streamingTail',
+  'shellJobs',
+  'turnLoop',
+]);
 
 function dockToolItem(snapshot: Snapshot) {
   const items = Array.isArray(snapshot.items) ? snapshot.items : [];
@@ -301,15 +307,31 @@ function streamingTailIdentityEqual(left: Snapshot, right: Snapshot): boolean {
   );
 }
 
-// What the shell reads of the spinner: whether one is published, whether it reports activity, and when that began
-// (transcript-status.tsx commandShowsActivity, commandActivityStartedAt). Its samples reach the live band through
-// usePaneSpinner.
+// What the shell reads of the spinner: whether one is published, whether it reports activity, when that began, and the loop
+// the running turn is of (transcript-status.tsx commandShowsActivity, commandActivityStartedAt; turn-loop.ts liveLoopOf). Its
+// samples reach the live band through usePaneSpinner.
+const SPINNER_SHELL_FIELDS = ['startedAt', 'loopStartedAt'] as const;
+
 function spinnerShellEqual(left: Snapshot, right: Snapshot): boolean {
   const previous = left.spinner;
   const next = right.spinner;
   if (previous === next) return true;
   if (!previous || !next) return !previous === !next;
-  return (previous.active !== false) === (next.active !== false) && Object.is(previous.startedAt, next.startedAt);
+  return (
+    (previous.active !== false) === (next.active !== false) &&
+    SPINNER_SHELL_FIELDS.every((field) => Object.is(previous[field], next[field]))
+  );
+}
+
+// The open turn loop (turn-loop.ts liveLoopOf), compared by value: a publication may carry a fresh copy of the same loop.
+const TURN_LOOP_FIELDS = ['startedAt', 'turnId', 'running', 'queued', 'shells', 'reports'] as const;
+
+function turnLoopShellEqual(left: Snapshot, right: Snapshot): boolean {
+  const previous = left.turnLoop;
+  const next = right.turnLoop;
+  if (previous === next) return true;
+  if (!previous || !next) return !previous === !next;
+  return TURN_LOOP_FIELDS.every((field) => Object.is(previous[field], next[field]));
 }
 
 // The historical conversation shell needs tail presence/identity for layout,
@@ -320,6 +342,7 @@ export function desktopConversationShellSnapshotsEqual(left: Snapshot, right: Sn
   return (
     snapshotFieldsEqual(left, right, CONVERSATION_FIELDS) &&
     spinnerShellEqual(left, right) &&
+    turnLoopShellEqual(left, right) &&
     streamingTailIdentityEqual(left, right) &&
     shellJobsEqual(left, right)
   );

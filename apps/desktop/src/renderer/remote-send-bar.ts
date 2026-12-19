@@ -58,7 +58,9 @@ const PASTE_INPUT_TYPES: ReadonlySet<string> = new Set([
 ]);
 const TRAILING_BREAK = /[\r\n]+$/u;
 
-export function createSendBar(target: SendBarTarget) {
+/** `enterAfterText`: a send with text presses Enter after it too, so the
+ *  page's field takes what was typed and its Enter in one send. */
+export function createSendBar(target: SendBarTarget, options: { enterAfterText?: boolean } = {}) {
   let composing = false;
   /** The bar held text before the last edit: emptying it is not a Backspace. */
   let hadText = false;
@@ -126,7 +128,7 @@ export function createSendBar(target: SendBarTarget) {
     else field.value = '';
     hadText = false;
     if (text) target.text(text);
-    else target.key({ key: 'Enter' });
+    if (!text || options.enterAfterText) target.key({ key: 'Enter' });
   };
   return {
     get composing(): boolean {

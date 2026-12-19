@@ -80,3 +80,52 @@ test('only built-in workflow descriptions translate; names and other sources sta
   assert.deepEqual(named('Other'), [{ name: 'Other', description: 'History' }]);
   assert.deepEqual(named('Nosource'), [{ name: 'Nosource', description: 'History' }]);
 });
+
+test('Alt+Arrow moves a workflow one place into the saved order; the menu key still opens its menu', async (t) => {
+  const api = {
+    async invokeCapability() {
+      return { value: undefined };
+    },
+    async listProviderModels() {
+      return [];
+    },
+  };
+  window.localStorage.removeItem('mixdog.sidebar-order.workflows.v1');
+  resetSidebarReferenceCache();
+  adoptSidebarReferenceHost(api);
+  updateSidebarReference('workflows', workflows);
+  updateSidebarReference('agents', []);
+  updateSidebarReference('webSearchRoute', {});
+  updateSidebarReference('webSearchModels', []);
+  updateSidebarReference('providerSetup', {});
+  updateSidebarReference('quickProviderModels', []);
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    resetSidebarReferenceCache();
+    window.localStorage.removeItem('mixdog.sidebar-order.workflows.v1');
+  });
+  await act(async () => {
+    root.render(React.createElement(WorkflowsPane, { api, active: true }));
+  });
+  const rows = () => [...host.querySelectorAll('.workflows-packs .schedules-row')];
+  const key = (row, init) =>
+    act(async () => {
+      row.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+    });
+  assert.equal(rows()[1].getAttribute('aria-keyshortcuts'), 'Alt+ArrowUp Alt+ArrowDown');
+  await key(rows()[1], { key: 'ArrowUp', altKey: true });
+  const ids = ['default-user', 'default', 'other', 'nosource'];
+  assert.deepEqual(
+    rows().map((row) => row.getAttribute('aria-label')),
+    ids.map((id) => `Edit workflow ${workflows.find((entry) => entry.id === id).name}`)
+  );
+  assert.deepEqual(JSON.parse(window.localStorage.getItem('mixdog.sidebar-order.workflows.v1')), ids);
+  await key(rows()[0], { key: 'ArrowUp', altKey: true });
+  assert.deepEqual(JSON.parse(window.localStorage.getItem('mixdog.sidebar-order.workflows.v1')), ids, 'top stays');
+  await key(rows()[0], { key: 'F10', shiftKey: true });
+  assert.ok(document.querySelector('[role="menu"]'), 'the row keeps its menu key');
+});

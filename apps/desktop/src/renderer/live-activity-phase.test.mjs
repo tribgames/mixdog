@@ -16,6 +16,10 @@ const { appendLiveTranscriptRows, projectSettledTranscriptRows, submissionIdenti
 
 // Fake setTimeout and Date so the phase pacing is driven by ticks, not real sleeps.
 const sleep = async (ms) => mock.timers.tick(ms);
+/** The live output count's steps toward a new figure, 500 ms of them. */
+const countUp = async () => {
+  for (let step = 0; step < 5; step += 1) await act(async () => sleep(100));
+};
 const fakeClock = (t) => {
   mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
   t.after(() => mock.timers.reset());
@@ -460,9 +464,11 @@ test('response phases preserve the turn-total clock and normal verbs until stall
   const status = (el = host) => el.querySelector('.live-activity-status')?.textContent ?? '';
   const quiet = (el = host) => el.querySelector('.live-activity-quiet')?.textContent ?? '';
   const turnStart = Date.now() - 300_000;
+  // What the core keeps on the turn's spinner across its frames (its output, its waits on the person): nothing yet.
+  let standing = {};
   const show = (fields, extra = {}) =>
     render({
-      snapshot: { busy: true, ...extra, spinner: { active: true, startedAt: turnStart, ...fields } },
+      snapshot: { busy: true, ...extra, spinner: { active: true, startedAt: turnStart, ...standing, ...fields } },
     });
 
   // Short waiting keeps the ordinary progress verb and turn-total clock.
@@ -472,7 +478,7 @@ test('response phases preserve the turn-total clock and normal verbs until stall
   assert.notEqual(normalVerb, '응답 대기 중');
   assert.equal(meta(), '5분');
   await act(async () => sleep(1_000));
-  assert.equal(meta(), '5분 01초');
+  assert.equal(meta(), '5분 1초');
 
   // Normal reasoning keeps the ordinary verb, full meta, turn-total clock, and isolated summary.
   await show(
@@ -484,48 +490,53 @@ test('response phases preserve the turn-total clock and normal verbs until stall
     },
     { effort: 'high', thinking: { publicSummary: 'Comparing two branches' } }
   );
+  // The core keeps the turn's output on the spinner from here on; the row counts up to it.
+  standing = { outputTokens: 420 };
+  await countUp();
   assert.equal(host.querySelector('.live-activity'), band);
   assert.equal(shimmer(), normalVerb);
-  assert.equal(meta(), '5분 01초 · 420 토큰 · 생각 중(High)');
+  assert.equal(meta(), '5분 1초 · 420 토큰 · 생각 중(High)');
   assert.doesNotMatch(status(), /Comparing two branches/);
   assert.ok(host.querySelector('.live-activity-reasoning details.thinking-disclosure'));
   await act(async () => sleep(2_000));
-  assert.equal(meta(), '5분 03초 · 420 토큰 · 생각 중(High)');
+  assert.equal(meta(), '5분 3초 · 420 토큰 · 생각 중(High)');
 
   // A new model request after a tool call never restarts the clock or flips to "응답 대기 중".
   await show({ mode: 'tool-use', response: null });
   await act(async () => sleep(10_000));
-  assert.equal(meta(), '5분 13초');
+  assert.equal(meta(), '5분 13초 · 420 토큰');
   await show({ mode: 'requesting', response: { phase: 'waiting', since: Date.now() - 100 } });
   await act(async () => sleep(1_000));
   assert.equal(host.querySelector('.live-activity')?.getAttribute('data-mode'), 'requesting');
   assert.equal(shimmer(), normalVerb);
-  assert.equal(meta(), '5분 14초');
+  assert.equal(meta(), '5분 14초 · 420 토큰');
 
-  // Approval pauses still freeze the turn-total clock across a response phase.
+  // While the turn waits on an approval its clock hides, and the wait the core names stays out of the time after it.
+  standing = { outputTokens: 420, pausedSince: Date.now() };
   await show(
     { mode: 'requesting', response: { phase: 'waiting', since: Date.now() - 1_100 } },
     { toolApproval: { id: 'a1' } }
   );
   await act(async () => sleep(5_000));
-  assert.equal(meta(), '5분 14초');
+  assert.equal(meta(), '420 토큰');
+  standing = { outputTokens: 420, pausedMs: 5_000, pausedSince: 0 };
   await show({ mode: 'requesting', response: { phase: 'waiting', since: Date.now() - 6_100 } });
   await act(async () => sleep(1_000));
-  assert.equal(meta(), '5분 15초');
+  assert.equal(meta(), '5분 15초 · 420 토큰');
 
   // model-thinking (with or without response) keeps its prior label and the turn-total clock when not stalled.
   await show({ mode: 'model-thinking', response: { phase: 'waiting', since: Date.now() - 1_000 } });
   await act(async () => sleep(1_000));
-  assert.deepEqual([shimmer(), meta()], ['모델 생각 중', '5분 16초']);
+  assert.deepEqual([shimmer(), meta()], ['모델 생각 중', '5분 16초 · 420 토큰']);
   await show({ mode: 'model-thinking', response: null });
-  assert.deepEqual([shimmer(), meta()], ['모델 생각 중', '5분 16초']);
+  assert.deepEqual([shimmer(), meta()], ['모델 생각 중', '5분 16초 · 420 토큰']);
 
   // Stalled quiet phase holds one verb without a silence duration, keeping the turn-total clock and tokens.
   await show({ mode: 'responding', response: { phase: 'quiet', since: Date.now() - 45_000 } });
   const quietVerb = host.querySelector('.live-activity [data-slot="text-shimmer-char"]');
-  assert.deepEqual([shimmer(), meta()], ['새 응답 없음', '5분 16초']);
+  assert.deepEqual([shimmer(), meta()], ['새 응답 없음', '5분 16초 · 420 토큰']);
   await act(async () => sleep(1_000));
-  assert.deepEqual([shimmer(), meta()], ['새 응답 없음', '5분 17초']);
+  assert.deepEqual([shimmer(), meta()], ['새 응답 없음', '5분 17초 · 420 토큰']);
   assert.equal(
     host.querySelector('.live-activity [data-slot="text-shimmer-char"]'),
     quietVerb,
@@ -537,10 +548,12 @@ test('response phases preserve the turn-total clock and normal verbs until stall
     thinking: true,
     response: { phase: 'quiet', since: Date.now() - 45_000 },
   });
-  assert.deepEqual([shimmer(), meta()], ['새 응답 없음', '5분 17초 · 1.2k 토큰']);
+  await countUp();
+  assert.deepEqual([shimmer(), meta()], ['새 응답 없음', '5분 18초 · 1.2k 토큰']);
   assert.doesNotMatch(status(), /생각 중/);
 
-  // Stalled waiting (quiet cue active) shows "응답 대기 중", keeps turn-total clock and quiet cue, and suppresses stale thinking.
+  // Stalled waiting (quiet cue active) shows "응답 대기 중", keeps turn-total clock, tokens and quiet cue, and suppresses stale
+  // thinking.
   await show(
     {
       mode: 'requesting',
@@ -550,7 +563,10 @@ test('response phases preserve the turn-total clock and normal verbs until stall
     { thinking: { publicSummary: 'Prior summary' } }
   );
   await act(async () => sleep(1_000));
-  assert.deepEqual([shimmer(), meta(), quiet()], ['응답 대기 중', '5분 18초', '프로바이더 대기 2분째']);
+  assert.deepEqual(
+    [shimmer(), meta(), quiet()],
+    ['응답 대기 중', '5분 19초 · 1.2k 토큰', '프로바이더 대기 2분째']
+  );
   assert.doesNotMatch(status(), /생각 중/);
   assert.ok(host.querySelector('.live-activity-reasoning details.thinking-disclosure'));
 
@@ -634,4 +650,57 @@ test('response phases preserve the turn-total clock and normal verbs until stall
     assert.equal(meta(m.host), wantMeta, label);
     assert.equal(quiet(m.host), wantQuiet, label);
   }
+});
+
+test('the live row names time and output from 2 s on, and the output never falls across the turn’s model requests', async (t) => {
+  fakeClock(t);
+  const { host, render } = mount(t);
+  const meta = () => host.querySelector('.live-activity-meta')?.textContent ?? '';
+  const startedAt = Date.now();
+  const turnAt = (fields) =>
+    render({
+      snapshot: { sessionId: 's', busy: true, spinner: { active: true, mode: 'responding', startedAt, ...fields } },
+      turnKey: 't1',
+    });
+  // The first request streams: the row names nothing before 2 s.
+  await turnAt({ liveCall: { outputTokens: 300 } });
+  await act(async () => sleep(1_000));
+  assert.equal(meta(), '');
+  await act(async () => sleep(1_000));
+  assert.equal(meta(), '2s · 300 tokens');
+  // Its usage reads below the streamed estimate: the count holds.
+  await turnAt({ outputTokens: 250, liveCall: null });
+  assert.equal(meta(), '2s · 300 tokens');
+  // The next request streams on top of what the turn used so far, and the count steps up to it.
+  await turnAt({ outputTokens: 250, liveCall: { outputTokens: 100 } });
+  await countUp();
+  assert.equal(meta(), '2s · 350 tokens');
+  await turnAt({ outputTokens: 1_250, liveCall: null });
+  await countUp();
+  assert.equal(meta(), '3s · 1.3k tokens');
+});
+
+test('the output count holds when the turn’s row takes another key mid-turn, and climbs through frequent repaints', async (t) => {
+  fakeClock(t);
+  const { host, render } = mount(t);
+  const meta = () => host.querySelector('.live-activity-meta')?.textContent ?? '';
+  const startedAt = Date.now() - 2_000;
+  const turnAt = (turnKey, fields) =>
+    render({
+      snapshot: { sessionId: 's', busy: true, spinner: { active: true, mode: 'responding', startedAt, ...fields } },
+      turnKey,
+    });
+  await turnAt('s:active', { liveCall: { outputTokens: 400 } });
+  assert.equal(meta(), '2s · 400 tokens');
+  // A tool call withdraws the streamed figure before any usage, as the woken turn's first row commits under its own key.
+  await turnAt('turn-1', { outputTokens: 0, liveCall: null });
+  assert.equal(meta(), '2s · 400 tokens', 'renamed mid-turn');
+  await turnAt('pending:steer-1', { outputTokens: 300, liveCall: null });
+  assert.equal(meta(), '2s · 400 tokens', 'a steer');
+  // The next request streams while the runtime repaints the row every 50 ms: the count still climbs every 100 ms.
+  for (let frame = 0; frame < 10; frame += 1) {
+    await turnAt('pending:steer-1', { outputTokens: 300, liveCall: { outputTokens: 900 + frame } });
+    await act(async () => sleep(50));
+  }
+  assert.equal(meta(), '2s · 1.2k tokens');
 });

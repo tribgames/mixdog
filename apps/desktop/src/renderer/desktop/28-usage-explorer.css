@@ -2094,8 +2094,9 @@ button.quota-chart-slot[aria-expanded="true"] {
   font-size: var(--mx-font-minor);
   white-space: nowrap;
 }
-.dock-file-row.explorer-drop-target,
-.dock-files-tree.explorer-drop-root {
+/* The drop zone (drag-feedback.css), held over the row's fill, radius and focus ring. */
+.dock-file-row.mx-drop-zone,
+.dock-files-tree.mx-drop-zone {
   background-color: transparent;
   outline: 1.5px solid var(--mx-accent);
   outline-offset: -1.5px;

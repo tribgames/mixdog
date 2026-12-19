@@ -1,5 +1,5 @@
 import { MoreHorizontal } from 'lucide-react';
-import { useCallback, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import { ScmContextMenu } from './ScmContextMenu';
 import { t } from './i18n';
 import { useActivityRailPins } from './use-activity-rail-pins';
@@ -13,9 +13,23 @@ import {
 
 const PIN_DRAG_MIME = 'application/x-mixdog-activity-rail-pin';
 
+/** The pins with `source` moved before or after `target`, or null when that changes nothing. */
+function movedPins(
+  pins: readonly string[],
+  source: WorkbenchSideViewId,
+  target: { root: WorkbenchSideViewId; placement: 'before' | 'after' }
+): string[] | null {
+  if (source === target.root || !pins.includes(source)) return null;
+  const next = pins.filter((pin) => pin !== source);
+  const index = next.indexOf(target.root) + (target.placement === 'after' ? 1 : 0);
+  next.splice(index, 0, source);
+  return next.some((pin, at) => pin !== pins[at]) ? next : null;
+}
+
 /** Drag-to-reorder of the rail's pinned destinations: the drop mark follows the pointer, a drop saves the new order. */
 function usePinReorder(pins: readonly string[], savePins: (pins: string[]) => void) {
   const [drop, setDrop] = useState<ReturnType<typeof workbenchSideBarDropTarget>>(null);
+  const [source, setSource] = useState<WorkbenchSideViewId | null>(null);
   const draggingPin = useRef<WorkbenchSideViewId | null>(null);
   const targetAt = (bar: HTMLElement, clientY: number) =>
     workbenchSideBarDropTarget(
@@ -28,43 +42,66 @@ function usePinReorder(pins: readonly string[], savePins: (pins: string[]) => vo
     );
   const railDropProps = {
     onDragOver(event: React.DragEvent<HTMLElement>) {
-      if (!draggingPin.current || !Array.from(event.dataTransfer.types).includes(PIN_DRAG_MIME)) return;
+      const held = draggingPin.current;
+      if (!held || !Array.from(event.dataTransfer.types).includes(PIN_DRAG_MIME)) return;
+      const target = targetAt(event.currentTarget, event.clientY);
+      setDrop(target);
+      // Where the pins would keep their order the rail refuses the drop: no line, the no-drop cursor.
+      if (!target || !movedPins(pins, held, target)) {
+        event.dataTransfer.dropEffect = 'none';
+        return;
+      }
       event.preventDefault();
       event.dataTransfer.dropEffect = 'move';
-      setDrop(targetAt(event.currentTarget, event.clientY));
     },
     onDragLeave(event: React.DragEvent<HTMLElement>) {
       if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDrop(null);
     },
     onDrop(event: React.DragEvent<HTMLElement>) {
-      const source = draggingPin.current;
-      if (!source || !Array.from(event.dataTransfer.types).includes(PIN_DRAG_MIME)) return;
+      const held = draggingPin.current;
+      if (!held || !Array.from(event.dataTransfer.types).includes(PIN_DRAG_MIME)) return;
       event.preventDefault();
       const target = targetAt(event.currentTarget, event.clientY);
       draggingPin.current = null;
       setDrop(null);
-      if (!target || source === target.root || !pins.includes(source)) return;
-      const next = pins.filter((pin) => pin !== source);
-      const index = next.indexOf(target.root) + (target.placement === 'after' ? 1 : 0);
-      next.splice(index, 0, source);
-      savePins(next);
+      setSource(null);
+      const next = target && movedPins(pins, held, target);
+      if (next) savePins(next);
     },
   };
-  const pinDragProps = (id: WorkbenchSideViewId) => ({
+  const pinDragProps = (id: WorkbenchSideViewId, shown: readonly WorkbenchSideViewId[]) => ({
     draggable: true,
+    'data-drag-handle': '',
+    'data-reordering': source === id ? 'true' : undefined,
+    'aria-keyshortcuts': 'Alt+ArrowUp Alt+ArrowDown',
     onDragStart(event: DragEvent<HTMLButtonElement>) {
       draggingPin.current = id;
       event.dataTransfer.effectAllowed = 'move';
       event.dataTransfer.setData(PIN_DRAG_MIME, id);
       event.dataTransfer.setData('text/plain', id);
       setWorkbenchSideIconDragImage(event);
+      setSource(id);
     },
     onDragEnd() {
       draggingPin.current = null;
       setDrop(null);
+      setSource(null);
+    },
+    onKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
+      if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+      const down = event.key === 'ArrowDown';
+      const neighbour = shown[shown.indexOf(id) + (down ? 1 : -1)];
+      const next = neighbour && movedPins(pins, id, { root: neighbour, placement: down ? 'after' : 'before' });
+      if (!next) return;
+      event.preventDefault();
+      const button = event.currentTarget;
+      savePins(next);
+      // The icon moved in the document, which drops focus: it keeps it.
+      requestAnimationFrame(() => button.focus());
     },
   });
-  return { drop, railDropProps, pinDragProps };
+  const shownDrop = drop && source && movedPins(pins, source, drop) ? drop : null;
+  return { drop: shownDrop, railDropProps, pinDragProps };
 }
 
 /** Destinations open independently of their pins; new pins append above More. */
@@ -87,13 +124,14 @@ export function ActivityRailNavigation({
   };
   const descriptors = new Map(entries.map((entry) => [entry.id, entry]));
   const activeInMenu = activeId !== null && !pins.includes(activeId);
+  const shown = pinnedRailViews(
+    pins,
+    entries.map((entry) => entry.id)
+  );
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the rail container only receives pin drag-and-drop events
     <div className="workbench-side-icon-bar is-vertical activity-rail-navigation" {...railDropProps}>
-      {pinnedRailViews(
-        pins,
-        entries.map((entry) => entry.id)
-      ).map((id) => {
+      {shown.map((id) => {
         const descriptor = descriptors.get(id);
         if (!descriptor) return null;
         const Icon = descriptor.icon;
@@ -113,7 +151,7 @@ export function ActivityRailNavigation({
             onPointerDown={(event) => {
               if (event.button === 0) descriptor.onPrefetch?.();
             }}
-            {...pinDragProps(descriptor.id)}
+            {...pinDragProps(descriptor.id, shown)}
             onClick={() => onSelect(descriptor.id)}
           >
             <Icon size={24} aria-hidden="true" />

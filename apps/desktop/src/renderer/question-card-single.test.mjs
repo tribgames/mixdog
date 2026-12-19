@@ -107,6 +107,54 @@ async function mountRows(first) {
   };
 }
 
+test('a question paints nothing before its card, and the card names no title the model did not give', async () => {
+  const bare = [{ question: 'Which?', header: '  ', options: [{ label: 'A', description: '' }] }];
+  const call = { kind: 'tool', id: 'item-q', callId: 'q', name: 'ask_user', args: { questions: bare } };
+  const ui = await mountRows({ sessionId: 's', busy: true, items: [call] });
+  try {
+    const rowBoxes = () => [...ui.doc.querySelectorAll('#root > div > div')];
+    assert.ok(rowBoxes().length > 0);
+    assert.ok(
+      rowBoxes().every((box) => box.childNodes.length === 0),
+      'the row paints nothing while the call arrives'
+    );
+    await ui.show({
+      sessionId: 's',
+      busy: true,
+      items: [call],
+      toolApproval: { id: 'ap-q', kind: 'question', toolCallId: 'q', args: { questions: bare } },
+    });
+    const card = ui.doc.querySelector('.question-card');
+    assert.ok(card);
+    assert.equal(card.querySelector('.question-title strong'), null, 'no title the model did not give');
+    assert.equal(ui.doc.querySelector('.tool-activity'), null);
+  } finally {
+    await ui.done();
+  }
+});
+
+test('a round with a question still waiting for its card shows its other calls without the question', async () => {
+  const read = { kind: 'tool', id: 'item-r', callId: 'r', name: 'read', args: { path: 'a.ts' }, result: 'ok' };
+  const items = [read, askUser('q-late', null)];
+  const ui = await mountRows({ sessionId: 's', busy: true, items });
+  try {
+    const rounds = () => [...ui.doc.querySelectorAll('.tool-activity')];
+    assert.equal(rounds().length, 1, 'the read keeps its row');
+    assert.doesNotMatch(rounds()[0].textContent, /Question/, 'before any card');
+    // The pending approval names another call that has not arrived yet.
+    await ui.show({
+      sessionId: 's',
+      busy: true,
+      items,
+      toolApproval: { id: 'ap-o', kind: 'question', toolCallId: 'other', args: { questions } },
+    });
+    assert.equal(rounds().length, 1);
+    assert.doesNotMatch(rounds()[0].textContent, /Question/, 'while another call holds the card');
+  } finally {
+    await ui.done();
+  }
+});
+
 test('a remounted card (its call moved to another row) keeps the picks; an explicit call id never lands on another call', async () => {
   decisions.length = 0;
   const approval = { id: 'ap-2', kind: 'question', args: { questions } };
@@ -233,32 +281,33 @@ const questionLayout = (element) => {
 const near = (actual, expected, message) =>
   assert.ok(Math.abs(actual - expected) < 0.01, `${message}: ${actual} is not ${expected}`);
 
-test('a question’s card coming into its row and turning into its record eases the row each time', async () => {
+test('a question’s card coming into its round and turning into its record eases the row each time', async () => {
   const motion = installHeightMotion(dom.window, questionLayout);
   const approval = { id: 'ap-ease', kind: 'question', args: { questions } };
   const base = { sessionId: 's', busy: true };
-  const ui = await mountRows({ ...base, items: [askUser('c-ease', null)] });
+  const read = { kind: 'tool', id: 'item-r', callId: 'r', name: 'read', args: { path: 'a.ts' }, result: 'ok' };
+  const ui = await mountRows({ ...base, items: [read, askUser('c-ease', null)] });
   try {
     // The row's own box: the first seat in it (the card has one of its own inside).
     const row = () => motion.heightOf(ui.doc.querySelector('.height-seat'));
-    assert.equal(row(), 40, 'the question waits in its row’s roll-up');
+    assert.equal(row(), 40, 'the round shows its read alone while the question waits for its card');
 
-    await ui.show({ ...base, items: [askUser('c-ease', null)], toolApproval: approval });
+    await ui.show({ ...base, items: [read, askUser('c-ease', null)], toolApproval: approval });
     assert.equal(ui.doc.querySelectorAll('.question-card').length, 1, 'the card shows at once');
-    assert.equal(row(), 40, 'the row starts at the roll-up’s height');
+    assert.equal(row(), 40, 'the row starts at the read’s height');
     await act(async () => motion.frame(90));
-    near(row(), easedAt(40, 300, 90), 'halfway through the clock the row is where the curve puts it');
+    near(row(), easedAt(40, 340, 90), 'halfway through the clock the row is where the curve puts it');
     await act(async () => motion.frame(MOTION_MS - 90));
-    assert.equal(row(), 300);
+    assert.equal(row(), 340);
 
-    await ui.show({ ...base, items: [askUser('c-ease', 'User has answered your questions: "Which?"="A".')] });
+    await ui.show({ ...base, items: [read, askUser('c-ease', 'User has answered your questions: "Which?"="A".')] });
     assert.equal(ui.doc.querySelectorAll('.question-card').length, 0, 'the card is gone at once');
     assert.equal(ui.doc.querySelectorAll('.ask-user-record').length, 1, 'its record shows at once');
-    assert.equal(row(), 300, 'the row starts at the card’s height');
+    assert.equal(row(), 340, 'the row starts at the card’s height');
     await act(async () => motion.frame(60));
-    near(row(), easedAt(300, 80, 60), 'a third of the way');
+    near(row(), easedAt(340, 120, 60), 'a third of the way');
     await act(async () => motion.frame(MOTION_MS - 60));
-    assert.equal(row(), 80, 'it ends at the record’s height');
+    assert.equal(row(), 120, 'it ends at the record’s height');
     assert.equal(motion.queued(), 0, 'nothing is left moving');
   } finally {
     await ui.done();

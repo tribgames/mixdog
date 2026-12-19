@@ -7,7 +7,9 @@ import { useSurfaceActive } from './surface-activity';
  * highlight and routes a drop to the right attach path: project-scoped
  * payloads from the SAME project become mentions/attachments, every other
  * payload is attached by absolute path, and raw DataTransfer files are read
- * directly.
+ * directly. While the composer is transitioning it refuses the files
+ * (drag-feedback.css: unprevented dragover, dropEffect "none", data-drag-invalid
+ * on the target) and still keeps them from the pane behind it.
  */
 export function useComposerFileDrop({
   dropTargetRef,
@@ -42,22 +44,33 @@ export function useComposerFileDrop({
     }
     const containsInput = (event: DragEvent) =>
       Boolean(event.dataTransfer && dataTransferHasDroppableFiles(event.dataTransfer));
-    const clearDraggingFiles = () => setDraggingFiles(false);
+    const setRefused = (refused: boolean) => {
+      if (refused) target.dataset.dragInvalid = '';
+      else delete target.dataset.dragInvalid;
+    };
+    const clearDraggingFiles = () => {
+      setDraggingFiles(false);
+      setRefused(false);
+    };
     const onDragEnter = (event: DragEvent) => {
       if (!containsInput(event)) return;
-      event.preventDefault();
       event.stopPropagation();
+      setRefused(transitioningRef.current);
       if (transitioningRef.current) return;
+      event.preventDefault();
       setDraggingFiles(true);
     };
     const onDragOver = (event: DragEvent) => {
       if (!containsInput(event)) return;
-      event.preventDefault();
       event.stopPropagation();
-      if (event.dataTransfer) {
-        event.dataTransfer.dropEffect = transitioningRef.current ? 'none' : 'copy';
+      setRefused(transitioningRef.current);
+      if (transitioningRef.current) {
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+        return;
       }
-      if (!transitioningRef.current) setDraggingFiles(true);
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+      setDraggingFiles(true);
     };
     const onDragLeave = (event: DragEvent) => {
       if (event.relatedTarget && target.contains(event.relatedTarget as Node)) return;
@@ -109,6 +122,7 @@ export function useComposerFileDrop({
     window.addEventListener('dragend', clearDraggingFiles, true);
     window.addEventListener('blur', clearDraggingFiles);
     return () => {
+      setRefused(false);
       target.removeEventListener('dragenter', onDragEnter);
       target.removeEventListener('dragover', onDragOver);
       target.removeEventListener('dragleave', onDragLeave);

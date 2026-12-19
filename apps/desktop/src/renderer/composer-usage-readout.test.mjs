@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { installTestDom } from './test-support/test-dom.mjs';
 
@@ -12,7 +13,8 @@ const {
   cacheHitShare,
   formatCompactTokens,
   fittingVariant,
-  liveTokensPerSecond,
+  nextLiveSpeed,
+  sameLiveSample,
   readoutVariants,
   usageReadoutParts,
   composerReadoutParts,
@@ -340,40 +342,125 @@ test('the figures are the session sums, not a mean of per-turn rates', () => {
   assert.equal(usageReadoutText(sum), '4.3k 38/s 75.0%');
 });
 
-test('the streaming call shows its own live rate, past the floors, in place of the session speed', () => {
-  const live = (outputTokens, at, startedAt = 10_000) => ({ active: true, liveCall: { startedAt, outputTokens, at } });
-  // 300 estimated tokens over 4 s since its request started.
-  assert.equal(liveTokensPerSecond(live(300, 14_000)), 75);
-  // Not before 50 estimated tokens and 1.5 s of streaming.
-  assert.equal(liveTokensPerSecond(live(49, 20_000)), null);
-  assert.equal(liveTokensPerSecond(live(200, 11_499)), null);
-  assert.equal(liveTokensPerSecond(live(60, 11_500)), 40);
-  // Between calls there is no live call (or no active spinner).
-  assert.equal(liveTokensPerSecond({ active: true }), null);
-  assert.equal(liveTokensPerSecond({ active: true, liveCall: null }), null);
-  assert.equal(liveTokensPerSecond({ ...live(300, 14_000), active: false }), null);
-  assert.equal(liveTokensPerSecond(null), null);
+const liveSample = (startedAt, at, outputTokens) => ({ active: true, liveCall: { startedAt, at, outputTokens } });
+const liveFigures = (spinners) => {
+  let live = null;
+  return spinners.map((spinner) => {
+    live = nextLiveSpeed(live, spinner);
+    return live?.speed ?? null;
+  });
+};
 
-  const usage = sessionUsageTotals({ usageReadout: totals });
-  assert.equal(usageReadoutText(usage, 75), '42.1k 75/s 92.0%');
-  // The live rate stands even before the session has any timed call.
-  assert.equal(usageReadoutText(null, 75), '75/s');
-  // Each new sample re-renders: the figure follows the call's latest sample.
-  const render = (spinner) =>
-    renderToStaticMarkup(
-      React.createElement(ComposerUsageReadout, {
-        snapshot: { sessionId: 's1', stats: { usageReadout: totals }, spinner },
-        onOpenUsage() {},
-      })
-    );
-  const sep = '<span class="composer-readout-sep" aria-hidden="true">·</span>';
-  assert.match(
-    render(live(300, 14_000)),
-    new RegExp(`42\\.1k tokens${sep}</span>.*>75 tok/s${sep}</span>.*Cache hit 92\\.0%</span>`)
+// A call asked at 0 whose first chunk lands at 3 s, then streams 100 tok/s in bursts: 50 tokens every other 250 ms sample.
+const burstyCall = (startedAt = 0, first = 3000, samples = 24) =>
+  Array.from({ length: samples + 1 }, (_, k) =>
+    liveSample(startedAt, first + 250 * k, 10 + 50 * Math.floor((k + 1) / 2))
   );
-  assert.match(render(live(500, 15_000)), new RegExp(`>100 tok/s${sep}</span>`));
-  // When the call ends the spinner drops its live call and the session figure returns.
-  assert.match(render({ active: true, liveCall: null }), new RegExp(`>48 tok/s${sep}</span>`));
+
+test('the live rate is timed from the first chunk and changes at most once a second, however bursty the chunks', () => {
+  const call = burstyCall();
+  const figures = liveFigures(call);
+  // Nothing before 1.5 s and 50 tokens of streaming; the wait for the first token is no output.
+  assert.deepEqual(figures.slice(0, 6), [null, null, null, null, null, null]);
+  assert.deepEqual([...new Set(figures.slice(6))], [100], 'bursts do not move the figure');
+  // A smooth call speeding up: each change of the figure stands for a second of samples.
+  const steady = Array.from({ length: 40 }, (_, k) => liveSample(0, 1000 + 250 * k, 20 * k + (k * k) / 2));
+  const shown = liveFigures(steady);
+  let changedAt = null;
+  shown.forEach((figure, k) => {
+    if (k === 0 || figure === shown[k - 1]) return;
+    const at = steady[k].liveCall.at;
+    if (changedAt !== null)
+      assert.ok(at - changedAt >= 1000, `changed again ${at - changedAt} ms after the last change`);
+    changedAt = at;
+  });
+  assert.ok(changedAt !== null);
+});
+
+test('between calls the last figure holds; the next call replaces it once it has one; the turn ending drops it', () => {
+  const first = burstyCall();
+  // The next call (asked at 20 s, first chunk at 21 s) streams 60 tok/s.
+  const next = Array.from({ length: 9 }, (_, k) => liveSample(20_000, 21_000 + 250 * k, 5 + 15 * k));
+  const figures = liveFigures([
+    ...first,
+    { active: true, liveCall: null },
+    { active: true, mode: 'tool-approval' },
+    ...next,
+    { active: false, liveCall: null },
+  ]);
+  const after = figures.slice(first.length);
+  assert.deepEqual(after.slice(0, 2), [100, 100], 'a tool call or approval holds the figure');
+  assert.deepEqual(
+    after.slice(2, 8),
+    [100, 100, 100, 100, 100, 100],
+    'the next call stands behind it until its floors'
+  );
+  assert.deepEqual(after.slice(8, 11), [60, 60, 60]);
+  assert.equal(after.at(-1), null, 'the turn ended');
+  assert.equal(nextLiveSpeed(null, null), null);
+  assert.equal(nextLiveSpeed(null, { active: true }), null);
+});
+
+test('a spinner is a new live sample only when the call, its time or its output moves', () => {
+  assert.equal(sameLiveSample(liveSample(0, 3000, 40), { ...liveSample(0, 3000, 40), label: 'Reading files' }), true);
+  assert.equal(sameLiveSample(liveSample(0, 3000, 40), liveSample(0, 3250, 40)), false);
+  assert.equal(sameLiveSample({ active: true, liveCall: null }, { active: true }), true);
+  assert.equal(sameLiveSample({ active: true, liveCall: null }, { active: false }), false, 'the turn ending is heard');
+  assert.equal(sameLiveSample(null, { active: false }), true);
+});
+
+test('the composer readout holds a calm live tok/s through a turn and returns to the session figure after it', async (t) => {
+  const { createRoot } = await import('react-dom/client');
+  const { act } = React;
+  globalThis.ResizeObserver = class {
+    observe() {}
+    disconnect() {}
+  };
+  globalThis.MutationObserver = window.MutationObserver;
+  globalThis.getComputedStyle = window.getComputedStyle.bind(window);
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const line = document.createElement('div');
+  Object.defineProperty(line, 'clientWidth', { configurable: true, get: () => 2000 });
+  document.body.append(line);
+  const root = createRoot(line);
+  t.after(() => {
+    act(() => root.unmount());
+    line.remove();
+    delete globalThis.ResizeObserver;
+    delete globalThis.MutationObserver;
+    delete globalThis.getComputedStyle;
+    delete globalThis.IS_REACT_ACT_ENVIRONMENT;
+  });
+  const speedShown = (spinner) => {
+    act(() =>
+      root.render(
+        React.createElement(ComposerUsageReadout, {
+          snapshot: { sessionId: 's1', stats: { usageReadout: totals }, spinner },
+          onOpenUsage() {},
+        })
+      )
+    );
+    return [...line.querySelectorAll('.composer-readout-item')].map((item) => item.textContent)[1];
+  };
+  assert.equal(speedShown(undefined), '48 tok/s·');
+  const shown = burstyCall().map(speedShown);
+  assert.deepEqual([...new Set(shown)], ['48 tok/s·', '100 tok/s·']);
+  assert.equal(speedShown({ active: true, liveCall: null }), '100 tok/s·', 'a tool call holds the live figure');
+  assert.equal(speedShown({ active: false }), '48 tok/s·');
+  // The live figure keeps to the room of three digits whatever it reads, so its neighbours never move.
+  const reserved = [9, 64, 413].map((speed) =>
+    readoutVariants(composerReadoutParts(sessionUsageTotals({ usageReadout: totals }), speed)).map(
+      (items) =>
+        renderToStaticMarkup(React.createElement(FittedReadout, { variants: [items], title: 'Usage' })).match(
+          /class="composer-readout-steady" data-fit="([^"]+)"/
+        )?.[1]
+    )
+  );
+  assert.deepEqual(reserved[0], ['000 tok/s', '000/s', '000/s', '000/s']);
+  assert.deepEqual(reserved[1], reserved[0]);
+  assert.deepEqual(reserved[2], reserved[0]);
+  const css = readFileSync(new URL('./desktop/15-composer.css', import.meta.url), 'utf8');
+  assert.match(css, /\.composer-readout-steady::after \{[^}]*content: attr\(data-fit\);[^}]*visibility: hidden;/);
 });
 
 test('the readout hides until the session reported usage, then is one button with no hover card', () => {

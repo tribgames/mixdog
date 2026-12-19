@@ -421,12 +421,7 @@ test('the reply’s end time takes the sent message’s time style, its complete
   const waiting = await markup(
     React.createElement(
       TurnLoopContext.Provider,
-      {
-        value: {
-          ends: new Map([['w1', { startedAt: Date.now() - 83_000, continues: false, spans: false }]]),
-          liveStartedAt: 0,
-        },
-      },
+      { value: { ends: new Map([['w1', { continues: false }]]) } },
       React.createElement(
         'div',
         { className: 'response-footer-trailing response-footer', id: 'waiting' },
@@ -434,16 +429,11 @@ test('the reply’s end time takes the sent message’s time style, its complete
       )
     )
   );
-  // The same end once a later turn of its loop follows it: the phrase goes, the time stays.
+  // The same end once a later turn of its loop follows it: each turn keeps its own phrase and time.
   const continued = await markup(
     React.createElement(
       TurnLoopContext.Provider,
-      {
-        value: {
-          ends: new Map([['d1', { startedAt: endedAt - 60_000, continues: true, spans: false, waiting: null }]]),
-          liveStartedAt: endedAt - 60_000,
-        },
-      },
+      { value: { ends: new Map([['d1', { continues: true, waiting: null }]]) } },
       React.createElement(
         'article',
         { className: 'message assistant', id: 'continued' },
@@ -514,7 +504,6 @@ test('the reply’s end time takes the sent message’s time style, its complete
       clock: style('#reply .response-time'),
       status: style('#reply .turn-status.complete > span'),
       waiting: style('#waiting .turn-status.complete > span'),
-      elapsed: style('#waiting .turn-status.complete small'),
       body: getComputedStyle(document.querySelector('#prompt .message-body')).fontSize,
       replyRow: fits('#reply .response-footer'),
       slots: ['#reply', '#continued'].map((id) => {
@@ -541,33 +530,30 @@ test('the reply’s end time takes the sent message’s time style, its complete
     seen.slots,
     [
       { phrase: true, time: true, lead: '16px', height: 24 },
-      { phrase: false, time: true, lead: '0px', height: 24 },
+      { phrase: true, time: true, lead: '16px', height: 24 },
     ],
-    'a completed turn keeps its 16px status lead; a mid-loop time-only footer sits flush like a user foot'
+    'a completed turn keeps its 16px status lead, a turn of a loop a later turn follows included'
   );
   assert.deepEqual(seen.clock, sent, 'the reply’s clock: same size, line, ink and numerals as the sent time');
   // The completed phrase keeps the live band's size; only the end time beside it is the smaller face.
   assert.equal(seen.status.size, seen.band.size, 'status phrase size');
   assert.equal(seen.status.line, seen.band.line, 'status phrase line height');
   assert.equal(seen.status.numerals, sent.numerals, 'status phrase numerals');
-  // The waiting row is the live band standing still: the band's size and line for its phrase and its clock.
+  // The waiting row is the live band standing still: the band's size and line for its phrase.
   assert.notEqual(seen.band.size, sent.size, 'the live band is larger than the sent time');
-  for (const name of ['waiting', 'elapsed']) {
-    assert.equal(seen[name].size, seen.band.size, `${name} size`);
-    assert.equal(seen[name].line, seen.band.line, `${name} line height`);
-    assert.equal(seen[name].numerals, sent.numerals, `${name} numerals`);
-  }
-  assert.equal(seen.elapsed.color, seen.status.color, 'the waiting clock is muted like the band’s');
+  assert.equal(seen.waiting.size, seen.band.size, 'waiting size');
+  assert.equal(seen.waiting.line, seen.band.line, 'waiting line height');
+  assert.equal(seen.waiting.numerals, sent.numerals, 'waiting numerals');
   assert.equal(seen.weight, '500', 'the waiting phrase carries the band’s medium weight');
   assert.equal(seen.body, '15px', 'message text stays 15px');
   for (const row of ['replyRow', 'waitingRow']) {
     assert.deepEqual(seen[row], { height: 24, inside: true, whole: true, centred: true }, row);
   }
-  assert.match(seen.waitingText, /^Waiting on 2 agents\s*1m 2\ds$/, 'one middot, drawn by the style');
+  assert.equal(seen.waitingText, 'Waiting on 2 agents', 'the wait names its work, with no loop clock');
   assert.equal(
     seen.duration,
     null,
-    'the duration in “Work complete in 18s” takes its label’s ink; only the end time is a clock'
+    'the duration in “Worked for 18s” takes its label’s ink; only the end time is a clock'
   );
   assert.equal(seen.dots, 'visible', 'the waiting dots hop out of their line box unclipped');
 });

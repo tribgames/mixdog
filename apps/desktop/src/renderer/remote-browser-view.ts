@@ -28,10 +28,12 @@ import {
   sameAspect,
   sameView,
   type StageTrack,
+  toggleZoom,
   trackStage,
   type ViewSize,
   viewReady,
   visibleCenter,
+  zoomedIn,
   zoomView,
 } from './remote-viewport';
 import { BROWSER_ZOOM_RANGE, type ZoomRange } from './zoom-range';
@@ -372,5 +374,18 @@ export function useRemoteView(
           transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`,
         }
       : null;
-  return { zoom, pan, pinch, forget, pictureStyle };
+  /** Whether the view is zoomed in (one finger pans it). */
+  const zoomed = (): boolean => {
+    const state = ready();
+    return state ? zoomedIn(state.view, state.layout) : false;
+  };
+  /** A double tap at client point (x, y): zoom in about it, or back out. */
+  const toggle = (x: number, y: number) => {
+    const state = ready();
+    if (!state) return;
+    stopRelax();
+    const at = origin();
+    setView(toggleZoom(state.view, state.layout, { x: x - at.x, y: y - at.y }));
+  };
+  return { zoom, pan, pinch, zoomed, toggle, forget, pictureStyle };
 }

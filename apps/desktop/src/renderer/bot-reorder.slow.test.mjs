@@ -165,25 +165,18 @@ test('bots reorder by drag in the Bots page and the sidebar, one shared order, w
     );
   const PANE = '.agent-contact-list';
   const SIDE = '.sidebar-agents';
+  // Both lists draw the Sessions sidebar's insertion line (data-drop-position).
   const dropLine = (selector) =>
     page.evaluate(
       (s) =>
-        [...document.querySelectorAll(`${s} [data-bot-drop]`)].map((row) => [
+        [...document.querySelectorAll(`${s} [data-drop-position]`)].map((row) => [
           row.dataset.agentContact,
-          row.dataset.botDrop,
-          getComputedStyle(row).boxShadow !== 'none',
+          row.dataset.dropPosition,
+          getComputedStyle(row, '::after').content !== 'none',
         ]),
       selector
     );
-  // The Bots page draws the Sessions sidebar's insertion line (data-drop-position).
-  const paneDropLine = () =>
-    page.evaluate(() =>
-      [...document.querySelectorAll('.agent-contact-list [data-drop-position]')].map((row) => [
-        row.dataset.agentContact,
-        row.dataset.dropPosition,
-        getComputedStyle(row, '::after').content !== 'none',
-      ])
-    );
+  const paneDropLine = () => dropLine('.agent-contact-list');
   assert.deepEqual(await order(PANE), ['lead', 'researcher', 'designer', 'editor', 'scribe']);
   await shot('1-before.png');
 
@@ -205,7 +198,7 @@ test('bots reorder by drag in the Bots page and the sidebar, one shared order, w
 
   // Mid-drag in the sidebar: Researcher held over editor (moves down → line below).
   await page.evaluate(DRAG, SIDE, 'researcher', 'editor', false);
-  await page.waitForSelector(`${SIDE} [data-bot-drop]`);
+  await page.waitForSelector(`${SIDE} [data-drop-position]`);
   assert.deepEqual(await dropLine(SIDE), [['editor', 'after', true]]);
   await shot('4-dragging-sidebar.png');
   // Mixy's row refuses it: no line there.

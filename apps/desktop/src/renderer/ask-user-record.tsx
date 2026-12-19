@@ -23,6 +23,11 @@ function isAnsweredAskUser(item: TranscriptItem): boolean {
 
 const isWaitingAskUser = (item: TranscriptItem): boolean => askUserArgs(item) !== null && !isAnsweredAskUser(item);
 
+/** A waiting question that is not a handoff: until its card or record is there (its arguments still arriving, or another
+ *  call holds the card) it shows nothing, never a tool row. */
+const isWaitingQuestion = (item: TranscriptItem): boolean =>
+  isWaitingAskUser(item) && desktopToolDisplayIdentity(item.name, item.args).name === 'ask_user';
+
 /** The calls a transcript item stands for: a roll-up's members, else the item itself. */
 export const toolCallsOf = (item: TranscriptItem): TranscriptItem[] =>
   item.aggregate === true && Array.isArray(item.toolMembers) ? (item.toolMembers as TranscriptItem[]) : [item];
@@ -78,7 +83,7 @@ const lastWaitingAskUser = carriedLast<TranscriptItem>((item) => holdsWaitingAsk
 /** A tool row's items with its questions taken out (also from inside a
  *  roll-up): answered ones render as summaries after what is left, and a
  *  waiting one as the live card when `hasCard` (only the one keyed `cardKey`
- *  when given). */
+ *  when given); any other waiting question is left out. */
 export function splitAskUser(
   items: readonly TranscriptItem[],
   hasCard: boolean,
@@ -90,16 +95,17 @@ export function splitAskUser(
   const taken = (item: TranscriptItem) =>
     isAnsweredAskUser(item) ||
     (hasCard && isWaitingAskUser(item) && (cardKey === undefined || askUserKey(item) === cardKey));
+  const dropped = (item: TranscriptItem) => taken(item) || isWaitingQuestion(item);
   for (const item of items) {
     const members = toolCallsOf(item);
-    const out = members.filter(taken);
+    const out = members.filter(dropped);
     if (!out.length) {
       rest.push(item);
       continue;
     }
     const answered = out.filter(isAnsweredAskUser);
     asked.push(...answered);
-    if (answered.length < out.length) waiting = true;
+    if (out.some((member) => taken(member) && !answered.includes(member))) waiting = true;
     const left = members.filter((member) => !out.includes(member));
     if (!left.length) continue;
     // Only answered questions were counted as completed.

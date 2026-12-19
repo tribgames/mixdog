@@ -404,10 +404,9 @@ html[data-pet-over-transcript] .live-activity-tokens {
   font-weight: var(--mx-weight-regular);
   font-variant-numeric: tabular-nums;
 }
-/* Waiting on background work is the live band standing still: its verb and clock take the band's size, weight and
-   ink, so the row does not shrink when the turn hands over to the wait. */
-.turn-status.complete.waiting,
-.turn-status.complete.waiting small {
+/* Waiting on background work is the live band standing still: its verb takes the band's size, weight and ink, so the row
+   does not shrink when the turn hands over to the wait. */
+.turn-status.complete.waiting {
   font-size: var(--mx-font-ui);
   line-height: var(--mx-line-ui);
 }

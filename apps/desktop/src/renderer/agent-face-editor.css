@@ -1,0 +1,95 @@
+/* The avatar editor's "My image" list, wherever the editor shows: the bot
+   create dialog (sidebar, no Routines sheet loaded) and the agent profile. */
+
+/* My image: one row per motion state. */
+.agent-avatar-states {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.agent-avatar-states > ul {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* In a narrow dock the buttons move under the label together, at the row's
+   end, instead of being clipped. */
+.agent-avatar-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px;
+  border-radius: var(--mx-radius-md);
+}
+.agent-avatar-state[data-selected] {
+  background: var(--mx-hover);
+}
+.agent-avatar-state-thumb {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  padding: 0;
+  border: 1px dashed var(--mx-border);
+  border-radius: var(--mx-radius-sm);
+  background: transparent;
+  overflow: hidden;
+  cursor: pointer;
+}
+.agent-avatar-state-thumb > img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+.agent-avatar-state-thumb[data-fallback] > img {
+  opacity: 0.35;
+  filter: grayscale(1);
+}
+.agent-avatar-state-text {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.agent-avatar-state-actions {
+  flex: none;
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+.agent-avatar-state-text > b {
+  color: var(--mx-text);
+  font-size: var(--mx-font-ui);
+  font-weight: var(--mx-weight-medium);
+}
+.agent-avatar-state-text > small,
+.agent-avatar-states > p {
+  margin: 0;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+}
+.agent-avatar-state-actions > button {
+  flex: none;
+  min-height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text);
+  background: var(--mx-bg-base);
+  box-shadow: var(--mx-button);
+  font-size: var(--mx-font-meta);
+  cursor: pointer;
+}
+/* Phone: every target is 44dp. */
+html[data-mixdog-mobile-tabs] .agent-avatar-state-actions > button {
+  min-height: var(--mx-touch);
+}
+html[data-mixdog-mobile-tabs] .agent-avatar-state-thumb {
+  width: var(--mx-touch);
+  height: var(--mx-touch);
+}

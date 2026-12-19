@@ -543,7 +543,7 @@ test('a running Persistent turn shows the ∞ beside its elapsed time, and no de
   assert.ok(band.hasAttribute('data-persistent'));
   assert.ok(band.querySelector('.live-activity-persistent .persistent-glyph-trace'), 'the ∞ runs');
   assert.equal(band.querySelector('.live-activity-logo'), null, 'in place of the usual mark');
-  assert.match(band.querySelector('.live-activity-meta').textContent, /1m 05s/);
+  assert.match(band.querySelector('.live-activity-meta').textContent, /1m 5s/);
   assert.doesNotMatch(band.textContent, /until|deadline|left/i);
   await render({ effort: 'high' });
   assert.equal(host.querySelector('.live-activity').hasAttribute('data-persistent'), false);

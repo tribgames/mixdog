@@ -320,6 +320,10 @@ test('an open board shows only its results by day, takes results from All, and n
     [...host.querySelectorAll('.studio-tile[data-studio-asset-id]')].map((node) => node.dataset.studioAssetId);
   const days = () => [...host.querySelectorAll('.studio-day-heading')].map((node) => node.textContent);
   assert.deepEqual(tiles(), ['today-1', 'yesterday-1', 'week-1', 'earlier-1']);
+  for (const tile of host.querySelectorAll('.studio-tile[data-studio-asset-id]')) {
+    assert.equal(tile.getAttribute('draggable'), 'true');
+    assert.equal(tile.getAttribute('data-drag-handle'), '', 'a draggable work shows the grab cursor');
+  }
   const earlierMonth = new Intl.DateTimeFormat('en', { year: 'numeric', month: 'long' }).format(
     new Date(now - 30 * DAY)
   );

@@ -148,3 +148,45 @@ test('project row context menu edits, and Remove opens the editor with confirmat
   await act(async () => confirm.click());
   assert.deepEqual(removed, ['/work/history']);
 });
+
+test('Alt+Arrow moves a project one place into the saved order and keeps its menu key', async (t) => {
+  const storageKey = 'mixdog.sidebar-order.projects.v1';
+  window.localStorage.removeItem(storageKey);
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    window.localStorage.removeItem(storageKey);
+  });
+  await act(async () =>
+    root.render(
+      React.createElement(ProjectListSection, {
+        projects,
+        selectedProjectPath: '',
+        onAddProject() {},
+        onRename() {},
+        onRemove() {},
+      })
+    )
+  );
+  const rows = () => [...host.querySelectorAll('.projects-list button.projects-row')];
+  const key = (row, init) =>
+    act(async () => {
+      row.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+    });
+  assert.equal(rows()[0].getAttribute('aria-keyshortcuts'), 'Alt+ArrowUp Alt+ArrowDown');
+  await key(rows()[0], { key: 'ArrowDown', altKey: true });
+  const moved = ['/work/settings', '/work/history', '/work/agent'];
+  assert.deepEqual(
+    rows().map((row) => row.dataset.tooltip),
+    moved
+  );
+  assert.deepEqual(JSON.parse(window.localStorage.getItem(storageKey)), moved);
+  await key(rows()[2], { key: 'ArrowDown', altKey: true });
+  await key(rows()[1], { key: 'ArrowDown' });
+  assert.deepEqual(JSON.parse(window.localStorage.getItem(storageKey)), moved, 'no move past the end or without Alt');
+  await key(rows()[1], { key: 'F10', shiftKey: true });
+  assert.ok(document.querySelector('[role="menu"]'), 'the row keeps its menu key');
+});

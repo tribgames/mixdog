@@ -2628,6 +2628,21 @@ html:not([data-mixdog-mobile-tabs])
 .composer-readout-item > svg {
   flex: none;
 }
+/* A changing value (ReadoutItem.steady, the tok/s) in the room of the widest it
+   reserves: its hidden copy of that widest sets the box, the value keeps to its
+   end, so a digit more or less never moves the items beside it. */
+.composer-readout-steady {
+  display: inline-block;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.composer-readout-steady::after {
+  content: attr(data-fit);
+  display: block;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
 /* The worded form's `·`: with the item's 3px gap, as far from its item as the gap after it. */
 .composer-readout-sep {
   margin-left: calc(var(--readout-gap, 8px) - 3px);

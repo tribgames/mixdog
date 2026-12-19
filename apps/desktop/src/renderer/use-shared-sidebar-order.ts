@@ -11,9 +11,14 @@ export function useSharedSidebarOrder(
   prefix: string,
   storageKey: string,
   ids: readonly string[],
-  options: { dropAnchor?: string; placeNewAtDefault?: boolean } = {}
+  options: {
+    dropAnchor?: string;
+    placeNewAtDefault?: boolean;
+    /** usePersistedListOrder's `accepts`: here, which ids are shown to drop on or step past. */
+    accepts?(sourceId: string, targetId: string): boolean;
+  } = {}
 ) {
-  const { dropAnchor, placeNewAtDefault } = options;
+  const { dropAnchor, placeNewAtDefault, accepts } = options;
   const stored = useBotOrder();
   const own = usePersistedListOrder(storageKey, ids, { placeNewAtDefault });
   const shown = useMemo(() => {
@@ -33,6 +38,7 @@ export function useSharedSidebarOrder(
   }, [prefix, storageKey, own.orderedIds]);
   return usePersistedListOrder(storageKey, shown, {
     dropAnchor,
+    accepts,
     onCommit: (next) => {
       try {
         window.localStorage.setItem(storageKey, JSON.stringify(next));

@@ -304,6 +304,10 @@ test('Alt+Arrow moves a picture along its slots', async (t) => {
         .querySelector(`[aria-label="Open image · ${label}"]`)
         .dispatchEvent(new window.KeyboardEvent('keydown', { key, altKey: true, bubbles: true }))
     );
+  for (const slot of host.querySelectorAll('.studio-slot[draggable="true"]')) {
+    assert.equal(slot.getAttribute('data-drag-handle'), '', 'a filled slot shows the grab cursor');
+  }
+  assert.equal(host.querySelectorAll('.studio-slot[draggable="true"]').length, 2);
   await press('Image 1', 'ArrowLeft');
   await press('Image 1', 'ArrowRight');
   assert.deepEqual(calls.move, [
@@ -323,6 +327,8 @@ test('a recent file of a kind the model does not take is dimmed with the reason,
   assert.equal(clipPick.getAttribute('aria-disabled'), 'true');
   assert.equal(clipPick.getAttribute('aria-label'), 'Recent video 1 · This model does not take videos');
   assert.equal(clipPick.draggable, false);
+  assert.equal(clipPick.hasAttribute('data-drag-handle'), false);
+  assert.equal(stillPick.getAttribute('data-drag-handle'), '');
   await act(async () => clipPick.click());
   await act(async () => stillPick.click());
   assert.deepEqual(calls.pick, [still]);
@@ -568,7 +574,7 @@ test('after a slot is dragged out and gone, the next drop on a slot attaches ins
   await fire(document.body, 'drop', out);
   // The removed slot has left the page, so its dragend never arrives.
   assert.equal(calls.remove.length, 1);
-  assert.equal(host.querySelector('[data-dragging="true"]'), null, 'nothing stays dimmed');
+  assert.equal(host.querySelector('[data-reordering="true"]'), null, 'nothing stays dimmed');
   const data = transfer();
   await fire(host.querySelector('.studio-recent-pick'), 'dragstart', data);
   const first = host.querySelector('[aria-label="Open image · First frame"]');

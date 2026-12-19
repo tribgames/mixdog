@@ -437,6 +437,168 @@ test('no fling after a long-press drag', async () => {
   assert.ok(!actions.includes('pan'));
 });
 
+/** A direct layer on an identity mapping with the phone browser's options. */
+function phoneRig({ zoomed = false } = {}) {
+  const actions = [];
+  const frames = [];
+  const toggles = [];
+  let clock = 1_000;
+  const g = createTouchGestures({
+    toTarget: (x, y) => ({ x, y }),
+    toTargetDelta: (dx, dy) => ({ x: dx, y: dy }),
+    pan: (dx, dy) => actions.push({ type: 'pan', dx, dy }),
+    emit: (action) => actions.push(action),
+    dragScrolls: () => !zoomed,
+    longPress: 'context',
+    doubleTap: (x, y) => toggles.push([x, y]),
+    longPressMs: 5,
+    now: () => clock,
+    requestFrame: (callback) => frames.push(callback),
+  });
+  return {
+    g,
+    actions,
+    frames,
+    toggles,
+    advance: (ms) => {
+      clock += ms;
+    },
+    of: (type) => actions.filter((action) => action.type === type),
+  };
+}
+
+test('dragScrolls: one finger wheels the target, finger up scrolls down, and a fast lift-off coasts on as wheel', () => {
+  const r = phoneRig();
+  r.g.down(1, 100, 300);
+  for (let step = 1; step <= 5; step += 1) {
+    r.advance(16);
+    r.g.move(1, 100, 300 - step * 20);
+  }
+  r.g.up(1, 100, 200);
+  assert.deepEqual(r.of('pan'), [], 'the view never moves');
+  assert.equal(
+    r.of('wheel').reduce((sum, wheel) => sum + wheel.deltaY, 0),
+    100,
+    'the target scrolled with the finger'
+  );
+  assert.ok(r.of('wheel').every((wheel) => wheel.deltaX === 0 && wheel.deltaY > 0));
+  assert.ok(r.frames.length > 0, 'a fling was started');
+  const before = r.of('wheel').length;
+  for (let ran = 0; ran < 200 && r.frames.length; ran += 1) {
+    r.advance(16);
+    r.frames.shift()();
+  }
+  assert.ok(r.of('wheel').length > before, 'the fling wheels on');
+  assert.ok(r.of('wheel').every((wheel) => wheel.deltaY >= 0));
+  assert.deepEqual(r.of('click'), []);
+});
+
+test('dragScrolls off (a zoomed-in view): one finger pans the view and nothing reaches the target', () => {
+  const r = phoneRig({ zoomed: true });
+  r.g.down(1, 100, 300);
+  r.g.move(1, 100, 280);
+  r.g.move(1, 100, 260);
+  r.g.up(1, 100, 260);
+  assert.deepEqual(
+    r.of('pan').map(({ dx, dy }) => [dx, dy]),
+    [
+      [0, -20],
+      [0, -20],
+    ]
+  );
+  assert.deepEqual(r.of('wheel'), []);
+});
+
+test("longPress 'context': a long-press right-clicks where the finger rests and the touch ends there", async () => {
+  const r = phoneRig();
+  r.g.down(1, 50, 60);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  r.g.move(1, 90, 61);
+  r.g.up(1, 95, 70);
+  assert.deepEqual(r.actions, [
+    { type: 'click', button: 'right', at: { x: 50, y: 60 }, count: 1 },
+    { type: 'feedback', x: 50, y: 60, radius: FEEDBACK_RADIUS_PX.direct.press },
+  ]);
+  assert.equal(r.frames.length, 0, 'no fling');
+});
+
+test('doubleTap: the second tap close and soon after the first calls it instead of a double-click', () => {
+  const r = phoneRig();
+  r.g.down(1, 100, 200);
+  r.g.up(1, 100, 200);
+  r.advance(100);
+  r.g.down(1, 115, 200);
+  r.g.up(1, 115, 200);
+  assert.deepEqual(r.toggles, [[115, 200]]);
+  assert.deepEqual(r.of('click'), [{ type: 'click', button: 'left', at: { x: 100, y: 200 }, count: 1 }]);
+  r.advance(100);
+  r.g.down(1, 115, 200);
+  r.g.up(1, 115, 200);
+  assert.equal(r.of('click').length, 2, 'a third tap clicks again');
+  r.advance(100);
+  r.g.down(1, 175, 200);
+  r.g.up(1, 175, 200);
+  assert.equal(r.of('click').length, 3, 'a quick tap on a control a finger away is its own click');
+  assert.equal(r.toggles.length, 1);
+});
+
+test('a one-finger scroll that starts off the picture wheels nowhere, not where the last gesture did', () => {
+  const actions = [];
+  const g = createTouchGestures({
+    toTarget: (x, y) => (x >= 0 ? { x, y } : null),
+    toTargetDelta: (dx, dy) => ({ x: dx, y: dy }),
+    pan: () => {},
+    emit: (action) => actions.push(action),
+    dragScrolls: () => true,
+    longPressMs: 1_000_000,
+    requestFrame: () => {},
+  });
+  g.down(1, 100, 300);
+  g.move(1, 100, 280);
+  g.up(1, 100, 280);
+  const first = actions.length;
+  assert.ok(first > 0);
+  g.down(1, -50, 300);
+  g.move(1, -50, 280);
+  g.up(1, -50, 280);
+  assert.equal(actions.length, first);
+});
+
+test('without the phone options a long-press still holds, a drag pans and a double tap double-clicks', async () => {
+  const actions = [];
+  let clock = 0;
+  const g = createTouchGestures({
+    toTarget: (x, y) => ({ x, y }),
+    toTargetDelta: (dx, dy) => ({ x: dx, y: dy }),
+    pan: () => actions.push({ type: 'pan' }),
+    emit: (action) => actions.push(action),
+    longPressMs: 5,
+    now: () => clock,
+    requestFrame: () => {},
+  });
+  g.down(1, 10, 10);
+  g.up(1, 10, 10);
+  clock += 100;
+  g.down(1, 12, 10);
+  g.up(1, 12, 10);
+  assert.deepEqual(
+    actions.filter((action) => action.type === 'click').map((action) => action.count),
+    [1, 2]
+  );
+  g.down(1, 100, 100);
+  g.move(1, 100, 130);
+  g.up(1, 100, 130);
+  assert.ok(actions.some((action) => action.type === 'pan'));
+  assert.ok(!actions.some((action) => action.type === 'wheel'));
+  g.down(1, 50, 50);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  g.up(1, 50, 50);
+  assert.deepEqual(
+    actions.filter((action) => action.type === 'press' || action.type === 'release').map((action) => action.type),
+    ['press', 'release']
+  );
+});
+
 test('fling math: exponential decay from the lift-off velocity, none when too slow', () => {
   const samples = [
     { t: 0, x: 0, y: 0 },

@@ -259,6 +259,32 @@ test('a drag in the sidebar reorders the same order', async (t) => {
   assert.deepEqual(m.ids(m.paneRows()), ['lead', 'beta', 'gamma', 'alpha']);
 });
 
+test('both lists mark grips, dim the dragged row and draw the shared insertion line', async (t) => {
+  const m = mount(t);
+  await m.render();
+  for (const rows of [m.paneRows(), m.sideRows()]) {
+    assert.equal(m.main(rows, 'alpha').dataset.dragHandle, '', 'a bot row is a grip');
+    assert.equal(m.main(rows, 'lead').dataset.dragHandle, '', 'Mixy with a session drags to a pane');
+  }
+  const target = m.sideRows()[3].querySelector('button'); // Gamma
+  await m.dragRow(m.sideRows(), 'alpha', target, { release: false });
+  const side = (id) => m.sideRows().find((row) => row.dataset.agentContact === id);
+  assert.equal(side('alpha').dataset.reordering, 'true', 'the dragged sidebar row dims');
+  assert.equal(m.main(m.sideRows(), 'alpha').dataset.dragging, 'true');
+  assert.equal(side('gamma').dataset.dropLine, 'row');
+  assert.equal(side('gamma').dataset.dropPosition, 'after');
+  assert.equal(side('gamma').hasAttribute('data-bot-drop'), false, 'no bespoke inset line');
+  await m.fire('drop', target);
+  await m.fire('dragend', m.main(m.sideRows(), 'alpha'));
+  assert.equal(side('alpha').dataset.reordering, undefined);
+  // Mixy dragged toward a pane dims in the Bots page too.
+  const mixy = m.main(m.paneRows(), 'lead');
+  await m.fire('dragstart', mixy);
+  assert.equal(m.paneRows()[0].dataset.reordering, 'true');
+  await m.fire('dragend', mixy);
+  assert.equal(m.paneRows()[0].dataset.reordering, undefined);
+});
+
 test('Mixy cannot be moved, and nothing can be dropped on or above it', async (t) => {
   const m = mount(t);
   await m.render();
@@ -351,7 +377,7 @@ test('a bot dropped among agents, or an agent among bots, is refused', async (t)
   const target = m.sideRows()[2].querySelector('button');
   const over = await m.fire('dragover', target);
   assert.equal(over.dataTransfer.dropEffect, 'none');
-  assert.equal(m.sideRows()[2].dataset.botDrop, undefined);
+  assert.equal(m.sideRows()[2].dataset.dropPosition, undefined);
   await m.fire('drop', target);
   assert.deepEqual(
     m.host.calls.filter(([name]) => name === 'setBotOrder'),

@@ -1,6 +1,6 @@
 import type React from 'react';
 import { useEffect, useRef, useState } from 'react';
-import { dataTransferHasLocalFiles, droppedLocalPaths } from './file-drag';
+import { droppedLocalPaths, localPathDropState, type FileDropState } from './file-drag';
 import {
   cancelPaneDragPreview,
   currentPaneDrag,
@@ -18,9 +18,9 @@ import { NARROW_SHELL_QUERY, useMediaBand } from './use-responsive-shell-bands';
 /** Native/internal file drops onto a pane: tracks the hovered pane and builds
  *  the per-leaf drag handlers. */
 export function usePaneFileDrop(onOpenDroppedPaths?: (leafId: string, paths: string[]) => void | Promise<void>) {
-  const [fileDropLeafId, setFileDropLeafId] = useState('');
+  const [fileDrop, setFileDrop] = useState<{ leafId: string; state: FileDropState } | null>(null);
   useEffect(() => {
-    const clear = () => setFileDropLeafId('');
+    const clear = () => setFileDrop(null);
     // An OS drag never sends this window dragend, and Chromium can skip dragleave
     // on a fast exit; no pointer event fires during a drag, so the first one ends it.
     window.addEventListener('drop', clear, true);
@@ -36,30 +36,30 @@ export function usePaneFileDrop(onOpenDroppedPaths?: (leafId: string, paths: str
   }, []);
   const fileDropPropsFor = (leafId: string) => {
     if (!onOpenDroppedPaths) return {};
+    const hover = (event: React.DragEvent<HTMLDivElement>) => {
+      const state = localPathDropState(event.dataTransfer);
+      if (!state) return;
+      if (state === 'zone') event.preventDefault();
+      event.dataTransfer.dropEffect = state === 'zone' ? 'copy' : 'none';
+      setFileDrop((current) => (current?.leafId === leafId && current.state === state ? current : { leafId, state }));
+    };
+    const shown = fileDrop?.leafId === leafId ? fileDrop.state : null;
     return {
-      'data-file-dropping': fileDropLeafId === leafId ? 'true' : undefined,
-      onDragEnter: (event: React.DragEvent<HTMLDivElement>) => {
-        if (!dataTransferHasLocalFiles(event.dataTransfer)) return;
-        event.preventDefault();
-        setFileDropLeafId(leafId);
-      },
-      onDragOver: (event: React.DragEvent<HTMLDivElement>) => {
-        if (!dataTransferHasLocalFiles(event.dataTransfer)) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = 'copy';
-        setFileDropLeafId(leafId);
-      },
+      'data-file-dropping': shown === 'zone' ? 'true' : undefined,
+      'data-drag-invalid': shown === 'invalid' ? '' : undefined,
+      onDragEnter: hover,
+      onDragOver: hover,
       onDragLeave: (event: React.DragEvent<HTMLDivElement>) => {
         if (event.currentTarget.contains(event.relatedTarget as Node)) return;
-        setFileDropLeafId((current) => (current === leafId ? '' : current));
+        setFileDrop((current) => (current?.leafId === leafId ? null : current));
       },
       onDrop: (event: React.DragEvent<HTMLDivElement>) => {
-        if (!dataTransferHasLocalFiles(event.dataTransfer)) return;
+        if (localPathDropState(event.dataTransfer) !== 'zone') return;
         const paths = droppedLocalPaths(event.dataTransfer);
         if (!paths.length) return;
         event.preventDefault();
         event.stopPropagation();
-        setFileDropLeafId('');
+        setFileDrop(null);
         void onOpenDroppedPaths(leafId, paths);
       },
     };
@@ -122,12 +122,12 @@ export function usePaneDropPreview(
         if (frame.phase === 'move') {
           if (!intent) {
             setDropPreview(null);
-          } else {
-            setDropPreview((currentPreview) =>
-              sameDropPreview(currentPreview, intent.preview) ? currentPreview : intent.preview
-            );
+            return false;
           }
-          return;
+          setDropPreview((currentPreview) =>
+            sameDropPreview(currentPreview, intent.preview) ? currentPreview : intent.preview
+          );
+          return true;
         }
         setDropPreview(null);
         if (!intent) return;

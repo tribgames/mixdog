@@ -61,8 +61,6 @@
   border-radius: var(--mx-radius-md);
   background: transparent;
   color: var(--mx-icon-muted);
-  cursor: grab;
-  touch-action: none;
   user-select: none;
   transition:
     background-color var(--mx-motion-ink),
@@ -74,37 +72,30 @@
   color: var(--mx-text);
 }
 
-.harness-system-grip:active:not(:disabled) {
-  cursor: grabbing;
-}
-
 .harness-system-grip:disabled {
   opacity: var(--mx-op-disabled);
   cursor: default;
 }
 
-.harness-block.is-dragging {
-  opacity: 0.45;
+/* Pointer reorder: the rules it passes glide out of the way; the lifted rule
+   rides above them on the card's surface with the popup elevation and no
+   transition, so it tracks the pointer 1:1. */
+.settings-group-body:has(> .harness-block.is-lifted) > .harness-block {
+  transition: transform var(--mx-motion-base) var(--mx-ease-emphasized);
+  user-select: none;
 }
 
-.harness-block[data-drop] {
+.settings-group-body:has(> .harness-block.is-lifted) > .harness-block.is-lifted {
   position: relative;
-}
-
-.harness-block[data-drop]::after {
-  content: "";
-  position: absolute;
-  inset-inline: 0;
-  top: 0;
-  height: 2px;
-  border-radius: var(--mx-radius-pill);
-  background: var(--mx-accent);
-  pointer-events: none;
-}
-
-.harness-block[data-drop="after"]::after {
-  top: auto;
-  bottom: 0;
+  z-index: 2;
+  transition: none;
+  will-change: transform;
+  border-bottom-color: transparent;
+  border-radius: var(--mx-radius-md);
+  background: var(--mx-bg-layer-1);
+  box-shadow:
+    var(--mx-popup-shadow),
+    inset 0 0 0 var(--mx-hairline) var(--mx-border);
 }
 
 /* Preview view */
@@ -178,7 +169,8 @@ html[data-mixdog-mobile-tabs] .harness-system-preview-btn {
 @media (prefers-reduced-motion: reduce) {
   .harness-system-preview-btn,
   .harness-system-grip,
-  .harness-system-preview-back {
+  .harness-system-preview-back,
+  .settings-group-body:has(> .harness-block.is-lifted) > .harness-block {
     transition: none;
   }
 }

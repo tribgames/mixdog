@@ -26,7 +26,7 @@ import { ComposerRouteChoices } from './composer-route-choices';
 import { ComposerRoutineReadout } from './composer-routine-readout';
 import { compactTokens, contextMix, isAgentSession, rankContextCategories } from './ContextBody';
 import { projectContextChoice } from './composer-support';
-import { FittedReadout, liveTokensPerSecond, usageWithCostVariants } from './composer-usage-readout';
+import { FittedReadout, sameLiveSample, useLiveSpeed, usageWithCostVariants } from './composer-usage-readout';
 import type { Snapshot } from './desktop-types';
 import { t } from './i18n';
 import { safeLocalStorage } from './local-storage';
@@ -491,8 +491,7 @@ export function InfoSection({
   );
 }
 
-const sameLiveRate = (left: Snapshot, right: Snapshot) =>
-  liveTokensPerSecond(left.spinner) === liveTokensPerSecond(right.spinner);
+const sameLiveRate = (left: Snapshot, right: Snapshot) => sameLiveSample(left.spinner, right.spinner);
 
 function UsageMark() {
   return (
@@ -515,7 +514,8 @@ function EmptyUsageRow() {
  *  this row hears (the rest of the panel reads no spinner). */
 function RailUsageRow({ snapshot, sessionId, onOpen }: { snapshot: Snapshot; sessionId: string; onOpen(): void }) {
   const lane = useSessionLane(sessionId, defaultSessionLaneStore, sameLiveRate, Boolean(sessionId));
-  const usage = usageWithCostVariants(lane ? { ...snapshot, spinner: lane.spinner } : snapshot);
+  const liveSpeed = useLiveSpeed(sessionId, lane ? lane.spinner : snapshot.spinner);
+  const usage = usageWithCostVariants(snapshot, liveSpeed);
   if (!usage.some((items) => items.length > 0)) return <EmptyUsageRow />;
   return (
     <button type="button" className="session-rail-row session-rail-usage" title={t('Open usage')} onClick={onOpen}>

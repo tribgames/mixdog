@@ -180,6 +180,7 @@ export function useStudioSlotDrops(onMove: SlotMove) {
     /** A filled slot's drag handle: it moves among its siblings, or leaves the slots. */
     drag: (entry: StudioSlotEntry) => ({
       draggable: true,
+      'data-drag-handle': '',
       onDragStart: (event: DragEvent<HTMLElement>) => {
         if ((event.target as HTMLElement).closest('.studio-ref-remove')) {
           event.preventDefault();
@@ -503,7 +504,8 @@ export function StudioWaySlots({
         className="studio-slot"
         data-tile={frame ? undefined : ''}
         data-target={cue ? '' : undefined}
-        data-dragging={drag.isDragging(target) ? 'true' : undefined}
+        data-reordering={drag.isDragging(target) ? 'true' : undefined}
+        data-drop-line="column"
         data-drop-position={drag.dropSide(target)}
         {...drag.drag(entry)}
         {...drag.drop(target, true)}
@@ -552,7 +554,8 @@ export function StudioWaySlots({
         data-tile={frame ? undefined : ''}
         data-target={cue ? '' : undefined}
         title={item.name}
-        data-dragging={drag.isDragging(target) ? 'true' : undefined}
+        data-reordering={drag.isDragging(target) ? 'true' : undefined}
+        data-drop-line="column"
         data-drop-position={drag.dropSide(target)}
         {...drag.drag(entry)}
         {...drag.drop(target, true)}

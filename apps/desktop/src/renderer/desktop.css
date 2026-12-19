@@ -29,6 +29,8 @@
 @import "./desktop/17-settings.css";
 @import "./desktop/18-surface-states.css";
 @import "./desktop/19-studio.css";
+/* The drag-and-drop feedback every drag surface shares. */
+@import "./desktop/drag-feedback.css";
 @import "./desktop/20-automation.css";
 /* Layer 21 is imported by the lazy OnboardingWizard module. Its selectors are
    wizard-scoped, and Vite loads the chunk stylesheet before rendering it.
@@ -42,6 +44,8 @@
 @import "./desktop/27-search-review.css";
 @import "./desktop/28-usage-explorer.css";
 @import "./desktop/30-dialogs.css";
+/* The segmented switch and list editors both Settings and the lazy Extensions pane use. */
+@import "./desktop/form-list-controls.css";
 @import "./desktop/33-skin.css";
 @import "./desktop/date-range-picker.css";
 @import "./desktop/error-notice.css";

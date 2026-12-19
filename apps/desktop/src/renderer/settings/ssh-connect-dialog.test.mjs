@@ -961,6 +961,9 @@ test('per-server settings: folder, key file and auto-reconnect are saved for the
   assert.equal(dialog.querySelector('h3').textContent, 'vps settings');
   const [folder, key] = dialog.querySelectorAll('input[type="text"]');
   const reconnect = dialog.querySelector('input[type="checkbox"]');
+  assert.equal(reconnect.getAttribute('role'), 'switch', 'auto-reconnect is the shared switch, not a check box');
+  assert.equal(reconnect.getAttribute('aria-label'), 'Reconnect automatically when the connection drops');
+  assert.ok(reconnect.closest('.compact-switch'));
   assert.equal(folder.value, '/srv/app');
   assert.equal(reconnect.checked, false);
   await typeInto(folder, '~/work');
@@ -983,6 +986,23 @@ test('per-server settings: folder, key file and auto-reconnect are saved for the
     ],
   ]);
   assert.equal(document.querySelector('.conn-dialog'), null);
+});
+
+test('per-server settings: the header close button and Escape each close the dialog without saving', async (t) => {
+  const { window, document, calls, rowButton } = await mountPanel(t, {
+    sshListHosts: () => Promise.resolve([SAVED]),
+  });
+  await click(rowButton('Settings'));
+  const close = document.querySelector('.conn-dialog > header > button');
+  assert.equal(close?.getAttribute('aria-label'), 'Close');
+  assert.ok(close.querySelector('.dialog-close-x'));
+  assert.notEqual(document.activeElement, close, 'focus opens on the first field, not on the close button');
+  await click(close);
+  assert.equal(document.querySelector('.conn-dialog'), null);
+  await click(rowButton('Settings'));
+  await press(window, document.activeElement, 'Escape');
+  assert.equal(document.querySelector('.conn-dialog'), null);
+  assert.deepEqual(calls, []);
 });
 
 test('per-server settings: the models this server can use list the providers enabled on this PC; a restriction is saved as a list', async (t) => {

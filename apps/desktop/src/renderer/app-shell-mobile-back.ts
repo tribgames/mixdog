@@ -3,6 +3,8 @@ import type { DesktopUpdaterState } from '../shared/contract';
 import { drawerIntentOpen } from './drawer-intent';
 import { useMobileRemoteSurface } from './mobile-surface';
 import { registerMobileBack, useMobileBack, type MobileBackCloseHandler } from './mobile-back';
+import { sheetWentBack } from './touch-gestures';
+import { openPaneDock } from './use-edge-swipe-drawers';
 import type { WorkbenchQuickAccessMode } from './workbench-overlays-loader';
 
 /** Whether a tab selection is a conversation home surface (where Back with no
@@ -85,7 +87,16 @@ export function useAppMobileBack({
   useMobileBack(sidebarOpen, () => applySidebarOpen(false), 'shell');
   useMobileBack(Boolean(sidebarOpen && sidebarSubPanelOpen), () => closeSidebarSubPanel?.(), 'shell-sub');
   useMobileBack(bottomPanelOpen, () => setBottomPanelOpen(false), 'shell');
-  useMobileBack(focusedPaneDockOpen, closeFocusedPaneDock, 'shell');
+  // The dock's content may go back instead (a streamed page with history);
+  // false keeps this layer armed for the next Back.
+  useMobileBack(
+    focusedPaneDockOpen,
+    () => {
+      if (sheetWentBack(openPaneDock())) return false;
+      closeFocusedPaneDock();
+    },
+    'shell'
+  );
 
   const closeSettingsRef = useRef(() => setSettingsOpen(false));
   closeSettingsRef.current = () => setSettingsOpen(false);

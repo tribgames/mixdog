@@ -66,6 +66,7 @@ import { ChildSurfacePeekLines, childSurfacePeeksAt, useChildSurfacePeeks } from
 import { desktopToolActivityTerminalRuns } from './transcript-tool-core';
 import { ConnectorChatCard } from './connector-card';
 import { HeightSeat } from './transcript-height-motion';
+import { paintsNothing } from './transcript-list-row-nodes';
 import { connectorCardIds } from './connectors-model';
 import { useRoomContacts } from './agent-room-parts';
 import type { DesktopPromptContent, DesktopSubmitOptions } from '../shared/contract';
@@ -528,10 +529,7 @@ export function useConversationRowRenderer({
     const next =
       settledItems === liveItems
         ? live
-        : {
-            ends: new Map([...turnLoopOf(settledItems, liveLoop).ends, ...live.ends]),
-            liveStartedAt: live.liveStartedAt,
-          };
+        : { ends: new Map([...turnLoopOf(settledItems, liveLoop).ends, ...live.ends]) };
     const previous = turnLoopRef.current;
     if (previous && sameTurnLoop(previous, next)) return previous;
     turnLoopRef.current = next;
@@ -643,9 +641,9 @@ export function useConversationRowRenderer({
           });
           const node = rowNode(targetRow, seat, dayDivider);
           const block = handoffBlock(targetRows, targetIndex);
-          // A round's connect card coming in place eases the row open to it.
+          // A round's connect card coming in place eases the row open to it; a round that paints nothing stays blank.
           const connectorSeat =
-            targetRow._tag === 'ToolActivity' && !readOnly
+            targetRow._tag === 'ToolActivity' && !readOnly && (connectorIds.length > 0 || !paintsNothing(node))
               ? createElement(HeightSeat, { motionKey: connectorIds.length }, connectorCards)
               : null;
           return connectorSeat || block ? createElement(Fragment, null, node, block, connectorSeat) : node;
@@ -863,7 +861,7 @@ function agentChatRow(
   // is about the result, not the diff.
   const changes = row._tag === 'AssistantPart' || row._tag === 'Error' ? row.turnChanges : undefined;
   const showChanges = Boolean(changes) && seat.revealed !== false;
-  // A turn status row ("Response complete", compaction) shows nothing.
+  // A turn status row ("Worked for …", compaction) shows nothing.
   if (place?.side === 'hidden' && !showChanges) return null;
   if (showChanges) seat.placed = true;
   const line = showChanges ? createElement(Fragment, null, bubble, seat.cards) : bubble;

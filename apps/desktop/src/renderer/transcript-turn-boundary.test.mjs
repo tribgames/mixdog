@@ -815,6 +815,62 @@ test('tool-ending turn [assistant, tool, turndone] holds diff card until its ass
   );
 });
 
+const report = {
+  kind: 'tool',
+  id: 'report',
+  name: 'agent',
+  args: { type: 'result', status: 'completed', task_id: 'task_1', surface: 'agent' },
+  result: 'All done.',
+  rawResult: 'All done.',
+  count: 1,
+  completedCount: 1,
+  at: 3_900,
+  completedAt: 3_900,
+};
+/** The rows after the turn's reply, tool groups by their items. */
+const rowsAfterReply = (view) =>
+  view.rows
+    .slice(view.rows.findIndex((row) => row._tag === 'AssistantPart') + 1)
+    .map((row) =>
+      row._tag === 'ToolActivity' ? `ToolActivity:${row.items.map((item) => item.id).join('+')}` : row._tag
+    );
+
+test('a report that lands before its turn ends stands under the wake’s gap from that end on', async (t) => {
+  const view = await mountPane(t);
+  view.sealed = true;
+  const ended = [prompt, reply, report, done];
+  await view.render({ items: ended, busy: false });
+  assert.deepEqual(rowsAfterReply(view), ['TurnGap', 'ToolActivity:report']);
+  // The wake thinks before anything of it settles: its band follows the report, no gap between.
+  await view.render({ items: ended, busy: true, activityAt: 9_000 });
+  assert.deepEqual(rowsAfterReply(view), ['TurnGap', 'ToolActivity:report', 'Thinking']);
+  const call = { kind: 'tool', id: 'call', name: 'read', args: { file_path: 'a.ts' }, result: 'ok', at: 9_100 };
+  await view.render({ items: [...ended, { ...call, completedAt: 9_200 }], busy: true, activityAt: 9_000 });
+  assert.deepEqual(rowsAfterReply(view), ['TurnGap', 'ToolActivity:report+call', 'Thinking']);
+  // A wake that answers in text first keeps the report under the gap too.
+  const wakeReply = { kind: 'assistant', id: 'wake-reply', text: 'The worker is done.', at: 9_100 };
+  await view.render({ items: [...ended, wakeReply], busy: true, activityAt: 9_000 });
+  assert.deepEqual(rowsAfterReply(view), ['TurnGap', 'ToolActivity:report', 'AssistantPart', 'Thinking']);
+});
+
+test('a report after the closing reply keeps the band while that reply still drains', async (t) => {
+  const view = await mountTranscriptPane(t);
+  // JSDOM defaults `document.hidden` to true, which disables paced text drain.
+  Object.defineProperty(view.document, 'hidden', { configurable: true, value: false });
+  const p1 = { kind: 'user', id: 'u-report', text: 'Send it out', at: 1_000 };
+  const start = 'Sending it now. ';
+  const paced =
+    start + Array.from({ length: 10 }, (_, i) => `Detail sentence ${i + 1} explains the hand-off.`).join(' ');
+  const a1 = { kind: 'assistant', id: 'a-report', text: paced, at: 1_200 };
+  const d1 = { kind: 'turndone', id: 'd-report', status: 'done', verb: 'Completed', at: 1_350 };
+  await view.render({ items: [p1], busy: true, liveItem: { ...a1, text: start, streaming: true }, activityAt: 1_000 });
+  view.renderSync({ items: [p1], busy: true, liveItem: { ...a1, streaming: true }, activityAt: 1_000 });
+  view.renderSync({ items: [p1, a1, report, d1], busy: false });
+  assert.equal(isRowVisuallyStreaming('s1:a-report'), true, 'the closing reply still drains');
+  assert.equal(view.rows.at(-1)?._tag, 'Thinking', 'the band stays while it drains');
+  for (let guard = 0; guard < 60 && isRowVisuallyStreaming('s1:a-report'); guard += 1) await settle(25);
+});
+
 test('revealing a checkpointless visualize card preserves the exact .transcript-live-part DOM node', async (t) => {
   const view = await mountTranscriptPane(t);
   // A reply's card waits on its body: loaded here, not by whichever test ran first.
@@ -1414,6 +1470,70 @@ test('a call that lands after a row the text did not wait for still shows under 
   await view.render({ items: [prompt, thought, text, call], busy: true, activityAt: 1_000 });
   assert.deepEqual(contentOrder(view), ['say', 'tools'], 'and stays there once the text settles');
   assertSteadyFrames(view.frames);
+});
+
+test('a reply begun after a call the pane does not draw, a merged card, or a call of the next call’s bucket keeps its place, live and settled', async (t) => {
+  const { sessionReducer, desktopSessionState } = await import('../../../../packages/protocol-client/src/session-state.ts');
+  const apply = (s, method, params) => sessionReducer.apply(s, { method, params: { threadId: 't', ...params } });
+  const user = { type: 'userMessage', id: 'u1', content: [{ type: 'text', text: 'Look' }], meta: {} };
+  const tool = (id, name, input, output) => ({
+    type: 'toolCall',
+    id,
+    name,
+    input,
+    ...(output === undefined ? {} : { output }),
+    run: { live: true, callId: id },
+    meta: { status: output === undefined ? 'inProgress' : 'completed' },
+  });
+  const grep = (id, output) => tool(id, 'grep', { pattern: 'x' }, output);
+  const open = {
+    type: 'toolCall',
+    id: 'open1',
+    name: 'visualize',
+    input: { action: 'open', input: { targets: ['/w/a.html'], label: 'A' } },
+    meta: {
+      status: 'completed',
+      ext: {
+        openedBy: {
+          taskId: 'task_w1',
+          sessionId: 'sess_w1',
+          callId: 'call_w',
+          tabs: [{ id: 'v2', kind: 'html', label: 'A', target: '/w/a.html' }],
+          launchCallId: 'call_launch',
+        },
+      },
+    },
+    run: { result: 'Showing a.html as tab v2 (version 1).' },
+  };
+  const said = 'Let me look.\n';
+  const text = (status, words) => ({ type: 'agentMessage', id: 'a1', text: words, meta: { status } });
+  const cases = [
+    ['a hidden call', [user, tool('plan', 'todo', { items: [] }, 'ok')], ['a1', 'tools']],
+    ['a merged card', [user, grep('g1', 'a.ts'), grep('g2', 'b.ts')], ['tools', 'a1', 'tools']],
+    ['a call of the same bucket', [user, grep('g1', 'a.ts')], ['tools', 'a1', 'tools']],
+    ['another session’s open', [user, grep('g1', 'a.ts'), open], ['tools', 'a1', 'tools']],
+    // A reply of only whitespace draws no row: the calls around it stay one card.
+    ['a blank reply', [user, grep('g1', 'a.ts')], ['tools'], '\n'],
+  ];
+  for (const [name, items, order, words = said] of cases) {
+    await t.test(name, async (st) => {
+      const view = await mountPane(st);
+      const draw = (s) => {
+        const shown = desktopSessionState(s, []);
+        return view.render({ items: shown.items, busy: true, liveItem: shown.streamingTail ?? null, activityAt: 1_000 });
+      };
+      let s = sessionReducer.initial({ thread: { id: 't' }, state: {}, items, hasOlder: false });
+      s = apply(s, 'item/started', { item: text('inProgress', '') });
+      s = apply(s, 'item/agentMessage/delta', { itemId: 'a1', delta: words });
+      s = apply(s, 'item/started', { item: grep('e1') });
+      await draw(s);
+      assert.deepEqual(contentOrder(view), order, 'live');
+      s = apply(s, 'item/completed', { item: text('completed', words) });
+      await draw(s);
+      assert.deepEqual(contentOrder(view), order, 'settled');
+      assertSteadyFrames(view.frames);
+    });
+  }
 });
 
 test('a call made before any text stays above the text that follows it', async (t) => {

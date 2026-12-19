@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useSyncExternalStore } from 'react';
+import { textPaints } from '../../../../packages/protocol-client/src/rows.ts';
 import { onSessionPreviewsDeleted } from './image-preview-store';
 import { dropStreamFadeTimelines, reducedMotion } from './markdown-stream-fade';
 import {
@@ -46,14 +47,9 @@ const REGISTRY_LIMIT = 64;
 /** The conversation is entering, its rows laid out unseen: what a live part received before it was shown is no
  *  arrival, and shows whole. A restore brings an already visible row up to date in one commit. */
 export const TranscriptEnteringContext = createContext<boolean | 'restore'>(false);
-/** A character that paints something (not whitespace or a markdown marker). */
-const PAINTING_CHAR = /[^`*_~[\]()<>#|\\!\s]/;
-
 /** Whether still-streaming `text` paints anything: a row opens only with
  *  text that shows (not only whitespace or markdown markers). */
-export function streamingTextPaints(text: string): boolean {
-  return PAINTING_CHAR.test(text);
-}
+export const streamingTextPaints = textPaints;
 
 /** Paced: how long after it arrives text may show, in a part that has streamed for `streamedMs` with deliveries
  *  `gapMs` apart on average (0: one so far). */

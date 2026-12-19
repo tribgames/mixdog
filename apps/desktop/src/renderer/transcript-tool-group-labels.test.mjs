@@ -388,6 +388,103 @@ test('calls of a turn share one group; narration and a new turn start another', 
   );
 });
 
+test('an agent report that lands as a turn winds down joins the calls of the wake it starts', async () => {
+  const { transcriptTurnKeys } = await import('./renderer-logic.mjs');
+  const card = {
+    kind: 'tool',
+    id: 'card1',
+    name: 'agent',
+    args: { type: 'result', status: 'completed', task_id: 'task_1', surface: 'agent' },
+    result: '<task-notification>\n<task-id>task_1</task-id>\n<status>completed</status>\n</task-notification>',
+    count: 1,
+    completedCount: 1,
+  };
+  const visualize = (id) => finished('visualize', { action: 'open' }, id);
+  const project = (items) =>
+    projectSettledTranscriptRows({
+      sessionKey: 's',
+      items,
+      turnKeys: transcriptTurnKeys(items),
+      failedTurns: new Set(),
+    }).rows.map((row) => `${row._tag}${row.items ? `:${row.items.map((item) => item.id).join('+')}` : ''}`);
+  const before = [
+    { kind: 'user', id: 'u1', text: 'go' },
+    { kind: 'assistant', id: 'a1', text: 'Sent it to a worker.' },
+    // The report is recorded after the turn's last reply but before its end.
+    card,
+    { kind: 'turndone', id: 'd1', status: 'done', attemptId: 'att1' },
+  ];
+  const wake = [
+    visualize('v1'),
+    visualize('v2'),
+    { kind: 'assistant', id: 'a2', text: 'Opened the mockup.' },
+    { kind: 'turndone', id: 'd2', status: 'done', attemptId: 'att2' },
+  ];
+  assert.deepEqual(project([...before, ...wake]), [
+    'UserMessage',
+    'AssistantPart',
+    'TurnGap',
+    'ToolActivity:card1+v1+v2',
+    'AssistantPart',
+  ]);
+  // From the end on the report stands under the turn gap, whatever the wake does next.
+  assert.deepEqual(project(before), ['UserMessage', 'AssistantPart', 'TurnGap', 'ToolActivity:card1']);
+  assert.deepEqual(project([...before, ...wake.slice(2)]), [
+    'UserMessage',
+    'AssistantPart',
+    'TurnGap',
+    'ToolActivity:card1',
+    'AssistantPart',
+  ]);
+  // A prompt after the end opens a turn of its own below the report.
+  assert.deepEqual(project([...before, { kind: 'user', id: 'u2', text: 'next' }]), [
+    'UserMessage',
+    'AssistantPart',
+    'TurnGap',
+    'ToolActivity:card1',
+    'TurnGap',
+    'UserMessage',
+  ]);
+  // Reports a restore merged into one card are reports too.
+  const merged = {
+    kind: 'tool',
+    id: 'card1',
+    name: '__aggregate__',
+    aggregate: true,
+    args: { categoryOrder: ['Shell'] },
+    count: 2,
+    completedCount: 2,
+    toolMembers: ['task_1', 'task_2'].map((task_id) => ({
+      kind: 'tool',
+      name: 'shell',
+      args: { type: 'result', status: 'completed', task_id, surface: 'shell' },
+      count: 1,
+      completedCount: 1,
+    })),
+  };
+  assert.deepEqual(project([...before.slice(0, 2), merged, before[3], ...wake]), [
+    'UserMessage',
+    'AssistantPart',
+    'TurnGap',
+    'ToolActivity:card1+v1+v2',
+    'AssistantPart',
+  ]);
+  // The ended turn's own calls never join the next turn's.
+  const own = [
+    { kind: 'user', id: 'u1', text: 'go' },
+    visualize('v0'),
+    { kind: 'turndone', id: 'd1', status: 'done', attemptId: 'att1' },
+  ];
+  assert.deepEqual(project([...own, ...wake]), [
+    'UserMessage',
+    'ToolActivity:v0',
+    'AssistantPart',
+    'TurnGap',
+    'ToolActivity:v1+v2',
+    'AssistantPart',
+  ]);
+});
+
 function installDom() {
   const { window, root, restore } = installTestDom(null, {
     jsdom: { url: 'http://localhost/' },

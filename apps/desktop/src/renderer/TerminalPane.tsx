@@ -6,7 +6,7 @@ import { SearchAddon } from '@xterm/addon-search';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { beginBootSurface, reportBootSurfaceStage } from './boot-metrics';
 import { reportRendererFailure } from './RendererRecovery';
 import { errorMessageText, errorSummary } from './ErrorNotice';
@@ -20,7 +20,13 @@ import { trackReplay, viewPaintsAtOnce } from './terminal-replay-state';
 import { createTerminalConnectGate, type TerminalConnectMode } from './terminal-connect-gate';
 import { attachTerminalOutput, detachTerminalOutput } from './terminal-output-subscription';
 import { applyTerminalActivity, StableTerminalFitScheduler } from './terminal-fit';
-import { dataTransferHasLocalFiles, droppedLocalPaths, terminalPathText } from './file-drag';
+import {
+  droppedLocalPaths,
+  localPathDropState,
+  onWindowDragExit,
+  terminalPathText,
+  type FileDropState,
+} from './file-drag';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import {
   consumeTerminalFocus,
@@ -727,7 +733,8 @@ export default function TerminalPane({
   const activeRef = useRef(active);
   activeRef.current = active;
   const key = terminalId || DOCK_TERMINAL_KEY;
-  const [droppingPaths, setDroppingPaths] = useState(false);
+  const [dropState, setDropState] = useState<FileDropState | null>(null);
+  useEffect(() => onWindowDragExit(() => setDropState(null)), []);
   const [find, setFind] = useState({ open: false, nonce: 0 });
   const hoveredLink = useRef<TerminalLink | null>(null);
   const [linkHint, setLinkHint] = useState<{ kind: TerminalLink['kind']; x: number; y: number } | null>(null);
@@ -1252,11 +1259,19 @@ export default function TerminalPane({
       </div>
     );
   }
+  const hoverDrop = (event: DragEvent<HTMLDivElement>) => {
+    const state = localPathDropState(event.dataTransfer);
+    if (!state) return;
+    event.stopPropagation();
+    if (state === 'zone') event.preventDefault();
+    event.dataTransfer.dropEffect = state === 'zone' ? 'copy' : 'none';
+    setDropState(state);
+  };
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: drag-and-drop file target; the terminal surface is not a control
     <div
-      className="dock-terminal-surface"
-      data-dropping={droppingPaths ? 'true' : undefined}
+      className={`dock-terminal-surface${dropState === 'zone' ? ' mx-drop-zone' : ''}`}
+      data-drag-invalid={dropState === 'invalid' ? '' : undefined}
       onKeyDownCapture={(event) => {
         if (!isTerminalFindChord(event.nativeEvent, IS_MAC)) return;
         event.preventDefault();
@@ -1269,28 +1284,17 @@ export default function TerminalPane({
         event.preventDefault();
         setLinkMenu(terminalLinkMenu(key, link, pointerMenuPoint(event)));
       }}
-      onDragEnter={(event) => {
-        if (!dataTransferHasLocalFiles(event.dataTransfer)) return;
-        event.preventDefault();
-        event.stopPropagation();
-        setDroppingPaths(true);
-      }}
-      onDragOver={(event) => {
-        if (!dataTransferHasLocalFiles(event.dataTransfer)) return;
-        event.preventDefault();
-        event.stopPropagation();
-        event.dataTransfer.dropEffect = 'copy';
-        setDroppingPaths(true);
-      }}
+      onDragEnter={hoverDrop}
+      onDragOver={hoverDrop}
       onDragLeave={(event) => {
         if (event.currentTarget.contains(event.relatedTarget as Node)) return;
-        setDroppingPaths(false);
+        setDropState(null);
       }}
       onDrop={(event) => {
-        if (!dataTransferHasLocalFiles(event.dataTransfer)) return;
+        if (localPathDropState(event.dataTransfer) !== 'zone') return;
         event.preventDefault();
         event.stopPropagation();
-        setDroppingPaths(false);
+        setDropState(null);
         const paths = droppedLocalPaths(event.dataTransfer);
         const text = terminalPathText(paths);
         if (!text) return;

@@ -10,6 +10,7 @@ import {
   appendLiveTranscriptRows,
   closingEnd,
   createSettledProjector,
+  endBeforeTrailingReports,
   type TranscriptRowModel,
 } from './transcript-rows';
 import {
@@ -32,19 +33,21 @@ import {
   withoutSetItem,
 } from './transcript-turn-lifecycle';
 import type { TurnChangesRef } from './turn-changes-model';
+import { streamingTextPaints } from './use-transcript-text-reveal';
 import { visualizeCardCalls, withWorkerOpens } from './visualize-card-model';
 
 export { _transcriptLifecycleStatsForTest, releaseTranscriptRowLifecycle } from './transcript-turn-lifecycle';
 
 /** Row keys of settled assistant parts belonging to the trailing turn, so a
  *  standalone tool-ending `turndone` waits until its turn's replies finish
- *  visually draining paced text. */
+ *  visually draining paced text. Report cards that close the rows are passed over. */
 function trailingTurnAssistantKeys(rows: readonly TranscriptRowModel[]): string[] {
   const keys: string[] = [];
-  for (let index = rows.length - 1; index >= 0; index -= 1) {
+  const end = endBeforeTrailingReports(rows);
+  for (let index = end - 1; index >= 0; index -= 1) {
     const row = rows[index];
     if (row._tag === 'UserMessage' && !row.item.steered) break;
-    if (index < rows.length - 1) {
+    if (index < end - 1) {
       if (row._tag === 'Error') break;
       if (row._tag === 'AssistantPart' && (Boolean(row.completion) || row.item.kind === 'turndone')) break;
       if (row._tag === 'TurnGap') {
@@ -79,10 +82,15 @@ function hasVisiblePromptAfter(items: readonly TranscriptItem[], from: number): 
 const NO_ITEMS: readonly TranscriptItem[] = [];
 
 /** Where the calls a streaming reply announced after its text begin in `items`: the first call after `follows`, the row the
- *  text began after (null: it began on an empty transcript). The length when none has come, or the text names no row. */
+ *  text began after (null: it began on an empty transcript), alone or as a call of a card. The length when none has come, or
+ *  the text names no row. */
 function callsAfterLiveText(items: readonly TranscriptItem[], follows: unknown): number {
   if (follows === undefined) return items.length;
-  const anchor = follows === null ? -1 : items.findLastIndex((item) => item?.id === follows);
+  const holds = (item: TranscriptItem | undefined): boolean =>
+    item?.id === follows ||
+    (Array.isArray(item?.toolMembers) &&
+      item.toolMembers.some((member: { rowId?: unknown } | null) => member?.rowId === follows));
+  const anchor = follows === null ? -1 : items.findLastIndex(holds);
   if (follows !== null && anchor < 0) return items.length;
   for (let at = anchor + 1; at < items.length; at += 1) {
     if (items[at]?.kind === 'tool') return at;
@@ -232,9 +240,12 @@ export function useTranscriptRows({
   );
   // The calls a reply still arriving announced after its text: its message settles that text before them, so they
   // show after it now instead of above it, and the rows do not change places when it settles. The feed names the row
-  // the text began after, so any view of the turn, opened at its start or in its middle, places them alike.
+  // the text began after, so any view of the turn, opened at its start or in its middle, places them alike. A text that
+  // paints nothing yet has no row for them to follow.
   const callsFrom =
-    liveItem?.kind === 'assistant' ? callsAfterLiveText(settledRowItems, liveItem.follows) : settledRowItems.length;
+    liveItem?.kind === 'assistant' && streamingTextPaints(String(liveItem.text || ''))
+      ? callsAfterLiveText(settledRowItems, liveItem.follows)
+      : settledRowItems.length;
   const heldRowItems = useRef<{ from: readonly TranscriptItem[]; items: TranscriptItem[] } | null>(null);
   const rowItems = useMemo(() => {
     const items = callsFrom < settledRowItems.length ? settledRowItems.slice(0, callsFrom) : settledRowItems;
@@ -378,7 +389,7 @@ export function useTranscriptRows({
   // A reply's footer held back with its turn's cards leaves the band its place until both show: the footer is as tall
   // as the band, so the rows above never drop by one and rise again by the other.
   // The same owner and reveal the row renderer reads (conversation-support.tsx footerAfterCards, cardsRevealed).
-  const closingAt = settledProjection.rows.length - 1;
+  const closingAt = endBeforeTrailingReports(settledProjection.rows) - 1;
   const closingRow = settledProjection.rows[closingAt];
   const endFooterHeld = (() => {
     if (!footerFollowsCards || !turnSettled || closingRow?._tag !== 'AssistantPart') return false;

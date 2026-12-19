@@ -154,7 +154,7 @@ export function approvalQuestions(args: unknown): Question[] | null {
     const item = (entry ?? {}) as Partial<Question>;
     return {
       question: String(item.question ?? ''),
-      header: String(item.header ?? ''),
+      header: String(item.header ?? '').trim(),
       options: (Array.isArray(item.options) ? item.options : []).map((option) => ({
         label: String(option?.label ?? ''),
         description: String(option?.description ?? ''),

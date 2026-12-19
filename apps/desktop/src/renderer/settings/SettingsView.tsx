@@ -398,6 +398,8 @@ export const SettingsView = memo(function SettingsView({
         event.preventDefault();
         event.stopPropagation();
         if (nestedDialog) {
+          // A dialog with its own Escape listener (the Connection dialogs) answers it itself.
+          if (nestedDialog.dataset.settingsNestedDialog === 'own-escape') return;
           // Close buttons carry data-settings-nested-close because their
           // aria-labels are localized ("Close…" only holds in English).
           nestedDialog.querySelector<HTMLButtonElement>('[data-settings-nested-close], [aria-label^="Close"]')?.click();

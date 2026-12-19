@@ -1035,7 +1035,7 @@ test('Goal completed time and response completion time stay semantically separat
         })
       );
     });
-    assert.equal(document.querySelector('.turn-status.complete > span')?.textContent, 'Wrapped for 7m 30s');
+    assert.equal(document.querySelector('.turn-status.complete > span')?.textContent, 'Worked for 7m 30s');
     assert.ok(document.querySelector('.turn-status.complete .mx-icon.lucide-check'));
   } finally {
     await act(async () => dom.root.unmount());

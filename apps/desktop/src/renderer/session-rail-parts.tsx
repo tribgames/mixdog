@@ -76,8 +76,10 @@ export function RailSection({
     requestAnimationFrame(() => head.focus());
   };
   const onDragOver = (event: DragEvent<HTMLElement>) => {
-    if (!category || !dragged || dragged.category === category) return;
+    if (!category || !dragged) return;
     event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    if (dragged.category === category) return;
     const box = event.currentTarget.getBoundingClientRect();
     moveSessionRailCategory(dragged.category, category, event.clientY > box.top + box.height / 2);
   };
@@ -96,6 +98,7 @@ export function RailSection({
           aria-expanded={open}
           aria-keyshortcuts={category ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
           draggable={Boolean(category)}
+          data-drag-handle={category ? '' : undefined}
           onClick={(event) => {
             onToggle();
             releasePointerFocus(event);
@@ -112,13 +115,15 @@ export function RailSection({
             const box = section.getBoundingClientRect();
             event.dataTransfer.setDragImage(section, event.clientX - box.left, event.clientY - box.top);
             // After the browser has taken the section's picture: its place in the column dims.
-            requestAnimationFrame(() => section.setAttribute('data-dragging', 'true'));
+            requestAnimationFrame(() => {
+              if (dragged) section.setAttribute('data-reordering', 'true');
+            });
           }}
           onDragEnd={(event) => {
             // Let go outside the panel or cancelled with Escape: the order it was picked up from.
             if (dragged && event.dataTransfer.dropEffect === 'none') setSessionRailOrder(dragged.from);
             dragged = null;
-            event.currentTarget.closest<HTMLElement>('.session-rail-sec')?.removeAttribute('data-dragging');
+            event.currentTarget.closest<HTMLElement>('.session-rail-sec')?.removeAttribute('data-reordering');
           }}
         >
           <span className="session-rail-tt">{title}</span>

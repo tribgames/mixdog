@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from 'react';
+import {
+  type DragEvent as ReactDragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 const DRAG_EDGE_SCROLL_ZONE = 48;
 const DRAG_EDGE_SCROLL_MAX_STEP = 18;
@@ -14,6 +22,13 @@ export function dragEdgeScrollDelta(clientY: number, top: number, bottom: number
     return pressure ? Math.max(1, Math.ceil(DRAG_EDGE_SCROLL_MAX_STEP * pressure)) : 0;
   }
   return 0;
+}
+
+/** -1 / +1 for Alt+ArrowUp / Alt+ArrowDown (the event is claimed), else 0. */
+export function altArrowDelta(event: ReactKeyboardEvent<HTMLElement>): -1 | 0 | 1 {
+  if (!event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return 0;
+  event.preventDefault();
+  return event.key === 'ArrowUp' ? -1 : 1;
 }
 
 function verticalScrollContainer(element: HTMLElement): HTMLElement | null {
@@ -54,7 +69,9 @@ export function mergeNewAtDefault(known: readonly string[], ids: readonly string
 }
 
 /** While a row drag runs over a scroll container, scrolls it when the pointer
- *  nears its top or bottom edge. `startEdgeScroll(null)` follows nothing. */
+ *  nears its top or bottom edge. Only follows the pointer: whether a position
+ *  takes the drop (dropEffect) stays with the target under it, so a gap shows
+ *  the no-drop cursor. `startEdgeScroll(null)` follows nothing. */
 function useDragEdgeScroll() {
   const scrollNodeRef = useRef<HTMLElement | null>(null);
   const dragClientYRef = useRef<number | null>(null);
@@ -87,8 +104,6 @@ function useDragEdgeScroll() {
         event.clientY <= bounds.bottom + DRAG_EDGE_SCROLL_ZONE;
       dragClientYRef.current = insideExpandedEdge ? event.clientY : null;
       if (!insideExpandedEdge) return;
-      event.preventDefault();
-      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
       if (scrollFrameRef.current === null) {
         scrollFrameRef.current = window.requestAnimationFrame(runEdgeScroll);
       }
@@ -127,9 +142,11 @@ export function usePersistedListOrder(
      *  pointer crosses its heading instead of its whole body's middle. */
     dropAnchor?: string;
     /** Caller owns ordering and persistence: `ids` is the displayed order and a
-     *  drop reports the reordered ids here instead of writing `storageKey`. */
+     *  drop or a keyboard move reports the reordered ids here instead of
+     *  writing `storageKey`. */
     onCommit?(next: string[], sourceId: string): void;
-    /** Whether a drag of `sourceId` may drop on `targetId` (default: always). */
+    /** Whether `sourceId` may drop on `targetId` (default: always). A keyboard
+     *  move steps over the ids it may not. */
     accepts?(sourceId: string, targetId: string): boolean;
     /** An id the saved order lacks goes to its default place beside its
      *  neighbour in `ids` instead of last (mergeNewAtDefault). */
@@ -158,8 +175,49 @@ export function usePersistedListOrder(
     setDropTarget(null);
   };
 
+  const commit = (next: string[], sourceId: string) => {
+    if (onCommit) {
+      onCommit(next, sourceId);
+      return;
+    }
+    setStoredOrder(next);
+    try {
+      window.localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      /* list order is a convenience only */
+    }
+  };
+
+  /** Moves `id` one place (-1 up, +1 down) past the next id it may drop on; false when there is none. */
+  const move = (id: string, delta: -1 | 1): boolean => {
+    const from = orderedIds.indexOf(id);
+    if (from < 0) return false;
+    let to = from + delta;
+    while (orderedIds[to] !== undefined && accepts?.(id, orderedIds[to]) === false) to += delta;
+    if (orderedIds[to] === undefined) return false;
+    const next = orderedIds.filter((entry) => entry !== id);
+    next.splice(to, 0, id);
+    commit(next, id);
+    return true;
+  };
+
+  /** Spread on the item that is dragged: `draggable`, its grab cursor
+   *  (data-drag-handle, drag-feedback.css) and the keyboard path go on the
+   *  grip, the rest on the drop target (often the same element). */
   const getReorderProps = (id: string) => ({
     draggable: true,
+    'data-drag-handle': '',
+    'aria-keyshortcuts': 'Alt+ArrowUp Alt+ArrowDown',
+    // Capture, so a row's own onKeyDown (its menu key) stays its own.
+    onKeyDownCapture: (event: ReactKeyboardEvent<HTMLElement>) => {
+      const focused = event.target as HTMLElement;
+      if (focused.closest('input, textarea, [contenteditable="true"]')) return;
+      const delta = altArrowDelta(event);
+      if (!delta || !move(id, delta)) return;
+      // The moved row is re-inserted into the list, which takes its focus.
+      window.setTimeout(() => focused.focus(), 0);
+    },
+    'data-drop-line': 'row',
     'data-reordering': draggingId === id ? 'true' : undefined,
     'data-drop-position': dropTarget?.id === id ? dropTarget.position : undefined,
     onDragStart: (event: ReactDragEvent<HTMLElement>) => {
@@ -192,26 +250,14 @@ export function usePersistedListOrder(
       }
       const next = orderedIds.filter((entry) => entry !== sourceId);
       const targetIndex = next.indexOf(id);
-      if (targetIndex < 0) {
-        finishDrag();
-        return;
-      }
-      next.splice(targetIndex + (position === 'after' ? 1 : 0), 0, sourceId);
-      if (onCommit) {
-        onCommit(next, sourceId);
-        finishDrag();
-        return;
-      }
-      setStoredOrder(next);
-      try {
-        window.localStorage.setItem(storageKey, JSON.stringify(next));
-      } catch {
-        /* list order is a convenience only */
+      if (targetIndex >= 0) {
+        next.splice(targetIndex + (position === 'after' ? 1 : 0), 0, sourceId);
+        commit(next, sourceId);
       }
       finishDrag();
     },
     onDragEnd: finishDrag,
   });
 
-  return { orderedIds, getReorderProps };
+  return { orderedIds, getReorderProps, move };
 }

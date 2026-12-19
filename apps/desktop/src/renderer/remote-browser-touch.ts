@@ -272,10 +272,12 @@ const BUTTON_BITS = { left: 1, right: 2, middle: 4 } as const;
 
 /** The phone's touch → mouse, on the shared gesture layer (direct strategy):
  * tap = left click (1 finger), right click (2), middle click (3); long-press =
- * left button held, moving drags (slider CAPTCHAs), lifting releases;
- * one-finger drag pans the local view; two fingers swipe = wheel, or (with
- * `pinch`) pinch-zoom the local view, decided once per gesture. Positions
- * given to `page` are client pixels; `send` receives page-space actions. */
+ * right click; one-finger drag (and its fling) = wheel while the local view is
+ * not zoomed in, a pan of the zoomed view otherwise; a double tap toggles the
+ * local zoom (`zoomToggle`) instead of double-clicking; two fingers swipe =
+ * wheel, or (with `pinch`) pinch-zoom the local view, decided once per
+ * gesture. Positions given to `page` are client pixels; `send` receives
+ * page-space actions. */
 export function createPhoneTouchController(options: {
   /** Client point → page CSS pixel, or null outside the picture. */
   page(x: number, y: number): Point | null;
@@ -284,8 +286,12 @@ export function createPhoneTouchController(options: {
   send(action: Pointer | Wheel): void;
   /** Move the local view by a client-pixel delta. */
   pan(dx: number, dy: number): void;
+  /** Whether the local view is zoomed in: one finger pans it instead of scrolling the page. */
+  panning(): boolean;
   /** Local zoom by `scale` about client point (x, y), the fingers moved by (dx, dy). */
   pinch?(scale: number, x: number, y: number, dx: number, dy: number): void;
+  /** Zoom the local view in about client point (x, y), or back out when zoomed in. */
+  zoomToggle?(x: number, y: number): void;
   /** A press is about to reach the page (finish typing composition first). */
   press?(): void;
   /** Input reached the page here (client px): show a ring of `radius`. */
@@ -336,6 +342,9 @@ export function createPhoneTouchController(options: {
     toTargetDelta: options.pageDelta,
     pan: options.pan,
     zoom: options.pinch,
+    dragScrolls: () => !options.panning(),
+    longPress: 'context',
+    doubleTap: options.zoomToggle,
     emit,
     beforePress: options.press,
     screen: options.screen,

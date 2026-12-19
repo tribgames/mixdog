@@ -1,5 +1,6 @@
 import { ChevronRight, X } from 'lucide-react';
 import {
+  type CSSProperties,
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -40,6 +41,8 @@ export interface HarnessPageShellProps {
   /** Shown in place of the editor while set. */
   preview?: ReactNode;
   leadingActions?: ReactNode;
+  /** A quiet line above the toolbar. */
+  note?: ReactNode;
   error?: string;
   onRetry?: () => void;
   className?: string;
@@ -55,6 +58,7 @@ export function HarnessPageShell({
   onReset,
   preview,
   leadingActions,
+  note,
   error,
   onRetry,
   className = '',
@@ -74,6 +78,7 @@ export function HarnessPageShell({
     <div className={`harness-page ${className}`.trim()} data-harness-category={category}>
       {preview}
       <div className="harness-page-editor" hidden={showingPreview}>
+        {note && <p className="harness-page-note">{note}</p>}
         {leadingActions && <div className="harness-toolbar">{leadingActions}</div>}
         {error && <ErrorNotice failed={t("Couldn't load settings.")} error={error} role="status" onRetry={onRetry} />}
         <div className="harness-page-body">{children}</div>
@@ -116,6 +121,8 @@ export interface HarnessRowToggle {
   hideInactive?: boolean;
   label?: string;
   optimistic?: boolean;
+  /** Sits between the Inactive text and the switch. */
+  accessory?: ReactNode;
   onChange: (enabled: boolean) => void;
 }
 
@@ -134,8 +141,9 @@ export interface HarnessAccordionRowProps {
   trailing?: ReactNode;
   leading?: ReactNode;
   articleRef?: Ref<HTMLElement>;
-  dragging?: boolean;
-  dropPosition?: 'before' | 'after';
+  /** Pointer reorder (usePointerReorder): the row being dragged, and the slide its neighbours take. */
+  lifted?: boolean;
+  style?: CSSProperties;
   triggerLabel?: string;
   className?: string;
   children?: ReactNode;
@@ -156,8 +164,8 @@ export function HarnessAccordionRow({
   trailing,
   leading,
   articleRef,
-  dragging = false,
-  dropPosition,
+  lifted = false,
+  style,
   triggerLabel,
   className = '',
   children,
@@ -190,8 +198,8 @@ export function HarnessAccordionRow({
   return (
     <article
       ref={articleRef}
-      data-drop={dropPosition}
-      className={`harness-block${disabled ? ' is-disabled' : ''}${dragging ? ' is-dragging' : ''}${className ? ` ${className}` : ''}`}
+      style={style}
+      className={`harness-block${disabled ? ' is-disabled' : ''}${lifted ? ' is-lifted' : ''}${className ? ` ${className}` : ''}`}
     >
       <div className="harness-row">
         {leading}
@@ -227,6 +235,7 @@ export function HarnessAccordionRow({
                 {t('Inactive')}
               </span>
             )}
+            {toggle.accessory}
             <CompactSwitch
               label={toggle.label ?? title}
               checked={toggle.checked}

@@ -148,6 +148,21 @@ export function formatElapsedOrZero(value: unknown): string {
   return formatElapsed(value) || uiTimeUnit(0, 'second');
 }
 
+/** A turn's working time as its live row and its end read it: `45s`, `1m 3s`, and from an hour on `2h 5m` (no seconds); ''
+ *  under a second. */
+export function formatTurnDuration(value: unknown): string {
+  const total = Math.floor(Math.max(0, Number(value) || 0) / 1_000);
+  if (total < 1) return '';
+  const hours = Math.floor(total / 3_600);
+  const minutes = Math.floor((total % 3_600) / 60);
+  const seconds = total % 60;
+  const parts: string[] = [];
+  if (hours) parts.push(uiTimeUnit(hours, 'hour'));
+  if (minutes) parts.push(uiTimeUnit(minutes, 'minute'));
+  if (!hours && (seconds || !minutes)) parts.push(uiTimeUnit(seconds, 'second'));
+  return parts.join(' ');
+}
+
 /** `formatElapsed`'s form for narrow places: `1:05`, `2:03:09` past an hour, `0:00` under a second. */
 export function formatCompactElapsed(value: unknown): string {
   const elapsedMs = Number(value);

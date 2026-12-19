@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { type DragEvent, useEffect, useRef, useState } from 'react';
 import {
   AGENT_AVATAR_STATES,
   type AgentAvatarState,
@@ -22,6 +22,14 @@ import { useAvatarMotion, useReducedMotion } from './avatar-motion';
 import type { RecordValue } from './desktop-types';
 import { caughtNotice, ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { t } from './i18n';
+import { type FileDropState, onWindowDragExit } from './file-drag';
+import './agent-face-editor.css';
+
+/** Whether a drag holds what a state row takes: its first file, an image of an accepted type. */
+function avatarImageDrag(transfer: DataTransfer): boolean {
+  const file = Array.from(transfer.items ?? []).find((item) => item.kind === 'file');
+  return Boolean(file && (AGENT_AVATAR_IMAGE_TYPES as readonly string[]).includes(file.type));
+}
 
 export function AgentAvatarSegments({
   custom,
@@ -134,26 +142,37 @@ function AvatarStateRow({
   onPreview(): void;
 }) {
   const fileInput = useRef<HTMLInputElement>(null);
-  const [dragging, setDragging] = useState(false);
+  const [drop, setDrop] = useState<FileDropState | null>(null);
+  useEffect(() => onWindowDragExit(() => setDrop(null)), []);
   const own = draft[state];
   const image = draftImage(draft, images, state);
   const label = STATE_LABELS[state]();
   // Idle only goes back to its saved image; the others back to idle's.
   const resettable = Boolean(own && own !== saved.idle && saved.idle);
+  // The row answers every drag itself, so a pane holding it never takes a file it refused.
+  const hoverDrop = (event: DragEvent<HTMLLIElement>) => {
+    event.stopPropagation();
+    const accepted = !disabled && avatarImageDrag(event.dataTransfer);
+    if (accepted) event.preventDefault();
+    event.dataTransfer.dropEffect = accepted ? 'copy' : 'none';
+    setDrop(accepted ? 'zone' : 'invalid');
+  };
   return (
     <li
-      className="agent-avatar-state"
+      className={`agent-avatar-state${drop === 'zone' ? ' mx-drop-zone' : ''}`}
       data-state={state}
       data-selected={selected ? 'true' : undefined}
-      data-dragging={dragging ? 'true' : undefined}
-      onDragOver={(event) => {
-        event.preventDefault();
-        setDragging(true);
+      data-drag-invalid={drop === 'invalid' ? '' : undefined}
+      onDragEnter={hoverDrop}
+      onDragOver={hoverDrop}
+      onDragLeave={(event) => {
+        if (event.currentTarget.contains(event.relatedTarget as Node)) return;
+        setDrop(null);
       }}
-      onDragLeave={() => setDragging(false)}
       onDrop={(event) => {
         event.preventDefault();
-        setDragging(false);
+        event.stopPropagation();
+        setDrop(null);
         if (!disabled) onPick(event.dataTransfer.files[0]);
       }}
     >

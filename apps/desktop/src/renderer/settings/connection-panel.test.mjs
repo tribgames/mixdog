@@ -446,7 +446,10 @@ test('a renamed PC shows the Windows name in its meta line; Rename opens the nam
     [...dialog.querySelectorAll('footer button')].map((b) => b.textContent),
     ['Cancel', 'Save']
   );
-  assert.equal(dialog.querySelector('.conn-dialog > header button'), null, 'no ✕ close button');
+  const close = dialog.querySelector('.conn-dialog > header > button');
+  assert.equal(close?.getAttribute('aria-label'), 'Close', 'the header carries the shared close button');
+  assert.ok(close.querySelector('.dialog-close-x'), 'its desktop face is the X');
+  assert.equal(document.activeElement, dialog.querySelector('input'), 'focus still opens on the name field');
   await typeInto(dialog.querySelector('input'), '');
   await click(buttonNamed(document, 'Save'));
   await settle();

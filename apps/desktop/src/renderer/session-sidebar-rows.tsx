@@ -454,20 +454,24 @@ const SessionRow = React.memo(function SessionRow({
       delete document.body.dataset.tabDragging;
     };
   }, []);
+  const draggable = !editing && !confirmingDelete && !deleting;
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: draggable row container; its keyboard-operable controls are the nested buttons
     // biome-ignore lint/a11y/useKeyWithClickEvents: the row click is a pointer shortcut; the title button inside is the keyboard path
     <div
       className={`session-row ${active ? 'selected' : ''} ${working ? 'working' : ''} ${editing ? 'editing' : ''} ${confirmingDelete ? 'confirming-delete' : ''}`}
       data-session-id={session.id}
+      data-drag-handle={draggable ? '' : undefined}
       data-dragging={dragging ? 'true' : undefined}
-      data-reordering={reorder?.['data-reordering']}
+      data-drop-line={reorder ? 'row' : undefined}
+      data-reordering={reorder?.['data-reordering'] ?? (dragging ? 'true' : undefined)}
       data-drop-position={reorder?.['data-drop-position']}
+      onKeyDownCapture={reorder?.onKeyDownCapture}
       onDragOver={reorder?.onDragOver}
       onDrop={reorder?.onDrop}
       aria-current={active ? 'page' : undefined}
       aria-grabbed={dragging ? 'true' : undefined}
-      draggable={!editing && !confirmingDelete && !deleting}
+      draggable={draggable}
       {...openHandlers}
       onDragStart={(event) => {
         if ((event.target as Element | null)?.closest?.('.session-row-actions, .session-title-input')) {
@@ -547,6 +551,7 @@ const SessionRow = React.memo(function SessionRow({
         inert={editing ? true : undefined}
         aria-hidden={editing ? true : undefined}
         aria-haspopup={onOpenMenu ? 'menu' : undefined}
+        aria-keyshortcuts={reorder?.['aria-keyshortcuts']}
         onKeyDown={(event) => {
           if (event.key === 'F2' && !confirmingDelete && !deleting) {
             event.preventDefault();

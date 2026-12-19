@@ -1,9 +1,7 @@
 import { ArrowRight, GripVertical } from 'lucide-react';
 import {
-  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
-  type Ref,
   useCallback,
   useEffect,
   useMemo,
@@ -24,6 +22,7 @@ import { Group, ListEmpty, SelectRow } from './capability-controls';
 import { label, type PanelContext, rows, sectionError } from './capability-data';
 import {
   HarnessAccordionRow,
+  type HarnessAccordionRowProps,
   HarnessMarkdownEditor,
   HarnessPageShell,
   type HarnessRowRadio,
@@ -39,6 +38,7 @@ import {
   isToolDisabledForClass,
 } from './harness-types';
 import { InstructionBadges } from './instruction-editor';
+import { usePointerReorder } from '../pointer-reorder';
 import './harness-system-panel.css';
 
 export interface HarnessCatalogModel {
@@ -167,30 +167,21 @@ export function moveOrderId(ids: readonly string[], from: number, to: number): s
   return next;
 }
 
-export interface HarnessRowDragProps {
-  leading: ReactNode;
-  articleRef: Ref<HTMLElement>;
-  dragging: boolean;
-  dropPosition?: 'before' | 'after';
-}
+export type HarnessRowDragProps = Required<Pick<HarnessAccordionRowProps, 'leading' | 'articleRef'>> &
+  Pick<HarnessAccordionRowProps, 'lifted' | 'style'>;
 
-/** Pointer drag on a grip (works for touch too) plus Alt+Up/Down on the focused grip; a drop commits the new order. */
+/** Pointer drag on a grip (works for touch too) plus Alt+Up/Down on the focused grip; a drop commits the new order,
+ *  and a pointer off the list's sides refuses it. The order saves optimistically, so the grips stay live while it
+ *  saves and Alt+Arrow runs on from the grip it moved; `disabled` (a category reset in flight) stops them. */
 export function useHarnessRowReorder(
   ids: readonly string[],
   onCommit: (next: string[]) => void,
   disabled = false
 ): (id: string, title: string) => HarnessRowDragProps {
-  const rowsRef = useRef(new Map<string, HTMLElement>());
   const gripsRef = useRef(new Map<string, HTMLButtonElement>());
-  const idsRef = useRef(ids);
-  idsRef.current = ids;
-  const onCommitRef = useRef(onCommit);
-  onCommitRef.current = onCommit;
-  const stopRef = useRef<(() => void) | null>(null);
   const refocusRef = useRef<string | null>(null);
-  const [drag, setDrag] = useState<{ id: string; target: number } | null>(null);
-
-  useEffect(() => () => stopRef.current?.(), []);
+  const refusedRef = useRef(false);
+  const [refused, setRefused] = useState(false);
 
   useEffect(() => {
     const id = refocusRef.current;
@@ -199,100 +190,71 @@ export function useHarnessRowReorder(
     gripsRef.current.get(id)?.focus();
   }, [ids]);
 
-  const commit = (from: number, to: number) => {
-    const current = idsRef.current;
-    if (from === to || to < 0 || to >= current.length) return;
-    onCommitRef.current(moveOrderId(current, from, to));
-  };
-
-  const targetFor = (from: number, row: HTMLElement, clientX: number, clientY: number) => {
-    const list = row.parentElement?.getBoundingClientRect();
-    if (list && (clientX < list.left || clientX > list.right)) return from;
-    const current = idsRef.current;
-    for (const [index, id] of current.entries()) {
-      const head = rowsRef.current.get(id)?.firstElementChild;
-      if (!head) continue;
-      const rect = head.getBoundingClientRect();
-      if (clientY < rect.top + rect.height / 2) return index > from ? index - 1 : index;
-    }
-    return current.length - 1;
-  };
-
-  const startDrag = (event: ReactPointerEvent<HTMLButtonElement>, id: string) => {
-    if (disabled || event.button !== 0 || stopRef.current) return;
-    const from = idsRef.current.indexOf(id);
-    const row = rowsRef.current.get(id);
-    if (from < 0 || !row) return;
-    event.preventDefault();
-    const pointerId = event.pointerId;
-    let target = from;
-    setDrag({ id, target });
-    const track = (move: PointerEvent) => {
-      if (move.pointerId !== pointerId) return;
-      target = targetFor(from, row, move.clientX, move.clientY);
-      setDrag((current) => (current?.target === target ? current : { id, target }));
-    };
-    const release = (up: PointerEvent) => {
-      if (up.pointerId !== pointerId) return;
-      track(up);
-      stop();
-      commit(from, target);
-    };
-    const stop = () => {
-      window.removeEventListener('pointermove', track);
-      window.removeEventListener('pointerup', release);
-      window.removeEventListener('pointercancel', stop);
-      window.removeEventListener('blur', stop);
-      stopRef.current = null;
-      setDrag(null);
-    };
-    stopRef.current = stop;
-    window.addEventListener('pointermove', track);
-    window.addEventListener('pointerup', release);
-    window.addEventListener('pointercancel', stop);
-    window.addEventListener('blur', stop);
-  };
-
-  const handleKey = (event: ReactKeyboardEvent<HTMLButtonElement>, id: string) => {
-    if (disabled || !event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
-    event.preventDefault();
-    stopRef.current?.();
-    const from = idsRef.current.indexOf(id);
-    refocusRef.current = id;
-    commit(from, from + (event.key === 'ArrowUp' ? -1 : 1));
-  };
-
-  const fromIndex = drag ? ids.indexOf(drag.id) : -1;
-  return (id, title) => {
-    const index = ids.indexOf(id);
-    const dropTarget = drag && drag.target !== fromIndex && drag.target === index;
-    return {
-      articleRef: (node: HTMLElement | null) => {
-        if (node) rowsRef.current.set(id, node);
-        else rowsRef.current.delete(id);
+  const reorderable = ids.length > 1 && !disabled;
+  const { drag, listRef, beginDrag, moveDrag, endDrag, clearGesture, keyDown, rowStyle } =
+    usePointerReorder<HTMLElement>({
+      ids,
+      disabled: !reorderable,
+      rowSelector: '.harness-block',
+      touch: true,
+      onReorder: (from, to) => {
+        const refuse = refusedRef.current;
+        refusedRef.current = false;
+        if (!refuse && from !== to) onCommit(moveOrderId(ids, from, to));
       },
-      dragging: drag?.id === id,
-      dropPosition: dropTarget ? (drag.target > fromIndex ? 'after' : 'before') : undefined,
-      leading: (
-        <button
-          ref={(node) => {
-            if (node) gripsRef.current.set(id, node);
-            else gripsRef.current.delete(id);
-          }}
-          type="button"
-          className="harness-system-grip"
-          aria-label={t('Move {{item}}', { item: title })}
-          aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-          title={t('Move {{item}} · drag or Alt + ↑ ↓', { item: title })}
-          disabled={disabled || ids.length < 2}
-          onPointerDown={(event) => startDrag(event, id)}
-          onKeyDown={(event) => handleKey(event, id)}
-        >
-          <GripVertical aria-hidden="true" size={14} />
-        </button>
-      ),
-    };
+    });
+
+  const track = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    moveDrag(event);
+    if (event.currentTarget.dataset.dragging !== 'true') return;
+    const list = listRef.current?.getBoundingClientRect();
+    const off = list !== undefined && (event.clientX < list.left || event.clientX > list.right);
+    refusedRef.current = off;
+    setRefused(off);
   };
+
+  const lifted = drag?.moved ? drag.id : null;
+  const holding = lifted !== null && refused;
+
+  return (id, title) => ({
+    lifted: id === lifted,
+    // A refused drop keeps the other rules where they are.
+    style: holding ? undefined : rowStyle(ids.indexOf(id)),
+    articleRef: (node: HTMLElement | null) => {
+      if (node) listRef.current = node.parentElement;
+    },
+    leading: (
+      <button
+        ref={(node) => {
+          if (node) gripsRef.current.set(id, node);
+          else gripsRef.current.delete(id);
+        }}
+        type="button"
+        className="harness-system-grip"
+        aria-label={t('Move {{item}}', { item: title })}
+        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+        title={t('Move {{item}} · drag or Alt + ↑ ↓', { item: title })}
+        disabled={!reorderable}
+        data-drag-handle={reorderable ? 'touch' : undefined}
+        data-drag-invalid={lifted === id && refused ? '' : undefined}
+        onPointerDown={(event) => {
+          refusedRef.current = false;
+          setRefused(false);
+          beginDrag(event, id);
+        }}
+        onPointerMove={track}
+        onPointerUp={endDrag}
+        onPointerCancel={clearGesture}
+        onKeyDown={(event) => {
+          refusedRef.current = false;
+          keyDown(event, id);
+          if (event.defaultPrevented) refocusRef.current = id;
+        }}
+      >
+        <GripVertical aria-hidden="true" size={14} />
+      </button>
+    ),
+  });
 }
 
 interface InstructionDraftState {
@@ -478,7 +440,7 @@ export function HarnessSystemPanel(context: PanelContext) {
   const dragProps = useHarnessRowReorder(
     sharedIds,
     (next) => void controller.saveGroupOrder('shared', next),
-    controller.busy
+    controller.resetting
   );
 
   const canReset =

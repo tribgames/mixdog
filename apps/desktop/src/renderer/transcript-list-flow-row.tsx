@@ -127,8 +127,7 @@ export function renderFlowRow(
       </MarkdownParseOffscreenContext.Provider>
     </div>
   );
-  // A prompt sent, the gap above it and the working line under it show in the frame the send lands, then ease up
-  // together.
+  // A prompt sent, the gap above it and the working line under it land whole in the frame the send lands.
   const leads =
     row._tag === 'UserMessage' ||
     (row._tag === 'TurnGap' && rows[index + 1]?._tag === 'UserMessage') ||
