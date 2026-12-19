@@ -17,7 +17,7 @@ SERVICE_NAME=mixdog-relay-dev
 LOCK_FILE=/run/mixdog-relay-dev-deploy.lock
 
 [[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+$ ]]
-[[ "$PORT" =~ ^[0-9]+$ ]] && (( PORT >= 1 && PORT <= 65535 ))
+[[ "$PORT" =~ ^[0-9]+$ ]] && ((PORT >= 1 && PORT <= 65535))
 [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
 [[ -z "$DESKTOP_VERSION" || "$DESKTOP_VERSION" =~ ^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$ ]]
 [[ "$(id -u)" = 0 ]]

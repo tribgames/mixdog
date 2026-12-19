@@ -59,7 +59,11 @@ test('the boot report store follows the window bridge: counts only when they cou
   });
   assert.deepEqual(store.get(), { progress: null, failure: null, updating: false }, 'nothing before a report');
   report({ progress: { done: 3, total: 10 }, failure: null });
-  assert.deepEqual(store.get().progress, { stage: 'rebuild', done: 3, total: 10, boot: null }, 'an older main names no stage');
+  assert.deepEqual(
+    store.get().progress,
+    { stage: 'rebuild', done: 3, total: 10, boot: null },
+    'an older main names no stage'
+  );
   report({ progress: { done: 99, total: 10 }, failure: null });
   assert.deepEqual(store.get().progress, { stage: 'rebuild', done: 10, total: 10, boot: null }, 'never past the total');
   report({ progress: { done: 4, total: 10, boot: 1 }, failure: null });

@@ -62,8 +62,18 @@ test('speech that reads only in a listed voice starts in its first voice instead
     { id: '7102354325850034689', label: 'Adorable Girl' },
     { id: '7130515992936976897', label: 'Jessie' },
   ];
-  const spec = { defaultModel: model.id, controls: {}, models: [{ ...model, controls: { voices, voiceRequired: true } }] };
-  const lane = { id: 'dreamina', label: 'Dreamina', authType: 'connector', authProvider: 'dreamina', authenticated: true };
+  const spec = {
+    defaultModel: model.id,
+    controls: {},
+    models: [{ ...model, controls: { voices, voiceRequired: true } }],
+  };
+  const lane = {
+    id: 'dreamina',
+    label: 'Dreamina',
+    authType: 'connector',
+    authProvider: 'dreamina',
+    authenticated: true,
+  };
   let options = { ...DEFAULT_STUDIO_OPTIONS };
   function Probe() {
     const [state, setOptions] = React.useState(DEFAULT_STUDIO_OPTIONS);
@@ -534,9 +544,24 @@ test('referenceLimits narrows Grok duration slider, resolution chip and requestO
     maxVoices: 3,
   };
   const cases = [
-    { label: 'two pinned frames', options: { ...DEFAULT_STUDIO_OPTIONS, resolution: '1080p', referenceMode: 'first_last_frame' }, way: 'first_last_frame', referenceCount: 2 },
-    { label: 'reference images', options: { ...DEFAULT_STUDIO_OPTIONS, resolution: '1080p', referenceMode: 'references' }, way: 'references', referenceCount: 1 },
-    { label: 'chosen voice without images', options: { ...DEFAULT_STUDIO_OPTIONS, resolution: '1080p', referenceMode: 'first_last_frame', voice: 'ava' }, way: 'first_last_frame', referenceCount: 0 },
+    {
+      label: 'two pinned frames',
+      options: { ...DEFAULT_STUDIO_OPTIONS, resolution: '1080p', referenceMode: 'first_last_frame' },
+      way: 'first_last_frame',
+      referenceCount: 2,
+    },
+    {
+      label: 'reference images',
+      options: { ...DEFAULT_STUDIO_OPTIONS, resolution: '1080p', referenceMode: 'references' },
+      way: 'references',
+      referenceCount: 1,
+    },
+    {
+      label: 'chosen voice without images',
+      options: { ...DEFAULT_STUDIO_OPTIONS, resolution: '1080p', referenceMode: 'first_last_frame', voice: 'ava' },
+      way: 'first_last_frame',
+      referenceCount: 0,
+    },
   ];
   for (const entry of cases) {
     const resRow = studioRouteRows({
@@ -862,7 +887,11 @@ test('a stand-in shown when nothing is remembered locally never overwrites the r
         })
       )
     );
-    assert.deepEqual(defaults, [], 'selecting a model in Studio must not overwrite media/defaults.json before generation');
+    assert.deepEqual(
+      defaults,
+      [],
+      'selecting a model in Studio must not overwrite media/defaults.json before generation'
+    );
   } finally {
     await act(async () => root.unmount());
     host.remove();

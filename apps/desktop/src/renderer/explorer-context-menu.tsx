@@ -129,7 +129,9 @@ export function explorerContextMenu({
         if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
         const current = Math.max(0, entries.indexOf(document.activeElement as HTMLButtonElement));
         event.preventDefault();
-        entries[wrappedNavigationIndex(event.key, current, entries.length, event.key === 'ArrowDown' ? 1 : -1)]?.focus();
+        entries[
+          wrappedNavigationIndex(event.key, current, entries.length, event.key === 'ArrowDown' ? 1 : -1)
+        ]?.focus();
       }}
     >
       {sheet && <PhoneSheetHead title={menu.background ? t('Files') : menu.name} />}

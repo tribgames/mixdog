@@ -439,7 +439,10 @@ test('composers can send only while the link is not in an outage, with no connec
 
 test('the PC-offline close is transient and keeps the stored pairing', () => {
   for (const deviceKeys of [false, true]) {
-    assert.equal(isInvalidRemotePairingClose({ code: REMOTE_DESKTOP_OFFLINE_CLOSE, reason: 'desktop offline' }, deviceKeys), false);
+    assert.equal(
+      isInvalidRemotePairingClose({ code: REMOTE_DESKTOP_OFFLINE_CLOSE, reason: 'desktop offline' }, deviceKeys),
+      false
+    );
     assert.equal(isInvalidRemotePairingClose({ code: 4005, reason: '' }, deviceKeys), true);
   }
 });

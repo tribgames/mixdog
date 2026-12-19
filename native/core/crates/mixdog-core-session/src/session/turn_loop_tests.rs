@@ -742,10 +742,7 @@ async fn a_request_left_open_by_an_earlier_runs_call_pauses_no_later_turn() {
     };
     at(&rig, 1_000);
     turn(&handle, "start it in the background", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || {
-        rig.sink.events().iter().any(|event| matches!(event, ServerRequestEvent::Published(_))).then_some(())
-    })
-    .await;
+    eventually_on!(&[&handle.cell.stepped], || { rig.sink.events().iter().any(|event| matches!(event, ServerRequestEvent::Published(_))).then_some(()) }).await;
     eventually_on!(&[&handle.cell.stepped], || (ends().len() == 1).then_some(())).await;
 
     at(&rig, 100_000);

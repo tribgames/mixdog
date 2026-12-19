@@ -15,9 +15,7 @@ export function ClientManagedProviders({ setup }: { setup: RecordValue }) {
   );
   return (
     <>
-      <p>
-        {t('Uses providers from your desktop; manage accounts locally.')}
-      </p>
+      <p>{t('Uses providers from your desktop; manage accounts locally.')}</p>
       {setup.unavailable === true ? (
         <ListEmpty text={t('Connect the desktop to view its providers.')} />
       ) : (

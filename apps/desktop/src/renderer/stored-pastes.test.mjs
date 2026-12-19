@@ -233,7 +233,9 @@ test('a paste arriving re-renders the row that shows it, not every row', async (
   }
   try {
     await act(async () =>
-      root.render(React.createElement('div', null, React.createElement(Row, { id: 'a' }), React.createElement(Row, { id: 'b' })))
+      root.render(
+        React.createElement('div', null, React.createElement(Row, { id: 'a' }), React.createElement(Row, { id: 'b' }))
+      )
     );
     const before = { ...renders };
     await act(async () => {

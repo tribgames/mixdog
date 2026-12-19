@@ -82,9 +82,7 @@ export function studioMissingText(
     if (frames.requiredKeyframes.length) return t('Fill the empty keyframe.');
   }
   const least = controls.minReferences ?? 0;
-  return least > 1
-    ? t('Add at least {{count}} images.', { count: least })
-    : t('Add an image first.');
+  return least > 1 ? t('Add at least {{count}} images.', { count: least }) : t('Add an image first.');
 }
 
 /** A Dreamina price one run may not spend: over the per-run limit, or over the credits left (the account reports

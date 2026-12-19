@@ -527,9 +527,7 @@ export function useConversationRowRenderer({
   const turnLoop = useMemo(() => {
     const live = turnLoopOf(liveItems, liveLoop);
     const next =
-      settledItems === liveItems
-        ? live
-        : { ends: new Map([...turnLoopOf(settledItems, liveLoop).ends, ...live.ends]) };
+      settledItems === liveItems ? live : { ends: new Map([...turnLoopOf(settledItems, liveLoop).ends, ...live.ends]) };
     const previous = turnLoopRef.current;
     if (previous && sameTurnLoop(previous, next)) return previous;
     turnLoopRef.current = next;

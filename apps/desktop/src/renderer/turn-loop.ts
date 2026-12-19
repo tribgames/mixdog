@@ -72,7 +72,8 @@ export function turnLoopOf(items: readonly TranscriptItem[], live: LiveLoop): Tu
     const open = live.open?.startedAt === startedAt && settledAt === undefined ? live.open : null;
     const followed = ends.slice(index + 1).some((later) => positive(later.loopStartedAt) === startedAt);
     // An open loop that waits on no agent or shell job waits on a report or continuation owed: a turn of it follows.
-    const continues = followed || live.runningStartedAt === startedAt || Boolean(open && open.agents + open.shells === 0);
+    const continues =
+      followed || live.runningStartedAt === startedAt || Boolean(open && open.agents + open.shells === 0);
     byId.set(String(end.id), {
       continues,
       ...(settledAt === undefined ? {} : { settledAt }),

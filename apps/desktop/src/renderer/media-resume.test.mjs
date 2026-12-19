@@ -249,7 +249,11 @@ test('a stream whose session ended waits for the next one; a failure is recovere
     assert.deepEqual([renewals, errors], [0, 1], 'recovered once already: the refusal that follows is told');
     node.seek(7);
     node.fail(4);
-    assert.deepEqual([renewals, errors], [1, 1], 'after the user sought, a refusal resolves the URL again (a lease that ended)');
+    assert.deepEqual(
+      [renewals, errors],
+      [1, 1],
+      'after the user sought, a refusal resolves the URL again (a lease that ended)'
+    );
     await turn();
     assert.equal(errors, 2, "resolved to the same URL: the failure is the item's own");
     node.fail(4);
@@ -366,7 +370,11 @@ test('a stream renewed at 90 s that the user seeks back in and plays renews agai
   node.pause();
   node.seek(60, false);
   node.fail(4);
-  assert.deepEqual(counts, { renewals: 2, errors: 0 }, 'the user acted on the replacement: its lease is renewed in turn');
+  assert.deepEqual(
+    counts,
+    { renewals: 2, errors: 0 },
+    'the user acted on the replacement: its lease is renewed in turn'
+  );
 });
 
 test('a stream that stays paused after its renewal renews again when its new lease ends at the user seeking', async () => {

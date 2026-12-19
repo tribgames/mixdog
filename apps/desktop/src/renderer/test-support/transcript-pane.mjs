@@ -175,7 +175,8 @@ export async function mountTranscriptPane(t, { list = false, agentMode = false }
     const toolFiles = files.filter((entry) => !entry.outsideTools && !entry.outside);
     const appliedTools = toolFiles.filter((entry) => entry.state !== 'reverted');
     const canUndo = view.sealed && appliedTools.length > 0 && appliedTools.every((entry) => entry.revertable !== false);
-    const canReapply = view.sealed && toolFiles.some((entry) => entry.state === 'reverted' && entry.revertable !== false);
+    const canReapply =
+      view.sealed && toolFiles.some((entry) => entry.state === 'reverted' && entry.revertable !== false);
     const reason =
       view.sealed && toolFiles.length === 0 && files.some((entry) => entry.outsideTools)
         ? 'changed during this turn, outside file tools'

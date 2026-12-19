@@ -444,11 +444,14 @@ test('theme palettes, panel surfaces and italic labels remain readable in dark a
       assert.notEqual(bubble.background, 'rgba(0, 0, 0, 0)', theme);
       assert.deepEqual([selected.shadow, bubble.shadow], ['none', 'none'], theme);
       if (theme === 'light') {
-        assert.deepEqual([selected.background, bubble.background], [
-          'rgb(230, 230, 230)',
-          // 5% of the #222 ink over the #fcfcfc sheet.
-          'color(srgb 0.94549 0.94549 0.94549)',
-        ]);
+        assert.deepEqual(
+          [selected.background, bubble.background],
+          [
+            'rgb(230, 230, 230)',
+            // 5% of the #222 ink over the #fcfcfc sheet.
+            'color(srgb 0.94549 0.94549 0.94549)',
+          ]
+        );
       }
       // Popups keep the base plate in both themes; border and shadow lift them.
       assert.equal(items.popup, items.base, 'popup plate');

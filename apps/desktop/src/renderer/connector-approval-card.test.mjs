@@ -146,7 +146,10 @@ test('each remembered choice names what is stored: the action category for categ
     outbound: { category: 'comment' },
     remember: ['once', 'agent'],
   });
-  assert.equal(implicitCategory[1].desc, "Post a comment from any tool won't ask again for Mailer, in any conversation");
+  assert.equal(
+    implicitCategory[1].desc,
+    "Post a comment from any tool won't ask again for Mailer, in any conversation"
+  );
   // A per-tool grant (e.g. a hook ask on an outbound call) names that tool, never the category.
   const toolSend = rows({
     kind: 'outbound',

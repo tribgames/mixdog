@@ -211,7 +211,13 @@ test('a revert the core left untouched shows its reason instead of passing as do
               files: [{ path: 'src/cart.js', status: 'A' }],
               undoResult: {
                 status: 'unchanged',
-                outcomes: [{ path: 'src/cart.js', status: 'left_untouched_conflict', detail: 'src/Cart.js existed at turn start' }],
+                outcomes: [
+                  {
+                    path: 'src/cart.js',
+                    status: 'left_untouched_conflict',
+                    detail: 'src/Cart.js existed at turn start',
+                  },
+                ],
                 notCoveredScopes: [],
               },
             },

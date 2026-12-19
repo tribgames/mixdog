@@ -96,16 +96,18 @@ export function resolveDevRelayTarget({
     throw new Error(`Dev relay port "${port}" must be an integer in 1..65535.`);
   }
   if (resolvedPort === PRODUCTION_RELAY_PORT) {
-    throw new Error(
-      `Refusing production relay port ${PRODUCTION_RELAY_PORT} for a dev relay target.`
-    );
+    throw new Error(`Refusing production relay port ${PRODUCTION_RELAY_PORT} for a dev relay target.`);
   }
   if (resolvedPort < 1024) {
     throw new Error(`Dev relay port "${port}" must be an unprivileged port in 1024..65535.`);
   }
 
   const forbiddenDomains = new Set(
-    [PRODUCTION_RELAY_DOMAIN, productionDomain, ...(Array.isArray(extraProductionDomains) ? extraProductionDomains : [])]
+    [
+      PRODUCTION_RELAY_DOMAIN,
+      productionDomain,
+      ...(Array.isArray(extraProductionDomains) ? extraProductionDomains : []),
+    ]
       .map(normalizeDomain)
       .filter(Boolean)
   );
@@ -125,9 +127,7 @@ export function resolveDevRelayTarget({
   const resolvedRemoteTool = normalizePosixPath(remoteTool, 'remoteTool');
 
   if (sameOrInsidePosixPath(resolvedInstallDir, PRODUCTION_RELAY_INSTALL_DIR)) {
-    throw new Error(
-      `Refusing to deploy locally to production relay install directory "${resolvedInstallDir}".`
-    );
+    throw new Error(`Refusing to deploy locally to production relay install directory "${resolvedInstallDir}".`);
   }
   if (sameOrInsidePosixPath(resolvedDataDir, PRODUCTION_RELAY_DATA_DIR)) {
     throw new Error(`Refusing to deploy locally to production relay data directory "${resolvedDataDir}".`);
@@ -154,7 +154,9 @@ export function resolveDevRelayTarget({
     throw new Error('Refusing to reuse production staging or install paths for a dev relay deploy.');
   }
 
-  const resolvedService = String(serviceName || '').trim().replace(/\.service$/i, '');
+  const resolvedService = String(serviceName || '')
+    .trim()
+    .replace(/\.service$/i, '');
   if (!SERVICE_NAME_PATTERN.test(resolvedService)) {
     throw new Error(`Dev relay service name "${serviceName}" is invalid.`);
   }
@@ -166,7 +168,11 @@ export function resolveDevRelayTarget({
     throw new Error(`Dev relay service user "${serviceUser}" must be distinct from "${PRODUCTION_RELAY_SERVICE}".`);
   }
   const resolvedDeployScript = String(deployScript || '').trim();
-  if (!resolvedDeployScript || resolvedDeployScript.endsWith('/deploy-release.sh') || resolvedDeployScript === 'deploy-release.sh') {
+  if (
+    !resolvedDeployScript ||
+    resolvedDeployScript.endsWith('/deploy-release.sh') ||
+    resolvedDeployScript === 'deploy-release.sh'
+  ) {
     throw new Error(`Refusing to invoke production deploy script "${resolvedDeployScript}" from local deploy.`);
   }
 
@@ -361,7 +367,9 @@ export function planRelayManualSteps({
     const quotedFiles = cleanDirty.map((file) => (/\s/.test(file) ? `"${file}"` : file)).join(' ');
     steps.push(`Commit the relay source changes:\n     git add -- ${quotedFiles}\n     git commit -m "update relay"`);
     steps.push(`Push the branch:\n     git push ${pushTarget}`);
-    steps.push('Dispatch the Linux relay CI build for the pushed commit:\n     gh workflow run mixdogd-build.yml -f ref=$(git rev-parse HEAD)');
+    steps.push(
+      'Dispatch the Linux relay CI build for the pushed commit:\n     gh workflow run mixdogd-build.yml -f ref=$(git rev-parse HEAD)'
+    );
     steps.push('Wait for the workflow run to finish:\n     gh run watch');
     steps.push(`Re-run the deploy:\n     ${deployCommand}`);
   } else if (!headPushed) {

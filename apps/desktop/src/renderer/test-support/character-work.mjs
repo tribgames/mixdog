@@ -26,7 +26,11 @@ const anchored = (regexp) => regexp.sticky || (regexp.source.startsWith('^') && 
 
 const COSTS = [
   [String.prototype, 'split', (string) => string.length],
-  [String.prototype, 'includes', (string, [needle, from], found) => forward(string, needle, from, found ? string.indexOf(needle, from) : -1)],
+  [
+    String.prototype,
+    'includes',
+    (string, [needle, from], found) => forward(string, needle, from, found ? string.indexOf(needle, from) : -1),
+  ],
   [String.prototype, 'indexOf', (string, [needle, from], found) => forward(string, needle, from, found)],
   [
     String.prototype,

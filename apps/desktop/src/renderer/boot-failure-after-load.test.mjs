@@ -107,7 +107,8 @@ test('a launch main stopped after the window opened is the failure card; Try aga
     act(async () => {
       connection.status = status;
       for (const listener of [...linkListeners]) listener();
-      for (const listener of [...sectionListeners]) listener({ kind: 'status', status, link: { attempt, closed: null } });
+      for (const listener of [...sectionListeners])
+        listener({ kind: 'status', status, link: { attempt, closed: null } });
     });
   // The connection's dial: the link is ready once the connector's open resolves.
   const sink = { frame() {}, closed() {} };

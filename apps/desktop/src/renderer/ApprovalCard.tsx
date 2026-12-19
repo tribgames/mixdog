@@ -867,7 +867,9 @@ function editFiles(tool: string, args: Record<string, unknown> | null): EditFile
   const path = text(args.file_path) || text(args.path) || text(args.notebook_path);
   const pairs = Array.isArray(args.edits)
     ? // An `edit` by lines names the lines it replaces, not their text: only its new `text` shows.
-      args.edits.map(asRecord).map((edit) => [text(edit?.old_string), text(edit?.new_string) || text(edit?.text)] as const)
+      args.edits
+        .map(asRecord)
+        .map((edit) => [text(edit?.old_string), text(edit?.new_string) || text(edit?.text)] as const)
     : [[text(args.old_string), text(args.new_string || args.new_source)] as const];
   const content = text(args.content);
   const lines = content

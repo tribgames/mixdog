@@ -65,5 +65,9 @@ test("a server window's workspace is not covered by this PC's failed start", asy
     })
   );
   assert.equal(document.querySelector('.desktop-boot-failure'), null, "no card about this PC's core");
-  assert.equal(document.querySelector('.desktop-boot-gate-content').hasAttribute('inert'), false, 'the workspace stays usable');
+  assert.equal(
+    document.querySelector('.desktop-boot-gate-content').hasAttribute('inert'),
+    false,
+    'the workspace stays usable'
+  );
 });

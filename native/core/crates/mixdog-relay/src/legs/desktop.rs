@@ -153,10 +153,9 @@ impl Hub {
     /// `attachDesktop` and the start of `runDesktopLeg`: a desktop leg connected as `device_id`. A redial reuses the previous entry:
     /// its phones stay attached, the old socket is terminated when it still holds unflushed output (failing its flush callbacks so
     /// each phone's uplink is released at once) and otherwise closed 4000 `superseded`, its pending media is failed and the media
-    /// lane reset. The
-    /// new connection starts from the floor of its own declaration; it is told what this relay publishes, then what the registered
-    /// areas send on connect, and then every phone still attached is announced to it (a fresh challenge re-arms each phone's timer on
-    /// the socket it already has).
+    /// lane reset. The new connection starts from the floor of its own declaration; it is told what this relay publishes, then what
+    /// the registered areas send on connect, and then every phone still attached is announced to it (a fresh challenge re-arms each
+    /// phone's timer on the socket it already has).
     pub fn attach_desktop(self: &Arc<Self>, device_id: &str, socket: SocketRef, ingress: Option<IngressInstall>) -> DesktopHandle {
         let ingress = ingress.map(|install| install(LegKind::Desktop));
         let liveness = Liveness::new();

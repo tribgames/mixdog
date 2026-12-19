@@ -485,7 +485,9 @@ test('compaction-limit-reached renders localized copy only for no_progress and f
     const localized = localizeSessionNotice(noProgressNotice);
     assert.ok(localized, 'no_progress reason must localize');
     assert.match(localized.text, /3회/);
-    await act(async () => root.render(React.createElement(TranscriptRow, { item: noProgressNotice, sessionId: 'sess-1' })));
+    await act(async () =>
+      root.render(React.createElement(TranscriptRow, { item: noProgressNotice, sessionId: 'sess-1' }))
+    );
     assert.equal(document.querySelector('.notice.warn')?.textContent, localized.text);
 
     for (const params of [{ reason: 'cycle_limit', count: '5', limit: '5' }, { limit: '5' }]) {
@@ -500,7 +502,9 @@ test('compaction-limit-reached renders localized copy only for no_progress and f
       };
       assert.equal(sessionNoticeText({ code: 'compaction-limit-reached', params }), null);
       assert.equal(localizeSessionNotice(legacyNotice), null);
-      await act(async () => root.render(React.createElement(TranscriptRow, { item: legacyNotice, sessionId: 'sess-1' })));
+      await act(async () =>
+        root.render(React.createElement(TranscriptRow, { item: legacyNotice, sessionId: 'sess-1' }))
+      );
       assert.equal(document.querySelector('.notice.warn')?.textContent, legacyText);
     }
   } finally {

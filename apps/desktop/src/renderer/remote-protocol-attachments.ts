@@ -97,7 +97,9 @@ async function readStoredImage(host: PhoneProtocolHost, ref: string): Promise<st
     let page: string;
     try {
       const params = { digest: `sha256:${ref}`, offset: bytes.length, length: PAGE_BYTES };
-      const answer = (await host.client().call('blob/read' as never, params as never)) as { bytesB64: string | Uint8Array };
+      const answer = (await host.client().call('blob/read' as never, params as never)) as {
+        bytesB64: string | Uint8Array;
+      };
       page = binaryText(answer.bytesB64);
     } catch (error) {
       const reason = failureReason(error);
@@ -126,8 +128,11 @@ async function readLocalFile(host: PhoneProtocolHost, path: unknown): Promise<un
       file.size,
       LOCAL_PAGE_BYTES,
       async (offset, length) =>
-        ((await rpc(host, 'transfer/readRange', { transferId, version, offset, length })) as { data: string | Uint8Array })
-          .data,
+        (
+          (await rpc(host, 'transfer/readRange', { transferId, version, offset, length })) as {
+            data: string | Uint8Array;
+          }
+        ).data,
       (data, offset) => {
         pages[offset / LOCAL_PAGE_BYTES] = data;
         return true;

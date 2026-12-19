@@ -74,7 +74,11 @@ test('a failed turn keeps earlier statusdone rows instead of swallowing them whe
     turnKeys: ['turn', 'turn'],
     failedTurns: new Set(),
   }).rows;
-  assert.equal(beforeRows.some((row) => row.item?.id === 's1'), true, 'statusdone renders while turn runs');
+  assert.equal(
+    beforeRows.some((row) => row.item?.id === 's1'),
+    true,
+    'statusdone renders while turn runs'
+  );
 
   const afterItems = [...beforeItems, { kind: 'turndone', id: 'd1', status: 'failed', detail: 'Provider error' }];
   const afterRows = projectSettledTranscriptRows({
@@ -83,7 +87,11 @@ test('a failed turn keeps earlier statusdone rows instead of swallowing them whe
     turnKeys: ['turn', 'turn', 'turn'],
     failedTurns: new Set(['turn']),
   }).rows;
-  assert.equal(afterRows.some((row) => row.item?.id === 's1'), true, 'statusdone stays visible after turn fails');
+  assert.equal(
+    afterRows.some((row) => row.item?.id === 's1'),
+    true,
+    'statusdone stays visible after turn fails'
+  );
   assert.equal(afterRows.at(-1)?._tag, 'Error');
   assert.ok(afterRows.length >= beforeRows.length, 'row count does not drop when failure lands');
 });

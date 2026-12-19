@@ -75,14 +75,14 @@ export function AccountPolicyMenu({
       'limit',
       t('Switch at limit'),
       t(
-        'Moves to the usable account with the most headroom when a limit is reached, or to the first usable one in the list if any of them has no usage reading from the past hour.',
+        'Moves to the usable account with the most headroom when a limit is reached, or to the first usable one in the list if any of them has no usage reading from the past hour.'
       ),
     ],
     [
       'headroom',
       t('Most headroom first'),
       t(
-        'Each new conversation starts on the usable account with the most usage left, or on the first usable one in the list if any of them has no usage reading from the past hour.',
+        'Each new conversation starts on the usable account with the most usage left, or on the first usable one in the list if any of them has no usage reading from the past hour.'
       ),
     ],
   ];

@@ -42,9 +42,7 @@ if (launchApplication) {
   // route it to the native save bridge instead.
   if (nativeAppInfo()) void import('./native-download-hook').then((hook) => hook.installNativeDownloadHook(document));
   if (remoteBrowser) {
-    void import('./markdown-body-loader')
-      .then((module) => module.preloadMarkdownBody())
-      .catch(() => undefined);
+    void import('./markdown-body-loader').then((module) => module.preloadMarkdownBody()).catch(() => undefined);
   }
   const languageReady = import('./i18n').then((module) => module.initUiLanguage());
   // Web-only early CSS fetch: bootstrap still imports this module and remains

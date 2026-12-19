@@ -282,9 +282,15 @@ test('a reply completing mid-reveal reveals its rest over frames, fading in, and
     // The first step lands on the frames right after the completion is committed and painted; the last, on the first
     // frame at or after REVEAL_END_MS from the completion.
     const startedAfter = steps[0].t - completedAt;
-    assert.ok(startedAfter <= 2 * FRAME_MS, `revealing from the completion's next frames (${Math.round(startedAfter)} ms)`);
+    assert.ok(
+      startedAfter <= 2 * FRAME_MS,
+      `revealing from the completion's next frames (${Math.round(startedAfter)} ms)`
+    );
     const took = wholeAt - completedAt;
-    assert.ok(took <= REVEAL_END_MS + FRAME_MS, `all of it within REVEAL_END_MS of the completion (${Math.round(took)} ms)`);
+    assert.ok(
+      took <= REVEAL_END_MS + FRAME_MS,
+      `all of it within REVEAL_END_MS of the completion (${Math.round(took)} ms)`
+    );
     const settledAfter = settledFrame.t - completedAt;
     assert.ok(
       settledAfter >= took + FADE_MS - 50 && settledAfter <= took + FADE_MS + 200,

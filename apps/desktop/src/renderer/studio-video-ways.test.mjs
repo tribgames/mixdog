@@ -82,7 +82,11 @@ test('a video run sends only what its way takes, and names the way', () => {
 });
 
 test('an extension sends its one video with the seconds it adds, and waits for one', () => {
-  const extend = studioPickWay({ ...DEFAULT_STUDIO_OPTIONS, duration: 12, referenceMode: 'references' }, omni, 'extend');
+  const extend = studioPickWay(
+    { ...DEFAULT_STUDIO_OPTIONS, duration: 12, referenceMode: 'references' },
+    omni,
+    'extend'
+  );
   const ctx = studioSlotContext(omni, 'video', extend);
   const withoutVideo = studioShownAttachments(studioAttachmentsFrom([pic('a')], [], ctx));
   assert.equal(studioWayMissing(omni, ctx.way, withoutVideo), true, 'no video to extend yet');
@@ -131,10 +135,7 @@ test('replacing a rework source video keeps the old one for the other ways', () 
   const extendCtx = studioSlotContext(omni, 'video', studioPickWay(DEFAULT_STUDIO_OPTIONS, omni, 'extend'));
   const refsCtx = studioSlotContext(omni, 'video', studioPickWay(DEFAULT_STUDIO_OPTIONS, omni, 'references'));
   let state = studioAttachmentsFrom([], [video('a'), video('b')], extendCtx);
-  assert.deepEqual(
-    [state.videos.map((clip) => clip.name), state.keptVideos.map((clip) => clip.name)],
-    [['a'], ['b']]
-  );
+  assert.deepEqual([state.videos.map((clip) => clip.name), state.keptVideos.map((clip) => clip.name)], [['a'], ['b']]);
   state = studioSlotAdd(state, extendCtx, [{ kind: 'video', item: video('c') }]).state;
   assert.deepEqual(
     [state.videos.map((clip) => clip.name), state.keptVideos.map((clip) => clip.name)],
@@ -153,12 +154,7 @@ test('omni reference within a total sends and takes no more than that total', ()
   const omniWay = studioPickWay(DEFAULT_STUDIO_OPTIONS, capped, 'm2v');
   const ctx = studioSlotContext(capped, 'video', omniWay);
   const pictures = Array.from({ length: 9 }, (_, at) => pic(`p${at}`));
-  const held = [
-    clipAsset('video', 'v1'),
-    clipAsset('video', 'v2'),
-    clipAsset('video', 'v3'),
-    clipAsset('audio', 's1'),
-  ];
+  const held = [clipAsset('video', 'v1'), clipAsset('video', 'v2'), clipAsset('video', 'v3'), clipAsset('audio', 's1')];
   const state = studioAttachmentsFrom(pictures, held, ctx);
   const sent = studioShownAttachments(state);
   assert.equal(studioRoomSize(ctx.room), 12);
@@ -501,7 +497,9 @@ test('an emptied First frame or Extend source keeps its emptied mark after the l
     [extendAfterRestart.videos.map((clip) => clip.assetId), extendAfterRestart.keptVideos.map((clip) => clip.assetId)],
     [[], ['v2']]
   );
-  const filledExtend = studioSlotAdd(extendAfterRestart, extendCtx, [{ kind: 'video', item: clipAsset('video', 'v2') }]);
+  const filledExtend = studioSlotAdd(extendAfterRestart, extendCtx, [
+    { kind: 'video', item: clipAsset('video', 'v2') },
+  ]);
   assert.deepEqual(
     [
       filledExtend.added,

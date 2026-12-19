@@ -339,7 +339,10 @@ test('the desktop history page keeps a tool output whole; the phone page caps it
 
 test('a history page arriving after session deletion cannot restore its output cache', async () => {
   const page = Promise.withResolvers();
-  const { api } = adapter({ replies: { 'thread/items/list': page.promise, 'thread/delete': {} }, state: { items: [] } });
+  const { api } = adapter({
+    replies: { 'thread/items/list': page.promise, 'thread/delete': {} },
+    state: { items: [] },
+  });
   const before = totalBudgetedChars();
   const pending = api.readTranscriptHistory(S, { before: 'anchor', limit: 2 });
   await api.deleteSession(S);

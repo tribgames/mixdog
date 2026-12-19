@@ -29,9 +29,7 @@ after(restore);
 
 const { createRoot } = await import('react-dom/client');
 const { ComposerRouteLabel, useRouteLabelParts } = await import('./composer-route-label.tsx');
-const { CARD_RETURN_ROOM, syncComposerCardLayouts, useOneLineOverflow } = await import(
-  './composer-card-layout.ts'
-);
+const { CARD_RETURN_ROOM, syncComposerCardLayouts, useOneLineOverflow } = await import('./composer-card-layout.ts');
 const { ComposerModelLine } = await import('./ComposerFooter.tsx');
 const { useMenuDismiss } = await import('./menu-dismiss.ts');
 const { getComposerStyle, setComposerStyle } = await import('./composer-style-preference.ts');
@@ -654,11 +652,21 @@ test('card layout: syncComposerCardLayouts re-measures active bars synchronously
     return React.createElement(
       React.Fragment,
       null,
-      React.createElement('form', { ref: (el) => { form.current = el; bindWidth(el); }, 'data-overflow': String(overflow) }),
+      React.createElement('form', {
+        ref: (el) => {
+          form.current = el;
+          bindWidth(el);
+        },
+        'data-overflow': String(overflow),
+      }),
       React.createElement(
         'div',
         { ref: bindWidth, className: 'composer-model-line', style: { paddingLeft: '0px', paddingRight: '0px' } },
-        React.createElement('button', { type: 'button', className: 'composer-usage-readout', 'data-full-width': '200' }),
+        React.createElement('button', {
+          type: 'button',
+          className: 'composer-usage-readout',
+          'data-full-width': '200',
+        }),
         React.createElement('span', { className: 'composer-route-label', ref: sized(120) }),
         React.createElement(
           'span',

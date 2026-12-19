@@ -290,12 +290,18 @@ function collectText(scope, expected) {
   const parse = (value, where) => {
     const legacy = /^rgba?\(([^)]+)\)$/.exec(value);
     if (legacy) {
-      const parts = legacy[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+      const parts = legacy[1]
+        .split(/[\s,/]+/)
+        .filter(Boolean)
+        .map(Number);
       if (parts.length >= 3 && parts.every(Number.isFinite)) return { rgb: parts.slice(0, 3), alpha: parts[3] ?? 1 };
     }
     const srgb = /^color\(srgb ([^)]+)\)$/.exec(value);
     if (srgb) {
-      const parts = srgb[1].split(/[\s/]+/).filter(Boolean).map(Number);
+      const parts = srgb[1]
+        .split(/[\s/]+/)
+        .filter(Boolean)
+        .map(Number);
       if (parts.length >= 3 && parts.every(Number.isFinite)) {
         return { rgb: parts.slice(0, 3).map((part) => Math.min(255, Math.max(0, part * 255))), alpha: parts[3] ?? 1 };
       }
@@ -360,7 +366,10 @@ function collectText(scope, expected) {
       return false;
     };
     const boxes = [...rects]
-      .filter((r) => r.width >= 2 && r.height >= 4 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth)
+      .filter(
+        (r) =>
+          r.width >= 2 && r.height >= 4 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth
+      )
       .filter(uncovered)
       .map((r) => ({ x: r.left, y: r.top, w: r.width, h: r.height }));
     if (!boxes.length) return;
@@ -388,16 +397,29 @@ function collectText(scope, expected) {
       const range = document.createRange();
       range.selectNodeContents(node);
       const style = getComputedStyle(element);
-      const fill = style.webkitTextFillColor && !/^rgba?\(0, 0, 0, 0\)$/.test(style.webkitTextFillColor) ? style.webkitTextFillColor : style.color;
+      const fill =
+        style.webkitTextFillColor && !/^rgba?\(0, 0, 0, 0\)$/.test(style.webkitTextFillColor)
+          ? style.webkitTextFillColor
+          : style.color;
       add(element, node.textContent, range.getClientRects(), fill, exemptOf(element, false));
     }
-    for (const field of rootNode.querySelectorAll('textarea, input:not([type]), input[type="text"], input[type="search"]')) {
+    for (const field of rootNode.querySelectorAll(
+      'textarea, input:not([type]), input[type="text"], input[type="search"]'
+    )) {
       if (!visible(field)) continue;
       const box = field.getBoundingClientRect();
       const style = getComputedStyle(field);
       const pad = (side) => Number.parseFloat(style[`padding${side}`]) + Number.parseFloat(style[`border${side}Width`]);
-      const inner = [{ left: box.left + pad('Left'), top: box.top + pad('Top'), width: Math.min(box.width - pad('Left') - pad('Right'), 200), height: Math.min(box.height - pad('Top') - pad('Bottom'), Number.parseFloat(style.lineHeight) || 20), right: 0, bottom: 1 }]
-        .map((r) => ({ ...r, right: r.left + r.width, bottom: r.top + r.height }));
+      const inner = [
+        {
+          left: box.left + pad('Left'),
+          top: box.top + pad('Top'),
+          width: Math.min(box.width - pad('Left') - pad('Right'), 200),
+          height: Math.min(box.height - pad('Top') - pad('Bottom'), Number.parseFloat(style.lineHeight) || 20),
+          right: 0,
+          bottom: 1,
+        },
+      ].map((r) => ({ ...r, right: r.left + r.width, bottom: r.top + r.height }));
       if (field.value) {
         const fill = style.webkitTextFillColor || style.color;
         add(field, field.value, inner, fill, exemptOf(field, false));
@@ -520,11 +542,18 @@ async function auditPass(page, scope) {
     ? runs.map((run) => ({ ...run, boxes: run.boxes.map((box) => ({ ...box, x: box.x - clip.x, y: box.y - clip.y })) }))
     : runs;
   const capture = () =>
-    page.screenshot({ encoding: 'base64', optimizeForSpeed: true, captureBeyondViewport: false, ...(clip ? { clip } : {}) });
+    page.screenshot({
+      encoding: 'base64',
+      optimizeForSpeed: true,
+      captureBeyondViewport: false,
+      ...(clip ? { clip } : {}),
+    });
   const shown = await capture();
   const style = await page.addStyleTag({ content: glyphsFilled('transparent') });
   const recolor = async (fill) => {
-    await style.evaluate((node, css) => { node.textContent = css; }, glyphsFilled(fill));
+    await style.evaluate((node, css) => {
+      node.textContent = css;
+    }, glyphsFilled(fill));
     return capture();
   };
   const hidden = await capture();
@@ -571,7 +600,10 @@ async function openAudit(t) {
       {
         name: 'audit-stubs',
         setup(builder) {
-          builder.onResolve({ filter: /^virtual:sync-markdown-worker$/ }, (args) => ({ path: args.path, namespace: 'sync-worker' }));
+          builder.onResolve({ filter: /^virtual:sync-markdown-worker$/ }, (args) => ({
+            path: args.path,
+            namespace: 'sync-worker',
+          }));
           builder.onLoad({ filter: /.*/, namespace: 'sync-worker' }, () => ({
             resolveDir,
             loader: 'ts',
@@ -587,7 +619,10 @@ async function openAudit(t) {
               };`,
           }));
           builder.onResolve({ filter: /\?worker$/ }, (args) => ({ path: args.path, namespace: 'worker-stub' }));
-          builder.onLoad({ filter: /.*/, namespace: 'worker-stub' }, () => ({ contents: 'export default class {};', loader: 'js' }));
+          builder.onLoad({ filter: /.*/, namespace: 'worker-stub' }, () => ({
+            contents: 'export default class {};',
+            loader: 'js',
+          }));
           builder.onResolve({ filter: /monaco/ }, (args) => ({ path: args.path, namespace: 'without-editor' }));
           builder.onLoad({ filter: /.*/, namespace: 'without-editor' }, () => ({
             contents: 'module.exports = new Proxy({}, { get: () => () => null });',
@@ -612,7 +647,11 @@ async function openAudit(t) {
   page.on('request', (request) => {
     const url = request.url();
     const file = url.startsWith('http://mixdog.audit/') && served.get(url.slice('http://mixdog.audit/'.length));
-    if (file) request.respond({ contentType: url.endsWith('.jpg') ? 'image/jpeg' : 'application/octet-stream', body: Buffer.from(file) });
+    if (file)
+      request.respond({
+        contentType: url.endsWith('.jpg') ? 'image/jpeg' : 'application/octet-stream',
+        body: Buffer.from(file),
+      });
     else if (url.startsWith('http://mixdog.audit/'))
       request.respond({
         contentType: 'text/html',
@@ -635,16 +674,20 @@ async function openAudit(t) {
       .audit-block .route-sheet { position: relative !important; inset: auto !important; transform: none !important; }`,
   });
   // Freeze Date.now so running-tool elapsed text cannot tick across a width boundary mid-auditPass.
-  await page.addScriptTag({ content: 'window.process = { env: {}, platform: "win32" }; Date.now = () => 1767268800000;' });
+  await page.addScriptTag({
+    content: 'window.process = { env: {}, platform: "win32" }; Date.now = () => 1767268800000;',
+  });
   await page.addScriptTag({ content: bundle.outputFiles.find((entry) => entry.path.endsWith('.js')).text });
   assert.deepEqual(errors, [], 'the harness loads');
   return { page, errors };
 }
 
 async function mountPage(page, errors, key) {
-  await page.evaluate((key) => window.mount(key), key).catch((error) => {
-    throw new Error(`${error.message}\n${errors.join('\n')}`);
-  });
+  await page
+    .evaluate((key) => window.mount(key), key)
+    .catch((error) => {
+      throw new Error(`${error.message}\n${errors.join('\n')}`);
+    });
   const height = await page.evaluate(() => Math.ceil(document.documentElement.scrollHeight));
   await page.setViewport({ width: 1280, height, deviceScaleFactor: 1 });
 }
@@ -696,8 +739,14 @@ const EXPECTED = [
   ['tool row', '[data-audit="coding"] .tool-activity-header'],
   ['changed-line additions', '[data-audit="coding"] .tool-diff-counts > i'],
   ['changed-line deletions', '[data-audit="coding"] .tool-diff-counts > em'],
-  ['changed-line additions on an expanded row', '[data-audit="coding"] .tool-activity-item-header .tool-diff-counts > i'],
-  ['changed-line deletions on an expanded row', '[data-audit="coding"] .tool-activity-item-header .tool-diff-counts > em'],
+  [
+    'changed-line additions on an expanded row',
+    '[data-audit="coding"] .tool-activity-item-header .tool-diff-counts > i',
+  ],
+  [
+    'changed-line deletions on an expanded row',
+    '[data-audit="coding"] .tool-activity-item-header .tool-diff-counts > em',
+  ],
   ['notice', '[data-audit="coding"] .notice:not(.warn, .error)'],
   ['warning notice', '[data-audit="coding"] .notice.warn'],
   ['error notice', '[data-audit="coding"] .notice.error'],
@@ -822,7 +871,8 @@ test('every text the app draws holds 4.5:1 on what it is drawn on, in every look
       const runs = await auditLook(page, errors, look, mode);
       counts.push(`${look.name} ${mode}: ${runs.length}`);
       const measured = new Set(runs.filter((run) => Number.isFinite(run.ratio)).flatMap((run) => run.roles));
-      for (const { name } of EXPECTED) if (!measured.has(name)) failures.push(`${look.name} ${mode} [not measured] ${name}`);
+      for (const { name } of EXPECTED)
+        if (!measured.has(name)) failures.push(`${look.name} ${mode} [not measured] ${name}`);
       for (const run of runs) {
         const floor = run.exempt ? EXEMPT_FLOOR[run.exempt] : 4.5;
         if (run.clipText) failures.push(`${look.name} ${mode} [clip-text] ${run.where} "${run.text}"`);
@@ -830,7 +880,8 @@ test('every text the app draws holds 4.5:1 on what it is drawn on, in every look
           failures.push(
             `${look.name} ${mode} ${run.ratio.toFixed(3)}:1 ${run.exempt || ''} ${run.where} "${run.text}" ink ${run.ink.rgb}/${run.ink.alpha.toFixed(2)} on ${run.under}`
           );
-        else if (run.ratio < 4.5) exempted.push(`${look.name} ${mode} ${run.ratio.toFixed(3)}:1 ${run.exempt} "${run.text}"`);
+        else if (run.ratio < 4.5)
+          exempted.push(`${look.name} ${mode} ${run.ratio.toFixed(3)}:1 ${run.exempt} "${run.text}"`);
       }
     }
   }

@@ -285,7 +285,9 @@ test('Studio detail keeps media, rail and actions in frame on every surface size
         }
       }
       for (const control of frame.controls) {
-        const reach = control.scrolls ? { ...frame.card, top: control.box.top, bottom: control.box.bottom } : frame.card;
+        const reach = control.scrolls
+          ? { ...frame.card, top: control.box.top, bottom: control.box.bottom }
+          : frame.card;
         assert.ok(inside(control.box, reach), `${control.name} stays inside the card: ${label}`);
         assert.ok(control.labelOverflow <= 1, `${control.name} label fits its slot: ${label}`);
         // A glyph-only slot (the file's own actions where the bar is short) has no label line to keep whole.

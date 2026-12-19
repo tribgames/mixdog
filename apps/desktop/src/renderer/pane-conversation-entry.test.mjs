@@ -138,7 +138,11 @@ test("a visit entered with no rows, whose first rows the reveal then keeps hidde
   const reads = [];
   const view = await showPane(t, id, { reads, stuckScroll: true });
   await act(async () =>
-    view.pane.defaultSessionLaneStore.apply({ sessionId: id, frameSource: 'live', snapshot: { sessionId: id, items: [] } })
+    view.pane.defaultSessionLaneStore.apply({
+      sessionId: id,
+      frameSource: 'live',
+      snapshot: { sessionId: id, items: [] },
+    })
   );
   await view.settle();
   assert.equal(view.covered(), false, 'entered with no rows to show');
@@ -184,8 +188,16 @@ test("an entry whose reader is never placed (its end pin does not land): past a 
   assert.ok(view.retry(), 'an attempt that fails again offers Retry again');
   const stages = view.diagnostics.filter((event) => event.stage.startsWith('entry-'));
   assert.deepEqual(
-    stages.filter((event) => ['entry-start', 'entry-lane', 'entry-unavailable', 'entry-retry', 'entry-visible'].includes(event.stage)).map((event) => event.stage),
+    stages
+      .filter((event) =>
+        ['entry-start', 'entry-lane', 'entry-unavailable', 'entry-retry', 'entry-visible'].includes(event.stage)
+      )
+      .map((event) => event.stage),
     ['entry-start', 'entry-lane', 'entry-unavailable', 'entry-retry', 'entry-unavailable']
   );
-  assert.equal(new Set(stages.map((event) => event.traceId)).size, 1, 'one visit across the failed placement and Retry');
+  assert.equal(
+    new Set(stages.map((event) => event.traceId)).size,
+    1,
+    'one visit across the failed placement and Retry'
+  );
 });

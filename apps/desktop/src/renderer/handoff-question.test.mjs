@@ -179,7 +179,8 @@ function harness(t, chat = HOME) {
 const cards = (host) => [...host.querySelectorAll('.question-card')];
 const optionLabels = (card) => [...card.querySelectorAll('.question-option-label')].map((label) => label.textContent);
 const lineAbove = (card) => card.closest('.mx-handoff-question').previousElementSibling;
-const seats = (host) => cards(host).map((card) => lineAbove(card)?.querySelector('.mx-handoff-name')?.textContent ?? '');
+const seats = (host) =>
+  cards(host).map((card) => lineAbove(card)?.querySelector('.mx-handoff-name')?.textContent ?? '');
 const click = (node) => act(async () => node.click());
 
 async function twoSessions(t) {

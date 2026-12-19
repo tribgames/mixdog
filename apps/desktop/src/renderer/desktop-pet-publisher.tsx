@@ -522,7 +522,7 @@ function watchComposerCard(
     measure,
     card: () => card,
     /** The followed card is the one now presented. */
-    current: () => card !== null && card.isConnected && presentedComposer() === card,
+    current: () => card?.isConnected === true && presentedComposer() === card,
     /** An island pill mounted or replaced since the last measure. */
     islandMoved: () => card !== null && islandElement(card) !== island,
     dispose: () => {

@@ -2092,8 +2092,7 @@ mod unloading {
         let lanes = mixdog_core_config::config::ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
         let path = dir.path().join("mixdog-config.json");
         std::fs::write(&path, "{}").unwrap();
-        let (config, _) =
-            mixdog_core_config::config::Config::open(path, Arc::new(mixdog_core_api::mock::MockStatePublisher::default()), lanes).await.unwrap();
+        let (config, _) = mixdog_core_config::config::Config::open(path, Arc::new(mixdog_core_api::mock::MockStatePublisher::default()), lanes).await.unwrap();
         let agents = Arc::new(mixdog_core_agents::agents::AgentDefinitions::new(
             root.clone(),
             &data,

@@ -545,7 +545,10 @@ test('a desktop that stays offline past the grace loses its bindings; one that r
   assert.equal(bindings.get(APNS_TOKEN).size, 2);
   t.mock.timers.tick(1_000);
   assert.equal(bindings.get(APNS_TOKEN).size, 1);
-  assert.deepEqual([...bindings.get(APNS_TOKEN).values()].map((row) => row.deviceId), ['dev-b']);
+  assert.deepEqual(
+    [...bindings.get(APNS_TOKEN).values()].map((row) => row.deviceId),
+    ['dev-b']
+  );
   b.socket.emit('close');
   t.mock.timers.tick(45_000);
   assert.equal(bindings.size, 0);

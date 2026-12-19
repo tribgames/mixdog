@@ -163,7 +163,8 @@ export function createRemoteTransportMediaClient(deps: {
     },
     receiveFrame(id, frame) {
       const entry = windows.get(id);
-      if (entry) chunk(entry, frame.byteOffset === 0 && frame.byteLength === frame.buffer.byteLength ? frame : frame.slice());
+      if (entry)
+        chunk(entry, frame.byteOffset === 0 && frame.byteLength === frame.buffer.byteLength ? frame : frame.slice());
     },
     close() {
       if (closed) return;

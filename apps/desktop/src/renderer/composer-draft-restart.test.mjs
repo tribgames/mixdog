@@ -78,8 +78,21 @@ test('parked text reaches only its own conversation, and is stored nowhere once 
       },
     }
   );
-  const island = { wrapSubmit: (submit) => submit, approval: null, islandFlash: null, quotaCard: null, quotaResume: null };
-  const submission = { goalSubmissionId: '', reviewItems: [], steerItems: [], pendingPromptIds: [], holdSlashCommand: noop, actions };
+  const island = {
+    wrapSubmit: (submit) => submit,
+    approval: null,
+    islandFlash: null,
+    quotaCard: null,
+    quotaResume: null,
+  };
+  const submission = {
+    goalSubmissionId: '',
+    reviewItems: [],
+    steerItems: [],
+    pendingPromptIds: [],
+    holdSlashCommand: noop,
+    actions,
+  };
   /** The pane's composer dock showing a New Task (`draftId`) or a session, whose lane is read once `laneRead`. */
   const pane = ({ draftId = '', sessionId = '', laneRead = true }) => {
     const route = sessionId && laneRead ? { sessionId, ...ROUTE } : {};
@@ -139,7 +152,9 @@ test('parked text reaches only its own conversation, and is stored nowhere once 
   await hide();
   assert.deepEqual(stored(), [...stale, ['draft:mx-new', '000']], 'a hide stores the unsent text');
   await act(async () => {
-    document.querySelector('form.composer').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    document
+      .querySelector('form.composer')
+      .dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
     // The composer empties itself before it hands the prompt to the host.
     await sent.promise;
   });

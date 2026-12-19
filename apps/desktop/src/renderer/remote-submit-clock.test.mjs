@@ -112,7 +112,10 @@ function coreDouble(net) {
     const { threadId } = request.params;
     conn.serverSend({
       id: request.id,
-      result: { thread: row(threadId), subscription: { id: `s${subscriptions}`, mode: 'snapshot', epoch, startSeq: 1 } },
+      result: {
+        thread: row(threadId),
+        subscription: { id: `s${subscriptions}`, mode: 'snapshot', epoch, startSeq: 1 },
+      },
     });
     conn.serverSend({
       method: 'thread/snapshot',
@@ -785,8 +788,7 @@ function handClock() {
   /** Moves the clock to `at` and runs what is due, late by however far it moved. */
   hand.runAt = (at) => {
     hand.at = at;
-    for (const [handle, timer] of [...hand.queued])
-      if (timer.due <= at && hand.queued.delete(handle)) timer.run();
+    for (const [handle, timer] of [...hand.queued]) if (timer.due <= at && hand.queued.delete(handle)) timer.run();
   };
   return hand;
 }
@@ -817,7 +819,12 @@ test('a live timer keeps what is left of it across each pause and is never start
     live = next;
     for (const listener of listeners) listener();
   };
-  const clock = liveClock(() => live, onChange, hand.timers, () => hand.at);
+  const clock = liveClock(
+    () => live,
+    onChange,
+    hand.timers,
+    () => hand.at
+  );
   let fired = 0;
   clock.setTimeout(() => (fired += 1), 120_000);
   for (let flaps = 0; flaps < 3; flaps += 1) {

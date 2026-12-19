@@ -522,7 +522,11 @@ test('a bot chat: the finished reply takes the typing bubble’s place, and the 
     const painted = [...box.children].filter((node) => node.innerHTML !== '').map((node) => node.dataset.row);
     // From the first busy frame to the reply, more of the turn is to come: one bubble, through each note and tool.
     if (step > busyAt && step < replyAt)
-      assert.equal(dots(html), 1, `one typing bubble at frame ${step} (${frame.method} ${frame.params.item?.type ?? ''})`);
+      assert.equal(
+        dots(html),
+        1,
+        `one typing bubble at frame ${step} (${frame.method} ${frame.params.item?.type ?? ''})`
+      );
     if (step === replyAt) {
       assert.match(html, /I changed hello\.txt\./);
       assert.equal(dots(html), 0, 'the reply lands in the typing bubble’s place');
@@ -2116,7 +2120,10 @@ test('a hand-off line stays until that send’s own report, per send', async (t)
   const show = (rows) => renderRows(render, rowOptions(HOME), rows);
   // Which sends still show working vs ended, in order (line count never drops).
   const all = () => [...document.querySelectorAll('main .mx-handoff-line')];
-  const open = () => all().filter((line) => line.dataset.state === 'working').map((line) => line.textContent);
+  const open = () =>
+    all()
+      .filter((line) => line.dataset.state === 'working')
+      .map((line) => line.textContent);
 
   // Two sends to one session in a round paint one line with their count.
   await show([round('r1', [send('a', DEV, 'atask_1'), send('b', DEV, 'atask_2')])]);

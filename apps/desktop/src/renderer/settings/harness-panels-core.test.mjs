@@ -923,8 +923,7 @@ test('HarnessToolsPanel: class-locked tools and tools without a class default si
     },
   });
   const { host } = await mountPanel(ctx, HarnessToolsPanel, context);
-  const sectionTitles = () =>
-    [...host.querySelectorAll('.settings-group > header h3')].map((node) => node.textContent);
+  const sectionTitles = () => [...host.querySelectorAll('.settings-group > header h3')].map((node) => node.textContent);
   const ids = () =>
     [...host.querySelectorAll('.harness-block')].map(
       (node) => (node.querySelector('.harness-row-code') ?? node.querySelector('.harness-row-title')).textContent
@@ -979,7 +978,9 @@ test('HarnessToolsPanel: tools fetched when Settings opened paint on the first f
   const api = {
     async invokeCapability(request) {
       if (request.capability !== 'listHarnessTools') return { value: [] };
-      return { value: withLoading([{ id: 'read', group: 'files', automatic: false, disabled: false, featureBlocked: false }]) };
+      return {
+        value: withLoading([{ id: 'read', group: 'files', automatic: false, disabled: false, featureBlocked: false }]),
+      };
     },
   };
   await act(async () => {
@@ -1522,12 +1523,16 @@ test('HarnessSystemPanel guards tool-gated toggles while loading/failing and dis
   // Resolve newer fetchTools with featureBlocked: true, then settle stale prefetch with featureBlocked: false.
   await act(async () => {
     resolvers[1]({
-      value: withLoading([{ id: 'web_search', group: 'extensions', automatic: false, disabled: false, featureBlocked: true }]),
+      value: withLoading([
+        { id: 'web_search', group: 'extensions', automatic: false, disabled: false, featureBlocked: true },
+      ]),
     });
   });
   await act(async () => {
     resolvers[0]({
-      value: withLoading([{ id: 'web_search', group: 'extensions', automatic: false, disabled: false, featureBlocked: false }]),
+      value: withLoading([
+        { id: 'web_search', group: 'extensions', automatic: false, disabled: false, featureBlocked: false },
+      ]),
     });
   });
   assert.equal(switchFor('Research').disabled, true);

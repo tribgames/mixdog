@@ -23,7 +23,17 @@ const roster = {
   selectedId: 'a',
   policy: 'limit',
   accounts: [
-    { id: 'a', label: 'Work', holds: [], usage: { windows: [{ label: '5H', usedPct: 34 }, { label: '7D', usedPct: 61 }] } },
+    {
+      id: 'a',
+      label: 'Work',
+      holds: [],
+      usage: {
+        windows: [
+          { label: '5H', usedPct: 34 },
+          { label: '7D', usedPct: 61 },
+        ],
+      },
+    },
     {
       id: 'b',
       label: 'Personal',
@@ -85,9 +95,7 @@ async function openMenu(t, props) {
   });
   const changes = [];
   await act(async () =>
-    root.render(
-      React.createElement(ModelRouteEditor, { models, onChange: (next) => changes.push(next), ...props })
-    )
+    root.render(React.createElement(ModelRouteEditor, { models, onChange: (next) => changes.push(next), ...props }))
   );
   await act(async () => host.querySelector('.model-trigger').click());
   return changes;
@@ -109,7 +117,10 @@ test('a pinned route shows its account, marked with why it cannot serve, and lis
   await act(async () => accountRow().click());
   const options = [...document.querySelectorAll('.route-sheet-option')];
   assert.deepEqual(
-    options.map((option) => [option.querySelector('span > span')?.textContent, option.querySelector('small')?.textContent]),
+    options.map((option) => [
+      option.querySelector('span > span')?.textContent,
+      option.querySelector('small')?.textContent,
+    ]),
     [
       [translate('Auto'), undefined],
       ['Work', '5H 34% · 7D 61%'],

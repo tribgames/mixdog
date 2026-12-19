@@ -518,12 +518,14 @@ mod tests {
     fn live_end_row_counts_elapsed_from_turn_start_not_message_send_time() {
         use super::super::failure_record::Route;
         let raw = json!({ "attemptId": "a1", "at": 1_000, "completionVerb": "Thought", "messageId": "m1" });
-        let facts = Facts { raw: &raw, started_at: 151_000, paused_ms: 0, now: 154_000, attempt_id: "fresh".into(), route: Route { provider: "p", model: "m" } };
+        let facts =
+            Facts { raw: &raw, started_at: 151_000, paused_ms: 0, now: 154_000, attempt_id: "fresh".into(), route: Route { provider: "p", model: "m" } };
         let row = live_end_row(&LiveCounts::default(), &facts, &Map::new(), "done", Some("reply-1"), &Map::new(), None, "end-1");
         assert_eq!(row.get("elapsedMs"), Some(&json!(3_000)));
         assert_eq!(row.get("at"), Some(&json!(154_000)));
 
-        let clamped = Facts { raw: &raw, started_at: 155_000, paused_ms: 0, now: 154_000, attempt_id: "fresh".into(), route: Route { provider: "p", model: "m" } };
+        let clamped =
+            Facts { raw: &raw, started_at: 155_000, paused_ms: 0, now: 154_000, attempt_id: "fresh".into(), route: Route { provider: "p", model: "m" } };
         let row = live_end_row(&LiveCounts::default(), &clamped, &Map::new(), "done", Some("reply-1"), &Map::new(), None, "end-2");
         assert_eq!(row.get("elapsedMs"), Some(&json!(0)));
     }

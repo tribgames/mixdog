@@ -9,4 +9,3 @@ export function isReadOnlyNavigationMiss(toolName, result) {
   if (/\b(?:eacces|eperm)\b|access is denied|permission denied|operation not permitted/i.test(result)) return false;
   return NAVIGATION_MISS_RE.test(result);
 }
-

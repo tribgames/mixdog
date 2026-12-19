@@ -76,7 +76,9 @@ test('restored tabs behind the shown one, and the goal capsule, are downloaded a
   );
   await drainWarmup(idle);
   assert.equal(window.__mixdogBootWarmupDrained, true);
-  const preloaded = [...document.querySelectorAll('link[rel="modulepreload"]')].map((link) => link.getAttribute('href'));
+  const preloaded = [...document.querySelectorAll('link[rel="modulepreload"]')].map((link) =>
+    link.getAttribute('href')
+  );
   assert.deepEqual(
     preloaded.sort(),
     Object.values(built)
@@ -230,10 +232,11 @@ test('an SSH server window with a native boot id keeps sidebar chunk, explorer r
     const preloaded = [...document.querySelectorAll('link[rel="modulepreload"]')].map((link) =>
       link.getAttribute('href')
     );
-    assert.deepEqual(
-      preloaded.sort(),
-      ['./assets/ssh-sidebar-extensions.js', './assets/ssh-usage-flyout.js', './assets/ssh-utility-dock.js']
-    );
+    assert.deepEqual(preloaded.sort(), [
+      './assets/ssh-sidebar-extensions.js',
+      './assets/ssh-usage-flyout.js',
+      './assets/ssh-utility-dock.js',
+    ]);
     assert.deepEqual(statusReads, ['/srv/repo']);
     assert.deepEqual(dirReads, [['/srv/repo', '']]);
     assert.equal(dockWarm, true);

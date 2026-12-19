@@ -153,7 +153,15 @@ test('Antigravity ACP roster and multi-account expansion load canonical acp-anti
 
   for (const rowId of ['acp-antigravity', 'acp-antigravity-cli']) {
     const entries = usagePinEntries({
-      rows: [{ id: rowId, label: 'Antigravity ACP', group: 'oauth', authenticated: true, windows: [{ label: '7D', usedPct: 35 }] }],
+      rows: [
+        {
+          id: rowId,
+          label: 'Antigravity ACP',
+          group: 'oauth',
+          authenticated: true,
+          windows: [{ label: '7D', usedPct: 35 }],
+        },
+      ],
     });
     assert.deepEqual(
       entries.map((entry) => [entry.key, entry.provider, entry.percent]),

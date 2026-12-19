@@ -437,14 +437,18 @@ export function readBackStoredPastes(session: string, ids: string): (() => void)
   const read = window.mixdogDesktop?.readSessionAttachment;
   if (!session || !ids || !read) return undefined;
   const release = holdStoredPastes(storedPasteKeys(session, ids));
-  const missing = storedPasteEntries(ids).filter(({ id }) => storedPastes.peek(storedPasteKey(session, id)) === undefined);
+  const missing = storedPasteEntries(ids).filter(
+    ({ id }) => storedPastes.peek(storedPasteKey(session, id)) === undefined
+  );
   const drop =
     missing.length > 0
       ? readStoredPastes(read, session, missing, (id, text) => keepStoredPaste(session, id, text))
       : undefined;
-  const unsubscribe = drop && onSessionPreviewsDeleted((deleted) => {
-    if (deleted === session) drop();
-  });
+  const unsubscribe =
+    drop &&
+    onSessionPreviewsDeleted((deleted) => {
+      if (deleted === session) drop();
+    });
   return () => {
     unsubscribe?.();
     drop?.();

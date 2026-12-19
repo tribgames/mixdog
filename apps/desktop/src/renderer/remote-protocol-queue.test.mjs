@@ -579,7 +579,9 @@ test('preview ranges and local file reads still run after the mutations queued b
   queue.close();
 });
 
-test('an attachment read while a large preview reads ahead: neither waits on the other forever', { timeout: 10_000 }, async () => {
+test('an attachment read while a large preview reads ahead: neither waits on the other forever', {
+  timeout: 10_000,
+}, async () => {
   const connection = {};
   const MiB = 1024 * 1024;
   const previewSize = 8 * MiB;

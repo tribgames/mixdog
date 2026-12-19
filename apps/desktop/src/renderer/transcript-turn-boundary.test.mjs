@@ -1473,7 +1473,9 @@ test('a call that lands after a row the text did not wait for still shows under 
 });
 
 test('a reply begun after a call the pane does not draw, a merged card, or a call of the next call’s bucket keeps its place, live and settled', async (t) => {
-  const { sessionReducer, desktopSessionState } = await import('../../../../packages/protocol-client/src/session-state.ts');
+  const { sessionReducer, desktopSessionState } = await import(
+    '../../../../packages/protocol-client/src/session-state.ts'
+  );
   const apply = (s, method, params) => sessionReducer.apply(s, { method, params: { threadId: 't', ...params } });
   const user = { type: 'userMessage', id: 'u1', content: [{ type: 'text', text: 'Look' }], meta: {} };
   const tool = (id, name, input, output) => ({
@@ -1520,7 +1522,12 @@ test('a reply begun after a call the pane does not draw, a merged card, or a cal
       const view = await mountPane(st);
       const draw = (s) => {
         const shown = desktopSessionState(s, []);
-        return view.render({ items: shown.items, busy: true, liveItem: shown.streamingTail ?? null, activityAt: 1_000 });
+        return view.render({
+          items: shown.items,
+          busy: true,
+          liveItem: shown.streamingTail ?? null,
+          activityAt: 1_000,
+        });
       };
       let s = sessionReducer.initial({ thread: { id: 't' }, state: {}, items, hasOlder: false });
       s = apply(s, 'item/started', { item: text('inProgress', '') });

@@ -1814,7 +1814,14 @@ async function petWindowCss() {
     jsx: 'automatic',
     logLevel: 'silent',
     define: { 'process.env.NODE_ENV': '"production"' },
-    loader: { '.woff': 'empty', '.woff2': 'empty', '.ttf': 'empty', '.webm': 'empty', '.svg': 'dataurl', '.png': 'dataurl' },
+    loader: {
+      '.woff': 'empty',
+      '.woff2': 'empty',
+      '.ttf': 'empty',
+      '.webm': 'empty',
+      '.svg': 'dataurl',
+      '.png': 'dataurl',
+    },
   });
   return bundle.outputFiles.find((file) => file.path.endsWith('.css')).text;
 }
@@ -1921,7 +1928,10 @@ test('the pet window paints nothing but the pet: html and body stay transparent 
     const [, name, value = ''] = attribute.match(/^\[([\w-]+)(?:[~|^$*]?="?([^"\]]*)"?)?\]$/);
     return [name, value];
   });
-  assert.ok(states.some(([name]) => name === 'data-mixdog-theme'), JSON.stringify(states));
+  assert.ok(
+    states.some(([name]) => name === 'data-mixdog-theme'),
+    JSON.stringify(states)
+  );
   for (const state of [...states.map((one) => [one]), states]) {
     await page.evaluate((state) => {
       for (const attribute of [...document.documentElement.attributes]) {

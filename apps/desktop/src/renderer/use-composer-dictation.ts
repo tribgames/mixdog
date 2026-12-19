@@ -14,7 +14,6 @@ import {
   VOICE_RECORDING_TOO_LARGE,
   VOICE_RECORDING_TOO_LONG,
   VOICE_RUNTIME_NOT_INSTALLED,
-  VOICE_TRANSCRIPTION_FAILED,
   VOICE_TRANSCRIPTION_TIMED_OUT,
   voiceErrorCode,
 } from '../shared/voice-error-codes';
@@ -216,7 +215,6 @@ function transcriptionFailureText(reason: unknown): string | null {
       return t('Turn on voice transcription in Extensions to dictate.');
     case VOICE_CANCELLED:
       return null;
-    case VOICE_TRANSCRIPTION_FAILED:
     default:
       return t('Transcription failed. Try again.');
   }

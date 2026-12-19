@@ -16,7 +16,10 @@ import {
 import { leavePromptHistory } from './use-composer-history';
 import type { ComposerImeNewline } from './use-composer-ime';
 
-export function liveDraftText(textarea: { current: HTMLTextAreaElement | null }, draftRef: { current: string }): string {
+export function liveDraftText(
+  textarea: { current: HTMLTextAreaElement | null },
+  draftRef: { current: string }
+): string {
   const element = textarea.current;
   return document.activeElement === element && element ? element.value : draftRef.current;
 }

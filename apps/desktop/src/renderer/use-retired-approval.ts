@@ -22,7 +22,9 @@ export function retiredApprovalFor(
   // A question's end (answered elsewhere, timed out) leaves no card or line.
   if (previous.kind === 'question') return null;
   const id = String(previous.id ?? '');
-  const result = [snapshot.toolApprovalResult, snapshot.shownApprovalResult].find((told) => told && String(told.id) === id);
+  const result = [snapshot.toolApprovalResult, snapshot.shownApprovalResult].find(
+    (told) => told && String(told.id) === id
+  );
   if (snapshot.toolApproval || !result) return null;
   // A real timeout names nobody; withdrawn / interrupted ends show nothing.
   if (!result.device)

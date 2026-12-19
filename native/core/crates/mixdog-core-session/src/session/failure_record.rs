@@ -1232,7 +1232,8 @@ mod tests {
     fn failed_completion_counts_elapsed_from_turn_start_while_keeping_message_at() {
         let error = TurnError { message: "boom".into(), data: json!({}), provider_error: None };
         let raw = json!({ "attemptId": "a2", "at": 1_000, "provider": "p", "modelId": "m" });
-        let facts = Facts { raw: &raw, started_at: 151_000, paused_ms: 0, now: 154_000, attempt_id: "fresh".into(), route: Route { provider: "p", model: "m" } };
+        let facts =
+            Facts { raw: &raw, started_at: 151_000, paused_ms: 0, now: 154_000, attempt_id: "fresh".into(), route: Route { provider: "p", model: "m" } };
         let done = failed_completion(&failure_record(&error, &facts.route).unwrap(), &facts);
         assert_eq!(done["at"], json!(1_000));
         assert_eq!(done["elapsedMs"], json!(3_000));

@@ -114,12 +114,22 @@ test('the destructive ink a skin paints reads on its wash bare, hovered and pres
       for (const transparency of [0, 50, 100]) {
         const settings = { outerTransparency: transparency, mainTransparency: transparency, plate, accent: null };
         const vars = skin.skinVars('glass-flow', settings, theme);
-        const palette = resolvePalette({ accent: glass.accent, cast: glass.cast, plate, theme, outerTransparency: transparency,
-          mainTransparency: transparency, picture: glass.picture });
+        const palette = resolvePalette({
+          accent: glass.accent,
+          cast: glass.cast,
+          plate,
+          theme,
+          outerTransparency: transparency,
+          mainTransparency: transparency,
+          picture: glass.picture,
+        });
         const wash = vars['--mx-skin-danger-bg'];
         for (const amount of [0, palette.marks.fill, palette.marks.fillStrong]) {
           const plateColor = blend(palette.chromeInk, wash, amount);
-          assert.ok(contrastRatio(vars['--mx-skin-danger'], plateColor) >= 4.5, `${theme} ${plate} ${transparency} ${amount}`);
+          assert.ok(
+            contrastRatio(vars['--mx-skin-danger'], plateColor) >= 4.5,
+            `${theme} ${plate} ${transparency} ${amount}`
+          );
         }
       }
     }
@@ -463,6 +473,10 @@ test('prepareCustomSkin releases its temporary video decoder on capture success,
   const unreleased = createdVideos.filter(
     (entry) => !entry.paused || entry.loads !== 1 || !entry.loadedWithoutSrc || entry.element.hasAttribute('src')
   );
-  assert.equal(unreleased.length, 0, 'all three temporary custom-skin video decoders are paused, cleared, and load()-reset');
+  assert.equal(
+    unreleased.length,
+    0,
+    'all three temporary custom-skin video decoders are paused, cleared, and load()-reset'
+  );
   assert.deepEqual(revokedUrls, ['blob:skin-test/1', 'blob:skin-test/2', 'blob:skin-test/3']);
 });

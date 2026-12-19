@@ -36,13 +36,23 @@ test('a worktree tool call is the git worktree unit, old rows unchanged', () => 
 
 test("an edit that deletes a file is counted as a deleted file, as apply_patch's delete is", () => {
   const patchDelete = { patch: '*** Begin Patch\n*** Delete File: a.txt\n*** End Patch' };
-  assert.equal(formatToolActionHeader('edit', { file_path: 'a.txt', op: 'delete' }), formatToolActionHeader('apply_patch', patchDelete));
+  assert.equal(
+    formatToolActionHeader('edit', { file_path: 'a.txt', op: 'delete' }),
+    formatToolActionHeader('apply_patch', patchDelete)
+  );
   assert.equal(formatToolActionHeader('edit', { file_path: 'a.txt', op: 'delete' }), 'Deleted 1 file');
   assert.equal(formatToolActionHeader('edit', { file_path: 'a.txt', op: 'move', to: 'b.txt' }), 'Edited 1 file');
 });
 
 test('an edit by lines is one edited file, also when its text empties the lines', () => {
-  const byLines = (text) => ({ file_path: 'a.txt', view: 'ab12', edits: [{ lines: [2, 4], text }, { after: 9, text: 'x' }] });
+  const byLines = (text) => ({
+    file_path: 'a.txt',
+    view: 'ab12',
+    edits: [
+      { lines: [2, 4], text },
+      { after: 9, text: 'x' },
+    ],
+  });
   assert.equal(formatToolActionHeader('edit', byLines('')), 'Edited 1 file');
   assert.equal(formatToolActionHeader('edit', byLines('y')), 'Edited 1 file');
 });

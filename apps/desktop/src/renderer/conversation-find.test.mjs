@@ -246,7 +246,11 @@ async function liveRowComponent(sessionId) {
   return function LiveRow({ row }) {
     const lane = useSessionLane(sessionId, defaultSessionLaneStore, desktopStreamingTailSnapshotsEqual, true);
     const item = (row.item.id !== undefined && liveAssistantItem(lane, row.item.id)) || row.item;
-    return React.createElement(MarkdownResponse, { text: String(item.text || ''), streaming: true, publishKey: row.key });
+    return React.createElement(MarkdownResponse, {
+      text: String(item.text || ''),
+      streaming: true,
+      publishKey: row.key,
+    });
   };
 }
 
@@ -561,7 +565,10 @@ test('closing find releases the search text of settled replies and tool results 
   const answer = reply('answer', '');
   const tool = stored({ kind: 'tool', id: 'call', name: 'shell' }, 'p-call');
   const reads = new Set();
-  for (const [item, field] of [[answer.item, 'text'], [tool, 'result']]) {
+  for (const [item, field] of [
+    [answer.item, 'text'],
+    [tool, 'result'],
+  ]) {
     Object.defineProperty(item, field, {
       get() {
         reads.add(field);
@@ -686,14 +693,27 @@ test('closing the bar lets go of what it read of the live rows: a reopen reads t
   reading.pages = () => pages;
   const rows = [
     reply('a', 'one'),
-    { _tag: 'AssistantPart', key: 'live', turnKey: 'live', active: true, live: true, item: { kind: 'assistant', text: '' } },
+    {
+      _tag: 'AssistantPart',
+      key: 'live',
+      turnKey: 'live',
+      active: true,
+      live: true,
+      item: { kind: 'assistant', text: '' },
+    },
   ];
   const sources = { session: '', reading };
-  assert.deepEqual(findPass(rows, 'needle', sources).matches.map((match) => match.key), ['live']);
+  assert.deepEqual(
+    findPass(rows, 'needle', sources).matches.map((match) => match.key),
+    ['live']
+  );
   assert.ok(reads > 0);
   reading.clear();
   reads = 0;
-  assert.deepEqual(findPass(rows, 'needle', sources).matches.map((match) => match.key), ['live']);
+  assert.deepEqual(
+    findPass(rows, 'needle', sources).matches.map((match) => match.key),
+    ['live']
+  );
   assert.ok(reads > 0, 'its unit is read again: neither its text nor the last query’s answer was kept past the close');
 });
 
@@ -714,7 +734,14 @@ test('a live reply’s markdown not parsed yet is no match: only what the reply 
   const text = `${'A long paragraph still streaming. '.repeat(200)}See [the docs](https://hidden.example/x) now`;
   const rows = [
     reply('a', 'one'),
-    { _tag: 'AssistantPart', key: 'live', turnKey: 'live', active: true, live: true, item: { kind: 'assistant', text } },
+    {
+      _tag: 'AssistantPart',
+      key: 'live',
+      turnKey: 'live',
+      active: true,
+      live: true,
+      item: { kind: 'assistant', text },
+    },
   ];
   const sources = { session: '', reading };
   try {

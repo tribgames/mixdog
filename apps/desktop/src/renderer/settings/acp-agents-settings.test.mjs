@@ -412,7 +412,8 @@ const cli = (state, extra = {}) =>
 const agentRows = () => dialog().querySelectorAll('[data-acp-agent]');
 
 test('a step the core holds at one version says so and why in each state, names a newer install it kept, and offers no update', async (t) => {
-  const why = 'the public registry now distributes a different program for this agent, so Mixdog installs the last compatible server.';
+  const why =
+    'the public registry now distributes a different program for this agent, so Mixdog installs the last compatible server.';
   const note = `Gemini models are held at version 1.5.2: ${why}`;
   const kept =
     'Gemini models are held at version 1.5.2; the newer version 1.5.3 installed here is kept. The public registry now distributes a different program for this agent, so Mixdog installs the last compatible server.';
@@ -428,14 +429,20 @@ test('a step the core holds at one version says so and why in each state, names 
   for (const shown of [
     official('signedOut', { version: '1.5.2', heldAt: '1.5.2', canInstall: true, canSignIn: true }),
     official('notInstalled', { heldAt: '1.5.2', canInstall: true }),
-    official('notInstalled', { heldAt: '1.5.2', canInstall: true, lastError: { action: 'install', message: 'refused' } }),
+    official('notInstalled', {
+      heldAt: '1.5.2',
+      canInstall: true,
+      lastError: { action: 'install', message: 'refused' },
+    }),
   ]) {
     await render(acpAgents(true, shown, cli('ready', { version: '1.5.16' })));
     assert.ok(says(note), `${shown.state}: ${dialog().textContent}`);
     assert.ok(!says(kept));
   }
   // A newer install the updater kept is named beside the version held, never as the held one.
-  await render(acpAgents(true, official('ready', { version: '1.5.3', heldAt: '1.5.2' }), cli('ready', { version: '1.5.16' })));
+  await render(
+    acpAgents(true, official('ready', { version: '1.5.3', heldAt: '1.5.2' }), cli('ready', { version: '1.5.16' }))
+  );
   assert.ok(says(kept), dialog().textContent);
   assert.ok(!says('held at version 1.5.3'));
   assert.deepEqual(updates(), []);
@@ -462,10 +469,7 @@ test('Antigravity counts as connected only when both presets are ready; the step
   assert.equal(agentRows().length, 1);
   // Only one preset is ready while the CLI is not installed: shown as needing install, not connected.
   assert.equal(agentRow().getAttribute('data-acp-state'), 'notInstalled');
-  assert.deepEqual(words(agentRow()), [
-    'Not installed',
-    'Claude and GPT: Antigravity is not installed.',
-  ]);
+  assert.deepEqual(words(agentRow()), ['Not installed', 'Claude and GPT: Antigravity is not installed.']);
   await act(async () => button(agentRow(), 'Install').click());
   assert.deepEqual(installs, [['acpAgents']]);
 
@@ -474,10 +478,7 @@ test('Antigravity counts as connected only when both presets are ready; the step
     acpAgents(true, official('ready', { version: '1.5.2' }), cli('signedOut', { version: '1.5.16', canSignIn: true }))
   );
   assert.equal(agentRow().getAttribute('data-acp-state'), 'signedOut');
-  assert.deepEqual(words(agentRow()), [
-    'Signed out',
-    'Claude and GPT: Sign in to use Antigravity here.',
-  ]);
+  assert.deepEqual(words(agentRow()), ['Signed out', 'Claude and GPT: Sign in to use Antigravity here.']);
   assert.ok(button(agentRow(), 'Connect'));
 
   // CLI signed in, official server missing: also shown as needing install, not connected.
@@ -514,17 +515,18 @@ test('an Antigravity whose CLI is ready and whose Gemini step is not done names 
   const render = await mount(t, acpAgents(true, official('ready', { version: '1.5.2', models: [] }), ready));
   // Signed in, the official server reported no model: no Gemini, and no connection.
   assert.equal(agentRow().getAttribute('data-acp-state'), 'noModels');
-  assert.deepEqual(words(agentRow()), [
-    'No models',
-    'Gemini: No models are available.',
-  ]);
+  assert.deepEqual(words(agentRow()), ['No models', 'Gemini: No models are available.']);
   assert.equal(card(agentRow()).title, null);
   assert.ok(button(agentRow(), 'Check again'));
 
   // Its build could not be had: the failure, and a Retry of the install. A refused download is never "not found".
   const refused = 'https://storage.googleapis.com/x.tar.gz is not on a host the build may come from';
   await render(
-    acpAgents(true, official('notInstalled', { canInstall: true, lastError: { action: 'install', message: refused } }), ready)
+    acpAgents(
+      true,
+      official('notInstalled', { canInstall: true, lastError: { action: 'install', message: refused } }),
+      ready
+    )
   );
   assert.deepEqual(words(agentRow()), ['Not installed', 'Gemini: Antigravity is not installed.']);
   assert.equal(fault(agentRow()), `Install failed: ${refused}`);
@@ -695,9 +697,7 @@ test('connecting Antigravity runs the Gemini step first, its install then its si
   assert.equal(button(agentRow(), 'Connect'), undefined);
 
   // Installed and signed out, the official server's sign-in comes before the CLI's install.
-  await render(
-    acpAgents(true, official('signedOut', { canSignIn: true }), cli('notInstalled', { canInstall: true }))
-  );
+  await render(acpAgents(true, official('signedOut', { canSignIn: true }), cli('notInstalled', { canInstall: true })));
   assert.deepEqual(words(agentRow()), ['Signed out', 'Gemini: Sign in to use Antigravity here.']);
   assert.equal(button(agentRow(), 'Install'), undefined);
   await act(async () => button(agentRow(), 'Connect').click());
@@ -788,10 +788,7 @@ test('the row offers only what the presets in its own state can do', async (t) =
     { run: core.run }
   );
   // The signed-out preset cannot sign in here: no Sign in that would sign the other one in again.
-  assert.deepEqual(words(agentRow()), [
-    'Signed out',
-    'Gemini: Run agy in a terminal to sign in, then check again.',
-  ]);
+  assert.deepEqual(words(agentRow()), ['Signed out', 'Gemini: Run agy in a terminal to sign in, then check again.']);
   assert.equal(button(agentRow(), 'Connect'), undefined);
   assert.deepEqual(core.begun(), []);
 
@@ -814,10 +811,7 @@ test('the row offers only what the presets in its own state can do', async (t) =
       cli('notInstalled', { canInstall: true, lastError: { action: 'install', message: 'Download failed: 503' } })
     )
   );
-  assert.deepEqual(words(agentRow()), [
-    'Updating…',
-    'Gemini: Updating Antigravity to the newest version.',
-  ]);
+  assert.deepEqual(words(agentRow()), ['Updating…', 'Gemini: Updating Antigravity to the newest version.']);
   assert.equal(fault(agentRow()), '');
   await render(
     acpAgents(

@@ -184,7 +184,9 @@ test('a section heading drops after the projects, which have no heading of their
   const alpha = group(document, 'Alpha');
   assert.ok(follows(window, alpha, recentSection(document)), 'Recent stands above the projects by default');
 
-  await act(async () => void fire(window, recentSection(document).querySelector('.sidebar-category-header'), 'dragstart'));
+  await act(
+    async () => void fire(window, recentSection(document).querySelector('.sidebar-category-header'), 'dragstart')
+  );
   alpha.querySelector('.project-folder').getBoundingClientRect = () => ({ top: 0, height: 20, bottom: 20 });
   await act(async () => void fire(window, alpha, 'dragover', { clientY: 30 }));
   assert.equal(alpha.dataset.dropPosition, 'after', 'the line shows below the last folder');
@@ -230,7 +232,9 @@ test("a drop made before the host's list is read keeps the bot order that list h
   const { resetBotOrder } = await import('./bot-order-store.ts');
   t.after(resetBotOrder);
   const alpha = group(document, 'Alpha');
-  await act(async () => void fire(window, recentSection(document).querySelector('.sidebar-category-header'), 'dragstart'));
+  await act(
+    async () => void fire(window, recentSection(document).querySelector('.sidebar-category-header'), 'dragstart')
+  );
   alpha.querySelector('.project-folder').getBoundingClientRect = () => ({ top: 0, height: 20, bottom: 20 });
   await act(async () => void fire(window, alpha, 'dragover', { clientY: 30 }));
   await act(async () => void fire(window, alpha, 'drop'));

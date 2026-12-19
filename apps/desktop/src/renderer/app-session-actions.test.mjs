@@ -18,7 +18,9 @@ const { closeSessionPaneTabs } = await import('./session-tab-cleanup.ts');
 const { navigationKey } = await import('./text-format.ts');
 const { addReplyQuote, replyQuotesFor, resetReplyQuotes } = await import('./reply-quotes.ts');
 const { useAppSessionActions } = await import('./use-app-session-actions.ts');
-const { clearSurfaceDataCache, readSurfaceDataCache, writeSurfaceDataCache } = await import('./command-surface-cache.ts');
+const { clearSurfaceDataCache, readSurfaceDataCache, writeSurfaceDataCache } = await import(
+  './command-surface-cache.ts'
+);
 
 async function fixture(t, api) {
   window.mixdogDesktop = api;

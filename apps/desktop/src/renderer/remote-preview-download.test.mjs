@@ -19,7 +19,13 @@ function host({ hold } = {}) {
   const range = (offset, length, rel) => {
     ranges.push(offset);
     const bytes = Math.max(0, Math.min(length, SIZE - offset));
-    const answer = { data: Buffer.alloc(bytes, 7).toString('base64'), mime: 'video/mp4', offset, size: SIZE, mtimeMs: 1 };
+    const answer = {
+      data: Buffer.alloc(bytes, 7).toString('base64'),
+      mime: 'video/mp4',
+      offset,
+      size: SIZE,
+      mtimeMs: 1,
+    };
     if (!hold?.(offset, rel)) return Promise.resolve(answer);
     return new Promise((resolve) => held.push(() => resolve(answer)));
   };
@@ -53,7 +59,10 @@ test('a preview read whole reports its bytes up to the whole file', async () => 
   URL.revokeObjectURL(preview.url);
   assert.equal(seen.length, 4, 'one report per range');
   assert.deepEqual(seen.at(-1), [SIZE, SIZE]);
-  assert.ok(seen.every(([received], index) => index === 0 || received > seen[index - 1][0]), 'it only grows');
+  assert.ok(
+    seen.every(([received], index) => index === 0 || received > seen[index - 1][0]),
+    'it only grows'
+  );
 });
 
 test('a cancelled preview stops at once, asks for no further range, and leaves the range lane', async () => {
@@ -101,7 +110,11 @@ test('two previews of one file share its read: each gets its own progress, and c
   while (pc.held.length === 0) await new Promise((resolve) => setImmediate(resolve));
   const loadingSecond = open(second);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(second.seen, [[REMOTE_PREVIEW_CHUNK_BYTES, SIZE]], 'the second preview is told what was read so far');
+  assert.deepEqual(
+    second.seen,
+    [[REMOTE_PREVIEW_CHUNK_BYTES, SIZE]],
+    'the second preview is told what was read so far'
+  );
   first.stop.abort();
   await assert.rejects(loadingFirst, (error) => isPreviewCancelled(error));
   for (const release of pc.held.splice(0)) release();
@@ -185,7 +198,14 @@ function cuttingPc() {
   const pc = { asked: [], cut: true, mtimeMs: 1 };
   pc.call = async (method, params = []) => {
     if (method === 'previewProjectFile' || method === 'visualizePaneFile') {
-      return { kind: 'video', mime: 'video/mp4', mtimeMs: pc.mtimeMs, size: SIZE, rel: 'v.mp4', mediaAssetId: 'asset-1' };
+      return {
+        kind: 'video',
+        mime: 'video/mp4',
+        mtimeMs: pc.mtimeMs,
+        size: SIZE,
+        rel: 'v.mp4',
+        mediaAssetId: 'asset-1',
+      };
     }
     const [offset, length] = params.slice(3, 5);
     pc.asked.push(offset);

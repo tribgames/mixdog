@@ -110,7 +110,10 @@ function replyText(markdown: string): string | null {
 
 /** The text a live reply's tree shows, without what it shows as written until a parse places it (markdown-document.ts's
  *  source runs): their markup is not yet what the reply renders. */
-function collectRenderedText(node: HastNode & { tagName?: string; properties?: { className?: unknown } }, out: string[]) {
+function collectRenderedText(
+  node: HastNode & { tagName?: string; properties?: { className?: unknown } },
+  out: string[]
+) {
   if (node.type === 'text') out.push(node.value ?? '');
   const className = node.properties?.className;
   if (node.tagName === 'span' && Array.isArray(className) && className.includes('markdown-source')) return;
@@ -180,7 +183,7 @@ function rowText(row: TranscriptRowModel, sources: FindSources): RowText | null 
     prompts?.set(row, made);
     return made.text;
   }
-  const reply = row._tag === 'AssistantPart' ? ((row.live && sources.live?.(row.item.id)) || row.item) : null;
+  const reply = row._tag === 'AssistantPart' ? (row.live && sources.live?.(row.item.id)) || row.item : null;
   const source = reply ?? row;
   const held = sources.reading?.rowTexts.get(source);
   if (held) return held;

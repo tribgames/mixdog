@@ -62,7 +62,10 @@ test("Retry opens the thread again while the view sync and a queued prefetch sti
     const { threadId } = request.params;
     conn.serverSend({
       id: request.id,
-      result: { thread: row(threadId), subscription: { id: `s${subscriptions}`, mode: 'snapshot', epoch, startSeq: 1 } },
+      result: {
+        thread: row(threadId),
+        subscription: { id: `s${subscriptions}`, mode: 'snapshot', epoch, startSeq: 1 },
+      },
     });
     conn.serverSend({
       method: 'thread/snapshot',

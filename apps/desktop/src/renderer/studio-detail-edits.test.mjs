@@ -41,7 +41,12 @@ test('a Dreamina upscale offers its plain upscale and sends the upscale model or
     label: 'Seedream 4.5',
     edits: {
       cutout: {},
-      upscale: { resolutions: ['2K', '4K'], modes: ['normal', 'pro'], detail: { min: 1, max: 100, default: 50 }, models: ['image_upscale_paz'] },
+      upscale: {
+        resolutions: ['2K', '4K'],
+        modes: ['normal', 'pro'],
+        detail: { min: 1, max: 100, default: 50 },
+        models: ['image_upscale_paz'],
+      },
     },
   };
   const edits = [];
@@ -90,7 +95,13 @@ test('an upscale setting picked on Dreamina is not sent by the engine picked aft
     label: 'Seedream 4.5',
     edits: { upscale: { resolutions: ['2K', '4K'], modes: ['normal', 'pro'], models: ['image_upscale_paz'] } },
   };
-  const other = { lane: 'studio-y', laneLabel: 'Studio Y', model: 'img-y', label: 'Img Y', edits: { upscale: { resolutions: ['2K', '4K'] } } };
+  const other = {
+    lane: 'studio-y',
+    laneLabel: 'Studio Y',
+    model: 'img-y',
+    label: 'Img Y',
+    edits: { upscale: { resolutions: ['2K', '4K'] } },
+  };
   const edits = [];
   const props = (engine) => ({
     asset: { id: 'picture', kind: 'image' },
@@ -130,7 +141,9 @@ test("a video's reworks offer what the installed CLI accepts, and an upscale run
     await pick(view.host, 'Model', 'video_upscale_paz');
     const sizes = [...view.host.querySelectorAll('.studio-detail-edit-sizes button')];
     await act(async () => sizes.find((button) => button.textContent === '4K').click());
-    assert.deepEqual(runs, [{ model: 'edit:upscale', options: { resolution: '4K', upscaleModel: 'video_upscale_paz' } }]);
+    assert.deepEqual(runs, [
+      { model: 'edit:upscale', options: { resolution: '4K', upscaleModel: 'video_upscale_paz' } },
+    ]);
   } finally {
     await view.unmount();
   }

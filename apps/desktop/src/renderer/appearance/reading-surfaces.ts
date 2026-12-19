@@ -226,7 +226,12 @@ const AGENT_BUBBLE = rule(
   'background',
   'var(--mx-bg-layer-1)'
 );
-const USER_BUBBLE = rule('desktop/12-transcript.css', '.message.user .message-body', 'background', 'var(--mx-user-bubble)');
+const USER_BUBBLE = rule(
+  'desktop/12-transcript.css',
+  '.message.user .message-body',
+  'background',
+  'var(--mx-user-bubble)'
+);
 const CODE_CARD = rule(
   'desktop/22-markdown.css',
   ':root .markdown-code',
@@ -240,7 +245,12 @@ const INLINE_CODE = rule(
   'color-mix(in srgb, var(--mx-text) 6%, transparent)'
 );
 const TABLE_HEAD = rule('desktop/22-markdown.css', '.markdown th', 'background', 'var(--mx-surface-plate)');
-const SKILL_MENTION = rule('desktop/15-composer.css', '.skill-mention-token', 'background', 'var(--mx-skill-token-fill)');
+const SKILL_MENTION = rule(
+  'desktop/15-composer.css',
+  '.skill-mention-token',
+  'background',
+  'var(--mx-skill-token-fill)'
+);
 const MENU = rule('desktop/16-overlays.css', '.mx-menu', 'background', 'var(--mx-popup-bg)');
 const MENU_CHOSEN = rule(
   'desktop/16-overlays.css',
@@ -444,7 +454,13 @@ export const READING_SURFACES: readonly Surface[] = [
     over: 'composer',
     inks: ['text', 'accent', 'persistent', 'route-ultra'],
   },
-  { id: 'composer-mention', paint: SKILL_MENTION.value, rule: SKILL_MENTION, over: 'composer', inks: ['skill-mention'] },
+  {
+    id: 'composer-mention',
+    paint: SKILL_MENTION.value,
+    rule: SKILL_MENTION,
+    over: 'composer',
+    inks: ['skill-mention'],
+  },
   { id: 'agent-bubble', paint: AGENT_BUBBLE.value, rule: AGENT_BUBBLE, inks: REPLY_INKS },
   { id: 'agent-bubble-hover', paint: 'var(--mx-hover)', over: 'agent-bubble', inks: ['text'] },
   { id: 'notice', paint: NOTICE.value, rule: NOTICE, inks: ['text-muted'] },
@@ -574,7 +590,11 @@ function over(top: Rgba, bottom: Rgba): Rgba {
 /** A CSS colour expression (hex, rgb()/rgba(), `transparent`, `var()` with fallback, `color-mix(in srgb, …)`,
     layered backgrounds of uniform `linear-gradient(c, c)` over a colour) over the given tokens; null for
     `currentColor`, which is whatever ink the element inherits. */
-function evaluate(expression: string, tokens: Readonly<Record<string, string>>, trail: readonly string[] = []): Rgba | null {
+function evaluate(
+  expression: string,
+  tokens: Readonly<Record<string, string>>,
+  trail: readonly string[] = []
+): Rgba | null {
   const value = expression.trim();
   const layers = args(value);
   if (layers.length > 1) {
@@ -705,6 +725,9 @@ export function drawnContrast(ink: string, backdrop: Backdrop): number {
 /** Every rule the surfaces above are quoted from, for the stylesheet check. */
 export const SURFACE_RULES: readonly CssRule[] = [
   ...new Set(
-    READING_SURFACES.flatMap((surface) => [...(surface.rule ? [surface.rule] : []), ...(surface.veil ? [surface.veil] : [])])
+    READING_SURFACES.flatMap((surface) => [
+      ...(surface.rule ? [surface.rule] : []),
+      ...(surface.veil ? [surface.veil] : []),
+    ])
   ),
 ];

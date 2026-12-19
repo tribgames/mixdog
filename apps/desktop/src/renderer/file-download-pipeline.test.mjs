@@ -537,7 +537,10 @@ test('raw pages from a binary-record session join and reach the native file in o
     },
   };
   await runOver(blobNet, env);
-  assert.ok(Buffer.from(await delivered.blob.arrayBuffer()).equals(bytes(0, size)), 'the Blob holds the bytes as they came');
+  assert.ok(
+    Buffer.from(await delivered.blob.arrayBuffer()).equals(bytes(0, size)),
+    'the Blob holds the bytes as they came'
+  );
 });
 
 test('raw ranges resume from their offset after a lost connection, and a changed file starts over, as with base64', {
@@ -573,7 +576,10 @@ test('raw ranges resume from their offset after a lost connection, and a changed
   });
   const again = fakeNative();
   await runFileDownload(environment(changed.api, again, reconnected), SOURCE, { signal: new AbortController().signal });
-  assert.deepEqual(again.calls.find(([method]) => method === 'fileSaveAbort'), ['fileSaveAbort', { handle: 'h1' }]);
+  assert.deepEqual(
+    again.calls.find(([method]) => method === 'fileSaveAbort'),
+    ['fileSaveAbort', { handle: 'h1' }]
+  );
   assert.ok(Buffer.concat(again.files.get('h2').chunks).equals(bytes(0, 3 * MiB)), 'started over from zero');
 });
 
@@ -611,7 +617,8 @@ test('download ranges run beside each other in their own lane, up to the in-flig
 
 /** The changed file on the PC: lease 1's reads past `cut` fail `changed`, so the download takes a new lease. */
 const changedAfter = (cut) => (lease, offset, _length, answer) => {
-  if (lease.id === transferId(1) && offset >= cut) throw new FileDownloadError('changed', 'The file changed on the host.');
+  if (lease.id === transferId(1) && offset >= cut)
+    throw new FileDownloadError('changed', 'The file changed on the host.');
   return answer();
 };
 
@@ -624,7 +631,9 @@ test('a native file restarted on a renewed lease of another size is begun and fi
       serve: changedAfter(MiB),
     });
     const native = fakeNative();
-    const outcome = await runFileDownload(environment(host.api, native), SOURCE, { signal: new AbortController().signal });
+    const outcome = await runFileDownload(environment(host.api, native), SOURCE, {
+      signal: new AbortController().signal,
+    });
     assert.equal(outcome.result, 'shared');
     assert.equal(outcome.size, renewed);
     const begins = native.calls.filter(([method]) => method === 'fileSaveBegin').map(([, args]) => args.size);
@@ -658,7 +667,10 @@ test('a browser download whose file grew past the memory ceiling on a renewed le
     !host.calls.some(([method, id]) => method === 'range' && id === transferId(2)),
     'nothing of the larger file is read'
   );
-  assert.ok(host.calls.some(([method, id]) => method === 'abort' && id === transferId(2)), 'its lease is released');
+  assert.ok(
+    host.calls.some(([method, id]) => method === 'abort' && id === transferId(2)),
+    'its lease is released'
+  );
 
   // With the media lane the larger file goes to the browser as the first start would send it.
   const laned = fakeHost({ sizes: [20 * MiB, 33 * MiB], versions: [V1, V2] });
@@ -754,7 +766,11 @@ test('a lane window cut off after its 206, or answered 502/503 while the connect
     };
     const outcome = await runFileDownload(env, SOURCE, { signal: new AbortController().signal });
     assert.equal(outcome.result, 'shared', String(failure));
-    assert.deepEqual(native.methods().filter((method) => method === 'fileSaveBegin'), ['fileSaveBegin'], String(failure));
+    assert.deepEqual(
+      native.methods().filter((method) => method === 'fileSaveBegin'),
+      ['fileSaveBegin'],
+      String(failure)
+    );
     assert.ok(!native.methods().includes('fileSaveAbort'), 'the partial file is kept');
     assert.ok(Buffer.concat(native.files.get('h1').chunks).equals(bytes(0, size)), String(failure));
     assert.ok(!host.calls.some(([method]) => method === 'abort'), 'the lease is not released');

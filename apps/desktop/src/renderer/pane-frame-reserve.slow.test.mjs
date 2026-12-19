@@ -546,7 +546,12 @@ function pixelDiff(a, b, skip) {
 test('the frame handoff paints the same ring, dividers and corners in dark, light and a skin', async (t) => {
   const page = await launch(t);
   // The panel ends on the viewport's right edge.
-  const clip = { x: PANEL.left - 4, y: PANEL.top - 4, width: VIEWPORT.width - PANEL.left + 4, height: PANEL.height + 8 };
+  const clip = {
+    x: PANEL.left - 4,
+    y: PANEL.top - 4,
+    width: VIEWPORT.width - PANEL.left + 4,
+    height: PANEL.height + 8,
+  };
   const worst = {};
   const recoloured = [];
   const closedShots = new Map();

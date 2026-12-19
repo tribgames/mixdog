@@ -171,7 +171,9 @@ test("Studio's Change limit opens Dreamina's dialog, whether Connectors opens wi
         })
       : Promise.resolve({ value: null });
   const dreamina = () =>
-    [...document.querySelectorAll('[role="dialog"]')].find((dialog) => dialog.querySelector('h2')?.textContent === 'Dreamina');
+    [...document.querySelectorAll('[role="dialog"]')].find(
+      (dialog) => dialog.querySelector('h2')?.textContent === 'Dreamina'
+    );
   const limitField = () => dreamina()?.querySelector('input[type="number"]');
   try {
     const alreadyOpen = await mountMcp({ category: 'connectors', servers: [], run: async () => undefined });
@@ -1020,7 +1022,10 @@ test('MCP OAuth dialog preserves codes and raw diagnostics on begin failure, fai
     assert.equal(toastCopy, ko['This server does not use OAuth sign-in.']);
     assert.doesNotMatch(toastCopy, /does not use OAuth/);
     await act(async () => document.querySelector('.mx-toast [aria-expanded]')?.click());
-    assert.match(document.querySelector('.mx-toast pre')?.textContent ?? '', /MCP server "srv" does not use OAuth sign-in/);
+    assert.match(
+      document.querySelector('.mx-toast pre')?.textContent ?? '',
+      /MCP server "srv" does not use OAuth sign-in/
+    );
     await act(async () => document.querySelector('.mx-toast .error-notice-dismiss')?.click());
 
     // 2. Failed flow status with sibling errorCode localizes by code and keeps raw diagnostic in details
@@ -1045,7 +1050,10 @@ test('MCP OAuth dialog preserves codes and raw diagnostics on begin failure, fai
     assert.equal(flowCopy, ko['Sign-in timed out. Try again.']);
     assert.doesNotMatch(flowCopy, /MCP OAuth sign-in timed out/);
     await act(async () => document.querySelector('.settings-oauth-dialog [aria-expanded]')?.click());
-    assert.match(document.querySelector('.settings-oauth-dialog pre')?.textContent ?? '', /MCP OAuth sign-in timed out/);
+    assert.match(
+      document.querySelector('.settings-oauth-dialog pre')?.textContent ?? '',
+      /MCP OAuth sign-in timed out/
+    );
 
     // 3. Remote paste completion failure preserves code + raw diagnostic behind details
     const { setRemoteHostOpenAccess } = await import('../remote-host-access.ts');
@@ -1124,7 +1132,10 @@ test('MCP editor Connection row localizes classified error and keeps raw diagnos
     const toggle = document.querySelector('.extensions-mcp-dialog [aria-expanded]');
     assert.ok(toggle, 'Show details toggle rendered for Connection row raw error');
     await act(async () => toggle.click());
-    assert.match(document.querySelector('.extensions-mcp-dialog pre')?.textContent ?? '', /MCP server is disabled: demo/);
+    assert.match(
+      document.querySelector('.extensions-mcp-dialog pre')?.textContent ?? '',
+      /MCP server is disabled: demo/
+    );
   } finally {
     await act(async () => root.unmount());
     host.remove();

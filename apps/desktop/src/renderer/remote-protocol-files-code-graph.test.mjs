@@ -25,15 +25,27 @@ test('a 1.5.5 core is asked again by the former name of the mode it refused', as
   assert.equal(await adapter.calls.codeGraphQuery(['C:/project', 'definition', 'main'], host), 'rows of find_symbol');
   assert.equal(await adapter.calls.codeGraphQuery(['C:/project', 'outline', 'src/main.rs'], host), 'rows of symbols');
   assert.equal(await adapter.calls.codeGraphQuery(['C:/project', 'references', 'main'], host), 'rows of references');
-  assert.deepEqual(calls.map(([, mode]) => mode), ['definition', 'find_symbol', 'outline', 'symbols', 'references']);
+  assert.deepEqual(
+    calls.map(([, mode]) => mode),
+    ['definition', 'find_symbol', 'outline', 'symbols', 'references']
+  );
 });
 
 test('a current core is asked once, and other refusals are not asked again', async () => {
   const { calls, host } = core(['definition', 'outline']);
   assert.equal(await adapter.calls.codeGraphQuery(['C:/project', 'definition', 'main'], host), 'rows of definition');
   await assert.rejects(adapter.calls.codeGraphQuery(['C:/project', 'references', 'main'], host), /mode is invalid\./);
-  assert.deepEqual(calls.map(([, mode]) => mode), ['definition', 'references']);
+  assert.deepEqual(
+    calls.map(([, mode]) => mode),
+    ['definition', 'references']
+  );
   const symbol = core([], 'Symbol is invalid.');
-  await assert.rejects(adapter.calls.codeGraphQuery(['C:/project', 'definition', 'main'], symbol.host), /Symbol is invalid\./);
-  assert.deepEqual(symbol.calls.map(([, mode]) => mode), ['definition']);
+  await assert.rejects(
+    adapter.calls.codeGraphQuery(['C:/project', 'definition', 'main'], symbol.host),
+    /Symbol is invalid\./
+  );
+  assert.deepEqual(
+    symbol.calls.map(([, mode]) => mode),
+    ['definition']
+  );
 });

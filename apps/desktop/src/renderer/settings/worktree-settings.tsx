@@ -86,10 +86,7 @@ export function WorktreeSettings({ active = true }: { active?: boolean }) {
           onChange={(value) => save({ newTaskDefault: value as DesktopWorktreeSettings['newTaskDefault'] })}
         />
       </Group>
-      <Group
-        title={t('Cleanup')}
-        description={t('Favorites, running sessions, and worktrees under 1h are kept.')}
-      >
+      <Group title={t('Cleanup')} description={t('Favorites, running sessions, and worktrees under 1h are kept.')}>
         <ToggleRow
           title={t('Clean up finished worktrees automatically')}
           description={t('Never deletes uncommitted or unmerged work.')}

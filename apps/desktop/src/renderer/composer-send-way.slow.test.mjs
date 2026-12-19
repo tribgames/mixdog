@@ -23,7 +23,11 @@ for (const mobile of [false, true]) {
     for (let frames = 0; frames < 5; frames += 1) await frame();
     await type(DRAFT);
     const snapshots = { idle: await snapshot({}), running: await snapshot({ busy: true, turnId: 'turn-1' }) };
-    assert.match(snapshots.running.region, /aria-keyshortcuts="Control\+Enter"/, 'the running turn offers the other way');
+    assert.match(
+      snapshots.running.region,
+      /aria-keyshortcuts="Control\+Enter"/,
+      'the running turn offers the other way'
+    );
     const measured = await composerLayouts(t, snapshots, { mobile, draft: DRAFT });
     // A 28px desktop disc, a 44px phone touch target: the app's sheets laid it out.
     assert.deepEqual(measured.idle.send.slice(2), mobile ? [44, 44] : [28, 28]);
@@ -64,10 +68,18 @@ test('on a touch screen the queued-message tray rides on the prompt card by its 
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
-  const context = { actions: { sendNow() {}, cancel() {}, edit() {}, retry() {} }, draft: { current: null }, canSendNow: true };
+  const context = {
+    actions: { sendNow() {}, cancel() {}, edit() {}, retry() {} },
+    draft: { current: null },
+    canSendNow: true,
+  };
   await act(async () =>
     root.render(
-      React.createElement(SteerContext.Provider, { value: context }, React.createElement(ComposerQueueTray, { items: [held('h1'), held('h2')] }))
+      React.createElement(
+        SteerContext.Provider,
+        { value: context },
+        React.createElement(ComposerQueueTray, { items: [held('h1'), held('h2')] })
+      )
     )
   );
   await act(async () => host.querySelector('.composer-queue-more').click());

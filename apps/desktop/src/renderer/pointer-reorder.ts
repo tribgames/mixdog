@@ -136,11 +136,8 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
     if (slotChanged) {
       // Paint the lift synchronously with the slot change so the row never
       // shows one frame in place while its neighbours already shifted.
-      if (frame.current) {
-        cancelAnimationFrame(frame.current);
-        frame.current = 0;
-      }
-      if (liftedRow.current) liftedRow.current.style.transform = `translateY(${state.y - state.startY}px)`;
+      if (frame.current) cancelAnimationFrame(frame.current);
+      paintLift();
       setDrag({ ...state });
     } else if (typeof requestAnimationFrame !== 'function') {
       paintLift();

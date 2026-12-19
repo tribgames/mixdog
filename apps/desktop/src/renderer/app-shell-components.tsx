@@ -162,7 +162,8 @@ function deferredSidebarPane<M, P extends object>(
 export const createSchedulesPane = () => deferredSidebarPane(sidebarPanelModules.schedules, (m) => m.SchedulesPane);
 export const createWebhooksPane = () => deferredSidebarPane(sidebarPanelModules.webhooks, (m) => m.WebhooksPane);
 export const createProjectsPane = () => deferredSidebarPane(sidebarPanelModules.projects, (m) => m.ProjectsPane);
-export const createWorkflowsPane = () => deferredSidebarPane(sidebarPanelModules.workflows, (m) => m.WorkflowsPane, 'rows');
+export const createWorkflowsPane = () =>
+  deferredSidebarPane(sidebarPanelModules.workflows, (m) => m.WorkflowsPane, 'rows');
 export const createExtensionsPane = () => deferredSidebarPane(sidebarPanelModules.extensions, (m) => m.ExtensionsPane);
 export const createSkillsPane = () => deferredSidebarPane(sidebarPanelModules.skills, (m) => m.SkillsPane);
 

@@ -200,7 +200,8 @@ export function startStudioThumbnailHydration({
     const hasStillThumb = Boolean(
       result?.base64 &&
         !result.downgraded &&
-        (asset.kind !== 'video' || (!returnedMime.startsWith('video/') && (result.variant === 'thumb' || !result.variant)))
+        (asset.kind !== 'video' ||
+          (!returnedMime.startsWith('video/') && (result.variant === 'thumb' || !result.variant)))
     );
     if (hasStillThumb && result?.base64) {
       const raw = `data:${returnedMime || 'image/png'};base64,${result.base64}`;

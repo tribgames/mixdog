@@ -31,7 +31,8 @@ const entryRecords = (p, id) =>
 
 const milestones = (p, id) =>
   p.run(
-    (session) => window.rig.diagnostics().filter((entry) => entry.kind === 'transcript-read' && entry.sessionId === session),
+    (session) =>
+      window.rig.diagnostics().filter((entry) => entry.kind === 'transcript-read' && entry.sessionId === session),
     id
   );
 
@@ -135,13 +136,25 @@ for (const [how, late] of [
     assert.deepEqual(await entryRecords(p, 'B'), [], 'B, shown, reports no wait');
     const entries = await milestones(p, 'B');
     assert.deepEqual(
-      entries.map((entry) => entry.stage).filter((stage) =>
-        ['entry-start', 'visible-register', 'frame-received', 'frame-applied', 'entry-lane', 'entry-visible'].includes(stage)
-      ),
+      entries
+        .map((entry) => entry.stage)
+        .filter((stage) =>
+          [
+            'entry-start',
+            'visible-register',
+            'frame-received',
+            'frame-applied',
+            'entry-lane',
+            'entry-visible',
+          ].includes(stage)
+        ),
       ['entry-start', 'visible-register', 'frame-received', 'frame-applied', 'entry-lane', 'entry-visible']
     );
     assert.equal(new Set(entries.map((entry) => entry.traceId)).size, 1, 'one correlation id through display');
-    assert.equal(entries.some((entry) => entry.stage === 'entry-covered'), late);
+    assert.equal(
+      entries.some((entry) => entry.stage === 'entry-covered'),
+      late
+    );
     await p.run(() => window.rig.core.releaseParses());
   });
 }

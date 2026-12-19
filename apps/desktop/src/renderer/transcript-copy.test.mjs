@@ -262,7 +262,8 @@ test('streaming code block copies the latest content after it changes', async ()
 
 test('a code block replaced by another of the same length shows its copy control idle again', async () => {
   const writes = recordClipboard();
-  const body = (source) => React.createElement(MarkdownAstBody, { root: parseMarkdownToHast(source), copyControl: CopyControl });
+  const body = (source) =>
+    React.createElement(MarkdownAstBody, { root: parseMarkdownToHast(source), copyControl: CopyControl });
   const view = await mountSurface(body('```js\nlet a = 1;\n```'));
   try {
     await view.click('.markdown-code-copy');

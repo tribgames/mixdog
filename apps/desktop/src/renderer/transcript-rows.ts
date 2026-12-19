@@ -226,7 +226,7 @@ export function isTaskReportCard(item: TranscriptItem): boolean {
   if (item.kind !== 'tool') return false;
   if (item.aggregate === true) {
     const members = item.toolMembers;
-    return Array.isArray(members) && members.length > 0 && members.every((member) => isTaskReportCard(member));
+    return Array.isArray(members) && members.length > 0 && members.every(isTaskReportCard);
   }
   return (
     REPORT_CARD_NAMES.has(String(item.name)) && (item.args as { type?: unknown } | null | undefined)?.type === 'result'

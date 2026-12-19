@@ -76,7 +76,10 @@ test('a positioned window lends ids only for rows it still holds when an older p
   const display = (items) => ids(reconciler.reconcile({ sessionId: 's', transcriptPositioned: true, items }));
   display(rows(0, 40, 'original'));
   const tail = display(rows(20, 40, 'tail'));
-  assert.deepEqual(tail, rows(20, 40, 'original').map((item) => item.id));
+  assert.deepEqual(
+    tail,
+    rows(20, 40, 'original').map((item) => item.id)
+  );
   assert.deepEqual(display(rows(0, 40, 'older')), [...rows(0, 20, 'older').map((item) => item.id), ...tail]);
 });
 
@@ -268,7 +271,11 @@ test('a hidden utility dock neither subscribes nor re-renders on snapshot update
     };
   };
   const publish = (tag) => {
-    const snapshot = { sessionId: 'dock', currentProject: 'C:/demo', retentionProbe: `${tag}:`.padEnd(256 * 1024, 'x') };
+    const snapshot = {
+      sessionId: 'dock',
+      currentProject: 'C:/demo',
+      retentionProbe: `${tag}:`.padEnd(256 * 1024, 'x'),
+    };
     store.publish(snapshot);
     return new WeakRef(snapshot);
   };

@@ -184,10 +184,7 @@ test('Git card on a gh-only machine shows a working switch (not Install) and the
     assert.ok(toggle, 'gh-only card must render the switch, not Install');
     assert.equal(toggle.checked, true);
     assert.equal(dialog.querySelector('button[aria-label="Install Git & GitHub"]'), null);
-    assert.match(
-      dialog.textContent,
-      /Git was not found on PATH\. Local Git and worktrees are unavailable\./
-    );
+    assert.match(dialog.textContent, /Git was not found on PATH\. Local Git and worktrees are unavailable\./);
     assert.doesNotMatch(dialog.textContent, /The setting could not be saved/);
 
     // Turning Git & GitHub off works on a gh-only machine.

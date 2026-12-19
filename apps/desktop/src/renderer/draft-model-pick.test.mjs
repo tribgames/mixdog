@@ -94,7 +94,9 @@ test('a model picked under a New Task composer replaces an earlier /model pick i
     host.remove();
   });
   const latest = { drafts: null };
-  await act(async () => root.render(React.createElement(DraftComposer, { report: (drafts) => (latest.drafts = drafts) })));
+  await act(async () =>
+    root.render(React.createElement(DraftComposer, { report: (drafts) => (latest.drafts = drafts) }))
+  );
   // `/model openai:gpt-draft-a` in a draft stages the pick (composer-slash-executor).
   await act(async () => latest.drafts.stageNewTaskModelSelection({ provider: 'openai', model: modelA.model }));
   await act(async () => {

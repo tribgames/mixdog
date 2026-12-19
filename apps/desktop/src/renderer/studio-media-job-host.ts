@@ -176,7 +176,11 @@ function attachRunInputs(
     });
     for (const loadedWorks of host.panes.values()) {
       const loaded = loadedWorks().filter((asset) => asset.jobId === jobId);
-      registerRunResults(host, jobId, loaded.map((asset) => asset.id));
+      registerRunResults(
+        host,
+        jobId,
+        loaded.map((asset) => asset.id)
+      );
     }
   }
   const run = host.runInputs.get(jobId);

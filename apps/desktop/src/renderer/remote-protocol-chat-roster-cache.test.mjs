@@ -162,7 +162,7 @@ test('a snapshot while a read is on its second page abandons that read: the row 
   assert.equal(r.published.at(-1).includes('c:c'), false, 'no publication carried the superseded read');
 });
 
-test('a snapshot announced while the page\'s first read has had no answer is answered by that read: one walk', async () => {
+test("a snapshot announced while the page's first read has had no answer is answered by that read: one walk", async () => {
   const r = rig([row('a', 30)]);
   const listed = r.feed.listFirst(r.client);
   r.store({ type: 'appSnapshot' });

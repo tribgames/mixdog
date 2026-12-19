@@ -1055,113 +1055,116 @@ const galleryProps = (asset, refActionState, overrides = {}) => ({
 });
 
 test('Gallery tile, context menu, and detail view render consistent reference/video disabled reasons and busy state across all kinds', async () => {
-const host = document.createElement('div');
-document.body.append(host);
-const root = createRoot(host);
-const audioAsset = { ...baseAsset, id: 'aud-1', kind: 'audio', mime: 'audio/mpeg', prompt: 'wind chimes' };
-const videoAsset = { ...baseAsset, id: 'vid-1', kind: 'video', mime: 'video/mp4', prompt: 'ocean waves' };
-const disabledReason = 'This model does not take reference audio. Switch to another model.';
-const busyState = { enabled: false, busy: true, reason: 'Loading original…' };
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const audioAsset = { ...baseAsset, id: 'aud-1', kind: 'audio', mime: 'audio/mpeg', prompt: 'wind chimes' };
+  const videoAsset = { ...baseAsset, id: 'vid-1', kind: 'video', mime: 'video/mp4', prompt: 'ocean waves' };
+  const disabledReason = 'This model does not take reference audio. Switch to another model.';
+  const busyState = { enabled: false, busy: true, reason: 'Loading original…' };
 
-try {
-
-  // 1. StudioGallery renders Use as reference on audio & video tiles too, and its open context menu updates live.
-  await act(async () => {
-    root.render(React.createElement(StudioGallery, galleryProps(audioAsset, { enabled: false, reason: disabledReason })));
-  });
-  const tileRefButton = host.querySelector('.studio-tile-actions button[aria-label="Use as reference"]');
-  assert.ok(tileRefButton, 'audio tile renders Use as reference button');
-  assert.equal(tileRefButton.disabled, true);
-  assert.equal(tileRefButton.getAttribute('data-tooltip'), disabledReason);
-
-  // Open tile right-click menu and verify disabled Use as reference item carries the exact same reason.
-  await act(async () => {
-    host
-      .querySelector('.studio-tile-open')
-      .dispatchEvent(
-        new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })
+  try {
+    // 1. StudioGallery renders Use as reference on audio & video tiles too, and its open context menu updates live.
+    await act(async () => {
+      root.render(
+        React.createElement(StudioGallery, galleryProps(audioAsset, { enabled: false, reason: disabledReason }))
       );
-  });
-  let menuItem = document.querySelector('[role="menuitem"][data-action-id="use-as-reference"]');
-  assert.ok(menuItem, 'tile context menu includes Use as reference');
-  assert.equal(menuItem.disabled, true);
-  assert.equal(menuItem.getAttribute('title'), disabledReason);
+    });
+    const tileRefButton = host.querySelector('.studio-tile-actions button[aria-label="Use as reference"]');
+    assert.ok(tileRefButton, 'audio tile renders Use as reference button');
+    assert.equal(tileRefButton.disabled, true);
+    assert.equal(tileRefButton.getAttribute('data-tooltip'), disabledReason);
 
-  // Re-rendering while the menu is open updates its item from live state (no stale snapshot).
-  await act(async () => {
-    root.render(React.createElement(StudioGallery, galleryProps(audioAsset, busyState)));
-  });
-  menuItem = document.querySelector('[role="menuitem"][data-action-id="use-as-reference"]');
-  assert.equal(menuItem.textContent.trim(), 'Loading original…');
-  assert.equal(menuItem.disabled, true);
-  assert.equal(menuItem.getAttribute('title'), 'Loading original…');
+    // Open tile right-click menu and verify disabled Use as reference item carries the exact same reason.
+    await act(async () => {
+      host
+        .querySelector('.studio-tile-open')
+        .dispatchEvent(
+          new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })
+        );
+    });
+    let menuItem = document.querySelector('[role="menuitem"][data-action-id="use-as-reference"]');
+    assert.ok(menuItem, 'tile context menu includes Use as reference');
+    assert.equal(menuItem.disabled, true);
+    assert.equal(menuItem.getAttribute('title'), disabledReason);
 
-  await act(async () => {
-    root.render(React.createElement(StudioGallery, galleryProps(audioAsset, { enabled: false, reason: 'Already attached.' })));
-  });
-  menuItem = document.querySelector('[role="menuitem"][data-action-id="use-as-reference"]');
-  assert.equal(menuItem.textContent.trim(), 'Use as reference');
-  assert.equal(menuItem.disabled, true);
-  assert.equal(menuItem.getAttribute('title'), 'Already attached.');
+    // Re-rendering while the menu is open updates its item from live state (no stale snapshot).
+    await act(async () => {
+      root.render(React.createElement(StudioGallery, galleryProps(audioAsset, busyState)));
+    });
+    menuItem = document.querySelector('[role="menuitem"][data-action-id="use-as-reference"]');
+    assert.equal(menuItem.textContent.trim(), 'Loading original…');
+    assert.equal(menuItem.disabled, true);
+    assert.equal(menuItem.getAttribute('title'), 'Loading original…');
 
-  // 2. StudioDetailViewer always shows As reference (even for video) and To video (disabled with provider reason for audio) plus busy state.
-  const toVideoReason = 'Sign in to Dreamina to turn this audio into a video.';
-  await act(async () => {
-    root.render(
-      React.createElement(StudioDetailViewer, {
-        asset: audioAsset,
-        assets: [audioAsset, videoAsset],
-        assetUrl: () => '',
-        referenceAction: busyState,
-        makeVideo: { enabled: false, reason: toVideoReason },
-        copied: false,
-        edits: null,
-        imageEdits: null,
-        filmThumb: () => '',
-        localTransport: true,
-        mediaForeground: true,
-        modelLabel: 'Speech',
-        previewUrl: '',
-        promptOpen: false,
-        providerLabel: 'Dreamina',
-        thumbUrl: '',
-        voiceLabel: '',
-        onClose() {},
-        onCopyPrompt() {},
-        onEdit() {},
-        onEditImage() {},
-        onPaint() {},
-        onPickEditEngine() {},
-        onMakeVideo() {},
-        onOpenAsset() {},
-        onOpenFolder() {},
-        onRegenerate() {},
-        onRemove() {},
-        onReusePrompt() {},
-        onSave() {},
-        onSelectAsset() {},
-        onTogglePrompt() {},
-        onUrlBroken() {},
-        onUseAsReference() {},
-      })
-    );
-  });
-  const buttons = [...host.querySelectorAll('.studio-detail-actions button')];
-  const detailRef = buttons.find((button) => button.textContent.includes('As reference'));
-  const detailVideo = buttons.find((button) => button.textContent.includes('To video'));
-  assert.ok(detailRef, 'detail view shows As reference for audio');
-  assert.equal(detailRef.disabled, true);
-  assert.equal(detailRef.getAttribute('aria-busy'), 'true');
-  assert.equal(detailRef.getAttribute('data-tooltip'), 'Loading original…');
-  assert.ok(detailRef.querySelector('.studio-spinner'), 'busy state shows spinner');
+    await act(async () => {
+      root.render(
+        React.createElement(StudioGallery, galleryProps(audioAsset, { enabled: false, reason: 'Already attached.' }))
+      );
+    });
+    menuItem = document.querySelector('[role="menuitem"][data-action-id="use-as-reference"]');
+    assert.equal(menuItem.textContent.trim(), 'Use as reference');
+    assert.equal(menuItem.disabled, true);
+    assert.equal(menuItem.getAttribute('title'), 'Already attached.');
 
-  assert.ok(detailVideo, 'detail view shows disabled To video instead of hiding it');
-  assert.equal(detailVideo.disabled, true);
-  assert.equal(detailVideo.getAttribute('data-tooltip'), toVideoReason);
-} finally {
-  await act(async () => root.unmount());
-  host.remove();
-}
+    // 2. StudioDetailViewer always shows As reference (even for video) and To video (disabled with provider reason for audio) plus busy state.
+    const toVideoReason = 'Sign in to Dreamina to turn this audio into a video.';
+    await act(async () => {
+      root.render(
+        React.createElement(StudioDetailViewer, {
+          asset: audioAsset,
+          assets: [audioAsset, videoAsset],
+          assetUrl: () => '',
+          referenceAction: busyState,
+          makeVideo: { enabled: false, reason: toVideoReason },
+          copied: false,
+          edits: null,
+          imageEdits: null,
+          filmThumb: () => '',
+          localTransport: true,
+          mediaForeground: true,
+          modelLabel: 'Speech',
+          previewUrl: '',
+          promptOpen: false,
+          providerLabel: 'Dreamina',
+          thumbUrl: '',
+          voiceLabel: '',
+          onClose() {},
+          onCopyPrompt() {},
+          onEdit() {},
+          onEditImage() {},
+          onPaint() {},
+          onPickEditEngine() {},
+          onMakeVideo() {},
+          onOpenAsset() {},
+          onOpenFolder() {},
+          onRegenerate() {},
+          onRemove() {},
+          onReusePrompt() {},
+          onSave() {},
+          onSelectAsset() {},
+          onTogglePrompt() {},
+          onUrlBroken() {},
+          onUseAsReference() {},
+        })
+      );
+    });
+    const buttons = [...host.querySelectorAll('.studio-detail-actions button')];
+    const detailRef = buttons.find((button) => button.textContent.includes('As reference'));
+    const detailVideo = buttons.find((button) => button.textContent.includes('To video'));
+    assert.ok(detailRef, 'detail view shows As reference for audio');
+    assert.equal(detailRef.disabled, true);
+    assert.equal(detailRef.getAttribute('aria-busy'), 'true');
+    assert.equal(detailRef.getAttribute('data-tooltip'), 'Loading original…');
+    assert.ok(detailRef.querySelector('.studio-spinner'), 'busy state shows spinner');
+
+    assert.ok(detailVideo, 'detail view shows disabled To video instead of hiding it');
+    assert.equal(detailVideo.disabled, true);
+    assert.equal(detailVideo.getAttribute('data-tooltip'), toVideoReason);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
 });
 
 test('Reuse prompt of a clip-based work made in this session brings its clips back', async () => {
@@ -1388,7 +1391,15 @@ test('a run keeps only the clips Regenerate cannot read back, on its results in 
 
 test('results named after their run left get its clips, and the last deletion lets them go', async () => {
   const clip = { kind: 'audio', mime: 'audio/mpeg', name: 'beat.mp3', base64: 'YXVkaW8=' };
-  const request = { lane: 'dreamina', kind: 'video', model: 'seedance', prompt: 'p', options: {}, references: [], clips: [clip] };
+  const request = {
+    lane: 'dreamina',
+    kind: 'video',
+    model: 'seedance',
+    prompt: 'p',
+    options: {},
+    references: [],
+    clips: [clip],
+  };
   const api = { sections: {} };
   const host = mediaJobHostFor(api);
   const pane = {};
@@ -1400,7 +1411,11 @@ test('results named after their run left get its clips, and the last deletion le
   // The run's whole list is known after it left, with no request at hand.
   await cacheHostJobOutputs(host, 'job-pair', ['pair-1', 'pair-2'], undefined, store, true);
   await removeHostResults(host, ['pair-1'], store);
-  assert.deepEqual(hook.probe.value({ id: 'pair-2', jobId: 'job-pair' })?.clips, [clip], 'the second result keeps the clips');
+  assert.deepEqual(
+    hook.probe.value({ id: 'pair-2', jobId: 'job-pair' })?.clips,
+    [clip],
+    'the second result keeps the clips'
+  );
   await removeHostResults(host, ['pair-2'], store);
   assert.equal(hook.probe.value({ id: '', jobId: 'job-pair' }), null, 'the last deletion lets them go');
   assert.equal(host.runInputs.size, 0);
@@ -1456,7 +1471,11 @@ test('a digest match is only a candidate, so two different pictures are never ta
   await act(async () => hook.probe.value.rememberPicture({ ...baseAsset, id: 'pic-other' }, other));
   await settle();
   assert.deepEqual(reads, ['pic-other'], 'the colliding work is read back to compare');
-  assert.equal(actionState(hook.probe.value.attachments, 'pic-other').enabled, true, 'a different picture is not attached');
+  assert.equal(
+    actionState(hook.probe.value.attachments, 'pic-other').enabled,
+    true,
+    'a different picture is not attached'
+  );
 
   await act(async () => hook.probe.value.rememberPicture({ ...baseAsset, id: 'pic-same' }, shown));
   await settle();

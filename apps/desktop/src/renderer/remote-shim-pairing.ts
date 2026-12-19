@@ -199,7 +199,8 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
     localStorage.setItem(keys.e2eePublicKey, pairing.e2eePublicKey);
     localStorage.setItem(keys.e2eeSecret, pairing.e2eeSecret);
     localStorage.setItem(keys.browserId, pairing.browserId);
-    if (ctx.deviceKeys && pairing.deviceKey) localStorage.setItem(keys.deviceKey, keyMark(pairing.browserId, pairing.deviceKey.publicKey));
+    if (ctx.deviceKeys && pairing.deviceKey)
+      localStorage.setItem(keys.deviceKey, keyMark(pairing.browserId, pairing.deviceKey.publicKey));
     else if (ctx.deviceKeys) localStorage.removeItem(keys.deviceKey);
     if (ctx.deviceId) localStorage.setItem(DEVICE_STORAGE_KEY, ctx.deviceId);
   };
@@ -423,7 +424,8 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
   /** Whether this pairing's PC has offered device keys: kept in the durable
    *  record with the key, so the OS trimming localStorage does not forget it.
    *  With device keys off it is not read: never. */
-  const deviceKeysOffered = async (): Promise<boolean> => ctx.deviceKeys && durableDeviceKeysOffered(ctx.pairingKeys.token);
+  const deviceKeysOffered = async (): Promise<boolean> =>
+    ctx.deviceKeys && durableDeviceKeysOffered(ctx.pairingKeys.token);
 
   const verifyApprovedConnection = async (): Promise<void> => {
     ctx.approvalVerificationInFlight = true;

@@ -11,13 +11,8 @@ test.after(() => restore());
 const { closeSessionTerminalTab, getSessionTerminalTabs, openSessionTerminalTab, sessionTerminalId } = await import(
   './session-terminal-tabs.ts'
 );
-const {
-  forgetTerminalRun,
-  holdSessionTerminalRuns,
-  isLatestTerminalRun,
-  noteTerminalRun,
-  releaseSessionTerminalRuns,
-} = await import('./terminal-run-status.ts');
+const { forgetTerminalRun, holdSessionTerminalRuns, isLatestTerminalRun, noteTerminalRun, releaseSessionTerminalRuns } =
+  await import('./terminal-run-status.ts');
 
 test('closing a terminal keeps which of its runs was newest', () => {
   const tab = openSessionTerminalTab('s-closed').id;
@@ -34,7 +29,11 @@ test('runs of a terminal this device has no tab for are still ordered', () => {
   // A second device shows the rows before any run notice adopts the tab.
   noteTerminalRun('s-second-device', 'session-terminal-2', 'run-1', 1);
   noteTerminalRun('s-second-device', 'session-terminal-2', 'run-2', 2);
-  assert.equal(isLatestTerminalRun('s-second-device', 'session-terminal-2', 'run-1'), false, 'only the newest follows the terminal');
+  assert.equal(
+    isLatestTerminalRun('s-second-device', 'session-terminal-2', 'run-1'),
+    false,
+    'only the newest follows the terminal'
+  );
   assert.ok(isLatestTerminalRun('s-second-device', 'session-terminal-2', 'run-2'));
 });
 

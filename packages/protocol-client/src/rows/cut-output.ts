@@ -33,5 +33,7 @@ export function paddedToWholeLines(text: string, stats: CutOutputStats): string 
   const missingNonBlank = stats.nonBlankLines - held.filter((line) => line.trim()).length;
   if (missing < 0 || missingNonBlank < 0 || missingNonBlank > missing) return text;
   // Blank lines first: the output ends on a line with text (its trailing blank space is not counted).
-  return text + Array.from({ length: missing }, (_, index) => (index < missing - missingNonBlank ? '\n' : '\nx')).join('');
+  return (
+    text + Array.from({ length: missing }, (_, index) => (index < missing - missingNonBlank ? '\n' : '\nx')).join('')
+  );
 }

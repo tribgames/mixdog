@@ -130,7 +130,11 @@ test('a live row that unmounts keeps no text and no fade timeline; mounted again
   const shown = view.host.querySelector('.markdown').textContent;
   assert.ok(view.host.querySelector('[data-stream-fade]'), 'its words fade in');
   await view.render([prompt]);
-  assert.deepEqual(transcriptRevealHeld(), { entries: held, characters: 0 }, 'the unmounted row holds no reveal, only its mark');
+  assert.deepEqual(
+    transcriptRevealHeld(),
+    { entries: held, characters: 0 },
+    'the unmounted row holds no reveal, only its mark'
+  );
   assert.equal(streamFadeTimeline(view.key('m1'), false), null, 'nor a fade timeline');
   await view.render([prompt, reply('remount', 'm1', text(0))]);
   assert.equal(view.host.querySelector('.markdown').textContent, shown, 'what showed shows again, nothing more');

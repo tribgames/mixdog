@@ -175,7 +175,10 @@ test('PaneConversation settled streaming rows and context prefetch release histo
     observe(target) {
       if (target.classList.contains('transcript-virtual-row')) {
         const size = { inlineSize: 412, blockSize: 60 };
-        this.callback([{ target, contentRect: { width: 412, height: 60 }, borderBoxSize: [size], contentBoxSize: [size] }], this);
+        this.callback(
+          [{ target, contentRect: { width: 412, height: 60 }, borderBoxSize: [size], contentBoxSize: [size] }],
+          this
+        );
         return;
       }
       super.observe(target);

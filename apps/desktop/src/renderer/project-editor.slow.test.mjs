@@ -371,9 +371,9 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
   await page.waitForSelector('.projects-edit-dialog .error-notice [aria-expanded]');
   await page.click('.projects-edit-dialog .error-notice [aria-expanded]');
   await page.waitForFunction(() =>
-    document.querySelector('.projects-edit-dialog .error-notice-details')?.textContent.includes(
-      'Destination memory scope changed'
-    )
+    document
+      .querySelector('.projects-edit-dialog .error-notice-details')
+      ?.textContent.includes('Destination memory scope changed')
   );
   assert.deepEqual(
     await page.evaluate(() => {

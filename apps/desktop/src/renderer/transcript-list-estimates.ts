@@ -1,5 +1,11 @@
 import { type MutableRefObject, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { handoffLinesAt, handoffPlaces, roomPassIsQuiet, routineReplyIsQuiet, taskReportHidden } from './agent-chat-place';
+import {
+  handoffLinesAt,
+  handoffPlaces,
+  roomPassIsQuiet,
+  routineReplyIsQuiet,
+  taskReportHidden,
+} from './agent-chat-place';
 import { holdsAskUser } from './ask-user-record';
 import { browserOpenedPage, savedSignInSites } from './browser-peek-line';
 import { connectorCardIds } from './connectors-model';

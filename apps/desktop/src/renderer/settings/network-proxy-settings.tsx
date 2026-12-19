@@ -329,10 +329,7 @@ export function NetworkProxyGroup({ active }: Pick<PanelContext, 'active'>) {
   };
   return (
     <div ref={groupRef}>
-      <Group
-        title={t('Network proxy')}
-        description={t('Proxy for AI services (provider setup, sign-in, and chats).')}
-      >
+      <Group title={t('Network proxy')} description={t('Proxy for AI services (provider setup, sign-in, and chats).')}>
         <ProxyRow
           title={t('Proxy')}
           description={

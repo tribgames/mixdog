@@ -164,5 +164,8 @@ test('an imported theme ends with every ink at 4.5:1 on every surface it is draw
   }
   // Each wash that fell short is either held while its ink moved or thinned under it, and reported.
   const roles = resolved.adjustments.map((entry) => entry.role);
-  assert.ok(['danger', 'danger-bg', 'diff-removed-fill'].some((role) => roles.includes(role)), roles.join());
+  assert.ok(
+    ['danger', 'danger-bg', 'diff-removed-fill'].some((role) => roles.includes(role)),
+    roles.join()
+  );
 });

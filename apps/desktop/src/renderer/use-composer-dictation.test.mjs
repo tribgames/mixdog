@@ -78,7 +78,10 @@ function fakeNativeHost(window, starts) {
   return host;
 }
 
-async function withDictation({ muted = false, nativeStarts, sessionId, projectScope, firstProbeFails = false } = {}, run) {
+async function withDictation(
+  { muted = false, nativeStarts, sessionId, projectScope, firstProbeFails = false } = {},
+  run
+) {
   const dom = new JSDOM("<div id='root'></div><button>Send</button><textarea></textarea>", {
     url: 'https://voice.example',
   });

@@ -372,11 +372,7 @@ test('useSidebarCapabilityRunner localizes non-schedule and schedule coded error
 
       // 2b. Invalid schedule cron (both syntax and field-count reasons) localizes in Korean across the IPC hop
       for (const [raw, details, expected] of [
-        [
-          'invalid cron expression "61 9 * * *"',
-          { expression: '61 9 * * *' },
-          ko['Invalid cron expression.'],
-        ],
+        ['invalid cron expression "61 9 * * *"', { expression: '61 9 * * *' }, ko['Invalid cron expression.']],
         [
           'invalid cron expression "0 9 *": expected 5 or 6 fields',
           { expression: '0 9 *', reason: SCHEDULE_CRON_REASON_FIELD_COUNT },

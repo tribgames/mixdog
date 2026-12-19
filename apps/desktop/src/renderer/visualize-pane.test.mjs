@@ -1106,7 +1106,11 @@ test('a hidden kept live image unmounts when missing, stays unmounted across ret
     await show([tabA({ missing: true }), tabB, tabC], 'img-b');
     assert.equal(document.querySelector('img[src="x://a.png"]'), null, 'hidden missing live image unmounts');
     assert.equal(document.querySelector('.visualize-body[data-kept] [role="status"]'), null, 'no hidden status notice');
-    assert.equal(document.querySelector('img[src="x://c.png"]'), keptSiblingImg, 'non-missing kept sibling stays mounted');
+    assert.equal(
+      document.querySelector('img[src="x://c.png"]'),
+      keptSiblingImg,
+      'non-missing kept sibling stays mounted'
+    );
     assert.equal(document.querySelector('img[src="x://b.png"]'), activeImg, 'active sibling stays mounted');
 
     await show([tabA({ missing: true }), tabB, tabC], 'img-a');
@@ -1116,7 +1120,11 @@ test('a hidden kept live image unmounts when missing, stays unmounted across ret
     assert.equal(document.querySelector('img[src="x://a.png"]'), null);
 
     await show([tabA({ missing: true }), tabB, tabC], 'img-b');
-    assert.equal(document.querySelector('img[src="x://a.png"]'), null, 'switching away does not remount the missing image');
+    assert.equal(
+      document.querySelector('img[src="x://a.png"]'),
+      null,
+      'switching away does not remount the missing image'
+    );
     assert.equal(document.querySelector('.visualize-body[data-kept] [role="status"]'), null);
     assert.equal(document.querySelector('img[src="x://b.png"]'), activeImg);
     assert.equal(document.querySelector('img[src="x://c.png"]'), keptSiblingImg);
@@ -1157,9 +1165,13 @@ test('a missing hidden image releases neither its media siblings nor a separate 
       { kind: 'audio', label: 'note.mp3', target: 'note.mp3', url: 'x://note.mp3' },
     ],
   };
-  const show = (active, missing) => act(async () =>
-    applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs: [compareTab, { ...mediaTab, missing }], active } })
-  );
+  const show = (active, missing) =>
+    act(async () =>
+      applyVisualizeEvent({
+        sessionId: 's1',
+        state: { sessionId: 's1', tabs: [compareTab, { ...mediaTab, missing }], active },
+      })
+    );
   await show('keep-media', false);
   const root = await mount();
   try {

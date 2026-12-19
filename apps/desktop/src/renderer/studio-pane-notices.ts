@@ -4,12 +4,7 @@ import { type ScreenNotice, screenNoticeText } from './ErrorNotice';
 import { openDreaminaSettings } from './connector-connect';
 import { t } from './i18n';
 import { openProviderSettings } from './open-provider-settings-event';
-import {
-  type StudioNotice,
-  studioNoProviderText,
-  studioNoticeText,
-  studioSpendNotice,
-} from './studio-composer-notice';
+import { type StudioNotice, studioNoProviderText, studioNoticeText, studioSpendNotice } from './studio-composer-notice';
 import type { StudioLoadPart } from './studio-pane-catalog';
 import type { MediaKind, MediaLane } from './studio-support';
 

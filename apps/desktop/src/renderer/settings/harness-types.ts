@@ -20,7 +20,8 @@ export const HARNESS_TOOL_CLASSES = ['lead', 'bot', 'agent', 'readonlyAgent'] as
 export type HarnessToolClass = (typeof HARNESS_TOOL_CLASSES)[number];
 /** Per-class tool lists; a class without a key uses `HarnessMeta.disabledTools`. */
 export type HarnessClassDisabledTools = Partial<Record<HarnessToolClass, string[]>>;
-export type HarnessToolLoading = 'eager' | 'deferred';
+const HARNESS_TOOL_LOADINGS = ['eager', 'deferred'] as const;
+export type HarnessToolLoading = (typeof HARNESS_TOOL_LOADINGS)[number];
 /** Per-class loading overrides; only entries that differ from the tool's `defaultLoading` are kept. */
 export type HarnessClassToolLoading = Partial<Record<HarnessToolClass, Record<string, HarnessToolLoading>>>;
 
@@ -30,7 +31,7 @@ const TOOL_GROUP_SET: ReadonlySet<string> = new Set(HARNESS_TOOL_GROUPS);
 const PREVIEW_ROLE_SET: ReadonlySet<string> = new Set(HARNESS_PREVIEW_ROLES);
 const TOOL_CLASS_SET: ReadonlySet<string> = new Set(HARNESS_TOOL_CLASSES);
 const PREVIEW_TIER_SET: ReadonlySet<string> = new Set(HARNESS_PREVIEW_TIERS);
-const TOOL_LOADING_SET: ReadonlySet<string> = new Set(['eager', 'deferred']);
+const TOOL_LOADING_SET: ReadonlySet<string> = new Set(HARNESS_TOOL_LOADINGS);
 
 export interface InstructionFile {
   group: InstructionGroup;

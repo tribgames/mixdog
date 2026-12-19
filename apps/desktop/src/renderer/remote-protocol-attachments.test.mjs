@@ -100,7 +100,10 @@ test('raw pages from a binary-record session make the same thumbnail and the sam
       ? { dataUrl: null }
       : { bytesB64: new Uint8Array(stored.subarray(params.offset, params.offset + params.length)) }
   );
-  assert.equal(await adapter.calls.readAttachmentThumbnail([REF], host), `data:image/png;base64,${stored.toString('base64')}`);
+  assert.equal(
+    await adapter.calls.readAttachmentThumbnail([REF], host),
+    `data:image/png;base64,${stored.toString('base64')}`
+  );
 
   const size = 3 * 1024 * 1024 + 5;
   const bytes = Buffer.alloc(size);

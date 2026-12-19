@@ -26,8 +26,14 @@ test('a streaming spinner sample leaves the shell and header selections; a new a
   const sample = { ...before, spinner: { ...working, outputTokens: 2 } };
   assert.equal(desktopConversationShellSnapshotsEqual(before, sample), true);
   assert.equal(desktopHeaderSnapshotsEqual(before, sample), true);
-  assert.equal(desktopConversationShellSnapshotsEqual(before, { ...before, spinner: { ...working, startedAt: 200 } }), false);
-  assert.equal(desktopConversationShellSnapshotsEqual(before, { ...before, spinner: { ...working, active: false } }), false);
+  assert.equal(
+    desktopConversationShellSnapshotsEqual(before, { ...before, spinner: { ...working, startedAt: 200 } }),
+    false
+  );
+  assert.equal(
+    desktopConversationShellSnapshotsEqual(before, { ...before, spinner: { ...working, active: false } }),
+    false
+  );
   assert.equal(desktopConversationShellSnapshotsEqual(before, { ...before, spinner: null }), false);
 });
 test('the pane keeps the open loop, and its shell hears a loop start the spinner alone changes', () => {
@@ -35,7 +41,10 @@ test('the pane keeps the open loop, and its shell hears a loop start the spinner
   const loop = { startedAt: 50, turnId: 't1', running: 2, queued: 0, shells: 0, reports: 0 };
   const before = { sessionId: 's', busy: true, items: [item], spinner: working, turnLoop: loop };
   assert.equal(paneConversationView(before).turnLoop, loop, 'the pane’s view keeps the open loop');
-  assert.equal(desktopConversationShellSnapshotsEqual(before, { ...before, spinner: { ...working, loopStartedAt: 50 } }), false);
+  assert.equal(
+    desktopConversationShellSnapshotsEqual(before, { ...before, spinner: { ...working, loopStartedAt: 50 } }),
+    false
+  );
   assert.equal(desktopConversationShellSnapshotsEqual(before, { ...before, turnLoop: { ...loop } }), true, 'a copy');
   const reported = { ...before, turnLoop: { ...loop, running: 0, reports: 2 } };
   assert.equal(desktopConversationShellSnapshotsEqual(before, reported), false);

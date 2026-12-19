@@ -99,7 +99,9 @@ async function measureCycles(t) {
   function Open({ sessionId, panel }) {
     useVisibleSessions([sessionId]);
     const conversation = pane.element(sessionId);
-    return panel ? React.createElement(ReaderPlaceScope, { session: sessionId, shown: true }, conversation) : conversation;
+    return panel
+      ? React.createElement(ReaderPlaceScope, { session: sessionId, shown: true }, conversation)
+      : conversation;
   }
   const baseline = { ...net };
   const sessions = [];

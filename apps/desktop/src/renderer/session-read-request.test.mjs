@@ -89,9 +89,12 @@ test('panes sharing a subscription finish independently and a left visit cannot 
   const back = beginSessionEntry(id, 'left', 2);
   t.after(back);
   reportPaneEntry(id, 'left', 1, 'entry-visible');
-  const apply = (text) => defaultSessionLaneStore.apply({
-    sessionId: id, frameSource: 'live', snapshot: { sessionId: id, items: [{ id: 'r', kind: 'assistant', text }] },
-  });
+  const apply = (text) =>
+    defaultSessionLaneStore.apply({
+      sessionId: id,
+      frameSource: 'live',
+      snapshot: { sessionId: id, items: [{ id: 'r', kind: 'assistant', text }] },
+    });
   apply('private reply');
   reportPaneEntry(id, 'right', 1, 'entry-visible');
   apply('private update');

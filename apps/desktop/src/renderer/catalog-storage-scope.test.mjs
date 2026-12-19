@@ -130,7 +130,10 @@ test('a native desktop dev window on http://localhost counts as desktop, while b
   localDevWindow({ mixdogDesktop: { bootContext: { bootId: 'dev-boot' } } });
   assert.equal(catalogStorageScope(), 'desktop', 'native dev Electron window uses the desktop storage scope');
 
-  localDevWindow({ mixdogDesktop: { bootContext: { bootId: 'dev-boot' } }, location: { pathname: '/', protocol: 'http:', hostname: '127.0.0.1', origin: 'http://127.0.0.1:5173' } });
+  localDevWindow({
+    mixdogDesktop: { bootContext: { bootId: 'dev-boot' } },
+    location: { pathname: '/', protocol: 'http:', hostname: '127.0.0.1', origin: 'http://127.0.0.1:5173' },
+  });
   assert.equal(catalogStorageScope(), 'desktop', 'loopback 127.0.0.1 dev Electron window also counts as desktop');
 
   localDevWindow();

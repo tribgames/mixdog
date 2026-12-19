@@ -551,40 +551,45 @@ export function useAppWorkbenchViews({
   const dockSessionIds = agentPanelSessionIds(paneWorkspace.leaves, sessionPaneSurfaces);
 
   const renderPaneSideDock = (leaf: PaneLeaf, focused: boolean, presentedLeaf?: PaneLeaf) =>
-    renderPaneSideDockView(leaf, focused, {
-      paneWorkspace,
-      paneSideDocks,
-      sessionSurfaces: sessionPaneSurfaces,
-      workbenchSideLayout,
-      sideViewDescriptors,
-      dockBodyWarm,
-      closePaneRightRegion,
-      selectWorkbenchSideView,
-      moveWorkbenchSideGroup,
-      moveWorkbenchSideView,
-      openFileTab,
-      sideFileGuard,
-      renameProjectEntry,
-      moveProjectEntry,
-      renderFileProblems: (file) => (
-        <WorkbenchProblemsPane
-          projectPath={file.project}
-          active
-          activeFileRel={file.rel}
-          filter={{ ...problemsFilter, activeFileOnly: true }}
-          collapseNonce={problemsCollapseNonce}
-          onOpenFile={openFileTab}
-          onQuickFix={openProblemQuickFix}
-        />
-      ),
-      handleFileDirty,
-      registerEditorSaveHandle,
-      paneProjectPathFor,
-      sessionWorkspaceCwdFor: (sessionId) =>
-        sessions.find((session) => session?.id === sessionId)?.workspace?.cwd || null,
-      renderRightView: (id, active, titleDragProps, pane) =>
-        renderWorkbenchSideView('right', id, active, titleDragProps, pane),
-    }, presentedLeaf);
+    renderPaneSideDockView(
+      leaf,
+      focused,
+      {
+        paneWorkspace,
+        paneSideDocks,
+        sessionSurfaces: sessionPaneSurfaces,
+        workbenchSideLayout,
+        sideViewDescriptors,
+        dockBodyWarm,
+        closePaneRightRegion,
+        selectWorkbenchSideView,
+        moveWorkbenchSideGroup,
+        moveWorkbenchSideView,
+        openFileTab,
+        sideFileGuard,
+        renameProjectEntry,
+        moveProjectEntry,
+        renderFileProblems: (file) => (
+          <WorkbenchProblemsPane
+            projectPath={file.project}
+            active
+            activeFileRel={file.rel}
+            filter={{ ...problemsFilter, activeFileOnly: true }}
+            collapseNonce={problemsCollapseNonce}
+            onOpenFile={openFileTab}
+            onQuickFix={openProblemQuickFix}
+          />
+        ),
+        handleFileDirty,
+        registerEditorSaveHandle,
+        paneProjectPathFor,
+        sessionWorkspaceCwdFor: (sessionId) =>
+          sessions.find((session) => session?.id === sessionId)?.workspace?.cwd || null,
+        renderRightView: (id, active, titleDragProps, pane) =>
+          renderWorkbenchSideView('right', id, active, titleDragProps, pane),
+      },
+      presentedLeaf
+    );
 
   const renderPaneProblems = (leaf: PaneLeaf) =>
     renderPaneProblemsView(leaf, {

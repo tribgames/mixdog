@@ -24,12 +24,19 @@ test('a narrow chat-pane inside a wide mixdog-pane keeps the 12px conversation i
           width: node.getBoundingClientRect().width,
         };
       };
-      return { '.conversation': surface('.conversation'), '.workspace > .session-header': surface('.workspace > .session-header') };
+      return {
+        '.conversation': surface('.conversation'),
+        '.workspace > .session-header': surface('.workspace > .session-header'),
+      };
     }, chat);
   const [narrow, medium, wide] = [await pane(360), await pane(500), await pane(820)];
   for (const selector of ['.conversation', '.workspace > .session-header']) {
     assert.equal(narrow[selector].inset, '12px', `${selector}: 360px chat-pane inside 1000px mixdog-pane keeps 12px`);
-    assert.equal(narrow[selector].column, narrow[selector].width, `${selector}: narrow chat-pane does not inherit wide mixdog-pane column`);
+    assert.equal(
+      narrow[selector].column,
+      narrow[selector].width,
+      `${selector}: narrow chat-pane does not inherit wide mixdog-pane column`
+    );
     assert.equal(medium[selector].inset, '20px', `${selector}: 500px chat-pane keeps 20px inset`);
     assert.equal(medium[selector].column, medium[selector].width, `${selector}: 500px chat-pane keeps 100% column`);
     assert.equal(wide[selector].inset, '24px', `${selector}: 820px chat-pane uses 24px inset`);

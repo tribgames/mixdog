@@ -118,7 +118,11 @@ function mountIsland(t, first) {
     });
   }
   const show = (snapshot) => act(async () => root.render(React.createElement(Island, { snapshot })));
-  return { show, ready: show(first), notice: () => document.querySelector('.composer-island-flash')?.textContent ?? null };
+  return {
+    show,
+    ready: show(first),
+    notice: () => document.querySelector('.composer-island-flash')?.textContent ?? null,
+  };
 }
 
 for (const [approved, said] of [

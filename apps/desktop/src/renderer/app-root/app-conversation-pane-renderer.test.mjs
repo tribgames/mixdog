@@ -368,13 +368,23 @@ test('pane routes are weakly owned in the bounded cache while preserving mounted
   globalThis.WeakRef = TrackedWeakRef;
   try {
     // Mounted pane: cache holds PaneRoutes weakly, preserves callback identities, and routes to latest state.
-    const el1 = createPaneConversationRenderer(makeOptions('v1'))(selection, true, () => log.push(['v1', 'focus']), 'leaf-weak');
+    const el1 = createPaneConversationRenderer(makeOptions('v1'))(
+      selection,
+      true,
+      () => log.push(['v1', 'focus']),
+      'leaf-weak'
+    );
     await act(async () => root.render(el1));
     const p1 = el1.props.conversationProps;
     const routeRef = trackedRefs.find((ref) => ref.deref()?.openFile === p1.onOpenFile);
     assert.ok(routeRef, 'global pane route cache must weakly own PaneRoutes via WeakRef');
 
-    const el2 = createPaneConversationRenderer(makeOptions('v2'))(selection, true, () => log.push(['v2', 'focus']), 'leaf-weak');
+    const el2 = createPaneConversationRenderer(makeOptions('v2'))(
+      selection,
+      true,
+      () => log.push(['v2', 'focus']),
+      'leaf-weak'
+    );
     await act(async () => root.render(el2));
     const p2 = el2.props.conversationProps;
     assert.equal(p2.onOpenSessions, p1.onOpenSessions);
@@ -404,15 +414,30 @@ test('pane routes are weakly owned in the bounded cache while preserving mounted
 
     // Same-key siblings share identities while mounted and keep working after one sibling unmounts.
     log.length = 0;
-    const elSibling = createPaneConversationRenderer(makeOptions('sib'))(selection, true, () => log.push(['sib', 'focus']), 'leaf-weak');
+    const elSibling = createPaneConversationRenderer(makeOptions('sib'))(
+      selection,
+      true,
+      () => log.push(['sib', 'focus']),
+      'leaf-weak'
+    );
     assert.equal(elSibling.props.conversationProps.onOpenFile, p1.onOpenFile);
     await act(async () =>
       root.render(
-        createElement(Fragment, null, createElement(Fragment, { key: 'a' }, el2), createElement(Fragment, { key: 'b' }, elSibling))
+        createElement(
+          Fragment,
+          null,
+          createElement(Fragment, { key: 'a' }, el2),
+          createElement(Fragment, { key: 'b' }, elSibling)
+        )
       )
     );
     await act(async () => root.render(createElement(Fragment, null, createElement(Fragment, { key: 'b' }, elSibling))));
-    const elSiblingNext = createPaneConversationRenderer(makeOptions('sib2'))(selection, true, () => log.push(['sib2', 'focus']), 'leaf-weak');
+    const elSiblingNext = createPaneConversationRenderer(makeOptions('sib2'))(
+      selection,
+      true,
+      () => log.push(['sib2', 'focus']),
+      'leaf-weak'
+    );
     assert.equal(elSiblingNext.props.conversationProps.onOpenFile, p1.onOpenFile);
     elSiblingNext.props.conversationProps.onOpenFile('C:/p', 'src/s.ts', 3);
     assert.deepEqual(log, [
@@ -424,7 +449,12 @@ test('pane routes are weakly owned in the bounded cache while preserving mounted
     log.length = 0;
     await unmountRoot();
     routeRef.clearForTest();
-    const afterReclaim = createPaneConversationRenderer(makeOptions('v3'))(selection, true, () => log.push(['v3', 'focus']), 'leaf-weak');
+    const afterReclaim = createPaneConversationRenderer(makeOptions('v3'))(
+      selection,
+      true,
+      () => log.push(['v3', 'focus']),
+      'leaf-weak'
+    );
     assert.notEqual(afterReclaim.props.conversationProps.onOpenFile, p1.onOpenFile);
     afterReclaim.props.conversationProps.onOpenFile('C:/p', 'src/n.ts', 5);
     assert.deepEqual(log, [
@@ -436,11 +466,18 @@ test('pane routes are weakly owned in the bounded cache while preserving mounted
     const capRenderer = createPaneConversationRenderer(makeOptions('cap'));
     const retained = [];
     for (let i = 0; i < 64; i += 1) {
-      retained.push(capRenderer({ kind: 'session', id: `cap-${i}` }, true, () => {}, 'leaf-cap').props.conversationProps.onOpenFile);
+      retained.push(
+        capRenderer({ kind: 'session', id: `cap-${i}` }, true, () => {}, 'leaf-cap').props.conversationProps.onOpenFile
+      );
     }
-    assert.equal(capRenderer({ kind: 'session', id: 'cap-0' }, true, () => {}, 'leaf-cap').props.conversationProps.onOpenFile, retained[0]);
+    assert.equal(
+      capRenderer({ kind: 'session', id: 'cap-0' }, true, () => {}, 'leaf-cap').props.conversationProps.onOpenFile,
+      retained[0]
+    );
     for (let i = 100; i < 164; i += 1) {
-      retained.push(capRenderer({ kind: 'session', id: `cap-${i}` }, true, () => {}, 'leaf-cap').props.conversationProps.onOpenFile);
+      retained.push(
+        capRenderer({ kind: 'session', id: `cap-${i}` }, true, () => {}, 'leaf-cap').props.conversationProps.onOpenFile
+      );
     }
     assert.notEqual(
       capRenderer({ kind: 'session', id: 'cap-0' }, true, () => {}, 'leaf-cap').props.conversationProps.onOpenFile,

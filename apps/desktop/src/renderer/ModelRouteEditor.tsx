@@ -143,7 +143,8 @@ export function ModelRouteEditor({
     const nextContextTokens = patch.contextPercent ? patch.contextTokens : keptContextTokens;
     const nextEffortAuto = pickEffortAuto(patch.effortAuto, sameModel ? routeEffortAuto : option.savedEffortAuto);
     // A pin names one of the provider's accounts: it stays with the provider and is cleared by name when it goes.
-    const nextAccount = patch.account !== undefined ? patch.account : option.provider === provider ? value.account : null;
+    const nextAccount =
+      patch.account !== undefined ? patch.account : option.provider === provider ? value.account : null;
     let accountField: Pick<DesktopModelSelection, 'account'> = {};
     if (nextAccount) accountField = { account: nextAccount };
     else if (value.account || patch.account === null) accountField = { account: null };

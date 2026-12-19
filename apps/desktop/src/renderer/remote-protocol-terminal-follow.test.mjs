@@ -165,7 +165,11 @@ test('a snapshot without the tab list neither pins the held tabs nor lets the li
   // Another pane ensures its view id again; the restarted core's first list predates both of the new terminals.
   output.hold('term_view', T(2, 'run-2'));
   output.listed(listing(['term_desk', T(3, 'run-2')]));
-  assert.deepEqual(await held(), ['term_early', 'term_view'], "the earlier core's tab is gone, the new terminals of reused ids are not");
+  assert.deepEqual(
+    await held(),
+    ['term_early', 'term_view'],
+    "the earlier core's tab is gone, the new terminals of reused ids are not"
+  );
   output.listed(listing(['term_desk', T(3, 'run-2')], ['term_early', T(1, 'run-2')], ['term_view', T(2, 'run-2')]));
   output.listed(listing(['term_desk', T(3, 'run-2')]));
   assert.deepEqual(await held(), []);
@@ -423,7 +427,8 @@ test('the adapter judges the terminals its ensure and attach answer name by the 
   /** The core's tab list as a section change; `undefined` is an app snapshot without it. */
   const list = (value) => {
     tabs = value;
-    const change = value === undefined ? { type: 'appSnapshot' } : { type: 'section', section: 'terminalTabs', key: null };
+    const change =
+      value === undefined ? { type: 'appSnapshot' } : { type: 'section', section: 'terminalTabs', key: null };
     for (const listener of [...storeListeners]) listener(change);
   };
   /** The tabs a gap replay attaches. */
@@ -459,7 +464,11 @@ test('the adapter judges the terminals its ensure and attach answer name by the 
   wired(client);
 
   list(listing(['term_desk', 3]));
-  assert.deepEqual(await adapter.calls.termAttach(['term_desk'], host), { id: 'term_desk', replay: '' }, "the page gets Node's answer");
+  assert.deepEqual(
+    await adapter.calls.termAttach(['term_desk'], host),
+    { id: 'term_desk', replay: '' },
+    "the page gets Node's answer"
+  );
   assert.deepEqual(await adapter.calls.termEnsure(['term_new', '/r', null], host), { id: 'term_new', replay: '' });
   // The desktop disposed its tab; the list predates the phone's new one.
   list(listing());

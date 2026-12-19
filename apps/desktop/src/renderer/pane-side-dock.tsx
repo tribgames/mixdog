@@ -216,14 +216,7 @@ function PaneDockChromeRow({
         actions={diffModeActions(diffView.viewMode, diffView.onViewModeChange, diffView.splitAvailable)}
         external={{
           label: remote ? t('Download / Share') : t('Open in default app'),
-          onOpen: () =>
-            void openEditorFileExternally(
-              diff.project,
-              diff.rel,
-              undefined,
-              downloadSessionId,
-              true
-            ),
+          onOpen: () => void openEditorFileExternally(diff.project, diff.rel, undefined, downloadSessionId, true),
         }}
         ariaLabel={ariaLabel}
         left={

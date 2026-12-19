@@ -121,7 +121,9 @@ function stubPaneLayout(window) {
       const sp = this.parentElement;
       if (sp?.classList?.contains('transcript-virtual-space')) {
         const vp = sp.closest?.('.transcript');
-        let y = (vp ? -(vp.scrollTop || 0) : 0) + (Number.parseFloat(sp.querySelector('.transcript-virtual-spacer-top')?.style.height) || 0);
+        let y =
+          (vp ? -(vp.scrollTop || 0) : 0) +
+          (Number.parseFloat(sp.querySelector('.transcript-virtual-spacer-top')?.style.height) || 0);
         for (const child of sp.children) {
           if (child === this) break;
           if (child.classList.contains('transcript-virtual-row') && child.dataset?.pinnedOutside !== 'true') {

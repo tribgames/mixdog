@@ -433,8 +433,7 @@ function blobPage() {
     return created.at(-1);
   };
   inner.URL.revokeObjectURL = (url) => revoked.push(url);
-  const answerRead = (id) =>
-    answer({ id, ok: true, status: 200, mime: 'image/png', body: new Uint8Array([1]).buffer });
+  const answerRead = (id) => answer({ id, ok: true, status: 200, mime: 'image/png', body: new Uint8Array([1]).buffer });
   const load = async (name, element = new inner.Image()) => {
     const asked = toParent.length;
     element.src = name;

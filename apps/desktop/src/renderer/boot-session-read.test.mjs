@@ -41,10 +41,7 @@ function fixture(
   }
 ) {
   const prior = Object.getOwnPropertyDescriptor(globalThis, 'window');
-  const values = new Map([
-    ...Object.entries(storage),
-    ...(layout === null ? [] : [[PANE_LAYOUT_KEY, layout]]),
-  ]);
+  const values = new Map([...Object.entries(storage), ...(layout === null ? [] : [[PANE_LAYOUT_KEY, layout]])]);
   Object.defineProperty(globalThis, 'window', {
     configurable: true,
     value: {

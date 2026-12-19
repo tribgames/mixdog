@@ -19,10 +19,7 @@ export function QuotaAutoResumeToggle() {
   const [failed, setFailed] = useState(false);
   if (enabled === null || !api?.setQuotaAutoResume) return null;
   return (
-    <Group
-      title={t('Usage limits')}
-      description={t('Applies to subscription accounts with a known quota reset time.')}
-    >
+    <Group title={t('Usage limits')} description={t('Applies to subscription accounts with a known quota reset time.')}>
       <ToggleRow
         title={t('Resume automatically when the limit resets')}
         checked={enabled}

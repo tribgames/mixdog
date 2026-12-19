@@ -142,7 +142,9 @@ async function memoryEditor(t) {
   const reads = [];
   const onMemoryControl = () => new Promise((resolve, reject) => reads.push({ resolve, reject }));
   await act(async () =>
-    root.render(React.createElement(ProjectEditorDialog, { ref, projects, onMemoryControl, onRename() {}, onRemove() {} }))
+    root.render(
+      React.createElement(ProjectEditorDialog, { ref, projects, onMemoryControl, onRename() {}, onRemove() {} })
+    )
   );
   await act(async () => ref.current.open(null));
   const settle = async (outcome) => {
@@ -156,11 +158,15 @@ const EMPTY_CATALOG = JSON.stringify({ entries: [], projectScopes: [], nextOffse
 
 /** A core refusal as the page gets it: an Error with its code, carried across the window's IPC and `contextBridge`, which keep only the message. */
 const refusedOverIpc = (message, code) =>
-  new Error(ipcErrorFromEnvelope(structuredClone(ipcErrorEnvelope(Object.assign(new Error(message), { code })))).message);
+  new Error(
+    ipcErrorFromEnvelope(structuredClone(ipcErrorEnvelope(Object.assign(new Error(message), { code })))).message
+  );
 
 test('the instructions pane names the step of a memory database still opening and shows the rows once it is open', async (t) => {
   const { reads, settle, pane } = await memoryEditor(t);
-  await settle(({ reject }) => reject(refusedOverIpc('memory runtime is starting (phase: starting, 3 s)', 'MEMORY_RUNTIME_STARTING')));
+  await settle(({ reject }) =>
+    reject(refusedOverIpc('memory runtime is starting (phase: starting, 3 s)', 'MEMORY_RUNTIME_STARTING'))
+  );
   assert.match(pane().querySelector('[role="status"]').textContent, /Memory is starting its database \((\d+m )?\d+s\)/);
   await settle(({ reject }) =>
     reject(refusedOverIpc('memory runtime is starting (phase: recovering, 90 s)', 'MEMORY_RUNTIME_RECOVERING'))
@@ -187,11 +193,15 @@ const openedDetails = async (notice) => {
 
 test('the instructions pane tells a data folder the database cannot use once, with no Retry and no further read', async (t) => {
   const { reads, settle, pane } = await memoryEditor(t);
-  const cause = 'PostgreSQL cannot use the folder C:/Users/x: move the Mixdog data folder to a path of letters your system code page can write.';
+  const cause =
+    'PostgreSQL cannot use the folder C:/Users/x: move the Mixdog data folder to a path of letters your system code page can write.';
   await settle(({ reject }) => reject(refusedOverIpc(cause, 'MEMORY_RUNTIME_UNSUPPORTED_PATH')));
   const notice = pane().querySelector('.error-notice');
   assert.match(notice.textContent, /Memory cannot use its data folder\./);
-  assert.match(notice.textContent, /set MIXDOG_DATA_DIR to a folder elsewhere \(Mixdog then starts with empty memory; your memories stay in the old folder\), then restart Mixdog\./);
+  assert.match(
+    notice.textContent,
+    /set MIXDOG_DATA_DIR to a folder elsewhere \(Mixdog then starts with empty memory; your memories stay in the old folder\), then restart Mixdog\./
+  );
   assert.ok(!notice.textContent.includes(cause), 'the core text is not the body');
   assert.ok((await openedDetails(notice)).includes(cause));
   assert.equal(
@@ -210,7 +220,11 @@ test('the instructions pane shows why the memory database did not open and reads
   const notice = pane().querySelector('.error-notice');
   assert.match(notice.textContent, /Memory could not start\./);
   assert.match(notice.textContent, /See the details for the reason, then try again\./);
-  assert.doesNotMatch(notice.textContent, /did not become ready|postgres runtime/, 'the internal chain is not the body');
+  assert.doesNotMatch(
+    notice.textContent,
+    /did not become ready|postgres runtime/,
+    'the internal chain is not the body'
+  );
   const details = await openedDetails(notice);
   assert.ok(details.includes('FATAL:  lock file "postmaster.pid" already exists'), details);
   assert.ok(details.includes('HINT:  Is another postmaster (PID 4242) running'), details);
@@ -280,8 +294,8 @@ function undoSnapshotFixture(t, initial = null, initialError = null) {
 }
 
 const undoSnapshotSection = () =>
-  [...document.querySelectorAll('.projects-edit-dialog .extensions-section')].find((section) =>
-    section.querySelector('h3')?.textContent === 'Checkpoints'
+  [...document.querySelectorAll('.projects-edit-dialog .extensions-section')].find(
+    (section) => section.querySelector('h3')?.textContent === 'Checkpoints'
   ) ?? null;
 
 const undoSnapshotClearButton = (section) =>

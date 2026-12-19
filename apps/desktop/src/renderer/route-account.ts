@@ -53,7 +53,11 @@ export function pinnedAccountProblemText(problem: PinnedAccountProblem): string 
 
 /** An account's line in the list of a route on `model`: its usage per window, or what holds it for that model and when
  *  it serves again. */
-export function accountStatusLine(account: UsageAccount, model: string, now = Date.now()): { text: string; warning: boolean } {
+export function accountStatusLine(
+  account: UsageAccount,
+  model: string,
+  now = Date.now()
+): { text: string; warning: boolean } {
   const hold = accountHold(account, model, now);
   if (hold) {
     const reason = hold.problem === 'cap' ? t('Usage cap reached') : t('Limit reached');

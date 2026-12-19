@@ -44,7 +44,8 @@ async function mountChat({ surface }) {
     const space = viewport.querySelector('.transcript-virtual-space');
     const tops = new Map();
     if (!space) return { tops, total: 0 };
-    const spacer = (name) => Number.parseFloat(space.querySelector(`.transcript-virtual-spacer-${name}`)?.style.height || '0') || 0;
+    const spacer = (name) =>
+      Number.parseFloat(space.querySelector(`.transcript-virtual-spacer-${name}`)?.style.height || '0') || 0;
     let cursor = spacer('top');
     for (const row of space.querySelectorAll('.transcript-virtual-row')) {
       if (row.dataset.pinnedOutside === 'true') {

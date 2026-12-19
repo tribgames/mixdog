@@ -88,15 +88,7 @@ export function AlwaysAllowedList(props: Parameters<typeof AlwaysAllowed>[0]) {
   return <AlwaysAllowed key={props.agentId} {...props} />;
 }
 
-function AlwaysAllowed({
-  api,
-  agentId,
-  active = true,
-}: {
-  api?: AlwaysAllowedApi;
-  agentId: string;
-  active?: boolean;
-}) {
+function AlwaysAllowed({ api, agentId, active = true }: { api?: AlwaysAllowedApi; agentId: string; active?: boolean }) {
   const subscribe = useCallback((listener: () => void) => alwaysAllowedCache.subscribe(agentId, listener), [agentId]);
   const items = useSyncExternalStore(subscribe, () => alwaysAllowedCache.peek(agentId)) ?? NO_ITEMS;
   const [error, setError] = useState('');

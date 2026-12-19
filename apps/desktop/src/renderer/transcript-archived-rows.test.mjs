@@ -45,7 +45,9 @@ test('archived rows are marked, the divider and live rows are not, and archived 
   );
   // Archived turns keep their turnChanges ref (marked archived so Undo/Reapply are disabled in place).
   assert.deepEqual(
-    rows.filter((row) => row.turnChanges).map((row) => [row.turnChanges.checkpointId, Boolean(row.turnChanges.archived)]),
+    rows
+      .filter((row) => row.turnChanges)
+      .map((row) => [row.turnChanges.checkpointId, Boolean(row.turnChanges.archived)]),
     [
       ['cp-old', true],
       ['cp-new', false],
@@ -99,7 +101,14 @@ test('compaction archiving older turns keeps their changed-files card mounted an
   for (const [key, value] of [
     ['window', dom.window],
     ['document', dom.window.document],
-    ['ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }],
+    [
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    ],
     ['HTMLElement', dom.window.HTMLElement],
     ['Element', dom.window.Element],
   ]) {
@@ -130,7 +139,11 @@ test('compaction archiving older turns keeps their changed-files card mounted an
     const afterCard = dom.window.document.querySelector('.turn-changes-card');
     assert.equal(afterCard, beforeCard, 'card stays mounted across compaction');
     assert.equal(afterCard.querySelector('.turn-changes-action').disabled, true, 'Undo is disabled when archived');
-    assert.equal(afterCard.querySelector('.turn-review-revert').disabled, true, 'Per-file revert is disabled when archived');
+    assert.equal(
+      afterCard.querySelector('.turn-review-revert').disabled,
+      true,
+      'Per-file revert is disabled when archived'
+    );
     assert.deepEqual(mutations, []);
   } finally {
     await act(async () => root.unmount());

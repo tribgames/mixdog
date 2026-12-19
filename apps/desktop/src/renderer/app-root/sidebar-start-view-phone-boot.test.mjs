@@ -5,7 +5,16 @@ import { createRoot } from 'react-dom/client';
 import { installTestDom } from '../test-support/test-dom.mjs';
 
 const { restore } = installTestDom(null, {
-  expose: ['navigator', 'HTMLElement', 'Node', 'Event', 'CustomEvent', 'MouseEvent', 'KeyboardEvent', 'MutationObserver'],
+  expose: [
+    'navigator',
+    'HTMLElement',
+    'Node',
+    'Event',
+    'CustomEvent',
+    'MouseEvent',
+    'KeyboardEvent',
+    'MutationObserver',
+  ],
   globals: {
     ResizeObserver: class {
       observe() {}

@@ -15,9 +15,15 @@ const tokensByDevice = new WeakMap();
 
 function heldTokens(bindings, deviceId) {
   let byDevice = tokensByDevice.get(bindings);
-  if (!byDevice) tokensByDevice.set(bindings, (byDevice = new Map()));
+  if (!byDevice) {
+    byDevice = new Map();
+    tokensByDevice.set(bindings, byDevice);
+  }
   let tokens = byDevice.get(deviceId);
-  if (!tokens) byDevice.set(deviceId, (tokens = new Set()));
+  if (!tokens) {
+    tokens = new Set();
+    byDevice.set(deviceId, tokens);
+  }
   return tokens;
 }
 

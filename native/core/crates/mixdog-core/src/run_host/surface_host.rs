@@ -59,11 +59,11 @@ use serde_json::json;
 use sha2::Digest as _;
 use sha2::Sha256;
 
+use super::agent_dispatch::PrepareSpec;
 use super::agent_variants::VariantError;
 use super::agent_variants::agent_definitions;
 use super::agent_variants::bind_agent_docs;
 use super::agent_variants::check_pool;
-use super::agent_dispatch::PrepareSpec;
 use super::deferred_manifest::apply_initial_manifest;
 use super::dispatch_sessions::stamped_header;
 use super::prompt_rebuild::PromptRebuild;

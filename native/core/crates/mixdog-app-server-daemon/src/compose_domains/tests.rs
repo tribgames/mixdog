@@ -817,8 +817,12 @@ async fn daemon_harness_preview_catalog_and_refresh_order() {
     assert!(out["tailReminders"].is_array(), "{out}");
     assert_eq!(out["projectId"], json!("acme"));
     let text = out["text"].as_str().unwrap();
-    assert!(text.starts_with("# Rules of lead\n\n---\n\n# Project Instructions\n\nRules of acme.\n\n---\n\n# Session\nCwd: /w"), "the seeded session's messages: {text}");
-    let invalid = preview.preview(HarnessPreviewRequest { role: Some("lead".into()), project_id: Some("../x".into()), ..HarnessPreviewRequest::default() }).await;
+    assert!(
+        text.starts_with("# Rules of lead\n\n---\n\n# Project Instructions\n\nRules of acme.\n\n---\n\n# Session\nCwd: /w"),
+        "the seeded session's messages: {text}"
+    );
+    let invalid =
+        preview.preview(HarnessPreviewRequest { role: Some("lead".into()), project_id: Some("../x".into()), ..HarnessPreviewRequest::default() }).await;
     assert!(invalid.is_err(), "an invalid project is refused before a session is seeded");
 
     let catalog = preview.list_tools().await.unwrap();

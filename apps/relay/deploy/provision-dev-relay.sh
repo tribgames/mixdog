@@ -42,9 +42,15 @@ TLS_DIR=/etc/mixdog-relay-dev/tls
 SERVICE_USER=mixdog-relay-dev
 SERVICE_NAME=mixdog-relay-dev
 
-[[ "$(id -u)" = 0 ]] || { echo "[provision-dev] must run as root" >&2; exit 1; }
-[[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "[provision-dev] invalid domain: $DOMAIN" >&2; exit 1; }
-[[ "$PORT" =~ ^[0-9]+$ ]] && (( PORT >= 1024 && PORT <= 65535 )) || {
+[[ "$(id -u)" = 0 ]] || {
+	echo "[provision-dev] must run as root" >&2
+	exit 1
+}
+[[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+$ ]] || {
+	echo "[provision-dev] invalid domain: $DOMAIN" >&2
+	exit 1
+}
+[[ "$PORT" =~ ^[0-9]+$ ]] && ((PORT >= 1024 && PORT <= 65535)) || {
 	echo "[provision-dev] port must be an unprivileged integer in 1024..65535 (got $PORT)" >&2
 	exit 1
 }
@@ -57,7 +63,10 @@ fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 UNIT_TEMPLATE="$SCRIPT_DIR/mixdog-relay-dev.service"
-[[ -f "$UNIT_TEMPLATE" ]] || { echo "[provision-dev] missing unit template: $UNIT_TEMPLATE" >&2; exit 1; }
+[[ -f "$UNIT_TEMPLATE" ]] || {
+	echo "[provision-dev] missing unit template: $UNIT_TEMPLATE" >&2
+	exit 1
+}
 
 id -u "$SERVICE_USER" >/dev/null 2>&1 || useradd --system --home "$DATA_DIR" --shell /usr/sbin/nologin "$SERVICE_USER"
 mkdir -p "$INSTALL_DIR" "$DATA_DIR" "$TLS_DIR"

@@ -80,9 +80,7 @@ impl SessionActor {
     pub(super) fn follow_person_wait(&mut self) -> bool {
         let Some(run) = self.run.as_ref() else { return false };
         let detached = &self.detached;
-        let waiting = self
-            .book
-            .waits_on(|rid, ask| *rid == run.turn && !ask.call_id.as_ref().is_some_and(|call| detached.contains(call.as_str())));
+        let waiting = self.book.waits_on(|rid, ask| *rid == run.turn && !ask.call_id.as_ref().is_some_and(|call| detached.contains(call.as_str())));
         if waiting == run.paused.since.is_some() {
             return false;
         }
@@ -94,10 +92,7 @@ impl SessionActor {
             run.paused.close(now);
         }
         let paused = run.paused;
-        self.patch_spinner([
-            (super::super::spinner::PAUSED_MS, json!(paused.total)),
-            (super::super::spinner::PAUSED_SINCE, json!(paused.since.unwrap_or(0))),
-        ]);
+        self.patch_spinner([(super::super::spinner::PAUSED_MS, json!(paused.total)), (super::super::spinner::PAUSED_SINCE, json!(paused.since.unwrap_or(0)))]);
         true
     }
 

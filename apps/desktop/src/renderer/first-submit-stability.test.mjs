@@ -201,7 +201,8 @@ async function handOverToRowlessLane(t, sid, lane, bridge, { scrolledUp = false 
   const doc = pane.dom.window.document;
   pane.dom.window.mixdogDesktop = {
     // The lane read names no size and is never answered: only a read of older rows is.
-    prefetchSession: (_id, limit) => (typeof limit === 'number' && bridge.page ? bridge.page(limit) : new Promise(() => {})),
+    prefetchSession: (_id, limit) =>
+      typeof limit === 'number' && bridge.page ? bridge.page(limit) : new Promise(() => {}),
     ...(bridge.move ? { moveTranscriptWindow: (_id, move) => bridge.move(move) } : {}),
     invokeCapability: async () => ({
       value: { supported: true, authoritative: true, snapshotKind: 'worktree', patch: '', files: [], agents: [] },
@@ -230,7 +231,9 @@ async function handOverToRowlessLane(t, sid, lane, bridge, { scrolledUp = false 
     const { PointerEvent, Event } = pane.dom.window;
     const log = doc.querySelector('.transcript');
     await act(async () => {
-      log.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 410, button: 0, pointerType: 'mouse' }));
+      log.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, clientX: 410, button: 0, pointerType: 'mouse' })
+      );
       log.scrollTop = 0;
       log.dispatchEvent(new Event('scroll'));
       pane.dom.window.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerType: 'mouse' }));
@@ -342,4 +345,3 @@ for (const { served, scrolledUp } of [
     if (served) assert.ok(doc.querySelector('.transcript')?.textContent.includes('older answer'), 'its rows are shown');
   });
 }
-

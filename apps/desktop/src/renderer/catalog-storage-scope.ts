@@ -15,11 +15,7 @@ export function catalogStorageScope(): string {
   const location = window.location;
   const http = /^https?:$/.test(location?.protocol || '');
   const routed = /^\/d\/([^/]+)(?:\/|$)/.exec(location?.pathname || '')?.[1];
-  if (
-    !isRemoteHostRenderer() &&
-    !routed &&
-    (!http || (isLoopbackHttpLocation(location) && isNativeDesktopWindow()))
-  ) {
+  if (!isRemoteHostRenderer() && !routed && (!http || (isLoopbackHttpLocation(location) && isNativeDesktopWindow()))) {
     return 'desktop';
   }
   let device = routed || '';

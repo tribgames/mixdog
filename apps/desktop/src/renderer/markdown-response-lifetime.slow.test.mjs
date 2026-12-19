@@ -45,32 +45,88 @@ const BREAK_SAMPLE = 'it works! **Yes**, see [docs](https://e.co) now.';
 
 function generatedReplies() {
   const list = (marker) =>
-    Array.from({ length: 70 }, (_, index) => `${marker(index)} item ${index}: words with **bold** and [a link](https://e.co/${index})`).join(
-      '\n'
-    );
+    Array.from(
+      { length: 70 },
+      (_, index) => `${marker(index)} item ${index}: words with **bold** and [a link](https://e.co/${index})`
+    ).join('\n');
   const table = [
     '| Name | Value | Note |',
     '| --- | ---: | :-- |',
     ...Array.from({ length: 140 }, (_, index) => `| row ${index} | ${index * 7}! | note *${index}* |`),
   ].join('\n');
-  const code = ['```js', ...Array.from({ length: 160 }, (_, index) => `const v${index} = ${index}; // note ${index}!`)].join('\n');
+  const code = [
+    '```js',
+    ...Array.from({ length: 160 }, (_, index) => `const v${index} = ${index}; // note ${index}!`),
+  ].join('\n');
   const quote = Array.from({ length: 110 }, (_, index) => `> line ${index} of the quote, with words.`).join('\n');
   const replies = [
-    { label: 'prose punctuation', lead: LEAD_UNDER, rest: 'and it works! Really? Yes: (mostly) "quoted", 50% & more; done.\n\nAfter it.' },
-    { label: 'emphasis', lead: LEAD_OVER, rest: 'with **bold words**, *italic*, _under_, ~~gone~~ and `code` too.\n\nNext *one*.' },
-    { label: 'links', lead: LEAD_UNDER, rest: 'see [the docs](https://example.com/docs), <https://example.com/auto> and www.example.com now.' },
-    { label: 'link titles', lead: LEAD_OVER, rest: 'see [the docs](https://example.com/docs "The docs") and [more](https://e.co/m \'More\') now.' },
-    { label: 'images', lead: LEAD_OVER, rest: 'a chart:\n![plot](https://example.org/chart.png) and ![second](https://example.org/b.png "B") done.' },
-    { label: 'numbers', lead: LEAD_UNDER, rest: 'Another sentence.\n42 apples and\n7 pears.\n3. then a list\n\nAfter.' },
-    { label: 'list items', lead: list(() => '-'), rest: '\n- next item! with *em*\n- and another: done.\n  - nested child\n- last one\n\nAfter the list.' },
-    { label: 'ordered items', lead: list((index) => `${index + 1}.`), rest: '\n71. next item! with *em*\n72. and [one](https://e.co) more\n\nAfter.' },
-    { label: 'table rows', lead: table, rest: '\n| row x | 42! | **done** |\n| row y | 7 | [l](https://e.co) | extra cell |\n\nAfter the table.' },
+    {
+      label: 'prose punctuation',
+      lead: LEAD_UNDER,
+      rest: 'and it works! Really? Yes: (mostly) "quoted", 50% & more; done.\n\nAfter it.',
+    },
+    {
+      label: 'emphasis',
+      lead: LEAD_OVER,
+      rest: 'with **bold words**, *italic*, _under_, ~~gone~~ and `code` too.\n\nNext *one*.',
+    },
+    {
+      label: 'links',
+      lead: LEAD_UNDER,
+      rest: 'see [the docs](https://example.com/docs), <https://example.com/auto> and www.example.com now.',
+    },
+    {
+      label: 'link titles',
+      lead: LEAD_OVER,
+      rest: 'see [the docs](https://example.com/docs "The docs") and [more](https://e.co/m \'More\') now.',
+    },
+    {
+      label: 'images',
+      lead: LEAD_OVER,
+      rest: 'a chart:\n![plot](https://example.org/chart.png) and ![second](https://example.org/b.png "B") done.',
+    },
+    {
+      label: 'numbers',
+      lead: LEAD_UNDER,
+      rest: 'Another sentence.\n42 apples and\n7 pears.\n3. then a list\n\nAfter.',
+    },
+    {
+      label: 'list items',
+      lead: list(() => '-'),
+      rest: '\n- next item! with *em*\n- and another: done.\n  - nested child\n- last one\n\nAfter the list.',
+    },
+    {
+      label: 'ordered items',
+      lead: list((index) => `${index + 1}.`),
+      rest: '\n71. next item! with *em*\n72. and [one](https://e.co) more\n\nAfter.',
+    },
+    {
+      label: 'table rows',
+      lead: table,
+      rest: '\n| row x | 42! | **done** |\n| row y | 7 | [l](https://e.co) | extra cell |\n\nAfter the table.',
+    },
     { label: 'code fence', lead: code, rest: '\nconst more = 1; // done!\nconst last = 2;\n```\n\nAfter the code.' },
-    { label: 'indented fence', lead: code.replace(/^/gm, '  '), rest: '\n  const more = 1;\n\n  const last = 2;\n  ```\n\nAfter.' },
+    {
+      label: 'indented fence',
+      lead: code.replace(/^/gm, '  '),
+      rest: '\n  const more = 1;\n\n  const last = 2;\n  ```\n\nAfter.',
+    },
     { label: 'quote', lead: quote, rest: '\n> more! **bold** words\n> - a list in it\n\nAfter the quote.' },
-    { label: 'pipes in prose', lead: LEAD_UNDER, rest: 'Choose A | B. Or pick C | D, not E.\n\nThen | more | pipes here.' },
-    { label: 'pipes in code and escaped', lead: LEAD_OVER, rest: 'Run `ls | wc -l` to count, or a \\| b as text.\n\nAfter.' },
-    { label: 'pipes past the bound', lead: LEAD_OVER, rest: 'Choose A | B. Or pick C | D, not E.\n\nThen | more | pipes here.' },
+    {
+      label: 'pipes in prose',
+      lead: LEAD_UNDER,
+      rest: 'Choose A | B. Or pick C | D, not E.\n\nThen | more | pipes here.',
+    },
+    {
+      label: 'pipes in code and escaped',
+      lead: LEAD_OVER,
+      rest: 'Run `ls | wc -l` to count, or a \\| b as text.\n\nAfter.',
+    },
+    {
+      label: 'pipes past the bound',
+      lead: LEAD_OVER,
+      rest: 'Choose A | B. Or pick C | D, not E.\n\nThen | more | pipes here.',
+    },
     {
       label: 'inline code holding a link',
       lead: `${LEAD_OVER}see \`example`,
@@ -88,7 +144,38 @@ function generatedReplies() {
     },
   ];
   // Seeded mixes of every construct above, cut mid-token; seed 25 closes a fence after a line ending in `~~del~~ `.
-  const tokens = ['word', 'more', 'text', 'Done!', 'why?', '(paren)', '"quote"', '**bold**', '*em*', '_us_', '`code`', '[link](https://e.co)', '~~del~~', '50%', 'a | b', '\n- item', '\n1. step', '\n  - sub', '\n> quoted', '\n| a | b |', '\n| --- | --- |', '\n```js\nconst x = 1;\n\n', '\n```\n', '\n# Head', '\n\n', '**open', '`[l](https://x.y) in`', '\nline', '\n42 ', '![i](https://x.y/i.png)'];
+  const tokens = [
+    'word',
+    'more',
+    'text',
+    'Done!',
+    'why?',
+    '(paren)',
+    '"quote"',
+    '**bold**',
+    '*em*',
+    '_us_',
+    '`code`',
+    '[link](https://e.co)',
+    '~~del~~',
+    '50%',
+    'a | b',
+    '\n- item',
+    '\n1. step',
+    '\n  - sub',
+    '\n> quoted',
+    '\n| a | b |',
+    '\n| --- | --- |',
+    '\n```js\nconst x = 1;\n\n',
+    '\n```\n',
+    '\n# Head',
+    '\n\n',
+    '**open',
+    '`[l](https://x.y) in`',
+    '\nline',
+    '\n42 ',
+    '![i](https://x.y/i.png)',
+  ];
   for (const seed of [3, 11, 25]) {
     const random = seededRandom(seed * 7919);
     const pieces = [];

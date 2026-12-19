@@ -149,7 +149,8 @@ function dreaminaCreditLimitSummary(text: string): string | null {
     if (subject === 'promotion') {
       return t('Full render up to {{cost}} credits (limit {{limit}}). Nothing spent.', { cost, limit });
     }
-    if (subject === 'rework') return t('Edit up to {{cost}} credits (limit {{limit}}). Nothing spent.', { cost, limit });
+    if (subject === 'rework')
+      return t('Edit up to {{cost}} credits (limit {{limit}}). Nothing spent.', { cost, limit });
     return t('Up to {{cost}} credits (limit {{limit}}). Nothing spent.', { cost, limit });
   }
   const overLimit = DREAMINA_OVER_LIMIT_RE.exec(text);

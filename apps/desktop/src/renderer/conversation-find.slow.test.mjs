@@ -189,7 +189,9 @@ async function mountFind(
     heights.set(key, sizes[index] ?? ROW);
     const held = made.get(key);
     if (held?.item.text === text && held.item.room === room) return held;
-    const item = room ? { kind: 'notice', id: `m-${index}`, text, room } : { kind: 'assistant', id: `m-${index}`, text };
+    const item = room
+      ? { kind: 'notice', id: `m-${index}`, text, room }
+      : { kind: 'assistant', id: `m-${index}`, text };
     const row = {
       _tag: 'AssistantPart',
       key,

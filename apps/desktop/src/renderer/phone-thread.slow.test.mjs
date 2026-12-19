@@ -24,7 +24,12 @@ const threadRow = (id) => ({
 });
 
 const at = (n) => ({ at: n * 1000 });
-const question = (n) => ({ id: `u${n}`, type: 'userMessage', content: [{ type: 'text', text: `question ${n}` }], meta: at(n) });
+const question = (n) => ({
+  id: `u${n}`,
+  type: 'userMessage',
+  content: [{ type: 'text', text: `question ${n}` }],
+  meta: at(n),
+});
 const toolCalls = (n, count) =>
   Array.from({ length: count }, (_, k) => ({
     id: `c${n}_${k}`,
@@ -40,7 +45,12 @@ const reply = (n) => [
 ];
 
 /** One turn as the core stores it: a prompt, its reasoning, `calls` tool calls (one card), the reply and its end. */
-const turn = (n, calls = 8) => [question(n), { id: `r${n}`, type: 'reasoning', meta: at(n) }, ...toolCalls(n, calls), ...reply(n)];
+const turn = (n, calls = 8) => [
+  question(n),
+  { id: `r${n}`, type: 'reasoning', meta: at(n) },
+  ...toolCalls(n, calls),
+  ...reply(n),
+];
 
 /** A core holding `items` behind a view of its newest 200 (store.rs WINDOW_ROWS): a resume sends the newest `lastItems` of the
  *  view, one from the window already folded replays nothing, and `thread/items/list` reads the history by position. `live`
@@ -81,7 +91,11 @@ function core(items) {
     live(threadId, added) {
       for (const item of added) {
         items.push(item);
-        link.serverSend({ method: 'item/completed', params: { threadId, item }, feed: { id: threadId, epoch, seq: ++seq } });
+        link.serverSend({
+          method: 'item/completed',
+          params: { threadId, item },
+          feed: { id: threadId, epoch, seq: ++seq },
+        });
       }
       link.serverSend({
         method: 'thread/frame',
@@ -225,7 +239,15 @@ async function phoneThread(t, items, { hold = null, pageItems } = {}) {
     viewSettledListeners: new Set(),
     phone: { start: () => new Promise(() => undefined) },
   };
-  const host = { ctx, client: () => client, declareLane() {}, onClient: (listener) => (listener(client), () => {}) };
+  const host = {
+    ctx,
+    client: () => client,
+    declareLane() {},
+    onClient: (listener) => {
+      listener(client);
+      return () => {};
+    },
+  };
   ctx.sessionInbox.subscribe((update) => pane.defaultSessionLaneStore.apply(update));
   const adapter = phoneChatAdapter();
   const stop = adapter.install(host);
@@ -286,7 +308,9 @@ async function phoneThread(t, items, { hold = null, pageItems } = {}) {
     for (let round = 0; round < rounds && !questionsShown(log()).includes(0); round += 1) {
       const element = log();
       await act(async () => {
-        element.dispatchEvent(new pane.dom.window.WheelEvent('wheel', { deltaY: -element.scrollHeight, bubbles: true }));
+        element.dispatchEvent(
+          new pane.dom.window.WheelEvent('wheel', { deltaY: -element.scrollHeight, bubbles: true })
+        );
         element.scrollTop = 0;
         element.dispatchEvent(new pane.dom.window.Event('scroll'));
       });
@@ -419,7 +443,12 @@ test("a message queued behind a running turn stays drawn when it leaves the queu
   await settle();
   assert.notEqual(bubble(), null, "the PC's row does not take the phone's waiting message away");
   // That turn ends without the phone's row.
-  const ended = [...recent, other, { kind: 'assistant', id: 'pc-answer', text: 'ok' }, { kind: 'turndone', id: 'pc-end' }];
+  const ended = [
+    ...recent,
+    other,
+    { kind: 'assistant', id: 'pc-answer', text: 'ok' },
+    { kind: 'turndone', id: 'pc-end' },
+  ];
   await apply(ended, { queued: [] });
   await settle();
   assert.notEqual(bubble(), null, 'nor does the end of that turn');
@@ -431,7 +460,12 @@ test("a message queued behind a running turn stays drawn when it leaves the queu
 const liveReasoning = (count) =>
   Array.from({ length: count }, (_, k) => ({ id: `live-r${k}`, type: 'reasoning', meta: at(99) }));
 const liveNotes = (count) =>
-  Array.from({ length: count }, (_, k) => ({ id: `live-a${k}`, type: 'agentMessage', text: `note ${k}`, meta: at(99) }));
+  Array.from({ length: count }, (_, k) => ({
+    id: `live-a${k}`,
+    type: 'agentMessage',
+    text: `note ${k}`,
+    meta: at(99),
+  }));
 
 test('a page asked after reasoning arrived live reaches past every item the phone holds', async (t) => {
   // The first window is question 1 and its 49 calls; the page it asks waits while the turn reasons.
@@ -585,7 +619,8 @@ test("what a fold holds of the core's items is read from the fold: rowless items
     '../../../../packages/protocol-client/src/session-state.ts'
   );
   const { pageWindow, pageLanded } = await import('./remote-protocol-chat.ts');
-  const snapshot = (items, hasOlder = true) => sessionReducer.initial({ thread: { id: 't' }, state: {}, items, hasOlder });
+  const snapshot = (items, hasOlder = true) =>
+    sessionReducer.initial({ thread: { id: 't' }, state: {}, items, hasOlder });
   const completed = (fold, item) => sessionReducer.apply(fold, { method: 'item/completed', params: { item } });
   const rowsOf = (fold) => desktopSessionState(fold, []).items.length;
   // A prompt and 49 calls: two rows. Reasoning that arrives live has no row and is held all the same.
@@ -632,9 +667,16 @@ test("what a fold holds of the core's items is read from the fold: rowless items
   // what the rewind kept above it; one inside it leaves above it what was there; a clear leaves nothing.
   const said = (fold, params) =>
     desktopSessionState(sessionReducer.apply(fold, { method: 'thread/historyReset', params }), []).transcriptHistory;
-  const emptied = sessionReducer.apply(turns, { method: 'thread/historyReset', params: { fromItemId: 'u0', hasOlder: false } });
+  const emptied = sessionReducer.apply(turns, {
+    method: 'thread/historyReset',
+    params: { fromItemId: 'u0', hasOlder: false },
+  });
   assert.deepEqual([...held(emptied), desktopSessionState(emptied, []).transcriptHistory], [[], [], 'older']);
-  assert.equal(pageLanded(emptied, snapshot([question(0)], true)), true, 'any item is older history to an empty window');
+  assert.equal(
+    pageLanded(emptied, snapshot([question(0)], true)),
+    true,
+    'any item is older history to an empty window'
+  );
   assert.equal(said(turns, { fromItemId: 'e1', hasOlder: false }), 'older');
   assert.equal(said(snapshot([sent(1), ...reply(1)], false), { fromItemId: 'sub-1', hasOlder: false }), 'held');
   assert.equal(said(turns, { hasOlder: false }), 'held');
@@ -661,10 +703,7 @@ test("a phone opening a run of tool calls longer than the core's view reads the 
 });
 
 test('a phone scrolls a long thread of tool runs back to its first question', async (t) => {
-  const { log, scrollToTop } = await phoneThread(
-    t,
-    Array.from({ length: 30 }, (_, n) => turn(n)).flat()
-  );
+  const { log, scrollToTop } = await phoneThread(t, Array.from({ length: 30 }, (_, n) => turn(n)).flat());
   await scrollToTop(30);
   assert.ok(questionsShown(log()).includes(0), `the oldest question on screen: ${Math.min(...questionsShown(log()))}`);
 });
@@ -684,4 +723,3 @@ test('a thread opened again pages its history in again', async (t) => {
   const { historyPagePending } = await import('./tool-full-output.tsx');
   assert.equal(historyPagePending(), false, 'no page is left waiting, so tool outputs load');
 });
-

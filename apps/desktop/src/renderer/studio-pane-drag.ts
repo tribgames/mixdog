@@ -22,7 +22,15 @@ import type { StudioActionState } from './studio-pane-asset-routes';
 import type { StudioRecentItem } from './studio-pane-references';
 import { studioWayLabel } from './studio-pane-support';
 import { studioWayFor, studioWayRoom } from './studio-request-options';
-import type { MediaAsset, MediaControls, MediaKind, MediaLane, StudioClip, StudioInput, StudioOptions } from './studio-support';
+import type {
+  MediaAsset,
+  MediaControls,
+  MediaKind,
+  MediaLane,
+  StudioClip,
+  StudioInput,
+  StudioOptions,
+} from './studio-support';
 
 export function useStudioPaneDrag({
   active,

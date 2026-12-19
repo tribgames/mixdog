@@ -435,7 +435,9 @@ const ctrlEnter = (pane) =>
   act(async () => {
     pane
       .input()
-      .dispatchEvent(new pane.window.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+      .dispatchEvent(
+        new pane.window.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true })
+      );
   });
 
 /** A pointer event as the browser sends it (jsdom has no PointerEvent). */
@@ -544,7 +546,9 @@ test('a menu dismissed in the composer keeps the draft and its picture, sends no
   await settleQueue();
   await act(async () => {
     disc().focus();
-    disc().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }));
+    disc().dispatchEvent(
+      new window.KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true })
+    );
   });
   assert.deepEqual(wayMenu(document), ['Insert now', 'Run after this task']);
   await act(async () => {
@@ -767,7 +771,8 @@ async function mountDisc(t, state = 'running', { menuOffered = true } = {}) {
       }
     }
   };
-  const click = () => disc.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+  const click = () =>
+    disc.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
   /** Presses and releases the disc, `heldMs` passing while it is down; what the press did renders before the
    *  release, as it does while a finger or button stays down. */
   const press = async (pointerType, heldMs) => {

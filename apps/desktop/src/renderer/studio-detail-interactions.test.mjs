@@ -205,7 +205,11 @@ test('Studio leaves runtime defaults alone when opening or browsing models witho
 
     await act(async () => document.querySelector('.studio-model-trigger')?.click());
     await act(async () => document.querySelector('.model-option-row')?.click());
-    assert.deepEqual(studio.record.rememberedDefaults, [], 'browsing models without generating never overwrites Settings defaults');
+    assert.deepEqual(
+      studio.record.rememberedDefaults,
+      [],
+      'browsing models without generating never overwrites Settings defaults'
+    );
   } finally {
     await studio.unmount();
   }
@@ -465,7 +469,13 @@ test('a picture is edited by the model in use, and an edited picture regenerates
       if (capability === 'setMediaDefault') return { value: args[0], snapshot: null };
       if (capability === 'startMediaJob') {
         started.push(args[0]);
-        const job = { id: `job-${started.length}`, status: 'running', kind: 'image', lane: 'gemini', model: 'image-model' };
+        const job = {
+          id: `job-${started.length}`,
+          status: 'running',
+          kind: 'image',
+          lane: 'gemini',
+          model: 'image-model',
+        };
         return { value: { ...job, progress: 0, assetId: null, error: null }, snapshot: null };
       }
       if (capability === 'getMediaJob') return { value: null, snapshot: null };
@@ -1055,8 +1065,7 @@ test('To video starts a video from the picture as its first frame, on a model th
     request.capability === 'listMediaLanes' ? { value: [lane, frames], snapshot: null } : base(request);
   const studio = await renderStudio(api, referenceStore);
   const { host } = studio;
-  const frame = (label) =>
-    host.querySelector(`[aria-label="Open image · ${label}"] img`)?.getAttribute('src') ?? null;
+  const frame = (label) => host.querySelector(`[aria-label="Open image · ${label}"] img`)?.getAttribute('src') ?? null;
   try {
     await act(async () => host.querySelectorAll('.studio-tile-open')[0].click());
     await act(async () => detailAction(host, 'To video').click());
@@ -1079,8 +1088,11 @@ test('Studio detail reuses a prompt, adds the asset as a reference, and deletes 
   const referenceSources = () =>
     [...host.querySelectorAll('.studio-ref-open img')].map((image) => image.getAttribute('src'));
   const promptTool = (label) =>
-    [...host.querySelectorAll('.studio-detail-block-tools button')].find((button) => button.textContent.includes(label));
-  const deleted = () => calls.some(({ capability, args }) => capability === 'deleteMediaAsset' && args[0] === 'asset-newer');
+    [...host.querySelectorAll('.studio-detail-block-tools button')].find((button) =>
+      button.textContent.includes(label)
+    );
+  const deleted = () =>
+    calls.some(({ capability, args }) => capability === 'deleteMediaAsset' && args[0] === 'asset-newer');
   const toasts = [];
   const onToast = (event) => toasts.push(event.detail);
   window.addEventListener(DESKTOP_TOAST_EVENT, onToast);
@@ -1445,7 +1457,11 @@ test('attaching a picture before startup cache hydration finishes merges instead
 
     releaseHydration();
     await settle(30);
-    assert.equal(studio.host.querySelectorAll('.studio-ref-open').length, 3, 'user picture and both cached pictures stay');
+    assert.equal(
+      studio.host.querySelectorAll('.studio-ref-open').length,
+      3,
+      'user picture and both cached pictures stay'
+    );
     assert.ok(studio.host.querySelector('.studio-kept')?.textContent.includes('Kept 1'), 'cached clip is preserved');
   } finally {
     await studio.unmount();
@@ -1553,7 +1569,9 @@ test('switching to a model with the same room keeps an emptied slot empty; more 
   const api = {
     ...base,
     invokeCapability: async (request) =>
-      request.capability === 'listMediaLanes' ? { value: [threeModelsLane], snapshot: null } : base.invokeCapability(request),
+      request.capability === 'listMediaLanes'
+        ? { value: [threeModelsLane], snapshot: null }
+        : base.invokeCapability(request),
   };
   const studio = await renderStudio(api, referenceStore);
   const pickModel = async (currentLabel, nextLabel) => {
@@ -1650,7 +1668,9 @@ test('a slot target applies only to its file picker: a cancelled dialog clears i
   const api = {
     ...base,
     invokeCapability: async (request) =>
-      request.capability === 'listMediaLanes' ? { value: [fiveFrameLane], snapshot: null } : base.invokeCapability(request),
+      request.capability === 'listMediaLanes'
+        ? { value: [fiveFrameLane], snapshot: null }
+        : base.invokeCapability(request),
   };
   const studio = await renderStudio(api, referenceStore);
   try {
@@ -1763,14 +1783,13 @@ test('paging in the detail viewer keeps focus on the new picture, or on the view
     invokeCapability: async (request) => {
       if (request.capability === 'listMediaLanes') return { value: [mediaLane], snapshot: null };
       if (request.capability === 'listMediaAssets') {
-        const rows =
-          request.args?.[0]?.offset
-            ? []
-            : request.args?.[0]?.kind === 'image'
-              ? assets
-              : request.args?.[0]?.kind === 'video'
-                ? videoAssets
-                : [];
+        const rows = request.args?.[0]?.offset
+          ? []
+          : request.args?.[0]?.kind === 'image'
+            ? assets
+            : request.args?.[0]?.kind === 'video'
+              ? videoAssets
+              : [];
         return { value: { assets: rows, total: rows.length }, snapshot: null };
       }
       return base.invokeCapability(request);
@@ -1911,7 +1930,9 @@ test('in All, retrying a failed board run scrolls its new tile into view', async
     await settle(20);
     const failedTile = host.querySelector('.studio-tile--failed[data-studio-asset-id="failed-board-job"]');
     assert.ok(failedTile, 'failed board run is listed in All');
-    const retryButton = [...failedTile.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Retry');
+    const retryButton = [...failedTile.querySelectorAll('button')].find(
+      (button) => button.textContent.trim() === 'Retry'
+    );
     assert.ok(retryButton);
 
     const results = host.querySelector('.studio-results');
@@ -2022,7 +2043,9 @@ test('dragging mixed [video, png] and [png, video] onto a full image-only slot b
   const api = {
     ...base,
     invokeCapability: async (request) =>
-      request.capability === 'listMediaLanes' ? { value: [oneImageLane], snapshot: null } : base.invokeCapability(request),
+      request.capability === 'listMediaLanes'
+        ? { value: [oneImageLane], snapshot: null }
+        : base.invokeCapability(request),
   };
   const studio = await renderStudio(api, referenceStore);
   const { host } = studio;

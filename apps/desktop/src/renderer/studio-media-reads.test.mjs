@@ -981,10 +981,26 @@ test('references and edit mask are written for every output even after the pane 
   await drain();
   await drain();
 
-  assert.equal((await readStudioAssetReferences('out-1', referenceStore)).length, 1, 'first output gets references written after starter pane closed');
-  assert.equal((await readStudioAssetReferences('out-2', referenceStore)).length, 1, 'second output gets references written after starter pane closed');
-  assert.equal(await readStudioAssetMask('out-1', referenceStore), 'data:image/png;base64,MASK1', 'first output gets edit mask');
-  assert.equal(await readStudioAssetMask('out-2', referenceStore), 'data:image/png;base64,MASK1', 'second output gets edit mask');
+  assert.equal(
+    (await readStudioAssetReferences('out-1', referenceStore)).length,
+    1,
+    'first output gets references written after starter pane closed'
+  );
+  assert.equal(
+    (await readStudioAssetReferences('out-2', referenceStore)).length,
+    1,
+    'second output gets references written after starter pane closed'
+  );
+  assert.equal(
+    await readStudioAssetMask('out-1', referenceStore),
+    'data:image/png;base64,MASK1',
+    'first output gets edit mask'
+  );
+  assert.equal(
+    await readStudioAssetMask('out-2', referenceStore),
+    'data:image/png;base64,MASK1',
+    'second output gets edit mask'
+  );
   assert.deepEqual(refreshedB, ['image']);
 
   // Even when NO Studio pane remains open, a started referenced run still writes its outputs and cleans up its feed.
@@ -1009,12 +1025,22 @@ test('references and edit mask are written for every output even after the pane 
   await act(async () => rootSolo.unmount());
   await drain();
 
-  core.set(job('solo-1', { status: 'done', progress: 100, assetId: 'solo-out-1', assetIds: ['solo-out-1', 'solo-out-2'] }));
+  core.set(
+    job('solo-1', { status: 'done', progress: 100, assetId: 'solo-out-1', assetIds: ['solo-out-1', 'solo-out-2'] })
+  );
   await drain();
   await drain();
 
-  assert.equal((await readStudioAssetReferences('solo-out-1', referenceStore)).length, 1, 'headless watcher writes references for first output');
-  assert.equal((await readStudioAssetReferences('solo-out-2', referenceStore)).length, 1, 'headless watcher writes references for second output');
+  assert.equal(
+    (await readStudioAssetReferences('solo-out-1', referenceStore)).length,
+    1,
+    'headless watcher writes references for first output'
+  );
+  assert.equal(
+    (await readStudioAssetReferences('solo-out-2', referenceStore)).length,
+    1,
+    'headless watcher writes references for second output'
+  );
   assert.equal(await readStudioAssetMask('solo-out-1', referenceStore), 'data:image/png;base64,MASK1');
   assert.equal(await readStudioAssetMask('solo-out-2', referenceStore), 'data:image/png;base64,MASK1');
   assert.ok(
@@ -1239,7 +1265,8 @@ test('a run that finished and was swept while the pane was inactive is not repor
   const { state, setActive, drain, referenceStore } = await mountJobs(context, {
     refreshAssetKind: async () => [],
     invokeCapability: async ({ capability }) => {
-      if (capability === 'listMediaAssets') return { ok: true, value: { assets: storedAssets, total: storedAssets.length } };
+      if (capability === 'listMediaAssets')
+        return { ok: true, value: { assets: storedAssets, total: storedAssets.length } };
       return { ok: true, value: undefined };
     },
   });
@@ -1274,7 +1301,11 @@ test('a run that finished and was swept while the pane was inactive is not repor
     false,
     'finished swept job is resolved cleanly instead of marked lost'
   );
-  assert.equal((await readStudioAssetReferences('asset-swept-1', referenceStore)).length, 1, 'references are still written for swept finished job');
+  assert.equal(
+    (await readStudioAssetReferences('asset-swept-1', referenceStore)).length,
+    1,
+    'references are still written for swept finished job'
+  );
   assert.equal(await readStudioAssetMask('asset-swept-1', referenceStore), 'data:image/png;base64,MASK-S');
   assert.equal(
     state.current.jobs.find((entry) => entry.id === 'truly-lost-1')?.status,
@@ -1290,7 +1321,8 @@ test('a clip run found finished in the store after the feed swept it keeps its c
     // The board shown is another one: its refresh lists none of the run's results.
     refreshAssetKind: async () => [],
     invokeCapability: async ({ capability }) => {
-      if (capability === 'listMediaAssets') return { ok: true, value: { assets: storedAssets, total: storedAssets.length } };
+      if (capability === 'listMediaAssets')
+        return { ok: true, value: { assets: storedAssets, total: storedAssets.length } };
       return { ok: true, value: undefined };
     },
     extra: (jobs, api) => useStudioCompletedJobRequests(jobs, api),
@@ -1319,7 +1351,11 @@ test('a clip run found finished in the store after the feed swept it keeps its c
   await drain();
   await drain();
 
-  assert.equal(state.current.jobs.some((entry) => entry.id === 'clip-swept'), false, 'the run left the queue');
+  assert.equal(
+    state.current.jobs.some((entry) => entry.id === 'clip-swept'),
+    false,
+    'the run left the queue'
+  );
   assert.deepEqual(state.extra({ id: 'clip-out-1', jobId: 'clip-swept' })?.clips, [clip], 'its result keeps the clips');
 });
 
@@ -1327,7 +1363,12 @@ test('a store search that loses a later page lets the run go and keeps its clips
   withTimers(context);
   const storedAssets = [
     { id: 'clip-part-1', kind: 'video', jobId: 'clip-partial', createdAt: 100 },
-    ...Array.from({ length: 70 }, (_, index) => ({ id: `older-${index}`, kind: 'video', jobId: `o-${index}`, createdAt: 90 - index })),
+    ...Array.from({ length: 70 }, (_, index) => ({
+      id: `older-${index}`,
+      kind: 'video',
+      jobId: `o-${index}`,
+      createdAt: 90 - index,
+    })),
   ];
   const { state, drain } = await mountJobs(context, {
     // The board shown is another one: its refresh lists none of the run's results.
@@ -1342,16 +1383,36 @@ test('a store search that loses a later page lets the run go and keeps its clips
   });
   await drain();
   const clip = { kind: 'audio', mime: 'audio/mpeg', name: 'beat.mp3', base64: 'YmVhdA==' };
-  const request = { lane: 'dreamina', kind: 'video', model: 'seedance', prompt: 'p', options: {}, references: [], clips: [clip] };
+  const request = {
+    lane: 'dreamina',
+    kind: 'video',
+    model: 'seedance',
+    prompt: 'p',
+    options: {},
+    references: [],
+    clips: [clip],
+  };
   await act(async () => state.current.setJobs([job('clip-partial', { kind: 'video', request })]));
   await drain();
   await tick(1_500);
   await drain();
   await drain();
 
-  assert.equal(state.current.jobs.some((entry) => entry.id === 'clip-partial'), false, 'the tile does not stay running');
-  assert.deepEqual(state.extra({ id: 'clip-part-1', jobId: 'clip-partial' })?.clips, [clip], 'the result found keeps the clips');
-  assert.deepEqual(state.extra({ id: 'clip-hidden', jobId: 'clip-partial' })?.clips, [clip], 'and one the lost page hid');
+  assert.equal(
+    state.current.jobs.some((entry) => entry.id === 'clip-partial'),
+    false,
+    'the tile does not stay running'
+  );
+  assert.deepEqual(
+    state.extra({ id: 'clip-part-1', jobId: 'clip-partial' })?.clips,
+    [clip],
+    'the result found keeps the clips'
+  );
+  assert.deepEqual(
+    state.extra({ id: 'clip-hidden', jobId: 'clip-partial' })?.clips,
+    [clip],
+    'and one the lost page hid'
+  );
 });
 
 test('every way a run ends forgets the results it wrote', async () => {
@@ -1438,7 +1499,11 @@ test('a start answer that comes after its result was deleted does not write that
   const { api, state, drain, written } = await mountJobs(context);
   await drain();
   const host = mediaJobHostFor(api);
-  const dropKeys = { read: async () => undefined, write: async () => undefined, remove: async (key) => void written.delete(key) };
+  const dropKeys = {
+    read: async () => undefined,
+    write: async () => undefined,
+    remove: async (key) => void written.delete(key),
+  };
   // The result is deleted while the start answer is still on its way; the answer names the finished run.
   await jobHost.removeHostResults(host, ['answered-out'], dropKeys);
   await act(async () =>
@@ -1479,7 +1544,11 @@ test('results deleted without their run are matched to it when its whole list is
   core.set(job('bulk-a', { kind: 'video', status: 'done', progress: 100, assetIds: ['bulk-a-1', 'bulk-a-2'] }));
   await drain();
   await drain();
-  assert.equal(state.current.jobs.some((entry) => entry.id === 'bulk-a'), false, 'the run whose results are all gone leaves');
+  assert.equal(
+    state.current.jobs.some((entry) => entry.id === 'bulk-a'),
+    false,
+    'the run whose results are all gone leaves'
+  );
   assert.equal(inputsOf('bulk-a'), null, 'with its request and clips');
 
   // The whole list is known first, then a bulk delete names the ids.
@@ -1489,7 +1558,11 @@ test('results deleted without their run are matched to it when its whole list is
   assert.deepEqual(inputsOf('bulk-b')?.clips, [beat], 'its inputs are on its results');
   await jobHost.removeHostResults(host, ['bulk-b-1', 'bulk-b-2'], referenceStore);
   await drain();
-  assert.equal(state.current.jobs.some((entry) => entry.id === 'bulk-b'), false, 'it leaves');
+  assert.equal(
+    state.current.jobs.some((entry) => entry.id === 'bulk-b'),
+    false,
+    'it leaves'
+  );
   assert.equal(inputsOf('bulk-b'), null);
 });
 
@@ -1509,7 +1582,11 @@ test('a run that failed after saving results keeps inputs only while one of them
   core.set(failed('part-b', ['part-b-1', 'part-b-2']));
   await drain();
   await drain();
-  assert.equal(state.current.jobs.some((entry) => entry.id === 'part-b'), false, 'it leaves');
+  assert.equal(
+    state.current.jobs.some((entry) => entry.id === 'part-b'),
+    false,
+    'it leaves'
+  );
   assert.equal(jobHost.studioResultInputs(host, { id: '', jobId: 'part-b' }), null, 'keeping nothing');
 
   // It fails with two results saved, then they are deleted one by one.
@@ -1518,11 +1595,19 @@ test('a run that failed after saving results keeps inputs only while one of them
   await drain();
   await jobHost.removeHostResults(host, ['part-a-1'], referenceStore);
   await drain();
-  assert.equal(state.current.jobs.some((entry) => entry.id === 'part-a'), true, 'one surviving result keeps the failed tile');
+  assert.equal(
+    state.current.jobs.some((entry) => entry.id === 'part-a'),
+    true,
+    'one surviving result keeps the failed tile'
+  );
   assert.deepEqual(jobHost.studioResultInputs(host, { id: 'part-a-2' })?.clips, [beat], 'and the inputs on it');
   await jobHost.removeHostResults(host, ['part-a-2'], referenceStore);
   await drain();
-  assert.equal(state.current.jobs.some((entry) => entry.id === 'part-a'), false, 'none surviving takes the run away');
+  assert.equal(
+    state.current.jobs.some((entry) => entry.id === 'part-a'),
+    false,
+    'none surviving takes the run away'
+  );
   assert.equal(host.runInputs.has('part-a'), false, 'with its inputs');
 });
 
@@ -1538,14 +1623,30 @@ test('a run leaves the list at its first shown result as it did before, and its 
   await drain();
   await setAssets([{ id: 'two-out-1', kind: 'video', jobId: 'two-out', createdAt: 10 }]);
   await drain();
-  assert.equal(state.current.jobs.some((entry) => entry.id === 'two-out'), false, 'its first result takes the tile away');
+  assert.equal(
+    state.current.jobs.some((entry) => entry.id === 'two-out'),
+    false,
+    'its first result takes the tile away'
+  );
   assert.deepEqual(state.extra({ id: 'two-out-1', jobId: 'two-out' })?.clips, [beat], 'the result keeps the clips');
 
-  core.set(job('two-out', { kind: 'video', status: 'done', progress: 100, assetId: 'two-out-1', assetIds: ['two-out-1', 'two-out-2'] }));
+  core.set(
+    job('two-out', {
+      kind: 'video',
+      status: 'done',
+      progress: 100,
+      assetId: 'two-out-1',
+      assetIds: ['two-out-1', 'two-out-2'],
+    })
+  );
   await drain();
   await drain();
   await jobHost.removeHostResults(host, ['two-out-1'], referenceStore);
-  assert.deepEqual(state.extra({ id: 'two-out-2', jobId: 'two-out' })?.clips, [beat], 'the result left keeps the clips');
+  assert.deepEqual(
+    state.extra({ id: 'two-out-2', jobId: 'two-out' })?.clips,
+    [beat],
+    'the result left keeps the clips'
+  );
   await jobHost.removeHostResults(host, ['two-out-2'], referenceStore);
   assert.equal(host.runInputs.has('two-out'), false, 'none left, none kept');
 });
@@ -1598,7 +1699,11 @@ test('a cleanup of 201 results, newest first as the core answers, refuses the la
   await drain();
   await drain();
   assert.equal(written.has('asset:answer-out'), false, 'the late answer writes nothing for it');
-  assert.equal(state.current.jobs.some((entry) => entry.id === 'answer-run'), false, 'the run leaves with its request');
+  assert.equal(
+    state.current.jobs.some((entry) => entry.id === 'answer-run'),
+    false,
+    'the run leaves with its request'
+  );
   assert.equal(host.deletedResults.size, 201, 'the whole batch is remembered');
 });
 
@@ -1641,8 +1746,20 @@ test('closing the last pane lets go of every kept input, a clip-only run still i
   await drain();
   await act(async () =>
     state.current.setJobs([
-      job('fin-done', { kind: 'video', status: 'done', progress: 100, assetIds: ['fin-done-1'], request: clipRequest(clip('a')) }),
-      job('fin-failed', { kind: 'video', status: 'failed', error: 'quota', assetIds: ['fin-failed-1'], request: clipRequest(clip('b')) }),
+      job('fin-done', {
+        kind: 'video',
+        status: 'done',
+        progress: 100,
+        assetIds: ['fin-done-1'],
+        request: clipRequest(clip('a')),
+      }),
+      job('fin-failed', {
+        kind: 'video',
+        status: 'failed',
+        error: 'quota',
+        assetIds: ['fin-failed-1'],
+        request: clipRequest(clip('b')),
+      }),
       job('still-running', { kind: 'video', request: clipRequest(clip('c')) }),
     ])
   );
@@ -1650,7 +1767,11 @@ test('closing the last pane lets go of every kept input, a clip-only run still i
   // The running one's first result is shown; more may come.
   await setAssets([{ id: 'still-running-1', kind: 'video', jobId: 'still-running', createdAt: 10 }]);
   await drain();
-  assert.deepEqual(jobHost.studioResultInputs(host, { id: 'fin-done-1' })?.clips, [clip('a')], 'kept while the pane is open');
+  assert.deepEqual(
+    jobHost.studioResultInputs(host, { id: 'fin-done-1' })?.clips,
+    [clip('a')],
+    'kept while the pane is open'
+  );
   assert.deepEqual(jobHost.studioResultInputs(host, { id: 'fin-failed-1' })?.clips, [clip('b')]);
   assert.deepEqual(jobHost.studioResultInputs(host, { id: 'still-running-1' })?.clips, [clip('c')]);
 
@@ -1660,7 +1781,14 @@ test('closing the last pane lets go of every kept input, a clip-only run still i
   assert.equal(jobHost.studioResultInputs(host, { id: 'still-running-2', jobId: 'still-running' }), null);
 
   // The run finishes with every pane closed: its results get nothing kept either.
-  await cacheHostJobOutputs(host, 'still-running', ['still-running-1', 'still-running-2'], clipRequest(clip('c')), referenceStore, true);
+  await cacheHostJobOutputs(
+    host,
+    'still-running',
+    ['still-running-1', 'still-running-2'],
+    clipRequest(clip('c')),
+    referenceStore,
+    true
+  );
   assert.equal(host.runInputs.size, 0);
 });
 
@@ -1668,7 +1796,12 @@ test('a result found through its run keeps the run inputs for Regenerate when it
   withTimers(context);
   const storedAssets = [
     { id: 'sib-found', kind: 'video', jobId: 'sib-run', createdAt: 100 },
-    ...Array.from({ length: 70 }, (_, index) => ({ id: `older-${index}`, kind: 'video', jobId: `o-${index}`, createdAt: 90 - index })),
+    ...Array.from({ length: 70 }, (_, index) => ({
+      id: `older-${index}`,
+      kind: 'video',
+      jobId: `o-${index}`,
+      createdAt: 90 - index,
+    })),
   ];
   const { api, referenceStore, state, drain, unmount } = await mountJobs(context, {
     refreshAssetKind: async () => [],
@@ -1688,11 +1821,22 @@ test('a result found through its run keeps the run inputs for Regenerate when it
   await tick(1_500);
   await drain();
   await drain();
-  assert.equal(state.current.jobs.some((entry) => entry.id === 'sib-run'), false);
+  assert.equal(
+    state.current.jobs.some((entry) => entry.id === 'sib-run'),
+    false
+  );
 
-  assert.deepEqual(state.extra({ id: 'sib-hidden', jobId: 'sib-run' })?.clips, [beat], 'the hidden one finds them through its run');
+  assert.deepEqual(
+    state.extra({ id: 'sib-hidden', jobId: 'sib-run' })?.clips,
+    [beat],
+    'the hidden one finds them through its run'
+  );
   await jobHost.removeHostResults(host, ['sib-found'], referenceStore);
-  assert.deepEqual(state.extra({ id: 'sib-hidden', jobId: 'sib-run' })?.clips, [beat], 'and keeps them once its sibling is gone');
+  assert.deepEqual(
+    state.extra({ id: 'sib-hidden', jobId: 'sib-run' })?.clips,
+    [beat],
+    'and keeps them once its sibling is gone'
+  );
 
   await unmount();
   assert.equal(host.runInputs.has('sib-run'), false, 'with every pane closed they go, as before');
@@ -1702,7 +1846,12 @@ test('a result the gallery loads after a partial store search keeps the run clip
   withTimers(context);
   const storedAssets = [
     { id: 'pair-found', kind: 'video', jobId: 'pair-run', createdAt: 100 },
-    ...Array.from({ length: 70 }, (_, index) => ({ id: `older-${index}`, kind: 'video', jobId: `o-${index}`, createdAt: 90 - index })),
+    ...Array.from({ length: 70 }, (_, index) => ({
+      id: `older-${index}`,
+      kind: 'video',
+      jobId: `o-${index}`,
+      createdAt: 90 - index,
+    })),
   ];
   const { api, referenceStore, setAssets, state, drain } = await mountJobs(context, {
     refreshAssetKind: async () => [],
@@ -1722,14 +1871,22 @@ test('a result the gallery loads after a partial store search keeps the run clip
   await tick(1_500);
   await drain();
   await drain();
-  assert.equal(state.current.jobs.some((entry) => entry.id === 'pair-run'), false, 'the run left the list');
+  assert.equal(
+    state.current.jobs.some((entry) => entry.id === 'pair-run'),
+    false,
+    'the run left the list'
+  );
 
   // The gallery loads B later; nothing has asked for its inputs yet.
   await setAssets([{ id: 'pair-loaded', kind: 'video', jobId: 'pair-run', createdAt: 99 }]);
   await drain();
   await jobHost.removeHostResults(host, ['pair-found'], referenceStore);
   await drain();
-  assert.deepEqual(state.extra({ id: 'pair-loaded', jobId: 'pair-run' })?.clips, [beat], 'Regenerate on B has its clips');
+  assert.deepEqual(
+    state.extra({ id: 'pair-loaded', jobId: 'pair-run' })?.clips,
+    [beat],
+    'Regenerate on B has its clips'
+  );
 });
 
 test('results another pane loaded before a run held inputs keep its clips once one of them is deleted from that pane', async (context) => {
@@ -1738,7 +1895,12 @@ test('results another pane loaded before a run held inputs keep its clips once o
   const core = mediaCore();
   const storedAssets = [
     { id: 'shared-found', kind: 'video', jobId: 'shared-run', createdAt: 100 },
-    ...Array.from({ length: 70 }, (_, index) => ({ id: `older-${index}`, kind: 'video', jobId: `o-${index}`, createdAt: 90 - index })),
+    ...Array.from({ length: 70 }, (_, index) => ({
+      id: `older-${index}`,
+      kind: 'video',
+      jobId: `o-${index}`,
+      createdAt: 90 - index,
+    })),
   ];
   const api = {
     sections: core.sections,
@@ -1785,12 +1947,20 @@ test('results another pane loaded before a run held inputs keep its clips once o
   await tick(1_500);
   await drain();
   await drain();
-  assert.equal(paneA.current.jobs.some((entry) => entry.id === 'shared-run'), false, 'the run left pane A');
+  assert.equal(
+    paneA.current.jobs.some((entry) => entry.id === 'shared-run'),
+    false,
+    'the run left pane A'
+  );
 
   // Pane B deletes the found result; the host learns of it before B's gallery drops it.
   await jobHost.removeHostResults(host, ['shared-found'], undefined);
   await drain();
-  assert.deepEqual(paneB.inputs({ id: 'shared-hidden', jobId: 'shared-run' })?.clips, [beat], 'Regenerate on the sibling has its clips');
+  assert.deepEqual(
+    paneB.inputs({ id: 'shared-hidden', jobId: 'shared-run' })?.clips,
+    [beat],
+    'Regenerate on the sibling has its clips'
+  );
 });
 
 test('a run whose first result already appeared in the gallery still writes references and mask for every output on done', async (context) => {
@@ -1972,11 +2142,7 @@ test('a run that left the feed stays running when the store read fails, finds re
     jobId: `old-${index}`,
     createdAt: 500 - index,
   }));
-  const storedAssets = [
-    ...newer,
-    { id: 'asset-deep', kind: 'image', jobId: 'deep-1', createdAt: 1_050 },
-    ...older,
-  ];
+  const storedAssets = [...newer, { id: 'asset-deep', kind: 'image', jobId: 'deep-1', createdAt: 1_050 }, ...older];
   let storeFails = true;
   const { core, referenceStore, refreshed, state, drain } = await mountJobs(context, {
     invokeCapability: async ({ capability, args = [] }) => {
@@ -2001,10 +2167,7 @@ test('a run that left the feed stays running when the store read fails, finds re
     edit: { mode: 'inpaint', mask: 'data:image/png;base64,MASK-DEEP' },
   };
   await act(async () =>
-    state.current.setJobs([
-      job('deep-1', { startedAt: 1_000, request }),
-      job('missing-1', { startedAt: 1_500 }),
-    ])
+    state.current.setJobs([job('deep-1', { startedAt: 1_000, request }), job('missing-1', { startedAt: 1_500 })])
   );
   await drain();
 
@@ -2343,9 +2506,17 @@ test('a dismissed recovered failure is not evicted by 200+ ordinary job removals
   try {
     await act(async () => reopenRoot.render(React.createElement(ReopenedPane)));
     await drain();
-    assert.deepEqual(reopenedState.current.jobs, [], 'rec-keep-1 stays hidden after reopen despite 220 ordinary removals');
+    assert.deepEqual(
+      reopenedState.current.jobs,
+      [],
+      'rec-keep-1 stays hidden after reopen despite 220 ordinary removals'
+    );
     const pruned = JSON.parse(window.localStorage.getItem(dismissedKey) || '[]');
-    assert.deepEqual(pruned, ['rec-keep-1'], 'full snapshot prunes swept recovered IDs while keeping live dismissed IDs');
+    assert.deepEqual(
+      pruned,
+      ['rec-keep-1'],
+      'full snapshot prunes swept recovered IDs while keeping live dismissed IDs'
+    );
   } finally {
     await act(async () => reopenRoot.unmount());
     reopenHost.remove();

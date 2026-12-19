@@ -288,14 +288,22 @@ test('compacting counts its own duration, and a turn of an open loop its own sta
     spinner: { active: true, mode: 'compacting', startedAt: NOW - 4_000, loopStartedAt: LOOP },
     turnLoop: agentsRunning,
   };
-  await show([first], { snapshot: preTurn, running: true }, React.createElement(LiveActivity, { snapshot: preTurn, turnKey: 'turn-c1' }));
+  await show(
+    [first],
+    { snapshot: preTurn, running: true },
+    React.createElement(LiveActivity, { snapshot: preTurn, turnKey: 'turn-c1' })
+  );
   assert.ok(
     document.querySelector('.live-activity-meta').textContent.startsWith(formatTurnDuration(4_000)),
     `pre-turn compaction ignores loop start: ${document.querySelector('.live-activity-meta').textContent}`
   );
 
   const responding = { ...runningSpinner(NOW - 20_000, LOOP), turnLoop: agentsRunning };
-  await show([first], { snapshot: responding, running: true }, React.createElement(LiveActivity, { snapshot: responding, turnKey: 'turn-c2' }));
+  await show(
+    [first],
+    { snapshot: responding, running: true },
+    React.createElement(LiveActivity, { snapshot: responding, turnKey: 'turn-c2' })
+  );
   assert.ok(
     document.querySelector('.live-activity-meta').textContent.startsWith(formatTurnDuration(20_000)),
     'responding counts from the turn’s own start'
@@ -308,9 +316,17 @@ test('compacting counts its own duration, and a turn of an open loop its own sta
     spinner: { active: true, mode: 'compacting', startedAt: NOW - 20_000, loopStartedAt: LOOP },
     turnLoop: agentsRunning,
   };
-  await show([first], { snapshot: midTurn, running: true }, React.createElement(LiveActivity, { snapshot: midTurn, turnKey: 'turn-c2' }));
+  await show(
+    [first],
+    { snapshot: midTurn, running: true },
+    React.createElement(LiveActivity, { snapshot: midTurn, turnKey: 'turn-c2' })
+  );
   advance(3_000);
-  await show([first], { snapshot: midTurn, running: true }, React.createElement(LiveActivity, { snapshot: midTurn, turnKey: 'turn-c2' }));
+  await show(
+    [first],
+    { snapshot: midTurn, running: true },
+    React.createElement(LiveActivity, { snapshot: midTurn, turnKey: 'turn-c2' })
+  );
   assert.ok(
     document.querySelector('.live-activity-meta').textContent.startsWith(formatTurnDuration(3_000)),
     `mid-turn compaction counts from compaction entry: ${document.querySelector('.live-activity-meta').textContent}`
@@ -344,19 +360,31 @@ test('compacting elapsed survives unmount/remount and respects core compactingSt
     spinner: { active: true, mode: 'responding', startedAt: turnStart, loopStartedAt: loopStart },
     turnLoop: { ...agentsRunning, startedAt: loopStart },
   };
-  await show([first], { snapshot: running, running: true }, React.createElement(LiveActivity, { snapshot: running, turnKey: 'turn-r1' }));
+  await show(
+    [first],
+    { snapshot: running, running: true },
+    React.createElement(LiveActivity, { snapshot: running, turnKey: 'turn-r1' })
+  );
 
   advance(2_000);
   const compacting = {
     ...running,
     spinner: { active: true, mode: 'compacting', startedAt: turnStart, loopStartedAt: loopStart },
   };
-  await show([first], { snapshot: compacting, running: true }, React.createElement(LiveActivity, { snapshot: compacting, turnKey: 'turn-r1' }));
+  await show(
+    [first],
+    { snapshot: compacting, running: true },
+    React.createElement(LiveActivity, { snapshot: compacting, turnKey: 'turn-r1' })
+  );
 
   // Switch away (unmount LiveActivity), let 4s pass, then return.
   await show([first], { snapshot: compacting, running: true });
   advance(4_000);
-  await show([first], { snapshot: compacting, running: true }, React.createElement(LiveActivity, { snapshot: compacting, turnKey: 'turn-r1' }));
+  await show(
+    [first],
+    { snapshot: compacting, running: true },
+    React.createElement(LiveActivity, { snapshot: compacting, turnKey: 'turn-r1' })
+  );
   assert.ok(
     document.querySelector('.live-activity-meta').textContent.startsWith(formatTurnDuration(4_000)),
     `remounted mid-turn compaction keeps its own start: ${document.querySelector('.live-activity-meta').textContent}`
@@ -375,7 +403,11 @@ test('compacting elapsed survives unmount/remount and respects core compactingSt
     },
     turnLoop: { ...agentsRunning, startedAt: loopStart },
   };
-  await show([first], { snapshot: published, running: true }, React.createElement(LiveActivity, { snapshot: published, turnKey: 'turn-cold' }));
+  await show(
+    [first],
+    { snapshot: published, running: true },
+    React.createElement(LiveActivity, { snapshot: published, turnKey: 'turn-cold' })
+  );
   assert.ok(
     document.querySelector('.live-activity-meta').textContent.startsWith(formatTurnDuration(5_000)),
     `cold mount uses compactingStartedAt: ${document.querySelector('.live-activity-meta').textContent}`
@@ -390,7 +422,11 @@ test('compacting elapsed survives unmount/remount and respects core compactingSt
     turnLoop: agentsRunning,
   };
   advance(4_000);
-  await show([first], { snapshot: cmd1, running: true }, React.createElement(LiveActivity, { snapshot: cmd1, turnKey: 'same-turn' }));
+  await show(
+    [first],
+    { snapshot: cmd1, running: true },
+    React.createElement(LiveActivity, { snapshot: cmd1, turnKey: 'same-turn' })
+  );
   // Unmount without divider or next phase (e.g. failed/skipped `/compact`).
   await show([first], { snapshot: cmd1, running: false });
   advance(30_000);
@@ -402,7 +438,11 @@ test('compacting elapsed survives unmount/remount and respects core compactingSt
     turnLoop: agentsRunning,
   };
   advance(2_000);
-  await show([first], { snapshot: cmd2, running: true }, React.createElement(LiveActivity, { snapshot: cmd2, turnKey: 'same-turn' }));
+  await show(
+    [first],
+    { snapshot: cmd2, running: true },
+    React.createElement(LiveActivity, { snapshot: cmd2, turnKey: 'same-turn' })
+  );
   assert.ok(
     document.querySelector('.live-activity-meta').textContent.startsWith(formatTurnDuration(2_000)),
     `second standalone /compact does not inherit prior failed start: ${document.querySelector('.live-activity-meta').textContent}`
@@ -439,7 +479,14 @@ test('a wait on the person hides the live clock, in a band mounted mid-wait too,
   // The core drops its activity a moment before the band closes.
   await band({ sessionId: 's-wait', busy: true });
   assert.equal(meta(), formatTurnDuration(15_000), 'the closing frame');
-  const end = { kind: 'turndone', id: 'end-w', status: 'complete', toolCount: 1, elapsedMs: 15_000, at: start + 75_000 };
+  const end = {
+    kind: 'turndone',
+    id: 'end-w',
+    status: 'complete',
+    toolCount: 1,
+    elapsedMs: 15_000,
+    at: start + 75_000,
+  };
   await show([end], {}, React.createElement(CompletionStatus, { item: end }));
   assert.deepEqual(statuses(document), [`Worked for ${formatTurnDuration(15_000)}`]);
 });
@@ -497,7 +544,8 @@ test('through the pane’s shell, the open loop’s work shows between turns, an
   // The pane reads its lane as the conversation shell selects it: a frame equal to the last keeps the last view.
   let shell = null;
   const pane = (lane) => {
-    if (!shell || !desktopConversationShellSnapshotsEqual(shell.lane, lane)) shell = { lane, view: paneConversationView(lane) };
+    if (!shell || !desktopConversationShellSnapshotsEqual(shell.lane, lane))
+      shell = { lane, view: paneConversationView(lane) };
     return shell.view;
   };
   const between = (items) => {
@@ -518,7 +566,11 @@ test('through the pane’s shell, the open loop’s work shows between turns, an
     React.createElement(CompletionStatus, { item: first }),
     React.createElement(LiveActivity, { snapshot: running, turnKey: 'turn-2' })
   );
-  assert.deepEqual(statuses(document), ['Worked for 40s'], 'the earlier turn ends in its own time while the woken one runs');
+  assert.deepEqual(
+    statuses(document),
+    ['Worked for 40s'],
+    'the earlier turn ends in its own time while the woken one runs'
+  );
   assert.equal(document.querySelector('.live-activity-meta').textContent, formatTurnDuration(3_000));
   // It ends with the other agent still at work: the open loop's work shows again between turns.
   const second = { ...first, id: 'end-2', elapsedMs: 3_000, at: NOW + 3_000 };

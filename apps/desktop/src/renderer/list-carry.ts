@@ -37,14 +37,16 @@ export function keptFrom(next: readonly unknown[], prior: readonly unknown[] | n
   if (!prior) return 0;
   if (next === prior) return next.length;
   const note = carried.get(next);
-  return note && note.prior.deref() === prior ? Math.min(note.kept, next.length, prior.length) : sharedPrefix(next, prior);
+  return note && note.prior.deref() === prior
+    ? Math.min(note.kept, next.length, prior.length)
+    : sharedPrefix(next, prior);
 }
 
-/** A count and a sum over the entries of a list that `valueOf` gives a number for, by the list. A list made from one
+/** A count and a sum over the entries of a list that `numberOf` gives a number for, by the list. A list made from one
  *  already summed (`noteCarried`) takes that sum on: only the entries after the ones left in place are read. A sum of
  *  values that leave the place out is the same for any order of the entries; `placedHash` puts the place in. */
 export function carriedSum<T>(
-  valueOf: (entry: T, index: number) => number | undefined
+  numberOf: (entry: T, index: number) => number | undefined
 ): (list: readonly T[]) => { count: number; sum: number } {
   const totals = new WeakMap<readonly T[], { count: number; sum: number }>();
   return (list) => {
@@ -58,14 +60,14 @@ export function carriedSum<T>(
     let sum = base?.sum ?? 0;
     if (base && prior) {
       for (let index = from; index < prior.length; index += 1) {
-        const value = valueOf(prior[index] as T, index);
+        const value = numberOf(prior[index] as T, index);
         if (value === undefined) continue;
         count -= 1;
         sum = (sum - value) | 0;
       }
     }
     for (let index = from; index < list.length; index += 1) {
-      const value = valueOf(list[index] as T, index);
+      const value = numberOf(list[index] as T, index);
       if (value === undefined) continue;
       count += 1;
       sum = (sum + value) | 0;
@@ -104,7 +106,9 @@ export function carriedLast<T>(matches: (entry: T) => boolean): (list: readonly 
 /** Each value's first place in a list (each entry's `keyOf`, when given; an entry it gives undefined for has none), by
  *  the list. A list made from one already read (`noteCarried`) takes its places on: only the entries after the ones left
  *  in place are read, and the map is the same object, so it is asked for again with the list each time it is read. */
-export function carriedFirsts<T, K = T>(keyOf?: (entry: T) => K | undefined): (list: readonly T[]) => ReadonlyMap<K, number> {
+export function carriedFirsts<T, K = T>(
+  keyOf?: (entry: T) => K | undefined
+): (list: readonly T[]) => ReadonlyMap<K, number> {
   const key = keyOf ?? ((entry: T) => entry as unknown as K);
   const indexes = new WeakMap<readonly T[], { list: readonly T[]; firsts: Map<K, number> }>();
   return (list) => {

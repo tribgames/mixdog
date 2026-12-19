@@ -143,7 +143,11 @@ test('entering a phone category marks the hidden rail inert, moves focus into th
   assert.equal(title(document), 'Settings');
   assert.equal(body(document).hasAttribute('inert'), true);
   assert.equal(rail(document).hasAttribute('inert'), false);
-  assert.equal(document.activeElement, notifications, 'returning to the list restores focus to the triggering category');
+  assert.equal(
+    document.activeElement,
+    notifications,
+    'returning to the list restores focus to the triggering category'
+  );
 
   await press('Escape');
   assert.equal(closed.length, 1, 'second Escape closes Settings from the list');

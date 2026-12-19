@@ -263,26 +263,14 @@ test('resolveDevRelayTarget refuses production relay domain, RELAY_DOMAIN env, d
       }),
     /Refusing to deploy locally to production relay domain "custom-prod\.example\.com"/
   );
-  assert.throws(
-    () => resolveDevRelayTarget({ installDir: '/opt/mixdog-relay' }),
-    /production relay install directory/
-  );
+  assert.throws(() => resolveDevRelayTarget({ installDir: '/opt/mixdog-relay' }), /production relay install directory/);
   assert.throws(
     () => resolveDevRelayTarget({ installDir: '/opt/mixdog-relay/sub' }),
     /production relay install directory/
   );
-  assert.throws(
-    () => resolveDevRelayTarget({ dataDir: '/var/lib/mixdog-relay' }),
-    /production relay data directory/
-  );
-  assert.throws(
-    () => resolveDevRelayTarget({ port: 443 }),
-    /Refusing production relay port 443/
-  );
-  assert.throws(
-    () => resolveDevRelayTarget({ port: 80 }),
-    /unprivileged port in 1024\.\.65535/
-  );
+  assert.throws(() => resolveDevRelayTarget({ dataDir: '/var/lib/mixdog-relay' }), /production relay data directory/);
+  assert.throws(() => resolveDevRelayTarget({ port: 443 }), /Refusing production relay port 443/);
+  assert.throws(() => resolveDevRelayTarget({ port: 80 }), /unprivileged port in 1024\.\.65535/);
   assert.throws(
     () => resolveDevRelayTarget({ tlsDir: `/etc/letsencrypt/live/${PRODUCTION_RELAY_DOMAIN}` }),
     /production certbot\/TLS directory/
@@ -295,22 +283,10 @@ test('resolveDevRelayTarget refuses production relay domain, RELAY_DOMAIN env, d
     () => resolveDevRelayTarget({ lockFile: '/run/mixdog-relay-deploy.lock' }),
     /production deploy lock file/
   );
-  assert.throws(
-    () => resolveDevRelayTarget({ serviceName: 'mixdog-relay' }),
-    /production systemd unit/
-  );
-  assert.throws(
-    () => resolveDevRelayTarget({ serviceName: 'mixdog-relay.service' }),
-    /production systemd unit/
-  );
-  assert.throws(
-    () => resolveDevRelayTarget({ serviceUser: 'mixdog-relay' }),
-    /must be distinct from "mixdog-relay"/
-  );
-  assert.throws(
-    () => resolveDevRelayTarget({ deployScript: 'deploy/deploy-release.sh' }),
-    /production deploy script/
-  );
+  assert.throws(() => resolveDevRelayTarget({ serviceName: 'mixdog-relay' }), /production systemd unit/);
+  assert.throws(() => resolveDevRelayTarget({ serviceName: 'mixdog-relay.service' }), /production systemd unit/);
+  assert.throws(() => resolveDevRelayTarget({ serviceUser: 'mixdog-relay' }), /must be distinct from "mixdog-relay"/);
+  assert.throws(() => resolveDevRelayTarget({ deployScript: 'deploy/deploy-release.sh' }), /production deploy script/);
   assert.throws(
     () => resolveDevRelayTarget({ uploadDir: '/root/relay-upload' }),
     /production staging or install paths/
@@ -334,11 +310,11 @@ test('deploy-plan CLI --action=dev-target resolves the dev target and refuses pr
 
   assert.throws(
     () =>
-      execFileSync(
-        process.execPath,
-        [deployPlanScript, '--action=dev-target', `--domain=${PRODUCTION_RELAY_DOMAIN}`],
-        { encoding: 'utf8', windowsHide: true, stdio: 'pipe' }
-      ),
+      execFileSync(process.execPath, [deployPlanScript, '--action=dev-target', `--domain=${PRODUCTION_RELAY_DOMAIN}`], {
+        encoding: 'utf8',
+        windowsHide: true,
+        stdio: 'pipe',
+      }),
     /Refusing to deploy locally to production relay domain/
   );
 

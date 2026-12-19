@@ -87,7 +87,10 @@ const measure = () => {
     viewport: { width: innerWidth, height: innerHeight },
     footer: rect(footer).toJSON(),
     buttons: [...footer.querySelectorAll(':scope > button')].map(box),
-    add: { ...box(heading.querySelector('.route-chain-add')), touch: touch(heading.querySelector('.route-chain-add'), 19.5) },
+    add: {
+      ...box(heading.querySelector('.route-chain-add')),
+      touch: touch(heading.querySelector('.route-chain-add'), 19.5),
+    },
     heading: box(heading),
     rows: rows.map((row) => {
       const handle = row.querySelector('.route-chain-handle');
@@ -108,7 +111,8 @@ const alpha = (color) => {
   const match = /(?:,|\/)\s*([\d.]+)\s*\)$/.exec(color);
   return match ? Number(match[1]) : 1;
 };
-const overlaps = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+const overlaps = (a, b) =>
+  a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
 
 test('the phone agent editor: one footer ladder at one height, and chain controls as row icon buttons', async (t) => {
   const resolveDir = fileURLToPath(new URL('.', import.meta.url));
@@ -188,7 +192,10 @@ test('the phone agent editor: one footer ladder at one height, and chain control
       assert.equal(button.radius, save.radius, `${tag}: ${button.label} shares Save's radius`);
       assert.ok(Math.abs(button.cy - save.cy) < 0.5, `${tag}: ${button.label} sits on Save's line`);
       assert.ok(!transparent(button.background), `${tag}: ${button.label} is a button with a plate, not bare text`);
-      assert.ok(button.left >= m.footer.left - 0.5 && button.right <= m.footer.right + 0.5, `${tag}: inside the footer`);
+      assert.ok(
+        button.left >= m.footer.left - 0.5 && button.right <= m.footer.right + 0.5,
+        `${tag}: inside the footer`
+      );
       assert.ok(button.right <= m.viewport.width && button.bottom <= m.viewport.height, `${tag}: on screen`);
     }
     for (const [a, b] of [
@@ -218,7 +225,10 @@ test('the phone agent editor: one footer ladder at one height, and chain control
     const pressed = await cancelFill();
     await page.mouse.up();
     const released = await cancelFill();
-    assert.ok(alpha(pressed) > alpha(cancel.background), `${tag}: pressed Cancel washes (${pressed} over ${cancel.background})`);
+    assert.ok(
+      alpha(pressed) > alpha(cancel.background),
+      `${tag}: pressed Cancel washes (${pressed} over ${cancel.background})`
+    );
     assert.equal(released, cancel.background, `${tag}: released Cancel rests on its quiet plate under the stuck hover`);
 
     // Model chain: the + beside the Model title, each row's grip and × are row-tier icon buttons.
@@ -236,13 +246,22 @@ test('the phone agent editor: one footer ladder at one height, and chain control
       assert.ok(control.touch, `${tag}: ${name} takes a 40dp touch`);
     }
     assert.ok(Math.abs(m.add.cy - m.heading.cy) <= 1, `${tag}: + centred beside the Model title and note`);
-    assert.ok(Math.abs(m.add.right - save.right) <= 1, `${tag}: + ends on the fields' edge, on screen (${m.add.right})`);
+    assert.ok(
+      Math.abs(m.add.right - save.right) <= 1,
+      `${tag}: + ends on the fields' edge, on screen (${m.add.right})`
+    );
     for (const [index, row] of m.rows.entries()) {
       assert.ok(Math.abs(row.handle.cy - row.chip.cy) <= 1, `${tag}: grip ${index + 1} centred on its chip`);
       assert.ok(Math.abs(row.remove.cy - row.chip.cy) <= 1, `${tag}: × ${index + 1} centred on its chip`);
-      assert.ok(row.chip.left >= row.handle.right && row.remove.left >= row.chip.right, `${tag}: row ${index + 1} order`);
+      assert.ok(
+        row.chip.left >= row.handle.right && row.remove.left >= row.chip.right,
+        `${tag}: row ${index + 1} order`
+      );
       // The chip is the row's field: it runs up to the × instead of hugging its text.
-      assert.ok(row.remove.left - row.chip.right <= 12, `${tag}: chip ${index + 1} fills its row (${JSON.stringify(row)})`);
+      assert.ok(
+        row.remove.left - row.chip.right <= 12,
+        `${tag}: chip ${index + 1} fills its row (${JSON.stringify(row)})`
+      );
       assert.ok(Math.abs(row.remove.right - m.add.right) <= 1, `${tag}: × ${index + 1} lines up under the +`);
     }
   }

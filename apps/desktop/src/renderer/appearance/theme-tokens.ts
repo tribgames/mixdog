@@ -99,7 +99,11 @@ export function paintedTokens(
   const out: Painted = [];
   for (const role of supplied) {
     for (const rule of ROLE_TOKENS[role]) {
-      out.push({ token: rule.token, value: rule.value ? rule.value(colors) : colors[role], owner: rule.owner ?? 'base' });
+      out.push({
+        token: rule.token,
+        value: rule.value ? rule.value(colors) : colors[role],
+        owner: rule.owner ?? 'base',
+      });
     }
   }
   for (const [token, value] of Object.entries(derived)) out.push({ token, value, owner: 'skin' });

@@ -431,7 +431,9 @@ test('a long result list mounts the rows near its viewport, not every result', a
   await act(async () => searches[0].read.resolve(paths));
   const rows = [...view.host.querySelectorAll('.workbench-search-name-row')];
   const row = (name) =>
-    [...view.host.querySelectorAll('.workbench-search-name-row')].find((node) => node.querySelector('b').textContent === name);
+    [...view.host.querySelectorAll('.workbench-search-name-row')].find(
+      (node) => node.querySelector('b').textContent === name
+    );
   assert.equal(view.host.querySelector('.workbench-search-summary').textContent, '199 files');
   assert.ok(rows.length > 0 && rows.length < paths.length, `${rows.length} of ${paths.length} rows mounted`);
   await act(async () => rows[0].click());

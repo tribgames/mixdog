@@ -1,12 +1,6 @@
 import { type Dispatch, type SetStateAction, useEffect } from 'react';
 import { studioVideoWay, studioWayReworks } from './studio-request-options';
-import {
-  type laneSpec,
-  type MediaKind,
-  type MediaLane,
-  modelControls,
-  type StudioOptions,
-} from './studio-support';
+import { type laneSpec, type MediaKind, type MediaLane, modelControls, type StudioOptions } from './studio-support';
 
 type LaneSpec = ReturnType<typeof laneSpec>;
 

@@ -122,7 +122,8 @@ export type MemoryRuntimeState =
 
 export function memoryRuntimeState(reason: unknown): MemoryRuntimeState | undefined {
   const code = codedErrorCode(reason);
-  if (code && Object.hasOwn(MEMORY_RUNTIME_PHASES, code)) return { kind: 'starting', phase: MEMORY_RUNTIME_PHASES[code] };
+  if (code && Object.hasOwn(MEMORY_RUNTIME_PHASES, code))
+    return { kind: 'starting', phase: MEMORY_RUNTIME_PHASES[code] };
   if (code !== MEMORY_RUNTIME_FAILED && code !== MEMORY_RUNTIME_UNSUPPORTED_PATH) return undefined;
   return { kind: 'failed', cause: displayErrorMessage(reason), retry: code === MEMORY_RUNTIME_FAILED };
 }

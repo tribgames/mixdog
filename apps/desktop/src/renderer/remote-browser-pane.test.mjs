@@ -106,9 +106,7 @@ const { sheetWentBack } = await import('./touch-gestures.ts');
 // The surface host imports its stylesheet; styles play no part here.
 const cssStub = registerHooks({
   resolve: (specifier, context, nextResolve) =>
-    specifier.endsWith('.css')
-      ? { url: 'data:text/javascript,', shortCircuit: true }
-      : nextResolve(specifier, context),
+    specifier.endsWith('.css') ? { url: 'data:text/javascript,', shortCircuit: true } : nextResolve(specifier, context),
 });
 const { SessionBrowserParkingHost, SessionBrowserSlot, useSessionBrowserSurfaces } = await import(
   './session-browser-surfaces.tsx'

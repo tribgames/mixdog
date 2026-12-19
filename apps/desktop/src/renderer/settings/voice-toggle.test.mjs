@@ -1034,7 +1034,8 @@ test('the voice dialog saves the vocabulary on blur and shows the in-use count a
     calls.push([capability, args]);
     return answer;
   };
-  const status = () => [...document.querySelectorAll('.voice-vocabulary-status > span')].map((span) => span.textContent);
+  const status = () =>
+    [...document.querySelectorAll('.voice-vocabulary-status > span')].map((span) => span.textContent);
   try {
     await act(async () => {
       root.render(
@@ -1133,7 +1134,10 @@ for (const close of ['Close', 'Escape']) {
         root.render(
           React.createElement(CategoryPanel, {
             category: 'builtins',
-            context: context({ run, voice: { ...installed, vocabulary: { terms: ['Kubernetes'], used: [], dropped: [] } } }),
+            context: context({
+              run,
+              voice: { ...installed, vocabulary: { terms: ['Kubernetes'], used: [], dropped: [] } },
+            }),
           })
         );
       });
@@ -1184,7 +1188,10 @@ for (const end of ['blur', 'Close']) {
         root.render(
           React.createElement(CategoryPanel, {
             category: 'builtins',
-            context: context({ run, voice: { ...installed, vocabulary: { terms: ['Kubernetes'], used: [], dropped: [] } } }),
+            context: context({
+              run,
+              voice: { ...installed, vocabulary: { terms: ['Kubernetes'], used: [], dropped: [] } },
+            }),
           })
         );
       });

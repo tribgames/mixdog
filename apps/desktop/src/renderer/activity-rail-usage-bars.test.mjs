@@ -213,7 +213,11 @@ test('a slot still loading draws a dashed line per window instead of a capsule',
   await mountRail(t, { shortLong: true, usage: null, roster: [{ key: 'claude', bars: 2 }] });
   assert.equal(brand('claude').getAttribute('aria-busy'), 'true');
   assert.deepEqual(
-    tracks('claude').map((track) => [track.tagName.toLowerCase(), track.getAttribute('y1'), track.getAttribute('stroke-width')]),
+    tracks('claude').map((track) => [
+      track.tagName.toLowerCase(),
+      track.getAttribute('y1'),
+      track.getAttribute('stroke-width'),
+    ]),
     [
       ['line', '1.5', '3'],
       ['line', '5.5', '3'],

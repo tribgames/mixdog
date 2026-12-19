@@ -13,7 +13,8 @@ function installLayout(dom, heights) {
     const space = viewport.querySelector('.transcript-virtual-space');
     const tops = new Map();
     if (!space) return { tops, total: 0 };
-    const topSpacer = Number.parseFloat(space.querySelector('.transcript-virtual-spacer-top')?.style.height || '0') || 0;
+    const topSpacer =
+      Number.parseFloat(space.querySelector('.transcript-virtual-spacer-top')?.style.height || '0') || 0;
     const bottomSpacer =
       Number.parseFloat(space.querySelector('.transcript-virtual-spacer-bottom')?.style.height || '0') || 0;
     let cursor = topSpacer;
@@ -179,7 +180,8 @@ async function mountTranscript(
     const space = viewport.querySelector('.transcript-virtual-space');
     if (element.dataset.pinnedOutside === 'true') return Number.parseFloat(element.style.top || '0') || 0;
     let cursor = Number.parseFloat(space?.querySelector('.transcript-virtual-spacer-top')?.style.height || '0') || 0;
-    for (const candidate of space?.querySelectorAll('.transcript-virtual-row:not([data-pinned-outside="true"])') ?? []) {
+    for (const candidate of space?.querySelectorAll('.transcript-virtual-row:not([data-pinned-outside="true"])') ??
+      []) {
       if (candidate === element) return cursor;
       cursor += heights.get(candidate.dataset.timelineKey) ?? 0;
     }
@@ -943,7 +945,10 @@ test('a row first measured across the viewport top grows upward, not into the ro
     await mount.jump(Math.floor(total / 2));
     const positioned = mount.positioned();
     const crossingAt = positioned.findIndex(
-      (row, i, all) => all[i + 1]?.index === row.index + 1 && (heights.get(row.key) ?? 0) > 30 && (heights.get(row.key) ?? 0) < VIEWPORT
+      (row, i, all) =>
+        all[i + 1]?.index === row.index + 1 &&
+        (heights.get(row.key) ?? 0) > 30 &&
+        (heights.get(row.key) ?? 0) < VIEWPORT
     );
     const crossing = positioned[crossingAt];
     assert.ok(crossing, 'a row mounted in view');
@@ -1138,7 +1143,14 @@ test('prepending older pages while following shifts the mounted tail window inst
   const tail = rowsFrom(100, 120, 100);
   const page1 = rowsFrom(60, 100, 100);
   const page2 = rowsFrom(20, 60, 100);
-  const mount = await mountTranscript(heights, 'follow-prepend-test', () => false, () => false, () => false, true);
+  const mount = await mountTranscript(
+    heights,
+    'follow-prepend-test',
+    () => false,
+    () => false,
+    () => false,
+    true
+  );
   try {
     await mount.render(tail);
     await mount.settle();
@@ -1169,7 +1181,14 @@ test('appending many rows while following trims stale overscan above the viewpor
     return { _tag: 'TurnGap', key, turnKey: key };
   };
   let rows = Array.from({ length: 12 }, (_, i) => makeRow(i));
-  const mount = await mountTranscript(heights, 'append-cap-test', () => false, () => false, () => false, true);
+  const mount = await mountTranscript(
+    heights,
+    'append-cap-test',
+    () => false,
+    () => false,
+    () => false,
+    true
+  );
   try {
     await mount.render(rows);
     await mount.settle();
@@ -1195,7 +1214,14 @@ test('a visible pending row keeps data-flow-layout pending until parsed and sett
     { _tag: 'TurnGap', key: 'pend-0', turnKey: 'pend-0' },
     { _tag: 'TurnGap', key: 'pend-1', turnKey: 'pend-1' },
   ];
-  const mount = await mountTranscript(heights, 'pending-readiness-test', () => false, () => false, () => false, true);
+  const mount = await mountTranscript(
+    heights,
+    'pending-readiness-test',
+    () => false,
+    () => false,
+    () => false,
+    true
+  );
   try {
     let setPending;
     function PendingBody() {
@@ -1213,7 +1239,11 @@ test('a visible pending row keeps data-flow-layout pending until parsed and sett
     await mount.render(rows, true, renderRow);
     await mount.settle();
     const space = mount.viewport.querySelector('.transcript-virtual-space');
-    assert.equal(space?.getAttribute('data-flow-layout'), 'pending', 'pending visible row must keep flow-layout pending');
+    assert.equal(
+      space?.getAttribute('data-flow-layout'),
+      'pending',
+      'pending visible row must keep flow-layout pending'
+    );
 
     // Resolve the pending marker inside the child row without changing its 80px height and without
     // delivering ResizeObserver notifications (matching a real browser on an unchanged box size).
@@ -1222,7 +1252,11 @@ test('a visible pending row keeps data-flow-layout pending until parsed and sett
       setPending(false);
     });
     await stepFrame();
-    assert.equal(space?.getAttribute('data-flow-layout'), 'ready', 'MutationObserver hidden-pending rAF settles to ready');
+    assert.equal(
+      space?.getAttribute('data-flow-layout'),
+      'ready',
+      'MutationObserver hidden-pending rAF settles to ready'
+    );
   } finally {
     await mount.cleanup();
   }
@@ -1349,7 +1383,14 @@ test('a tall settled reply filling the viewport stays put when growth happens be
     { _tag: 'TurnGap', key: 'tall-reply', turnKey: 'tall-reply' },
     { _tag: 'TurnGap', key: 'below-row', turnKey: 'below-row' },
   ];
-  const mount = await mountTranscript(heights, 'tall-reply-anchor-test', () => false, () => false, () => false, false);
+  const mount = await mountTranscript(
+    heights,
+    'tall-reply-anchor-test',
+    () => false,
+    () => false,
+    () => false,
+    false
+  );
   try {
     await mount.render(rows);
     await mount.settle();
@@ -1417,7 +1458,16 @@ test('opening or closing a side panel preserves the visible inner heading inside
     const baseGetRect = win.HTMLElement.prototype.getBoundingClientRect;
     win.HTMLElement.prototype.getBoundingClientRect = function getRectWithInner() {
       if (this === mount.viewport) {
-        return { top: 0, bottom: VIEWPORT, height: VIEWPORT, left: 0, right: viewportWidth, width: viewportWidth, x: 0, y: 0 };
+        return {
+          top: 0,
+          bottom: VIEWPORT,
+          height: VIEWPORT,
+          left: 0,
+          right: viewportWidth,
+          width: viewportWidth,
+          x: 0,
+          y: 0,
+        };
       }
       if (this === heading) {
         const rowRect = baseGetRect.call(tallRow);
@@ -1439,7 +1489,11 @@ test('opening or closing a side panel preserves the visible inner heading inside
       syncTranscriptWidths({ dockInset: true });
     });
     assert.equal(mount.viewport.scrollTop, 1120, 'scrollTop shifts by +220px to match prose re-wrap above the heading');
-    assert.equal(Math.round(heading.getBoundingClientRect().top), 20, 'visible heading stays at +20px when panel opens');
+    assert.equal(
+      Math.round(heading.getBoundingClientRect().top),
+      20,
+      'visible heading stays at +20px when panel opens'
+    );
 
     // Side panel closes -> viewport widens back to 840; prose above shrinks -220px.
     viewportWidth = 840;
@@ -1449,7 +1503,11 @@ test('opening or closing a side panel preserves the visible inner heading inside
       syncTranscriptWidths({ dockInset: true });
     });
     assert.equal(mount.viewport.scrollTop, 900, 'scrollTop returns to 900 when panel closes');
-    assert.equal(Math.round(heading.getBoundingClientRect().top), 20, 'visible heading stays at +20px when panel closes');
+    assert.equal(
+      Math.round(heading.getBoundingClientRect().top),
+      20,
+      'visible heading stays at +20px when panel closes'
+    );
   } finally {
     await mount.cleanup();
   }

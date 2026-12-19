@@ -52,7 +52,11 @@ test('a render failure caught by the boundary records where it failed and the se
   assert.equal(report.errorName, 'RangeError');
   assert.equal(report.sessionId, 'sess_selected');
   assert.ok(report.stack.length > 0, 'the error stack is recorded');
-  assert.match(report.stack[0], /^Broken@renderer-boundary-diagnostic\.test\.mjs:\d+:\d+$/, 'as frames, file names only');
+  assert.match(
+    report.stack[0],
+    /^Broken@renderer-boundary-diagnostic\.test\.mjs:\d+:\d+$/,
+    'as frames, file names only'
+  );
   assert.ok(
     report.componentStack.some((frame) => frame.startsWith('Broken')),
     `the component stack is recorded: ${report.componentStack}`
@@ -75,7 +79,9 @@ test('the boundary tells its owner once, when the recovery screen has replaced a
   t.after(() => act(() => root.unmount()));
   const shown = [];
   const onFailureShown = () => shown.push(Boolean(host.querySelector('.desktop-recovery-screen')));
-  await act(async () => root.render(React.createElement(DesktopErrorBoundary, { onFailureShown }, React.createElement(Broken))));
+  await act(async () =>
+    root.render(React.createElement(DesktopErrorBoundary, { onFailureShown }, React.createElement(Broken)))
+  );
   assert.deepEqual(shown, [true], 'once, with the recovery screen in the document');
 });
 

@@ -206,7 +206,17 @@ test("the cue is the token of the Lead's group that the pool rows carry, plus se
 });
 
 /** A getSessionUsage snapshot in the ledger's terms. */
-const ledger = ({ turns = 2, tokens, input = tokens, output = 0, cacheRead = 0, cacheWrite = 0, costUsd = 0, unpriced = 0, unmeasured = 0 }) => ({
+const ledger = ({
+  turns = 2,
+  tokens,
+  input = tokens,
+  output = 0,
+  cacheRead = 0,
+  cacheWrite = 0,
+  costUsd = 0,
+  unpriced = 0,
+  unmeasured = 0,
+}) => ({
   turns,
   input,
   output,
@@ -249,7 +259,10 @@ test('a turn that made no model call leaves every figure exact', () => {
   );
   assert.deepEqual(figures(summary), { agents: 1_000, hit: 0.8, cost: 0.5, costFloor: false, agentsFloor: false });
   // Agents that made no call have used nothing, exactly: no rate and no cost to show.
-  const idle = islandUsageSummary({ ...ledger({ tokens: 1_000 }), agents: ledger({ turns: 0, tokens: 0, input: 0 }) }, []);
+  const idle = islandUsageSummary(
+    { ...ledger({ tokens: 1_000 }), agents: ledger({ turns: 0, tokens: 0, input: 0 }) },
+    []
+  );
   assert.deepEqual(figures(idle), { agents: 0, hit: null, cost: null, costFloor: false, agentsFloor: false });
 });
 
@@ -266,15 +279,15 @@ test("a call whose usage was never reported keeps the ledger's figures as a floo
   assert.deepEqual(figures(missing), { agents: 1_000, hit: 0.5, cost: 1, costFloor: true, agentsFloor: true });
   // The Lead's unreported call leaves the agents' figures exact.
   const leadOnly = islandUsageSummary(
-    { ...ledger({ turns: 3, tokens: 1_000, input: 500, cacheRead: 500, unmeasured: 1, unpriced: 1 }), agents: measured },
+    {
+      ...ledger({ turns: 3, tokens: 1_000, input: 500, cacheRead: 500, unmeasured: 1, unpriced: 1 }),
+      agents: measured,
+    },
     []
   );
   assert.deepEqual(figures(leadOnly), { agents: 1_000, hit: 0.5, cost: 1, costFloor: false, agentsFloor: false });
   // Agents that measured nothing have no figure.
-  const none = islandUsageSummary(
-    { ...measured, agents: ledger({ turns: 1, tokens: 0, unmeasured: 1 }) },
-    []
-  );
+  const none = islandUsageSummary({ ...measured, agents: ledger({ turns: 1, tokens: 0, unmeasured: 1 }) }, []);
   assert.deepEqual([none.agentTokens, none.cacheHitRate, none.costUsd, none.agentsFloor], [null, null, null, true]);
 });
 
@@ -289,7 +302,7 @@ test('a turn without a known price makes the cost a floor; nothing priced is no 
   assert.deepEqual([nothingPriced.agentTokens, nothingPriced.costUsd], [500, null]);
 });
 
-test("an agents aggregate that is a floor still gives the footer every figure it has", () => {
+test('an agents aggregate that is a floor still gives the footer every figure it has', () => {
   // The shape of a Lead whose agents made 68 Cursor calls, which report no input or cache usage.
   const lead = ledger({
     turns: 17_228,
@@ -331,7 +344,13 @@ test("an agents aggregate that is a floor still gives the footer every figure it
     costFloor: true,
     agentsFloor: true,
   });
-  assert.deepEqual([...summary.agentRowTokens], [['cursor', 8_010], ['exact', 300]]);
+  assert.deepEqual(
+    [...summary.agentRowTokens],
+    [
+      ['cursor', 8_010],
+      ['exact', 300],
+    ]
+  );
   assert.deepEqual([...summary.agentRowFloors], ['cursor']);
 });
 

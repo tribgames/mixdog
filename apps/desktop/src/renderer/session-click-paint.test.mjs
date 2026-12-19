@@ -347,7 +347,11 @@ test('PC: a cold handover is not held for contextStatus; the real rail portal pa
           React.createElement(
             PaneHandOverContext.Provider,
             { value: preparing ? 'incoming' : null },
-            React.createElement(pane.PaneConversation, { ...pane.props(sessionId), paneLeafId: leafId, surfaceVisible: true })
+            React.createElement(pane.PaneConversation, {
+              ...pane.props(sessionId),
+              paneLeafId: leafId,
+              surfaceVisible: true,
+            })
           )
         )
       )
@@ -458,9 +462,9 @@ test('PC: a cold handover is not held for contextStatus; the real rail portal pa
     flushSync(() => {
       pane.root.render(renderPortalPane(leafA, sidA, false, noop, 4));
     });
-    midWaitFirstParts =
-      win.document.querySelectorAll(`[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`)
-        .length;
+    midWaitFirstParts = win.document.querySelectorAll(
+      `[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`
+    ).length;
   });
   assert.equal(
     midWaitFirstParts,
@@ -468,7 +472,9 @@ test('PC: a cold handover is not held for contextStatus; the real rail portal pa
     'first visible commit after retargeted handover paints fresh 25k rows without blanking or resurrecting 60k'
   );
   const midWaitPostEffectKeys = [
-    ...win.document.querySelectorAll(`[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`),
+    ...win.document.querySelectorAll(
+      `[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`
+    ),
   ]
     .map((row) => row.getAttribute('data-context-key'))
     .sort();
@@ -489,7 +495,9 @@ test('PC: a cold handover is not held for contextStatus; the real rail portal pa
   pane.defaultSessionLaneStore.setShownSessionIds([sidA, sidColdNumNull]);
   pane.defaultSessionLaneStore.apply(laneOf(sidColdNumNull, 40000, 'last_api_request'));
   let coldNumNullReady = 0;
-  await act(async () => pane.root.render(renderPortalPane(leafA, sidColdNumNull, true, () => (coldNumNullReady += 1), 8)));
+  await act(async () =>
+    pane.root.render(renderPortalPane(leafA, sidColdNumNull, true, () => (coldNumNullReady += 1), 8))
+  );
   await runFrames();
   assert.equal(coldNumNullReady, 1);
   // Stats-only compaction arrives while preparing: 40k -> null (pending).
@@ -523,12 +531,16 @@ test('PC: a cold handover is not held for contextStatus; the real rail portal pa
       pane.root.render(renderPortalPane(leafA, sidColdNumNull, false, noop, 8));
     });
     coldNullKeys = [
-      ...win.document.querySelectorAll(`[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`),
+      ...win.document.querySelectorAll(
+        `[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`
+      ),
     ].map((row) => row.getAttribute('data-context-key'));
   });
   assert.deepEqual(coldNullKeys, ['messages'], 'first commit paints post-compact breakdown');
   const coldNullPostEffectKeys = [
-    ...win.document.querySelectorAll(`[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`),
+    ...win.document.querySelectorAll(
+      `[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`
+    ),
   ].map((row) => row.getAttribute('data-context-key'));
   assert.deepEqual(
     coldNullPostEffectKeys,
@@ -580,7 +592,9 @@ test('PC: a cold handover is not held for contextStatus; the real rail portal pa
       pane.root.render(renderPortalPane(leafA, sidEpochWait, false, noop, 7));
     });
     epochCommitKeys = [
-      ...win.document.querySelectorAll(`[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`),
+      ...win.document.querySelectorAll(
+        `[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`
+      ),
     ].map((row) => row.getAttribute('data-context-key'));
   });
   assert.deepEqual(epochCommitKeys, ['messages'], 'first commit after epoch retarget paints epoch-1 breakdown');
@@ -633,9 +647,9 @@ test('PC: a cold handover is not held for contextStatus; the real rail portal pa
     flushSync(() => {
       pane.root.render(renderPortalPane(leafA, sidRoute, false, () => (routeReady += 1), 6));
     });
-    newRouteParts =
-      win.document.querySelectorAll(`[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`)
-        .length;
+    newRouteParts = win.document.querySelectorAll(
+      `[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`
+    ).length;
   });
   assert.equal(newRouteParts, 1, 'first visible commit after warm route change paints the new route breakdown');
   assert.equal(
@@ -677,7 +691,11 @@ test('PC: a cold handover is not held for contextStatus; the real rail portal pa
   // Pane 2 is put up again still preparing (a new presentation): it is handed over again, at once.
   assert.equal(splitReady2, 2, 'pane 2 is handed over at once, whatever pane 1 does');
   const split2Handed = splitReady2;
-  assert.equal(contextRequests.filter((id) => id === sidSplit).length, 1, 'keeping pane 2 mounted does not re-fire IPC');
+  assert.equal(
+    contextRequests.filter((id) => id === sidSplit).length,
+    1,
+    'keeping pane 2 mounted does not re-fire IPC'
+  );
   await resolveNextContext(sidSplit, {
     usedTokens: 50000,
     usedSource: 'last_api_request',
@@ -703,7 +721,11 @@ test('PC: a cold handover is not held for contextStatus; the real rail portal pa
   });
   assert.equal(split2FirstParts, 2, 'pane 2 first commit paints prefetched rows');
   assert.equal(split2FirstHeld, true, 'pane 2 first commit paints colored meter segments');
-  assert.equal(contextRequests.filter((id) => id === sidSplit).length, 1, 'pane 2 consumes shared prefetch with 1 IPC total');
+  assert.equal(
+    contextRequests.filter((id) => id === sidSplit).length,
+    1,
+    'pane 2 consumes shared prefetch with 1 IPC total'
+  );
 
   // 3b. Both split panes stay open and commit handover together: both paint filled on first commit with 1 IPC total.
   const sidSplitBoth = 'cold-ctx-split-both';
@@ -743,12 +765,12 @@ test('PC: a cold handover is not held for contextStatus; the real rail portal pa
         )
       );
     });
-    bothParts1 =
-      win.document.querySelectorAll('[data-pane="pane-both-1"] .session-rail-body [data-category="context"] .session-rail-part')
-        .length;
-    bothParts2 =
-      win.document.querySelectorAll('[data-pane="pane-both-2"] .session-rail-body [data-category="context"] .session-rail-part')
-        .length;
+    bothParts1 = win.document.querySelectorAll(
+      '[data-pane="pane-both-1"] .session-rail-body [data-category="context"] .session-rail-part'
+    ).length;
+    bothParts2 = win.document.querySelectorAll(
+      '[data-pane="pane-both-2"] .session-rail-body [data-category="context"] .session-rail-part'
+    ).length;
   });
   assert.deepEqual([bothParts1, bothParts2], [2, 2], 'both split panes paint rows on first commit');
   assert.equal(
@@ -770,7 +792,11 @@ test('PC: a cold handover is not held for contextStatus; the real rail portal pa
         React.createElement(
           PaneHandOverContext.Provider,
           { value: 'incoming' },
-          React.createElement(pane.PaneConversation, { ...pane.props(closedSid), paneLeafId: 'pane-no-rail', surfaceVisible: true })
+          React.createElement(pane.PaneConversation, {
+            ...pane.props(closedSid),
+            paneLeafId: 'pane-no-rail',
+            surfaceVisible: true,
+          })
         )
       )
     )
@@ -781,7 +807,12 @@ test('PC: a cold handover is not held for contextStatus; the real rail portal pa
 
   const coveredLeaf = 'pane-covered-rail';
   const coveredSid = 'cold-ctx-covered';
-  publishSessionRailSlot(coveredLeaf, { element: win.document.createElement('div'), sessionId: coveredSid, draftId: '', covered: true });
+  publishSessionRailSlot(coveredLeaf, {
+    element: win.document.createElement('div'),
+    sessionId: coveredSid,
+    draftId: '',
+    covered: true,
+  });
   t.after(() => publishSessionRailSlot(coveredLeaf, null));
   pane.defaultSessionLaneStore.setShownSessionIds([coveredSid]);
   pane.defaultSessionLaneStore.apply(laneOf(coveredSid, 40000));
@@ -794,7 +825,11 @@ test('PC: a cold handover is not held for contextStatus; the real rail portal pa
         React.createElement(
           PaneHandOverContext.Provider,
           { value: 'incoming' },
-          React.createElement(pane.PaneConversation, { ...pane.props(coveredSid), paneLeafId: coveredLeaf, surfaceVisible: true })
+          React.createElement(pane.PaneConversation, {
+            ...pane.props(coveredSid),
+            paneLeafId: coveredLeaf,
+            surfaceVisible: true,
+          })
         )
       )
     )
@@ -860,7 +895,9 @@ test('PC: a cold handover is not held for contextStatus; the real rail portal pa
   pane.defaultSessionLaneStore.setShownSessionIds([unmountSid]);
   pane.defaultSessionLaneStore.apply(laneOf(unmountSid, 40000));
   let unmountReady = 0;
-  await act(async () => pane.root.render(renderPortalPane('pane-unmount', unmountSid, true, () => (unmountReady += 1))));
+  await act(async () =>
+    pane.root.render(renderPortalPane('pane-unmount', unmountSid, true, () => (unmountReady += 1)))
+  );
   await runFrames();
   await act(async () => pane.root.render(null));
   await resolveNextContext(unmountSid, { usedTokens: 40000, usedSource: 'last_api_request' });
@@ -890,11 +927,17 @@ test('PC: a cold handover is not held for contextStatus; the real rail portal pa
       pane.root.render(renderPortalPane(leafA, lagSid, false, () => (lagReady += 1), 9));
     });
     lagKeys = [
-      ...win.document.querySelectorAll(`[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`),
+      ...win.document.querySelectorAll(
+        `[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`
+      ),
     ].map((row) => row.getAttribute('data-context-key'));
   });
   assert.deepEqual(lagKeys, ['messages'], 'first visible commit paints newer-epoch breakdown');
-  assert.equal(contextRequests.filter((id) => id === lagSid).length, 1, 'newer-epoch handover completes in 1 IPC total');
+  assert.equal(
+    contextRequests.filter((id) => id === lagSid).length,
+    1,
+    'newer-epoch handover completes in 1 IPC total'
+  );
 
   // 7. 40k -> pending -> 40k during handover: pre-boundary 40k request settling during pending never resurrects
   // pre-compaction rows for the post-boundary 40k without a fresh post-boundary reply.
@@ -910,7 +953,11 @@ test('PC: a cold handover is not held for contextStatus; the real rail portal pa
     pane.defaultSessionLaneStore.apply(laneOf(bounceSid, null, 'pending'));
   });
   await runFrames();
-  assert.equal(contextRequests.filter((id) => id === bounceSid).length, 2, 'entering pending dispatches null-reading IPC');
+  assert.equal(
+    contextRequests.filter((id) => id === bounceSid).length,
+    2,
+    'entering pending dispatches null-reading IPC'
+  );
   // Original pre-boundary 40k IPC resolves while in pending; it must be discarded.
   await resolveNextContext(bounceSid, {
     sessionId: bounceSid,
@@ -951,10 +998,16 @@ test('PC: a cold handover is not held for contextStatus; the real rail portal pa
       pane.root.render(renderPortalPane(leafA, bounceSid, false, () => (bounceReady += 1), 10));
     });
     bounceKeys = [
-      ...win.document.querySelectorAll(`[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`),
+      ...win.document.querySelectorAll(
+        `[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`
+      ),
     ].map((row) => row.getAttribute('data-context-key'));
   });
-  assert.deepEqual(bounceKeys, ['messages'], 'first commit paints post-boundary 40k breakdown, never pre-boundary System');
+  assert.deepEqual(
+    bounceKeys,
+    ['messages'],
+    'first commit paints post-boundary 40k breakdown, never pre-boundary System'
+  );
 
   // 8. pending -> 40k -> pending during preparing: second pending must advance the owner boundary floor
   // before drawability/handover checks so it starts a 3rd IPC instead of releasing with the 1st pending reply.
@@ -1014,7 +1067,9 @@ test('PC: a cold handover is not held for contextStatus; the real rail portal pa
       pane.root.render(renderPortalPane(leafA, doublePendingSid, false, noop, 11));
     });
     doublePendingFirstKeys = [
-      ...win.document.querySelectorAll(`[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`),
+      ...win.document.querySelectorAll(
+        `[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`
+      ),
     ].map((row) => row.getAttribute('data-context-key'));
   });
   assert.deepEqual(
@@ -1023,7 +1078,9 @@ test('PC: a cold handover is not held for contextStatus; the real rail portal pa
     'first visible commit paints 3rd IPC Messages, never 1st pending System'
   );
   const doublePendingPostKeys = [
-    ...win.document.querySelectorAll(`[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`),
+    ...win.document.querySelectorAll(
+      `[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`
+    ),
   ].map((row) => row.getAttribute('data-context-key'));
   assert.deepEqual(doublePendingPostKeys, ['messages'], 'post-effect commit keeps 3rd IPC Messages');
   assert.equal(contextRequests.filter((id) => id === doublePendingSid).length, 3, 'no extra 4th IPC after handover');

@@ -402,7 +402,7 @@ export function BrowserApprovalCard({
   const favicon = safeApprovalImageUrl(prompt.favicon);
   const snapshot = parseApprovalPageSnapshot(prompt.snapshot);
   const hasMarkedSpot = Boolean(snapshot?.targetBox);
-  const headTitle = (prompt.pageTitle && prompt.pageTitle.trim()) || grantSite || t('Browser');
+  const headTitle = prompt.pageTitle?.trim() || grantSite || t('Browser');
   return (
     <ApprovalPrompt
       title={title}

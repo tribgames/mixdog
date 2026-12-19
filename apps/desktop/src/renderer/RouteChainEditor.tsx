@@ -74,12 +74,13 @@ export function RouteChainEditor({
     const next = moved(from, to);
     if (next) save(next);
   };
-  const { drag, listRef, beginDrag, moveDrag, endDrag, clearGesture, keyDown, rowStyle } = usePointerReorder<HTMLOListElement>({
-    ids: rows.map((_, index) => String(index)),
-    disabled: disabled || !allowFallbacks || rows.length < 2,
-    onReorder: move,
-    touch: true,
-  });
+  const { drag, listRef, beginDrag, moveDrag, endDrag, clearGesture, keyDown, rowStyle } =
+    usePointerReorder<HTMLOListElement>({
+      ids: rows.map((_, index) => String(index)),
+      disabled: disabled || !allowFallbacks || rows.length < 2,
+      onReorder: move,
+      touch: true,
+    });
   const lift = drag?.moved ? drag : null;
   const refused = lift !== null && lift.to !== lift.from && moved(lift.from, lift.to) === null;
   const occupied = new Set(rows.filter((entry) => entry.provider && entry.model).map((entry) => routeIdentity(entry)));

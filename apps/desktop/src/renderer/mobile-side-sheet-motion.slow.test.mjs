@@ -133,7 +133,10 @@ async function waitForMotion(page, boundMs = 5000) {
         );
       }
       if (running.length > 0) {
-        await Promise.race([Promise.all(running.map((animation) => animation.finished.catch(() => {}))), pause(remaining)]);
+        await Promise.race([
+          Promise.all(running.map((animation) => animation.finished.catch(() => {}))),
+          pause(remaining),
+        ]);
       }
     }
   }, boundMs);

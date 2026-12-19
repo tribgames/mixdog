@@ -198,10 +198,7 @@ export function SkinPanel(_props: Partial<PanelContext>) {
       </Group>
       {active && (
         <Group title={t('Fine tuning')}>
-          <SkinRow
-            title={t('Panel color')}
-            description={t('Color of sidebar and message panels.')}
-          >
+          <SkinRow title={t('Panel color')} description={t('Color of sidebar and message panels.')}>
             <Segmented<SkinPlate>
               label={t('Panel color')}
               value={state.plate}
@@ -233,10 +230,7 @@ export function SkinPanel(_props: Partial<PanelContext>) {
               onChange={setSkinMainTransparency}
             />
           </SkinRow>
-          <SkinRow
-            title={t('Accent color')}
-            description={t('Colors New task, send buttons, and input border.')}
-          >
+          <SkinRow title={t('Accent color')} description={t('Colors New task, send buttons, and input border.')}>
             {/* biome-ignore lint/a11y/useSemanticElements: a fieldset's default border and padding would change the swatch row; only the group role is wanted */}
             <div className="skin-swatches" role="group" aria-label={t('Accent color')}>
               <button

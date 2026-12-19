@@ -176,7 +176,12 @@ const storedRouteKey = (row: unknown): string => {
 };
 
 function supportsTierRoute(option: { provider?: unknown; runner?: unknown }): boolean {
-  return option.runner === 'acp' || String(option.provider || '').trim().toLowerCase() === NATIVE_ANTIGRAVITY_PROVIDER;
+  return (
+    option.runner === 'acp' ||
+    String(option.provider || '')
+      .trim()
+      .toLowerCase() === NATIVE_ANTIGRAVITY_PROVIDER
+  );
 }
 
 function cachedRowMaps(): NonNullable<typeof cachedRows> {
@@ -681,7 +686,10 @@ let outstandingSetupRead: ProviderSetupRead | null = null;
 
 function heldSetupRead(api: DesktopApi): Promise<unknown> | null {
   const held = outstandingSetupRead;
-  return held && held.api === api && held.scope === catalogStorageScope() && held.generation === providerModelsGeneration
+  return held &&
+    held.api === api &&
+    held.scope === catalogStorageScope() &&
+    held.generation === providerModelsGeneration
     ? held.answer
     : null;
 }

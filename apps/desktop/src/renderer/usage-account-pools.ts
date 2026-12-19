@@ -34,7 +34,9 @@ function parseHolds(raw: unknown): UsageAccountHold[] {
   return raw.map(record).flatMap((hold): UsageAccountHold[] => {
     const scope = parseQuotaLimitScope(hold.scope);
     const resetAt = Number(hold.resetAt);
-    return scope ? [{ scope, cap: hold.cap === true, resetAt: Number.isFinite(resetAt) && resetAt > 0 ? resetAt : null }] : [];
+    return scope
+      ? [{ scope, cap: hold.cap === true, resetAt: Number.isFinite(resetAt) && resetAt > 0 ? resetAt : null }]
+      : [];
   });
 }
 

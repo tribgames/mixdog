@@ -119,16 +119,15 @@ function agentAvatarImages(agentId: string, avatar: CustomAvatar): Promise<Avata
       window.mixdogDesktop?.invokeCapability?.<{
         states?: Record<string, { file?: string; url?: string; poster?: string }>;
       } | null>({ capability: 'getAgentAvatarImage', args: [agentId] })
-    )
-      .then((result) => {
-        const found: Record<string, AvatarImage> = {};
-        for (const image of Object.values(result?.value?.states ?? {})) {
-          const file = String(image?.file || '');
-          if (!files.includes(file) || !image?.url?.startsWith('data:image/')) continue;
-          found[file] = { url: image.url, poster: image.poster?.startsWith('data:image/png;') ? image.poster : '' };
-        }
-        return found;
-      })
+    ).then((result) => {
+      const found: Record<string, AvatarImage> = {};
+      for (const image of Object.values(result?.value?.states ?? {})) {
+        const file = String(image?.file || '');
+        if (!files.includes(file) || !image?.url?.startsWith('data:image/')) continue;
+        found[file] = { url: image.url, poster: image.poster?.startsWith('data:image/png;') ? image.poster : '' };
+      }
+      return found;
+    })
   ).catch(() => NO_IMAGES);
 }
 

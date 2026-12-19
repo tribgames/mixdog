@@ -216,8 +216,7 @@ export function createConnectionTimeline(
     into.entries.push({ phase, atMs: elapsed(into), leg: owner });
   };
   /** The running wait, when it follows the current socket and that socket is still its own. */
-  const following = (): Wait | null =>
-    wait && leg && wait.leg === leg && !leg.closed && !leg.released ? wait : null;
+  const following = (): Wait | null => (wait && leg && wait.leg === leg && !leg.closed && !leg.released ? wait : null);
   const markLeg = (phase: ConnectionTimelinePhase): void => {
     const into = following();
     if (into) mark(into, phase, leg);

@@ -56,12 +56,19 @@ test('the context dialog closes on the session spend, in the statistics terms', 
 });
 
 test('a session with a call that reported no usage shows the measured figures as floors', () => {
-  const node = footer({ sessionUsage: { ...sessionUsage, unmeasuredTurns: 3, costUnpricedTurns: 3, cacheHitRate: null } });
-  const note = t('Some usage was not reported by its provider or has no known price; figures marked ≥ are a lower bound.');
+  const node = footer({
+    sessionUsage: { ...sessionUsage, unmeasuredTurns: 3, costUnpricedTurns: 3, cacheHitRate: null },
+  });
+  const note = t(
+    'Some usage was not reported by its provider or has no known price; figures marked ≥ are a lower bound.'
+  );
   // The hit rate is the measured calls' own rate: plain, with a tooltip saying so.
   assert.deepEqual(figureCells(node), [
     [`≥ ${statsMoney(sessionUsage)}`, note],
-    [statsPercent(3_420_000 / (182_000 + 3_420_000 + 241_000)), t('The rate covers only the calls whose usage was reported.')],
+    [
+      statsPercent(3_420_000 / (182_000 + 3_420_000 + 241_000)),
+      t('The rate covers only the calls whose usage was reported.'),
+    ],
     [`≥ ${statsTokens(182_000)}`, note],
     [`≥ ${statsTokens(58_300)}`, note],
     [`≥ ${statsTokens(3_420_000)}`, note],
@@ -70,7 +77,9 @@ test('a session with a call that reported no usage shows the measured figures as
 });
 
 test('a turn without a known price marks the cost alone as a floor; nothing priced is no cost', () => {
-  const note = t('Some usage was not reported by its provider or has no known price; figures marked ≥ are a lower bound.');
+  const note = t(
+    'Some usage was not reported by its provider or has no known price; figures marked ≥ are a lower bound.'
+  );
   const [cost, hit, input] = figureCells(footer({ sessionUsage: { ...sessionUsage, costUnpricedTurns: 3 } }));
   assert.deepEqual(cost, [`≥ ${statsMoney(sessionUsage)}`, note]);
   assert.deepEqual(hit, [statsPercent(0.89), null]);
@@ -80,8 +89,12 @@ test('a turn without a known price marks the cost alone as a floor; nothing pric
 });
 
 test('a lower bound of zero tokens is no figure; an answer that does not say what it measured is a lower bound', () => {
-  const note = t('Some usage was not reported by its provider or has no known price; figures marked ≥ are a lower bound.');
-  const cells = figureCells(footer({ sessionUsage: { ...sessionUsage, cacheRead: 0, cacheWrite: 0, unmeasuredTurns: 2 } }));
+  const note = t(
+    'Some usage was not reported by its provider or has no known price; figures marked ≥ are a lower bound.'
+  );
+  const cells = figureCells(
+    footer({ sessionUsage: { ...sessionUsage, cacheRead: 0, cacheWrite: 0, unmeasuredTurns: 2 } })
+  );
   assert.deepEqual(cells.slice(2), [
     [`≥ ${statsTokens(182_000)}`, note],
     [`≥ ${statsTokens(58_300)}`, note],

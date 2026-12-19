@@ -345,7 +345,8 @@ async function mountVideo(id, next) {
     revoked,
     loads: () => loads,
     video: () => document.querySelector('.visualize-pane-content video'),
-    retry: () => [...document.querySelectorAll('.visualize-pane-content button')].find((b) => b.textContent === 'Retry'),
+    retry: () =>
+      [...document.querySelectorAll('.visualize-pane-content button')].find((b) => b.textContent === 'Retry'),
     /** Unmounts without waiting for what is queued: called inside an `act`. */
     unmount: () => root.unmount(),
     cleanup: async () => {
@@ -384,7 +385,11 @@ test('a streamed video resolves again on a new media session and plays the old U
     await act(async () => notifyMediaSessionChanged());
     await settle();
     assert.equal(pane.loads(), 2);
-    assert.equal(pane.video().getAttribute('src'), 'https://relay.test/media/a?sid=1', 'kept while the new URL resolves');
+    assert.equal(
+      pane.video().getAttribute('src'),
+      'https://relay.test/media/a?sid=1',
+      'kept while the new URL resolves'
+    );
     await act(async () => answer({ kind: 'video', url: 'https://relay.test/media/b?sid=2' }));
     await settle();
     assert.equal(pane.video().getAttribute('src'), 'https://relay.test/media/b?sid=2');
@@ -634,7 +639,8 @@ test('a video read whole that the lost connection cut off goes on from its bytes
   const asked = [];
   let cut = true;
   const call = async (method, params) => {
-    if (method === 'visualizePaneFile') return { kind: 'video', mime: 'video/mp4', mtimeMs: 1, size: SIZE, rel: 'v.mp4' };
+    if (method === 'visualizePaneFile')
+      return { kind: 'video', mime: 'video/mp4', mtimeMs: 1, size: SIZE, rel: 'v.mp4' };
     const [, , , offset, length] = params;
     asked.push(offset);
     if (cut && offset >= 2 * MiB) throw remoteConnectionInterruptedError();
@@ -669,7 +675,11 @@ test('a video read whole that the lost connection cut off goes on from its bytes
     await reconnect();
     await settle();
     assert.equal(pane.loads(), 2);
-    assert.deepEqual(asked, [2 * MiB, 3 * MiB, 4 * MiB], 'only the ranges not yet read are asked for, from the first missing');
+    assert.deepEqual(
+      asked,
+      [2 * MiB, 3 * MiB, 4 * MiB],
+      'only the ranges not yet read are asked for, from the first missing'
+    );
     assert.ok(
       seen.every((received, index) => index === 0 || received > seen[index - 1]),
       'progress never goes back'
@@ -687,7 +697,8 @@ test('closing a video pane whose read the lost connection cut off lets its kept 
   const asked = [];
   let cut = true;
   const call = async (method, params) => {
-    if (method === 'visualizePaneFile') return { kind: 'video', mime: 'video/mp4', mtimeMs: 1, size: SIZE, rel: 'v.mp4' };
+    if (method === 'visualizePaneFile')
+      return { kind: 'video', mime: 'video/mp4', mtimeMs: 1, size: SIZE, rel: 'v.mp4' };
     const [, , , offset, length] = params;
     asked.push(offset);
     if (cut && offset >= 2 * MiB) throw remoteConnectionInterruptedError();
@@ -798,7 +809,9 @@ test('a playing video whose reload failed goes on where it was in the player the
 });
 
 test('a renewal that resolves the same URL leaves a retry, not a dead player', async () => {
-  const pane = await mountVideo('v10', () => Promise.resolve({ kind: 'video', url: 'https://relay.test/media/v10?sid=1' }));
+  const pane = await mountVideo('v10', () =>
+    Promise.resolve({ kind: 'video', url: 'https://relay.test/media/v10?sid=1' })
+  );
   try {
     const player = playback(pane.video());
     player.ready();
@@ -1215,11 +1228,19 @@ test('a missing hidden image aborts its remote read and revokes a late result', 
     return pending.promise;
   };
   const tab = (id, missing = false) => ({
-    id, label: id, revision: 0, missing, panes: [{ kind: 'image', label: id, target: `${id}.png`, url: '' }],
+    id,
+    label: id,
+    revision: 0,
+    missing,
+    panes: [{ kind: 'image', label: id, target: `${id}.png`, url: '' }],
   });
-  const show = (active, missing) => act(async () =>
-    applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs: [tab('rm-flight', missing), tab('rm-active')], active } })
-  );
+  const show = (active, missing) =>
+    act(async () =>
+      applyVisualizeEvent({
+        sessionId: 's1',
+        state: { sessionId: 's1', tabs: [tab('rm-flight', missing), tab('rm-active')], active },
+      })
+    );
   await show('rm-flight', false);
   const root = await mount();
   try {

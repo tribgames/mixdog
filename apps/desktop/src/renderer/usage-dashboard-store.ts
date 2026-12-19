@@ -1066,7 +1066,10 @@ function hasOrdinaryTransportHold(providerScope: ReadonlySet<string> | null, now
 
 function isFresh(providerScope: ReadonlySet<string> | null = null): boolean {
   const now = Date.now();
-  if (rowCount(snapshot.dashboard) === 0 || dashboardRows(snapshot.dashboard).some((row) => row.status === 'checking')) {
+  if (
+    rowCount(snapshot.dashboard) === 0 ||
+    dashboardRows(snapshot.dashboard).some((row) => row.status === 'checking')
+  ) {
     return false;
   }
   if (hasOrdinaryTransportHold(providerScope, now)) return true;
@@ -1307,7 +1310,11 @@ function reconcilePendingRetries(
       continue;
     }
     if (readStartedAt !== undefined) {
-      if (readStartedAt < entry.failedAt || entry.provider === null || !providerInScope(entry.provider, providerScope)) {
+      if (
+        readStartedAt < entry.failedAt ||
+        entry.provider === null ||
+        !providerInScope(entry.provider, providerScope)
+      ) {
         continue;
       }
       if (entry.forAuth && !forAuth) {

@@ -185,7 +185,12 @@ test('Alt+Arrow inside a text field stays with the field', async (t) => {
 test('a disabled list moves nothing from the keyboard and leaves the key alone', async (t) => {
   const list = renderList(t, ['a', 'b'], { disabled: true });
   await list.render();
-  const key = new list.window.KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true });
+  const key = new list.window.KeyboardEvent('keydown', {
+    key: 'ArrowUp',
+    altKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
   await list.fire(list.grip('b'), key);
   assert.deepEqual(list.moves, []);
   assert.equal(key.defaultPrevented, false);

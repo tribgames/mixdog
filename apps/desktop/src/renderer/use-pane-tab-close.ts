@@ -5,7 +5,12 @@ import { disposeTerminalPane } from './lazy-widgets';
 import { nextWorkspaceTabAfterClose } from './nav-types';
 import type { NavigationSelection, WorkspaceTab } from './navigation';
 import { paneActiveSelection } from './pane-layout';
-import { dirtySideFilesClosedWith, paneDockHandoverTarget, paneDockOwnerOf, type PaneSideDockEntry } from './pane-side-dock-model';
+import {
+  dirtySideFilesClosedWith,
+  paneDockHandoverTarget,
+  paneDockOwnerOf,
+  type PaneSideDockEntry,
+} from './pane-side-dock-model';
 import type { usePaneWorkspace } from './pane-workspace-state';
 import { sideFileDirtyKey, sideFileTabDirtyKey, type PaneSideDockFile } from './side-file-tabs';
 import { navigationKey } from './text-format';

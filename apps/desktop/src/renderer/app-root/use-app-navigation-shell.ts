@@ -174,9 +174,9 @@ function useUnreadSessionCatalog(unreadViewedSessionRef: Parameters<typeof useUn
   const unreadScreenSessionIdsRef = useRef<readonly string[]>([]);
   const { unreadSessionIds, reconcileUnreadSessions, promoteUnreadSessions, consumeUnread, forgetUnreadSession } =
     useUnreadSessions({
-    viewedSessionRef: unreadViewedSessionRef,
-    screenSessionIdsRef: unreadScreenSessionIdsRef,
-  });
+      viewedSessionRef: unreadViewedSessionRef,
+      screenSessionIdsRef: unreadScreenSessionIdsRef,
+    });
 
   // Sidebar catalog state, optimistic rename/archive/delete overlay, push + poll
   // freshness: app-session-catalog.ts.

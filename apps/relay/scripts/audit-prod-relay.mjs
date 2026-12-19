@@ -75,8 +75,7 @@ export function parseProdSnapshot(stdout) {
  */
 export function parseCiDeployLog(logText) {
   const matches = [];
-  const pattern =
-    /\[deploy\]\s+activated\s+(v[^\s]+)\s+renderer=([0-9a-f]{64})\s+release=([^\s]+)/gi;
+  const pattern = /\[deploy\]\s+activated\s+(v[^\s]+)\s+renderer=([0-9a-f]{64})\s+release=([^\s]+)/gi;
   for (const match of String(logText || '').matchAll(pattern)) {
     matches.push({
       tag: match[1],
@@ -96,6 +95,11 @@ function normalizeVersion(value) {
     .toLowerCase();
 }
 
+function verificationStatus(indexSha256, matchedCi) {
+  if (!indexSha256) return 'missing';
+  return matchedCi.length > 0 ? 'ci-match' : 'unverified';
+}
+
 export function auditProdAgainstCi({ defaultIndexSha256, registry, releaseHashes = {}, ciReleases = [] }) {
   const byHash = new Map();
   for (const ci of ciReleases) {
@@ -110,7 +114,7 @@ export function auditProdAgainstCi({ defaultIndexSha256, registry, releaseHashes
   const defaultTree = {
     indexSha256: defaultIndexSha256 || null,
     matchedCi: defaultMatches,
-    status: !defaultIndexSha256 ? 'missing' : defaultMatches.length > 0 ? 'ci-match' : 'unverified',
+    status: verificationStatus(defaultIndexSha256, defaultMatches),
   };
 
   const entries = (registry?.releases ?? []).map((entry) => {
@@ -126,7 +130,7 @@ export function auditProdAgainstCi({ defaultIndexSha256, registry, releaseHashes
     // A versioned registry entry counts as CI-verified only when CI evidence has the same version.
     // Legacy entries carry no version metadata; they are verified only when their hash matches CI evidence.
     let matchedCi = [];
-    let otherVersionCi = [];
+    const otherVersionCi = [];
     if (legacy || !normalizedVersion) {
       matchedCi = hashMatches;
     } else {
@@ -137,7 +141,7 @@ export function auditProdAgainstCi({ defaultIndexSha256, registry, releaseHashes
       }
     }
 
-    const status = !diskIndexSha256 ? 'missing' : matchedCi.length > 0 ? 'ci-match' : 'unverified';
+    const status = verificationStatus(diskIndexSha256, matchedCi);
     return {
       id,
       desktopVersion,
@@ -152,9 +156,7 @@ export function auditProdAgainstCi({ defaultIndexSha256, registry, releaseHashes
     };
   });
 
-  const extraDiskReleases = Object.keys(releaseHashes).filter(
-    (id) => !entries.some((entry) => entry.id === id)
-  );
+  const extraDiskReleases = Object.keys(releaseHashes).filter((id) => !entries.some((entry) => entry.id === id));
 
   const hasUnverified =
     defaultTree.status !== 'ci-match' ||
@@ -259,11 +261,10 @@ function collectCiReleases(limit = 60) {
     const tmpDir = mkdtempSync(join(tmpdir(), 'mixdog-audit-ci-'));
     let artifactEntry = null;
     try {
-      execFileSync(
-        'gh',
-        ['run', 'download', String(runId), '-n', `production-relay-${runId}`, '-D', tmpDir],
-        { stdio: 'pipe', windowsHide: true }
-      );
+      execFileSync('gh', ['run', 'download', String(runId), '-n', `production-relay-${runId}`, '-D', tmpDir], {
+        stdio: 'pipe',
+        windowsHide: true,
+      });
       const indexBytes = readFileSync(join(tmpDir, 'renderer', 'index.html'));
       const indexSha256 = createHash('sha256').update(indexBytes).digest('hex');
       artifactEntry = {
@@ -280,7 +281,7 @@ function collectCiReleases(limit = 60) {
       rmSync(tmpDir, { recursive: true, force: true });
     }
 
-    if (artifactEntry && artifactEntry.tag) {
+    if (artifactEntry?.tag) {
       results.push(artifactEntry);
       continue;
     }

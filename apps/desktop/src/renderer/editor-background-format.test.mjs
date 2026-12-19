@@ -119,11 +119,9 @@ const { createRendererConnection } = await import('./core-direct/renderer-connec
 const { CONNECTION_REATTACHED_EVENT } = await import('./desktop-connection.ts');
 const { watchLocalCoreLink } = await import('./local-core-link.ts');
 watchLocalCoreLink({ status: 'ready', onState: () => () => {} });
-const {
-  clearRemoteConnectionState,
-  REMOTE_CONNECTION_READY_EVENT,
-  setRemoteConnectionState,
-} = await import('./remote-connection-state.ts');
+const { clearRemoteConnectionState, REMOTE_CONNECTION_READY_EVENT, setRemoteConnectionState } = await import(
+  './remote-connection-state.ts'
+);
 const { useEditorFileSession } = await import('./use-editor-file-session.ts');
 const { useEditorLspSession } = await import('./use-editor-lsp-session.ts');
 
@@ -554,7 +552,12 @@ test('reconnect never reopens inactive, disposed, or unmounted editors and disca
   let pendingRequest = null;
   window.mixdogDesktop = {
     lspDocument: async (input) => {
-      events.push({ kind: input.kind, version: input.version, content: input.content, attachmentId: input.attachmentId });
+      events.push({
+        kind: input.kind,
+        version: input.version,
+        content: input.content,
+        attachmentId: input.attachmentId,
+      });
       if (input.kind === 'change' && pendingChange) {
         const deferred = pendingChange;
         pendingChange = null;
@@ -747,7 +750,10 @@ test('overlapping stopped change and save share one reopen without marking later
       assert.deepEqual(await Promise.all([change, save]), [true, true]);
     });
     assert.equal(server.events.filter((e) => e.kind === 'open').length, 1);
-    assert.deepEqual(server.events.filter((e) => e.kind === 'save').map((e) => e.content), ['saved', 'saved']);
+    assert.deepEqual(
+      server.events.filter((e) => e.kind === 'save').map((e) => e.content),
+      ['saved', 'saved']
+    );
     assert.equal((await session.requestLsp('textDocument/hover'))?.text, 'not yet saved');
   } finally {
     await editor.unmount();

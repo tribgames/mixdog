@@ -342,7 +342,11 @@ test('worker priority queue dispatches visible high parses ahead of offscreen no
   const offscreenFirst = host.parse('offscreen-1', 'normal');
   const visibleFirst = host.parse('visible-1', 'high');
   assert.equal(worker.sent.length, 1, 'keeps one parse in flight on the worker');
-  assert.equal(worker.sent[0].text, 'visible-1', 'visible high parse dispatches before earlier same-flush normal parse');
+  assert.equal(
+    worker.sent[0].text,
+    'visible-1',
+    'visible high parse dispatches before earlier same-flush normal parse'
+  );
 
   // Enqueue low, normal, and another low while visible-1 is in flight, then promote the second low to high.
   const lowA = host.parse('low-a', 'low');

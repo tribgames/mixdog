@@ -324,7 +324,5 @@ export function localizeSessionNotice(
   if (!notice) return null;
   const text = sessionNoticeText(notice);
   if (!text) return null;
-  return notice.detail
-    ? { code: notice.code, text, detail: notice.detail }
-    : { code: notice.code, text };
+  return notice.detail ? { code: notice.code, text, detail: notice.detail } : { code: notice.code, text };
 }

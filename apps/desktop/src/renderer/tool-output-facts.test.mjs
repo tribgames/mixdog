@@ -100,7 +100,10 @@ test("a shell git run's patch counts are its facts, and a cut copy shows the who
   const patch = Array.from({ length: 30 }, (_, n) => hunk(n)).join('\n');
   const whole = tool('sh-diff', 'shell', { command: 'git diff' }, `[exit code: 0]\n\n${patch}\n`);
   assert.deepEqual(outputFactsOf(whole).patchCounts, { additions: 30, deletions: 30 });
-  assert.equal(outputFactsOf(tool('sh-ls', 'shell', { command: 'ls' }, `[exit code: 0]\n\n${patch}`)).patchCounts, null);
+  assert.equal(
+    outputFactsOf(tool('sh-ls', 'shell', { command: 'ls' }, `[exit code: 0]\n\n${patch}`)).patchCounts,
+    null
+  );
   const chained = tool('sh-cd', 'shell', { command: 'cd repo && git diff' }, `[exit code: 0]\n\n${patch}\n`);
   assert.deepEqual(outputFactsOf(chained).patchCounts, { additions: 30, deletions: 30 });
   const marked = `${hunk(0)}\n[… 9 lines, 1.0 KB omitted — read with offset/limit or grep, full log: /l]\n${hunk(9)}`;
@@ -111,10 +114,13 @@ test("a shell git run's patch counts are its facts, and a cut copy shows the who
     deletions: 1,
   });
   const shown = `[exit code: 0]\n\ncommit abc1234def\nAuthor: A <a@example.com>\n\n    x\n\n${blank}`;
-  assert.deepEqual(outputFactsOf(tool('sh-quoted', 'shell', { command: 'git -C "C:\\My Repo" show' }, shown)).patchCounts, {
-    additions: 1,
-    deletions: 1,
-  });
+  assert.deepEqual(
+    outputFactsOf(tool('sh-quoted', 'shell', { command: 'git -C "C:\\My Repo" show' }, shown)).patchCounts,
+    {
+      additions: 1,
+      deletions: 1,
+    }
+  );
   const cut = {
     ...whole,
     result: `[exit code: 0]\n\n${hunk(0)}\n${hunk(1).replace(/\n\+b$/, '')}`,

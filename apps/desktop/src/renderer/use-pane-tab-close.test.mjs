@@ -310,7 +310,10 @@ test('answering the dirty main tab prompt still confirms the pane dirty side fil
       await act(async () => control.hook.closeTab('a', tabOf(a)));
       assert.equal(control.hook.pendingUnsavedClose.tab.key, mainKey);
       await act(async () => control.hook.discardAndClosePendingTab());
-      assert.equal(calls.some(([kind]) => kind === 'closeTab'), false);
+      assert.equal(
+        calls.some(([kind]) => kind === 'closeTab'),
+        false
+      );
       assert.equal(control.hook.pendingUnsavedClose.tab.key, dirtyKey);
       await act(async () => control.hook.discardAndClosePendingTab());
       assert.ok(calls.some(([kind, leafId]) => kind === 'closeTab' && leafId === 'a'));

@@ -19,7 +19,10 @@ const labelOf = (element) => element.querySelector('span:not([class])')?.textCon
 const rowFor = (name) => treeRows().find((candidate) => labelOf(candidate) === name);
 const rowNames = () => treeRows().map(labelOf);
 const focused = () => labelOf(document.querySelector('[role="treeitem"].explorer-focused') ?? document.body);
-const selected = () => treeRows().filter((row) => row.getAttribute('aria-selected') === 'true').map(labelOf);
+const selected = () =>
+  treeRows()
+    .filter((row) => row.getAttribute('aria-selected') === 'true')
+    .map(labelOf);
 const press = (name, key, init = {}) =>
   act(async () =>
     rowFor(name).dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }))

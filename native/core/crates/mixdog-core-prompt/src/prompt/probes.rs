@@ -80,7 +80,8 @@ impl StartupObservations {
     /// as fresh, so only what was never observed asks for a probe, and its requests and records stay in the copy.
     pub fn detached(&self) -> Self {
         let state = self.state();
-        let change = state.change.iter().map(|(root, entry)| (root.clone(), ChangeEntry { value: entry.value.clone(), unserved: true, pending: false })).collect();
+        let change =
+            state.change.iter().map(|(root, entry)| (root.clone(), ChangeEntry { value: entry.value.clone(), unserved: true, pending: false })).collect();
         let ignore = state
             .ignore
             .iter()

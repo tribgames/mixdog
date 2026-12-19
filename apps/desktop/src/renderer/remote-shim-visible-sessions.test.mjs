@@ -11,7 +11,16 @@ const protocolOptions = JSON.parse(
   readFileSync(new URL('../../../../packages/protocol-client/conformance/options.json', import.meta.url), 'utf8')
 );
 const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
-const row = (id) => ({ id, preview: '', title: '', updatedAt: 1, messageCount: 0, cwd: '/w', classification: {}, projectPath: null });
+const row = (id) => ({
+  id,
+  preview: '',
+  title: '',
+  updatedAt: 1,
+  messageCount: 0,
+  cwd: '/w',
+  classification: {},
+  projectPath: null,
+});
 
 /** A core that answers `thread/resume` with a subscription and the thread's snapshot, and anything else with `{}`. */
 const serve = (request, conn) => {
@@ -69,7 +78,15 @@ test('a session the first sync restored before its pane named it is current on t
       follows: (threadId) => client.store.thread(threadId) !== undefined,
     },
   };
-  const host = { ctx, client: () => client, declareLane() {}, onClient: (listener) => (listener(client), () => {}) };
+  const host = {
+    ctx,
+    client: () => client,
+    declareLane() {},
+    onClient: (listener) => {
+      listener(client);
+      return () => {};
+    },
+  };
   const adapter = phoneChatAdapter();
   t.after(adapter.install(host));
   ctx.call = (method, params) => adapter.calls[method](params, host);

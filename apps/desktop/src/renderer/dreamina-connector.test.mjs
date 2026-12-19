@@ -324,7 +324,11 @@ test('concurrent Dreamina status refreshes share one host call and self-announce
   let reads = 0;
   let release = () => {};
   let announced = 0;
-  let nextValue = { connected: false, creditLimit: 100, signIn: { url: 'https://example.test', code: 'ABCD', expiresAt: '' } };
+  let nextValue = {
+    connected: false,
+    creditLimit: 100,
+    signIn: { url: 'https://example.test', code: 'ABCD', expiresAt: '' },
+  };
   const onAnnounce = () => {
     announced += 1;
   };

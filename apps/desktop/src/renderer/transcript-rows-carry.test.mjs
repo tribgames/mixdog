@@ -158,7 +158,11 @@ test('the rows, turn keys, failed turns and turn index carried on through a sess
       const fresh = projectSettledTranscriptRows({ sessionKey: 'fresh', ...input });
       // A carried group keeps the key it had as items arrived and left; from nothing it takes its own.
       const groupsUnkeyed = (rows) => rows.map((row) => (row._tag === 'ToolActivity' ? { ...row, key: 'group' } : row));
-      assert.deepEqual(groupsUnkeyed(carried.rows), groupsUnkeyed(underKey(fresh.rows, 'fresh', 'carried')), `rows, ${where}`);
+      assert.deepEqual(
+        groupsUnkeyed(carried.rows),
+        groupsUnkeyed(underKey(fresh.rows, 'fresh', 'carried')),
+        `rows, ${where}`
+      );
       assert.deepEqual(
         [carried.currentTurnKey, carried.previousRowWasUser, carried.itemCount, carried.endsWithFoldedCompletion],
         [fresh.currentTurnKey, fresh.previousRowWasUser, fresh.itemCount, fresh.endsWithFoldedCompletion],
@@ -669,7 +673,11 @@ test('returning to live with precomputed turn keys releases obsolete historical 
     { id: 'h-a9', kind: 'assistant', text: 'new history reply' },
   ];
   await act(async () => root.render(React.createElement(Pane, { list: hist3, precomputedTurnKeys: undefined })));
-  assert.equal(carriedFrom(made.settledTurnKeys), undefined, 'ownTurnKeys drops pre-live history keys on return to live');
+  assert.equal(
+    carriedFrom(made.settledTurnKeys),
+    undefined,
+    'ownTurnKeys drops pre-live history keys on return to live'
+  );
   assert.equal(oldHistoryReads, 0, 'ownTurnKeys drops pre-live history items on return to live');
 
   // Incremental carry resumes cleanly for subsequent frames within the new history view.

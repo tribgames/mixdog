@@ -1038,9 +1038,13 @@ export function LiveActivity({
   const anchorRef = useRef(0);
   // The activity the band last read, with the start it counted from: the core drops its activity a moment before the
   // band closes (and the turn may take its settled key then), and that moment keeps the turn's count and clock.
-  const heldActivityRef = useRef<{ session: string; activity: NonNullable<typeof activity>; from: number } | null>(null);
+  const heldActivityRef = useRef<{ session: string; activity: NonNullable<typeof activity>; from: number } | null>(
+    null
+  );
   const heldTurn =
-    !activity && !optimisticActivity && heldActivityRef.current?.session === liveSessionId ? heldActivityRef.current : null;
+    !activity && !optimisticActivity && heldActivityRef.current?.session === liveSessionId
+      ? heldActivityRef.current
+      : null;
   // The turn the count belongs to is the one the clock counts: its row may take another key mid-turn (its first row
   // committed, a steer, the settled key as the band closes).
   const tokens = useTurnTokens(
@@ -1428,7 +1432,9 @@ function completedLabel(item: TranscriptItem, label: string): string {
   // The turn's own working time, its waits on the person left out (the core's `elapsedMs`), in whole seconds and at least one.
   const elapsedMs = Number(item.elapsedMs);
   if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return t('Complete');
-  return t('Worked for {{elapsed}}', { elapsed: formatTurnDuration(Math.max(1, Math.round(elapsedMs / 1_000)) * 1_000) });
+  return t('Worked for {{elapsed}}', {
+    elapsed: formatTurnDuration(Math.max(1, Math.round(elapsedMs / 1_000)) * 1_000),
+  });
 }
 
 export function CompletionStatus({

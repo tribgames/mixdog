@@ -81,10 +81,7 @@ export function BrowserPermissionsGroup({ api, active }: { api: PermissionsApi; 
   const options = settingOptions();
 
   return (
-    <Group
-      title={t('Site permissions')}
-      description={t('Set default permissions; per-site overrides appear below.')}
-    >
+    <Group title={t('Site permissions')} description={t('Set default permissions; per-site overrides appear below.')}>
       {BROWSER_PERMISSION_KINDS.map((kind) => (
         <SelectRow
           key={kind}

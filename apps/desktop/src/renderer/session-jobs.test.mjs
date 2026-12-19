@@ -157,7 +157,11 @@ test('useSessionJobs releases obsolete full snapshots behind clears and jobs sel
   const reviewerBefore = agentKindPlace(sessionId, 'reviewer');
   const workerBefore = agentKindPlace(sessionId, 'worker');
   assert.ok(reviewerBefore < workerBefore, 'reviewer was recorded before worker');
-  assert.equal(agentKindPlace(sessionId, 'reviewer'), reviewerBefore, 'kind places persist while conversation continues');
+  assert.equal(
+    agentKindPlace(sessionId, 'reviewer'),
+    reviewerBefore,
+    'kind places persist while conversation continues'
+  );
 
   const beforeClearRef = new WeakRef(defaultSessionLaneStore.get(sessionId));
   await act(async () => {
@@ -210,7 +214,11 @@ test('useSessionJobs promotes shellKeys from null to authoritative when a previe
     });
     await nextFrame();
   });
-  assert.deepEqual(observedKeys, ['shell:sh-preview'], 'live lane promotes shellKeys even with identical header fields');
+  assert.deepEqual(
+    observedKeys,
+    ['shell:sh-preview'],
+    'live lane promotes shellKeys even with identical header fields'
+  );
   await settleGc();
   assert.equal(previewRef.deref(), undefined, 'replaced preview Snapshot is released');
 });

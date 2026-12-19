@@ -16,7 +16,7 @@ const target = (extra = {}) => {
     },
   });
 };
-const settledState = async (promise) => (await Promise.race([promise.then(() => 'settled'), Promise.resolve('pending')]));
+const settledState = async (promise) => await Promise.race([promise.then(() => 'settled'), Promise.resolve('pending')]);
 
 /** A window whose frames run only when the test says so. */
 const framedWindow = () => {
@@ -33,7 +33,7 @@ const framedWindow = () => {
   return { win, frame };
 };
 
-test('first paint hold: only the page\'s first peer is held, a reconnect\'s peer never is', async () => {
+test("first paint hold: only the page's first peer is held, a reconnect's peer never is", async () => {
   const win = target();
   const doc = target({ visibilityState: 'visible' });
   const hold = createFirstPaintHold(win, doc);
@@ -62,7 +62,7 @@ test('first paint hold: a page already hidden or already painted is not held', a
   await createFirstPaintHold(target({ __mixdogShellPainted: true }), target({ visibilityState: 'visible' }))();
 });
 
-test('first paint hold: the startup restore does not hold the offer; the shell\'s first painted frame releases it', async () => {
+test("first paint hold: the startup restore does not hold the offer; the shell's first painted frame releases it", async () => {
   const { win, frame } = framedWindow();
   const doc = target({ visibilityState: 'visible' });
   const first = createFirstPaintHold(win, doc)();
@@ -70,7 +70,7 @@ test('first paint hold: the startup restore does not hold the offer; the shell\'
   frame();
   assert.equal(await settledState(first), 'pending', 'the frame that paints the committed shell is not past yet');
   win.dispatchEvent(new Event('mixdog:startup-settled'));
-  assert.equal(await settledState(first), 'pending', 'the first screen\'s data is not what the hold waits for');
+  assert.equal(await settledState(first), 'pending', "the first screen's data is not what the hold waits for");
   frame();
   await first;
   assert.equal(win.__mixdogShellPainted, true, 'a later first peer finds the shell painted');

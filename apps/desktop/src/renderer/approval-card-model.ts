@@ -509,10 +509,7 @@ export function approvalCardRows(
     ];
   }
   if (model.action === 'payment') {
-    return [
-      { label: t('Allow payment'), decision: approveClickDecision() },
-      deny,
-    ];
+    return [{ label: t('Allow payment'), decision: approveClickDecision() }, deny];
   }
   if (model.action === 'delete') {
     return [

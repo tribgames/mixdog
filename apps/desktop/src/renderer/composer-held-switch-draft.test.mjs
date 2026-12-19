@@ -51,13 +51,27 @@ test('text typed while the incoming lane is still loading survives the lane land
     {},
     {
       get: (_, name) => {
-        if (!actionCache.has(name)) actionCache.set(name, name === 'composerInvokeResult' ? (action) => action() : noop);
+        if (!actionCache.has(name))
+          actionCache.set(name, name === 'composerInvokeResult' ? (action) => action() : noop);
         return actionCache.get(name);
       },
     }
   );
-  const island = { wrapSubmit: (submit) => submit, approval: null, islandFlash: null, quotaCard: null, quotaResume: null };
-  const submission = { goalSubmissionId: '', reviewItems: [], steerItems: [], pendingPromptIds: [], holdSlashCommand: noop, actions };
+  const island = {
+    wrapSubmit: (submit) => submit,
+    approval: null,
+    islandFlash: null,
+    quotaCard: null,
+    quotaResume: null,
+  };
+  const submission = {
+    goalSubmissionId: '',
+    reviewItems: [],
+    steerItems: [],
+    pendingPromptIds: [],
+    holdSlashCommand: noop,
+    actions,
+  };
   /** `held` is the session still presented; `selected` the one the pane was pointed at. */
   const pane = ({ held, selected }) => {
     const route = { sessionId: held, ...ROUTE };

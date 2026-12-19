@@ -146,7 +146,8 @@ test('phone chat image viewer: pinch between fit and full resolution, pan, doubl
   await tap(...at);
   await tap(...at);
   await page.waitForFunction(
-    (sel, fitWidth, target) => Math.abs(document.querySelector(sel).getBoundingClientRect().width / fitWidth - target) < 0.01,
+    (sel, fitWidth, target) =>
+      Math.abs(document.querySelector(sel).getBoundingClientRect().width / fitWidth - target) < 0.01,
     {},
     img,
     fit.width,
@@ -237,7 +238,8 @@ test('phone chat image viewer: a picture over 16× its fitted size still reaches
   await tap(x, y);
   await tap(x, y);
   await page.waitForFunction(
-    (sel, fitWidth, target) => Math.abs(document.querySelector(sel).getBoundingClientRect().width / fitWidth - target) < 0.05,
+    (sel, fitWidth, target) =>
+      Math.abs(document.querySelector(sel).getBoundingClientRect().width / fitWidth - target) < 0.05,
     {},
     img,
     fit.width,

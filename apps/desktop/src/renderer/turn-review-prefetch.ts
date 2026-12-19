@@ -1,7 +1,12 @@
 import type { TranscriptItem } from './desktop-types';
 import { turnReviewScope } from './turn-review-scope';
 import { adoptLastTurnReview, nextLastTurnRequest } from './session-changes-store';
-import { leadReviewSnapshotKindCache, releaseTurnReviewCache, rememberAgentReviews, reviewTagCache } from './turn-review-cache';
+import {
+  leadReviewSnapshotKindCache,
+  releaseTurnReviewCache,
+  rememberAgentReviews,
+  reviewTagCache,
+} from './turn-review-cache';
 import {
   decodeTurnReviewCapabilityValue,
   TURN_REVIEW_CAPABILITY,

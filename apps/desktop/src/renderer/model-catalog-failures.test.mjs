@@ -120,7 +120,10 @@ test('Model management shows an empty list as loading only until its listing ans
 // a v1.5.0 daemon states its listing failures with the provider setup, not with the rows. A newer desktop
 // connected to it shows that reason, never an empty list loading without end.
 test('Model management reads the reason a v1.5.0 host states with its provider setup', () => {
-  const legacySetup = { ...setup, api: setup.api.map((row) => (row.id === 'deepseek' ? { ...row, catalogError: failures.deepseek } : row)) };
+  const legacySetup = {
+    ...setup,
+    api: setup.api.map((row) => (row.id === 'deepseek' ? { ...row, catalogError: failures.deepseek } : row)),
+  };
   const providers = modelManagementProviders({
     providerSetup: legacySetup,
     models: [],
@@ -177,7 +180,11 @@ test('Model management heads an unworded reason with what failed and offers the 
   assert.equal(told.includes('>Sign in<'), false, 'no sign-in for a config the console fixes');
   const signedOut = card('deepseek', state([], failures), { onOpenProviders() {} });
   assert.ok(signedOut.includes('>Sign in<'), signedOut);
-  assert.equal(card('deepseek', state([], failures)).includes('>Sign in<'), false, 'only where the host has a Providers page');
+  assert.equal(
+    card('deepseek', state([], failures)).includes('>Sign in<'),
+    false,
+    'only where the host has a Providers page'
+  );
 });
 
 // an address that nothing answers at offers the Providers page, where the provider's address is set.

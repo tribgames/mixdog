@@ -295,9 +295,7 @@ test('a video without a core-built poster captures its tile poster and length fr
     ]);
     assert.equal(tile()?.querySelector('img')?.getAttribute('src'), 'data:image/jpeg;base64,cG9zdGVy');
     assert.equal(tile()?.querySelector('.studio-tile-badge')?.textContent, '10s');
-    assert.deepEqual(cached, [
-      ['clip-2k-upscale', { mime: 'image/jpeg', base64: 'cG9zdGVy', durationSeconds: 10 }],
-    ]);
+    assert.deepEqual(cached, [['clip-2k-upscale', { mime: 'image/jpeg', base64: 'cG9zdGVy', durationSeconds: 10 }]]);
   } finally {
     await act(async () => root.unmount());
     host.remove();

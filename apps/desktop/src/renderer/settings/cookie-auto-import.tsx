@@ -145,9 +145,7 @@ export function CookieAutoImportGroup({
         checked={status.enabled}
         onChange={(next) => run(() => api.browserCookieAutoImportConfigure?.({ enabled: next, profileId: selected }))}
       />
-      <p className="settings-empty">
-        {t('Signed-out sites are skipped automatically; import manually.')}
-      </p>
+      <p className="settings-empty">{t('Signed-out sites are skipped automatically; import manually.')}</p>
       <SelectRow
         title={t('Chrome profile to import')}
         disabled={busy}
@@ -181,9 +179,7 @@ export function CookieAutoImportGroup({
         </div>
       )}
       {!status.keyStorageAvailable && (
-        <p className="settings-empty">
-          {t('This PC can’t protect a saved key; imports need approval (auto off).')}
-        </p>
+        <p className="settings-empty">{t('This PC can’t protect a saved key; imports need approval (auto off).')}</p>
       )}
       {error && <ErrorNotice error={error} />}
     </Group>

@@ -308,6 +308,10 @@ test('the estimates name what moves an estimate already given: the width, estima
   clearHeldEstimates();
   assert.notEqual(estimateRow.epoch(), widened, 'estimates let go');
   const rows = [reply('e1'), reply('e2')];
-  assert.equal(estimateRow.changedBefore(rows, rows.slice(0, 1), 1), 1, 'no hand-off moved: no variant before the rows kept');
+  assert.equal(
+    estimateRow.changedBefore(rows, rows.slice(0, 1), 1),
+    1,
+    'no hand-off moved: no variant before the rows kept'
+  );
   await coding.unmount();
 });

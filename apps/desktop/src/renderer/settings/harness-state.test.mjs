@@ -521,7 +521,11 @@ test('parseHarnessMeta keeps only valid per-class loading overrides; parseHarnes
 
   assert.deepEqual(
     parseHarnessTools([
-      { id: 'read', group: 'files', defaultLoading: { lead: 'eager', bot: 'deferred', agent: 'nope', mixy: 'deferred' } },
+      {
+        id: 'read',
+        group: 'files',
+        defaultLoading: { lead: 'eager', bot: 'deferred', agent: 'nope', mixy: 'deferred' },
+      },
       { id: 'shell', group: 'execution', defaultLoading: 'deferred' },
       { id: 'load_tool', group: 'bridge', defaultLoading: { lead: 'deferred' } },
     ]).map((tool) => tool.defaultLoading),
@@ -573,7 +577,10 @@ test('a class without a default loading (missing or class-locked) has no loading
   assert.equal(hasClassToolLoading(meta, [unlisted, locked]), false);
   assert.equal(hasClassToolLoading(meta, [unlisted, locked], 'lead'), false);
   const read = { ...unlisted, id: 'read', defaultLoading: { lead: 'eager' } };
-  assert.equal(hasClassToolLoading({ ...meta, classToolLoading: { lead: { read: 'deferred' } } }, [read], 'lead'), true);
+  assert.equal(
+    hasClassToolLoading({ ...meta, classToolLoading: { lead: { read: 'deferred' } } }, [read], 'lead'),
+    true
+  );
 });
 
 test('useHarnessController setClassToolLoading writes minimal overrides, skips off/locked tools, and class reset clears them', async (t) => {
@@ -639,7 +646,10 @@ test('useHarnessController setClassToolLoading writes minimal overrides, skips o
 
   // Class reset drops the class's loading map with its own list
   await act(async () => controller.current.resetClassTools('bot'));
-  assert.deepEqual(calls.at(-1), ['saveHarnessMeta', [{ classDisabledTools: { lead: ['shell'] }, classToolLoading: {} }]]);
+  assert.deepEqual(calls.at(-1), [
+    'saveHarnessMeta',
+    [{ classDisabledTools: { lead: ['shell'] }, classToolLoading: {} }],
+  ]);
   assert.equal(controller.current.meta.classToolLoading, undefined);
 
   // A move during a category reset never queues behind it; the reset result clears the overrides

@@ -23,11 +23,14 @@ const SAME = 0.002;
 
 async function docked(t, { skin = false } = {}) {
   const p = await rig(t, { width: 1456, height: 792 });
-  await p.act((tint) => {
-    window.rig.panelShown(false);
-    window.rig.dock();
-    if (tint) window.rig.skin(tint);
-  }, skin ? '#20232b' : '');
+  await p.act(
+    (tint) => {
+      window.rig.panelShown(false);
+      window.rig.dock();
+      if (tint) window.rig.skin(tint);
+    },
+    skin ? '#20232b' : ''
+  );
   return p;
 }
 
@@ -51,8 +54,7 @@ async function paintedSwitch(p, { from, to, act, at = {}, count = 40, held = tru
     await p.run(
       (ms) =>
         new Promise((resolve) => {
-          const look = () =>
-            window.rig.wallNow() - window.switchedAt >= ms ? resolve() : requestAnimationFrame(look);
+          const look = () => (window.rig.wallNow() - window.switchedAt >= ms ? resolve() : requestAnimationFrame(look));
           look();
         }),
       heldFor
@@ -71,7 +73,9 @@ async function paintedSwitch(p, { from, to, act, at = {}, count = 40, held = tru
     colours: { from: FROM, to: TO },
     compare: { from: { frame: left, box: before.transcript }, to: { frame: shots.length - 1, box: after.transcript } },
   });
-  const counts = read.map((frame, index) => `${index}@${Math.round(shots[index].at - switchedAt)}:${frame.from}/${frame.to}`);
+  const counts = read.map(
+    (frame, index) => `${index}@${Math.round(shots[index].at - switchedAt)}:${frame.from}/${frame.to}`
+  );
   assert.ok(read[left].from > 1000, `the rows of ${from} are painted before the switch (${counts.join(' ')})`);
   assert.ok(read.at(-1).to > 1000, `the rows of ${to} are painted at rest (${read.at(-1).to} px)`);
   const painted = read.slice(left).map((frame, index) => {
@@ -82,7 +86,9 @@ async function paintedSwitch(p, { from, to, act, at = {}, count = 40, held = tru
     if (frame.from > STRAY && frame.differs.from > SAME)
       problems.push(`${from} not as it was (${(frame.differs.from * 100).toFixed(1)}% differs)`);
     const unrested = frame.to > STRAY && frame.differs.to > SAME;
-    const notes = unrested ? [...problems, `${to} not where it rests (${(frame.differs.to * 100).toFixed(1)}% differs)`] : problems;
+    const notes = unrested
+      ? [...problems, `${to} not where it rests (${(frame.differs.to * 100).toFixed(1)}% differs)`]
+      : problems;
     return { ms, shows, problems, unrested, label: `${ms}ms ${shows}${notes.length ? `: ${notes.join(', ')}` : ''}` };
   });
   return { frames, painted };
@@ -163,7 +169,8 @@ test('a session whose tail does not fill the pane: A as it was until B is shown 
     window.rig.core.seed('A', 30, { tools: 1 });
     window.rig.core.seed('B', 20, { tools: 1 });
     // Waits fill most of the tail: the rows it draws are the last turn's; the page above brings the rest.
-    for (let n = 0; n < 30; n += 1) window.rig.core.tool('B', `B-wait${n}`, { name: 'task', input: { action: 'wait' } });
+    for (let n = 0; n < 30; n += 1)
+      window.rig.core.tool('B', `B-wait${n}`, { name: 'task', input: { action: 'wait' } });
     window.rig.core.turn('B');
     window.rig.ws.open(window.rig.ws.session('A'));
   });
@@ -197,8 +204,10 @@ function endMovesAfterShown(frames, to) {
   for (const [at, view] of frames.slice(index + 1).entries()) {
     const frame = index + at + 2;
     if (view.session !== to || view.shown === null) moves.push(`frame ${frame}: ${describe(view)}`);
-    else if (view.last?.key !== first.last?.key) moves.push(`frame ${frame}: the last row ${first.last?.key}→${view.last?.key}`);
-    else if (above(view) !== above(first)) moves.push(`frame ${frame}: the end ${above(first)}→${above(view)} above the dock`);
+    else if (view.last?.key !== first.last?.key)
+      moves.push(`frame ${frame}: the last row ${first.last?.key}→${view.last?.key}`);
+    else if (above(view) !== above(first))
+      moves.push(`frame ${frame}: the end ${above(first)}→${above(view)} above the dock`);
     else if (view.composer?.top !== first.composer?.top)
       moves.push(`frame ${frame}: the composer ${first.composer?.top}→${view.composer?.top}`);
   }

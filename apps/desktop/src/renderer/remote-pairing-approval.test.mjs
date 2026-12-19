@@ -103,7 +103,10 @@ test('the durable copy round-trips and is gone once cleared', async () => {
 
 /** The real pairing module over a minimal shim context, with device keys as this version ships them (`RELAY_DEVICE_KEYS`) unless
  *  `deviceKeys` turns them on (the code kept for the version that ships them). */
-async function installPairing(t, { indexedDB, storage = {}, fetch, virtualConsole, deviceKeys = RELAY_DEVICE_KEYS } = {}) {
+async function installPairing(
+  t,
+  { indexedDB, storage = {}, fetch, virtualConsole, deviceKeys = RELAY_DEVICE_KEYS } = {}
+) {
   const dom = installTestDom(t, {
     jsdom: { url: 'https://relay.example/d/abc/', ...(virtualConsole ? { virtualConsole } : {}) },
     expose: ['localStorage', 'location', 'navigator', 'Event', 'CustomEvent'],
@@ -382,7 +385,11 @@ test('an approval is kept with the device key it was claimed with and its secret
   await until(() => ctx.token === TOKEN && ctx.e2eePairing);
   const record = factory.data.get(ctx.pairingKeys.token);
   const { relayDeviceKeyId } = await import('../shared/remote-e2ee.ts');
-  assert.equal(await relayDeviceKeyId(record.deviceKey.publicKey), relay.claims[0].clientId, 'the key whose id was claimed');
+  assert.equal(
+    await relayDeviceKeyId(record.deviceKey.publicKey),
+    relay.claims[0].clientId,
+    'the key whose id was claimed'
+  );
   assert.equal(record.approval, secret, 'and the approval secret, in the same record');
   const key = await ctx.deviceKey();
   assert.deepEqual([key.publicKey, key.approval], [record.deviceKey.publicKey, secret], 'presented together');
@@ -401,7 +408,11 @@ test('a claim never writes over a pairing its durable record still holds; the pa
   }
   const key = await claimDurableDeviceKey('key', false, true, held);
   assert.equal(held.data.get('key').token, undefined, 'a pairing this container dropped gives way');
-  assert.equal((await claimDurableDeviceKey('key', false, false, held)).publicKey, key.publicKey, 'and the claim keeps its key');
+  assert.equal(
+    (await claimDurableDeviceKey('key', false, false, held)).publicKey,
+    key.publicKey,
+    'and the claim keeps its key'
+  );
 
   // A browser tab paired directly (not installed) lost its localStorage, the direct-browser mark with the pairing; IndexedDB still
   // holds the pairing.
@@ -460,7 +471,9 @@ test('a browser tab whose storage cannot take the direct-browser mark again stay
     storage.setItem = setItem;
   });
   ctx.showPairingScreen('', true);
-  await until(() => /Could not verify the connection/u.test(document.getElementById('mixdog-remote-pairing')?.textContent ?? ''));
+  await until(() =>
+    /Could not verify the connection/u.test(document.getElementById('mixdog-remote-pairing')?.textContent ?? '')
+  );
   assert.deepEqual(
     navigations.filter((message) => /navigation/iu.test(message)),
     [],
@@ -540,7 +553,13 @@ test('a pairing a 1.5.5 page made again while its PC was rolled back is kept on 
 /** A pairing record a dev build with device keys on left: the pairing, its device key and the mark that its PC offered them. */
 async function devBuildRecord(factory, key, browserId) {
   const { ensureDurableDeviceKey, loadDurablePairing } = await import('./remote-pairing-durable.ts');
-  const pairing = { token: TOKEN, e2eePublicKey: MATERIAL.serverPublicKey, e2eeSecret: MATERIAL.pairingSecret, browserId, server: 'https://relay.example' };
+  const pairing = {
+    token: TOKEN,
+    e2eePublicKey: MATERIAL.serverPublicKey,
+    e2eeSecret: MATERIAL.pairingSecret,
+    browserId,
+    server: 'https://relay.example',
+  };
   const made = await ensureDurableDeviceKey(key, pairing, '', factory);
   assert.equal((await loadDurablePairing(key, factory)).deviceKeysOffered, true);
   return made.key;

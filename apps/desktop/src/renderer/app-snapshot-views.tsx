@@ -892,12 +892,5 @@ export const SnapshotUtilityDock = memo(function SnapshotUtilityDock({
   if (!activated && hidden) return null;
   if (!dockModule) return <InitialSurface />;
   const UtilityDock = dockModule.UtilityDock;
-  return (
-    <UtilityDock
-      {...props}
-      prewarm={prewarm}
-      snapshot={snapshot}
-      readComposerModel={readComposerModel}
-    />
-  );
+  return <UtilityDock {...props} prewarm={prewarm} snapshot={snapshot} readComposerModel={readComposerModel} />;
 });

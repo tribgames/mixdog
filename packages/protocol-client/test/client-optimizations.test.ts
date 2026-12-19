@@ -49,7 +49,9 @@ test('toB64/fromB64 handle empty arrays, non-zero byteOffset subarrays, and mult
     { name: 'multi-chunk non-zero byteOffset subarray', bytes: largeBacking.subarray(13, 13 + 19_500) },
   ];
 
-  const expectedByCase = cases.map(({ bytes }) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'));
+  const expectedByCase = cases.map(({ bytes }) =>
+    Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64')
+  );
 
   // 1. Node Buffer path
   for (let i = 0; i < cases.length; i++) {
@@ -119,7 +121,11 @@ test('toB64/fromB64 handle empty arrays, non-zero byteOffset subarrays, and mult
       const encoded = toB64(bytes);
       assert.equal(encoded, expectedByCase[i], `browser fallback toB64 mismatch for ${name}`);
       const decoded = fromB64(encoded);
-      assert.equal(Object.getPrototypeOf(decoded), Uint8Array.prototype, `fallback fromB64 returns Uint8Array for ${name}`);
+      assert.equal(
+        Object.getPrototypeOf(decoded),
+        Uint8Array.prototype,
+        `fallback fromB64 returns Uint8Array for ${name}`
+      );
       assert.deepEqual(decoded, new Uint8Array(bytes), `browser fallback fromB64 mismatch for ${name}`);
     }
   } finally {
@@ -255,7 +261,10 @@ test('inbox drains large bursts in exact order across budget yields and compacti
     const restoreReq = JSON.parse(await conn2.nextSent());
     conn2.serverSend({
       id: restoreReq.id,
-      result: { thread: thread('t0'), subscription: { id: 'sub-t0-2', mode: 'replay', epoch: 'e1', startSeq: BURST + 1 } },
+      result: {
+        thread: thread('t0'),
+        subscription: { id: 'sub-t0-2', mode: 'replay', epoch: 'e1', startSeq: BURST + 1 },
+      },
     });
     await macrotask();
     conn2.serverSend({

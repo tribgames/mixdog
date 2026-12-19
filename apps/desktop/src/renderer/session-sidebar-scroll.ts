@@ -127,7 +127,7 @@ export function useUserScrollHold(scrollerRef: React.RefObject<HTMLDivElement | 
       document.removeEventListener('scroll', onScroll, options);
     };
   }, [scrollerRef]);
-  const hold = useCallback(<T,>(slot: string, value: T): T => {
+  const hold = useCallback(<T>(slot: string, value: T): T => {
     const current = state.current;
     current.rendered.set(slot, value);
     if (!current.active) {

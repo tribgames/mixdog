@@ -120,7 +120,9 @@ export function useStudioLoad({
       window.addEventListener(CONNECTORS_CHANGED_EVENT, onConnectorChange);
       try {
         const gallery = parts.includes('gallery') ? loadGallery() : Promise.resolve();
-        const catalog = parts.includes('models') ? loadLanes().finally(() => setCatalogSettled(true)) : Promise.resolve();
+        const catalog = parts.includes('models')
+          ? loadLanes().finally(() => setCatalogSettled(true))
+          : Promise.resolve();
         const settled = await Promise.allSettled([gallery, catalog]);
         const effective = settled.map((result, index) =>
           index === 1 && catalogSuperseded ? ({ status: 'fulfilled', value: undefined } as const) : result

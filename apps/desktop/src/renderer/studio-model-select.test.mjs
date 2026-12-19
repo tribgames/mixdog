@@ -80,7 +80,11 @@ test('the catalog groups by lane, filters by query, clears, reports no match, an
     assert.match(view.trigger().textContent, /Alpha One/);
     await click(view.trigger());
     assert.equal(view.trigger().getAttribute('aria-expanded'), 'true');
-    assert.equal(document.activeElement, catalog().querySelector('.model-search input'), 'the catalog opens on its search');
+    assert.equal(
+      document.activeElement,
+      catalog().querySelector('.model-search input'),
+      'the catalog opens on its search'
+    );
     assert.deepEqual(titles(), ['Auto', 'Alpha One', 'Alpha Two', 'Beta One']);
     const headings = [...document.querySelectorAll('.model-group--provider h3')].map((node) => node.textContent);
     assert.deepEqual(headings, ['AlphaAccount', 'BetaAPI key']);
@@ -164,7 +168,14 @@ test('while Auto is chosen the trigger names it and the catalog checks it instea
 });
 
 test('a lane listed without models names its lane once on the trigger', async () => {
-  const loading = { lane: 'gamma', laneLabel: 'Gamma', authType: 'oauth', model: '', label: 'Gamma', unavailable: 'Loading models…' };
+  const loading = {
+    lane: 'gamma',
+    laneLabel: 'Gamma',
+    authType: 'oauth',
+    model: '',
+    label: 'Gamma',
+    unavailable: 'Loading models…',
+  };
   const view = await mount({ entries: [...ENTRIES, loading], lane: 'gamma', model: '' });
   try {
     assert.equal(view.trigger().textContent, 'Gamma');
@@ -214,7 +225,12 @@ const titlesIn = (selector) =>
 
 test('a lane naming brands lists one row per brand whose models open beside the catalog, and a search lists them all', async () => {
   const picked = [];
-  const view = await mount({ entries: BRANDED, lane: 'gw', model: 'kling-b', onSelect: (entry) => picked.push(entry.model) });
+  const view = await mount({
+    entries: BRANDED,
+    lane: 'gw',
+    model: 'kling-b',
+    onSelect: (entry) => picked.push(entry.model),
+  });
   const catalogRows = '.route-sheet-flyout--model:not(.studio-brand-flyout)';
   try {
     await click(view.trigger());
@@ -224,7 +240,10 @@ test('a lane naming brands lists one row per brand whose models open beside the 
       'the lane’s order holds: a brand stands where its first model is listed, a brand of one model is its model’s row'
     );
     assert.equal(brandRow('kling').textContent, 'kling', 'brand rows show the brand name without a model count');
-    assert.ok(brandRow('kling').querySelector('.route-selection-check'), 'the brand holding the chosen model is marked');
+    assert.ok(
+      brandRow('kling').querySelector('.route-selection-check'),
+      'the brand holding the chosen model is marked'
+    );
     assert.equal(brandRow('bytedance').querySelector('.route-selection-check'), null);
 
     await hover(brandRow('kling'));

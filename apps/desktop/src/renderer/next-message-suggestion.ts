@@ -9,7 +9,8 @@ export const NEXT_MESSAGE_PROMPT =
   'Predict the message the user would most naturally send next in this conversation. Reply with that message only, written as the user, in the language the user writes in, on one line of 2 to 12 words. Do not answer, evaluate or explain anything. If no next message is obvious, reply with nothing at all.';
 
 const MAX_SUGGESTION_LENGTH = 100;
-const MARKDOWN_RE = /`|^(?:#{1,6}\s|[-*+]\s|\d+\.\s)|(?:^|\s)\*\*[^*\s][^*]*\*\*(?=\s|[.,!?:;]|$)|(?:^|\s)__[^_\s][^_]*\s[^_]*__(?=\s|[.,!?:;]|$)/;
+const MARKDOWN_RE =
+  /`|^(?:#{1,6}\s|[-*+]\s|\d+\.\s)|(?:^|\s)\*\*[^*\s][^*]*\*\*(?=\s|[.,!?:;]|$)|(?:^|\s)__[^_\s][^_]*\s[^_]*__(?=\s|[.,!?:;]|$)/;
 const ASSISTANT_OR_META_EN_RE =
   /^(?:i can\s+|i['’]ll\b|let me (?:know|help)\b|here(?:\s+is|['’]s)\s+(?:(?:a|the)\s+)?(?:suggested|possible|next|follow-up)\b|here(?:\s+is|['’]s)\s+what you (?:can|could|might) ask\b|would you like\b|do you want me to\b|no (?:obvious|next message|suggestion)\b|nothing to suggest\b|(?:none|n\/a)\.?$)/i;
 const ASSISTANT_OR_META_KO_RE =

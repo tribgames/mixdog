@@ -167,7 +167,10 @@ test('the button opens the catalog itself: Auto first, grouped by provider, a si
     assert.match(rows[0].textContent, /Uses the generator last used\./);
     assert.equal(rows[0].getAttribute('aria-checked'), 'true');
     const labels = rows.map(name);
-    assert.ok(labels.indexOf('Grok Imagine Image') < labels.indexOf('GPT Image 2'), 'catalog order without ChatGPT-first privilege');
+    assert.ok(
+      labels.indexOf('Grok Imagine Image') < labels.indexOf('GPT Image 2'),
+      'catalog order without ChatGPT-first privilege'
+    );
     const signedOut = rows.find((row) => name(row) === 'Google Antigravity');
     assert.match(signedOut.textContent, /Sign-in required/);
     assert.equal(signedOut.disabled, true);
@@ -389,7 +392,11 @@ test('saved defaults load into the triggers', async () => {
   const api = fakeApi({ pins: { image: null, video: { kind: 'video', lane: 'grok-oauth', model: '', account: '' } } });
   const view = await mount(api);
   try {
-    assert.equal(trigger('video').textContent, 'Grok Imagine VideoGrok Imagine', 'an empty model shows the lane default');
+    assert.equal(
+      trigger('video').textContent,
+      'Grok Imagine VideoGrok Imagine',
+      'an empty model shows the lane default'
+    );
   } finally {
     await view.dispose();
   }
@@ -432,7 +439,9 @@ test('a provider with two or more accounts adds an account select beside the but
 test('a pinned account that no longer exists is shown as such, can be cleared, and is not carried to a new model', async () => {
   const personal = { id: 'acc-1', label: 'Personal' };
   const pinned = (account) => ({ kind: 'image', lane: 'openai-oauth', model: 'gpt-image-2', account });
-  const sole = await mount(fakeApi({ pins: { image: pinned('acc-1'), video: null }, accounts: { 'openai-oauth': [personal] } }));
+  const sole = await mount(
+    fakeApi({ pins: { image: pinned('acc-1'), video: null }, accounts: { 'openai-oauth': [personal] } })
+  );
   try {
     assert.equal(accountSelect('image'), null, 'a pin naming the sole account needs no select');
   } finally {
@@ -451,7 +460,10 @@ test('a pinned account that no longer exists is shown as such, can be cleared, a
     await view.dispose();
   }
 
-  const clearing = fakeApi({ pins: { image: pinned('acc-gone'), video: null }, accounts: { 'openai-oauth': [personal] } });
+  const clearing = fakeApi({
+    pins: { image: pinned('acc-gone'), video: null },
+    accounts: { 'openai-oauth': [personal] },
+  });
   const again = await mount(clearing);
   try {
     await click(accountSelect('image'));
@@ -707,7 +719,10 @@ test('an unavailable ACP lane names its actual cause instead of Sign-in required
     const row = optionRows().find((entry) => name(entry) === 'Antigravity');
     assert.ok(row, 'Antigravity row is listed');
     assert.equal(row.disabled, true);
-    assert.ok(row.textContent.includes('ACP agents are turned off in Settings.'), `expected cause in row: ${row.textContent}`);
+    assert.ok(
+      row.textContent.includes('ACP agents are turned off in Settings.'),
+      `expected cause in row: ${row.textContent}`
+    );
     assert.ok(!row.textContent.includes('Sign-in required'), `must not say Sign-in required: ${row.textContent}`);
   } finally {
     await view.dispose();
@@ -722,7 +737,9 @@ test('a kind no signed-in provider makes has no default row, and with none signe
   } finally {
     await view.dispose();
   }
-  const signedOut = await mount(fakeApi({ lanes: LANES.map((lane) => ({ ...lane, authenticated: false, kinds: [] })) }));
+  const signedOut = await mount(
+    fakeApi({ lanes: LANES.map((lane) => ({ ...lane, authenticated: false, kinds: [] })) })
+  );
   try {
     assert.deepEqual(kinds(), []);
     assert.match(document.querySelector('[data-media-generation]').textContent, /Sign in to a provider that generates/);

@@ -15,8 +15,7 @@ async function composerStates(t, mobile) {
   const pane = await mountConversation(t, {
     rows: true,
     mobile,
-    capability: (request) =>
-      request.capability === 'getVoiceStatus' ? { installed: true, enabled: true } : undefined,
+    capability: (request) => (request.capability === 'getVoiceStatus' ? { installed: true, enabled: true } : undefined),
   });
   let failTranscription = null;
   let transcriptions = 0;
@@ -40,9 +39,10 @@ async function composerStates(t, mobile) {
     assert.ok(done(), what);
   };
   const mic = () => document.querySelector('button.composer-mic');
-  const discard = () => [...document.querySelectorAll('form.composer button')].find(
-    (button) => button.getAttribute('aria-label') === 'Discard recording'
-  );
+  const discard = () =>
+    [...document.querySelectorAll('form.composer button')].find(
+      (button) => button.getAttribute('aria-label') === 'Discard recording'
+    );
   /** What the send disc shows: the recording wave, or its own svg glyph. */
   const sendGlyph = () => {
     const disc = document.querySelector('form.composer .send-button');
@@ -76,7 +76,11 @@ async function composerStates(t, mobile) {
   });
   await settle(() => !mic().disabled, 'the take ends');
   assert.equal(mic().getAttribute('aria-description'), 'Transcription failed. Try again.', 'the mic says why');
-  assert.equal(mic().getAttribute('aria-label'), 'Voice transcription failed · Dictate with voice', 'and that it failed');
+  assert.equal(
+    mic().getAttribute('aria-label'),
+    'Voice transcription failed · Dictate with voice',
+    'and that it failed'
+  );
   // Said once, with its reason: by the error notice, not again from the status region.
   assert.equal(said(), 'Transcribing…', 'the status region adds nothing');
   assert.deepEqual(

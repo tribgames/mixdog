@@ -68,7 +68,10 @@ export function liveClock(
   };
   const fire = (id: number, timer: Timer): void => {
     timer.handle = undefined;
-    if (now() < timer.due) return arm(id, timer);
+    if (now() < timer.due) {
+      arm(id, timer);
+      return;
+    }
     waiting.delete(id);
     timer.run();
   };
@@ -83,9 +86,10 @@ export function liveClock(
     }
   });
   const clear = (id: number | undefined): void => {
-    const timer = id === undefined ? undefined : waiting.get(id);
+    if (id === undefined) return;
+    const timer = waiting.get(id);
     if (!timer) return;
-    waiting.delete(id!);
+    waiting.delete(id);
     if (timer.handle !== undefined) timers.clearTimeout(timer.handle);
   };
   return {

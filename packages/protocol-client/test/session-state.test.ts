@@ -132,7 +132,13 @@ test('session state joins thread updates, host shell jobs and pending approvals 
   conn.serverSend({
     id: 'br-1',
     method: 'item/browser/requestApproval',
-    params: { threadId: thread.id, requestedAt: 1, order: 0, action: 'submit', request: { action: 'submit', url: 'https://example.com' } },
+    params: {
+      threadId: thread.id,
+      requestedAt: 1,
+      order: 0,
+      action: 'submit',
+      request: { action: 'submit', url: 'https://example.com' },
+    },
   });
   await browserOffered;
   assert.deepEqual(session().toolApproval, { id: 'first', tool: 'shell', command: 'npm run typecheck' });

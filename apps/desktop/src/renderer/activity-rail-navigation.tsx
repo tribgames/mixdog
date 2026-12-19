@@ -129,7 +129,6 @@ export function ActivityRailNavigation({
     entries.map((entry) => entry.id)
   );
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: the rail container only receives pin drag-and-drop events
     <div className="workbench-side-icon-bar is-vertical activity-rail-navigation" {...railDropProps}>
       {shown.map((id) => {
         const descriptor = descriptors.get(id);

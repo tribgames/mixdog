@@ -555,10 +555,7 @@ test('a mid-travel release glides once, and the hold hand-off starts no second s
     await window.frames(2);
   });
   const recorded = await record(page);
-  assert.deepEqual(
-    recorded.log.filter((entry) => entry === 'run' || entry === 'end').slice(0, 2),
-    ['run', 'end']
-  );
+  assert.deepEqual(recorded.log.filter((entry) => entry === 'run' || entry === 'end').slice(0, 2), ['run', 'end']);
   assert.deepEqual(
     recorded.log.filter((entry) => entry === 'run'),
     ['run'],
@@ -741,7 +738,11 @@ test('the session list scrolls under a finger while the drawer still slides in',
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(point.y + 150), timestamp: time });
   for (let step = 1; step <= 8; step += 1) {
     time += 0.016;
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(point.y + 150 - step * 40), timestamp: time });
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: at(point.y + 150 - step * 40),
+      timestamp: time,
+    });
   }
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], timestamp: time + 0.008 });
   const result = await page.evaluate(
@@ -800,10 +801,9 @@ test('a scrim tap during the opening slide, then a tap on a row sliding out, ope
   await page.addStyleTag({ content: LONG_SLIDE });
   await tap(page);
   // Well into the opening slide, so the row is still on screen as it slides back out.
-  await page.waitForFunction(
-    () => frameEl().dataset.state === 'open' && frameEl().getBoundingClientRect().left > -60,
-    { timeout: 2000 }
-  );
+  await page.waitForFunction(() => frameEl().dataset.state === 'open' && frameEl().getBoundingClientRect().left > -60, {
+    timeout: 2000,
+  });
   assert.equal(await page.evaluate(() => !log.includes('end')), true, 'the opening slide still runs');
   await page.touchscreen.tap(370, 300);
   await page.evaluate(() => frames(2));

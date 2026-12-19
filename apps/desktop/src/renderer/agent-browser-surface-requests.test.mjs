@@ -434,7 +434,11 @@ test('a remote-shim open request reveals and hides that session browser surface'
   const ctx = { browserOpenListeners: new Set() };
   window.mixdogDesktop = {
     ...createRemoteApi(ctx),
-    sections: { core: async () => true, snapshot: async () => ({ status: 'ready', entries: [] }), subscribe: () => () => {} },
+    sections: {
+      core: async () => true,
+      snapshot: async () => ({ status: 'ready', entries: [] }),
+      subscribe: () => () => {},
+    },
   };
   const deliver = (request) => {
     for (const listener of [...ctx.browserOpenListeners]) listener(request);

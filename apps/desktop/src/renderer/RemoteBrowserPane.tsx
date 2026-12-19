@@ -754,8 +754,7 @@ export default function RemoteBrowserPane({
     const onSheetBack = (event: Event) => {
       const pane = paneRef.current;
       const sheet = event.target as Element | null;
-      if (pane && sheet && sheetHoldsBrowserSurface(sheet, pane) && pageBack.current())
-        event.preventDefault();
+      if (pane && sheet && sheetHoldsBrowserSurface(sheet, pane) && pageBack.current()) event.preventDefault();
     };
     document.addEventListener(SHEET_BACK_EVENT, onSheetBack, true);
     return () => document.removeEventListener(SHEET_BACK_EVENT, onSheetBack, true);

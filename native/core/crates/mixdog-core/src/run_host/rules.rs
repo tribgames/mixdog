@@ -630,10 +630,11 @@ pub fn is_valid_preview_role(role: &str) -> bool {
 
 /// The project a preview names, as its instruction slug; `None` when it names none.
 pub fn preview_project_slug(project_id: Option<&str>) -> Result<Option<String>, String> {
-    match project_id.map(js_trim).filter(|id| !id.is_empty()) {
-        Some(raw) => Ok(Some(project_instruction_slug(raw).ok_or_else(|| format!("invalid project id \"{raw}\""))?)),
-        None => Ok(None),
-    }
+    project_id
+        .map(js_trim)
+        .filter(|id| !id.is_empty())
+        .map(|raw| project_instruction_slug(raw).ok_or_else(|| format!("invalid project id \"{raw}\"")))
+        .transpose()
 }
 
 fn preview_tools_json(tools: Option<&HarnessPreviewTools>) -> Value {
@@ -722,12 +723,15 @@ pub fn preview_harness_prompt(files: &dyn PromptFiles, plugin_root: &Path, data_
     }
     let header = options.session.ok_or_else(|| format!("no {role} session was seeded for the preview"))?;
     let blocks = SystemBlocks::from_header(header);
-    let text_of = |block: Option<String>| block.unwrap_or_default();
-    let (base, stable, core, environment) = (text_of(blocks.base), text_of(blocks.stable), text_of(blocks.core), text_of(blocks.env));
+    let (base, stable, core, environment) =
+        (blocks.base.unwrap_or_default(), blocks.stable.unwrap_or_default(), blocks.core.unwrap_or_default(), blocks.env.unwrap_or_default());
     let mut sections = Vec::new();
-    for (group, tier, untitled, block) in
-        [("base", "base", "Base Rules", &base), ("stable", "stable", "Stable Context", &stable), ("core", "core", "Core", &core), ("environment", "core", "Environment", &environment)]
-    {
+    for (group, tier, untitled, block) in [
+        ("base", "base", "Base Rules", &base),
+        ("stable", "stable", "Stable Context", &stable),
+        ("core", "core", "Core", &core),
+        ("environment", "core", "Environment", &environment),
+    ] {
         for (index, (label, content)) in heading_sections(block, untitled).into_iter().enumerate() {
             push_section(&mut sections, format!("{group}/{index}"), group, label.to_owned(), tier, content);
         }
@@ -761,6 +765,7 @@ pub fn preview_harness_prompt(files: &dyn PromptFiles, plugin_root: &Path, data_
         "tools": preview_tools_json(options.tools),
     }))
 }
+
 /// What `_refreshSessionRuleVariantsForModel` reads from the runtime around the session.
 pub trait RulesPolicy: Send + Sync {
     /// `getHiddenAgent(agent)`.
@@ -1076,8 +1081,11 @@ mod tests {
         assert_eq!(preview["text"], json!(sent.join(PART_SEPARATOR)), "the seeded system messages, in request order, then the request end");
 
         let sections = preview["sections"].as_array().unwrap();
-        let labelled: Vec<(&str, &str)> =
-            sections.iter().filter(|section| section["group"] != "model").map(|section| (section["label"].as_str().unwrap(), section["tier"].as_str().unwrap())).collect();
+        let labelled: Vec<(&str, &str)> = sections
+            .iter()
+            .filter(|section| section["group"] != "model")
+            .map(|section| (section["label"].as_str().unwrap(), section["tier"].as_str().unwrap()))
+            .collect();
         assert_eq!(
             labelled,
             [

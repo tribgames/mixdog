@@ -501,7 +501,9 @@ export function isTranscriptHiddenToolRow(row: {
 
 /** A tool row the transcript draws nothing for where it stands: one it does not show (`isTranscriptHiddenToolRow`), or
  *  another session's open, which shows as a card of the turn that launched its work. */
-export function isTranscriptUndrawnToolRow(row: Parameters<typeof isTranscriptHiddenToolRow>[0] & { openedBy?: unknown }): boolean {
+export function isTranscriptUndrawnToolRow(
+  row: Parameters<typeof isTranscriptHiddenToolRow>[0] & { openedBy?: unknown }
+): boolean {
   return isObj(row.openedBy) || isTranscriptHiddenToolRow(row);
 }
 

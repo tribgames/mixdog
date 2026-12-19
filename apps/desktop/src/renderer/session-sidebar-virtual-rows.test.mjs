@@ -451,5 +451,8 @@ test('a windowed list replays measurement after category motion settles with no 
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
   const mountedAfterSettle = mountedBeforeSettle();
-  assert.ok(mountedAfterSettle.includes('r-40'), `expected r-40 mounted at updated origin, got ${mountedAfterSettle.slice(0, 6)}`);
+  assert.ok(
+    mountedAfterSettle.includes('r-40'),
+    `expected r-40 mounted at updated origin, got ${mountedAfterSettle.slice(0, 6)}`
+  );
 });

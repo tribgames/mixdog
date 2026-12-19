@@ -12,7 +12,15 @@ import type { StudioRecentItem } from './studio-pane-references';
 import type { StudioPrice } from './studio-price';
 import { StudioRail } from './studio-rail';
 import type { StudioKeptItem, StudioWayChoice } from './studio-reference-ways';
-import type { MediaControls, MediaKind, MediaLane, StudioClip, StudioInput, StudioOptions, StudioRoom } from './studio-support';
+import type {
+  MediaControls,
+  MediaKind,
+  MediaLane,
+  StudioClip,
+  StudioInput,
+  StudioOptions,
+  StudioRoom,
+} from './studio-support';
 
 export function StudioPaneDock({
   active,

@@ -39,9 +39,10 @@ const COMMIT = ({ core }) =>
 const WITHDRAW = ({ core }) => core.withdraw('A', 'A-c3');
 
 /** Marks the call rows painted now, to tell later whether the same elements stand. */
-const markRows = (p) => p.run(() => {
-  window.markedRows = [...document.querySelectorAll('.transcript .tool-activity-item')];
-});
+const markRows = (p) =>
+  p.run(() => {
+    window.markedRows = [...document.querySelectorAll('.transcript .tool-activity-item')];
+  });
 const sameRows = (p) =>
   p.run(() => {
     const now = [...document.querySelectorAll('.transcript .tool-activity-item')];
@@ -109,6 +110,9 @@ test('a withdrawn started call takes its row out, and the followed end keeps the
   assert.ok(!frames.at(-1).callText.some((text) => text.includes('A-c3')));
   for (const [at, view] of frames.entries()) {
     assert.ok(Math.abs(view.gap) <= 1, `frame ${at + 1}: the view left its end (${view.gap})`);
-    assert.ok(Math.abs(view.band - shown.band) <= 1, `frame ${at + 1}: the working band moved ${view.band - shown.band}px`);
+    assert.ok(
+      Math.abs(view.band - shown.band) <= 1,
+      `frame ${at + 1}: the working band moved ${view.band - shown.band}px`
+    );
   }
 });

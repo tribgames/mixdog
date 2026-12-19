@@ -336,7 +336,9 @@ function ConnectedDevicesGroup({
             if (client.pendingRemoval) status = t('Removing…');
             else if (enabled) status = client.online ? t('Online') : t('Offline');
             const defaultTitle = deviceTitle(client, kind);
-            const baseMeta = [deviceKindText(client, kind), lastSeen, deviceKeyText(client)].filter(Boolean).join(' · ');
+            const baseMeta = [deviceKindText(client, kind), lastSeen, deviceKeyText(client)]
+              .filter(Boolean)
+              .join(' · ');
             return (
               <ConnRow
                 key={client.id}

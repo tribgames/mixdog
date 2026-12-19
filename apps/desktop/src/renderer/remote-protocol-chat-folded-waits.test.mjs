@@ -9,15 +9,25 @@ function fake(resume) {
   const origin = {};
   return {
     store: {
-      subscribe: (listener) => (store.add(listener), () => store.delete(listener)),
+      subscribe: (listener) => {
+        store.add(listener);
+        return () => store.delete(listener);
+      },
       thread: () => ({ state: { origin, history: 'older', coreItems: [1], held: undefined } }),
     },
-    on: (listener) => (status.add(listener), () => status.delete(listener)),
+    on: (listener) => {
+      status.add(listener);
+      return () => status.delete(listener);
+    },
     resumeThread: resume,
     call: async () => ({}),
     pendingServerRequests: () => [],
-    emitStore: (change) => [...store].forEach((listener) => listener(change)),
-    emitStatus: (event) => [...status].forEach((listener) => listener(event)),
+    emitStore: (change) => {
+      for (const listener of [...store]) listener(change);
+    },
+    emitStatus: (event) => {
+      for (const listener of [...status]) listener(event);
+    },
     listeners: () => store.size + status.size,
   };
 }
@@ -61,4 +71,3 @@ test('a page waits through a reconnect for its snapshot and ends, unsubscribed, 
   assert.equal(await page, false);
   assert.equal(client.listeners(), 0);
 });
-

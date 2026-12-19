@@ -134,9 +134,12 @@ export function useOAuthLoginFlow(options: OAuthLoginFlowOptions) {
     opened.current = flowId;
     openSignInPage(page);
   }, [flowId, flowState, page]);
-  useEffect(() => () => {
-    attempt.current++;
-  }, []);
+  useEffect(
+    () => () => {
+      attempt.current++;
+    },
+    []
+  );
   useEffect(() => {
     if (!flowId || flowState !== 'pending') return undefined;
     const sections = window.mixdogDesktop?.sections;
@@ -248,7 +251,8 @@ export function useOAuthLoginFlow(options: OAuthLoginFlowOptions) {
       }
       if (next) {
         setFlow(mergeFlowStatus(null, started));
-        if (remote && !options.deferredPage && started.state === 'pending') openSignInPage(started.manualUrl || started.url);
+        if (remote && !options.deferredPage && started.state === 'pending')
+          openSignInPage(started.manualUrl || started.url);
       }
     } catch (reason) {
       if (options.deferredPage) {

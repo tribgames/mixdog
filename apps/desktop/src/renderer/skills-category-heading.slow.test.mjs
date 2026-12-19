@@ -101,9 +101,11 @@ test('a long plugin name truncates in its category heading; the count and chevro
   page.on('request', (request) => request.respond({ contentType: 'text/html', body: html }));
   await page.goto('http://skills-category-heading.test/');
   await page.addScriptTag({ content: bundle.outputFiles.find((file) => file.path.endsWith('.js')).text });
-  await page.waitForSelector('[data-skill-source="plugin:long"] .sidebar-heading-toggle', { timeout: 5000 }).catch((error) => {
-    throw new Error(`${error.message}; page errors: ${JSON.stringify(errors)}`);
-  });
+  await page
+    .waitForSelector('[data-skill-source="plugin:long"] .sidebar-heading-toggle', { timeout: 5000 })
+    .catch((error) => {
+      throw new Error(`${error.message}; page errors: ${JSON.stringify(errors)}`);
+    });
   const heading = await page.$eval('[data-skill-source="plugin:long"] .sidebar-heading-toggle', (toggle) => {
     const rail = toggle.closest('.skills-pane').getBoundingClientRect();
     const label = toggle.querySelector('span');
@@ -119,7 +121,10 @@ test('a long plugin name truncates in its category heading; the count and chevro
   assert.equal(heading.label, PLUGIN_NAME);
   assert.equal(heading.count, '2');
   assert.ok(heading.labelTruncated, `the plugin name is cut to the rail (${JSON.stringify(heading)})`);
-  assert.ok(heading.countRight <= heading.railRight, `the count stays on the rail (${heading.countRight} > ${heading.railRight})`);
+  assert.ok(
+    heading.countRight <= heading.railRight,
+    `the count stays on the rail (${heading.countRight} > ${heading.railRight})`
+  );
   assert.ok(
     heading.chevronRight <= heading.railRight,
     `the chevron stays on the rail (${heading.chevronRight} > ${heading.railRight})`

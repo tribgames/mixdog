@@ -14,8 +14,12 @@ test('files a turn returned with the same bytes under two names are two cards, e
   });
   const id = 'e'.repeat(64);
   const record = (name) => ({ id, attachmentRef: id, kind: 'text', name, mimeType: 'text/plain', size: 7 });
-  await act(async () => root.render(React.createElement(ReturnedAttachments, { records: [record('one.txt'), record('two.txt')] })));
-  const names = [...document.querySelectorAll('.attachment-card .attachment-card-name')].map((name) => name.textContent);
+  await act(async () =>
+    root.render(React.createElement(ReturnedAttachments, { records: [record('one.txt'), record('two.txt')] }))
+  );
+  const names = [...document.querySelectorAll('.attachment-card .attachment-card-name')].map(
+    (name) => name.textContent
+  );
   assert.deepEqual(names, ['one.txt', 'two.txt']);
   assert.deepEqual(
     errors.filter((line) => /same key/i.test(line)),

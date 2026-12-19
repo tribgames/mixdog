@@ -260,9 +260,9 @@ impl IngressLeg {
     }
 
     /// `noteIngressDelivery`: the parser delivered a message, so this leg's reservation goes back (the wire meter has already
-    /// retired the bytes) unless another message is still arriving on it past the window, or completed and awaits delivery. Returns whether THIS
-    /// message was already refused while it was arriving: one queued answer per completed message, taken in delivery order, so the
-    /// delivery path never sends a second notice for it.
+    /// retired the bytes) unless another message is still arriving on it past the window, or completed and awaits delivery.
+    /// Returns whether THIS message was already refused while it was arriving: one queued answer per completed message, taken in
+    /// delivery order, so the delivery path never sends a second notice for it.
     pub fn note_delivery(&self) -> bool {
         let shared = &self.shared;
         let now = shared.pool.now_ms();

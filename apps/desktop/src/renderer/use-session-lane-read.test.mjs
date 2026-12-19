@@ -196,9 +196,10 @@ for (const outcome of ['accepted-without-frame', 'pending', 'rejected', 'resume-
       return React.createElement('span', null, hasLane ? 'Transcript restored' : 'Loading');
     }
     const root = createRoot(document.getElementById('root'));
-    const render = async (props = {}, pane = 'first') => act(async () => root.render(
-      React.createElement(PaneKeyContext.Provider, { value: pane }, React.createElement(Pane, props))
-    ));
+    const render = async (props = {}, pane = 'first') =>
+      act(async () =>
+        root.render(React.createElement(PaneKeyContext.Provider, { value: pane }, React.createElement(Pane, props)))
+      );
     try {
       await render();
       assert.equal(reads, outcome === 'resume-owned' ? 0 : 1);

@@ -54,7 +54,9 @@ test('every file the adapter glob matches yields an adapter, in file-name order'
   );
   // Every module the glob's pattern names that exports an adapter, read from the modules themselves, in file-name order.
   const exported = [];
-  for (const name of readdirSync(here).filter((file) => /^remote-protocol-.*\.ts$/.test(file)).sort()) {
+  for (const name of readdirSync(here)
+    .filter((file) => /^remote-protocol-.*\.ts$/.test(file))
+    .sort()) {
     const { adapter } = await import(pathToFileURL(join(here, name)).href);
     if (adapter) exported.push(adapter.group);
   }

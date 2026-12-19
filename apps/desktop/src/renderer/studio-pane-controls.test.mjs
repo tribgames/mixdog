@@ -674,11 +674,7 @@ test('saveAsset still reads and saves a video after detail playback errors mark 
     await act(async () => {
       video.dispatchEvent(new window.Event('error'));
     });
-    assert.equal(
-      latest.urls.assetUrl(videoAsset.id, 'original'),
-      '',
-      'playback error marks the playback URL broken'
-    );
+    assert.equal(latest.urls.assetUrl(videoAsset.id, 'original'), '', 'playback error marks the playback URL broken');
     assert.equal(
       host.querySelector('video').hasAttribute('src'),
       false,

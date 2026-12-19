@@ -1,7 +1,10 @@
 import { isPendingLocalPathMention } from './markdown-plugins';
 import { markdownWorkCounts } from './markdown-work-counts';
-// @ts-expect-error Shared runtime ESM intentionally has no separate declaration file.
-import { createFenceScan, healStreamingMarkdownTail as healMarkdownTail } from '../shared/core-src/ui/streaming-markdown-heal.mjs';
+import {
+  createFenceScan,
+  healStreamingMarkdownTail as healMarkdownTail,
+  // @ts-expect-error Shared runtime ESM intentionally has no separate declaration file.
+} from '../shared/core-src/ui/streaming-markdown-heal.mjs';
 
 /** A scan of a growing text's fence lines (healStreamingMarkdownTail), kept while the text only grows. */
 type FenceScan = object;

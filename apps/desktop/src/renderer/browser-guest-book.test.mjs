@@ -2,9 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { forgetClosedTabGuests, newBrowserGuestBook } from './browser-pane-page-state.ts';
 
-const tab = (id, webContentsId) => ({ id, webContentsId, title: id, url: '', active: false, loading: false, kind: 'page' });
+const tab = (id, webContentsId) => ({
+  id,
+  webContentsId,
+  title: id,
+  url: '',
+  active: false,
+  loading: false,
+  kind: 'page',
+});
 
-test('an unrelated tab closing keeps a live tab\'s viewport records', () => {
+test("an unrelated tab closing keeps a live tab's viewport records", () => {
   const book = newBrowserGuestBook();
   book.agentViewports.set(11, { width: 1, height: 2 });
   book.appliedViewportPreset.set(11, 'x');

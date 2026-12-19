@@ -41,9 +41,7 @@ function isRemoteConnectionLapse(error: unknown): boolean {
 function reportSyncError(error: unknown): void {
   console.warn('Activity rail pin synchronization failed', error);
   // An interrupted or timed-out relay call has no useful message; the change may not have reached the host.
-  const detail = isRemoteConnectionLapse(error)
-    ? t('Check the connection, then try again.')
-    : errorSummary(error);
+  const detail = isRemoteConnectionLapse(error) ? t('Check the connection, then try again.') : errorSummary(error);
   showErrorToast(`${t('Sidebar')}: ${detail}`, error, {
     scope: 'activity-rail-pins',
   });

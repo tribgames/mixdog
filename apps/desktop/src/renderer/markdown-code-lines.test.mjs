@@ -89,9 +89,24 @@ test('stretches made again from the first change are those made whole, whatever 
   const kept = memo();
   const steps = [
     [span('keyword', 'const'), ' a = 1;\n', span('comment', '/* one\n', span('doc', 'two\nthree\nfour'), '\nfive */')],
-    [span('keyword', 'const'), ' a = 1;\n', span('comment', '/* one\n', span('doc', 'two\nthree\nfour'), '\nfive */'), '\nend\n'],
-    [span('keyword', 'const'), ' a = 1;\n', span('comment', '/* one\n', span('doc', 'two\nthree\nfour'), '\nfive */'), '\nend\nmore'],
-    [span('keyword', 'let'), ' a = 1;\n', span('comment', '/* one\n', span('doc', 'two\nthree\nfour'), '\nfive */'), '\nend\nmore'],
+    [
+      span('keyword', 'const'),
+      ' a = 1;\n',
+      span('comment', '/* one\n', span('doc', 'two\nthree\nfour'), '\nfive */'),
+      '\nend\n',
+    ],
+    [
+      span('keyword', 'const'),
+      ' a = 1;\n',
+      span('comment', '/* one\n', span('doc', 'two\nthree\nfour'), '\nfive */'),
+      '\nend\nmore',
+    ],
+    [
+      span('keyword', 'let'),
+      ' a = 1;\n',
+      span('comment', '/* one\n', span('doc', 'two\nthree\nfour'), '\nfive */'),
+      '\nend\nmore',
+    ],
     [span('keyword', 'let'), ' a = 1;\n', span('string', '/* one\n'), '\nend\n'],
     ['a\nb\nc\nd\n', ['e\nf', ['\ng\n']], 'h'],
     ['a\nb\nc\nd\n', ['e\nf', ['\ng\nh\n']], 'h'],
@@ -113,7 +128,10 @@ test('a code block growing at its end makes again only its last stretches: the c
     // Pieces of 20 lines stay as they are; the last one grows.
     const whole = Math.floor((count - 1) / 20) * 20;
     const kept20 = blocks.slice(0, whole / 20);
-    const children = [...base, React.createElement('span', { key: 'run' }, ...kept20, pieces.slice(whole, count).join(''))];
+    const children = [
+      ...base,
+      React.createElement('span', { key: 'run' }, ...kept20, pieces.slice(whole, count).join('')),
+    ];
     added += pieces[count - 1].length;
     const work = countCharacterWork();
     lineStretches(children, 40, kept);

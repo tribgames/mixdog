@@ -120,10 +120,7 @@ function rowHits(row: Element, needle: string): Hit[] {
 
 /** Where on screen the match of `query` the find bar marks current in `row` (its first) stands, or null when the row
  *  shows none. `parked`: it is in a parked block, where only the box's height tells its place. */
-export function currentMatchRect(
-  row: Element,
-  query: string
-): { top: number; height: number; parked: boolean } | null {
+export function currentMatchRect(row: Element, query: string): { top: number; height: number; parked: boolean } | null {
   const needle = foldCase(query);
   const first = needle ? rowHits(row, needle)[0] : undefined;
   if (!first) return null;

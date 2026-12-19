@@ -340,7 +340,10 @@ const streaming = {
   busy: true,
   liveItem: { kind: 'assistant', id: 'r1', text: replyText, at: 1_100, streaming: true },
 };
-const settled = { items: [...history, prompt, { kind: 'assistant', id: 'r1', text: replyText, at: 1_100 }], busy: false };
+const settled = {
+  items: [...history, prompt, { kind: 'assistant', id: 'r1', text: replyText, at: 1_100 }],
+  busy: false,
+};
 
 /** A page following a streaming reply, at rest at the end. */
 async function followingStream(t, session = 's1') {
@@ -420,7 +423,12 @@ test('a session opened, a send and the jump control land at the end at once', as
   // A send: the prompt row comes into view at once.
   const sent = await play(
     page,
-    { 0: ['step', { items: [...settled.items, { kind: 'user', id: 'u2', text: 'And one more thing', at: 2_000 }], busy: true }] },
+    {
+      0: [
+        'step',
+        { items: [...settled.items, { kind: 'user', id: 'u2', text: 'And one more thing', at: 2_000 }], busy: true },
+      ],
+    },
     8
   );
   assert.ok(sent.at(-1).end > sent[0].end, 'the send grew the transcript');
@@ -491,7 +499,10 @@ const GESTURE_WINDOW_MS = 250;
  *  of the first growth after the wheel, and stays there. */
 function assertLandedAtOnce(frames, { wheel, label }) {
   const growth = frames.findIndex((frame, at) => at > wheel + 1 && frame.end > frames[at - 1].end);
-  assert.ok(growth > wheel + 1 && frames.at(-1).end > frames[wheel].end + 20, `${label}: the content grew after the wheel`);
+  assert.ok(
+    growth > wheel + 1 && frames.at(-1).end > frames[wheel].end + 20,
+    `${label}: the content grew after the wheel`
+  );
   assert.ok(frames[wheel + 1].top < frames[wheel].top, `${label}: the wheel moved the view up`);
   assert.ok(
     frames.every((frame) => frame.following),
@@ -560,7 +571,9 @@ for (const [label, plan, wheel] of [
       try {
         assertLandedAtOnce(frames, { wheel, label: `${px}px` });
       } catch (error) {
-        t.diagnostic(`${px}px: ${JSON.stringify(frames.map((frame) => [Math.round(frame.at - frames[0].at), frame.top, frame.end]))}`);
+        t.diagnostic(
+          `${px}px: ${JSON.stringify(frames.map((frame) => [Math.round(frame.at - frames[0].at), frame.top, frame.end]))}`
+        );
         throw error;
       }
     }
@@ -571,7 +584,10 @@ for (const [label, plan, wheel] of [
 test('a streaming reply removed from the rows leaves no observer watching its content', async (t) => {
   const { page, errors } = await followingStream(t);
   assert.ok(await page.evaluate(() => window.fixture.noteStreamingContent()), 'the streaming row is shown');
-  assert.ok((await page.evaluate(() => window.fixture.noted())).watchers >= 1, 'its content is watched while it streams');
+  assert.ok(
+    (await page.evaluate(() => window.fixture.noted())).watchers >= 1,
+    'its content is watched while it streams'
+  );
   await play(page, { 0: ['step', { items: [...history, prompt], busy: false }] }, 12);
   assert.deepEqual(await page.evaluate(() => window.fixture.noted()), { connected: false, watchers: 0 });
   assert.deepEqual(errors, []);

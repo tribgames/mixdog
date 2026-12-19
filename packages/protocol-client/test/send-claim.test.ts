@@ -434,16 +434,19 @@ test('a Buffer, a Uint8Array of another realm or another byte view is uploaded a
 
 test('a chunk handed over as bytes is measured as its base64: one over the inbound frame bound never leaves', async () => {
   const { client, frames } = await rig({ maxInboundFrameBytes: 4096, maxBlobPutChunkBytes: 4000 }, { values: true });
-  await assert.rejects(client.putBlob(new Uint8Array(3500), 'application/octet-stream'), (error: {
-    detail?: { what?: string };
-    message: string;
-  }) => /over maxInboundFrameBytes 4096/.test(error.detail?.what ?? error.message));
+  await assert.rejects(
+    client.putBlob(new Uint8Array(3500), 'application/octet-stream'),
+    (error: { detail?: { what?: string }; message: string }) =>
+      /over maxInboundFrameBytes 4096/.test(error.detail?.what ?? error.message)
+  );
   assert.equal(putsOf(frames).length, 0);
 });
 
 test('a blob page a transport hands over as bytes is read as they are', async () => {
   const { client, next, replyValue } = await rig();
-  const reading = client.readBlob({ blob: { digest: `sha256:${'d'.repeat(64)}`, bytes: 5, mediaType: 'text/plain' } } as never);
+  const reading = client.readBlob({
+    blob: { digest: `sha256:${'d'.repeat(64)}`, bytes: 5, mediaType: 'text/plain' },
+  } as never);
   const read = await next();
   assert.equal(read.method, 'blob/read');
   replyValue({ id: read.id, result: { bytesB64: new Uint8Array([104, 101, 108, 108, 111]) } });

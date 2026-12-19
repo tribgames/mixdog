@@ -240,7 +240,19 @@ export function createRemoteCallQueue(
   const download = createCallLane(FILE_DOWNLOAD_RANGES_IN_FLIGHT);
   const previewRanges = createCallLane(PREVIEW_RANGE_CONCURRENCY);
   const localFiles = createCallLane(LOCAL_FILE_CONCURRENCY);
-  const lanes = [general, slow, voice, side, catalog, search, terminal, turnChanges, download, previewRanges, localFiles];
+  const lanes = [
+    general,
+    slow,
+    voice,
+    side,
+    catalog,
+    search,
+    terminal,
+    turnChanges,
+    download,
+    previewRanges,
+    localFiles,
+  ];
   // key -> supersede hooks of the calls under that key not yet started: a
   // session's side questions, or one search scope's queries.
   const waitingSide = new Map<string, Set<() => void>>();
@@ -341,10 +353,7 @@ function createCallLane(concurrency: number) {
         end();
       };
       next.signal?.addEventListener('abort', stop, { once: true });
-      void Promise.resolve()
-        .then(next.run)
-        .then(next.resolve, next.reject)
-        .finally(end);
+      void Promise.resolve().then(next.run).then(next.resolve, next.reject).finally(end);
       if (writing) return;
     }
   };

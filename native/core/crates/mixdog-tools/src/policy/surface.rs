@@ -175,8 +175,7 @@ pub fn is_bridge_tool_name(name: &str) -> bool {
 /// The overrides a session header holds under [`TOOL_LOADING_HEADER_KEY`]; `None` for a session seeded before the key existed.
 /// An entry that is not `eager` or `deferred` is dropped.
 pub fn header_tool_loading(header: &Map<String, Value>) -> Option<BTreeMap<String, ToolLoading>> {
-    let stamped = header.get(TOOL_LOADING_HEADER_KEY)?;
-    Some(lenient_tool_loading(stamped))
+    header.get(TOOL_LOADING_HEADER_KEY).map(lenient_tool_loading)
 }
 
 /// The `tool -> eager|deferred` entries of `value`, an entry of any other shape dropped.

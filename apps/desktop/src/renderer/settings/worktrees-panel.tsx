@@ -23,9 +23,7 @@ export function WorktreesPanel({ active = true }: Pick<PanelContext, 'active'>) 
   );
   return (
     <>
-      {problems.save !== null && (
-        <ErrorNotice failed={t('Could not save worktree settings.')} error={problems.save} />
-      )}
+      {problems.save !== null && <ErrorNotice failed={t('Could not save worktree settings.')} error={problems.save} />}
       {problems.read !== null && (
         <ErrorNotice
           failed={t('Could not refresh worktree settings.')}

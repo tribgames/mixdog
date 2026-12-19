@@ -121,7 +121,14 @@ test('a user or speech row keeps well-formed attachments only: de-duplicated, ba
       size: 12,
       original: { attachmentRef: B, mimeType: 'image/jpeg' },
     },
-    { id: A, kind: 'image', name: 'a.png', mimeType: 'image/png', size: 12, original: { attachmentRef: B, mimeType: 'image/jpeg' } },
+    {
+      id: A,
+      kind: 'image',
+      name: 'a.png',
+      mimeType: 'image/png',
+      size: 12,
+      original: { attachmentRef: B, mimeType: 'image/jpeg' },
+    },
     { id: 'not-a-hash', name: 'bad' },
     { id: B, kind: 'weird', size: -4 },
   ];

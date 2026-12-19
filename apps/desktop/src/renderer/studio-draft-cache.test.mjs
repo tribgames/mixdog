@@ -136,7 +136,9 @@ test('the recent-files queue holds only that the last change ended, never its li
 
 test('on a remote surface works keep their pictures in memory under one budget, oldest first, while the draft stays', async () => {
   assert.equal(isRemoteContentSurface(), true);
-  const picture = (letter) => [{ base64: letter.repeat(Math.ceil(MAX_STUDIO_DRAFT_BASE64_CHARS * 0.6)), mime: 'image/png' }];
+  const picture = (letter) => [
+    { base64: letter.repeat(Math.ceil(MAX_STUDIO_DRAFT_BASE64_CHARS * 0.6)), mime: 'image/png' },
+  ];
   await writeStudioDraftReferences(picture('D'));
   await writeStudioAssetReferences('remote-older', picture('A'));
   await writeStudioAssetReferences('remote-newer', picture('B'));
@@ -168,7 +170,8 @@ test('on a remote surface the works open now, and a set larger than the budget, 
   await writeStudioAssetReferences('remote-after', picture('A'));
   assert.equal((await readStudioAssetReferences('remote-large')).length, 2, 'and stays while held');
   releaseLarge();
-  for (const id of ['remote-open', 'remote-later-2', 'remote-large', 'remote-after']) await removeStudioAssetReferences(id);
+  for (const id of ['remote-open', 'remote-later-2', 'remote-large', 'remote-after'])
+    await removeStudioAssetReferences(id);
 });
 
 test('on a remote surface the work written last is never taken by a trim, the work left open before it is', async () => {
@@ -356,11 +359,7 @@ test('an emptied list slot stays empty through refits and draft restore, returni
     keptVids: state.keptVideos.map((v) => v.assetId),
   });
 
-  let state = studioAttachmentsFrom(
-    ['p1', 'p2', 'p3', 'p4'].map(pic),
-    ['v1', 'v2', 'v3', 'v4'].map(vid),
-    room2
-  );
+  let state = studioAttachmentsFrom(['p1', 'p2', 'p3', 'p4'].map(pic), ['v1', 'v2', 'v3', 'v4'].map(vid), room2);
   state = studioSlotRemove(state, room2, { kind: 'image', index: 1 }).state;
   state = studioSlotRemove(state, room2, { kind: 'video', index: 1 }).state;
   const expectedEmptied = {
@@ -387,7 +386,13 @@ test('an emptied list slot stays empty through refits and draft restore, returni
   await writeStudioDraftClips(held.clips, store);
   const savedState = await readStudioDraftReferenceState(store);
   const savedClips = await readStudioDraftClips(store);
-  const restored = studioMergeAttachments(EMPTY_STUDIO_ATTACHMENTS, savedState.references, savedClips, room2, savedState);
+  const restored = studioMergeAttachments(
+    EMPTY_STUDIO_ATTACHMENTS,
+    savedState.references,
+    savedClips,
+    room2,
+    savedState
+  );
   assert.deepEqual(snapshot(restored), expectedEmptied, 'draft save and restore keeps emptied list slots empty');
 
   const wider = studioFitAttachments(restored, room3);

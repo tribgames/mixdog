@@ -659,9 +659,14 @@ test('a stand-in model’s chips show the values a run sends, and the remembered
 test('a stand-in model that makes no GIF shows no Frames chip, and the remembered frames stay', () => {
   const options = { ...DEFAULT_STUDIO_OPTIONS, format: 'gif', frames: 9 };
   const frames = (controls) =>
-    studioRouteRows({ controls, disabled: false, kind: 'image', way: '', options, setOptions: () => {} }).routeRows.find(
-      (row) => row.id === 'frames'
-    );
+    studioRouteRows({
+      controls,
+      disabled: false,
+      kind: 'image',
+      way: '',
+      options,
+      setOptions: () => {},
+    }).routeRows.find((row) => row.id === 'frames');
   assert.equal(frames({ aspectRatio: ['16:9'] }), undefined);
   assert.equal(frames({ format: ['png', 'gif'], frameRange: [2, 12] })?.value, '9');
   assert.equal(options.frames, 9);

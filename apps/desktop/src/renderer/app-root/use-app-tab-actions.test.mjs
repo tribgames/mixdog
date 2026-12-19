@@ -463,7 +463,11 @@ async function mountStudioEntry(t, leaves, focusedLeafId = 'leaf-1') {
 }
 
 test('single tab: the Sessions entry brings the pane’s conversation forward from behind Studio', async (t) => {
-  const studioInFront = (behind) => ({ id: 'leaf-1', tabs: [behind, { kind: 'studio', id: 'a' }], activeKey: 'studio:a' });
+  const studioInFront = (behind) => ({
+    id: 'leaf-1',
+    tabs: [behind, { kind: 'studio', id: 'a' }],
+    activeKey: 'studio:a',
+  });
   const withSession = await mountStudioEntry(t, [studioInFront({ kind: 'session', id: 's1' })]);
   setSessionTabMode('single');
   t.after(() => setSessionTabMode('multiple'));
@@ -478,7 +482,14 @@ test('single tab: the Sessions entry brings the pane’s conversation forward fr
 
   // A conversation already in front stays; with multiple tabs the strip leads back, so the entry moves nothing.
   const inFront = await mountStudioEntry(t, [
-    { id: 'leaf-1', tabs: [{ kind: 'session', id: 's1' }, { kind: 'studio', id: 'a' }], activeKey: 'session:s1' },
+    {
+      id: 'leaf-1',
+      tabs: [
+        { kind: 'session', id: 's1' },
+        { kind: 'studio', id: 'a' },
+      ],
+      activeKey: 'session:s1',
+    },
   ]);
   setSessionTabMode('single');
   inFront.actions().focusConversationTab();

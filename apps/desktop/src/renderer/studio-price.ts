@@ -168,7 +168,8 @@ export function useStudioPrice({
         })
         .catch((reason) => {
           window.clearTimeout(timeoutTimer);
-          if (current) setPrice({ credits: null, pending: false, error: localizeCodedError(reason) || errorMessage(reason) });
+          if (current)
+            setPrice({ credits: null, pending: false, error: localizeCodedError(reason) || errorMessage(reason) });
         });
     }, PRICE_SETTLE_MS);
     return () => {

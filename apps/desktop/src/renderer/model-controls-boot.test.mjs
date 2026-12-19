@@ -131,7 +131,11 @@ const pickerRows = () => [...document.querySelectorAll('.model-option-row')].map
 
 test('a cached route renders its model and effort with no catalog read; the model picker reads the catalog', async (t) => {
   // A full cached catalog: the route's row among many others.
-  const others = Array.from({ length: 400 }, (_, index) => ({ ...route, model: `other-${index}`, display: `Other ${index}` }));
+  const others = Array.from({ length: 400 }, (_, index) => ({
+    ...route,
+    model: `other-${index}`,
+    display: `Other ${index}`,
+  }));
   freshCatalog(t, [...others, route]);
   const host = await renderSelector(t);
   await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
@@ -199,7 +203,8 @@ test('a picker opened while the boot setup read is out takes that answer as soon
   await until(() => asked.includes('model/list quick'), 'the picker open asks for the model list');
   await act(async () => setup.resolve({ value: setupValue, snapshot: null }));
   await until(
-    () => pickerRows().some((row) => row.includes('Boot route')) && !pickerRows().some((row) => row.includes('Gone model')),
+    () =>
+      pickerRows().some((row) => row.includes('Boot route')) && !pickerRows().some((row) => row.includes('Gone model')),
     'the list is filtered by the answer while the model list is still out'
   );
   assert.ok(!asked.includes('model/list'), 'the quick model list has not answered yet');
@@ -222,7 +227,10 @@ test('an invalidation refreshes the cached route a mounted control shows', async
   const host = await renderSelector(t);
   assert.ok(!asked.some((read) => read.startsWith('model/list')), 'no model list read before the invalidation');
   await act(async () => invalidateSharedModelCatalogRequest());
-  await until(() => /Renamed route/.test(host.querySelector('.model-trigger')?.textContent || ''), 'the trigger follows');
+  await until(
+    () => /Renamed route/.test(host.querySelector('.model-trigger')?.textContent || ''),
+    'the trigger follows'
+  );
   assert.equal(cachedModelRow(route.provider, route.model)?.display, 'Renamed route', 'and the persisted row');
 });
 

@@ -57,7 +57,10 @@ test('fallback entries and capability requests get the older key too', async () 
   await withPhoneApi({ setModelRoute: answer, invokeCapability: answer }, async ({ ctx, api, calls }) => {
     ctx.peerRouteAutoEffort = true;
     ctx.peerRouteEffortAuto = false;
-    await api.setModelRoute({ ...selection, fallbacks: [{ provider: 'openai', model: 'gpt', effortAuto: true }] }, 's1');
+    await api.setModelRoute(
+      { ...selection, fallbacks: [{ provider: 'openai', model: 'gpt', effortAuto: true }] },
+      's1'
+    );
     assert.deepEqual(calls.at(-1).params[0].fallbacks, [{ provider: 'openai', model: 'gpt', autoEffort: true }]);
     await api.invokeCapability({ capability: 'setRoute', route: selection });
     assert.deepEqual(calls.at(-1).params[0], {

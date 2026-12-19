@@ -563,10 +563,7 @@ test('response phases preserve the turn-total clock and normal verbs until stall
     { thinking: { publicSummary: 'Prior summary' } }
   );
   await act(async () => sleep(1_000));
-  assert.deepEqual(
-    [shimmer(), meta(), quiet()],
-    ['응답 대기 중', '5분 19초 · 1.2k 토큰', '프로바이더 대기 2분째']
-  );
+  assert.deepEqual([shimmer(), meta(), quiet()], ['응답 대기 중', '5분 19초 · 1.2k 토큰', '프로바이더 대기 2분째']);
   assert.doesNotMatch(status(), /생각 중/);
   assert.ok(host.querySelector('.live-activity-reasoning details.thinking-disclosure'));
 

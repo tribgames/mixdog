@@ -517,7 +517,10 @@ test('a registration accepted before its follow answers records a failed attempt
   client.resumeThread = () => first.promise;
   t.mock.timers.enable({ apis: ['setTimeout'] });
   assert.equal(await api.setVisibleSessions([S1]), true);
-  assert.deepEqual(records.map((r) => r.stage), ['entry-start', 'follow-start']);
+  assert.deepEqual(
+    records.map((r) => r.stage),
+    ['entry-start', 'follow-start']
+  );
   client.resumeThread = resume;
   first.reject(new Error('private detail'));
   await new Promise(setImmediate);
@@ -534,7 +537,10 @@ test('a registration accepted before its follow answers records a failed attempt
   now = 500;
   t.mock.timers.tick(500);
   await new Promise(setImmediate);
-  assert.deepEqual(records.filter((r) => r.stage === 'follow-start').map((r) => r.attempt), [1, 2]);
+  assert.deepEqual(
+    records.filter((r) => r.stage === 'follow-start').map((r) => r.attempt),
+    [1, 2]
+  );
   assert.equal(records.at(-1).stage, 'follow-attached');
   assert.equal(records.at(-1).attempt, 2);
   assert.equal(records.at(-1).traceId, failed.traceId);
@@ -562,9 +568,10 @@ test('opening during a missed-event replay delivers only the transcript at the r
   client.emitStore({ type: 'thread', threadId: S2, replayComplete: true });
   assert.deepEqual(seen, [['restored']]);
   assert.deepEqual(sent(client), []);
-  assert.deepEqual(records.map((r) => r.stage), [
-    'entry-start', 'follow-restoring', 'follow-attached', 'follow-replay', 'follow-replayed',
-  ]);
+  assert.deepEqual(
+    records.map((r) => r.stage),
+    ['entry-start', 'follow-restoring', 'follow-attached', 'follow-replay', 'follow-replayed']
+  );
 });
 
 test('cache-only resync redelivers the visible baseline with its position and never reads an unfollowed thread', async () => {

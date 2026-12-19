@@ -199,7 +199,11 @@ test('the active theme resolves once per source and appearance, shared by the ge
   // A transparency drag: each step renders the preview, whose getter and vars read the theme again.
   for (const amount of [10, 40, 70]) {
     theme.userThemeBubble('dark');
-    skin.skinVars('glass-flow', { outerTransparency: amount, mainTransparency: amount, plate: 'tint', accent: null }, 'dark');
+    skin.skinVars(
+      'glass-flow',
+      { outerTransparency: amount, mainTransparency: amount, plate: 'tint', accent: null },
+      'dark'
+    );
     skin.skinVars('none', { outerTransparency: amount, mainTransparency: amount, plate: 'tint', accent: null }, 'dark');
   }
   assert.equal(theme.resolvedUserTheme('dark'), dark, 'no new resolution while the source and appearance hold');

@@ -251,12 +251,7 @@ function ProjectUndoSnapshotsSection({
   const handleClear = async () => {
     if (!active || !api?.invokeCapability || actionControllerRef.current) return;
     const confirmedUsage = usage;
-    if (
-      !confirmedUsage?.repositoryRoot ||
-      !confirmedUsage.exists ||
-      confirmedUsage.busy ||
-      !confirmedUsage.canClear
-    ) {
+    if (!confirmedUsage?.repositoryRoot || !confirmedUsage.exists || confirmedUsage.busy || !confirmedUsage.canClear) {
       return;
     }
     const confirmedRoot = confirmedUsage.repositoryRoot;
@@ -378,9 +373,7 @@ function ProjectUndoSnapshotsSection({
               }
             />
           </ExtensionItemList>
-          {clearError !== null && (
-            <ErrorNotice summary={t("Couldn't clear checkpoints.")} error={clearError.reason} />
-          )}
+          {clearError !== null && <ErrorNotice summary={t("Couldn't clear checkpoints.")} error={clearError.reason} />}
         </>
       )}
     </ExtensionSection>

@@ -105,7 +105,8 @@ export function shownOf(element) {
     }
     if (node.tagName === 'BR') line += 1;
     if (node.tagName === 'TR') rows += 1;
-    if (node.tagName === 'TD' || node.tagName === 'TH') cell = { row: rows, last: node === node.parentElement?.lastElementChild };
+    if (node.tagName === 'TD' || node.tagName === 'TH')
+      cell = { row: rows, last: node === node.parentElement?.lastElementChild };
     if (node.nodeType !== 1 || node.hasAttribute('hidden')) return;
     const object = OBJECTS[node.tagName];
     if (object) {
@@ -145,7 +146,8 @@ export function shownOf(element) {
 /** Marks what each character outside code may go with (`writes`). */
 function markSyntax(shown) {
   const prose = (entry) => entry && !entry.object && !entry.code;
-  const next = (index) => (prose(shown[index + 1]) && !shown[index + 1].gap && shown[index + 1].block === shown[index].block ? index + 1 : -1);
+  const next = (index) =>
+    prose(shown[index + 1]) && !shown[index + 1].gap && shown[index + 1].block === shown[index].block ? index + 1 : -1;
   for (const entry of shown) if (prose(entry) && SYNTAX[entry.ch]) entry.writes = SYNTAX[entry.ch];
   // Item numbers.
   for (let index = 0; index < shown.length; index += 1) {
@@ -174,7 +176,8 @@ function markSyntax(shown) {
   for (let index = 0; index < shown.length; index += 1) {
     if (shown[index].ch !== '!' || !prose(shown[index]) || next(index) < 0 || shown[index + 1].ch !== '[') continue;
     let end = index + 1;
-    while (end < shown.length && prose(shown[end]) && shown[end].block === shown[index].block && shown[end].ch !== ']') end += 1;
+    while (end < shown.length && prose(shown[end]) && shown[end].block === shown[index].block && shown[end].ch !== ']')
+      end += 1;
     if (shown[end]?.ch === ']') end = next(end) >= 0 && shown[end + 1].ch === '(' ? destinationEnd(end + 1) : end + 1;
     for (let at = index; at < end; at += 1) shown[at].writes = ['img'];
   }
@@ -222,7 +225,8 @@ function discardedCell(before, after, match, index) {
   if (!loose(before[index])) return false;
   let previous = index - 1;
   while (previous >= 0 && match[previous] < 0) previous -= 1;
-  if (previous < 0 || before[previous].line !== before[index].line || after[match[previous]].cell?.last !== true) return false;
+  if (previous < 0 || before[previous].line !== before[index].line || after[match[previous]].cell?.last !== true)
+    return false;
   for (let at = previous + 1; at <= index; at += 1) {
     if (before[at].ch === '|' && loose(before[at]) && before[at - 1]?.ch !== '\\') return true;
   }

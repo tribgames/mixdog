@@ -179,7 +179,11 @@ test('a fenced block’s CRLF line endings read as line breaks alike, highlighte
     return out.join('');
   };
   for (const info of ['ts', 'nosuchlanguage', '']) {
-    assert.equal(codeText(`\`\`\`${info}\r\nlet a = 1;\r\n\r\nlet b = 2;\r\n\`\`\`\r\n`), 'let a = 1;\n\nlet b = 2;', info);
+    assert.equal(
+      codeText(`\`\`\`${info}\r\nlet a = 1;\r\n\r\nlet b = 2;\r\n\`\`\`\r\n`),
+      'let a = 1;\n\nlet b = 2;',
+      info
+    );
   }
 });
 

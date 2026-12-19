@@ -210,7 +210,11 @@ test('the drawer panel follows a layout flip with unchanged props', async (t) =>
   await flipMarker(document, false);
   await render(true);
   assert.equal(aside().hasAttribute('inert'), false);
-  assert.equal(document.querySelector('.activity-rail').hasAttribute('inert'), false, 'desktop: the rail is left alone');
+  assert.equal(
+    document.querySelector('.activity-rail').hasAttribute('inert'),
+    false,
+    'desktop: the rail is left alone'
+  );
   await render(false);
   assert.equal(aside().hasAttribute('inert'), true, 'desktop: inert follows open at once');
 });

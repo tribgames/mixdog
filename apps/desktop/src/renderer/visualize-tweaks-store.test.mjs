@@ -113,7 +113,12 @@ test('a closed tab or pane and a deleted session release their tweak defs and va
   const { releaseVisualizeTweaks } = await import('./visualize-tweaks-store.ts');
   resetVisualizeTweakStore();
   const tweak = { id: 'size', type: 'range', var: '--size', min: 10, max: 20, step: 2, unit: 'px', default: 14 };
-  for (const [session, tabId, pane] of [['s1', 'a', 0], ['s1', 'a', 1], ['s1', 'b', 0], ['s2', 'a', 0]]) {
+  for (const [session, tabId, pane] of [
+    ['s1', 'a', 0],
+    ['s1', 'a', 1],
+    ['s1', 'b', 0],
+    ['s2', 'a', 0],
+  ]) {
     setVisualizeTweakDefs(session, tabId, pane, block);
     setVisualizeTweakValue(session, tabId, pane, 1, tweak, '18');
   }

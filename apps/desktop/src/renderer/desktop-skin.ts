@@ -529,9 +529,7 @@ function extractColors(image: HTMLImageElement): {
   return {
     accent,
     cast:
-      castWeight === 0
-        ? castOfColor(accent)
-        : { hue: Math.round(hue), sat: Math.round((castSat / castWeight) * 100) },
+      castWeight === 0 ? castOfColor(accent) : { hue: Math.round(hue), sat: Math.round((castSat / castWeight) * 100) },
     swatches: swatches.length ? swatches : [accent],
     picture,
   };

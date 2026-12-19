@@ -151,7 +151,10 @@ test('each image part names its pasted entry by id, in the order sent, whatever 
   const { promptRestoreRecord } = await import('./steer-actions.ts');
   // A queued a.png (id 1) restored behind b.png (id 2) already in the composer: the images go out as [b, a].
   const [a, b] = [Buffer.from('a bytes').toString('base64'), Buffer.from('b bytes').toString('base64')];
-  const built = buildSubmissionContent('', [{ ...image(2, 'b.png'), data: b }, { ...image(1, 'a.png'), data: a }]);
+  const built = buildSubmissionContent('', [
+    { ...image(2, 'b.png'), data: b },
+    { ...image(1, 'a.png'), data: a },
+  ]);
   const parts = built.content.filter((part) => part.type === 'image');
   assert.deepEqual(
     parts.map((part) => [part.pasteId, part.data]),
@@ -177,7 +180,10 @@ test('each image part names its pasted entry by id, in the order sent, whatever 
     ]
   );
   const { restoreAttachmentsFromRecord } = await import('./composer-attachment-restore.ts');
-  const composer = restoreAttachmentsFromRecord(restored, restored.text, { reservedIds: new Set(), sequence: { current: 3 } });
+  const composer = restoreAttachmentsFromRecord(restored, restored.text, {
+    reservedIds: new Set(),
+    sequence: { current: 3 },
+  });
   assert.deepEqual(
     composer.attachments.map((attachment) => [attachment.id, attachment.name, attachment.data]),
     [
@@ -209,7 +215,10 @@ test('a queued message the core hands back puts its images in the composer in th
       2: { id: 2, type: 'image', mediaType: 'image/png', filename: 'b.png', content: b, order: 0 },
     },
   };
-  const composer = restoreAttachmentsFromRecord(reply, reply.text, { reservedIds: new Set(), sequence: { current: 3 } });
+  const composer = restoreAttachmentsFromRecord(reply, reply.text, {
+    reservedIds: new Set(),
+    sequence: { current: 3 },
+  });
   assert.deepEqual(
     composer.attachments.map((attachment) => [attachment.id, attachment.name, attachment.data]),
     [

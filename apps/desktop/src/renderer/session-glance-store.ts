@@ -20,12 +20,7 @@ let compactEpochs: ReadonlyMap<string, number> = new Map();
 const observedCompactEpochs = new Map<string, number>();
 const compactEpochListeners = new Set<() => void>();
 const compactEpochAdvanceListeners = new Set<
-  (
-    sessionId: string,
-    epoch: number,
-    source: 'catalog' | 'observed',
-    observed?: ObservedCompactMeasurement
-  ) => void
+  (sessionId: string, epoch: number, source: 'catalog' | 'observed', observed?: ObservedCompactMeasurement) => void
 >();
 const compactEpochPinChecks = new Set<(sessionId: string) => boolean>();
 

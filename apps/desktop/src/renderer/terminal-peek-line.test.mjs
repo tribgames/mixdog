@@ -12,11 +12,7 @@ import {
 import { handleTerminalRunRequest, onTerminalRevealRequested } from './terminal-command-request.ts';
 import { applyTerminalActivity } from './terminal-activity-store.ts';
 import { useSessionCatalog } from './app-session-catalog.ts';
-import {
-  isLatestTerminalRun,
-  releaseSessionTerminalRuns,
-  useSessionTerminalRunsHold,
-} from './terminal-run-status.ts';
+import { isLatestTerminalRun, releaseSessionTerminalRuns, useSessionTerminalRunsHold } from './terminal-run-status.ts';
 import { PaneDockToggles } from './pane-dock-toggles.tsx';
 import { desktopToolActivityTerminalRuns } from './transcript-tool-core.ts';
 import { TerminalPeekLines } from './terminal-peek-line.tsx';

@@ -574,11 +574,9 @@ export function createStudioAssetActions({
         }
         return;
       }
-      showToast(
-        t("Can't repeat this edit without the original clip. Open the original instead."),
-        'warn',
-        { groupKey: `studio-missing-refs:${asset.id}` }
-      );
+      showToast(t("Can't repeat this edit without the original clip. Open the original instead."), 'warn', {
+        groupKey: `studio-missing-refs:${asset.id}`,
+      });
       return;
     }
     const { references, clips, missingRefs, missingClips } = await recipeInputs(asset);

@@ -25,12 +25,8 @@ const { StudioWaySlots } = await import('./studio-reference-ways.tsx');
 const { createStudioGenerationActions } = await import('./studio-pane-generation.ts');
 const { namedFileType } = await import('./studio-pane-support.tsx');
 const { useStudioDraftReferences } = await import('./studio-pane-references.ts');
-const {
-  MAX_STUDIO_DRAFT_BASE64_CHARS,
-  readStudioRecent,
-  writeStudioDraftClips,
-  writeStudioDraftReferences,
-} = await import('./studio-draft-cache.ts');
+const { MAX_STUDIO_DRAFT_BASE64_CHARS, readStudioRecent, writeStudioDraftClips, writeStudioDraftReferences } =
+  await import('./studio-draft-cache.ts');
 const {
   EMPTY_STUDIO_ATTACHMENTS,
   studioAttachmentsFrom,
@@ -89,7 +85,16 @@ test('the aspect ratio picker moves along rows of four and stops at the last row
     t
   );
   const trigger = host.querySelector('[role="combobox"]');
-  trigger.getBoundingClientRect = () => ({ x: 0, y: 100, left: 0, right: 288, top: 100, bottom: 132, width: 288, height: 32 });
+  trigger.getBoundingClientRect = () => ({
+    x: 0,
+    y: 100,
+    left: 0,
+    right: 288,
+    top: 100,
+    bottom: 132,
+    width: 288,
+    height: 32,
+  });
   await press(trigger, 'ArrowDown');
   const options = [...document.querySelectorAll('[role="option"]')];
   assert.equal(document.activeElement, options[0]);
@@ -112,12 +117,26 @@ test('the panel’s model picker opens the catalog on its search, its brands bes
     { ...gateway, model: 'veo', label: 'Veo', brand: 'google' },
   ];
   const { host } = await mount(
-    React.createElement(StudioModelSelect, { entries, lane: 'gw', model: 'veo', onSelect: (entry) => picked.push(entry.model) }),
+    React.createElement(StudioModelSelect, {
+      entries,
+      lane: 'gw',
+      model: 'veo',
+      onSelect: (entry) => picked.push(entry.model),
+    }),
     t
   );
   const trigger = host.querySelector('.mx-select-trigger');
   assert.match(trigger.textContent, /^VeoGateway/);
-  trigger.getBoundingClientRect = () => ({ x: 900, y: 100, left: 900, right: 1188, top: 100, bottom: 132, width: 288, height: 32 });
+  trigger.getBoundingClientRect = () => ({
+    x: 900,
+    y: 100,
+    left: 900,
+    right: 1188,
+    top: 100,
+    bottom: 132,
+    width: 288,
+    height: 32,
+  });
   await act(async () => trigger.click());
   const catalog = document.querySelector('.route-sheet-flyout--model');
   assert.equal(document.activeElement, catalog.querySelector('.model-search input'));
@@ -127,7 +146,10 @@ test('the panel’s model picker opens the catalog on its search, its brands bes
   );
   await act(async () => catalog.querySelector('.studio-brand-row').click());
   const brand = document.querySelector('.studio-brand-flyout');
-  assert.ok(Number.parseFloat(brand.style.left) < Number.parseFloat(catalog.style.left), 'the brand opens on the side with room');
+  assert.ok(
+    Number.parseFloat(brand.style.left) < Number.parseFloat(catalog.style.left),
+    'the brand opens on the side with room'
+  );
   await act(async () => brand.querySelector('.model-option-row').click());
   assert.deepEqual(picked, ['kling-a']);
   assert.equal(document.querySelector('.route-sheet-flyout--model'), null);
@@ -194,7 +216,9 @@ test('pinned frames are named by their place, a new keyframe goes before the las
     [...host.querySelectorAll('.studio-slot-label')].map((label) => label.textContent),
     ['First frame', 'Keyframe 1', 'Keyframe 2', 'Keyframe', 'Last frame']
   );
-  await act(async () => [...host.querySelectorAll('button')].find((button) => button.textContent === 'Keyframe').click());
+  await act(async () =>
+    [...host.querySelectorAll('button')].find((button) => button.textContent === 'Keyframe').click()
+  );
   assert.deepEqual(attached, [6]);
 
   attachments = studioAttachmentsFrom(attachments.pictures.slice(0, 2), [], makeCtx(2));
@@ -258,7 +282,13 @@ test('a picked video shows its first frame and its length in its slot', async (t
   await addFiles([new window.File(['clip'], 'walk.mp4', { type: 'video/mp4' })]);
   const { host } = await mount(
     React.createElement(StudioWaySlots, {
-      choice: { ways: [{ id: 'm2v', label: 'Omni reference' }], way: 'm2v', rework: false, required: false, onPick() {} },
+      choice: {
+        ways: [{ id: 'm2v', label: 'Omni reference' }],
+        way: 'm2v',
+        rework: false,
+        required: false,
+        onPick() {},
+      },
       room: { image: 9, video: 3, audio: 3 },
       references: [],
       clips: state.attachments.videos,
@@ -279,12 +309,18 @@ test('a drop reports the files it leaves out once, past the room or of a kind th
   const oneFrame = generationActions({ referenceModes: ['first_last_frame'], maxFrames: 1, maxReferences: 1 });
   await oneFrame.addDroppedFiles({ files: [png('a.png'), png('b.png')] });
   const frames = generationActions({ referenceModes: ['first_last_frame'], maxFrames: 2, maxReferences: 2 });
-  await frames.addDroppedFiles({ files: [png('a.png'), new window.File(['pdf'], 'a.pdf', { type: 'application/pdf' })] });
+  await frames.addDroppedFiles({
+    files: [png('a.png'), new window.File(['pdf'], 'a.pdf', { type: 'application/pdf' })],
+  });
   assert.deepEqual([oneFrame.state.notices.length, frames.state.notices.length], [1, 1]);
 });
 
 test('a file no way of the model takes is reported in passing, not left as the pane error', async () => {
-  const { addFiles, state } = generationActions({ referenceModes: ['first_last_frame'], maxFrames: 2, maxReferences: 2 });
+  const { addFiles, state } = generationActions({
+    referenceModes: ['first_last_frame'],
+    maxFrames: 2,
+    maxReferences: 2,
+  });
   await addFiles([new window.File(['tone'], 'tone.wav', { type: 'audio/wav' })]);
   assert.deepEqual([state.attachments.audios.length, state.notices, state.errors.length], [0, ['info'], 0]);
 });
@@ -479,7 +515,10 @@ test('async file read applies against the active room at finish time, not the pr
     invokeCapability: async ({ capability, args }) => {
       if (capability === 'startMediaJob') {
         started.push(args[0]);
-        return { value: { id: 'job-1', status: 'running', kind: live.kind, lane: 'multi', model: 'tts' }, snapshot: null };
+        return {
+          value: { id: 'job-1', status: 'running', kind: live.kind, lane: 'multi', model: 'tts' },
+          snapshot: null,
+        };
       }
       return { value: null, snapshot: null };
     },
@@ -497,7 +536,14 @@ test('async file read applies against the active room at finish time, not the pr
       controls: live.controls,
       getApplyState: () => live,
       kind: live.kind,
-      lane: { id: 'multi', label: 'Multi', authType: 'api-key', authProvider: 'multi', authenticated: true, kinds: ['video', 'audio'] },
+      lane: {
+        id: 'multi',
+        label: 'Multi',
+        authType: 'api-key',
+        authProvider: 'multi',
+        authenticated: true,
+        kinds: ['video', 'audio'],
+      },
       options: live.options,
       prompt: 'Speak softly',
       setAttachments: (update) => {
@@ -579,7 +625,16 @@ function memoryReferenceStore() {
   };
 }
 
-function DraftReferencesHarness({ active = true, store, references, clips, saved = {}, onHydrate, onUnsaved, onState }) {
+function DraftReferencesHarness({
+  active = true,
+  store,
+  references,
+  clips,
+  saved = {},
+  onHydrate,
+  onUnsaved,
+  onState,
+}) {
   const result = useStudioDraftReferences(active, store, references, clips, saved, onHydrate, onUnsaved);
   onState?.(result);
   return null;
@@ -768,7 +823,13 @@ test('clicking an empty frame slot targets that slot and empty frame slots accep
   };
   const { host: lastHost } = await mount(
     React.createElement(StudioWaySlots, {
-      choice: { ways: [{ id: 'first_last_frame', label: 'Frames' }], way: 'first_last_frame', rework: false, required: false, onPick() {} },
+      choice: {
+        ways: [{ id: 'first_last_frame', label: 'Frames' }],
+        way: 'first_last_frame',
+        rework: false,
+        required: false,
+        onPick() {},
+      },
       room: ctx.room,
       references: withMissingLast.pictures,
       clips: [],
@@ -797,7 +858,13 @@ test('clicking an empty frame slot targets that slot and empty frame slots accep
   const withPair = studioAttachmentsFrom([pic('first'), pic('last')], [], ctx);
   const { host: kfHost } = await mount(
     React.createElement(StudioWaySlots, {
-      choice: { ways: [{ id: 'first_last_frame', label: 'Frames' }], way: 'first_last_frame', rework: false, required: false, onPick() {} },
+      choice: {
+        ways: [{ id: 'first_last_frame', label: 'Frames' }],
+        way: 'first_last_frame',
+        rework: false,
+        required: false,
+        onPick() {},
+      },
       room: ctx.room,
       references: withPair.pictures,
       clips: [],
@@ -831,7 +898,13 @@ test('clicking an empty frame slot targets that slot and empty frame slots accep
   };
   const { host: dropHost } = await mount(
     React.createElement(StudioWaySlots, {
-      choice: { ways: [{ id: 'first_last_frame', label: 'Frames' }], way: 'first_last_frame', rework: false, required: false, onPick() {} },
+      choice: {
+        ways: [{ id: 'first_last_frame', label: 'Frames' }],
+        way: 'first_last_frame',
+        rework: false,
+        required: false,
+        onPick() {},
+      },
       room: twoCtx.room,
       references: draggedState.pictures,
       clips: [],
@@ -1072,10 +1145,7 @@ test('a rework way takes only the first new video in a batch and refuses a stale
     },
     showNotice: (message) => messages.push(message),
   });
-  assert.equal(
-    addItems([{ kind: 'video', item: vid('late') }], { kind: 'video', index: 0 }, false, ''),
-    false
-  );
+  assert.equal(addItems([{ kind: 'video', item: vid('late') }], { kind: 'video', index: 0 }, false, ''), false);
   assert.deepEqual(
     live.attachments.videos.map((clip) => clip.assetId),
     ['other'],
@@ -1086,10 +1156,7 @@ test('a rework way takes only the first new video in a batch and refuses a stale
 
   // If the previously held source was emptied before the add lands, openOnly still fills the open source slot.
   live.attachments = EMPTY_STUDIO_ATTACHMENTS;
-  assert.equal(
-    addItems([{ kind: 'video', item: vid('late') }], { kind: 'video', index: 0 }, false, 'other'),
-    true
-  );
+  assert.equal(addItems([{ kind: 'video', item: vid('late') }], { kind: 'video', index: 0 }, false, 'other'), true);
   assert.deepEqual(
     live.attachments.videos.map((clip) => clip.assetId),
     ['late']
@@ -1097,7 +1164,12 @@ test('a rework way takes only the first new video in a batch and refuses a stale
 });
 
 test('re-picking a kept video hidden by the current way switches to the way that shows it without a notice', async () => {
-  const controls = { referenceModes: ['first_last_frame', 'm2v'], maxFrames: 2, maxReferences: 9, maxVideoReferences: 3 };
+  const controls = {
+    referenceModes: ['first_last_frame', 'm2v'],
+    maxFrames: 2,
+    maxReferences: 9,
+    maxVideoReferences: 3,
+  };
   const framesOptions = { ...DEFAULT_STUDIO_OPTIONS, referenceMode: 'first_last_frame' };
   const framesCtx = studioSlotContext(controls, 'video', framesOptions);
   const pickedClip = { kind: 'video', mime: 'video/mp4', name: 'walk.mp4', base64: btoa('walk-bytes') };
@@ -1135,7 +1207,10 @@ test('re-picking a kept video hidden by the current way switches to the way that
 
   await makeActions().addFiles([new window.File(['walk-bytes'], 'walk.mp4', { type: 'video/mp4' })]);
   assert.equal(studioVideoWay(controls, 'video', live.options), 'm2v');
-  assert.equal(live.attachments.videos.some((clip) => clip.base64 === btoa('walk-bytes')), true);
+  assert.equal(
+    live.attachments.videos.some((clip) => clip.base64 === btoa('walk-bytes')),
+    true
+  );
   assert.deepEqual(messages, []);
 
   // Return to frames so the gallery video is kept again, then re-pick it from the gallery.
@@ -1156,7 +1231,10 @@ test('re-picking a kept video hidden by the current way switches to the way that
   );
   assert.equal(added, true);
   assert.equal(studioVideoWay(controls, 'video', live.options), 'm2v');
-  assert.equal(live.attachments.videos.some((clip) => clip.assetId === 'asset-v1'), true);
+  assert.equal(
+    live.attachments.videos.some((clip) => clip.assetId === 'asset-v1'),
+    true
+  );
   assert.deepEqual(messages, []);
 });
 
@@ -1176,7 +1254,11 @@ test('picking files never reads past the model room and lets readable files join
   };
 
   const png = (name) => new window.File([name], name, { type: 'image/png' });
-  const { addFiles, state } = generationActions({ referenceModes: ['first_last_frame'], maxFrames: 2, maxReferences: 2 });
+  const { addFiles, state } = generationActions({
+    referenceModes: ['first_last_frame'],
+    maxFrames: 2,
+    maxReferences: 2,
+  });
   await addFiles([png('broken.png'), png('good.png'), png('extra.png')]);
   assert.deepEqual(readNames, ['broken.png', 'good.png'], 'files past the model room are never read');
   assert.deepEqual(state.errors, ['broken.png: could not read file.']);

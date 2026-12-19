@@ -151,7 +151,9 @@ export async function mountConversation(t, { rows = false, mobile = false, capab
       onSelectProject: noop,
       reviewActive: true,
     });
-    return onCommit ? React.createElement(React.Profiler, { id: 'pane', onRender: onCommit }, conversation) : conversation;
+    return onCommit
+      ? React.createElement(React.Profiler, { id: 'pane', onRender: onCommit }, conversation)
+      : conversation;
   };
   const show = (selection) => act(async () => root.render(pane(selection)));
   /** Closes the pane; `show` opens it again. */

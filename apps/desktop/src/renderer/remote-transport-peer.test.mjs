@@ -1176,7 +1176,13 @@ test('held signals: no RTCPeerConnection is made until the page releases the off
   assert.equal(FakePeer.last, before, 'the first screen does not wait on the first RTCPeerConnection');
   assert.ok(!s.desk.controls.some((c) => c.t === 'answer'));
   release();
-  await expectOn(s, s.relay.sent, relayLane, (d) => d.controls.some((c) => c.t === 'answer'), 'the answer after release');
+  await expectOn(
+    s,
+    s.relay.sent,
+    relayLane,
+    (d) => d.controls.some((c) => c.t === 'answer'),
+    'the answer after release'
+  );
   assert.notEqual(FakePeer.last, before);
 });
 
@@ -1195,7 +1201,13 @@ test('held signals: a rejected hold still releases the offer', async () => {
   ]);
   await s.barrier();
   fail(new Error('x'));
-  await expectOn(s, s.relay.sent, relayLane, (d) => d.controls.some((c) => c.t === 'answer'), 'the answer after rejection');
+  await expectOn(
+    s,
+    s.relay.sent,
+    relayLane,
+    (d) => d.controls.some((c) => c.t === 'answer'),
+    'the answer after rejection'
+  );
 });
 
 test('held signals: a suspension while the offer waits still tells the PC which connection to drop', async () => {
@@ -1224,7 +1236,12 @@ test('held signals: a suspension while the offer waits still tells the PC which 
 
 test('held signals: a createPeer that throws on release ends the session instead of escaping', async () => {
   let release;
-  const s = await session({ holdSignals: new Promise((resolve) => (release = resolve)), createPeer: () => { throw new Error('no peer'); } });
+  const s = await session({
+    holdSignals: new Promise((resolve) => (release = resolve)),
+    createPeer: () => {
+      throw new Error('no peer');
+    },
+  });
   s.desk.server.registerControlLane(LANE);
   const unhandled = [];
   const onUnhandled = (e) => unhandled.push(e);

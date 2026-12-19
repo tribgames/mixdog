@@ -115,10 +115,7 @@ test('the aggregate raw result numbers each resolved member output exactly as be
     { resolved: true, name: 'read', rawResultText: '   \n' },
     { resolved: true, rawResultText: big },
   ];
-  assert.equal(
-    aggregateRawResult(calls),
-    `1. grep\na.js:1: hit\n\n2. Search\nonly display text\n\n3. tool\n${big}`
-  );
+  assert.equal(aggregateRawResult(calls), `1. grep\na.js:1: hit\n\n2. Search\nonly display text\n\n3. tool\n${big}`);
   assert.equal(aggregateRawResult([]), '');
   assert.equal(aggregateRawResult([{ resolved: false, rawResultText: 'x' }]), '');
   assert.equal(aggregateRawResult(null), '');
@@ -185,7 +182,8 @@ test('an outcome a program printed in the output does not change a failing shell
 });
 
 test('a coded worktree refusal fails the call, a question for the user does not, old git rows unchanged', () => {
-  const unmerged = '{"ok":false,"code":"WORKTREE_UNMERGED","error":"The worktree branch has commits that are not merged."}';
+  const unmerged =
+    '{"ok":false,"code":"WORKTREE_UNMERGED","error":"The worktree branch has commits that are not merged."}';
   const dirty = '{"ok":false,"code":"WORKTREE_DIRTY","error":"The worktree has uncommitted changes."}';
   assert.equal(toolCallOutcome({ name: 'worktree' }, unmerged).isCallError, true);
   assert.equal(toolCallOutcome({ name: 'worktree' }, dirty).isCallError, true);

@@ -1,11 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  auditProdAgainstCi,
-  formatAuditReport,
-  parseCiDeployLog,
-  parseProdSnapshot,
-} from './audit-prod-relay.mjs';
+import { auditProdAgainstCi, formatAuditReport, parseCiDeployLog, parseProdSnapshot } from './audit-prod-relay.mjs';
 
 const HASH_A = 'a'.repeat(64);
 const HASH_B = 'b'.repeat(64);

@@ -225,7 +225,11 @@ test('a send with an IME composition open leaves the field empty in every frame'
       frames.slice(sentAt).map(() => ''),
       'the field is empty in every frame from the send on'
     );
-    assert.deepEqual(await page.evaluate(() => window.__sent), [TYPED + COMPOSING], 'sent once, composing part included');
+    assert.deepEqual(
+      await page.evaluate(() => window.__sent),
+      [TYPED + COMPOSING],
+      'sent once, composing part included'
+    );
     assert.deepEqual(await page.evaluate(() => window.__errors), []);
     const probe = await page.evaluate(() => window.__probe());
     assert.equal(probe.composing, false, 'the composer is not left composing');
@@ -268,7 +272,12 @@ test('a send with an IME composition open leaves the field empty in every frame'
       windowsVirtualKeyCode: 229,
     });
     await keyboard.commit();
-    await keyboard.client.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await keyboard.client.send('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: 'Enter',
+      code: 'Enter',
+      windowsVirtualKeyCode: 13,
+    });
     assert.deepEqual(await page.evaluate(() => window.__sent), [], 'the committing Enter sends nothing');
     assert.equal(await page.evaluate(() => document.getElementById('field').value), TYPED + COMPOSING);
     await recordFrames(page);

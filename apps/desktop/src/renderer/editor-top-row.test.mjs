@@ -107,7 +107,9 @@ test('the main footer is the shared status row, fed by the same chrome, last row
   );
   const cell = host.querySelector('.pane-footer-slot').parentElement;
   assert.deepEqual(
-    [...cell.children].map((child) => child.dataset.row ?? child.className).filter((row) => /problems|footer|dock/.test(row)),
+    [...cell.children]
+      .map((child) => child.dataset.row ?? child.className)
+      .filter((row) => /problems|footer|dock/.test(row)),
     ['problems', 'pane-footer-slot', 'dock']
   );
   // An empty slot takes no row; a portalled footer shows (pane-layout.css, as the app loads it).

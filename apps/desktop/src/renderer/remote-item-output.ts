@@ -17,7 +17,11 @@ export function outputCutByCore(state: unknown, itemId: string): boolean {
 
 /** `value`, or the text of the blob it is stored as; `reads` holds this call's blob reads by digest, so fields that store the same
  *  text (`rawResult` repeats `result` on most rows) read it once. */
-async function textOf(reader: WholeOutputReader, value: unknown, reads: Map<unknown, Promise<Uint8Array>>): Promise<unknown> {
+async function textOf(
+  reader: WholeOutputReader,
+  value: unknown,
+  reads: Map<unknown, Promise<Uint8Array>>
+): Promise<unknown> {
   const stub = record(value);
   if (stub.blob === undefined || !reader.readBlob) return value;
   const digest = record(stub.blob).digest;
@@ -38,7 +42,9 @@ export async function readWholeToolOutput(
   coreItemId: string = itemId
 ): Promise<{ id: string; result?: unknown; rawResult?: unknown; uiDiff?: unknown } | null> {
   const reply = record(await reader.call('thread/items/read', { threadId, itemIds: [coreItemId] }));
-  const item = (Array.isArray(reply.items) ? reply.items : []).map(record).find((candidate) => candidate.id === coreItemId);
+  const item = (Array.isArray(reply.items) ? reply.items : [])
+    .map(record)
+    .find((candidate) => candidate.id === coreItemId);
   if (!item) return null;
   const run = record(item.run);
   const reads = new Map<unknown, Promise<Uint8Array>>();

@@ -420,7 +420,8 @@ export function createChatHostApi(client: ChatClient, shared: ChatHostShared, ba
       } catch (error) {
         if (replayToken !== undefined || !shared.sessionStateOf(sessionId)) throw error;
         const held = history.heldRows(sessionId);
-        const output = held && !outputCutByCore({ items: held }, itemId) ? remoteToolOutput({ items: held }, itemId) : null;
+        const output =
+          held && !outputCutByCore({ items: held }, itemId) ? remoteToolOutput({ items: held }, itemId) : null;
         if (output) return output;
         try {
           const fetched = await readWholeToolOutput(

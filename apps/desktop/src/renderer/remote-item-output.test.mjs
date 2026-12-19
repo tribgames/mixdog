@@ -15,7 +15,7 @@ const wireItem = {
   meta: { status: 'completed', at: 1 },
 };
 
-test('only a row the core cut says so: the phone\'s own cut of a whole fold is not one', () => {
+test("only a row the core cut says so: the phone's own cut of a whole fold is not one", () => {
   const cutRow = { kind: 'tool', id: 'i1', result: 'a line', remoteOutputTruncated: whole.length };
   const wholeRow = { kind: 'tool', id: 'i2', result: whole };
   const state = { items: [cutRow, wholeRow] };
@@ -28,7 +28,14 @@ test('the whole output is fetched from the core by item id, and a stored large f
   const reader = {
     call: async (method, params) => {
       calls.push([method, params]);
-      return { items: [{ ...wireItem, run: { ...wireItem.run, rawResult: { blob: { digest: 'd1', bytes: 8, mediaType: 'text/plain' } } } }] };
+      return {
+        items: [
+          {
+            ...wireItem,
+            run: { ...wireItem.run, rawResult: { blob: { digest: 'd1', bytes: 8, mediaType: 'text/plain' } } },
+          },
+        ],
+      };
     },
     readBlob: async (ref) => {
       assert.equal(ref.blob.digest, 'd1', 'the client reads a BlobRef: the stub with its descriptor');
@@ -51,7 +58,9 @@ for (const [what, rawDigest, reads] of [
     let count = 0;
     const reader = {
       call: async () => ({
-        items: [{ ...wireItem, output: stub('d1'), run: { ...wireItem.run, result: stub('d1'), rawResult: stub(rawDigest) } }],
+        items: [
+          { ...wireItem, output: stub('d1'), run: { ...wireItem.run, result: stub('d1'), rawResult: stub(rawDigest) } },
+        ],
       }),
       readBlob: async (ref) => {
         count += 1;

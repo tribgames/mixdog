@@ -114,8 +114,7 @@ export function createTouchScrollDeviation({
     if (amount > 0) return element.scrollTop <= TOP_EDGE_PX;
     if (amount < 0) {
       return (
-        element.scrollTop + amount < 0 ||
-        element.scrollTop >= element.scrollHeight - element.clientHeight - TOP_EDGE_PX
+        element.scrollTop + amount < 0 || element.scrollTop >= element.scrollHeight - element.clientHeight - TOP_EDGE_PX
       );
     }
     return false;

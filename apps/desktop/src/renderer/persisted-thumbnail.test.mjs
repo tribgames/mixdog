@@ -92,13 +92,18 @@ test('neither a downscale nor a file capture can save a thumbnail after session 
   const capture = Promise.withResolvers();
   const started = Promise.withResolvers();
   const small = rememberThumbnail(key, 'gone', 'blob:picture', { store, make: () => capture.promise });
-  const page = fileSnapshot('gone', { project: '/p', path: 'index.html' }, {
-    statProjectFile: async () => ({ mtimeMs: 1, size: 10 }),
-    captureFileSnapshot: async () => {
-      started.resolve();
-      return { dataUrl: await capture.promise };
+  const page = fileSnapshot(
+    'gone',
+    { project: '/p', path: 'index.html' },
+    {
+      statProjectFile: async () => ({ mtimeMs: 1, size: 10 }),
+      captureFileSnapshot: async () => {
+        started.resolve();
+        return { dataUrl: await capture.promise };
+      },
     },
-  }, store);
+    store
+  );
   await started.promise;
   deleteSessionImagePreviews('gone');
   capture.resolve(png);

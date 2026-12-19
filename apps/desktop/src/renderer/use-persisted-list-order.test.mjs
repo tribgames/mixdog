@@ -15,7 +15,14 @@ test('a row removed from the list mid-drag is no longer the dragged row once its
       null,
       ids.map((id) => {
         const { draggable, onDragStart, onDragEnd, 'data-reordering': reordering } = order.getReorderProps(id);
-        return React.createElement('li', { key: id, id, draggable, onDragStart, onDragEnd, 'data-reordering': reordering });
+        return React.createElement('li', {
+          key: id,
+          id,
+          draggable,
+          onDragStart,
+          onDragEnd,
+          'data-reordering': reordering,
+        });
       })
     );
   }

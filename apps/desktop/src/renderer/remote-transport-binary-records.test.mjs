@@ -365,7 +365,11 @@ test('a media record cut short or with an id that is not a media id is refused',
     ['an id that is not a token', media(ascii('m 1'))],
     ['an id that is not UTF-8', media(new Uint8Array([0xff, 0xfe]))],
   ]) {
-    assert.throws(() => readRemoteTransportMediaRecord(record), /remote transport: invalid media/, `${name} is refused`);
+    assert.throws(
+      () => readRemoteTransportMediaRecord(record),
+      /remote transport: invalid media/,
+      `${name} is refused`
+    );
   }
 });
 
@@ -425,7 +429,10 @@ const BYTE_REPLIES = [
     (data) => ({ data, mime: 'image/png', offset: 0, mtimeMs: 1.5, size: 9_000_000 }),
   ],
   [
-    { method: 'visualize/command', params: { action: 'paneRange', input: { sessionId: 's', tabId: 't', rel: 'v.mp4' } } },
+    {
+      method: 'visualize/command',
+      params: { action: 'paneRange', input: { sessionId: 's', tabId: 't', rel: 'v.mp4' } },
+    },
     (data) => ({ data, mime: 'video/mp4', offset: 0, mtimeMs: 2, size: 9_000_000 }),
   ],
   [
@@ -462,7 +469,11 @@ test('each reply that carries bytes reaches the page raw on a binary-record sess
         if (raw) {
           assert.ok(got.result[field] instanceof Uint8Array, `${name}: ${call.method} hands its bytes on as they are`);
           assert.ok(Buffer.from(got.result[field]).equals(bytes), `${name}: ${call.method}`);
-          assert.deepEqual({ ...got.result, [field]: null }, { ...reply.result, [field]: null }, 'every other field as it was');
+          assert.deepEqual(
+            { ...got.result, [field]: null },
+            { ...reply.result, [field]: null },
+            'every other field as it was'
+          );
           if (size === CHUNK) assert.ok(wire < size + 4096, `${name}: ${wire} wire bytes for ${size}`);
         } else {
           assert.deepEqual(got, reply, `${name}: ${call.method} is the reply of today`);
@@ -487,9 +498,16 @@ test("the phone's upload crosses raw on a binary-record session and as the base6
     if (s.client.channel.binaryRecords) {
       assert.equal(s.desk.plaintexts[0][0], REMOTE_TRANSPORT_ATTACHED_TAG, `${name}: an attached message`);
       assert.ok(got.params.bytesB64 instanceof Uint8Array && Buffer.from(got.params.bytesB64).equals(bytes), name);
-      assert.ok(s.desk.recordBytes < bytes.length + 512, `${name}: ${s.desk.recordBytes} wire bytes, not deflated base64`);
+      assert.ok(
+        s.desk.recordBytes < bytes.length + 512,
+        `${name}: ${s.desk.recordBytes} wire bytes, not deflated base64`
+      );
     } else {
-      assert.deepEqual(got, { id: 40, method: 'blob/put', params: { ...params, bytesB64: bytes.toString('base64') } }, name);
+      assert.deepEqual(
+        got,
+        { id: 40, method: 'blob/put', params: { ...params, bytesB64: bytes.toString('base64') } },
+        name
+      );
     }
     assert.deepEqual(s.fatal, [], name);
   }
@@ -498,7 +516,8 @@ test("the phone's upload crosses raw on a binary-record session and as the base6
 /** Attached messages a conforming PC never writes, each made from `VECTOR`, as the PC's own list refuses them. */
 const withHead = (head) =>
   Buffer.concat([VECTOR.subarray(0, 13), u32(Buffer.byteLength(head)), Buffer.from(head), Buffer.from([1, 2, 3])]);
-const withPath = (path) => Buffer.concat([Buffer.from([REMOTE_TRANSPORT_ATTACHED_TAG, path.length]), Buffer.from(path), VECTOR.subarray(13)]);
+const withPath = (path) =>
+  Buffer.concat([Buffer.from([REMOTE_TRANSPORT_ATTACHED_TAG, path.length]), Buffer.from(path), VECTOR.subarray(13)]);
 const MALFORMED = [
   ['a header cut short', VECTOR.subarray(0, 10)],
   ['no bytes', VECTOR.subarray(0, 17 + VECTOR_HEAD.length)],
@@ -516,7 +535,11 @@ const MALFORMED = [
 
 test('an attached message that is not one is refused', () => {
   for (const [name, message] of MALFORMED) {
-    assert.throws(() => readRemoteTransportMessage(new Uint8Array(message)), /remote transport: invalid attachment/, name);
+    assert.throws(
+      () => readRemoteTransportMessage(new Uint8Array(message)),
+      /remote transport: invalid attachment/,
+      name
+    );
   }
 });
 
@@ -529,67 +552,77 @@ test('a malformed attachment from the PC ends the phone session before anything 
   }
 });
 
-test(
-  'what a 2 MiB range costs the phone as base64 parts and as an attached message',
-  { skip: !process.env.MIXDOG_TRANSPORT_MEASURE && 'a measurement: set MIXDOG_TRANSPORT_MEASURE=1' },
-  async (t) => {
-    const bytes = randomBytes(CHUNK);
-    const base64 = bytes.toString('base64');
-    const params = { digest: `sha256:${'c'.repeat(64)}`, offset: 0 };
-    for (const raw of [false, true]) {
-      const format = raw ? 'attached' : 'base64 parts';
-      // Receive: a range reply's records, from the relay to the page's bytes (inflate, parse and decode for base64). The PC's
-      // sealing is not timed. The fastest of three.
-      const s = await session(NEW_PC);
-      const received = [];
-      const bridged = [];
-      let wire = 0;
-      for (let run = 0; run < 3; run += 1) {
-        const id = 50 + run;
-        const reply = { id, result: { data: raw ? new Uint8Array(bytes) : base64, mime: 'video/mp4', offset: 0, size: CHUNK } };
-        const records = await s.desk.records(reply);
-        wire = records.reduce((sum, record) => sum + record.byteLength, 0);
-        const start = performance.now();
-        for (const record of records) s.peer.receiveRelay(record);
-        await until(() => s.delivered.at(-1)?.id === id, 'the reply');
-        const delivered = performance.now() - start;
-        const { data } = s.delivered.at(-1).result;
-        const decoding = performance.now();
-        assert.equal(rangeBytes(data).byteLength, CHUNK);
-        received.push(delivered + performance.now() - decoding);
-        // The native save bridge takes base64 (native-file-save.ts): the reply's own text, or the bytes encoded for it, by Node's
-        // btoa (`base64Encode` where the engine has no `toBase64`: Node 22) and by a native encoder (Buffer, as `toBase64` is).
-        const encoding = performance.now();
-        assert.ok((typeof data === 'string' ? data : base64Encode(data)).length > CHUNK);
-        const btoaDone = performance.now();
-        assert.ok((typeof data === 'string' ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('base64')).length > CHUNK);
-        bridged.push([delivered + btoaDone - encoding, delivered + performance.now() - btoaDone]);
-        await s.desk.drain(s.relay.sent);
-      }
-      t.diagnostic(`phone receive, ${format}: ${wire} wire bytes, ${Math.min(...received).toFixed(1)} ms to bytes`);
-      const [btoaMs, nativeMs] = [0, 1].map((at) => Math.min(...bridged.map((pair) => pair[at])).toFixed(1));
-      t.diagnostic(`phone receive, ${format}: to the native save bridge's base64 ${btoaMs} ms (btoa), ${nativeMs} ms (native encoder)`);
-      // Send: an upload from the client's frame to its records on the relay; for base64, the client's encoding and text and the
-      // relay session's parse of it first.
-      const u = await session(NEW_PC);
-      const sent = [];
-      for (let run = 0; run < 3; run += 1) {
-        const id = 60 + run;
-        const before = u.relay.sent.length;
-        const start = performance.now();
-        const frame = raw
-          ? { id, method: 'blob/put', params: { ...params, bytesB64: bytes } }
-          : JSON.parse(JSON.stringify({ id, method: 'blob/put', params: { ...params, bytesB64: bytes.toString('base64') } }));
-        await u.peer.send(frame);
-        sent.push(performance.now() - start);
-        wire = u.relay.sent.slice(before).reduce((sum, record) => sum + record.byteLength, 0);
-        await until(async () => {
-          await u.desk.drain(u.relay.sent);
-          return u.desk.apps.length === run + 1;
-        }, 'the upload');
-        await u.desk.ack(u.peer);
-      }
-      t.diagnostic(`phone send, ${format}: ${wire} wire bytes, ${Math.min(...sent).toFixed(1)} ms`);
+test('what a 2 MiB range costs the phone as base64 parts and as an attached message', {
+  skip: !process.env.MIXDOG_TRANSPORT_MEASURE && 'a measurement: set MIXDOG_TRANSPORT_MEASURE=1',
+}, async (t) => {
+  const bytes = randomBytes(CHUNK);
+  const base64 = bytes.toString('base64');
+  const params = { digest: `sha256:${'c'.repeat(64)}`, offset: 0 };
+  for (const raw of [false, true]) {
+    const format = raw ? 'attached' : 'base64 parts';
+    // Receive: a range reply's records, from the relay to the page's bytes (inflate, parse and decode for base64). The PC's
+    // sealing is not timed. The fastest of three.
+    const s = await session(NEW_PC);
+    const received = [];
+    const bridged = [];
+    let wire = 0;
+    for (let run = 0; run < 3; run += 1) {
+      const id = 50 + run;
+      const reply = {
+        id,
+        result: { data: raw ? new Uint8Array(bytes) : base64, mime: 'video/mp4', offset: 0, size: CHUNK },
+      };
+      const records = await s.desk.records(reply);
+      wire = records.reduce((sum, record) => sum + record.byteLength, 0);
+      const start = performance.now();
+      for (const record of records) s.peer.receiveRelay(record);
+      await until(() => s.delivered.at(-1)?.id === id, 'the reply');
+      const delivered = performance.now() - start;
+      const { data } = s.delivered.at(-1).result;
+      const decoding = performance.now();
+      assert.equal(rangeBytes(data).byteLength, CHUNK);
+      received.push(delivered + performance.now() - decoding);
+      // The native save bridge takes base64 (native-file-save.ts): the reply's own text, or the bytes encoded for it, by Node's
+      // btoa (`base64Encode` where the engine has no `toBase64`: Node 22) and by a native encoder (Buffer, as `toBase64` is).
+      const encoding = performance.now();
+      assert.ok((typeof data === 'string' ? data : base64Encode(data)).length > CHUNK);
+      const btoaDone = performance.now();
+      assert.ok(
+        (typeof data === 'string'
+          ? data
+          : Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('base64')
+        ).length > CHUNK
+      );
+      bridged.push([delivered + btoaDone - encoding, delivered + performance.now() - btoaDone]);
+      await s.desk.drain(s.relay.sent);
     }
+    t.diagnostic(`phone receive, ${format}: ${wire} wire bytes, ${Math.min(...received).toFixed(1)} ms to bytes`);
+    const [btoaMs, nativeMs] = [0, 1].map((at) => Math.min(...bridged.map((pair) => pair[at])).toFixed(1));
+    t.diagnostic(
+      `phone receive, ${format}: to the native save bridge's base64 ${btoaMs} ms (btoa), ${nativeMs} ms (native encoder)`
+    );
+    // Send: an upload from the client's frame to its records on the relay; for base64, the client's encoding and text and the
+    // relay session's parse of it first.
+    const u = await session(NEW_PC);
+    const sent = [];
+    for (let run = 0; run < 3; run += 1) {
+      const id = 60 + run;
+      const before = u.relay.sent.length;
+      const start = performance.now();
+      const frame = raw
+        ? { id, method: 'blob/put', params: { ...params, bytesB64: bytes } }
+        : JSON.parse(
+            JSON.stringify({ id, method: 'blob/put', params: { ...params, bytesB64: bytes.toString('base64') } })
+          );
+      await u.peer.send(frame);
+      sent.push(performance.now() - start);
+      wire = u.relay.sent.slice(before).reduce((sum, record) => sum + record.byteLength, 0);
+      await until(async () => {
+        await u.desk.drain(u.relay.sent);
+        return u.desk.apps.length === run + 1;
+      }, 'the upload');
+      await u.desk.ack(u.peer);
+    }
+    t.diagnostic(`phone send, ${format}: ${wire} wire bytes, ${Math.min(...sent).toFixed(1)} ms`);
   }
-);
+});

@@ -533,8 +533,7 @@ function selectAgentPaneRows({
   // session's work stays with that session (agent-created task sessions are
   // listed with the other sessions, not under their contact).
   const visibleGroups = groups.filter(
-    (group) =>
-      isAgentChatSession(group.ownerId) && !hiddenOwnerIds.has(group.ownerId) && sessionMatches(group.session)
+    (group) => isAgentChatSession(group.ownerId) && !hiddenOwnerIds.has(group.ownerId) && sessionMatches(group.session)
   );
   const leadSessionListed = (session: DesktopSessionSummary): boolean =>
     !isAgentChatSession(session.id) && !session.archived && !hiddenOwnerIds.has(session.id) && sessionMatches(session);

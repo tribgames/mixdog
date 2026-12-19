@@ -297,7 +297,9 @@ test('Alt+Arrow steps over the empty project folders the sidebar hides', async (
   const [gamma, delta, empty] = [project('Gamma'), project('Delta'), project('Empty')];
   const key = (target, name) =>
     act(async () =>
-      target.dispatchEvent(new window.KeyboardEvent('keydown', { key: name, altKey: true, bubbles: true, cancelable: true }))
+      target.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: name, altKey: true, bubbles: true, cancelable: true })
+      )
     );
   const { document, window } = await mount(
     t,
@@ -317,7 +319,9 @@ test('Alt+Arrow on the last shown section does not swap it with a Projects secti
   const { document, window } = await mount(t, [row('star', { favorite: true }), row('free')], [A]);
   const key = (target, name) =>
     act(async () =>
-      target.dispatchEvent(new window.KeyboardEvent('keydown', { key: name, altKey: true, bubbles: true, cancelable: true }))
+      target.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: name, altKey: true, bubbles: true, cancelable: true })
+      )
     );
   assert.equal(document.querySelector('section.project-group'), null, 'Alpha has no session, so no folder');
   const sections = () => [...document.querySelectorAll('section[data-drop-line]:not(.project-group)')];

@@ -312,7 +312,9 @@ test('desktop Settings and rail panes wait for a request, the rail panes downloa
       idle.shift()();
     }
   });
-  const preloaded = [...document.querySelectorAll('link[rel="modulepreload"]')].map((link) => link.getAttribute('href'));
+  const preloaded = [...document.querySelectorAll('link[rel="modulepreload"]')].map((link) =>
+    link.getAttribute('href')
+  );
   assert.deepEqual(
     preloaded.sort(),
     Object.values(built)

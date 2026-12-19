@@ -668,7 +668,8 @@ function transcriptOf(items: readonly Obj[], follows: Json | undefined): Obj[] {
   const owed = cached ? { held: cached, from: items.length, same: undefined } : transcriptOwed.get(items);
   let rows: Obj[];
   if (!owed) rows = mergeToolRows(items, follows);
-  else if (owed.held.follows === follows) rows = mergeToolRowsFrom(owed.held.rows, items, owed.from, owed.same, follows);
+  else if (owed.held.follows === follows)
+    rows = mergeToolRowsFrom(owed.held.rows, items, owed.from, owed.same, follows);
   else {
     // A live text begun or ended cuts or joins the run at the row it is drawn after: the merge goes on from there.
     const cut = (id: Json | undefined): number => {
@@ -802,7 +803,13 @@ function liveOf(item: Obj, row: Obj, before: readonly Obj[]): Live {
   const { text, ...identity } = row;
   return {
     id: String(item.id),
-    identity: { ...identity, kind: 'assistant', streaming: true, textEpoch: newTextEpoch(), follows: drawnRowBefore(before) },
+    identity: {
+      ...identity,
+      kind: 'assistant',
+      streaming: true,
+      textEpoch: newTextEpoch(),
+      follows: drawnRowBefore(before),
+    },
     ...splitLive(typeof text === 'string' ? text : ''),
     after: rowBefore(before),
   };

@@ -244,11 +244,9 @@ const visibleItems = new WeakMap<TranscriptItem, boolean>();
 
 function readsVisible(item: TranscriptItem): boolean {
   if (item.kind === 'tool') {
-    // Another session's open shows as a card of the turn that launched its work (`withWorkerOpens`), not where it arrived.
-    const hiddenTool = (entry: TranscriptItem) => isTranscriptUndrawnToolRow(entry);
     const members = Array.isArray(item.toolMembers) ? item.toolMembers : [];
-    const hiddenAggregate = item.aggregate === true && members.length > 0 && members.every(hiddenTool);
-    return !hiddenTool(item) && !hiddenAggregate;
+    const hiddenAggregate = item.aggregate === true && members.length > 0 && members.every(isTranscriptUndrawnToolRow);
+    return !isTranscriptUndrawnToolRow(item) && !hiddenAggregate;
   }
   if (item.kind === 'statusdone' || item.kind === 'turndone' || item.kind === 'notice') return true;
   // A reply of only whitespace has no row after a reload either.

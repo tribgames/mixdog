@@ -23,7 +23,18 @@ const FALLBACK_KINDS = [
 ] as const;
 type BrowserApprovalFallbackKind = (typeof FALLBACK_KINDS)[number];
 
-const STEP_VERBS = ['fill', 'select', 'click', 'press', 'upload', 'hover', 'scroll', 'read', 'navigate', 'other'] as const;
+const STEP_VERBS = [
+  'fill',
+  'select',
+  'click',
+  'press',
+  'upload',
+  'hover',
+  'scroll',
+  'read',
+  'navigate',
+  'other',
+] as const;
 type BrowserApprovalStepVerb = (typeof STEP_VERBS)[number];
 
 export type BrowserApprovalStepSummary = {

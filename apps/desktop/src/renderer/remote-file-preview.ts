@@ -69,7 +69,7 @@ function isManagedBlobUrl(url: string): boolean {
 /** Pins a live remote preview `blob:` URL while an active view displays it.
  *  Returns `null` when `url` is a `blob:` URL not currently live in the cache. */
 export function retainBlobPreviewUrl(url: string): (() => void) | null {
-  if (!url || !url.startsWith('blob:')) return () => {};
+  if (!url?.startsWith('blob:')) return () => {};
   const owner = liveBlobUrlOwners.get(url);
   if (!owner) return null;
   heldBlobUrls.set(url, (heldBlobUrls.get(url) ?? 0) + 1);
@@ -117,7 +117,7 @@ export function useBlobPreviewLease(url: string, onRevoked: () => void): BlobPre
 
   const hold = useCallback((nextUrl: string) => {
     const previous = pendingLeaseRef.current;
-    if (!mountedRef.current || !nextUrl || !nextUrl.startsWith('blob:')) {
+    if (!mountedRef.current || !nextUrl?.startsWith('blob:')) {
       if (previous) {
         pendingLeaseRef.current = null;
         previous.release();
@@ -144,7 +144,7 @@ export function useBlobPreviewLease(url: string, onRevoked: () => void): BlobPre
   }, [releasePending]);
 
   useLayoutEffect(() => {
-    if (!url || !url.startsWith('blob:')) {
+    if (!url?.startsWith('blob:')) {
       activeLeaseRef.current = null;
       return;
     }
@@ -811,7 +811,12 @@ export function createRemotePreviewApi(
       }
     }
   };
-  const previewFile: NonNullable<DesktopApi['previewProjectFile']> = async (projectPath, relPath, accessToken, download) => {
+  const previewFile: NonNullable<DesktopApi['previewProjectFile']> = async (
+    projectPath,
+    relPath,
+    accessToken,
+    download
+  ) => {
     const finishPreview = blobCache.beginPreview();
     try {
       const target: [string, string, string | null] = [projectPath, relPath, accessToken ?? null];

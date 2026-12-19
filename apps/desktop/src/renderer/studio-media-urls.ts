@@ -1,13 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useMediaSessionEpoch } from './remote-file-preview';
-import {
-  mediaTransportIsLocal,
-  mediaUrl,
-  mediaVariantKey,
-  probeMediaLane,
-  type StudioApi,
-} from './studio-support';
+import { mediaTransportIsLocal, mediaUrl, mediaVariantKey, probeMediaLane, type StudioApi } from './studio-support';
 
 /** Any asset id: the URL it is given changes exactly when the lane's session, route or credential does. */
 const LANE_SAMPLE_ASSET = 'lane';

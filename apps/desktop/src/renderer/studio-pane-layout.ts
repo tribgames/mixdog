@@ -8,12 +8,7 @@ import {
   STUDIO_GRID_MAX_WIDTH,
 } from './studio-gallery-layout';
 import type { StudioMediaJob } from './studio-media-types';
-import {
-  type MediaAsset,
-  type MediaKind,
-  mediaJobCount,
-  shouldKeepMediaJobSlot,
-} from './studio-support';
+import { type MediaAsset, type MediaKind, mediaJobCount, shouldKeepMediaJobSlot } from './studio-support';
 
 export interface StudioGalleryGroup {
   id: string;

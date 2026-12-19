@@ -242,7 +242,9 @@ function GeneratorRow({ kind, data }: { kind: MediaKind; data: MediaGenerationDa
   const pinnedAccount = pin?.account ? accounts.find((row) => row.id === pin.account) : undefined;
   const missingAccount = Boolean(pin?.account && knownAccounts && !pinnedAccount);
   // A pin naming anything but the sole account keeps that account in view, where it can be changed or cleared.
-  const showAccounts = Boolean(pin && (accounts.length >= 2 || (pin.account && !(accounts.length === 1 && pinnedAccount))));
+  const showAccounts = Boolean(
+    pin && (accounts.length >= 2 || (pin.account && !(accounts.length === 1 && pinnedAccount)))
+  );
   const title = mediaKindLabel(kind);
   let placeholder: string | undefined;
   if (pin) placeholder = pinnedLane?.label || pin.lane;
@@ -334,7 +336,9 @@ export function MediaGenerationSettings({ data }: { data: MediaGenerationData })
           ))}
         </ExtensionItemList>
       ) : (
-        <ExtensionNote>{t('Sign in to a provider that generates images, videos, or audio to choose a default.')}</ExtensionNote>
+        <ExtensionNote>
+          {t('Sign in to a provider that generates images, videos, or audio to choose a default.')}
+        </ExtensionNote>
       )}
       {catalogErrors.map(({ key, error }) => (
         <ErrorNotice key={key} error={error} />

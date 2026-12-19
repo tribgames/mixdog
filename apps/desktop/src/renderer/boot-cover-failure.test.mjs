@@ -57,7 +57,9 @@ test('the boot cover says what the start waits on, and a start that ended or is 
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    link: () => ({ closed: connection.status === 'closed' ? { message: 'connect ECONNREFUSED 127.0.0.1:6060' } : null }),
+    link: () => ({
+      closed: connection.status === 'closed' ? { message: 'connect ECONNREFUSED 127.0.0.1:6060' } : null,
+    }),
   };
   watchLocalCoreLink(connection);
   await act(async () => {

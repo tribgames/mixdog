@@ -174,7 +174,8 @@ export function useEditorLspSession({
       const lspDocument = api?.lspDocument;
       const epoch = lspAttachmentEpoch.current;
       if (!model || !lspDocument || !ownsDocument(model, epoch)) return false;
-      const saved = kind === 'save' ? { version: model.getVersionId(), content: savedContent ?? model.getValue() } : null;
+      const saved =
+        kind === 'save' ? { version: model.getVersionId(), content: savedContent ?? model.getValue() } : null;
       if (lspClosePromise.current) await lspClosePromise.current;
       if (lspOpenPromise.current) await lspOpenPromise.current.catch(() => undefined);
       if (!ownsDocument(model, epoch)) return false;
@@ -422,15 +423,16 @@ export function useEditorLspSession({
     const remote = currentRemoteConnectionState();
     const local = localCoreLink();
     linkInterrupted.current = remote !== null ? remote === 'reconnecting' : local === 'opening' || local === 'failed';
-    const stop = remote !== null
-      ? subscribeRemoteConnectionState(() => {
-          // Same-connection wake also passes through syncing, without releasing the document.
-          if (currentRemoteConnectionState() === 'reconnecting') lost();
-        })
-      : subscribeLocalCoreLink(() => {
-          if (localCoreLink() !== 'open') lost();
-          else if (linkInterrupted.current) resume();
-        });
+    const stop =
+      remote !== null
+        ? subscribeRemoteConnectionState(() => {
+            // Same-connection wake also passes through syncing, without releasing the document.
+            if (currentRemoteConnectionState() === 'reconnecting') lost();
+          })
+        : subscribeLocalCoreLink(() => {
+            if (localCoreLink() !== 'open') lost();
+            else if (linkInterrupted.current) resume();
+          });
     if (remote !== null) window.addEventListener(REMOTE_RECONNECTED_EVENT, resume);
     return () => {
       mountedRef.current = false;

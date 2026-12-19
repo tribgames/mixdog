@@ -114,12 +114,30 @@ test('useDraftStandbySync deduplicates re-renders and releases on model switch, 
   assert.deepEqual(calls.at(-1), { capability: 'noteDraftProviders', args: [[]] });
 
   // 6. Returning to ACP New Task, disconnecting, then reconnecting resyncs the provider.
-  await render({ leaves: newLeaf, selection: { kind: 'new' }, resolvedDraftPrefsFor: acpPrefs, connected: true, tick: 6 });
+  await render({
+    leaves: newLeaf,
+    selection: { kind: 'new' },
+    resolvedDraftPrefsFor: acpPrefs,
+    connected: true,
+    tick: 6,
+  });
   assert.deepEqual(calls.at(-1), { capability: 'noteDraftProviders', args: [['acp-antigravity']] });
   const countBeforeDisconnect = calls.length;
-  await render({ leaves: newLeaf, selection: { kind: 'new' }, resolvedDraftPrefsFor: acpPrefs, connected: false, tick: 7 });
+  await render({
+    leaves: newLeaf,
+    selection: { kind: 'new' },
+    resolvedDraftPrefsFor: acpPrefs,
+    connected: false,
+    tick: 7,
+  });
   assert.equal(calls.length, countBeforeDisconnect);
-  await render({ leaves: newLeaf, selection: { kind: 'new' }, resolvedDraftPrefsFor: acpPrefs, connected: true, tick: 8 });
+  await render({
+    leaves: newLeaf,
+    selection: { kind: 'new' },
+    resolvedDraftPrefsFor: acpPrefs,
+    connected: true,
+    tick: 8,
+  });
   assert.deepEqual(calls.at(-1), { capability: 'noteDraftProviders', args: [['acp-antigravity']] });
   assert.equal(calls.length, countBeforeDisconnect + 1);
 
@@ -159,11 +177,23 @@ test('useDraftStandbySync clears cached providers when navigating away or unmoun
   const sessionLeaf = [leaf('p1', [{ kind: 'session', id: 'sess-1' }], 'session:sess-1')];
 
   // 1. Connected on ACP draft -> warms.
-  await render({ leaves: newLeaf, selection: { kind: 'new' }, resolvedDraftPrefsFor: acpPrefs, connected: true, tick: 1 });
+  await render({
+    leaves: newLeaf,
+    selection: { kind: 'new' },
+    resolvedDraftPrefsFor: acpPrefs,
+    connected: true,
+    tick: 1,
+  });
   assert.deepEqual(calls, [{ capability: 'noteDraftProviders', args: [['acp-antigravity']] }]);
 
   // 2. Disconnect, then navigate away to a session while disconnected -> clears connection cache immediately.
-  await render({ leaves: newLeaf, selection: { kind: 'new' }, resolvedDraftPrefsFor: acpPrefs, connected: false, tick: 2 });
+  await render({
+    leaves: newLeaf,
+    selection: { kind: 'new' },
+    resolvedDraftPrefsFor: acpPrefs,
+    connected: false,
+    tick: 2,
+  });
   assert.equal(calls.length, 1);
   await render({
     leaves: sessionLeaf,
@@ -186,9 +216,21 @@ test('useDraftStandbySync clears cached providers when navigating away or unmoun
   assert.equal(calls.length, countBeforeReconnect);
 
   // 4. Returning to ACP draft, disconnecting, and unmounting while disconnected still clears cached demand.
-  await render({ leaves: newLeaf, selection: { kind: 'new' }, resolvedDraftPrefsFor: acpPrefs, connected: true, tick: 5 });
+  await render({
+    leaves: newLeaf,
+    selection: { kind: 'new' },
+    resolvedDraftPrefsFor: acpPrefs,
+    connected: true,
+    tick: 5,
+  });
   assert.deepEqual(calls.at(-1), { capability: 'noteDraftProviders', args: [['acp-antigravity']] });
-  await render({ leaves: newLeaf, selection: { kind: 'new' }, resolvedDraftPrefsFor: acpPrefs, connected: false, tick: 6 });
+  await render({
+    leaves: newLeaf,
+    selection: { kind: 'new' },
+    resolvedDraftPrefsFor: acpPrefs,
+    connected: false,
+    tick: 6,
+  });
   await act(async () => {
     root.unmount();
   });

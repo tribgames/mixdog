@@ -381,9 +381,7 @@ export function studioMakeVideoState({
   }
   return {
     enabled: false,
-    reason: isAudio
-      ? t('No connected video model supports audio.')
-      : t('No connected video model supports images.'),
+    reason: isAudio ? t('No connected video model supports audio.') : t('No connected video model supports images.'),
   };
 }
 
@@ -744,7 +742,9 @@ export function useStudioAssetPictureIndex({
             }
             setRemembered((current) => {
               const held = current.get(assetId);
-              return held && held.copyOf !== shownAs ? new Map(current).set(assetId, { ...held, copyOf: shownAs }) : current;
+              return held && held.copyOf !== shownAs
+                ? new Map(current).set(assetId, { ...held, copyOf: shownAs })
+                : current;
             });
           },
           () => undefined

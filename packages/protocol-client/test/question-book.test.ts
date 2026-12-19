@@ -102,15 +102,24 @@ test("a question this client missed the end of holds as its thread's result says
   book.dropped([request]);
   const result = (value: Obj) => note('thread/approvals/updated', { value: { toolApprovalResult: value } });
   const shown = (state: SessionFold) => shownCall(desktopSessionState(state, []).items, 'c1');
-  fold = book.folded('lead', sessionReducer.apply(fold, result({ id: 'itm_c1', approved: true, device: 'Pixel', at: 5 })));
+  fold = book.folded(
+    'lead',
+    sessionReducer.apply(fold, result({ id: 'itm_c1', approved: true, device: 'Pixel', at: 5 }))
+  );
   assert.deepEqual([shown(fold)?.result, shown(fold)?.answerUnknown], ['', true], 'answered, what was said unknown');
   const answers = [{ selected: ['A'] }, { selected: ['X', 'Y'], text: 'more' }];
   const rich = { id: 'itm_c1', approved: true, device: 'Pixel', at: 5, answers };
   fold = book.folded('lead', sessionReducer.apply(fold, result(rich)));
   assert.deepEqual([shown(fold)?.result, shown(fold)?.answerUnknown], [PICKED, undefined]);
-  fold = book.folded('lead', sessionReducer.apply(fold, result({ id: 'itm_c1', approved: true, device: 'Pixel', at: 5 })));
+  fold = book.folded(
+    'lead',
+    sessionReducer.apply(fold, result({ id: 'itm_c1', approved: true, device: 'Pixel', at: 5 }))
+  );
   assert.equal(shown(fold)?.result, PICKED, 'a poorer result does not replace it');
-  fold = book.folded('lead', sessionReducer.apply(fold, note('item/completed', { turnId: T, item: recorded('c1', PICKED) })));
+  fold = book.folded(
+    'lead',
+    sessionReducer.apply(fold, note('item/completed', { turnId: T, item: recorded('c1', PICKED) }))
+  );
   assert.equal(fold.heldQuestions, undefined, 'the record superseded it');
   assert.equal(shown(fold)?.result, PICKED);
 });

@@ -215,7 +215,11 @@ test('only the newest renewal of a preview sets its URL, whichever answers last'
     renewals[2]();
   });
   await settle();
-  assert.equal(previewState.url, 'https://host.test/m?sid=4', 'an older renewal answering last never replaces the newest URL');
+  assert.equal(
+    previewState.url,
+    'https://host.test/m?sid=4',
+    'an older renewal answering last never replaces the newest URL'
+  );
   assert.equal(olderSettled, true, 'a replaced renewal settles with the newest one');
 });
 
