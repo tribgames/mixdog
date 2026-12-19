@@ -42,6 +42,7 @@ import {
 } from './remote-chat-host';
 import { phoneCapabilityLane } from './remote-capability-lane';
 import { followSessionStates, type SessionStateFollower } from './remote-session-states';
+import { remoteCatchUpChanged, setRemoteCatchUpSource } from './remote-catch-up';
 import { phoneTransferCall } from './remote-transfer-call';
 import { remoteSessionIdOf, withRemoteSession } from '../shared/blank-snapshot.ts';
 import { pageLanded, pageWindow, remoteSession } from '../shared/core-lanes/session-page';
@@ -638,11 +639,14 @@ export function createChatAdapter(options: {
     calls,
     install(host) {
       let off: (() => void) | undefined;
+      let offCatchUpSource: (() => void) | undefined;
       let stopped = false;
       // The roster is one client's: a client that replaces it (a re-pairing in the same page) starts from nothing.
       const retire = (): void => {
         off?.();
         off = undefined;
+        offCatchUpSource?.();
+        offCatchUpSource = undefined;
         feeds.get(host.ctx)?.retire();
         feeds.delete(host.ctx);
         followers.get(host.ctx)?.stop();
@@ -671,8 +675,10 @@ export function createChatAdapter(options: {
           },
           decorate: (state) => decorated(chat, state),
           stateOf: (threadId) => sessionStateOf(client, threadId),
+          onPendingChange: remoteCatchUpChanged,
         });
         followers.set(host.ctx, follower);
+        offCatchUpSource = setRemoteCatchUpSource((threadId) => follower.pending(threadId));
       });
       // The page's view settled (remote-shim-api.ts `setVisibleSessions`): the threads it let go of end as unloaded. Only a page
       // that is handed its clients has a follower, and a view.

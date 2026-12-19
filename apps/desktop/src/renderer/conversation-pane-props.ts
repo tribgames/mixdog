@@ -110,4 +110,10 @@ export type ConversationProps = {
   /** The transcript list is held back one frame behind the cover; the shell
    *  and composer are already mounted. */
   transcriptListHeld?: boolean;
+  /** Moves on the commit that brings the conversation up to date after the page was away (conversation-return-hold.ts):
+   *  that commit is painted as one restore. */
+  restoreRevision?: number;
+  /** The lane the transcript's rows show while it differs from `snapshot` (held over the page's return,
+   *  conversation-return-hold.ts); the composer and every control read `snapshot`. */
+  transcriptSnapshot?: Snapshot;
 };

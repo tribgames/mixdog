@@ -7,6 +7,7 @@ import { connect, sessionReducer } from '../../../../packages/protocol-client/sr
 import { MockNetwork } from '../../../../packages/protocol-client/src/mock.ts';
 import { phoneChatAdapter } from './remote-protocol-chat.ts';
 import { createRemoteSessionInbox } from './remote-session-inbox.ts';
+import { remoteCatchUpPending, subscribeRemoteCatchUp } from './remote-catch-up.ts';
 import { totalBudgetedChars } from './renderer-cache-budget.ts';
 
 const protocolOptions = JSON.parse(
@@ -249,6 +250,10 @@ test('a surviving phone feed publishes only the folded wake head, then every liv
     return () => {};
   };
   t.after(adapter.install(page.host));
+  // What the conversation's return reads (remote-catch-up.ts): whether t1's publications are held, and what was published
+  // when it was told.
+  const notices = [];
+  t.after(subscribeRemoteCatchUp(() => notices.push([remoteCatchUpPending('t1'), page.seen.length])));
   const folded = (seq) =>
     new Promise((resolve) => {
       const off = client.store.subscribe(() => {
@@ -262,6 +267,8 @@ test('a surviving phone feed publishes only the folded wake head, then every liv
   await first;
   const original = page.seen[0].snapshot.snapshotRevision;
   catchUp(true);
+  assert.equal(remoteCatchUpPending('t1'), true, 'away, the thread\'s publications are held');
+  const away = notices.length;
   for (const seq of [2, 4]) {
     const arrived = folded(seq + 1);
     frame(phone.conn(), c, 't1', `Read ${seq}`, seq);
@@ -287,6 +294,12 @@ test('a surviving phone feed publishes only the folded wake head, then every liv
   assert.equal(await confirming, true);
   catchUp(false);
   assert.equal(page.seen[1].snapshot.desktopSessionTitle, '20', 'the last fold need not be a frame');
+  assert.equal(remoteCatchUpPending('t1'), false, 'the confirmed wake ends the hold');
+  assert.deepEqual(
+    notices.slice(away).find(([pending]) => !pending),
+    [false, 2],
+    'the hold is told ended only once what it held is published'
+  );
   const revision = page.seen[1].snapshot.catchUpRevision;
   assert.ok(revision > 0);
   assert.equal(page.seen[1].snapshot.snapshotRevision, original);
@@ -463,6 +476,32 @@ test('"show full output" of an aggregate\'s member reads the row from the core u
   );
   stop();
   await phone.client.close();
+});
+
+test('a return whose connection drops stays pending until the restored subscription publishes the thread', async (t) => {
+  const c = core();
+  const phone = await realClient(c.serve);
+  t.after(() => phone.client.close());
+  const adapter = phoneChatAdapter();
+  const page = pageOf(phone.client);
+  let catchUp;
+  page.host.onCatchUp = (listener) => {
+    catchUp = listener;
+    return () => {};
+  };
+  t.after(adapter.install(page.host));
+  await phone.client.resumeThread('t1', { lastItems: 50 });
+  await settled();
+  const notices = [];
+  t.after(subscribeRemoteCatchUp(() => notices.push([remoteCatchUpPending('t1'), page.seen.length])));
+  catchUp(true);
+  const before = page.seen.length;
+  await phone.redial();
+  await settled();
+  assert.ok(page.seen.length > before, 'the restore publishes the thread');
+  assert.equal(remoteCatchUpPending('t1'), false);
+  const ended = notices.find(([pending]) => !pending);
+  assert.ok(ended && ended[1] > before, `the hold is told ended only once the restore is published, not ${ended}`);
 });
 
 test('a thread the core lost while the phone was away ends on the page as gone, once; a released one as unloaded, once', async () => {

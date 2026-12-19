@@ -33,6 +33,17 @@ import { ConversationFindBar, isConversationFindChord, useConversationFind } fro
 import { ConversationFindQueryContext } from './conversation-find-hint';
 import { useMobileRemoteSurface } from './mobile-surface';
 
+/** Whether `revision` is a new defined value in this commit: true until the commit that shows it has landed. A revision that
+ *  goes away is no arrival. */
+function useRevisionArrival(revision: string | number | undefined): boolean {
+  const [painted, setPainted] = useState(revision);
+  // The live row also subscribes on its own. End the arrival on commit, not on the shell's next update.
+  useLayoutEffect(() => {
+    if (revision !== painted) setPainted(revision);
+  }, [revision, painted]);
+  return revision !== undefined && revision !== painted;
+}
+
 export function Conversation(props: ConversationProps) {
   const {
     snapshot,
@@ -78,8 +89,10 @@ export function Conversation(props: ConversationProps) {
     draftMode,
     warmPaintHandoff
   );
+  // The rows' lane: held over the page's return while everything else reads the live one.
+  const rowsSnapshot = props.transcriptSnapshot ?? snapshot;
   const source = useConversationTranscriptSource({
-    snapshot,
+    snapshot: rowsSnapshot,
     historySessionId: draftMode ? '' : routeSessionId,
     transcriptSessionKey,
     transcriptPending,
@@ -132,7 +145,7 @@ export function Conversation(props: ConversationProps) {
     source,
     sessionKey: transcriptSessionKey,
     draftMode,
-    snapshot,
+    snapshot: rowsSnapshot,
     pendingItems,
     steerItems,
     optimisticActivityStartedAt,
@@ -145,7 +158,8 @@ export function Conversation(props: ConversationProps) {
     onTranscriptHiddenChange,
   });
   const { renderTranscriptRow, turnLoop } = useConversationRowRenderer({
-    snapshot,
+    snapshot: rowsSnapshot,
+    controlsBusy: Boolean(snapshot.busy),
     disclosureScope: String(routeSnapshot.sessionId || 'new-task'),
     readOnly,
     transitioning,
@@ -172,16 +186,14 @@ export function Conversation(props: ConversationProps) {
         : null,
     offered: surfaceVisible,
   });
-  const revision =
-    phone && (snapshot.snapshotRevision !== undefined || snapshot.catchUpRevision !== undefined)
-      ? `${snapshot.snapshotRevision}:${snapshot.catchUpRevision}`
+  const caughtUp =
+    phone && (rowsSnapshot.snapshotRevision !== undefined || rowsSnapshot.catchUpRevision !== undefined)
+      ? `${rowsSnapshot.snapshotRevision}:${rowsSnapshot.catchUpRevision}`
       : undefined;
-  const [paintedRevision, setPaintedRevision] = useState(revision);
-  const restoring = revision !== undefined && revision !== paintedRevision;
-  // The live row also subscribes on its own. End the restore on commit, not on the shell's next update.
-  useLayoutEffect(() => {
-    if (revision !== paintedRevision) setPaintedRevision(revision);
-  }, [revision, paintedRevision]);
+  // The phone's caught-up feed, or the lane the pane shows on the page's return (every surface).
+  const caughtUpArrives = useRevisionArrival(caughtUp);
+  const returnArrives = useRevisionArrival(props.restoreRevision);
+  const restoring = caughtUpArrives || returnArrives;
   const reveal = turnRowsRevealOf(timeline.transcriptRows);
   const links = useConversationLinkSurfaces(props, {
     // Per-turn changed-files cards. A read-only view mounts none: their
@@ -236,7 +248,8 @@ export function Conversation(props: ConversationProps) {
         className={`conversation${readOnly ? ' conversation-read-only' : ''}`}
         ref={view.conversation}
         data-chat-mode={agentMode ? 'agent' : undefined}
-        data-transcript-entering={timeline.transcriptRevealed ? undefined : 'true'}
+        // A restore's commit stands at once, as an entry does: what it changes lands without easing.
+        data-transcript-entering={timeline.transcriptRevealed && !restoring ? undefined : 'true'}
         onKeyDownCapture={(event) => {
           if (isConversationFindChord(event.nativeEvent)) {
             event.preventDefault();

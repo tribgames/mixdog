@@ -424,6 +424,7 @@ function chatCopyText(rows: readonly TranscriptRowModel[], index: number, card: 
 /** Renders one transcript row with the pane's retry and disclosure scope. */
 export function useConversationRowRenderer({
   snapshot,
+  controlsBusy,
   disclosureScope,
   readOnly,
   transitioning,
@@ -444,6 +445,8 @@ export function useConversationRowRenderer({
   /** The rows begin with the conversation's first message: no older history is left to load above them. */
   historyStart?: boolean;
   snapshot: Snapshot;
+  /** The live lane's busy, when the rows show another lane (held over the page's return): the rows' controls read it. */
+  controlsBusy?: boolean;
   disclosureScope: string;
   readOnly: boolean;
   transitioning: boolean;
@@ -466,7 +469,7 @@ export function useConversationRowRenderer({
   const latestCompletion = liveItems[lastTurnEnd(liveItems)];
   const snapshotBusy = Boolean(snapshot.busy);
   const snapshotSessionId = String(snapshot.sessionId || '').trim();
-  const retryDisabled = snapshotBusy || transitioning;
+  const retryDisabled = (controlsBusy ?? snapshotBusy) || transitioning;
   const { label } = useRoomContacts(agentMode);
   // Sessions waiting for the user now: a wait report shows only for them.
   const waiting = useSessionAttentionIndex().needsUser;

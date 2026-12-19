@@ -34,6 +34,7 @@ import { SessionUnavailableCover } from './session-unavailable-cover';
 import { usePanePresentation } from './pane-presentation';
 import { defaultSessionLaneStore, useSessionLane, useSessionLaneSelector } from './session-lane-store';
 import { useSessionLaneRead } from './use-session-lane-read';
+import { useReturnHold } from './conversation-return-hold';
 import { useSessionEntryTrace } from './use-session-entry-trace';
 import { requestSessionRead } from './session-read-request';
 export { requestSessionRead } from './session-read-request';
@@ -425,6 +426,9 @@ export const PaneConversation = memo(function PaneConversation({
     desktopConversationShellSnapshotsEqual,
     !hidden && !heldSnapshot
   );
+  // The transcript's rows keep what the page left until its return is ready (conversation-return-hold.ts); the store,
+  // the composer and every control read the live lane.
+  const returnHold = useReturnHold(heldSnapshot ? '' : sessionId, liveLane);
   const presentation = usePanePresentation();
   // The visit this conversation took its pane in by a switch (below): presented over the session's current state.
   const [coveredVisit, setCoveredVisit] = useState(-1);
@@ -532,6 +536,8 @@ export const PaneConversation = memo(function PaneConversation({
   // is told under that name, which is the one the cover waits for.
   const routeSnapshot = usePresentedRouteSnapshot(laneView, presentedSessionId);
   const paneSnapshot = hidden ? EMPTY_SNAPSHOT : routeSnapshot;
+  const rowsHeld = returnHold.held && !hidden && presentedSessionId === sessionId;
+  const transcriptSnapshot = rowsHeld && returnHold.lane ? paneConversationView(returnHold.lane) : undefined;
   const paintGate = conversationSwitchPaintGate(heldPaintId, incomingPaintId, {
     hidden,
     promotingFromDraft,
@@ -625,8 +631,10 @@ export const PaneConversation = memo(function PaneConversation({
     [presentedSessionId, hidden]
   );
   const renderAssistantRow = useCallback(
-    (row: TranscriptAssistantRowProps) => <PaneAssistantRow {...row} sessionId={sessionId} hidden={hidden} />,
-    [sessionId, hidden]
+    (row: TranscriptAssistantRowProps) => (
+      <PaneAssistantRow {...row} sessionId={sessionId} hidden={hidden || rowsHeld} />
+    ),
+    [sessionId, hidden, rowsHeld]
   );
   // A lane the core ended is known gone as it ends: the pane says so without waiting out a read of it.
   const ended = useSyncExternalStore(
@@ -700,6 +708,8 @@ export const PaneConversation = memo(function PaneConversation({
         usageReadout={usageReadout}
         transcriptCover={unavailable ? undefined : surfaceCover}
         transcriptListHeld={listHeld && showingIncoming}
+        transcriptSnapshot={transcriptSnapshot}
+        restoreRevision={returnHold.restoreRevision}
       />
       {/* Until the session's lane is in hand its composer can only be drawn for no session, or for the one the pane
           leaves: the conversation is covered whole, composer included, and its own composer shows with its lane. */}

@@ -20,6 +20,8 @@ export interface SessionStateFollower {
   republish(threadId: string): boolean;
   /** Hold publications while away; release them at the confirmed wake head. */
   catchUp(holding: boolean, threadId?: string): void;
+  /** A publication of the thread is held: the page was away and its wake is not confirmed, or it waits on its resume. */
+  pending(threadId: string): boolean;
   /** This client is replaced or the page closes: nothing of it is published after this. */
   stop(): void;
 }
@@ -32,6 +34,8 @@ export function followSessionStates(
     decorate(state: unknown): SessionSnapshot;
     /** The current state of a thread this client folds (`sessionStateOf`). */
     stateOf(threadId: string): unknown;
+    /** `pending` may have changed for some thread: told after what it released is published. */
+    onPendingChange?(): void;
   }
 ): SessionStateFollower {
   // Threads whose lane is live on the page, and threads the page was shown and that ended as unloaded (their baseline is kept).
@@ -51,6 +55,8 @@ export function followSessionStates(
   const catchUpRevisions = new Map<string, number>();
   const deferred = new Map<string, { replay: boolean; buffered: boolean; waiting: boolean }>();
   const observed = new Map<string, object>();
+  // Threads held when the connection dropped: their catch-up now comes with the restored subscription.
+  const resuming = new Set<string>();
   let caughtUp: Set<string> | undefined;
   const holding = (id: string): boolean => caughtUp !== undefined && !caughtUp.has(id);
   const positionOf = (threadId: string): DesktopStreamPosition | undefined => {
@@ -134,11 +140,14 @@ export function followSessionStates(
       frameSource: 'live',
       ...(streamPosition ? { streamPosition } : {}),
     });
+    const resumed = resuming.delete(threadId);
+    if (due || resumed) options.onPendingChange?.();
     return true;
   };
   const forget = (threadId: string): void => {
     caughtUp?.delete(threadId);
-    deferred.delete(threadId);
+    const resumed = resuming.delete(threadId);
+    if (deferred.delete(threadId) || resumed) options.onPendingChange?.();
     observed.delete(threadId);
     catchUpRevisions.delete(threadId);
     fallbackRevisions.delete(threadId);
@@ -189,9 +198,11 @@ export function followSessionStates(
     }
   });
   const offDeleted = client.on((event) => {
-    if (event.type === 'status' && event.status.state !== 'ready') {
+    if (event.type === 'status' && event.status.state !== 'ready' && (caughtUp || deferred.size)) {
+      for (const id of observed.keys()) if (holding(id) || deferred.has(id)) resuming.add(id);
       caughtUp = undefined;
       deferred.clear();
+      options.onPendingChange?.();
     }
     const note = event.type === 'notification' ? event.notification : undefined;
     const threadId = (note?.params as { threadId?: unknown } | undefined)?.threadId;
@@ -210,6 +221,7 @@ export function followSessionStates(
       if (stopped) return;
       if (pending) {
         caughtUp = new Set();
+        options.onPendingChange?.();
         return;
       }
       if (!caughtUp) return;
@@ -220,6 +232,10 @@ export function followSessionStates(
         if (client.threadSubscription(id).followed) show(id);
         else unload(id);
       }
+      options.onPendingChange?.();
+    },
+    pending(threadId) {
+      return !stopped && (holding(threadId) || deferred.has(threadId) || resuming.has(threadId));
     },
     stop() {
       stopped = true;
@@ -227,6 +243,7 @@ export function followSessionStates(
       shown.clear();
       released.clear();
       deferred.clear();
+      resuming.clear();
       observed.clear();
       catchUpRevisions.clear();
       fallbackRevisions.clear();

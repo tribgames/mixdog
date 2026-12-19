@@ -13,6 +13,7 @@ import { PaneConversation } from '../app-snapshot-views';
 import { AgentSessionPanel } from '../AgentSessionPanel';
 import { PaneWorkspace } from '../PaneWorkspace';
 import { defaultSessionLaneStore } from '../session-lane-store';
+import { remoteCatchUpChanged, setRemoteCatchUpSource } from '../remote-catch-up';
 import { publishSessionRailSlot } from '../session-rail-layout';
 import {
   activateTabInPaneLeaf,
@@ -1405,6 +1406,9 @@ const rowText = (leafId, key) =>
     ?.textContent ?? null;
 
 installChatTextSize();
+// The sessions whose publications the phone's feed holds after the page was away (`rig.catchUp`).
+let catchingUp = new Set();
+setRemoteCatchUpSource((id) => catchingUp.has(id));
 let panelHost = null;
 createRoot(document.getElementById('root')).render(<Workspace />);
 window.rig = {
@@ -1453,6 +1457,12 @@ window.rig = {
     watchingCalls = true;
   },
   store: defaultSessionLaneStore,
+  /** The phone's feed holds the publications of sessions `ids` after the page was away, or (none) releases them, as its
+   *  wake confirmation does (remote-session-states.ts `pending`). */
+  catchUp(ids = []) {
+    catchingUp = new Set(ids);
+    remoteCatchUpChanged();
+  },
   /** Every pane draws its side dock, folded, and its session panel beside the conversation (`sideDock`). */
   dock() {
     docked = true;
