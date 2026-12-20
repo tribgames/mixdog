@@ -201,7 +201,7 @@ path. The handoff downloads the worker's manifest by artifact ID and stages the 
   existing tag at another commit fails the run. `publish`, `publish-npm`, `publish-mobile-android`, `publish-mobile-ios` and `submit-mobile-ios-review` need `push-release-refs`.
   `publish-npm`, `publish-mobile-android` and `publish-mobile-ios` also need `publish`: the npm package, Android APK (`mobile-vX.Y.Z`) and iOS archive (TestFlight) go out only once the desktop release is public.
   A failed `publish-npm` fails Deploy without blocking the mobile releases or `deploy-relay`, which serves the matching web client.
-  `recover-relay.yml` is restricted to the public v1.5.6 release while it is Latest. It gates the recovery commit and verifies the original tag and archive digest before restaging the web client. It never republishes desktop, npm or mobile artifacts.
+  `recover-relay.yml` is restricted to the public v1.5.8 release while it is Latest. It gates the recovery commit, builds its Linux x64 relay and verifies the original tag and staged-archive digest before deploying the released web client with that relay. It never republishes desktop, npm or mobile artifacts.
   A finished Deploy run's candidate refs are deleted seven days after it
   ended, with its staging artifacts (`candidate-refs-cleanup.yml`). Every artifact a gate
   call produces or consumes (manifest, evidence, listings, the core-tests archive, `mixdogd-dev`) is scoped to the run and named by

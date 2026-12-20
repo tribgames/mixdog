@@ -1813,7 +1813,7 @@
       "deploy.yml#prepare-app": "49793b896aa5e83dd7b41823365f214e9f22523938c5ba9b7a4e09b321ee15f6",
       "deploy.yml#candidate-cleanup": "202b50ceaf4963243e682c4642f6d5c64ead9e5dcb609cc649ff8629daff4b78",
       "recover-relay.yml#coverage-gate": "1c00bfbc6d0536c2448471207f17a3858b4393b3755a3f92b6f50074dbb3ab51",
-      "recover-relay.yml#recover": "4483e26a0ef40e236daab6978fe3840848b92f0c2e2c49cd07f78078841c649d",
+      "recover-relay.yml#recover": "e943bb71a01a8fd8ddfa422bdbfdc25fe2ae7c2cb1e86f31f177b2c242f50543",
       "release.yml#push-release-refs": "c48503f18a3d5cf549f5db1891260938d31a73733e41d1bbf1933dc41ab40260",
       "refresh-runtime-manifest.yml#authorize": "96db9520b2513bbd5c55b2bbc8765896a728ea0a8cebcecbf7f88f8e9533ca94",
       "refresh-runtime-manifest.yml#refresh": "0b1b9fb89bb9fb81d443a2bd79fa0dc6dc61a15a6d7cbddc2f51750288efc060"
@@ -1898,6 +1898,12 @@
       "workflow": "refresh-runtime-manifest.yml",
       "job": "authorize",
       "reason": "authorizes a default-branch dispatch and resolves its immutable commit; writes nothing",
+      "owner": "release-engineering"
+    },
+    {
+      "workflow": "recover-relay.yml",
+      "job": "mixdogd-linux-x64",
+      "reason": "builds the Linux x64 relay of the recovery commit into run artifacts; recover verifies its provenance before deploying",
       "owner": "release-engineering"
     },
     {

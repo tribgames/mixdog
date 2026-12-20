@@ -1,4 +1,4 @@
-name: Recover v1.5.6 web relay
+name: Recover v1.5.8 web relay
 
 on:
   workflow_dispatch:
@@ -20,8 +20,19 @@ jobs:
     secrets:
       RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
 
+  # The v1.5.8 relay binary refused its renderer (129 assets, readiness capped at 128); this run's commit carries the fix.
+  mixdogd-linux-x64:
+    uses: ./.github/workflows/mixdogd-build.yml
+    permissions:
+      contents: read
+    with:
+      ref: ${{ github.sha }}
+      platforms: linux-x64
+    secrets:
+      RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+
   recover:
-    needs: coverage-gate
+    needs: [coverage-gate, mixdogd-linux-x64]
     if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
@@ -38,36 +49,44 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
-      - name: Verify the public tag and original Deploy archive
+      - name: Verify the public tag, the fixed commit and the original staged relay
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v1.5.6
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v1.5.6" --jq .object.sha)" = 646d971ab8142bfc508153560a46413297c6c1fe
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17010558648/zip" > relay.zip
-          echo '1d27a608d7e2f72c018e03cab29bf52332e7a8a457991c5e7df3fc24f552894e  relay.zip' | sha256sum --check
-      - name: Restage the original renderer without its old precompression
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v1.5.8
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v1.5.8" --jq .object.sha)" = aefca9dfc607907d558760e772692df6ce892b93
+          case "$(gh api "repos/$GITHUB_REPOSITORY/compare/355dc537b537c949897cf4875f548ada7e1d9a4c...$GITHUB_SHA" --jq .status)" in
+            ahead | identical) ;;
+            *) exit 1 ;;
+          esac
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17380965140/zip" > relay.zip
+          echo '58549aabc5dd205d2520fea8304c037ab6309de3b07f13122a9f5796412a3986  relay.zip' | sha256sum --check
+      - name: Download the relay binary built from this commit
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: mixdog-relay-x86_64-unknown-linux-gnu
+          path: relay-build
+      - name: Stage the released renderer with the fixed relay binary
         shell: bash
         run: |
           set -euo pipefail
+          test "$(node source/scripts/relay-artifact.mjs verify relay-build x86_64-unknown-linux-gnu)" = "$GITHUB_SHA"
           python3 - <<'PY'
           from zipfile import ZipFile
           with ZipFile("relay.zip") as archive:
               for path in archive.namelist():
-                  if path.startswith("renderer/") and not path.endswith(".br"):
-                      archive.extract(path, "source/apps/desktop/out")
-                  elif path == "mixdog-relay" or path.startswith("deploy/"):
+                  if path.startswith("renderer/") or path.startswith("deploy/"):
                       archive.extract(path, "apps/relay")
           PY
-          node source/apps/relay/scripts/stage-web.mjs
-          mv source/apps/relay/renderer apps/relay/
+          diff -r apps/relay/deploy source/apps/relay/deploy
+          install -m 0755 relay-build/mixdog-relay apps/relay/mixdog-relay
       - name: Verify the published Android download
         id: android
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node source/scripts/mobile-release.mjs link --require=mobile-v0.1.29
+        run: node source/scripts/mobile-release.mjs link --require=mobile-v0.1.30
       - name: Configure pinned production SSH identity
         env:
           RELAY_SSH_KEY: ${{ secrets.RELAY_SSH_KEY }}
@@ -84,6 +103,6 @@ jobs:
           RELAY_PORT: ${{ vars.RELAY_PORT }}
           RELAY_USER: ${{ vars.RELAY_USER }}
           RELAY_DOMAIN: ${{ vars.RELAY_DOMAIN }}
-          RELEASE_TAG: v1.5.6
+          RELEASE_TAG: v1.5.8
           ANDROID_URL: ${{ steps.android.outputs.url }}
         run: bash source/scripts/ci/deploy-production-relay.sh
