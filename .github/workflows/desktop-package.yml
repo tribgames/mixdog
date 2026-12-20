@@ -42,9 +42,17 @@ on:
         required: false
         type: string
         default: ""
+      # The SHA-256 of the prepared runtime tar, which a prepare job on the project's own runner also keeps on that machine:
+      # a package job there takes the kept copy instead of downloading the artifact only when its bytes have this digest.
+      prepared_runtime_sha256:
+        required: false
+        type: string
+        default: ""
     outputs:
       prepared_runtime_id:
         value: ${{ jobs.prepare.outputs.prepared_runtime_id }}
+      prepared_runtime_sha256:
+        value: ${{ jobs.prepare.outputs.prepared_runtime_sha256 }}
       windows_runtime_receipt_id:
         value: ${{ jobs.prepare.outputs.windows_runtime_receipt_id }}
       assets:
@@ -95,6 +103,7 @@ jobs:
     runs-on: ${{ inputs.runner }}
     outputs:
       prepared_runtime_id: ${{ steps.prepared-runtime-artifact.outputs.artifact-id }}
+      prepared_runtime_sha256: ${{ steps.prepared-runtime-kept.outputs.sha256 }}
       windows_runtime_receipt_id: ${{ steps.windows-runtime-receipt.outputs.artifact-id }}
     timeout-minutes: 45
     permissions:
@@ -361,6 +370,21 @@ jobs:
       - name: Pack the prepared runtime
         shell: bash
         run: COPYFILE_DISABLE=1 tar -cf - -C apps/desktop .runtime > "$RUNNER_TEMP/prepared-runtime.tar"
+      # The project's own macOS runner also packages this lane (release.yml): it keeps the tar under its digest so `package`
+      # there skips downloading what this machine uploaded. Kept copies older than a day are removed here.
+      - name: Keep the prepared runtime on this runner
+        id: prepared-runtime-kept
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          keep="$HOME/.mixdog-ci/prepared-runtime"
+          mkdir -p "$keep"
+          find "$keep" -type f -mtime +1 -delete
+          sha=$(node -e 'const h = require("node:crypto").createHash("sha256"); require("node:fs").createReadStream(process.argv[1]).on("data", (d) => h.update(d)).on("end", () => console.log(h.digest("hex")))' "$RUNNER_TEMP/prepared-runtime.tar")
+          cp "$RUNNER_TEMP/prepared-runtime.tar" "$keep/$sha.tar.partial"
+          mv "$keep/$sha.tar.partial" "$keep/$sha.tar"
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
       - name: Upload the prepared runtime
         id: prepared-runtime-artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -477,7 +501,34 @@ jobs:
           if [ "${{ inputs.platform }}" = "win32" ]; then
             [[ "$WINDOWS_RECEIPT_ID" =~ ^[0-9]+$ ]]
           fi
+      # The copy is checked after it is taken into this job's own folder, so the bytes unpacked are the bytes that matched.
+      - name: Take the prepared runtime this runner kept
+        id: prepared-runtime-kept
+        if: runner.environment == 'self-hosted' && inputs.prepared_runtime_sha256 != ''
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ inputs.prepared_runtime_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          kept="$HOME/.mixdog-ci/prepared-runtime/$EXPECTED_SHA256.tar"
+          if [ ! -f "$kept" ]; then
+            echo "taken=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          taken="$RUNNER_TEMP/prepared-runtime/prepared-runtime.tar"
+          mkdir -p "$(dirname "$taken")"
+          cp "$kept" "$taken"
+          actual=$(node -e 'const h = require("node:crypto").createHash("sha256"); require("node:fs").createReadStream(process.argv[1]).on("data", (d) => h.update(d)).on("end", () => console.log(h.digest("hex")))' "$taken")
+          if [ "$actual" != "$EXPECTED_SHA256" ]; then
+            echo "::warning title=Kept prepared runtime refused::$kept has digest $actual, not $EXPECTED_SHA256; downloading the artifact."
+            rm -f "$taken"
+            echo "taken=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "taken=true" >> "$GITHUB_OUTPUT"
       - name: Download the prepared runtime
+        if: steps.prepared-runtime-kept.outputs.taken != 'true'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           artifact-ids: ${{ inputs.prepared_runtime_id }}

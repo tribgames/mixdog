@@ -847,6 +847,7 @@ jobs:
       artifact_arch: arm64
       target: mac
       prepared_runtime_id: ${{ needs.desktop-darwin-arm64-prepare.outputs.prepared_runtime_id }}
+      prepared_runtime_sha256: ${{ needs.desktop-darwin-arm64-prepare.outputs.prepared_runtime_sha256 }}
     secrets:
       MAC_CERTIFICATE_P12_BASE64: ${{ secrets.MAC_CERTIFICATE_P12_BASE64 }}
       MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
