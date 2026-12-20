@@ -5,6 +5,8 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
+## v1.5.8 - 2026-12-20
+
 Le harness d’agents amélioré de Mixdog permet de personnaliser tous ses prompts dans Réglages et réutilise davantage de texte en cache pour augmenter le taux de succès du cache de prompt.
 
 ### Nouvelles fonctionnalités

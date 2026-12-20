@@ -4,6 +4,8 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
+## v1.5.8 - 2026-12-20
+
 Il nuovo harness degli agenti di Mixdog consente di personalizzare tutti i suoi prompt nelle Impostazioni e riutilizza più testo per aumentare la percentuale di riscontri nella cache dei prompt.
 
 ### Nuove funzionalità

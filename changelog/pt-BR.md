@@ -4,6 +4,8 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+## v1.5.8 - 2026-12-20
+
 Com as melhorias no harness de agentes do Mixdog, você pode personalizar todos os prompts do harness em Configurações, e o reaproveitamento de mais texto aumenta a taxa de acertos do cache de prompt.
 
 ### Novos recursos
