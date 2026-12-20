@@ -26,6 +26,8 @@ Mixdog cải tiến Harness của agent để bạn có thể tùy chỉnh mọi
 - Thời gian suy nghĩ bao gồm cả phần suy luận ẩn. Thời gian làm việc không còn tính thời gian chờ bạn trả lời hoặc phê duyệt.
 - Bộ đếm token trực tiếp tính cả đối số công cụ và phần suy luận, điều chỉnh theo lượng đầu ra tính phí sau mỗi lần gọi và đặt lại về 0 sau khi nén.
 - Tốc độ tok/s tức thời và của cả phiên được tính bằng số token đầu ra tính phí chia cho thời gian tạo nội dung, nếu đo được, thay vì tổng thời gian xử lý yêu cầu.
+- Để tiết kiệm bộ nhớ, Mixdog dỡ hầu hết các cuộc trò chuyện bạn không xem sau khoảng 1 phút thay vì 10 phút.
+- Mixdog giảm ghi đĩa: bỏ qua danh sách chat và cookie không đổi, gộp cập nhật chỉ mục và tránh sao chép lặp khi theo dõi thay đổi.
 - Mục Mức dùng có bảng đơn giản hơn trên máy tính và điện thoại, phần tóm tắt 2×2 trên điện thoại và biểu tượng nhà cung cấp hình tròn ở thanh bên.
 - Bỏ hiệu ứng làm mờ nền để cuộn trò chuyện mượt hơn trên điện thoại. Các nút dưới tin nhắn nhỏ hơn và các bảng trượt ra từ vị trí bạn thả tay (#645).
 

@@ -27,6 +27,8 @@ Le harness d’agents amélioré de Mixdog permet de personnaliser tous ses prom
 - Le temps de réflexion inclut la réflexion masquée. Le temps de travail exclut désormais l’attente de vos réponses ou approbations.
 - Le compteur de tokens en direct inclut les arguments des outils et le raisonnement, s’aligne sur la sortie facturée après chaque appel et repart de zéro après compactage.
 - Les tok/s en direct et par session correspondent aux tokens de sortie facturés divisés par la durée de génération, si elle est connue, plutôt que par la durée totale de la requête.
+- Pour économiser la mémoire quand de nombreuses discussions sont ouvertes, Mixdog décharge la plupart des discussions masquées après environ une minute au lieu de dix.
+- Mixdog écrit moins sur disque : listes de discussions et cookies inchangés ignorés, mises à jour de l’index regroupées et suivi des modifications sans copies répétées.
 - Utilisation présente des tableaux simplifiés sur ordinateur et téléphone, un résumé en grille 2×2 sur téléphone et des icônes de fournisseurs rondes dans la barre latérale.
 - Sur téléphone, le défilement est plus fluide sans flou d’arrière-plan. Les boutons des messages sont plus petits et les panneaux se ferment depuis le point de relâchement (#645).
 

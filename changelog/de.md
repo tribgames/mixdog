@@ -26,6 +26,8 @@ Mit dem verbesserten Agenten-Harness von Mixdog lassen sich alle Harness-Prompts
 - Die Denkzeit umfasst auch verborgene Denkschritte. Die Arbeitszeit schließt Wartezeiten auf Ihre Antworten oder Freigaben nicht mehr ein.
 - Der Live-Tokenzähler erfasst auch Tool-Argumente und Denkschritte, wird nach jedem Aufruf an die abgerechnete Ausgabe angepasst und nach der Komprimierung zurückgesetzt.
 - Die tok/s für den laufenden Vorgang und die Sitzung berechnen sich aus abgerechneten Ausgabetokens geteilt durch die Generierungsdauer, sofern verfügbar, sonst durch die gesamte Anfragedauer.
+- Mixdog entlädt die meisten nicht angezeigten Chats nach etwa einer statt zehn Minuten. Das spart Arbeitsspeicher bei vielen offenen Chats.
+- Mixdog schreibt seltener auf den Datenträger: Unveränderte Chatlisten und Cookies werden übersprungen, Suchindexänderungen gebündelt und wiederholte Kopien bei der Änderungsverfolgung vermieden.
 - „Nutzung“ zeigt auf Desktop und Smartphone einfachere Tabellen, auf dem Smartphone eine 2×2-Übersicht und in der Seitenleiste runde Anbietersymbole.
 - Chats auf dem Smartphone scrollen ohne Hintergrundunschärfe flüssiger. Nachrichtenschaltflächen sind kleiner, und beim Wischen gleiten Bereiche ab der Stelle hinaus, an der Sie loslassen (#645).
 

@@ -26,6 +26,8 @@ Il nuovo harness degli agenti di Mixdog consente di personalizzare tutti i suoi 
 - Il tempo di ragionamento include anche quello nascosto. Il tempo di lavoro non include più l’attesa delle tue risposte o approvazioni.
 - Il conteggio dei token in tempo reale include gli argomenti degli strumenti e il ragionamento, si allinea all’output fatturato dopo ogni chiamata e si azzera dopo la compattazione.
 - I tok/s in tempo reale e della sessione si calcolano dividendo i token di output fatturati per il tempo di generazione, se disponibile, anziché per la durata totale della richiesta.
+- Con molte chat aperte, Mixdog risparmia memoria scaricando la maggior parte delle chat non visualizzate dopo circa un minuto anziché dieci.
+- Mixdog scrive meno su disco: salta elenchi di chat e cookie invariati, raggruppa gli aggiornamenti dell’indice di ricerca ed evita copie ripetute nel rilevamento delle modifiche.
 - Utilizzo presenta tabelle semplificate su computer e telefono, un riepilogo 2×2 sul telefono e icone circolari dei provider nella barra laterale.
 - Nelle chat sul telefono, lo scorrimento è più fluido senza sfocatura dello sfondo. I pulsanti dei messaggi sono più piccoli e i pannelli si chiudono dal punto di rilascio (#645).
 

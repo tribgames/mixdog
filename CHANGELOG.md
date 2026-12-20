@@ -27,6 +27,8 @@ Mixdog’s improved agent harness lets you customize every harness prompt in Set
 - Changed the thinking timer to include hidden thinking. The work timer now excludes time spent waiting for you to answer or approve a request.
 - Changed the live token count to include tool arguments and reasoning, match billed output after each call, and reset after compaction.
 - Changed live and session tok/s to divide billed output tokens by generation time rather than total request time when timing is available.
+- Changed Mixdog to unload most chats you aren’t viewing after about a minute instead of ten, reducing memory use with many chats open.
+- Adjusted Mixdog to reduce disk writes by skipping unchanged chat lists and cookies, batching search index updates, and avoiding repeated copies when tracking changes.
 - Adjusted Usage on desktop and phones with simpler tables, a two-by-two phone summary, and round provider icons in the sidebar.
 - Adjusted phone chats for smoother scrolling by removing background blur. Message buttons are smaller, and panels slide out from where you release them (#645).
 
