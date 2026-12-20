@@ -133,11 +133,10 @@ export function readCachedSessionCatalog(): DesktopSessionSummary[] {
 }
 
 export function writeCachedSessionCatalog(rows: DesktopSessionSummary[], scope = catalogStorageScope()): void {
-  const catalog = normalizeCachedSessionCatalog({
-    version: SESSION_CATALOG_VERSION,
-    updatedAt: Date.now(),
-    rows,
-  });
+  const normalized = normalizeCachedSessionCatalog({ version: SESSION_CATALOG_VERSION, updatedAt: 0, rows }).rows;
+  // Derived from the rows, never the clock: unchanged rows are unchanged bytes, which the desktop's file never rewrites.
+  const updatedAt = normalized.reduce((latest, row) => Math.max(latest, row.activityAt ?? 0, row.updatedAt), 0);
+  const catalog: CachedSessionCatalog = { version: SESSION_CATALOG_VERSION, updatedAt, rows: normalized };
   try {
     catalogStorage().setItem(catalogStorageKey(SESSION_CATALOG_STORAGE_KEY, scope), JSON.stringify(catalog));
   } catch {
@@ -149,8 +148,14 @@ let pendingCatalogRows: { rows: DesktopSessionSummary[]; scope: string } | null 
 let pendingCatalogTimer: number | undefined;
 
 /** Keep live sidebar publication immediate while coalescing the synchronous
- * JSON persistence that is only used for the next app startup. */
+ * JSON persistence that is only used for the next app startup. The desktop
+ * hands every catalog to the main process at once: main coalesces the disk
+ * writes and still holds the latest one when the app quits. */
 export function scheduleCachedSessionCatalogWrite(rows: DesktopSessionSummary[]): void {
+  if (profileCacheStorage('session-catalog')) {
+    writeCachedSessionCatalog(rows);
+    return;
+  }
   pendingCatalogRows = { rows, scope: catalogStorageScope() };
   if (pendingCatalogTimer !== undefined) return;
   pendingCatalogTimer = window.setTimeout(flushCachedSessionCatalogWrite, 1_000);

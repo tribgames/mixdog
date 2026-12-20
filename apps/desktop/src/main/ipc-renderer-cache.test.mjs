@@ -35,6 +35,126 @@ test('writes coalesce asynchronously and nothing is held in memory once persiste
   assert.equal(existsSync(path), false, 'save does not rewrite already-persisted data');
 });
 
+test('identical text is never rewritten, whether already on disk or already queued', async (t) => {
+  const path = join(profile(t), 'same.json');
+  writeFileSync(path, 'v1');
+  let writes = 0;
+  const cache = createRendererCache(path, unexpectedFailure, {
+    async writeAsync(filePath, text) {
+      writes += 1;
+      writeFileSync(filePath, text, 'utf8');
+      return true;
+    },
+  });
+  assert.equal(cache.read(), 'v1');
+  cache.write('v1');
+  await cache.flush();
+  assert.equal(writes, 0, 'the bytes already on disk');
+  cache.write('v2');
+  cache.write('v2');
+  await cache.flush();
+  cache.write('v2');
+  await cache.flush();
+  assert.equal(writes, 1);
+  cache.write('v1');
+  await cache.flush();
+  assert.equal(readFileSync(path, 'utf8'), 'v1');
+  assert.equal(writes, 2);
+});
+
+test('a burst reaches the disk once per interval, and closing the window inside the interval still saves it', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const dir = profile(t);
+  const path = join(dir, 'catalog.json');
+  let asyncWrites = 0;
+  const cache = createRendererCache(path, unexpectedFailure, {
+    async writeAsync(filePath, text) {
+      asyncWrites += 1;
+      writeFileSync(filePath, text, 'utf8');
+      return true;
+    },
+  });
+  const { write, dispose } = harness({ 'session-catalog': cache, 'transcript-row-heights-v2': cache });
+  for (let i = 1; i <= 20; i += 1) {
+    write('session-catalog', `v${i}`);
+    t.mock.timers.tick(200);
+  }
+  assert.equal(asyncWrites, 0, 'nothing written inside the interval');
+  write('session-catalog', 'final');
+  dispose();
+  assert.equal(readFileSync(path, 'utf8'), 'final', 'a quit inside the interval persists the latest text');
+  t.mock.timers.tick(5_000);
+  assert.equal(asyncWrites, 0);
+});
+
+test('a change that returns to the bytes on disk inside the interval is dropped, not written', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const path = join(profile(t), 'back.json');
+  writeFileSync(path, 'A');
+  let writes = 0;
+  const cache = createRendererCache(path, unexpectedFailure, {
+    async writeAsync(filePath, text) {
+      writes += 1;
+      writeFileSync(filePath, text, 'utf8');
+      return true;
+    },
+  });
+  assert.equal(cache.read(), 'A');
+  cache.write('B');
+  cache.write('A');
+  t.mock.timers.tick(5_000);
+  await cache.flush();
+  assert.equal(writes, 0);
+  assert.equal(readFileSync(path, 'utf8'), 'A');
+  cache.write('B');
+  t.mock.timers.tick(5_000);
+  await cache.flush();
+  assert.equal(writes, 1);
+  assert.equal(readFileSync(path, 'utf8'), 'B');
+});
+
+test('hiding the window writes pending caches without waiting for the interval', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const path = join(profile(t), 'hidden.json');
+  const written = [];
+  const cache = createRendererCache(path, unexpectedFailure, {
+    async writeAsync(_filePath, text) {
+      written.push(text);
+      return true;
+    },
+  });
+  const { window, write, dispose } = harness({ 'session-catalog': cache });
+  write('session-catalog', 'rows');
+  await Promise.resolve();
+  assert.deepEqual(written, [], 'nothing written before the interval');
+  window.emit('hide');
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(written, ['rows']);
+  dispose();
+  assert.equal(window.listenerCount('hide'), 0);
+});
+
+test('after a failed write the same text is written again', async (t) => {
+  const path = join(profile(t), 'retry.json');
+  const failures = [];
+  let fail = true;
+  const cache = createRendererCache(path, (stage) => failures.push(stage), {
+    async writeAsync(filePath, text) {
+      if (fail) throw new Error('disk full');
+      writeFileSync(filePath, text, 'utf8');
+      return true;
+    },
+  });
+  cache.write('rows');
+  await cache.flush();
+  assert.deepEqual(failures, ['write']);
+  fail = false;
+  cache.write('rows');
+  await cache.flush();
+  assert.equal(readFileSync(path, 'utf8'), 'rows');
+});
+
 test('save synchronously flushes dirty pending writes on shutdown', async (t) => {
   const path = join(profile(t), 'shutdown.json');
   const cache = createRendererCache(path, unexpectedFailure);
@@ -66,7 +186,7 @@ test('a file that cannot be read or written is reported, and failed writes hold 
 function harness(caches) {
   const ipc = new EventEmitter();
   const mainFrame = { name: 'main' };
-  const window = { webContents: { mainFrame } };
+  const window = Object.assign(new EventEmitter(), { webContents: { mainFrame } });
   const dispose = registerRendererCacheIpc({ window, ipcMain: ipc, caches });
   const own = () => ({ sender: window.webContents, senderFrame: mainFrame });
   const read = (name, event = own()) => {
@@ -125,6 +245,7 @@ test('late in-flight async write cannot leave stale data over a newer sync save'
   let asyncCalls = 0;
 
   const cache = createRendererCache(path, unexpectedFailure, {
+    intervalMs: 0,
     async writeAsync(filePath, text) {
       asyncCalls += 1;
       if (asyncCalls === 1) {

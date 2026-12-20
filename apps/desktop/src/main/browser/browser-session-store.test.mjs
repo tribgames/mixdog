@@ -261,6 +261,34 @@ test('the store round-trips session cookies through the sealed file and discards
   }
 });
 
+test('an autosave of unchanged cookies writes nothing until the snapshot needs its age refreshed', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'mixdog-session-unchanged-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  let now = 1_000_000;
+  let encrypted = 0;
+  const jar = [sessionCookie()];
+  const store = createBrowserSessionStore({
+    cookies: { get: async () => jar, set: async () => {} },
+    directory,
+    encrypt: async (text) => {
+      encrypted += 1;
+      return Buffer.from(text, 'utf8').reverse();
+    },
+    decrypt: async (data) => Buffer.from(data).reverse().toString('utf8'),
+    now: () => now,
+  });
+  assert.equal(await store.save(), 1);
+  now += 60_000;
+  assert.equal(await store.save(), 1);
+  assert.equal(encrypted, 1, 'the same cookies are not rewritten');
+  jar.push(sessionCookie({ name: 'other' }));
+  assert.equal(await store.save(), 2);
+  assert.equal(encrypted, 2);
+  now += 24 * 60 * 60 * 1_000;
+  assert.equal(await store.save(), 2);
+  assert.equal(encrypted, 3, 'a day-old unchanged snapshot is refreshed');
+});
+
 test('a NUL-filled snapshot restores nothing, and the next save replaces it without leaving a temp file', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mixdog-session-store-'));
   try {

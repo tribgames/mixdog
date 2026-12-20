@@ -41,6 +41,8 @@ const LAYERED_HEADER = Buffer.from('MIXDOG-SESSION-LAYERS\n');
 const MAX_COOKIES = 4_000;
 const MAX_AGE_MS = 14 * 24 * 60 * 60 * 1_000;
 const DEFAULT_AUTOSAVE_MS = 60_000;
+// An unchanged snapshot is still rewritten this often, so its `savedAt` never ages past MAX_AGE_MS while the app runs.
+const UNCHANGED_REFRESH_MS = 24 * 60 * 60 * 1_000;
 
 export async function safeStorageEncrypt(text: string): Promise<Buffer | null> {
   const { safeStorage } = await import('electron');
@@ -167,6 +169,8 @@ export function createBrowserSessionStore(host: BrowserSessionStoreHost) {
   let tailKeys = new Set<string>();
   let hasReadableTail = false;
   let restoreBlocked = false;
+  // What the file last received, so an autosave of the same cookies writes nothing.
+  let lastWritten: { fingerprint: string; at: number } | null = null;
 
   const digest = (sealed: Buffer) => createHash('sha256').update(sealed).digest('hex');
   async function exclusionsFor(sealed: Buffer): Promise<string[]> {
@@ -219,6 +223,10 @@ export function createBrowserSessionStore(host: BrowserSessionStoreHost) {
         });
       }
       const hasUpdates = records.length > 0 || removed.size > 0;
+      const fingerprint = JSON.stringify([records, [...removed], retainedLayers]);
+      if (lastWritten?.fingerprint === fingerprint && now() - lastWritten.at < UNCHANGED_REFRESH_MS) {
+        return records.length;
+      }
       const sealed = hasUpdates
         ? await encrypt(
             JSON.stringify({ savedAt: now(), cookies: records, ...(removed.size ? { removed: [...removed] } : {}) })
@@ -239,6 +247,7 @@ export function createBrowserSessionStore(host: BrowserSessionStoreHost) {
       }
       hasReadableTail = sealed !== null;
       tailKeys = new Set([...writtenKeys, ...removed]);
+      lastWritten = { fingerprint, at: now() };
       await rm(exclusionsFile, { force: true }).catch(() => undefined);
       return records.length;
     })().finally(() => {
@@ -259,6 +268,7 @@ export function createBrowserSessionStore(host: BrowserSessionStoreHost) {
 
   async function restoreFromFile(): Promise<number> {
     restoreBlocked = false;
+    lastWritten = null;
     retainedLayers = [];
     inherited.clear();
     tailKeys.clear();
@@ -344,6 +354,7 @@ export function createBrowserSessionStore(host: BrowserSessionStoreHost) {
    * other sites and a newer snapshot can include a later deliberate sign-in. */
   async function withSnapshotInvalidated<T>(work: () => Promise<T>, site?: string): Promise<T> {
     invalidating = true;
+    lastWritten = null;
     try {
       await restoring;
       await saving?.catch(() => undefined);
