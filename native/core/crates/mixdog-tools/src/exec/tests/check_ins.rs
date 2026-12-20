@@ -81,15 +81,15 @@ fn exit_process(rig: &Rig, task_id: &str) {
     send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
 }
 
-/// Quiet check-ins: a background shell silent for 5 minutes gets its owner one notification that is not a completion (status
-/// `check-in`); the next waits for another 10, then 20 minutes of silence (doubling to 80), counted from the check-in; none goes
+/// Quiet check-ins: a background shell silent for 10 minutes gets its owner one notification that is not a completion (status
+/// `check-in`); the next waits for another 20, then 40 minutes of silence (doubling to 80), counted from the check-in; none goes
 /// while the last one may still wait in the owner's queue, whether the queue still holds it or its thread is not loaded to
 /// tell; other silent shells are listed in it; output restarts the silence; the user's new turn starts the waits over from that
 /// turn; a shell's end takes its check-in back out of the queue before its completion is told, and the owner's check-ins are
 /// dropped once no shell runs.
 #[tokio::test]
 async fn a_silent_background_shell_gets_check_ins_that_back_off_and_reset() {
-    assert_eq!((0..6).map(super::super::check_in_interval_ms).collect::<Vec<_>>(), [5 * MIN, 10 * MIN, 20 * MIN, 40 * MIN, 80 * MIN, 80 * MIN]);
+    assert_eq!((0..6).map(super::super::check_in_interval_ms).collect::<Vec<_>>(), [10 * MIN, 20 * MIN, 40 * MIN, 80 * MIN, 80 * MIN, 80 * MIN]);
 
     let rig = rig();
     let now = Arc::new(std::sync::atomic::AtomicU64::new(golden_ms()));
@@ -102,38 +102,38 @@ async fn a_silent_background_shell_gets_check_ins_that_back_off_and_reset() {
     at(1);
     shell.call(&ctx(&rig, "k2"), serde_json::json!({"command": "sleep 200", "background": true})).await.unwrap();
 
-    at(4);
+    at(9);
     assert_eq!(runtime.check_in(&owner).await, Some(MIN), "not silent long enough yet");
     assert!(notices.check_ins().is_empty());
 
-    at(5);
-    assert_eq!(runtime.check_in(&owner).await, Some(10 * MIN));
+    at(10);
+    assert_eq!(runtime.check_in(&owner).await, Some(20 * MIN));
     let first = notices.check_ins();
     assert_eq!(first.len(), 1);
     let (id, text) = &first[0];
     assert!(id.starts_with("task-k1:check-in:"), "{id}");
     assert!(
-        text.contains("<status>running</status>") && text.contains("Check-in, not a completion: background shell task task-k1 wrote no output for 5m"),
+        text.contains("<status>running</status>") && text.contains("Check-in, not a completion: background shell task task-k1 wrote no output for 10m"),
         "{text}"
     );
-    assert!(text.contains("cancel it (task cancel)") && text.contains("after another 10 minutes") && !text.contains("Other background shells"), "{text}");
+    assert!(text.contains("cancel it (task cancel)") && text.contains("after another 20 minutes") && !text.contains("Other background shells"), "{text}");
 
     *queue.held.lock().unwrap() = Some(id.clone());
-    at(15);
-    assert_eq!(runtime.check_in(&owner).await, Some(10 * MIN), "the last check-in still waits in the queue");
+    at(30);
+    assert_eq!(runtime.check_in(&owner).await, Some(20 * MIN), "the last check-in still waits in the queue");
     *queue.held.lock().unwrap() = None;
     queue.loaded.store(false, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(runtime.check_in(&owner).await, Some(10 * MIN), "a thread not loaded may still hold it");
+    assert_eq!(runtime.check_in(&owner).await, Some(20 * MIN), "a thread not loaded may still hold it");
     assert_eq!(notices.check_ins().len(), 1);
     queue.loaded.store(true, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(runtime.check_in(&owner).await, Some(20 * MIN));
+    assert_eq!(runtime.check_in(&owner).await, Some(40 * MIN));
     let second = notices.check_ins();
     assert_eq!(second.len(), 2);
     assert!(second[1].0.starts_with("task-k1:check-in:"), "{second:?}");
     assert!(
-        second[1].1.contains("wrote no output for 15m")
-            && second[1].1.contains("after another 20 minutes")
-            && second[1].1.contains("Other background shells without output:\n- task-k2 for 14m: sleep 200"),
+        second[1].1.contains("wrote no output for 30m")
+            && second[1].1.contains("after another 40 minutes")
+            && second[1].1.contains("Other background shells without output:\n- task-k2 for 29m: sleep 200"),
         "{}",
         second[1].1
     );
@@ -142,7 +142,7 @@ async fn a_silent_background_shell_gets_check_ins_that_back_off_and_reset() {
     exit_process(&rig, "task-k2");
     k2.settled().await;
     assert!(!notices.statuses().iter().any(|(_, status)| status == "withdrawn"), "k2 had no check-in of its own");
-    at(20);
+    at(40);
     let k1 = runtime.get(&owner, "task-k1").unwrap();
     let mut taken = k1.output_updates();
     {
@@ -151,17 +151,17 @@ async fn a_silent_background_shell_gets_check_ins_that_back_off_and_reset() {
         send(tx, seq, |seq| ProcessEvent::Output { seq, stream: OutputStream::Stdout, bytes: b"tick\n".to_vec() });
     }
     taken.changed().await.expect("the collector takes the output");
-    at(35);
+    at(75);
     assert_eq!(runtime.check_in(&owner).await, Some(5 * MIN), "output restarted the silence");
     assert_eq!(notices.check_ins().len(), 2);
 
     runtime.config.wake.user_prompt(&owner);
-    assert_eq!(runtime.check_in(&owner).await, Some(5 * MIN), "the user's new turn starts the waits over from that turn");
-    at(40);
-    assert_eq!(runtime.check_in(&owner).await, Some(10 * MIN));
+    assert_eq!(runtime.check_in(&owner).await, Some(10 * MIN), "the user's new turn starts the waits over from that turn");
+    at(85);
+    assert_eq!(runtime.check_in(&owner).await, Some(20 * MIN));
     let third = notices.check_ins();
     assert_eq!(third.len(), 3);
-    assert!(third[2].1.contains("wrote no output for 20m") && third[2].1.contains("after another 10 minutes"), "{}", third[2].1);
+    assert!(third[2].1.contains("wrote no output for 45m") && third[2].1.contains("after another 20 minutes"), "{}", third[2].1);
 
     exit_process(&rig, "task-k1");
     k1.settled().await;
@@ -188,7 +188,7 @@ async fn a_check_in_is_taken_back_after_it_lands_when_its_shell_ends_or_is_undon
     let owner = ThreadId::from("t");
     shell.call(&ctx(&rig, "c1"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
 
-    at(5);
+    at(10);
     let delivering = tokio::spawn({
         let (runtime, owner) = (runtime.clone(), owner.clone());
         async move { runtime.check_in(&owner).await }
@@ -197,7 +197,7 @@ async fn a_check_in_is_taken_back_after_it_lands_when_its_shell_ends_or_is_undon
     let c1 = runtime.get(&owner, "task-c1").unwrap();
     exit_process(&rig, "task-c1");
     notices.release.notify_one();
-    assert_eq!(delivering.await.unwrap(), Some(10 * MIN));
+    assert_eq!(delivering.await.unwrap(), Some(20 * MIN));
     c1.settled().await;
     let told = notices.statuses();
     let check_in = told[0].0.clone();
@@ -205,10 +205,10 @@ async fn a_check_in_is_taken_back_after_it_lands_when_its_shell_ends_or_is_undon
     assert_eq!(told[1..], [(check_in, "withdrawn".to_owned()), ("task-c1".to_owned(), "completed".to_owned())], "{told:?}");
 
     notices.hold.store(false, std::sync::atomic::Ordering::SeqCst);
-    at(10);
+    at(20);
     shell.call(&ctx(&rig, "c2"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
-    at(21);
-    assert_eq!(runtime.check_in(&owner).await, Some(20 * MIN));
+    at(41);
+    assert_eq!(runtime.check_in(&owner).await, Some(40 * MIN));
     let check_in = notices.check_ins().last().expect("c2's check-in").0.clone();
     assert!(check_in.starts_with("task-c2:check-in:"), "{check_in}");
     runtime.withdraw_check_in("task-c2").await;
@@ -244,16 +244,16 @@ async fn a_queued_shell_is_silent_only_from_its_start() {
         no_child_processes: false,
     };
     runtime.attach_queued(&job, &rig.manager, request, logs, &cancel, None).await.expect("the queued shell starts");
-    at(14);
-    assert_eq!(runtime.check_in(&owner).await, Some(MIN), "silent for 4 minutes since its start, not 14");
+    at(19);
+    assert_eq!(runtime.check_in(&owner).await, Some(MIN), "silent for 9 minutes since its start, not 19");
     assert!(notices.check_ins().is_empty());
-    at(15);
-    assert_eq!(runtime.check_in(&owner).await, Some(10 * MIN));
+    at(20);
+    assert_eq!(runtime.check_in(&owner).await, Some(20 * MIN));
     let told = notices.check_ins();
-    assert!(told.len() == 1 && told[0].1.contains("wrote no output for 5m"), "{told:?}");
+    assert!(told.len() == 1 && told[0].1.contains("wrote no output for 10m"), "{told:?}");
 }
 
-/// The watcher looks again as soon as the owner's user sends a turn: the next check-in comes 5 minutes after that turn.
+/// The watcher looks again as soon as the owner's user sends a turn: the next check-in comes 10 minutes after that turn.
 #[tokio::test(start_paused = true)]
 async fn a_users_turn_restarts_the_check_in_wait_at_once() {
     let rig = rig();
@@ -270,5 +270,5 @@ async fn a_users_turn_restarts_the_check_in_wait_at_once() {
     runtime.config.wake.user_prompt(&owner);
     notices.entered.notified().await;
     let at = begun.elapsed().as_millis() as u64;
-    assert!((8 * MIN..8 * MIN + 2_000).contains(&at), "the check-in came {at} ms in, not 5 minutes after the turn at 3 minutes");
+    assert!((13 * MIN..13 * MIN + 2_000).contains(&at), "the check-in came {at} ms in, not 10 minutes after the turn at 3 minutes");
 }

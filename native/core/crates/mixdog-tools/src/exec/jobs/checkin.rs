@@ -8,7 +8,7 @@
 use super::*;
 
 /// The silence before an owner's first check-in, and before the first one after its user sent a turn.
-pub const CHECK_IN_FIRST_MS: u64 = 5 * 60_000;
+pub const CHECK_IN_FIRST_MS: u64 = 10 * 60_000;
 /// The longest silence a check-in waits for.
 pub const CHECK_IN_LONGEST_MS: u64 = 80 * 60_000;
 /// The status a check-in's notification carries: the task is not over.
