@@ -932,6 +932,10 @@ if (invokedDirectly) {
     process.env.RENDERER_RELEASES_DIR || (rendererDir ? join(dirname(resolve(rendererDir)), 'renderer-releases') : '');
   const tlsCert = process.env.TLS_CERT || '';
   const tlsKey = process.env.TLS_KEY || '';
+  // An end-to-end test of the relay process shortens the offline window (as the Rust relay reads it: a whole number of ms above
+  // zero, else the default); unset in production.
+  const graceText = process.env.MIXDOG_RELAY_TEST_OFFLINE_GRACE_MS ?? '';
+  const graceMs = /^\+?\d+$/.test(graceText) ? Number(graceText) : 0;
   startRelay({
     port,
     dataDir,
@@ -942,8 +946,7 @@ if (invokedDirectly) {
     feedbackEnv: process.env,
     nativePushEnv: process.env,
     turnEnv: process.env,
-    // An end-to-end test of the relay process shortens the offline window; unset in production.
-    offlineGraceMs: Number(process.env.MIXDOG_RELAY_TEST_OFFLINE_GRACE_MS) || undefined,
+    offlineGraceMs: graceMs > 0 && Number.isSafeInteger(graceMs) ? graceMs : undefined,
   })
     .then((relay) => {
       const scheme = tlsCert && tlsKey ? 'https' : 'http';
