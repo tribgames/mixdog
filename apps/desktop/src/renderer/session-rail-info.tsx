@@ -26,7 +26,7 @@ import { ComposerRouteChoices } from './composer-route-choices';
 import { ComposerRoutineReadout } from './composer-routine-readout';
 import { compactTokens, contextMix, isAgentSession, rankContextCategories } from './ContextBody';
 import { projectContextChoice } from './composer-support';
-import { FittedReadout, sameLiveSample, useLiveSpeed, usageWithCostVariants } from './composer-usage-readout';
+import { FittedReadout, liveTokensPerSecond, sameLiveSample, usageWithCostVariants } from './composer-usage-readout';
 import type { Snapshot } from './desktop-types';
 import { t } from './i18n';
 import { safeLocalStorage } from './local-storage';
@@ -510,11 +510,11 @@ function EmptyUsageRow() {
   );
 }
 
-/** Info's Usage row: the session's totals from the panel's snapshot, and the streaming call's live rate, which only
+/** Info's Usage row: the session's totals from the panel's snapshot, and the running turn's live rate, which only
  *  this row hears (the rest of the panel reads no spinner). */
 function RailUsageRow({ snapshot, sessionId, onOpen }: { snapshot: Snapshot; sessionId: string; onOpen(): void }) {
   const lane = useSessionLane(sessionId, defaultSessionLaneStore, sameLiveRate, Boolean(sessionId));
-  const liveSpeed = useLiveSpeed(sessionId, lane ? lane.spinner : snapshot.spinner);
+  const liveSpeed = liveTokensPerSecond(lane ? lane.spinner : snapshot.spinner);
   const usage = usageWithCostVariants(snapshot, liveSpeed);
   if (!usage.some((items) => items.length > 0)) return <EmptyUsageRow />;
   return (

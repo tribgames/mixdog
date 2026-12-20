@@ -364,10 +364,8 @@ impl SessionActor {
                         _ => {}
                     }
                     // `onTextDelta` / `onReasoningDelta`: the text joins the call's live figure after it is appended.
-                    match method {
-                        "item/agentMessage/delta" => figure = run.live_call.text(&text, Some(&item), now),
-                        "item/reasoning/textDelta" => figure = run.live_call.text(&text, None, now),
-                        _ => {}
+                    if matches!(method, "item/agentMessage/delta" | "item/reasoning/textDelta") {
+                        figure = run.live_call.text(&text, now);
                     }
                 }
                 let note = Note { method, params, positioned: None };

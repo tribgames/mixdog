@@ -33,9 +33,6 @@ interface SessionUsageTotals {
   speedMs: number;
 }
 
-const MIN_LIVE_MS = 1500;
-const MIN_LIVE_TOKENS = 50;
-
 function count(value: unknown): number {
   const n = Number(value);
   return Number.isFinite(n) && n > 0 ? n : 0;
@@ -105,59 +102,32 @@ export function formatCompactTokens(value: number): string {
   return `${rounded}${COMPACT_UNITS[unit]}`;
 }
 
-/** How long the shown live rate stands before a newer sample may replace it: the runtime samples every 250 ms. */
-const LIVE_SHOW_MS = 1000;
-
-/** The live rate as the readout holds it across a turn's samples (spinner.liveCall). */
-export interface LiveSpeed {
-  /** The streaming call's request start, which tells one call from the next. */
-  startedAt: number;
-  /** The sample time of the shown figure. */
-  shownAt: number;
-  /** The figure shown; null until a call of the turn passed MIN_LIVE_MS / MIN_LIVE_TOKENS. */
-  speed: number | null;
-}
-
-/** The live rate after the spinner's newest sample: the call's reply text over the time it streamed (`replyTokens` over
- *  `replyMs`, which leave out the wait for the first token and the hidden thinking a summary stands for), replaced at most
- *  every LIVE_SHOW_MS, held between the turn's calls (tools, approvals) until the next call has a figure, and gone once the
- *  turn ends. */
-export function nextLiveSpeed(last: LiveSpeed | null, spinner: unknown): LiveSpeed | null {
+/** The live rate while a turn runs: the output its calls were billed over their generation time so far
+ *  (`spinner.turnSpeed`), hidden thinking and a tool's arguments counted, each call's wait for its first token left out.
+ *  What a call streams arrives in bursts behind its thinking, so its text times nothing; null until a call of the turn
+ *  reported its usage, and once the turn ends. */
+export function liveTokensPerSecond(spinner: unknown): number | null {
   const record = asRecord(spinner);
   if (!record || record.active === false) return null;
-  const call = asRecord(record.liveCall);
-  if (!call) return last;
-  const startedAt = count(call.startedAt);
-  const at = count(call.at);
-  const ms = count(call.replyMs);
-  const output = count(call.replyTokens);
-  const held = last && last.startedAt === startedAt ? last : { startedAt, shownAt: at, speed: last?.speed ?? null };
-  if (ms < MIN_LIVE_MS || output < MIN_LIVE_TOKENS) return held;
-  if (held === last && last.speed !== null && at - last.shownAt < LIVE_SHOW_MS) return last;
-  return { ...held, shownAt: at, speed: (output * 1000) / ms };
-}
-
-/** The live rate of a session's spinner (nextLiveSpeed) as its readout renders; another session starts afresh. */
-export function useLiveSpeed(sessionId: string, spinner: unknown): number | null {
-  const held = useRef<{ sessionId: string; live: LiveSpeed | null } | null>(null);
-  const live = nextLiveSpeed(held.current?.sessionId === sessionId ? held.current.live : null, spinner);
-  held.current = { sessionId, live };
-  return live?.speed ?? null;
+  const speed = asRecord(record.turnSpeed);
+  const ms = count(speed?.ms);
+  const output = count(speed?.outputTokens);
+  return ms > 0 && output > 0 ? (output * 1000) / ms : null;
 }
 
 function liveSample(spinner: unknown) {
   const record = asRecord(spinner);
   if (!record || record.active === false) return null;
-  const call = asRecord(record.liveCall);
-  return { startedAt: call?.startedAt, at: call?.at, outputTokens: call?.outputTokens };
+  const speed = asRecord(record.turnSpeed);
+  return { outputTokens: speed?.outputTokens, ms: speed?.ms };
 }
 
-/** Whether two spinners carry the same live sample, the one part of them useLiveSpeed reads. */
+/** Whether two spinners carry the same live rate, the one part of them liveTokensPerSecond reads. */
 export function sameLiveSample(left: unknown, right: unknown): boolean {
   const a = liveSample(left);
   const b = liveSample(right);
   if (!a || !b) return a === b;
-  return a.startedAt === b.startedAt && a.at === b.at && a.outputTokens === b.outputTokens;
+  return a.outputTokens === b.outputTokens && a.ms === b.ms;
 }
 
 /** What a readout item draws before its value: a lucide icon, a small red
@@ -582,7 +552,7 @@ export function FittedReadout({
 
 /** Muted icon + value items; a click opens the Usage view. */
 export function ComposerUsageReadout({ snapshot, onOpenUsage }: { snapshot: Snapshot; onOpenUsage(): void }) {
-  const liveSpeed = useLiveSpeed(snapshot.sessionId ?? '', snapshot.spinner);
+  const liveSpeed = liveTokensPerSecond(snapshot.spinner);
   const variants = readoutVariants(composerReadoutParts(sessionUsageTotals(snapshot.stats), liveSpeed));
   return <FittedReadout variants={variants} onClick={onOpenUsage} title={t('Open usage')} />;
 }

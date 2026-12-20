@@ -145,6 +145,8 @@ impl SessionActor {
                 self.accept_header(change);
                 self.stats.fold_readout(&usage);
                 self.publish_stats();
+                // A summary call the turn made counts in the turn's speed as it counts in the settled average.
+                self.publish_turn_speed();
                 let mut usage = usage;
                 usage["usageMetricsTurnId"] = self.projected.header.get("usageMetricsTurnId").cloned().unwrap_or(json!(0));
                 usage["usageMetricsEpoch"] = self.projected.header.get("usageMetricsEpoch").cloned().unwrap_or(json!(0));
@@ -275,6 +277,19 @@ impl SessionActor {
             self.patch_spinner([("liveCall", Value::Null)]);
         }
         self.patch_spinner([("inputTokens", json!(input)), ("outputTokens", json!(output))]);
+        self.publish_turn_speed();
+    }
+
+    /// The turn's speed so far (`spinner.turnSpeed`): the output its calls were billed over their generation time, the
+    /// hidden thinking a summary stands for and a tool's arguments counted, the wait for each call's first token left out;
+    /// the calls the settled average counts, a compaction's summary call included.
+    fn publish_turn_speed(&mut self) {
+        let Some(run) = self.run.as_ref() else { return };
+        let (speed_tokens, speed_ms) = self.stats.speed_sums();
+        let (speed_tokens, speed_ms) = (speed_tokens - run.speed_at_start.0, speed_ms - run.speed_at_start.1);
+        if speed_tokens > 0.0 && speed_ms > 0.0 {
+            self.patch_spinner([("turnSpeed", json!({ "outputTokens": speed_tokens, "ms": speed_ms }))]);
+        }
     }
 
     fn shown_settled(&mut self, settled: super::super::run::Settled) {

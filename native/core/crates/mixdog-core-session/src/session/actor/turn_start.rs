@@ -686,6 +686,7 @@ impl SessionActor {
             verb: super::super::live_end::done_verb(self.turns_closed),
             live_call: super::super::live_call::LiveCall::requested(started_at),
             tokens_at_start: self.stats.tokens(),
+            speed_at_start: self.stats.speed_sums(),
             shown: shown.clone(),
             _core_abort: core_abort,
         });

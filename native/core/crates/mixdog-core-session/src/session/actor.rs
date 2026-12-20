@@ -686,6 +686,9 @@ struct RunSlot {
     live_call: super::live_call::LiveCall,
     /// The session's input and output tokens as the turn began (`turn.inputBaseline`, `turn.outputBaseline`).
     tokens_at_start: (u64, u64),
+    /// The session's speed sums as the turn began ([`super::stats::SessionStats::speed_sums`]): the turn's own are what grew
+    /// since, the spinner's `turnSpeed`.
+    speed_at_start: (f64, f64),
     /// The port's first-output mark ([`RunPort::schedule_title`]), set when the run ends.
     shown: Arc<watch::Sender<bool>>,
     /// The run's registration with the core's lifecycle ([`super::BusyHold::run`]), held for the run's life: a confirmed stop's abort

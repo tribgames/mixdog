@@ -43,6 +43,11 @@ use crate::tools::RepeatGuards;
 use crate::tools::ToolEnv;
 use crate::tools::ToolSet;
 
+/// The fastest rate a generation window is trusted to show: a response that arrives in one burst after it was generated
+/// (its body spread over a few reads of the wire) divides its whole output by milliseconds, a rate no model decodes at, so
+/// its request time stands instead (OpenCode's `MAX_DECODE_TOKENS_PER_SECOND`).
+const MAX_DECODE_TOKENS_PER_SECOND: f64 = 3_000.0;
+
 /// Per-ask settings the host resolves from config and the session route.
 #[derive(Clone)]
 pub struct RunConfig {
@@ -1127,7 +1132,10 @@ impl Run {
             requested_model: self.model.clone(),
             delta_tool_calls: response.tool_calls.len() as u64,
             request_ms: response.request_ms.unwrap_or_else(|| (self.env.clock.now_ms() - self.request_started_ms).max(0) as u64),
-            generation_ms: self.output_window.map(|(start, end)| (end - start).max(0) as u64),
+            generation_ms: self
+                .output_window
+                .map(|(start, end)| (end - start).max(0) as u64)
+                .filter(|&ms| response.usage.output_tokens as f64 * 1000.0 <= MAX_DECODE_TOKENS_PER_SECOND * ms as f64),
             delta_prompt: crate::boundary::prompt_tokens(&response.usage, input_excludes_cache),
             input_excludes_cache,
             send_tools: self.sent_tools(),

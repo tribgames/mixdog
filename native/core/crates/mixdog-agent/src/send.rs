@@ -1069,6 +1069,9 @@ impl Run {
         let mut send_now = std::pin::pin!(steer.wait_for_send_now());
         let preemptible = provider.id().as_str() == mixdog_ai::providers::antigravity_cli::PROVIDER_ID;
         let turn_cancel = self.cancel.clone();
+        // The generation window holds only when the stream waited on the wire after its first output: a response that arrives
+        // whole (all generated before its first byte) has no window of its own, and keeps its request time.
+        let mut output_waited = false;
         loop {
             let watch = preemptible && !builder.completed() && builder.so_far().tool_calls.is_empty();
             let mut pending = std::pin::pin!(async {
@@ -1093,7 +1096,8 @@ impl Run {
             let next = match ready {
                 std::task::Poll::Ready(next) => next,
                 std::task::Poll::Pending => {
-                    gate.open_while_waiting(builder.completed());
+                    let on_wire = gate.open_while_waiting(builder.completed());
+                    output_waited |= on_wire && self.output_window.is_some();
                     let next = identity
                         .deliver_stages(or_cancelled(&self.cancel, pending), |stage, payload| self.deliver_raised(stage, payload))
                         .await
@@ -1166,6 +1170,9 @@ impl Run {
             return Ok(fail(error, builder, true, shown));
         }
         self.last_streamed_chars = shown.chars;
+        if !output_waited {
+            self.output_window = None;
+        }
         if keeps_its_run(provider.id().as_str()) {
             *self.open_run.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(stream);
         }
@@ -1984,11 +1991,14 @@ impl WireGate {
         Self { gate: gate.clone(), wire_left }
     }
 
-    /// A `next` waits with every byte received handled: the gate opens while the response is still open.
-    fn open_while_waiting(&self, completed: bool) {
-        if !completed && !self.wire_left.load(std::sync::atomic::Ordering::Acquire) {
+    /// A `next` waits with every byte received handled: the gate opens while the response is still open. Returns whether
+    /// this wait is one for the wire (not for the ledger's write or the key pool after the wire's terminal event).
+    fn open_while_waiting(&self, completed: bool) -> bool {
+        let on_wire = !completed && !self.wire_left.load(std::sync::atomic::Ordering::Acquire);
+        if on_wire {
             self.gate.send_replace(true);
         }
+        on_wire
     }
 
     /// The `next` that waited returned.

@@ -220,6 +220,11 @@ impl SessionStats {
         (self.input.max(0.0) as u64, self.output.max(0.0) as u64)
     }
 
+    /// The readout's speed sums: the timed output and its generation time (`generationOutputTokens`, `generationMs`).
+    pub(crate) fn speed_sums(&self) -> (f64, f64) {
+        self.readout.as_ref().map_or((0.0, 0.0), |readout| (readout.generation_output_tokens, readout.generation_ms))
+    }
+
     /// `state.stats` as the session publishes it, with the closed turns counted by the session (`stats.turns`).
     pub(crate) fn json(&self, turns: usize) -> Value {
         let mut stats = Map::new();

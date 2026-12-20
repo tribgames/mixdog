@@ -477,8 +477,8 @@ async fn a_usage_event_reports_the_ledgers_time_and_each_reasoning_figure_as_nod
 /// The generation window covers the same work as the output it is divided into: a Responses stream opens its reasoning item
 /// (`OutputStarted`), reasons unseen for 15 s and then answers for 8 s, and its usage counts all of that, so the window is
 /// the 23 s from the item's opening, not the 8 s from the first text. A response delivered whole (a non-streaming
-/// fallback) and a provider whose first streamed token may follow unseen reasoning have no window: their request time
-/// stands.
+/// fallback, or a stream whose every event, its first item's opening included, came in after the whole answer was generated)
+/// and a provider whose first streamed token may follow unseen reasoning have no window: their request time stands.
 #[tokio::test]
 async fn the_generation_window_opens_at_the_first_item_and_only_on_a_timed_stream() {
     let clock = Arc::new(FixedClock(AtomicI64::new(1_000)));
@@ -496,6 +496,14 @@ async fn the_generation_window_opens_at_the_first_item_and_only_on_a_timed_strea
         ])
     };
     let whole = turn(vec![elapse(&clock, 3_000), text("ok"), usage(), done(StopReason::EndTurn)]);
+    let arrived_whole = turn(vec![
+        elapse(&clock, 6_000),
+        Step::Event(StreamEvent::OutputStarted),
+        text("answer"),
+        usage(),
+        call("c2", "echo", json!({})),
+        done(StopReason::ToolUse),
+    ]);
     let generation = |id: &'static str, script: Vec<Attempt>| {
         let clock = Arc::clone(&clock);
         async move {
@@ -509,8 +517,57 @@ async fn the_generation_window_opens_at_the_first_item_and_only_on_a_timed_strea
                 .collect::<Vec<_>>()
         }
     };
-    assert_eq!(generation("openai-oauth", vec![streamed(&clock), whole]).await, [Some(23_000), None]);
+    // Its body spread over two reads of the wire 5 ms apart: 2,000 tokens in 5 ms is no rate a model decodes at.
+    let burst = turn(vec![
+        elapse(&clock, 6_000),
+        Step::Event(StreamEvent::OutputStarted),
+        elapse(&clock, 5),
+        text("answer"),
+        usage(),
+        call("c3", "echo", json!({})),
+        done(StopReason::ToolUse),
+    ]);
+    assert_eq!(generation("openai-oauth", vec![streamed(&clock), arrived_whole, burst, whole]).await, [Some(23_000), None, None, None]);
     assert_eq!(generation("scripted", vec![streamed(&clock), turn(vec![text("ok"), done(StopReason::EndTurn)])]).await, [None, None]);
+}
+
+/// A ledger that takes its time over every row: the usage write a send's terminal event waits on.
+struct SlowLedger;
+
+#[async_trait]
+impl mixdog_ai::registry::accounting::UsageSink for SlowLedger {
+    async fn record_queued(&self, _row: mixdog_ai::registry::accounting::UsageRow) -> Result<(), String> {
+        tokio::task::yield_now().await;
+        Ok(())
+    }
+}
+
+struct NoPrices;
+
+impl mixdog_ai::registry::accounting::UsagePricing for NoPrices {
+    fn price_usage(&self, _: &mixdog_ai::catalog::pricing::UsageArgs) -> mixdog_ai::catalog::pricing::PricedUsage {
+        mixdog_ai::catalog::pricing::PricedUsage { input: 0.0, cost_usd: None, rates: Default::default() }
+    }
+}
+
+/// Through the production accounting wrapper, a response whose every event, its first item's opening included, arrived
+/// after it was generated has no generation window: the ledger write its terminal event waits on comes after the wire, and
+/// is no wait for output.
+#[tokio::test]
+async fn an_accounted_response_that_arrived_whole_has_no_generation_window() {
+    let clock = Arc::new(FixedClock(AtomicI64::new(1_000)));
+    let usage = Step::Event(StreamEvent::Usage(mixdog_core_api::domain::provider::Usage { input_tokens: 10, output_tokens: 600, ..Default::default() }));
+    let whole = turn(vec![elapse(&clock, 6_000), Step::Event(StreamEvent::OutputStarted), text("answer"), usage, done(StopReason::EndTurn)]);
+    let scripted = Arc::into_inner(Scripted::new(vec![whole])).expect("one owner");
+    let inner: Arc<dyn ProviderAdapter> = Arc::new(Scripted { id: ProviderId::from("anthropic"), ..scripted });
+    let ledger: Arc<dyn mixdog_ai::registry::accounting::UsageSink> = Arc::new(SlowLedger);
+    let deps = mixdog_ai::registry::accounted::AccountingDeps::new(Arc::new(NoPrices), Arc::new(move || Some(ledger.clone())));
+    let accounted = mixdog_ai::registry::accounted::AccountedAdapter::wrap(inner, "anthropic", Arc::new(deps));
+    let h = Harness { clock, ..Harness::with_adapter(accounted) };
+    finish(h.run(config(), Vec::new(), vec![AgentMessage::user("go")])).await;
+    let windows: Vec<_> =
+        h.observer.events().into_iter().filter_map(|e| if let RunEvent::Usage { delta, .. } = e { Some(delta.generation_ms) } else { None }).collect();
+    assert_eq!(windows, [None]);
 }
 
 #[tokio::test]

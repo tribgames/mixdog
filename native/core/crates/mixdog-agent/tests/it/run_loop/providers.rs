@@ -259,6 +259,7 @@ pub(super) fn elapse(clock: &Arc<FixedClock>, ms: i64) -> Step {
     let clock = Arc::clone(clock);
     let wire: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> = Box::pin(async move {
         clock.0.fetch_add(ms, Ordering::Relaxed);
+        tokio::task::yield_now().await;
     });
     Step::Wire(wire, "the clock")
 }

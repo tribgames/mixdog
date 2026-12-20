@@ -237,6 +237,124 @@ async fn the_spinner_shows_a_task_wait_until_it_settles() {
     assert_eq!(modes, ["requesting", "tool-use", "task-wait", "tool-use", "requesting"]);
 }
 
+/// The live speed is the turn's billed output over its calls' generation time (`spinner.turnSpeed`): every token a call was
+/// billed (hidden thinking, a tool's arguments) over the time it generated, whatever of it streamed and however bunched, and a
+/// turn counts its own calls only, not the session's earlier ones.
+#[tokio::test(start_paused = true)]
+async fn the_live_speed_is_the_turns_billed_output_over_its_generation_time() {
+    let turns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let rig = Rig::new();
+    rig.set_script(Arc::new(move |run| {
+        let turn = turns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let calls: &[(u64, u64, Option<u64>)] = if turn == 0 { &[(900, 9000, Some(2000))] } else { &[(1100, 10_000, Some(9000)), (330, 4000, Some(3000))] };
+            for &(output, request_ms, generation_ms) in calls {
+                let report = crate::session::UsageReport {
+                    iteration: 1,
+                    usage: mixdog_core_api::domain::provider::Usage { input_tokens: 10, output_tokens: output, ..Default::default() },
+                    model: "m".into(),
+                    requested_model: "m".into(),
+                    delta_tool_calls: 0,
+                    request_ms,
+                    generation_ms,
+                    delta_prompt: 10,
+                    send_tools: Default::default(),
+                    reasoning_tokens: None,
+                    reasoning_tokens_complete: false,
+                    outgoing: Vec::new().into(),
+                    sent_at_ms: 0,
+                    input_excludes_cache: false,
+                    tail_book: None,
+                };
+                run.port.usage(report).await.expect("the call's usage");
+            }
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "first", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    turn(&handle, "second", "op-2").await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    let speeds: Vec<Value> = rig
+        .feeds
+        .frames(handle.id.as_str())
+        .into_iter()
+        .filter(|(_, method, _)| method == "thread/runtime/updated")
+        .map(|(_, _, params)| params["value"]["spinner"]["turnSpeed"].clone())
+        .filter(|speed| speed.is_object())
+        .fold(Vec::new(), |mut seen, speed| {
+            if seen.last() != Some(&speed) {
+                seen.push(speed);
+            }
+            seen
+        });
+    assert_eq!(
+        speeds,
+        [json!({ "outputTokens": 900.0, "ms": 2000.0 }), json!({ "outputTokens": 1100.0, "ms": 9000.0 }), json!({ "outputTokens": 1430.0, "ms": 12_000.0 }),]
+    );
+}
+
+/// A compaction's summary call the turn makes counts in the turn's speed when it is billed, as the settled average counts
+/// it: the figure moves then, not at the turn's next call.
+#[tokio::test(start_paused = true)]
+async fn a_summary_call_counts_in_the_turns_speed_when_it_is_billed() {
+    let rig = Rig::new();
+    rig.set_script(Arc::new(move |run| {
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let report = crate::session::UsageReport {
+                iteration: 1,
+                usage: mixdog_core_api::domain::provider::Usage { input_tokens: 10, output_tokens: 900, ..Default::default() },
+                model: "m".into(),
+                requested_model: "m".into(),
+                delta_tool_calls: 0,
+                request_ms: 9000,
+                generation_ms: Some(2000),
+                delta_prompt: 10,
+                send_tools: Default::default(),
+                reasoning_tokens: None,
+                reasoning_tokens_complete: false,
+                outgoing: Vec::new().into(),
+                sent_at_ms: 0,
+                input_excludes_cache: false,
+                tail_book: None,
+            };
+            run.port.usage(report).await.expect("the call's usage");
+            let summary = crate::session::CompactUsageReport {
+                iteration: 1,
+                usage: mixdog_core_api::domain::provider::Usage { input_tokens: 50, output_tokens: 300, ..Default::default() },
+                reasoning_tokens: None,
+                reasoning_tokens_complete: false,
+                input_excludes_cache: false,
+                request_ms: 1000,
+            };
+            run.port.compact_usage(summary).await.expect("the summary's usage");
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "call, then compact", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    let speeds: Vec<Value> = rig
+        .feeds
+        .frames(handle.id.as_str())
+        .into_iter()
+        .filter(|(_, method, _)| method == "thread/runtime/updated")
+        .map(|(_, _, params)| params["value"]["spinner"]["turnSpeed"].clone())
+        .filter(|speed| speed.is_object())
+        .fold(Vec::new(), |mut seen, speed| {
+            if seen.last() != Some(&speed) {
+                seen.push(speed);
+            }
+            seen
+        });
+    assert_eq!(speeds, [json!({ "outputTokens": 900.0, "ms": 2000.0 }), json!({ "outputTokens": 1200.0, "ms": 3000.0 })]);
+}
+
 /// The live output speed (`spinner.liveCall`) a tool call withdraws comes back with what the model streams once the calls are
 /// over, whether or not a usage report came in between: a run whose model reports its usage once, at the turn's end (an agent
 /// outside the loop), shows its speed after its first call as a provider's run does.
