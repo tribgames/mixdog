@@ -197,11 +197,13 @@ impl SessionActor {
     }
 
     /// `evictable` (`retention.mjs`): unwatched with nothing live ([`Self::quiet`]) and not busy ([`Self::session_busy`]), with no
-    /// in-core start waiting out the core's hold on it (`ControlCell::deferring`) or `turn_start` waiting on pre-admission gates.
-    /// The background work `sessionBusy` also counts is read apart, off the actor ([`Self::on_idle_evict`]).
+    /// in-core start waiting out the core's hold on it (`ControlCell::deferring`) or `turn_start` waiting on pre-admission gates,
+    /// and no side question waiting for its answer (an unload cancels it). The background work `sessionBusy` also counts is read
+    /// apart, off the actor ([`Self::on_idle_evict`]).
     fn evictable(&self) -> bool {
         self.quiet()
             && !self.session_busy()
+            && !self.side_asks.in_flight()
             && self.cell.deferring.load(SeqCst) == 0
             && self.cell.starting_turns.load(SeqCst) == 0
             && !self.cell.retention.held()
@@ -278,10 +280,17 @@ impl SessionActor {
     /// The idle clock of a thread nobody watches starts over; a watched one is off it (`retention.mjs` `unwatchedRetained`).
     pub(super) fn arm_idle_evict(&mut self) {
         // A thread an open loaded only to be read (a sidebar's prefetch), that no client ever attached to and that ran no turn,
-        // unloads on the worker's delay too: nobody is looking at it, and a click attaches before it needs the longer one. A
-        // thread that ran a turn keeps `idleEvictMs` whether or not anyone watches it.
+        // unloads on the worker's delay too: nobody is looking at it, and a click attaches before it is due. A thread that ran
+        // a turn keeps [`IDLE_EVICT`] whether or not anyone watches it.
         let unwatched = self.only_read && self.cell.admission() & super::super::control::ATTACHED == 0;
-        let delay = if unwatched || super::super::close::is_worker(&self.acked.header) { WORKER_IDLE_EVICT } else { IDLE_EVICT };
+        let (delay, primary) = if unwatched || super::super::close::is_worker(&self.acked.header) {
+            (WORKER_IDLE_EVICT, false)
+        } else if mixdog_core_base::rooms::ids::agent_id_of_home_session(self.id.as_str()).is_some() {
+            (BOT_HOME_IDLE_EVICT, false)
+        } else {
+            (IDLE_EVICT, true)
+        };
+        self.idle_evict_extend = primary;
         self.idle_evict_at = (self.cell.attached() == 0).then(|| tokio::time::Instant::now() + delay);
     }
 
@@ -408,6 +417,12 @@ impl SessionActor {
             self.answer_idle();
             return;
         }
+        if self.idle_evict_extend && self.idle_prep_armed && self.idle_acks.is_empty() && self.cold_acks.is_empty() {
+            tracing::debug!(thread = %self.id, "an idle thread stays loaded while its idle summary may still run");
+            self.idle_evict_extend = false;
+            self.idle_evict_at = Some(tokio::time::Instant::now() + (super::IDLE_PREP_RETAIN - IDLE_EVICT));
+            return;
+        }
         self.read_background_work(|working| JobDone::IdleChecked { working });
     }
 
@@ -444,6 +459,7 @@ impl SessionActor {
             (!self.sending_steers.is_empty(), "sending-steers"),
             (!self.restored_queue && self.queue_holds_work(), "queued"),
             (!self.projected.approvals.is_empty(), "approvals"),
+            (self.side_asks.in_flight(), "side-question"),
             (self.turn_busy(), "turn-busy"),
             (self.pending_undo_blocking(), "pending-undo"),
             (self.goal_scheduled, "goal-scheduled"),

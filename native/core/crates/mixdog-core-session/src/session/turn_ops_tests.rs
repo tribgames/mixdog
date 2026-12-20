@@ -565,6 +565,49 @@ async fn an_idle_threads_summary_starts_at_its_lead_before_expiry_and_is_not_app
     directory.shutdown().await;
 }
 
+/// A thread nobody watches whose route writes idle summaries stays loaded for the delay such a thread was kept before, so
+/// a summary due within it runs, then unloads.
+#[tokio::test(start_paused = true)]
+async fn an_unwatched_thread_stays_loaded_until_its_idle_summary_ran() {
+    let rig = Rig::new();
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    handle.cell.subscribed(false);
+    idle_prep_route(&rig, json!({ "enabled": true, "idleMs": 3_600_000, "minContextPercent": 0 }), true);
+    turn(&handle, "work", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.turn_busy()).then_some(())).await;
+    tokio::time::advance(super::actor::IDLE_EVICT + std::time::Duration::from_secs(1)).await;
+    super::tests::caught_up(&handle).await;
+    assert!(directory.handle(&handle.id).is_some(), "the summary still to run keeps the thread");
+    tokio::time::advance(IDLE_PREP_LEAD).await;
+    eventually_on!(&[&rig.compaction.idle_called], || (idle_prepared(&rig) == 1).then_some(())).await;
+    tokio::time::advance(super::actor::IDLE_PREP_RETAIN).await;
+    eventually_on!(&[&handle.cell.stepped, directory.left()], || directory.handle(&handle.id).is_none().then_some(())).await;
+}
+
+/// A summary due after that delay (an hour's cache) does not keep the thread: it unloads once the delay has passed.
+#[tokio::test(start_paused = true)]
+async fn an_unwatched_thread_with_a_late_idle_summary_unloads_after_the_retained_delay() {
+    let rig = Rig::new();
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    handle.cell.subscribed(false);
+    *super::testing::lock(&rig.compaction.route) = mixdog_app_protocol::v2::thread::ThreadRoute {
+        auto_clear: Some(json!({ "enabled": true, "idleMs": 3_600_000, "minContextPercent": 0 })),
+        ..Default::default()
+    };
+    let now = rig.clock.0.load(std::sync::atomic::Ordering::SeqCst) as f64;
+    *super::testing::lock(&rig.compaction.idle_at) = Some(now + 59.0 * 60_000.0);
+    turn(&handle, "work", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.turn_busy()).then_some(())).await;
+    tokio::time::advance(super::actor::IDLE_EVICT + std::time::Duration::from_secs(1)).await;
+    super::tests::caught_up(&handle).await;
+    assert!(directory.handle(&handle.id).is_some(), "the thread keeps the delay such a thread was kept for");
+    tokio::time::advance(super::actor::IDLE_PREP_RETAIN).await;
+    eventually_on!(&[&handle.cell.stepped, directory.left()], || directory.handle(&handle.id).is_none().then_some(())).await;
+    assert_eq!(idle_prepared(&rig), 0);
+}
+
 /// What a thread's background summaries spent reaches the usage log when its session ends, as a run's summary spend
 /// does, without waiting for a next run.
 #[tokio::test]

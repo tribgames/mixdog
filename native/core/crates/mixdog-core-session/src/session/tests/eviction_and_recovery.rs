@@ -333,6 +333,74 @@ async fn an_idle_thread_unloads_one_idle_delay_after_its_last_subscriber_left_an
     assert!(!Arc::ptr_eq(&reopened.cell, &handle.cell));
 }
 
+/// A primary thread its last client left unloads after Codex's `thread_unload_delay` of 60 s, as a worker does: a loaded
+/// thread nobody watches holds its window, feed ring and model context for nobody.
+#[tokio::test(start_paused = true)]
+async fn a_quiet_primary_thread_nobody_watches_unloads_after_a_minute() {
+    let (_rig, directory, handle) = echo_thread().await;
+    turn(&handle, "hello", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.turn_busy()).then_some(())).await;
+    subscribe(&handle);
+    handle.cell.unsubscribed();
+    caught_up(&handle).await;
+    tokio::time::advance(Duration::from_secs(59)).await;
+    caught_up(&handle).await;
+    assert!(directory.handle(&handle.id).is_some(), "retained for the minute");
+    tokio::time::advance(Duration::from_secs(2)).await;
+    eventually_on!(&[&handle.cell.stepped, directory.left()], || directory.handle(&handle.id).is_none().then_some(())).await;
+}
+
+/// A side question (`/btw`) still on its way when the last client leaves keeps the thread loaded (an unload cancels it); once
+/// it is answered the thread unloads on its idle clock.
+#[tokio::test(start_paused = true)]
+async fn a_pending_side_question_keeps_a_thread_nobody_watches_loaded_until_it_answers() {
+    use super::super::turn_ops::SideQuestions;
+    let (rig, directory, handle) = echo_thread().await;
+    rig.side.request.store(true, std::sync::atomic::Ordering::SeqCst);
+    turn(&handle, "hello", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.turn_busy()).then_some(())).await;
+    let mut asked = {
+        let handle = handle.clone();
+        tokio::spawn(async move {
+            handle.request(request("thread/askSide", json!({ "threadId": handle.id, "opId": "op-side", "question": "why?" }), "op-side")).await
+        })
+    };
+    crate::eventually_on_until!(&[&rig.side.began], || (!lock(&rig.side.prompts).is_empty()).then_some(()), &mut asked).await;
+    subscribe(&handle);
+    handle.cell.unsubscribed();
+    caught_up(&handle).await;
+    tokio::time::advance(super::super::actor::IDLE_EVICT + Duration::from_secs(1)).await;
+    caught_up(&handle).await;
+    assert!(directory.handle(&handle.id).is_some(), "the side question keeps the thread");
+    assert!(!lock(&rig.side.forgets).iter().any(|(_, end)| matches!(end, super::super::turn_ops::SideEnd::Unload)), "nothing cancelled it");
+
+    assert!(rig.side.cancel(&handle.id), "the question was still running");
+    let _ = crate::session::testing::awaiting(|| "the side question's answer".to_owned(), asked).await;
+    tokio::time::advance(super::super::actor::IDLE_EVICT + Duration::from_secs(1)).await;
+    eventually_on!(&[&handle.cell.stepped, directory.left()], || directory.handle(&handle.id).is_none().then_some(())).await;
+}
+
+/// A bot's home thread keeps the longer idle delay: its routines fire into it every few minutes, and each unload would
+/// release its MCP scope and ingest its context again.
+#[tokio::test(start_paused = true)]
+async fn a_bot_home_thread_nobody_watches_keeps_the_longer_idle_delay() {
+    let rig = Rig::new();
+    rig.set_script(echo());
+    let directory = SessionDirectory::new(rig.deps());
+    let thread = ThreadId::from(mixdog_core_base::rooms::ids::agent_home_session_id("helper").expect("a home session id"));
+    let header = json!({ "cwd": "/ws" }).as_object().cloned().unwrap();
+    directory.create_with_id(thread.clone(), header, json!({})).await.expect("home thread");
+    let handle = directory.handle(&thread).expect("home loaded");
+    turn(&handle, "hello", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.turn_busy()).then_some(())).await;
+    caught_up(&handle).await;
+    tokio::time::advance(super::super::actor::IDLE_EVICT + Duration::from_secs(1)).await;
+    caught_up(&handle).await;
+    assert!(directory.handle(&thread).is_some(), "not on a primary thread's delay");
+    tokio::time::advance(super::super::actor::BOT_HOME_IDLE_EVICT).await;
+    eventually_on!(&[&handle.cell.stepped, directory.left()], || directory.handle(&thread).is_none().then_some(())).await;
+}
+
 /// A worker session still unloads Mixdog's own state after `WORKER_IDLE_EVICT`, without releasing its external
 /// (ACP) agent process before that agent's idle period has passed: the agent is told the runtime unloaded; deleting
 /// the unloaded worker releases it via `release_mcp_scope`.
@@ -520,7 +588,9 @@ async fn a_quiet_sessions_two_states_and_its_live_header_hold_one_header() {
     let (_rig, _directory, handle) = echo_thread().await;
     turn(&handle, "hello", "op-1").await;
     eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.turn_busy()).then_some(())).await;
-    // Past the usage books' debounce: a book still waiting is laid over a copy of the header.
+    // Past the usage books' debounce: a book still waiting is laid over a copy of the header. Watched, so the idle delay
+    // does not unload it first.
+    subscribe(&handle);
     tokio::time::advance(Duration::from_secs(120)).await;
     caught_up(&handle).await;
     caught_up(&handle).await;

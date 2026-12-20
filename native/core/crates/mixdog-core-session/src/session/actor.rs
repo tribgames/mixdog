@@ -213,10 +213,16 @@ const SESSION_TITLE_INVALID: &str = "Session title is invalid.";
 /// Node host gone the core is the first place a phone's rename is checked.
 const TITLE_INVALID: &str = "title is invalid.";
 
-/// How long a thread nobody watches may sit quiet before it unloads (`idleEvictMs` of
-/// `session-service.mjs`: `MIXDOG_SESSION_IDLE_EVICT_MS`, default 5 minutes; 10 here, with every other idle release a person may come back to): one nobody ever watched, or one its last
-/// subscriber left (`retainedAt`).
-pub(super) const IDLE_EVICT: Duration = Duration::from_secs(10 * 60);
+/// How long a thread nobody watches may sit quiet before it unloads: one nobody ever watched, or one its last subscriber
+/// left (`retainedAt`). Codex unloads a thread nobody follows after 60 s (`thread_unload_delay`); a loaded thread holds its
+/// window, feed ring and model context, and reopening one reads only its newest window, whatever the history's length.
+pub(super) const IDLE_EVICT: Duration = Duration::from_secs(60);
+/// The same for a bot's home thread: its routines fire into it every few minutes, and each unload releases its MCP scope and
+/// sends its context to memory, so it keeps the longer delay between fires.
+pub(super) const BOT_HOME_IDLE_EVICT: Duration = Duration::from_secs(10 * 60);
+/// How long a thread nobody watches stays loaded when its route writes idle summaries: the delay every such thread was
+/// kept before [`IDLE_EVICT`] shortened it, so a summary that ran in time then still does.
+pub(super) const IDLE_PREP_RETAIN: Duration = Duration::from_secs(10 * 60);
 /// The same for a worker (an agent task's session): nobody opens it again once its result is handed back, and a loaded thread
 /// holds its window, feed ring and model context. Codex unloads a thread nobody follows after 60 s (`thread_unload_delay`).
 pub(super) const WORKER_IDLE_EVICT: Duration = Duration::from_secs(60);
@@ -2023,6 +2029,11 @@ pub(crate) struct SessionActor {
     idle_prep: Arc<std::sync::atomic::AtomicU64>,
     /// The timer, or the host's summary task once it runs.
     idle_prep_timer: Option<IdlePrepTask>,
+    /// An idle summary was armed since the last turn start, rewind or compaction: its timer, or the summary it started.
+    idle_prep_armed: bool,
+    /// The idle clock of a primary thread (armed at [`IDLE_EVICT`]) may still take the rest of [`IDLE_PREP_RETAIN`] once,
+    /// while an idle summary is armed, before it unloads.
+    idle_evict_extend: bool,
     /// The admitted start that already attempted a pre-switch compaction.
     pre_switch_compacted: Option<String>,
     /// Even the absence of a pending pick is frozen across the asynchronous start gates.
@@ -2541,6 +2552,8 @@ impl SessionActor {
             idle_cleared: false,
             idle_prep: Arc::default(),
             idle_prep_timer: None,
+            idle_prep_armed: false,
+            idle_evict_extend: false,
             pre_switch_compacted: None,
             admitted_pick: None,
             start_hold: deps.start_hold.clone(),

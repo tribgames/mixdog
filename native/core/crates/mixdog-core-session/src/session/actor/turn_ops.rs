@@ -76,6 +76,11 @@ pub(super) struct SideAsks {
 }
 
 impl SideAsks {
+    /// A question, the user's or a background one, still waits for its answer.
+    pub(super) fn in_flight(&self) -> bool {
+        self.user > 0 || self.background.is_some()
+    }
+
     /// A turn starts: advances generation, clears cached state, and takes any pending background waiters so the actor
     /// immediately replies empty to them. Returns `(cancel_side, stale_waiters)`.
     pub(super) fn turn_starts(&mut self) -> (bool, Vec<(Option<OpId>, Waiter)>) {
@@ -461,6 +466,7 @@ impl SessionActor {
             due.await;
             let _ = jobs.send(JobDone::IdlePrepDue(generation));
         })));
+        self.idle_prep_armed = true;
     }
 
     /// A turn starts, the history is rewound or compacted (or the thread is armed anew): the idle summary's timer, a meter
@@ -468,6 +474,7 @@ impl SessionActor {
     pub(super) fn disarm_idle_prep(&mut self) {
         self.idle_prep.fetch_add(1, SeqCst);
         self.idle_prep_timer = None;
+        self.idle_prep_armed = false;
     }
 
     fn idle_prep_blocked(&self, generation: u64) -> bool {
