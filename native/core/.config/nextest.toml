@@ -217,6 +217,15 @@ threads-required = 'num-test-threads'
 filter = 'package(mixdog-exthost-worker) & binary(=it) & test(/^(office_run|office_turn_review|skill_office_engine)::/)'
 test-group = 'office-engine'
 
+# The longest of the known long tests below (45-80 s each on CI) start before the rest of them (ordering only).
+[[profile.default.overrides]]
+filter = '''package(mixdog-core-review) & (
+    test(/::acceptance_5_crash_at_each_publication_boundary_and_second_undo_idempotent::/)
+  | test(/::partial_shadow_removal_/)
+  | test(/::consecutive_last_owner_purges_reuse_surviving_shadow_refs_end_to_end$/)
+)'''
+priority = 100
+
 # Known long tests start first in each partition so they do not form a tail at the end of a leg (ordering only).
 [[profile.default.overrides]]
 filter = '''
