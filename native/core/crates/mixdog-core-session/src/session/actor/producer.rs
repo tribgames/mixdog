@@ -357,6 +357,7 @@ impl SessionActor {
                     self.prompt_shown();
                 }
                 let mut figure = None;
+                let mut output = None;
                 if let Some(run) = self.run.as_mut() {
                     match method {
                         "item/agentMessage/delta" => run.live.text(&text, now),
@@ -366,6 +367,7 @@ impl SessionActor {
                     // `onTextDelta` / `onReasoningDelta`: the text joins the call's live figure after it is appended.
                     if matches!(method, "item/agentMessage/delta" | "item/reasoning/textDelta") {
                         figure = run.live_call.text(&text, now);
+                        output = run.live_output.streamed(mixdog_js::utf16_len(&text) as u64, now);
                     }
                 }
                 let note = Note { method, params, positioned: None };
@@ -373,6 +375,7 @@ impl SessionActor {
                 if let Some(figure) = figure {
                     self.patch_spinner([("liveCall", figure)]);
                 }
+                self.publish_live(output);
             }
             ProducerMsg::ToolArgs { turn, item, preview } => self.on_tool_args(&turn, item, preview),
             ProducerMsg::Shown { turn, shown } => {

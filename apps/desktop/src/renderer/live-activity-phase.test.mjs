@@ -677,6 +677,27 @@ test('the live row names time and output from 2 s on, and the output never falls
   assert.equal(meta(), '3s · 1.3k tokens');
 });
 
+test('the live row counts the core’s live output figure, and a bill below the estimate brings it down', async (t) => {
+  fakeClock(t);
+  const { host, render } = mount(t);
+  const meta = () => host.querySelector('.live-activity-meta')?.textContent ?? '';
+  const startedAt = Date.now() - 2_000;
+  const turnAt = (fields) =>
+    render({
+      snapshot: { sessionId: 's', busy: true, spinner: { active: true, mode: 'responding', startedAt, ...fields } },
+      turnKey: 't1',
+    });
+  // The core's figure wins over the older sum of the finished requests and the streaming one.
+  await turnAt({ liveOutputTokens: 300, outputTokens: 0, liveCall: { outputTokens: 120 } });
+  assert.equal(meta(), '2s · 300 tokens');
+  // The request's bill reads below what was estimated from its stream: the count follows it down.
+  await turnAt({ liveOutputTokens: 250, outputTokens: 250, liveCall: null });
+  assert.equal(meta(), '2s · 250 tokens');
+  // A compaction starts it over.
+  await turnAt({ liveOutputTokens: 0, outputTokens: 250, liveCall: null });
+  assert.equal(meta(), '2s');
+});
+
 test('the output count holds when the turn’s row takes another key mid-turn, and climbs through frequent repaints', async (t) => {
   fakeClock(t);
   const { host, render } = mount(t);

@@ -516,6 +516,8 @@ pub struct Run {
     pub(crate) first_turn_usage: Option<Usage>,
     pub(crate) response: Option<ModelResponse>,
     pub(crate) last_streamed_chars: usize,
+    /// What a failed attempt's recovery committed of its text (UTF-16 units): the rest of what it streamed is not kept.
+    pub(crate) attempt_kept_units: u64,
     pub(crate) context_overflow_retry_used: bool,
     pub(crate) reactive_overflow_error: Option<ProviderError>,
     pub(crate) retry: RetryStates,
@@ -739,6 +741,7 @@ impl Run {
             first_turn_usage: None,
             response: None,
             last_streamed_chars: 0,
+            attempt_kept_units: 0,
             context_overflow_retry_used: false,
             reactive_overflow_error: None,
             retry,

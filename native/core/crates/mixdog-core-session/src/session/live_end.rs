@@ -179,6 +179,13 @@ pub(crate) struct LiveCounts {
     thinking_ms: i64,
     /// `stream.thinkingSegmentStartedAt`: the open segment's start.
     segment_since: Option<i64>,
+    /// When the model's last output ended or its request started: a thinking block that follows counts from here, as a
+    /// thinking message counts from the message before it.
+    output_at: Option<i64>,
+    /// The thinking streams as progress updates: their text ends no thinking.
+    updates: bool,
+    /// The thinking figures last published on the spinner.
+    thinking_shown: Option<(Option<i64>, i64)>,
     /// The reply's text so far (`stream.currentAssistantText`), and when its text batch flushes (`scheduleStreamFlush`).
     reply_text: String,
     flush_due: Option<i64>,
@@ -194,24 +201,56 @@ pub(crate) struct LiveCounts {
 const STREAM_BATCH_MS: i64 = 9;
 /// `PARTIAL_INTERVAL_MS` (`turn-stream.mjs:19`).
 const PARTIAL_MS: i64 = 40;
+/// The most one thinking segment counts: a gap this long is a wait (a stalled stream, a queued request), not thought.
+const THINKING_SEGMENT_MAX_MS: i64 = 600_000;
 
 fn units(text: &str) -> u64 {
     text.encode_utf16().count() as u64
 }
 
 impl LiveCounts {
-    /// One model call's `deltaOutput` (`applyUsageDelta` into the spinner's `outputTokens`).
-    pub(crate) fn usage(&mut self, output_tokens: u64) {
-        self.output_tokens += output_tokens;
+    /// A run whose model request started at `now`.
+    pub(crate) fn requested(now: i64) -> Self {
+        Self { output_at: Some(now), ..Self::default() }
     }
 
-    /// An assistant text delta (`appendTextDelta`): the open thinking segment ends. An empty chunk is nothing
-    /// (`onTextDelta`).
+    /// A model request, or a new attempt of one, started at `now`, or the model has the turn back from its tools: what was
+    /// open of thinking ends, and a thinking block that follows counts from here.
+    pub(crate) fn request(&mut self, now: i64) {
+        self.end_thinking(now);
+        self.updates = false;
+        self.output_at = Some(now);
+    }
+
+    /// The attempt failed at `now`: its thinking ends, and the wait before another attempt counts as none.
+    pub(crate) fn interrupted(&mut self, now: i64) {
+        self.end_thinking(now);
+        self.updates = false;
+        self.output_at = None;
+    }
+
+    /// One model call's `deltaOutput` (`applyUsageDelta` into the spinner's `outputTokens`): the call ended.
+    pub(crate) fn usage(&mut self, output_tokens: u64, now: i64) {
+        self.output_tokens += output_tokens;
+        self.output(now);
+    }
+
+    /// Output that is not thinking (text, a tool call or its arguments) ended the open thinking segment at `now`.
+    pub(crate) fn output(&mut self, now: i64) {
+        self.end_thinking(now);
+        self.updates = false;
+        self.output_at = Some(now);
+    }
+
+    /// An assistant text delta (`appendTextDelta`): the open thinking segment ends, unless the text is a progress update
+    /// of the thinking. An empty chunk is nothing (`onTextDelta`).
     pub(crate) fn text(&mut self, text: &str, now: i64) {
         if text.is_empty() {
             return;
         }
-        self.end_thinking(now);
+        if !self.updates {
+            self.output(now);
+        }
         self.reply_units += units(text);
         self.flush_until(now);
         self.reply_text.push_str(text);
@@ -258,9 +297,34 @@ impl LiveCounts {
 
     /// A reasoning delta (`appendReasoningDelta`): a segment opens unless one is open.
     pub(crate) fn reasoning(&mut self, text: &str, now: i64) {
-        self.thought = true;
-        self.segment_since.get_or_insert(now);
+        self.thinking(now);
         self.reasoning_units += units(text);
+    }
+
+    /// The model thinks with no reasoning text shown (an encrypted, redacted or omitted thinking block): a segment opens,
+    /// from the output before it, unless one is open.
+    pub(crate) fn thinking(&mut self, now: i64) {
+        self.thought = true;
+        self.segment_since.get_or_insert(self.output_at.unwrap_or(now));
+    }
+
+    /// The thinking streams as progress updates from `now` (`true`: a segment opens as for [`Self::thinking`]), or they ended
+    /// and the output that follows ends the segment.
+    pub(crate) fn thinking_updates(&mut self, on: bool, now: i64) {
+        self.updates = on;
+        if on {
+            self.thinking(now);
+        }
+    }
+
+    /// The spinner's thinking figures (`thinkingSegmentStartedAt`, `thinkingAccumulatedMs`) when they changed since last asked.
+    pub(crate) fn thinking_patch(&mut self) -> Option<[(&'static str, Value); 2]> {
+        let figures = (self.segment_since, self.thinking_ms);
+        if self.thinking_shown == Some(figures) || (self.thinking_shown.is_none() && figures == (None, 0)) {
+            return None;
+        }
+        self.thinking_shown = Some(figures);
+        Some([("thinkingSegmentStartedAt", json!(figures.0)), ("thinkingAccumulatedMs", json!(figures.1))])
     }
 
     pub(crate) fn tool_batch(&mut self, calls: &[Value], skills: &dyn BuiltinSkills, now: i64) {
@@ -277,7 +341,7 @@ impl LiveCounts {
                 !hidden_mode(&call_name(call), call_args(call), builtin.as_ref()) || !id.is_some_and(truthy)
             })
             .count();
-        self.end_thinking(now);
+        self.output(now);
         self.tool_cards += shown as u64;
         // The reply before the calls is settled (`finalizeAssistant`); the next text opens a row of its own.
         self.flush_until(now);
@@ -297,7 +361,7 @@ impl LiveCounts {
 
     fn end_thinking(&mut self, now: i64) {
         if let Some(since) = self.segment_since.take() {
-            self.thinking_ms += (now - since).max(0);
+            self.thinking_ms += (now - since).clamp(0, THINKING_SEGMENT_MAX_MS);
         }
     }
 
@@ -510,8 +574,70 @@ mod tests {
         counts.close(90);
         // 7 units / 4 = 1.75 rounds to 2; the segment 10..40.
         assert_eq!((counts.final_output_tokens(), counts.thinking_ms), (2, 30));
-        counts.usage(5);
+        counts.usage(5, 90);
         assert_eq!(counts.final_output_tokens(), 5);
+    }
+
+    /// A thinking block that shows no text counts, as each thinking message counts from the one before it: from the call's
+    /// request, or the output before it, to the output after it; a gap past ten minutes counts ten.
+    #[test]
+    fn hidden_thinking_counts_from_the_output_before_it_to_the_output_after_it() {
+        let mut counts = LiveCounts::requested(1_000);
+        counts.thinking(4_000);
+        assert_eq!(counts.thinking_patch(), Some([("thinkingSegmentStartedAt", json!(1_000)), ("thinkingAccumulatedMs", json!(0))]));
+        assert_eq!(counts.thinking_patch(), None, "unchanged figures are not published again");
+        counts.output(9_000);
+        assert_eq!(counts.thinking_patch(), Some([("thinkingSegmentStartedAt", json!(null)), ("thinkingAccumulatedMs", json!(8_000))]));
+        counts.text("then", 9_500);
+        counts.thinking(10_000);
+        counts.usage(40, 11_000);
+        assert_eq!(counts.thinking_ms, 9_500, "a block after text counts from the text");
+        counts.request(20_000);
+        counts.thinking(900_000);
+        counts.close(1_000_000);
+        assert_eq!(counts.thinking_ms, 9_500 + THINKING_SEGMENT_MAX_MS);
+        let raw = json!({});
+        let facts = Facts {
+            raw: &raw,
+            started_at: 0,
+            paused_ms: 0,
+            now: 1_000_000,
+            attempt_id: "a".into(),
+            route: super::super::failure_record::Route { provider: "p", model: "m" },
+        };
+        let row = live_end_row(&counts, &facts, &Map::new(), "done", None, &Map::new(), None, "end");
+        assert_eq!(row.get("thinkingElapsedMs"), Some(&json!(9_500 + THINKING_SEGMENT_MAX_MS)));
+    }
+
+    /// Thinking shown as progress updates is one segment however many updates stream: their text ends none, and the figures
+    /// change once as it opens and once as the reply's text closes it.
+    #[test]
+    fn progress_updates_keep_one_thinking_segment() {
+        let mut counts = LiveCounts::requested(1_000);
+        counts.thinking_updates(true, 2_000);
+        assert!(counts.thinking_patch().is_some(), "the segment opens");
+        for at in 2_000..2_050 {
+            counts.text("update ", at);
+            assert_eq!(counts.thinking_patch(), None, "an update at {at} changes no figure");
+        }
+        counts.thinking_updates(false, 3_000);
+        counts.text("the reply", 3_000);
+        assert_eq!(counts.thinking_patch(), Some([("thinkingSegmentStartedAt", json!(null)), ("thinkingAccumulatedMs", json!(2_000))]));
+    }
+
+    /// A failed attempt's thinking ends where it failed; the wait before the next attempt counts as none, and that attempt's
+    /// thinking counts from its start.
+    #[test]
+    fn a_retry_wait_is_no_thinking() {
+        let mut counts = LiveCounts::requested(1_000);
+        counts.thinking(1_500);
+        counts.interrupted(4_000);
+        counts.thinking(9_000);
+        counts.output(9_000);
+        counts.request(30_000);
+        counts.thinking(31_000);
+        counts.output(32_000);
+        assert_eq!(counts.thinking_ms, 3_000 + 2_000);
     }
 
     #[test]

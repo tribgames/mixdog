@@ -38,7 +38,13 @@ impl ModelTime {
                 }
             }
             CallMark::Streaming => self.resume(now),
-            CallMark::ToolPhaseCompleted | CallMark::TaskWait(_) => {}
+            CallMark::ToolPhaseCompleted
+            | CallMark::TaskWait(_)
+            | CallMark::Thinking
+            | CallMark::ThinkingUpdates(_)
+            | CallMark::ToolArgs(_)
+            | CallMark::Attempt
+            | CallMark::AttemptDiscarded(_) => {}
         }
     }
 

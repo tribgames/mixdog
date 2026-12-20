@@ -508,6 +508,14 @@ pub enum RunEvent {
         id: String,
         preview: serde_json::Value,
     },
+    /// A fragment of a tool call's arguments streamed ([`StreamEvent::ToolCallArgsDelta`]), its length in UTF-16 units: output
+    /// the turn's live count estimates until the call's usage arrives. Display only.
+    ToolArgsStreamed(u64),
+    /// A failed attempt of a model call is not kept: what it streamed is streamed again or not at all, save `kept_units`
+    /// (UTF-16 units) of text its recovery committed. Raised once its recovery is decided, before the next attempt.
+    AttemptDiscarded {
+        kept_units: u64,
+    },
     /// `onToolPhaseStarted` / `onToolPhaseCompleted` (`tool-phase.mjs:54`, `:95`): the batch's calls run once the
     /// assistant message that carries them is committed, and are all settled.
     ToolPhase(ToolPhase),

@@ -645,7 +645,12 @@ impl Run {
                 self.readmitting = true;
                 continue;
             }
-            match mixdog_rt::node_log::provider_work(self.trace_identity(), "recovering", self.recover_boxed(*failure)).await? {
+            self.attempt_kept_units = 0;
+            let recovery = mixdog_rt::node_log::provider_work(self.trace_identity(), "recovering", self.recover_boxed(*failure)).await?;
+            if !matches!(recovery, Recovery::Proceed(_)) {
+                self.emit(RunEvent::AttemptDiscarded { kept_units: self.attempt_kept_units });
+            }
+            match recovery {
                 Recovery::Proceed(response) => {
                     // The send returned its (recovered) turn to the loop: the budgets and the overload count belong to
                     // this logical send and end with it, as with a completed one.
@@ -1258,6 +1263,9 @@ impl Run {
                 record_in_flight_id_rename(&mut cards.in_flight, from, to);
             }
             StreamEvent::ToolCallArgsDelta { id, delta } => {
+                if !delta.is_empty() {
+                    self.emit(RunEvent::ToolArgsStreamed(mixdog_js::utf16_len(delta) as u64));
+                }
                 if let Some((call_id, preview)) = record_in_flight_args_delta(&mut cards.in_flight, id, delta) {
                     self.emit(RunEvent::ToolCallArgsPreview { id: call_id, preview });
                 }
@@ -1644,6 +1652,7 @@ impl Run {
         if let Some(mut message) = crate::response::intermediate_message(&partial) {
             message.turn_reminder = self.last_reminder.clone();
             self.push(message).await?;
+            self.attempt_kept_units = mixdog_js::utf16_len(&text) as u64;
             self.record_segment(&text, true);
             if partial.tool_calls.is_empty() && !mixdog_js::js_trim(&text).is_empty() {
                 self.compaction_guard.record_progress();

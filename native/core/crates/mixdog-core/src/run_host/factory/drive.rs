@@ -1292,6 +1292,7 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
         reasoning: Mutex::new(None),
         last_send_tools: Mutex::new(Default::default()),
         chunked: Default::default(),
+        thinking_updates: Default::default(),
         live: live.clone(),
         rows: rows.clone(),
         cancel: cancel.clone(),

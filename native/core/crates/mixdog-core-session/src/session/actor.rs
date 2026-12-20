@@ -684,6 +684,8 @@ struct RunSlot {
     verb: &'static str,
     /// The spinner's `liveCall` (`turn-live-call.mjs`).
     live_call: super::live_call::LiveCall,
+    /// The spinner's `liveOutputTokens`.
+    live_output: super::live_call::LiveOutput,
     /// The session's input and output tokens as the turn began (`turn.inputBaseline`, `turn.outputBaseline`).
     tokens_at_start: (u64, u64),
     /// The session's speed sums as the turn began ([`super::stats::SessionStats::speed_sums`]): the turn's own are what grew
@@ -4165,6 +4167,7 @@ impl SessionActor {
             if let Some(run) = self.run.as_mut() {
                 run.live.tool_batch(calls, self.deps.builtin_skills.as_ref(), now);
             }
+            self.publish_live(None);
         }
         if item.role.as_deref() == Some("tool")
             && let Some(run) = self.run.as_mut()
@@ -4688,6 +4691,18 @@ impl SessionActor {
         }
         let fields = fields.into_iter().map(|(key, value)| (key.to_owned(), value)).collect();
         self.accept_view(Change::Section(Section::Spinner(fields)), Vec::new());
+    }
+
+    /// The running turn's live figures that changed: its thinking clock, and its output count when `output` is one due.
+    fn publish_live(&mut self, output: Option<u64>) {
+        let thinking = self.run.as_mut().and_then(|run| run.live.thinking_patch());
+        let mut fields: Vec<(&str, Value)> = thinking.into_iter().flatten().collect();
+        if let Some(tokens) = output {
+            fields.push(("liveOutputTokens", json!(tokens)));
+        }
+        if !fields.is_empty() {
+            self.patch_spinner(fields);
+        }
     }
 
     /// The stats section: the totals as they stand, with the turns the session closed (set({ stats })).

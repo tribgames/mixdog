@@ -392,6 +392,19 @@ pub enum CallMark {
     ToolApproval,
     /// The tool batch is over and the turn goes back to the model (`onToolPhaseCompleted`: `requesting`).
     ToolPhaseCompleted,
+    /// The model thinks with no reasoning text shown: a thinking block opened, was signed or ended encrypted, redacted or
+    /// omitted. Its time counts as thinking.
+    Thinking,
+    /// `true`: the model's thinking streams as progress updates, shown as text, which end no thinking; `false`: the updates
+    /// ended, and output that follows ends the thinking.
+    ThinkingUpdates(bool),
+    /// A fragment of a tool call's arguments streamed, its length in UTF-16 units: output the live count estimates.
+    ToolArgs(u64),
+    /// An attempt of the model call starts: a thinking block it streams counts from here.
+    Attempt,
+    /// The attempt failed and will not be kept: what it streamed is streamed again or not at all, save the text it kept
+    /// (its length in UTF-16 units).
+    AttemptDiscarded(u64),
 }
 
 /// What a compaction pass's summary model used (`accumulateCompactUsage`).

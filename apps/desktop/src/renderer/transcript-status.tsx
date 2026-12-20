@@ -711,19 +711,24 @@ function personWaitMs(activity: unknown, nowMs: number): number {
   return Math.max(0, closed) + (since > 0 ? Math.max(0, nowMs - since) : 0);
 }
 
-/** The turn's output so far: what its finished model requests used (`outputTokens`) and the estimate of the one streaming
- *  now (`liveCall.outputTokens`). */
-function liveOutputTokens(activity: unknown): number {
+/** The turn's output so far: the core's one live count (`liveOutputTokens`: the finished calls as billed, the one streaming
+ *  now estimated until its bill replaces the estimate), or, from a core without it, what its finished model requests used
+ *  (`outputTokens`) and the estimate of the one streaming now (`liveCall.outputTokens`). `exact`: the core's count, which may
+ *  go down. */
+function liveOutputTokens(activity: unknown): { tokens: number; exact: boolean } {
   const record = asRecord(activity);
+  const live = record?.liveOutputTokens;
+  if (typeof live === 'number' && Number.isFinite(live)) return { tokens: Math.max(0, live), exact: true };
   const settled = Number(record?.outputTokens || record?.tokens) || 0;
   const streaming = Number(asRecord(record?.liveCall)?.outputTokens) || 0;
-  return Math.max(0, settled) + Math.max(0, streaming);
+  return { tokens: Math.max(0, settled) + Math.max(0, streaming), exact: false };
 }
 
-/** The turn's output count as its row shows it: never below a figure it showed for the turn `key` (a finished request's
- *  usage can read below its streamed estimate), the first one at once, a higher one reached in TOKEN_STEPS steps, one
- *  every TOKEN_STEP_MS from the climb's start however often the row is drawn meanwhile. */
-function useTurnTokens(key: string, target: number): number {
+/** The turn's output count as its row shows it: the first figure at once, a higher one reached in TOKEN_STEPS steps, one
+ *  every TOKEN_STEP_MS from the climb's start however often the row is drawn meanwhile. The core's own count (`exact`) also
+ *  goes down when a request's bill reads below its estimate; an older core's sum never falls below a figure it showed for
+ *  the turn `key` (a finished request's usage can read below its streamed estimate). */
+function useTurnTokens(key: string, { tokens: target, exact }: { tokens: number; exact: boolean }): number {
   const ref = useRef({ key: '', shown: 0, target: 0, step: 0, stepAt: 0 });
   const nowMs = Date.now();
   const state = ref.current;
@@ -737,7 +742,10 @@ function useTurnTokens(key: string, target: number): number {
       state.shown = Math.min(state.target, state.shown + due * state.step);
       state.stepAt += due * TOKEN_STEP_MS;
     }
-    if (target > state.target) {
+    if (exact && target < state.target) {
+      state.target = target;
+      state.shown = Math.min(state.shown, target);
+    } else if (target > state.target) {
       // A climb under way keeps its pace: a figure that grows each frame never slows it.
       const climbing = state.shown < state.target;
       if (!climbing) state.stepAt = nowMs;

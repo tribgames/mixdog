@@ -96,6 +96,14 @@ impl SessionActor {
                 self.accept_view(Change::Barrier, vec![note]);
             }
             RunShown::Stage { stage, detail } => {
+                // The attempt failed: its thinking ends here, and the wait before the next attempt is none.
+                if stage == "reconnecting" {
+                    let now = self.deps.clock.now_ms();
+                    if let Some(run) = self.run.as_mut() {
+                        run.live.interrupted(now);
+                    }
+                    self.publish_live(None);
+                }
                 // The retained spinner takes the stage; the event stays for its readers (the CLI's exec feed).
                 if let Some(fields) = super::super::spinner::stage_fields(self.spinner(), &stage, detail.as_ref(), self.deps.clock.now_ms()) {
                     self.patch_spinner(fields);
@@ -109,6 +117,7 @@ impl SessionActor {
                     let now = self.deps.clock.now_ms();
                     if let Some(run) = self.run.as_mut() {
                         run.live_call.request(now);
+                        run.live.request(now);
                     }
                 }
                 let params = mixdog_app_protocol::v2::thread::ModelRequestUpdatedParams {
@@ -157,6 +166,9 @@ impl SessionActor {
             RunShown::Pass(pass) => {
                 if matches!(pass.stage, mixdog_agent::env::PassStage::Done { changed: true, .. }) {
                     self.context_compacted();
+                    let now = self.deps.clock.now_ms();
+                    let output = self.run.as_mut().and_then(|run| run.live_output.reset(now));
+                    self.publish_live(output);
                 }
                 if let Some(books) = self.deps.compaction.books(&self.id, &self.projected.header) {
                     let change = super::super::usage_books::pass_change(&self.projected.header, &pass, &books, self.deps.clock.now_ms() as f64);
@@ -209,10 +221,12 @@ impl SessionActor {
         if let Some(used) = context_only.and_then(|raw| raw.get("context_tokens")).and_then(Value::as_u64) {
             return self.shown_context(turn, used);
         }
-        if let Some(run) = self.run.as_mut() {
-            run.live.usage(report.usage.output_tokens);
-        }
         let now = self.deps.clock.now_ms();
+        let output = self.run.as_mut().and_then(|run| {
+            run.live.usage(report.usage.output_tokens, now);
+            run.live_output.billed(report.usage.output_tokens, now)
+        });
+        self.publish_live(output);
         let usage = super::super::live_rows::usage_delta(self.id.as_str(), &report, now);
         self.usage_incremental = true;
         let books = self.deps.compaction.books(&self.id, &self.projected.header);
@@ -321,10 +335,49 @@ impl SessionActor {
                 }
             }
             super::super::run::CallMark::ToolCall => {
-                if self.run.as_mut().is_some_and(|run| run.live_call.withdraw()) {
+                let now = self.deps.clock.now_ms();
+                if self.run.as_mut().is_some_and(|run| {
+                    run.live.output(now);
+                    run.live_call.withdraw()
+                }) {
                     self.patch_spinner([("liveCall", Value::Null)]);
                 }
                 self.patch_spinner([("mode", json!("tool-use"))]);
+                self.publish_live(None);
+            }
+            super::super::run::CallMark::Thinking => {
+                let now = self.deps.clock.now_ms();
+                if let Some(run) = self.run.as_mut() {
+                    run.live.thinking(now);
+                }
+                self.publish_live(None);
+            }
+            super::super::run::CallMark::ThinkingUpdates(on) => {
+                let now = self.deps.clock.now_ms();
+                if let Some(run) = self.run.as_mut() {
+                    run.live.thinking_updates(on, now);
+                }
+                self.publish_live(None);
+            }
+            super::super::run::CallMark::ToolArgs(units) => {
+                let now = self.deps.clock.now_ms();
+                let output = self.run.as_mut().and_then(|run| {
+                    run.live.output(now);
+                    run.live_output.streamed(units, now)
+                });
+                self.publish_live(output);
+            }
+            super::super::run::CallMark::Attempt => {
+                let now = self.deps.clock.now_ms();
+                if let Some(run) = self.run.as_mut() {
+                    run.live.request(now);
+                }
+                self.publish_live(None);
+            }
+            super::super::run::CallMark::AttemptDiscarded(kept_units) => {
+                let now = self.deps.clock.now_ms();
+                let output = self.run.as_mut().and_then(|run| run.live_output.discarded(kept_units, now));
+                self.publish_live(output);
             }
             super::super::run::CallMark::TaskWait(waiting) => {
                 let mode = self.spinner().and_then(|spinner| spinner.get("mode")).and_then(Value::as_str);
@@ -335,18 +388,25 @@ impl SessionActor {
                 }
             }
             super::super::run::CallMark::ToolApproval => {
+                // The wait on the person is no thought.
+                let now = self.deps.clock.now_ms();
+                if let Some(run) = self.run.as_mut() {
+                    run.live.output(now);
+                }
                 if self.spinner().and_then(|spinner| spinner.get("mode")).and_then(Value::as_str) != Some("tool-approval") {
                     self.patch_spinner([("mode", json!("tool-approval"))]);
                 }
+                self.publish_live(None);
             }
             super::super::run::CallMark::ToolPhaseCompleted => {
                 // The model takes the turn back: what it streams next is a new call, started now, as a call after a usage report
                 // is from its request. A run whose model reports its usage once, at the turn's end (an agent outside the loop),
-                // has no report in between.
+                // has no report in between. A thinking block of that call counts from here, not from before the tools ran.
                 let now = self.deps.clock.now_ms();
                 let had = self.run.as_mut().is_some_and(|run| {
                     let had = run.live_call.next();
                     run.live_call.request(now);
+                    run.live.request(now);
                     had
                 });
                 if had {
@@ -356,6 +416,7 @@ impl SessionActor {
                 if mode.is_some_and(|mode| mode != "requesting") {
                     self.patch_spinner([("mode", json!("requesting"))]);
                 }
+                self.publish_live(None);
             }
         }
     }

@@ -286,18 +286,136 @@ async fn the_live_speed_is_the_turns_billed_output_over_its_generation_time() {
 
 /// Each distinct `spinner.turnSpeed` the thread published, in order.
 fn turn_speeds(rig: &Rig, thread: &str) -> Vec<Value> {
+    spinner_values(rig, thread, "turnSpeed").into_iter().filter(Value::is_object).collect()
+}
+
+/// Each distinct value of the spinner's `key` the thread published, in order; a frame without it is skipped.
+fn spinner_values(rig: &Rig, thread: &str, key: &str) -> Vec<Value> {
     rig.feeds
         .frames(thread)
         .into_iter()
         .filter(|(_, method, _)| method == "thread/runtime/updated")
-        .map(|(_, _, params)| params["value"]["spinner"]["turnSpeed"].clone())
-        .filter(|speed| speed.is_object())
-        .fold(Vec::new(), |mut seen, speed| {
-            if seen.last() != Some(&speed) {
-                seen.push(speed);
+        .map(|(_, _, params)| params["value"]["spinner"][key].clone())
+        .filter(|value| !value.is_null())
+        .fold(Vec::new(), |mut seen, value| {
+            if seen.last() != Some(&value) {
+                seen.push(value);
             }
             seen
         })
+}
+
+/// A thinking block that shows no text opens the spinner's thinking clock from the call's request, and output that follows
+/// closes it; the live output count estimates a tool call's streamed arguments and takes the call's bill in its place, here
+/// below the estimate.
+#[tokio::test(start_paused = true)]
+async fn hidden_thinking_runs_the_clock_and_the_live_count_takes_the_bill() {
+    use super::super::run::CallMark;
+    let rig = Rig::new();
+    rig.set_script(Arc::new(move |run| {
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            run.port.call_mark(CallMark::Thinking).await.expect("shown");
+            run.port.call_mark(CallMark::ToolArgs(400)).await.expect("shown");
+            let report = crate::session::UsageReport {
+                iteration: 1,
+                usage: mixdog_core_api::domain::provider::Usage { input_tokens: 10, output_tokens: 60, ..Default::default() },
+                model: "m".into(),
+                requested_model: "m".into(),
+                delta_tool_calls: 1,
+                request_ms: 900,
+                generation_ms: Some(200),
+                delta_prompt: 10,
+                send_tools: Default::default(),
+                reasoning_tokens: None,
+                reasoning_tokens_complete: false,
+                outgoing: Vec::new().into(),
+                sent_at_ms: 0,
+                input_excludes_cache: false,
+                tail_book: None,
+            };
+            run.port.usage(report).await.expect("the call's usage");
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "think, then call a tool", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    let segments = spinner_values(&rig, handle.id.as_str(), "thinkingSegmentStartedAt");
+    assert!(segments.len() == 1 && segments[0].is_number(), "the hidden block opened one segment: {segments:?}");
+    let totals = spinner_values(&rig, handle.id.as_str(), "thinkingAccumulatedMs");
+    assert!(!totals.is_empty() && totals.iter().all(Value::is_number), "the clock's total is published: {totals:?}");
+    assert_eq!(spinner_values(&rig, handle.id.as_str(), "liveOutputTokens"), [json!(100), json!(60)]);
+}
+
+/// The marks of `marks`, each at its time, then the turn ends: the thinking figures the spinner published.
+async fn thinking_figures(marks: Vec<(u64, Mark)>) -> (Vec<Value>, Vec<Value>) {
+    let rig = Rig::new();
+    let clock = rig.clock.clone();
+    rig.set_script(Arc::new(move |run| {
+        let (clock, marks) = (clock.clone(), marks.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            for (at, mark) in marks {
+                clock.0.store(at, std::sync::atomic::Ordering::SeqCst);
+                match mark {
+                    Mark::Call(mark) => run.port.call_mark(mark).await.expect("shown"),
+                    Mark::Stage(stage) => run.port.stage(stage.to_owned(), Some(json!({}))).await.expect("shown"),
+                }
+                // The session takes the mark at its time before the clock moves on.
+                run.port.writes_landed().await.expect("taken");
+            }
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    rig.clock.0.store(1_000, std::sync::atomic::Ordering::SeqCst);
+    turn(&handle, "think around tools", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    (spinner_values(&rig, handle.id.as_str(), "thinkingSegmentStartedAt"), spinner_values(&rig, handle.id.as_str(), "thinkingAccumulatedMs"))
+}
+
+#[derive(Clone)]
+enum Mark {
+    Call(super::super::run::CallMark),
+    Stage(&'static str),
+}
+
+/// Thinking after a tool batch counts from the batch's end on a route that tells no new request (an ACP agent): the tools'
+/// run and the wait on the person are no thought.
+#[tokio::test(start_paused = true)]
+async fn thinking_after_a_tool_batch_counts_from_its_end() {
+    use super::super::run::CallMark;
+    let (segments, totals) = thinking_figures(vec![
+        (2_000, Mark::Call(CallMark::ToolCall)),
+        (3_000, Mark::Call(CallMark::ToolApproval)),
+        (40_000, Mark::Call(CallMark::ToolCall)),
+        (50_000, Mark::Call(CallMark::ToolPhaseCompleted)),
+        (52_000, Mark::Call(CallMark::Thinking)),
+        (53_000, Mark::Call(CallMark::ToolArgs(4))),
+    ])
+    .await;
+    assert_eq!(segments, [json!(50_000)]);
+    assert_eq!(totals.last(), Some(&json!(3_000)));
+}
+
+/// A failed attempt's thinking ends where it failed: the backoff before the next attempt is no thought, and that attempt's
+/// thinking counts from its start.
+#[tokio::test(start_paused = true)]
+async fn a_retry_backoff_is_no_thinking() {
+    use super::super::run::CallMark;
+    let (segments, totals) = thinking_figures(vec![
+        (2_000, Mark::Call(CallMark::Thinking)),
+        (6_000, Mark::Stage("reconnecting")),
+        (30_000, Mark::Call(CallMark::Attempt)),
+        (31_000, Mark::Call(CallMark::Thinking)),
+        (33_000, Mark::Call(CallMark::ToolArgs(4))),
+    ])
+    .await;
+    assert_eq!(segments, [json!(1_000), json!(30_000)]);
+    assert_eq!(totals.last(), Some(&json!(5_000 + 3_000)));
 }
 
 /// A compaction's summary call the turn makes counts in the turn's speed when it is billed, as the settled average counts

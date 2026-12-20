@@ -103,6 +103,8 @@ pub(super) struct PortObserver {
     /// The tools of the latest request (`result.lastSendTools`).
     pub(super) last_send_tools: Mutex<Arc<[mixdog_core_api::domain::provider::ToolDefinition]>>,
     pub(super) chunked: ChunkReporting,
+    /// The model's thinking streams as progress updates now: the session told so once, not per update.
+    pub(super) thinking_updates: std::sync::atomic::AtomicBool,
     /// The turn's live messages, which an early tool notice joins until its result commits.
     pub(super) live: LiveTurnPublisher,
     pub(super) rows: Arc<StoredRows>,
@@ -210,6 +212,10 @@ impl PortObserver {
         );
         if kind == ProgressKind::Tool {
             self.settle_text();
+        }
+        // A thinking block that shows no reasoning text (encrypted, redacted, omitted) still takes the model's time.
+        if kind == ProgressKind::Reasoning {
+            let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::Thinking));
         }
         let _ = self.out.send(Shown::ToolStream);
     }
@@ -326,6 +332,7 @@ impl RunObserver for PortObserver {
                 // A stream that reports no tool progress settles the text at the call's start/end; text after the call shows
                 // after its card.
                 self.end_reasoning();
+                self.thinking_updates.store(false, std::sync::atomic::Ordering::Relaxed);
                 self.settle_text();
                 if let Some(item) = observe_tool_call(&mut lock(&self.streamed_calls), &mut lock(&self.streaming), &call, provisional, replaces.as_deref()) {
                     let _ = self.out.send(Shown::Started(item));
@@ -334,6 +341,13 @@ impl RunObserver for PortObserver {
             // The session shows it on the call's provisional card (`call:<id>`, `provisional_tool_item`), if one is shown.
             RunEvent::ToolCallArgsPreview { id, preview } => {
                 let _ = self.out.send(Shown::ToolArgs(ItemId::from(format!("call:{id}")), preview));
+            }
+            RunEvent::ToolArgsStreamed(units) => {
+                self.thinking_updates.store(false, std::sync::atomic::Ordering::Relaxed);
+                let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::ToolArgs(units)));
+            }
+            RunEvent::AttemptDiscarded { kept_units } => {
+                let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::AttemptDiscarded(kept_units)));
             }
             RunEvent::ToolPhase(phase) => {
                 let index = self.requests.load(std::sync::atomic::Ordering::Relaxed).max(1);
@@ -360,6 +374,9 @@ impl RunObserver for PortObserver {
             }
             RunEvent::TextDelta(text) => {
                 self.end_reasoning();
+                if self.thinking_updates.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::ThinkingUpdates(false)));
+                }
                 self.chunked.delta_quiet(&self.progress_tx, self.clock.as_ref(), StreamKind::Text);
                 if !text.is_empty() {
                     let mut observed = lock(&self.observed);
@@ -374,6 +391,10 @@ impl RunObserver for PortObserver {
             // snapshot records).
             RunEvent::ProgressDelta(text) => {
                 self.end_reasoning();
+                // Updates are the model's thinking shown as it goes: their time is thinking time until other output follows.
+                if !self.thinking_updates.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::ThinkingUpdates(true)));
+                }
                 self.chunked.delta_quiet(&self.progress_tx, self.clock.as_ref(), StreamKind::Text);
                 if !text.is_empty() {
                     let mut observed = lock(&self.observed);
@@ -409,6 +430,7 @@ impl RunObserver for PortObserver {
             }
             RunEvent::Usage { iteration, usage, delta } => {
                 self.end_reasoning();
+                self.thinking_updates.store(false, std::sync::atomic::Ordering::Relaxed);
                 // The request's completion, with the calls its response streamed, before its usage (Node observes each call as
                 // it streams, then the usage that completes the request).
                 let calls = std::mem::take(&mut *lock(&self.streamed_calls));
@@ -442,8 +464,11 @@ impl RunObserver for PortObserver {
             RunEvent::Transport => stream_delta_quiet(&self.progress_tx, self.clock.as_ref(), StreamKind::Transport),
             RunEvent::Boundary { submission, attempt, boundary } => self.progress.boundary(submission, attempt, boundary),
             RunEvent::SubmissionStarted { id } => {
-                // No thinking row spans two attempts: a replay's reasoning is an item of its own.
+                // No thinking row spans two attempts: a replay's reasoning is an item of its own, and its thinking time counts
+                // from the attempt's start.
                 self.end_reasoning();
+                self.thinking_updates.store(false, std::sync::atomic::Ordering::Relaxed);
+                let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::Attempt));
                 self.chunked.submission_started();
                 self.progress.submission_started(id);
             }
