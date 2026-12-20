@@ -583,7 +583,7 @@ dependencies = [
  "tree-sitter-objc",
  "tree-sitter-r",
  "tree-sitter-zig",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
  "winresource",
 ]
 
