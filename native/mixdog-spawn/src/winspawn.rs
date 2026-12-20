@@ -338,14 +338,14 @@ pub(crate) enum Stage {
     /// [`Join::AtCreationOrBeforeRun`] when creation-time assignment succeeded), not yet with
     /// [`Join::BeforeRun`] (or [`Join::AtCreationOrBeforeRun`] after its fallback).
     Created,
-    /// The child is in its job: the same instant as [`Stage::Created`] when joined at creation,
-    /// or after assignment and before resuming when joined via [`Join::BeforeRun`] / fallback.
+    /// The child is in its job, before it runs: right after creation when joined at creation,
+    /// or after assignment when joined via [`Join::BeforeRun`] / fallback.
     Joined,
 }
 
 /// A start that failed once the system had created its child, which could not then be ended: it
-/// may still exist (possibly suspended under [`Join::BeforeRun`] or fallback). [`spawn`] returns
-/// it inside an [`io::Error`] of the start's error's kind.
+/// may still exist, suspended. [`spawn`] returns it inside an [`io::Error`] of the start's
+/// error's kind.
 #[derive(Debug)]
 pub(crate) struct Unended {
     pub(crate) pid: u32,
@@ -432,7 +432,6 @@ fn create_process(
 
     let mut command_line = wide(command_line_str);
     let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-    let suspended = if at_creation { 0 } else { CREATE_SUSPENDED };
     let created = unsafe {
         CreateProcessW(
             application.as_ptr(),
@@ -440,7 +439,7 @@ fn create_process(
             std::ptr::null(),
             std::ptr::null(),
             inherit,
-            flags | suspended | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+            flags | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
             environment.map_or(std::ptr::null(), |e| e.as_ptr().cast()),
             directory.map_or(std::ptr::null(), |d| d.as_ptr()),
             &startup.StartupInfo,
@@ -505,10 +504,7 @@ pub(crate) fn spawn_observed_until(
     };
     let process = WinProcess { pid: info.dwProcessId, handle: info.hProcess };
     observe(Stage::Created);
-    let started = if joined_at_creation {
-        observe(Stage::Joined);
-        if abandoned() { Err(io::Error::new(io::ErrorKind::Interrupted, "spawn abandoned")) } else { Ok(()) }
-    } else if unsafe { AssignProcessToJobObject(job, info.hProcess) } == 0 {
+    let started = if !joined_at_creation && unsafe { AssignProcessToJobObject(job, info.hProcess) } == 0 {
         Err(io::Error::last_os_error())
     } else {
         observe(Stage::Joined);

@@ -18,7 +18,12 @@ async fn stalled_spawn_honours_timeout_before_child_runs() {
 
     let (_executors, tokens) = mixdog_rt::exec::boot(mixdog_rt::exec::RtConfig::for_cores(4)).expect("the executors");
     let mut rig = rig_on(tokens, Arc::new(OsPromptElevation), None);
-    let local_pm = Arc::new(mixdog_spawn::LocalProcessManager::new(rig.tokens.spawn_io, mixdog_spawn::ProcessConfig::default()));
+    // cmd.exe, not the default PowerShell: its fast start would otherwise hide a child that runs before its spawn is abandoned.
+    let config = mixdog_spawn::ProcessConfig {
+        default_shell: if cfg!(windows) { "cmd.exe".to_owned() } else { "/bin/sh".to_owned() },
+        ..mixdog_spawn::ProcessConfig::default()
+    };
+    let local_pm = Arc::new(mixdog_spawn::LocalProcessManager::new(rig.tokens.spawn_io, config));
     rig.manager = local_pm.clone();
     let pool = Arc::new(LocalShellAdmission::new(2, 16));
     rig.runtime.set_admission(pool.clone());
