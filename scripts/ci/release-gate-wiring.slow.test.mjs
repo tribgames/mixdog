@@ -2290,6 +2290,17 @@ exit 0`
     writeFileSync(join(lintDir, 'native/core/crates/crate-a/clippy.toml'), 'disallowed-methods = []\n');
     const afterCrateConfig = runCleanStep();
     assert.equal(afterCrateConfig.cleaned, true, 'new per-crate clippy.toml must invalidate stamp and trigger clean');
+    // 7. Of the workspace manifest only its lint tables count: cargo rebuilds what any other edit changes.
+    assert.equal(runPlainWithStamp(afterCrateConfig.stamp).status, 0);
+    writeFileSync(join(lintDir, 'native/core/Cargo.toml'), '[workspace]\nmembers = ["crates/*"]\n');
+    const afterManifest = runCleanStep();
+    assert.equal(afterManifest.cleaned, false, 'a manifest edit outside [workspace.lints] keeps the workspace crates');
+    assert.equal(runPlainWithStamp(afterManifest.stamp).status, 0);
+    writeFileSync(
+      join(lintDir, 'native/core/Cargo.toml'),
+      '[workspace]\nmembers = ["crates/*"]\n\n[workspace.lints.clippy]\ndbg_macro = "deny"\n'
+    );
+    assert.equal(runCleanStep().cleaned, true, 'a [workspace.lints] edit must invalidate stamp and trigger clean');
   } finally {
     rmSync(lintDir, { recursive: true, force: true });
   }

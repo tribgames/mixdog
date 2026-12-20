@@ -3989,11 +3989,19 @@ jobs:
               };
               walk("native/core");
               clippyConfigs.sort();
-              for (const f of [...clippyConfigs, "scripts/ci/clippy-dispatch.rs", "native/core/Cargo.toml"]) {
+              for (const f of [...clippyConfigs, "scripts/ci/clippy-dispatch.rs"]) {
                 h.update(f + ":");
                 h.update(existsSync(f) ? readFileSync(f) : "<missing>");
                 h.update("\n");
               }
+              // Of the workspace manifest only its lint tables: cargo rebuilds whatever else it changes on its own.
+              let lints = false;
+              const kept = [];
+              for (const line of readFileSync("native/core/Cargo.toml", "utf8").split(/\r?\n/)) {
+                if (/^\s*\[/.test(line)) lints = /^\s*\[workspace\.lints[.\]]/.test(line);
+                if (lints) kept.push(line);
+              }
+              h.update("native/core/Cargo.toml[workspace.lints]:" + kept.join("\n") + "\n");
               console.log(h.digest("hex"));
             '
           )
