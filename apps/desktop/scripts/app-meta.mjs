@@ -1,5 +1,3 @@
-#!/usr/bin/env node
-
 /**
  * The app version and changelogs the renderer shows live in each built page
  * (#mixdog-app-meta) and in assets/changelog/, never in a chunk: a release
@@ -124,7 +122,9 @@ export function appMetaPlugin() {
     buildStart() {
       if (!build) return;
       const { changelogs } = appMetaSources();
-      for (const file of Object.values(changelogs)) this.addWatchFile(file);
+      for (const file of [join(DEFAULT_REPO_ROOT, 'apps', 'desktop', 'package.json'), ...Object.values(changelogs)]) {
+        this.addWatchFile(file);
+      }
     },
     transformIndexHtml: {
       order: 'pre',
