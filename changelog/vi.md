@@ -4,6 +4,8 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
+## v1.5.8 - 2026-12-20
+
 Mixdog cải tiến Harness của agent để bạn có thể tùy chỉnh mọi prompt của Harness trong Cài đặt và tăng tỷ lệ trúng bộ nhớ đệm prompt bằng cách tái sử dụng nhiều nội dung đã lưu hơn.
 
 ### Tính năng mới
