@@ -661,6 +661,10 @@ export function selectCore({
     return { os, ...system, runner: useOwn ? ownRunner : system.runner };
   });
   const shippingOnLinux2 = real.some(({ runner }) => runner === 'mixdog-pc-linux2');
+  // `mixdog-pc-linux2` is WSL on the PC that builds core-tests (windows), the full gate's longest job (median 894 s, ending
+  // at 972 s in 15 runs): lint there was the fourth Rust build on that PC. On a hosted runner it took the same time (median
+  // 367 s against 364 s, ending at 497 s against 429 s, 5 and 12 runs), far inside the Windows job.
+  const windowsOnPc = build.windows.some(({ runner }) => runner === 'mixdog-pc');
   // Clippy and the plain stable compile on the systems the core is built for (the full gate's three, Linux otherwise).
   const lint =
     scope === 'none'
@@ -684,7 +688,7 @@ export function selectCore({
               ? OWN_MACS.macos_side
               : os === 'windows' && !reserveForMixdogd && !daemonOnPc2 && ownMachines.includes('mixdog-pc2')
                 ? 'mixdog-pc2'
-                : os === 'linux' && !reserveForMixdogd && !shippingOnLinux2 && ownMachines.includes('mixdog-pc-linux2')
+                : os === 'linux' && !reserveForMixdogd && !shippingOnLinux2 && !windowsOnPc && ownMachines.includes('mixdog-pc-linux2')
                   ? 'mixdog-pc-linux2'
                   : runner,
         }));

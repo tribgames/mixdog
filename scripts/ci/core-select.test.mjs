@@ -430,6 +430,8 @@ test('the full gate (a call, a manual full run) selects every crate on the three
   assert.deepEqual(realAndLint([]), ['ubuntu-22.04', 'ubuntu-22.04', 'windows-2022']);
   assert.deepEqual(realAndLint(['mixdog-pc-linux']), ['ubuntu-22.04', 'ubuntu-22.04', 'windows-2022']);
   assert.deepEqual(realAndLint(['mixdog-pc-linux2', 'mixdog-pc2']), ['ubuntu-22.04', 'mixdog-pc-linux2', 'mixdog-pc2']);
+  // while core-tests (windows) builds on mixdog-pc, the PC that hosts mixdog-pc-linux2, Linux lint runs hosted
+  assert.deepEqual(realAndLint(['mixdog-pc', 'mixdog-pc-linux2', 'mixdog-pc2']), ['ubuntu-22.04', 'ubuntu-22.04', 'mixdog-pc2']);
   const manual = { shippingDispatch: true };
   assert.deepEqual(realAndLint(['mixdog-pc-linux'], manual), ['ubuntu-22.04', 'ubuntu-22.04', 'windows-2022']);
   assert.deepEqual(realAndLint(['mixdog-pc-linux2', 'mixdog-pc2'], manual), ['mixdog-pc-linux2', 'ubuntu-22.04', 'mixdog-pc2']);
@@ -537,7 +539,7 @@ test('the full gate (a call, a manual full run) selects every crate on the three
     assert.equal(nonReleaseCall.macos_side, 'mixdog-m4-build2', gateName);
     assert.equal(
       JSON.parse(nonReleaseCall.lint_matrix).include.find((entry) => entry.os === 'linux').runner,
-      'mixdog-pc-linux2',
+      'ubuntu-22.04',
       gateName
     );
     assert.equal(
