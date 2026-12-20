@@ -49,7 +49,7 @@ test('invalid durations are treated as missing and every file is kept', () => {
   }
 });
 
-test('a slot takes the next file as soon as its last one ends, whatever the records predicted', async (t) => {
+test('a slot takes the next file as soon as its last one ends, and no more files run at once than --test-concurrency', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'mixdog-dynamic-queue-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const events = join(dir, 'events.log');
@@ -79,6 +79,13 @@ test('a slot takes the next file as soon as its last one ends, whatever the reco
   for (const name of ['c.test.mjs', 'd.test.mjs']) {
     assert.ok(lines.indexOf(`start ${name}`) < endA, `${name} waited for a: ${lines.join(', ')}`);
   }
+  let running = 0;
+  let most = 0;
+  for (const line of lines) {
+    running += line.startsWith('start ') ? 1 : -1;
+    most = Math.max(most, running);
+  }
+  assert.equal(most, 2, `files running at once: ${lines.join(', ')}`);
 });
 
 test('unweighted --test-shard keeps a single batch so warm and cold shards stay complementary', () => {

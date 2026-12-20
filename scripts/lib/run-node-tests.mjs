@@ -743,7 +743,7 @@ async function executeRun(
   const shared = fileArgs.filter((file) => !exclusive.includes(file));
   const durations = orderByDuration ? { ...durationHints, ...(await readDurations()) } : null;
   if (isInterrupted()) return 1;
-  const { runArgs, batches, overlapped, batchRunArgs } = planBatches(
+  const { runArgs, batches, overlapped, batchRunArgs, slots } = planBatches(
     nodeArgs,
     shared,
     { argBudget, testTimeoutMs, durations },
@@ -765,7 +765,9 @@ async function executeRun(
   const context = { childEnv, batchOptions, logPath, failureDir, scratchDir, batchAnchors, isInterrupted };
   const phases = [];
   if (!isInterrupted() && (shared.length > 0 || exclusive.length === 0)) {
-    phases.push(await runBatches({ batches, overlapped, batchRunArgs }, context, exclusive.length ? 'shared-' : ''));
+    phases.push(
+      await runBatches({ batches, overlapped, batchRunArgs, slots }, context, exclusive.length ? 'shared-' : '')
+    );
   }
   // The exclusive files run one at a time once every other file has ended.
   if (exclusive.length > 0 && !isInterrupted()) {
