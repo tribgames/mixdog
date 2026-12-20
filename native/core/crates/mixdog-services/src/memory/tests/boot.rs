@@ -764,20 +764,26 @@ async fn opened_stack_with_a_held_cycle(dir: &std::path::Path) -> (Arc<MemorySta
     let release = stack.cycles().expect("cycles").hold_run();
     (stack, release)
 }
-/// A start whose only use stopped waiting reads failed once it ends, with nobody polling its flight: before, it read as still opening.
+/// A start whose only use stopped waiting reads failed once it ends, with nobody polling its flight: before, it read as still opening. The start is held at
+/// its install until the use is gone, so the use gives up before the start ends.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_start_nobody_waits_for_reads_failed() {
     use crate::memory::boot::Readiness;
     let dir = tempfile::tempdir().expect("dir");
-    let stack = stack_over(dir.path(), PgRuntimeSource::Dir(dir.path().join("runtime"))).await;
+    let Held { install, mut entered, gate, .. } = held_install(failing("the download failed"));
+    let stack = stack_over(dir.path(), PgRuntimeSource::Install(install)).await;
     assert_eq!(stack.readiness().await, Readiness::NotRunning, "nothing started yet");
     let (ended, mut ends) = tokio::sync::mpsc::unbounded_channel();
     stack.on_opening_end(Arc::new(move || {
         let _ = ended.send(());
     }));
     let db = stack.db();
-    let gave_up = tokio::time::timeout(std::time::Duration::ZERO, db.client()).await;
-    assert!(gave_up.is_err(), "the use stopped waiting before the start ended");
+    let using = tokio::spawn(async move { db.client().await.map(drop) });
+    awaiting_for(std::time::Duration::from_secs(5), "the install to be entered", entered.recv()).await.expect("entered");
+    using.abort();
+    assert!(using.await.unwrap_err().is_cancelled(), "the use stopped waiting before the start ended");
+    assert_eq!(stack.readiness().await, Readiness::Opening);
+    gate.send(()).expect("the install waits at the gate");
     awaiting("the start to end", ends.recv()).await;
     assert_eq!(stack.readiness().await, Readiness::Failed);
 }
