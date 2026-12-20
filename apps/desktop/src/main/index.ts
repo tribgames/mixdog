@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, rmSync, watch as watchDirectory, writeFileSync } from 'node:fs';
 import * as nodeModule from 'node:module';
 import { constants as osConstants, freemem, hostname, setPriority, totalmem } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { setMainOutputDir } from './built-paths';
 import { loginTakeoverOf } from './browser/login-takeover-snapshot';
 import { installRendererConsoleErrorTail } from './renderer-console-error-tail';
@@ -2100,6 +2100,58 @@ async function stopLocalCore(): Promise<void> {
   });
 }
 
+function quitProcessSnapshot(withElectron: boolean): Record<string, unknown> {
+  const snapshot: Record<string, unknown> = {};
+  try {
+    if (withElectron) {
+      snapshot.windows = BrowserWindow.getAllWindows().map((window) => ({
+        id: window.id,
+        destroyed: window.isDestroyed(),
+        visible: !window.isDestroyed() && window.isVisible(),
+      }));
+      snapshot.appProcesses = app
+        .getAppMetrics()
+        .filter((metric) => metric.pid !== process.pid)
+        .map((metric) => ({ pid: metric.pid, type: metric.type, ...(metric.serviceName ? { service: metric.serviceName } : {}) }));
+    }
+    snapshot.activeResources = process.getActiveResourcesInfo().reduce<Record<string, number>>((counts, type) => {
+      counts[type] = (counts[type] ?? 0) + 1;
+      return counts;
+    }, {});
+    const handles = (process as unknown as { _getActiveHandles?: () => unknown[] })._getActiveHandles?.() ?? [];
+    snapshot.childProcesses = handles
+      .filter((handle): handle is { pid?: number; spawnfile?: string } => handle?.constructor?.name === 'ChildProcess')
+      .map((child) => ({ pid: child.pid ?? null, file: child.spawnfile ? basename(child.spawnfile) : null }));
+    snapshot.corePid = localCoreProcess?.pid ?? null;
+    snapshot.coreHandedOff = coreHandedOff;
+  } catch (error) {
+    snapshot.snapshotError = error instanceof Error ? error.message : String(error);
+  }
+  return snapshot;
+}
+
+// After app.quit() the deploy force-kills a main process that lingers, losing the async queue: these lines are written synchronously.
+function traceQuitExit(): void {
+  const log = diagnostics;
+  if (!log) return;
+  const exitAt = Date.now();
+  const since = () => Date.now() - exitAt;
+  log.writeSync('quit-exit-called', { listeners: { beforeQuit: app.listenerCount('before-quit'), willQuit: app.listenerCount('will-quit') } });
+  // Registered last, so each sees whether an earlier listener prevented the quit.
+  app.once('before-quit', (event) => {
+    log.writeSync('quit-before-quit', { sinceExitMs: since(), defaultPrevented: event.defaultPrevented });
+  });
+  app.once('will-quit', (event) => {
+    log.writeSync('quit-will-quit', { sinceExitMs: since(), defaultPrevented: event.defaultPrevented, ...quitProcessSnapshot(true) });
+  });
+  app.once('quit', (_event, exitCode) => {
+    log.writeSync('quit-event', { sinceExitMs: since(), exitCode });
+  });
+  process.once('exit', (code) => {
+    log.writeSync('process-exit', { sinceExitMs: since(), code, ...quitProcessSnapshot(false) });
+  });
+}
+
 // Windows vanish the moment a quit begins; detach, daemon stop and the
 // PostgreSQL behind it finish in this still-running main process afterwards.
 const quitSequence = createDesktopQuitSequence({
@@ -2127,6 +2179,7 @@ const quitSequence = createDesktopQuitSequence({
   },
   exit: () => {
     quitAfterDispose = true;
+    traceQuitExit();
     app.quit();
   },
   relaunch: (sessionId) => relaunchWithoutSessionLink(app, process.argv, sessionId),

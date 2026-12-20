@@ -135,6 +135,7 @@ test('startedAt stays fixed as the original UTC instant and snapshot/VPS/local t
         relaunchAndReadyMs: 18000,
         workerTotalMs: 24254,
       },
+      stopAppTimeouts: [{ pid: 4242, waitMs: 10000, elapsedMs: 10012, tree: [{ pid: 4300, ppid: 4242, name: 'Mixdog.exe' }] }],
     },
   });
 
@@ -167,6 +168,7 @@ test('startedAt stays fixed as the original UTC instant and snapshot/VPS/local t
   assert.equal(entry.startedAt, t0);
   assert.equal(entry.elapsedMs, 453153);
   assert.equal(entry.snapshot.freezeMs, 1400);
+  assert.deepEqual(entry.stopAppTimeouts[0].tree[0], { pid: 4300, ppid: 4242, name: 'Mixdog.exe' });
   assert.equal(entry.vps.steps.uploadMs, 1900);
   assert.equal(entry.steps.coreBuildMs, 210000);
   assert.equal('historyRecorded' in entry, false);

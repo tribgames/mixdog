@@ -110,6 +110,9 @@ export function mergeDeployReceipt(previous, update, now = new Date()) {
     snapshot,
     ...(vps ? { vps } : {}),
     ...(Object.keys(steps).length > 0 ? { steps } : {}),
+    ...(Array.isArray(update.stopAppTimeouts ?? base?.stopAppTimeouts)
+      ? { stopAppTimeouts: update.stopAppTimeouts ?? base.stopAppTimeouts }
+      : {}),
     timeline,
     historyRecorded: alreadyRecorded || shouldAppendHistory,
   };

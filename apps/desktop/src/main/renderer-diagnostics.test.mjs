@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -188,6 +189,27 @@ test('coalesced diagnostics bursts preserve all lines across rotation and respec
         .some((line) => JSON.parse(line).seq === 15),
       'flush drains the final queued write'
     );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('writeSync lands queued lines and its own before returning, so a force-killed quit keeps them', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mixdog-diag-sync-'));
+  const filePath = join(dir, 'nested', 'desktop-diagnostics.jsonl');
+  try {
+    const diagnostics = createDesktopDiagnostics(filePath, { appVersion: '1.1.1', packaged: true });
+    diagnostics.write('window-closed', { seq: 0 });
+    diagnostics.writeSync('will-quit', { seq: 1 });
+    const seqs = () =>
+      readFileSync(filePath, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line).seq);
+    assert.deepEqual(seqs(), [0, 1], 'nothing awaited: both lines are on disk in order');
+    diagnostics.write('later', { seq: 2 });
+    await diagnostics.flush();
+    assert.deepEqual(seqs(), [0, 1, 2], 'the async queue keeps working after a sync write, without duplicates');
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

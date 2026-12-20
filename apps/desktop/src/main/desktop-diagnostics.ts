@@ -1,3 +1,4 @@
+import { appendFileSync, mkdirSync } from 'node:fs';
 import { appendFile, mkdir, rename, rm, stat } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
@@ -14,6 +15,8 @@ interface DesktopDiagnosticContext {
 export interface DesktopDiagnostics {
   readonly filePath: string;
   write(event: string, details?: Readonly<Record<string, unknown>>): void;
+  /** Writes the line, after every line still queued, before returning: for the quit path, where a force-killed process loses the queue. */
+  writeSync(event: string, details?: Readonly<Record<string, unknown>>): void;
   flush(): Promise<void>;
 }
 
@@ -75,7 +78,9 @@ export function createDesktopDiagnostics(
         if (currentBytes === null) {
           currentBytes = await readActiveBytes();
         }
+        if (pending.length === 0) break;
         if (currentBytes > 0 && currentBytes + pending[0].bytes > maxBytes) await rotateIfFull(pending[0].bytes);
+        if (pending.length === 0) break;
         const baseBytes = currentBytes ?? 0;
         let batchBytes = pending[0].bytes;
         let take = 1;
@@ -107,8 +112,8 @@ export function createDesktopDiagnostics(
       });
   };
 
-  const write = (event: string, details: Readonly<Record<string, unknown>> = {}): void => {
-    const line = `${JSON.stringify({
+  const formatLine = (event: string, details: Readonly<Record<string, unknown>>): string =>
+    `${JSON.stringify({
       schemaVersion: 1,
       at: now().toISOString(),
       event,
@@ -121,9 +126,29 @@ export function createDesktopDiagnostics(
       ...(context.scenario ? { scenario: context.scenario } : {}),
       ...details,
     })}\n`;
+
+  const write = (event: string, details: Readonly<Record<string, unknown>> = {}): void => {
+    const line = formatLine(event, details);
     if (pending.length >= MAX_PENDING_ENTRIES) pending.shift();
     pending.push({ line, bytes: Buffer.byteLength(line) });
     scheduleDrain();
+  };
+
+  const writeSync = (event: string, details: Readonly<Record<string, unknown>> = {}): void => {
+    const queued = pending.splice(0);
+    const payload = queued.map((entry) => entry.line).join('') + formatLine(event, details);
+    try {
+      if (!dirCreated) {
+        mkdirSync(dirname(filePath), { recursive: true });
+        dirCreated = true;
+      }
+      appendFileSync(filePath, payload, { encoding: 'utf8', mode: 0o600 });
+      if (currentBytes !== null) currentBytes += Buffer.byteLength(payload);
+    } catch (error: unknown) {
+      dirCreated = false;
+      currentBytes = null;
+      console.warn('Failed to write Mixdog desktop diagnostics:', error);
+    }
   };
 
   const flush = async (): Promise<void> => {
@@ -136,6 +161,7 @@ export function createDesktopDiagnostics(
   return {
     filePath,
     write,
+    writeSync,
     flush,
   };
 }
