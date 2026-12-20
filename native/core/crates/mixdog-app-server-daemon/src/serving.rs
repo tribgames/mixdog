@@ -183,6 +183,10 @@ pub struct StartIn {
     pub owner: bool,
 }
 
+/// The local no-clients grace a composed test's core takes instead of Node's 10 s, on the same real-time timer; unset: Node's.
+#[cfg(test)]
+pub(crate) static TEST_LOCAL_GRACE: OnceLock<std::time::Duration> = OnceLock::new();
+
 /// The lifecycle's `CorePort` while the core is not yet composed (LR §3 steps 2 to 5 run before composition: the control listener must answer a blocked verdict
 /// while nothing else exists). Nothing is running, open or queued yet, so every step has nothing to do until `attach` binds the core's port; the user's
 /// `release{pid}` decision goes to the verdict gate, which is bound from the start.
@@ -325,10 +329,21 @@ pub async fn begin(tokens: &LaneTokens, given: StartIn) -> Result<Booting, Servi
     let publication = Arc::new(DiscoveryPublication::new(root.clone(), base, on_fatal));
     let discovery = publication.clone();
     let core_port = Arc::new(LateCorePort { release: release.clone(), core: OnceLock::new() });
-    let lifecycle = Lifecycle::new(
-        LifecycleConfig { instance_id: instance_id.clone(), version: version.to_owned(), runtime_root: root.clone() },
-        Ports { core: core_port.clone(), discovery: publication, exiter },
-    );
+    let lifecycle_config = LifecycleConfig { instance_id: instance_id.clone(), version: version.to_owned(), runtime_root: root.clone() };
+    let ports = Ports { core: core_port.clone(), discovery: publication, exiter };
+    #[cfg(not(test))]
+    let lifecycle = Lifecycle::new(lifecycle_config, ports);
+    #[cfg(test)]
+    let lifecycle = match TEST_LOCAL_GRACE.get() {
+        Some(local) => Lifecycle::with_grace(
+            lifecycle_config,
+            ports,
+            crate::lifecycle::ReleaseBudgets::default(),
+            crate::lifecycle::ClientGrace { local: *local, remote: None },
+            Arc::new(crate::lifecycle::ThreadTimer),
+        ),
+        None => Lifecycle::new(lifecycle_config, ports),
+    };
     leave.set(Arc::downgrade(&lifecycle)).unwrap_or_else(|_| unreachable!("the cell is set once, here"));
     let control = ControlServer::serve(
         control,

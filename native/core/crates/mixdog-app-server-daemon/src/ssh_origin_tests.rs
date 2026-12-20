@@ -3,8 +3,9 @@
 //! `serving::start` published, read by the production bootstrap parser, the endpoint is chosen by the production `RemoteSession`, and the fake
 //! tunnel only passes TCP through to the ports of the `TunnelSpec` it is given.
 //!
-//! These run in real time (the core's grace timer is an OS thread, `lifecycle::grace::ThreadTimer`), so the windows are the real 10 s local grace
-//! and the 30 minute remote default; the virtual-time cases are in `late_lifecycle` and `lifecycle::tests`.
+//! These run in real time (the core's grace timer is an OS thread, `lifecycle::grace::ThreadTimer`), on graces shortened for the test: the local one
+//! through `serving::TEST_LOCAL_GRACE`, the remote one through the environment the host passes; the virtual-time cases are in `late_lifecycle` and
+//! `lifecycle::tests`.
 
 use std::net::Ipv4Addr;
 use std::path::Path;
@@ -51,8 +52,9 @@ impl Exiter for RecordedExit {
     }
 }
 
-/// The real composed core, serving, with its discovery on disk.
+/// The real composed core, serving, with its discovery on disk and the test's local grace.
 async fn serving_core(dir: &Path) -> (Serving, oneshot::Receiver<()>, std::path::PathBuf) {
+    crate::serving::TEST_LOCAL_GRACE.set(LOCAL_GRACE).expect("one core per test process");
     crate::compose_test_support::seed_default_model(&crate::compose_test_support::data_in(dir));
     let tokens = mixdog_rt::testing::tokens();
     let outgoing = mixdog_app_server::Outgoing::new();
@@ -213,9 +215,13 @@ async fn call(socket: &mut tokio_tungstenite::WebSocketStream<TcpStream>, id: u6
     }
 }
 
-/// The remote grace this test configures for the core (read by the core when it arms the grace, `ClientGrace::after`): longer than the 10 s
-/// local one and short enough to observe its end. The 1.4.5 default is 30 minutes.
-const REMOTE_GRACE_MS: u64 = 16_000;
+/// The local grace these tests give the core in place of Node's 10 s (`serving::TEST_LOCAL_GRACE`).
+const LOCAL_GRACE: Duration = Duration::from_secs(2);
+/// The remote grace this test configures for the core (read by the core when it arms the grace, `ClientGrace::after`): longer than the local one
+/// and short enough to observe its end. The 1.4.5 default is 30 minutes.
+const REMOTE_GRACE_MS: u64 = 8_000;
+/// A wait past the local grace that is still well inside the remote one.
+const PAST_LOCAL: Duration = Duration::from_secs(4);
 
 /// The recorded end is the no-clients shutdown. A Unix process session cannot rule out a descendant that left it, so the drain of a
 /// managed process there ends unverified and the reason says so.
@@ -226,7 +232,7 @@ fn assert_no_clients_end(last: &serde_json::Value) {
 }
 
 #[test]
-#[ignore = "integration: composes the real core, which needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME); no network; about 45 s of real time"]
+#[ignore = "integration: composes the real core, which needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME); no network; about 20 s of real time"]
 #[allow(clippy::disallowed_methods, reason = "test: the grace is the core's launch setting, which the host passes through the environment")]
 fn an_ssh_attached_session_survives_the_disconnect_and_the_core_ends_itself_only_after_the_remote_grace() {
     // SAFETY: each composed test runs in its own process (nextest); this is set before the child, which inherits it, starts.
@@ -253,8 +259,8 @@ fn an_ssh_attached_session_survives_the_disconnect_and_the_core_ends_itself_only
             assert!(named.get("result").is_some(), "{named}");
             drop(socket);
 
-            // Past the local grace (10 s), inside the remote one: the core is still there, the same one, with the same session.
-            tokio::time::sleep(Duration::from_secs(12)).await;
+            // Past the local grace, inside the remote one: the core is still there, the same one, with the same session.
+            tokio::time::sleep(PAST_LOCAL).await;
             assert!(exit.try_recv().is_err(), "the core outlives its last ssh client by more than the local grace");
             assert_eq!(serving.lifecycle.status().clients, 0);
 
@@ -268,12 +274,12 @@ fn an_ssh_attached_session_survives_the_disconnect_and_the_core_ends_itself_only
             assert!(read["result"].to_string().contains(marker), "its saved content is there: {read}");
 
             // Past the deadline the first disconnect had armed: the reconnect cancelled it, so nothing ends the core while B is attached.
-            tokio::time::sleep(Duration::from_secs(12)).await;
+            tokio::time::sleep(Duration::from_millis(REMOTE_GRACE_MS) - PAST_LOCAL + Duration::from_secs(1)).await;
             assert!(exit.try_recv().is_err(), "an attached client keeps the core up past the deadline of the earlier disconnect");
             drop(socket);
 
             // The last disconnect starts the grace again, in full: not over before the window, over after it, by the core's own decision.
-            tokio::time::sleep(Duration::from_secs(12)).await;
+            tokio::time::sleep(PAST_LOCAL).await;
             assert!(exit.try_recv().is_err(), "no early exit inside the remote grace");
             tokio::time::timeout(Duration::from_secs(20), &mut exit).await.expect("the core ends itself once the remote grace is over").unwrap();
             let last: serde_json::Value = serde_json::from_slice(&mixdog_fsio::read(&mixdog_fsio::Unlaned, root.join("last-exit.json")).unwrap()).unwrap();
@@ -282,7 +288,7 @@ fn an_ssh_attached_session_survives_the_disconnect_and_the_core_ends_itself_only
     );
 }
 #[test]
-#[ignore = "integration: composes the real core, which needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME); no network; about 12 s of real time"]
+#[ignore = "integration: composes the real core, which needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME); no network; about 2 s of real time"]
 fn an_ordinary_loopback_desktop_leaving_ends_the_core_on_the_local_grace() {
     crate::compose_test_support::in_child(
         module_path!(),
@@ -297,7 +303,7 @@ fn an_ordinary_loopback_desktop_leaving_ends_the_core_on_the_local_grace() {
             let socket = attach(rpc, &token).await;
             assert_eq!(serving.lifecycle.status().clients, 1);
             drop(socket);
-            mixdog_rt::time::timeout(Duration::from_secs(20), exit).await.expect("the local grace is 10 s").unwrap();
+            mixdog_rt::time::timeout(LOCAL_GRACE + Duration::from_secs(10), exit).await.expect("the core ends itself after the local grace").unwrap();
             let last: serde_json::Value = serde_json::from_slice(&mixdog_fsio::read(&mixdog_fsio::Unlaned, root.join("last-exit.json")).unwrap()).unwrap();
             assert_no_clients_end(&last);
         },

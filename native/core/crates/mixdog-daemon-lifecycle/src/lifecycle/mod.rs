@@ -26,6 +26,8 @@ pub mod testing;
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(test, feature = "test-support"))]
+pub use grace::ThreadTimer;
 pub use handle::ActivityGuard;
 pub use handle::CallGuard;
 pub use handle::ConnectionGuard;
