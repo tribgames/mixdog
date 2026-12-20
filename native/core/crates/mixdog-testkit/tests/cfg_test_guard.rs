@@ -80,7 +80,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "pub(crate) fn generation(&self) -> u64 {",
         "a reader of the inline settled-cache test alone: under `test-support` it would be unused",
     ),
-    ("mixdog-core/src/run_host/factory/outside.rs", "fn told<'a>(", "a reader of the inline handoff tests alone: under `test-support` it would be unused"),
+    (
+        "mixdog-core/src/run_host/factory/outside/history.rs",
+        "pub(super) fn told<'a>(",
+        "a reader of the inline handoff tests alone: under `test-support` it would be unused",
+    ),
     (
         "mixdog-core-session/src/session/store.rs",
         "pub(super) fn shape_now(",
@@ -153,7 +157,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "pub ask_marked: std::sync::atomic::AtomicBool,",
         "a turn mark only the inline tests set (`delete_idle_tests`; they write no turn rows, as Node's `markSessionAskStart` does not): a replay build has no one to set it, so it reads false there as in a release build",
     ),
-    ("mixdog-core-session/src/session/directory.rs", "ask_marked: Default::default(),", "the mark above"),
+    ("mixdog-core-session/src/session/directory/open.rs", "ask_marked: Default::default(),", "the mark above"),
     ("mixdog-core-session/src/session/actor.rs", "fn ask_marked(&self) -> bool {", "the mark above, and the release build's constant in its place"),
     (
         "mixdog-core-session/src/session/control.rs",
