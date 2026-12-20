@@ -30,6 +30,8 @@ export interface RelayProcess {
 export interface StartRelayOptions {
   /** Written as `mobile-release.json` beside the program. Only the Rust relay is run from a scratch copy of its binary, so only it takes this. */
   readonly mobileRelease?: unknown;
+  /** Replaces the relay's 45 s offline window (`MIXDOG_RELAY_TEST_OFFLINE_GRACE_MS`, read by both relays). */
+  readonly offlineGraceMs?: number;
 }
 
 export interface RustRelayBinaryOptions {
@@ -230,7 +232,14 @@ export async function startRelay(runtime: RelayRuntime, options: StartRelayOptio
   const { program, args } = relayCommand(runtime, scratch, options);
   const lines: string[] = [];
   const child: ChildProcess = spawn(program, args, {
-    env: { ...process.env, PORT: '0', DATA_DIR: dataDir },
+    env: {
+      ...process.env,
+      PORT: '0',
+      DATA_DIR: dataDir,
+      ...(options.offlineGraceMs === undefined
+        ? {}
+        : { MIXDOG_RELAY_TEST_OFFLINE_GRACE_MS: String(options.offlineGraceMs) }),
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });

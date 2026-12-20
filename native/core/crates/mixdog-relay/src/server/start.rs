@@ -79,6 +79,10 @@ pub struct Options {
     pub feedback: FeedbackOptions,
 }
 
+/// Milliseconds that replace [`OFFLINE_GRACE`] for an end-to-end test of the relay process (as the Node relay's entry reads it); unset in
+/// production.
+pub const OFFLINE_GRACE_TEST_ENV: &str = "MIXDOG_RELAY_TEST_OFFLINE_GRACE_MS";
+
 impl Options {
     /// The defaults of the relay, with `env` as the environment of the three groups that read one.
     pub fn for_environment(env: &BTreeMap<String, String>) -> Self {
@@ -92,7 +96,11 @@ impl Options {
             max_payload_bytes: MAX_WS_PAYLOAD_BYTES,
             uplink_capacity_bytes: MAX_UPLINK_CAPACITY_BYTES,
             handshake: HandshakeTiming::default(),
-            offline_grace: OFFLINE_GRACE,
+            offline_grace: env
+                .get(OFFLINE_GRACE_TEST_ENV)
+                .and_then(|ms| ms.parse::<u64>().ok())
+                .filter(|ms| *ms > 0)
+                .map_or(OFFLINE_GRACE, std::time::Duration::from_millis),
             feedback_env: env.clone(),
             native_push_env: env.clone(),
             turn_env: env.clone(),

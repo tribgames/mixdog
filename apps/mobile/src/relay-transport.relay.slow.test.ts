@@ -1,4 +1,4 @@
-// Slow: the relay's 45 s offline window runs.
+// Slow: two relay processes, each with its offline window (shortened to OFFLINE_GRACE_MS) run to its end.
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
@@ -33,8 +33,11 @@ type WsConstructor = new (url: string, options?: { headers?: Record<string, stri
 const WebSocket = createRequire(import.meta.url)('ws') as WsConstructor;
 
 const STEP_LIMIT_MS = 15_000;
-/** The relay closes a phone 4002 this long after the desktop leg left (45 s), plus slack. */
-const OFFLINE_WINDOW_LIMIT_MS = 75_000;
+/** The offline window the relays are started with in place of their 45 s: long enough for the steps between a desktop leg leaving and
+ * returning, short enough to wait out. */
+const OFFLINE_GRACE_MS = 8_000;
+/** The relay closes a phone 4002 this long after the desktop leg left, plus slack. */
+const OFFLINE_WINDOW_LIMIT_MS = OFFLINE_GRACE_MS + 30_000;
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -279,7 +282,7 @@ for (const { runtime, present } of runtimes) {
     timeout: 240_000,
     skip: present ? false : `the ${runtime} relay is not in this tree`,
   }, async (t) => {
-    const relay = await startRelay(runtime);
+    const relay = await startRelay(runtime, { offlineGraceMs: OFFLINE_GRACE_MS });
     const identity = await generateRelayE2EEServerIdentity();
     const deviceId = randomUUID();
     const secret = randomBytes(32).toString('hex');

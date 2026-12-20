@@ -942,6 +942,8 @@ if (invokedDirectly) {
     feedbackEnv: process.env,
     nativePushEnv: process.env,
     turnEnv: process.env,
+    // An end-to-end test of the relay process shortens the offline window; unset in production.
+    offlineGraceMs: Number(process.env.MIXDOG_RELAY_TEST_OFFLINE_GRACE_MS) || undefined,
   })
     .then((relay) => {
       const scheme = tlsCert && tlsKey ? 'https' : 'http';
