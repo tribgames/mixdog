@@ -211,6 +211,43 @@ async fn a_swapped_in_background_summary_compacts_without_a_notice() {
     assert!(notices.is_empty(), "{notices:?}");
 }
 
+/// The pass shows as compacting while it waits on a background summary still being written, not only once that summary is in.
+#[tokio::test]
+async fn the_compacting_stage_shows_while_the_pass_waits_on_a_background_summary() {
+    let mut h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
+    let messages = eleven_messages();
+    let prep = Arc::new(mixdog_agent::compact::prep::SummaryPrep::new());
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let held =
+        mixdog_agent::compact::compactor::Handoff { text: "HELD SUMMARY".into(), usage: None, input_excludes_cache: false, summary_ms: 1.0, route: None };
+    let provider = h.provider.id().as_str().to_owned();
+    assert!(prep.idle("t", &messages[..10], &provider, "m", Ok(()), &|| true, move |_| {
+        Box::pin(async move {
+            let _ = released.await;
+            Ok(held)
+        })
+    }));
+    h.compactor = Some(Arc::new(Compactor100 { prep: Some(prep), ..Default::default() }));
+    let mut cfg = config();
+    cfg.compact = Some(CompactSettings { precompute: true, ..compact_settings() });
+    let observer = h.observer.clone();
+    let shown_while_writing = async move {
+        let compacting = || observer.events().iter().any(|e| matches!(e, RunEvent::Stage(Stage::Compacting)));
+        let shown = tokio::time::timeout(Duration::from_secs(5), async {
+            while !compacting() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .is_ok();
+        let _ = release.send(());
+        shown
+    };
+    let (_, shown) = tokio::join!(finish(h.run(cfg, vec![], messages)), shown_while_writing);
+    assert!(shown, "the compacting stage is shown before the background summary is written");
+    assert_eq!(wire_dump(&h.provider.requests()[0]), ["User:HELD SUMMARY", "User:latest"]);
+}
+
 #[tokio::test]
 async fn the_compact_marker_carries_the_passes_duration_after_tokens_and_status() {
     // Compacted: the pass's own duration, and the estimate of the new transcript (2 × 100).

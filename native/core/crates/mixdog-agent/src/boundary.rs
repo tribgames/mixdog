@@ -560,6 +560,8 @@ impl Run {
         if !should {
             return Ok(BeforeSend::Ready);
         }
+        // The wait on a held summary still being written is the compaction's own time: it shows as compacting.
+        self.emit(RunEvent::Stage(Stage::Compacting));
         // A held summary replaces a proactive pass's own; an overflow or media pass must drop what it names now.
         let prepared = if reactive || media_pressure { None } else { self.take_prepared(compactor.as_ref(), budget).await? };
         let result = self
@@ -642,6 +644,7 @@ impl Run {
         }
         let counts_against_guard = self.ordinary_pressure_over_trigger(ordinary_pressure, trigger, &session);
         // A summary held while the cache expired needs no cache: it is swapped in as this compaction.
+        self.emit(RunEvent::Stage(Stage::Compacting));
         let prepared = self.take_prepared(compactor.as_ref(), budget).await?;
         match self
             .run_compaction(
@@ -682,7 +685,6 @@ impl Run {
         tail_reminder: Option<&str>,
         prepared: Option<crate::compact::prep::PreparedSummary>,
     ) -> Result<Ran, AgentError> {
-        self.emit(RunEvent::Stage(Stage::Compacting));
         let request_tools = self.tools.definitions();
         let pre_pass: std::sync::Arc<[AgentMessage]> = std::sync::Arc::from(self.messages.as_slice());
         let make_pass = |request: std::sync::Arc<[AgentMessage]>, tools, stage: PassStage| {
