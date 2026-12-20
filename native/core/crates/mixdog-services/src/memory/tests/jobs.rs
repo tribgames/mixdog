@@ -411,6 +411,7 @@ async fn shutdown_joins_the_ingestion_a_fired_timer_started() {
     let timer = Arc::new(ManualTimer::default());
     let watcher = start_transcript_watcher(root, Arc::clone(&ingest), Arc::clone(&folders), &sink, timer.clone()).await;
     assert_eq!(stored_rows(&db).await.len(), 1);
+    let started = watcher.ingests_started();
 
     let mut text = std::fs::read_to_string(&file).unwrap();
     text.push_str(&format!("{}\n", user("appended while the timer waits")));
@@ -419,7 +420,8 @@ async fn shutdown_joins_the_ingestion_a_fired_timer_started() {
     timer.armed_at(debounce).await;
     assert_eq!(stored_rows(&db).await.len(), 1, "the debounce timer has not fired: nothing ingested yet");
     timer.fire(debounce);
-    while watcher.timers_waiting() > 0 {
+    // A fired debounce still waiting for its ingest slot is queued work that `stop` cancels; it is in flight once it holds the slot.
+    while watcher.ingests_started() == started {
         tokio::task::yield_now().await;
     }
     watcher.stop();

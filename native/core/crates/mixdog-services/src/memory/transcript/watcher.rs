@@ -191,6 +191,8 @@ struct Shared {
     /// bookkeeping (a completed debounce retires with its slot); shutdown waits for the group before the store closes.
     work: Scope,
     timer: Arc<dyn RetryTimer>,
+    #[cfg(test)]
+    ingests_started: std::sync::atomic::AtomicUsize,
 }
 
 impl Shared {
@@ -198,6 +200,8 @@ impl Shared {
     async fn ingest_one(&self, file: &Path) {
         // Each path rejoins the FIFO behind waiting sweep paths, even under continuous edits.
         let Ok(_slot) = self.admission.slots.acquire().await else { return };
+        #[cfg(test)]
+        self.ingests_started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let lane = self.ingest.io.maintenance;
         let key = file.to_string_lossy().into_owned();
         let stat = {
@@ -307,6 +311,8 @@ impl TranscriptWatcher {
             admission: Admission::new(SWEEP_CONCURRENCY),
             work: ingest.db.scope().sub_scope(),
             timer,
+            #[cfg(test)]
+            ingests_started: Default::default(),
         });
         Self { shared, folders, stop: CancellationToken::new() }
     }
@@ -424,6 +430,11 @@ impl TranscriptWatcher {
     /// Debounce timers armed and not yet fired.
     pub(crate) fn timers_waiting(&self) -> usize {
         self.shared.admission.timers_waiting()
+    }
+
+    /// Ingests that took their slot: from then on `stop` no longer cancels them, and `finished` waits for them.
+    pub(crate) fn ingests_started(&self) -> usize {
+        self.shared.ingests_started.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
