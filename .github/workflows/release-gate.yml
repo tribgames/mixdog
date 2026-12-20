@@ -254,9 +254,7 @@ jobs:
             echo "desktop_css_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # Gate selection patterns (grep -E). deploy.yml's RELEASE_CRITICAL_PATHS
-          # (native, scripts, src, packages, bin and the package manifests) is the
-          # set of roots RUNTIME_RE selects from; keep the two in step.
+          # Gate selection patterns (grep -E).
           MANIFESTS='package\.json$|package-lock\.json$'
           # What every job that compiles or runs through this workflow consumes: the workflow itself and, for the jobs that build
           # Rust, the toolchain pin. The core's own jobs take both from core-select.mjs (WHOLE). A change to either selects each
@@ -276,8 +274,10 @@ jobs:
           # compile. bin/ is the npm launcher; its test is in the root lane. Of the core, the root lanes read the protocol crates,
           # the parity data and the programs the npm package check starts (mixdogd-linux builds them), and the build's own inputs;
           # every standalone tool under native/ is theirs.
-          RUNTIME_CORE='native/core/(Cargo\.(toml|lock)$|\.cargo/|\.config/|build-support/|fixtures/|vendor/|crates/(mixdog-app-protocol|mixdog-app-server-client|mixdog-askpass|mixdog-cli|mixdog-entry|mixdog-testkit/parity)/)'
+          RUNTIME_CORE='native/core/(Cargo\.(toml|lock)$|\.cargo/|\.config/|build-support/|fixtures/|vendor/|crates/(mixdog-app-protocol|mixdog-app-server-client|mixdog-askpass|mixdog-cli|mixdog-entry|mixdog-office-design|mixdog-testkit/parity)/|crates/mixdog-migrate/src/desktop_profile/supplement\.rs$)'
           RUNTIME_RE="^(\.github/workflows/|native/[^c/][^/]*/|native/[^/]*$|${RUNTIME_CORE}|scripts/|src/|packages/|apps/mixdogd-npm/|bin/|benchmarks/terminal-bench-2\.1/analysis/|benchmarks/terminal-bench-2\.1/harness/score-grep-terminal\.|apps/mobile/fixtures/|${MANIFESTS})"
+          # For the check that these two cover every core path the lanes' tests read (scripts/ci/lane-core-reads.mjs).
+          printf 'desktop_re=%s\nruntime_re=%s\n' "$DESKTOP_RE" "$RUNTIME_RE" >> "$GITHUB_OUTPUT"
           # Native patch changes are tested from the checkout, not the published binary.
           PATCH_RE="^(native/mixdog-patch/|${STANDALONE_NEXTEST_INPUTS}|${MANIFESTS})"
           MOBILE_RE="^(apps/mobile/|\.github/workflows/release-gate\.yml$|\.github/workflows/mobile-[^/]*\.yml$)"
@@ -570,6 +570,18 @@ jobs:
         # An explicit bash runs with pipefail: a discovery that dies must not be hidden by the tee.
         shell: bash
         run: node scripts/ci/node-shards.mjs | tee -a "$GITHUB_OUTPUT"
+
+      # A push of core sources selects the desktop and root lanes only for the core paths they read (step `paths`): a test of
+      # theirs that reads a path the patterns miss fails here. The root test that reads every crate runs here, on every event.
+      - name: Check that the lanes' patterns cover the core paths their tests read
+        if: steps.paths.outputs.desktop_re != ''
+        env:
+          DESKTOP_RE: ${{ steps.paths.outputs.desktop_re }}
+          RUNTIME_RE: ${{ steps.paths.outputs.runtime_re }}
+        run: node scripts/ci/lane-core-reads.mjs
+      - name: Check the crates' versions against the release version
+        if: steps.paths.outputs.release_commit != 'true'
+        run: node --test scripts/set-core-version.test.mjs
 
       # Deploy refuses to reuse the published voice runtime once its build
       # inputs changed without a runtimeVersion bump; catch that on push.

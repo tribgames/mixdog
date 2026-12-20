@@ -11,6 +11,7 @@ import { SHIPPED_MIXDOGD, SHIPPED_RELAY } from './coverage/wiring.mjs';
 import { fileURLToPath } from 'node:url';
 import { buildScriptReads, inputProblems, isCoreInput, outsideReads } from './core-inputs.mjs';
 import { readWorkspace, selectCore, STORES, storeInputs } from './core-select.mjs';
+import { laneReadProblems, WHOLE_CORE_READERS } from './lane-core-reads.mjs';
 import { familyOfKey } from './prune-predecessor-cache.mjs';
 
 // The wiring of .github/workflows/release-gate.yml and rust-core-unix.yml that a typo breaks silently: a job that needs a job that
@@ -1441,7 +1442,7 @@ function baseCommit(dir, renames = []) {
 // The base commit without renames, made once and copied into each selection's repository.
 let plainBase;
 test.after(() => plainBase && rmSync(plainBase.dir, { recursive: true, force: true }));
-function selected(changedPaths, { renames = [], changedOut, eventName = 'pull_request', proven = '' } = {}) {
+function selected(changedPaths, { renames = [], changedOut, outputsOut, eventName = 'pull_request', proven = '' } = {}) {
   const script = stepsOf(gate.jobs.changes).find((step) => step.id === 'paths').run;
   const dir = mkdtempSync(join(tmpdir(), 'gate-select-'));
   const slash = (path) => path.replaceAll('\\', '/');
@@ -1497,6 +1498,9 @@ function selected(changedPaths, { renames = [], changedOut, eventName = 'pull_re
       },
     });
     if (changedOut) changedOut.push(...readFileSync(join(dir, 'changed'), 'utf8').split('\n').filter(Boolean));
+    if (outputsOut)
+      for (const line of readFileSync(output, 'utf8').split('\n').filter(Boolean))
+        outputsOut[line.slice(0, line.indexOf('='))] = line.slice(line.indexOf('=') + 1);
     const flags = Object.fromEntries(
       readFileSync(output, 'utf8')
         .split('\n')
@@ -2538,6 +2542,43 @@ test('release-gate.yml: a push of shared inputs is a full run, any other push se
     changedOut: changed,
   });
   assert.deepEqual(changed.sort(), ['native/core/crates/a/tests/moved.rs', 'native/core/crates/b/tests/moved.rs']);
+});
+
+test('release-gate.yml: the desktop and root lane patterns cover every core path their tests read, and changes checks it', () => {
+  const outputs = {};
+  selected(['docs/notes.md'], { outputsOut: outputs });
+  const patterns = { DESKTOP_RE: new RegExp(outputs.desktop_re), RUNTIME_RE: new RegExp(outputs.runtime_re) };
+  const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 28 })
+    .split('\0')
+    .filter(Boolean);
+  assert.deepEqual(laneReadProblems(tracked, read, patterns), []);
+  // an unlisted reader is named: a desktop test, by a string or by join() segments, and a module a root test imports
+  const extra = {
+    'apps/desktop/src/main/new-reader.test.mjs':
+      "readFileSync(new URL('../../../../native/core/crates/mixdog-scm/src/desktop.rs', import.meta.url));\n" +
+      "readdirSync(join(root, 'native', 'core', 'crates', 'mixdog-tools', 'src', 'exec'));\n" +
+      '// native/core/crates/mixdog-mcp/src/lib.rs is prose\n',
+    'src/runtime/new-reader.test.mjs': "import { x } from './new-reader-lib.mjs';\n",
+    'src/runtime/new-reader-lib.mjs': "export const x = readFileSync('native/core/crates/mixdog-ai/src/lib.rs');\n",
+  };
+  const withExtra = [...tracked, ...Object.keys(extra)];
+  const problems = laneReadProblems(withExtra, (path) => extra[path] ?? read(path), patterns);
+  assert.deepEqual(
+    problems.map((problem) => problem.split(', and ')[0]),
+    [
+      'apps/desktop/src/main/new-reader.test.mjs reads native/core/crates/mixdog-scm/src/desktop.rs',
+      'apps/desktop/src/main/new-reader.test.mjs reads native/core/crates/mixdog-tools/src/exec',
+      'src/runtime/new-reader-lib.mjs reads native/core/crates/mixdog-ai/src/lib.rs',
+    ]
+  );
+  const steps = stepsOf(gate.jobs.changes);
+  const check = steps.find((step) => step.run === 'node scripts/ci/lane-core-reads.mjs');
+  assert.deepEqual(check.env, {
+    DESKTOP_RE: '${{ steps.paths.outputs.desktop_re }}',
+    RUNTIME_RE: '${{ steps.paths.outputs.runtime_re }}',
+  });
+  for (const reader of WHOLE_CORE_READERS)
+    assert.ok(steps.some((step) => step.run === `node --test ${reader}` && !/desktop_re/.test(step.if ?? '')), reader);
 });
 
 test('release-gate.yml: every file outside the crates that a Rust job runs or reads, with its imports, is a shared input of a push', () => {
