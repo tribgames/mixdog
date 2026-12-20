@@ -54,7 +54,8 @@ function holdRig(t) {
     parses,
     timers,
     shows: () => commits.at(-1),
-    render: (given, sessionId = 's') => act(async () => root.render(React.createElement(Probe, { sessionId, lane: given }))),
+    render: (given, sessionId = 's') =>
+      act(async () => root.render(React.createElement(Probe, { sessionId, lane: given }))),
     set: (next) =>
       act(async () => {
         visibility = next;
@@ -93,7 +94,11 @@ test('a return keeps the lane shown before the page was hidden until the latest 
 
   const before = p.commits.length;
   await p.parses.at(-1).settle();
-  assert.deepEqual(p.commits.slice(before), [{ lane: 'newer', held: false, restore: 1 }], 'kept → latest in one commit');
+  assert.deepEqual(
+    p.commits.slice(before),
+    [{ lane: 'newer', held: false, restore: 1 }],
+    'kept → latest in one commit'
+  );
   assert.equal(p.timers.size, 0, 'the bound is cleared with the hold');
 
   await p.render(lane('live'));
@@ -115,7 +120,7 @@ test('a phone wake: visible first, the kept lane stays until the catch-up is pub
   await p.set('visible');
   assert.deepEqual(p.shows(), { lane: 'kept', held: true, restore: 0 }, 'the wake is not confirmed: nothing newer yet');
   assert.equal(p.parses.length, 0);
-  assert.equal(p.timers.size, 0, 'the bound is the parse wait\'s, not the wake\'s');
+  assert.equal(p.timers.size, 0, "the bound is the parse wait's, not the wake's");
 
   // The confirmed wake publishes what it held, then says the hold ended (remote-session-states.ts).
   await p.render(lane('caught-up'));
@@ -129,7 +134,11 @@ test('a phone wake: visible first, the kept lane stays until the catch-up is pub
   assert.equal(p.shows().lane, 'kept');
   const before = p.commits.length;
   await p.parses[0].settle();
-  assert.deepEqual(p.commits.slice(before), [{ lane: 'caught-up', held: false, restore: 1 }], 'kept → caught up in one commit');
+  assert.deepEqual(
+    p.commits.slice(before),
+    [{ lane: 'caught-up', held: false, restore: 1 }],
+    'kept → caught up in one commit'
+  );
 });
 
 test('a return whose parse does not settle shows the latest lane at the bound', async (t) => {
@@ -156,7 +165,11 @@ test('hiding again during the wait cancels it; the next return starts over', asy
   await p.set('hidden');
   assert.equal(p.timers.size, 0, 'the bound is cancelled');
   await p.parses[0].settle();
-  assert.deepEqual(p.shows(), { lane: 'kept', held: true, restore: 0 }, 'a parse ending while hidden again shows nothing');
+  assert.deepEqual(
+    p.shows(),
+    { lane: 'kept', held: true, restore: 0 },
+    'a parse ending while hidden again shows nothing'
+  );
 
   await p.render(lane('later'));
   await p.set('visible');
@@ -235,7 +248,11 @@ test('parse-ahead parses only the settled replies the shown frame does not hold'
   assert.ok(readCachedStreamingMarkdownAst(newText), 'the new reply is parsed into the cache its row reads');
   assert.equal(readCachedStreamingMarkdownAst(shownText), null, 'the shown reply is not parsed again');
   assert.equal(readCachedStreamingMarkdownAst(live), null, 'a streaming reply is not waited for');
-  assert.equal(restoreParsesAhead({ items: [{ ...reply(newText), id: 'a2' }] }, null), null, 'a cached reply waits for nothing');
+  assert.equal(
+    restoreParsesAhead({ items: [{ ...reply(newText), id: 'a2' }] }, null),
+    null,
+    'a cached reply waits for nothing'
+  );
 });
 
 test('a math reply the page cannot parse in a commit paints whole once its parse-ahead ends', async (t) => {

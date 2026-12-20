@@ -189,7 +189,7 @@ for (const [surface, options] of [
     assert.equal(final.chars, squashed(first + away), `${surface}: the whole reply shows`);
     assert.equal(final.streaming, false, `${surface}: settled`);
     assert.ok(final.after.length > kept.after.length, `${surface}: the call shows under the reply (${final.after})`);
-    // The call held behind the text it followed lands in the commit that brings the text: no later step, no growth.
+    // The call lands in the commit that brings the text: no later step, no growth.
     const steps = back.filter(
       (frame, at) => JSON.stringify(shape(frame)) !== JSON.stringify(shape(back[at - 1] ?? kept))
     );
@@ -226,7 +226,7 @@ for (const [place, up] of [
     const frames = await returnFrames(p, { release: WAKE_AT + RELEASE_AT, wake: WAKE_AT });
     assert.ok(
       frames.back.slice(0, WAKE_AT).every((frame) => frame.liveBusy),
-      'nothing of the reply\'s end is published before the wake is confirmed'
+      "nothing of the reply's end is published before the wake is confirmed"
     );
     assertOneStep(frames, `phone wake ${place}`);
     if (!up) {

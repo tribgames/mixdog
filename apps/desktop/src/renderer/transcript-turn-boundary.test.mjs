@@ -1416,11 +1416,22 @@ test('a row arriving after a text still revealing shows the text whole at once a
   const first = 'Let me check the files. ';
   const said = first + Array.from({ length: 10 }, (_, i) => `Sentence ${i + 1} says what comes next.`).join(' ');
   const text = { kind: 'assistant', id: 'say', text: said, at: 2_000 };
-  const call = { kind: 'tool', id: 'call:c1', name: 'shell', args: { command: 'ls' }, startedAt: 2_100, result: 'a.ts' };
+  const call = {
+    kind: 'tool',
+    id: 'call:c1',
+    name: 'shell',
+    args: { command: 'ls' },
+    startedAt: 2_100,
+    result: 'a.ts',
+  };
   const steered = { kind: 'user', id: 'steer', text: 'Also look at the tests', at: 2_200, steered: true };
   const end = { kind: 'turndone', id: 'end', status: 'done', verb: 'Completed', at: 2_300 };
   const more = { kind: 'assistant', id: 'more', text: 'There is one file, and it reads well.', at: 2_400 };
-  const whole = (view) => view.frame().find((row) => row.key === 's1:say')?.text.includes('Sentence 10') ?? false;
+  const whole = (view) =>
+    view
+      .frame()
+      .find((row) => row.key === 's1:say')
+      ?.text.includes('Sentence 10') ?? false;
   const order = (view) =>
     view.rows
       .filter((row) => row._tag !== 'Thinking' && row._tag !== 'TurnGap' && row.item?.id !== 'prompt')
@@ -1454,7 +1465,8 @@ test('a row arriving after a text still revealing shows the text whole at once a
       // The very next commit: the text whole, the row below it.
       const frames = [];
       for (let at = 0; at < 6; at += 1) {
-        if (settledFirst) assert.equal(isRowVisuallyStreaming('s1:say'), false, `${label}: frame ${at}: nothing waits`);
+        if (settledFirst)
+          assert.equal(isRowVisuallyStreaming('s1:say'), false, `${label}: frame ${at}: the text no longer reveals`);
         assert.equal(whole(view), true, `${label}: frame ${at}: the text shows whole`);
         assert.deepEqual(order(view), after, `${label}: frame ${at}: the row stands below the text`);
         frames.push(view.frame());
@@ -1468,12 +1480,25 @@ test('a row arriving after a text still revealing shows the text whole at once a
 // A text a call lands under while it still arrives shows all it holds in that commit, whatever markdown it ends in, and
 // what it receives after shows in the commit it comes.
 test('a text a row lands under shows all it holds at once, whatever markdown it ends in', async (t) => {
-  const call = { kind: 'tool', id: 'call:c1', name: 'shell', args: { command: 'ls' }, startedAt: 2_100, result: 'a.ts' };
+  const call = {
+    kind: 'tool',
+    id: 'call:c1',
+    name: 'shell',
+    args: { command: 'ls' },
+    startedAt: 2_100,
+    result: 'a.ts',
+  };
   const lead = `${Array.from({ length: 6 }, (_, i) => `Sentence ${i + 1} says what comes next.`).join(' ')}\n\n`;
   for (const [label, ending, last, more, next] of [
     ['a trailing heading', '## Next steps', 'Next steps', ' and after', 'and after'],
     ['an open list item', '- first item\n- second ite', 'second ite', 'm done', 'second item done'],
-    ['an unclosed code fence', '```js\nconst finalValue = 1', 'const finalValue = 1', ';\nconst laterValue = 2', 'laterValue'],
+    [
+      'an unclosed code fence',
+      '```js\nconst finalValue = 1',
+      'const finalValue = 1',
+      ';\nconst laterValue = 2',
+      'laterValue',
+    ],
     ['a table row', '| alpha | beta |\n| --- | --- |\n| gamma | del', 'gamma', 'ta |\n| epsilon | zeta |', 'epsilon'],
   ]) {
     await t.test(label, async (st) => {
@@ -1488,7 +1513,11 @@ test('a text a row lands under shows all it holds at once, whatever markdown it 
       view.renderSync({ items: [prompt, call], busy: true, liveItem: liveOf(text, 'prompt') });
       assert.ok(shown().includes(last), `${label}: all the text holds shows in the commit the call lands (${shown()})`);
       assert.deepEqual(contentOrder(view), ['say', 'tools'], `${label}: the call stands below it`);
-      view.renderSync({ items: [prompt, call], busy: true, liveItem: liveOf({ ...text, text: text.text + more }, 'prompt') });
+      view.renderSync({
+        items: [prompt, call],
+        busy: true,
+        liveItem: liveOf({ ...text, text: text.text + more }, 'prompt'),
+      });
       assert.ok(shown().includes(next), `${label}: what it receives next shows in that commit (${shown()})`);
     });
   }

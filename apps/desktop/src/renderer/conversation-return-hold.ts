@@ -64,7 +64,8 @@ export function useReturnHold(
   }, []);
   // A hold of another session than the one now shown says nothing of it.
   useEffect(() => {
-    if (hold && hold.sessionId !== sessionId) setState((current) => (current.hold === hold ? { ...current, hold: null } : current));
+    if (hold && hold.sessionId !== sessionId)
+      setState((current) => (current.hold === hold ? { ...current, hold: null } : current));
   }, [hold, sessionId]);
   const returned = active && hold.returned ? hold : null;
   const catchingUp = useSyncExternalStore(subscribeRemoteCatchUp, () =>

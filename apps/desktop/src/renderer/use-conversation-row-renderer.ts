@@ -579,7 +579,7 @@ export function useConversationRowRenderer({
   }, []);
 
   // Per list of rows: the key of its last row that paints, but the working band and a turn's gap.
-  const tails = new WeakMap<readonly TranscriptRowModel[], unknown>();
+  const tails = new WeakMap<readonly TranscriptRowModel[], string | undefined>();
   // Agent mode: a turn's visualize opens leave one card, a tile per tab, under
   // its last row, once the turn ends (transcript-visualize-card.tsx), above the turn's
   // changed-files line when the row has one.
@@ -596,7 +596,7 @@ export function useConversationRowRenderer({
         asking: currentAsking,
       } = latestRef.current;
       // Only the last row that paints reveals its text paced (conversation-support.tsx); worked out below, once per list.
-      let tailKey: unknown;
+      let tailKey: string | undefined;
       const rowNode = (targetRow: TranscriptRowModel, seat?: TurnCardsSeat, dayDividerAt?: number): ReactNode => {
         const options: TranscriptRowNodeOptions = {
           dayDividerAt,
@@ -670,7 +670,7 @@ export function useConversationRowRenderer({
       if (tails.has(rows)) tailKey = tails.get(rows);
       else {
         for (let at = rows.length - 1; at >= 0; at -= 1) {
-          const candidate = rows[at] as TranscriptRowModel;
+          const candidate = rows[at];
           if (candidate._tag === 'Thinking' || candidate._tag === 'TurnGap') continue;
           // A call a quiet chat leaves out or a report a hand-off line shows paints nothing: no row comes after the text.
           if (paintsNothing(renderRow(candidate, at, rows, { cards: null, placed: false }))) continue;

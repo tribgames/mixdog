@@ -267,7 +267,7 @@ test('a surviving phone feed publishes only the folded wake head, then every liv
   await first;
   const original = page.seen[0].snapshot.snapshotRevision;
   catchUp(true);
-  assert.equal(remoteCatchUpPending('t1'), true, 'away, the thread\'s publications are held');
+  assert.equal(remoteCatchUpPending('t1'), true, "away, the thread's publications are held");
   const away = notices.length;
   for (const seq of [2, 4]) {
     const arrived = folded(seq + 1);

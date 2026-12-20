@@ -23,10 +23,7 @@ type IslandGitStatusRead = {
  *  new value of it asks for a read that starts after it (never one already
  *  under way): `fresh` once such a read of this `cwd` has answered, and no
  *  status of another folder is returned meanwhile. */
-function useIslandGitStatusRead(
-  cwd: string,
-  since?: number
-): { status: DesktopGitStatus | null; fresh: boolean } {
+function useIslandGitStatusRead(cwd: string, since?: number): { status: DesktopGitStatus | null; fresh: boolean } {
   const [read, setRead] = useState<IslandGitStatusRead>(() => ({
     cwd,
     since,
