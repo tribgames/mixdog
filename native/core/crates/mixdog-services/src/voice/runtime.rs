@@ -134,8 +134,9 @@ fn file_len(path: &Path) -> Option<u64> {
 #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
 pub(super) fn digest_matches(path: &Path, expected: &str) -> bool {
     use sha2::{Digest, Sha256};
-    std::fs::read(path).is_ok_and(|bytes| Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>() == expected)
+    std::fs::read(path).is_ok_and(|bytes| mixdog_js::hex_encode(&Sha256::digest(&bytes)) == expected)
 }
+
 #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
 fn active_name(root: &Path) -> Option<String> {
     let name = std::fs::read_to_string(root.join("active-version")).ok()?;
@@ -267,7 +268,7 @@ pub(crate) mod tests {
     /// A pin that [`SILERO`] written as `filename` matches.
     pub(crate) fn silero_pin(filename: &str) -> VadPin {
         use sha2::{Digest, Sha256};
-        VadPin { filename: filename.into(), size: SILERO.len() as u64, sha256: Sha256::digest(SILERO).iter().map(|b| format!("{b:02x}")).collect() }
+        VadPin { filename: filename.into(), size: SILERO.len() as u64, sha256: mixdog_js::hex_encode(&Sha256::digest(SILERO)) }
     }
 
     fn put(path: &Path, bytes: &[u8]) {

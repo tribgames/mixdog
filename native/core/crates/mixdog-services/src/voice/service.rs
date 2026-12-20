@@ -32,7 +32,7 @@ pub trait ProgressHints: Send + Sync {
     fn hint_for(&self, thread: &ThreadId) -> Arc<dyn ProgressHint>;
 }
 
-/// Session facts used to bias Whisper toward project, title, active files, and recent terms.
+/// Session facts used to bias Whisper toward project, title, and recent terms.
 #[async_trait]
 pub trait SessionPromptSource: Send + Sync {
     async fn prompt_context(&self, thread: &ThreadId) -> PromptContext;

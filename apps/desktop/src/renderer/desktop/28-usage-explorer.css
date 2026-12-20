@@ -312,10 +312,6 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  box-shadow: none;
 }
 /* Ramp: caption 13 (the app's meta tier), figure at the page-title tier so it
    leads the table's 14px numbers. */
@@ -571,11 +567,6 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: none;
-  box-shadow: none;
 }
 .stats-mix header,
 .stats-trend header {

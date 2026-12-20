@@ -510,11 +510,7 @@ async fn the_generation_window_opens_at_the_first_item_and_only_on_a_timed_strea
             let scripted = Arc::into_inner(Scripted::new(script)).expect("one owner");
             let h = Harness { clock, provider: Arc::new(Scripted { id: ProviderId::from(id), ..scripted }), ..Harness::new(Vec::new()) };
             finish(h.run(config(), vec![Echo::tool()], vec![AgentMessage::user("go")])).await;
-            h.observer
-                .events()
-                .into_iter()
-                .filter_map(|e| if let RunEvent::Usage { delta, .. } = e { Some(delta.generation_ms) } else { None })
-                .collect::<Vec<_>>()
+            generation_windows(&h)
         }
     };
     // Its body spread over two reads of the wire 5 ms apart: 2,000 tokens in 5 ms is no rate a model decodes at.

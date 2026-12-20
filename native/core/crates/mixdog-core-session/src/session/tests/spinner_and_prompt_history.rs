@@ -278,9 +278,16 @@ async fn the_live_speed_is_the_turns_billed_output_over_its_generation_time() {
     eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
     turn(&handle, "second", "op-2").await;
     eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    let speeds: Vec<Value> = rig
-        .feeds
-        .frames(handle.id.as_str())
+    assert_eq!(
+        turn_speeds(&rig, handle.id.as_str()),
+        [json!({ "outputTokens": 900.0, "ms": 2000.0 }), json!({ "outputTokens": 1100.0, "ms": 9000.0 }), json!({ "outputTokens": 1430.0, "ms": 12_000.0 }),]
+    );
+}
+
+/// Each distinct `spinner.turnSpeed` the thread published, in order.
+fn turn_speeds(rig: &Rig, thread: &str) -> Vec<Value> {
+    rig.feeds
+        .frames(thread)
         .into_iter()
         .filter(|(_, method, _)| method == "thread/runtime/updated")
         .map(|(_, _, params)| params["value"]["spinner"]["turnSpeed"].clone())
@@ -290,11 +297,7 @@ async fn the_live_speed_is_the_turns_billed_output_over_its_generation_time() {
                 seen.push(speed);
             }
             seen
-        });
-    assert_eq!(
-        speeds,
-        [json!({ "outputTokens": 900.0, "ms": 2000.0 }), json!({ "outputTokens": 1100.0, "ms": 9000.0 }), json!({ "outputTokens": 1430.0, "ms": 12_000.0 }),]
-    );
+        })
 }
 
 /// A compaction's summary call the turn makes counts in the turn's speed when it is billed, as the settled average counts
@@ -339,28 +342,14 @@ async fn a_summary_call_counts_in_the_turns_speed_when_it_is_billed() {
     let handle = start_thread(&directory).await;
     turn(&handle, "call, then compact", "op-1").await;
     eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    let speeds: Vec<Value> = rig
-        .feeds
-        .frames(handle.id.as_str())
-        .into_iter()
-        .filter(|(_, method, _)| method == "thread/runtime/updated")
-        .map(|(_, _, params)| params["value"]["spinner"]["turnSpeed"].clone())
-        .filter(|speed| speed.is_object())
-        .fold(Vec::new(), |mut seen, speed| {
-            if seen.last() != Some(&speed) {
-                seen.push(speed);
-            }
-            seen
-        });
-    assert_eq!(speeds, [json!({ "outputTokens": 900.0, "ms": 2000.0 }), json!({ "outputTokens": 1200.0, "ms": 3000.0 })]);
+    assert_eq!(turn_speeds(&rig, handle.id.as_str()), [json!({ "outputTokens": 900.0, "ms": 2000.0 }), json!({ "outputTokens": 1200.0, "ms": 3000.0 })]);
 }
 
-/// The streaming call's live output estimate (`spinner.liveCall`, the turn's token count while it streams; the speed is
-/// `turnSpeed`) a tool call withdraws comes back with what the model streams once the calls are over, whether or not a usage
-/// report came in between: a run whose model reports its usage once, at the turn's end (an agent outside the loop), shows
-/// it after its first call as a provider's run does.
+/// The streaming call's live output estimate (`spinner.liveCall`) a tool call withdraws comes back with what the model streams
+/// once the calls are over, whether or not a usage report came in between: a run whose model reports its usage once, at the
+/// turn's end (an agent outside the loop), shows it after its first call as a provider's run does.
 #[tokio::test(start_paused = true)]
-async fn the_live_speed_comes_back_after_the_calls_without_a_usage_report_between() {
+async fn the_live_call_comes_back_after_the_calls_without_a_usage_report_between() {
     use super::super::run::CallMark;
     let rig = Rig::new();
     rig.set_script(Arc::new(move |run| {
@@ -401,6 +390,6 @@ async fn the_live_speed_comes_back_after_the_calls_without_a_usage_report_betwee
         }
     }
     let after_calls = seen.iter().position(|(mode, _)| mode == "tool-use").expect("the calls were shown");
-    assert!(seen[..after_calls].iter().any(|(_, live)| *live), "the first reply's speed is shown: {seen:?}");
-    assert!(seen[after_calls..].iter().any(|(mode, live)| mode == "requesting" && *live), "the speed comes back after the calls: {seen:?}");
+    assert!(seen[..after_calls].iter().any(|(_, live)| *live), "the first reply's live output is shown: {seen:?}");
+    assert!(seen[after_calls..].iter().any(|(mode, live)| mode == "requesting" && *live), "the live output comes back after the calls: {seen:?}");
 }

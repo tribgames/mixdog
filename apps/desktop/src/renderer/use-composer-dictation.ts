@@ -40,8 +40,8 @@ const UNMUTE_WAIT_MS = 1_500;
 
 // A take this short holds no word to transcribe: whisper only hallucinates on it.
 const MIN_TAKE_MS = 500;
-// Opus at this rate is near-transparent for mono speech, so codec loss no
-// longer costs the local model words; 120 s stays under 1.5 MB.
+// Opus at this rate is near-transparent for mono speech, so codec loss does
+// not cost the local model words; 120 s stays under 1.5 MB.
 const RECORDING_BITS_PER_SECOND = 96_000;
 
 const realClock = (): number => performance.now();

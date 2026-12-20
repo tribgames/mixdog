@@ -206,14 +206,11 @@ async fn the_vad_weight_is_fetched_verified_and_kept_beside_the_model() {
     let mut gone = world.manifest.clone();
     gone["vad"]["url"] = json!(format!("{}/gone.bin", world.base));
     std::fs::remove_file(data.join("voice/models/v.bin")).unwrap();
-    let error = installer_for(data, &gone).install_vad().await.unwrap_err();
+    let error = self::installer(data, &gone, "test-x64").install_vad().await.unwrap_err();
     assert!(error.contains("404"), "{error}");
     assert_eq!(names(&data.join("voice/models")), ["m.bin"]);
 }
 
-fn installer_for(data: &Path, manifest: &Value) -> ManagedVoiceInstaller {
-    installer(data, manifest, "test-x64")
-}
 #[tokio::test]
 async fn a_digest_that_does_not_match_fails_the_install_and_removes_the_partial_file() {
     let world = world(Some(&"0".repeat(64))).await;

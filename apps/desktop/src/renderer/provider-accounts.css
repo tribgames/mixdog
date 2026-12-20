@@ -469,9 +469,6 @@
 }
 .provider-account-cap > small {
   min-width: 0;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-  line-height: var(--mx-line-meta);
 }
 .provider-account-cap-select .mx-select-trigger {
   height: var(--mx-control-sm);

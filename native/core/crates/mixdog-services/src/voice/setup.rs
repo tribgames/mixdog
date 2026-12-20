@@ -392,11 +392,9 @@ mod tests {
         setup.fetch_missing_vad().await.expect("the next take tries again").await.unwrap();
         assert!(pipeline.runtime().await.unwrap().vad_model_path.is_some());
         assert!(setup.fetch_missing_vad().await.is_none(), "an installed weight is not fetched again");
-        // A weight of the right size but the wrong bytes is repaired, not trusted. It is stamped apart from the good
-        // one: a rewrite within the file system's clock resolution would keep its time.
+        // A weight of the right size but the wrong bytes is repaired, not trusted.
         let weight = dir.path().join("voice/models/vad.bin");
         std::fs::write(&weight, b"SILERO").unwrap();
-        std::fs::File::options().write(true).open(&weight).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)).unwrap();
         setup.fetch_missing_vad().await.expect("a corrupt weight is fetched again").await.unwrap();
         assert!(pipeline.verified_vad(&pipeline.runtime().await.unwrap()).await.is_some());
         assert_eq!(vad.calls.load(Ordering::SeqCst), 3);

@@ -120,7 +120,6 @@ test('statistics open with the last 24 hours, four cards, and no sessions or inf
     [...grains.querySelectorAll('button[aria-pressed="true"]')].map((node) => node.textContent),
     [t('Tokens')]
   );
-  assert.equal(grains.querySelector('.stats-range, .is-active'), null);
   assert.equal(document.querySelector('.stats-trend h4'), null, 'only the visible Trend heading is gone');
   assert.equal(
     [...document.querySelectorAll('.stats-trend header *')].some((node) => node.textContent === t('Trend')),

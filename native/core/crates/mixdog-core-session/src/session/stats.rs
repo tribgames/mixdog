@@ -56,6 +56,8 @@ impl Readout {
         let record = record.as_object()?;
         let field = |key: &str| record.get(key).map_or(0.0, |value| positive(&json!({ key: value }), key));
         let output = record.get("output").and_then(Value::as_f64).filter(|n| n.is_finite());
+        let (generation_tokens_key, generation_ms_key) =
+            if record.contains_key("generationMs") { ("generationOutputTokens", "generationMs") } else { ("requestOutputTokens", "requestMs") };
         Some(Self {
             input: field("input"),
             cache_read: field("cacheRead"),
@@ -63,8 +65,8 @@ impl Readout {
             output: output.unwrap_or(0.0),
             request_output_tokens: field("requestOutputTokens"),
             request_ms: field("requestMs"),
-            generation_output_tokens: field(if record.contains_key("generationMs") { "generationOutputTokens" } else { "requestOutputTokens" }),
-            generation_ms: field(if record.contains_key("generationMs") { "generationMs" } else { "requestMs" }),
+            generation_output_tokens: field(generation_tokens_key),
+            generation_ms: field(generation_ms_key),
             output_known: output.is_some(),
             legacy_speed: record.get("speedOutputTokens").zip(record.get("speedMs")).map(|(tokens, ms)| (tokens.clone(), ms.clone())),
         })

@@ -322,7 +322,6 @@ fn collect_backticked_terms(window: &str, collector: &mut TermCollector) {
         if inside.is_empty() || inside.contains('\n') || inside.len() > 48 {
             continue;
         }
-        // Paths are read, not said.
         if !is_path(inside) {
             for word in inside.split(|c: char| c.is_whitespace() || c == '/').filter(|w| !w.is_empty()).take(3) {
                 if let Some(token) = leading_ascii_tech_token(word) {

@@ -12,7 +12,7 @@ use crate::run_host::summary_host::SummaryDeps;
 
 const TITLE_AGENT: &str = "title-agent";
 const TITLE_SYSTEM_PROMPT: &str = "Create a concise, natural session title of 3-7 words that captures the main topic or goal of the provided message or conversation. Output only one title on one line, at most 32 characters; no quotes, markdown, or trailing period.";
-/// The title request's output cap.
+/// The title request's output cap: room for a reasoning route's thinking before the title, since a title the cap stops is refused.
 const MAX_OUTPUT_TOKENS: u32 = 512;
 
 /// `titleSystemPrompt(locale)`.
@@ -318,8 +318,7 @@ mod tests {
         cancelled.cancel();
         assert!(title.generate("Cancelled", "", "en", &cancelled).await.is_err());
         assert_eq!(*limited.1.lock().unwrap(), ["full", "full", "other", "blocked"]);
-        // Room for a reasoning route's thinking before the title; a title the cap stops is refused.
-        assert_eq!(*limited.2.lock().unwrap(), [Some(512); 4]);
+        assert_eq!(*limited.2.lock().unwrap(), [Some(MAX_OUTPUT_TOKENS); 4]);
         assert_eq!(*agent.0.lock().unwrap(), vec![("m".to_owned(), Some("high".to_owned())), ("m".to_owned(), Some("low".to_owned()))]);
 
         let rows = ledger.0.lock().unwrap();
