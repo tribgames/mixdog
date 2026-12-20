@@ -93,6 +93,9 @@ test('main PC settings: one nav in five headed sections, no badge, display setti
   assert.equal(document.querySelector('.mixdog-settings__where'), null);
   assert.ok(railLabels(document).includes('Notifications'));
   assert.equal(document.body.textContent.includes('Display language'), false, 'General no longer holds it');
+  for (const title of ['Confirm question answers', 'Suggest the next message']) {
+    assert.ok(document.body.textContent.includes(title), `General holds ${title}`);
+  }
   await act(async () => document.querySelector('.mixdog-settings__rail-group button[aria-label="Display"]').click());
   assert.equal(document.querySelector('#mixdog-settings-title').textContent, 'Display');
   for (const title of ['Display language', 'Side panels', 'Link preview', 'Expand tool activity']) {
@@ -100,11 +103,10 @@ test('main PC settings: one nav in five headed sections, no badge, display setti
   }
   assert.deepEqual(
     [...document.querySelectorAll('.settings-group > header h3')].map((node) => node.textContent),
-    ['Language and time', 'Windows and panels', 'Composer', 'Conversation', 'Tool activity']
+    ['Language and time', 'Windows and panels', 'Composer', 'Tool activity']
   );
-  for (const title of ['Confirm question answers', 'Composer style']) {
-    assert.ok(document.body.textContent.includes(title), title);
-  }
+  assert.ok(document.body.textContent.includes('Composer style'), 'Composer style');
+  assert.equal(document.body.textContent.includes('Confirm question answers'), false, 'Display no longer holds it');
   assert.ok(
     document.body.textContent.includes('Choose how many controls appear in the composer.'),
     'the composer style shows its description'

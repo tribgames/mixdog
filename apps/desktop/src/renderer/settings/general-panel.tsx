@@ -341,10 +341,6 @@ export function DisplayPanel({ pending }: PanelContext) {
         {!remoteSurface && <MarkdownDefaultViewChoice pending={pending} />}
       </Group>
       <ComposerStyleGroup pending={pending} />
-      <Group title={t('Conversation')}>
-        <QuestionConfirmToggle pending={pending} />
-        <NextMessageSuggestionToggle pending={pending} />
-      </Group>
       <ToolActivityExpansionGroup pending={pending} />
     </>
   );
@@ -427,6 +423,10 @@ export function GeneralPanel({ data, pending, run }: PanelContext) {
           options={experienceLevelOptions}
           onChange={(experienceLevel) => void run('setProfile', [{ experienceLevel }])}
         />
+      </Group>
+      <Group title={t('Conversation')}>
+        <QuestionConfirmToggle pending={pending} />
+        <NextMessageSuggestionToggle pending={pending} />
       </Group>
       {!remoteSurface && (
         <Group>
