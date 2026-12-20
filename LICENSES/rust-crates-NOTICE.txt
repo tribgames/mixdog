@@ -2082,15 +2082,9 @@ windows-result 0.4.1 [MIT OR Apache-2.0]
     Copyright (c) Microsoft Corporation.
 windows-strings 0.5.1 [MIT OR Apache-2.0]
     Copyright (c) Microsoft Corporation.
-windows-sys 0.60.2 [MIT OR Apache-2.0]
-    Copyright (c) Microsoft Corporation.
 windows-sys 0.61.2 [MIT OR Apache-2.0]
     Copyright (c) Microsoft Corporation.
-windows-targets 0.53.5 [MIT OR Apache-2.0]
-    Copyright (c) Microsoft Corporation.
 windows-threading 0.2.1 [MIT OR Apache-2.0]
-    Copyright (c) Microsoft Corporation.
-windows_x86_64_msvc 0.53.1 [MIT OR Apache-2.0]
     Copyright (c) Microsoft Corporation.
 winnow 1.0.5 [MIT]
     (no copyright line in its licence or attribution files or in the comments of its source files; no authors listed)
@@ -8059,7 +8053,7 @@ insights.
 
 ====================================================================================================
 Text 65: license-mit of windows 0.62.2
-Shared (apart from copyright lines) by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.2.1, windows-numerics 0.3.1, windows-registry 0.6.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.60.2, windows-sys 0.61.2, windows-targets 0.53.5, windows-threading 0.2.1, windows_x86_64_msvc 0.53.1
+Shared (apart from copyright lines) by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.2.1, windows-numerics 0.3.1, windows-registry 0.6.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.61.2, windows-threading 0.2.1
 ====================================================================================================
 
     MIT License
