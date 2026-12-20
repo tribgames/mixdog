@@ -12,10 +12,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A commit whose full gate already passed is proved (scripts/ci/gate-proof.mjs, the commit as its own base): the call then
+  # runs the shipped programs alone, on this run's relay and Linux mixdogd, which is why it waits for their build.
   coverage-gate:
+    needs: mixdogd-linux-x64
     uses: ./.github/workflows/release-gate.yml
     with:
       ref: ${{ github.sha }}
+      base: ${{ github.sha }}
       gate: relay-recovery
     secrets:
       RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}

@@ -1740,8 +1740,9 @@ jobs:
       MIXDOG_LEG: linux/mobile/1of1
       MIXDOG_LEG_OS: linux
       # The release's call builds nothing here: release.yml `mixdogd-linux-x64` (mixdogd-build.yml) builds the shipping relay of this
-      # run for Linux x64, and the transport suite below runs against that build.
-      SHIPPED_BUILD: ${{ inputs.gate == 'release' }}
+      # run for Linux x64, and the transport suite below runs against that build. recover-relay.yml calls the gate after its own
+      # build of the same targets, so its call takes that build too.
+      SHIPPED_BUILD: ${{ inputs.gate == 'release' || inputs.gate == 'relay-recovery' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -4168,8 +4169,8 @@ jobs:
       # `core-session` receipt required by full-gate reconciliation and gate-proof.mjs).
       SHIPPING: ${{ inputs.ref != '' || (github.event_name == 'workflow_dispatch' && inputs.full_gate) }}
       # The release's call builds nothing here: release.yml's Linux x64 and macOS arm64 jobs build the shipping mixdogd of this
-      # run for every target, and the smoke below runs on that build.
-      SHIPPED_BUILD: ${{ inputs.gate == 'release' }}
+      # run for every target, and the smoke below runs on that build. recover-relay.yml's call follows its build of Linux x64 alone.
+      SHIPPED_BUILD: ${{ inputs.gate == 'release' || (inputs.gate == 'relay-recovery' && matrix.os == 'linux') }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:

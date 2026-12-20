@@ -790,7 +790,12 @@ test('release-gate.yml: release calls take the shipped relay and use version-neu
   const relaySteps = stepsOf(relayJob);
   assert.equal(relayJob['timeout-minutes'], "${{ inputs.gate == 'release' && 120 || 45 }}");
   assert.equal(relayJob.permissions?.actions, 'read', 'relay-rust needs actions: read to wait for the shipped relay');
-  assert.equal(relayJob.env.SHIPPED_BUILD, "${{ inputs.gate == 'release' }}");
+  assert.equal(relayJob.env.SHIPPED_BUILD, "${{ inputs.gate == 'release' || inputs.gate == 'relay-recovery' }}");
+  // the relay recovery calls the gate after its own Linux x64 build, as the release does
+  const recover = parse(read('.github/workflows/recover-relay.yml')).jobs;
+  assert.equal(recover['coverage-gate'].needs, 'mixdogd-linux-x64');
+  assert.equal(recover['coverage-gate'].with.gate, 'relay-recovery');
+  assert.equal(recover['mixdogd-linux-x64'].with.platforms, 'linux-x64');
   const waitRelay = relaySteps.find((step) => /wait-for-artifact\.sh/.test(step.run ?? ''));
   const downloadRelay = relaySteps.find(
     (step) => step.uses?.startsWith('actions/download-artifact@') && step.with.name === SHIPPED_RELAY
