@@ -32,6 +32,11 @@ const exitOf = (child) =>
     });
   });
 
+// Removes a directory holding a copied executable whose process has already exited. EBUSY there is a sharing violation from
+// another program's open handle on the fresh copy (such as a scanner), not the ended process: an image still mapped answers EPERM.
+// Node retries EBUSY with a linear backoff for exactly this.
+const removeCopiedExe = (dir) => rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+
 // The close of `child` (all its stdio closed too), or a rejection naming it.
 const closeOf = (child, what) =>
   new Promise((resolveClose, reject) => {
@@ -573,7 +578,7 @@ test('--end-inside ends a process only when it is verified inside the directory'
   } finally {
     inside.kill();
     await exitOf(inside);
-    rmSync(dir, { recursive: true, force: true });
+    removeCopiedExe(dir);
     rmSync(elsewhere, { recursive: true, force: true });
   }
 });
@@ -594,7 +599,7 @@ for (const name of ['a$(throw 1)', 'b`n`$x']) {
     } finally {
       odd.kill();
       await exitOf(odd);
-      rmSync(dir, { recursive: true, force: true });
+      removeCopiedExe(dir);
     }
   });
 }
@@ -612,6 +617,6 @@ test('a run that leaves a process inside its own directory fails naming it, and 
   } finally {
     left.kill();
     await exitOf(left);
-    rmSync(dir, { recursive: true, force: true });
+    removeCopiedExe(dir);
   }
 });
