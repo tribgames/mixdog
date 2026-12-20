@@ -56,8 +56,7 @@ impl Readout {
         let record = record.as_object()?;
         let field = |key: &str| record.get(key).map_or(0.0, |value| positive(&json!({ key: value }), key));
         let output = record.get("output").and_then(Value::as_f64).filter(|n| n.is_finite());
-        let (generation_tokens_key, generation_ms_key) =
-            if record.contains_key("generationMs") { ("generationOutputTokens", "generationMs") } else { ("requestOutputTokens", "requestMs") };
+        let (generation_tokens_key, generation_ms_key) = mixdog_agent::compact::pressure::readout_speed_keys(record);
         Some(Self {
             input: field("input"),
             cache_read: field("cacheRead"),
@@ -342,6 +341,24 @@ mod tests {
             })
         );
         assert_eq!(SessionStats::opened(None).json(0)["usageReadout"], Value::Null);
+    }
+
+    /// A record a build without the per-call check wrote sums each burst's output over the few milliseconds its body took to
+    /// read (86 tokens over 5 ms): its generation sums read faster than any model decodes, so its speed goes on from its
+    /// request sums over the same calls, in the published stats and the stored record alike.
+    #[test]
+    fn a_stored_generation_sum_faster_than_decoding_goes_on_from_the_request_sums() {
+        let stored = json!({
+            "input": 671, "cacheRead": 7936, "cacheWrite": 0, "output": 86, "requestOutputTokens": 86, "requestMs": 7147,
+            "generationOutputTokens": 86, "generationMs": 5,
+        });
+        let mut stats = SessionStats::opened(Some(&stored));
+        assert_eq!(stats.speed_sums(), (86.0, 7147.0));
+        let call = json!({ "deltaInput": 1000, "deltaOutput": 120, "deltaPrompt": 1000, "requestMs": 5000, "generationMs": 2000, "ts": 5 });
+        stats.fold(&call);
+        assert_eq!(stats.speed_sums(), (206.0, 9147.0));
+        let recorded = mixdog_agent::compact::pressure::fold_usage_readout(Some(&stored), &call, call.get("requestMs"));
+        assert_eq!(recorded, stats.json(1)["usageReadout"], "the stored record and the published stats agree");
     }
 
     /// The speed leaves out each call's wait for its first token: two calls that each waited 3 s and then streamed 120 tokens

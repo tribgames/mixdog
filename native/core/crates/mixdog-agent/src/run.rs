@@ -23,6 +23,7 @@ use tokio_util::sync::DropGuard;
 
 use crate::boundary::Baseline;
 use crate::boundary::CompactSettings;
+use crate::compact::pressure::MAX_DECODE_TOKENS_PER_SECOND;
 use crate::env::DrainRequest;
 use crate::env::DrainStage;
 use crate::env::Priority;
@@ -42,11 +43,6 @@ use crate::steer;
 use crate::tools::RepeatGuards;
 use crate::tools::ToolEnv;
 use crate::tools::ToolSet;
-
-/// The fastest rate a generation window is trusted to show: a response that arrives in one burst after it was generated
-/// (its body spread over a few reads of the wire) divides its whole output by milliseconds, a rate no model decodes at, so
-/// its request time stands instead (OpenCode's `MAX_DECODE_TOKENS_PER_SECOND`).
-const MAX_DECODE_TOKENS_PER_SECOND: f64 = 3_000.0;
 
 /// Per-ask settings the host resolves from config and the session route.
 #[derive(Clone)]
