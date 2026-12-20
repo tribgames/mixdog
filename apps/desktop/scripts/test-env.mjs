@@ -103,4 +103,9 @@ Object.defineProperty(globalThis, 'React', {
     Object.defineProperty(globalThis, 'React', { configurable: true, writable: true, enumerable: true, value });
   },
 });
+// A built page carries this record (#mixdog-app-meta, scripts/app-meta.mjs); modules under test read it here.
+globalThis.mixdogAppMeta = {
+  version: reactRequire('../package.json').version,
+  changelog: {},
+};
 installBoundedAssertions();

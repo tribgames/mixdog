@@ -1,6 +1,6 @@
 import { ChevronRight } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
-import desktopPackage from '../../../package.json';
+import { appVersion } from '../app-meta';
 import MarkdownBody from '../MarkdownBody';
 import { parseStreamingMarkdownAst } from '../markdown-worker-client';
 import { t } from '../i18n';
@@ -12,8 +12,6 @@ import { DialogCloseGlyphs } from '../ui/primitives';
 import type { ChangelogRelease } from './changelog';
 import { loadReleases } from './changelog-source';
 import './changelog-dialog.css';
-
-const appVersion = desktopPackage.version;
 
 let RELEASES: ChangelogRelease[] = [];
 
@@ -87,7 +85,7 @@ export default function ChangelogDialog({ onClose }: { onClose(): void }) {
                     <ChevronRight aria-hidden="true" size={14} className="settings-changelog-chevron" />
                     <span>{release.version}</span>
                     {release.date && <span className="settings-changelog-date">{release.date}</span>}
-                    {release.version === `v${appVersion}` && (
+                    {release.version === `v${appVersion()}` && (
                       <span className="settings-changelog-current">{t('This interface version')}</span>
                     )}
                   </button>

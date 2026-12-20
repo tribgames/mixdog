@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef } from 'react';
-import desktopPackage from '../../../package.json';
+import { appVersion } from '../app-meta';
 import MarkdownBody from '../MarkdownBody';
 import { parseStreamingMarkdownAst } from '../markdown-worker-client';
 import { t } from '../i18n';
@@ -13,11 +13,9 @@ import { loadReleases } from './changelog-source';
 import { openModal } from './dialog-modality';
 import './changelog-dialog.css';
 
-const appVersion = desktopPackage.version;
-
 /** The running version's section in the UI language, parsed and ready to paint. */
 export async function prepareWhatsNew(): Promise<ChangelogRelease | undefined> {
-  const release = selectWhatsNew(await loadReleases(), appVersion);
+  const release = selectWhatsNew(await loadReleases(), appVersion());
   if (release) await parseStreamingMarkdownAst(release.body).catch(() => undefined);
   return release;
 }

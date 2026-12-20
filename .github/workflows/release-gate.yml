@@ -1085,7 +1085,7 @@ jobs:
         if: needs.changes.outputs.desktop_css_only != 'true'
         shell: bash
         run: |
-          manifest=$(node scripts/manifest-cache-key.mjs package-lock.json apps/desktop/package-lock.json)
+          manifest=$(node scripts/manifest-cache-key.mjs package-lock.json apps/desktop/package-lock.json apps/desktop/package.json)
           echo "manifest=$manifest" >> "$GITHUB_OUTPUT"
       # Restored by every run; saved (below, once the build succeeded) by a push or a manual run only, so a pull
       # request never leaves a copy of its own in the repository's cache budget.
@@ -1097,9 +1097,6 @@ jobs:
           path: apps/desktop/out
           key: >-
             desktop-out-v8-${{ steps.desktop-key.outputs.manifest }}-${{ hashFiles(
-              'CHANGELOG.md',
-              'changelog/*.md',
-              'apps/desktop/package.json',
               'apps/desktop/src/**',
               'apps/desktop/scripts/**',
               'apps/desktop/electron.vite.config.ts',
@@ -1201,6 +1198,10 @@ jobs:
           wait "$typecheck_pid" || status=1
           wait "$bundle_pid" || status=1
           exit "$status"
+      # The key leaves out the version and changelogs (scripts/app-meta.mjs): a restored output gets this commit's.
+      - name: Stamp the app version and changelogs
+        if: needs.changes.outputs.desktop_css_only != 'true'
+        run: node apps/desktop/scripts/app-meta.mjs --out=apps/desktop/out
       - name: Save the release desktop output
         if: >-
           github.event_name != 'pull_request'

@@ -400,25 +400,25 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
-      # The lock file cannot enter this key through hashFiles: Deploy rewrites
-      # its version field one job earlier, which missed the cache on every
+      # The manifests cannot enter this key through hashFiles: Deploy rewrites
+      # their version field one job earlier, which missed the cache on every
       # single release. The manifest digest below ignores that field, so the
-      # key follows the dependency tree instead of the release number and the
-      # gate's build of the same source can serve this job.
+      # key follows the dependency tree and the desktop package's other fields
+      # instead of the release number, and the gate's build of the same source
+      # can serve this job.
       - name: Resolve version-neutral desktop cache key
         id: desktop-key
         shell: bash
         run: |
-          manifest=$(node scripts/manifest-cache-key.mjs package-lock.json apps/desktop/package-lock.json)
+          manifest=$(node scripts/manifest-cache-key.mjs package-lock.json apps/desktop/package-lock.json apps/desktop/package.json)
           echo "manifest=$manifest" >> "$GITHUB_OUTPUT"
 
       # Key mirrored in release-gate.yml, which warms it on every main push. It hashes every tree the bundle imports
       # from outside apps/desktop/src, including the hosted phone client in apps/mobile/src. A hit
       # restores the old bundle and skips the typecheck.
-      # The renderer bundles CHANGELOG.md and the desktop package version
-      # (Settings > About > changelog), so both belong in the key: the
-      # release commit Deploy stamps must rebuild instead of reusing the
-      # gate's pre-release output.
+      # The bundle carries neither the desktop version nor the changelogs
+      # (scripts/app-meta.mjs stamps them into the pages below), so neither is
+      # in the key: the release commit Deploy stamps reuses the gate's output.
       - name: Restore unchanged desktop output
         id: desktop-out
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -426,9 +426,6 @@ jobs:
           path: apps/desktop/out
           key: >-
             desktop-out-v8-${{ steps.desktop-key.outputs.manifest }}-${{ hashFiles(
-              'CHANGELOG.md',
-              'changelog/*.md',
-              'apps/desktop/package.json',
               'apps/desktop/src/**',
               'apps/desktop/scripts/**',
               'apps/desktop/electron.vite.config.ts',
@@ -478,6 +475,11 @@ jobs:
           npm run build:fast --prefix apps/desktop || status=1
           wait "$typecheck_pid" || status=1
           exit "$status"
+
+      # A restored output carries the version and changelogs of the build that
+      # saved it: write this commit's in, then fail unless the pages report them.
+      - name: Stamp the app version and changelogs
+        run: node apps/desktop/scripts/app-meta.mjs --out=apps/desktop/out
 
       - name: Verify built desktop output paths
         run: node apps/desktop/scripts/verify-built-paths.mjs --out=apps/desktop/out

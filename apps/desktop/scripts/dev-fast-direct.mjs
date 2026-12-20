@@ -233,7 +233,7 @@ export function coreInputs(root) {
 
 const ignoredSource =
   /(?:^|[\\/])(?:node_modules|out|dist|target|\.cache|\.runtime)(?:[\\/]|$)|(?:^|[\\/]).*\.(?:test|spec)\.[^.]+$/i;
-/** The files `import.meta.glob('changelog/*.md')` (changelog-source.ts) bundles: direct children only, so drafts
+/** The changelogs the renderer build stamps into its output (scripts/app-meta.mjs): direct children only, so drafts
  *  in subfolders or under other extensions do not invalidate the renderer. */
 function rendererChangelogFiles() {
   const dir = join(repoRoot, 'changelog');
@@ -262,11 +262,12 @@ export const targetInputs = {
     join(desktopDir, 'src', 'renderer'),
     join(desktopDir, 'src', 'shared'),
     join(desktopDir, 'electron.vite.config.ts'),
-    // The renderer bundles these Markdown files (changelog-source.ts) and runs these Vite plugins.
+    // The renderer build stamps these Markdown files into its output (scripts/app-meta.mjs) and runs these Vite plugins.
     join(repoRoot, 'CHANGELOG.md'),
     ...rendererChangelogFiles(),
     echartsBrowserFile,
     join(desktopDir, 'scripts', 'renderer-shell.ts'),
+    join(desktopDir, 'scripts', 'app-meta.mjs'),
     join(desktopDir, 'scripts', 'chunk-prefetch.ts'),
     join(desktopDir, 'scripts', 'css-subject-buckets.ts'),
     join(desktopDir, 'scripts', 'remote-webrtc-sender-csp.mjs'),

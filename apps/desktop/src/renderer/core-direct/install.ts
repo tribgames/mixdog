@@ -1,7 +1,7 @@
 // Composes window.mixdogDesktop in the renderer: the host half the preload exposes (window.mixdogDesktopHost) plus the direct
 // half built here over this window's own core connection (window.mixdogCorePort). It runs before the bootstrap imports read the
 // API; a preload that already supplies window.mixdogDesktop is left as it is.
-import desktopPackage from '../../../package.json';
+import { appVersion } from '../app-meta';
 import type { DesktopApi } from '../../shared/contract';
 import { DIRECT_KEYS, type DesktopHostApi } from '../../shared/desktop-api-split.ts';
 import { createCapabilitiesApi } from './api-capabilities.ts';
@@ -50,7 +50,7 @@ export async function installDirectDesktopApi(options: InstallOptions = {}): Pro
   if (!connection) {
     if (!bridge) throw new Error('The core port bridge is not available.');
     connection = createRendererConnection({
-      open: () => openDirectClient({ bridge, version: desktopPackage.version }),
+      open: () => openDirectClient({ bridge, version: appVersion() }),
       log: reportCoreLink,
     });
   }
@@ -72,7 +72,7 @@ export async function installDirectDesktopApi(options: InstallOptions = {}): Pro
   // The management client carries only PC requests and scoped feeds. It cannot wait for the server it may need to reconnect.
   if (server && bridge) {
     noteFirstPcCoreOpen(
-      openDirectClient({ bridge, version: desktopPackage.version, slot: 'pc' }).catch((error: unknown) => {
+      openDirectClient({ bridge, version: appVersion(), slot: 'pc' }).catch((error: unknown) => {
         console.error('The PC connection did not open:', error);
       })
     );

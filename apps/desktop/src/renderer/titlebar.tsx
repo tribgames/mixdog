@@ -4,14 +4,12 @@
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore, type ComponentType } from 'react';
 import { createPortal } from 'react-dom';
 
-import desktopPackage from '../../package.json';
+import { appVersion } from './app-meta';
 import { t } from './i18n';
 import { useMobileRemoteSurface } from './mobile-surface';
 import { RemotePcSwitcher } from './RemotePcSwitcher';
 import { isElectronRenderer } from './remote-ui-projection';
 import { useWhatsNewNotice } from './settings/use-whats-new-notice';
-
-const appVersion = desktopPackage.version;
 
 type WindowControlsOverlay = EventTarget & { readonly visible: boolean };
 
@@ -42,7 +40,7 @@ export function usePlainBrowserChrome(): boolean {
 }
 
 function useWhatsNewDialogs() {
-  const { notice, closeNotice } = useWhatsNewNotice(appVersion);
+  const { notice, closeNotice } = useWhatsNewNotice(appVersion());
   const [ChangelogDialog, setChangelogDialog] = useState<ComponentType<{ onClose(): void }> | null>(null);
   const closeChangelog = () => setChangelogDialog(null);
   const openChangelog = () => {

@@ -1065,7 +1065,7 @@ test('release-gate.yml: toolchain actions consume the root pin and desktop outpu
   assert.equal(manifestCommand(gate.jobs.desktop), manifestCommand(release.jobs['desktop-build']));
   assert.match(
     manifestCommand(gate.jobs.desktop),
-    /manifest-cache-key\.mjs package-lock\.json apps\/desktop\/package-lock\.json/
+    /manifest-cache-key\.mjs package-lock\.json apps\/desktop\/package-lock\.json apps\/desktop\/package\.json\)$/m
   );
   for (const input of [
     'packages/**',
@@ -1077,6 +1077,17 @@ test('release-gate.yml: toolchain actions consume the root pin and desktop outpu
     'apps/relay/lib/relay-close-codes.mjs',
   ]) {
     assert.ok(key.includes(input));
+  }
+  // The version and changelogs are stamped after the build (apps/desktop/scripts/app-meta.mjs), so a release bump keeps the key.
+  for (const input of ['CHANGELOG.md', 'changelog/', 'apps/desktop/package.json']) assert.ok(!key.includes(input), input);
+  for (const job of [gate.jobs.desktop, release.jobs['desktop-build']]) {
+    const steps = stepsOf(job);
+    const stamp = steps.findIndex((step) => step.run === 'node apps/desktop/scripts/app-meta.mjs --out=apps/desktop/out');
+    assert.ok(stamp > steps.findIndex((step) => step.id === 'desktop-out'), 'stamps after the restore');
+    assert.ok(
+      stamp < steps.findIndex((step) => /upload-artifact|cache\/save/.test(step.uses ?? '')),
+      'stamps before the output leaves the job'
+    );
   }
 });
 

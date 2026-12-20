@@ -11,6 +11,7 @@ import { stampRendererShell } from './scripts/renderer-shell';
 import { chunkPrefetchPlugin } from './scripts/chunk-prefetch';
 import { linkedModuleRoots, otherDriveAssets } from './scripts/dev-linked-assets';
 import { cssSubjectBuckets } from './scripts/css-subject-buckets';
+import { appMetaPlugin } from './scripts/app-meta.mjs';
 import { computerSourceVitePlugin } from './scripts/computer-source-assets.mjs';
 import { remoteWebrtcSenderCspPlugin } from './scripts/remote-webrtc-sender-csp.mjs';
 import {
@@ -72,7 +73,7 @@ function walkFilesAndDirs(dir: string, files: Set<string>, dirs: Set<string>): v
 
 function recordBuildInputsPlugin(
   target: 'main' | 'preload' | 'renderer',
-  extras: { publicDir?: string } = {},
+  extras: { publicDir?: string; watchDirs?: string[] } = {},
 ): Plugin | null {
   if (!buildInputsManifestPath) return null;
   const globDirs = new Set<string>();
@@ -99,7 +100,7 @@ function recordBuildInputsPlugin(
         resolve(__dirname, 'electron.vite.config.ts'),
         resolve(__dirname, 'package.json'),
       ]);
-      const dirs = new Set<string>(globDirs);
+      const dirs = new Set<string>([...globDirs, ...(extras.watchDirs ?? [])]);
       for (const raw of [...this.getModuleIds(), ...this.getWatchFiles()]) {
         if (!raw || raw.startsWith('\0')) continue;
         const clean = stripQuery(raw);
@@ -669,7 +670,8 @@ export default defineConfig({
       react(),
       // A font of a package that really lives on another drive (a linked node_modules): scripts/dev-linked-assets.ts.
       otherDriveAssets(isFileLoadingAllowed),
-      recordBuildInputsPlugin('renderer', { publicDir: rendererPublicDir }),
+      recordBuildInputsPlugin('renderer', { publicDir: rendererPublicDir, watchDirs: [resolve(__dirname, '../../changelog')] }),
+      appMetaPlugin(),
       {
         name: 'mixdog-renderer-build-mode-marker',
         closeBundle() {
@@ -685,8 +687,8 @@ export default defineConfig({
     server: {
       host: '127.0.0.1',
       ...(devRendererPort ? { port: devRendererPort, strictPort: true } : {}),
-      // The translated changelogs (repo-root changelog/*.md) load as lazy
-      // chunks, which the dev server only serves from allowed folders.
+      // The changelogs (repo-root CHANGELOG.md and changelog/*.md) load at
+      // runtime, which the dev server only serves from allowed folders.
       // The real location of a linked node_modules: Vite names a package's fonts by it (scripts/dev-linked-assets.ts).
       fs: { allow: [searchForWorkspaceRoot(__dirname), resolve(__dirname, '../../changelog'), ...linkedModuleRoots(__dirname)] },
     },

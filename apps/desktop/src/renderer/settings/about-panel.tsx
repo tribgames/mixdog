@@ -17,7 +17,7 @@ export function AboutPanel({ active = true }: { active?: boolean } = {}) {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
   const [feedbackOpen, setFeedbackOpen] = useState(false);
-  // The dialog bundles CHANGELOG.md and the Markdown renderer: load it on
+  // The dialog loads the changelog and the Markdown renderer: load it on
   // demand and mount it only once its first release is rendered-ready.
   const [ChangelogDialog, setChangelogDialog] = useState<ChangelogDialogComponent | null>(null);
   const openChangelog = () => {
