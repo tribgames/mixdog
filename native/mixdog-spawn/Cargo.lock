@@ -1618,7 +1618,6 @@ dependencies = [
  "windows-numerics",
  "windows-result",
  "windows-strings",
- "windows-sys 0.60.2",
  "windows-sys 0.61.2",
  "winnow",
  "writeable",
