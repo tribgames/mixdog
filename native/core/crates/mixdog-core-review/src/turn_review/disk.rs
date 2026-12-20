@@ -581,6 +581,11 @@ impl ReviewDisk for LaneDisk {
         .await?
     }
 
+    async fn hard_link(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        let (from, to) = (from.to_owned(), to.to_owned());
+        self.durable(move |_| std::fs::hard_link(&from, &to)).await?
+    }
+
     async fn remove_tree(&self, dir: &Path) -> std::io::Result<()> {
         let dir = dir.to_owned();
         // maxRetries: 5, retryDelay: 100.

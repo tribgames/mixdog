@@ -1019,6 +1019,48 @@ async fn a_lock_file_left_in_the_shadow_repository_does_not_cost_the_next_turn_i
     assert_eq!(rig.read_bytes("kept.txt").as_deref(), Some(b"dirty-at-start\n".as_slice()));
 }
 
+/// A turn over an unchanged worktree leaves the shadow index unwritten; a turn that changes a
+/// file still captures the change and can undo it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_capture_of_an_unchanged_worktree_writes_no_copy_of_the_shadow_index() {
+    let rig = RecoveryRig::new_git();
+    rig.write_bytes("kept.txt", b"before\n");
+    rig.git(&["add", "."]);
+    rig.git(&["commit", "-q", "-m", "init"]);
+    let first = rig.begin("s1", "cp-first").await;
+    rig.wait_start_capture_done("s1").await;
+    rig.seal("s1", &first).await;
+
+    let repos: Vec<PathBuf> =
+        std::fs::read_dir(rig.data.join("turn-worktree-snapshots-v1")).unwrap().flatten().map(|e| e.path()).filter(|p| p.join("config").is_file()).collect();
+    assert_eq!(repos.len(), 1, "the worktree's shadow repository");
+    let index = repos[0].join("index");
+    let written = |p: &Path| (std::fs::read(p).unwrap(), std::fs::metadata(p).unwrap().modified().unwrap());
+    let before = written(&index);
+
+    let idle = rig.begin("s1", "cp-idle").await;
+    rig.wait_start_capture_done("s1").await;
+    rig.seal("s1", &idle).await;
+    assert!(written(&index) == before, "an unchanged worktree must leave the shadow index unwritten");
+
+    let token = rig.begin("s1", "cp-edit").await;
+    rig.wait_start_capture_done("s1").await;
+    rig.write_bytes("kept.txt", b"after\n");
+    rig.review.note_change(Some(&[rig.ws_text.clone()]));
+    rig.seal("s1", &token).await;
+    let leftovers: Vec<String> =
+        std::fs::read_dir(&repos[0]).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("index.")).collect();
+    assert!(leftovers.is_empty(), "no scratch index outlives its capture: {leftovers:?}");
+
+    let listed = rig.changes("s1", "cp-edit").await;
+    let entry = listed["files"].as_array().unwrap().iter().find(|f| f["path"] == "kept.txt").expect("the edit is captured");
+    assert_eq!(entry["status"], "M", "{entry:?}");
+    let rev = listed["revision"].as_f64().unwrap();
+    let undone = rig.review.revert_turn_changes("s1", "cp-edit", None, rev).await.unwrap();
+    assert_eq!(parse_undo_result(&undone).status, TurnUndoSummaryStatus::Complete, "{undone:?}");
+    assert_eq!(rig.read_bytes("kept.txt").as_deref(), Some(b"before\n".as_slice()));
+}
+
 /// A tool rewrote an ignored file that then cannot be read at the seal: the capture lacks it, and
 /// the review must not show the file as deleted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

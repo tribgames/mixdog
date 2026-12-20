@@ -59,6 +59,8 @@ use super::review_diff::review_diff_too_large;
 use super::tracker::PATCH_EDIT_MAX_BYTES;
 
 #[cfg(test)]
+mod capture_tests;
+#[cfg(test)]
 mod ignore_tests;
 
 type R<T> = Result<T, String>;
@@ -425,6 +427,10 @@ struct RootState {
     change_stamp: u64,
     capture_seq: u64,
     last_capture: Option<Capture>,
+    /// The SHA-256 of the index bytes `write-tree` last left here, and the tree they write.
+    index_tree: Option<(String, String)>,
+    /// Scratch index names a capture could not remove; every later capture tries again.
+    stale_scratch: Vec<PathBuf>,
     last_excluded: std::collections::HashMap<String, super::ports::ExcludedPathEntry>,
     last_non_utf8: Vec<Vec<u8>>,
     last_stat_dirty_tracked: Vec<String>,
@@ -1988,6 +1994,7 @@ impl Root {
     /// `resetShadowIndex`: the shadow index starts as a copy of the source index.
     async fn reset_shadow_index(&self) -> R<()> {
         self.st().last_capture = None;
+        self.st().index_tree = None;
         let cached = self.st().source_index_path.clone();
         let source = match cached {
             Some(path) => Some(path),
@@ -2129,6 +2136,19 @@ impl Root {
         }
     }
 
+    /// Removes `paths` and every scratch name an earlier capture failed to remove; what still
+    /// cannot be removed waits for the next capture.
+    async fn remove_scratch(&self, mut paths: Vec<PathBuf>) {
+        paths.append(&mut std::mem::take(&mut self.st().stale_scratch));
+        let mut left = Vec::new();
+        for path in paths {
+            if self.disk().remove(&path).await.is_err() {
+                left.push(path);
+            }
+        }
+        self.st().stale_scratch.append(&mut left);
+    }
+
     /// `captureTreeUnlocked`: the tree of the worktree now (the caller holds the lock). `after`: a
     /// capture that began after that sequence, with no reported write since, is shared.
     pub(super) async fn capture_tree(&self, tool_paths: &HashSet<String>, after: Option<u64>) -> R<String> {
@@ -2177,12 +2197,16 @@ impl Root {
             }
         }
         let excluded: Vec<String> = excluded_untracked.into_iter().map(|(rel, _)| rel).filter(|rel| !tool_paths.contains(rel)).collect();
-        // Every write goes to a copy of the index that then takes its place: a Git process killed
-        // midway leaves its lock beside the copy, never beside the index the next capture reads.
+        // Every write goes to a second name of the index that then takes its place: a Git process
+        // killed midway leaves its lock beside that name, never beside the index the next capture
+        // reads. Git never writes an index file in place, only by renaming its lock over it, so a
+        // hard link stands for a copy without one.
         let store = self.git_dir.join("index");
         let work = self.git_dir.join(format!("index.capture-{}-{}", std::process::id(), self.repos.temp_seq.fetch_add(1, Ordering::SeqCst) + 1));
+        let known = self.st().index_tree.take();
         let written = async {
-            if self.exists(&store).await {
+            if self.exists(&store).await && self.disk().hard_link(&store, &work).await.is_err() {
+                let _ = self.disk().remove(&work).await;
                 self.disk().copy_file(&store, &work).await.map_err(|e| e.to_string())?;
             }
             self.add_paths(&work, &unique, &mut excluded_map).await;
@@ -2192,19 +2216,28 @@ impl Root {
                 let input = format!("{}\0", excluded.join("\0")).into_bytes();
                 self.shadow_at(&work, &["update-index", "--force-remove", "-z", "--stdin"], input, false).await?;
             }
+            // `write-tree` rewrites the whole index every time: bytes it already wrote a tree from
+            // write that tree again.
+            let digest = self.disk().file_digest(&work, u64::MAX).await;
+            if let (Some((was, tree)), Some(now)) = (known, &digest)
+                && was == *now
+            {
+                return Ok((tree, digest));
+            }
             let tree = clean(&String::from_utf8_lossy(&self.shadow_at(&work, &["write-tree"], Vec::new(), false).await?.stdout)).to_owned();
+            // Hashed before publishing: what `store` holds afterwards may be another process's.
+            let digest = self.disk().file_digest(&work, u64::MAX).await;
             self.disk().rename(&work, &store).await.map_err(|e| e.to_string())?;
-            Ok::<_, String>(tree)
+            Ok::<_, String>((tree, digest))
         }
         .await;
-        if written.is_err() {
-            let _ = self.disk().remove(&work).await;
-        }
-        let mut lock = work.into_os_string();
+        let mut lock = work.clone().into_os_string();
         lock.push(".lock");
-        let _ = self.disk().remove(Path::new(&lock)).await;
-        let tree = written?;
+        // POSIX renames a name over another name of the same file by doing nothing.
+        self.remove_scratch(vec![work, PathBuf::from(lock)]).await;
+        let (tree, digest) = written?;
         let mut st = self.st();
+        st.index_tree = digest.map(|d| (d, tree.clone()));
         st.last_excluded = excluded_map;
         st.last_non_utf8 = non_utf8;
         st.last_stat_dirty_tracked = stat_dirty_tracked;

@@ -444,6 +444,8 @@ pub trait ReviewDisk: Send + Sync {
     async fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()>;
     /// copyFile(from, to).
     async fn copy_file(&self, from: &Path, to: &Path) -> std::io::Result<()>;
+    /// link(from, to): `to` becomes a second name of the file `from`.
+    async fn hard_link(&self, from: &Path, to: &Path) -> std::io::Result<()>;
     /// rm(dir, { recursive: true, force: true }).
     async fn remove_tree(&self, dir: &Path) -> std::io::Result<()>;
     /// Measures logical regular-file bytes inside `dir` (a direct child of `store_dir`),
