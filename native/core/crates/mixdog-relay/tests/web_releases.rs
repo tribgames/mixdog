@@ -407,16 +407,18 @@ fn the_manifest_and_the_worker_are_checked() {
 }
 
 #[test]
-fn a_document_that_lists_more_than_128_assets_is_refused() {
+fn a_document_that_lists_more_than_256_assets_is_refused() {
     let guard = tempfile::tempdir().expect("a temporary folder");
     let root = guard.path();
     renderer_fixture(root);
-    let names: Vec<String> = (0..130).map(|n| format!("assets/f{n}.js")).collect();
+    let names: Vec<String> = (0..260).map(|n| format!("assets/f{n}.js")).collect();
     for name in &names {
         put(&root.join(name), "x");
     }
-    let declared = names.join(",");
-    put(&root.join("index.html"), &verify_document().replace("content=\"assets/main-12345678.js\"", &format!("content=\"{declared}\"")));
+    let declare = |count: usize| verify_document().replace("content=\"assets/main-12345678.js\"", &format!("content=\"{}\"", names[..count].join(",")));
+    put(&root.join("index.html"), &declare(200));
+    inspect_renderer(root).expect("200 assets fit");
+    put(&root.join("index.html"), &declare(260));
     assert_eq!(inspect_renderer(root).expect_err("too many").to_string(), "renderer asset list exceeds limit");
 }
 
