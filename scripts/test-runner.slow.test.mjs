@@ -59,11 +59,17 @@ function runNode(cwd, args, overrides = {}) {
   return result;
 }
 
-test('a cold weighted slow shard gives its longest file a worker of its own', async (t) => {
+test('a cold weighted slow shard gives its longest file a worker of its own, dealt first', async (t) => {
+  // Each file records the `node --test` that ran it and its place in the runner's queue (the batch its failure records go to).
   const probe = `
     import { writeFileSync } from 'node:fs';
+    import { basename } from 'node:path';
     import test from 'node:test';
-    test('record worker', () => writeFileSync(import.meta.filename + '.worker', String(process.ppid)));
+    test('record worker', () =>
+      writeFileSync(
+        import.meta.filename + '.worker',
+        JSON.stringify({ parent: process.ppid, batch: basename(process.env.MIXDOG_TEST_FAILURE_RECORDS) })
+      ));
   `;
   const cwd = await fixture(t, {
     'a.slow.test.mjs': probe,
@@ -79,9 +85,12 @@ test('a cold weighted slow shard gives its longest file a worker of its own', as
     '--test-concurrency=2',
   ]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  const worker = (name) => readFile(join(cwd, `${name}.slow.test.mjs.worker`), 'utf8');
-  assert.equal(await worker('a'), await worker('b'));
-  assert.notEqual(await worker('a'), await worker('z'));
+  const worker = async (name) => JSON.parse(await readFile(join(cwd, `${name}.slow.test.mjs.worker`), 'utf8'));
+  const [a, b, z] = [await worker('a'), await worker('b'), await worker('z')];
+  assert.equal(z.batch, 'batch-1.jsonl', 'the longest file takes the first slot');
+  assert.deepEqual([a.batch, b.batch].sort(), ['batch-2.jsonl', 'batch-3.jsonl']);
+  assert.notEqual(z.parent, a.parent);
+  assert.notEqual(z.parent, b.parent);
 });
 
 test('--changed selects the tests whose static imports reach a changed file', async (t) => {
