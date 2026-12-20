@@ -1438,10 +1438,14 @@ async fn an_automatic_removal_keeps_a_worktree_whose_record_changed_meanwhile() 
     use crate::worktree::removal::Auto;
     use crate::worktree::removal::AutoOptions;
     let (_guard, _data, worktrees, made, cancel) = two_worktrees().await;
+    // A final check that runs out is `busy` by design (its own test below); this test is about the
+    // record check, so the bound is lifted and a slow `git status` on a loaded machine cannot turn
+    // the removal of the current record into a `busy` keep.
+    let options = AutoOptions { final_check_timeout: std::time::Duration::from_secs(3600), ..AutoOptions::default() };
     // The record as a pass read it, then a write to it (a mark) before the removal takes the lock.
     let mut stale = worktrees.record(&cancel, &made[0].id).await.unwrap().unwrap();
     worktrees.mark_disposable(&made[0].id, true, &cancel).await.unwrap();
-    match worktrees.remove_automatically(&mut stale, &AutoOptions::default(), &cancel).await.unwrap() {
+    match worktrees.remove_automatically(&mut stale, &options, &cancel).await.unwrap() {
         Auto::Kept(verdict) => assert_eq!(verdict["reason"], "changed", "{verdict}"),
         Auto::Removed(_) => panic!("a worktree whose record changed was removed"),
     }
@@ -1449,7 +1453,10 @@ async fn an_automatic_removal_keeps_a_worktree_whose_record_changed_meanwhile() 
     assert!(worktrees.record(&cancel, &made[0].id).await.unwrap().is_some());
     // The record as it is now is removed.
     let mut current = worktrees.record(&cancel, &made[0].id).await.unwrap().unwrap();
-    assert!(matches!(worktrees.remove_automatically(&mut current, &AutoOptions::default(), &cancel).await.unwrap(), Auto::Removed(_)));
+    match worktrees.remove_automatically(&mut current, &options, &cancel).await.unwrap() {
+        Auto::Removed(_) => {}
+        Auto::Kept(verdict) => panic!("the current record was kept: {verdict}"),
+    }
     assert!(!std::path::Path::new(&stale.path).exists());
 }
 
