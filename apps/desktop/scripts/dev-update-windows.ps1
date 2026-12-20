@@ -579,11 +579,14 @@ function Save-StopAppTimeout {
         }
         $queue = [Collections.Generic.Queue[int]]::new()
         $queue.Enqueue($AppPid)
+        # Reused PIDs can leave stale ParentProcessId links that form a cycle.
+        $seen = [Collections.Generic.HashSet[int]]::new()
+        [void]$seen.Add($AppPid)
         while ($queue.Count -gt 0) {
             $parent = $queue.Dequeue()
             if (-not $byParent.ContainsKey($parent)) { continue }
             foreach ($child in $byParent[$parent]) {
-                if ([int]$child.ProcessId -eq $parent) { continue }
+                if (-not $seen.Add([int]$child.ProcessId)) { continue }
                 $commandLine = [string]$child.CommandLine
                 if ($commandLine.Length -gt 300) { $commandLine = $commandLine.Substring(0, 300) }
                 $tree.Add([ordered]@{ pid = [int]$child.ProcessId; ppid = $parent; name = [string]$child.Name; commandLine = $commandLine })
