@@ -230,6 +230,8 @@ export const DESKTOP_CAPABILITIES = [
   'resetHarnessCategory',
   'saveModelRule',
   'deleteModelRule',
+  'saveSystemRule',
+  'deleteSystemRule',
   'saveProjectInstruction',
   'deleteProjectInstruction',
   'listProviders',

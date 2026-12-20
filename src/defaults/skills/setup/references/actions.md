@@ -286,6 +286,8 @@ Supported actions stay limited to `set_profile` (`language`), `set_output_style`
   or `data_dir/{rules,output-styles,orchestration,projects}` directly):
   - Shared system rules (System prompt) and shared role Markdown files (Agent
     roles): On/Off, edit, reset, plus reorder for system rules (no delete).
+    The user's own system rules: add (title + text, placed last), edit,
+    On/Off, reorder among the shipped rules, or delete (no reset).
   - Model instructions: On/Off, edit, reset, reorder shipped rules; add, edit,
     or delete custom rules.
   - Tool use: per-tool On/Off exclusions by exact built-in or MCP tool ID

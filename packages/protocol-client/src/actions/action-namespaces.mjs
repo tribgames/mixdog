@@ -141,6 +141,8 @@ export const ACTION_NAMESPACES = Object.freeze({
     'listHarnessTools',
     'saveProjectInstruction',
     'deleteProjectInstruction',
+    'saveSystemRule',
+    'deleteSystemRule',
   ],
   connector: ['listConnectors', 'listConnectorTools', 'addConnectorAccount'],
   config: [

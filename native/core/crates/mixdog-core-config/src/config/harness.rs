@@ -297,19 +297,46 @@ pub fn save_harness_meta(lane: &InLane<DurabilityIo>, data_dir: &Path, meta: &Ha
 
 /// Loads, mutates, and persists `data_dir/harness.json` under its path lock.
 pub fn update_harness_meta(lane: &InLane<DurabilityIo>, data_dir: &Path, mutate: impl FnOnce(&mut HarnessMeta)) -> Result<(HarnessMeta, bool), String> {
+    update_harness_meta_with(
+        lane,
+        data_dir,
+        |meta| {
+            mutate(meta);
+            Ok(())
+        },
+        |()| {},
+        |error| error,
+    )
+    .map(|(saved, changed, ())| (saved, changed))
+}
+
+/// [`update_harness_meta`] for a change that goes with files, all under the meta's lock: `mutate` makes its file change
+/// and its meta change or refuses (then nothing is written), and `undo` takes the file change back when the new meta
+/// cannot be written. An unreadable `harness.json` refuses before `mutate` runs.
+pub fn update_harness_meta_with<T, E>(
+    lane: &InLane<DurabilityIo>,
+    data_dir: &Path,
+    mutate: impl FnOnce(&mut HarnessMeta) -> Result<T, E>,
+    undo: impl FnOnce(&T),
+    meta_error: impl Fn(String) -> E,
+) -> Result<(HarnessMeta, bool, T), E> {
     let path = harness_meta_path(data_dir);
     let lock = path_lock(&path);
     let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
-    let before = load_harness_meta(data_dir)?;
+    let before = load_harness_meta(data_dir).map_err(&meta_error)?;
     let mut after = before.clone();
-    mutate(&mut after);
+    let done = mutate(&mut after)?;
     after.normalize();
     let changed = after != before;
-    if changed || (after.is_empty() && path.exists()) {
-        let saved = write_harness_meta_unlocked(lane, &path, &after).map_err(|error| error.error.to_string())?;
-        Ok((saved, changed))
-    } else {
-        Ok((after, false))
+    if !changed && !(after.is_empty() && path.exists()) {
+        return Ok((after, false, done));
+    }
+    match write_harness_meta_unlocked(lane, &path, &after) {
+        Ok(saved) => Ok((saved, changed, done)),
+        Err(error) => {
+            undo(&done);
+            Err(meta_error(error.error.to_string()))
+        }
     }
 }
 
@@ -572,6 +599,104 @@ pub fn delete_model_rule(shipped_rules: &Path, data_dir: &Path, id: &str) -> Res
         return Err(format!("model rule \"{slug}\" not found"));
     }
     remove_file_and_backup(&user_path).map_err(|error| error.error.to_string())
+}
+
+/// Id prefix of a user-created system rule (`<data_dir>/rules/shared/user-*.md`); no shipped rule uses it.
+pub const CUSTOM_SYSTEM_RULE_PREFIX: &str = "user-";
+const CUSTOM_SYSTEM_RULE_SLUG_MAX: usize = 48;
+
+/// Path to a user system-rule file (`<data_dir>/rules/shared/<id>.md`): an override of a shipped rule or a custom rule.
+pub fn user_system_rule_path(data_dir: &Path, id: &str) -> PathBuf {
+    data_dir.join("rules").join("shared").join(format!("{id}.md"))
+}
+
+/// Whether `id` names a user-created system rule: the reserved prefix and a valid rule slug.
+pub fn is_custom_system_rule_id(id: &str) -> bool {
+    id.len() > CUSTOM_SYSTEM_RULE_PREFIX.len() && id.starts_with(CUSTOM_SYSTEM_RULE_PREFIX) && model_rule_slug(id).as_deref() == Some(id)
+}
+
+/// Sorted ids of the custom system rules under `<data_dir>/rules/shared`.
+pub fn list_custom_system_rule_ids(data_dir: &Path) -> Vec<String> {
+    scan_markdown_stems(&data_dir.join("rules").join("shared")).into_iter().filter(|id| is_custom_system_rule_id(id)).collect()
+}
+
+/// The ids a custom system rule created by `op` may take, in order: `user-<slug of label>` (a label with no ASCII letter or
+/// digit gets `user-rule-<8 hex of op>`), then that id with the op's 8 hex added; a creation takes the first that is free.
+pub fn custom_system_rule_id_candidates(label: &str, op: &str) -> [String; 2] {
+    let mut slug = String::new();
+    for c in label.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c);
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    slug.truncate(CUSTOM_SYSTEM_RULE_SLUG_MAX);
+    let slug = slug.trim_end_matches('-');
+    let digest = Sha256::digest(op.as_bytes());
+    let tag: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+    // A title with nothing to spell an id from gets one of its own creation, so such rules do not share `user-rule`.
+    let base = if slug.is_empty() { format!("{CUSTOM_SYSTEM_RULE_PREFIX}rule-{tag}") } else { format!("{CUSTOM_SYSTEM_RULE_PREFIX}{slug}") };
+    let own = format!("{base}-{tag}");
+    [base, own]
+}
+
+/// The first free id of [`custom_system_rule_id_candidates`], else that op's id numbered `-2`, `-3`, ….
+pub fn new_custom_system_rule_id(label: &str, op: &str, taken: impl Fn(&str) -> bool) -> String {
+    let [base, own] = custom_system_rule_id_candidates(label, op);
+    if !taken(&base) {
+        return base;
+    }
+    if !taken(&own) {
+        return own;
+    }
+    (2u32..).map(|n| format!("{own}-{n}")).find(|id| !taken(id)).expect("an unbounded range yields a free id")
+}
+
+/// Parsed `<data_dir>/rules/shared/user-*.md` custom system rule.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SystemRuleSpec {
+    pub label: String,
+    pub body: String,
+}
+
+impl SystemRuleSpec {
+    /// The label on one line and the body trimmed, with LF line endings, as the file keeps them.
+    pub fn normalized(&self) -> Self {
+        Self { label: single_line(&self.label), body: js_trim(&self.body.replace("\r\n", "\n")).to_owned() }
+    }
+}
+
+/// Parses a custom system rule: its `label:` frontmatter (the id when absent) and its literal body.
+pub fn parse_system_rule(markdown: &str, fallback_id: &str) -> SystemRuleSpec {
+    let text = markdown.replace("\r\n", "\n");
+    let lines: Vec<&str> = text.split('\n').collect();
+    let fence = |line: &str| line.trim_end_matches([' ', '\t']) == "---";
+    let closing = if lines.first().is_some_and(|line| fence(line)) { lines.iter().skip(1).position(|line| fence(line)).map(|at| at + 1) } else { None };
+    let Some(closing) = closing else {
+        return SystemRuleSpec { label: fallback_id.to_owned(), body: js_trim(&text).to_owned() };
+    };
+    let label = lines[1..closing]
+        .iter()
+        .filter_map(|line| line.split_once(':').filter(|(key, _)| js_trim(key) == "label").map(|(_, value)| js_trim(value)))
+        .map(|value| match serde_json::from_str::<String>(value) {
+            Ok(quoted) if value.starts_with('"') => quoted,
+            _ => {
+                let value = value.strip_prefix(['\'', '"']).unwrap_or(value);
+                js_trim(value.strip_suffix(['\'', '"']).unwrap_or(value)).to_owned()
+            }
+        })
+        .map(|label| single_line(&label))
+        .find(|label| !label.is_empty())
+        .unwrap_or_else(|| fallback_id.to_owned());
+    SystemRuleSpec { label, body: js_trim(&lines[closing + 1..].join("\n")).to_owned() }
+}
+
+/// Serializes a custom system rule: the title as a JSON string in its `label:` frontmatter (quotes and colons kept
+/// exactly), then the body.
+pub fn serialize_system_rule(spec: &SystemRuleSpec) -> String {
+    let spec = spec.normalized();
+    format!("---\nlabel: {}\n---\n\n{}\n", serde_json::Value::String(spec.label), spec.body)
 }
 
 /// 24-hex SHA-256 revision shared with the `instructions` domain's optimistic-concurrency check.
@@ -1078,5 +1203,17 @@ mod tests {
             assert_eq!(parsed.label, "Common");
             assert_eq!(parsed.body, spec.normalized().body);
         }
+    }
+
+    /// A custom system rule's title survives the file exactly (quotes, colons, backslashes); a hand-written plain
+    /// `label:` still reads, and a body that opens with its own fence stays text.
+    #[test]
+    fn system_rule_titles_round_trip_through_the_file() {
+        for label in ["\"English\" only", "'single'", "a: b", "back\\slash", "\"", "한국어 규칙"] {
+            let spec = SystemRuleSpec { label: label.to_owned(), body: "---\nnot meta\n---\nText.".to_owned() };
+            assert_eq!(parse_system_rule(&serialize_system_rule(&spec), "user-x"), spec, "{label}");
+        }
+        assert_eq!(parse_system_rule("---\r\nlabel: Plain title\r\n---\r\n\r\nBody.\r\n", "user-x").label, "Plain title");
+        assert_eq!(parse_system_rule("Body only.", "user-x"), SystemRuleSpec { label: "user-x".into(), body: "Body only.".into() });
     }
 }

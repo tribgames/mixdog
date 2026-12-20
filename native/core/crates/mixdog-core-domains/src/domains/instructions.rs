@@ -15,6 +15,7 @@ use std::sync::PoisonError;
 use async_trait::async_trait;
 use mixdog_app_protocol::v2::params::InstructionsDeleteModelRuleParams;
 use mixdog_app_protocol::v2::params::InstructionsDeleteProjectInstructionParams;
+use mixdog_app_protocol::v2::params::InstructionsDeleteSystemRuleParams;
 use mixdog_app_protocol::v2::params::InstructionsGetHarnessMetaParams;
 use mixdog_app_protocol::v2::params::InstructionsGetInstructionFileParams;
 use mixdog_app_protocol::v2::params::InstructionsHarnessToolLoading;
@@ -28,6 +29,7 @@ use mixdog_app_protocol::v2::params::InstructionsSaveHarnessMetaParams;
 use mixdog_app_protocol::v2::params::InstructionsSaveInstructionFileParams;
 use mixdog_app_protocol::v2::params::InstructionsSaveModelRuleParams;
 use mixdog_app_protocol::v2::params::InstructionsSaveProjectInstructionParams;
+use mixdog_app_protocol::v2::params::InstructionsSaveSystemRuleParams;
 use mixdog_app_protocol::v2::params::InstructionsSetInstructionFilesParams;
 use mixdog_core_api::CoreError;
 use mixdog_core_api::CoreRequest;
@@ -41,23 +43,32 @@ use mixdog_core_config::config::harness::COMMON_PROJECT_LABEL;
 use mixdog_core_config::config::harness::HarnessMeta;
 use mixdog_core_config::config::harness::ModelRuleSpec;
 use mixdog_core_config::config::harness::ProjectInstructionSpec;
+use mixdog_core_config::config::harness::SystemRuleSpec;
 use mixdog_core_config::config::harness::backup_path;
+use mixdog_core_config::config::harness::custom_system_rule_id_candidates;
 use mixdog_core_config::config::harness::instruction_revision;
+use mixdog_core_config::config::harness::is_custom_system_rule_id;
+use mixdog_core_config::config::harness::list_custom_system_rule_ids;
 use mixdog_core_config::config::harness::list_model_rule_ids;
 use mixdog_core_config::config::harness::list_project_instruction_ids;
 use mixdog_core_config::config::harness::list_shipped_model_rule_ids;
 use mixdog_core_config::config::harness::load_harness_meta;
 use mixdog_core_config::config::harness::model_rule_slug;
+use mixdog_core_config::config::harness::new_custom_system_rule_id;
 use mixdog_core_config::config::harness::normalize_rule_text;
 use mixdog_core_config::config::harness::parse_model_rule;
 use mixdog_core_config::config::harness::parse_project_instruction;
+use mixdog_core_config::config::harness::parse_system_rule;
 use mixdog_core_config::config::harness::project_instruction_path;
 use mixdog_core_config::config::harness::project_instruction_slug;
 use mixdog_core_config::config::harness::serialize_model_rule;
 use mixdog_core_config::config::harness::serialize_project_instruction;
+use mixdog_core_config::config::harness::serialize_system_rule;
 use mixdog_core_config::config::harness::shipped_model_rules_dir;
 use mixdog_core_config::config::harness::update_harness_meta;
+use mixdog_core_config::config::harness::update_harness_meta_with;
 use mixdog_core_config::config::harness::user_model_rules_dir;
+use mixdog_core_config::config::harness::user_system_rule_path;
 use mixdog_core_config::config::output_style::style_slug;
 use mixdog_js::value_to_string;
 use mixdog_rt::DurabilityIo;
@@ -488,6 +499,45 @@ fn raw_expected_revision(container: Option<&Value>) -> Option<Value> {
 }
 
 impl Item {
+    /// A user-created system rule: no shipped text behind it, its label in its own frontmatter.
+    fn is_custom_system(&self) -> bool {
+        self.group == Group::Shared && is_custom_system_rule_id(&self.id)
+    }
+
+    fn custom_system_state(&self) -> Value {
+        let user = read_instruction_file(&self.user);
+        let user_text = match &user {
+            Found::Text(text) if !text.is_empty() => Some(text.as_str()),
+            _ => None,
+        };
+        let spec = parse_system_rule(user_text.unwrap_or_default(), &self.id);
+        let usable = !spec.body.is_empty();
+        let problem: Option<&str> = match (&user, usable) {
+            (Found::Absent, _) | (_, true) => None,
+            (Found::Problem(problem), false) => Some(problem),
+            (Found::Text(_), false) => Some("empty"),
+        };
+        let digest_body = if usable { user_text.unwrap_or_default() } else { "" };
+        let revision = instruction_revision(usable, problem, digest_body);
+        let mut state = Map::new();
+        state.insert("group".into(), json!("shared"));
+        state.insert("id".into(), json!(self.id));
+        state.insert("label".into(), json!(spec.label));
+        state.insert("body".into(), json!(spec.body));
+        state.insert("defaultBody".into(), json!(""));
+        state.insert("userOverride".into(), json!(!matches!(user, Found::Absent)));
+        state.insert("modified".into(), json!(usable));
+        state.insert("custom".into(), json!(true));
+        if let Some(problem) = problem {
+            state.insert("problem".into(), json!(problem));
+        }
+        if !matches!(user, Found::Absent) {
+            state.insert("path".into(), json!(self.user.to_string_lossy()));
+        }
+        state.insert("revision".into(), json!(revision));
+        Value::Object(state)
+    }
+
     fn body(&self, text: &str) -> String {
         match self.group {
             Group::Delegation | Group::Role => text.to_owned(),
@@ -509,6 +559,11 @@ impl Item {
     /// frontmatter for model rules and project instructions.
     fn file(&self, body: &str, shipped_text: &str, user_text: Option<&str>) -> String {
         match self.group {
+            Group::Shared if self.is_custom_system() => {
+                let mut spec = parse_system_rule(user_text.unwrap_or_default(), &self.id);
+                spec.body = body.to_owned();
+                serialize_system_rule(&spec)
+            }
             Group::Delegation | Group::Shared | Group::Role => format!("{body}\n"),
             Group::OutputStyle => {
                 let head = frontmatter().find(shipped_text).map_or("", |m| m.as_str()).trim_end_matches(is_js_space);
@@ -532,6 +587,9 @@ impl Item {
 
     /// `stateOf`.
     fn state(&self) -> Value {
+        if self.is_custom_system() {
+            return self.custom_system_state();
+        }
         if self.group == Group::Project {
             let user = read_instruction_file(&self.user);
             let user_text = match &user {
@@ -772,7 +830,8 @@ fn resolve_item(paths: &InstructionPaths, group: &str, id: &str) -> Result<Item,
             })
         }
         "shared" => {
-            if !shipped_shared_ids(&paths.shipped_rules).iter().any(|candidate| candidate == id) {
+            let custom = is_custom_system_rule_id(id) && user_system_rule_path(&paths.data_dir, id).exists();
+            if !custom && !shipped_shared_ids(&paths.shipped_rules).iter().any(|candidate| candidate == id) {
                 return Err(bad_argument(format!("shared rule \"{id}\" not found")));
             }
             Ok(shared_item(paths, id.to_owned()))
@@ -808,7 +867,11 @@ fn collect_group_items(paths: &InstructionPaths, group: &str) -> Result<Vec<Item
     match group {
         "delegation" => MODES.iter().map(|mode| resolve_item(paths, "delegation", mode)).collect(),
         "outputStyle" => STYLES.iter().map(|(style, _)| resolve_item(paths, "outputStyle", style)).collect(),
-        "shared" => Ok(shipped_shared_ids(&paths.shipped_rules).into_iter().map(|id| shared_item(paths, id)).collect()),
+        "shared" => Ok(shipped_shared_ids(&paths.shipped_rules)
+            .into_iter()
+            .chain(list_custom_system_rule_ids(&paths.data_dir))
+            .map(|id| shared_item(paths, id))
+            .collect()),
         "role" => Ok(ROLES.iter().map(|(id, label, rel)| role_item(paths, id, label, rel)).collect()),
         "model" => Ok(list_model_rule_ids(&paths.shipped_rules, &paths.data_dir).into_iter().map(|id| model_item(paths, &id)).collect()),
         "project" => Ok(list_project_instruction_ids(&paths.data_dir).into_iter().map(|id| project_item(paths, &id)).collect()),
@@ -1049,6 +1112,9 @@ impl InstructionsService {
             if item.group == Group::Model && !item.shipped.exists() {
                 return Err(bad_argument(format!("custom model rule \"{}\" has no built-in default; delete it instead", item.id)));
             }
+            if item.is_custom_system() {
+                return Err(bad_argument(format!("custom system rule \"{}\" has no built-in default; delete it instead", item.id)));
+            }
             if item.group == Group::Project && item.id != COMMON_PROJECT_ID {
                 return Err(bad_argument(format!("project instruction \"{}\" has no built-in default; delete it instead", item.id)));
             }
@@ -1238,6 +1304,92 @@ impl InstructionsService {
         })
     }
 
+    async fn save_system_rule(&self, req: &CoreRequest) -> Result<Value, CoreError> {
+        let params: InstructionsSaveSystemRuleParams = decode(req)?;
+        let input = params.input;
+        let spec = SystemRuleSpec { label: input.label, body: input.body }.normalized();
+        if spec.label.is_empty() {
+            return Err(bad_argument("system rule title must not be empty".into()));
+        }
+        if spec.body.is_empty() {
+            return Err(bad_argument("system rule text must not be empty".into()));
+        }
+        if spec.label.contains('\0') || spec.body.contains('\0') {
+            return Err(bad_argument("system rule text must be plain text".into()));
+        }
+        let bytes = serialize_system_rule(&spec).into_bytes();
+        if bytes.len() > FILE_MAX_BYTES {
+            return Err(bad_argument("system rule text is larger than 256 KB".into()));
+        }
+        if let Err(problem) = decode_file(&bytes) {
+            return Err(bad_argument(format!("system rule text cannot be saved ({problem})")));
+        }
+        if let Some(id) = input.id {
+            let id = custom_system_rule_id(&id)?;
+            let expected = raw_expected_revision(req.params.get("input"));
+            let item = shared_item(&self.paths, id);
+            let target = item.clone();
+            return self.write_then_state(req, item, move |lane| Self::write_system_rule(&target, &bytes, expected.as_ref(), lane)).await;
+        }
+        let paths = self.paths.clone();
+        let replay_paths = self.paths.clone();
+        let op = format!("{:?}", req.op);
+        let replay_op = op.clone();
+        let replay_label = spec.label.clone();
+        let replay_bytes = bytes.clone();
+        let changed = self.changed.clone();
+        let durability = self.durability;
+        let interactive = self.interactive;
+        let cancel = req.ctx.cancel.clone();
+        let replay_cancel = req.ctx.cancel.clone();
+        self.ops_run(
+            req,
+            move || async move {
+                let item = on_lane(durability, &cancel, move |lane| create_system_rule(lane, &paths, &spec.label, &op, &bytes)).await??;
+                changed.changed().await;
+                on_lane(interactive, &cancel, move |_| item.state()).await
+            },
+            // A result too large to keep: the rule this op created is the one of its ids holding its text.
+            move || async move {
+                on_lane(interactive, &replay_cancel, move |_| created_system_rule_state(&replay_paths, &replay_label, &replay_op, &replay_bytes)).await?
+            },
+        )
+        .await
+    }
+
+    #[allow(clippy::disallowed_methods, reason = "body of a durability-io lane job")]
+    fn write_system_rule(item: &Item, bytes: &[u8], expected: Option<&Value>, lane: &mixdog_rt::InLane<mixdog_rt::DurabilityIo>) -> Result<(), CoreError> {
+        locked(&item.user, || {
+            if !item.user.exists() {
+                return Err(bad_argument(format!("custom system rule \"{}\" not found", item.id)));
+            }
+            Self::assert_current(expected, &item.state(), &item.id)?;
+            write_atomic(lane, &item.user, bytes, true).map_err(|e| io_failure(DOMAIN, &e))
+        })
+    }
+
+    async fn delete_system_rule(&self, req: &CoreRequest) -> Result<Value, CoreError> {
+        let params: InstructionsDeleteSystemRuleParams = decode(req)?;
+        let id = custom_system_rule_id(&params.id)?;
+        let expected = raw_expected_revision(Some(&req.params));
+        let item = shared_item(&self.paths, id.clone());
+        let data_dir = self.paths.data_dir.clone();
+        let replay_id = id.clone();
+        let changed = self.changed.clone();
+        let durability = self.durability;
+        let cancel = req.ctx.cancel.clone();
+        self.ops_run(
+            req,
+            move || async move {
+                on_lane(durability, &cancel, move |lane| remove_system_rule(lane, &item, &data_dir, expected.as_ref())).await??;
+                changed.changed().await;
+                Ok(json!({ "id": id, "deleted": true }))
+            },
+            move || async move { Ok(json!({ "id": replay_id, "deleted": true })) },
+        )
+        .await
+    }
+
     async fn save_project_instruction(&self, req: &CoreRequest) -> Result<Value, CoreError> {
         let params: InstructionsSaveProjectInstructionParams = decode(req)?;
         let input = params.input;
@@ -1375,6 +1527,125 @@ impl InstructionsService {
     }
 }
 
+/// The state of the custom system rule `op` created: the first of the ids that op could take (see
+/// `custom_system_rule_id_candidates`) whose file still holds `bytes`.
+#[allow(clippy::disallowed_methods, reason = "body of an interactive lane job")]
+fn created_system_rule_state(paths: &InstructionPaths, label: &str, op: &str, bytes: &[u8]) -> Result<Value, CoreError> {
+    let [base, own] = custom_system_rule_id_candidates(label, op);
+    [own, base]
+        .into_iter()
+        .map(|id| shared_item(paths, id))
+        .find(|item| item.is_custom_system() && std::fs::read(&item.user).is_ok_and(|held| held == bytes))
+        .map(|item| item.state())
+        .ok_or_else(|| bad_argument("the created system rule is no longer there".into()))
+}
+
+/// `raw` as a custom system rule's id; a shipped rule's id is refused, as shipped rules are edited and reset, never replaced or deleted.
+fn custom_system_rule_id(raw: &str) -> Result<String, CoreError> {
+    let id = js_trim(raw);
+    if !is_custom_system_rule_id(id) {
+        return Err(bad_argument(format!("\"{id}\" is not a custom system rule; built-in system rules can be edited or reset, not replaced or deleted")));
+    }
+    Ok(id.to_owned())
+}
+
+/// Writes `bytes` as a new custom system rule under the first free id its title gives and places it last in the
+/// system-rule order (written out whole, as ids it does not list sort among themselves), as one change under the
+/// meta's lock: an unreadable `harness.json` writes no file, and one that cannot be written takes the file back.
+#[allow(clippy::disallowed_methods, reason = "body of a durability-io lane job")]
+fn create_system_rule(
+    lane: &mixdog_rt::InLane<mixdog_rt::DurabilityIo>,
+    paths: &InstructionPaths,
+    label: &str,
+    op: &str,
+    bytes: &[u8],
+) -> Result<Item, CoreError> {
+    let shipped = shipped_shared_ids(&paths.shipped_rules);
+    let (_, _, item) = update_harness_meta_with(
+        lane,
+        &paths.data_dir,
+        |meta| {
+            let id = new_custom_system_rule_id(label, op, |id| {
+                let path = user_system_rule_path(&paths.data_dir, id);
+                shipped.iter().any(|shipped| shipped == id) || path.exists() || backup_path(&path).exists()
+            });
+            let item = shared_item(paths, id);
+            locked(&item.user, || write_atomic(lane, &item.user, bytes, true)).map_err(|e| io_failure(DOMAIN, &e))?;
+            let mut order = meta.order.get("shared").cloned().unwrap_or_default();
+            for id in shipped.iter().cloned().chain(list_custom_system_rule_ids(&paths.data_dir)) {
+                if id != item.id && !order.contains(&id) {
+                    order.push(id);
+                }
+            }
+            order.push(item.id.clone());
+            meta.order.insert("shared".into(), order);
+            Ok(item)
+        },
+        |item: &Item| {
+            let _ = locked(&item.user, || remove_with_backup(&item.user));
+        },
+        bad_argument,
+    )?;
+    Ok(item)
+}
+
+/// Deletes a custom system rule (at `expected` revision when given) with its place in the order and its switch, as one
+/// change under the meta's lock: an unreadable `harness.json` deletes nothing. The file and its backup are first renamed
+/// aside, which takes no space, so a `harness.json` that cannot be written gets them back by renaming again; they are
+/// removed once the meta is written.
+#[allow(clippy::disallowed_methods, reason = "body of a durability-io lane job")]
+fn remove_system_rule(lane: &mixdog_rt::InLane<mixdog_rt::DurabilityIo>, item: &Item, data_dir: &Path, expected: Option<&Value>) -> Result<(), CoreError> {
+    let key = format!("shared/{}", item.id);
+    let moves = [item.user.clone(), backup_path(&item.user)].map(|path| {
+        let mut aside = path.as_os_str().to_owned();
+        aside.push(".deleting");
+        (path, PathBuf::from(aside))
+    });
+    let (_, _, moved) = update_harness_meta_with(
+        lane,
+        data_dir,
+        |meta| {
+            let moved = locked(&item.user, || {
+                if !item.user.exists() {
+                    return Err(bad_argument(format!("custom system rule \"{}\" not found", item.id)));
+                }
+                InstructionsService::assert_current(expected, &item.state(), &item.id)?;
+                let mut moved = Vec::new();
+                for (path, aside) in &moves {
+                    if !path.exists() {
+                        continue;
+                    }
+                    if let Err(error) = std::fs::rename(path, aside) {
+                        put_back(&moved);
+                        return Err(failed(DOMAIN, error.to_string()));
+                    }
+                    moved.push((path.clone(), aside.clone()));
+                }
+                Ok(moved)
+            })?;
+            if let Some(order) = meta.order.get_mut("shared") {
+                order.retain(|id| *id != item.id);
+            }
+            meta.disabled_blocks.retain(|block| *block != key);
+            Ok(moved)
+        },
+        |moved: &Vec<(PathBuf, PathBuf)>| locked(&item.user, || put_back(moved)),
+        bad_argument,
+    )?;
+    for (_, aside) in &moved {
+        let _ = remove_file_forced(aside);
+    }
+    Ok(())
+}
+
+/// Renames files set aside by [`remove_system_rule`] back, last first.
+#[allow(clippy::disallowed_methods, reason = "body of a durability-io lane job")]
+fn put_back(moved: &[(PathBuf, PathBuf)]) {
+    for (path, aside) in moved.iter().rev() {
+        let _ = std::fs::rename(aside, path);
+    }
+}
+
 struct ResetOutcome {
     result: Result<Value, CoreError>,
     did_change: bool,
@@ -1383,11 +1654,12 @@ struct ResetOutcome {
 #[allow(clippy::disallowed_methods, reason = "body of a durability-io lane job")]
 fn reset_category_files(lane: &mixdog_rt::InLane<mixdog_rt::DurabilityIo>, paths: &InstructionPaths, category: &str) -> ResetOutcome {
     let mut shipped_model_ids = HashSet::new();
+    let mut shipped_system_ids = Vec::new();
     let targets: Vec<(String, PathBuf)> = match category {
-        "system" => shipped_shared_ids(&paths.shipped_rules)
-            .into_iter()
-            .map(|id| (format!("shared/{id}"), paths.data_dir.join("rules").join("shared").join(format!("{id}.md"))))
-            .collect(),
+        "system" => {
+            shipped_system_ids = shipped_shared_ids(&paths.shipped_rules);
+            shipped_system_ids.iter().map(|id| (format!("shared/{id}"), user_system_rule_path(&paths.data_dir, id))).collect()
+        }
         "model" => {
             let ids = list_shipped_model_rule_ids(&paths.shipped_rules);
             shipped_model_ids = ids.iter().cloned().collect();
@@ -1429,7 +1701,14 @@ fn reset_category_files(lane: &mixdog_rt::InLane<mixdog_rt::DurabilityIo>, paths
         }
     }
     let (meta, meta_changed) = match update_harness_meta(lane, &paths.data_dir, |meta| match category {
-        "system" => meta.clear_group("shared", |_| false),
+        // Custom rules are the user's own: they keep their switch and, after the shipped rules, their order.
+        "system" => {
+            let custom_order: Vec<String> = meta.order.get("shared").into_iter().flatten().filter(|id| is_custom_system_rule_id(id)).cloned().collect();
+            meta.clear_group("shared", is_custom_system_rule_id);
+            if !custom_order.is_empty() {
+                meta.order.insert("shared".into(), shipped_system_ids.iter().cloned().chain(custom_order).collect());
+            }
+        }
         "model" => meta.clear_group("model", |id| !shipped_model_ids.contains(id)),
         "tools" => {
             meta.disabled_tools.clear();
@@ -1464,6 +1743,8 @@ impl DomainService for InstructionsService {
             "instructions/deleteModelRule" => self.delete_model_rule(&req).await?,
             "instructions/saveProjectInstruction" => self.save_project_instruction(&req).await?,
             "instructions/deleteProjectInstruction" => self.delete_project_instruction(&req).await?,
+            "instructions/saveSystemRule" => self.save_system_rule(&req).await?,
+            "instructions/deleteSystemRule" => self.delete_system_rule(&req).await?,
             "instructions/listHarnessTools" => self.list_harness_tools(&req).await?,
             "instructions/previewHarness" => self.preview_harness(&req).await?,
             "instructions/previewModelRuleMatches" => self.preview_model_rule_matches(&req).await?,
@@ -1486,6 +1767,8 @@ impl DomainService for InstructionsService {
             "instructions/deleteModelRule",
             "instructions/saveProjectInstruction",
             "instructions/deleteProjectInstruction",
+            "instructions/saveSystemRule",
+            "instructions/deleteSystemRule",
             "instructions/listHarnessTools",
             "instructions/previewHarness",
             "instructions/previewModelRuleMatches",

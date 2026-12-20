@@ -126,6 +126,7 @@ pub static FREE_TEXT: &[(Kind, &str, &[&str])] = &[
     (Kind::Request, "instructions/saveInstructionFile", &["/input/body"]),
     (Kind::Request, "instructions/saveModelRule", &["/input/label", "/input/body"]),
     (Kind::Request, "instructions/saveProjectInstruction", &["/input/label", "/input/body"]),
+    (Kind::Request, "instructions/saveSystemRule", &["/input/label", "/input/body"]),
     // A skill's name is checked to `[a-z0-9-]` (mixdog-mcp skills.rs `validate_name`): one that held a lone unit is refused
     // by that check with Node's message, as Node's was.
     (Kind::Request, "skills/addSkill", &["/input/name", "/input/description", "/input/whenToUse", "/input/instructions", "/input/body"]),

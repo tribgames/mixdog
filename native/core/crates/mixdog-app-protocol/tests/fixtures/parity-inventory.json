@@ -587,6 +587,8 @@
   "deleteModelRule",
   "saveProjectInstruction",
   "deleteProjectInstruction",
+  "saveSystemRule",
+  "deleteSystemRule",
   "deleteHookRule",
   "deleteMediaAsset",
   "deleteMediaAssets",

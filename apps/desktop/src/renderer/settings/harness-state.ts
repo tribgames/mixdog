@@ -36,6 +36,7 @@ import {
   parseModelRulePreview,
   removeClassDisabledTools,
   removeClassToolLoading,
+  type SystemRuleDraft,
   updateClassDisabledTools,
   updateClassToolLoading,
   updateDisabledBlocks,
@@ -143,6 +144,9 @@ export interface HarnessController {
   ): Promise<HarnessMutationOutcome<InstructionFile>>;
   saveModelRule(draft: ModelRuleDraft): Promise<HarnessMutationOutcome<InstructionFile>>;
   deleteModelRule(id: string, expectedRevision?: string): Promise<HarnessMutationOutcome<void>>;
+  /** Creates a custom system rule without `id`, or updates the custom rule with that `id`. */
+  saveSystemRule(draft: SystemRuleDraft): Promise<HarnessMutationOutcome<InstructionFile>>;
+  deleteSystemRule(id: string, expectedRevision?: string): Promise<HarnessMutationOutcome<void>>;
   resetCategory(category: HarnessCategoryKey): Promise<HarnessResetCategoryResult | undefined>;
   fetchPreview(options?: HarnessPreviewOptions): Promise<HarnessPreviewResult | null>;
   /** The routes a model rule's target reaches now, and its values no longer configured. */
@@ -224,8 +228,17 @@ export function useHarnessController(context: PanelContext, options: HarnessCont
   const metaReady = sectionLoaded(data, 'harnessMeta') && !metaError && isMetaRecord(data.harnessMeta);
 
   const mountedRef = useRef(true);
-  const { files, fileFor, filesFor, saveInstruction, resetInstruction, saveModelRule, deleteModelRule } =
-    useInstructionFiles(context, filesError, mountedRef);
+  const {
+    files,
+    fileFor,
+    filesFor,
+    saveInstruction,
+    resetInstruction,
+    saveModelRule,
+    deleteModelRule,
+    saveSystemRule,
+    deleteSystemRule,
+  } = useInstructionFiles(context, filesError, mountedRef);
   const [meta, setMeta] = useState<HarnessMeta>(() => parseHarnessMeta(metaReady ? data.harnessMeta : null));
   const [tools, setTools] = useState<HarnessTool[]>(() => {
     const cached = loadTools && api ? readCachedTools(api) : undefined;
@@ -507,6 +520,8 @@ export function useHarnessController(context: PanelContext, options: HarnessCont
       resetInstruction,
       saveModelRule,
       deleteModelRule,
+      saveSystemRule,
+      deleteSystemRule,
       resetCategory,
       fetchPreview,
       previewModelRuleMatches,
@@ -516,6 +531,7 @@ export function useHarnessController(context: PanelContext, options: HarnessCont
       busy,
       resetting,
       deleteModelRule,
+      deleteSystemRule,
       error,
       fetchPreview,
       previewModelRuleMatches,
@@ -533,6 +549,7 @@ export function useHarnessController(context: PanelContext, options: HarnessCont
       saveGroupOrder,
       saveInstruction,
       saveModelRule,
+      saveSystemRule,
       setClassToolLoading,
       setGroupBlocksEnabled,
       toggleBlock,

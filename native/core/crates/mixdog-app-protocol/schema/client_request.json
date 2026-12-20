@@ -5857,6 +5857,36 @@
       ],
       "type": "object"
     },
+    "InstructionsDeleteSystemRuleParams": {
+      "additionalProperties": false,
+      "description": "Params of `instructions/deleteSystemRule`.",
+      "properties": {
+        "expectedRevision": {
+          "description": "The rule's `revision` as last listed: a rule changed or recreated since is not deleted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "opId"
+      ],
+      "type": "object"
+    },
     "InstructionsGetHarnessMetaParams": {
       "description": "Params of `instructions/getHarnessMeta`.",
       "properties": {
@@ -6325,6 +6355,29 @@
       ],
       "type": "object"
     },
+    "InstructionsSaveSystemRuleParams": {
+      "additionalProperties": false,
+      "description": "Params of `instructions/saveSystemRule`.",
+      "properties": {
+        "input": {
+          "$ref": "#/definitions/InstructionsSystemRuleInput"
+        },
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "input",
+        "opId"
+      ],
+      "type": "object"
+    },
     "InstructionsSetInstructionFilesParams": {
       "additionalProperties": false,
       "description": "Params of `instructions/setInstructionFiles`.",
@@ -6345,6 +6398,35 @@
       "required": [
         "mode",
         "opId"
+      ],
+      "type": "object"
+    },
+    "InstructionsSystemRuleInput": {
+      "additionalProperties": false,
+      "description": "Input payload for `instructions/saveSystemRule`: without `id`, a new custom system rule placed last in the system-rule order; with `id`, an edit of that custom rule.",
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "expectedRevision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "body",
+        "label"
       ],
       "type": "object"
     },
@@ -19444,6 +19526,52 @@
         },
         "params": {
           "$ref": "#/definitions/InstructionsDeleteModelRuleParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Session configure action `saveSystemRule`: creates or edits a user's own system rule.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "instructions/saveSystemRule"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/InstructionsSaveSystemRuleParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Session configure action `deleteSystemRule`: deletes a user's own system rule.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "instructions/deleteSystemRule"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/InstructionsDeleteSystemRuleParams"
         }
       },
       "required": [

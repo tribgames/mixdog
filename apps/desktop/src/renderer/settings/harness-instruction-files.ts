@@ -13,6 +13,7 @@ import {
   type ModelRuleDraft,
   parseInstructionFile,
   parseInstructionFiles,
+  type SystemRuleDraft,
 } from './harness-types';
 
 const CONFLICT_PATTERN = /INSTRUCTION_FILE_CONFLICT/;
@@ -111,20 +112,41 @@ export function useInstructionFiles(
     [writeInstruction]
   );
 
-  const deleteModelRule = useCallback(
-    async (id: string, expectedRevision?: string): Promise<HarnessMutationOutcome<void>> => {
-      const args = expectedRevision !== undefined ? [id, expectedRevision] : [id];
+  const saveSystemRule = useCallback(
+    (draft: SystemRuleDraft) => writeInstruction('saveSystemRule', [draft], 'shared', draft.id ?? ''),
+    [writeInstruction]
+  );
+
+  const deleteRule = useCallback(
+    async (
+      capability: DesktopCapability,
+      args: unknown[],
+      group: InstructionGroup,
+      id: string
+    ): Promise<HarnessMutationOutcome<void>> => {
       try {
-        const raw = await run<unknown>('deleteModelRule', args, 'instruction-write', false, false, 'throw');
+        const raw = await run<unknown>(capability, args, 'instruction-write', false, false, 'throw');
         if (raw === undefined) return { ok: false, conflict: false };
-        if (mountedRef.current) setFiles((previous) => removeFile(previous, 'model', id));
+        if (mountedRef.current) setFiles((previous) => removeFile(previous, group, id));
         void refreshHarness?.();
         return { ok: true };
       } catch (reason) {
-        return handleInstructionError('model', id, reason);
+        return handleInstructionError(group, id, reason);
       }
     },
     [handleInstructionError, mountedRef, refreshHarness, run]
+  );
+
+  const deleteModelRule = useCallback(
+    (id: string, expectedRevision?: string) =>
+      deleteRule('deleteModelRule', expectedRevision !== undefined ? [id, expectedRevision] : [id], 'model', id),
+    [deleteRule]
+  );
+
+  const deleteSystemRule = useCallback(
+    (id: string, expectedRevision?: string) =>
+      deleteRule('deleteSystemRule', expectedRevision !== undefined ? [id, expectedRevision] : [id], 'shared', id),
+    [deleteRule]
   );
 
   const fileFor = useCallback(
@@ -134,5 +156,15 @@ export function useInstructionFiles(
 
   const filesFor = useCallback((group: InstructionGroup) => files.filter((item) => item.group === group), [files]);
 
-  return { files, fileFor, filesFor, saveInstruction, resetInstruction, saveModelRule, deleteModelRule };
+  return {
+    files,
+    fileFor,
+    filesFor,
+    saveInstruction,
+    resetInstruction,
+    saveModelRule,
+    deleteModelRule,
+    saveSystemRule,
+    deleteSystemRule,
+  };
 }

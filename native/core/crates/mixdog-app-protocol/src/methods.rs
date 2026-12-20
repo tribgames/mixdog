@@ -1468,6 +1468,24 @@ crate::client_request_definitions! {
         mutation: op(Instructions),
         origins: [Local, Ssh, Relay],
     },
+    /// Session configure action `saveSystemRule`: creates or edits a user's own system rule.
+    InstructionsSaveSystemRule => "instructions/saveSystemRule" {
+        params: InstructionsSaveSystemRuleParams,
+        result: JsonValue,
+        scope: thread_or_none(thread_id),
+        class: C2,
+        mutation: op(Instructions),
+        origins: [Local, Ssh, Relay],
+    },
+    /// Session configure action `deleteSystemRule`: deletes a user's own system rule.
+    InstructionsDeleteSystemRule => "instructions/deleteSystemRule" {
+        params: InstructionsDeleteSystemRuleParams,
+        result: JsonValue,
+        scope: thread_or_none(thread_id),
+        class: C2,
+        mutation: op(Instructions),
+        origins: [Local, Ssh, Relay],
+    },
     /// Today's session read action `previewHarness`.
     InstructionsPreviewHarness => "instructions/previewHarness" {
         params: InstructionsPreviewHarnessParams,

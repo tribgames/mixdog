@@ -638,6 +638,8 @@ pub static INVENTORY: &[(InventoryList, &str, Target)] = &[
     (InventoryList::Actions, "deleteModelRule", Target::Method("instructions/deleteModelRule")),
     (InventoryList::Actions, "saveProjectInstruction", Target::Method("instructions/saveProjectInstruction")),
     (InventoryList::Actions, "deleteProjectInstruction", Target::Method("instructions/deleteProjectInstruction")),
+    (InventoryList::Actions, "saveSystemRule", Target::Method("instructions/saveSystemRule")),
+    (InventoryList::Actions, "deleteSystemRule", Target::Method("instructions/deleteSystemRule")),
     (InventoryList::Actions, "deleteHookRule", Target::Internal("INT_ONLY (DS §17.1)")),
     (InventoryList::Actions, "deleteMediaAsset", Target::Method("media/deleteMediaAsset")),
     (InventoryList::Actions, "deleteMediaAssets", Target::Method("media/deleteMediaAssets")),

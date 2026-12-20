@@ -4,6 +4,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -18,12 +19,14 @@ import {
   subscribeModelManagementCatalog,
 } from '../model-catalog-cache';
 import { record } from '../record-utils';
-import { Group, ListEmpty, SelectRow } from './capability-controls';
+import { ActionButton, Group, ListEmpty, SelectRow } from './capability-controls';
 import { label, type PanelContext, rows, sectionError } from './capability-data';
 import {
   HarnessAccordionRow,
   type HarnessAccordionRowProps,
+  HarnessAddButton,
   HarnessMarkdownEditor,
+  HarnessModalDialog,
   HarnessPageShell,
   type HarnessRowRadio,
   type HarnessRowToggle,
@@ -39,6 +42,7 @@ import {
 } from './harness-types';
 import { InstructionBadges } from './instruction-editor';
 import { usePointerReorder } from '../pointer-reorder';
+import './harness-panels-core.css';
 import './harness-system-panel.css';
 
 export interface HarnessCatalogModel {
@@ -259,7 +263,9 @@ export function useHarnessRowReorder(
 
 interface InstructionDraftState {
   draft: string;
+  labelDraft: string;
   baseBody: string;
+  baseLabel: string;
   baseRevision: string;
   conflictFrom: string | null;
 }
@@ -267,7 +273,9 @@ interface InstructionDraftState {
 function syncedDraft(file: InstructionFile): InstructionDraftState {
   return {
     draft: file.body,
+    labelDraft: file.label,
     baseBody: file.body,
+    baseLabel: file.label,
     baseRevision: file.revision,
     conflictFrom: null,
   };
@@ -285,8 +293,11 @@ export interface HarnessInstructionRowProps {
   toggle?: HarnessRowToggle;
   drag?: HarnessRowDragProps;
   resetEpoch?: number;
-  onSave: (body: string, expectedRevision: string) => Promise<HarnessMutationOutcome<InstructionFile>>;
+  /** The editor also edits the title, and `onSave` gets it. */
+  labelEditable?: boolean;
+  onSave: (body: string, expectedRevision: string, label: string) => Promise<HarnessMutationOutcome<InstructionFile>>;
   onReset?: (expectedRevision: string) => Promise<HarnessMutationOutcome<InstructionFile>>;
+  onDelete?: (expectedRevision: string) => Promise<HarnessMutationOutcome<void>>;
 }
 
 export function HarnessInstructionRow({
@@ -301,9 +312,12 @@ export function HarnessInstructionRow({
   toggle,
   drag,
   resetEpoch = 0,
+  labelEditable = false,
   onSave,
   onReset,
+  onDelete,
 }: HarnessInstructionRowProps) {
+  const labelId = useId();
   const [expanded, setExpanded] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [state, setState] = useState<InstructionDraftState>(() => syncedDraft(file));
@@ -313,9 +327,12 @@ export function HarnessInstructionRow({
 
   useEffect(() => {
     setState((current) => {
-      const unchangedBase = current.baseRevision === file.revision && current.baseBody === file.body;
-      if (unchangedBase && (expanded || current.draft === file.body)) return current;
-      const isDirty = current.draft.trim() !== current.baseBody.trim();
+      const unchangedBase =
+        current.baseRevision === file.revision && current.baseBody === file.body && current.baseLabel === file.label;
+      if (unchangedBase && (expanded || (current.draft === file.body && current.labelDraft === file.label)))
+        return current;
+      const isDirty =
+        current.draft.trim() !== current.baseBody.trim() || current.labelDraft.trim() !== current.baseLabel.trim();
       const adoptConflict =
         current.conflictFrom !== null && (file.revision !== current.conflictFrom || file.body !== current.baseBody);
       if (!expanded || !isDirty || adoptConflict) return syncedDraft(file);
@@ -332,22 +349,27 @@ export function HarnessInstructionRow({
 
   const rowTitle = title ?? (file.label || file.id);
   const rowBusy = busy || submitting;
-  const dirty = state.draft.trim() !== state.baseBody.trim();
-  const valid = state.draft.trim().length > 0;
+  const labelMissing = labelEditable && !state.labelDraft.trim();
+  const dirty =
+    state.draft.trim() !== state.baseBody.trim() ||
+    (labelEditable && state.labelDraft.trim() !== state.baseLabel.trim());
+  const valid = state.draft.trim().length > 0 && !labelMissing;
+
+  const adoptLatestOnConflict = () => {
+    const latest = latestFileRef.current;
+    setState((current) =>
+      latest.revision !== current.baseRevision || latest.body !== current.baseBody || latest.label !== current.baseLabel
+        ? syncedDraft(latest)
+        : { ...current, conflictFrom: current.baseRevision }
+    );
+  };
 
   const reconcileOutcome = (outcome: HarnessMutationOutcome<InstructionFile>) => {
     if (outcome.ok && outcome.value) {
       setState(syncedDraft(outcome.value));
       return;
     }
-    if (!outcome.ok && outcome.conflict) {
-      const latest = latestFileRef.current;
-      setState((current) =>
-        latest.revision !== current.baseRevision || latest.body !== current.baseBody
-          ? syncedDraft(latest)
-          : { ...current, conflictFrom: current.baseRevision }
-      );
-    }
+    if (!outcome.ok && outcome.conflict) adoptLatestOnConflict();
   };
 
   const handleExpandedChange = (next: boolean) => {
@@ -363,7 +385,7 @@ export function HarnessInstructionRow({
   const handleSave = async () => {
     setSubmitting(true);
     try {
-      reconcileOutcome(await onSave(state.draft, state.baseRevision));
+      reconcileOutcome(await onSave(state.draft, state.baseRevision, state.labelDraft.trim()));
     } finally {
       setSubmitting(false);
     }
@@ -374,6 +396,17 @@ export function HarnessInstructionRow({
     setSubmitting(true);
     try {
       reconcileOutcome(await onReset(state.baseRevision));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!onDelete) return;
+    setSubmitting(true);
+    try {
+      const outcome = await onDelete(state.baseRevision);
+      if (!outcome.ok && outcome.conflict) adoptLatestOnConflict();
     } finally {
       setSubmitting(false);
     }
@@ -396,6 +429,36 @@ export function HarnessInstructionRow({
         value={state.draft}
         onChange={(next) => setState((current) => ({ ...current, draft: next, conflictFrom: null }))}
         ariaLabel={t('{{item}} instructions', { item: rowTitle })}
+        header={
+          labelEditable ? (
+            <div className="harness-field">
+              <label htmlFor={labelId} className="harness-field-label">
+                {t('Title')}
+              </label>
+              <input
+                id={labelId}
+                type="text"
+                name="system-rule-label"
+                className="harness-input"
+                value={state.labelDraft}
+                maxLength={80}
+                autoComplete="off"
+                disabled={rowBusy}
+                aria-invalid={labelMissing}
+                onChange={(event) => {
+                  const labelDraft = event.currentTarget.value;
+                  setState((current) => ({ ...current, labelDraft, conflictFrom: null }));
+                }}
+              />
+              {labelMissing && (
+                <p className="harness-field-error" role="alert">
+                  {t('Enter a title to save.')}
+                </p>
+              )}
+            </div>
+          ) : undefined
+        }
+        bodyLabel={labelEditable ? t('Rule content') : undefined}
         dirty={dirty}
         valid={valid}
         busy={rowBusy}
@@ -405,15 +468,31 @@ export function HarnessInstructionRow({
         resetDescription={t('{{item}} instructions return to the built-in text. Your edits are removed.', {
           item: rowTitle,
         })}
+        onDelete={onDelete ? handleDelete : undefined}
+        deleteTitle={t('Delete custom rule?')}
+        deleteDescription={t('{{item}} will be permanently removed.', { item: rowTitle })}
       />
     </HarnessAccordionRow>
   );
 }
 
+interface SystemRuleForm {
+  label: string;
+  body: string;
+}
+
+const EMPTY_RULE_FORM: SystemRuleForm = { label: '', body: '' };
+
 export function HarnessSystemPanel(context: PanelContext) {
   const controller = useHarnessController(context, { loadTools: true });
   const [previewOpen, setPreviewOpen] = useState(false);
   const [resetEpoch, setResetEpoch] = useState(0);
+  const [addOpen, setAddOpen] = useState(false);
+  const [addForm, setAddForm] = useState<SystemRuleForm>(EMPTY_RULE_FORM);
+  const [submitAttempted, setSubmitAttempted] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const addTitleId = useId();
+  const addBodyId = useId();
 
   const profile = record(context.data.profile);
   const profileError = sectionError(context.data, 'profile');
@@ -453,6 +532,35 @@ export function HarnessSystemPanel(context: PanelContext) {
     if (result) setResetEpoch((value) => value + 1);
   };
 
+  const openAddModal = () => {
+    setAddForm(EMPTY_RULE_FORM);
+    setSubmitAttempted(false);
+    setAddOpen(true);
+  };
+
+  const closeAddModal = () => {
+    if (creating) return;
+    setAddOpen(false);
+  };
+
+  const addTitleMissing = !addForm.label.trim();
+  const addBodyMissing = !addForm.body.trim();
+
+  const handleCreate = async () => {
+    setSubmitAttempted(true);
+    if (addTitleMissing || addBodyMissing || creating) return;
+    setCreating(true);
+    try {
+      const outcome = await controller.saveSystemRule({ label: addForm.label.trim(), body: addForm.body });
+      if (outcome.ok) setAddOpen(false);
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const addTitleError = submitAttempted && addTitleMissing ? t('Enter a title.') : undefined;
+  const addBodyError = submitAttempted && !addTitleMissing && addBodyMissing ? t('Enter instructions.') : undefined;
+
   return (
     <HarnessPageShell
       category="system"
@@ -488,7 +596,12 @@ export function HarnessSystemPanel(context: PanelContext) {
           />
         )}
       </Group>
-      <Group title={t('System rules')}>
+      <Group
+        title={t('System rules')}
+        actions={
+          <HarnessAddButton ariaLabel={t('Add system rule')} disabled={controller.busy} onClick={openAddModal} />
+        }
+      >
         {sharedFiles.length === 0 ? (
           <ListEmpty
             loading={controller.loading}
@@ -519,9 +632,10 @@ export function HarnessSystemPanel(context: PanelContext) {
                 title={title}
                 code={ruleCondition(file)}
                 badges={
-                  statusBadge ? (
+                  statusBadge || file.custom ? (
                     <>
-                      <InstructionBadges file={badgeFileFor(file)} />
+                      <InstructionBadges file={badgeFileFor(file.custom ? { ...file, modified: false } : file)} />
+                      {file.custom && <span className="settings-status">{t('Custom')}</span>}
                       {statusBadge}
                     </>
                   ) : undefined
@@ -538,15 +652,94 @@ export function HarnessSystemPanel(context: PanelContext) {
                   optimistic: false,
                   onChange: (enabled) => void controller.toggleBlock('shared', file.id, enabled),
                 }}
-                onSave={(body, expectedRevision) =>
-                  controller.saveInstruction({ group: 'shared', id: file.id, body, expectedRevision })
+                labelEditable={file.custom}
+                onSave={(body, expectedRevision, ruleLabel) =>
+                  file.custom
+                    ? controller.saveSystemRule({ id: file.id, label: ruleLabel, body, expectedRevision })
+                    : controller.saveInstruction({ group: 'shared', id: file.id, body, expectedRevision })
                 }
-                onReset={(expectedRevision) => controller.resetInstruction('shared', file.id, expectedRevision)}
+                onReset={
+                  file.custom
+                    ? undefined
+                    : (expectedRevision) => controller.resetInstruction('shared', file.id, expectedRevision)
+                }
+                onDelete={
+                  file.custom ? (expectedRevision) => controller.deleteSystemRule(file.id, expectedRevision) : undefined
+                }
               />
             );
           })
         )}
       </Group>
+      <HarnessModalDialog
+        open={addOpen}
+        title={t('Add system rule')}
+        className="harness-core-model-dialog"
+        onClose={closeAddModal}
+        onSubmit={() => void handleCreate()}
+        footer={
+          <>
+            <span className="harness-core-model-note">{t('Applies from the next request')}</span>
+            <ActionButton disabled={creating} onClick={closeAddModal}>
+              {t('Cancel')}
+            </ActionButton>
+            <button type="submit" className="settings-action primary" disabled={creating}>
+              {t('Add')}
+            </button>
+          </>
+        }
+      >
+        <div className="harness-field">
+          <label htmlFor={addTitleId} className="harness-field-label">
+            {t('Title')}
+          </label>
+          <input
+            id={addTitleId}
+            type="text"
+            name="system-rule-label"
+            className="harness-input"
+            value={addForm.label}
+            placeholder={t('e.g. Write commit messages in Korean')}
+            maxLength={80}
+            autoComplete="off"
+            disabled={creating}
+            aria-invalid={Boolean(addTitleError)}
+            onChange={(event) => {
+              const ruleLabel = event.currentTarget.value;
+              setAddForm((current) => ({ ...current, label: ruleLabel }));
+            }}
+          />
+          {addTitleError && (
+            <p className="harness-field-error" role="alert">
+              {addTitleError}
+            </p>
+          )}
+        </div>
+        <div className="harness-field">
+          <label htmlFor={addBodyId} className="harness-field-label">
+            {t('Rule content')}
+          </label>
+          <textarea
+            id={addBodyId}
+            name="system-rule-body"
+            className="harness-textarea"
+            value={addForm.body}
+            rows={4}
+            placeholder={t('Enter a rule to apply to every request.')}
+            spellCheck={false}
+            disabled={creating}
+            onChange={(event) => {
+              const body = event.currentTarget.value;
+              setAddForm((current) => ({ ...current, body }));
+            }}
+          />
+          {addBodyError && (
+            <p className="harness-field-error" role="alert">
+              {addBodyError}
+            </p>
+          )}
+        </div>
+      </HarnessModalDialog>
     </HarnessPageShell>
   );
 }

@@ -576,6 +576,8 @@ export const CAPABILITY_ARITY = {
   resetHarnessCategory: [1, 1],
   saveModelRule: [1, 1],
   deleteModelRule: [1, 2],
+  saveSystemRule: [1, 1],
+  deleteSystemRule: [1, 2],
   previewHarness: [0, 1],
   previewModelRuleMatches: [0, 4],
   listHarnessTools: [0, 0],

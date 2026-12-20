@@ -9,8 +9,10 @@ use mixdog_core_config::config::harness::COMMON_PROJECT_ID;
 use mixdog_core_config::config::harness::HarnessMeta;
 use mixdog_core_config::config::harness::apply_block_order;
 use mixdog_core_config::config::harness::harness_meta_path;
+use mixdog_core_config::config::harness::is_custom_system_rule_id;
 use mixdog_core_config::config::harness::parse_harness_meta;
 use mixdog_core_config::config::harness::parse_project_instruction;
+use mixdog_core_config::config::harness::parse_system_rule;
 use mixdog_core_config::config::harness::project_instruction_path;
 use mixdog_core_config::config::harness::project_instruction_slug;
 use mixdog_core_config::config::hidden_agents::hidden_agents;
@@ -121,6 +123,9 @@ pub fn read_base_rule_files(files: &dyn PromptFiles, plugin_root: &Path, data_di
         for name in markdown_names(files, &dir).unwrap_or_default() {
             prewarm_overlay(files, plugin_root, data_dir, &Path::new(sub).join(name));
         }
+    }
+    for id in custom_system_rule_ids(files, data_dir) {
+        files.read(&data_dir.join("rules").join("shared").join(format!("{id}.md")));
     }
 }
 
@@ -281,32 +286,49 @@ pub fn omit_tool_routes(text: &str, omit_tools: &[String], allow_tools: Option<&
 struct SharedRuleEntry {
     body: String,
     condition: SharedRuleCondition,
+    /// A user-created rule: literal text, in every session.
+    custom: bool,
 }
 
-/// The enabled shared rules in order; the condition is the shipped file's, so an override edits only the text.
+/// The ids of the user's custom system rules (`data_dir/rules/shared/user-*.md`), sorted.
+fn custom_system_rule_ids(files: &dyn PromptFiles, data_dir: &Path) -> Vec<String> {
+    let mut ids: Vec<String> = file_names(files, &data_dir.join("rules").join("shared"))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|name| name.strip_suffix(".md").filter(|stem| is_custom_system_rule_id(stem)).map(str::to_owned))
+        .collect();
+    ids.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    ids
+}
+
+/// The enabled shared rules in order, the user's custom rules among them; the condition is the shipped file's, so an
+/// override edits only the text.
 fn shared_rule_entries(files: &dyn PromptFiles, plugin_root: &Path, data_dir: Option<&Path>, meta: &HarnessMeta) -> Vec<SharedRuleEntry> {
     let dir = plugin_root.join("rules").join("shared");
-    let Some(names) = markdown_names(files, &dir) else { return Vec::new() };
-    let enabled: Vec<(String, String)> = names
-        .into_iter()
-        .filter_map(|name| {
-            let stem = name.strip_suffix(".md")?.to_owned();
-            (!meta.is_block_disabled("shared", &stem)).then_some((stem, name))
-        })
-        .collect();
+    let shipped = markdown_names(files, &dir).unwrap_or_default().into_iter().filter_map(|name| Some((name.strip_suffix(".md")?.to_owned(), false)));
+    let custom = data_dir.map(|data| custom_system_rule_ids(files, data)).unwrap_or_default().into_iter().map(|id| (id, true));
+    let enabled: Vec<(String, bool)> = shipped.chain(custom).filter(|(stem, _)| !meta.is_block_disabled("shared", stem)).collect();
     let ordered = apply_block_order(enabled, meta.order.get("shared").map(Vec::as_slice), |(stem, _)| stem.as_str());
     ordered
         .into_iter()
-        .filter_map(|(_, name)| {
-            let rel = Path::new("shared").join(&name);
+        .filter_map(|(stem, custom)| {
+            let rel = Path::new("shared").join(format!("{stem}.md"));
+            if custom {
+                let text = data_dir.and_then(|data| decode_file(&files.read(&data.join("rules").join(&rel))?).ok())?;
+                let body = parse_system_rule(&text, &stem).body;
+                if body.is_empty() {
+                    return None;
+                }
+                return Some(SharedRuleEntry { body, condition: SharedRuleCondition::default(), custom: true });
+            }
             let body = data_dir
                 .and_then(|data| read_user_rule(files, data, &rel))
                 .unwrap_or_else(|| shared_rule_body(&read_optional(files, &plugin_root.join("rules").join(&rel))));
             if body.is_empty() {
                 return None;
             }
-            let condition = shared_rule_condition(&read_optional(files, &dir.join(&name)));
-            Some(SharedRuleEntry { body, condition })
+            let condition = shared_rule_condition(&read_optional(files, &plugin_root.join("rules").join(&rel)));
+            Some(SharedRuleEntry { body, condition, custom: false })
         })
         .collect()
 }
@@ -396,13 +418,27 @@ pub fn build_shared_tool_content(
 ) -> String {
     let meta = data_dir.map(|dir| read_harness_meta_files(files, dir)).unwrap_or_default();
     let permit = ToolPermit::new(omit_tools, allow_tools, owner_is_agent);
-    let combined = shared_rule_entries(files, plugin_root, data_dir, &meta)
-        .into_iter()
-        .filter(|entry| permit.condition(&entry.condition, bot_mode))
-        .map(|entry| entry.body)
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    omit_tool_routes(&combined, omit_tools, allow_tools, owner_is_agent)
+    // Each run of shipped rules goes through the tool markers as one text, as without custom rules; a custom rule is literal.
+    let mut parts = Vec::new();
+    let mut shipped_run: Vec<String> = Vec::new();
+    let flush = |run: &mut Vec<String>, parts: &mut Vec<String>| {
+        if !run.is_empty() {
+            let text = omit_tool_routes(&std::mem::take(run).join("\n\n"), omit_tools, allow_tools, owner_is_agent);
+            if !text.is_empty() {
+                parts.push(text);
+            }
+        }
+    };
+    for entry in shared_rule_entries(files, plugin_root, data_dir, &meta).into_iter().filter(|entry| permit.condition(&entry.condition, bot_mode)) {
+        if entry.custom {
+            flush(&mut shipped_run, &mut parts);
+            parts.push(entry.body);
+        } else {
+            shipped_run.push(entry.body);
+        }
+    }
+    flush(&mut shipped_run, &mut parts);
+    parts.join("\n\n")
 }
 /// `parseRouteFrontmatter`: lower-cased keys to raw values.
 fn parse_route_frontmatter(markdown: &str) -> Vec<(String, String)> {
@@ -1007,6 +1043,37 @@ mod tests {
         assert!(pos_second < pos_first, "order honored: {shared}");
         assert!(!shared.contains("Third"), "disabled block omitted: {shared}");
         assert!(build_lead_role_content(&LiveFiles, &plugin, Some(&data), true, LeadPart::Common, SessionClass::Lead).is_empty());
+    }
+
+    /// A user's own system rule joins the shared rules at its place in the order, literal (a tool marker in it stays text)
+    /// and in every session; switched off it leaves, and without one the text is byte for byte what it was.
+    #[test]
+    fn custom_system_rules_join_in_order_as_literal_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path().join("plugin");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(plugin.join("rules/shared")).unwrap();
+        std::fs::create_dir_all(data.join("rules/shared")).unwrap();
+        std::fs::write(plugin.join("rules/shared/01-first.md"), "# First\n<!-- tools: shell -->\n- Shell line.\n").unwrap();
+        std::fs::write(plugin.join("rules/shared/02-second.md"), "---\nfor: bots\n---\n\n# Second\nBots only.\n").unwrap();
+        let shared = |omit: &[&str]| {
+            let omit: Vec<String> = omit.iter().map(|name| (*name).to_owned()).collect();
+            build_shared_tool_content(&LiveFiles, &plugin, Some(&data), &omit, None, false, false)
+        };
+        let before = shared(&["shell"]);
+        assert_eq!(before, "# First");
+
+        std::fs::write(data.join("rules/shared/user-mine.md"), "---\nlabel: Mine\n---\n\n# Mine\n<!-- tools: shell -->\n- Kept.\n").unwrap();
+        std::fs::write(data.join("rules/shared/user-mine-2.md"), "---\nlabel: Mine 2\n---\n\nSecond custom.\n").unwrap();
+        std::fs::write(data.join("harness.json"), r#"{"order":{"shared":["user-mine-2","01-first","02-second","user-mine"]}}"#).unwrap();
+        assert_eq!(shared(&["shell"]), "Second custom.\n\n# First\n\n# Mine\n<!-- tools: shell -->\n- Kept.");
+        std::fs::write(data.join("harness.json"), r#"{"disabledBlocks":["shared/user-mine-2"]}"#).unwrap();
+        assert_eq!(shared(&["shell"]), "# First\n\n# Mine\n<!-- tools: shell -->\n- Kept.", "unlisted custom rules follow the shipped ones");
+
+        std::fs::remove_file(data.join("rules/shared/user-mine.md")).unwrap();
+        std::fs::remove_file(data.join("rules/shared/user-mine-2.md")).unwrap();
+        std::fs::remove_file(data.join("harness.json")).unwrap();
+        assert_eq!(shared(&["shell"]), before);
     }
 
     /// Built-in agents keep their own AGENT.md and PERSONA.md: the Lead's persona follows its identity, Explore's

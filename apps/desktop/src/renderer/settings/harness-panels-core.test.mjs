@@ -310,6 +310,119 @@ test('HarnessSystemPanel: language change, ordering, toggles, edit/cancel/reset,
   assert.equal(findButton(workflowBlock, 'Reset to default'), undefined);
 });
 
+test('HarnessSystemPanel: + adds a custom rule at the end; a custom rule edits its title and body inline, shows its badge, and deletes after confirm', async (ctx) => {
+  const calls = [];
+  const notices = [];
+  let deleteConflict = false;
+  const shipped = makeFile('shared', '05-tool-calls', 'Call tools in parallel.', {
+    label: 'Tool Calls',
+    userOverride: true,
+    modified: true,
+  });
+  const custom = makeFile('shared', 'user-commit', 'Commit in Korean.', {
+    label: 'Korean commits',
+    custom: true,
+    modified: true,
+    revision: 'uc-1',
+  });
+  const context = makeContext({
+    data: { instructionFiles: [custom, shipped] },
+    async run(capability, args) {
+      calls.push([capability, args]);
+      if (capability === 'saveSystemRule') {
+        const { id = 'user-new', label, body } = args[0];
+        return makeFile('shared', id, body, { label, custom: true, revision: `${id}-2` });
+      }
+      if (capability === 'deleteSystemRule') {
+        if (deleteConflict) throw new Error('INSTRUCTION_FILE_CONFLICT: stale');
+        return { id: args[0], deleted: true };
+      }
+      if (capability === 'getInstructionFile') {
+        return makeFile('shared', args[1], 'Recreated elsewhere.', {
+          label: 'Commits in Korean',
+          custom: true,
+          revision: 'uc-3',
+        });
+      }
+      return undefined;
+    },
+    notice(message, tone) {
+      notices.push([message, tone]);
+    },
+  });
+  const { host } = await mountPanel(ctx, HarnessSystemPanel, context);
+  const block = (title) =>
+    [...host.querySelectorAll('.harness-block')].find(
+      (node) => node.querySelector('.harness-row-title')?.textContent === title
+    );
+  const badges = (title) => [...block(title).querySelectorAll('.settings-status')].map((node) => node.textContent);
+  assert.deepEqual(rowTitles(host), ['Korean commits', 'Tool calls'], 'custom rules sit among shipped rules');
+  assert.deepEqual(badges('Korean commits'), ['Custom'], 'a custom rule is never marked modified');
+  assert.equal(badges('Tool calls').includes('Custom'), false);
+  assert.ok(block('Korean commits').querySelector('button.harness-system-grip[aria-label="Move Korean commits"]'));
+
+  // Shipped rows keep Reset to default and never offer Delete.
+  await click(block('Tool calls').querySelector('.harness-row-trigger'));
+  assert.ok(findButton(block('Tool calls'), 'Reset to default'));
+  assert.equal(findButton(block('Tool calls'), 'Delete'), undefined);
+  assert.equal(block('Tool calls').querySelector('input[name="system-rule-label"]'), null);
+
+  // + opens the add dialog; it saves title and body with no id, and the new rule lands last.
+  const addButton = findGroup(host, 'System rules').querySelector('button[aria-label="Add system rule"]');
+  await click(addButton);
+  const dialog = document.querySelector('[role="dialog"]');
+  assert.equal(dialog.querySelector('h3')?.textContent, 'Add system rule');
+  assert.equal(dialog.querySelector('footer .harness-core-model-note')?.textContent, 'Applies from the next request');
+  await click(findButton(dialog, 'Add'));
+  assert.ok(dialog.textContent.includes('Enter a title.'));
+  await setControlValue(dialog.querySelector('input[name="system-rule-label"]'), '  Short answers ');
+  await setControlValue(dialog.querySelector('textarea[name="system-rule-body"]'), 'Answer briefly.');
+  await click(findButton(dialog, 'Add'));
+  assert.deepEqual(calls.filter(([capability]) => capability === 'saveSystemRule').at(-1), [
+    'saveSystemRule',
+    [{ label: 'Short answers', body: 'Answer briefly.' }],
+  ]);
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+  assert.deepEqual(rowTitles(host), ['Korean commits', 'Tool calls', 'Short answers']);
+
+  // A custom rule edits its title and body inline, with Delete where shipped rules show Reset to default.
+  await click(block('Korean commits').querySelector('.harness-row-trigger'));
+  const customBlock = block('Korean commits');
+  assert.equal(findButton(customBlock, 'Reset to default'), undefined);
+  assert.ok(findButton(customBlock, 'Delete'));
+  assert.equal(customBlock.querySelector('.harness-editor .harness-field-label')?.textContent, 'Title');
+  await setControlValue(customBlock.querySelector('input[name="system-rule-label"]'), 'Commits in Korean');
+  assert.equal(findButton(customBlock, 'Save').disabled, false, 'a title edit alone is saveable');
+  await setControlValue(customBlock.querySelector('input[name="system-rule-label"]'), ' ');
+  assert.equal(findButton(customBlock, 'Save').disabled, true, 'an empty title cannot save');
+  await setControlValue(customBlock.querySelector('input[name="system-rule-label"]'), 'Commits in Korean');
+  await click(findButton(customBlock, 'Save'));
+  assert.deepEqual(calls.at(-1), [
+    'saveSystemRule',
+    [{ id: 'user-commit', label: 'Commits in Korean', body: 'Commit in Korean.', expectedRevision: 'uc-1' }],
+  ]);
+
+  // A confirm that lost to a change elsewhere keeps the rule, loads the latest text and warns.
+  deleteConflict = true;
+  await click(findButton(block('Commits in Korean'), 'Delete'));
+  const staleConfirm = document.querySelector('[role="alertdialog"]');
+  assert.equal(staleConfirm.querySelector('h3')?.textContent, 'Delete custom rule?');
+  await click(findButton(staleConfirm, 'Delete'));
+  assert.deepEqual(
+    calls.filter(([capability]) => capability === 'deleteSystemRule').at(-1),
+    ['deleteSystemRule', ['user-commit', 'user-commit-2']],
+    'the delete names the revision the user confirmed'
+  );
+  assert.deepEqual(notices.at(-1)?.[1], 'warn');
+  assert.equal(block('Commits in Korean').querySelector('textarea').value, 'Recreated elsewhere.');
+
+  deleteConflict = false;
+  await click(findButton(block('Commits in Korean'), 'Delete'));
+  await click(findButton(document.querySelector('[role="alertdialog"]'), 'Delete'));
+  assert.deepEqual(calls.at(-1), ['deleteSystemRule', ['user-commit', 'uc-3']]);
+  assert.deepEqual(rowTitles(host), ['Tool calls', 'Short answers']);
+});
+
 test('HarnessSystemPanel: a dragged rule lifts while the rules it passes slide aside, an off-list drop is refused, Escape cancels, Alt+Arrow keeps focus while saving', async (ctx) => {
   const calls = [];
   const files = ['alpha', 'beta', 'gamma'].map((id) => makeFile('shared', id, `${id} body`, { label: id }));

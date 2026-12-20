@@ -4692,6 +4692,22 @@
     },
     {
       "list": "actions",
+      "name": "saveSystemRule",
+      "target": {
+        "kind": "method",
+        "target": "instructions/saveSystemRule"
+      }
+    },
+    {
+      "list": "actions",
+      "name": "deleteSystemRule",
+      "target": {
+        "kind": "method",
+        "target": "instructions/deleteSystemRule"
+      }
+    },
+    {
+      "list": "actions",
       "name": "deleteHookRule",
       "target": {
         "kind": "internal",

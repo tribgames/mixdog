@@ -158,6 +158,14 @@ export interface ModelRuleDraft {
   expectedRevision?: string;
 }
 
+/** `saveSystemRule` params: no `id` creates a custom rule at the end of the order. */
+export interface SystemRuleDraft {
+  id?: string;
+  label: string;
+  body: string;
+  expectedRevision?: string;
+}
+
 /** `previewModelRuleMatches` params; an empty list matches any value. */
 export interface ModelRuleTarget {
   provider: string[];

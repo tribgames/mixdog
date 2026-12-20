@@ -3557,6 +3557,54 @@
       }
     },
     {
+      "class": "C2",
+      "method": "instructions/saveSystemRule",
+      "mutation": {
+        "domain": "instructions",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "instructions",
+        "field": "threadId",
+        "kind": "threadOrDomain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "InstructionsSaveSystemRuleParams",
+      "result": "JsonValue",
+      "scope": {
+        "field": "threadId",
+        "kind": "threadOrNone"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "instructions/deleteSystemRule",
+      "mutation": {
+        "domain": "instructions",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "instructions",
+        "field": "threadId",
+        "kind": "threadOrDomain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "InstructionsDeleteSystemRuleParams",
+      "result": "JsonValue",
+      "scope": {
+        "field": "threadId",
+        "kind": "threadOrNone"
+      }
+    },
+    {
       "class": "C1",
       "method": "instructions/previewHarness",
       "mutation": {

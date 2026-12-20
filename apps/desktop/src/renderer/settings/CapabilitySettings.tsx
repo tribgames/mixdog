@@ -55,6 +55,8 @@ const HARNESS_MUTATIONS: ReadonlySet<DesktopCapability> = new Set([
   'resetInstructionFile',
   'saveModelRule',
   'deleteModelRule',
+  'saveSystemRule',
+  'deleteSystemRule',
   'setInstructionFiles',
   'setOutputStyle',
   'setOrchestrationMode',

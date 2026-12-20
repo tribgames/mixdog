@@ -867,6 +867,45 @@ mod tests {
         assert_eq!(snapshot, live);
     }
 
+    /// The prewarm reads a user's own system rules, so the snapshot a turn composes from has no gap and carries them.
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "test setup writes temporary fixture files")]
+    fn custom_system_rules_are_prewarmed_into_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(data.join("rules/shared")).unwrap();
+        std::fs::write(data.join("rules/shared/user-house-style.md"), "---\nlabel: House style\n---\n\nUse the house style everywhere.\n").unwrap();
+        let tokens = mixdog_rt::testing::tokens();
+        let (snapshot, gap) = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+            mixdog_rt::LaneToken::submit(tokens.interactive_io, &mixdog_rt::CancellationToken::new(), {
+                let (plugin, data) = (plugin.clone(), data.clone());
+                move |lane| {
+                    let reads = mixdog_core_prompt::prompt::source_files::FileReads::new(lane);
+                    let input = SessionPromptInput { session_id: "s1", provider: "openai", model: "m", ..SessionPromptInput::default() };
+                    read_session_prompt_files(&input, &PromptPaths { plugin_root: &plugin, data_dir: &data, files: &reads });
+                    let snap = reads.snapshot();
+                    let composed = compose_session_prompt(&input, &PromptPaths { plugin_root: &plugin, data_dir: &data, files: &snap }, &Sources);
+                    (composed, snap.gap().map(str::to_owned))
+                }
+            })
+            .unwrap()
+            .await
+            .unwrap()
+        });
+        assert_eq!(gap, None);
+        let base = snapshot.blocks.base.as_deref().unwrap();
+        assert!(base.contains("Use the house style everywhere."), "{base}");
+        assert!(!base.contains("label: House style"), "{base}");
+        let input = SessionPromptInput { session_id: "s1", provider: "openai", model: "m", ..SessionPromptInput::default() };
+        let live = compose_session_prompt(
+            &input,
+            &PromptPaths { plugin_root: &plugin, data_dir: &data, files: &mixdog_core_prompt::prompt::source_files::LiveFiles },
+            &Sources,
+        );
+        assert_eq!(snapshot, live);
+    }
+
     #[test]
     #[allow(clippy::disallowed_methods, reason = "test setup writes temporary fixture files")]
     fn project_instructions_inject_in_order_skip_bots_and_have_no_snapshot_gap() {

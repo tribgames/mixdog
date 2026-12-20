@@ -73,8 +73,10 @@ An attached Desktop may navigate and return `opened:true`. There is no dedicated
   (never edit directly; saving text identical to the shipped default or
   resetting removes the override so future shipped updates apply automatically).
   - `System prompt`: `Response language` (moved from General → Profile; still
-    `set_profile` `language`) and shared system rule blocks (On/Off, inline
-    Markdown edit, reset to default, reorder, preview — UI-only).
+    `set_profile` `language`) and system rule blocks (shipped: On/Off, inline
+    Markdown edit, reset to default, reorder; the user's own rules: add with a
+    title and text, edit, On/Off, reorder among the shipped ones, delete;
+    preview — UI-only).
   - `Model instructions`: model/provider-scoped request-end rules (shipped:
     On/Off, edit, reset, reorder; custom: add/edit/delete — UI-only).
   - `Tool use`: per-tool On/Off exclusions across all registered built-in and
@@ -196,8 +198,9 @@ The setup tool does not mutate:
 - MCP server OAuth sign-in and sign-out (Desktop MCP list/editor; remote
   windows paste the redirect address);
 - Harness configuration UI-only controls (Settings → Harness configuration):
-  editing, toggling, reordering, or resetting shared system rules, shared role
-  files, model instructions (plus add/delete custom), and Output style /
+  editing, toggling, reordering, or resetting shared system rules (plus
+  add/delete the user's own system rules), shared role files, model
+  instructions (plus add/delete custom), and Output style /
   Delegation mode instruction texts (revision-checked; `set_output_style` and
   `set_orchestration_mode` only choose the active value); editing, toggling,
   clearing `common`, or adding/deleting per-project `<slug>` instructions (no

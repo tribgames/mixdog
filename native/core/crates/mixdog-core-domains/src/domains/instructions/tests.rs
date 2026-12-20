@@ -899,3 +899,220 @@ async fn shared_override_fences_roles_reset_and_partial_migration_hold() {
     assert_eq!(reset_roles["meta"]["disabledBlocks"], json!(["role/mixy", "shared/90-bot-mode"]));
     assert!(reset_roles["meta"]["order"].as_object().unwrap().get("role").is_none());
 }
+
+/// A user's own system rule: created under a `user-` id from its title and placed last in the written-out order, listed
+/// among the shared rules with `custom`, edited under its revision, switched and reordered like a shipped rule, never
+/// reset (one rule or the category), and deleted with its place and switch; a shipped id is refused throughout.
+#[tokio::test]
+async fn custom_system_rules_are_created_edited_kept_on_reset_and_deleted() {
+    let mut rig = rig().await;
+    let shipped = shipped_shared_ids(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src/rules"));
+    let shared = rig.data.path().join("rules/shared");
+    let meta = |rig: &Rig| load_harness_meta(rig.data.path()).unwrap();
+
+    let created = rig.call("instructions/saveSystemRule", json!({ "input": { "label": " My  Rule! ", "body": "Always cite sources.\r\n" } })).await.unwrap();
+    assert_eq!(
+        (created["id"].as_str(), created["label"].as_str(), created["body"].as_str()),
+        (Some("user-my-rule"), Some("My Rule!"), Some("Always cite sources."))
+    );
+    assert_eq!((created["group"].as_str(), created["custom"].as_bool()), (Some("shared"), Some(true)));
+    assert_eq!(std::fs::read_to_string(shared.join("user-my-rule.md")).unwrap(), "---\nlabel: \"My Rule!\"\n---\n\nAlways cite sources.\n");
+    let order = meta(&rig).order["shared"].clone();
+    assert_eq!(order[..shipped.len()], shipped[..], "the order the prompt had is written out before the new rule");
+    assert_eq!(order[shipped.len()..], ["user-my-rule"]);
+    assert_eq!(*rig.announced.0.lock().unwrap(), 1);
+
+    // An order the user already set keeps its place; the second rule of the same title takes the next free id, last.
+    let mut moved = order.clone();
+    moved.rotate_right(1);
+    rig.call("instructions/saveHarnessMeta", json!({ "input": { "order": { "shared": moved } } })).await.unwrap();
+    let second = rig.call("instructions/saveSystemRule", json!({ "input": { "label": "My rule", "body": "Second." } })).await.unwrap();
+    let second_id = second["id"].as_str().unwrap().to_owned();
+    assert!(second_id.starts_with("user-my-rule-") && second_id != "user-my-rule", "{second_id}");
+    let order = meta(&rig).order["shared"].clone();
+    assert_eq!(order[0], "user-my-rule");
+    assert_eq!(order.last(), Some(&second_id));
+
+    let listed = rig.call("instructions/listInstructionFiles", json!({ "group": "shared" })).await.unwrap();
+    let rows = listed.as_array().unwrap();
+    assert_eq!(rows.len(), shipped.len() + 2);
+    assert!(rows[..shipped.len()].iter().all(|row| row.get("custom").is_none()), "shipped rows carry no custom flag");
+    assert_eq!(rows[shipped.len()]["label"], "My Rule!");
+
+    // Edit: under its revision, through either method, the title kept by the plain-text save.
+    let stale =
+        rig.call("instructions/saveSystemRule", json!({ "input": { "id": "user-my-rule", "label": "X", "body": "Y", "expectedRevision": "stale" } })).await;
+    assert_eq!(refusal(stale.unwrap_err()).0.as_deref(), Some(CONFLICT));
+    let edited = rig
+        .call(
+            "instructions/saveSystemRule",
+            json!({ "input": { "id": "user-my-rule", "label": "Sources", "body": "Cite.", "expectedRevision": created["revision"] } }),
+        )
+        .await
+        .unwrap();
+    assert_eq!((edited["label"].as_str(), edited["body"].as_str()), (Some("Sources"), Some("Cite.")));
+    let plain =
+        rig.call("instructions/saveInstructionFile", json!({ "input": { "group": "shared", "id": "user-my-rule", "body": "Cite always." } })).await.unwrap();
+    assert_eq!((plain["label"].as_str(), plain["custom"].as_bool()), (Some("Sources"), Some(true)));
+    assert!(rig.call("instructions/saveSystemRule", json!({ "input": { "id": "user-missing", "label": "A", "body": "B" } })).await.is_err());
+
+    // A shipped id is never created, replaced or deleted here; a custom rule is never reset.
+    let first_shipped = shipped[0].clone();
+    assert!(rig.call("instructions/saveSystemRule", json!({ "input": { "id": first_shipped, "label": "A", "body": "B" } })).await.is_err());
+    assert!(rig.call("instructions/deleteSystemRule", json!({ "id": first_shipped })).await.is_err());
+    assert!(rig.call("instructions/resetInstructionFile", json!({ "group": "shared", "id": "user-my-rule" })).await.is_err());
+    assert!(shared.join("user-my-rule.md").is_file());
+
+    rig.call("instructions/saveHarnessMeta", json!({ "input": { "disabledBlocks": ["shared/user-my-rule", format!("shared/{first_shipped}")] } }))
+        .await
+        .unwrap();
+    let reset = rig.call("instructions/resetHarnessCategory", json!({ "category": "system" })).await.unwrap();
+    assert_eq!(reset["meta"]["disabledBlocks"], json!(["shared/user-my-rule"]));
+    let order = meta(&rig).order["shared"].clone();
+    assert_eq!(order[..shipped.len()], shipped[..]);
+    assert_eq!(order[shipped.len()..], ["user-my-rule".to_owned(), second_id.clone()]);
+    assert!(shared.join("user-my-rule.md").is_file() && shared.join(format!("{second_id}.md")).is_file());
+
+    let deleted = rig.call("instructions/deleteSystemRule", json!({ "id": "user-my-rule" })).await.unwrap();
+    assert_eq!(deleted, json!({ "id": "user-my-rule", "deleted": true }));
+    assert!(!shared.join("user-my-rule.md").exists());
+    let after = meta(&rig);
+    assert!(after.disabled_blocks.is_empty());
+    assert!(!after.order["shared"].contains(&"user-my-rule".to_owned()));
+    assert!(rig.call("instructions/getInstructionFile", json!({ "group": "shared", "id": "user-my-rule" })).await.is_err());
+    assert!(rig.call("instructions/deleteSystemRule", json!({ "id": "user-my-rule" })).await.is_err());
+    assert!(rig.call("instructions/saveSystemRule", json!({ "input": { "label": " ", "body": "B" } })).await.is_err());
+}
+
+#[test]
+fn custom_system_rule_ids_come_from_the_title() {
+    let none = |_: &str| false;
+    assert_eq!(new_custom_system_rule_id("Cite Sources!", "op-1", none), "user-cite-sources");
+    let [base, own] = custom_system_rule_id_candidates("a", "op-1");
+    assert_eq!(base, "user-a");
+    assert!(own.starts_with("user-a-") && own.len() == "user-a-".len() + 8, "{own}");
+    assert_eq!(new_custom_system_rule_id("a", "op-1", |id| id == base), own, "a taken title takes the op's own id");
+    assert_ne!(own, custom_system_rule_id_candidates("a", "op-2")[1], "another op, another id");
+    assert_eq!(new_custom_system_rule_id("a", "op-1", |id| id == base || id == own), format!("{own}-2"));
+    assert!(is_custom_system_rule_id(&new_custom_system_rule_id(&"x".repeat(300), "op-1", none)));
+    // Titles with nothing to spell an id from get one of their own creation, never a shared `user-rule`.
+    let (first, second) = (new_custom_system_rule_id("한국어 규칙", "op-1", none), new_custom_system_rule_id("다른 규칙", "op-2", none));
+    assert!(first.starts_with("user-rule-") && second.starts_with("user-rule-") && first != second, "{first} {second}");
+    assert!(is_custom_system_rule_id(&first));
+    assert_eq!(first, new_custom_system_rule_id("한국어 규칙", "op-1", none), "one creation, one id");
+}
+
+/// A failed `harness.json` leaves no half change: an unreadable one writes no rule file on create and deletes none.
+#[tokio::test]
+async fn a_custom_rule_is_created_or_deleted_with_its_order_or_not_at_all() {
+    let mut rig = rig().await;
+    let shared = rig.data.path().join("rules/shared");
+    let created = rig.call("instructions/saveSystemRule", json!({ "input": { "label": "Kept", "body": "Kept." } })).await.unwrap();
+    std::fs::write(rig.data.path().join("harness.json"), "{ not json").unwrap();
+    assert!(rig.call("instructions/saveSystemRule", json!({ "input": { "label": "Lost", "body": "Lost." } })).await.is_err());
+    assert!(!shared.join("user-lost.md").exists(), "no rule without its place in the order");
+    assert!(rig.call("instructions/deleteSystemRule", json!({ "id": "user-kept" })).await.is_err());
+    assert!(shared.join("user-kept.md").is_file(), "no deletion without its order change");
+    assert_eq!(created["id"], "user-kept");
+}
+
+/// A delete confirmed against an older revision does not take a rule changed or recreated since.
+#[tokio::test]
+async fn a_stale_delete_of_a_custom_rule_is_refused() {
+    let mut rig = rig().await;
+    let created = rig.call("instructions/saveSystemRule", json!({ "input": { "label": "Mine", "body": "First." } })).await.unwrap();
+    let stale = created["revision"].clone();
+    rig.call("instructions/deleteSystemRule", json!({ "id": "user-mine", "expectedRevision": stale })).await.unwrap();
+    let again = rig.call("instructions/saveSystemRule", json!({ "input": { "label": "Mine", "body": "Recreated." } })).await.unwrap();
+    assert_eq!(again["id"], "user-mine");
+    let refused = rig.call("instructions/deleteSystemRule", json!({ "id": "user-mine", "expectedRevision": stale })).await.unwrap_err();
+    assert_eq!(refusal(refused).0.as_deref(), Some(CONFLICT));
+    assert!(rig.data.path().join("rules/shared/user-mine.md").is_file());
+    rig.call("instructions/deleteSystemRule", json!({ "id": "user-mine", "expectedRevision": again["revision"] })).await.unwrap();
+}
+
+/// A duplicate of a create whose result was too large to keep answers the rule that op created, not a look-alike.
+#[tokio::test]
+async fn a_replayed_large_create_answers_its_own_rule() {
+    let rig = rig().await;
+    let params = |op| with_op(json!({ "input": { "label": "Big", "body": "b".repeat(20_000) } }), op);
+    let first = value(&*rig.service, request("instructions/saveSystemRule", params(21), Some(21))).await.unwrap();
+    let second = value(&*rig.service, request("instructions/saveSystemRule", params(22), Some(22))).await.unwrap();
+    let second_id = second["id"].as_str().unwrap().to_owned();
+    assert_eq!(first["id"], "user-big");
+    assert!(second_id.starts_with("user-big-"), "{second_id}");
+    let replayed = value(&*rig.service, request("instructions/saveSystemRule", params(21), Some(21))).await.unwrap();
+    assert_eq!(replayed["id"], "user-big");
+    let replayed = value(&*rig.service, request("instructions/saveSystemRule", params(22), Some(22))).await.unwrap();
+    assert_eq!(replayed["id"], second_id.as_str());
+    assert_eq!(list_custom_system_rule_ids(rig.data.path()), ["user-big".to_owned(), second_id], "the duplicates created nothing");
+}
+
+/// Makes `harness.json` read but not write, until dropped; `None` where this user can write regardless (root).
+struct ReadOnlyMeta {
+    path: std::path::PathBuf,
+}
+
+impl ReadOnlyMeta {
+    fn deny(data_dir: &std::path::Path) -> Option<Self> {
+        let meta = data_dir.join("harness.json");
+        let guard = Self { path: if cfg!(windows) { meta.clone() } else { data_dir.to_owned() } };
+        guard.set_read_only(true);
+        let writable =
+            if cfg!(windows) { std::fs::OpenOptions::new().write(true).open(&meta).is_ok() } else { std::fs::write(data_dir.join("probe"), b"").is_ok() };
+        (!writable).then_some(guard)
+    }
+
+    fn set_read_only(&self, read_only: bool) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(if read_only { 0o555 } else { 0o755 })).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            let mut permissions = std::fs::metadata(&self.path).unwrap().permissions();
+            permissions.set_readonly(read_only);
+            std::fs::set_permissions(&self.path, permissions).unwrap();
+        }
+    }
+}
+
+impl Drop for ReadOnlyMeta {
+    fn drop(&mut self) {
+        self.set_read_only(false);
+    }
+}
+
+/// A `harness.json` that reads but cannot be written takes no rule away: the file set aside for the delete comes back.
+#[tokio::test]
+async fn a_delete_whose_order_cannot_be_written_keeps_the_rule() {
+    let mut rig = rig().await;
+    let created = rig.call("instructions/saveSystemRule", json!({ "input": { "label": "Kept", "body": "Kept." } })).await.unwrap();
+    let shared = rig.data.path().join("rules/shared");
+    let rule = shared.join("user-kept.md");
+    let before = std::fs::read(&rule).unwrap();
+    let Some(denied) = ReadOnlyMeta::deny(rig.data.path()) else {
+        return;
+    };
+    assert!(rig.call("instructions/deleteSystemRule", json!({ "id": "user-kept", "expectedRevision": created["revision"] })).await.is_err());
+    drop(denied);
+    assert_eq!(std::fs::read(&rule).unwrap(), before, "the rule is back in place");
+    let left: Vec<String> = std::fs::read_dir(&shared).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(left.iter().all(|name| !name.ends_with(".deleting")), "{left:?}");
+    assert!(load_harness_meta(rig.data.path()).unwrap().order["shared"].contains(&"user-kept".to_owned()));
+}
+
+/// A title keeps its quotes, colons and inner spacing through the file; only its ends are trimmed and its whitespace
+/// runs become one space, as the settings show it.
+#[tokio::test]
+async fn a_custom_rule_title_round_trips_exactly() {
+    let mut rig = rig().await;
+    for (given, shown) in [("\"English\" only", "\"English\" only"), ("  'Quoted'  ", "'Quoted'"), ("Rule: one \\ two", "Rule: one \\ two"), ("\"", "\"")] {
+        let saved = rig.call("instructions/saveSystemRule", json!({ "input": { "label": given, "body": "Text." } })).await.unwrap();
+        assert_eq!(saved["label"], shown, "{given}");
+        let id = saved["id"].as_str().unwrap().to_owned();
+        let read = rig.call("instructions/getInstructionFile", json!({ "group": "shared", "id": id })).await.unwrap();
+        assert_eq!(read["label"], shown, "{given}");
+    }
+}
