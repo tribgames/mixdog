@@ -1308,7 +1308,9 @@ async fn native_steer_write_failure_rolls_back_run_mutations_and_routine_start()
     directory.stop_work(&t1.id, vec!["sub-rb-1".into()]).await.expect("stop queued after rollback");
     assert!(!active1.cancel.is_aborted(), "rolled-back steer must leave run.work, run.injected, and stop_latches unclaimed");
     resume.notify_one();
-    eventually_on!(&[&t1.cell.stepped], || (idle(&t1) && t1.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+    // `idle` reads the run the actor clears mid-step, before it accepts the failed turn's amend; `unacked` beside it is
+    // the previous step's. Only a settled turn (its end, stored in one unit with the amend) is a state both agree on.
+    eventually_on!(&[&t1.cell.stepped], || settled_idle(&t1).then_some(())).await;
     let amends: Vec<String> = rig
         .store
         .records(&t1.id)
