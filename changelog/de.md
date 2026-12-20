@@ -23,7 +23,10 @@ Mit dem verbesserten Agenten-Harness von Mixdog lassen sich alle Harness-Prompts
 - In „Workflows“ lassen sich neben den Modellen integrierter Agenten auch deren Anweisungen und Persönlichkeit bearbeiten. Anweisungsdateien aus Projekt- oder Benutzerordner verwalten Sie unter Einstellungen › Arbeitsweise.
 - Die Einrichtung bietet bei Bedarf die Installation von Git an. Bis Mixdog die Zugangsdaten des jeweiligen Anbieters gelesen hat, erscheint „Wird geprüft…“ statt „Verbunden“.
 - Die Diktierfunktion nutzt Ihre Sprache und die Spracherkennung von Silero, um kurze Antworten von Hintergrundgeräuschen zu unterscheiden. Unter Android werden WAV-Aufnahmen jetzt korrekt importiert.
-- Beim Nachdenken steht im Status nur „Denkt nach“. Zeit und Tokenzahl erscheinen nach zwei Sekunden; Wartezeiten auf Antworten oder Freigaben zählen nicht zur Arbeitszeit.
+- Vorschläge für die nächste Nachricht verschwinden beim Tippen und erscheinen wieder, wenn Sie das Eingabefeld leeren. Auf dem Smartphone zum Übernehmen nach rechts darüberwischen.
+- Vorschläge erscheinen einzeilig ohne `Tab`-Hinweis. Zu Gesprächsbeginn und nach fehlgeschlagenen oder abgebrochenen Antworten entfallen sie. Mixdog filtert Fragen, Lob und zu lange Vorschläge heraus.
+- „Antworten auf Fragen bestätigen“ und „Nächste Nachricht vorschlagen“ finden Sie jetzt unter Einstellungen › Allgemein statt unter Einstellungen › Anzeige.
+- Bei laufenden Tools oder anderen Statusmeldungen verschwindet „Denkt nach“. Zeit und Tokenzahl erscheinen nach zwei Sekunden; Wartezeiten auf Antworten oder Freigaben zählen nicht zur Arbeitszeit.
 - Die Live-Tokenschätzung erfasst eingehenden Text, Tool-Argumente und Denkschritte, wiederholte Antworten nur einmal. Sie sinkt während einer Antwort nicht und wird nach der Komprimierung zurückgesetzt.
 - Mixdog entlädt die meisten nicht angezeigten Chats nach etwa einer statt zehn Minuten. Das spart Arbeitsspeicher bei vielen offenen Chats.
 - Mixdog schreibt seltener auf den Datenträger: Unveränderte Chatlisten und Cookies werden übersprungen, Suchindexänderungen gebündelt und wiederholte Kopien bei der Änderungsverfolgung vermieden.
@@ -54,6 +57,8 @@ Mit dem verbesserten Agenten-Harness von Mixdog lassen sich alle Harness-Prompts
 - Bot-Sitzungen ignorierten die Kontexteinstellungen des Modells oder Änderungen an `AGENT.md` und anderen Anweisungen (#638, #587).
 - Die Webhook-Liste blieb bis zum Öffnen von „Projekte“ leer. Zeit- oder Webhook-gesteuerte Aufgaben meldeten ihre Ergebnisse nicht an den Bot zurück (#614, #629).
 - Zeitüberschreitungen bei der Komprimierung wurden als Überschreitung des Kontextlimits angezeigt (#583).
+- Beim Warten auf die Hintergrundzusammenfassung stand im Status ein zufälliger Text statt „Unterhaltung wird komprimiert“.
+- Die Anzeige der Kontextauslastung sprang nach der Komprimierung hin und her.
 - War die zwischengespeicherte Anfrage zur Zusammenfassung nicht verfügbar, brach die Antwort mit einem Komprimierungsfehler ab, statt die Komprimierung erneut zu versuchen (#661, thanks @Lahai-Roi).
 - Unter Windows konnten Befehle trotz Zeitüberschreitung beim Start später noch ausgeführt werden und Dateien ändern (#663, thanks @Lahai-Roi).
 - Unter Windows scheiterte das Zusammenführen von Änderungen isolierter Agenten, wenn das Projekt symbolische Links auf Dateien versionierte (#665, thanks @Lahai-Roi).

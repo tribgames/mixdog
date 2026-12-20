@@ -23,7 +23,10 @@ Mixdog cải tiến Harness của agent để bạn có thể tùy chỉnh mọi
 - Trong Quy trình, bạn có thể chỉnh sửa cả hướng dẫn, nhân cách và mô hình của các agent tích hợp. Với tệp hướng dẫn trong thư mục dự án hoặc thư mục cá nhân, hãy vào Cài đặt › Cách làm việc.
 - Khi thiết lập, Mixdog đề xuất cài Git nếu cần và hiển thị “Đang kiểm tra…” thay vì “Đã kết nối” cho đến khi đọc xong thông tin đăng nhập của từng nhà cung cấp.
 - Nhập liệu bằng giọng nói dùng ngôn ngữ của bạn và tính năng phát hiện giọng nói của Silero để phân biệt câu trả lời ngắn với tạp âm. Trên Android, bản ghi WAV đã được nhập đúng cách.
-- Khi suy luận, trạng thái chỉ hiện “Đang suy nghĩ”. Sau 2 giây, thời gian và số token xuất hiện; thời gian làm việc không tính lúc chờ trả lời hoặc phê duyệt.
+- Gợi ý tin nhắn tiếp theo ẩn khi bạn gõ và hiện lại khi xóa hết nội dung. Trên điện thoại, vuốt sang phải trên ô nhập để dùng gợi ý.
+- Gợi ý chỉ chiếm một dòng, không có nhãn `Tab`. Mixdog không gợi ý khi mới trò chuyện hoặc sau lượt bị lỗi hay gián đoạn, đồng thời loại bỏ câu hỏi, lời khen và gợi ý quá dài.
+- Chuyển “Xác nhận câu trả lời cho câu hỏi” và “Gợi ý tin nhắn tiếp theo” từ Cài đặt › Hiển thị sang Cài đặt › Chung.
+- Ẩn “Đang suy nghĩ” khi công cụ chạy hoặc có trạng thái khác. Thời gian và số token hiện sau 2 giây; thời gian làm việc không tính lúc chờ trả lời hoặc phê duyệt.
 - Số token được ước tính theo văn bản, đối số công cụ và suy luận nhận được, không tính trùng khi thử lại. Ước tính không giảm trong lượt và về 0 sau khi nén.
 - Để tiết kiệm bộ nhớ, Mixdog dỡ hầu hết các cuộc trò chuyện bạn không xem sau khoảng 1 phút thay vì 10 phút.
 - Mixdog giảm ghi đĩa: bỏ qua danh sách chat và cookie không đổi, gộp cập nhật chỉ mục và tránh sao chép lặp khi theo dõi thay đổi.
@@ -54,6 +57,8 @@ Mixdog cải tiến Harness của agent để bạn có thể tùy chỉnh mọi
 - Sửa lỗi phiên bot bỏ qua cài đặt ngữ cảnh của mô hình hoặc các thay đổi trong `AGENT.md` và những hướng dẫn khác (#638, #587).
 - Sửa lỗi danh sách webhook bị trống cho đến khi mở Dự án và các tác vụ chạy theo lịch hoặc qua webhook không trả kết quả về cho bot (#614, #629).
 - Sửa lỗi hết thời gian chờ khi nén nhưng lại báo vượt giới hạn ngữ cảnh (#583).
+- Sửa lỗi trạng thái hiện một câu ngẫu nhiên thay vì “Đang nén cuộc trò chuyện” khi chờ bản tóm tắt được tạo trong nền.
+- Sửa lỗi chỉ báo mức sử dụng ngữ cảnh tăng giảm liên tục sau khi nén.
 - Sửa lỗi phản hồi bị ngắt do lỗi nén thay vì thử lại theo cách thông thường khi không dùng được yêu cầu tóm tắt trong bộ nhớ đệm (#661, thanks @Lahai-Roi).
 - Sửa lỗi trên Windows khiến lệnh vẫn chạy và thay đổi tệp sau khi hết thời gian chờ khởi động (#663, thanks @Lahai-Roi).
 - Sửa lỗi trên Windows khiến thay đổi của agent biệt lập không thể hợp nhất vào dự án theo dõi liên kết tượng trưng đến tệp (#665, thanks @Lahai-Roi).

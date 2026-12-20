@@ -23,7 +23,10 @@ Com as melhorias no harness de agentes do Mixdog, você pode personalizar todos 
 - Em Workflows, você pode editar as instruções e a personalidade dos agentes integrados junto com os modelos. Para arquivos de instruções do projeto ou da pasta pessoal, use Configurações › Modo de trabalho.
 - A configuração inicial oferece a instalação do Git quando necessário e mostra “Verificando…” em vez de “Conectado” até o Mixdog ler as credenciais de cada provedor.
 - O ditado usa seu idioma e a detecção de voz do Silero para distinguir respostas curtas do ruído de fundo. No Android, agora importa gravações WAV corretamente.
-- Durante o raciocínio, o status mostra apenas “Pensando”. O tempo decorrido e os tokens aparecem após dois segundos; o tempo de trabalho exclui a espera por respostas ou aprovações.
+- A sugestão da próxima mensagem desaparece quando você digita e volta quando limpa o campo. No celular, deslize para a direita sobre o campo para aceitá-la.
+- As sugestões ocupam uma linha, sem o selo `Tab`. Não aparecem no início da conversa nem após falhas ou interrupções. O Mixdog descarta perguntas, elogios e sugestões longas demais.
+- “Confirmar respostas às perguntas” e “Sugerir a próxima mensagem” agora ficam em Configurações › Geral em vez de Configurações › Exibição.
+- “Pensando” fica oculto durante a execução de ferramentas ou quando outro status aparece. O tempo e os tokens aparecem após dois segundos; o tempo de trabalho exclui a espera por respostas ou aprovações.
 - A estimativa de tokens em tempo real inclui texto, argumentos de ferramentas e raciocínio, sem duplicar a contagem ao tentar novamente. Não diminui durante o turno e zera após a compactação.
 - Com muitos chats abertos, o Mixdog economiza memória liberando a maioria dos chats fora de vista após cerca de um minuto em vez de dez.
 - O Mixdog grava menos no disco: ignora listas de chats e cookies inalterados, agrupa atualizações do índice de busca e evita cópias repetidas ao rastrear alterações.
@@ -54,6 +57,8 @@ Com as melhorias no harness de agentes do Mixdog, você pode personalizar todos 
 - Sessões de bots ignoravam as configurações de contexto do modelo ou alterações em `AGENT.md` e em outras instruções (#638, #587).
 - A lista de webhooks ficava vazia até abrir Projetos, e tarefas agendadas ou acionadas por webhooks não retornavam os resultados ao bot (#614, #629).
 - O tempo limite da compactação era exibido como estouro do limite de contexto (#583).
+- Enquanto aguardava o resumo em segundo plano, o status exibia uma frase aleatória em vez de “Compactando a conversa”.
+- O indicador de uso do contexto oscilava após a compactação.
 - Se a solicitação de resumo em cache estivesse indisponível, um erro de compactação interrompia a resposta em vez de haver nova tentativa sem cache (#661, thanks @Lahai-Roi).
 - No Windows, comandos ainda podiam ser executados e alterar arquivos após o tempo limite de inicialização (#663, thanks @Lahai-Roi).
 - No Windows, a integração das alterações de agentes isolados falhava em projetos que rastreiam links simbólicos para arquivos (#665, thanks @Lahai-Roi).

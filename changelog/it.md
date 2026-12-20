@@ -23,7 +23,10 @@ Il nuovo harness degli agenti di Mixdog consente di personalizzare tutti i suoi 
 - In Workflow puoi modificare istruzioni e personalità degli agenti integrati insieme ai modelli. Per i file di istruzioni del progetto o della cartella personale, usa Impostazioni › Modo di lavorare.
 - La configurazione iniziale propone di installare Git se necessario e mostra «Controllo…» anziché «Connesso» finché Mixdog non legge le credenziali di ciascun provider.
 - La dettatura usa la tua lingua e il rilevamento vocale di Silero per distinguere le risposte brevi dai rumori di fondo. Su Android importa correttamente le registrazioni WAV.
-- Durante il ragionamento lo stato indica solo «Sta pensando». Tempo trascorso e token appaiono dopo due secondi; il tempo di lavoro esclude l’attesa di risposte o approvazioni.
+- Il suggerimento del prossimo messaggio scompare quando scrivi e riappare quando svuoti il campo. Sul telefono, scorri verso destra sul campo per accettarlo.
+- I suggerimenti occupano una riga, senza etichetta `Tab`. Non compaiono a inizio chat né dopo risposte fallite o interrotte. Mixdog scarta domande, elogi e proposte troppo lunghe.
+- «Conferma le risposte alle domande» e «Suggerisci il prossimo messaggio» si trovano ora in Impostazioni › Generale anziché in Impostazioni › Schermo.
+- «Sta pensando» scompare durante l’esecuzione di strumenti o quando appare un altro stato. Tempo e token appaiono dopo due secondi; il tempo di lavoro esclude l’attesa di risposte o approvazioni.
 - La stima dei token in tempo reale include testo, argomenti degli strumenti e ragionamento, contando una sola volta le risposte rigenerate. Non diminuisce durante il turno e si azzera dopo la compattazione.
 - Con molte chat aperte, Mixdog risparmia memoria scaricando la maggior parte delle chat non visualizzate dopo circa un minuto anziché dieci.
 - Mixdog scrive meno su disco: salta elenchi di chat e cookie invariati, raggruppa gli aggiornamenti dell’indice di ricerca ed evita copie ripetute nel rilevamento delle modifiche.
@@ -54,6 +57,8 @@ Il nuovo harness degli agenti di Mixdog consente di personalizzare tutti i suoi 
 - Le sessioni dei bot ignoravano le impostazioni del contesto del modello o le modifiche a `AGENT.md` e ad altre istruzioni (#638, #587).
 - L’elenco dei webhook restava vuoto fino all’apertura di Progetti e le attività pianificate o avviate da webhook non restituivano i risultati al bot (#614, #629).
 - I timeout della compattazione venivano segnalati come superamenti del limite di contesto (#583).
+- In attesa del riepilogo in background, lo stato mostrava una frase casuale anziché «Compattazione della conversazione».
+- L’indicatore di utilizzo del contesto oscillava dopo la compattazione.
 - Se la richiesta di riepilogo in cache non era disponibile, la risposta si interrompeva con un errore di compattazione anziché riprovare senza cache (#661, thanks @Lahai-Roi).
 - Su Windows i comandi potevano essere eseguiti e modificare file anche dopo la scadenza del tempo di avvio (#663, thanks @Lahai-Roi).
 - Su Windows l’integrazione delle modifiche degli agenti isolati non riusciva nei progetti che tenevano traccia di collegamenti simbolici a file (#665, thanks @Lahai-Roi).

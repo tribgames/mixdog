@@ -24,7 +24,10 @@ Mixdog’s improved agent harness lets you customize every harness prompt in Set
 - Changed Workflows so you can edit built-in agents’ instructions and personas alongside their models. For project or home instruction files, use Settings › Work style.
 - Changed setup to offer Git installation when needed and show Checking… instead of Connected until Mixdog reads each provider’s credentials.
 - Changed dictation to use your language and Silero speech detection for short answers and background noise. Android dictation now imports WAV recordings correctly.
-- Changed the status to show just “Thinking” during reasoning. Elapsed time and tokens appear after two seconds; work time excludes waits for answers or approvals.
+- Changed next-message suggestions to hide as you type and return when you clear the message box. On phones, swipe right across it to accept.
+- Adjusted suggestions to fit one line without the `Tab` badge. Mixdog skips early, failed or interrupted turns and filters out questions, praise and lengthy guesses.
+- Changed where you’ll find “Confirm question answers” and “Suggest the next message”: Settings › General instead of Settings › Display.
+- Changed “Thinking” so running tools and other statuses hide it. Time and tokens appear after two seconds; work time excludes waits for answers or approvals.
 - Changed live token estimates to include streamed text, tool arguments and reasoning, counting retried replies once. Estimates never drop mid-turn and reset after compaction.
 - Changed Mixdog to unload most chats you aren’t viewing after about a minute instead of ten, reducing memory use with many chats open.
 - Adjusted Mixdog to reduce disk writes by skipping unchanged chat lists and cookies, batching search index updates, and avoiding repeated copies when tracking changes.
@@ -55,6 +58,8 @@ Mixdog’s improved agent harness lets you customize every harness prompt in Set
 - Fixed bot sessions ignoring model context settings or changes to `AGENT.md` and other instructions (#638, #587).
 - Fixed the webhook list appearing empty until you opened Projects and scheduled or webhook tasks not reporting results back to the bot (#614, #629).
 - Fixed compaction timeouts appearing as context overflows (#583).
+- Fixed the status showing a random phrase instead of “Compacting conversation” while waiting for the background summary.
+- Fixed the context meter jumping back and forth after compaction.
 - Fixed turns ending in a compaction error instead of retrying without the cached summary request (#661, thanks @Lahai-Roi).
 - Fixed Windows commands running and changing files after timing out during startup (#663, thanks @Lahai-Roi).
 - Fixed merges from isolated agents failing on Windows in projects that track file symlinks (#665, thanks @Lahai-Roi).
