@@ -145,6 +145,18 @@ async fn a_cold_read_answers_the_no_secrets_snapshot_flagged_and_publishes_the_r
     assert_eq!(builder.builds.load(Ordering::SeqCst), 2);
 }
 
+/// A warm keychain without a complete setup cached still answers the no-secrets snapshot, so it is still pending: its
+/// rows were never checked against a credential.
+#[tokio::test(start_paused = true)]
+async fn the_snapshot_served_with_a_warm_keychain_is_still_pending() {
+    let (setup, _, _, _) = world(true);
+    let quick = setup.get_setup(false, false, false, false).await.unwrap();
+    assert_eq!((quick["secrets"].clone(), quick["pendingSecrets"].clone()), (json!(false), json!(true)));
+    settle().await;
+    let full = setup.get_setup(false, false, false, false).await.unwrap();
+    assert_eq!((full["secrets"].clone(), full.get("pendingSecrets")), (json!(true), None));
+}
+
 /// The doctor's read of the setup builds nothing and schedules no warm-up: cold it answers nothing, then the snapshot it
 /// finds. Before, the doctor's cold read built the snapshot and started the warm-up behind it.
 #[tokio::test(start_paused = true)]

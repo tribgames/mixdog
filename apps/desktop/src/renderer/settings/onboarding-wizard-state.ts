@@ -17,7 +17,7 @@ import { invalidateSidebarReferenceForMutation } from '../sidebar-reference-cach
 import type { RecordValue } from './capability-data';
 import { FOCUSABLE_SELECTOR, openModal, portaledMenuOpen, trapTab } from './dialog-modality';
 import { friendlyCapabilityError } from './remote-capability-guard';
-import { invokeOrHeld, readOrHeld } from '../section-capabilities';
+import { invokeOrHeld, readOrHeld, sectionSourceOf } from '../section-capabilities';
 
 async function readCapabilityBatch(
   api: DesktopApi,
@@ -133,7 +133,64 @@ export function useOnboardingSetup(api: DesktopApi, setError: (error: ScreenNoti
   }, [load]);
 
   useManagedSetupFollow(api, providerSetup.managedByClient === true, setProviderSetup);
+  usePendingSetupFollow(
+    api,
+    providerSetup.pendingSecrets === true && providerSetup.managedByClient !== true,
+    setProviderSetup
+  );
   return { loading, load, providerSetup, profile, setProfile };
+}
+
+/** How soon a provisional (pendingSecrets) setup is read again where no section push exists. */
+const PENDING_SETUP_RETRY_MS = 2_000;
+
+/** The no-secrets snapshot served while credentials load is followed until the authoritative setup replaces it: on a
+ *  core connection through the pushed `providerSetup` section, elsewhere by reading again. */
+function usePendingSetupFollow(api: DesktopApi, pending: boolean, setProviderSetup: (setup: RecordValue) => void) {
+  useEffect(() => {
+    if (!pending) return;
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopPushes: (() => void) | undefined;
+    const adopt = (value: unknown): boolean => {
+      const setup = record(value);
+      if (done || setup.pendingSecrets === true) return false;
+      done = true;
+      setProviderSetup(setup);
+      return true;
+    };
+    const poll = () => {
+      timer = setTimeout(async () => {
+        try {
+          const [result] = await readCapabilityBatch(api, [{ capability: 'getProviderSetup', args: [{ force: false }] }]);
+          if (result?.ok && adopt(result.value)) return;
+        } catch {
+          // A failed read is retried like a provisional answer.
+        }
+        if (!done) poll();
+      }, PENDING_SETUP_RETRY_MS);
+    };
+    const source = sectionSourceOf(window.mixdogDesktop);
+    void source
+      .core()
+      .catch(() => false)
+      .then((core) => {
+        if (done) return;
+        const store = core ? source.store() : undefined;
+        if (!store) return poll();
+        const follow = () => {
+          const entry = store.get('providerSetup');
+          if (entry) adopt(entry.value);
+        };
+        stopPushes = store.subscribe('providerSetup', follow);
+        follow();
+      });
+    return () => {
+      done = true;
+      clearTimeout(timer);
+      stopPushes?.();
+    };
+  }, [api, pending, setProviderSetup]);
 }
 
 /** A client-managed setup follows desktop sign-ins on the shared desktop-provider cadence, plus focus and reconnect. */

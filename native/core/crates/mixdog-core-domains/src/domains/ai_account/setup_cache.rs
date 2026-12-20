@@ -221,7 +221,7 @@ impl CachedProviderSetup {
                 this.0.keychain.await_prewarm().await;
                 let _ = this.cached(false, false).await;
             });
-            return Ok(inner.overlays.with_catalog_errors(inner.builder.refresh_hidden_favorites(flag_pending(quick, !ready))));
+            return Ok(inner.overlays.with_catalog_errors(inner.builder.refresh_hidden_favorites(flag_pending(quick, true))));
         }
         inner.keychain.await_prewarm().await;
         let recovered = inner.keychain.retry(unlock_keychain).await;

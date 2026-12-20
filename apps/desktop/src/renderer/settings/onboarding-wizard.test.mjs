@@ -494,6 +494,102 @@ test('API provider detail from the backend is shown literally even when it match
   assert.deepEqual(states, ['History', 'KEY-KO']);
 });
 
+test('a provisional setup is never shown as connected and is followed through same answers and failures to the authoritative one', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // The no-secrets snapshot reads configured enablement as auth; the real read finds no credential.
+  const provisional = {
+    pendingSecrets: true,
+    api: [{ id: 'gemini', name: 'Gemini API', authenticated: true }],
+    oauth: [{ id: 'anthropic-oauth', name: 'Anthropic OAuth', authenticated: true }],
+  };
+  const real = {
+    api: [{ id: 'gemini', name: 'Gemini API', authenticated: false }],
+    oauth: [{ id: 'anthropic-oauth', name: 'Anthropic OAuth', authenticated: false }],
+  };
+  // The store hands back the very same pending object while credentials load, then a read fails both ways.
+  const answers = [
+    { ok: true, value: provisional },
+    { ok: true, value: provisional },
+    { ok: true, value: provisional },
+    { ok: false, error: 'setup down' },
+    'throw',
+    { ok: true, value: real },
+  ];
+  let reads = 0;
+  await mount(t, {
+    step: 2,
+    readCapabilities: async (requests) => {
+      if (!requests.some(({ capability }) => capability === 'getProviderSetup')) return [];
+      const answer = answers[reads++];
+      if (answer === 'throw') throw new Error('bridge gone');
+      return requests.map(({ capability }) => (capability === 'getProviderSetup' ? answer : { ok: true, value: profile }));
+    },
+  });
+  const offersConnect = () =>
+    [...document.querySelectorAll('button')].some((entry) => /^(Connect|Replace|Forget)$/.test(entry.textContent.trim()));
+  const advance = async () => {
+    await act(async () => t.mock.timers.tick(2_000));
+    await act(async () => new Promise((resolve) => setImmediate(resolve)));
+  };
+  for (let read = 1; read < answers.length - 1; read += 1) {
+    assert.doesNotMatch(document.body.textContent, /Connected/);
+    assert.ok(!offersConnect());
+    assert.match(document.body.textContent, /Checking…/);
+    await advance();
+    assert.equal(reads, read + 1);
+  }
+  await advance();
+  assert.equal(reads, answers.length);
+  assert.doesNotMatch(document.body.textContent, /Connected|Checking…/);
+  assert.ok(button('Connect'));
+  await act(async () => t.mock.timers.tick(10_000));
+  assert.equal(reads, answers.length, 'an authoritative setup is not read again');
+});
+
+test('a pending follow stops at unmount', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let reads = 0;
+  const root = createRoot(document.createElement('div'));
+  const api = {
+    readCapabilities: async (requests) => {
+      reads += 1;
+      return requests.map(({ capability }) => ({
+        ok: true,
+        value: capability === 'getProviderSetup' ? { pendingSecrets: true, api: [], oauth: [] } : profile,
+      }));
+    },
+    invokeCapability: async () => ({ value: {} }),
+  };
+  await act(async () => root.render(React.createElement(OnboardingWizard, { api, onDone() {} })));
+  await act(async () => new Promise((resolve) => setImmediate(resolve)));
+  await act(async () => root.unmount());
+  await act(async () => t.mock.timers.tick(10_000));
+  assert.equal(reads, 1);
+});
+
+test('a provider with real credentials shows Connected at once without another read', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let reads = 0;
+  await mount(t, {
+    step: 2,
+    readCapabilities: async (requests) =>
+      requests.map(({ capability }) => {
+        if (capability === 'getProviderSetup') reads += 1;
+        return {
+          ok: true,
+          value:
+            capability === 'getProviderSetup'
+              ? { api: [{ id: 'gemini', name: 'Gemini API', authenticated: true, stored: true }], oauth: [] }
+              : profile,
+        };
+      }),
+  });
+  assert.match(document.body.textContent, /Connected/);
+  assert.ok(button('Replace'));
+  await act(async () => t.mock.timers.tick(10_000));
+  assert.equal(reads, 1);
+});
+
 for (const unavailable of [false, true]) {
   test(`SSH onboarding shows desktop availability without credential actions (offline=${unavailable})`, async (t) => {
     const { calls } = await mount(t, {

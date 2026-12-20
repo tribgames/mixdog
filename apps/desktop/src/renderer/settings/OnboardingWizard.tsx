@@ -424,6 +424,8 @@ function ProviderStep({
   if (setup.managedByClient === true) return <ClientManagedProviders setup={setup} />;
   const apiProviders = rows(setup.api).filter((provider) => provider.id !== 'vertex-ai');
   const oauthProviders = rows(setup.oauth);
+  // Credentials still loading: the snapshot cannot say which provider is connected.
+  const checking = setup.pendingSecrets === true;
   const forget = (provider: RecordValue) => {
     void run('forgetProviderAuth', [provider.id], `forget-${provider.id}`).then((result) => {
       if (result !== undefined) onReload();
@@ -440,18 +442,19 @@ function ProviderStep({
           The token file/store location is plumbing, not setup guidance. */}
             {oauthProviders.map((provider) => {
               const connected =
-                provider.usable === true ||
-                (provider.usable == null && Boolean(provider.authenticated) && !provider.reauthRequired);
+                !checking &&
+                (provider.usable === true ||
+                  (provider.usable == null && Boolean(provider.authenticated) && !provider.reauthRequired));
               return (
                 <div className="onboarding-provider-row" key={String(provider.id)}>
                   <div>
                     <b>{providerTitle(provider)}</b>
                     <small className={`onboarding-provider-state${connected ? ' connected' : ''}`}>
-                      {t(providerStatusText(provider))}
+                      {checking ? t('Checking…') : t(providerStatusText(provider))}
                     </small>
                   </div>
                   {/* A working login needs no Connect; Forget stays for switching. */}
-                  {!connected && (
+                  {!connected && !checking && (
                     <span className="onboarding-provider-action">
                       <OAuthControl
                         api={api}
@@ -462,7 +465,7 @@ function ProviderStep({
                       />
                     </span>
                   )}
-                  {Boolean(provider.authenticated || provider.reauthRequired) && (
+                  {!checking && Boolean(provider.authenticated || provider.reauthRequired) && (
                     <button
                       type="button"
                       className="ghost"
@@ -482,45 +485,54 @@ function ProviderStep({
         <div className="onboarding-model-section">
           <h3>{t('API keys')}</h3>
           <div className="onboarding-provider-list">
-            {apiProviders.map((provider) => (
-              <form key={String(provider.id)} onSubmit={(event) => onSaveApiKey(event, String(provider.id))}>
-                <div>
-                  <b>{providerTitle(provider)}</b>
-                  <small className={`onboarding-provider-state${provider.authenticated ? ' connected' : ''}`}>
-                    {provider.authenticated
-                      ? t('Connected')
-                      : String(provider.detail || provider.status || '') || t('API key required')}
-                  </small>
+            {apiProviders.map((provider) =>
+              checking ? (
+                <div className="onboarding-provider-row" key={String(provider.id)}>
+                  <div>
+                    <b>{providerTitle(provider)}</b>
+                    <small className="onboarding-provider-state">{t('Checking…')}</small>
+                  </div>
                 </div>
-                {!provider.authenticated && typeof provider.url === 'string' && /^https:\/\//.test(provider.url) && (
-                  <button
-                    type="button"
-                    className="ghost"
+              ) : (
+                <form key={String(provider.id)} onSubmit={(event) => onSaveApiKey(event, String(provider.id))}>
+                  <div>
+                    <b>{providerTitle(provider)}</b>
+                    <small className={`onboarding-provider-state${provider.authenticated ? ' connected' : ''}`}>
+                      {provider.authenticated
+                        ? t('Connected')
+                        : String(provider.detail || provider.status || '') || t('API key required')}
+                    </small>
+                  </div>
+                  {!provider.authenticated && typeof provider.url === 'string' && /^https:\/\//.test(provider.url) && (
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={Boolean(pending)}
+                      onClick={() => openExternalUrl(String(provider.url))}
+                    >
+                      {t('Get API key ↗')}
+                    </button>
+                  )}
+                  <input
+                    name="secret"
+                    type="password"
+                    autoComplete="off"
+                    aria-label={t('{{value0}} API key', { value0: providerTitle(provider) })}
                     disabled={Boolean(pending)}
-                    onClick={() => openExternalUrl(String(provider.url))}
-                  >
-                    {t('Get API key ↗')}
+                    placeholder={provider.authenticated ? t('Replace API key') : t('API key')}
+                    required
+                  />
+                  <button type="submit" disabled={Boolean(pending)}>
+                    {provider.authenticated ? t('Replace') : t('Connect')}
                   </button>
-                )}
-                <input
-                  name="secret"
-                  type="password"
-                  autoComplete="off"
-                  aria-label={t('{{value0}} API key', { value0: providerTitle(provider) })}
-                  disabled={Boolean(pending)}
-                  placeholder={provider.authenticated ? t('Replace API key') : t('API key')}
-                  required
-                />
-                <button type="submit" disabled={Boolean(pending)}>
-                  {provider.authenticated ? t('Replace') : t('Connect')}
-                </button>
-                {Boolean(provider.stored || (!provider.env && provider.authenticated)) && (
-                  <button type="button" className="ghost" disabled={Boolean(pending)} onClick={() => forget(provider)}>
-                    {t('Forget')}
-                  </button>
-                )}
-              </form>
-            ))}
+                  {Boolean(provider.stored || (!provider.env && provider.authenticated)) && (
+                    <button type="button" className="ghost" disabled={Boolean(pending)} onClick={() => forget(provider)}>
+                      {t('Forget')}
+                    </button>
+                  )}
+                </form>
+              )
+            )}
           </div>
         </div>
       )}
