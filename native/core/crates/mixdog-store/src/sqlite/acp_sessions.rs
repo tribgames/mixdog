@@ -18,7 +18,7 @@ use crate::schema::shared_header::HeaderFields;
 /// inspected and holds no `acpSession`; absence of a row means unknown (backfill incomplete).
 ///
 /// The triggers enforce invalidation in SQLite itself so an older v21 build updating a session's header via
-/// `UPSERT_SQL` (which always updates `summary`) or adopting a log (`log_id`) deletes any now-stale sidecar row;
+/// its catalog upsert (which always updates `summary`) or adopting a log (`log_id`) deletes any now-stale sidecar row;
 /// non-header updates (`apply_frames`, `archive`, `dirty`, `status`, `title_fold`) do not touch `summary` or `log_id`
 /// and leave the sidecar intact.
 pub(crate) const ACP_SESSIONS_DDL: &str = "\
@@ -77,7 +77,8 @@ pub(crate) fn write_acp_session<H: HeaderFields + ?Sized>(tx: &Transaction<'_>, 
     };
     tx.prepare_cached(
         "INSERT INTO acp_sessions (session, agent, agent_session) VALUES (?1, ?2, ?3)
-         ON CONFLICT(session) DO UPDATE SET agent = excluded.agent, agent_session = excluded.agent_session",
+         ON CONFLICT(session) DO UPDATE SET agent = excluded.agent, agent_session = excluded.agent_session
+         WHERE agent IS NOT excluded.agent OR agent_session IS NOT excluded.agent_session",
     )?
     .execute(params![session, agent, agent_session])?;
     Ok(())
@@ -346,7 +347,7 @@ mod tests {
             store.close();
         }
 
-        // 2. Simulate an older v21 build updating `s1` via `UPSERT_SQL` without writing `acp_sessions` — even when
+        // 2. Simulate an older v21 build updating `s1` via its catalog upsert without writing `acp_sessions` — even when
         //    `summary` text is unchanged (e.g. only `acpSession` changed in the header, which `summary` omits).
         {
             let conn = rusqlite::Connection::open(dir.path().join(crate::sqlite::INDEX_FILE)).unwrap();
@@ -368,7 +369,7 @@ mod tests {
         }
 
         // 3. Also verify the `INSERT ... ON CONFLICT(id) DO UPDATE SET summary = excluded.summary` conflict path
-        //    (the exact `UPSERT_SQL` form) and `DELETE FROM sessions` (older-build purge) both fire the triggers.
+        //    (an older build's catalog upsert form) and `DELETE FROM sessions` (older-build purge) both fire the triggers.
         {
             let conn = rusqlite::Connection::open(dir.path().join(crate::sqlite::INDEX_FILE)).unwrap();
             conn.execute(

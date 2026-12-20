@@ -168,33 +168,58 @@ pub(crate) const AGENT_ONLY_OPEN_SQL: &str = "SELECT summary, EXISTS (SELECT 1 F
     FROM sessions WHERE visibility = 'agent-only' AND closed = 0
     AND deleted = 0 AND log_id <> '' ORDER BY activity DESC, id";
 
-pub(super) const UPSERT_SQL: &str = "
-INSERT INTO sessions (id, dirty, status, damage, deleted, base_session, log_id, newest_file_no,
+/// The columns a catalog write sets on a row the index holds besides `dirty` and `deleted`, in the order of
+/// [`write_row`]'s values.
+const ROW_COLUMNS: [&str; 31] = [
+    "activity",
+    "created_at",
+    "updated_at",
+    "closed",
+    "archived_at",
+    "cwd",
+    "visibility",
+    "owner_session_id",
+    "parent_session_id",
+    "agent",
+    "source_type",
+    "classification",
+    "archived",
+    "title_kind",
+    "title_fold",
+    "preview_fold",
+    "cwd_fold",
+    "project_fold",
+    "id_fold",
+    "model_fold",
+    "source_fold",
+    "summary",
+    "title",
+    "worker",
+    "worker_tag",
+    "worker_owner",
+    "worker_host_pid",
+    "agent_tag",
+    "agent_owner",
+    "user_name",
+    "listed",
+];
+
+const INSERT_SQL: &str = "
+INSERT INTO sessions (id, dirty, deleted, base_session, log_id, id_key, status, damage, newest_file_no,
     projected_file_no, projected_offset, projected_ordinal, history_rev, row_count, visible_count,
     activity, created_at, updated_at, closed, archived_at, cwd, visibility, owner_session_id,
-    parent_session_id, agent, source_type, classification, archived, title_kind, id_key,
-    title_fold, preview_fold, cwd_fold, project_fold, id_fold, model_fold, source_fold, summary,
-    title, worker, worker_tag, worker_owner, worker_host_pid, agent_tag, agent_owner, user_name, listed)
-VALUES (?1, ?2, 'ok', NULL, ?36, ?3, ?4, 0, 0, 0, 0, 0, 0, 0,
-    ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
-    ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?37, ?38)
-ON CONFLICT(id) DO UPDATE SET
-    dirty = CASE WHEN ?28 THEN dirty ELSE excluded.dirty END,
-    deleted = max(deleted, excluded.deleted),
-    activity = excluded.activity, created_at = excluded.created_at,
-    updated_at = excluded.updated_at, closed = excluded.closed, archived_at = excluded.archived_at,
-    cwd = excluded.cwd, visibility = excluded.visibility,
-    owner_session_id = excluded.owner_session_id, parent_session_id = excluded.parent_session_id,
-    agent = excluded.agent, source_type = excluded.source_type,
-    classification = excluded.classification, archived = excluded.archived,
-    title_kind = excluded.title_kind, title_fold = excluded.title_fold,
-    preview_fold = excluded.preview_fold, cwd_fold = excluded.cwd_fold,
-    project_fold = excluded.project_fold, id_fold = excluded.id_fold,
-    model_fold = excluded.model_fold, source_fold = excluded.source_fold,
-    summary = excluded.summary, title = excluded.title, worker = excluded.worker,
-    worker_tag = excluded.worker_tag, worker_owner = excluded.worker_owner,
-    worker_host_pid = excluded.worker_host_pid, agent_tag = excluded.agent_tag,
-    agent_owner = excluded.agent_owner, user_name = excluded.user_name, listed = excluded.listed";
+    parent_session_id, agent, source_type, classification, archived, title_kind, title_fold, preview_fold,
+    cwd_fold, project_fold, id_fold, model_fold, source_fold, summary, title, worker, worker_tag,
+    worker_owner, worker_host_pid, agent_tag, agent_owner, user_name, listed)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'ok', NULL, 0, 0, 0, 0, 0, 0, 0,
+    ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29,
+    ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37)";
+
+/// The stored row's marks and, per [`ROW_COLUMNS`] column, whether the value bound at its place differs from it.
+static CHANGED_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let differs: Vec<String> = ROW_COLUMNS.iter().enumerate().map(|(at, column)| format!("{column} IS NOT ?{}", at + 2)).collect();
+    format!("SELECT dirty, deleted, {} FROM sessions WHERE id = ?1", differs.join(", "))
+});
 
 /// `sessions.listed` of each session the index can answer for, in order ([`SqliteStore::listed`]).
 pub(super) fn listed_on(c: &Connection, sessions: &[String]) -> Result<Vec<Option<Option<String>>>, DbError> {
@@ -253,7 +278,7 @@ pub(super) fn write_auto_delete_checkpoints<H: crate::schema::shared_header::Hea
         let authorized = i64::from(crate::summary::auto_deletes_checkpoints(log_id, header));
         tx.prepare_cached(
             "INSERT INTO auto_delete_checkpoints (session, authorized) VALUES (?1, ?2)
-             ON CONFLICT(session) DO UPDATE SET authorized = excluded.authorized",
+             ON CONFLICT(session) DO UPDATE SET authorized = excluded.authorized WHERE authorized IS NOT excluded.authorized",
         )?
         .execute(params![session, authorized])?;
     } else {
@@ -288,9 +313,16 @@ pub(super) fn upsert_edge(
     // upserts so older builds that do not write `acp_sessions` invalidate stale rows automatically.
     acp_sessions::write_acp_session(tx, &head.session, &head.header)?;
     write_auto_delete_checkpoints(tx, &head.session, &head.log_id, &head.header)?;
-    tx.prepare_cached("DELETE FROM archived_agents WHERE session = ?1")?.execute([&head.session])?;
-    for child in crate::archived_agent::children(&head.header) {
-        tx.prepare_cached("INSERT INTO archived_agents (session, child) VALUES (?1, ?2)")?.execute([&head.session, &child])?;
+    let children = crate::archived_agent::children(&head.header);
+    let held: Vec<String> = tx
+        .prepare_cached("SELECT child FROM archived_agents WHERE session = ?1")?
+        .query_map([&head.session], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for gone in held.iter().filter(|child| !children.contains(child)) {
+        tx.prepare_cached("DELETE FROM archived_agents WHERE session = ?1 AND child = ?2")?.execute([&head.session, gone])?;
+    }
+    for child in children.iter().filter(|child| !held.contains(child)) {
+        tx.prepare_cached("INSERT INTO archived_agents (session, child) VALUES (?1, ?2)")?.execute([&head.session, child])?;
     }
     let after = StoredRow { summary: row.summary.clone(), archived: row.archived, deleted: row.deleted, user_name: row.user_name.clone() };
     let edge = (watch && before.as_ref() != Some(&after)).then(|| RowEdge { id: row.id.clone(), before, after });
@@ -305,20 +337,38 @@ pub(super) fn add_offload_ref(tx: &Transaction<'_>, session: &str, source: &str)
 
 pub(super) fn write_offload_refs(tx: &Transaction<'_>, head: &CatalogHead) -> rusqlite::Result<()> {
     use crate::offload_sources as sets;
-    tx.prepare_cached("DELETE FROM offload_marks WHERE session = ?1")?.execute([&head.session])?;
-    if let Some((source, boot)) = sets::mark(&head.header) {
-        tx.prepare_cached("INSERT INTO offload_marks (session, source, boot) VALUES (?1, ?2, ?3)")?.execute(params![head.session, source, boot])?;
+    match sets::mark(&head.header) {
+        Some((source, boot)) => {
+            tx.prepare_cached(
+                "INSERT INTO offload_marks (session, source, boot) VALUES (?1, ?2, ?3) ON CONFLICT(session) DO UPDATE SET source = excluded.source,
+                 boot = excluded.boot WHERE source IS NOT excluded.source OR boot IS NOT excluded.boot",
+            )?
+            .execute(params![head.session, source, boot])?;
+        }
+        None => {
+            tx.prepare_cached("DELETE FROM offload_marks WHERE session = ?1")?.execute([&head.session])?;
+        }
     }
     let holds_set = sets::holds_set(&head.header);
     if holds_set {
-        tx.prepare_cached("DELETE FROM offload_refs WHERE session = ?1")?.execute([&head.session])?;
+        let keys: Vec<String> = sets::sources(&head.header).iter().map(|source| sets::segment_key(source)).collect();
+        let held: Vec<String> = tx
+            .prepare_cached("SELECT source FROM offload_refs WHERE session = ?1")?
+            .query_map([&head.session], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for gone in held.iter().filter(|key| !keys.contains(key)) {
+            tx.prepare_cached("DELETE FROM offload_refs WHERE source = ?1 AND session = ?2")?.execute([gone, &head.session])?;
+        }
     }
     for source in sets::sources(&head.header) {
         add_offload_ref(tx, &head.session, &source)?;
     }
     if holds_set {
-        tx.prepare_cached("INSERT INTO offload_known (session, ordinal, rules) VALUES (?1, NULL, ?2) ON CONFLICT(session) DO UPDATE SET ordinal = NULL, rules = excluded.rules")?
-            .execute(params![head.session, sets::RULES])?;
+        tx.prepare_cached(
+            "INSERT INTO offload_known (session, ordinal, rules) VALUES (?1, NULL, ?2) ON CONFLICT(session) DO UPDATE SET ordinal = NULL,
+             rules = excluded.rules WHERE ordinal IS NOT NULL OR rules IS NOT excluded.rules",
+        )?
+        .execute(params![head.session, sets::RULES])?;
     } else {
         tx.prepare_cached("DELETE FROM offload_known WHERE session = ?1 AND ordinal IS NULL")?.execute([&head.session])?;
     }
@@ -346,47 +396,77 @@ pub(super) fn record_offload_scan(tx: &Transaction<'_>, session: &str, ordinal: 
     Ok(())
 }
 
+/// Inserts the row, or sets only the columns whose value changed (`dirty` kept under [`DirtyMark::Keep`], `deleted` never
+/// cleared): an unchanged row is not written, and an index over columns that kept their values is not rewritten.
 pub(super) fn write_row(tx: &Transaction<'_>, row: &CatalogRow, dirty: DirtyMark, labels: &PlaceholderLabels) -> rusqlite::Result<()> {
+    use rusqlite::ToSql;
     let folds = Folds::of(row, labels);
-    tx.prepare_cached(UPSERT_SQL)?.execute(params![
-        row.id,
-        dirty != DirtyMark::Clear,
-        row.base_session,
-        row.log_id,
-        row.activity,
-        row.created_at,
-        row.updated_at,
-        row.closed,
-        row.archived_at,
-        row.cwd,
-        row.visibility,
-        row.owner_session_id,
-        row.parent_session_id,
-        row.agent,
-        row.source_type,
-        row.classification,
-        row.archived,
-        folds.title_kind.map(TitleKind::as_str),
-        session_id_key(&row.id),
-        folds.title,
-        folds.preview,
-        folds.cwd,
-        folds.project,
-        folds.id,
-        folds.model,
-        folds.source,
-        row.summary,
-        dirty == DirtyMark::Keep,
-        row.title,
-        row.worker.as_ref().map(|w| &w.map),
-        row.worker.as_ref().map(|w| &w.tag),
-        row.worker.as_ref().and_then(|w| w.owner.as_ref()),
-        row.worker.as_ref().and_then(|w| w.host_pid),
-        row.agent_tag.as_ref().map(|t| &t.tag),
-        row.agent_tag.as_ref().map(|t| &t.owner),
-        row.deleted,
-        row.user_name,
-        row.listed,
-    ])?;
+    let title_kind = folds.title_kind.map(TitleKind::as_str);
+    let worker = row.worker.as_ref();
+    let (worker_map, worker_tag) = (worker.map(|w| &w.map), worker.map(|w| &w.tag));
+    let (worker_owner, worker_host_pid) = (worker.and_then(|w| w.owner.as_ref()), worker.and_then(|w| w.host_pid));
+    let (agent_tag, agent_owner) = (row.agent_tag.as_ref().map(|t| &t.tag), row.agent_tag.as_ref().map(|t| &t.owner));
+    let values: [&dyn ToSql; ROW_COLUMNS.len()] = [
+        &row.activity,
+        &row.created_at,
+        &row.updated_at,
+        &row.closed,
+        &row.archived_at,
+        &row.cwd,
+        &row.visibility,
+        &row.owner_session_id,
+        &row.parent_session_id,
+        &row.agent,
+        &row.source_type,
+        &row.classification,
+        &row.archived,
+        &title_kind,
+        &folds.title,
+        &folds.preview,
+        &folds.cwd,
+        &folds.project,
+        &folds.id,
+        &folds.model,
+        &folds.source,
+        &row.summary,
+        &row.title,
+        &worker_map,
+        &worker_tag,
+        &worker_owner,
+        &worker_host_pid,
+        &agent_tag,
+        &agent_owner,
+        &row.user_name,
+        &row.listed,
+    ];
+    let bound = std::iter::once(&row.id as &dyn ToSql).chain(values);
+    let stored = tx
+        .prepare_cached(&CHANGED_SQL)?
+        .query_row(rusqlite::params_from_iter(bound), |r| {
+            let differs = (0..ROW_COLUMNS.len()).map(|at| r.get::<_, bool>(at + 2)).collect::<rusqlite::Result<Vec<bool>>>()?;
+            Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?, differs))
+        })
+        .optional()?;
+    let set_dirty = dirty != DirtyMark::Clear;
+    let Some((was_dirty, was_deleted, differs)) = stored else {
+        let key = session_id_key(&row.id);
+        let head: [&dyn ToSql; 6] = [&row.id, &set_dirty, &row.deleted, &row.base_session, &row.log_id, &key];
+        tx.prepare_cached(INSERT_SQL)?.execute(rusqlite::params_from_iter(head.into_iter().chain(values)))?;
+        return Ok(());
+    };
+    let mut changed: Vec<(&str, &dyn ToSql)> = Vec::new();
+    if dirty != DirtyMark::Keep && set_dirty != was_dirty {
+        changed.push(("dirty", &set_dirty));
+    }
+    if row.deleted && !was_deleted {
+        changed.push(("deleted", &row.deleted));
+    }
+    changed.extend(ROW_COLUMNS.iter().copied().zip(values).zip(&differs).filter(|(_, differs)| **differs).map(|(column, _)| column));
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let set: Vec<String> = changed.iter().enumerate().map(|(at, (column, _))| format!("{column} = ?{}", at + 2)).collect();
+    let args = std::iter::once(&row.id as &dyn ToSql).chain(changed.into_iter().map(|(_, value)| value));
+    tx.prepare_cached(&format!("UPDATE sessions SET {} WHERE id = ?1", set.join(", ")))?.execute(rusqlite::params_from_iter(args))?;
     Ok(())
 }

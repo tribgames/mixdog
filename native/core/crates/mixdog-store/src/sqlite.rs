@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::mpsc;
+use std::time::Duration;
 use std::time::Instant;
 
 pub mod acp_sessions;
@@ -115,6 +116,8 @@ pub const APPEND_ROWS: usize = 512;
 pub const APPEND_BYTES: usize = 1 << 20;
 /// SPEC R31 maintenance step bound.
 pub const STEP_ROWS: usize = 500;
+/// The window a turn's projections gather in before their append transaction commits, after another committed.
+pub const COALESCE: Duration = Duration::from_millis(100);
 /// SPEC R31: `wal_checkpoint(PASSIVE)` once the WAL holds this many pages.
 pub const WAL_CHECKPOINT_PAGES: i32 = 1000;
 /// Added to the [`rebuild_key`] value of a session a rebuild projects first (one that may hold a worker row): the order sorts

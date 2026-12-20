@@ -843,6 +843,8 @@ pub(super) struct Writer {
     /// Rows per append transaction and per maintenance step (tests shrink them).
     pub(super) append_rows: usize,
     pub(super) step_rows: usize,
+    /// The least time between two append transactions while only projections and catalog rows are queued ([`Self::held`]).
+    pub(super) coalesce: Duration,
     /// Told of the rows an append transaction changed, once it committed.
     pub(super) sink: RowSinkCell,
     /// The archive authority every row written resolves through.
@@ -912,6 +914,7 @@ impl Writer {
             archive_reads: Arc::default(),
             append_rows: APPEND_ROWS,
             step_rows: STEP_ROWS,
+            coalesce: COALESCE,
             sink: RowSinkCell::default(),
             archive: ArchiveCell::default(),
             answers: Vec::new(),
@@ -1546,6 +1549,7 @@ impl Writer {
     /// same work can still run on either side of the reply.
     pub(super) fn run(mut self, rx: mpsc::Receiver<Command>) {
         let mut draining = false;
+        let mut appended: Option<Instant> = None;
         'serve: loop {
             if self.idle() {
                 self.answer();
@@ -1573,9 +1577,47 @@ impl Writer {
                 }
             }
             self.answer();
+            if !draining && let Some(wait) = self.held(appended, Instant::now()) {
+                match rx.recv_timeout(wait) {
+                    Ok(Command::Close) => break 'serve,
+                    Ok(Command::Drain) | Err(mpsc::RecvTimeoutError::Disconnected) => draining = true,
+                    Ok(cmd) => self.take(cmd),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+                continue;
+            }
+            let serving = self.serving_queued();
             self.dispatch(draining);
+            // A transaction that left serving work behind (its bounds were reached) is followed at once.
+            if serving {
+                appended = (!self.serving_queued()).then(Instant::now);
+            }
         }
         self.answer();
+    }
+
+    /// How long the queued serving work waits for more to join its transaction: a write that follows another append
+    /// transaction within [`Self::coalesce`] waits out the rest of it, so a turn's stream of log batches commits once per
+    /// window rather than once per batch. Only fresh projections wait, none answered yet: the logs hold what they write,
+    /// and a session whose row is not clean is projected again from its log at the next start. A catalog row queued on
+    /// its own (an explicit upsert, or the row of an answered projection whose fork view is done), a retirement, a small
+    /// write (a mark, a status), or more rows than one transaction takes, go at once.
+    pub(super) fn held(&self, appended: Option<Instant>, now: Instant) -> Option<Duration> {
+        if self.projections.is_empty() || !self.upserts.is_empty() || !self.small.is_empty() {
+            return None;
+        }
+        let mut rows = 0usize;
+        for pending in &self.projections {
+            if pending.retire.is_some() || pending.next > 0 {
+                return None;
+            }
+            rows += pending.projection.frames.iter().map(ProjectedFrame::rows).sum::<usize>();
+        }
+        if rows + self.projections.len() >= self.append_rows {
+            return None;
+        }
+        let due = appended? + self.coalesce;
+        due.checked_duration_since(now).filter(|wait| !wait.is_zero())
     }
 
     /// One transaction, after which [`Self::run`] takes what arrived meanwhile and decides again. What the serving core

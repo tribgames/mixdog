@@ -5666,7 +5666,7 @@ async fn auto_delete_checkpoint_handoff_waits_for_fork_survives_rebuild_and_revo
         let count: i64 = db.query_row("SELECT count(*) FROM auto_delete_checkpoints WHERE session = 'revoked'", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 0, "re-projection without deleted: true must clear the sidecar row");
     }
-    // `UPSERT_SQL` preserves `deleted = 1` monotonically, so `sessions.deleted` stays 1 while the
+    // The catalog write preserves `deleted = 1` monotonically, so `sessions.deleted` stays 1 while the
     // sidecar row is cleared (unknown); `deleted_head(..., None)` below resolves it back to `0`.
     env.store.upsert(deleted_head("revoked", LOG_ID, Some(json!(LOG_ID))), DirtyMark::Clear).await.unwrap();
     assert!(env.store.has_auto_delete_checkpoint_intents().await.unwrap());
