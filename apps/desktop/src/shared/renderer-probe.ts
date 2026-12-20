@@ -1,6 +1,9 @@
 export const RENDERER_PROBE_FLAG_FILE = 'renderer-profile.on';
-/** `renderer-profile.on` stays active while its file mtime is not in the future and is younger than 24 h; recreating or touching it starts a fresh window. */
+/** `renderer-profile.on` stays active while its file mtime is not in the future (beyond `RENDERER_PROBE_FLAG_CLOCK_SKEW_MS`) and is younger than 24 h; recreating or touching it starts a fresh window. */
 export const RENDERER_PROBE_FLAG_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+/** How far ahead of `Date.now()` a flag's mtime may read and still count as written now: on Windows the file-system
+ *  timestamp of a just-written file can lead `Date.now()` by a millisecond. */
+export const RENDERER_PROBE_FLAG_CLOCK_SKEW_MS = 1000;
 export const RENDERER_PROBE_LOG_FILE = 'renderer-perf.jsonl';
 
 export interface DesktopRendererProbeScript {
@@ -40,7 +43,7 @@ export interface DesktopRendererProbeSummary {
 export type DesktopRendererProbeRecord = DesktopRendererProbeFrame | DesktopRendererProbeSummary;
 
 export interface DesktopRendererProbeApi {
-  /** Whether the flag file exists with a non-future mtime younger than `RENDERER_PROBE_FLAG_MAX_AGE_MS` (24 h). */
+  /** Whether the flag file exists with a non-future mtime (`RENDERER_PROBE_FLAG_CLOCK_SKEW_MS` allowed) younger than `RENDERER_PROBE_FLAG_MAX_AGE_MS` (24 h). */
   enabled(): Promise<boolean>;
   /** Counts the IPC messages each channel receives (on), or stops and forgets. */
   countIpc(on: boolean): void;

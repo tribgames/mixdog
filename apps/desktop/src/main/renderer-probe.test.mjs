@@ -5,7 +5,11 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { installRendererPerfProbe } from '../renderer/renderer-perf-probe.ts';
-import { RENDERER_PROBE_FLAG_FILE, RENDERER_PROBE_FLAG_MAX_AGE_MS } from '../shared/renderer-probe.ts';
+import {
+  RENDERER_PROBE_FLAG_CLOCK_SKEW_MS,
+  RENDERER_PROBE_FLAG_FILE,
+  RENDERER_PROBE_FLAG_MAX_AGE_MS,
+} from '../shared/renderer-probe.ts';
 import {
   PROBE_MAX_CHANNELS,
   PROBE_MAX_PENDING_LINES,
@@ -161,7 +165,23 @@ test('renderer-profile.on expires 24 h after its mtime and touching it starts a 
   utimesSync(flagPath, new Date(nowMs), new Date(nowMs));
   assert.equal(await log.enabled(), true, 'touched flag re-enables the probe');
 
+  // A just-written flag whose mtime leads the clock by the file system's skew counts as written now.
+  utimesSync(flagPath, new Date(nowMs + 1), new Date(nowMs + 1));
+  assert.equal(await log.enabled(), true, 'mtime 1 ms ahead of now is a fresh flag');
+  utimesSync(
+    flagPath,
+    new Date(nowMs + RENDERER_PROBE_FLAG_CLOCK_SKEW_MS),
+    new Date(nowMs + RENDERER_PROBE_FLAG_CLOCK_SKEW_MS)
+  );
+  assert.equal(await log.enabled(), true, 'mtime at the skew bound is a fresh flag');
+
   // A future mtime cannot activate or extend the 24 h window.
+  utimesSync(
+    flagPath,
+    new Date(nowMs + RENDERER_PROBE_FLAG_CLOCK_SKEW_MS + 1),
+    new Date(nowMs + RENDERER_PROBE_FLAG_CLOCK_SKEW_MS + 1)
+  );
+  assert.equal(await log.enabled(), false, 'mtime past the skew bound disables the probe');
   utimesSync(flagPath, new Date(nowMs + 60_000), new Date(nowMs + 60_000));
   assert.equal(await log.enabled(), false, 'future mtime disables the probe');
   await log.write(frame());

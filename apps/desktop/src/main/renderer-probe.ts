@@ -4,6 +4,7 @@ import type { BrowserWindow, IpcMainEvent } from 'electron';
 
 import { DESKTOP_IPC } from '../shared/contract';
 import {
+  RENDERER_PROBE_FLAG_CLOCK_SKEW_MS,
   RENDERER_PROBE_FLAG_FILE,
   RENDERER_PROBE_FLAG_MAX_AGE_MS,
   RENDERER_PROBE_LOG_FILE,
@@ -133,8 +134,9 @@ export function rendererProbeLine(message: unknown, at = new Date(), droppedLine
 }
 
 /** The flag check and the bounded log: one file, rotated once to `.1` when full.
- *  `renderer-profile.on` stays active while its modification time is not in the future and is
- *  younger than 24 h (`RENDERER_PROBE_FLAG_MAX_AGE_MS`); touching or recreating it starts a fresh window. */
+ *  `renderer-profile.on` stays active while its modification time is not in the future (beyond
+ *  `RENDERER_PROBE_FLAG_CLOCK_SKEW_MS`) and is younger than 24 h (`RENDERER_PROBE_FLAG_MAX_AGE_MS`); touching or
+ *  recreating it starts a fresh window. */
 export function createRendererProbeLog(dataDir: () => string = mixdogDataDirectory, now: () => number = Date.now) {
   let on = false;
   let size: number | null = null;
@@ -142,12 +144,12 @@ export function createRendererProbeLog(dataDir: () => string = mixdogDataDirecto
   let dropped = 0;
   let writes: Promise<void> = Promise.resolve();
   return {
-    /** Re-reads the flag; records are written only while the flag exists with `0 <= now - mtime < 24 h`. */
+    /** Re-reads the flag; records are written only while the flag exists with `-skew <= now - mtime < 24 h`. */
     async enabled(): Promise<boolean> {
       on = await stat(join(dataDir(), RENDERER_PROBE_FLAG_FILE)).then(
         (stats) => {
           const ageMs = now() - Math.floor(stats.mtimeMs);
-          return ageMs >= 0 && ageMs < RENDERER_PROBE_FLAG_MAX_AGE_MS;
+          return ageMs >= -RENDERER_PROBE_FLAG_CLOCK_SKEW_MS && ageMs < RENDERER_PROBE_FLAG_MAX_AGE_MS;
         },
         () => false
       );
