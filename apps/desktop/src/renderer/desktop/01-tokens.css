@@ -76,7 +76,7 @@
   /* Surface-base: translucent plate used by chat bubbles. */
   --mx-surface-plate: rgba(255, 255, 255, 0.035);
   /* Container grammar, every theme: cards (settings groups, usage groups,
-     code blocks, tables, charts) have no fill of their own — one hairline
+     code blocks, tables) have no fill of their own — one hairline
      frame on whatever surface holds them. Controls and chips are flat fills. */
   --mx-item-surface: transparent;
   --mx-item-outline: var(--mx-card-outline);

@@ -676,9 +676,9 @@ function quotaCards(loaded: Row, windowView: boolean, now: number, summary: Row)
   };
   let paceNote = '';
   if (paceDelta !== null && Math.round(paceDelta) > 0) {
-    paceNote = t('{{points}} pts ahead of an even pace', { points: Math.round(paceDelta) });
+    paceNote = t('{{points}} pts over pace', { points: Math.round(paceDelta) });
   } else if (paceDelta !== null && Math.round(paceDelta) < 0) {
-    paceNote = t('{{points}} pts behind an even pace', { points: Math.round(-paceDelta) });
+    paceNote = t('{{points}} pts under pace', { points: Math.round(-paceDelta) });
   }
   const spanMs = statsNumber(focus.endMs) - statsNumber(focus.startMs);
   const unitFor = (ms: number) => (ms > DAY_MS ? DAY_MS : HOUR_MS);

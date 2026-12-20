@@ -140,15 +140,23 @@ function buildSurface() {
           let generation = 0;
           // A history question names its page and no view; the second page is
           // the answer's olderPage. All answers with its own view and no dates.
-          window.renderQuota = (value) => {
+          // A held render answers only once window.releaseQuota() is called, so
+          // the loading frame can be measured.
+          window.renderQuota = (value, held = false) => {
             focusQuotaUsage("anthropic-oauth");
             const answer = (question) => {
               if (question.page === 1 && !question.view) return { ...value, ...value.olderPage };
               if (question.view === "year") return { ...value, view: "year", period: {} };
               return value;
             };
+            let release = () => {};
+            const gate = held ? new Promise((resolve) => { release = resolve; }) : null;
+            window.releaseQuota = () => release();
             const api = {
-              invokeCapability: ({ args: [question = {}] = [] }) => Promise.resolve({ value: answer(question) }),
+              invokeCapability: async ({ args: [question = {}] = [] }) => {
+                if (gate) await gate;
+                return { value: answer(question) };
+              },
             };
             flushSync(() =>
               root.render(<CommandSurface key={"quota" + generation++} surface="stats" open onClose={() => {}} api={api} />)
@@ -853,5 +861,155 @@ test('on a phone the four summary figures stand two by two, however short they a
     assert.equal(cards[0].left, cards[2].left, `the columns line up ${label}`);
     assert.equal(cards[1].left, cards[3].left, `the columns line up ${label}`);
   }
+  assert.deepEqual(errors, [], 'no renderer errors');
+});
+
+// Used 75% two hours into a five-hour window: 35 points over an even pace.
+function pacedQuotaAnswer() {
+  const answer = quotaAnswer();
+  return {
+    ...answer,
+    focus: { ...answer.focus, usedPct: 75, peak: 75, paced: true },
+    summary: { ...answer.summary, costPerPercent: 28.3 },
+  };
+}
+
+test('every summary figure is a framed card, the cards share one height, and the pace note stays on one line', async (t) => {
+  const { page, errors } = await openSurface(t);
+  const surfaces = [
+    { kind: 'token usage', render: () => window.renderStats(), notes: 0 },
+    { kind: 'OAuth usage', render: (value) => window.renderQuota(value), notes: 2 },
+  ];
+  for (const width of [375, 1160]) {
+    await page.setViewport({ width, height: 900 });
+    await page.evaluate((mobile) => {
+      document.documentElement.toggleAttribute('data-mixdog-mobile-tabs', mobile);
+    }, width < 681);
+    for (const surface of surfaces) {
+      await page.evaluate(`(${surface.render})(${JSON.stringify(pacedQuotaAnswer())})`);
+      await page.waitForFunction(
+        (notes) =>
+          document.querySelectorAll('.stats-card > b').length === 4 &&
+          document.querySelectorAll('.stats-card > em').length === notes &&
+          !document.querySelector('.stats-value-skeleton'),
+        { timeout: 5000 },
+        surface.notes
+      );
+      const layout = await page.evaluate(async () => {
+        await document.fonts.ready;
+        const framed = (node) => {
+          const style = getComputedStyle(node);
+          return /0px 0px 0px 1px/.test(style.boxShadow) || style.borderTopWidth === '1px';
+        };
+        const cards = [...document.querySelectorAll('.stats-card')].map((card) => {
+          const rect = card.getBoundingClientRect();
+          const note = card.querySelector('em');
+          return {
+            framed: framed(card),
+            radius: getComputedStyle(card).borderTopLeftRadius,
+            filled: getComputedStyle(card).backgroundColor !== 'rgba(0, 0, 0, 0)',
+            top: Math.round(rect.top),
+            height: Math.round(rect.height),
+            note: note && {
+              text: note.textContent,
+              top: Math.round(note.getBoundingClientRect().top),
+              lines: Math.round(note.getBoundingClientRect().height / parseFloat(getComputedStyle(note).lineHeight)),
+              clipped: note.scrollWidth > note.clientWidth,
+            },
+          };
+        });
+        return {
+          cards,
+          blocks: [
+            ...document.querySelectorAll('.stats-surface :is(.stats-mix, .stats-trend, .usage-table-shell)'),
+          ].map((node) => ({ name: node.className, framed: framed(node) })),
+        };
+      });
+      const label = `${surface.kind} at ${width}px: ${JSON.stringify(layout)}`;
+      assert.ok(
+        layout.cards.every((card) => card.framed && card.filled && card.radius === '10px'),
+        `each figure wears the card frame ${label}`
+      );
+      assert.equal(new Set(layout.cards.map((card) => card.height)).size, 1, `every card is one height ${label}`);
+      assert.ok(layout.blocks.length >= 3, `the mix, trend and table are present ${label}`);
+      assert.ok(
+        layout.blocks.every((block) => block.framed),
+        `the mix, trend and table wear the card frame ${label}`
+      );
+      const notes = layout.cards.filter((card) => card.note).map((card) => card.note);
+      for (const note of notes) {
+        assert.equal(note.lines, 1, `the note "${note.text}" keeps one line ${label}`);
+        assert.equal(note.clipped, false, `the note "${note.text}" fits its card ${label}`);
+      }
+      for (const top of new Set(layout.cards.map((card) => card.top))) {
+        const row = layout.cards.filter((card) => card.top === top && card.note);
+        assert.ok(
+          new Set(row.map((card) => card.note.top)).size <= 1,
+          `the lines under a row's figures align ${label}`
+        );
+      }
+      if (surface.notes) {
+        assert.ok(
+          notes.some((note) => note.text === '35 pts over pace'),
+          `the pace note reads short ${label}`
+        );
+      }
+    }
+  }
+  assert.deepEqual(errors, [], 'no renderer errors');
+});
+
+test('the subscription cards hold their height while loading, so the notes arriving move nothing below', async (t) => {
+  const { page, errors } = await openSurface(t);
+  const measure = () =>
+    page.evaluate(() => ({
+      // Layout pixels, from the cards' own top: the dialog's fit scale and the
+      // controls above may still settle.
+      cards: [...document.querySelectorAll('.stats-card')].map((card) => card.offsetHeight),
+      mixTop: document.querySelector('.quota-mix').offsetTop - document.querySelector('.stats-cards').offsetTop,
+      notes: document.querySelectorAll('.stats-card > em').length,
+    }));
+  for (const width of [375, 1160]) {
+    await page.setViewport({ width, height: 900 });
+    await page.evaluate((mobile) => {
+      document.documentElement.toggleAttribute('data-mixdog-mobile-tabs', mobile);
+    }, width < 681);
+    await page.evaluate((value) => window.renderQuota(value, true), pacedQuotaAnswer());
+    await page.waitForFunction(
+      () => document.querySelectorAll('.stats-card').length === 4 && document.querySelector('.quota-mix'),
+      { timeout: 5000 }
+    );
+    const loading = await measure();
+    await page.evaluate(() => window.releaseQuota());
+    await page.waitForFunction(() => document.querySelectorAll('.stats-card > em').length === 2, { timeout: 5000 });
+    const loaded = await measure();
+    const label = `at ${width}px: ${JSON.stringify({ loading, loaded })}`;
+    assert.equal(loading.notes, 0, `the notes wait for the data ${label}`);
+    assert.deepEqual(loaded.cards, loading.cards, `no card grows ${label}`);
+    assert.equal(loaded.mixTop, loading.mixTop, `the mix below stays put ${label}`);
+  }
+  assert.deepEqual(errors, [], 'no renderer errors');
+});
+
+test('each token usage provider keeps its separator; only the table card ends without one', async (t) => {
+  const { page, errors } = await openSurface(t);
+  await page.setViewport({ width: 1160, height: 900 });
+  await page.evaluate(() => document.documentElement.toggleAttribute('data-mixdog-mobile-tabs', false));
+  await page.evaluate(() => window.renderStats());
+  await page.waitForSelector('.stats-table:not(.usage-two-line) > tbody.stats-provider', { timeout: 5000 });
+  // A second provider group, as a period with two providers renders it.
+  const edges = await page.evaluate(() => {
+    const table = document.querySelector('.stats-table');
+    const group = table.querySelector('tbody.stats-provider');
+    table.append(group.cloneNode(true));
+    return [...table.tBodies].map(
+      (body) => getComputedStyle(body.rows[body.rows.length - 1].cells[0]).borderBottomWidth
+    );
+  });
+  assert.deepEqual(
+    edges,
+    ['1px', '0px'],
+    `the first group ends on a hairline, the last on the card frame: ${JSON.stringify(edges)}`
+  );
   assert.deepEqual(errors, [], 'no renderer errors');
 });

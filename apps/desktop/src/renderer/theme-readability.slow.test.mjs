@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
+import { plateTones } from './skin-color';
+import { SKIN_MANIFEST } from './skin-manifest';
 import { freshPage } from './test-support/shared-chrome.mjs';
 
 // Execute the production palette functions without starting Monaco workers or
@@ -43,6 +45,28 @@ function contrast(foreground, background) {
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
 
+/** A computed colour, `rgb(…)` or `color(srgb …)`, as #rrggbb. */
+function computedHex(color) {
+  const srgb = color.startsWith('color(srgb');
+  return `#${color
+    .match(/[\d.]+/g)
+    .slice(0, 3)
+    .map((value) =>
+      Math.round(srgb ? Number(value) * 255 : Number(value))
+        .toString(16)
+        .padStart(2, '0')
+    )
+    .join('')}`;
+}
+
+/** A figure's caption and its warning note stay readable on the card's raised plate. */
+function cardInkReadable(paper, label) {
+  for (const id of ['paper-card-label', 'paper-card-note']) {
+    const ratio = contrast(computedHex(paper[id].color), computedHex(paper['paper-card'].bg));
+    assert.ok(ratio >= 4.5, `${label}: ${id} ${paper[id].color} on ${paper['paper-card'].bg} = ${ratio.toFixed(2)}`);
+  }
+}
+
 test('theme palettes, panel surfaces and italic labels remain readable in dark and white', async (t) => {
   const page = await freshPage(t);
   await page.setContent(`
@@ -68,6 +92,7 @@ test('theme palettes, panel surfaces and italic labels remain readable in dark a
     './desktop/25-scm-dock.css',
     './desktop/28-usage-explorer.css',
     './desktop/30-dialogs.css',
+    './desktop/33-skin.css',
     './settings/settings.css',
   ]) {
     await page.addStyleTag({ content: await readFile(new URL(file, import.meta.url), 'utf8') });
@@ -472,7 +497,12 @@ test('theme palettes, panel surfaces and italic labels remain readable in dark a
             </table>
             <nav class="quota-history-pager" id="paper-pager"></nav>
           </div>
-          <section class="stats-surface"><div class="stats-trend" id="paper-chart"></div></section>
+          <section class="stats-surface">
+            <div class="stats-trend" id="paper-chart"></div>
+            <div class="stats-card" data-tone="warning" id="paper-card">
+              <small id="paper-card-label">Used</small><b>55%</b><em id="paper-card-note">35 pts over pace</em>
+            </div>
+          </section>
           <button class="mx-icon-button stats-period-arrow" id="paper-arrow" style="transition:none">‹</button>
           <div class="tool-panel" id="paper-tool"><div class="tool-section-header" id="paper-tool-head"></div></div>
           <div class="notice" id="paper-notice"></div>
@@ -498,6 +528,9 @@ test('theme palettes, panel surfaces and italic labels remain readable in dark a
             'paper-group-row',
             'paper-pager',
             'paper-chart',
+            'paper-card',
+            'paper-card-label',
+            'paper-card-note',
             'paper-arrow',
             'paper-tool',
             'paper-tool-head',
@@ -520,7 +553,7 @@ test('theme palettes, panel surfaces and italic labels remain readable in dark a
         return {
           elements,
           tones: Object.fromEntries(
-            ['bg-base', 'window-band', 'workspace-sheet', 'border-muted', 'surface-plate'].map((name) => [
+            ['bg-base', 'bg-layer-1', 'window-band', 'workspace-sheet', 'border-muted', 'surface-plate'].map((name) => [
               name,
               tone(name),
             ])
@@ -535,9 +568,11 @@ test('theme palettes, panel surfaces and italic labels remain readable in dark a
         assert.equal(paper[id].bg, clear, `${theme}: ${id}`);
         assert.match(paper[id].shadow, /0px 0px 0px 1px/, `${theme}: ${id}`);
       }
-      // The usage dialog's blocks part by space alone: its chart wears no card.
-      assert.equal(paper['paper-chart'].bg, clear, theme);
-      assert.equal(paper['paper-chart'].shadow, 'none', theme);
+      // The usage dialog's figures and charts keep a raised plate inside their frame.
+      assert.equal(paper['paper-chart'].bg, tones['bg-layer-1'], theme);
+      assert.match(paper['paper-chart'].shadow, /0px 0px 0px 1px/, theme);
+      assert.equal(paper['paper-card'].bg, tones['bg-layer-1'], theme);
+      cardInkReadable(paper, theme);
       // Tool output sits bare inside its list card, which is the one frame.
       assert.equal(paper['paper-tool'].bg, clear, theme);
       assert.equal(paper['paper-tool'].shadow, 'none', theme);
@@ -562,6 +597,34 @@ test('theme palettes, panel surfaces and italic labels remain readable in dark a
       assert.equal(paper['paper-arrow'].bg, clear, theme);
       assert.match(paper['paper-arrow'].border, /^0px /, theme);
     }
+    // Every skin's look, mode and plate tone: the card's ink on its raised plate.
+    for (const skin of SKIN_MANIFEST) {
+      for (const theme of ['light', 'dark']) {
+        for (const plate of ['tint', 'light', 'dark']) {
+          const plateTone = plateTones(plate, theme, skin.cast);
+          await page.evaluate(
+            ({ id, plate, plateTone }) => {
+              const root = document.documentElement;
+              root.dataset.mixdogSkin = id;
+              root.dataset.mixdogSkinPlate = plate;
+              root.style.setProperty('--mx-skin-tint', plateTone.tint);
+              root.style.setProperty('--mx-skin-ink', plateTone.ink);
+              root.style.setProperty('--mx-skin-chrome-ink', plateTone.ink);
+              root.style.setProperty('--mx-skin-chrome-muted', plateTone.muted);
+            },
+            { id: skin.id, plate, plateTone }
+          );
+          const { elements: paper } = await read(theme);
+          cardInkReadable(paper, `${skin.id} ${theme} ${plate}`);
+        }
+      }
+    }
+    await page.evaluate(() => {
+      const root = document.documentElement;
+      delete root.dataset.mixdogSkin;
+      delete root.dataset.mixdogSkinPlate;
+      for (const name of ['tint', 'ink', 'chrome-ink', 'chrome-muted']) root.style.removeProperty(`--mx-skin-${name}`);
+    });
     await page.evaluate(() => document.getElementById('paper-window').remove());
   });
   t.diagnostic(

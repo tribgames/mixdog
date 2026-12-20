@@ -179,8 +179,7 @@
   flex-direction: column;
   flex: 0 0 auto;
   min-height: 0;
-  /* Blocks part by space alone: no block carries a card of its own. */
-  gap: 20px;
+  gap: 12px;
 }
 /* One toolbar row of the app's own controls: the period dropdown (the
    secondary plate), a segmented switch where a window is picked, and the
@@ -290,12 +289,13 @@ html[data-mixdog-mobile-tabs] .stats-custom-range {
 html[data-mixdog-mobile-tabs] .stats-custom-range > button {
   height: var(--mx-touch-min);
 }
-/* Summary figures: type carries them, no card. A label over its figure, the
-   figures one row 40px apart, wrapping on a narrow shell. */
+/* Summary figures: one framed card each, every card in the grid one height so
+   the figures and the lines under them align across a row. */
 .stats-cards {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 40px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  grid-auto-rows: 1fr;
+  gap: 8px;
 }
 .stats-value-skeleton {
   width: 6ch;
@@ -312,6 +312,17 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  padding: 10px 12px;
+  border-radius: var(--mx-radius-lg);
+  background: var(--mx-bg-layer-1);
+  box-shadow: var(--mx-card-outline);
+}
+/* A subscription's cards keep room for the line under the figure from the
+   first frame: it arrives with the data, and the rows must not grow then.
+   Caption, figure and note lines, their two gaps and the padding. */
+.quota-surface .stats-card {
+  box-sizing: border-box;
+  min-height: calc(var(--mx-line-meta) * 2 + var(--mx-line-page-title) + 24px);
 }
 /* Ramp: caption 13 (the app's meta tier), figure at the page-title tier so it
    leads the table's 14px numbers. */
@@ -333,7 +344,7 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
 }
 /* A note several figures share reads once, under the row. */
 .stats-note {
-  margin: -12px 0 0;
+  margin: -4px 0 0;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
   line-height: var(--mx-line-meta);
@@ -421,15 +432,9 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
 :root :is(.stats-provider-row td, .quota-history-pager) {
   background: transparent;
 }
-/* The usage dialog's tables wear no card: the header names its columns over a
-   hairline, every row ends on one, and the first and last columns meet the
-   body's edges like the figures above. The header stays opaque over the rows
-   scrolling under it with the dialog's own surface. */
-:root .stats-surface .usage-table-shell {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
+/* Inside the table card the header names its columns over a hairline and
+   every row ends on one. The header stays opaque over the rows scrolling
+   under it with the dialog's own surface. */
 :where(.stats-surface) .usage-table:not(.usage-two-line) th {
   height: 32px;
   padding: 0 8px;
@@ -444,16 +449,18 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
   height: 40px;
   padding: 6px 8px;
   border-top: 0;
+  border-bottom: var(--mx-hairline) solid var(--mx-border-muted);
 }
-:where(.stats-surface) .usage-table:not(.usage-two-line) td,
-:where(.stats-surface) .usage-table:not(.usage-two-line) tbody tr:last-child td {
+/* Each provider group is its own <tbody>: its last row still parts it from the
+   next group; only the table's last row ends on the card's frame. */
+:where(.stats-surface) .usage-table:not(.usage-two-line) tbody:not(:last-of-type) tr:last-child td {
   border-bottom: var(--mx-hairline) solid var(--mx-border-muted);
 }
 :where(.stats-surface) .usage-table:not(.usage-two-line) :is(th, td):first-child {
-  padding-inline-start: 0;
+  padding-inline-start: 12px;
 }
 :where(.stats-surface) .usage-table:not(.usage-two-line) :is(th, td):last-child {
-  padding-inline-end: 0;
+  padding-inline-end: 12px;
 }
 .stats-provider:first-of-type .stats-provider-row td {
   border-top: 0;
@@ -558,15 +565,18 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
   white-space: nowrap;
 }
 
-/* Token mix and daily trend sit on the dialog surface with no card. Cache
-   outweighs real traffic by orders of magnitude on a long session, which is
-   exactly why it is shown as a proportion here instead of being folded into
-   the token total. */
+/* Token mix and daily trend are framed cards. Cache outweighs real traffic
+   by orders of magnitude on a long session, which is exactly why it is shown
+   as a proportion here instead of being folded into the token total. */
 .stats-mix,
 .stats-trend {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--mx-radius-lg);
+  background: var(--mx-bg-layer-1);
+  box-shadow: var(--mx-card-outline);
 }
 .stats-mix header,
 .stats-trend header {
@@ -944,9 +954,9 @@ html[data-mixdog-mobile-tabs] .stats-trend-detail-heading button {
 .request-log-table .request-log-col-cost {
   width: 76px;
 }
-/* The last column meets the body's edge, so "Substituted" needs its full width. */
+/* "Substituted" fits whole beside the table card's end padding. */
 .request-log-table .request-log-col-status {
-  width: 88px;
+  width: 100px;
 }
 .request-log-table td {
   overflow: hidden;
@@ -1079,26 +1089,26 @@ html[data-mixdog-mobile-tabs] .stats-trend-detail-heading button {
   border-radius: var(--mx-radius-hair) var(--mx-radius-hair) 0 0;
   background: var(--mx-text);
 }
-/* A card may add one line under its figure: what it means right now. */
+/* A card may add one line under its figure: what it means right now. It never
+   wraps, so every card keeps the grid's one height. */
 .stats-card em {
   overflow: hidden;
   color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
+  font-size: var(--mx-font-micro);
   font-style: normal;
   line-height: var(--mx-line-meta);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.quota-surface .stats-card em {
-  overflow: visible;
-  text-overflow: clip;
-  white-space: pre-line;
-  overflow-wrap: anywhere;
-}
 /* A pace worth noticing tints the line that says so, never the figure: a
    subscription used hard on purpose is not an alarm. */
 .stats-card:is([data-tone="warning"], [data-tone="danger"]) em {
   color: var(--mx-warning);
+}
+/* A light picture-colour plate sits close to the warning ink, and the card's
+   raised fill took it under 4.5:1: a tenth of the plate's own ink holds it. */
+:root[data-mixdog-skin] .stats-card:is([data-tone="warning"], [data-tone="danger"]) em {
+  color: color-mix(in srgb, var(--mx-warning) 90%, var(--mx-text));
 }
 
 /* Subscription usage: the provider's own quota meter over time. A model's
@@ -1570,7 +1580,7 @@ button.quota-chart-slot[aria-expanded="true"] {
   .stats-cards {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 14px 16px;
+    gap: 8px;
   }
   /* TOK/S (the fourth column in the token and subscription tables) stays;
      the other optional columns fold away. */
@@ -1678,9 +1688,9 @@ button.quota-chart-slot[aria-expanded="true"] {
   flex-wrap: wrap;
   align-items: baseline;
   column-gap: 6px;
-  padding: 10px 0;
+  padding: 10px 12px;
 }
-/* Rows part by hairlines and meet the body's edges: no header plate. */
+/* Rows part by hairlines inside the table card: no header plate. */
 .usage-table.usage-two-line thead tr {
   row-gap: 2px;
   border-bottom: var(--mx-hairline) solid var(--mx-border-muted);

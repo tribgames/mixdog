@@ -192,8 +192,9 @@
   --mx-rail-item-outline-active: color-mix(in srgb, var(--mx-text) 18%, transparent);
 }
 /* Cards drop their plate and keep only their hairline, so settings groups,
-   usage tables/charts, dialog lists, tool output and notices all read as
-   framed cards on whichever surface holds them. */
+   usage tables, dialog lists, tool output and notices all read as framed
+   cards on whichever surface holds them. The usage figures and charts keep
+   their raised plate (28-usage-explorer.css). */
 :root
   :is(
     .settings-group-body,
@@ -202,9 +203,6 @@
     .extensions-dialog-facts,
     .extensions-item-list,
     .usage-table-shell,
-    .stats-card,
-    .stats-mix,
-    .stats-trend,
     .tool-panel,
     .notice,
     .approval-detail,
