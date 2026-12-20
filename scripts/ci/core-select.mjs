@@ -583,7 +583,6 @@ export function selectCore({
   all = false,
   shipped = false,
   release = false,
-  event = '',
   shippingDispatch = false,
   gate = '',
   ownMachines = [],
@@ -713,13 +712,9 @@ export function selectCore({
     mixdogd_matrix_linux: JSON.stringify({ include: mixdogdLinuxMatrix }),
     mixdogd_matrix_windows: JSON.stringify({ include: mixdogdWindowsMatrix }),
     test_matrix_linux: JSON.stringify({ include: test.linux }),
-    // On pushes the independent jobs otherwise line up in front of lint on the same runner.
-    // A release keeps the local runner rather than depend on hosted macOS capacity.
-    macos_side:
-      ownMachines.includes(OWN_MACS.macos_side) &&
-      !(event === 'push' && !release && lint.some(({ runner }) => runner === OWN_MACS.macos_side))
-        ? OWN_MACS.macos_side
-        : 'macos-15',
+    // Also when lint runs there: the side jobs queue behind it, but a push's hosted macOS job went unacquired for 15 minutes
+    // ("not acquired by Runner of type hosted even after multiple attempts") and failed the gate.
+    macos_side: ownMachines.includes(OWN_MACS.macos_side) ? OWN_MACS.macos_side : 'macos-15',
     // Where macOS builds and tests (core-tests-macos): the M4 while it is on.
     macos_build: build.macos[0]?.runner ?? SYSTEMS.find((system) => system.os === 'macos').runner,
     // Where Windows builds and tests (core-tests-windows): the PC while it is on.
@@ -760,7 +755,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     all: args.all,
     shipped: args.shipped,
     release: args.release,
-    event: process.env.EVENT_NAME,
     shippingDispatch: args.shippingDispatch,
     gate: args.gate ?? process.env.GATE_NAME ?? '',
     ownMachines: args.ownMachines,

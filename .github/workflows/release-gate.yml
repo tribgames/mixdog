@@ -4,9 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
-  # A push to main is the full gate of its commit: the core on the three systems, every lane, the reconciliation. A pull
-  # request runs the core on Linux only, on the crates its change can affect. No nightly run: it tested the commit a push had
-  # tested (docs/testing.md, "Which run proves what").
+  # A push to main that changes a shared input (step `paths`, SHARED_RE) is the full gate of its commit: the core on the three
+  # systems, every lane, the reconciliation. Any other push and a pull request run the core on Linux only, on the crates the
+  # change can affect. No nightly run: it tested the commit a push had tested (docs/testing.md, "Which run proves what").
   workflow_dispatch:
     inputs:
       full_gate:
@@ -82,8 +82,8 @@ env:
 #      +--> core-lint (clippy + plain stable compile in one pass)   core-doctests   core-real
 #      +--> runtime, runtime-macos, desktop*, relay*, spawn, packages, patch, graph, ... (independent)
 #
-# A pull request builds and tests on Linux only the crates the change can affect and the
-# crates that depend on them (scripts/ci/core-select.mjs); the full gate (a push to main, every gate call, a
+# A pull request and a push of no shared input build and test on Linux only the crates the change can affect and the
+# crates that depend on them (scripts/ci/core-select.mjs); the full gate (a push of shared inputs, every gate call, a
 # manual full_gate run) runs every crate on the three systems. The Rust jobs restore
 # the compiled third-party dependencies from a cache that a build of every crate on main refreshes
 # (and mixdogd-linux / mixdogd-windows keep their own daemon-only caches on hosted main runs). The dev mixdogd is built on a
@@ -194,7 +194,7 @@ jobs:
         env:
           PROVEN: ${{ steps.proof.outputs.proven }}
           EVENT_NAME: ${{ github.event_name }}
-          FULL_GATE: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_gate) }}
+          FULL_GATE: ${{ github.event_name == 'workflow_dispatch' && inputs.full_gate }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_BASE: ${{ github.event.before }}
           HEAD_MESSAGE: ${{ github.event.head_commit.message }}
@@ -220,18 +220,6 @@ jobs:
             : > /tmp/changed
             exit 0
           fi
-          # The full gate (a push, a call, a manual run that asks for it) runs every lane on every system it is declared for,
-          # and the reconciliation in `complete` then requires the evidence of all of them; a pull request runs the lanes its
-          # change can affect.
-          if [[ "$FULL_GATE" == true ]]; then echo "full=true" >> "$GITHUB_OUTPUT"; else echo "full=false" >> "$GITHUB_OUTPUT"; fi
-          if [[ "$FULL_GATE" == true ]]; then
-            : > /tmp/changed
-            for name in browser_import computer core_scripts desktop desktop_computer desktop_tests graph mobile packages patch relay runtime rustfmt secure_desktop spawn window; do
-              echo "${name}=true" >> "$GITHUB_OUTPUT"
-            done
-            echo "desktop_css_only=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           BASE=$PUSH_BASE
           if [[ "$EVENT_NAME" == pull_request ]]; then BASE=$PR_BASE; fi
           # A base that cannot be fetched (force-pushed away) falls through to
@@ -242,6 +230,26 @@ jobs:
           else
             # Both sides of a rename: a module moved out of a crate leaves that crate's #[path] or mod line behind.
             git diff --no-renames --name-only "$BASE" "$GITHUB_SHA" > /tmp/changed
+          fi
+          # A push to main selects as a pull request does, unless it changes an input every lane or system shares: then it is
+          # the full gate, as is a push whose base cannot be read (every tracked file is changed). Only a full gate's run
+          # proves a release commit's base (scripts/ci/gate-proof.mjs); a release whose base had a partial run gets the full gate
+          # in its own call. SHARED_RE covers core-select.mjs WHOLE, the vendored crates, the workspace hack, the root manifests,
+          # and every file outside the crates that a core-*/mixdogd-* job runs or reads, with the modules those import
+          # (scripts/ci/release-gate-wiring.slow.test.mjs derives that set from this workflow and checks it).
+          SHARED_RE='^(\.github/|scripts/ci/|scripts/rust-core/|rust-toolchain\.toml$|native/rustfmt\.toml$|native/\.config/|native/core/(Cargo\.(toml|lock)$|clippy\.toml$|\.cargo/|\.config/|build-support/|vendor/|crates/mixdog-workspace-hack/)|package(-lock)?\.json$|bin/|scripts/(cargo-cache-key|rust-crates-notice|check-npm-packages|check-release-version|npm-platforms|npm-runtime-assets)\.mjs$|apps/desktop/scripts/(core-layout|deploy-core-artifact|macho-signature|remote-js-roots|stage-core|stage-js-bundle)\.mjs$|apps/desktop/src/main/ssh/server-manifest\.mjs$|benchmarks/token-lang/|benchmarks/terminal-bench-2\.1/harness/(anthropic_oauth_preflight_rust|prebake-rust)\.)'
+          if [[ "$EVENT_NAME" == push ]] && grep -Eq "$SHARED_RE" /tmp/changed; then FULL_GATE=true; fi
+          # The full gate (a push of shared inputs, a call, a manual run that asks for it) runs every lane on every system it is
+          # declared for, and the reconciliation in `complete` then requires the evidence of all of them; any other push and a
+          # pull request run the lanes their change can affect.
+          if [[ "$FULL_GATE" == true ]]; then echo "full=true" >> "$GITHUB_OUTPUT"; else echo "full=false" >> "$GITHUB_OUTPUT"; fi
+          if [[ "$FULL_GATE" == true ]]; then
+            : > /tmp/changed
+            for name in browser_import computer core_scripts desktop desktop_computer desktop_tests graph mobile packages patch relay runtime rustfmt secure_desktop spawn window; do
+              echo "${name}=true" >> "$GITHUB_OUTPUT"
+            done
+            echo "desktop_css_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           # Gate selection patterns (grep -E). deploy.yml's RELEASE_CRITICAL_PATHS
           # (native, scripts, src, packages, bin and the package manifests) is the
@@ -281,18 +289,18 @@ jobs:
           # Neither mobile workflows nor standalone nextest config are root runtime inputs.
           grep -Ev "^(\.github/workflows/mobile-[^/]*\.yml$|${STANDALONE_NEXTEST_CONFIG})" /tmp/changed > /tmp/changed-runtime || true
           flag() {
-            if [[ "$EVENT_NAME" != pull_request ]]; then echo "$1=true" >> "$GITHUB_OUTPUT"; return; fi
+            if [[ "$EVENT_NAME" == workflow_dispatch ]]; then echo "$1=true" >> "$GITHUB_OUTPUT"; return; fi
             if grep -Eq "$2" "${3:-/tmp/changed}"; then echo "$1=true" >> "$GITHUB_OUTPUT"; else echo "$1=false" >> "$GITHUB_OUTPUT"; fi
           }
           flag desktop "$DESKTOP_RE"
           flag desktop_computer "^(${COMPUTER_HELPER}|${TOOLCHAIN})"
-          if [[ "$EVENT_NAME" == pull_request && -s /tmp/changed ]] && ! grep -qvE '^apps/desktop/src/renderer/.*\.css$' /tmp/changed; then
+          if [[ "$EVENT_NAME" != workflow_dispatch && -s /tmp/changed ]] && ! grep -qvE '^apps/desktop/src/renderer/.*\.css$' /tmp/changed; then
             echo "desktop_css_only=true" >> "$GITHUB_OUTPUT"
           else
             echo "desktop_css_only=false" >> "$GITHUB_OUTPUT"
           fi
           # The desktop's test legs run unless the change is renderer CSS alone.
-          if [[ "$EVENT_NAME" != pull_request ]] || { grep -Eq "$DESKTOP_RE" /tmp/changed && { [[ ! -s /tmp/changed ]] || grep -qvE '^apps/desktop/src/renderer/.*\.css$' /tmp/changed; }; }; then
+          if [[ "$EVENT_NAME" == workflow_dispatch ]] || { grep -Eq "$DESKTOP_RE" /tmp/changed && { [[ ! -s /tmp/changed ]] || grep -qvE '^apps/desktop/src/renderer/.*\.css$' /tmp/changed; }; }; then
             echo "desktop_tests=true" >> "$GITHUB_OUTPUT"
           else
             echo "desktop_tests=false" >> "$GITHUB_OUTPUT"
@@ -4090,10 +4098,10 @@ jobs:
       # Also after a finding: the compile that found it is what the entry saves, so a failing clippy does not leave every
       # later run to compile the dependencies again (cargo writes CACHEDIR.TAG when it creates the target folder).
       - name: Keep only the third-party dependencies in the cache
-        if: always() && !cancelled() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.deps.outputs.cache-hit != 'true' && hashFiles('native/core/target/CACHEDIR.TAG') != ''
+        if: always() && !cancelled() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.deps.outputs.cache-hit != 'true' && needs.changes.outputs.core_scope == 'all' && hashFiles('native/core/target/CACHEDIR.TAG') != ''
         run: node scripts/ci/prune-core-target.mjs --target native/core/target --profile debug --manifest-path native/core/Cargo.toml
       - name: Save the checked dependencies
-        if: always() && !cancelled() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.deps.outputs.cache-hit != 'true' && hashFiles('native/core/target/CACHEDIR.TAG') != ''
+        if: always() && !cancelled() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.deps.outputs.cache-hit != 'true' && needs.changes.outputs.core_scope == 'all' && hashFiles('native/core/target/CACHEDIR.TAG') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

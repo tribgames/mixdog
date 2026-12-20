@@ -318,7 +318,7 @@ test('a push does not queue on busy Mac build runners; a release keeps the warm 
   ];
   const push = select([], { all: true, event: 'push', ownMachines: gateRunners(runners, 'push') });
   assert.equal(push.macos_build, 'macos-15');
-  assert.equal(push.macos_side, 'macos-15', 'independent checks do not queue before or after the Mac lint build');
+  assert.equal(push.macos_side, 'mixdog-m4-build2', 'side jobs stay on the own Mac rather than wait for a hosted one');
   assert.equal(JSON.parse(push.lint_matrix).include.find(({ os }) => os === 'macos').runner, 'mixdog-m4-build2');
   assert.equal(push.windows_build, 'mixdog-pc');
   const release = select([], { all: true, release: true, ownMachines: gateRunners(runners, 'workflow_dispatch') });

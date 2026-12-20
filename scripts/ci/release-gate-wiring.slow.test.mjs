@@ -2468,22 +2468,71 @@ test('.github/actions/rustc-threads shares one wrapper path across self-hosted W
   }
 });
 
-test('release-gate.yml: a push is a full run, and a pull request selects a rename by both of its paths', () => {
+test('release-gate.yml: a push of shared inputs is a full run, any other push selects as a pull request does, and a pull request selects a rename by both of its paths', () => {
   const paths = stepsOf(gate.jobs.changes).find((step) => step.id === 'paths');
   assert.deepEqual(gate.jobs.changes.permissions, { contents: 'read', actions: 'read' });
   // a release commit whose base passed the full gate selects no lane, whatever it changed
   assert.deepEqual(selected(['native/core/Cargo.toml', 'package.json'], { eventName: 'push', proven: 'true' }), []);
-  assert.equal(
-    paths.env.FULL_GATE,
-    "${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_gate) }}"
-  );
+  assert.equal(paths.env.FULL_GATE, "${{ github.event_name == 'workflow_dispatch' && inputs.full_gate }}");
   assert.match(paths.run, /if \[\[ "\$FULL_GATE" == true \]\]; then echo "full=true" >> "\$GITHUB_OUTPUT"/);
+  for (const shared of [
+    'native/core/Cargo.lock',
+    'rust-toolchain.toml',
+    '.github/workflows/release-gate.yml',
+    '.github/actions/install-nextest/action.yml',
+    'scripts/ci/core-select.mjs',
+    'native/core/vendor/regress/src/lib.rs',
+    'package-lock.json',
+    'native/core/crates/mixdog-workspace-hack/Cargo.toml',
+    'scripts/cargo-cache-key.mjs',
+  ])
+    assert.ok(selected([shared], { eventName: 'push' }).includes('full'), shared);
+  assert.deepEqual(selected(['docs/notes.md'], { eventName: 'push' }), []);
+  const renderer = selected(['apps/desktop/src/renderer/app.tsx'], { eventName: 'push' });
+  assert.ok(!renderer.includes('full') && renderer.includes('desktop') && !renderer.includes('rustfmt'), renderer.join());
+  assert.deepEqual(selected(['apps/desktop/src/renderer/app.css'], { eventName: 'push' }), ['desktop', 'desktop_css_only']);
+  assert.deepEqual(
+    selected(['apps/desktop/src/renderer/app.css'], { eventName: 'push' }),
+    selected(['apps/desktop/src/renderer/app.css'], { eventName: 'pull_request' })
+  );
   const changed = [];
   selected([], {
     renames: [['native/core/crates/a/tests/moved.rs', 'native/core/crates/b/tests/moved.rs']],
     changedOut: changed,
   });
   assert.deepEqual(changed.sort(), ['native/core/crates/a/tests/moved.rs', 'native/core/crates/b/tests/moved.rs']);
+});
+
+test('release-gate.yml: every file outside the crates that a Rust job runs or reads, with its imports, is a shared input of a push', () => {
+  const run = stepsOf(gate.jobs.changes).find((step) => step.id === 'paths').run;
+  const shared = new RegExp(/SHARED_RE='([^']+)'/.exec(run)[1]);
+  const tracked = execFileSync('git', ['ls-files'], { cwd: fileURLToPath(ROOT), encoding: 'utf8', maxBuffer: 1 << 28 })
+    .split('\n')
+    .filter(Boolean);
+  const known = new Set(tracked);
+  const crate = (file) => file.startsWith('native/core/crates/') && !file.startsWith('native/core/crates/mixdog-workspace-hack/');
+  const seen = new Set();
+  for (const job of Object.entries(gate.jobs).flatMap(([name, job]) => (/^(core|mixdogd)-/.test(name) ? [job] : []))) {
+    for (const [, ref] of JSON.stringify(job).matchAll(/((?:scripts|\.github|native|benchmarks|apps|packages|src|bin)\/[\w.\/-]*[\w-])/g)) {
+      // the core's own folder is a working directory; its files are classified by core-select.mjs
+      if (ref === 'native/core') continue;
+      for (const file of tracked) if ((file === ref || file.startsWith(`${ref}/`)) && !crate(file)) seen.add(file);
+    }
+  }
+  const queue = [...seen];
+  while (queue.length) {
+    const file = queue.pop();
+    if (!/\.(mjs|js)$/.test(file)) continue;
+    for (const [, spec] of read(file).matchAll(/(?:from|import\()\s*['"](\.{1,2}\/[^'"]+)['"]/g)) {
+      const target = posix.normalize(posix.join(posix.dirname(file), spec));
+      if (known.has(target) && !crate(target) && !seen.has(target)) {
+        seen.add(target);
+        queue.push(target);
+      }
+    }
+  }
+  assert.ok(seen.has('scripts/cargo-cache-key.mjs'));
+  assert.deepEqual([...seen].filter((file) => !shared.test(file)).sort(), []);
 });
 
 test('release-gate.yml: core-real-dev steps provide every program its smoke resolves (mixdogd and process-tree helper)', () => {
