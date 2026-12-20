@@ -5,54 +5,79 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { durationQueues, planBatches, shouldStartBrowserPool } from './run-node-tests.mjs';
+import { durationOrder, planBatches, shouldStartBrowserPool } from './run-node-tests.mjs';
 
 const RUNNER_URL = new URL('./run-node-tests.mjs', import.meta.url).href;
-test('files are partitioned into queues balanced by recorded time', () => {
+test('files are ordered heaviest-first by recorded time', () => {
   const durations = { 'a.test.mjs': 10, 'b.test.mjs': 300, 'c.test.mjs': 20, 'd.test.mjs': 290, 'e.test.mjs': 30 };
-  assert.deepEqual(durationQueues(Object.keys(durations), durations, 2), [
-    ['b.test.mjs', 'c.test.mjs', 'a.test.mjs'],
-    ['d.test.mjs', 'e.test.mjs'],
+  assert.deepEqual(durationOrder(Object.keys(durations), durations, 2), [
+    'b.test.mjs',
+    'd.test.mjs',
+    'e.test.mjs',
+    'c.test.mjs',
+    'a.test.mjs',
   ]);
 });
 
-test('no queues while no file has a record, with a slot for every file, one slot, or an option among the files', () => {
+test('no order while no file has a record, with a slot for every file, one slot, or an option among the files', () => {
   const durations = { 'a.test.mjs': 1, 'b.test.mjs': 2, 'c.test.mjs': 3 };
   const files = Object.keys(durations);
-  assert.equal(durationQueues(['x.test.mjs', 'y.test.mjs', 'z.test.mjs'], durations, 2), null);
-  assert.equal(durationQueues(files, durations, 3), null);
-  assert.equal(durationQueues(files, durations, 1), null);
-  assert.equal(durationQueues([...files, '--test-only'], durations, 2), null);
+  assert.equal(durationOrder(['x.test.mjs', 'y.test.mjs', 'z.test.mjs'], durations, 2), null);
+  assert.equal(durationOrder(files, durations, 3), null);
+  assert.equal(durationOrder(files, durations, 1), null);
+  assert.equal(durationOrder([...files, '--test-only'], durations, 2), null);
 });
 
 test('a file without a valid record weighs the median of the recorded files', () => {
   const durations = { 'a.test.mjs': 300, 'b.test.mjs': 100, 'c.test.mjs': 10 };
-  assert.deepEqual(durationQueues([...Object.keys(durations), 'new.test.mjs'], durations, 2), [
-    ['a.test.mjs'],
-    ['b.test.mjs', 'new.test.mjs', 'c.test.mjs'],
+  assert.deepEqual(durationOrder([...Object.keys(durations), 'new.test.mjs'], durations, 2), [
+    'a.test.mjs',
+    'b.test.mjs',
+    'new.test.mjs',
+    'c.test.mjs',
   ]);
 });
 
-test('zero-ms durations never produce an empty queue and invalid durations are treated as missing', () => {
-  for (const [durations, slots] of [
-    [{ 'a.test.mjs': 1, 'b.test.mjs': 0, 'c.test.mjs': 0 }, 2],
-    [{ 'a.test.mjs': 0, 'b.test.mjs': 0, 'c.test.mjs': 0 }, 2],
-    [{ 'a.test.mjs': 10, 'b.test.mjs': 0, 'c.test.mjs': 0, 'd.test.mjs': 0 }, 3],
-  ]) {
-    const files = Object.keys(durations);
-    const queues = durationQueues(files, durations, slots);
-    assert.ok(Array.isArray(queues) && queues.length === slots);
-    for (const queue of queues) assert.ok(queue.length > 0, `empty queue for ${JSON.stringify(durations)}`);
-    assert.deepEqual(queues.flat().sort(), [...files].sort());
-  }
-
+test('invalid durations are treated as missing and every file is kept', () => {
   const files = ['a.test.mjs', 'b.test.mjs', 'c.test.mjs'];
   for (const invalid of [-1, Number.NaN, Number.POSITIVE_INFINITY, '10', null]) {
-    const queues = durationQueues(files, { 'a.test.mjs': invalid, 'b.test.mjs': 10, 'c.test.mjs': 20 }, 2);
-    assert.deepEqual(queues.flat().sort(), files);
+    const order = durationOrder(files, { 'a.test.mjs': invalid, 'b.test.mjs': 10, 'c.test.mjs': 20 }, 2);
+    assert.deepEqual([...order].sort(), files);
   }
   for (const bad of [{ 'a.test.mjs': -1, 'b.test.mjs': Number.NaN, 'c.test.mjs': '1' }, null, [10, 20, 30]]) {
-    assert.equal(durationQueues(files, bad, 2), null);
+    assert.equal(durationOrder(files, bad, 2), null);
+  }
+});
+
+test('a slot takes the next file as soon as its last one ends, whatever the records predicted', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mixdog-dynamic-queue-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const events = join(dir, 'events.log');
+  const actual = { 'a.test.mjs': 1500, 'b.test.mjs': 50, 'c.test.mjs': 50, 'd.test.mjs': 50 };
+  // The records call b the long file: a split made ahead of time would queue c and d behind a.
+  const hints = { 'a.test.mjs': 10, 'b.test.mjs': 1000, 'c.test.mjs': 10, 'd.test.mjs': 10 };
+  const files = [];
+  for (const [name, ms] of Object.entries(actual)) {
+    const file = join(dir, name);
+    files.push(file);
+    hints[file] = hints[name];
+    await writeFile(
+      file,
+      `import { appendFileSync } from 'node:fs';\nimport { setTimeout as sleep } from 'node:timers/promises';\nimport test from 'node:test';\n` +
+        `test('${name}', async () => { appendFileSync(${JSON.stringify(events)}, 'start ${name}\\n'); await sleep(${ms}); appendFileSync(${JSON.stringify(events)}, 'end ${name}\\n'); });\n`
+    );
+  }
+  const tempDir = await mkdtemp(join(dir, 'tmp-'));
+  const script = `
+    import { runNodeTests } from ${JSON.stringify(RUNNER_URL)};
+    await runNodeTests(['--test', '--test-concurrency=2'], ${JSON.stringify(files)}, { orderByDuration: true, durationHints: ${JSON.stringify(hints)} });
+  `;
+  const result = await runRunnerChild(script, { cwd: dir, tempDir });
+  assert.equal(result.code, 0, result.stderr);
+  const lines = (await readFile(events, 'utf8')).trim().split('\n');
+  const endA = lines.indexOf('end a.test.mjs');
+  for (const name of ['c.test.mjs', 'd.test.mjs']) {
+    assert.ok(lines.indexOf(`start ${name}`) < endA, `${name} waited for a: ${lines.join(', ')}`);
   }
 });
 
@@ -60,7 +85,8 @@ test('unweighted --test-shard keeps a single batch so warm and cold shards stay 
   const durations = { 'a.test.mjs': 10, 'b.test.mjs': 300, 'c.test.mjs': 20, 'd.test.mjs': 290, 'e.test.mjs': 30 };
   const files = Object.keys(durations);
   const unsharded = planBatches(['--test', '--test-concurrency=2'], files, { durations }, 'full.log');
-  assert.equal(unsharded.batches.length, 2);
+  assert.equal(unsharded.batches.length, files.length);
+  assert.equal(unsharded.slots, 2);
 
   for (const shardArgs of [
     ['--test', '--test-concurrency=2', '--test-shard=1/2'],

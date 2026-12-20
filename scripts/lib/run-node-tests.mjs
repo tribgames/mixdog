@@ -69,12 +69,12 @@ export function balanceFileBatches(fileArgs, budget) {
 const isValidDuration = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
 // Node runs the files of one `node --test` in path order, so a long file late in the alphabet held a lane's last
-// minutes alone. Once earlier runs recorded a file's time, the files are partitioned into `slots` queues balanced
-// by recorded time (each file dealt heaviest-first to the least-loaded queue, each queue then run one file at a time
-// by `node --test`); a file without a valid non-negative record (new, renamed) weighs the median of the recorded ones.
-// Null while no file has a record, when every file already has a slot of its own, or when an option appears among the
-// file arguments.
-export function durationQueues(fileArgs, durations, slots) {
+// minutes alone, and queues split ahead of time idled a slot whenever a recorded time was off. Once earlier runs
+// recorded a file's time, the files are ordered heaviest-first and `slots` workers each take the next file when their
+// last one ends (one `node --test` per file); a file without a valid non-negative record (new, renamed) weighs the
+// median of the recorded ones. Null while no file has a record, when every file already has a slot of its own, or when
+// an option appears among the file arguments.
+export function durationOrder(fileArgs, durations, slots) {
   if (slots < 2 || fileArgs.length <= slots || fileArgs.some((arg) => String(arg).startsWith('-'))) return null;
   if (!durations || typeof durations !== 'object' || Array.isArray(durations)) return null;
   const recorded = fileArgs
@@ -84,16 +84,7 @@ export function durationQueues(fileArgs, durations, slots) {
   if (recorded.length === 0) return null;
   const fallback = recorded[Math.floor(recorded.length / 2)];
   const weightOf = (file) => (isValidDuration(durations[file]) ? durations[file] : fallback);
-  const queues = Array.from({ length: slots }, () => ({ files: [], load: 0 }));
-  for (const file of [...fileArgs].sort((a, b) => weightOf(b) - weightOf(a))) {
-    const queue = queues.reduce((least, each) =>
-      each.load < least.load || (each.load === least.load && each.files.length < least.files.length) ? each : least
-    );
-    queue.files.push(file);
-    queue.load += weightOf(file);
-  }
-  const nonEmpty = queues.map((queue) => queue.files).filter((files) => files.length > 0);
-  return nonEmpty.length > 1 ? nonEmpty : null;
+  return [...fileArgs].sort((a, b) => weightOf(b) - weightOf(a));
 }
 
 // Per invoking package, the time of each file's last run (scripts/lib/test-timing-reporter.mjs).
@@ -566,9 +557,16 @@ export function planBatches(nodeArgs, fileArgs, { argBudget = ARG_BUDGET, testTi
   // An unweighted --test-shard is partitioned by Node per batch; splitting into duration queues would shard each queue
   // independently and change shard membership between cold and warm caches.
   const sharded = [...nodeArgs, ...fileArgs].some(shardFlag);
-  const queues = !sharded && durations ? durationQueues(fileArgs, durations, concurrencyOf(runArgs, fileArgs)) : null;
-  if (queues?.every((queue) => queue.reduce((total, file) => total + argCost(file), 0) <= budget)) {
-    return { runArgs, batches: queues, overlapped: true, batchRunArgs: () => oneAtATime(runArgs) };
+  const slots = concurrencyOf(runArgs, fileArgs);
+  const order = !sharded && durations ? durationOrder(fileArgs, durations, slots) : null;
+  if (order?.every((file) => argCost(file) <= budget)) {
+    return {
+      runArgs,
+      batches: order.map((file) => [file]),
+      slots,
+      overlapped: true,
+      batchRunArgs: () => oneAtATime(runArgs),
+    };
   }
   const batches = balanceFileBatches(fileArgs, budget);
   // Batches run side by side (a sequential second batch idled the machine
@@ -642,10 +640,11 @@ async function rerunFailures({
   return { attempts };
 }
 
-// Runs the batches side by side and merges their logs and failure records in batch order.
+// Runs the batches side by side, at most `slots` at a time in batch order (every one at once without it), and merges
+// their logs and failure records in batch order.
 // `phase` names the logs and records of a run that has more than one set of batches; '' = the only one.
 async function runBatches(
-  { batches, overlapped, batchRunArgs },
+  { batches, overlapped, batchRunArgs, slots = batches.length },
   { childEnv, batchOptions, logPath, failureDir, scratchDir, batchAnchors, isInterrupted },
   phase = ''
 ) {
@@ -658,15 +657,24 @@ async function runBatches(
   const hung = [];
   const batchLogOf = (index) => (batches.length === 1 && !phase ? logPath : `${logPath}.${phase}${index + 1}`);
   const batchFailuresOf = (index) => join(failureDir, `${phase}batch-${index + 1}.jsonl`);
-  const outcomes = await Promise.all(
-    batches.map((batch, index) =>
-      spawnBatch(
+  const outcomes = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < batches.length && !isInterrupted?.()) {
+      const index = next++;
+      const batch = batches[index];
+      outcomes[index] = await spawnBatch(
         [...batchRunArgs(), `--test-reporter-destination=${batchLogOf(index)}`, ...batch],
         childEnv(batchFailuresOf(index)),
         batchOptions(batch, batchFailuresOf(index), !overlapped)
-      )
-    )
-  );
+      );
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(slots, batches.length)) }, worker));
+  if (outcomes.length < batches.length) {
+    // An interrupt left batches unstarted: they report nothing and fail the run.
+    for (let index = 0; index < batches.length; index += 1) outcomes[index] ??= { code: 1 };
+  }
   for (const outcome of outcomes) {
     if (outcome.batch?.pid) batchAnchors.push(outcome.batch);
   }
