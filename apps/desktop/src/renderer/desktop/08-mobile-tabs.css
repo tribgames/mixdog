@@ -217,7 +217,6 @@
   /* A panel title reads like the app destinations beside it (Sessions,
      Projects), not like the dock's caps label. */
   text-transform: none;
-  cursor: grab;
   user-select: none;
 }
 .workbench-side-section-body > .utility-dock .utility-dock-header > b {
@@ -226,9 +225,6 @@
   font-weight: var(--mx-weight-medium);
   line-height: var(--mx-line-emphasis);
   letter-spacing: 0;
-}
-.workbench-side-section-body > .utility-dock .utility-dock-header:active {
-  cursor: grabbing;
 }
 .workbench-side-section-body .utility-dock-body {
   width: 100%;

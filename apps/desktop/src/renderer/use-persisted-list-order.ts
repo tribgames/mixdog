@@ -201,7 +201,7 @@ export function usePersistedListOrder(
     return true;
   };
 
-  /** Spread on the item that is dragged: `draggable`, its grab cursor
+  /** Spread on the item that is dragged: `draggable`, its handle mark
    *  (data-drag-handle, drag-feedback.css) and the keyboard path go on the
    *  grip, the rest on the drop target (often the same element). */
   const getReorderProps = (id: string) => ({

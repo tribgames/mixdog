@@ -126,7 +126,7 @@ export function RouteChainEditor({
                 aria-label={t('Reorder model {{number}}', { number: index + 1 })}
                 aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
                 title={t('Drag or use Alt + arrow keys to reorder')}
-                data-drag-handle={disabled || rows.length < 2 ? undefined : 'touch'}
+                data-drag-handle={disabled || rows.length < 2 ? undefined : 'grip touch'}
                 data-drag-invalid={refused && lift.from === index ? '' : undefined}
                 onPointerDown={(event) => beginDrag(event, String(index))}
                 onPointerMove={moveDrag}

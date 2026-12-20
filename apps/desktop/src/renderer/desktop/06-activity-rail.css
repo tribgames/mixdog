@@ -189,12 +189,6 @@
   opacity: 1;
   background: var(--mx-rail-tile-active);
 }
-.session-panel-title[draggable="true"] {
-  cursor: grab;
-}
-.session-panel-title[draggable="true"]:active {
-  cursor: grabbing;
-}
 /* The destination list is this icon bar; its own cell rule outranks the
    generic rail button rule above, so it carries the same measured 44px cell. */
 .activity-rail > .workbench-side-icon-bar.is-vertical,

@@ -445,10 +445,6 @@ html[data-mixdog-mobile-tabs] .studio-panel .studio-board-count {
   box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-muted);
   cursor: pointer;
 }
-/* A draggable tile's open button keeps the tile's grab cursor (drag-feedback.css). */
-.studio-tile[data-drag-handle] .studio-tile-open {
-  cursor: inherit;
-}
 .studio-tile.selected .studio-tile-open {
   box-shadow: inset 0 0 0 1px var(--mx-border-strong);
 }

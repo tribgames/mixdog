@@ -87,12 +87,9 @@
   font-weight: var(--mx-weight-regular);
   line-height: var(--mx-line-ui);
   letter-spacing: 0;
+  cursor: pointer;
   text-align: left;
   border-radius: var(--mx-radius-lg);
-}
-/* A draggable row (the Explorer's) takes the shared grab cursor (drag-feedback.css). */
-.dock-file-row:not([data-drag-handle]) {
-  cursor: pointer;
 }
 .dock-file-row:hover {
   background-color: var(--mx-hover);

@@ -235,7 +235,7 @@ export function useHarnessRowReorder(
         aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
         title={t('Move {{item}} · drag or Alt + ↑ ↓', { item: title })}
         disabled={!reorderable}
-        data-drag-handle={reorderable ? 'touch' : undefined}
+        data-drag-handle={reorderable ? 'grip touch' : undefined}
         data-drag-invalid={lifted === id && refused ? '' : undefined}
         onPointerDown={(event) => {
           refusedRef.current = false;

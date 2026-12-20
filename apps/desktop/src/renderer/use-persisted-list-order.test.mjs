@@ -118,7 +118,7 @@ test('Alt+Arrow from a row moves it one place into the saved order, not from its
   await list.render();
   const button = (id) => list.document.querySelector(`#${id} button`);
   assert.equal(list.document.getElementById('a').getAttribute('aria-keyshortcuts'), 'Alt+ArrowUp Alt+ArrowDown');
-  // Projects and Workflows rows showed a pointer at rest: the grip itself carries the grab cursor's mark.
+  // The dragged item itself is the drag handle; it keeps its own cursor at rest.
   assert.equal(list.document.getElementById('a').getAttribute('data-drag-handle'), '');
   const down = await list.key(button('a'), { key: 'ArrowDown', altKey: true });
   assert.equal(down.defaultPrevented, true);

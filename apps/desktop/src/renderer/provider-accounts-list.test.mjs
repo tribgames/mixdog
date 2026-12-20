@@ -76,7 +76,7 @@ test('inline accounts support drag-and-drop priority and keyboard reorder', asyn
   assert.equal(state.writes.length, 2);
 });
 
-test('account rows show the grab cursor, and refuse a drag while a change is saving', async (t) => {
+test('account rows are drag handles, and refuse a drag while a change is saving', async (t) => {
   const render = harness(t);
   const { state, api } = inlineAccountsFixture();
   let release;

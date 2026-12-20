@@ -359,7 +359,7 @@ test('HarnessSystemPanel: a dragged rule lifts while the rules it passes slide a
     fire(grip(title), new window.KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true }));
 
   // gamma (40px) rises past the open alpha (120px): the slot comes from the rows' own heights.
-  assert.equal(grip('gamma').dataset.dragHandle, 'touch');
+  assert.equal(grip('gamma').dataset.dragHandle, 'grip touch');
   await fire(grip('gamma'), pointer('pointerdown', 10, 170));
   await fire(grip('gamma'), pointer('pointermove', 10, 50));
   assert.deepEqual(lifted(), [false, false, true]);

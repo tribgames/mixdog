@@ -41,7 +41,7 @@ export type PointerReorderOptions = {
   rowSelector?: string;
   /** A press inside these stays with the control it hit. */
   ignore?: string;
-  /** Touch and pen presses drag too; give the handle data-drag-handle="touch". */
+  /** Touch and pen presses drag too; give the handle data-drag-handle="grip touch" (or "touch" on a row that is its own handle). */
   touch?: boolean;
 };
 

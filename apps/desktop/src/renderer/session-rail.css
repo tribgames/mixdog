@@ -174,14 +174,6 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .pane-cell {
   text-align: left;
   cursor: pointer;
 }
-/* A category's head also drags its section: the shared grab cursor
-   (drag-feedback.css), which the rule above would outrank. */
-.session-rail-tg[data-drag-handle] {
-  cursor: grab;
-}
-.session-rail-tg[data-drag-handle]:active {
-  cursor: grabbing;
-}
 .session-rail-tg:hover {
   background: var(--mx-hover);
 }

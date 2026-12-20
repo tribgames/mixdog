@@ -305,7 +305,7 @@ test('Alt+Arrow moves a picture along its slots', async (t) => {
         .dispatchEvent(new window.KeyboardEvent('keydown', { key, altKey: true, bubbles: true }))
     );
   for (const slot of host.querySelectorAll('.studio-slot[draggable="true"]')) {
-    assert.equal(slot.getAttribute('data-drag-handle'), '', 'a filled slot shows the grab cursor');
+    assert.equal(slot.getAttribute('data-drag-handle'), '', 'a filled slot is a drag handle');
   }
   assert.equal(host.querySelectorAll('.studio-slot[draggable="true"]').length, 2);
   await press('Image 1', 'ArrowLeft');

@@ -464,7 +464,7 @@ test('a dragged row dims; a folder it can land in shows the drop zone, one it ca
   const tree = document.querySelector('.dock-files-tree');
   assert.ok(
     treeRows().every((row) => row.hasAttribute('data-drag-handle')),
-    'every row shows the grab cursor'
+    'every row is a drag handle'
   );
   await drag(rowFor('src'), 'dragstart');
   await act(async () => new Promise((resolve) => setTimeout(resolve, 40)));

@@ -34,8 +34,8 @@ test('the shared drag feedback loads with desktop.css', () => {
   assert.ok(eagerSheets().has(shared.href), 'drag-feedback.css is imported eagerly');
   const selectors = selectorsOf(shared);
   for (const selector of [
-    '[data-drag-handle]',
-    '[data-drag-handle]:not([data-drag-invalid]):active,\n[data-drag-handle][data-dragging="true"]:not([data-drag-invalid])',
+    '[data-drag-handle~="grip"]',
+    '[data-drag-handle~="grip"]:not([data-drag-invalid]):active,\n[data-drag-handle][data-dragging="true"]:not([data-drag-invalid])',
     '[data-drag-handle~="touch"]',
     '[data-drag-invalid]',
     '[data-reordering="true"]',

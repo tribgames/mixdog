@@ -190,7 +190,6 @@
      clearly reads as the drag zone. */
   background: var(--mx-window-band);
   box-shadow: none;
-  cursor: grab;
   -webkit-app-region: no-drag;
 }
 /* Crossover floor: the ACTIVE tab stops at the width that still
@@ -337,9 +336,6 @@
   z-index: 1000;
   margin: 0;
   pointer-events: none;
-}
-.workspace-tab:active {
-  cursor: grabbing;
 }
 /* Hover lifts only the plate; the label keeps its idle ink rather than
    jumping to the selection's full ink. */

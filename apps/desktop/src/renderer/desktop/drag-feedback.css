@@ -1,12 +1,14 @@
 /* Drag-and-drop feedback: the one look every drag surface uses. Mark the DOM
    with these attributes; a surface's own layer keeps only its offsets.
 
-   Affordance  [data-drag-handle] on what the user presses: grab cursor, and
-               grabbing while pressed or while its drag runs
-               ([data-dragging="true"], set by usePointerReorder; its pointer
-               capture keeps that cursor off the handle). A handle that takes
-               touch drags is data-drag-handle="touch", so a press drags
-               instead of scrolling.
+   Affordance  [data-drag-handle] on what the user presses to drag. A row, tab
+               or button that also drags keeps its own cursor at rest; only a
+               dedicated grip (data-drag-handle="grip") shows grab, and
+               grabbing while pressed. Any handle shows grabbing while its drag
+               runs ([data-dragging="true"], set by usePointerReorder; its
+               pointer capture keeps that cursor off the handle). A handle that
+               takes touch drags adds "touch" (data-drag-handle="grip touch"),
+               so a press drags instead of scrolling.
    Source      [data-reordering="true"] on the item being moved: dimmed in place.
    Insertion   data-drop-line="row" on each item of a vertical list (a 2px
                accent line with an 8px dot at its left end) or "column" on each
@@ -23,10 +25,10 @@
                unprevented with dropEffect "none"; the target may carry
                data-drag-invalid as its state, but that changes no cursor there. */
 
-[data-drag-handle] {
+[data-drag-handle~="grip"] {
   cursor: grab;
 }
-[data-drag-handle]:not([data-drag-invalid]):active,
+[data-drag-handle~="grip"]:not([data-drag-invalid]):active,
 [data-drag-handle][data-dragging="true"]:not([data-drag-invalid]) {
   cursor: grabbing;
 }

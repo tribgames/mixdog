@@ -295,9 +295,6 @@ html[data-mixdog-mobile-tabs] .session-sidebar-panels .schedules-page > .sidebar
   align-items: center;
   color: inherit;
   text-align: left;
-}
-/* A reorderable row shows the grab cursor (data-drag-handle, drag-feedback.css) instead. */
-.session-sidebar-panels .schedules-row.utilities-row:not([data-drag-handle]) {
   cursor: pointer;
 }
 /* Settings-style resources use one functional glyph, one title/status line,
@@ -746,12 +743,9 @@ html:not([data-mixdog-mobile-tabs]) .utility-dock > .utility-dock-header.session
   color: inherit;
   font: inherit;
   text-align: left;
+  cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
-}
-/* A draggable row shows the grab cursor (drag-feedback.css) instead. */
-.utility-dock .agent-chat-row-main:not([data-drag-handle]) {
-  cursor: pointer;
 }
 .utility-dock .agent-chat-row-main:disabled {
   cursor: default;
@@ -1276,10 +1270,8 @@ html:not([data-mixdog-mobile-tabs]) .utility-dock > .utility-dock-header.session
   text-align: left;
   cursor: pointer;
 }
-/* A session row is its own drag handle (drag-feedback.css): its main button
-   shows the row's grab cursor instead of its own. */
-.session-row[data-drag-handle] .session-row-main {
-  cursor: inherit;
+.session-row[data-dragging="true"] .session-row-main {
+  cursor: grabbing;
 }
 .session-row-actions {
   position: absolute;
@@ -1894,13 +1886,9 @@ html[data-mixdog-mobile-tabs]
   margin-left: -2px;
 }
 /* Sections and project folders reorder by drag (shared
-   usePersistedListOrder): the heading/folder row is the grip (data-drag-handle:
-   grab and grabbing, drag-feedback.css), its toggle keeps that cursor, the
-   whole section/folder group is the drop target and carries the shared drop
-   line, as session rows in a custom order do. */
-.session-sidebar-sessions .sidebar-category-header[data-drag-handle] .sidebar-heading-toggle {
-  cursor: inherit;
-}
+   usePersistedListOrder): the heading/folder row is the grip, the whole
+   section/folder group is the drop target and carries the shared drop line
+   (drag-feedback.css), as session rows in a custom order do. */
 .session-sidebar-sessions :is(.sidebar-recent, .project-group) {
   position: relative;
 }

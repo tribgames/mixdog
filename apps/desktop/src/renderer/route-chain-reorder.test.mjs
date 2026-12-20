@@ -81,7 +81,7 @@ const chain = {
 
 test('a dragged chain row lifts, the rows it passes slide aside, and release saves the new order', async (t) => {
   const { host, changes, rows, grip } = await mount(t, chain);
-  assert.equal(grip(2).dataset.dragHandle, 'touch');
+  assert.equal(grip(2).dataset.dragHandle, 'grip touch');
   await fire(grip(2), pointer('pointerdown', ROW * 2 + 10));
   await fire(grip(2), pointer('pointermove', 10));
   assert.deepEqual(lifted(rows()), [false, false, true]);
