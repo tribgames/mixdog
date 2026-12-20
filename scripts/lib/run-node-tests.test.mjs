@@ -16,16 +16,24 @@ test('files are partitioned into queues balanced by recorded time', () => {
   ]);
 });
 
-test('no queues while a file has no record, with a slot for every file, one slot, or an option among the files', () => {
+test('no queues while no file has a record, with a slot for every file, one slot, or an option among the files', () => {
   const durations = { 'a.test.mjs': 1, 'b.test.mjs': 2, 'c.test.mjs': 3 };
   const files = Object.keys(durations);
-  assert.equal(durationQueues([...files, 'new.test.mjs'], durations, 2), null);
+  assert.equal(durationQueues(['x.test.mjs', 'y.test.mjs', 'z.test.mjs'], durations, 2), null);
   assert.equal(durationQueues(files, durations, 3), null);
   assert.equal(durationQueues(files, durations, 1), null);
   assert.equal(durationQueues([...files, '--test-only'], durations, 2), null);
 });
 
-test('zero-ms durations never produce an empty queue and invalid durations order nothing', () => {
+test('a file without a valid record weighs the median of the recorded files', () => {
+  const durations = { 'a.test.mjs': 300, 'b.test.mjs': 100, 'c.test.mjs': 10 };
+  assert.deepEqual(durationQueues([...Object.keys(durations), 'new.test.mjs'], durations, 2), [
+    ['a.test.mjs'],
+    ['b.test.mjs', 'new.test.mjs', 'c.test.mjs'],
+  ]);
+});
+
+test('zero-ms durations never produce an empty queue and invalid durations are treated as missing', () => {
   for (const [durations, slots] of [
     [{ 'a.test.mjs': 1, 'b.test.mjs': 0, 'c.test.mjs': 0 }, 2],
     [{ 'a.test.mjs': 0, 'b.test.mjs': 0, 'c.test.mjs': 0 }, 2],
@@ -38,16 +46,13 @@ test('zero-ms durations never produce an empty queue and invalid durations order
     assert.deepEqual(queues.flat().sort(), [...files].sort());
   }
 
-  for (const bad of [
-    { 'a.test.mjs': -1, 'b.test.mjs': 10, 'c.test.mjs': 20 },
-    { 'a.test.mjs': Number.NaN, 'b.test.mjs': 10, 'c.test.mjs': 20 },
-    { 'a.test.mjs': Number.POSITIVE_INFINITY, 'b.test.mjs': 10, 'c.test.mjs': 20 },
-    { 'a.test.mjs': '10', 'b.test.mjs': 10, 'c.test.mjs': 20 },
-    { 'a.test.mjs': null, 'b.test.mjs': 10, 'c.test.mjs': 20 },
-    null,
-    [10, 20, 30],
-  ]) {
-    assert.equal(durationQueues(['a.test.mjs', 'b.test.mjs', 'c.test.mjs'], bad, 2), null);
+  const files = ['a.test.mjs', 'b.test.mjs', 'c.test.mjs'];
+  for (const invalid of [-1, Number.NaN, Number.POSITIVE_INFINITY, '10', null]) {
+    const queues = durationQueues(files, { 'a.test.mjs': invalid, 'b.test.mjs': 10, 'c.test.mjs': 20 }, 2);
+    assert.deepEqual(queues.flat().sort(), files);
+  }
+  for (const bad of [{ 'a.test.mjs': -1, 'b.test.mjs': Number.NaN, 'c.test.mjs': '1' }, null, [10, 20, 30]]) {
+    assert.equal(durationQueues(files, bad, 2), null);
   }
 });
 

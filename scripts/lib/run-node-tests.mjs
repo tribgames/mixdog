@@ -69,21 +69,28 @@ export function balanceFileBatches(fileArgs, budget) {
 const isValidDuration = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
 // Node runs the files of one `node --test` in path order, so a long file late in the alphabet held a lane's last
-// minutes alone. Once earlier runs recorded every file's time, the files are partitioned into `slots` queues balanced
+// minutes alone. Once earlier runs recorded a file's time, the files are partitioned into `slots` queues balanced
 // by recorded time (each file dealt heaviest-first to the least-loaded queue, each queue then run one file at a time
-// by `node --test`). Null while any file lacks a valid non-negative record, when every file already has a slot of its
-// own, or when an option appears among the file arguments.
+// by `node --test`); a file without a valid non-negative record (new, renamed) weighs the median of the recorded ones.
+// Null while no file has a record, when every file already has a slot of its own, or when an option appears among the
+// file arguments.
 export function durationQueues(fileArgs, durations, slots) {
   if (slots < 2 || fileArgs.length <= slots || fileArgs.some((arg) => String(arg).startsWith('-'))) return null;
   if (!durations || typeof durations !== 'object' || Array.isArray(durations)) return null;
-  if (!fileArgs.every((file) => isValidDuration(durations[file]))) return null;
+  const recorded = fileArgs
+    .map((file) => durations[file])
+    .filter(isValidDuration)
+    .sort((a, b) => a - b);
+  if (recorded.length === 0) return null;
+  const fallback = recorded[Math.floor(recorded.length / 2)];
+  const weightOf = (file) => (isValidDuration(durations[file]) ? durations[file] : fallback);
   const queues = Array.from({ length: slots }, () => ({ files: [], load: 0 }));
-  for (const file of [...fileArgs].sort((a, b) => durations[b] - durations[a])) {
+  for (const file of [...fileArgs].sort((a, b) => weightOf(b) - weightOf(a))) {
     const queue = queues.reduce((least, each) =>
       each.load < least.load || (each.load === least.load && each.files.length < least.files.length) ? each : least
     );
     queue.files.push(file);
-    queue.load += durations[file];
+    queue.load += weightOf(file);
   }
   const nonEmpty = queues.map((queue) => queue.files).filter((files) => files.length > 0);
   return nonEmpty.length > 1 ? nonEmpty : null;

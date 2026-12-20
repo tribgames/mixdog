@@ -9,7 +9,9 @@
         "src/main/sharp-electron-linux.slow.test.mjs": 1
       },
       "weights": {
-        "src/renderer/theme-contrast-audit.slow.test.mjs": 434329,
+        "src/renderer/theme-contrast-audit.slow.test.mjs": 144777,
+        "src/renderer/theme-contrast-audit-part2.slow.test.mjs": 144776,
+        "src/renderer/theme-contrast-audit-part3.slow.test.mjs": 144776,
         "src/renderer/session-switch-return.slow.test.mjs": 271953,
         "src/renderer/session-switch-reads.slow.test.mjs": 217989,
         "src/renderer/session-switch-unanswered-reads.slow.test.mjs": 213080,
