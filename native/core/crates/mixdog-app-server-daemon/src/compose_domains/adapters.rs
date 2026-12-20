@@ -302,6 +302,10 @@ pub trait DoctorHost: Send + Sync {
     async fn automation_active(&self) -> Result<bool, ProbeFailed>;
     async fn hooks_status(&self) -> Probe;
     async fn session_log_migration(&self) -> Probe;
+    /// The memory database's state, read without opening it (`DoctorSources::memory_runtime`); `Ok(None)` without a memory runtime.
+    async fn memory_runtime(&self) -> Probe {
+        Ok(None)
+    }
     /// Whether the `browser` or `computer` feature is switched on and its bridge served, looked at now.
     async fn bridge(&self, id: &str) -> BridgeState;
     /// The text report as a notice of `thread`.
@@ -356,6 +360,10 @@ impl DoctorSources for ServiceDoctor {
 
     async fn recap_settings(&self) -> Probe {
         self.status("config/getRecapSettings", json!({})).await
+    }
+
+    async fn memory_runtime(&self) -> Probe {
+        self.host.memory_runtime().await
     }
 
     async fn voice_status(&self) -> Probe {

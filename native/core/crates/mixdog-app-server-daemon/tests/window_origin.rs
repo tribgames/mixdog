@@ -87,7 +87,7 @@ impl ToolModulesHost for NoHost {
         External {
             embedding_info: Value::Null,
             onnx_supported: false,
-            git_available: false,
+            git_available: Some(false),
             local_provider: Value::Null,
             installation_command_error: None,
             effort_judge: EffortJudgeState { available: false, installing: false, ready: false, last_error: Value::Null, info: Value::Null },

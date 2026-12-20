@@ -22,6 +22,8 @@ struct Scripted {
     bridges: Value,
     migration: Value,
     notices: Mutex<Vec<(Option<ThreadId>, String)>>,
+    /// How many times the tool-module settings were read.
+    settings_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl Scripted {
@@ -57,10 +59,14 @@ impl DoctorSources for Scripted {
         self.probe("mcpStatus").await
     }
     async fn tool_module_settings(&self) -> Probe {
+        self.settings_reads.fetch_add(1, AtomicOrdering::SeqCst);
         self.probe("toolModules").await
     }
     async fn recap_settings(&self) -> Probe {
         self.probe("recap").await
+    }
+    async fn memory_runtime(&self) -> Probe {
+        self.probe("memoryRuntime").await
     }
     async fn voice_status(&self) -> Probe {
         self.probe("voice").await
@@ -329,6 +335,7 @@ async fn rig(golden: &Value, case: &Value) -> Rig {
         bridges: golden["bridges"].clone(),
         migration: case["migration"].clone(),
         notices: Mutex::new(Vec::new()),
+        settings_reads: Default::default(),
     });
     let service = DiagnosticsService::new(
         sources.clone(),
@@ -612,6 +619,68 @@ async fn a_builtin_not_installed_or_missing_its_executable_is_never_ok() {
     assert_eq!((rows["office"]["level"].as_str(), rows["office"]["evidence"].as_str()), (Some("ok"), Some("config")));
     assert_eq!(rows["tidy"]["level"], "notApplicable");
     assert!(!rows.contains_key("builtins"));
+}
+
+/// A look for Git that did not run is not checked, never a Git that is not installed: before, a full lane read as "no git
+/// executable found · install Git".
+#[tokio::test]
+async fn a_git_look_that_did_not_run_is_not_checked_not_missing() {
+    let (golden, mut case) = healthy();
+    let git = json!({ "installed": true, "enabled": true, "localGitAvailable": false, "localGitChecked": false });
+    case["fixture"] = json!({ "toolModules": { "git": git } });
+    let rows = run(&rig(&golden, &case).await, json!({}), 1).await;
+    assert_eq!(rows["git"]["level"], "notChecked", "{}", rows["git"]);
+    assert!(rows["git"].get("fix").is_none(), "{}", rows["git"]);
+}
+
+/// An installed, enabled memory is judged by its database: a failed start fails, only a running database passes, and one not
+/// running or not read is not checked. Before, the row passed on the install flags alone.
+#[tokio::test]
+async fn the_memory_row_is_its_databases_state_never_ok_on_a_failed_start() {
+    let (golden, mut case) = healthy();
+    let on = json!({ "installed": true, "enabled": true });
+    for (state, level) in [
+        (json!({ "state": "failed" }), "fail"),
+        (json!({ "state": "open" }), "ok"),
+        (json!({ "state": "notRunning" }), "notChecked"),
+        (json!({ "$throw": true }), "notChecked"),
+    ] {
+        case["fixture"] = json!({ "toolModules": { "memory": on }, "recap": { "enabled": true }, "memoryRuntime": state });
+        let rows = run(&rig(&golden, &case).await, json!({}), 1).await;
+        assert_eq!(rows["memory"]["level"], level, "{state}: {}", rows["memory"]);
+    }
+    case["fixture"] = json!({ "toolModules": { "memory": on }, "recap": { "enabled": true }, "memoryRuntime": { "state": "failed" } });
+    let rows = run(&rig(&golden, &case).await, json!({}), 1).await;
+    assert_eq!((rows["memory"]["evidence"].as_str(), rows["memory"]["fix"]["command"].as_str()), (Some("live"), Some("/memory")));
+    case["fixture"].as_object_mut().unwrap().remove("memoryRuntime");
+    assert_eq!(run(&rig(&golden, &case).await, json!({}), 1).await["memory"]["level"], "notChecked", "a process without a memory runtime");
+}
+
+/// The shared read is made once per run even when the check that started it gives up at its deadline: a check still waiting
+/// joins that read instead of starting another.
+#[tokio::test]
+async fn a_shared_read_is_not_started_again_when_its_first_check_times_out() {
+    let (golden, mut case) = healthy();
+    case["fixture"] = json!({ "toolModules": { "$hang": true } });
+    let rig = rig(&golden, &case).await;
+    let reads = RunReads::new(rig.sources.clone());
+    let short = Duration::from_millis(5);
+    assert!(mixdog_rt::time::timeout(short, reads.tool_module_settings()).await.is_err());
+    assert!(mixdog_rt::time::timeout(short, reads.tool_module_settings()).await.is_err());
+    assert_eq!(rig.sources.settings_reads.load(AtomicOrdering::SeqCst), 1);
+}
+
+/// The five checks that read the tool-module settings share one read per run; a later run reads again.
+#[tokio::test]
+async fn one_run_reads_the_tool_module_settings_once() {
+    let (golden, mut case) = healthy();
+    let module = json!({ "installed": true, "enabled": true });
+    case["fixture"] = json!({ "toolModules": { "memory": module, "localProvider": module, "git": module, "office": module, "tidy": module } });
+    let rig = rig(&golden, &case).await;
+    run(&rig, json!({}), 1).await;
+    assert_eq!(rig.sources.settings_reads.load(AtomicOrdering::SeqCst), 1);
+    run(&rig, json!({}), 2).await;
+    assert_eq!(rig.sources.settings_reads.load(AtomicOrdering::SeqCst), 2);
 }
 
 /// The automation row is the schedule worker's: a stopped worker with something enabled is absent even while the channel

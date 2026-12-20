@@ -192,6 +192,22 @@ impl Unopened {
     }
 }
 
+/// The memory database as [`MemoryStack::readiness`] reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Readiness {
+    Open,
+    /// An opening is running.
+    Opening,
+    /// The latest opening ended without the database.
+    Failed,
+    /// Not opened yet, or lost since it opened: the next use opens it.
+    NotRunning,
+    /// The stack is stopping or stopped.
+    Stopped,
+    /// Whether its postmaster is alive could not be told.
+    Unknown,
+}
+
 /// The outcome of the opening task, which every use that arrives while it runs awaits.
 type Flight = futures::future::Shared<BoxFuture<'static, std::result::Result<(), Unopened>>>;
 
@@ -253,6 +269,8 @@ struct Opening {
     flight: Option<Flight>,
     /// When the latest opening was launched and the step it has reached: what a use whose wait ended first is told.
     progress: Option<(tokio::time::Instant, OpeningPhase)>,
+    /// Whether the latest opening ended with the database, set by the opening task itself (no use need poll its flight); `None` while it runs.
+    settled: Option<bool>,
 }
 
 fn refusal(opening: &Opening) -> &'static str {
@@ -678,6 +696,7 @@ impl MemoryStack {
                     let (done, outcome) = tokio::sync::oneshot::channel();
                     let flight: Flight = async move { outcome.await.unwrap_or_else(|_| Err(Unopened::refused(STOPPING))) }.boxed().shared();
                     opening.progress = Some((tokio::time::Instant::now(), OpeningPhase::Starting));
+                    opening.settled = None;
                     opening.flight = Some(flight.clone());
                     (flight, Some((reservation, done)))
                 }
@@ -731,6 +750,7 @@ impl MemoryStack {
         let Some(me) = self.me.upgrade() else { return };
         let _opening = reservation.activate("services.memory.open", async move {
             let outcome = me.clone().run_opening(&cancel).await;
+            me.opening.lock().expect("opening").settled = Some(outcome.is_ok());
             if let Some(ended) = me.opening_ended.get() {
                 ended();
             }
@@ -1137,6 +1157,33 @@ impl MemoryStack {
 
     pub fn data_dir(&self) -> PathBuf {
         self.memory.data_dir().to_owned()
+    }
+
+    /// The database's state now, read without opening or starting it: an open pool is only open while its postmaster is alive, as
+    /// `postmaster.pid` and the process it names say (a pool stays open after PostgreSQL exits until a checkout fails).
+    pub async fn readiness(&self) -> Readiness {
+        let data_dir = {
+            let opening = self.opening.lock().expect("opening");
+            if opening.stopped {
+                return Readiness::Stopped;
+            }
+            match self.opened.get().filter(|opened| !opened.memory_db.opened_pool().is_closed()) {
+                Some(opened) => opened.cluster.data_dir().to_owned(),
+                None => {
+                    return match (opening.flight.is_some(), opening.settled) {
+                        (_, Some(false)) => Readiness::Failed,
+                        (true, None) => Readiness::Opening,
+                        // Never opened yet, or opened and lost since: the next use opens it.
+                        _ => Readiness::NotRunning,
+                    };
+                }
+            }
+        };
+        match read_writer_checked(self.lane, &data_dir).await {
+            Ok(Writer::Alive(_)) => Readiness::Open,
+            Ok(Writer::None | Writer::Gone(_)) => Readiness::NotRunning,
+            Ok(Writer::Unproven(_)) | Err(_) => Readiness::Unknown,
+        }
     }
 
     /// Whether an opening has completed and no stop has ended since (Node's `initialized`, cleared when its stop settles,

@@ -76,6 +76,10 @@ pub struct GitModule {
     pub local_git_unavailable_code: Option<LocalGitUnavailableCode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_git_unavailable_reason: Option<String>,
+    /// `false` when the look for a `git` executable did not run: `local_git_available` is then unknown, not a Git that is missing
+    /// (no code is set, so a client that does not know this field reads it as unavailable for the given reason).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_git_checked: Option<bool>,
 }
 
 /// The embedding model behind the memory module (`getEmbeddingInfo`).

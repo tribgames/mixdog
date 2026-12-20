@@ -764,6 +764,37 @@ async fn opened_stack_with_a_held_cycle(dir: &std::path::Path) -> (Arc<MemorySta
     let release = stack.cycles().expect("cycles").hold_run();
     (stack, release)
 }
+/// A start whose only use stopped waiting reads failed once it ends, with nobody polling its flight: before, it read as still opening.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_start_nobody_waits_for_reads_failed() {
+    use crate::memory::boot::Readiness;
+    let dir = tempfile::tempdir().expect("dir");
+    let stack = stack_over(dir.path(), PgRuntimeSource::Dir(dir.path().join("runtime"))).await;
+    assert_eq!(stack.readiness().await, Readiness::NotRunning, "nothing started yet");
+    let (ended, mut ends) = tokio::sync::mpsc::unbounded_channel();
+    stack.on_opening_end(Arc::new(move || {
+        let _ = ended.send(());
+    }));
+    let db = stack.db();
+    let gave_up = tokio::time::timeout(std::time::Duration::ZERO, db.client()).await;
+    assert!(gave_up.is_err(), "the use stopped waiting before the start ended");
+    awaiting("the start to end", ends.recv()).await;
+    assert_eq!(stack.readiness().await, Readiness::Failed);
+}
+/// An open pool is not a running database: over a `postmaster.pid` whose writer is gone it is not running, and over one whose writer cannot be
+/// told it is unknown. Before, the pool alone read as open.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_pool_is_open_only_while_its_postmaster_lives() {
+    use crate::memory::boot::Readiness;
+    use crate::memory::pg::cluster::{PID_READ, Writer};
+    let dir = tempfile::tempdir().expect("dir");
+    let (stack, _release) = opened_stack_with_a_held_cycle(dir.path()).await;
+    assert_eq!(stack.readiness().await, Readiness::NotRunning);
+    *PID_READ.lock().expect("read") = Some(Box::pin(async { Ok(Writer::Unproven(7)) }));
+    assert_eq!(stack.readiness().await, Readiness::Unknown);
+    *PID_READ.lock().expect("read") = Some(Box::pin(async { Err(std::io::Error::other("locked")) }));
+    assert_eq!(stack.readiness().await, Readiness::Unknown);
+}
 /// Node asks PostgreSQL to stop at `PG_FORCED_STOP_AT_MS` (4.2 s, `daemon-stop-budget.mjs:18`) into the shutdown whatever teardown still runs
 /// (`daemon-pg-stop.mjs:36-41`): with a cycle run that never ends, the stop is pending at 4.199 s, and at 4.2 s, with the clock not moved again, the cycle is
 /// abandoned (its run aborted) and `pg_ctl stop` has run.

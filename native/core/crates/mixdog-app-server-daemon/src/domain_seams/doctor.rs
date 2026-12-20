@@ -231,6 +231,8 @@ pub struct DoctorInputs {
     /// `desktop.browserControl` and `desktop.computerControl`: whether a bridge is switched on at all.
     pub config: mixdog_core_config::config::Config,
     pub live: Arc<dyn LiveSurface>,
+    /// The memory runtime, `None` in a process that runs none (`MIXDOG_DAEMON_SKIP_MEMORY`).
+    pub memory: Option<Arc<mixdog_services::memory::boot::MemoryStack>>,
 }
 
 pub struct DaemonDoctorHost {
@@ -485,6 +487,20 @@ impl DoctorHost for DaemonDoctorHost {
         .await
         .map_err(|_| ProbeFailed)?;
         status.map(Some).map_err(|_| ProbeFailed)
+    }
+
+    async fn memory_runtime(&self) -> Probe {
+        use mixdog_services::memory::boot::Readiness;
+        let Some(memory) = &self.inputs.memory else { return Ok(None) };
+        let state = match memory.readiness().await {
+            Readiness::Open => "open",
+            Readiness::Opening => "opening",
+            Readiness::Failed => "failed",
+            Readiness::NotRunning => "notRunning",
+            Readiness::Stopped => "stopped",
+            Readiness::Unknown => "unknown",
+        };
+        Ok(Some(json!({ "state": state })))
     }
 
     /// The switch, then whether something serves the bridge now: the computer helper is looked for again on disk, never

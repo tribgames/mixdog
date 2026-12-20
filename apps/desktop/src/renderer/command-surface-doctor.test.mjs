@@ -133,6 +133,24 @@ test('doctor dialog shows the verdict and the settings fix of each check', async
   }
 });
 
+test('the local provider fix opens the built-in local model controls, not the providers page', async () => {
+  const { container, opened, render, close } = await mountDoctor();
+  const asked = [];
+  const listen = () => asked.push('asked');
+  window.addEventListener('mixdog:open-built-in-feature', listen);
+  try {
+    await render({
+      checks: [{ id: 'localProvider', label: 'local provider', level: 'warn', detail: 'no model installed', fix: { command: '/providers' } }],
+    });
+    await act(async () => container.querySelector('.doctor-check-fix').click());
+    assert.deepEqual(opened, ['plugins']);
+    assert.deepEqual(asked, ['asked']);
+  } finally {
+    window.removeEventListener('mixdog:open-built-in-feature', listen);
+    await close();
+  }
+});
+
 test('doctor dialog re-runs the diagnostics and disables the button while they run', async () => {
   const { container, rerun, render, close } = await mountDoctor();
   try {

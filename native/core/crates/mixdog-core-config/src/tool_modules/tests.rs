@@ -134,7 +134,7 @@ fn plain_external() -> External {
     External {
         embedding_info: json!({ "model": "m" }),
         onnx_supported: true,
-        git_available: true,
+        git_available: Some(true),
         local_provider: json!({ "runtime": { "installed": true } }),
         installation_command_error: None,
         effort_judge: EffortJudgeState { available: true, installing: false, ready: false, last_error: json!(""), info: json!({}) },
@@ -339,7 +339,7 @@ async fn enabling_git_without_local_git_saves_preference_and_reports_availabilit
         "builtins": { "git": { "installed": true } },
         "modules": { "git": { "enabled": false } },
     });
-    let no_git = External { git_available: false, ..plain_external() };
+    let no_git = External { git_available: Some(false), ..plain_external() };
     let (modules, _, _, config, cancel) = service(&dir, Some(&stored), no_git.clone(), Arc::new(|_| None)).await;
 
     // On a gh-only machine (no local git executable), enabling saves the preference so GitHub stays usable,
@@ -385,4 +385,48 @@ async fn enabling_git_without_local_git_saves_preference_and_reports_availabilit
     assert_eq!(typed_blocked.local_git_unavailable_code, Some(mixdog_protocol::LocalGitUnavailableCode::EnvDisabled));
     assert!(typed_blocked.local_git_unavailable_reason.as_deref().unwrap().contains("MIXDOG_FEATURE_GIT"));
     cancel3.cancel();
+}
+
+/// A look for Git that did not run (its lane full or stopping) is said to be unchecked, never a Git that is not installed.
+#[test]
+fn a_git_look_that_did_not_run_is_unchecked_not_missing() {
+    let doc = json!({ "builtins": { "git": { "installed": true } }, "modules": { "git": { "enabled": true } } });
+    let unread = External { git_available: None, ..plain_external() };
+    let settings = value::tool_module_settings(doc.as_object().unwrap(), &unread, &|_: &str| None);
+    let typed: mixdog_protocol::GitModule = serde_json::from_value(settings["git"].clone()).unwrap();
+    assert!(!typed.local_git_available);
+    assert_eq!(typed.local_git_checked, Some(false));
+    assert_eq!(typed.local_git_unavailable_code, None);
+    assert_eq!(typed.local_git_unavailable_reason.as_deref(), Some(GIT_UNCHECKED));
+
+    // A look that ran says nothing of it: a missing Git keeps its code.
+    let missing = value::tool_module_settings(doc.as_object().unwrap(), &External { git_available: Some(false), ..plain_external() }, &|_: &str| None);
+    assert!(missing["git"].get("localGitChecked").is_none());
+    assert_eq!(missing["git"]["localGitUnavailableCode"], "notFound");
+
+    // The v1.5.7 typed client (`mixdog-protocol` `GitModule` and its two-code enum) reads the new output of every case.
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    #[allow(dead_code, reason = "only whether it deserializes matters")]
+    enum CodeV157 {
+        NotFound,
+        EnvDisabled,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    #[allow(dead_code, reason = "only whether it deserializes matters")]
+    struct GitModuleV157 {
+        enabled: bool,
+        installed: bool,
+        local_git_available: bool,
+        #[serde(default)]
+        local_git_unavailable_code: Option<CodeV157>,
+        #[serde(default)]
+        local_git_unavailable_reason: Option<String>,
+    }
+    let env_off = |name: &str| (name == "MIXDOG_FEATURE_GIT").then(|| "0".to_owned());
+    for git in [settings["git"].clone(), missing["git"].clone(), value::tool_module_settings(doc.as_object().unwrap(), &unread, &env_off)["git"].clone()] {
+        let old: GitModuleV157 = serde_json::from_value(git.clone()).unwrap_or_else(|error| panic!("{git}: {error}"));
+        assert!(!old.local_git_available);
+    }
 }

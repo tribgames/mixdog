@@ -34,7 +34,7 @@ impl ToolModulesHost for Host {
         External {
             embedding_info: json!({ "model": "m" }),
             onnx_supported: true,
-            git_available: true,
+            git_available: Some(true),
             local_provider: json!({ "runtime": { "installed": true } }),
             installation_command_error: None,
             effort_judge: EffortJudgeState { available: true, installing: false, ready: false, last_error: json!(""), info: json!({}) },

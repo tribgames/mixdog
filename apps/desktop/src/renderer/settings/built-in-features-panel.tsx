@@ -78,15 +78,17 @@ type FeatureAction = {
 const reason = (error: unknown): string =>
   String((error as Error)?.message || error || '') || t('Something went wrong');
 
-function localGitUnavailableMessage(code: unknown, fallbackReason: unknown, enabled: boolean): string {
-  switch (code) {
+/** The reason Git is unavailable: a look that did not run (`localGitChecked: false`, no code) before the code. */
+function localGitUnavailableMessage(entry: Record<string, unknown>, enabled: boolean): string {
+  if (entry.localGitChecked === false) return t('Whether Git is on PATH could not be checked. It is checked again at the next refresh.');
+  switch (entry.localGitUnavailableCode) {
     case 'notFound':
       // A card that is off already reads Disabled.
       return enabled ? t('Git was not found on PATH. Local Git and worktrees are unavailable.') : '';
     case 'envDisabled':
       return t('Disabled by {{name}}.', { name: 'MIXDOG_FEATURE_GIT' });
     default:
-      return typeof fallbackReason === 'string' ? fallbackReason : '';
+      return typeof entry.localGitUnavailableReason === 'string' ? entry.localGitUnavailableReason : '';
   }
 }
 
@@ -405,11 +407,7 @@ function FeatureDetailDialog({
       ) : null}
       {ready && feature.id === 'git' && state.info.localGitAvailable === false
         ? (() => {
-            const message = localGitUnavailableMessage(
-              state.info.localGitUnavailableCode,
-              state.info.localGitUnavailableReason,
-              state.enabled
-            );
+            const message = localGitUnavailableMessage(state.info, state.enabled);
             return message ? <ExtensionNote>{message}</ExtensionNote> : null;
           })()
         : null}
@@ -709,11 +707,7 @@ export function BuiltInFeaturesPanel({
       if (id === 'autoEffort') publishAutoEffort(result);
       const entry = record(result[id]);
       if (entry.enabled !== next) {
-        const message = localGitUnavailableMessage(
-          entry.localGitUnavailableCode,
-          entry.localGitUnavailableReason,
-          entry.enabled === true
-        );
+        const message = localGitUnavailableMessage(entry, entry.enabled === true);
         if (message) throw new Error(message);
       }
       return entry.enabled === next;
@@ -899,6 +893,7 @@ export function BuiltInFeaturesPanel({
           localGitAvailable: module.localGitAvailable,
           localGitUnavailableCode: module.localGitUnavailableCode,
           localGitUnavailableReason: module.localGitUnavailableReason,
+          localGitChecked: module.localGitChecked,
         };
         break;
       case 'memory':

@@ -5521,6 +5521,13 @@
         "localGitAvailable": {
           "type": "boolean"
         },
+        "localGitChecked": {
+          "description": "`false` when the look for a `git` executable did not run: `local_git_available` is then unknown, not a Git that is missing (no code is set, so a client that does not know this field reads it as unavailable for the given reason).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "localGitUnavailableCode": {
           "anyOf": [
             {

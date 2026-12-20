@@ -112,7 +112,7 @@ mod tests {
             External {
                 embedding_info: json!({}),
                 onnx_supported: true,
-                git_available: self.git_available,
+                git_available: Some(self.git_available),
                 local_provider: Value::Null,
                 installation_command_error: None,
                 effort_judge: EffortJudgeState { available: false, installing: false, ready: false, last_error: json!(""), info: json!({}) },

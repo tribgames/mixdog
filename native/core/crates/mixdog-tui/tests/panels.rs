@@ -426,8 +426,11 @@ fn doctor_asks_the_core_for_the_checks_and_the_report_notice() {
     fake.script("runDoctor", Ok(json!({ "busy": true })));
     assert_eq!(run_doctor(&mut fake), Ok(()), "a run that found another one in progress is not an error");
     assert_eq!(fake.calls, vec![json!(["runDoctor", { "notice": true }])]);
+    // The desktop's words for a run that found another one in progress: before, the terminal said nothing.
+    assert_eq!(fake.notices, vec![json!(["Another command is running. Try again when it finishes.", "warn"])]);
     fake.script("runDoctor", Ok(json!({ "checkedAt": 1, "summary": { "ok": 16, "warn": 0, "fail": 0 }, "checks": [] })));
     assert_eq!(run_doctor(&mut fake), Ok(()));
+    assert_eq!(fake.notices.len(), 1, "a run that ran adds no notice of its own");
     fake.script("runDoctor", Err("daemon offline".to_owned()));
     assert_eq!(run_doctor(&mut fake), Err("daemon offline".to_owned()));
     // A store without the action does nothing (the optional call of the Node code).

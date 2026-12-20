@@ -3,6 +3,7 @@ import { t } from './i18n';
 import { record } from './record-utils';
 import { resolveDesktopSlashCommand, type SettingsSection } from './slash-commands';
 import { emptyStateHost } from './empty-state-host';
+import { requestBuiltInFeature } from './settings/built-in-feature-request';
 
 /** The core's verdicts: `absent` is a part the subsystem needs that is missing, `notApplicable` a subsystem that is not set
  * up, `notChecked` a check that did not look. */
@@ -187,6 +188,8 @@ function evidenceName(evidence: DoctorEvidence): string {
 /** The settings page a check's fix command opens on the desktop, if any. */
 function fixSection(check: DoctorCheck): SettingsSection | null {
   if (!check.command.startsWith('/')) return null;
+  // The core's command names the terminal's provider list; the local model controls are a built-in of the Extensions page.
+  if (check.id === 'localProvider') return 'plugins';
   return resolveDesktopSlashCommand(check.command.slice(1))?.settingsRow ?? null;
 }
 
@@ -263,7 +266,14 @@ export function DoctorBody({
                     {hint && <span className="doctor-check-hint">{hint}</span>}
                   </div>
                   {section && onOpenSettings && (
-                    <button type="button" className="doctor-check-fix" onClick={() => onOpenSettings(section)}>
+                    <button
+                      type="button"
+                      className="doctor-check-fix"
+                      onClick={() => {
+                        if (check.id === 'localProvider') requestBuiltInFeature('localProvider');
+                        onOpenSettings(section);
+                      }}
+                    >
                       {t('Open')}
                     </button>
                   )}

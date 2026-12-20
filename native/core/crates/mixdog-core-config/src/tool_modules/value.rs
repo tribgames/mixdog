@@ -12,6 +12,7 @@ pub const INSTRUCTION_FILES_MODES: [&str; 4] = ["all", "agents", "claude", "off"
 pub const AUTO_EFFORT_BASES: [&str; 3] = ["low", "medium", "high"];
 pub const LOCAL_PROVIDER_ID: &str = "mixdog-local";
 pub const GIT_UNAVAILABLE: &str = "Git executable was not found on PATH; local Git features are unavailable.";
+pub const GIT_UNCHECKED: &str = "Whether a Git executable is on PATH could not be checked; it is checked again at the next refresh.";
 
 /// What the config cannot tell: the runtime state the host reads (on its own lanes).
 #[derive(Debug, Clone, PartialEq)]
@@ -20,8 +21,8 @@ pub struct External {
     pub embedding_info: Value,
     /// `onnxRuntimeSupported()`.
     pub onnx_supported: bool,
-    /// `gitExecutablePresent()`.
-    pub git_available: bool,
+    /// `gitExecutablePresent()`; `None` when the look did not run.
+    pub git_available: Option<bool>,
     /// `getLocalProviderStatus()`: an object, or anything else for "no status".
     pub local_provider: Value,
     /// `localSettings.status().installationCommandError`.
@@ -235,7 +236,7 @@ pub fn tool_module_settings(doc: &Doc, external: &External, env: Env<'_>) -> Val
     let runtime_installed = local.get("runtime").and_then(|runtime| runtime.get("installed")).is_some_and(|v| *v == Value::Bool(true));
     let git_override = feature_env_override(env, "MIXDOG_FEATURE_GIT");
     let git_enabled = git_override.unwrap_or_else(|| module_enabled(doc, "git"));
-    let local_git_available = git_override.unwrap_or(external.git_available);
+    let local_git_available = git_override.unwrap_or(external.git_available == Some(true));
     let mut git = json!({
         "enabled": git_enabled,
         "installed": installed("git"),
@@ -243,11 +244,17 @@ pub fn tool_module_settings(doc: &Doc, external: &External, env: Env<'_>) -> Val
     });
     if !local_git_available {
         let (code, reason) = if git_override == Some(false) {
-            (mixdog_protocol::LocalGitUnavailableCode::EnvDisabled, "Disabled by MIXDOG_FEATURE_GIT.")
+            (Some(mixdog_protocol::LocalGitUnavailableCode::EnvDisabled), "Disabled by MIXDOG_FEATURE_GIT.")
+        } else if external.git_available.is_none() {
+            // No code: a client that predates `localGitChecked` reads only that Git is unavailable, with this reason.
+            git["localGitChecked"] = Value::Bool(false);
+            (None, GIT_UNCHECKED)
         } else {
-            (mixdog_protocol::LocalGitUnavailableCode::NotFound, GIT_UNAVAILABLE)
+            (Some(mixdog_protocol::LocalGitUnavailableCode::NotFound), GIT_UNAVAILABLE)
         };
-        git["localGitUnavailableCode"] = serde_json::to_value(code).expect("enum serializes");
+        if let Some(code) = code {
+            git["localGitUnavailableCode"] = serde_json::to_value(code).expect("enum serializes");
+        }
         git["localGitUnavailableReason"] = Value::String(reason.to_owned());
     }
     let always_on = |name: &str, var: &str| {

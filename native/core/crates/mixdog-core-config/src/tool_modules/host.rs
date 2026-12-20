@@ -144,11 +144,11 @@ impl ToolModulesHost for ServicesToolModulesHost {
                     |embedder| embedder.info(),
                 ),
                 judge.status(),
-                mixdog_scm::git_launch::git_on_path(None),
+                Some(mixdog_scm::git_launch::git_on_path(None)),
             )
         });
-        // A full or stopped lane reads as nothing installed; the next tick reads again.
-        let nothing = || (Value::Null, JudgeStatus { available: false, installing: false, ready: false, last_error: String::new(), info: Value::Null }, false);
+        // A full or stopped lane reads as nothing installed, and Git as not looked for; the next tick reads again.
+        let nothing = || (Value::Null, JudgeStatus { available: false, installing: false, ready: false, last_error: String::new(), info: Value::Null }, None);
         let (embedding_info, status, git_available) = match read {
             Ok(job) => job.await.unwrap_or_else(|_| nothing()),
             Err(_) => nothing(),

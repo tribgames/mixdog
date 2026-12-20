@@ -73,6 +73,10 @@ pub trait DoctorSources: Send + Sync {
     /// `getToolModuleSettings()`.
     async fn tool_module_settings(&self) -> Probe;
     async fn recap_settings(&self) -> Probe;
+    /// The memory database as the memory runtime holds it now, read without opening it: `{state}`, one of `open` (its
+    /// postmaster alive), `opening`, `failed` (the latest start failed), `notRunning` (not started yet, or lost since), `stopped`
+    /// or `unknown`; `Ok(None)` where this process has no memory runtime.
+    async fn memory_runtime(&self) -> Probe;
     async fn voice_status(&self) -> Probe;
     /// `getChannelSettings({includeStatus: true})`.
     async fn channel_settings(&self) -> Probe;
@@ -566,7 +570,9 @@ fn is_bool(value: Option<&Value>) -> bool {
     matches!(value, Some(Value::Bool(_)))
 }
 
-fn report_memory(memory: &Value, recap: Option<&Value>) -> Option<Verdict> {
+/// An installed and enabled memory is judged by its database as the runtime holds it (`database`, `None` when it could not be
+/// read): only a running database passes, a failed start fails, and one not running now is not checked.
+fn report_memory(memory: &Value, recap: Option<&Value>, database: Option<&Value>) -> Option<Verdict> {
     if !is_bool(memory.get("installed")) || !is_bool(memory.get("enabled")) {
         return unavailable();
     }
@@ -574,11 +580,27 @@ fn report_memory(memory: &Value, recap: Option<&Value>) -> Option<Verdict> {
     if !installed || !enabled {
         return verdict(Level::NotApplicable, [if installed { phrase("installed · disabled") } else { phrase("not installed") }]);
     }
-    match recap.and_then(|recap| recap.get("enabled")) {
-        Some(Value::Bool(true)) => verdict(Level::Ok, [phrase("installed · enabled · recap enabled")]),
-        Some(Value::Bool(false)) => verdict(Level::Ok, [phrase("installed · enabled · recap disabled")]),
-        _ => verdict(Level::Warn, [phrase("installed · enabled · recap status unavailable")]),
-    }
+    let (recap_level, recap) = match recap.and_then(|recap| recap.get("enabled")) {
+        Some(Value::Bool(true)) => (Level::Ok, phrase("installed · enabled · recap enabled")),
+        Some(Value::Bool(false)) => (Level::Ok, phrase("installed · enabled · recap disabled")),
+        _ => (Level::Warn, phrase("installed · enabled · recap status unavailable")),
+    };
+    let (database_level, database) = match database.and_then(|d| d.get("state")).and_then(Value::as_str) {
+        Some("open") => (Level::Ok, phrase("database running")),
+        Some("opening") => (Level::NotChecked, phrase("database starting")),
+        Some("failed") => (Level::Fail, phrase("database failed to start")),
+        Some("notRunning") => (Level::NotChecked, phrase("database not running · starts at the next memory use")),
+        Some("stopped") => (Level::NotChecked, phrase("database stopped")),
+        _ => (Level::NotChecked, phrase("database status unavailable")),
+    };
+    let rank = |level: Level| match level {
+        Level::Fail => 3,
+        Level::Warn => 2,
+        Level::NotChecked => 1,
+        _ => 0,
+    };
+    let level = if rank(database_level) > rank(recap_level) { database_level } else { recap_level };
+    if level == Level::Fail { with_command(level, [recap, database], "/memory") } else { verdict(level, [recap, database]) }
 }
 
 /// The schedule worker of this process (`automationRunning`), never the channel bridge: a connected bridge runs no schedule.
@@ -681,6 +703,9 @@ fn report_builtin(id: &str, settings: &Value) -> Option<Verdict> {
         return verdict(Level::NotApplicable, [phrase("installed · disabled")]);
     }
     if id == "git" && entry.get("localGitAvailable") == Some(&Value::Bool(false)) {
+        if entry.get("localGitChecked") == Some(&Value::Bool(false)) {
+            return verdict(Level::NotChecked, [phrase("installed · enabled · git executable not checked")]);
+        }
         return with_hint(Level::Absent, [phrase("installed · enabled · no git executable found")], phrase("install Git"));
     }
     verdict(Level::Ok, [phrase("installed · enabled")])
@@ -988,12 +1013,37 @@ fn object(probe: Probe) -> Result<Option<Value>, ProbeFailed> {
     Ok(probe?.filter(Value::is_object))
 }
 
+type SharedProbe = futures::future::Shared<futures::future::BoxFuture<'static, Probe>>;
+
+/// The reads several checks of one run share: each is started once per run, by the first check that asks for it, and the checks
+/// still waiting go on with that read when the one that started it gives up at its deadline.
+struct RunReads {
+    sources: Arc<dyn DoctorSources>,
+    tool_modules: std::sync::OnceLock<SharedProbe>,
+}
+
+impl RunReads {
+    fn new(sources: Arc<dyn DoctorSources>) -> Self {
+        Self { sources, tool_modules: std::sync::OnceLock::new() }
+    }
+
+    async fn tool_module_settings(&self) -> Probe {
+        use futures::FutureExt as _;
+        let read = self.tool_modules.get_or_init(|| {
+            let sources = self.sources.clone();
+            async move { sources.tool_module_settings().await }.boxed().shared()
+        });
+        read.clone().await
+    }
+}
+
 /// A check's verdict with what it rests on: the configuration and stored records it read, or the running system it asked
 /// (a process, a connection, a bridge, the files on disk), as the branch that ran decides.
 async fn run_check(
     id: &str,
     thread: Option<&ThreadId>,
     sources: &dyn DoctorSources,
+    reads: &RunReads,
     config: &DoctorConfig,
     cancel: &CancellationToken,
     interactive: InteractiveIo,
@@ -1023,21 +1073,24 @@ async fn run_check(
             rests_on(status.and_then(|s| report_mcp(&s)), if asked { live } else { config_read })
         }
         "memory" => {
-            let memory = object(sources.tool_module_settings().await)?.and_then(|s| s.get("memory").cloned());
+            let memory = object(reads.tool_module_settings().await)?.and_then(|s| s.get("memory").cloned());
             let Some(memory) = memory.filter(Value::is_object) else {
                 return Ok(None);
             };
             if memory["installed"] == true && memory["enabled"] == true {
                 let recap = sources.recap_settings().await?;
-                return Ok(rests_on(report_memory(&memory, recap.as_ref()), config_read));
+                // A database state that could not be read is not checked, never a failed start.
+                let database = sources.memory_runtime().await.ok().flatten().filter(Value::is_object);
+                let evidence = if database.is_some() { live } else { config_read };
+                return Ok(rests_on(report_memory(&memory, recap.as_ref(), database.as_ref()), evidence));
             }
-            rests_on(report_memory(&memory, None), config_read)
+            rests_on(report_memory(&memory, None, None), config_read)
         }
         "localProvider" => {
-            let local = object(sources.tool_module_settings().await)?.and_then(|s| s.get("localProvider").cloned());
+            let local = object(reads.tool_module_settings().await)?.and_then(|s| s.get("localProvider").cloned());
             rests_on(local.filter(Value::is_object).and_then(|l| report_local_provider(&l)), config_read)
         }
-        "git" | "office" | "tidy" => rests_on(object(sources.tool_module_settings().await)?.and_then(|s| report_builtin(id, &s)), config_read),
+        "git" | "office" | "tidy" => rests_on(object(reads.tool_module_settings().await)?.and_then(|s| report_builtin(id, &s)), config_read),
         "browser" | "computer" => {
             let state = sources.bridge(id).await;
             rests_on(report_bridge(id, state), if state == BridgeState::Off { config_read } else { live })
@@ -1140,6 +1193,7 @@ async fn doctor_check(
     check: &'static Check,
     thread: Option<ThreadId>,
     sources: Arc<dyn DoctorSources>,
+    reads: Arc<RunReads>,
     config: Arc<DoctorConfig>,
     cancel: CancellationToken,
     interactive: InteractiveIo,
@@ -1148,7 +1202,7 @@ async fn doctor_check(
     // queued are dropped and the ones running see it.
     let check_cancel = cancel.child_token();
     let _ends_with_the_check = check_cancel.clone().drop_guard();
-    let work = run_check(check.id, thread.as_ref(), &*sources, &config, &check_cancel, interactive);
+    let work = run_check(check.id, thread.as_ref(), &*sources, &reads, &config, &check_cancel, interactive);
     let verdict = match mixdog_rt::time::timeout(config.check_timeout, work).await {
         Err(_) => {
             let seconds = (config.check_timeout.as_millis() as f64 / 1000.0).round().to_string();
@@ -1227,7 +1281,10 @@ impl DiagnosticsService {
     /// load, or that the check could not read, leaves the checks that read it through the services not checked, while the
     /// others run.
     async fn run_checks(&self, thread: Option<&ThreadId>, cancel: &CancellationToken) -> Value {
-        let run = |check: &'static Check| doctor_check(check, thread.cloned(), self.sources.clone(), self.config.clone(), cancel.clone(), self.interactive);
+        let reads = Arc::new(RunReads::new(self.sources.clone()));
+        let run = |check: &'static Check| {
+            doctor_check(check, thread.cloned(), self.sources.clone(), reads.clone(), self.config.clone(), cancel.clone(), self.interactive)
+        };
         let config_index = CHECKS.iter().position(|check| check.id == "config").expect("the config check is listed");
         let config_row = run(&CHECKS[config_index]).await;
         let skip_reason = match config_row["level"].as_str() {

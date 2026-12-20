@@ -1939,7 +1939,12 @@ export type GitLogParams = { cwd: string, query?: string, skip?: number, limit?:
 /**
  * The `git` built-in module: install/enable preference plus local `git` CLI availability.
  */
-export type GitModule = { enabled: boolean, installed: boolean, localGitAvailable: boolean, localGitUnavailableCode?: LocalGitUnavailableCode, localGitUnavailableReason?: string, };
+export type GitModule = { enabled: boolean, installed: boolean, localGitAvailable: boolean, localGitUnavailableCode?: LocalGitUnavailableCode, localGitUnavailableReason?: string,
+/**
+ * `false` when the look for a `git` executable did not run: `local_git_available` is then unknown, not a Git that is missing
+ * (no code is set, so a client that does not know this field reads it as unavailable for the given reason).
+ */
+localGitChecked?: boolean, };
 
 /**
  * Params of `git/pull`.

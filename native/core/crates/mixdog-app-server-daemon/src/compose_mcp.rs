@@ -1013,7 +1013,7 @@ mod tests {
             mixdog_core_config::tool_modules::External {
                 embedding_info: Value::Null,
                 onnx_supported: false,
-                git_available: false,
+                git_available: Some(false),
                 local_provider: Value::Null,
                 installation_command_error: None,
                 effort_judge: mixdog_core_config::tool_modules::EffortJudgeState {

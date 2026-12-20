@@ -41,6 +41,7 @@ pub use value::AUTO_EFFORT_BASES;
 pub use value::EffortJudgeState;
 pub use value::External;
 pub use value::GIT_UNAVAILABLE;
+pub use value::GIT_UNCHECKED;
 pub use value::INSTRUCTION_FILES_MODES;
 pub use value::Origin;
 pub use value::adopt;

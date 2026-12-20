@@ -5095,6 +5095,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                 bridge: bridges.clone(),
                 config: config.clone(),
                 live: live_surface.clone(),
+                memory: (!skip_memory).then(|| memory.clone()),
             }),
             harness_tools: Arc::new(crate::compose_domains::DaemonHarnessTools::new(
                 &tool_pool,
