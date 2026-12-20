@@ -4,6 +4,55 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
+Il nuovo harness degli agenti di Mixdog consente di personalizzare tutti i suoi prompt nelle Impostazioni e riutilizza più testo per aumentare la percentuale di riscontri nella cache dei prompt.
+
+### Nuove funzionalità
+
+- **Prompt di sistema** — Aggiunta la sezione Impostazioni › Configurazione harness per modificare e riordinare le regole di sistema, scegliere la lingua delle risposte e visualizzare l’anteprima del prompt completo.
+- **Istruzioni per ruolo** — Aggiunti editor separati per le regole di Lead e bot e quelle dei sotto-agenti. Puoi modificare anche i prompt di Stile di output e Modalità di delega.
+- **Istruzioni del modello** — Aggiunte regole per provider, modello, ruolo e lingua delle risposte, con un’anteprima dei modelli a cui si applicano.
+- **Uso degli strumenti** — Aggiunti interruttori per i singoli strumenti in Configurazione harness. Per le nuove chat, scegli per tipo di sessione quali strumenti caricare subito o su richiesta.
+- **Compattazione in background** — Aggiunto un interruttore in Impostazioni › Contesto › Compattazione. È attivo per impostazione predefinita e prepara un riepilogo prima che la conversazione raggiunga il limite.
+- **Limiti visibili** — Aggiunto un menu nel pannello Utilizzo della barra laterale per nascondere singoli limiti per ciascun provider (#644).
+
+### Modifiche
+
+- I sotto-agenti Codex con lo stesso ruolo nella stessa conversazione possono riutilizzare lo stesso prefisso del prompt memorizzato nella cache.
+- La selezione automatica mantiene il modello di riserva funzionante finché la sua cache dei prompt è utilizzabile, anche quando la quota del modello principale torna disponibile.
+- La compattazione riutilizza i prompt nella cache per i riepiloghi in background, conserva le richieste recenti e i risultati delle verifiche e non mostra più l’avviso aggiuntivo in chat.
+- In Workflow puoi modificare istruzioni e personalità degli agenti integrati insieme ai modelli. Per i file di istruzioni del progetto o della cartella personale, usa Impostazioni › Modo di lavorare.
+- La configurazione iniziale propone di installare Git se necessario e mostra «Controllo…» anziché «Connesso» finché Mixdog non legge le credenziali di ciascun provider.
+- La dettatura usa la tua lingua e il rilevamento vocale di Silero per distinguere le risposte brevi dai rumori di fondo. Su Android importa correttamente le registrazioni WAV.
+- Il tempo di ragionamento include anche quello nascosto. Il tempo di lavoro non include più l’attesa delle tue risposte o approvazioni.
+- Il conteggio dei token in tempo reale include gli argomenti degli strumenti e il ragionamento, si allinea all’output fatturato dopo ogni chiamata e si azzera dopo la compattazione.
+- I tok/s in tempo reale e della sessione si calcolano dividendo i token di output fatturati per il tempo di generazione, se disponibile, anziché per la durata totale della richiesta.
+- Utilizzo presenta tabelle semplificate su computer e telefono, un riepilogo 2×2 sul telefono e icone circolari dei provider nella barra laterale.
+- Nelle chat sul telefono, lo scorrimento è più fluido senza sfocatura dello sfondo. I pulsanti dei messaggi sono più piccoli e i pannelli si chiudono dal punto di rilascio (#645).
+
+### Correzioni di bug
+
+- Doctor indicava come attivo il database della memoria arrestato o segnalava Git come assente senza verificarlo. Il terminale ora avvisa se è già in corso un controllo.
+- Doctor apriva la pagina di impostazioni sbagliata per riparare i modelli locali. Ora apre quella del modello locale integrato.
+- Il database della memoria non si avviava su Arch Linux o sui sistemi con impostazioni locali russe (#642, #643).
+- Dopo un commit rimaneva uno spazio vuoto o scompariva il pulsante Git sopra il campo del messaggio.
+- Le chiamate agli strumenti e i messaggi successivi apparivano prima del testo della risposta che li precedeva.
+- Se la generazione si interrompeva in anticipo, l’ultimo carattere del titolo della conversazione poteva risultare troncato. Mixdog ora prova il modello configurato successivo.
+- Dopo la riconnessione o il ritorno in primo piano sul telefono, le risposte venivano riprodotte o si perdeva il punto di lettura. Ora la conversazione si aggiorna in una volta sola.
+- Nelle risposte lunghe, Trova lasciava le corrispondenze fuori dallo schermo. Ora centra il testo trovato (#648).
+- Il computer continuava a catturare lo schermo dopo la fine della condivisione remota (#660).
+- L’invio dei messaggi dal telefono tramite il relay si bloccava quando il computer si riconnetteva (#659).
+- Antigravity ACP rifiutava chiamate valide agli strumenti dopo un annullamento o una riconnessione (#615, #619, thanks @oneulddu).
+- Antigravity si chiudeva mentre uno strumento era ancora in esecuzione in background (#616).
+- Antigravity CLI salvava i token di accesso nel portachiavi di login di macOS anziché in file separati (#617).
+- Alla ripresa, un avviso induceva il modello a credere che anche gli agenti Mixdog e le attività in background fossero stati riavviati insieme ad Antigravity (#620).
+- Annulla non consentiva di rimuovere dalla coda di un agente occupato soltanto il messaggio selezionato (#579, thanks @22nsuk).
+- Alla ripresa, i sotto-agenti caricavano tutti gli strumenti insieme anziché continuare a caricarli su richiesta (#581, thanks @jiisq).
+- Dopo una risposta parziale, Riprova mostrava l’istruzione automatica di continuazione come se fosse un tuo messaggio.
+- Nuove domande e richieste di approvazione catturavano il focus della tastiera o facevano scorrere la chat fino in fondo mentre leggevi messaggi precedenti.
+- Le sessioni dei bot ignoravano le impostazioni del contesto del modello o le modifiche a `AGENT.md` e ad altre istruzioni (#638, #587).
+- L’elenco dei webhook restava vuoto fino all’apertura di Progetti e le attività pianificate o avviate da webhook non restituivano i risultati al bot (#614, #629).
+- I timeout della compattazione venivano segnalati come superamenti del limite di contesto (#583).
+
 ## v1.5.7 - 2026-12-17
 
 Questa versione aggiunge la pulizia manuale e automatica dei checkpoint, rende più affidabili le conversazioni lunghe con Antigravity ACP e rimuove lo spazio in eccesso sopra la casella dei messaggi su mobile.

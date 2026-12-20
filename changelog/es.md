@@ -5,6 +5,55 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 
 ## Unreleased
 
+El harness de agentes mejorado de Mixdog permite personalizar todos sus prompts en Configuración y reutiliza más texto almacenado para aumentar la tasa de aciertos de la caché de prompts.
+
+### Nuevas funciones
+
+- **Prompt del sistema** — Se añadió Configuración › Configuración del harness para editar y reordenar las reglas del sistema, elegir el idioma de respuesta y previsualizar el prompt completo.
+- **Instrucciones por rol** — Se añadieron editores para las reglas de Lead y los bots y las de los subagentes. También puedes editar los prompts de Estilo de salida y Modo de delegación.
+- **Instrucciones del modelo** — Se añadieron reglas por proveedor, modelo, rol e idioma de respuesta, con una vista previa de los modelos que cumplen los criterios.
+- **Uso de herramientas** — Configuración del harness incluye interruptores para cada herramienta. Elige por tipo de sesión qué herramientas se cargan al iniciar un chat o bajo demanda.
+- **Compactación en segundo plano** — Se añadió un interruptor en Configuración › Contexto › Compactación. Está activado de forma predeterminada y prepara un resumen antes de que la conversación alcance el límite.
+- **Límites visibles** — Se añadió un menú al panel Uso de la barra lateral para ocultar límites individuales de cada proveedor (#644).
+
+### Cambios
+
+- Los subagentes de Codex con el mismo rol en una conversación pueden reutilizar el mismo prefijo del prompt almacenado en caché.
+- El cambio automático de modelo mantiene el modelo alternativo disponible mientras su caché de prompts siga siendo válida, aunque se restablezca la cuota del principal.
+- La compactación reutiliza prompts en caché para los resúmenes en segundo plano, conserva las solicitudes recientes y los resultados de comprobaciones y omite el aviso adicional en el chat.
+- En Workflows puedes editar las instrucciones y la personalidad de los agentes integrados junto con sus modelos. Para los archivos de instrucciones del proyecto o la carpeta personal, usa Configuración › Forma de trabajo.
+- La configuración inicial ofrece instalar Git si es necesario y muestra «Comprobando…» en vez de «Conectado» hasta que Mixdog lee las credenciales de cada proveedor.
+- El dictado usa tu idioma y la detección de voz de Silero para distinguir respuestas breves del ruido de fondo. En Android ya importa correctamente grabaciones WAV.
+- El tiempo de razonamiento incluye el razonamiento oculto. El tiempo de trabajo excluye la espera de tus respuestas o aprobaciones.
+- El recuento de tokens en tiempo real incluye argumentos de herramientas y razonamiento, se ajusta a la salida facturada tras cada llamada y se reinicia tras la compactación.
+- Los tok/s en tiempo real y de la sesión se calculan dividiendo los tokens de salida facturados entre el tiempo de generación, si se conoce, en lugar del tiempo total de solicitud.
+- Uso muestra tablas más sencillas en ordenadores y teléfonos, un resumen de 2×2 en teléfonos e iconos redondos de los proveedores en la barra lateral.
+- Se eliminó el desenfoque de fondo para agilizar el desplazamiento en chats móviles. Los botones de mensaje son más pequeños y los paneles se cierran desde donde los sueltas (#645).
+
+### Correcciones de errores
+
+- Doctor indicaba que la base de datos de memoria funcionaba estando detenida o que faltaba Git sin comprobarlo. El terminal ahora avisa si hay una comprobación en curso.
+- Doctor abría la página de configuración equivocada al reparar modelos locales. Ahora abre la del modelo local integrado.
+- Se corrigió un fallo que impedía iniciar la base de datos de memoria en Arch Linux o en sistemas con configuración regional rusa (#642, #643).
+- Tras un commit, quedaba un espacio en blanco o desaparecía el botón de Git sobre el cuadro de mensaje.
+- Las llamadas a herramientas y los mensajes posteriores aparecían antes que el texto de respuesta que los precedía.
+- Los títulos de conversación podían terminar a mitad de un carácter si la generación se interrumpía. Mixdog ahora prueba el siguiente modelo configurado.
+- Al reconectar el teléfono o volver a la aplicación, se repetían las respuestas o se perdía la posición de lectura. Ahora la conversación se actualiza de una vez.
+- Buscar dejaba las coincidencias fuera de la vista en respuestas largas. Ahora centra el texto encontrado (#648).
+- El ordenador seguía capturando la pantalla después de dejar de compartirla a distancia (#660).
+- El envío de mensajes desde el teléfono a través del servidor de retransmisión se bloqueaba cuando el ordenador se reconectaba (#659).
+- Antigravity ACP rechazaba llamadas válidas a herramientas después de una cancelación o reconexión (#615, #619, thanks @oneulddu).
+- Antigravity se cerraba mientras una herramienta seguía ejecutándose en segundo plano (#616).
+- Antigravity CLI guardaba los tokens de inicio de sesión en el llavero de inicio de sesión de macOS en lugar de en archivos separados (#617).
+- Al reanudar la sesión, un aviso hacía creer al modelo que los agentes de Mixdog y las tareas en segundo plano se habían reiniciado junto con Antigravity (#620).
+- Deshacer no permitía quitar únicamente el mensaje seleccionado de la cola de un agente ocupado (#579, thanks @22nsuk).
+- Al reanudar su trabajo, los subagentes cargaban todas las herramientas a la vez en lugar de seguir cargándolas bajo demanda (#581, thanks @jiisq).
+- Tras una respuesta parcial, Reintentar mostraba la instrucción automática para continuar como si fuera un mensaje tuyo.
+- Las preguntas y solicitudes de aprobación nuevas capturaban el foco del teclado o desplazaban el chat al final mientras leías mensajes anteriores.
+- Las sesiones de bots ignoraban la configuración de contexto del modelo o los cambios en `AGENT.md` y otras instrucciones (#638, #587).
+- La lista de webhooks aparecía vacía hasta abrir Proyectos, y las tareas programadas o iniciadas por webhooks no devolvían sus resultados al bot (#614, #629).
+- Los tiempos de espera agotados durante la compactación se mostraban como desbordamientos del contexto (#583).
+
 ## v1.5.7 - 2026-12-17
 
 Esta versión añade la limpieza manual y automática de puntos de control, hace más fiables las conversaciones largas en Antigravity ACP y elimina el espacio adicional sobre el cuadro de mensajes en móviles.

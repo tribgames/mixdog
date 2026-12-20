@@ -5,6 +5,55 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
+Le harness d’agents amélioré de Mixdog permet de personnaliser tous ses prompts dans Réglages et réutilise davantage de texte en cache pour augmenter le taux de succès du cache de prompt.
+
+### Nouvelles fonctionnalités
+
+- **Prompt système** — Ajout de Réglages › Configuration du harness pour modifier et réorganiser les règles système, choisir la langue de réponse et prévisualiser le prompt complet.
+- **Instructions par rôle** — Ajout d’éditeurs pour les règles du Lead et des bots et celles des sous-agents. Les prompts de Style de sortie et Mode de délégation sont aussi modifiables.
+- **Instructions du modèle** — Ajout de règles par fournisseur, modèle, rôle et langue de réponse, avec un aperçu des modèles concernés.
+- **Utilisation des outils** — Ajout d’interrupteurs par outil dans Configuration du harness. Pour les nouvelles discussions, choisissez par type de session les outils à charger immédiatement ou à la demande.
+- **Compaction en arrière-plan** — Ajout d’une option dans Réglages › Contexte › Compactage. Activée par défaut, elle prépare un résumé avant que la conversation n’atteigne sa limite.
+- **Limites affichées** — Ajout d’un menu au panneau Utilisation de la barre latérale pour masquer certaines limites de chaque fournisseur (#644).
+
+### Modifications
+
+- Les sous-agents Codex ayant le même rôle dans une conversation peuvent réutiliser le même préfixe de prompt en cache.
+- La sélection automatique conserve le modèle de secours opérationnel tant que son cache de prompt reste utilisable, même après le renouvellement du quota du modèle principal.
+- Le compactage réutilise les prompts en cache pour les résumés en arrière-plan, conserve les demandes récentes et les résultats des vérifications, sans notification supplémentaire dans la discussion.
+- Dans Workflows, vous pouvez modifier les instructions et la personnalité des agents intégrés en plus de leur modèle. Pour les fichiers d’instructions du projet ou du dossier personnel, ouvrez Réglages › Façon de travailler.
+- La configuration initiale propose d’installer Git si nécessaire et affiche « Vérification… » au lieu de « Connecté » jusqu’à la lecture des identifiants de chaque fournisseur.
+- La dictée utilise votre langue et la détection vocale de Silero pour distinguer les réponses courtes du bruit ambiant. Sur Android, elle importe correctement les enregistrements WAV.
+- Le temps de réflexion inclut la réflexion masquée. Le temps de travail exclut désormais l’attente de vos réponses ou approbations.
+- Le compteur de tokens en direct inclut les arguments des outils et le raisonnement, s’aligne sur la sortie facturée après chaque appel et repart de zéro après compactage.
+- Les tok/s en direct et par session correspondent aux tokens de sortie facturés divisés par la durée de génération, si elle est connue, plutôt que par la durée totale de la requête.
+- Utilisation présente des tableaux simplifiés sur ordinateur et téléphone, un résumé en grille 2×2 sur téléphone et des icônes de fournisseurs rondes dans la barre latérale.
+- Sur téléphone, le défilement est plus fluide sans flou d’arrière-plan. Les boutons des messages sont plus petits et les panneaux se ferment depuis le point de relâchement (#645).
+
+### Corrections de bugs
+
+- Doctor indiquait à tort que la base de données de mémoire arrêtée fonctionnait ou que Git manquait sans l’avoir vérifié. Le terminal signale désormais les vérifications en cours.
+- Doctor ouvrait la mauvaise page de réglages pour réparer les modèles locaux. Il ouvre maintenant celle du modèle local intégré.
+- La base de données de mémoire ne démarrait pas sous Arch Linux ou sur les systèmes utilisant les paramètres régionaux russes (#642, #643).
+- Après un commit, un espace vide persistait ou le bouton Git disparaissait au-dessus du champ de message.
+- Des appels d’outils et des messages ultérieurs s’affichaient avant le texte de réponse qui les précédait.
+- Un arrêt prématuré de la génération pouvait couper le dernier caractère du titre d’une conversation. Mixdog essaie maintenant le modèle configuré suivant.
+- Sur téléphone, après une reconnexion ou un retour au premier plan, les réponses se rejouaient ou la position de lecture se perdait. La conversation s’actualise désormais en une fois.
+- Dans les réponses longues, Rechercher laissait les résultats hors champ. Le texte trouvé est désormais centré (#648).
+- La capture d’écran se poursuivait sur l’ordinateur après la fin du partage d’écran à distance (#660).
+- L’envoi de messages depuis le téléphone via le relais se bloquait à la reconnexion de l’ordinateur (#659).
+- Antigravity ACP rejetait des appels d’outils valides après une annulation ou une reconnexion (#615, #619, thanks @oneulddu).
+- Antigravity se fermait alors qu’un outil fonctionnait encore en arrière-plan (#616).
+- Antigravity CLI enregistrait les jetons de connexion dans le trousseau de session macOS plutôt que dans des fichiers distincts (#617).
+- À la reprise, un avis laissait croire au modèle que les agents Mixdog et les tâches en arrière-plan avaient redémarré en même temps qu’Antigravity (#620).
+- Annuler ne permettait pas de retirer uniquement le message sélectionné de la file d’attente d’un agent occupé (#579, thanks @22nsuk).
+- À la reprise, les sous-agents chargeaient tous les outils d’un coup au lieu de continuer à les charger à la demande (#581, thanks @jiisq).
+- Après une réponse partielle, Réessayer affichait l’instruction automatique de poursuite comme si vous l’aviez envoyée.
+- Les nouvelles questions et demandes d’approbation captaient le focus du clavier ou faisaient défiler la discussion jusqu’en bas pendant la lecture d’anciens messages.
+- Les sessions des bots ignoraient les réglages de contexte du modèle ou les modifications de `AGENT.md` et d’autres instructions (#638, #587).
+- La liste des webhooks restait vide jusqu’à l’ouverture de Projets et les tâches planifiées ou déclenchées par webhook ne renvoyaient pas leurs résultats au bot (#614, #629).
+- Les dépassements de délai du compactage étaient signalés comme des dépassements de la capacité du contexte (#583).
+
 ## v1.5.7 - 2026-12-17
 
 Cette version ajoute le nettoyage manuel et automatique des points de contrôle, rend les longues conversations Antigravity ACP plus fiables et supprime l'espace superflu au-dessus de la zone de saisie sur mobile.

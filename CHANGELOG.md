@@ -5,35 +5,54 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
-You can now customize how agents work in Settings, return to your reading position on phones, and retry interrupted replies without extra messages.
+Mixdog’s improved agent harness lets you customize every harness prompt in Settings and reuses more cached text for a higher prompt cache hit rate.
 
 ### New features
 
-- **Harness configuration** — Added a section in Settings to edit system prompts, workflows, and agent roles alongside Output style and Delegation mode.
-- **Custom instructions** — Added rules for specific providers or models, plus instructions for one project or all projects.
-- **Tool controls** — Added switches under Harness configuration › Tool use to disable individual tools. Choose Reset to restore the defaults.
+- **System prompt** — Added Settings › Harness configuration, where you can edit and reorder system rules, set the response language, and preview the full prompt.
+- **Role instructions** — Added editors for Lead and bot rules and for sub-agent rules. You can also edit Output style and Delegation mode prompts.
+- **Model instructions** — Added rules by provider, model, role, and response language, with a preview of which models match.
+- **Tool use** — Added per-tool switches under Harness configuration. For new chats, choose which tools load immediately or on demand for each session type.
+- **Background compaction** — Added a switch under Settings › Context › Compaction. It’s on by default and prepares a summary before the conversation reaches its limit.
+- **Visible limits** — Added a menu in the sidebar’s Usage panel to hide individual limits for each provider (#644).
 
 ### Changes
 
-- Changed two settings under Harness configuration. You’ll find the response language under System prompt and Load instruction files under Project workflow.
-- Changed setup to offer Git installation if needed. Start and the optional GitHub Star + Start both open Mixdog immediately.
-- Changed model selection so choosing a fallback model puts it first for that chat. The other configured models remain available as fallbacks.
-- Changed the activity indicator to distinguish waiting for a response from thinking and show how long it’s been since the last update.
-- Adjusted the quota notice on phones to show the scheduled resume time and cancel button on one line.
-- Adjusted the message box to clear attachments and quotes immediately after sending and remove queued messages as soon as they start.
+- Changed Codex prompt caching so sub-agents with the same role in one conversation can reuse the same cached prompt prefix.
+- Changed automatic model switching to stay on a working fallback while its prompt cache is still usable, even after the primary model’s quota resets.
+- Changed compaction to reuse cached prompts for background summaries, keep recent requests and check results, and skip the extra chat notice.
+- Changed Workflows so you can edit built-in agents’ instructions and personas alongside their models. For project or home instruction files, use Settings › Work style.
+- Changed setup to offer Git installation when needed and show Checking… instead of Connected until Mixdog reads each provider’s credentials.
+- Changed dictation to use your language and Silero speech detection for short answers and background noise. Android dictation now imports WAV recordings correctly.
+- Changed the thinking timer to include hidden thinking. The work timer now excludes time spent waiting for you to answer or approve a request.
+- Changed the live token count to include tool arguments and reasoning, match billed output after each call, and reset after compaction.
+- Changed live and session tok/s to divide billed output tokens by generation time rather than total request time when timing is available.
+- Adjusted Usage on desktop and phones with simpler tables, a two-by-two phone summary, and round provider icons in the sidebar.
+- Adjusted phone chats for smoother scrolling by removing background blur. Message buttons are smaller, and panels slide out from where you release them (#645).
 
 ### Bug fixes
 
-- Fixed Antigravity ACP rejecting valid tool calls after you canceled a task or reconnected a session (#615, #619, thanks @oneulddu).
+- Fixed Doctor reporting a stopped memory database as healthy or unchecked Git as missing. The terminal now tells you when a check is already running.
+- Fixed Doctor opening the wrong settings page for local model repairs. It now takes you to the built-in local model.
+- Fixed the memory database failing to start on Arch Linux or systems using a Russian locale (#642, #643).
+- Fixed blank space or a disappearing Git button above the message box after a commit.
+- Fixed tool calls and later messages appearing before the preceding reply text.
+- Fixed conversation titles ending mid-character when generation stopped early. Mixdog now tries the next configured model.
+- Fixed phones replaying replies or losing your reading position after reconnecting or returning from the background. The conversation now updates all at once.
+- Fixed Find leaving matches offscreen in long replies. It now centers the matching text (#648).
+- Fixed screen capture continuing on the computer after you ended a remote screen share (#660).
+- Fixed phones getting stuck sending messages through the relay when the computer reconnected (#659).
+- Fixed Antigravity ACP rejecting valid tool calls after cancellation or reconnection (#615, #619, thanks @oneulddu).
 - Fixed Antigravity shutting down while a tool was still running in the background (#616).
 - Fixed Antigravity CLI storing sign-in tokens in the macOS login Keychain instead of separate files (#617).
-- Fixed a misleading restart notice on resume. The model now knows it applies only to Antigravity, not Mixdog agents or background tasks (#620).
+- Fixed a restart notice on resume that made the model think Mixdog agents and background tasks had restarted along with Antigravity (#620).
 - Fixed Undo failing to remove just the selected message from a busy agent’s queue (#579, thanks @22nsuk).
 - Fixed resumed sub-agents loading all tools at once instead of continuing to load them on demand (#581, thanks @jiisq).
-- Fixed queued messages disappearing if delivery failed while the agent was replying.
 - Fixed Retry showing the automatic continuation instruction as your own message after a partial reply.
 - Fixed new questions and approval requests taking keyboard focus or scrolling you to the bottom while you were reading earlier messages.
-- Fixed chats replaying old replies and losing your scroll position when you reopened Mixdog on your phone or reconnected.
+- Fixed bot sessions ignoring model context settings or changes to `AGENT.md` and other instructions (#638, #587).
+- Fixed the webhook list appearing empty until you opened Projects and scheduled or webhook tasks not reporting results back to the bot (#614, #629).
+- Fixed compaction timeouts appearing as context overflows (#583).
 
 ## v1.5.7 - 2026-12-17
 

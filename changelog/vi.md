@@ -4,6 +4,55 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
+Mixdog cải tiến Harness của agent để bạn có thể tùy chỉnh mọi prompt của Harness trong Cài đặt và tăng tỷ lệ trúng bộ nhớ đệm prompt bằng cách tái sử dụng nhiều nội dung đã lưu hơn.
+
+### Tính năng mới
+
+- **Prompt hệ thống** — Thêm mục Cài đặt › Cấu hình Harness để bạn chỉnh sửa, sắp xếp lại quy tắc hệ thống, chọn ngôn ngữ phản hồi và xem trước toàn bộ prompt.
+- **Hướng dẫn theo vai trò** — Thêm trình chỉnh sửa riêng cho quy tắc chung của Lead và bot và quy tắc của agent phụ. Bạn cũng có thể sửa prompt của Kiểu đầu ra và Chế độ giao việc.
+- **Hướng dẫn theo mô hình** — Thêm quy tắc theo nhà cung cấp, mô hình, vai trò và ngôn ngữ phản hồi, kèm bản xem trước các mô hình phù hợp.
+- **Dùng công cụ** — Thêm công tắc cho từng công cụ trong Cấu hình Harness. Với mỗi loại phiên, bạn có thể chọn công cụ tải ngay khi mở cuộc trò chuyện mới hoặc chỉ tải khi cần.
+- **Nén trong nền** — Thêm công tắc trong Cài đặt › Ngữ cảnh › Nén. Tùy chọn này bật theo mặc định để chuẩn bị bản tóm tắt trước khi cuộc trò chuyện đạt giới hạn.
+- **Giới hạn hiển thị** — Thêm menu trong bảng Mức dùng ở thanh bên để ẩn từng giới hạn của mỗi nhà cung cấp (#644).
+
+### Thay đổi
+
+- Các agent phụ của Codex có cùng vai trò trong một cuộc trò chuyện có thể dùng lại cùng phần đầu của prompt đã lưu trong bộ nhớ đệm.
+- Khi tự động chuyển mô hình, Mixdog tiếp tục dùng mô hình dự phòng đang hoạt động nếu bộ nhớ đệm prompt vẫn dùng được, ngay cả khi hạn mức của mô hình chính đã được cấp lại.
+- Khi nén, Mixdog dùng lại prompt đã lưu trong bộ nhớ đệm để tóm tắt trong nền, giữ các yêu cầu gần đây và kết quả kiểm tra, đồng thời bỏ thông báo phụ trong cuộc trò chuyện.
+- Trong Quy trình, bạn có thể chỉnh sửa cả hướng dẫn, nhân cách và mô hình của các agent tích hợp. Với tệp hướng dẫn trong thư mục dự án hoặc thư mục cá nhân, hãy vào Cài đặt › Cách làm việc.
+- Khi thiết lập, Mixdog đề xuất cài Git nếu cần và hiển thị “Đang kiểm tra…” thay vì “Đã kết nối” cho đến khi đọc xong thông tin đăng nhập của từng nhà cung cấp.
+- Nhập liệu bằng giọng nói dùng ngôn ngữ của bạn và tính năng phát hiện giọng nói của Silero để phân biệt câu trả lời ngắn với tạp âm. Trên Android, bản ghi WAV đã được nhập đúng cách.
+- Thời gian suy nghĩ bao gồm cả phần suy luận ẩn. Thời gian làm việc không còn tính thời gian chờ bạn trả lời hoặc phê duyệt.
+- Bộ đếm token trực tiếp tính cả đối số công cụ và phần suy luận, điều chỉnh theo lượng đầu ra tính phí sau mỗi lần gọi và đặt lại về 0 sau khi nén.
+- Tốc độ tok/s tức thời và của cả phiên được tính bằng số token đầu ra tính phí chia cho thời gian tạo nội dung, nếu đo được, thay vì tổng thời gian xử lý yêu cầu.
+- Mục Mức dùng có bảng đơn giản hơn trên máy tính và điện thoại, phần tóm tắt 2×2 trên điện thoại và biểu tượng nhà cung cấp hình tròn ở thanh bên.
+- Bỏ hiệu ứng làm mờ nền để cuộn trò chuyện mượt hơn trên điện thoại. Các nút dưới tin nhắn nhỏ hơn và các bảng trượt ra từ vị trí bạn thả tay (#645).
+
+### Sửa lỗi
+
+- Sửa lỗi Doctor báo cơ sở dữ liệu bộ nhớ vẫn hoạt động dù đã dừng hoặc báo thiếu Git khi chưa kiểm tra. Terminal nay thông báo nếu đang có lượt kiểm tra khác.
+- Sửa lỗi Doctor mở sai trang cài đặt khi sửa mô hình cục bộ. Giờ đây, Doctor mở thẳng trang mô hình cục bộ tích hợp.
+- Sửa lỗi cơ sở dữ liệu bộ nhớ không khởi động trên Arch Linux hoặc trên hệ thống dùng thiết lập vùng tiếng Nga (#642, #643).
+- Sửa lỗi để lại khoảng trống hoặc làm biến mất nút Git phía trên ô nhập tin nhắn sau khi tạo commit.
+- Sửa lỗi lệnh gọi công cụ và tin nhắn sau đó xuất hiện trước phần trả lời lẽ ra phải hiển thị trước.
+- Sửa lỗi tiêu đề cuộc trò chuyện bị cắt giữa một ký tự khi quá trình tạo tiêu đề dừng sớm. Mixdog nay thử mô hình tiếp theo trong cấu hình.
+- Sửa lỗi điện thoại phát lại câu trả lời hoặc mất vị trí đang đọc khi kết nối lại hoặc mở lại ứng dụng từ nền. Giờ đây, cuộc trò chuyện cập nhật trong một lần.
+- Sửa lỗi Tìm để kết quả nằm ngoài màn hình trong câu trả lời dài. Giờ đây, đoạn văn bản khớp nằm giữa màn hình (#648).
+- Sửa lỗi máy tính vẫn ghi hình màn hình sau khi bạn kết thúc chia sẻ màn hình từ xa (#660).
+- Sửa lỗi điện thoại bị kẹt khi gửi tin nhắn qua máy chủ chuyển tiếp lúc máy tính kết nối lại (#659).
+- Sửa lỗi Antigravity ACP từ chối lệnh gọi công cụ hợp lệ sau khi hủy hoặc kết nối lại (#615, #619, thanks @oneulddu).
+- Sửa lỗi Antigravity tự đóng khi công cụ vẫn đang chạy trong nền (#616).
+- Sửa lỗi Antigravity CLI lưu token đăng nhập vào chuỗi khóa đăng nhập của macOS thay vì các tệp riêng (#617).
+- Sửa lỗi thông báo khi tiếp tục phiên khiến mô hình hiểu nhầm rằng các agent Mixdog và tác vụ nền đã khởi động lại cùng Antigravity (#620).
+- Sửa lỗi Hoàn tác không thể chỉ xóa tin nhắn đã chọn khỏi hàng đợi của một agent đang bận (#579, thanks @22nsuk).
+- Sửa lỗi agent phụ tải tất cả công cụ cùng lúc khi tiếp tục làm việc thay vì chỉ tải khi cần (#581, thanks @jiisq).
+- Sửa lỗi Thử lại hiển thị hướng dẫn tự động viết tiếp như tin nhắn của bạn sau khi câu trả lời bị ngắt giữa chừng.
+- Sửa lỗi câu hỏi mới và yêu cầu phê duyệt chiếm tiêu điểm bàn phím hoặc cuộn xuống cuối khi bạn đang đọc tin nhắn cũ.
+- Sửa lỗi phiên bot bỏ qua cài đặt ngữ cảnh của mô hình hoặc các thay đổi trong `AGENT.md` và những hướng dẫn khác (#638, #587).
+- Sửa lỗi danh sách webhook bị trống cho đến khi mở Dự án và các tác vụ chạy theo lịch hoặc qua webhook không trả kết quả về cho bot (#614, #629).
+- Sửa lỗi hết thời gian chờ khi nén nhưng lại báo vượt giới hạn ngữ cảnh (#583).
+
 ## v1.5.7 - 2026-12-17
 
 Bản phát hành này bổ sung tính năng dọn dẹp điểm kiểm tra thủ công và tự động, giúp các cuộc trò chuyện dài trên Antigravity ACP ổn định hơn và loại bỏ khoảng trống thừa phía trên ô nhập tin nhắn trên điện thoại.

@@ -4,6 +4,55 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+Com as melhorias no harness de agentes do Mixdog, você pode personalizar todos os prompts do harness em Configurações, e o reaproveitamento de mais texto aumenta a taxa de acertos do cache de prompt.
+
+### Novos recursos
+
+- **Prompt do sistema** — Adicionada a seção Configurações › Configuração do harness para editar e reordenar regras do sistema, definir o idioma de resposta e visualizar o prompt completo.
+- **Instruções por função** — Adicionados editores para as regras do Lead e dos bots e para as dos subagentes. Você também pode editar os prompts de Estilo de saída e Modo de delegação.
+- **Instruções do modelo** — Adicionadas regras por provedor, modelo, função e idioma de resposta, com prévia dos modelos aos quais se aplicam.
+- **Uso de ferramentas** — Adicionados controles individuais em Configuração do harness. Escolha, por tipo de sessão, quais ferramentas carregar de imediato ou sob demanda nas novas conversas.
+- **Compactação em segundo plano** — Adicionada uma opção em Configurações › Contexto › Compactação. Ela vem ativada por padrão e prepara um resumo antes que a conversa atinja o limite.
+- **Limites visíveis** — Adicionado um menu no painel Uso da barra lateral para ocultar limites específicos de cada provedor (#644).
+
+### Alterações
+
+- Subagentes do Codex com a mesma função na mesma conversa agora podem reutilizar o mesmo prefixo de prompt armazenado em cache.
+- A seleção automática mantém o modelo alternativo em funcionamento enquanto o cache de prompt dele estiver disponível, mesmo que a cota do modelo principal seja renovada.
+- A compactação reutiliza prompts em cache para os resumos em segundo plano, mantém as solicitações recentes e os resultados das verificações e dispensa o aviso extra no chat.
+- Em Workflows, você pode editar as instruções e a personalidade dos agentes integrados junto com os modelos. Para arquivos de instruções do projeto ou da pasta pessoal, use Configurações › Modo de trabalho.
+- A configuração inicial oferece a instalação do Git quando necessário e mostra “Verificando…” em vez de “Conectado” até o Mixdog ler as credenciais de cada provedor.
+- O ditado usa seu idioma e a detecção de voz do Silero para distinguir respostas curtas do ruído de fundo. No Android, agora importa gravações WAV corretamente.
+- O tempo de raciocínio inclui o raciocínio oculto. O tempo de trabalho não inclui mais a espera pela sua resposta ou aprovação.
+- A contagem de tokens em tempo real inclui argumentos de ferramentas e raciocínio, reflete a saída faturada após cada chamada e volta a zero após a compactação.
+- O cálculo de tok/s em tempo real e por sessão divide os tokens de saída faturados pelo tempo de geração, quando disponível, em vez da duração total da solicitação.
+- Uso agora tem tabelas mais simples no computador e no celular, um resumo em grade 2×2 no celular e ícones redondos dos provedores na barra lateral.
+- Nos chats do celular, a remoção do desfoque de fundo suaviza a rolagem. Os botões das mensagens ficaram menores e os painéis se fecham a partir de onde você os solta (#645).
+
+### Correções de bugs
+
+- O Doctor indicava que o banco de dados de memória estava funcionando mesmo parado ou que o Git estava ausente sem verificar. O terminal agora avisa se já há uma verificação em andamento.
+- O Doctor abria a página de configurações errada ao reparar modelos locais. Agora abre a do modelo local integrado.
+- O banco de dados de memória não iniciava no Arch Linux nem em sistemas com configurações regionais em russo (#642, #643).
+- Após um commit, sobrava um espaço em branco ou o botão do Git desaparecia acima da caixa de mensagem.
+- Chamadas de ferramentas e mensagens posteriores apareciam antes do texto da resposta que as precedia.
+- Quando a geração terminava antes da hora, o último caractere do título da conversa podia ficar incompleto. O Mixdog agora tenta o próximo modelo configurado.
+- No celular, as respostas se repetiam ou a posição de leitura se perdia na reconexão ou ao voltar ao aplicativo. Agora a conversa é atualizada de uma só vez.
+- Localizar deixava os resultados fora da tela em respostas longas. Agora centraliza o texto encontrado (#648).
+- A captura de tela continuava no computador após o fim do compartilhamento remoto de tela (#660).
+- O envio de mensagens pelo celular via relay travava quando o computador se reconectava (#659).
+- O Antigravity ACP rejeitava chamadas de ferramentas válidas após um cancelamento ou uma reconexão (#615, #619, thanks @oneulddu).
+- O Antigravity era encerrado enquanto uma ferramenta ainda estava em execução em segundo plano (#616).
+- O Antigravity CLI salvava os tokens de acesso nas Chaves de Início de Sessão do macOS em vez de arquivos separados (#617).
+- Ao retomar a sessão, um aviso levava o modelo a concluir que os agentes do Mixdog e as tarefas em segundo plano haviam reiniciado junto com o Antigravity (#620).
+- Desfazer não permitia remover apenas a mensagem selecionada da fila de um agente ocupado (#579, thanks @22nsuk).
+- Ao retomar o trabalho, os subagentes carregavam todas as ferramentas de uma vez em vez de continuar carregando sob demanda (#581, thanks @jiisq).
+- Após uma resposta parcial, Tentar novamente exibia a instrução automática de continuação como se fosse uma mensagem sua.
+- Novas perguntas e solicitações de aprovação capturavam o foco do teclado ou rolavam o chat até o fim enquanto você lia mensagens anteriores.
+- Sessões de bots ignoravam as configurações de contexto do modelo ou alterações em `AGENT.md` e em outras instruções (#638, #587).
+- A lista de webhooks ficava vazia até abrir Projetos, e tarefas agendadas ou acionadas por webhooks não retornavam os resultados ao bot (#614, #629).
+- O tempo limite da compactação era exibido como estouro do limite de contexto (#583).
+
 ## v1.5.7 - 2026-12-17
 
 Esta versão adiciona limpeza manual e automática de pontos de verificação, torna conversas longas no Antigravity ACP mais confiáveis e remove o espaço extra acima do campo de mensagem no celular.
