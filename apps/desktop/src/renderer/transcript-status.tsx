@@ -1144,7 +1144,13 @@ export function LiveActivity({
     elapsedMs: metaShown && !waitingOnPerson ? elapsedMs : 0,
     tokens: metaShown ? tokens : 0,
     quiet,
-    suppressThinking: Boolean(stalledResponse),
+    // Thinking stands only beside the plain working word: a running tool, an approval, or a status or stop word still
+    // painted wins. The current phase decides the tool, so thinking right after one shows before the paced verb turns.
+    suppressThinking:
+      Boolean(stalledResponse) ||
+      Boolean(snapshot.toolApproval) ||
+      !isResponsePhaseMode(rawPhase || mode) ||
+      !(isResponsePhaseMode(mode) || mode === 'tool-use' || mode === 'tool-input'),
     nowMs,
     language,
   });

@@ -649,6 +649,52 @@ test('response phases preserve the turn-total clock and normal verbs until stall
   }
 });
 
+test('an open thinking block names Thinking only beside the plain working word: a tool, status or stop word wins', async (t) => {
+  fakeClock(t);
+  const meta = (host) => host.querySelector('.live-activity-meta')?.textContent ?? '';
+  const shimmer = (host) => host.querySelector('.live-activity [data-component="text-shimmer"]')?.textContent ?? '';
+  for (const [label, fields, wantMeta, wantVerb] of [
+    ['responding', { mode: 'responding' }, '5m · Thinking'],
+    ['thinking', { mode: 'thinking' }, '5m · Thinking'],
+    ['tool-use', { mode: 'tool-use' }, '5m'],
+    ['tool-input', { mode: 'tool-input' }, '5m'],
+    ['compacting', { mode: 'compacting', compactingStartedAt: Date.now() - 8_000 }, '8s', /^Compacting conversation$/],
+    ['task-wait', { mode: 'task-wait' }, '5m'],
+    ['reconnecting', { mode: 'reconnecting', attempt: 2, max: 5, reasonClass: 'overloaded' }, '5m'],
+    ['stopping', { mode: 'responding', stopping: true }, '5m', /^Stopping…$/],
+  ]) {
+    const { host, render } = mount(t);
+    await render({
+      snapshot: { busy: true, spinner: { active: true, startedAt: Date.now() - 300_000, thinking: true, ...fields } },
+    });
+    assert.equal(meta(host), wantMeta, label);
+    if (wantVerb) assert.match(shimmer(host), wantVerb, label);
+  }
+});
+
+test('Thinking appears the moment a tool ends and thinking begins; a painted status word still wins', async (t) => {
+  fakeClock(t);
+  const { host, render } = mount(t);
+  const mode = () => host.querySelector('.live-activity')?.getAttribute('data-mode') ?? null;
+  const meta = () => host.querySelector('.live-activity-meta')?.textContent ?? '';
+  const startedAt = Date.now() - 300_000;
+  const turn = (fields, extra = {}) =>
+    render({ snapshot: { busy: true, ...extra, spinner: { active: true, startedAt, ...fields } } });
+  await turn({ mode: 'tool-use' });
+  await act(async () => sleep(1_000));
+  await turn({ mode: 'thinking', thinking: true });
+  assert.equal(mode(), 'tool-use', 'the painted phase is still paced');
+  assert.equal(meta(), '5m 1s · Thinking');
+  await turn({ mode: 'thinking', thinking: true }, { toolApproval: { id: 'a1' } });
+  assert.doesNotMatch(meta(), /Thinking/, 'an approval wins');
+  await turn({ mode: 'compacting', compactingStartedAt: Date.now() });
+  await act(async () => sleep(1_000));
+  assert.equal(mode(), 'compacting');
+  await turn({ mode: 'thinking', thinking: true });
+  assert.equal(mode(), 'compacting');
+  assert.doesNotMatch(meta(), /Thinking/, 'the painted compaction word wins');
+});
+
 test('the live row names time and output from 2 s on, and the output never falls across the turn’s model requests', async (t) => {
   fakeClock(t);
   const { host, render } = mount(t);
