@@ -668,6 +668,36 @@ jobs:
           MOBILE_VERSION: ${{ needs.plan.outputs.mobile_version }}
         run: node scripts/post-release-check.mjs
 
+  # npm accepts a publish minutes before its registry serves the version. release.yml publish-npm does not wait for it, so the
+  # release call ends without it; this job waits beside post-release-check for the registry to serve the release version with
+  # the integrity of the tarball publish-npm published, and fails this run if it serves other bytes or never serves it.
+  confirm-npm:
+    name: confirm-npm-propagation
+    needs: [plan, prepare-app, release]
+    if: ${{ !inputs.rehearsal && !cancelled() && needs.release.outputs.npm_integrity != '' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ needs.prepare-app.outputs.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            bin
+            scripts
+            apps/desktop/scripts
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+      - name: Wait for the registry to serve the published bytes
+        env:
+          RELEASE_TAG: ${{ needs.plan.outputs.app_tag }}
+          NPM_INTEGRITY: ${{ needs.release.outputs.npm_integrity }}
+        shell: bash
+        run: node scripts/ci/publish-npm.mjs confirm "${RELEASE_TAG#v}" "$NPM_INTEGRITY"
+
   # Runs beside post-release-check once the release call is done (it used to
   # be release.yml's last job, after the relay deploy). GITHUB_RUN_ID is this
   # Deploy run either way, so the current and baseline job sets are unchanged.

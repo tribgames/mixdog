@@ -53,6 +53,10 @@ on:
         required: false
         type: boolean
         default: false
+    outputs:
+      npm_integrity:
+        description: "The sha512 integrity of the npm tarball publish-npm published (empty when it published nothing)"
+        value: ${{ jobs.publish-npm.outputs.integrity }}
     secrets:
       NPM_TOKEN:
         required: true
@@ -1224,6 +1228,9 @@ jobs:
           test "$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}")" = "$RELEASE_REF"
           node scripts/ci/release-assets.mjs publish-desktop /tmp/release-notes.md
 
+  # The registry serves a version minutes after npm accepts it; this job does not wait for that. It hands the published
+  # tarball's integrity out of the release (npm_integrity), and Deploy's confirm-npm waits for the registry to serve exactly
+  # those bytes beside the checks after the release, failing the run if it never does.
   publish-npm:
     needs: [coverage-gate, push-release-refs, prepared-runtime-join, publish, pack-npm]
     runs-on: ubuntu-22.04
@@ -1231,6 +1238,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      integrity: ${{ steps.npm-publish.outputs.integrity }}
     steps:
       - *publish-checkout
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -1261,6 +1270,7 @@ jobs:
 
       # Only exact bytes count as already published.
       - name: Publish the npm package
+        id: npm-publish
         if: ${{ !inputs.rehearsal }}
         shell: bash
         env:

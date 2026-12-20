@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { alreadyPublished, untilPublished } from './publish-npm.mjs';
+import { alreadyPublished, confirmPublished, untilPublished } from './publish-npm.mjs';
 
 const PKG = { name: 'mixdog', version: '1.5.1', integrity: 'sha512-verified==' };
 
@@ -97,4 +97,30 @@ test('non-transient registry failures (4xx, redirect, integrity mismatch) stop t
       pattern
     );
   }
+});
+
+// Deploy's confirm-npm, after the release: the same wait, held to the integrity publish-npm handed out.
+test('the confirmation after the release waits for the published integrity and refuses a malformed request', async () => {
+  const seen = [];
+  const answers = [false, true];
+  let waits = 0;
+  await confirmPublished(
+    PKG.version,
+    PKG.integrity,
+    async (pkg) => {
+      seen.push(pkg);
+      return answers.shift();
+    },
+    async () => {
+      waits += 1;
+    }
+  );
+  assert.equal(waits, 1);
+  assert.deepEqual(seen, [
+    { name: 'mixdog', version: PKG.version, integrity: PKG.integrity },
+    { name: 'mixdog', version: PKG.version, integrity: PKG.integrity },
+  ]);
+  const never = async () => assert.fail('no registry lookup for a malformed request');
+  await assert.rejects(confirmPublished('v1.5.1', PKG.integrity, never), /release version/);
+  await assert.rejects(confirmPublished(PKG.version, '', never), /integrity/);
 });

@@ -8,6 +8,10 @@
 //     credential, and requires the manifest's bytes. The package is never published pointing at an asset that is not there.
 //   node scripts/ci/publish-npm.mjs publish <staged> <version>
 //     publishes <staged>/npm-tarballs/mixdog-<version>.tgz; that version already published with these bytes counts as done.
+//     It does not wait for the registry to serve the version: it hands the tarball's integrity to $GITHUB_OUTPUT, and
+//   node scripts/ci/publish-npm.mjs confirm <version> <integrity>
+//     (deploy.yml confirm-npm, beside the checks after the release) waits until the registry serves mixdog@<version> with
+//     that integrity, and fails on other bytes or when its job's timeout ends the wait.
 //   node scripts/ci/publish-npm.mjs dry-run <staged> <version>
 //     a release rehearsal's: the same registry lookup, then `npm publish --dry-run`, which writes nothing (and no provenance).
 import { spawn } from 'node:child_process';
@@ -147,15 +151,19 @@ function publishNpmPackage(pkg, dryRun) {
 }
 
 async function publish(staged, version, dryRun) {
-  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version ?? '')) throw new Error('Expected the release version');
+  requireVersion(version);
   const file = join(staged, 'npm-tarballs', `mixdog-${version}.tgz`);
   const pkg = { name: 'mixdog', version, file, integrity: await integrityOf(file) };
   if (await alreadyPublished(pkg)) {
     console.log(`mixdog@${version} already contains the verified bytes`);
-    return;
+  } else {
+    await publishNpmPackage(pkg, dryRun);
   }
-  await publishNpmPackage(pkg, dryRun);
-  if (!dryRun) await untilPublished(() => alreadyPublished(pkg));
+  if (!dryRun && process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `integrity=${pkg.integrity}\n`);
+}
+
+function requireVersion(version) {
+  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version ?? '')) throw new Error('Expected the release version');
 }
 
 /**
@@ -175,10 +183,22 @@ export async function untilPublished(check, sleep = defaultSleep) {
   }
 }
 
+/** `confirm`: the registry serves mixdog@`version` with `integrity`, the published tarball's (see `untilPublished`). */
+export async function confirmPublished(version, integrity, check = alreadyPublished, sleep = defaultSleep) {
+  requireVersion(version);
+  if (!/^sha512-[A-Za-z0-9+/]+=*$/.test(integrity ?? '')) throw new Error("Expected the published tarball's sha512 integrity");
+  await untilPublished(() => check({ name: 'mixdog', version, integrity }), sleep);
+}
+
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const [command, staged, version] = process.argv.slice(2);
-  if (!staged) throw new Error('Expected the staged npm folder');
-  if (command === 'upload-runtime') {
+  if (command === 'confirm') {
+    const [, confirmVersion, integrity] = process.argv.slice(2);
+    await confirmPublished(confirmVersion, integrity);
+    console.log(`mixdog@${confirmVersion} is served by the registry with the published bytes`);
+  } else if (!staged) {
+    throw new Error('Expected the staged npm folder');
+  } else if (command === 'upload-runtime') {
     const { uploadAssets } = await import('./release-assets.mjs');
     const records = await uploadRuntime({
       manifest: stagedManifest(staged),
@@ -193,6 +213,6 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   } else if (command === 'publish' || command === 'dry-run') {
     await publish(staged, version, command === 'dry-run');
   } else {
-    throw new Error(`Unknown command ${command}: upload-runtime, verify-public, publish or dry-run`);
+    throw new Error(`Unknown command ${command}: upload-runtime, verify-public, publish, confirm or dry-run`);
   }
 }
