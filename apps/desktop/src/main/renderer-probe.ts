@@ -148,7 +148,8 @@ export function createRendererProbeLog(dataDir: () => string = mixdogDataDirecto
     async enabled(): Promise<boolean> {
       on = await stat(join(dataDir(), RENDERER_PROBE_FLAG_FILE)).then(
         (stats) => {
-          const ageMs = now() - Math.floor(stats.mtimeMs);
+          // Rounded: Linux stores a time set in whole ms a few hundred ns short of it.
+          const ageMs = now() - Math.round(stats.mtimeMs);
           return ageMs >= -RENDERER_PROBE_FLAG_CLOCK_SKEW_MS && ageMs < RENDERER_PROBE_FLAG_MAX_AGE_MS;
         },
         () => false
