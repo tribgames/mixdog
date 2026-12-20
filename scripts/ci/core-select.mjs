@@ -244,10 +244,10 @@ function classifyChanges({ changed, all, owner, readers }) {
         continue;
       }
       direct.add(crate.name);
-      // A tests/ filename is not ownership proof: other crates use #[path]
-      // to compile those very modules (app-server-daemon reads app-server tests).
-      // Propagate all owned changes; a reader propagates when its product sources read the path.
-      propagate.add(crate.name);
+      // A file of the crate's own tests/, benches/ or examples/ targets is compiled by no dependent: the crate alone is tested
+      // again. It is no ownership proof either: other crates use #[path] to compile those very modules (app-server-daemon reads
+      // app-server tests), and the readers below find them by the path. A reader propagates when its product sources read it.
+      if (!TARGET_ONLY.test(path.slice(crate.dir.length + 1))) propagate.add(crate.name);
       // Readers of the file by its path, and of the crate's folder by name (a test that walks the crate's sources).
       for (const found of [readers(path), readers(crate.dir)]) {
         for (const name of found.product) {

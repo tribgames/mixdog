@@ -2488,6 +2488,21 @@ test('release-gate.yml: a push of shared inputs is a full run, any other push se
   ])
     assert.ok(selected([shared], { eventName: 'push' }).includes('full'), shared);
   assert.deepEqual(selected(['docs/notes.md'], { eventName: 'push' }), []);
+  // core-real runs a Node test of scripts/rust-core; on its own it selects that job, not the full gate
+  assert.deepEqual(selected(['scripts/rust-core/process-tree.test.mjs'], { eventName: 'push' }), ['core_scripts', 'runtime']);
+  assert.ok(selected(['scripts/rust-core/lib/core-session.mjs'], { eventName: 'push' }).includes('full'));
+  // a core source the desktop and the root lanes do not read selects neither; what they read selects them
+  assert.deepEqual(selected(['native/core/crates/mixdog-services/src/memory/tests/boot.rs'], { eventName: 'push' }), [
+    'rustfmt',
+  ]);
+  for (const [path, lanes] of [
+    ['native/core/crates/mixdog-browser-engine/assets/page/fill-ref.js', ['desktop', 'desktop_tests']],
+    ['native/core/crates/mixdog-app-protocol/schema/methods.json', ['desktop', 'desktop_tests', 'runtime']],
+    ['native/core/crates/mixdog-cli/src/main.rs', ['runtime']],
+  ]) {
+    const got = selected([path], { eventName: 'push' });
+    for (const lane of lanes) assert.ok(got.includes(lane), `${path} must select ${lane}; selected ${got.join(', ')}`);
+  }
   const renderer = selected(['apps/desktop/src/renderer/app.tsx'], { eventName: 'push' });
   assert.ok(
     !renderer.includes('full') && renderer.includes('desktop') && !renderer.includes('rustfmt'),

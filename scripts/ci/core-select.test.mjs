@@ -68,8 +68,8 @@ test('a changed leaf crate selects only itself', () => {
   assert.deepEqual(packages(select(['native/core/crates/gamma/src/lib.rs'])), ['gamma']);
 });
 
-test('test changes propagate because a tests path is not exclusive ownership proof', () => {
-  assert.deepEqual(packages(select(['native/core/crates/alpha/tests/it.rs'])), ['alpha', 'beta', 'gamma']);
+test("a change to a crate's own test target tests that crate alone: no dependent compiles it", () => {
+  assert.deepEqual(packages(select(['native/core/crates/alpha/tests/it.rs'])), ['alpha']);
   assert.deepEqual(packages(select(['native/core/crates/delta/src/fixtures_tests.rs'])), ['delta']);
 });
 
@@ -767,13 +767,8 @@ test('an archive with the entry tests selects core-entry and the Linux dev daemo
 
 test('a crate that includes another crate test module is selected without a Cargo dependency', () => {
   file('native/core/crates/delta/src/shared.rs', '#[path = "../../alpha/tests/it.rs"] mod shared;');
-  assert.deepEqual(packages(select(['native/core/crates/alpha/tests/it.rs'])), ['alpha', 'beta', 'delta', 'gamma']);
-  assert.deepEqual(packages(select(['native/core/crates/alpha/tests/deleted.rs'])), [
-    'alpha',
-    'beta',
-    'delta',
-    'gamma',
-  ]);
+  assert.deepEqual(packages(select(['native/core/crates/alpha/tests/it.rs'])), ['alpha', 'delta']);
+  assert.deepEqual(packages(select(['native/core/crates/alpha/tests/deleted.rs'])), ['alpha', 'delta']);
 });
 
 test('a dev dependency, a test-only reader and a prose mention do not carry a change to further crates', () => {

@@ -238,7 +238,10 @@ jobs:
           # and every file outside the crates that a core-*/mixdogd-* job runs or reads, with the modules those import
           # (scripts/ci/release-gate-wiring.slow.test.mjs derives that set from this workflow and checks it).
           SHARED_RE='^(\.github/|scripts/ci/|scripts/rust-core/|rust-toolchain\.toml$|native/rustfmt\.toml$|native/\.config/|native/core/(Cargo\.(toml|lock)$|clippy\.toml$|\.cargo/|\.config/|build-support/|vendor/|crates/mixdog-workspace-hack/)|package(-lock)?\.json$|bin/|scripts/(cargo-cache-key|rust-crates-notice|check-npm-packages|check-release-version|npm-platforms|npm-runtime-assets)\.mjs$|apps/desktop/scripts/(core-layout|deploy-core-artifact|macho-signature|remote-js-roots|stage-core|stage-js-bundle)\.mjs$|apps/desktop/src/main/ssh/server-manifest\.mjs$|benchmarks/token-lang/|benchmarks/terminal-bench-2\.1/harness/(anthropic_oauth_preflight_rust|prebake-rust)\.)'
-          if [[ "$EVENT_NAME" == push ]] && grep -Eq "$SHARED_RE" /tmp/changed; then FULL_GATE=true; fi
+          # A Node test under scripts/rust-core is run by core-real alone, which a push of it selects (core_scripts): on its own it
+          # is no shared input, and its push runs core-real on Linux instead of the full gate.
+          grep -Ev '^scripts/rust-core/.*\.test\.mjs$' /tmp/changed > /tmp/changed-shared || true
+          if [[ "$EVENT_NAME" == push ]] && grep -Eq "$SHARED_RE" /tmp/changed-shared; then FULL_GATE=true; fi
           # The full gate (a push of shared inputs, a call, a manual run that asks for it) runs every lane on every system it is
           # declared for, and the reconciliation in `complete` then requires the evidence of all of them; any other push and a
           # pull request run the lanes their change can affect.
@@ -264,10 +267,17 @@ jobs:
           COMPUTER_HELPER='native/mixdog-computer/'
           STANDALONE_NEXTEST_CONFIG='native/\.config/nextest-standalone\.toml$'
           STANDALONE_NEXTEST_INPUTS="${TOOLCHAIN}|${WORKFLOW}|\.github/actions/install-nextest/action\.yml$|${STANDALONE_NEXTEST_CONFIG}"
-          DESKTOP_RE="^(${WORKFLOW}|apps/desktop/|apps/mobile/src/|apps/relay/lib/(feedback-attachments|media-http|relay-close-codes)\.mjs$|native/core/|packages/|src/|vendor/|LICENSES/|README\.md$|NOTICE\.md$|CHANGELOG\.md$|changelog/[^/]*\.md$|${MANIFESTS}|scripts/(prune-desktop-runtime|prune-embedding-runtime|native-binary-arch|native-tool-download|runtime-dependency-cache-key)(\.test)?\.mjs$)"
+          # What the desktop's build and suites read from the core: the bundled browser-engine page assets, the protocol schema and
+          # fixtures, the native module's crates (build-test-native.mjs), the parity data, and the few sources its tests parse. The
+          # rest of the core is tested by the core's own jobs.
+          DESKTOP_CORE='native/core/(Cargo\.(toml|lock)$|vendor/(icu_collator|regress)/|crates/(mixdog-app-protocol|mixdog-browser-engine|mixdog-browser-rules|mixdog-js|mixdog-office-design|mixdog-testkit/parity|mixdog-tui/src|mixdog-workspace/src/pageserver|mixdog-tools/src/orch/defs)/|crates/mixdog-agent/src/tail_rules\.rs$|crates/mixdog-core-config/src/config/settings\.rs$|crates/mixdog-core-domains/src/domains/diagnostics\.rs$|crates/mixdog-services/src/memory/pg/cluster\.rs$)'
+          DESKTOP_RE="^(${WORKFLOW}|apps/desktop/|apps/mobile/src/|apps/relay/lib/(feedback-attachments|media-http|relay-close-codes)\.mjs$|${DESKTOP_CORE}|packages/|src/|vendor/|LICENSES/|README\.md$|NOTICE\.md$|CHANGELOG\.md$|changelog/[^/]*\.md$|${MANIFESTS}|scripts/(prune-desktop-runtime|prune-embedding-runtime|native-binary-arch|native-tool-download|runtime-dependency-cache-key)(\.test)?\.mjs$)"
           # The Rust toolchain pin is not here: it selects the Rust core's jobs (core-select.mjs), the only ones that
-          # compile. bin/ is the npm launcher; its test is in the root lane.
-          RUNTIME_RE="^(\.github/workflows/|native/|scripts/|src/|packages/|apps/mixdogd-npm/|bin/|benchmarks/terminal-bench-2\.1/analysis/|benchmarks/terminal-bench-2\.1/harness/score-grep-terminal\.|apps/mobile/fixtures/|${MANIFESTS})"
+          # compile. bin/ is the npm launcher; its test is in the root lane. Of the core, the root lanes read the protocol crates,
+          # the parity data and the programs the npm package check starts (mixdogd-linux builds them), and the build's own inputs;
+          # every standalone tool under native/ is theirs.
+          RUNTIME_CORE='native/core/(Cargo\.(toml|lock)$|\.cargo/|\.config/|build-support/|fixtures/|vendor/|crates/(mixdog-app-protocol|mixdog-app-server-client|mixdog-askpass|mixdog-cli|mixdog-entry|mixdog-testkit/parity)/)'
+          RUNTIME_RE="^(\.github/workflows/|native/[^c/][^/]*/|native/[^/]*$|${RUNTIME_CORE}|scripts/|src/|packages/|apps/mixdogd-npm/|bin/|benchmarks/terminal-bench-2\.1/analysis/|benchmarks/terminal-bench-2\.1/harness/score-grep-terminal\.|apps/mobile/fixtures/|${MANIFESTS})"
           # Native patch changes are tested from the checkout, not the published binary.
           PATCH_RE="^(native/mixdog-patch/|${STANDALONE_NEXTEST_INPUTS}|${MANIFESTS})"
           MOBILE_RE="^(apps/mobile/|\.github/workflows/release-gate\.yml$|\.github/workflows/mobile-[^/]*\.yml$)"
@@ -451,6 +461,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # The selection below trusts that no core source reads a path outside native/core that core-inputs.mjs does not declare.
+          # The root slow lane checks it too, but a push of core sources alone no longer selects that lane.
+          node --input-type=module -e '
+            import { execFileSync } from "node:child_process";
+            import { readFileSync } from "node:fs";
+            import { inputProblems } from "./scripts/ci/core-inputs.mjs";
+            const tracked = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8", maxBuffer: 1 << 28 }).split("\0").filter(Boolean);
+            const problems = inputProblems(tracked, (path) => readFileSync(path, "utf8"));
+            for (const problem of problems) console.log(`::error::${problem}`);
+            process.exit(problems.length ? 1 : 0);
+          '
           args=(--changed /tmp/changed --mixdogd-dev "$MIXDOGD_DEV" --mixdogd-windows "$MIXDOGD_WINDOWS")
           if [[ "$FULL" == true ]]; then args+=(--all); fi
           # A proved release commit: no crate is built or tested, and core-real boots the shipped mixdogd of every system.
