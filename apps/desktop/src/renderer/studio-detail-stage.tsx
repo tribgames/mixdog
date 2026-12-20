@@ -5,9 +5,7 @@ import { t } from './i18n';
 import { useMediaResume } from './media-resume';
 import { assetLabel, type MediaAsset } from './studio-support';
 import { StudioZoomImage } from './studio-zoom-image';
-
-/** A touch drag pages the detail once it is this long and mostly horizontal. */
-const SWIPE_DISTANCE = 48;
+import { horizontalSwipe } from './touch-gestures';
 
 /** Touch swipes on the detail stage page to the neighbouring asset. `swiped`
  *  is set when a swipe paged, so the tap that follows it can be ignored. */
@@ -27,9 +25,9 @@ function useSwipePaging(onNext?: () => void, onPrevious?: () => void) {
     const start = swipeStart.current;
     swipeStart.current = null;
     if (!start || start.id !== event.pointerId) return;
-    const dx = event.clientX - start.x;
-    if (Math.abs(dx) < SWIPE_DISTANCE || Math.abs(dx) < Math.abs(event.clientY - start.y) * 1.5) return;
-    const page = dx < 0 ? onNext : onPrevious;
+    const direction = horizontalSwipe(event.clientX - start.x, event.clientY - start.y);
+    if (direction === 0) return;
+    const page = direction < 0 ? onNext : onPrevious;
     if (!page) return;
     swiped.current = true;
     page();

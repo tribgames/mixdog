@@ -3602,25 +3602,8 @@ html:not([data-mixdog-mobile-tabs]) form.composer.composer[data-card] .composer-
 .composer-text-field > textarea {
   position: relative;
 }
-/* Beside the suggested text, which shows as the placeholder. */
-.composer-suggestion-accept {
-  flex: none;
-  align-self: flex-start;
-  margin-left: 6px;
-  padding: 1px 6px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text-muted);
-  background: var(--mx-hover);
-  font: inherit;
-  font-size: var(--mx-font-minor);
-  cursor: pointer;
-}
-.composer-suggestion-accept:hover,
-.composer-suggestion-accept:focus-visible {
-  color: var(--mx-text);
-}
-.composer-skill-highlight {
+.composer-skill-highlight,
+.composer-suggestion {
   position: absolute;
   overflow: hidden;
   margin: 0;
@@ -3628,6 +3611,17 @@ html:not([data-mixdog-mobile-tabs]) form.composer.composer[data-card] .composer-
   color: var(--mx-text);
   pointer-events: none;
   user-select: none;
+}
+/* The next-message suggestion over the empty field (its placeholder blank
+   meanwhile): one line, cut with an ellipsis, in the placeholder's ink. */
+.composer-suggestion {
+  color: var(--mx-text-muted);
+}
+.composer-suggestion > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* A recognised leading /command: ink only, so glyph widths never change. */
 .composer-slash-token {

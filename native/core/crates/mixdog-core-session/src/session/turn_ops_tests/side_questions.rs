@@ -104,6 +104,32 @@ async fn a_background_side_question_leaves_the_users_running_is_asked_once_and_e
     assert!(begun(3), "asked once for the turn");
 }
 
+/// An approval still waiting on the person after the turn ended (a call its run let go of asked it) holds the guess back:
+/// the person answers that first. Once the ask is closed, the guess runs.
+#[tokio::test(start_paused = true)]
+async fn a_background_side_question_is_skipped_while_an_approval_waits() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rig = Rig::new();
+    rig.side.request.store(true, SeqCst);
+    let directory = SessionDirectory::new(rig.deps());
+    let asked = super::super::tests::asked_past_its_run(&rig, &directory).await;
+    let handle = asked.handle.clone();
+    eventually_on!(&[&handle.cell.stepped], || (!handle.cell.busy.load(SeqCst)).then_some(())).await;
+    let guess = |op: &'static str| call(&handle, "thread/askSide", json!({ "question": "guess", "background": true }), op);
+    *super::super::testing::lock(&rig.side.reply) = Some(reply("run tests", false));
+
+    assert_eq!(guess("p-1").await.expect("answered"), json!({ "text": "" }));
+    assert_eq!(rig.side.begins.load(SeqCst), 0, "an open approval starts no background side run");
+
+    asked.asking.abort();
+    mixdog_core_api::domain::approval::ApprovalGate::released(&asked.port, "c1").await;
+    let closed =
+        || rig.sink.events().into_iter().any(|event| matches!(&event, mixdog_core_api::mock::ServerRequestEvent::Resolved(id, _) if *id == asked.request.id));
+    eventually_on!(&[&handle.cell.stepped], || closed().then_some(())).await;
+    assert_eq!(guess("p-2").await.expect("answered"), json!({ "text": "run tests" }));
+    assert_eq!(rig.side.begins.load(SeqCst), 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_background_side_question_is_skipped_after_failed_or_interrupted_turns() {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};

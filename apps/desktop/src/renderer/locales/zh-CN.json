@@ -7451,7 +7451,7 @@
   "Use quiet hours": "使用免打扰时间",
   "Use regular expression": "使用正则表达式",
   "Use smaller or fewer images, then try again.": "请使用更小或更少的图片，然后重试。",
-  "Use suggestion": "使用建议",
+  "Use suggestion: {{text}}": "使用建议：{{text}}",
   "Use system settings": "使用系统设置",
   "Use the connected PC’s theme and language.": "使用所连接电脑的主题和语言。",
   "Use the next account when quota runs out": "配额用完时使用下一个账户",

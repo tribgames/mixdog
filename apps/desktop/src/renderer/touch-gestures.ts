@@ -201,6 +201,15 @@ export function installTouchGestures(
   };
 }
 
+/** A finished touch drag counts as a swipe once it is this long and mostly horizontal. */
+export const SWIPE_DISTANCE_PX = 48;
+
+/** The direction of a finished touch drag by its travel: 1 right, -1 left, 0 not a swipe. */
+export function horizontalSwipe(dx: number, dy: number): -1 | 0 | 1 {
+  if (Math.abs(dx) < SWIPE_DISTANCE_PX || Math.abs(dx) < Math.abs(dy) * 1.5) return 0;
+  return dx > 0 ? 1 : -1;
+}
+
 /** Travel before a drag commits to horizontal (or is given up as vertical). */
 const LOCK_PX = 10;
 /** Release speed, in px/ms, that decides the snap on its own. */

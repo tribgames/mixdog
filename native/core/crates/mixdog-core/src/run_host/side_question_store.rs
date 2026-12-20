@@ -612,6 +612,23 @@ impl Drop for RunEnd {
     }
 }
 
+/// The most tokens a background guess may send that the cache does not hold: the fork reads the last reply's fresh
+/// input, its cache writes and its own output uncached.
+const GUESS_MAX_UNCACHED_TOKENS: u64 = 10_000;
+
+/// A background guess needs a reply before the last one to read the user from, and a cheap fork.
+fn worth_a_guess(material: &SideMaterial, reply: Option<&ModelResponse>) -> bool {
+    use mixdog_core_api::domain::provider::Role;
+    let earlier_reply = mixdog_agent::kept_messages(&material.request).iter().any(|message| matches!(message.role, Role::Assistant));
+    let Some(usage) = reply.map(|reply| &reply.usage) else { return earlier_reply };
+    let fresh_input = if mixdog_ai::registry::accounted::adapter_input_excludes_cache(material.provider.as_ref()) {
+        usage.input_tokens + usage.cache_write_tokens
+    } else {
+        usage.input_tokens.saturating_sub(usage.cache_read_tokens)
+    };
+    earlier_reply && fresh_input + usage.output_tokens <= GUESS_MAX_UNCACHED_TOKENS
+}
+
 /// The session's `SideQuestions`: the loop's saved request (or the one its next turn would send),
 /// the question in flight and the fork's single provider call.
 pub struct SideQuestionService {
@@ -705,6 +722,9 @@ impl SideQuestions for SideQuestionService {
         let Some((material, reply)) = self.store.material(thread, &slot).await else {
             return Ok(SideReply { content: String::new(), tool_call: false });
         };
+        if !worth_a_guess(&material, reply.as_ref()) {
+            return Ok(SideReply { content: String::new(), tool_call: false });
+        }
         let mut fork = forked_request_stubbed(&material.request, reply.as_ref(), prompt, tool_stub);
         fork.options.tail_purpose = Purpose::SideQuestion;
         let scope = ForkScope::new(thread, "side", &material.provider);
@@ -872,6 +892,13 @@ mod tests {
         SideMaterial { request: Arc::new(saved_model_request()), provider }
     }
 
+    /// A saved request past the conversation's first reply, which a background guess needs.
+    fn conversation_material(provider: Arc<dyn ProviderAdapter>) -> SideMaterial {
+        let mut request = saved_model_request();
+        request.messages.extend([Message::new(Role::Assistant, Content::Text("hello".into())), Message::new(Role::User, Content::Text("fix it".into()))]);
+        SideMaterial { request: Arc::new(request), provider }
+    }
+
     /// A material whose provider has nothing scripted, for tests that only keep requests.
     fn idle_material() -> SideMaterial {
         material(Recording::new([]))
@@ -987,7 +1014,7 @@ mod tests {
         use mixdog_core_session::session::turn_ops::ask_in_background;
         let store = Arc::new(SideQuestionStore::new());
         let provider = Recording::new([MockAttempt::Body(b"t: run the tests \ndone\n".to_vec()), MockAttempt::Body(b"done\n".to_vec())]);
-        let capture = store.capture(&thread(), request(1_000), Arc::new(Tagged("a")), material(provider.clone()), false);
+        let capture = store.capture(&thread(), request(1_000), Arc::new(Tagged("a")), conversation_material(provider.clone()), false);
         store.settle(&capture, Some(ModelResponse::default()));
         let side = service_at(&store, Arc::new(NoNext), TestClock::new(10_000));
         assert_eq!(ask_in_background(&side, &thread(), "  guess the next message  ").await.unwrap(), "run the tests");
@@ -998,12 +1025,34 @@ mod tests {
         let cold_store = Arc::new(SideQuestionStore::new());
         let inner = Recording::new([]);
         let cold_provider = Arc::new(ColdOnce { cold: true.into(), inner: inner.clone() });
-        let cold_capture = cold_store.capture(&thread(), request(1_000), Arc::new(Tagged("b")), material(cold_provider.clone()), false);
+        let cold_capture = cold_store.capture(&thread(), request(1_000), Arc::new(Tagged("b")), conversation_material(cold_provider.clone()), false);
         cold_store.settle(&cold_capture, Some(ModelResponse::default()));
         let next = Arc::new(Compacts(cold_provider, AtomicU64::new(0)));
         let cold = service_at(&cold_store, next.clone(), TestClock::new(10_000));
         assert_eq!(ask_in_background(&cold, &thread(), "guess").await.unwrap(), "");
+        assert!(!next.0.cold.load(Ordering::SeqCst), "the guess reached the provider, which refused the cold tail");
         assert_eq!((next.1.load(Ordering::SeqCst), inner.sent.lock().unwrap().len()), (0, 0));
+    }
+
+    /// A guess reads the user from a reply before the last one, and is not worth a fork that sends more than its limit of
+    /// tokens the cache does not hold.
+    #[tokio::test]
+    async fn a_background_question_skips_a_first_reply_and_a_costly_uncached_fork() {
+        use mixdog_core_api::domain::provider::Usage;
+        use mixdog_core_session::session::turn_ops::ask_in_background;
+        let provider = Recording::new([MockAttempt::Body(b"t:run the tests\ndone\n".to_vec())]);
+        let ask = |material: SideMaterial, usage: Usage| {
+            let store = Arc::new(SideQuestionStore::new());
+            let capture = store.capture(&thread(), request(1_000), Arc::new(Tagged("a")), material, false);
+            store.settle(&capture, Some(ModelResponse { usage, ..ModelResponse::default() }));
+            async move { ask_in_background(&service_at(&store, Arc::new(NoNext), TestClock::new(10_000)), &thread(), "guess").await.unwrap() }
+        };
+        assert_eq!(ask(material(provider.clone()), Usage::default()).await, "", "the conversation's first reply");
+        let costly = Usage { input_tokens: 20_000, cache_read_tokens: 12_000, output_tokens: 2_500, ..Usage::default() };
+        assert_eq!(ask(conversation_material(provider.clone()), costly).await, "", "10,500 uncached tokens");
+        assert!(provider.sent.lock().unwrap().is_empty(), "neither guess was sent");
+        let cheap = Usage { input_tokens: 20_000, cache_read_tokens: 12_000, output_tokens: 2_000, ..Usage::default() };
+        assert_eq!(ask(conversation_material(provider.clone()), cheap).await, "run the tests");
     }
 
     #[tokio::test]
@@ -1071,7 +1120,7 @@ mod tests {
         assert_eq!(rebuild_provider.sent.lock().unwrap().len(), 1);
 
         let snapshot_provider = Recording::new([MockAttempt::Body(b"t:run tests\ndone\n".to_vec())]);
-        let capture = store.capture(&thread(), request(1_000), Arc::new(Tagged("a")), material(snapshot_provider.clone()), false);
+        let capture = store.capture(&thread(), request(1_000), Arc::new(Tagged("a")), conversation_material(snapshot_provider.clone()), false);
         assert!(!side.background_cache_eligible(&thread()));
         assert_eq!(ask_in_background(&side, &thread(), "guess").await.unwrap(), "");
         let direct = side.send_background(&thread(), "guess", SIDE_QUESTION_TOOL_STUB, &CancellationToken::new()).await.unwrap();

@@ -216,16 +216,16 @@ async fn dropping_rig_closes_and_joins_its_state_writer() {
 }
 
 /// A session whose run let go of its call `c1`, which asked the person before the run ended and still waits on that ask.
-struct AskedPastItsRun {
-    handle: Arc<SessionHandle>,
-    port: super::run::RunPort,
+pub struct AskedPastItsRun {
+    pub handle: Arc<SessionHandle>,
+    pub port: super::run::RunPort,
     /// The task that waits on the ask, and what the ask resolved to once it did.
-    asking: tokio::task::AbortHandle,
-    resolved: Arc<Mutex<Option<ApprovalResolution>>>,
-    request: mixdog_core_api::server_request::PendingServerRequest,
+    pub asking: tokio::task::AbortHandle,
+    pub resolved: Arc<Mutex<Option<ApprovalResolution>>>,
+    pub request: mixdog_core_api::server_request::PendingServerRequest,
 }
 
-async fn asked_past_its_run(rig: &Rig, directory: &SessionDirectory) -> AskedPastItsRun {
+pub async fn asked_past_its_run(rig: &Rig, directory: &SessionDirectory) -> AskedPastItsRun {
     let resolved: Arc<Mutex<Option<ApprovalResolution>>> = Arc::default();
     let held: Arc<Mutex<Option<(super::run::RunPort, tokio::task::AbortHandle)>>> = Arc::default();
     let shown = Arc::new(tokio::sync::Notify::new());

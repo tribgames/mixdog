@@ -7530,7 +7530,7 @@
   "Use quiet hours": "Ruhezeiten verwenden",
   "Use regular expression": "Regulären Ausdruck verwenden",
   "Use smaller or fewer images, then try again.": "Verwenden Sie kleinere oder weniger Bilder und versuchen Sie es dann erneut.",
-  "Use suggestion": "Vorschlag übernehmen",
+  "Use suggestion: {{text}}": "Vorschlag übernehmen: {{text}}",
   "Use system settings": "Systemeinstellungen",
   "Use the connected PC’s theme and language.": "Theme und Sprache des verbundenen PCs übernehmen.",
   "Use the next account when quota runs out": "Nächstes Konto verwenden, wenn das Kontingent erschöpft ist",

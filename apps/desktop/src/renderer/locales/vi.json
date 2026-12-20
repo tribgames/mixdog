@@ -7451,7 +7451,7 @@
   "Use quiet hours": "Dùng giờ yên tĩnh",
   "Use regular expression": "Dùng biểu thức chính quy",
   "Use smaller or fewer images, then try again.": "Hãy dùng hình ảnh nhỏ hơn hoặc ít ảnh hơn, rồi thử lại.",
-  "Use suggestion": "Dùng gợi ý",
+  "Use suggestion: {{text}}": "Dùng gợi ý: {{text}}",
   "Use system settings": "Theo hệ thống",
   "Use the connected PC’s theme and language.": "Dùng chủ đề và ngôn ngữ của PC đang kết nối.",
   "Use the next account when quota runs out": "Dùng tài khoản tiếp theo khi hết hạn mức",

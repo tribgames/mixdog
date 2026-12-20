@@ -7451,7 +7451,7 @@
   "Use quiet hours": "サイレント時間帯を使用",
   "Use regular expression": "正規表現を使用",
   "Use smaller or fewer images, then try again.": "画像を小さくするか枚数を減らして、もう一度お試しください。",
-  "Use suggestion": "候補を使う",
+  "Use suggestion: {{text}}": "候補を使う: {{text}}",
   "Use system settings": "システム設定を使う",
   "Use the connected PC’s theme and language.": "接続先PCのテーマと言語を使用します。",
   "Use the next account when quota runs out": "クォータに達したら次のアカウントを使用",

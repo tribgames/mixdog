@@ -7607,7 +7607,7 @@
   "Use quiet hours": "Usa ore di silenzio",
   "Use regular expression": "Usa espressione regolare",
   "Use smaller or fewer images, then try again.": "Usa immagini più piccole o riduci il numero di immagini, quindi riprova.",
-  "Use suggestion": "Usa suggerimento",
+  "Use suggestion: {{text}}": "Usa suggerimento: {{text}}",
   "Use system settings": "Impostazioni di sistema",
   "Use the connected PC’s theme and language.": "Usa il tema e la lingua del PC connesso.",
   "Use the next account when quota runs out": "Utilizza l'account successivo quando la quota si esaurisce",

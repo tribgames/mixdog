@@ -430,36 +430,13 @@ export function mirrorTextareaBox(source: HTMLTextAreaElement, layer: HTMLDivEle
   }
 }
 
-export function useComposerSkillHighlight({
-  textarea,
-  text,
-  isSkill,
-  disabled,
-}: {
-  textarea: RefObject<HTMLTextAreaElement | null>;
-  text: string;
-  isSkill: (name: string) => boolean;
-  disabled: boolean;
-}): { active: boolean; layer: ReactNode } {
-  const [composing, setComposing] = useState(false);
-  const layerRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const element = textarea.current;
-    if (!element) return undefined;
-    const start = () => setComposing(true);
-    const end = () => setComposing(false);
-    element.addEventListener('compositionstart', start);
-    element.addEventListener('compositionend', end);
-    return () => {
-      element.removeEventListener('compositionstart', start);
-      element.removeEventListener('compositionend', end);
-    };
-  }, [textarea]);
-  const segments = useMemo(() => composerHighlightSegments(text, isSkill), [text, isSkill]);
-  const recognised = segments.some((segment) => segment.skill || segment.slash);
-  const active = !disabled && !composing && recognised;
-  // Every commit can move the box (autosize, scrollbar), so re-mirror geometry on each;
-  // static computed styles stay cached until resize, theme, or font changes.
+/** Keeps `layer` over `textarea`'s box while `active`. Every commit can move the box (autosize, scrollbar), so
+ *  geometry is re-mirrored on each; static computed styles stay cached until resize, theme, or font changes. */
+export function useMirroredTextareaLayer(
+  textarea: RefObject<HTMLTextAreaElement | null>,
+  layerRef: RefObject<HTMLDivElement | null>,
+  active: boolean
+): void {
   useLayoutEffect(() => {
     const element = textarea.current;
     const layer = layerRef.current;
@@ -490,7 +467,38 @@ export function useComposerSkillHighlight({
       fonts?.removeEventListener?.('loadingdone', refresh);
       element.removeEventListener('scroll', scroll);
     };
-  }, [active, textarea]);
+  }, [active, textarea, layerRef]);
+}
+
+export function useComposerSkillHighlight({
+  textarea,
+  text,
+  isSkill,
+  disabled,
+}: {
+  textarea: RefObject<HTMLTextAreaElement | null>;
+  text: string;
+  isSkill: (name: string) => boolean;
+  disabled: boolean;
+}): { active: boolean; layer: ReactNode } {
+  const [composing, setComposing] = useState(false);
+  const layerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = textarea.current;
+    if (!element) return undefined;
+    const start = () => setComposing(true);
+    const end = () => setComposing(false);
+    element.addEventListener('compositionstart', start);
+    element.addEventListener('compositionend', end);
+    return () => {
+      element.removeEventListener('compositionstart', start);
+      element.removeEventListener('compositionend', end);
+    };
+  }, [textarea]);
+  const segments = useMemo(() => composerHighlightSegments(text, isSkill), [text, isSkill]);
+  const recognised = segments.some((segment) => segment.skill || segment.slash);
+  const active = !disabled && !composing && recognised;
+  useMirroredTextareaLayer(textarea, layerRef, active);
   const layer = active ? (
     <div ref={layerRef} className="composer-skill-highlight" aria-hidden="true">
       <HighlightSegments segments={segments} />

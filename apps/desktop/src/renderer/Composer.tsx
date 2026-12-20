@@ -24,6 +24,7 @@ import { useConversationReleaseHold } from './conversation-release';
 import { hasSendablePromptContent, shouldStopComposerGeneration } from './renderer-logic.mjs';
 import type { CommandSurface as CommandSurfaceName, SettingsSection } from './slash-commands';
 import { touchPrimaryPointer } from './surface-input-focus';
+import { useSuggestionSwipe } from './composer-suggestion-swipe';
 
 import { ATTACHMENT_ACCEPT, COMPOSER_PLACEHOLDERS, attachmentUnread } from './composer-support';
 import { ComposerPastedTextDialog } from './ComposerPastedTextDialog';
@@ -77,7 +78,12 @@ import {
   SlashPalette,
   composerPlaceholder,
 } from './composer-surfaces';
-import { disabledMentionedSkills, useComposerSkillHighlight, useSkillCatalog } from './composer-skill-mentions';
+import {
+  disabledMentionedSkills,
+  useComposerSkillHighlight,
+  useMirroredTextareaLayer,
+  useSkillCatalog,
+} from './composer-skill-mentions';
 import { ComposerBanners } from './ComposerBanners';
 import {
   type ComposerModelControlProps,
@@ -232,6 +238,16 @@ function typedInput(inputType: string | undefined): boolean {
   if (/^insert(FromPaste|FromDrop|FromYank|ReplacementText)/.test(inputType)) return false;
   if (/^delete(ByCut|ByDrag)/.test(inputType)) return false;
   return inputType.startsWith('insert') || inputType.startsWith('delete');
+}
+
+/** Whether a press sends anything: words (a voice take's too), a slash command, chips, quoted passages or feedback. */
+function pressedCarriesMessage(pressed: PressedMessage): boolean {
+  return (
+    Boolean((pressed.slash || pressed.words).trim()) ||
+    pressed.attachments.length > 0 ||
+    Boolean(pressed.quotes?.length) ||
+    (pressed.feedback !== null && visualizeFeedbackPending(pressed.feedback))
+  );
 }
 
 export const Composer = memo(function Composer(props: ComposerProps) {
@@ -637,17 +653,26 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       if (request.sessionId === sessionId) askSide(sessionId, request.question, request.quote);
     });
   }, [sessionId, paneActive, askSide]);
+  // Pins and picks queued from the session's visualize panel make a message
+  // sendable on their own.
+  // Passages quoted from a reply do the same.
+  const replyQuotes = useReplyQuotes(sessionId);
+  const feedbackPending = visualizeFeedbackPending(useVisualizeFeedback(sessionId)) || replyQuotes.length > 0;
+  const surfaceActive = useSurfaceActive();
   const suggestion = useNextMessageSuggestion({
     sessionId: draftMode || agentMode ? undefined : sessionId,
     turnBusy,
+    active: surfaceActive,
     idle:
       draft === '' &&
       attachments.length === 0 &&
+      !feedbackPending &&
       btw.card === null &&
       dictation.dictationState === 'idle' &&
       !sendBlocked &&
       !transitioning,
   });
+  const dropSuggestion = suggestion.drop;
   const acceptSuggestion = () => {
     const text = suggestion.take();
     if (!text) return false;
@@ -655,6 +680,12 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     setDraft(text);
     return true;
   };
+  const suggestionLayer = useRef<HTMLDivElement>(null);
+  useMirroredTextareaLayer(textarea, suggestionLayer, suggestion.text !== '');
+  const takeShownSuggestion = () => {
+    if (acceptSuggestion()) textarea.current?.focus();
+  };
+  const suggestionSwipe = useSuggestionSwipe(suggestion.text !== '', takeShownSuggestion);
   // /persistent acts on the conversation's route as its picker shows it, wherever that picker is drawn.
   const routeEffort = useRef<RouteEffortState | null>(null);
   const executeSlash = createSlashExecutor({
@@ -826,6 +857,10 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       }
       if (carried && !pressedStillHolds(carried)) return;
       const pressed = carried ?? pressMessage(slash, sendWay, submitted);
+      // The emptied composer would show the hidden suggestion again before the turn starts. A press that waited for
+      // loads sends the chips that landed since, and a file too large for a chip lands as its path in the draft.
+      const sendsLanded = () => Boolean(draftRef.current.trim()) || attachmentsRef.current.length > 0;
+      if (pressedCarriesMessage(pressed) || sendsLanded()) dropSuggestion();
       if (!isHeld()) return sendNow(slash, source, submitted, sendWay, pressed);
       // Words not in the editor yet wait there, where an edit drops the send.
       submitted?.settle(false);
@@ -835,20 +870,16 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       waitingSend.current = null;
       // The link dropped while the lane landed: the words stay in the editor.
       if (sendBlockedRef.current || !pressedStillHoldsRef.current(pressed)) return;
+      if (sendsLanded()) dropSuggestion();
       return sendNowRef.current(slash, source, undefined, sendWay, pressed);
     },
-    [sendNow, afterLanding, isHeld, pressMessage, pressedStillHolds]
+    [sendNow, afterLanding, isHeld, pressMessage, pressedStillHolds, dropSuggestion, attachmentsRef]
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: an edit of the draft or its chips is what drops the wait; the check reads them itself
   useEffect(() => {
     const waiting = waitingSend.current;
     if (waiting && !pressedStillHolds(waiting.pressed)) waitingSend.current = null;
   }, [draft, attachments, pressedStillHolds]);
-  // Pins and picks queued from the session's visualize panel make a message
-  // sendable on their own.
-  // Passages quoted from a reply do the same.
-  const replyQuotes = useReplyQuotes(sessionId);
-  const feedbackPending = visualizeFeedbackPending(useVisualizeFeedback(sessionId)) || replyQuotes.length > 0;
   // A dictation in flight owns the send disc even during a running turn, so
   // the take is sent into the turn instead of the press interrupting it.
   const stopOnly =
@@ -995,7 +1026,6 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     },
     [afterLanding]
   );
-  const surfaceActive = useSurfaceActive();
   useNativeImagePaste(surfaceActive, attachFiles);
   // After the commit the last load landed in: a fresh press on the draft and chips as rendered, through every gate
   // of `send`. An attachment error, a switch, the composer leaving view, or an edit of the draft or its chips (by the
@@ -1191,6 +1221,12 @@ export const Composer = memo(function Composer(props: ComposerProps) {
           )}
           <div className="composer-text-field">
             {skillHighlight.layer}
+            {/* Claude desktop's ghost: the textarea keeps the caret at the start, the guess reads under it on one line. */}
+            {suggestion.text && (
+              <div ref={suggestionLayer} className="composer-suggestion" aria-hidden="true">
+                <span>{suggestion.text}</span>
+              </div>
+            )}
             {/* Autosize is CSS-native (field-sizing: content). Resetting the height and reading scrollHeight in a
                 layout effect forced two whole-document synchronous reflows per keystroke on long transcripts. */}
             {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the textarea drives the slash/mention popup and reports whether it is open */}
@@ -1208,8 +1244,9 @@ export const Composer = memo(function Composer(props: ComposerProps) {
               onSelect={(event) => setCaretOffset(event.currentTarget.selectionStart)}
               onKeyDown={onTextareaKeyDown}
               onPaste={onTextareaPaste}
+              {...suggestionSwipe}
               rows={1}
-              placeholder={suggestion.text || placeholder}
+              placeholder={suggestion.text ? '' : placeholder}
               disabled={transitioning}
               readOnly={undoLocked}
               aria-controls={palettes.paletteId}
@@ -1217,16 +1254,11 @@ export const Composer = memo(function Composer(props: ComposerProps) {
               aria-activedescendant={palettes.activeDescendant}
               aria-label={t('Write a message')}
             />
+            {/* Screen readers' activation: a swipe or Tab belongs to their own navigation. Out of the Tab order, so
+                Tab in the field still takes the suggestion. */}
             {suggestion.text && (
-              <button
-                type="button"
-                className="composer-suggestion-accept"
-                aria-label={t('Use suggestion')}
-                onClick={() => {
-                  if (acceptSuggestion()) textarea.current?.focus();
-                }}
-              >
-                {phone ? t('Use') : 'Tab'}
+              <button type="button" className="sr-only" tabIndex={-1} onClick={takeShownSuggestion}>
+                {t('Use suggestion: {{text}}', { text: suggestion.text })}
               </button>
             )}
           </div>

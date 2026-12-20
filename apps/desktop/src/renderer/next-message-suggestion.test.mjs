@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createSuggestionController, NEXT_MESSAGE_PROMPT, usableSuggestion } from './next-message-suggestion.ts';
+import {
+  createSuggestionController,
+  NEXT_MESSAGE_PROMPT,
+  suggestionStep,
+  usableSuggestion,
+} from './next-message-suggestion.ts';
 
 function harness() {
   const calls = [];
@@ -52,6 +57,16 @@ test('a shown suggestion is cleared by a drop, and a failed guess shows nothing'
   assert.deepEqual(shown, ['commit this', '']);
 });
 
+test('a finished turn asks for a suggestion even while the user drafts; a hidden pane, a new turn or the toggle drop it', () => {
+  const state = { enabled: true, active: true, turnBusy: false, finished: false, sessionId: 's1' };
+  assert.equal(suggestionStep(state), 'keep');
+  assert.equal(suggestionStep({ ...state, finished: true }), 'request');
+  assert.equal(suggestionStep({ ...state, turnBusy: true }), 'drop');
+  assert.equal(suggestionStep({ ...state, enabled: false, finished: true }), 'drop');
+  assert.equal(suggestionStep({ ...state, active: false, finished: true }), 'drop');
+  assert.equal(suggestionStep({ ...state, finished: true, sessionId: undefined }), 'keep');
+});
+
 test('only one line a user would send is a suggestion', () => {
   assert.equal(usableSuggestion('  이제 커밋해줘  '), '이제 커밋해줘');
   assert.equal(usableSuggestion('테스트 돌려줘'), '테스트 돌려줘');
@@ -69,11 +84,51 @@ test('only one line a user would send is a suggestion', () => {
   assert.equal(usableSuggestion('update src/**/*.ts'), 'update src/**/*.ts');
   assert.equal(usableSuggestion('다른 방법 제안할 수 있어?'), '다른 방법 제안할 수 있어?');
   assert.equal(usableSuggestion('더 이상 질문 없습니다'), '더 이상 질문 없습니다');
+  assert.equal(usableSuggestion('감사 로그 확인해줘'), '감사 로그 확인해줘');
+  assert.equal(usableSuggestion('잘 됐는지 확인해줘'), '잘 됐는지 확인해줘');
   assert.equal(usableSuggestion(''), '');
   assert.equal(usableSuggestion('first\nsecond'), '');
   assert.equal(usableSuggestion('(no obvious next message)'), '');
   assert.equal(usableSuggestion('[none]'), '');
   assert.equal(usableSuggestion('x'.repeat(101)), '');
+});
+
+test('a suggestion holds 2 to 12 words under 100 characters; one word only when it is a whole reply', () => {
+  assert.equal(
+    usableSuggestion('one two three four five six seven eight nine ten eleven twelve'),
+    'one two three four five six seven eight nine ten eleven twelve'
+  );
+  assert.equal(usableSuggestion('one two three four five six seven eight nine ten eleven twelve thirteen'), '');
+  assert.equal(usableSuggestion(`run ${'x'.repeat(95)}`), `run ${'x'.repeat(95)}`);
+  assert.equal(usableSuggestion(`run ${'x'.repeat(96)}`), '', '100 characters');
+  for (const single of ['yes', 'OK', 'push.', 'commit', '네', '응', '커밋해줘', '계속해', '/compact']) {
+    assert.equal(usableSuggestion(single), single, `a whole reply in one word: ${single}`);
+  }
+  for (const single of ['done', 'tests', 'Refactor', '테스트', '완료']) {
+    assert.equal(usableSuggestion(single), '', `too little to guess from: ${single}`);
+  }
+});
+
+test('usableSuggestion rejects errors, labels, several sentences, praise and silence notes', () => {
+  for (const sample of [
+    'API Error: 529 overloaded',
+    'Prompt is too long',
+    'Request timed out',
+    'Suggestion: run the tests',
+    '제안: 테스트 돌려줘',
+    'Fixed it. Now push it',
+    '고쳤어. 이제 커밋해줘',
+    'looks good, push it',
+    'thanks, commit this',
+    'Perfect, ship it',
+    '감사합니다 커밋해줘',
+    '잘했어 이제 푸시해',
+    'I would stay silent here',
+    'silence',
+    'Nothing found.',
+  ]) {
+    assert.equal(usableSuggestion(sample), '', `expected to be rejected: ${sample}`);
+  }
 });
 
 test('usableSuggestion rejects markdown formatting', () => {

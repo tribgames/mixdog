@@ -211,8 +211,9 @@ impl SessionActor {
         let generation = self.side_asks.generation;
         if background {
             // The session's one side run is the user's question: it is not ended for a guess. A turn under way has
-            // moved on from the conversation the guess is of, and a failed or interrupted turn skips suggestions.
-            if self.side_asks.user > 0 || self.turn_busy() || self.side_asks.last_turn_completed == Some(false) {
+            // moved on from the conversation the guess is of, a failed or interrupted turn skips suggestions, and so does an
+            // approval still waiting on the person, whose answer comes before any next message.
+            if self.side_asks.user > 0 || self.turn_busy() || self.side_asks.last_turn_completed == Some(false) || self.book.open_requests().next().is_some() {
                 self.effect_done(Effect::Reply { op: req.op, tx: Some(tx), value: json!({ "text": "" }) });
                 return Ok(());
             }

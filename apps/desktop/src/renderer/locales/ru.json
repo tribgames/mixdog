@@ -7688,7 +7688,7 @@
   "Use quiet hours": "Использовать тихие часы",
   "Use regular expression": "Использовать регулярное выражение",
   "Use smaller or fewer images, then try again.": "Используйте изображения меньшего размера или уменьшите их количество, затем повторите попытку.",
-  "Use suggestion": "Использовать подсказку",
+  "Use suggestion: {{text}}": "Использовать подсказку: {{text}}",
   "Use system settings": "Системные",
   "Use the connected PC’s theme and language.": "Использовать тему и язык подключённого ПК.",
   "Use the next account when quota runs out": "Использовать следующий аккаунт, когда квота исчерпается",
