@@ -759,6 +759,24 @@ function evictBehindCompactEpoch(sessionId: string, epoch: number, excludeEntry?
   }
 }
 
+/** When the compaction a status reply was read after last changed the context. */
+function statusCompactedAt(status: unknown): number | null {
+  const compaction = status && typeof status === 'object' ? (status as Record<string, unknown>).compaction : null;
+  if (!compaction || typeof compaction !== 'object') return null;
+  const record = compaction as Record<string, unknown>;
+  return positiveFiniteOrNull(Math.max(Number(record.lastChangedAt) || 0, Number(record.lastCompactAt) || 0));
+}
+
+/** Whether the session's lane already holds a request reading taken after what a status reply states (its measurement,
+ *  else its compaction): a reply read before that request says nothing about the reading. */
+function laneReadingOutdates(sessionId: string, status: unknown, statedAt: number | null | undefined): boolean {
+  const stats = defaultSessionLaneStore.get(sessionId)?.stats as Record<string, unknown> | undefined;
+  if (stats?.currentContextSource !== 'last_api_request') return false;
+  const readAt = positiveFiniteOrNull(stats.currentContextUpdatedAt);
+  const replyAt = statedAt ?? statusCompactedAt(status);
+  return readAt !== null && replyAt !== null && readAt > replyAt;
+}
+
 function recordObservedCompactEpoch(
   sessionId: string,
   epoch: number | null,
@@ -771,7 +789,9 @@ function recordObservedCompactEpoch(
   if (!notify) return;
   const info = statusValue !== undefined ? statusMeasurementInfo(statusValue) : undefined;
   const observed =
-    info && (info.reading !== undefined || info.source !== undefined || info.updatedAt !== undefined)
+    info &&
+    (info.reading !== undefined || info.source !== undefined || info.updatedAt !== undefined) &&
+    !laneReadingOutdates(sessionId, statusValue, info.updatedAt)
       ? info
       : undefined;
   if (advanced) {
