@@ -117,6 +117,15 @@ jobs:
           printf '%s' "$ANDROID_KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/mixdog-release.jks"
           echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/mixdog-release.jks" >> "$GITHUB_ENV"
 
+      # The dependency jars only (not the wrapper or transforms) keep the entry small against the shared cache quota. Saved by
+      # this job alone on the release ref; a rehearsal's branch-scoped entry is never visible to a release.
+      - name: Restore Gradle dependencies
+        id: gradle-deps
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-android-v1-${{ runner.os }}-${{ hashFiles('apps/mobile/android/**/*.gradle', 'apps/mobile/android/gradle/wrapper/gradle-wrapper.properties', 'apps/mobile/package-lock.json') }}
+          restore-keys: gradle-android-v1-${{ runner.os }}-
       - name: Build signed release APK
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -132,6 +141,16 @@ jobs:
             -PmobileVersionCode="${{ steps.version.outputs.code }}"
           cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/Mixdog-${{ steps.version.outputs.version }}.apk"
 
+      - name: Drop Gradle's lock files before caching
+        if: steps.gradle-deps.outputs.cache-hit != 'true'
+        working-directory: .
+        run: rm -f ~/.gradle/caches/modules-2/modules-2.lock ~/.gradle/caches/modules-2/gc.properties
+      - name: Save Gradle dependencies
+        if: steps.gradle-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: ${{ steps.gradle-deps.outputs.cache-primary-key }}
       - name: Verify the APK is signed
         run: |
           set -euo pipefail

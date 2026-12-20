@@ -60,6 +60,10 @@ export const CACHE_FAMILIES = [
   ),
   new RegExp(`^(desktop-computer-native-v1-(?:darwin|win32|linux)-(?:x64|arm64)-.+)-rust[^-]+-${HEX_HASH}$`, 'i'),
   /^(trusted-signing-module-v1-)/i,
+  // release.yml (stage-relay)
+  /^(relay-web-precompress-v1-)/i,
+  // mobile-android.yml
+  /^(gradle-android-v1-(?:Linux|macOS|Windows)-)/i,
   // .github/actions/office-runtime/action.yml (Linux .deb cache used by linux-desktop-verify.yml)
   /^(office-debs-v1-(?:X64|ARM64)-)/i,
 ];

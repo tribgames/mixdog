@@ -1318,6 +1318,7 @@ jobs:
           chmod 0755 apps/relay/mixdog-relay
           test -x apps/relay/mixdog-relay
       - name: Restore renderer precompression cache
+        id: precompress
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/relay/.web-precompress
@@ -1325,6 +1326,23 @@ jobs:
           restore-keys: relay-web-precompress-v1-
       - name: Stage release web app
         run: npm run stage:web --prefix apps/relay
+      # A restore-keys hit carries every earlier renderer's encodings: only those of this renderer's files
+      # (stage-web.mjs brotliCacheName) are kept, so the entry does not grow release after release.
+      - name: Keep only this renderer's precompressed files
+        if: steps.precompress.outputs.cache-hit != 'true'
+        working-directory: apps/relay
+        run: |
+          set -euo pipefail
+          find renderer -type f ! -name '*.br' -printf '%P\n' | tr '/' '_' | sort -u > "$RUNNER_TEMP/renderer-files"
+          find .web-precompress -maxdepth 1 -type f -printf '%f\n' | while IFS= read -r name; do
+            grep -qxF "${name%.q*.br}" "$RUNNER_TEMP/renderer-files" || rm -f ".web-precompress/$name"
+          done
+      - name: Save renderer precompression cache
+        if: steps.precompress.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/relay/.web-precompress
+          key: ${{ steps.precompress.outputs.cache-primary-key }}
       - name: Stage production relay artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
