@@ -1172,11 +1172,23 @@ jobs:
         env:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/css-regressions.json
         run: node scripts/ci/check-skips.mjs receipts "$MIXDOG_RECEIPT"
+      # `npm run build` is the typecheck and then the bundle; neither reads the other's output (the typecheck emits nothing),
+      # so they run side by side, each waited on by its own PID so either failure fails the step.
       - name: Build desktop
         if: >-
           needs.changes.outputs.desktop_css_only != 'true'
           && steps.desktop-out.outputs.cache-hit != 'true'
-        run: npm run build --prefix apps/desktop
+        shell: bash
+        working-directory: apps/desktop
+        run: |
+          npm run typecheck &
+          typecheck_pid=$!
+          npm run build:fast &
+          bundle_pid=$!
+          status=0
+          wait "$typecheck_pid" || status=1
+          wait "$bundle_pid" || status=1
+          exit "$status"
       - name: Save the release desktop output
         if: >-
           github.event_name != 'pull_request'
