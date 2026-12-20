@@ -497,6 +497,8 @@ pub struct RecoveryTestHooks {
     pub before_start_raw_capture: Option<Arc<tokio::sync::Notify>>,
     /// Fired when the background start-raw-capture task reaches the barrier.
     pub start_raw_capture_entered: Option<Arc<tokio::sync::Notify>>,
+    /// Held at the end of the background start-raw-capture task, after `background_done` is published.
+    pub after_start_raw_capture_done: Option<Arc<tokio::sync::Notify>>,
     /// Fired after blob write and pre-lock cancel check, right before `try_admit_raw_copy`.
     pub start_capture_before_admit_entered: Option<Arc<tokio::sync::Notify>>,
     /// Held right before `try_admit_raw_copy` in `run_start_raw_capture`.
@@ -1438,12 +1440,21 @@ impl Inner {
         let inner = Arc::clone(self);
         let pre_guard = self.try_enter_root_op(&root);
         mixdog_rt::spawn("turn_review.start_raw_capture", mixdog_rt::TaskClass::Work, async move {
-            let _guard = match pre_guard {
+            let guard = match pre_guard {
                 Some(guard) => Some(guard),
                 None => inner.enter_root_op_async(&sr.root).await,
             };
             inner.run_start_raw_capture(&owner, &tracker, &sr).await;
+            // Waiters on `background_done` treat the root as idle; until it is sent the tracker itself still reads as busy.
+            drop(guard);
             let _ = done_tx.send(true);
+            #[cfg(test)]
+            {
+                let barrier = inner.recovery_hooks.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|h| h.after_start_raw_capture_done.clone());
+                if let Some(barrier) = barrier {
+                    barrier.notified().await;
+                }
+            }
         });
     }
 

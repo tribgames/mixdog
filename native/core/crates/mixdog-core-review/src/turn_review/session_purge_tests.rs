@@ -1106,6 +1106,32 @@ async fn purge_does_not_reconcile_unrelated_recovery_intents_or_gc_recovery_blob
     assert!(orphan_blob.is_file(), "purge must not delete unreferenced raw recovery blobs");
 }
 
+/// Observing the start-raw-capture `background_done` signal means the project is idle: a purge
+/// issued right after it must not see the capture's root operation as still active.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn purge_right_after_start_capture_done_is_not_blocked_by_its_root_op() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = PathBuf::from(plain(&dir.path().canonicalize().unwrap()));
+    let (ws, data) = (base.join("ws"), base.join("data"));
+    copy_tree(&seeded_git_repo_template("purge-legacy-a", true, &[("a.txt", b"one\n")]).join("repo"), &ws);
+    let ws_text = plain(&ws);
+
+    let review = review_at(&data);
+    let release = Arc::new(tokio::sync::Notify::new());
+    review.set_recovery_test_hooks(Some(Arc::new(super::recovery::RecoveryTestHooks {
+        after_start_raw_capture_done: Some(release.clone()),
+        ..Default::default()
+    })));
+    let token = review.begin_turn(&ws_text, "s1", TurnOpen { checkpoint_id: "cp1".into() }).await.unwrap();
+    assert!(review.complete_turn("s1", Some(&token)).await);
+    wait_session_start_recovery(&review, "s1").await;
+
+    let outcome = review.purge_session_checkpoints("s1").await;
+    release.notify_one();
+    outcome.unwrap();
+    assert!(shadow_dirs(&data).is_empty());
+}
+
 /// Full survivor-history scans are skipped for no-target, shared, and legacy purges, and run only
 /// when a strictly tracked last-owner directory is eligible for deletion (failing closed on corrupt
 /// snapshot files, in-flight `.tmp` files, or malformed non-null `recovery` fields).
