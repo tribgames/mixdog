@@ -417,7 +417,7 @@ jobs:
       # from outside apps/desktop/src, including the hosted phone client in apps/mobile/src. A hit
       # restores the old bundle and skips the typecheck.
       # The bundle carries neither the desktop version nor the changelogs
-      # (scripts/app-meta.mjs stamps them into the pages below), so neither is
+      # (apps/desktop/scripts/app-meta.mjs stamps them into the pages below), so neither is
       # in the key: the release commit Deploy stamps reuses the gate's output.
       - name: Restore unchanged desktop output
         id: desktop-out

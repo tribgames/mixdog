@@ -1198,7 +1198,7 @@ jobs:
           wait "$typecheck_pid" || status=1
           wait "$bundle_pid" || status=1
           exit "$status"
-      # The key leaves out the version and changelogs (scripts/app-meta.mjs): a restored output gets this commit's.
+      # The key leaves out the version and changelogs (apps/desktop/scripts/app-meta.mjs): a restored output gets this commit's.
       - name: Stamp the app version and changelogs
         if: needs.changes.outputs.desktop_css_only != 'true'
         run: node apps/desktop/scripts/app-meta.mjs --out=apps/desktop/out
