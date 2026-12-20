@@ -199,6 +199,14 @@ opt-level = 0
 [profile.release-local.package.mixdog-app-server-daemon]
 opt-level = 0
 
+# Protocol types and MCP plumbing: no loop of theirs runs over more than one message. mixdog-tools (patch-hint
+# substring search over every file line), mixdog-services (tokenizers) and mixdog-ai (request bodies) stay at 1.
+[profile.release-local.package.mixdog-app-protocol]
+opt-level = 0
+
+[profile.release-local.package.mixdog-mcp]
+opt-level = 0
+
 # The relay is one server for every user: a panic in one connection's handler is answered (500, a dead socket, a logged
 # frame) and the others go on, so it unwinds. Every build of the shipped relay names this profile
 # (apps/desktop/scripts/linux-build-core-old-glibc.sh for mixdogd-build.yml and deploy-remote.ps1 -LocalRelayBuild, and

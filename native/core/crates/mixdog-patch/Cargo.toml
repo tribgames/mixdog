@@ -27,4 +27,4 @@ sha2 = "0.10"
 unicode-normalization = "0.1"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.60", features = ["Win32_UI_Shell"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell"] }
