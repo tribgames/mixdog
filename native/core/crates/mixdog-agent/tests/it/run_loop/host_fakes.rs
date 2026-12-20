@@ -237,6 +237,8 @@ pub(super) struct Compactor100 {
     pub(super) session_last_reading: Option<(u64, usize)>,
     /// The pass keeps the transcript's system messages ahead of its summary, as the product's does.
     pub(super) keeps_system: bool,
+    /// The session's background summaries, swapped in as the held summary followed by the messages from its anchor.
+    pub(super) prep: Option<Arc<mixdog_agent::compact::prep::SummaryPrep>>,
 }
 
 #[async_trait]
@@ -289,6 +291,28 @@ impl Compactor for Compactor100 {
             pipeline_ms: 0.0,
             summary_ms: self.summary_ms,
             summary_route: self.summary_route.clone(),
+        })
+    }
+    fn summary_prep(&self) -> Option<Arc<mixdog_agent::compact::prep::SummaryPrep>> {
+        self.prep.clone()
+    }
+    async fn compact_prepared(
+        &self,
+        request: CompactRequest<'_>,
+        prepared: &mixdog_agent::compact::prep::PreparedSummary,
+    ) -> Result<CompactOutput, CompactError> {
+        let mut messages = vec![AgentMessage::user(prepared.text.clone())];
+        messages.extend(request.messages[prepared.anchor..].iter().cloned());
+        Ok(CompactOutput {
+            messages,
+            usage: None,
+            input_excludes_cache: false,
+            dropped_count: prepared.anchor as u64,
+            dropped: None,
+            skipped: false,
+            pipeline_ms: 0.0,
+            summary_ms: Some(prepared.summary_ms),
+            summary_route: None,
         })
     }
 }

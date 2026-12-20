@@ -23,10 +23,6 @@ pub(super) const HOLD_REFUSAL: &str = "daemon is holding new work for an update 
 const NOTHING_TO_COMPACT: &str = "Nothing to compact";
 const NOTHING_TO_COMPACT_CODE: &str = "compact-nothing-to-compact";
 
-/// What the transcript says when the idle auto-clear swapped in a summary written before the cache expired.
-pub(super) const PREPARED_SUMMARY_NOTICE: &str = "Compacted using a summary written while you were away.";
-const PREPARED_SUMMARY_NOTICE_CODE: &str = "compact-prepared-summary";
-
 /// The reason a compaction asked while another owns the session is skipped with.
 const COMPACTION_RUNNING: &str = "compact skipped: compaction in progress";
 
@@ -1048,10 +1044,6 @@ impl SessionActor {
         if result.get("changed") == Some(&Value::Bool(true)) {
             self.context_compacted();
             self.mark_goal_reminder("compaction");
-            // The summary itself is never shown; the transcript says one written in the background was swapped in.
-            if result.get("preparedSummary") == Some(&Value::Bool(true)) {
-                self.notice_coded(None, PREPARED_SUMMARY_NOTICE, "info", mixdog_agent::env::NoticePayload::new(PREPARED_SUMMARY_NOTICE_CODE));
-            }
         } else if requested && result.get("error").is_none() {
             self.notice_coded(None, NOTHING_TO_COMPACT, "info", mixdog_agent::env::NoticePayload::new(NOTHING_TO_COMPACT_CODE));
         }

@@ -621,23 +621,23 @@ async fn a_turn_that_begins_while_the_idle_summary_is_built_gets_no_fork() {
     directory.shutdown().await;
 }
 
-/// A compaction that swapped in a summary written while the thread sat idle says so in the transcript; the summary is not
-/// shown.
+/// A compaction that swapped in a summary written while the thread sat idle shows only its divider: no notice says where
+/// the summary came from.
 #[tokio::test(start_paused = true)]
-async fn a_swapped_in_idle_summary_is_told_by_a_short_notice() {
+async fn a_swapped_in_idle_summary_adds_no_notice() {
     let rig = Rig::new();
     let directory = SessionDirectory::new(rig.deps());
     let handle = start_thread(&directory).await;
-    let told = || {
-        rig.feeds
-            .frames(handle.id.as_str())
-            .into_iter()
-            .filter(|(_, method, params)| method == "item/completed" && params["item"].to_string().contains("written while you were away"))
-            .count()
-    };
     *super::testing::lock(&rig.compaction.result) = Some(json!({ "changed": true, "preparedSummary": true }));
-    call(&handle, "thread/compact/start", json!({ "options": { "requireReduction": true } }), "k-1").await.expect("answered");
-    eventually_on!(&[&rig.feeds.published], || (told() == 1).then_some(())).await;
+    let answer = call(&handle, "thread/compact/start", json!({ "options": { "requireReduction": true } }), "k-1").await.expect("answered");
+    assert_eq!(answer["preparedSummary"], json!(true), "{answer}");
+    let notices: Vec<_> = rig
+        .feeds
+        .frames(handle.id.as_str())
+        .into_iter()
+        .filter(|(_, method, params)| method == "item/completed" && params["item"].to_string().contains("Compacted using"))
+        .collect();
+    assert!(notices.is_empty(), "{notices:?}");
     directory.shutdown().await;
 }
 

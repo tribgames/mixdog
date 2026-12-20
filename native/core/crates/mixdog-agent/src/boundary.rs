@@ -104,9 +104,6 @@ pub fn headroom_trigger_cap(model_window: u64, target_tokens: u64, margin: u64) 
     model_window_trigger_cap(model_window).max(target_tokens.saturating_add(margin))
 }
 
-/// The transcript's notice of a compaction that took a summary written in the background (never the summary itself).
-pub const PREPARED_SUMMARY_NOTICE: &str = "Compacted using a summary written in the background.";
-
 /// Minimum share of the compaction trigger before an expired cache compacts a session.
 const COLD_COMPACT_MIN_CONTEXT_PERCENT: f64 = 10.0;
 
@@ -724,14 +721,10 @@ impl Run {
             tail_reminder,
             spent: Some(&spent),
         };
-        let mut swapped = false;
         let mut outcome = None;
         if let Some(prepared) = &prepared {
             match or_cancelled(&self.cancel, compactor.compact_prepared(request(), prepared)).await {
-                Some(Ok(output)) if !output.skipped => {
-                    swapped = true;
-                    outcome = Some(Some(Ok(output)));
-                }
+                Some(Ok(output)) if !output.skipped => outcome = Some(Some(Ok(output))),
                 // A swap that fails or reduces nothing leaves the pass to write its own summary.
                 Some(Ok(_)) => mixdog_rt::turn_trace!("[compact] prep session={} event=discarded reason=no_reduction", self.config.thread_id.as_str()),
                 Some(Err(CompactError::Failed(reason) | CompactError::Overflow(reason) | CompactError::RouteFailed(reason, _))) => {
@@ -801,9 +794,6 @@ impl Run {
             self.adopt_compacted(output.messages, &rewrite);
             compactor.adopted(&self.messages).await;
             folded = self.fold_compacted().await;
-            if swapped {
-                self.emit(RunEvent::Stage(Stage::Notice { message: PREPARED_SUMMARY_NOTICE.to_owned(), tone: crate::env::Tone::Info }));
-            }
         }
         // The gauge's scale: the compacted transcript's estimate plus the request reserve (the provider
         // baseline died with the old transcript).

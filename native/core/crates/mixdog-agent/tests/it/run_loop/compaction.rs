@@ -189,6 +189,28 @@ async fn compaction_runs_at_the_request_boundary_and_resets_the_epoch() {
     assert_eq!(compact_events, [(true, 11, 2)]);
 }
 
+/// A summary written in the background is swapped in at the trigger with no summary pass of its own; the compaction shows
+/// its record only, no notice of where the summary came from.
+#[tokio::test]
+async fn a_swapped_in_background_summary_compacts_without_a_notice() {
+    let mut h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
+    let messages = eleven_messages();
+    let prep = Arc::new(mixdog_agent::compact::prep::SummaryPrep::new());
+    let held =
+        mixdog_agent::compact::compactor::Handoff { text: "HELD SUMMARY".into(), usage: None, input_excludes_cache: false, summary_ms: 1.0, route: None };
+    let provider = h.provider.id().as_str().to_owned();
+    assert!(prep.idle("t", &messages[..10], &provider, "m", Ok(()), &|| true, move |_| Box::pin(async move { Ok(held) })));
+    h.compactor = Some(Arc::new(Compactor100 { prep: Some(prep), ..Default::default() }));
+    let mut cfg = config();
+    cfg.compact = Some(CompactSettings { precompute: true, ..compact_settings() });
+    finish(h.run(cfg, vec![], messages)).await;
+    assert!(h.compactor.as_ref().unwrap().requests.lock().unwrap().is_empty(), "the swap writes no summary of its own");
+    assert_eq!(wire_dump(&h.provider.requests()[0]), ["User:HELD SUMMARY", "User:latest"]);
+    assert_eq!(compact_marker(&h).iter().map(|c| c.status).collect::<Vec<_>>(), [CompactStatus::Compacted]);
+    let notices: Vec<_> = h.observer.events().into_iter().filter(|e| matches!(e, RunEvent::Stage(Stage::Notice { .. } | Stage::CodedNotice { .. }))).collect();
+    assert!(notices.is_empty(), "{notices:?}");
+}
+
 #[tokio::test]
 async fn the_compact_marker_carries_the_passes_duration_after_tokens_and_status() {
     // Compacted: the pass's own duration, and the estimate of the new transcript (2 × 100).
