@@ -355,21 +355,26 @@ test('the full gate (a call, a manual full run) selects every crate on the three
   ]);
   assert.deepEqual(buildRunners(['mixdog-pc2']), ['ubuntu-22.04', 'macos-15', 'windows-2022']);
   assert.deepEqual(buildRunners(['mixdog-pc-linux']), ['mixdog-pc-linux', 'macos-15', 'windows-2022']);
-  // macOS gate jobs split across mixdog-m4-build (core-tests), mixdog-m4-build2 (lint, side),
-  // and mixdog-m4-gate (core-real on non-release runs, kept free on release calls for signing/packaging)
-  const macRunners = (ownMachines) => {
-    const run = select([], { all: true, ownMachines });
+  // macOS gate jobs split across mixdog-m4-build (core-tests), mixdog-m4-build2 (side, and lint on a call),
+  // and mixdog-m4-gate (core-real and lint on non-release runs, kept free on release calls for signing/packaging)
+  const macRunners = (ownMachines, extra = {}) => {
+    const run = select([], { all: true, ownMachines, ...extra });
     const of = (matrix) => JSON.parse(run[matrix]).include.find((entry) => entry.os === 'macos').runner;
     return [run.macos_build, run.macos_side, of('lint_matrix'), of('core_real_matrix')];
   };
   assert.deepEqual(macRunners([]), ['macos-15', 'macos-15', 'macos-15', 'macos-15']);
-  assert.deepEqual(macRunners(['mixdog-m4-gate']), ['macos-15', 'macos-15', 'macos-15', 'mixdog-m4-gate']);
+  assert.deepEqual(macRunners(['mixdog-m4-gate']), ['macos-15', 'macos-15', 'mixdog-m4-gate', 'mixdog-m4-gate']);
   assert.deepEqual(macRunners(['mixdog-m4-gate', 'mixdog-m4-build', 'mixdog-m4-build2', 'mixdog-pc']), [
     'mixdog-m4-build',
     'mixdog-m4-build2',
-    'mixdog-m4-build2',
+    'mixdog-m4-gate',
     'mixdog-m4-gate',
   ]);
+  // a shipping manual run builds the shipping mixdogd on mixdog-m4-gate: lint stays on the second build runner
+  assert.deepEqual(
+    macRunners(['mixdog-m4-gate', 'mixdog-m4-build', 'mixdog-m4-build2'], { shippingDispatch: true }),
+    ['mixdog-m4-build', 'mixdog-m4-build2', 'mixdog-m4-build2', 'mixdog-m4-gate']
+  );
   assert.deepEqual(macRunners(['mixdog-m4-build']), ['mixdog-m4-build', 'macos-15', 'macos-15', 'macos-15']);
   assert.deepEqual(macRunners(['mixdog-m4-build2']), ['macos-15', 'mixdog-m4-build2', 'mixdog-m4-build2', 'macos-15']);
   // a release commit whose base passed the full gate: no crate, and the shipped mixdogd of every system

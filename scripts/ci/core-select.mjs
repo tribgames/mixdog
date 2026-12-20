@@ -309,7 +309,7 @@ const DOCTEST_DIRS = JSON.parse(
 
 // Where the macOS jobs outside the core's single-job build/test run while the project's own Mac is on (GitHub's macOS runners
 // are few: a job waiting for one was cancelled unacquired, run 46456221656, and a release failed for it).
-// `mixdog-m4-gate` is reserved for signing and packaging, except non-release `core-real (macos)` below.
+// `mixdog-m4-gate` is reserved for signing and packaging, except non-release `core-real (macos)` and `core-lint (macos)` below.
 const OWN_MACS = { macos_side: 'mixdog-m4-build2' };
 
 // A push can overlap both Mac release builds. Releases retain the warm runners even when occupied.
@@ -665,17 +665,22 @@ export function selectCore({
   const lint =
     scope === 'none'
       ? []
-      : // macOS lint runs on the M4's second build runner (`mixdog-m4-build2`), never on `mixdog-m4-build`, so it never
-        // delays core-tests-macos. Windows lint runs on `mixdog-pc2` when online on non-release runs so a 4-vCPU hosted
+      : // macOS lint never runs on `mixdog-m4-build`, so it never delays core-tests-macos (below: `mixdog-m4-gate` or
+        // `mixdog-m4-build2`). Windows lint runs on `mixdog-pc2` when online on non-release runs so a 4-vCPU hosted
         // runner does not recompile workspace crates, unless the dev daemon builds there: queued behind that build it ended
         // the run (48550744143: 12:47 queued, 12:35 run), and on a hosted runner it ends (613-973 s on release calls) before
         // desktop-computer, which waits for that build. Linux lint uses `mixdog-pc-linux2` unless a manual shipping
         // build needs it (keeping `mixdog-pc-linux` free for `core-build-linux` and `mixdogd-linux`). On release calls, both stay on
         // their hosted runners so `mixdog-pc2` and `mixdog-pc-linux2` stay free for `mixdogd-build.yml`.
+        // A push or a manual run without the shipping build lints macOS on `mixdog-m4-gate`, which then holds only the dev
+        // core-real: `mixdog-m4-build2` queued the side jobs behind the lint (half its jobs waited 30 s or more, up to 11.5 min).
+        // A call keeps it off: core-real builds the shipping mixdogd there, and a release signs there.
         SYSTEMS.filter((system) => systems.includes(system.os)).map(({ os, runner }) => ({
           os,
           runner:
-            os === 'macos' && ownMachines.includes(OWN_MACS.macos_side)
+            os === 'macos' && !release && !shippingDispatch && ownMachines.includes(REAL.macos.ownRunner)
+              ? REAL.macos.ownRunner
+              : os === 'macos' && ownMachines.includes(OWN_MACS.macos_side)
               ? OWN_MACS.macos_side
               : os === 'windows' && !reserveForMixdogd && !daemonOnPc2 && ownMachines.includes('mixdog-pc2')
                 ? 'mixdog-pc2'
