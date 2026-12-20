@@ -310,6 +310,16 @@ function ContextPanel({ data, pending, run }: PanelContext) {
           onChange={(enabled) => void run('setCompactionSettings', [{ auto: enabled }])}
         />
         <ToggleRow
+          title={t('Background compaction')}
+          showDescription
+          description={t('Writes a summary ahead as the context nears its limit and uses it when compacting.')}
+          checked={compaction.precompute !== false}
+          disabled={busy || compaction.auto === false}
+          optimistic={false}
+          // On unsets the key: unset keeps delegated agents off (`precompute_switches`).
+          onChange={(enabled) => void run('setCompactionSettings', [{ precompute: enabled ? null : false }])}
+        />
+        <ToggleRow
           title={t('Auto-compact on model change')}
           showDescription
           description={t('Compacts before switching models if usage remains.')}
