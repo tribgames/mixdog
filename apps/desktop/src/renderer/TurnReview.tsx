@@ -119,8 +119,10 @@ export const TurnReviewBar = memo(function TurnReviewBar({
   if (renderSegment && variant === 'segment') return !ready ? null : renderSegment(segmentView());
   if (!reviewVisible) {
     // The island's count waits on a read of the core (the entry's first, or the session's changes): until it
-    // answers the segment keeps its room. No view waits for it: a read can stay unanswered.
-    return entryPending || (sessionScoped && !ready) ? <IslandSegmentPending kind="files" /> : null;
+    // answers the segment keeps its room. No view waits for it: a read can stay unanswered. The session's changes
+    // answered with no file decide the segment absent, whatever the entry's read.
+    const undecided = sessionScoped ? !ready || shownSummary.files.size > 0 : entryPending;
+    return undecided ? <IslandSegmentPending kind="files" /> : null;
   }
   if (variant === 'segment' && !expanded) {
     return turnReviewSegment({ ...segmentView(), onOpenChanges, onOpenChangeFile, setExpanded });

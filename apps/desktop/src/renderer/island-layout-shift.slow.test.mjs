@@ -150,16 +150,26 @@ const PANELS_PAGE = `
   const statuses = { [cwd]: { ...base, root: cwd, files: changed(['a.ts', 'b.ts', 'c.ts']) } };
   const statusOf = (path) => statuses[path] ?? { ...base, root: path, files: [] };
   let statusLatency = 0;
+  let statusFails = false;
+  // The entry's own review read, held unanswered while set; counted as it is asked.
+  let reviewHeld = false;
+  let heldReviews = 0;
+  let reviewItems = [{ kind: 'turndone', id: 'done' }];
   const workspace = { projectPath: '/repo', repoCommonDir: '/repo/.git', cwd, worktreeId: null, branch: 'feature/panels',
     baseCommit: 'abc', mergeTarget: null, revision: 1, transition: { state: 'idle', txId: null } };
   window.mixdogDesktop = new Proxy({
     sections: { core: async () => false, snapshot: async () => ({ status: 'ready', entries: [{ section: 'agentPool', key: null, revision: 1, value: [] }] }), subscribe: () => () => {} },
     // A status read answers what the checkout was when it started, after the time a real git status takes.
-    gitStatus: async (path) => { const read = statusOf(path); if (statusLatency) await new Promise((resolve) => setTimeout(resolve, statusLatency)); return read; },
+    gitStatus: async (path) => { const read = statusOf(path); if (statusLatency) await new Promise((resolve) => setTimeout(resolve, statusLatency)); if (statusFails) throw new Error('fatal: Unable to create index.lock'); return read; },
     gitReview: async (path) => ({ repository: true, root: path, base: 'HEAD', files: statusOf(path).files.map((f) => ({ ...f, untracked: false })) }),
-    invokeCapability: async (request) => request.capability === 'getBranchMenu'
-      ? { value: { workspace, branches: [], occupancy: [], retainedWorktree: null } }
-      : { value: { supported: true, authoritative: true, files: [], patch: '', historyTurns: 1 } },
+    invokeCapability: async (request) => {
+      if (request.capability === 'getBranchMenu') return { value: { workspace, branches: [], occupancy: [], retainedWorktree: null } };
+      if (reviewHeld && request.capability === 'getTurnReviewDiff') {
+        heldReviews += 1;
+        return new Promise(() => {});
+      }
+      return { value: { supported: true, authoritative: true, files: [], patch: '', historyTurns: 1 } };
+    },
   }, { get: (target, name) => (name in target ? target[name] : String(name).startsWith('subscribe') ? () => () => {} : async () => []) });
   const todo = { phases: [{ name: 'Plan', tasks: ['Read the files', 'Edit three files', 'Check the agents', 'Review the diff', 'Write the summary']
     .map((content, index) => ({ content, status: index === 0 ? 'completed' : index === 1 ? 'in_progress' : 'pending' })) }],
@@ -174,7 +184,7 @@ const PANELS_PAGE = `
     React.createElement(ComposerDock, {
       sessionId: id, reviewSessionId: id, goalSubmissionId: '', showProjectSelector: false,
       goalIsland: React.createElement(SessionGoalIsland, { snapshot: { sessionId: id, goal, todo } }),
-      reviewItems: [{ kind: 'turndone', id: 'done' }], reviewActive: true, reviewBusy: false,
+      reviewItems, reviewActive: true, reviewBusy: false,
       reviewCwd: cwd, workspace: { ...workspace, cwd: folder }, onOpenSessionDiff: () => {},
       children: React.createElement('form', { className: 'composer', style: { height: '96px' } }),
     })));
@@ -219,6 +229,32 @@ const PANELS_PAGE = `
     void requestDockGitState(cwd);
   };
   window.__statusLatency = (latency) => { statusLatency = latency; };
+  // The checkout committed and pushed while the island was away; it mounts again (remembering its segments' widths)
+  // on a new turn whose entry review stays out, its status reads failing with \`fails\`. Read once no reserve is left,
+  // or after 2s.
+  window.__remountClean = async (fails) => {
+    for (let i = 0; i < 10; i += 1) await frame();
+    statuses[cwd] = { ...statusOf(cwd), files: [], ahead: 0 };
+    statusFails = fails;
+    reviewHeld = true;
+    flushSync(() => root.render(null));
+    reviewItems = [{ kind: 'user', id: 'u-next', text: 'next' }, { kind: 'turndone', id: 'done-next' }];
+    window.__checkout(cwd);
+    const reserves = () => [...document.querySelectorAll('.composer-island-pill > .composer-island-reserve')];
+    const start = performance.now();
+    while (reserves().length && performance.now() - start < 2000) await frame();
+    for (let i = 0; i < 10; i += 1) await frame();
+    const pill = document.querySelector('.composer-island-pill');
+    const content = [...pill.children].filter((node) => !node.matches('.composer-island-reserve') && node.getClientRects().length);
+    const end = Math.max(...content.map((node) => node.getBoundingClientRect().right));
+    return {
+      heldReviews,
+      reserves: reserves().map((node) => node.dataset.islandPending + ' ' + node.getBoundingClientRect().width),
+      files: Boolean(document.querySelector('.composer-island-pill > .turn-review-segment')),
+      git: Boolean(document.querySelector('.composer-island-pill > .composer-island-git')),
+      trailing: pill.getBoundingClientRect().right - parseFloat(getComputedStyle(pill).paddingRight) - end,
+    };
+  };
   // Another checkout's status as git reads it.
   window.__folderStatus = (folder, patch) => { statuses[folder] = { ...statusOf(folder), ...patch }; };
   // Every frame as it is about to be painted (read in its animation frame), from before act() until settled() has
@@ -640,6 +676,26 @@ test('Git segment: a status read already under way when the commit lands does no
   const gone = frames.filter((frame) => !frame.git).length;
   assert.equal(gone, 0, `the Git segment left for ${gone} of ${frames.length} frames`);
 });
+
+for (const [label, fails] of [
+  ['a clean checkout', false],
+  ['a failed status read', true],
+]) {
+  test(`bar (phone 412): a remount with remembered widths, its entry review still out, leaves no room for segments decided absent (${label})`, async (t) => {
+    const page = await islandPage(
+      t,
+      { name: 'phone 412', viewport: { width: 412, height: 915, isMobile: true, hasTouch: true }, phone: true },
+      'panelsJs'
+    );
+    await page.waitForSelector('.composer-island-pill > .composer-island-git');
+    await page.waitForSelector('.composer-island-pill > .turn-review-segment');
+    const read = await page.evaluate((statusFails) => window.__remountClean(statusFails), fails);
+    assert.ok(read.heldReviews > 0, 'the entry review is still out');
+    assert.ok(!read.files && !read.git, 'the changes and Git segments are absent');
+    assert.deepEqual(read.reserves, [], 'no segment keeps a reserve');
+    assert.ok(read.trailing <= 1, `the pill keeps ${read.trailing}px of blank after its last segment`);
+  });
+}
 
 test("the island's one-line rows stand on the 32px pitch, agents' and shells' alike, and a shell's Stop (12px) or Dismiss (16px) is a mark in the strong ink", async (t) => {
   const agents = await islandPage(t, SURFACES[0]);

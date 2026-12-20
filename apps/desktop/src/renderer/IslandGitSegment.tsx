@@ -122,11 +122,12 @@ export function IslandGitSegment({
   }, [open]);
   if (!shown) {
     // Undecided while the changes read (or, with nothing to commit, the
-    // ahead count) is out: the segment keeps its room in the pill.
+    // ahead count) is out: the segment keeps its room in the pill. A status
+    // read that answered without a status (it failed) decides it absent.
     const decided =
       !sessionId ||
       !cwd ||
-      (changes.ready && (!changes.repository || status !== null) && !(awaitingAhead && !heldHere));
+      (changes.ready && (!changes.repository || status !== null || fresh) && !(awaitingAhead && !heldHere));
     return decided ? null : <IslandSegmentPending kind="git" />;
   }
 
