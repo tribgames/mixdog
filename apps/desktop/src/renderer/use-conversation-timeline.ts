@@ -98,6 +98,7 @@ export function useConversationTimeline({
   room,
   agentMode = false,
   listHeld = false,
+  restoring = false,
   onEntryRevealed,
   onEntryStalled,
   onTranscriptHiddenChange,
@@ -142,6 +143,8 @@ export function useConversationTimeline({
   /** The list is not mounted yet (held behind the cover until the lane arrives): the
    *  reveal and the entry record start only once it is. */
   listHeld?: boolean;
+  /** This commit brings the rows up to date at once (TranscriptEnteringContext 'restore'). */
+  restoring?: boolean;
   onEntryRevealed?: (sessionKey: string) => void;
   /** The entry, its records in hand, stayed unshown with no read out for `TRANSCRIPT_READ_TIMEOUT_MS`: its failure path
    *  (the pane offers Retry). Nothing is shown by it. */
@@ -230,6 +233,7 @@ export function useConversationTimeline({
     optimisticActivityStartedAt,
     room,
     footerFollowsCards: !agentMode,
+    restoring,
   });
   const liveTurnKeys = useMemo(() => {
     if (settledItems === liveSettledItems) return settledTurnKeys;

@@ -3,7 +3,7 @@ import test from 'node:test';
 import React, { act, useLayoutEffect } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { createSessionLaneStore } from './session-lane-store.ts';
-import { RETURN_PARSE_BOUND_MS, useReturnHold } from './conversation-return-hold.ts';
+import { useReturnHold } from './conversation-return-hold.ts';
 import { remoteCatchUpChanged, setRemoteCatchUpSource } from './remote-catch-up.ts';
 import { restoreParsesAhead } from './restore-parse-ahead.ts';
 import { canSyncParseMarkdown, readCachedStreamingMarkdownAst } from './markdown-worker-client.ts';
@@ -83,7 +83,7 @@ test('a return keeps the lane shown before the page was hidden until the latest 
     [['away', 'kept']]
   );
   assert.deepEqual(p.shows(), { lane: 'kept', held: true, restore: 0 }, 'the kept lane stays while the parse runs');
-  assert.deepEqual([...p.timers.values()].map(({ ms }) => ms), [RETURN_PARSE_BOUND_MS], 'the wait is bounded');
+  assert.equal(p.timers.size, 1, 'the wait is bounded');
 
   await p.render(lane('newer'));
   assert.deepEqual(p.shows().lane, 'kept', 'a newer lane only replaces what is waited for');
@@ -125,7 +125,7 @@ test('a phone wake: visible first, the kept lane stays until the catch-up is pub
     p.parses.map(({ next, shown }) => [next, shown]),
     [['caught-up', 'kept']]
   );
-  assert.deepEqual([...p.timers.values()].map(({ ms }) => ms), [RETURN_PARSE_BOUND_MS]);
+  assert.equal(p.timers.size, 1, 'the parse wait is bounded');
   assert.equal(p.shows().lane, 'kept');
   const before = p.commits.length;
   await p.parses[0].settle();

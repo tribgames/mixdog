@@ -3,6 +3,7 @@ import { itemPlacesById, type PendingPromptItem } from './conversation-prompt-it
 import { noteTurnRowsReveal, turnCardsRevealed, turnOf } from './conversation-turn-index';
 import type { TranscriptItem } from './desktop-types';
 import { isRoomTypingItem } from './agent-chat-place';
+import { holdsAskUser } from './ask-user-record';
 import { carriedLast, keptFrom, noteCarried, sharedPrefix } from './list-carry';
 import { transcriptTurnKeys, turnKeysTakenOver } from './renderer-logic.mjs';
 import { isCompactionDivider, isTakenOverTurnEnd } from './transcript-primitives';
@@ -17,7 +18,9 @@ import {
   isRowVisuallyStreaming,
   isVisibleTranscriptItem,
   showsResponseFooter,
+  subscribeAnyRowStreaming,
   subscribeRowStreaming,
+  visuallyStreamingRowKeys,
 } from './transcript-row';
 import {
   commitTranscriptLifecycle,
@@ -81,30 +84,63 @@ function hasVisiblePromptAfter(items: readonly TranscriptItem[], from: number): 
 
 const NO_ITEMS: readonly TranscriptItem[] = [];
 
-/** Where the calls a streaming reply announced after its text begin in `items`: the first call after `follows`, the row the
- *  text began after (null: it began on an empty transcript), alone or as a call of a card. The length when none has come, or
- *  the text names no row. */
+/** Where the row a streaming reply's text began after (`follows`) is in `items`: -1 when it began on an empty transcript,
+ *  undefined when the text names no row or names one `items` lacks. */
+function liveTextAnchor(items: readonly TranscriptItem[], follows: unknown): number | undefined {
+  if (follows === undefined) return undefined;
+  if (follows === null) return -1;
+  const at = items.findLastIndex(
+    (item) =>
+      item?.id === follows ||
+      (Array.isArray(item?.toolMembers) &&
+        item.toolMembers.some((member: { rowId?: unknown } | null) => member?.rowId === follows))
+  );
+  return at < 0 ? undefined : at;
+}
+
+/** Where the calls a streaming reply announced after its text begin in `items`: the first call after the row the text
+ *  began after (`follows`), alone or as a call of a card. The length when none has come, or the text names no row. */
 function callsAfterLiveText(items: readonly TranscriptItem[], follows: unknown): number {
-  if (follows === undefined) return items.length;
-  const holds = (item: TranscriptItem | undefined): boolean =>
-    item?.id === follows ||
-    (Array.isArray(item?.toolMembers) &&
-      item.toolMembers.some((member: { rowId?: unknown } | null) => member?.rowId === follows));
-  const anchor = follows === null ? -1 : items.findLastIndex(holds);
-  if (follows !== null && anchor < 0) return items.length;
+  const anchor = liveTextAnchor(items, follows);
+  if (anchor === undefined) return items.length;
   for (let at = anchor + 1; at < items.length; at += 1) {
     if (items[at]?.kind === 'tool') return at;
   }
   return items.length;
 }
 
-/** The reply `items` close with a run of calls after: where its text is, when it paints (-1: they close otherwise). */
-function textBeforeTrailingCalls(items: readonly TranscriptItem[]): number {
-  let at = items.length - 1;
-  while (at >= 0 && items[at]?.kind === 'tool') at -= 1;
-  const text = items[at];
-  if (at === items.length - 1 || text?.kind !== 'assistant' || text.id == null) return -1;
-  return streamingTextPaints(String(text.text || '')) ? at : -1;
+/** Whether the rows after the text at `at` wait for its reveal: a call follows it and nothing after it needs the user's
+ *  eyes. A prompt of theirs or a question to them shows at once, with every row before it; a question answered meanwhile
+ *  (on another device) still counts, so rows once shown never leave again. */
+function revealHoldsAfter(items: readonly TranscriptItem[], at: number): boolean {
+  let call = false;
+  for (let after = at + 1; after < items.length; after += 1) {
+    const item = items[after];
+    if (!item || (item.kind === 'user' && isVisibleTranscriptItem(item)) || holdsAskUser(item)) return false;
+    if (item.kind === 'tool') call = true;
+  }
+  return call;
+}
+
+/** Where in `items` the first settled text is whose row (`${identity}:${id}`) still reveals it with rows after it that
+ *  wait for it (`revealHoldsAfter`; -1: none). */
+function textRevealingBeforeCall(items: readonly TranscriptItem[], identity: string): number {
+  const prefix = `${identity}:`;
+  let first = -1;
+  for (const key of visuallyStreamingRowKeys()) {
+    if (!key.startsWith(prefix)) continue;
+    const id = key.slice(prefix.length);
+    let at = itemPlacesById(items).get(id) ?? -1;
+    // An id of another type that reads the same is not this row's.
+    if (at >= 0 && items[at]?.kind !== 'assistant') {
+      at = items.findLastIndex((item) => item?.kind === 'assistant' && String(item.id) === id);
+    }
+    const text = items[at];
+    if (at < 0 || (first >= 0 && at > first) || text?.kind !== 'assistant') continue;
+    if (!streamingTextPaints(String(text.text || ''))) continue;
+    if (revealHoldsAfter(items, at)) first = at;
+  }
+  return first;
 }
 
 export function useStreamingTail(streamingTail: TranscriptItem | null | undefined, settledItems: TranscriptItem[]) {
@@ -185,7 +221,10 @@ export function useTranscriptRows({
   optimisticActivityStartedAt,
   room = false,
   footerFollowsCards = false,
+  restoring = false,
 }: {
+  /** This commit brings the rows up to date at once (TranscriptEnteringContext 'restore'): no text in it reveals. */
+  restoring?: boolean;
   /** The pane draws a reply's footer after its turn's cards and with them (the coding transcript). */
   footerFollowsCards?: boolean;
   /** When the visible activity began (ms; transcript-status.tsx commandActivityStartedAt); 0: not known. */
@@ -252,19 +291,22 @@ export function useTranscriptRows({
   // row the text began after, so any view of the turn, opened at its start or in its middle, places them alike. A text that
   // paints nothing yet has no row for them to follow.
   const liveTextPaints = liveItem?.kind === 'assistant' && streamingTextPaints(String(liveItem.text || ''));
-  const revealing = liveTextPaints ? -1 : textBeforeTrailingCalls(settledRowItems);
-  const revealingKey = revealing >= 0 ? `${identity}:${String(settledRowItems[revealing]?.id)}` : '';
   const subscribeRevealing = useCallback(
-    (listener: () => void) => (revealingKey ? subscribeRowStreaming(revealingKey, listener) : () => {}),
-    [revealingKey]
+    (listener: () => void) => (restoring ? () => {} : subscribeAnyRowStreaming(listener)),
+    [restoring]
   );
-  const getRevealing = useCallback(() => isRowVisuallyStreaming(revealingKey), [revealingKey]);
-  const textRevealing = useSyncExternalStore(subscribeRevealing, getRevealing, () => false);
-  const callsFrom = liveTextPaints
-    ? callsAfterLiveText(settledRowItems, liveItem?.follows)
-    : textRevealing
-      ? revealing + 1
-      : settledRowItems.length;
+  const getRevealing = useCallback(
+    () => (restoring ? -1 : textRevealingBeforeCall(settledRowItems, identity)),
+    [restoring, settledRowItems, identity]
+  );
+  const revealing = useSyncExternalStore(subscribeRevealing, getRevealing, () => -1);
+  const liveCallsFrom = liveTextPaints ? callsAfterLiveText(settledRowItems, liveItem?.follows) : settledRowItems.length;
+  // A settled text still revealing holds every row after it with its call, settled or live, so rows only ever append below
+  // what is shown, unless one of them needs the user (`revealHoldsAfter`). It holds exactly while that text's row streams
+  // visually (`subscribeAnyRowStreaming`), no longer.
+  const revealHolds = revealing >= 0 && revealing + 1 <= liveCallsFrom;
+  const callsFrom = revealHolds ? revealing + 1 : liveCallsFrom;
+  const liveHeld = revealHolds && Boolean(liveItem);
   const heldRowItems = useRef<{ from: readonly TranscriptItem[]; items: TranscriptItem[] } | null>(null);
   const rowItems = useMemo(() => {
     const items = callsFrom < settledRowItems.length ? settledRowItems.slice(0, callsFrom) : settledRowItems;
@@ -277,8 +319,8 @@ export function useTranscriptRows({
     return items;
   }, [settledRowItems, callsFrom]);
   const callsAfterLive = useMemo(
-    () => (callsFrom < settledRowItems.length ? settledRowItems.slice(callsFrom) : NO_ITEMS),
-    [settledRowItems, callsFrom]
+    () => (!revealHolds && callsFrom < settledRowItems.length ? settledRowItems.slice(callsFrom) : NO_ITEMS),
+    [settledRowItems, callsFrom, revealHolds]
   );
   // An item after those calls that is no call (a steered prompt, a notice, the turn's end) takes the turn it settles in.
   const afterLiveTurnKeys = useMemo(
@@ -455,7 +497,7 @@ export function useTranscriptRows({
       settled: settledProjection,
       pendingItems,
       steerItems,
-      liveItem,
+      liveItem: liveHeld ? null : liveItem,
       callsAfterLive,
       afterLiveTurnKeys,
       thinking,
@@ -475,6 +517,7 @@ export function useTranscriptRows({
     thinking,
     opening,
     liveItem,
+    liveHeld,
     callsAfterLive,
     afterLiveTurnKeys,
     trailingTurnRunning,

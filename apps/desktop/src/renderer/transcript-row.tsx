@@ -293,9 +293,11 @@ export const TranscriptViewerDeviceContext = createContext<string | null>('');
 
 const streamingRowCounts = new Map<string, number>();
 const streamingRowListeners = new Map<string, Set<() => void>>();
+const anyRowStreamingListeners = new Set<() => void>();
 
 function notifyRowStreaming(key: string): void {
   for (const listener of [...(streamingRowListeners.get(key) ?? [])]) listener();
+  for (const listener of [...anyRowStreamingListeners]) listener();
 }
 
 export function subscribeRowStreaming(key: string, listener: () => void): () => void {
@@ -310,6 +312,19 @@ export function subscribeRowStreaming(key: string, listener: () => void): () => 
     bucket.delete(listener);
     if (bucket.size === 0 && streamingRowListeners.get(key) === bucket) streamingRowListeners.delete(key);
   };
+}
+
+/** Told whenever any row starts or stops streaming visually. */
+export function subscribeAnyRowStreaming(listener: () => void): () => void {
+  anyRowStreamingListeners.add(listener);
+  return () => {
+    anyRowStreamingListeners.delete(listener);
+  };
+}
+
+/** The keys of the rows streaming visually now. */
+export function visuallyStreamingRowKeys(): IterableIterator<string> {
+  return streamingRowCounts.keys();
 }
 
 export function isRowVisuallyStreaming(key: string): boolean {

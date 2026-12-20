@@ -797,10 +797,10 @@ test('tool-ending turn [assistant, tool, turndone] holds diff card until its ass
   assert.equal(view.cards(), 0, 'no diff card while streaming');
 
   // Settle [p1, a1Settled, editTool, d1] (standalone turndone row after tool) and flip busy false
-  // while a1 is still visually draining paced text.
+  // while a1 is still visually draining paced text: the call and everything after it wait below the text.
   view.renderSync({ items: [p1, a1Settled, editTool, d1], busy: false });
-  assert.equal(view.rows.at(-2)?._tag, 'AssistantPart', 'standalone turndone sits before Thinking band while draining');
-  assert.equal(view.rows.at(-2)?.item?.kind, 'turndone');
+  assert.equal(view.rows.at(-2)?._tag, 'AssistantPart', 'the draining text sits before the Thinking band');
+  assert.equal(view.rows.at(-2)?.item?.id, 'a-tool-end', 'the call and the turn end wait while the text drains');
   assert.equal(isRowVisuallyStreaming('s1:a-tool-end'), true, 'assistant row is still draining paced text');
   assert.equal(view.cards(), 0, 'diff card on standalone turndone waits while assistant row still drains');
 
@@ -1401,6 +1401,82 @@ test('a steered prompt written after a call the streaming reply announced keeps 
   const steer = view.rows.findLast((row) => row._tag === 'UserMessage');
   assert.equal(steer?.item.id, 'steer');
   assert.ok(view.rows.indexOf(steer) > view.rows.indexOf(group), 'after the call');
+});
+
+// The same, with the reveal the pane paces text by: whatever model rows came after the call (the turn's end, a newer reply,
+// live or settled), the call shows in no frame before the text ahead of it has revealed, and every row after it waits with
+// it: rows only ever append below what is shown. A row that needs the user (a prompt of theirs, a question waiting on them)
+// waits for nothing: it shows at once, with every row before it.
+test('a call waits for the text ahead of it to reveal, and every row after it waits with it', async (t) => {
+  const first = 'Let me check the files. ';
+  const said = first + Array.from({ length: 10 }, (_, i) => `Sentence ${i + 1} says what comes next.`).join(' ');
+  const text = { kind: 'assistant', id: 'say', text: said, at: 2_000 };
+  const call = { kind: 'tool', id: 'call:c1', name: 'shell', args: { command: 'ls' }, startedAt: 2_100, result: 'a.ts' };
+  const steered = { kind: 'user', id: 'steer', text: 'Also look at the tests', at: 2_200, steered: true };
+  const end = { kind: 'turndone', id: 'end', status: 'done', verb: 'Completed', at: 2_300 };
+  const more = { kind: 'assistant', id: 'more', text: 'There is one file, and it reads well.', at: 2_400 };
+  const ask = {
+    kind: 'tool',
+    id: 'call:ask',
+    name: 'ask_user',
+    args: { questions: [{ question: 'Keep going?', options: [{ label: 'Yes' }, { label: 'No' }] }] },
+    startedAt: 2_200,
+  };
+  const newer = { items: [prompt, text, call], busy: true, liveItem: liveOf(more, 'call:c1') };
+  for (const [label, frames, after, waits] of [
+    ['a steered prompt', [{ items: [prompt, text, call, steered], busy: true }], ['say', 'tools', 'steer'], false],
+    ['a waiting question', [{ items: [prompt, text, call, ask], busy: true }], ['say', 'tools'], false],
+    [
+      'a question answered on another device during the reveal',
+      [
+        { items: [prompt, text, call, ask], busy: true },
+        { items: [prompt, text, call, { ...ask, result: 'User has answered your questions: "Keep going?"="Yes".' }], busy: true },
+      ],
+      ['say', 'tools'],
+      false,
+    ],
+    ['the turn’s end', [{ items: [prompt, text, call, end], busy: false }], ['say', 'tools'], true],
+    ['a newer reply', [newer], ['say', 'tools', 'more'], true],
+    [
+      'a newer reply that settles during the hold',
+      [newer, { items: [prompt, text, call, more], busy: true }],
+      ['say', 'tools', 'more'],
+      true,
+    ],
+  ]) {
+    // The text, the calls, newer replies and prompts after the first, in their order; the turn's end keeps a row of its own.
+    const order = (view) =>
+      view.rows
+        .filter((row) => (row._tag === 'UserMessage' ? row.item.id !== 'prompt' : row._tag !== 'Thinking'))
+        .filter((row) => row._tag === 'UserMessage' || row._tag === 'AssistantPart' || row._tag === 'ToolActivity')
+        .map((row) => (row._tag === 'ToolActivity' ? 'tools' : String(row.item.id)))
+        .filter((key) => key !== 'end');
+    await t.test(label, async (st) => {
+      const view = await mountPane(st);
+      // JSDOM defaults `document.hidden` to true, which disables paced text drain.
+      Object.defineProperty(view.document, 'hidden', { configurable: true, value: false });
+      await view.render({ items: [prompt], busy: true, liveItem: { ...text, text: first, streaming: true, follows: 'prompt' } });
+      view.renderSync({ items: [prompt], busy: true, liveItem: { ...text, streaming: true, follows: 'prompt' } });
+      // The text settles with the call and what came after it, its row still revealing what it holds back.
+      for (const frame of frames) {
+        view.renderSync(frame);
+        assert.equal(isRowVisuallyStreaming('s1:say'), true, `${label}: the text still reveals`);
+        if (waits) {
+          assert.deepEqual(order(view), ['say'], `${label}: the call and what follows it wait while the text reveals`);
+        } else {
+          assert.deepEqual(order(view), after, `${label}: a row that needs the user shows at once, with the rows before it`);
+        }
+      }
+      for (let guard = 0; guard < 60 && isRowVisuallyStreaming('s1:say'); guard += 1) {
+        await settle(25);
+        if (waits && isRowVisuallyStreaming('s1:say')) {
+          assert.deepEqual(order(view), ['say'], `${label}: the call and what follows it wait while the text drains`);
+        }
+      }
+      assert.equal(isRowVisuallyStreaming('s1:say'), false, `${label}: the text has revealed`);
+      assert.deepEqual(order(view), after, `${label}: the call joins below it, what followed it below the call`);
+    });
+  }
 });
 
 // The user's rule, with the reveal the pane paces text by: a call made after the reply's text shows in no frame above or

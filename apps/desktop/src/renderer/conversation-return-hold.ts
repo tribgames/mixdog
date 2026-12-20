@@ -5,12 +5,12 @@ import { restoreParsesAhead } from './restore-parse-ahead';
 
 /** How long a return waits for its parses before it shows what it has: the worker host can leave a request unanswered
  *  indefinitely (markdown-worker-host.ts serialises its requests and times out only idle workers). */
-export const RETURN_PARSE_BOUND_MS = 600;
+const RETURN_PARSE_BOUND_MS = 600;
 
 type Hold = { sessionId: string; kept: Snapshot; returned: boolean };
 type HoldState = { hold: Hold | null; restoreRevision: number };
 
-export type ReturnHold = {
+type ReturnHold = {
   /** The lane the transcript's rows show: the one they last committed before the page was hidden, while held. */
   lane: Snapshot | null;
   held: boolean;
@@ -21,13 +21,13 @@ export type ReturnHold = {
 /** The transcript's rows across the page's absence (a minimised window, a backgrounded phone app): from the moment the
  *  document is hidden they keep the lane they last committed. Once visible again they keep it while the phone's feed
  *  still holds the session's catch-up (remote-catch-up.ts; meanwhile the store has nothing newer for it), then until the
- *  settled replies of the latest lane are parsed (`restore-parse-ahead.ts`) or `boundMs` passed, and then show that
- *  lane in one commit. The store and everything else the pane shows stay live; a re-hide during the wait cancels it. */
+ *  settled replies of the latest lane are parsed (`restore-parse-ahead.ts`) or `RETURN_PARSE_BOUND_MS` passed, and then
+ *  show that lane in one commit. The store and everything else the pane shows stay live; a re-hide during the wait
+ *  cancels it. */
 export function useReturnHold(
   sessionId: string,
   lane: Snapshot | null,
-  parsesAhead: (next: Snapshot | null, shown: Snapshot | null) => Promise<unknown> | null = restoreParsesAhead,
-  boundMs = RETURN_PARSE_BOUND_MS
+  parsesAhead: (next: Snapshot | null, shown: Snapshot | null) => Promise<unknown> | null = restoreParsesAhead
 ): ReturnHold {
   const [state, setState] = useState<HoldState>({ hold: null, restoreRevision: 0 });
   const { hold } = state;
@@ -90,8 +90,8 @@ export function useReturnHold(
   }, [waiting, lane, parsesAhead, release]);
   useEffect(() => {
     if (!waiting) return undefined;
-    const timer = window.setTimeout(() => release(waiting), boundMs);
+    const timer = window.setTimeout(() => release(waiting), RETURN_PARSE_BOUND_MS);
     return () => window.clearTimeout(timer);
-  }, [waiting, boundMs, release]);
+  }, [waiting, release]);
   return { lane: shown, held: active, restoreRevision: state.restoreRevision };
 }

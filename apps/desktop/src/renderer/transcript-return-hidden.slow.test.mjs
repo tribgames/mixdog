@@ -39,12 +39,13 @@ async function shownStreaming(p, up) {
 
 /** Hides the page and lets the reply stream on and end with the worker's parses held, shows the page again, and releases
  *  the parses `release` frames after the return. `wake`: as a phone's feed does, the session's publications are held while
- *  away and the reply's end is published `wake` frames after the return (its wake confirmed), not while hidden. What the
- *  pane painted: the frame before hiding, each frame while hidden, each from the return until it rests, with whether the
- *  composer offers Stop and whether the session's live lane is busy. */
-function returnFrames(p, { release, wake }) {
+ *  away and the reply's end is published `wake` frames after the return (its wake confirmed), not while hidden. `call`: the
+ *  reply settles with a call after it and the turn goes on, instead of ending. What the pane painted: the frame before
+ *  hiding, each frame while hidden, each from the return until it rests, with whether the composer offers Stop and whether
+ *  the session's live lane is busy. */
+function returnFrames(p, { release, wake, call = false }) {
   return p.run(
-    async (key, text, release, wake) => {
+    async (key, text, release, wake, call) => {
       const { core, store } = window.rig;
       const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
       const read = () => {
@@ -61,6 +62,7 @@ function returnFrames(p, { release, wake }) {
             Math.round(node.getBoundingClientRect().top - logTop),
           ])
         );
+        const all = [...(shown?.querySelectorAll('.transcript-virtual-row') ?? [])];
         return {
           chars: markdown ? markdown.textContent.replace(/\s+/g, ' ').trim().length : null,
           streaming: markdown?.classList.contains('streaming') ?? null,
@@ -68,6 +70,10 @@ function returnFrames(p, { release, wake }) {
           height: row ? Math.round(row.getBoundingClientRect().height) : null,
           gap: log ? Math.round(log.scrollHeight - log.clientHeight - log.scrollTop) : null,
           rows,
+          // The rows under the reply, with their heights.
+          after: all
+            .slice(all.indexOf(row) + 1)
+            .map((node) => `${node.dataset.timelineKey}:${Math.round(node.getBoundingClientRect().height)}`),
           stop: Boolean(shown?.querySelector('[aria-label="Stop generation"]')),
           liveBusy: Boolean(store.get('A')?.busy),
         };
@@ -75,7 +81,8 @@ function returnFrames(p, { release, wake }) {
       const ends = () => {
         core.stream('A', text);
         core.reply('A');
-        core.end('A');
+        if (call) core.tool('A', 'c1');
+        else core.end('A');
       };
       let state = 'visible';
       const visibility = (next) => {
@@ -118,7 +125,8 @@ function returnFrames(p, { release, wake }) {
     KEY,
     away,
     release,
-    wake
+    wake,
+    call
   );
 }
 
@@ -167,6 +175,29 @@ for (const [surface, options] of [
     for (const [at, frame] of [frames.kept, ...frames.hidden, ...frames.back].entries()) {
       assert.ok(Math.abs(frame.gap) <= 1, `${surface}: frame ${at}: at the end (gap ${frame.gap})`);
     }
+  });
+
+  test(`${surface}: back from hidden after the reply settled with a call after it, the call lands with the reply in one step`, async (t) => {
+    const p = await rig(t, options);
+    await shownStreaming(p, 0);
+    const { kept, hidden, back } = await returnFrames(p, { release: RELEASE_AT, call: true });
+    const shape = (frame) => ({ ...view(frame), after: frame.after });
+    for (const [at, frame] of hidden.entries()) {
+      assert.deepEqual(shape(frame), shape(kept), `${surface}: hidden frame ${at + 1} paints what the page left`);
+    }
+    const final = back.at(-1);
+    assert.equal(final.chars, squashed(first + away), `${surface}: the whole reply shows`);
+    assert.equal(final.streaming, false, `${surface}: settled`);
+    assert.ok(final.after.length > kept.after.length, `${surface}: the call shows under the reply (${final.after})`);
+    // The call held behind the text it followed lands in the commit that brings the text: no later step, no growth.
+    const steps = back.filter(
+      (frame, at) => JSON.stringify(shape(frame)) !== JSON.stringify(shape(back[at - 1] ?? kept))
+    );
+    assert.deepEqual(
+      steps.map(shape),
+      [shape(final)],
+      `${surface}: kept → final in one step (${JSON.stringify(back.map(shape))})`
+    );
   });
 
   test(`${surface}: back from hidden reading above the reply, kept → final in one step, the rows read stay put`, async (t) => {
