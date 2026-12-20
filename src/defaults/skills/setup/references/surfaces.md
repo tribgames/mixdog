@@ -40,11 +40,12 @@ An attached Desktop may navigate and return `opened:true`. There is no dedicated
   `set_profile` `language`), the Memory master, Voice transcription,
   terminal scrollback (`set_appearance` `terminalScrollback`), session
   retention (auto-archive / auto-delete), Auto cleanup of finished commands and
-  agents (`set_desktop_settings` `autoCleanupFinished`), and import
-  conversations from other apps (UI-only).
+  agents (`set_desktop_settings` `autoCleanupFinished`), import conversations
+  from other apps (UI-only), and confirm question answers and next message
+  suggestion (`set_appearance`; on a phone or remote browser these two stay
+  under Display, with that device's settings).
 - Settings → Display: display language, time format, start screen, side panels
-  and their position, session tabs, link preview, markdown default view,
-  confirm question answers and next message suggestion (`set_appearance`), plus
+  and their position, session tabs, link preview, markdown default view, plus
   desktop-only "Expand tool activity" (collapsed / commands and edits /
   everything; `set_appearance` `toolActivityExpansion`, saved per device;
   `Ctrl+O` toggles everything open for the current window).

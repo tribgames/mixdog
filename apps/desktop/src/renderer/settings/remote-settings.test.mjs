@@ -73,11 +73,22 @@ test('remote settings: This device group holds Display and Theme, the PC group h
   assert.match(document.querySelector('.mixdog-settings__where').textContent, /Home PC/);
   assert.equal(document.querySelector('.mixdog-settings__where').dataset.settingsWhere, 'pc');
   assert.equal(document.body.textContent.includes('Display language'), false);
+  assert.equal(
+    document.body.textContent.includes('Confirm question answers'),
+    false,
+    'a device-local toggle stays off the PC page'
+  );
   await act(async () => groups[0].querySelector('button[aria-label="Display"]').click());
   assert.equal(document.querySelector('#mixdog-settings-title').textContent, 'Display');
   assert.equal(document.querySelector('.mixdog-settings__where').dataset.settingsWhere, 'device');
   assert.match(document.querySelector('.mixdog-settings__where').textContent, /This device/);
-  for (const title of ['Display language', 'Link preview', 'Side panels']) {
+  for (const title of [
+    'Display language',
+    'Link preview',
+    'Side panels',
+    'Confirm question answers',
+    'Suggest the next message',
+  ]) {
     assert.ok(document.body.textContent.includes(title), title);
   }
 });

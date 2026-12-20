@@ -311,6 +311,15 @@ function ToolActivityExpansionGroup({ pending }: Pick<PanelContext, 'pending'>) 
   );
 }
 
+function ConversationGroup({ pending }: Pick<PanelContext, 'pending'>) {
+  return (
+    <Group title={t('Conversation')}>
+      <QuestionConfirmToggle pending={pending} />
+      <NextMessageSuggestionToggle pending={pending} />
+    </Group>
+  );
+}
+
 export function DisplayPanel({ pending }: PanelContext) {
   const remoteSurface = isRemoteHostRenderer();
   const hostApi = desktopBridge<Partial<DesktopApi>>();
@@ -341,6 +350,8 @@ export function DisplayPanel({ pending }: PanelContext) {
         {!remoteSurface && <MarkdownDefaultViewChoice pending={pending} />}
       </Group>
       <ComposerStyleGroup pending={pending} />
+      {/* Over remote access General is the PC's page; these stay with this device's settings. */}
+      {remoteSurface && <ConversationGroup pending={pending} />}
       <ToolActivityExpansionGroup pending={pending} />
     </>
   );
@@ -424,10 +435,7 @@ export function GeneralPanel({ data, pending, run }: PanelContext) {
           onChange={(experienceLevel) => void run('setProfile', [{ experienceLevel }])}
         />
       </Group>
-      <Group title={t('Conversation')}>
-        <QuestionConfirmToggle pending={pending} />
-        <NextMessageSuggestionToggle pending={pending} />
-      </Group>
+      {!remoteSurface && <ConversationGroup pending={pending} />}
       {!remoteSurface && (
         <Group>
           <ImportConversationsRow pending={pending} />

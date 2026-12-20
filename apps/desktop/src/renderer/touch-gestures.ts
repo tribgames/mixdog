@@ -202,7 +202,7 @@ export function installTouchGestures(
 }
 
 /** A finished touch drag counts as a swipe once it is this long and mostly horizontal. */
-export const SWIPE_DISTANCE_PX = 48;
+const SWIPE_DISTANCE_PX = 48;
 
 /** The direction of a finished touch drag by its travel: 1 right, -1 left, 0 not a swipe. */
 export function horizontalSwipe(dx: number, dy: number): -1 | 0 | 1 {
