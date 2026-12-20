@@ -109,6 +109,7 @@ test('skin transcript rows: one plate family, shared edges, readable', async (t)
   const failures = [];
   const misaligned = [];
   const unplated = [];
+  const blurs = [];
   const lowest = {};
   for (const phone of [false, true]) {
     await page.evaluate(
@@ -138,6 +139,16 @@ test('skin transcript rows: one plate family, shared edges, readable', async (t)
               if (measured[id].ratio < 3) failures.push(`${label} ${id} icon ${measured[id].ratio}`);
             const box = await edges(page);
             const { plate: message } = box;
+            const divider = await page.evaluate(
+              () => getComputedStyle(document.getElementById('gap-time')).backdropFilter
+            );
+            // The phone drops the plates' backdrop blur (it costs frames under scrolling text).
+            for (const [id, filter] of [
+              ['plate', message.filter],
+              ['gap-time', divider],
+            ]) {
+              if (phone ? filter !== 'none' : !/^blur\(18px\)$/.test(filter)) blurs.push(`${label} ${id} ${filter}`);
+            }
             for (const id of CARDS) {
               if (Math.abs(box[id].left - message.left) > 1 || Math.abs(box[id].right - message.right) > 1) {
                 misaligned.push(
@@ -177,6 +188,9 @@ test('skin transcript rows: one plate family, shared edges, readable', async (t)
   await t.test('every plated row and card shares the assistant plate edges and tokens', () => {
     assert.deepEqual(misaligned, []);
     assert.deepEqual(unplated, []);
+  });
+  await t.test('plates blur their backdrop on the desktop only', () => {
+    assert.deepEqual(blurs, []);
   });
   await t.test('row text holds 4.5:1 and icons 3:1 on every skin, plate, theme and transparency', () => {
     assert.deepEqual(failures, []);

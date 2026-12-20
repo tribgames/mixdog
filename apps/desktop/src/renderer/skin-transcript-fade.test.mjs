@@ -43,7 +43,7 @@ async function gaps(page) {
   return { deep: gap(40), middle: gap(12), edge: gap(1) };
 }
 
-test('transcript fade: under a skin the strip blends plates into the veil and plates keep their blur', async (t) => {
+test('transcript fade: under a skin the strip blends plates into the veil and desktop plates keep their blur', async (t) => {
   installTestDom(t, { actEnvironment: false });
   const { skinVars } = await import('./desktop-skin');
   const browser = await puppeteer.launch({
@@ -92,7 +92,8 @@ test('transcript fade: under a skin the strip blends plates into the veil and pl
           };
         });
         assert.equal(state.mask, 'none', `${label}: no mask on the shell`);
-        assert.match(state.blur, /blur\(/, `${label}: the plate keeps its backdrop blur`);
+        if (phone) assert.equal(state.blur, 'none', `${label}: the phone plate takes no backdrop blur`);
+        else assert.match(state.blur, /blur\(/, `${label}: the plate keeps its backdrop blur`);
         assert.match(state.strip, /linear-gradient/, `${label}: the fade strip is painted`);
         assert.ok(state.veil.length > 0, `${label}: the strip reads the veil token`);
         const { deep, middle, edge } = await gaps(page);

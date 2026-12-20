@@ -50,6 +50,9 @@ html[data-mixdog-skin] {
   --mx-mica-layer: var(--mx-skin-veil);
   --mx-mica-panel-solid: var(--mx-skin-panel);
   --mx-shell-base: transparent;
+  /* The backdrop blur of the message plates and of the prompt card. */
+  --mx-skin-plate-blur: blur(18px);
+  --mx-skin-composer-blur: blur(18px) saturate(1.2);
   /* The joined desktop sheets (pane-layout.css) paint this opaque tone;
      the skin owns their plates below instead. */
   --mx-sheet-surface: transparent;
@@ -65,6 +68,15 @@ html[data-mixdog-skin] {
   /* The user bubble is a message plate (same (0,3,0) reason: the light
      block's grey bubble outranked it, white on white under a dark plate). */
   --mx-user-bubble: var(--mx-skin-card);
+}
+/* Phone: a backdrop blur under scrolling text costs frames, so the plates and
+   the prompt card drop it and take a more opaque plate of the same tint
+   (design/mockups/phone-skin-blur). The card guard's amount still wins where
+   it is higher, so the ink keeps its contrast over the unblurred picture. */
+:root[data-mixdog-skin][data-mixdog-mobile-tabs] {
+  --mx-skin-card: color-mix(in srgb, var(--mx-skin-tint) max(var(--mx-skin-card-amount), 90%), transparent);
+  --mx-skin-plate-blur: none;
+  --mx-skin-composer-blur: none;
 }
 /* Ink of the plate tone (--mx-skin-ink*, from desktop-skin.ts) and the paper
    it is read on. A skin decides ONE tone for the whole window: a light plate
@@ -289,7 +301,7 @@ html[data-mixdog-skin] .jump-to-latest {
 /* Frosted prompt card and status island. */
 html[data-mixdog-skin] .composer {
   background: var(--mx-skin-card);
-  backdrop-filter: blur(18px) saturate(1.2);
+  backdrop-filter: var(--mx-skin-composer-blur);
   box-shadow:
     inset 0 0 0 var(--mx-hairline, 1px) var(--mx-skin-edge-strong),
     var(--mx-composer-lift, none);
@@ -346,7 +358,7 @@ html[data-mixdog-skin] .message.assistant:not(.mx-chat-row *) {
   padding: 12px 16px;
   border-radius: var(--mx-radius-sheet);
   background: var(--mx-skin-card);
-  backdrop-filter: blur(18px);
+  backdrop-filter: var(--mx-skin-plate-blur);
 }
 /* The fade into the composer keeps its strip (.transcript-shell::after,
    15-composer.css; no mask, so the plates keep their backdrop blur). Its
@@ -394,7 +406,7 @@ html[data-mixdog-skin]
   padding-inline: 16px;
   border-radius: min(var(--mx-radius-sheet), 12px);
   background: var(--mx-skin-card);
-  backdrop-filter: blur(18px);
+  backdrop-filter: var(--mx-skin-plate-blur);
   box-shadow: inset 0 0 0 var(--mx-hairline, 1px) var(--mx-skin-edge);
 }
 html[data-mixdog-skin] .tool-activity[data-surface="desktop"]:not(.message.assistant *, .mx-chat-row *) {
@@ -411,7 +423,7 @@ html[data-mixdog-skin] .tool-activity[data-surface="desktop"]:not(.message.assis
   z-index: -1;
   border-radius: inherit;
   background: var(--mx-skin-card);
-  backdrop-filter: blur(18px);
+  backdrop-filter: var(--mx-skin-plate-blur);
   box-shadow: inset 0 0 0 var(--mx-hairline, 1px) var(--mx-skin-edge);
   pointer-events: none;
 }
@@ -452,7 +464,7 @@ html[data-mixdog-skin]
     .approval-prompt
   ) {
   background: var(--mx-skin-card);
-  backdrop-filter: blur(18px);
+  backdrop-filter: var(--mx-skin-plate-blur);
 }
 /* The phone's dark theme paints an opened roll-up's content on a dark step;
    under a skin it sits on the plate (the skin's ink is read on the plate). */
@@ -462,7 +474,7 @@ html[data-mixdog-skin]
 /* The date divider stands on the picture too: its pill on the same plate. */
 html[data-mixdog-skin] .transcript-day-divider > time {
   background: var(--mx-skin-card);
-  backdrop-filter: blur(18px);
+  backdrop-filter: var(--mx-skin-plate-blur);
   box-shadow: inset 0 0 0 var(--mx-hairline, 1px) var(--mx-skin-edge);
 }
 /* The plate is the boundary mark; the trailing rule would dangle inside it. */
