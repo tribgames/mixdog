@@ -647,6 +647,65 @@ test('a wake that comes while the suspension is still completing ends with the k
   writer.close(1000, 'done');
 });
 
+test('a leg the network drops while the suspension is still completing keeps the session for the wake', async () => {
+  const far = await pc({ resume: true, binaryRecords: true });
+  const sockets = [far.socket(), far.socket()];
+  const [first, second] = sockets as [Socket, Socket];
+  let visible = true;
+  let dials = 0;
+  const resumes = counted<number>();
+  const sinkClosed: Array<{ code: number; reason: string }> = [];
+  const connector = createRelayConnector({
+    pairing: () => relayE2EEPairingMaterial(far.identity),
+    socketUrl: () => 'wss://relay.invalid/d/dev',
+    createSocket: () => {
+      const next = sockets[dials++];
+      if (!next) throw new Error('no socket');
+      return next;
+    },
+    resumed: () => resumes.push(1),
+    visible: () => visible,
+    webrtc: {
+      createPeer: () => {
+        throw new Error('no direct path in this test');
+      },
+      visible: () => visible,
+      log: () => {},
+    },
+  });
+  const sink: TransportSink = {
+    frame: () => assert.fail('a parsed value is handed over as it is'),
+    message: () => {},
+    closed: (code, reason) => sinkClosed.push({ code, reason }),
+  };
+  const opening = connector.open({} as never, sink);
+  await settle();
+  far.challenge(first);
+  const writer = await opening;
+
+  // The page goes to the background with a send still sealing, and the network drops the leg before the suspension ends.
+  writer.send(request(1));
+  visible = false;
+  connector.hidden();
+  connector.suspend();
+  first.onclose?.({ code: 1006, reason: '' });
+  await settle();
+  assert.deepEqual(sinkClosed, [], 'the suspension left the kept session alone');
+  assert.equal(dials, 1, 'a hidden page dials no leg');
+  visible = true;
+  connector.wake();
+  await settle();
+  assert.equal(dials, 2, 'the wake dialed the kept session its next leg');
+  far.challenge(second);
+  await resumes.reach(1);
+  assert.deepEqual(sinkClosed, [], 'the client saw no close');
+  writer.send(request(2));
+  await far.received(2);
+  await handled(far, writer);
+  assert.deepEqual(far.delivered, [JSON.parse(request(1)), JSON.parse(request(2))]);
+  writer.close(1000, 'done');
+});
+
 test('a network change during a resume dial drops that dial and resumes on the new network at once', async () => {
   const far = await pc({ resume: true, binaryRecords: true });
   const sockets = [far.socket(), far.socket(), far.socket()];

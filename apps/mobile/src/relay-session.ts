@@ -561,7 +561,7 @@ export class RelaySession {
         .catch(() => undefined)
         .finally(() => {
           if (this.suspending === suspension) this.suspending = null;
-          if (!this.keep(CLOSE_NORMAL, 'background')) this.fail(CLOSE_NORMAL, 'background');
+          if (!this.kept && !this.keep(CLOSE_NORMAL, 'background')) this.fail(CLOSE_NORMAL, 'background');
           else if (suspension.woken) this.resumeKept();
         });
       return;
