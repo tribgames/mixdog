@@ -1690,6 +1690,60 @@ async fn integrate_refuses_delete_and_rename_when_old_path_ancestor_replaced_wit
     assert!(!repo.join("kept.txt").exists(), "refused rename must not write destination");
 }
 
+/// A tracked file symlink is a reparse point on Windows; integrate must treat it as a link, not a
+/// directory junction, so retargeting and deleting it both integrate.
+#[cfg(windows)]
+#[tokio::test]
+async fn integrate_retargets_and_deletes_tracked_file_symlink() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    git(&repo, &["config", "core.symlinks", "true"]);
+    write_file(&repo.join("a.txt"), "a\n");
+    write_file(&repo.join("b.txt"), "b\n");
+    if std::os::windows::fs::symlink_file("a.txt", repo.join("retarget_link")).is_err() {
+        // The link is the test: a host that cannot create one (Windows without developer mode) has verified nothing here.
+        eprintln!("SKIPPED: creating a file symlink is not permitted on this host");
+        return;
+    }
+    std::os::windows::fs::symlink_file("a.txt", repo.join("delete_link")).unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "base"]);
+    assert!(git(&repo, &["ls-files", "-s", "retarget_link", "delete_link"]).lines().all(|l| l.starts_with("120000 ")));
+
+    let iso = make_engine(&data);
+    let cancel = CancellationToken::new();
+    let mut workers = Vec::new();
+    for tag in ["w-retarget-link", "w-delete-link"] {
+        let w = iso
+            .create_worker(
+                CreateWorkerRequest { lead_cwd: repo.clone(), owner_session_id: "lead".into(), worker_tag: tag.into(), limits: IsolationLimits::default() },
+                &cancel,
+            )
+            .await
+            .unwrap();
+        let wt = PathBuf::from(&w.effective_cwd);
+        assert!(std::fs::symlink_metadata(wt.join("retarget_link")).unwrap().file_type().is_symlink(), "worker copy must hold a real symlink");
+        workers.push((w, wt));
+    }
+    std::fs::remove_file(workers[0].1.join("retarget_link")).unwrap();
+    std::os::windows::fs::symlink_file("b.txt", workers[0].1.join("retarget_link")).unwrap();
+    std::fs::remove_file(workers[1].1.join("delete_link")).unwrap();
+
+    for (w, _) in &workers {
+        let res = iso
+            .integrate_worker(IntegrateWorkerRequest { worker_id: w.id.clone(), lead_cwd: repo.clone(), owner_session_id: Some("lead".into()) }, &cancel)
+            .await
+            .unwrap_or_else(|e| panic!("integrate {} failed: {e:?}", w.id));
+        assert!(res.copy_removed);
+    }
+    assert_eq!(std::fs::read_link(repo.join("retarget_link")).unwrap(), PathBuf::from("b.txt"));
+    assert!(std::fs::symlink_metadata(repo.join("delete_link")).is_err(), "deleted link must be gone");
+    assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "a\n");
+}
+
 /// Item 6: an applied file that cannot be read during post-apply capture is still recorded as a
 /// merge entry with `IntegratedContent::Omitted` and an `"unreadable"` reason instead of being
 /// silently dropped to outside-tools recovery.

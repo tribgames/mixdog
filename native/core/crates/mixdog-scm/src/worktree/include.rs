@@ -488,10 +488,12 @@ pub fn remove_include_links(items: &[IncludeItem]) -> Vec<String> {
     remaining
 }
 
+/// Any reparse point but a file symlink, so a tracked file link is never taken for a directory.
 #[cfg(windows)]
 pub(crate) fn is_junction(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::FileTypeExt;
     use std::os::windows::fs::MetadataExt;
-    meta.file_attributes() & 0x400 != 0
+    meta.file_attributes() & 0x400 != 0 && !meta.file_type().is_symlink_file()
 }
 
 #[cfg(not(windows))]
