@@ -23,8 +23,8 @@ Mit dem verbesserten Agenten-Harness von Mixdog lassen sich alle Harness-Prompts
 - In „Workflows“ lassen sich neben den Modellen integrierter Agenten auch deren Anweisungen und Persönlichkeit bearbeiten. Anweisungsdateien aus Projekt- oder Benutzerordner verwalten Sie unter Einstellungen › Arbeitsweise.
 - Die Einrichtung bietet bei Bedarf die Installation von Git an. Bis Mixdog die Zugangsdaten des jeweiligen Anbieters gelesen hat, erscheint „Wird geprüft…“ statt „Verbunden“.
 - Die Diktierfunktion nutzt Ihre Sprache und die Spracherkennung von Silero, um kurze Antworten von Hintergrundgeräuschen zu unterscheiden. Unter Android werden WAV-Aufnahmen jetzt korrekt importiert.
-- Die Denkzeit umfasst auch verborgene Denkschritte. Die Arbeitszeit schließt Wartezeiten auf Ihre Antworten oder Freigaben nicht mehr ein.
-- Der Live-Tokenzähler erfasst auch Tool-Argumente und Denkschritte, wird nach jedem Aufruf an die abgerechnete Ausgabe angepasst und nach der Komprimierung zurückgesetzt.
+- Beim Nachdenken steht im Status nur „Denkt nach“. Zeit und Tokenzahl erscheinen nach zwei Sekunden; Wartezeiten auf Antworten oder Freigaben zählen nicht zur Arbeitszeit.
+- Die Live-Tokenschätzung erfasst eingehenden Text, Tool-Argumente und Denkschritte, wiederholte Antworten nur einmal. Sie sinkt während einer Antwort nicht und wird nach der Komprimierung zurückgesetzt.
 - Mixdog entlädt die meisten nicht angezeigten Chats nach etwa einer statt zehn Minuten. Das spart Arbeitsspeicher bei vielen offenen Chats.
 - Mixdog schreibt seltener auf den Datenträger: Unveränderte Chatlisten und Cookies werden übersprungen, Suchindexänderungen gebündelt und wiederholte Kopien bei der Änderungsverfolgung vermieden.
 - „Nutzung“ zeigt auf Desktop und Smartphone einfachere Tabellen, auf dem Smartphone eine 2×2-Übersicht und in der Seitenleiste runde Anbietersymbole.

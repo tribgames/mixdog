@@ -24,8 +24,8 @@ Mixdog’s improved agent harness lets you customize every harness prompt in Set
 - Changed Workflows so you can edit built-in agents’ instructions and personas alongside their models. For project or home instruction files, use Settings › Work style.
 - Changed setup to offer Git installation when needed and show Checking… instead of Connected until Mixdog reads each provider’s credentials.
 - Changed dictation to use your language and Silero speech detection for short answers and background noise. Android dictation now imports WAV recordings correctly.
-- Changed the thinking timer to include hidden thinking. The work timer now excludes time spent waiting for you to answer or approve a request.
-- Changed the live token count to include tool arguments and reasoning, match billed output after each call, and reset after compaction.
+- Changed the status to show just “Thinking” during reasoning. Elapsed time and tokens appear after two seconds; work time excludes waits for answers or approvals.
+- Changed live token estimates to include streamed text, tool arguments and reasoning, counting retried replies once. Estimates never drop mid-turn and reset after compaction.
 - Changed Mixdog to unload most chats you aren’t viewing after about a minute instead of ten, reducing memory use with many chats open.
 - Adjusted Mixdog to reduce disk writes by skipping unchanged chat lists and cookies, batching search index updates, and avoiding repeated copies when tracking changes.
 - Adjusted Usage on desktop and phones with simpler tables, a two-by-two phone summary, and round provider icons in the sidebar.

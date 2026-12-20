@@ -24,8 +24,8 @@ El harness de agentes mejorado de Mixdog permite personalizar todos sus prompts 
 - En Workflows puedes editar las instrucciones y la personalidad de los agentes integrados junto con sus modelos. Para los archivos de instrucciones del proyecto o la carpeta personal, usa Configuración › Forma de trabajo.
 - La configuración inicial ofrece instalar Git si es necesario y muestra «Comprobando…» en vez de «Conectado» hasta que Mixdog lee las credenciales de cada proveedor.
 - El dictado usa tu idioma y la detección de voz de Silero para distinguir respuestas breves del ruido de fondo. En Android ya importa correctamente grabaciones WAV.
-- El tiempo de razonamiento incluye el razonamiento oculto. El tiempo de trabajo excluye la espera de tus respuestas o aprobaciones.
-- El recuento de tokens en tiempo real incluye argumentos de herramientas y razonamiento, se ajusta a la salida facturada tras cada llamada y se reinicia tras la compactación.
+- Durante el razonamiento solo se indica «Pensando». El tiempo transcurrido y los tokens aparecen tras dos segundos; el tiempo de trabajo excluye la espera de respuestas o aprobaciones.
+- La estimación de tokens incluye texto, argumentos de herramientas y razonamiento a medida que llegan, sin duplicar respuestas al reintentar. Nunca disminuye durante el turno y se reinicia tras la compactación.
 - Con muchos chats abiertos, Mixdog ahorra memoria al liberar la mayoría de los chats que no estás viendo tras un minuto en vez de diez.
 - Mixdog reduce las escrituras en disco: omite listas de chats y cookies sin cambios, agrupa actualizaciones del índice de búsqueda y evita copias al rastrear cambios.
 - Uso muestra tablas más sencillas en ordenadores y teléfonos, un resumen de 2×2 en teléfonos e iconos redondos de los proveedores en la barra lateral.

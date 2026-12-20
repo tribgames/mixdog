@@ -23,8 +23,8 @@ Mixdog cải tiến Harness của agent để bạn có thể tùy chỉnh mọi
 - Trong Quy trình, bạn có thể chỉnh sửa cả hướng dẫn, nhân cách và mô hình của các agent tích hợp. Với tệp hướng dẫn trong thư mục dự án hoặc thư mục cá nhân, hãy vào Cài đặt › Cách làm việc.
 - Khi thiết lập, Mixdog đề xuất cài Git nếu cần và hiển thị “Đang kiểm tra…” thay vì “Đã kết nối” cho đến khi đọc xong thông tin đăng nhập của từng nhà cung cấp.
 - Nhập liệu bằng giọng nói dùng ngôn ngữ của bạn và tính năng phát hiện giọng nói của Silero để phân biệt câu trả lời ngắn với tạp âm. Trên Android, bản ghi WAV đã được nhập đúng cách.
-- Thời gian suy nghĩ bao gồm cả phần suy luận ẩn. Thời gian làm việc không còn tính thời gian chờ bạn trả lời hoặc phê duyệt.
-- Bộ đếm token trực tiếp tính cả đối số công cụ và phần suy luận, điều chỉnh theo lượng đầu ra tính phí sau mỗi lần gọi và đặt lại về 0 sau khi nén.
+- Khi suy luận, trạng thái chỉ hiện “Đang suy nghĩ”. Sau 2 giây, thời gian và số token xuất hiện; thời gian làm việc không tính lúc chờ trả lời hoặc phê duyệt.
+- Số token được ước tính theo văn bản, đối số công cụ và suy luận nhận được, không tính trùng khi thử lại. Ước tính không giảm trong lượt và về 0 sau khi nén.
 - Để tiết kiệm bộ nhớ, Mixdog dỡ hầu hết các cuộc trò chuyện bạn không xem sau khoảng 1 phút thay vì 10 phút.
 - Mixdog giảm ghi đĩa: bỏ qua danh sách chat và cookie không đổi, gộp cập nhật chỉ mục và tránh sao chép lặp khi theo dõi thay đổi.
 - Mục Mức dùng có bảng đơn giản hơn trên máy tính và điện thoại, phần tóm tắt 2×2 trên điện thoại và biểu tượng nhà cung cấp hình tròn ở thanh bên.

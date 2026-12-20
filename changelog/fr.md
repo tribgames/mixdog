@@ -24,8 +24,8 @@ Le harness d’agents amélioré de Mixdog permet de personnaliser tous ses prom
 - Dans Workflows, vous pouvez modifier les instructions et la personnalité des agents intégrés en plus de leur modèle. Pour les fichiers d’instructions du projet ou du dossier personnel, ouvrez Réglages › Façon de travailler.
 - La configuration initiale propose d’installer Git si nécessaire et affiche « Vérification… » au lieu de « Connecté » jusqu’à la lecture des identifiants de chaque fournisseur.
 - La dictée utilise votre langue et la détection vocale de Silero pour distinguer les réponses courtes du bruit ambiant. Sur Android, elle importe correctement les enregistrements WAV.
-- Le temps de réflexion inclut la réflexion masquée. Le temps de travail exclut désormais l’attente de vos réponses ou approbations.
-- Le compteur de tokens en direct inclut les arguments des outils et le raisonnement, s’aligne sur la sortie facturée après chaque appel et repart de zéro après compactage.
+- Pendant le raisonnement, l’état indique seulement « Réflexion ». Le temps écoulé et les tokens apparaissent après deux secondes ; le temps de travail exclut l’attente de réponses ou d’approbations.
+- L’estimation des tokens en direct inclut texte, arguments des outils et raisonnement, sans recompter les réponses régénérées. Elle ne diminue pas en cours de réponse et revient à zéro après compactage.
 - Pour économiser la mémoire quand de nombreuses discussions sont ouvertes, Mixdog décharge la plupart des discussions masquées après environ une minute au lieu de dix.
 - Mixdog écrit moins sur disque : listes de discussions et cookies inchangés ignorés, mises à jour de l’index regroupées et suivi des modifications sans copies répétées.
 - Utilisation présente des tableaux simplifiés sur ordinateur et téléphone, un résumé en grille 2×2 sur téléphone et des icônes de fournisseurs rondes dans la barre latérale.
