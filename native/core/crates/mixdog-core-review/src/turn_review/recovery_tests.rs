@@ -1361,63 +1361,82 @@ async fn acceptance_5_whole_subtree_deletion_and_multi_turn_undo() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn acceptance_5_crash_at_each_publication_boundary_and_second_undo_idempotent() {
-    let boundaries = [
-        RecoveryCrashPoint::AfterBlobWrite,
-        RecoveryCrashPoint::AfterIntentWrite,
-        RecoveryCrashPoint::BetweenDisplaceAndPlace,
-        RecoveryCrashPoint::AfterFsEffectBeforeCompletion,
-        RecoveryCrashPoint::AfterCompletionBeforeRecordUpdate,
-        RecoveryCrashPoint::AfterRecordUpdateBeforeIntentCleanup,
-    ];
+/// A crash at each publication boundary of an undo, then a restart, a retry and a second undo. Each boundary has a rig of its own,
+/// so each is a test of its own.
+mod acceptance_5_crash_at_each_publication_boundary_and_second_undo_idempotent {
+    use super::*;
 
-    for (idx, point) in boundaries.into_iter().enumerate() {
-        let mut rig = RecoveryRig::new_seeded_git("recovery-crash-ab", &[("a.txt", b"a-orig\n"), ("b.txt", b"b-orig\n")]);
-
-        let cp = format!("cp-crash-{idx}");
-        let token = rig.begin("s1", &cp).await;
-        rig.wait_start_capture_done("s1").await;
-        rig.write_bytes("a.txt", b"a-shell\n");
-        std::fs::remove_file(rig.ws.join("b.txt")).unwrap();
-        rig.review.note_change(Some(&[rig.ws_text.clone()]));
-        rig.seal("s1", &token).await;
-
-        rig.review.set_recovery_test_hooks(Some(Arc::new(RecoveryTestHooks { crash_at: std::sync::Mutex::new(Some(point)), ..Default::default() })));
-
-        let listed = rig.changes("s1", &cp).await;
-        let rev = listed["revision"].as_f64().unwrap();
-        let err = rig.review.revert_turn_changes("s1", &cp, None, rev).await.unwrap_err();
-        assert!(err.message.contains("simulated crash"), "{point:?}: {err}");
-
-        // Restart process and reconcile from durable intent journal!
-        rig.restart().await;
-        let after_restart = rig.changes("s1", &cp).await;
-        let rev_after = after_restart["revision"].as_f64().unwrap();
-
-        // Zero leftover `.mixdog-rec-*.tmp` stage/displacement files in user's folder after reconcile!
-        let leftover_temps: Vec<String> = std::fs::read_dir(&rig.ws)
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.starts_with(".mixdog-rec-"))
-            .collect();
-        assert!(leftover_temps.is_empty(), "{point:?}: leftover temp files after reconciliation: {leftover_temps:?}");
-
-        // Retry undo: completes any remaining path and NEVER redoes completed rows.
-        let retry = rig.review.revert_turn_changes("s1", &cp, None, rev_after).await.unwrap();
-        let retry_res = parse_undo_result(&retry);
-        assert_ne!(retry_res.status, TurnUndoSummaryStatus::Partial, "{point:?}: {retry_res:?}");
-        assert_eq!(rig.read_bytes("a.txt").as_deref(), Some(b"a-orig\n".as_slice()), "{point:?}");
-        assert_eq!(rig.read_bytes("b.txt").as_deref(), Some(b"b-orig\n".as_slice()), "{point:?}");
-
-        // Second undo after completion does not redo completed rows!
-        let rev_done = retry["revision"].as_f64().unwrap();
-        let second = rig.review.revert_turn_changes("s1", &cp, None, rev_done).await.unwrap();
-        let second_res = parse_undo_result(&second);
-        assert_eq!(second_res.status, TurnUndoSummaryStatus::Unchanged, "{point:?}: {second_res:?}");
-        assert!(second_res.outcomes.iter().all(|o| o.status == TurnUndoPathStatus::AlreadyInTargetState));
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn after_blob_write() {
+        crash_then_retry(0, RecoveryCrashPoint::AfterBlobWrite).await;
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn after_intent_write() {
+        crash_then_retry(1, RecoveryCrashPoint::AfterIntentWrite).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn between_displace_and_place() {
+        crash_then_retry(2, RecoveryCrashPoint::BetweenDisplaceAndPlace).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn after_fs_effect_before_completion() {
+        crash_then_retry(3, RecoveryCrashPoint::AfterFsEffectBeforeCompletion).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn after_completion_before_record_update() {
+        crash_then_retry(4, RecoveryCrashPoint::AfterCompletionBeforeRecordUpdate).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn after_record_update_before_intent_cleanup() {
+        crash_then_retry(5, RecoveryCrashPoint::AfterRecordUpdateBeforeIntentCleanup).await;
+    }
+}
+
+async fn crash_then_retry(idx: usize, point: RecoveryCrashPoint) {
+    let mut rig = RecoveryRig::new_seeded_git("recovery-crash-ab", &[("a.txt", b"a-orig\n"), ("b.txt", b"b-orig\n")]);
+    let cp = format!("cp-crash-{idx}");
+    let token = rig.begin("s1", &cp).await;
+    rig.wait_start_capture_done("s1").await;
+    rig.write_bytes("a.txt", b"a-shell\n");
+    std::fs::remove_file(rig.ws.join("b.txt")).unwrap();
+    rig.review.note_change(Some(&[rig.ws_text.clone()]));
+    rig.seal("s1", &token).await;
+
+    rig.review.set_recovery_test_hooks(Some(Arc::new(RecoveryTestHooks { crash_at: std::sync::Mutex::new(Some(point)), ..Default::default() })));
+
+    let listed = rig.changes("s1", &cp).await;
+    let rev = listed["revision"].as_f64().unwrap();
+    let err = rig.review.revert_turn_changes("s1", &cp, None, rev).await.unwrap_err();
+    assert!(err.message.contains("simulated crash"), "{point:?}: {err}");
+
+    // Restart process and reconcile from durable intent journal!
+    rig.restart().await;
+    let after_restart = rig.changes("s1", &cp).await;
+    let rev_after = after_restart["revision"].as_f64().unwrap();
+
+    // Zero leftover `.mixdog-rec-*.tmp` stage/displacement files in user's folder after reconcile!
+    let leftover_temps: Vec<String> =
+        std::fs::read_dir(&rig.ws).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(".mixdog-rec-")).collect();
+    assert!(leftover_temps.is_empty(), "{point:?}: leftover temp files after reconciliation: {leftover_temps:?}");
+
+    // Retry undo: completes any remaining path and NEVER redoes completed rows.
+    let retry = rig.review.revert_turn_changes("s1", &cp, None, rev_after).await.unwrap();
+    let retry_res = parse_undo_result(&retry);
+    assert_ne!(retry_res.status, TurnUndoSummaryStatus::Partial, "{point:?}: {retry_res:?}");
+    assert_eq!(rig.read_bytes("a.txt").as_deref(), Some(b"a-orig\n".as_slice()), "{point:?}");
+    assert_eq!(rig.read_bytes("b.txt").as_deref(), Some(b"b-orig\n".as_slice()), "{point:?}");
+
+    // Second undo after completion does not redo completed rows!
+    let rev_done = retry["revision"].as_f64().unwrap();
+    let second = rig.review.revert_turn_changes("s1", &cp, None, rev_done).await.unwrap();
+    let second_res = parse_undo_result(&second);
+    assert_eq!(second_res.status, TurnUndoSummaryStatus::Unchanged, "{point:?}: {second_res:?}");
+    assert!(second_res.outcomes.iter().all(|o| o.status == TurnUndoPathStatus::AlreadyInTargetState));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

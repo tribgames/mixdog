@@ -812,8 +812,9 @@ async fn corrupt_ownership_manifest_blocks_new_and_refresh_captures_without_unat
 /// Partial shadow directory removal keeps the ownership manifest (`removing = true`) until every
 /// other entry is gone so retries after restart still discover and remove the directory, while a
 /// new owner capturing before retry clears the stale marker and is never deleted by the retry.
+/// Each case has its own workspace and data folder, so each is a test of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn partial_shadow_removal_preserves_retry_evidence_and_protects_new_owner() {
+async fn partial_shadow_removal_preserves_retry_evidence_across_restart() {
     let dir = tempfile::tempdir().unwrap();
     let base = PathBuf::from(plain(&dir.path().canonicalize().unwrap()));
 
@@ -884,6 +885,12 @@ async fn partial_shadow_removal_preserves_retry_evidence_and_protects_new_owner(
     restarted_retry.purge_session_checkpoints("s1").await.unwrap();
     assert!(shadow_dirs(&data).is_empty(), "retry after partial removal must finish removing shadow dir");
     assert!(stale_path.is_file(), "stale sibling snapshot metadata must remain untouched");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn partial_shadow_removal_protects_a_new_owner_from_the_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = PathBuf::from(plain(&dir.path().canonicalize().unwrap()));
 
     // 2. Partial failure followed by a new owner `s2` capturing before `s1` retries.
     let (ws2, data2) = (base.join("ws2"), base.join("data2"));
@@ -912,6 +919,11 @@ async fn partial_shadow_removal_preserves_retry_evidence_and_protects_new_owner(
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&stuck_dir2, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if std::fs::File::create(stuck_dir2.join(".root_probe")).is_ok() {
+            let _ = std::fs::remove_file(stuck_dir2.join(".root_probe"));
+            let _ = std::fs::set_permissions(&stuck_dir2, std::fs::Permissions::from_mode(0o755));
+            return;
+        }
     }
 
     let rev2_retry = review_at(&data2);
@@ -946,6 +958,13 @@ async fn partial_shadow_removal_preserves_retry_evidence_and_protects_new_owner(
     // Purging `s2` later removes the entire shadow directory including leftover files.
     rev2_retry.purge_session_checkpoints("s2").await.unwrap();
     assert!(shadow_dirs(&data2).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn partial_shadow_removal_exemption_needs_removing_and_an_untainted_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = PathBuf::from(plain(&dir.path().canonicalize().unwrap()));
+    let absent_oid = "deadbeef".repeat(5);
 
     // 3. Do not extend the certified partial-removal exemption when `removing` was never set, on a
     // legacy/tainted manifest, or when a full Git repo layout still holds a live surviving OID.
@@ -984,6 +1003,12 @@ async fn partial_shadow_removal_preserves_retry_evidence_and_protects_new_owner(
     rev3_check.purge_session_checkpoints("s1").await.unwrap();
     assert!(shadow3.is_dir(), "legacy manifest must never be deleted even when removing=true");
     assert_ne!(read_manifest_json(&shadow3)["removing"], Value::Bool(true));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn partial_shadow_removal_exemption_never_covers_an_intact_layout_holding_a_live_oid() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = PathBuf::from(plain(&dir.path().canonicalize().unwrap()));
 
     // Intact repo layout with `removing = true` still protects a live surviving OID.
     let (ws4, data4) = (base.join("ws4"), base.join("data4"));
