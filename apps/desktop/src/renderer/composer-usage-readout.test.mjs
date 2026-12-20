@@ -184,9 +184,9 @@ const totals = {
   speedMs: 15000,
 };
 
-// A turn starting swaps the session's "48 tok/s" for the live "413 tok/s" and
+// A turn's first billed call swaps the session's "48 tok/s" for the turn's "413 tok/s" and
 // back: at no width may that flip the line between the worded and icon form.
-test('the usage line keeps its form when a call starts streaming and when it ends', async (t) => {
+test('the usage line keeps its form when the turn’s figure replaces the session’s and when it ends', async (t) => {
   const { createRoot } = await import('react-dom/client');
   const { act } = React;
   const resizes = [];
@@ -259,7 +259,7 @@ test('a token total or cache share growing keeps the width the composer line res
   assert.equal(formatCompactTokens(999_949_999).length <= '000.0M'.length, true);
 });
 
-test('tok/s is timed output over request time; cache hit is read over the whole prompt', () => {
+test('tok/s is the timed output over its time; cache hit is read over the whole prompt', () => {
   const usage = sessionUsageTotals({ usageReadout: totals });
   assert.equal(outputTokensPerSecond(usage), 48);
   assert.equal(cacheHitShare(usage), 38000 / (1200 + 38000 + 2100));
@@ -294,9 +294,9 @@ test('tok/s is the generation-time rate (first-token wait left out); older recor
   );
 });
 
-// Two calls that each waited 3 s for the first token and streamed 120 tokens in 2 s: the live figure read 60 tok/s while
-// they streamed, and the figure after the turn reads the same, not 24 over request time.
-test('the settled tok/s leaves out the first-token wait, matching the live figure of the turn', () => {
+// Two calls that each waited 3 s for the first token and generated 120 tokens in 2 s: the turn's figure read 60 tok/s once
+// each was billed, and the figure after the turn reads the same, not 24 over request time.
+test('the settled tok/s leaves out the first-token wait, matching the turn’s figure', () => {
   const usageReadout = {
     input: 2000,
     output: 240,

@@ -206,8 +206,8 @@ export function composerReadoutParts(usage: SessionUsageTotals | null, liveSpeed
   };
 }
 
-/** The readout's three items, null where there is no data. `liveSpeed`
- *  replaces the session speed while a call streams. */
+/** The readout's three items, null where there is no data. `liveSpeed` (the running turn's billed output over its calls'
+ *  generation time) replaces the session speed once a call of the turn is billed, until the turn ends. */
 export function usageReadoutParts(usage: SessionUsageTotals | null, liveSpeed: number | null = null): ReadoutParts {
   const total = totalTokens(usage);
   const speed = liveSpeed ?? outputTokensPerSecond(usage);

@@ -552,12 +552,13 @@ impl mixdog_ai::registry::accounting::UsagePricing for NoPrices {
 
 /// Through the production accounting wrapper, a response whose every event, its first item's opening included, arrived
 /// after it was generated has no generation window: the ledger write its terminal event waits on comes after the wire, and
-/// is no wait for output.
+/// is no wait for output. The consumer's second over what it was handed would read 600 tok/s, a believable rate.
 #[tokio::test]
 async fn an_accounted_response_that_arrived_whole_has_no_generation_window() {
     let clock = Arc::new(FixedClock(AtomicI64::new(1_000)));
     let usage = Step::Event(StreamEvent::Usage(mixdog_core_api::domain::provider::Usage { input_tokens: 10, output_tokens: 600, ..Default::default() }));
-    let whole = turn(vec![elapse(&clock, 6_000), Step::Event(StreamEvent::OutputStarted), text("answer"), usage, done(StopReason::EndTurn)]);
+    let whole =
+        turn(vec![elapse(&clock, 6_000), Step::Event(StreamEvent::OutputStarted), work(&clock, 1_000), text("answer"), usage, done(StopReason::EndTurn)]);
     let scripted = Arc::into_inner(Scripted::new(vec![whole])).expect("one owner");
     let inner: Arc<dyn ProviderAdapter> = Arc::new(Scripted { id: ProviderId::from("anthropic"), ..scripted });
     let ledger: Arc<dyn mixdog_ai::registry::accounting::UsageSink> = Arc::new(SlowLedger);
@@ -565,9 +566,63 @@ async fn an_accounted_response_that_arrived_whole_has_no_generation_window() {
     let accounted = mixdog_ai::registry::accounted::AccountedAdapter::wrap(inner, "anthropic", Arc::new(deps));
     let h = Harness { clock, ..Harness::with_adapter(accounted) };
     finish(h.run(config(), Vec::new(), vec![AgentMessage::user("go")])).await;
-    let windows: Vec<_> =
-        h.observer.events().into_iter().filter_map(|e| if let RunEvent::Usage { delta, .. } = e { Some(delta.generation_ms) } else { None }).collect();
-    assert_eq!(windows, [None]);
+    assert_eq!(generation_windows(&h), [None]);
+}
+
+fn generation_windows(h: &Harness) -> Vec<Option<u64>> {
+    h.observer.events().into_iter().filter_map(|e| if let RunEvent::Usage { delta, .. } = e { Some(delta.generation_ms) } else { None }).collect()
+}
+
+/// The generation window ends with the wire: what the stream hands over after its terminal event is in (the key pool's
+/// account change, written to the store first) is no generation.
+#[tokio::test]
+async fn the_generation_window_ends_when_the_wire_closes() {
+    let clock = Arc::new(FixedClock(AtomicI64::new(1_000)));
+    let usage = Step::Event(StreamEvent::Usage(mixdog_core_api::domain::provider::Usage { input_tokens: 10, output_tokens: 2_000, ..Default::default() }));
+    let store = Arc::clone(&clock);
+    let account_write: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> = Box::pin(async move {
+        store.0.fetch_add(5_000, Ordering::Relaxed);
+        tokio::task::yield_now().await;
+    });
+    let changed = mixdog_core_api::domain::provider::AccountStage::Changed { provider: "anthropic".into(), account_id: "k2".into(), at: 7 };
+    let script = vec![
+        turn(vec![
+            elapse(&clock, 500),
+            Step::Event(StreamEvent::OutputStarted),
+            elapse(&clock, 1_000),
+            text("answer"),
+            usage,
+            call("c1", "echo", json!({})),
+            Step::Ledger(account_write, "the account's write"),
+            Step::Event(StreamEvent::AccountStage(changed)),
+            done(StopReason::ToolUse),
+        ]),
+        turn(vec![text("ok"), done(StopReason::EndTurn)]),
+    ];
+    let scripted = Arc::into_inner(Scripted::new(script)).expect("one owner");
+    let h = Harness { clock, provider: Arc::new(Scripted { id: ProviderId::from("anthropic"), ..scripted }), ..Harness::new(Vec::new()) };
+    finish(h.run(config(), vec![Echo::tool()], vec![AgentMessage::user("go")])).await;
+    assert_eq!(generation_windows(&h), [Some(1_000), None]);
+}
+
+/// A buffered response cut before its terminal event and carried on from its completed call keeps no window it never
+/// waited on the wire through: the consumer's second over it would read 2,000 tok/s.
+#[tokio::test]
+async fn a_cut_response_carried_on_keeps_no_window_it_never_waited_through() {
+    for cut in [true, false] {
+        let clock = Arc::new(FixedClock(AtomicI64::new(1_000)));
+        let usage = Step::Event(StreamEvent::Usage(mixdog_core_api::domain::provider::Usage { input_tokens: 10, output_tokens: 2_000, ..Default::default() }));
+        let mut buffered =
+            vec![elapse(&clock, 3_000), Step::Event(StreamEvent::OutputStarted), work(&clock, 1_000), text("x"), usage, call("c1", "echo", json!({}))];
+        if cut {
+            buffered.push(Step::Fail(ProviderError::transport(TransportFault::TruncatedStream, DeliveryState::Accepted)));
+        }
+        let script = vec![turn(buffered), turn(vec![text("fin"), done(StopReason::EndTurn)])];
+        let scripted = Arc::into_inner(Scripted::new(script)).expect("one owner");
+        let h = Harness { clock, provider: Arc::new(Scripted { id: ProviderId::from("anthropic"), ..scripted }), ..Harness::new(Vec::new()) };
+        finish(h.run(config(), vec![Echo::tool()], vec![AgentMessage::user("go")])).await;
+        assert_eq!(generation_windows(&h), [None, None], "cut: {cut}");
+    }
 }
 
 #[tokio::test]

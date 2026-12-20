@@ -355,9 +355,10 @@ async fn a_summary_call_counts_in_the_turns_speed_when_it_is_billed() {
     assert_eq!(speeds, [json!({ "outputTokens": 900.0, "ms": 2000.0 }), json!({ "outputTokens": 1200.0, "ms": 3000.0 })]);
 }
 
-/// The live output speed (`spinner.liveCall`) a tool call withdraws comes back with what the model streams once the calls are
-/// over, whether or not a usage report came in between: a run whose model reports its usage once, at the turn's end (an agent
-/// outside the loop), shows its speed after its first call as a provider's run does.
+/// The streaming call's live output estimate (`spinner.liveCall`, the turn's token count while it streams; the speed is
+/// `turnSpeed`) a tool call withdraws comes back with what the model streams once the calls are over, whether or not a usage
+/// report came in between: a run whose model reports its usage once, at the turn's end (an agent outside the loop), shows
+/// it after its first call as a provider's run does.
 #[tokio::test(start_paused = true)]
 async fn the_live_speed_comes_back_after_the_calls_without_a_usage_report_between() {
     use super::super::run::CallMark;
