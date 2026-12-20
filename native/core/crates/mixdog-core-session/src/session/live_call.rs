@@ -88,6 +88,7 @@ pub(crate) struct LiveOutput {
     reached: u64,
     /// Text the streaming call's failed attempts kept: the replay streams on after it.
     kept: u64,
+    /// What the attempt streaming now streamed.
     attempt: u64,
     published_at: Option<i64>,
     shown: Option<u64>,

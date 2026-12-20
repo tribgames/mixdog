@@ -396,7 +396,6 @@ struct DiskBacking {
 }
 
 /// The journal beside the file, as the writes left it.
-#[derive(Default)]
 struct Journal {
     /// The place of the last entry given one.
     seq: u64,

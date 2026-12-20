@@ -378,7 +378,6 @@ pub fn byline_runs(props: &BylineProps<'_>) -> Vec<Run> {
     // Glyph (2) + ' (' + ')'.
     let avail = props.columns - message_len - 5.0;
 
-    // The time and the output count are named once the turn has worked LIVE_META_AFTER_MS.
     let meta_shown = props.elapsed_ms >= LIVE_META_AFTER_MS;
     let timer_label = if meta_shown { format_duration(props.elapsed_ms, DurationOptions::default()) } else { String::new() };
     let timer_w = utf16_len(&timer_label) as f64;

@@ -53,7 +53,7 @@ export function buildSpinnerMeta({
     // Elapsed is never gated, so showing tokens with the first token keeps the
     // byline from growing a second field mid-turn; both arrive together.
     showTokens: tokens > 0,
-    thinkingText: thinkingParts ? 'thinking' : '',
+    thinkingText: spinnerThinkingLabel({ thinking, thinkingSince }),
     thinkingActive: Boolean(thinkingParts),
     // Quiet-time cue: structured for the desktop's i18n, English for the TUI;
     // `escalated` once the silence reaches the stall watchdog's warn point.

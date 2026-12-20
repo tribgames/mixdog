@@ -15,6 +15,7 @@ use mixdog_core_config::config::harness::parse_project_instruction;
 use mixdog_core_config::config::harness::parse_system_rule;
 use mixdog_core_config::config::harness::project_instruction_path;
 use mixdog_core_config::config::harness::project_instruction_slug;
+use mixdog_core_config::config::harness::user_system_rule_path;
 use mixdog_core_config::config::hidden_agents::hidden_agents;
 use mixdog_core_domains::domains::instructions::SharedRuleCondition;
 use mixdog_core_domains::domains::instructions::decode_file;
@@ -125,7 +126,7 @@ pub fn read_base_rule_files(files: &dyn PromptFiles, plugin_root: &Path, data_di
         }
     }
     for id in custom_system_rule_ids(files, data_dir) {
-        files.read(&data_dir.join("rules").join("shared").join(format!("{id}.md")));
+        files.read(&user_system_rule_path(data_dir, &id));
     }
 }
 

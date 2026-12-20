@@ -120,10 +120,11 @@ export function useInstructionFiles(
   const deleteRule = useCallback(
     async (
       capability: DesktopCapability,
-      args: unknown[],
       group: InstructionGroup,
-      id: string
+      id: string,
+      expectedRevision?: string
     ): Promise<HarnessMutationOutcome<void>> => {
+      const args = expectedRevision !== undefined ? [id, expectedRevision] : [id];
       try {
         const raw = await run<unknown>(capability, args, 'instruction-write', false, false, 'throw');
         if (raw === undefined) return { ok: false, conflict: false };
@@ -138,14 +139,12 @@ export function useInstructionFiles(
   );
 
   const deleteModelRule = useCallback(
-    (id: string, expectedRevision?: string) =>
-      deleteRule('deleteModelRule', expectedRevision !== undefined ? [id, expectedRevision] : [id], 'model', id),
+    (id: string, expectedRevision?: string) => deleteRule('deleteModelRule', 'model', id, expectedRevision),
     [deleteRule]
   );
 
   const deleteSystemRule = useCallback(
-    (id: string, expectedRevision?: string) =>
-      deleteRule('deleteSystemRule', expectedRevision !== undefined ? [id, expectedRevision] : [id], 'shared', id),
+    (id: string, expectedRevision?: string) => deleteRule('deleteSystemRule', 'shared', id, expectedRevision),
     [deleteRule]
   );
 
