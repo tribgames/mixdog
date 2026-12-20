@@ -489,6 +489,10 @@ export function isTranscriptHiddenToolRow(row: {
   completedCount?: unknown;
   imported?: unknown;
 }): boolean {
+  // A background tool call's report card is judged as the tool it ran; a question's shows only as the question's card.
+  const reported = node.reportedToolName(row.name, row.args);
+  if (reported && (node.isQuestionToolName(reported) || node.isTranscriptHiddenToolItem({ name: reported, result: row.result })))
+    return true;
   const target = node.toolCallDisplayIdentity(row.name, row.args);
   if (
     node.isTranscriptHiddenControlToolName(target.name) ||

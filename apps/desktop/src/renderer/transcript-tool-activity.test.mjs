@@ -2187,3 +2187,27 @@ test('a live tool call that fails with empty output stays visible instead of van
   );
   assert.equal(storedRows.length, liveRows.length);
 });
+
+const reportCard = (tool) => ({
+  kind: 'tool',
+  id: `report-${tool}`,
+  name: 'task',
+  args: { type: 'result', status: 'completed', task_id: 'task_call_1', surface: 'tool', ...(tool ? { tool } : {}) },
+  result: 'Status: done',
+  completedAt: 1,
+});
+
+test('a background tool call report card reads as the tool it ran, else as a task status', () => {
+  const card = (tool) => desktopToolActivityItemPresentation(reportCard(tool)).title;
+  assert.equal(card('explore'), 'Code exploration');
+  assert.equal(card('call_tool'), 'Task status');
+  assert.equal(card('some_unknown_tool'), 'Task status');
+  assert.equal(card(undefined), 'Task status');
+});
+
+test('a background call of a tool the transcript hides reports in no row', () => {
+  const shown = (tool) => mergeToolRows([reportCard(tool)]).map((item) => item.id);
+  for (const hidden of ['ask_user', 'handoff_user', 'todo', 'load_tool']) assert.deepEqual(shown(hidden), [], hidden);
+  assert.deepEqual(shown('explore'), ['report-explore']);
+  assert.deepEqual(shown(undefined), ['report-undefined']);
+});

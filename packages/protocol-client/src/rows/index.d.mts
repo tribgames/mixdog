@@ -70,6 +70,8 @@ export function toolResultDisplay(
 export function isTranscriptHiddenControlToolName(name: unknown): boolean;
 export function isTranscriptHiddenToolItem(item: { name?: unknown; result?: unknown } | null | undefined): boolean;
 export function isTranscriptSkillToolName(name: unknown): boolean;
+export function isQuestionToolName(name: unknown): boolean;
+export function reportedToolName(name: unknown, args: unknown): string;
 export function toolCallDisplayIdentity(
   name: unknown,
   args: unknown

@@ -208,6 +208,19 @@ export function isTranscriptHiddenControlToolName(name) {
   return TRANSCRIPT_HIDDEN_CONTROL_TOOL_NAMES.has(normalizeTranscriptToolName(name));
 }
 
+const QUESTION_TOOL_NAMES = new Set(['ask_user', 'handoff_user']);
+
+/** A question tool: the transcript draws its call as the question's own card, never as a tool row. */
+export function isQuestionToolName(name) {
+  return QUESTION_TOOL_NAMES.has(normalizeTranscriptToolName(name));
+}
+
+/** The tool a background tool call's report card ran (`task` with `args.type: 'result'` and `args.tool`), else ''. */
+export function reportedToolName(name, args) {
+  if (normalizeTranscriptToolName(name) !== 'task' || !args || typeof args !== 'object') return '';
+  return args.type === 'result' && typeof args.tool === 'string' ? args.tool : '';
+}
+
 export function isTranscriptSkillToolName(name) {
   return TRANSCRIPT_SKILL_TOOL_RE.test(normalizeTranscriptToolName(name));
 }

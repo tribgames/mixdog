@@ -26,6 +26,7 @@ import { deriveToolOutcomeTone } from '../../../../packages/protocol-client/src/
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { cancelledCallWasStopped, toolResultControlStatus } from '../../../../packages/protocol-client/src/rows/tool-status.mjs';
+import { reportedToolName } from '../../../../packages/protocol-client/src/rows/index.mjs';
 
 export {
   boundedTextOf,
@@ -458,6 +459,12 @@ function desktopToolActivityUnit(
   /** How many of the unit one call covers (3 files in one read). */
   count: number;
 } {
+  // A background tool call's report card (`task`, `args.tool`) reads as the tool it ran, when the transcript knows it.
+  const reported = reportedToolName(rawName, rawArgs);
+  if (reported) {
+    const unit = desktopToolActivityUnit(reported, {}, described);
+    if (unit.category !== 'Other') return unit;
+  }
   const { name, args } = desktopToolDisplayIdentity(rawName, rawArgs);
   const modeledName = desktopToolActivityModeledName(name, args);
   const surface = formatToolSurface(modeledName, args);

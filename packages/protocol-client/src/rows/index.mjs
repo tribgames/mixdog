@@ -21,9 +21,11 @@ export {
   withCancelledResultMarker,
 } from './tool-result-status.mjs';
 export {
+  isQuestionToolName,
   isTranscriptHiddenControlToolName,
   isTranscriptHiddenToolItem,
   isTranscriptSkillToolName,
+  reportedToolName,
 } from '../shared/tool-execution-contract.mjs';
 export { toolCallDisplayIdentity } from './tool-primitives.mjs';
 export { toolResultTerminalStatus } from './tool-status.mjs';

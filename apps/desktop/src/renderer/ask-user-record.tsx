@@ -1,4 +1,5 @@
 import { isValidElement, type ReactElement, type ReactNode } from 'react';
+import { isQuestionToolName } from '../../../../packages/protocol-client/src/rows/index.mjs';
 import { askUserResultText } from '../../../../packages/protocol-client/src/session-state.ts';
 import { loginSiteLabel } from '../shared/login-site';
 import type { TranscriptItem } from './desktop-types';
@@ -13,7 +14,7 @@ import { askUserAnswers, askUserChatReply, toolActivityResultValue } from './tra
 function askUserArgs(item: TranscriptItem): Record<string, unknown> | null {
   if (item.kind !== 'tool') return null;
   const identity = desktopToolDisplayIdentity(item.name, item.args);
-  return identity.name === 'ask_user' || identity.name === 'handoff_user' ? (asRecord(identity.args) ?? {}) : null;
+  return isQuestionToolName(identity.name) ? (asRecord(identity.args) ?? {}) : null;
 }
 
 /** An ask_user call that has its result: it renders as a card, not a tool row. */

@@ -224,7 +224,12 @@ fn is_background_error_only_body(body: &str, error: &str) -> bool {
     line == err || line == format!("Error: {err}") || js_trim(&stripped) == err
 }
 
+/// The tool a detached tool call's notification names (`Tool call "<tool>" <status>`).
+static TOOL_CALL_SUMMARY: LazyLock<JsRegex> = LazyLock::new(|| re(r#"^Tool call "([^"]+)" "#, ""));
+
 fn task_notification_card(n: TaskNotification, value: &str) -> Parsed {
+    let tool = TOOL_CALL_SUMMARY.captures(&n.summary).and_then(|c| c.get(1)).unwrap_or_default();
+    let name = [n.surface.as_str(), tool].into_iter().find(|name| CARD_SURFACES.contains(name)).unwrap_or("task").to_owned();
     let args = Obj::default()
         .put("type", "result")
         .put("status", n.status.clone())
@@ -232,9 +237,10 @@ fn task_notification_card(n: TaskNotification, value: &str) -> Parsed {
         .put("surface", n.surface.clone())
         .non_empty("tag", &n.tag)
         .non_empty("label", &n.tag)
-        .non_empty("error", &n.error);
+        .non_empty("error", &n.error)
+        .non_empty("tool", tool);
     Parsed {
-        name: n.surface.clone(),
+        name,
         label: n.status.clone(),
         args: args.0,
         result: first(&[&n.result, &n.error, &n.summary]).to_owned(),
@@ -629,6 +635,22 @@ mod background_envelope_tests {
         assert_eq!((parsed.name.as_str(), parsed.label.as_str(), parsed.result.as_str()), ("shell", "completed", "Shell task done"));
         assert_eq!(parsed.args, args(json!({ "type": "result", "status": "completed", "task_id": "t1", "surface": "shell" })));
         assert_eq!(parsed.is_error, Some(json!(false)));
+    }
+
+    /// A detached tool call's notification (`Tool call "<tool>" …`, surface `tool`) is the card of the tool it ran when
+    /// that tool has one, else a task's card: never a card named `tool`, which shows as a bare "Tool" row.
+    #[test]
+    fn a_tool_call_notification_is_a_card_of_its_tool_or_a_task() {
+        let notification = |tool: &str| {
+            format!(
+                "<task-notification>\n<task-id>task_call_1</task-id>\n<status>completed</status>\n<summary>Tool call \"{tool}\" completed</summary>\n<result>\nfound\n</result>\n</task-notification>"
+            )
+        };
+        for (tool, name) in [("web_search", "web_search"), ("explore", "task"), ("call_tool", "task")] {
+            let parsed = parse_background_task_envelope(&notification(tool)).unwrap();
+            assert_eq!((tool, parsed.name.as_str(), parsed.result.as_str()), (tool, name, "found"));
+            assert_eq!((&parsed.args["surface"], &parsed.args["tool"]), (&json!("tool"), &json!(tool)));
+        }
     }
 
     #[test]

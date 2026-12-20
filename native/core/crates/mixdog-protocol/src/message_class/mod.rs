@@ -173,14 +173,20 @@ impl user_text::Blobs for NoParts {
 
 /// The card a stored row's `meta.taskCard` stands for. A card that holds its `rawResult` is read as stored (every card
 /// written before its texts were left to the content, and one of a row whose content is no plain text); one without it
-/// takes `result` and `rawResult` from the row's own content, by the classification that wrote it ([`user_row`]).
+/// takes `result` and `rawResult` from the row's own content, by the classification that wrote it ([`user_row`]). A card
+/// named `tool` (a detached tool call's notification, stored before it was named by its tool) takes the name and
+/// arguments the classification gives it now.
 pub fn task_card(message: &Value) -> Option<Value> {
     let mut card = message.get("meta")?.get(TASK_CARD).filter(|card| card.is_object())?.clone();
-    if card.get("rawResult").is_some() {
+    let has_texts = card.get("rawResult").is_some();
+    let unnamed = card.get("name").and_then(Value::as_str) == Some("tool");
+    if has_texts && !unnamed {
         return Some(card);
     }
     if let Shown::Card(built) = user_row(message, &mut UserText::new(&NoParts)) {
-        for key in CONTENT_CARD_FIELDS {
+        let keys: &[&str] = if has_texts { &[] } else { &CONTENT_CARD_FIELDS };
+        let renamed: &[&str] = if unnamed { &["name", "args"] } else { &[] };
+        for key in keys.iter().chain(renamed).copied() {
             if let Some(value) = built.get(key) {
                 card[key] = value.clone();
             }
@@ -302,5 +308,26 @@ mod skill_row_tests {
         }
         let mut typed = json!({ "role": "user", "content": "Steps." });
         assert_eq!(row_facts(&mut typed, &mut UserText::new(&NoParts)).map(|facts| facts.visible), Some(true));
+    }
+
+    /// A card stored named `tool` (a detached tool call's notification, before such cards were named) reads as the card the
+    /// row's text gives now; its other stored members stay.
+    #[test]
+    fn a_stored_card_named_tool_takes_its_name_from_its_text() {
+        let content = "<task-notification>\n<task-id>task_call_1</task-id>\n<status>completed</status>\n<summary>Tool call \"web_search\" completed</summary>\n<result>\nfound\n</result>\n</task-notification>";
+        let stored =
+            json!({ "name": "tool", "args": { "type": "result", "status": "completed", "task_id": "task_call_1", "surface": "tool" }, "isError": false });
+        let execution = json!({ "surface": "tool", "id": "task_call_1", "status": "completed" });
+        let row = json!({ "role": "user", "content": content, "meta": { "source": "task-notification", "execution": execution, "taskCard": stored } });
+        let card = super::task_card(&row).expect("a card");
+        assert_eq!(
+            (card["name"].as_str(), card["result"].as_str(), card["args"]["task_id"].as_str(), card["args"]["tool"].as_str()),
+            (Some("web_search"), Some("found"), Some("task_call_1"), Some("web_search"))
+        );
+        let mut with_texts = row.clone();
+        with_texts["meta"]["taskCard"]["rawResult"] = json!(content);
+        with_texts["meta"]["taskCard"]["result"] = json!("kept");
+        let card = super::task_card(&with_texts).expect("a card");
+        assert_eq!((card["name"].as_str(), card["result"].as_str()), (Some("web_search"), Some("kept")));
     }
 }
