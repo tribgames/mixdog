@@ -66,7 +66,7 @@ async function fixture(t) {
   const trashed = [];
   const grants = fakeGrants();
   const remove = registerDesktopIpc(
-    { webContents, isDestroyed: () => false },
+    { webContents, isDestroyed: () => false, on() {}, removeListener() {} },
     {
       subscribe: () => () => {},
       subscribeSessionStates: () => () => {},

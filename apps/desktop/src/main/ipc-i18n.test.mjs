@@ -12,7 +12,7 @@ test('file dialogs use the selected UI language without translating filesystem c
   const dialogs = [];
   let language = 'en';
   const remove = registerDesktopIpc(
-    { webContents, isDestroyed: () => false },
+    { webContents, isDestroyed: () => false, on() {}, removeListener() {} },
     {
       subscribe: () => () => {},
       subscribeSessionStates: () => () => {},

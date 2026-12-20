@@ -65,7 +65,7 @@ function fakeWindow(id) {
     isDestroyed: () => false,
     send: (channel, value) => sent.push([channel, value]),
   });
-  return { window: { webContents, isDestroyed: () => false }, webContents, sent };
+  return { window: { webContents, isDestroyed: () => false, on() {}, removeListener() {} }, webContents, sent };
 }
 
 /** Two windows on two connections behind one real router, as main wires them. */
