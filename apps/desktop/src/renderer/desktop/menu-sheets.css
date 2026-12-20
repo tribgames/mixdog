@@ -29,11 +29,15 @@ html[data-mixdog-mobile-tabs] [data-phone-sheet] {
   box-shadow: 0 -8px 28px rgb(0 0 0 / 32%);
   transform: none;
   animation: mx-sheet-in var(--mx-motion-slow) var(--mx-ease-emphasized) both;
+  /* A drag let go short of closing springs back to rest. */
+  transition: translate var(--mx-motion-slow) var(--mx-ease-emphasized);
 }
 html[data-mixdog-mobile-tabs] [data-phone-sheet="tall"] {
   height: calc(var(--mx-visible-height) * 0.6);
   max-height: calc(var(--mx-visible-height) * 0.9);
-  transition: height var(--mx-motion-slow) var(--mx-ease-emphasized);
+  transition:
+    height var(--mx-motion-slow) var(--mx-ease-emphasized),
+    translate var(--mx-motion-slow) var(--mx-ease-emphasized);
 }
 html[data-mixdog-mobile-tabs] [data-phone-sheet="tall"][data-sheet-expanded] {
   height: calc(var(--mx-visible-height) * 0.9);
@@ -41,11 +45,16 @@ html[data-mixdog-mobile-tabs] [data-phone-sheet="tall"][data-sheet-expanded] {
 html[data-mixdog-mobile-tabs] [data-phone-sheet][data-sheet-dragging] {
   transition: none;
 }
-html[data-mixdog-mobile-tabs] [data-phone-sheet][data-state="closing"] {
+/* Dragged away (phone-sheet.tsx leaveFromDrag), the exit runs on top of the
+   drag's translate, so the sheet leaves from where the finger let go; the
+   offset cleared under a held exit does not travel back. */
+html[data-mixdog-mobile-tabs] [data-phone-sheet]:is([data-state="closing"], [data-sheet-leaving]) {
+  pointer-events: none;
   animation: mx-sheet-out var(--mx-motion-base) var(--mx-ease-exit) both;
+  transition: none;
 }
 /* A route flyout names its own opening by its placement; as a sheet it rises like the rest. */
-html[data-mixdog-mobile-tabs] .route-sheet-flyout[data-phone-sheet][data-state="open"] {
+html[data-mixdog-mobile-tabs] .route-sheet-flyout[data-phone-sheet][data-state="open"]:not([data-sheet-leaving]) {
   animation-name: mx-sheet-in;
 }
 /* Over the input a composer palette is shown by the script that places it;
@@ -74,8 +83,17 @@ html[data-mixdog-mobile-tabs] [data-phone-sheet]:has(~ [data-phone-sheet]) {
   touch-action: none;
   animation: mx-sheet-scrim-in var(--mx-motion-slow) var(--mx-ease-standard) both;
 }
+/* It fades on the sheet's own exit clock as the last sheet is dragged away. */
+.mx-sheet-scrim[data-leaving] {
+  animation: mx-sheet-scrim-out var(--mx-motion-base) var(--mx-ease-exit) both;
+}
 @keyframes mx-sheet-scrim-in {
   from {
+    opacity: 0;
+  }
+}
+@keyframes mx-sheet-scrim-out {
+  to {
     opacity: 0;
   }
 }
