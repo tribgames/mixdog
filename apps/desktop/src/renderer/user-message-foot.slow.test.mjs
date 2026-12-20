@@ -680,3 +680,76 @@ test('a reply footer at the largest UI size and chat text keeps every part insid
   );
   assert.equal(seen.timeWhole, true, 'the time keeps its width');
 });
+
+test('a waiting message’s ✕ and “Send now” keep a sent message’s measure: icon gap, distance to the text, text size', async (t) => {
+  const css = await appStyles();
+  const browser = await launchPuppeteerBrowser(puppeteer, {
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
+    headless: true,
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  const measure = () =>
+    page.evaluate(async () => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const round = (value) => Math.round(value * 10) / 10;
+      const middle = (rect) => rect.left + rect.width / 2;
+      const glyph = (button) => button.querySelector('svg').getBoundingClientRect();
+      const sent = document.getElementById('prompt');
+      const waiting = document.getElementById('steered');
+      const sentIcons = [...sent.querySelectorAll('.message-user-actions .message-actions')].map(glyph);
+      const time = sent.querySelector('.message-time');
+      const copy = glyph(waiting.querySelector('.message-user-actions .message-actions'));
+      const cancel = glyph(waiting.querySelector('.message-steer-cancel'));
+      const action = waiting.querySelector('.message-steer-action');
+      const text = document.createRange();
+      text.selectNodeContents(action);
+      return {
+        sentApart: round(middle(sentIcons[1]) - middle(sentIcons[0])),
+        waitingApart: round(middle(cancel) - middle(copy)),
+        sentTextFromGlyph: round(time.getBoundingClientRect().left - sentIcons.at(-1).right),
+        waitingTextFromGlyph: round(text.getBoundingClientRect().left - cancel.right),
+        sentSize: getComputedStyle(time).fontSize,
+        waitingSize: getComputedStyle(action).fontSize,
+      };
+    });
+  const same = (seen, where) => {
+    assert.equal(seen.waitingApart, seen.sentApart, `${where}: the ✕ sits from the copy icon as the undo does`);
+    assert.equal(seen.waitingTextFromGlyph, seen.sentTextFromGlyph, `${where}: “Send now” starts where the time would`);
+    assert.equal(seen.waitingSize, seen.sentSize, `${where}: “Send now” is the time’s size`);
+  };
+
+  await page.setViewport({ width: PHONE_WIDTH + 24, height: 700, hasTouch: true });
+  await page.setContent(
+    `<!doctype html><html data-mixdog-theme="dark" data-mixdog-mobile-tabs="true"><body>
+      <section class="conversation transcript" style="width:${PHONE_WIDTH}px">${await rowsMarkup(true)}</section>
+    </body></html>`
+  );
+  await page.addStyleTag({ content: css });
+  const phone = await measure();
+  t.diagnostic(`phone ${JSON.stringify(phone)}`);
+  same(phone, 'phone');
+  assert.equal(phone.sentApart, 30, 'phone icons take the 28px tier');
+
+  await page.setViewport({ width: 900, height: 700 });
+  if (!(await page.evaluate(() => matchMedia('(hover: hover) and (pointer: fine)').matches))) {
+    t.diagnostic('no hover-capable pointer on this runner: the desktop measure not checked');
+    return;
+  }
+  await page.setContent(
+    `<!doctype html><html data-mixdog-theme="dark"><body>
+      <section class="conversation transcript" style="width:800px">${await rowsMarkup(false)}</section>
+    </body></html>`
+  );
+  await page.addStyleTag({ content: css });
+  // The icons show under the pointer; each row is measured hovered.
+  await page.hover('#prompt .message-body');
+  const sentDesk = await measure();
+  await page.hover('#steered .message-body');
+  const waitingDesk = await measure();
+  const desktop = { ...waitingDesk, sentApart: sentDesk.sentApart, sentTextFromGlyph: sentDesk.sentTextFromGlyph };
+  t.diagnostic(`desktop ${JSON.stringify(desktop)}`);
+  same(desktop, 'desktop');
+  assert.equal(desktop.sentApart, 26, 'desktop icons keep 24px');
+});
