@@ -60,7 +60,7 @@ test('#597: stageWeb strips desktop-only template hints, preserves desktop build
     const outputDir = join(workDir, 'relay-renderer');
     const cacheDir = join(workDir, 'cache');
 
-    // 9 base + 117 web chunks = 126 active web assets (<= 128); desktop hints add query font + 10 desktop-only chunks (> 128 total).
+    // 9 base + 245 web chunks = 254 active web assets (<= 256); desktop hints add query font + 10 desktop-only chunks (> 256 total).
     const desktopHints = [
       '<link rel="preload" href="./assets/codicon-CMYWzYni.ttf?9aab6318a6710999273bab9c78a9fd71" as="font" type="font/ttf" crossorigin data-mixdog-surface="desktop">',
       '<link rel="preload" href="./assets/seti-BYvugthT.woff" as="font" type="font/woff" crossorigin data-mixdog-surface="desktop">',
@@ -70,7 +70,7 @@ test('#597: stageWeb strips desktop-only template hints, preserves desktop build
         `<link rel="modulepreload" crossorigin data-mixdog-surface="desktop" href="./assets/desktop-${String(i).padStart(4, '0')}bbbb.js">`
       );
     }
-    const { indexHtml, webHints } = writeRendererFixture(sourceDir, { webChunks: 117, desktopHints });
+    const { indexHtml, webHints } = writeRendererFixture(sourceDir, { webChunks: 245, desktopHints });
     writeFileSync(join(sourceDir, 'assets/codicon-CMYWzYni.ttf'), 'codicon');
     writeFileSync(join(sourceDir, 'assets/seti-BYvugthT.woff'), 'seti');
     for (let i = 0; i < 10; i += 1) {
@@ -84,7 +84,7 @@ test('#597: stageWeb strips desktop-only template hints, preserves desktop build
     const ready = inspectRenderer(outputDir);
     assert.equal(ready.status, 'ready');
     assert.equal(ready.version, VERSION);
-    assert.equal(ready.assets, 126);
+    assert.equal(ready.assets, 254);
 
     // Original desktop build stays untouched.
     assert.equal(readFileSync(join(sourceDir, 'index.html'), 'utf8'), indexHtml);
@@ -128,7 +128,7 @@ test('#597: incomplete web builds and strict readiness violations fail staging',
 
     const overCapSrc = join(workDir, 'over-cap');
     const overCapOut = join(workDir, 'over-cap-out');
-    writeRendererFixture(overCapSrc, { webChunks: 120 }); // 9 + 120 = 129 > 128
+    writeRendererFixture(overCapSrc, { webChunks: 248 }); // 9 + 248 = 257 > 256
     await assert.rejects(() => stageWeb({ sourceDir: overCapSrc, outputDir: overCapOut, cacheDir }), /exceeds limit/);
     assert.equal(existsSync(overCapOut), false);
   } finally {

@@ -5,7 +5,7 @@ import { readReleaseIndex } from './renderer-releases.mjs';
 import { resolveStaticTarget } from './static-http.mjs';
 
 const MAX_DOCUMENT_BYTES = 128 * 1024;
-const MAX_ASSETS = 128;
+const MAX_ASSETS = 256;
 
 function assetPath(value) {
   const path = String(value || '')
