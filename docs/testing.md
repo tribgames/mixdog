@@ -480,6 +480,12 @@ benchmark fixtures and the relay pages). They were found by a scan of the core's
 `release-gate-wiring.slow.test.mjs` runs the scan: a core source that reads a path outside the set fails it, and a reach to the
 repository root it cannot resolve fails it until `REVIEWED` says what that code reads.
 
+A push that changes only `native/core` runs the desktop and root lanes only when it touches a core path they read:
+`DESKTOP_CORE` and `RUNTIME_CORE` in the `changes` job of `release-gate.yml` list them, and the full gate runs every lane anyway.
+`scripts/ci/lane-core-reads.mjs`, a step of `changes`, follows the imports of every desktop and root lane test, the desktop
+sources and the build and test scripts the lanes run, and fails when one of them reads a `native/core` path neither list matches.
+A test that starts reading a new core path adds that path to the list of its lane.
+
 The `complete` job covers every other job: one whose own `if` selected it must have
 succeeded, so a selected job that ends skipped fails the gate; a job that was not selected may be skipped. Each job's `if` is
 repeated in `complete` and compared by `scripts/ci/release-gate-wiring.slow.test.mjs`, so a job added without its line fails that
