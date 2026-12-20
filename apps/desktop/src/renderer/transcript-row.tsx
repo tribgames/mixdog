@@ -293,11 +293,9 @@ export const TranscriptViewerDeviceContext = createContext<string | null>('');
 
 const streamingRowCounts = new Map<string, number>();
 const streamingRowListeners = new Map<string, Set<() => void>>();
-const anyRowStreamingListeners = new Set<() => void>();
 
 function notifyRowStreaming(key: string): void {
   for (const listener of [...(streamingRowListeners.get(key) ?? [])]) listener();
-  for (const listener of [...anyRowStreamingListeners]) listener();
 }
 
 export function subscribeRowStreaming(key: string, listener: () => void): () => void {
@@ -312,19 +310,6 @@ export function subscribeRowStreaming(key: string, listener: () => void): () => 
     bucket.delete(listener);
     if (bucket.size === 0 && streamingRowListeners.get(key) === bucket) streamingRowListeners.delete(key);
   };
-}
-
-/** Told whenever any row starts or stops streaming visually. */
-export function subscribeAnyRowStreaming(listener: () => void): () => void {
-  anyRowStreamingListeners.add(listener);
-  return () => {
-    anyRowStreamingListeners.delete(listener);
-  };
-}
-
-/** The keys of the rows streaming visually now. */
-export function visuallyStreamingRowKeys(): IterableIterator<string> {
-  return streamingRowCounts.keys();
 }
 
 export function isRowVisuallyStreaming(key: string): boolean {
@@ -447,7 +432,13 @@ function noticeBody(item: TranscriptItem): ReactNode {
   );
 }
 
-function useRowStreaming(item: TranscriptItem, revealKey: string, paced: boolean, row: RefObject<HTMLElement | null>) {
+function useRowStreaming(
+  item: TranscriptItem,
+  revealKey: string,
+  paced: boolean,
+  followed: boolean,
+  row: RefObject<HTMLElement | null>
+) {
   const assistant = item.kind === 'assistant';
   const rawText = assistant ? String(item.text || '') : '';
   const streamedHere = useRef(false);
@@ -493,8 +484,9 @@ function useRowStreaming(item: TranscriptItem, revealKey: string, paced: boolean
   const revealed = useTranscriptTextReveal({
     key: assistant ? revealKey : '',
     text: rawText,
-    streaming: Boolean(item.streaming),
-    paced,
+    // Rows come after it: what it holds shows whole now, as if it had ended.
+    streaming: Boolean(item.streaming) && !followed,
+    paced: paced && !followed,
     // The live text's source tells a rewrite from growth (protocol-client's `textEpoch`).
     source: item.textEpoch,
   });
@@ -530,7 +522,7 @@ function useRowStreaming(item: TranscriptItem, revealKey: string, paced: boolean
   }, [visualStreaming, revealKey]);
   const finalRoot = !streaming && knownFinalRoot && revealed.text === rawText ? knownFinalRoot : null;
   const fade = useStreamFade(
-    assistant && paced ? revealKey : '',
+    assistant && paced && !followed ? revealKey : '',
     revealed.text,
     streaming,
     revealed.revision,
@@ -617,6 +609,7 @@ export const TranscriptRow = memo(
     disclosureScope = '',
     revealKey = '',
     paced = false,
+    followed = false,
     footerAfterCards = false,
     responseCopyText,
     dayDividerAt,
@@ -639,6 +632,8 @@ export const TranscriptRow = memo(
     /** The coding transcript: a live part reveals in paced steps and its new
      *  words fade in; elsewhere received text shows whole, unfaded. */
     paced?: boolean;
+    /** Rows come after it: everything its text holds shows at once, as received (no reveal hold, pacing or coalescing). */
+    followed?: boolean;
     item: TranscriptItem;
     completion?: TranscriptItem;
     completionActivityKey?: string;
@@ -654,6 +649,7 @@ export const TranscriptRow = memo(
       item,
       revealKey,
       paced,
+      followed,
       rowRef
     );
     const { menuProps, menuElement } = useAttachmentContextMenu(useContext(MarkdownOpenFileContext));
@@ -828,5 +824,6 @@ export const TranscriptRow = memo(
     previous.showTime === next.showTime &&
     previous.revealKey === next.revealKey &&
     previous.paced === next.paced &&
+    previous.followed === next.followed &&
     previous.disclosureScope === next.disclosureScope
 );

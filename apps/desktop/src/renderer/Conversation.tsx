@@ -140,14 +140,6 @@ export function Conversation(props: ConversationProps) {
     onTaken: actions.composerQueuedRestored,
   });
   const steerItems = steer.visibleSteerItems;
-  const caughtUp =
-    phone && (rowsSnapshot.snapshotRevision !== undefined || rowsSnapshot.catchUpRevision !== undefined)
-      ? `${rowsSnapshot.snapshotRevision}:${rowsSnapshot.catchUpRevision}`
-      : undefined;
-  // The phone's caught-up feed, or the lane the pane shows on the page's return (every surface).
-  const caughtUpArrives = useRevisionArrival(caughtUp);
-  const returnArrives = useRevisionArrival(props.restoreRevision);
-  const restoring = caughtUpArrives || returnArrives;
   const timeline = useConversationTimeline({
     view,
     source,
@@ -161,7 +153,6 @@ export function Conversation(props: ConversationProps) {
     room: Boolean(roomIdOfSession(routeSessionId)),
     agentMode,
     listHeld: waitingForLane || props.transcriptListHeld,
-    restoring,
     onEntryRevealed,
     onEntryStalled,
     onTranscriptHiddenChange,
@@ -195,6 +186,14 @@ export function Conversation(props: ConversationProps) {
         : null,
     offered: surfaceVisible,
   });
+  const caughtUp =
+    phone && (rowsSnapshot.snapshotRevision !== undefined || rowsSnapshot.catchUpRevision !== undefined)
+      ? `${rowsSnapshot.snapshotRevision}:${rowsSnapshot.catchUpRevision}`
+      : undefined;
+  // The phone's caught-up feed, or the lane the pane shows on the page's return (every surface).
+  const caughtUpArrives = useRevisionArrival(caughtUp);
+  const returnArrives = useRevisionArrival(props.restoreRevision);
+  const restoring = caughtUpArrives || returnArrives;
   const reveal = turnRowsRevealOf(timeline.transcriptRows);
   const links = useConversationLinkSurfaces(props, {
     // Per-turn changed-files cards. A read-only view mounts none: their

@@ -759,7 +759,7 @@ test('two distinct wake attempts (cp1, cp2) arriving without an intervening idle
   );
 });
 
-test('tool-ending turn [assistant, tool, turndone] holds diff card until its assistant row finishes visual streaming', async (t) => {
+test('tool-ending turn [assistant, tool, turndone] settling during the reply’s reveal shows the reply whole, its end and card below', async (t) => {
   const view = await mountTranscriptPane(t);
   // JSDOM defaults `document.hidden` to true, which disables paced text drain.
   Object.defineProperty(view.document, 'hidden', { configurable: true, value: false });
@@ -791,24 +791,22 @@ test('tool-ending turn [assistant, tool, turndone] holds diff card until its ass
     at: 1_350,
   };
 
-  // Start paced reveal on a1 and buffer enough backlog that settling a1 enters draining mode.
+  // Start paced reveal on a1 and buffer enough backlog that settling a1 would leave text to drain.
   await view.render({ items: [p1], busy: true, liveItem: a1LiveStart, activityAt: 1_000 });
   view.renderSync({ items: [p1], busy: true, liveItem: a1LiveFull, activityAt: 1_000 });
   assert.equal(view.cards(), 0, 'no diff card while streaming');
 
-  // Settle [p1, a1Settled, editTool, d1] (standalone turndone row after tool) and flip busy false
-  // while a1 is still visually draining paced text: the call and everything after it wait below the text.
+  // Settle [p1, a1Settled, editTool, d1] (standalone turndone row after tool) and flip busy false: rows came after a1, so
+  // it shows whole in this commit and nothing drains.
   view.renderSync({ items: [p1, a1Settled, editTool, d1], busy: false });
-  assert.equal(view.rows.at(-2)?._tag, 'AssistantPart', 'the draining text sits before the Thinking band');
-  assert.equal(view.rows.at(-2)?.item?.id, 'a-tool-end', 'the call and the turn end wait while the text drains');
-  assert.equal(isRowVisuallyStreaming('s1:a-tool-end'), true, 'assistant row is still draining paced text');
-  assert.equal(view.cards(), 0, 'diff card on standalone turndone waits while assistant row still drains');
-
-  for (let guard = 0; guard < 60 && (isRowVisuallyStreaming('s1:a-tool-end') || view.cards() === 0); guard += 1) {
-    await settle(25);
-  }
-  assert.equal(isRowVisuallyStreaming('s1:a-tool-end'), false, 'assistant row finished draining');
-  assert.equal(view.cards(), 1, 'diff card reveals once assistant row finishes draining');
+  assert.equal(isRowVisuallyStreaming('s1:a-tool-end'), false, 'the reply shows whole: rows came after it');
+  assert.ok(
+    view.document.querySelector('[data-row-key="s1:a-tool-end"]')?.textContent.includes('Detail sentence 10'),
+    'all of the reply shows'
+  );
+  assert.equal(view.rows.at(-1)?.item?.kind, 'turndone', 'the turn’s end closes the rows: no band waits on a drain');
+  for (let guard = 0; guard < 60 && view.cards() === 0; guard += 1) await settle(25);
+  assert.equal(view.cards(), 1, 'the diff card shows');
   assert.ok(
     view.document.querySelector('[data-row-key="s1:d-tool-end"] .turn-changes-card'),
     'diff card attaches to standalone turndone row'
@@ -853,7 +851,7 @@ test('a report that lands before its turn ends stands under the wake’s gap fro
   assert.deepEqual(rowsAfterReply(view), ['TurnGap', 'ToolActivity:report', 'AssistantPart', 'Thinking']);
 });
 
-test('a report after the closing reply keeps the band while that reply still drains', async (t) => {
+test('a report after the closing reply shows that reply whole at once, the report below it', async (t) => {
   const view = await mountTranscriptPane(t);
   // JSDOM defaults `document.hidden` to true, which disables paced text drain.
   Object.defineProperty(view.document, 'hidden', { configurable: true, value: false });
@@ -866,9 +864,12 @@ test('a report after the closing reply keeps the band while that reply still dra
   await view.render({ items: [p1], busy: true, liveItem: { ...a1, text: start, streaming: true }, activityAt: 1_000 });
   view.renderSync({ items: [p1], busy: true, liveItem: { ...a1, streaming: true }, activityAt: 1_000 });
   view.renderSync({ items: [p1, a1, report, d1], busy: false });
-  assert.equal(isRowVisuallyStreaming('s1:a-report'), true, 'the closing reply still drains');
-  assert.equal(view.rows.at(-1)?._tag, 'Thinking', 'the band stays while it drains');
-  for (let guard = 0; guard < 60 && isRowVisuallyStreaming('s1:a-report'); guard += 1) await settle(25);
+  assert.equal(isRowVisuallyStreaming('s1:a-report'), false, 'the closing reply shows whole: a row came after it');
+  assert.ok(
+    view.document.querySelector('[data-row-key="s1:a-report"]')?.textContent.includes('Detail sentence 10'),
+    'all of the reply shows'
+  );
+  assert.notEqual(view.rows.at(-1)?._tag, 'Thinking', 'nothing drains: the band has gone');
 });
 
 test('revealing a checkpointless visualize card preserves the exact .transcript-live-part DOM node', async (t) => {
@@ -1354,9 +1355,9 @@ test('changing an untagged live reply timestamp across end.at does not flip card
   });
 });
 
-// A live reply names the row it began after (`follows`), as the feed's fold states it; the calls that began after its text
-// wait until that text is done, and join below it then.
-test('a call a streaming reply announces after its text waits for that text, then joins below it', async (t) => {
+// A live reply names the row it began after (`follows`), as the feed's fold states it; the fold places the text above
+// the calls that began after it once it settles.
+test('a call a streaming reply announces after its text stays under that text, before and after the text settles', async (t) => {
   const view = await mountPane(t);
   const text = { kind: 'assistant', id: 'say', text: 'Let me check the files.', at: 2_000 };
   const live = { ...text, streaming: true, follows: 'prompt' };
@@ -1366,161 +1367,39 @@ test('a call a streaming reply announces after its text waits for that text, the
   await view.render({ items: [prompt, call], busy: true, liveItem: live, activityAt: 1_000 });
   const order = () =>
     view.rows.filter((row) => row._tag === 'AssistantPart' || row._tag === 'ToolActivity').map((row) => row._tag);
-  assert.deepEqual(order(), ['AssistantPart'], 'the call waits while the text arrives');
+  assert.deepEqual(order(), ['AssistantPart', 'ToolActivity'], 'the call follows the text still arriving');
   // A quick call can finish before the text does.
   const finished = { ...call, result: 'a.ts' };
   await view.render({ items: [prompt, finished], busy: true, liveItem: live, activityAt: 1_000 });
-  assert.deepEqual(order(), ['AssistantPart'], 'a finished call waits too');
+  assert.deepEqual(order(), ['AssistantPart', 'ToolActivity'], 'a finished call stays under the text still arriving');
   await view.render({ items: [prompt, text, finished], busy: true, activityAt: 1_000 });
-  assert.deepEqual(order(), ['AssistantPart', 'ToolActivity'], 'the settled text is done: the call joins below it');
+  assert.deepEqual(order(), ['AssistantPart', 'ToolActivity'], 'and stays there once the text settles');
   assertSteadyFrames(view.frames);
 });
 
-// Only calls wait for the text still arriving: a prompt steered in after a call keeps a row of its own.
+// Only calls group under the text still arriving: a prompt steered in after a call keeps a row of its own.
 test('a steered prompt written after a call the streaming reply announced keeps its own row, not the call group', async (t) => {
   const view = await mountPane(t);
-  const text = { kind: 'assistant', id: 'say', text: 'Let me check the files.', at: 2_000 };
-  const live = { ...text, streaming: true, follows: 'prompt' };
+  const live = {
+    kind: 'assistant',
+    id: 'say',
+    text: 'Let me check the files.',
+    at: 2_000,
+    streaming: true,
+    follows: 'prompt',
+  };
   const call = { kind: 'tool', id: 'call', name: 'shell', args: { command: 'ls' }, startedAt: 1_990, result: 'a.ts' };
   const steered = { kind: 'user', id: 'steer', text: 'Also look at the tests', at: 2_100, steered: true };
   await view.render({ items: [prompt, call, steered], busy: true, liveItem: live, activityAt: 1_000 });
-  assert.equal(
-    view.rows.find((row) => row._tag === 'ToolActivity'),
-    undefined,
-    'the call waits for the text'
-  );
-  const user = view.rows.findLast((row) => row._tag === 'UserMessage');
-  assert.equal(user?.item.id, 'steer', 'the steered prompt has its own row');
-  await view.render({ items: [prompt, text, call, steered], busy: true, activityAt: 1_000 });
   const group = view.rows.find((row) => row._tag === 'ToolActivity');
   assert.deepEqual(
     group.items.map((item) => item.id),
     ['call'],
     'the group holds the call alone'
   );
-  const steer = view.rows.findLast((row) => row._tag === 'UserMessage');
-  assert.equal(steer?.item.id, 'steer');
-  assert.ok(view.rows.indexOf(steer) > view.rows.indexOf(group), 'after the call');
-});
-
-// The same, with the reveal the pane paces text by: whatever model rows came after the call (the turn's end, a newer reply,
-// live or settled), the call shows in no frame before the text ahead of it has revealed, and every row after it waits with
-// it: rows only ever append below what is shown. A row that needs the user (a prompt of theirs, a question waiting on them)
-// waits for nothing: it shows at once, with every row before it.
-test('a call waits for the text ahead of it to reveal, and every row after it waits with it', async (t) => {
-  const first = 'Let me check the files. ';
-  const said = first + Array.from({ length: 10 }, (_, i) => `Sentence ${i + 1} says what comes next.`).join(' ');
-  const text = { kind: 'assistant', id: 'say', text: said, at: 2_000 };
-  const call = { kind: 'tool', id: 'call:c1', name: 'shell', args: { command: 'ls' }, startedAt: 2_100, result: 'a.ts' };
-  const steered = { kind: 'user', id: 'steer', text: 'Also look at the tests', at: 2_200, steered: true };
-  const end = { kind: 'turndone', id: 'end', status: 'done', verb: 'Completed', at: 2_300 };
-  const more = { kind: 'assistant', id: 'more', text: 'There is one file, and it reads well.', at: 2_400 };
-  const ask = {
-    kind: 'tool',
-    id: 'call:ask',
-    name: 'ask_user',
-    args: { questions: [{ question: 'Keep going?', options: [{ label: 'Yes' }, { label: 'No' }] }] },
-    startedAt: 2_200,
-  };
-  const newer = { items: [prompt, text, call], busy: true, liveItem: liveOf(more, 'call:c1') };
-  for (const [label, frames, after, waits] of [
-    ['a steered prompt', [{ items: [prompt, text, call, steered], busy: true }], ['say', 'tools', 'steer'], false],
-    ['a waiting question', [{ items: [prompt, text, call, ask], busy: true }], ['say', 'tools'], false],
-    [
-      'a question answered on another device during the reveal',
-      [
-        { items: [prompt, text, call, ask], busy: true },
-        { items: [prompt, text, call, { ...ask, result: 'User has answered your questions: "Keep going?"="Yes".' }], busy: true },
-      ],
-      ['say', 'tools'],
-      false,
-    ],
-    ['the turn’s end', [{ items: [prompt, text, call, end], busy: false }], ['say', 'tools'], true],
-    ['a newer reply', [newer], ['say', 'tools', 'more'], true],
-    [
-      'a newer reply that settles during the hold',
-      [newer, { items: [prompt, text, call, more], busy: true }],
-      ['say', 'tools', 'more'],
-      true,
-    ],
-  ]) {
-    // The text, the calls, newer replies and prompts after the first, in their order; the turn's end keeps a row of its own.
-    const order = (view) =>
-      view.rows
-        .filter((row) => (row._tag === 'UserMessage' ? row.item.id !== 'prompt' : row._tag !== 'Thinking'))
-        .filter((row) => row._tag === 'UserMessage' || row._tag === 'AssistantPart' || row._tag === 'ToolActivity')
-        .map((row) => (row._tag === 'ToolActivity' ? 'tools' : String(row.item.id)))
-        .filter((key) => key !== 'end');
-    await t.test(label, async (st) => {
-      const view = await mountPane(st);
-      // JSDOM defaults `document.hidden` to true, which disables paced text drain.
-      Object.defineProperty(view.document, 'hidden', { configurable: true, value: false });
-      await view.render({ items: [prompt], busy: true, liveItem: { ...text, text: first, streaming: true, follows: 'prompt' } });
-      view.renderSync({ items: [prompt], busy: true, liveItem: { ...text, streaming: true, follows: 'prompt' } });
-      // The text settles with the call and what came after it, its row still revealing what it holds back.
-      for (const frame of frames) {
-        view.renderSync(frame);
-        assert.equal(isRowVisuallyStreaming('s1:say'), true, `${label}: the text still reveals`);
-        if (waits) {
-          assert.deepEqual(order(view), ['say'], `${label}: the call and what follows it wait while the text reveals`);
-        } else {
-          assert.deepEqual(order(view), after, `${label}: a row that needs the user shows at once, with the rows before it`);
-        }
-      }
-      for (let guard = 0; guard < 60 && isRowVisuallyStreaming('s1:say'); guard += 1) {
-        await settle(25);
-        if (waits && isRowVisuallyStreaming('s1:say')) {
-          assert.deepEqual(order(view), ['say'], `${label}: the call and what follows it wait while the text drains`);
-        }
-      }
-      assert.equal(isRowVisuallyStreaming('s1:say'), false, `${label}: the text has revealed`);
-      assert.deepEqual(order(view), after, `${label}: the call joins below it, what followed it below the call`);
-    });
-  }
-});
-
-// The user's rule, with the reveal the pane paces text by: a call made after the reply's text shows in no frame above or
-// beside that text, nor while the text still arrives or its row still reveals it; it joins below the text once it is done.
-test('a call made after the reply’s text waits until the text has revealed, then shows below it', async (t) => {
-  const view = await mountPane(t);
-  // JSDOM defaults `document.hidden` to true, which disables paced text drain.
-  Object.defineProperty(view.document, 'hidden', { configurable: true, value: false });
-  const first = 'Let me check the files. ';
-  const said = first + Array.from({ length: 10 }, (_, i) => `Sentence ${i + 1} says what comes next.`).join(' ');
-  const text = { kind: 'assistant', id: 'say', text: said, at: 2_000 };
-  const call = { kind: 'tool', id: 'call:c1', name: 'shell', args: { command: 'ls' }, startedAt: 2_100 };
-  const order = () => contentOrder(view);
-  const noCallBeforeText = (when) => {
-    const tools = view.rows.findIndex((row) => row._tag === 'ToolActivity');
-    const say = view.rows.findIndex((row) => row._tag === 'AssistantPart' && row.item.id === 'say');
-    assert.ok(tools < 0 || (say >= 0 && say < tools), `${when}: the call is not drawn above or without the text`);
-  };
-  await view.render({
-    items: [prompt],
-    busy: true,
-    liveItem: { ...text, text: first, streaming: true, follows: 'prompt' },
-  });
-  view.renderSync({ items: [prompt], busy: true, liveItem: { ...text, streaming: true, follows: 'prompt' } });
-  view.renderSync({ items: [prompt, call], busy: true, liveItem: { ...text, streaming: true, follows: 'prompt' } });
-  assert.deepEqual(order(), ['say'], 'the call waits while the text arrives');
-  noCallBeforeText('arriving');
-  // The text settles while its row still reveals what it holds back.
-  view.renderSync({ items: [prompt, text, call], busy: true });
-  assert.equal(isRowVisuallyStreaming('s1:say'), true, 'the text still reveals');
-  assert.deepEqual(order(), ['say'], 'the call waits while the text reveals');
-  noCallBeforeText('revealing');
-  for (let guard = 0; guard < 60 && isRowVisuallyStreaming('s1:say'); guard += 1) {
-    await settle(25);
-    noCallBeforeText('draining');
-  }
-  assert.equal(isRowVisuallyStreaming('s1:say'), false, 'the text has revealed');
-  assert.deepEqual(order(), ['say', 'tools'], 'the call joins below it');
-  // A call made after the text is done shows at once.
-  const next = { kind: 'tool', id: 'call:c2', name: 'shell', args: { command: 'pwd' }, startedAt: 3_000 };
-  await view.render({ items: [prompt, text, { ...call, result: 'a.ts' }, next], busy: true });
-  assert.deepEqual(order(), ['say', 'tools']);
-  assert.ok(view.rows.some((row) => row._tag === 'ToolActivity' && row.items.some((item) => item.id === 'call:c2')));
-  assertSteadyFrames(view.frames);
+  const user = view.rows.findLast((row) => row._tag === 'UserMessage');
+  assert.equal(user?.item.id, 'steer', 'the steered prompt has its own row');
+  assert.ok(view.rows.indexOf(user) > view.rows.indexOf(group), 'after the call');
 });
 
 const contentOrder = (view) =>
@@ -1530,6 +1409,115 @@ const contentOrder = (view) =>
 
 const liveOf = (item, follows) => ({ ...item, streaming: true, follows });
 
+// Only the last row reveals its text paced. A row coming after a text still revealing or still arriving (a call, a newer
+// reply, the turn's end, a steered prompt) shows that text whole in the very commit it lands, below it; no frame shows the
+// row above or beside text still partly shown, nor leaves it out.
+test('a row arriving after a text still revealing shows the text whole at once and the row below it', async (t) => {
+  const first = 'Let me check the files. ';
+  const said = first + Array.from({ length: 10 }, (_, i) => `Sentence ${i + 1} says what comes next.`).join(' ');
+  const text = { kind: 'assistant', id: 'say', text: said, at: 2_000 };
+  const call = { kind: 'tool', id: 'call:c1', name: 'shell', args: { command: 'ls' }, startedAt: 2_100, result: 'a.ts' };
+  const steered = { kind: 'user', id: 'steer', text: 'Also look at the tests', at: 2_200, steered: true };
+  const end = { kind: 'turndone', id: 'end', status: 'done', verb: 'Completed', at: 2_300 };
+  const more = { kind: 'assistant', id: 'more', text: 'There is one file, and it reads well.', at: 2_400 };
+  const whole = (view) => view.frame().find((row) => row.key === 's1:say')?.text.includes('Sentence 10') ?? false;
+  const order = (view) =>
+    view.rows
+      .filter((row) => row._tag !== 'Thinking' && row._tag !== 'TurnGap' && row.item?.id !== 'prompt')
+      .map((row) => (row._tag === 'ToolActivity' ? 'tools' : String(row.item.id)));
+  for (const [label, arriving, after, settledFirst = true] of [
+    ['a call', { items: [prompt, text, call], busy: true }, ['say', 'tools']],
+    [
+      'a call while the text still arrives',
+      { items: [prompt, call], busy: true, liveItem: liveOf(text, 'prompt') },
+      ['say', 'tools'],
+      false,
+    ],
+    ['a newer reply', { items: [prompt, text], busy: true, liveItem: liveOf(more, 'say') }, ['say', 'more']],
+    ['the turn’s end after its call', { items: [prompt, text, call, end], busy: false }, ['say', 'tools', 'end']],
+    ['a steered prompt', { items: [prompt, text, steered], busy: true }, ['say', 'steer']],
+  ]) {
+    await t.test(label, async (st) => {
+      const view = await mountPane(st);
+      // JSDOM defaults `document.hidden` to true, which disables paced text drain.
+      Object.defineProperty(view.document, 'hidden', { configurable: true, value: false });
+      await view.render({ items: [prompt], busy: true, liveItem: liveOf({ ...text, text: first }, 'prompt') });
+      view.renderSync({ items: [prompt], busy: true, liveItem: liveOf(text, 'prompt') });
+      // The last row reveals paced, arriving and once settled.
+      assert.equal(whole(view), false, `${label}: the text arriving reveals paced`);
+      if (settledFirst) {
+        view.renderSync({ items: [prompt, text], busy: true });
+        assert.equal(isRowVisuallyStreaming('s1:say'), true, `${label}: the settled text, the last row, still reveals`);
+        assert.equal(whole(view), false, `${label}: paced`);
+      }
+      view.renderSync(arriving);
+      // The very next commit: the text whole, the row below it.
+      const frames = [];
+      for (let at = 0; at < 6; at += 1) {
+        if (settledFirst) assert.equal(isRowVisuallyStreaming('s1:say'), false, `${label}: frame ${at}: nothing waits`);
+        assert.equal(whole(view), true, `${label}: frame ${at}: the text shows whole`);
+        assert.deepEqual(order(view), after, `${label}: frame ${at}: the row stands below the text`);
+        frames.push(view.frame());
+        await settle(25);
+      }
+      assertSteadyFrames(frames);
+    });
+  }
+});
+
+// A text a call lands under while it still arrives shows all it holds in that commit, whatever markdown it ends in, and
+// what it receives after shows in the commit it comes.
+test('a text a row lands under shows all it holds at once, whatever markdown it ends in', async (t) => {
+  const call = { kind: 'tool', id: 'call:c1', name: 'shell', args: { command: 'ls' }, startedAt: 2_100, result: 'a.ts' };
+  const lead = `${Array.from({ length: 6 }, (_, i) => `Sentence ${i + 1} says what comes next.`).join(' ')}\n\n`;
+  for (const [label, ending, last, more, next] of [
+    ['a trailing heading', '## Next steps', 'Next steps', ' and after', 'and after'],
+    ['an open list item', '- first item\n- second ite', 'second ite', 'm done', 'second item done'],
+    ['an unclosed code fence', '```js\nconst finalValue = 1', 'const finalValue = 1', ';\nconst laterValue = 2', 'laterValue'],
+    ['a table row', '| alpha | beta |\n| --- | --- |\n| gamma | del', 'gamma', 'ta |\n| epsilon | zeta |', 'epsilon'],
+  ]) {
+    await t.test(label, async (st) => {
+      const view = await mountPane(st);
+      // JSDOM defaults `document.hidden` to true, which disables paced text drain.
+      Object.defineProperty(view.document, 'hidden', { configurable: true, value: false });
+      const text = { kind: 'assistant', id: 'say', text: lead + ending, at: 2_000 };
+      const shown = () => view.frame().find((row) => row.key === 's1:say')?.text ?? '';
+      await view.render({ items: [prompt], busy: true, liveItem: liveOf({ ...text, text: 'Sentence 1 ' }, 'prompt') });
+      view.renderSync({ items: [prompt], busy: true, liveItem: liveOf(text, 'prompt') });
+      assert.equal(shown().includes(last), false, `${label}: the last row reveals paced`);
+      view.renderSync({ items: [prompt, call], busy: true, liveItem: liveOf(text, 'prompt') });
+      assert.ok(shown().includes(last), `${label}: all the text holds shows in the commit the call lands (${shown()})`);
+      assert.deepEqual(contentOrder(view), ['say', 'tools'], `${label}: the call stands below it`);
+      view.renderSync({ items: [prompt, call], busy: true, liveItem: liveOf({ ...text, text: text.text + more }, 'prompt') });
+      assert.ok(shown().includes(next), `${label}: what it receives next shows in that commit (${shown()})`);
+    });
+  }
+});
+
+// Only a row that paints comes after a text: a report a hand-off line already shows leaves the text revealing paced. (A
+// chat's reply shows whole once it ends, its bubble typing until then, so a call a chat leaves out cuts nothing short.)
+test('a row that paints nothing after a revealing text leaves it revealing paced', async (t) => {
+  const view = await mountPane(t);
+  // JSDOM defaults `document.hidden` to true, which disables paced text drain.
+  Object.defineProperty(view.document, 'hidden', { configurable: true, value: false });
+  const said = Array.from({ length: 10 }, (_, i) => `Sentence ${i + 1} says what comes next.`).join(' ');
+  const text = { kind: 'assistant', id: 'say', text: said, at: 2_000 };
+  const started = {
+    kind: 'notice',
+    id: 'started',
+    routine: { kind: 'task', sessionId: 'sess_task', name: 'Task work', status: 'started', summary: '' },
+    at: 2_200,
+  };
+  await view.render({ items: [prompt], busy: true, liveItem: liveOf({ ...text, text: 'Sentence 1 ' }, 'prompt') });
+  view.renderSync({ items: [prompt], busy: true, liveItem: liveOf(text, 'prompt') });
+  view.renderSync({ items: [prompt, text], busy: true });
+  assert.equal(isRowVisuallyStreaming('s1:say'), true, 'the text reveals');
+  view.renderSync({ items: [prompt, text, started], busy: true });
+  assert.equal(view.frame().find((row) => row.key === 's1:started')?.text ?? '', '', 'the task start paints nothing');
+  assert.equal(isRowVisuallyStreaming('s1:say'), true, 'the text still reveals paced');
+  for (let guard = 0; guard < 60 && isRowVisuallyStreaming('s1:say'); guard += 1) await settle(25);
+});
+
 test('text, a call it announces, the call done, then more text: the rows keep their order through the turn and its end', async (t) => {
   const view = await mountPane(t);
   const text = { kind: 'assistant', id: 'say', text: 'Let me check the files.', at: 2_000 };
@@ -1538,7 +1526,7 @@ test('text, a call it announces, the call done, then more text: the rows keep th
   const more = { kind: 'assistant', id: 'more', text: 'There is one file.', at: 3_000 };
   await view.render({ items: [prompt], busy: true, liveItem: liveOf(text, 'prompt'), activityAt: 1_000 });
   await view.render({ items: [prompt, call], busy: true, liveItem: liveOf(text, 'prompt'), activityAt: 1_000 });
-  assert.deepEqual(contentOrder(view), ['say'], 'the call waits for the text');
+  assert.deepEqual(contentOrder(view), ['say', 'tools']);
   await view.render({ items: [prompt, text, call], busy: true, activityAt: 1_000 });
   assert.deepEqual(contentOrder(view), ['say', 'tools'], 'the settled text stays above the call');
   await view.render({ items: [prompt, text, finished], busy: true, activityAt: 1_000 });
@@ -1566,19 +1554,19 @@ test('text, a call it announces, the call done, then more text: the rows keep th
   assertSteadyFrames(view.frames);
 });
 
-test('a view opened while the text streams, its call already in the same frame, holds the call until the text is done', async (t) => {
+test('a view opened while the text streams, its call already shown in the same frame, shows the call under the text', async (t) => {
   const view = await mountPane(t);
   const text = { kind: 'assistant', id: 'say', text: 'Let me check the files.', at: 2_000 };
   const call = { kind: 'tool', id: 'call:c1', name: 'shell', args: { command: 'ls' }, startedAt: 2_100 };
   // The first frame this pane draws holds the call and the text that began before it.
   await view.render({ items: [prompt, call], busy: true, liveItem: liveOf(text, 'prompt'), activityAt: 1_000 });
-  assert.deepEqual(contentOrder(view), ['say']);
+  assert.deepEqual(contentOrder(view), ['say', 'tools']);
   await view.render({ items: [prompt, text, call], busy: true, activityAt: 1_000 });
-  assert.deepEqual(contentOrder(view), ['say', 'tools'], 'and shows it under the text once the text is done');
+  assert.deepEqual(contentOrder(view), ['say', 'tools'], 'and keeps it there once the text settles');
   assertSteadyFrames(view.frames);
 });
 
-test('a call that lands after a row the text did not wait for still waits for the text it follows', async (t) => {
+test('a call that lands after a row the text did not wait for still shows under the text it follows', async (t) => {
   const view = await mountPane(t);
   const text = { kind: 'assistant', id: 'say', text: 'Let me check the files.', at: 2_000 };
   const thought = { kind: 'reasoning', id: 'think', text: 'Which files?', at: 1_500 };
@@ -1588,9 +1576,9 @@ test('a call that lands after a row the text did not wait for still waits for th
   // The thinking before the text is stored once its write lands, after the text began.
   await view.render({ items: [prompt, thought], busy: true, liveItem: live, activityAt: 1_000 });
   await view.render({ items: [prompt, thought, call], busy: true, liveItem: live, activityAt: 1_000 });
-  assert.deepEqual(contentOrder(view), ['say'], 'the call waits for the text');
+  assert.deepEqual(contentOrder(view), ['say', 'tools'], 'the call shows under the text');
   await view.render({ items: [prompt, thought, text, call], busy: true, activityAt: 1_000 });
-  assert.deepEqual(contentOrder(view), ['say', 'tools'], 'and shows under it once the text is done');
+  assert.deepEqual(contentOrder(view), ['say', 'tools'], 'and stays there once the text settles');
   assertSteadyFrames(view.frames);
 });
 
@@ -1631,16 +1619,15 @@ test('a reply begun after a call the pane does not draw, a merged card, or a cal
   };
   const said = 'Let me look.\n';
   const text = (status, words) => ({ type: 'agentMessage', id: 'a1', text: words, meta: { status } });
-  // Each case: the rows while the text arrives (the call after it waits), and once it is done.
   const cases = [
-    ['a hidden call', [user, tool('plan', 'todo', { items: [] }, 'ok')], ['a1'], ['a1', 'tools']],
-    ['a merged card', [user, grep('g1', 'a.ts'), grep('g2', 'b.ts')], ['tools', 'a1'], ['tools', 'a1', 'tools']],
-    ['a call of the same bucket', [user, grep('g1', 'a.ts')], ['tools', 'a1'], ['tools', 'a1', 'tools']],
-    ['another session’s open', [user, grep('g1', 'a.ts'), open], ['tools', 'a1'], ['tools', 'a1', 'tools']],
-    // A reply of only whitespace draws no row: nothing is held, and the calls around it stay one card.
-    ['a blank reply', [user, grep('g1', 'a.ts')], ['tools'], ['tools'], '\n'],
+    ['a hidden call', [user, tool('plan', 'todo', { items: [] }, 'ok')], ['a1', 'tools']],
+    ['a merged card', [user, grep('g1', 'a.ts'), grep('g2', 'b.ts')], ['tools', 'a1', 'tools']],
+    ['a call of the same bucket', [user, grep('g1', 'a.ts')], ['tools', 'a1', 'tools']],
+    ['another session’s open', [user, grep('g1', 'a.ts'), open], ['tools', 'a1', 'tools']],
+    // A reply of only whitespace draws no row: the calls around it stay one card.
+    ['a blank reply', [user, grep('g1', 'a.ts')], ['tools'], '\n'],
   ];
-  for (const [name, items, live, order, words = said] of cases) {
+  for (const [name, items, order, words = said] of cases) {
     await t.test(name, async (st) => {
       const view = await mountPane(st);
       const draw = (s) => {
@@ -1657,7 +1644,7 @@ test('a reply begun after a call the pane does not draw, a merged card, or a cal
       s = apply(s, 'item/agentMessage/delta', { itemId: 'a1', delta: words });
       s = apply(s, 'item/started', { item: grep('e1') });
       await draw(s);
-      assert.deepEqual(contentOrder(view), live, 'live');
+      assert.deepEqual(contentOrder(view), order, 'live');
       s = apply(s, 'item/completed', { item: text('completed', words) });
       await draw(s);
       assert.deepEqual(contentOrder(view), order, 'settled');

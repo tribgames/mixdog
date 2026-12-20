@@ -751,6 +751,7 @@ function assistantRowNode(
     quietTools,
     turnCards,
     dayDividerAt,
+    tail,
   }: {
     disclosureScope: string;
     renderAssistantRow?: (props: TranscriptAssistantRowProps) => ReactNode;
@@ -759,6 +760,7 @@ function assistantRowNode(
     quietTools: boolean;
     turnCards?: TurnCardsSeat;
     dayDividerAt?: number;
+    tail: boolean;
   }
 ): ReactNode {
   const completionRow = row.completion ?? (row.item?.kind === 'turndone' ? row.item : undefined);
@@ -774,6 +776,9 @@ function assistantRowNode(
     live: Boolean(row.live),
     revealKey: row.key,
     paced: true,
+    // Only the last row reveals its text paced: once any row comes after a text, still arriving or still revealing, the
+    // text shows whole in that commit and the row lands below it.
+    followed: !tail,
     completion: row.completion,
     backgroundWork: isLatestCompletion ? backgroundWorkCounts(snapshot) : undefined,
     completionActivityKey: completionActivityKey(sessionId, turnIdentity),
@@ -845,7 +850,10 @@ export function transcriptRowNode(
     quietTools = false,
     turnCards,
     dayDividerAt,
+    tail = true,
   }: {
+    /** The row is the transcript's last but its working band (default): only its text reveals paced. */
+    tail?: boolean;
     /** The date shown above the row's message (transcriptDayDividerAt). */
     dayDividerAt?: number;
     /** Coding mode: the turn's visualize cards, seated above its changed-files card. */
@@ -928,6 +936,7 @@ export function transcriptRowNode(
     quietTools,
     turnCards,
     dayDividerAt,
+    tail,
   });
 }
 

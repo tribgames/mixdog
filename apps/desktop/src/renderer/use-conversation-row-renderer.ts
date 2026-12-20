@@ -578,6 +578,8 @@ export function useConversationRowRenderer({
     latestRef.current.onOpenSettings(section);
   }, []);
 
+  // Per list of rows: the key of its last row that paints, but the working band and a turn's gap.
+  const tails = new WeakMap<readonly TranscriptRowModel[], unknown>();
   // Agent mode: a turn's visualize opens leave one card, a tile per tab, under
   // its last row, once the turn ends (transcript-visualize-card.tsx), above the turn's
   // changed-files line when the row has one.
@@ -593,9 +595,12 @@ export function useConversationRowRenderer({
         roomTyping: currentRoomTyping,
         asking: currentAsking,
       } = latestRef.current;
+      // Only the last row that paints reveals its text paced (conversation-support.tsx); worked out below, once per list.
+      let tailKey: unknown;
       const rowNode = (targetRow: TranscriptRowModel, seat?: TurnCardsSeat, dayDividerAt?: number): ReactNode => {
         const options: TranscriptRowNodeOptions = {
           dayDividerAt,
+          tail: targetRow.key === tailKey,
           turnCards: seat,
           quietTools: agentMode,
           disclosureScope,
@@ -662,6 +667,18 @@ export function useConversationRowRenderer({
           waiting,
         });
       };
+      if (tails.has(rows)) tailKey = tails.get(rows);
+      else {
+        for (let at = rows.length - 1; at >= 0; at -= 1) {
+          const candidate = rows[at] as TranscriptRowModel;
+          if (candidate._tag === 'Thinking' || candidate._tag === 'TurnGap') continue;
+          // A call a quiet chat leaves out or a report a hand-off line shows paints nothing: no row comes after the text.
+          if (paintsNothing(renderRow(candidate, at, rows, { cards: null, placed: false }))) continue;
+          tailKey = candidate.key;
+          break;
+        }
+        tails.set(rows, tailKey);
+      }
       const { cards, visualized, revealed, carries, previewContext } = turnCards(rows, index, row, {
         settledItems: currentSettledItems,
         settledTurnKeys: currentSettledTurnKeys,
