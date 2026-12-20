@@ -1,3 +1,6 @@
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -10,6 +13,7 @@ use mixdog_agent::kept_messages;
 use mixdog_agent::one_shot::on_own_task;
 use mixdog_agent::response::ModelResponse;
 use mixdog_ai::service::model_proxy_inline::AttachmentReader;
+use mixdog_core_api::domain::cache_tail::{Admission, Claim, ColdRequest, Counters, Permit, Resolution, TailGate, TailGateHandle, Unreduced, Verdict};
 use mixdog_core_api::domain::ext::DocumentText;
 use mixdog_core_api::domain::provider::{ModelRequest, ProviderAdapter, Usage};
 use mixdog_core_api::ids::ThreadId;
@@ -163,6 +167,8 @@ impl RequestFork {
         // The ledger source, and a transport scope of its own: no pooled socket or response chain of the
         // main session is touched (`forkTransportScope(sessionId, 'compact')`).
         fork.options.request_kind = Some("compaction".to_owned());
+        let admitted = fork.options.tail_gate.take().map(|gate| Arc::new(Admitted { gate: gate.0, any: AtomicBool::new(false) }));
+        fork.options.tail_gate = admitted.clone().map(|gate| TailGateHandle(gate as Arc<dyn TailGate>));
         // On a task of its own, off the stack of the run whose compaction asks for it; the caller's drop ends it. The scope is
         // the task's: released only once the send is gone, whether it ended, panicked or was aborted.
         let (thread, provider) = (self.thread.clone(), self.provider.clone());
@@ -188,11 +194,59 @@ impl RequestFork {
                 })
             }
             Ok(None) => Err(SummaryFailure::Aborted),
+            // A refusal of a resend after an admitted write: that write may have reached the provider.
+            Err(error) if error.tail_refusal.is_some() && !admitted.is_some_and(|gate| gate.any.load(Ordering::SeqCst)) => Err(SummaryFailure::NotSent),
             Err(error) => {
                 mixdog_ai::service::error_text::trace_compaction_error(self.thread.as_str(), &self.provider_name, &self.request.model, "fork", &error);
                 Err(SummaryFailure::Failed(mixdog_ai::service::error_text::provider_cause_text(&error)))
             }
         }
+    }
+}
+
+/// The fork's gate, noting whether the owner admitted any write of the fork.
+struct Admitted {
+    gate: Arc<dyn TailGate>,
+    any: AtomicBool,
+}
+
+impl TailGate for Admitted {
+    fn admit<'a>(&'a self, admission: Admission<'a>) -> Pin<Box<dyn Future<Output = Verdict> + Send + 'a>> {
+        Box::pin(async move {
+            let verdict = self.gate.admit(admission).await;
+            if matches!(verdict, Verdict::Send(_)) {
+                self.any.store(true, Ordering::SeqCst);
+            }
+            verdict
+        })
+    }
+
+    fn settle(&self, permit: &Permit, counters: Option<Counters>) {
+        self.gate.settle(permit, counters);
+    }
+
+    fn claim(&self, request: ColdRequest) -> Claim {
+        self.gate.claim(request)
+    }
+
+    fn resolve(&self, ticket: u64, resolution: Resolution) -> Option<Unreduced> {
+        self.gate.resolve(ticket, resolution)
+    }
+
+    fn rebuilt(&self) -> u64 {
+        self.gate.rebuilt()
+    }
+
+    fn snapshot(&self) -> Option<serde_json::Value> {
+        self.gate.snapshot()
+    }
+
+    fn generation(&self) -> u64 {
+        self.gate.generation()
+    }
+
+    fn wait_for(&self, ticket: u64) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        self.gate.wait_for(ticket)
     }
 }
 
@@ -317,6 +371,104 @@ mod tests {
             .collect();
         assert_eq!(phases, ["attempt-started", "attempt-failed"]);
         assert!(lines.iter().all(|(_, _, line)| !line.contains("private")));
+    }
+
+    /// A gate answering the fork's writes in order (`true`: admitted).
+    struct Scripted(Mutex<std::collections::VecDeque<bool>>);
+
+    impl TailGate for Scripted {
+        fn admit<'a>(&'a self, admission: Admission<'a>) -> Pin<Box<dyn Future<Output = Verdict> + Send + 'a>> {
+            use mixdog_core_api::domain::cache_tail::{Cold, TailRefusal};
+            let send = self.0.lock().unwrap().pop_front().expect("a scripted verdict");
+            let verdict = if send {
+                Verdict::Send(Permit {
+                    id: 1,
+                    route: admission.route.clone(),
+                    purpose: admission.purpose,
+                    manifest: Arc::new(admission.manifest.clone()),
+                    dispatched_at: 0,
+                    generation: 0,
+                    holds_ms: None,
+                })
+            } else {
+                Verdict::Refuse(TailRefusal::Skip(Cold::Expired))
+            };
+            Box::pin(async move { verdict })
+        }
+        fn settle(&self, _: &Permit, _: Option<Counters>) {}
+        fn claim(&self, _: ColdRequest) -> Claim {
+            Claim::Stale
+        }
+        fn resolve(&self, _: u64, _: Resolution) -> Option<Unreduced> {
+            None
+        }
+        fn rebuilt(&self) -> u64 {
+            0
+        }
+        fn snapshot(&self) -> Option<serde_json::Value> {
+            None
+        }
+        fn generation(&self) -> u64 {
+            0
+        }
+        fn wait_for(&self, _: u64) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            Box::pin(async {})
+        }
+    }
+
+    /// Asks the request's gate before each write (a compressed body, then its plain resend) and fails with the refusal.
+    struct Resending(MockProvider);
+
+    #[async_trait]
+    impl ProviderAdapter for Resending {
+        fn release_send(&self, _group: &str) {}
+        fn id(&self) -> &ProviderId {
+            self.0.id()
+        }
+        fn codec(&self) -> &dyn mixdog_core_api::domain::provider::WireCodec {
+            self.0.codec()
+        }
+        fn retry_policy(&self) -> &mixdog_core_api::domain::retry::RetryPolicy {
+            self.0.retry_policy()
+        }
+        fn keepalive(&self) -> &mixdog_core_api::domain::keepalive::KeepaliveSchedule {
+            self.0.keepalive()
+        }
+        async fn attempt(
+            &self,
+            request: Arc<ModelRequest>,
+        ) -> Result<Box<dyn mixdog_core_api::domain::provider::ModelStream>, mixdog_core_api::domain::provider::ProviderError> {
+            use mixdog_core_api::domain::cache_tail::{TailRoute, WireManifest};
+            let gate = request.options.tail_gate.clone().expect("the fork carries the session's gate");
+            let (route, manifest) = (TailRoute("r".into()), WireManifest::default());
+            loop {
+                let admission = Admission { purpose: request.options.tail_purpose, route: &route, manifest: &manifest, generation: None, unreduced: None };
+                if let Verdict::Refuse(refusal) = gate.0.admit(admission).await {
+                    return Err(mixdog_core_api::domain::provider::ProviderError::tail_refused(refusal));
+                }
+            }
+        }
+    }
+
+    /// A refused fork is unsent only when no write of it was admitted: a refused plain resend after an admitted compressed
+    /// write may have reached the provider, so the route had its request.
+    #[tokio::test]
+    async fn a_refused_fork_is_unsent_only_when_no_write_of_it_was_admitted() {
+        let _ = mixdog_rt::testing::tokens();
+        for (script, unsent) in [(vec![false], true), (vec![true, false], false)] {
+            let mut saved = request("hi");
+            saved.options.tail_gate = Some(TailGateHandle(Arc::new(Scripted(Mutex::new(script.clone().into())))));
+            let fork = RequestFork {
+                thread: ThreadId::from("t"),
+                provider_name: "mock".into(),
+                provider: Arc::new(Resending(MockProvider::new([]))),
+                request: Arc::new(saved),
+                reply: Arc::new(Mutex::new(Some(reply("ok")))),
+            };
+            let got = fork.send_fork().await;
+            assert_eq!(matches!(got, Err(SummaryFailure::NotSent)), unsent, "{script:?}");
+            assert_eq!(matches!(got, Err(SummaryFailure::Failed(_))), !unsent, "{script:?}");
+        }
     }
 
     /// After a model fallback the run's next send is captured on the destination: its saved request names the destination's

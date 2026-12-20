@@ -79,9 +79,7 @@ struct StoredFork {
 #[async_trait]
 impl ForkSender for StoredFork {
     async fn send(&self, route: &SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
-        let request = stored_request(&self.thread, &self.identity, &self.store)
-            .await
-            .ok_or_else(|| SummaryFailure::Failed("saved compaction request is no longer stored".to_owned()))?;
+        let request = stored_request(&self.thread, &self.identity, &self.store).await.ok_or(SummaryFailure::NotSent)?;
         let fork = RequestFork {
             thread: self.thread.clone(),
             provider_name: self.provider_name.clone(),
@@ -196,7 +194,7 @@ impl ForkSender for CompactionFork {
             let entry = lock(&self.slot);
             let superseded = requests.get(self.thread.as_str()).is_none_or(|current| !Arc::ptr_eq(current, &self.slot));
             if (self.current_only && superseded) || !entry.request.settled || entry.request.compacted {
-                return Err(SummaryFailure::Failed("saved compaction request is no longer current".to_owned()));
+                return Err(SummaryFailure::NotSent);
             }
             let account = entry.reply.as_ref().and_then(|reply| reply.account_routing.as_ref()).map(|routing| routing.account_id.clone());
             (entry.sender(&self.thread), entry.request.provider_name.clone(), entry.request.model.clone(), account.unwrap_or_default())
@@ -1317,8 +1315,8 @@ mod tests {
         }
     }
 
-    async fn tag(store: &SideQuestionStore) -> String {
-        let route = SummaryRoute {
+    fn route() -> SummaryRoute {
+        SummaryRoute {
             step: RouteStep::Session,
             provider_name: String::new(),
             model: String::new(),
@@ -1328,11 +1326,25 @@ mod tests {
             fast: false,
             effort: None,
             sender: Arc::new(Quiet),
-        };
-        match store.fork_sender(&thread()).send(&route).await {
+        }
+    }
+
+    async fn tag(store: &SideQuestionStore) -> String {
+        match store.fork_sender(&thread()).send(&route()).await {
             Err(SummaryFailure::Failed(tag)) => tag,
             _ => unreachable!(),
         }
+    }
+
+    /// A compaction fork of a request a compaction retired since is refused before it is sent: the route is still unasked.
+    #[tokio::test]
+    async fn a_compaction_fork_of_a_retired_request_is_refused_before_it_is_sent() {
+        let store = Arc::new(SideQuestionStore::new());
+        let lead = store.capture(&thread(), request(1), Arc::new(Tagged("sent")), idle_material(), false);
+        store.settle(&lead, Some(ModelResponse::default()));
+        let (_, fork) = store.compaction_fork(&thread()).expect("the settled request is forkable");
+        store.retire_compaction_fork(&thread());
+        assert!(matches!(fork.send(&route()).await, Err(SummaryFailure::NotSent)));
     }
 
     /// `side-question-store.mjs` run in Node on these steps: a request is the session's once sent,

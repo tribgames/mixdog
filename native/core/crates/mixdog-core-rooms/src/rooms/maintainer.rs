@@ -56,6 +56,7 @@ fn failure_text(failure: SummaryFailure) -> String {
     match failure {
         SummaryFailure::Overflow(text) | SummaryFailure::NextRoute(text) | SummaryFailure::Failed(text) => text,
         SummaryFailure::Aborted => TIMED_OUT.into(),
+        SummaryFailure::NotSent => "summary request was refused before it was sent".into(),
     }
 }
 
