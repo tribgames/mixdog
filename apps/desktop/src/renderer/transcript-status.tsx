@@ -22,7 +22,7 @@ import { cachedModelCatalogRevision, cachedModelRow, subscribeCachedModelCatalog
 import { useAgentRoute } from './acp-agent-status';
 import { subscribeUiLanguage, t, uiFormatLocale } from './i18n';
 import { isPersistentEffort, PersistentGlyph } from './persistent-effort';
-import { modelDisplayName, modelRouteDisplayParts } from './provider-display';
+import { modelDisplayName } from './provider-display';
 import { uiCurrency } from './ui-format';
 import { useClock } from './use-clock';
 import { loopWaitingOf, useTurnLoopEnd } from './turn-loop';
@@ -43,7 +43,7 @@ import {
   useEffectiveSessionCompactEpoch,
 } from './session-glance-store';
 import { localizedTurnFailureReason } from './transcript-failure-text';
-import { activityVerb, isResponsePhaseMode, type ResponsePhaseVerb, thinkingEffortLabel } from './activity-verbs';
+import { activityVerb, isResponsePhaseMode, type ResponsePhaseVerb, thinkingLabel } from './activity-verbs';
 import { QuietCue, useLaneSpinnerQuiet, useLaneSpinnerResponse } from './quiet-cue';
 import {
   type QuietProgressParts,
@@ -685,17 +685,6 @@ function settlePhase(
   return 0;
 }
 
-function thinkingPartsLabel(
-  parts: { kind: 'thinking'; effort: string } | { kind: 'thought'; seconds: number } | null,
-  language: Parameters<typeof thinkingEffortLabel>[1]
-): string {
-  if (!parts) return '';
-  if (parts.kind === 'thought') return t('Thought for {{time}}', { time: formatElapsed(parts.seconds * 1_000) });
-  // The effort word is an untranslated name, spelled like the model chip's.
-  const effortWord = modelRouteDisplayParts('', parts.effort).effort;
-  return thinkingEffortLabel(effortWord, language);
-}
-
 /** How long the running turn has worked before its live row names its time and output. */
 const LIVE_META_AFTER_MS = 2_000;
 /** The live output count reaches a new figure in TOKEN_STEPS steps of TOKEN_STEP_MS. */
@@ -711,10 +700,10 @@ function personWaitMs(activity: unknown, nowMs: number): number {
   return Math.max(0, closed) + (since > 0 ? Math.max(0, nowMs - since) : 0);
 }
 
-/** The turn's output so far: the core's one live count (`liveOutputTokens`: the finished calls as billed, the one streaming
- *  now estimated until its bill replaces the estimate), or, from a core without it, what its finished model requests used
- *  (`outputTokens`) and the estimate of the one streaming now (`liveCall.outputTokens`). `exact`: the core's count, which may
- *  go down. */
+/** The turn's output so far: the core's one live count (`liveOutputTokens`: an estimate of everything the turn's calls
+ *  streamed, which no bill moves), or, from a core without it, what its finished model requests used (`outputTokens`) and the
+ *  estimate of the one streaming now (`liveCall.outputTokens`). `exact`: the core's count, which goes down only when a
+ *  compaction starts it over. */
 function liveOutputTokens(activity: unknown): { tokens: number; exact: boolean } {
   const record = asRecord(activity);
   const live = record?.liveOutputTokens;
@@ -726,8 +715,8 @@ function liveOutputTokens(activity: unknown): { tokens: number; exact: boolean }
 
 /** The turn's output count as its row shows it: the first figure at once, a higher one reached in TOKEN_STEPS steps, one
  *  every TOKEN_STEP_MS from the climb's start however often the row is drawn meanwhile. The core's own count (`exact`) also
- *  goes down when a request's bill reads below its estimate; an older core's sum never falls below a figure it showed for
- *  the turn `key` (a finished request's usage can read below its streamed estimate). */
+ *  goes down when a compaction starts it over; an older core's sum never falls below a figure it showed for the turn `key`
+ *  (a finished request's usage can read below its streamed estimate). */
 function useTurnTokens(key: string, { tokens: target, exact }: { tokens: number; exact: boolean }): number {
   const ref = useRef({ key: '', shown: 0, target: 0, step: 0, stepAt: 0 });
   const nowMs = Date.now();
@@ -813,7 +802,6 @@ function liveActivityMeta({
   snapshot,
   elapsedMs,
   tokens,
-  autoShown,
   quiet,
   suppressThinking,
   nowMs,
@@ -825,34 +813,27 @@ function liveActivityMeta({
   elapsedMs: number;
   /** The output count to name; 0 names none. */
   tokens: number;
-  autoShown: ReturnType<typeof useAutoEffortShown>;
   quiet: ReturnType<typeof useLaneSpinnerQuiet>;
   suppressThinking: boolean;
   nowMs: number;
-  language: Parameters<typeof thinkingEffortLabel>[1];
+  language: Parameters<typeof thinkingLabel>[0];
 }): { line: ReactNode; quietParts: QuietProgressParts | null } {
   const elapsed = formatTurnDuration(elapsedMs);
   const activityRecord = asRecord(activity) || {};
   const meta = buildSpinnerMeta({
     elapsedMs,
     outputTokens: tokens,
+    // A stalled response says so in the verb: the row claims no thinking meanwhile.
     thinking: suppressThinking ? false : Boolean(activityRecord.thinking || snapshot.thinking),
     thinkingSince: suppressThinking ? 0 : Number(activityRecord.thinkingSegmentStartedAt || 0),
-    thinkingMs: Number(activityRecord.thinkingAccumulatedMs || 0),
-    // What the runtime actually resolved this turn/step (Auto judge); the saved
-    // level when nothing was recorded (Auto off, or a model without it).
-    effort: String(snapshot.turnEffort || (autoShown ? '' : snapshot.effort) || ''),
     quiet,
     now: nowMs,
   });
   const quietParts = meta.quietParts as QuietProgressParts | null;
   // The TUI formats these parts as lowercase English; the desktop translates them.
-  const thinkingLabel = thinkingPartsLabel(
-    meta.thinkingParts as { kind: 'thinking'; effort: string } | { kind: 'thought'; seconds: number } | null,
-    language
-  );
+  const thinkingText = meta.thinkingParts ? thinkingLabel(language) : '';
   const tokensLabel = meta.showTokens ? t('{{tokens}} tokens', { tokens: meta.tokensCount }) : '';
-  if (!elapsed && !tokensLabel && !thinkingLabel) return { line: null, quietParts };
+  if (!elapsed && !tokensLabel && !thinkingText) return { line: null, quietParts };
   const tokensSeparator = elapsed ? ' · ' : '';
   const afterSeparator = elapsed || tokensLabel ? ' · ' : '';
   // The token readout is its own span: html[data-pet-over-transcript] hides it
@@ -866,7 +847,7 @@ function liveActivityMeta({
           {tokensLabel}
         </span>
       ) : null}
-      {thinkingLabel ? `${afterSeparator}${thinkingLabel}` : ''}
+      {thinkingText ? `${afterSeparator}${thinkingText}` : ''}
     </span>
   );
   return { line, quietParts };
@@ -1162,7 +1143,6 @@ export function LiveActivity({
     snapshot,
     elapsedMs: metaShown && !waitingOnPerson ? elapsedMs : 0,
     tokens: metaShown ? tokens : 0,
-    autoShown,
     quiet,
     suppressThinking: Boolean(stalledResponse),
     nowMs,

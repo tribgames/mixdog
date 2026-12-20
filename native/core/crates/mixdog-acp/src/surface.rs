@@ -114,7 +114,6 @@ fn usage_report(usage: TurnUsage) -> UsageReport {
         requested_model: usage.model,
         delta_tool_calls: usage.tool_calls,
         request_ms: usage.request_ms,
-        generation_ms: None,
         delta_prompt: if input_excludes_cache { 0 } else { usage.input_tokens },
         send_tools: Arc::from(Vec::new()),
         reasoning_tokens: usage.thought_tokens,

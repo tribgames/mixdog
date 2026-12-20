@@ -1213,108 +1213,53 @@ test('the live status token readout is its own span, hidden only while the pinne
   }
 });
 
-test('the thinking spinner shows the runtime-resolved turn effort, falling back to the saved level', async (t) => {
-  const dom = installToolActivityDom('Mozilla/5.0 Electron/41.0.0');
-  const now = freezeClock(t);
-  const thinkingText = async (snapshot) => {
-    await act(async () => {
-      dom.root.render(
-        React.createElement(LiveActivity, {
-          snapshot: { thinking: true, spinner: { active: true, startedAt: now, mode: 'thinking' }, ...snapshot },
-        })
-      );
-    });
-    return document.querySelector('.live-activity-meta')?.textContent || '';
-  };
-  try {
-    const { writeCachedModelCatalog } = await import('./model-catalog-cache.ts');
-    const { publishAutoEffort } = await import('./auto-effort-store.ts');
-    const effortOptions = ['low', 'medium', 'high', 'xhigh', 'max'].map((value) => ({ value, label: value }));
-    const option = (model, autoEffortCapable) => ({
-      provider: 'alpha',
-      model,
-      display: model,
-      effortOptions,
-      fastCapable: false,
-      ...(autoEffortCapable ? { autoEffortCapable: true } : {}),
-    });
-    writeCachedModelCatalog([option('capable', true), option('plain', false)]);
-    const setAuto = (enabled) =>
-      act(async () => publishAutoEffort({ autoEffort: { installed: true, enabled, supported: true } }));
-    const capable = { provider: 'alpha', model: 'capable' };
-    const plain = { provider: 'alpha', model: 'plain' };
-
-    // Auto off: the resolved effort, else the saved level — spelled like the model chip.
-    await setAuto(false);
-    assert.match(
-      await thinkingText({ ...capable, effort: 'high', effortAuto: false, turnEffort: 'medium' }),
-      /Thinking \(Medium\)/
-    );
-    assert.match(
-      await thinkingText({ ...capable, effort: 'high', effortAuto: false, turnEffort: 'low' }),
-      /Thinking \(Low\)/,
-      're-judged step'
-    );
-    assert.match(
-      await thinkingText({ ...capable, effort: 'high', effortAuto: false, turnEffort: null }),
-      /Thinking \(High\)/
-    );
-    assert.match(await thinkingText({ effort: 'xhigh', effortAuto: false }), /Thinking \(XHigh\)/);
-
-    // Auto on (`effortAuto: true`) + capable + installed judge: no saved-level stand-in before the turn effort resolves.
-    await setAuto(true);
-    assert.match(
-      await thinkingText({ ...capable, effort: 'high', effortAuto: true, turnEffort: 'medium' }),
-      /Thinking \(Medium\)/
-    );
-    assert.match(await thinkingText({ ...capable, effort: 'high', effortAuto: true, turnEffort: null }), /Thinking$/);
-    assert.match(await thinkingText({ ...capable, effort: 'high', effortAuto: true }), /Thinking$/);
-    // A saved max/ultra does not disable Auto: no stand-in either.
-    assert.match(await thinkingText({ ...capable, effort: 'max', effortAuto: true }), /Thinking$/);
-    // Explicit manual choice (`effortAuto: false`) keeps the saved level even while the old switch is on.
-    assert.match(await thinkingText({ ...capable, effort: 'high', effortAuto: false }), /Thinking \(High\)/);
-    // Auto on but the model is not capable: the saved level stands.
-    assert.match(await thinkingText({ ...plain, effort: 'high', effortAuto: true }), /Thinking \(High\)/);
-    await setAuto(false);
-  } finally {
-    await act(async () => dom.root.unmount());
-    dom.close();
-  }
-});
-
-test('the spinner byline is translated on the desktop', async (t) => {
+test('an open thinking block reads just thinking, without an effort level, and a finished one leaves nothing', async (t) => {
   const { initUiLanguage, setUiLanguagePreference } = await import('./i18n.ts');
   const dom = installToolActivityDom('Mozilla/5.0 Electron/41.0.0');
-  const now = freezeClock(t);
+  const start = freezeClock(t);
   setUiLanguagePreference('ko');
   await initUiLanguage();
-  const bylineFor = async (snapshot) => {
+  // One turn's spinner as the core publishes it: the open segment's start (null once it closed) and the turn's total.
+  const byline = async (since, totalMs, snapshot = {}) => {
     await act(async () => {
       dom.root.render(
         React.createElement(LiveActivity, {
           snapshot: {
-            // Past the 2 s the row waits before it names the turn's output.
-            spinner: { active: true, startedAt: now - 2_000, mode: 'thinking', outputTokens: 340 },
+            sessionId: 's1',
+            effort: 'high',
+            turnEffort: 'medium',
+            spinner: {
+              active: true,
+              // Past the 2 s the row waits before it names the turn's time and output.
+              startedAt: start - 2_000,
+              mode: 'responding',
+              outputTokens: 340,
+              thinkingSegmentStartedAt: since,
+              thinkingAccumulatedMs: totalMs,
+            },
             ...snapshot,
           },
+          turnKey: 't1',
         })
       );
     });
     return document.querySelector('.live-activity-meta')?.textContent || '';
   };
   try {
-    const live = await bylineFor({ thinking: true, effort: 'high', turnEffort: 'medium' });
-    assert.match(live, /340 토큰/);
-    assert.match(live, /생각 중\(Medium\)/);
-    assert.doesNotMatch(live, /tokens|thinking/);
-    assert.match(await bylineFor({ thinking: true }), /생각 중$/);
-    assert.match(
-      await bylineFor({
-        thinking: false,
-        spinner: { active: true, startedAt: now, thinkingAccumulatedMs: 5000 },
-      }),
-      /5초 동안 생각함/
-    );
+    const open = await byline(start - 500, 0);
+    assert.match(open, /340 토큰 · 생각 중$/);
+    assert.doesNotMatch(open, /\(|tokens|thinking/);
+    // The block closed: nothing about thinking stays, however long it thought.
+    const ended = await byline(null, 5_000);
+    assert.match(ended, /340 토큰$/);
+    assert.doesNotMatch(ended, /생각/);
+    t.mock.timers.tick(10_000);
+    assert.doesNotMatch(await byline(null, 5_000), /생각/);
+    // The older flag reads the same.
+    assert.match(await byline(null, 0, { thinking: true }), /생각 중$/);
+    setUiLanguagePreference('en');
+    await initUiLanguage();
+    assert.match(await byline(start - 500, 0), /· Thinking$/);
   } finally {
     await act(async () => dom.root.unmount());
     dom.close();

@@ -223,9 +223,7 @@ export function activityVerb({
   return localizedOrFallback(String(spinnerVerbFor(anchor, now, activityVerbPool(language))), language);
 }
 
-/** The "thinking" part of the byline. The effort word is the model chip's own
- *  name ("High"), kept spelled like the chip; the surrounding words localize. */
-export function thinkingEffortLabel(effortWord: string, language: UiLanguage = uiFormatLocale()): string {
-  if (effortWord) return t('Thinking ({{effort}})', { effort: effortWord });
+/** The "thinking" part of the byline while a thinking block is open. */
+export function thinkingLabel(language: UiLanguage = uiFormatLocale()): string {
   return t('Thinking (spinner)', { defaultValue: language === 'en' ? 'Thinking' : t('Thinking') });
 }

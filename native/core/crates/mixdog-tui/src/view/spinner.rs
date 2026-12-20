@@ -14,7 +14,6 @@ pub struct LiveSpinner {
     pub tokens: Option<f64>,
     pub thinking: bool,
     pub thinking_segment_started_at: f64,
-    pub thinking_accumulated_ms: f64,
     pub quiet: Option<Quiet>,
     /// Empty for none: `responding`.
     pub mode: String,
@@ -26,8 +25,6 @@ pub struct SpinnerContext<'a> {
     pub live: &'a LiveSpinner,
     /// `state.thinking`.
     pub thinking: bool,
-    /// `state.effort`.
-    pub effort: &'a str,
     /// A web search is running (`activeTools.web_search.count`).
     pub web_search_active: bool,
     /// A tool approval is waiting: the spinner is paused.
@@ -52,8 +49,6 @@ pub fn spinner_props(context: &SpinnerContext<'_>) -> SpinnerProps {
         tokens: defaults.tokens,
         thinking: context.thinking || live.thinking,
         thinking_active_since: live.thinking_segment_started_at,
-        thinking_ms: live.thinking_accumulated_ms,
-        effort: context.effort.to_owned(),
         quiet: live.quiet.clone(),
         has_active_tools: context.web_search_active,
         paused: context.approval_pending,
@@ -69,16 +64,7 @@ mod tests {
     use super::*;
 
     fn context<'a>(live: &'a LiveSpinner) -> SpinnerContext<'a> {
-        SpinnerContext {
-            live,
-            thinking: false,
-            effort: "high",
-            web_search_active: false,
-            approval_pending: false,
-            busy: true,
-            spinner_active: true,
-            columns: 60,
-        }
+        SpinnerContext { live, thinking: false, web_search_active: false, approval_pending: false, busy: true, spinner_active: true, columns: 60 }
     }
 
     #[test]
@@ -93,7 +79,7 @@ mod tests {
         let props = spinner_props(&context(&live));
         assert_eq!((props.verb.as_str(), props.started_at, props.output_tokens, props.columns, props.margin_top), ("Thinking", 5.0, 7.0, 60.0, 0));
         assert!(props.interruptible && !props.paused && !props.thinking);
-        assert_eq!((props.effort.as_str(), props.mode.as_str()), ("high", "responding"));
+        assert_eq!(props.mode.as_str(), "responding");
     }
 
     #[test]

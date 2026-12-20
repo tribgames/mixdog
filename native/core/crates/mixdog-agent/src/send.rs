@@ -1044,7 +1044,6 @@ impl Run {
         // This exchange is a submission of its own, for a provider outside the driver as for one inside it: the run's record of
         // an earlier submission's attempt stops being current before any provider work begins.
         self.emit(RunEvent::SubmissionStarted { id: identity.begin_submission() });
-        self.output_window = None;
         let deliver = |stage: &'static str, payload: Option<serde_json::Value>| self.deliver_raised(stage, payload);
         let send = self.start_attempt(provider.as_ref(), request, reissued);
         let attempt = identity.deliver_stages(or_cancelled(&self.cancel, send), deliver).await;
@@ -1074,10 +1073,6 @@ impl Run {
         let mut send_now = std::pin::pin!(steer.wait_for_send_now());
         let preemptible = provider.id().as_str() == mixdog_ai::providers::antigravity_cli::PROVIDER_ID;
         let turn_cancel = self.cancel.clone();
-        // The generation window holds only when the stream waited on the wire after its first output: a response that arrives
-        // whole (all generated before its first byte) has no window of its own, and keeps its request time. Every way out of
-        // the stream (its end, a failure a buffered response may be recovered from) settles it so.
-        let mut output_waited = false;
         loop {
             let watch = preemptible && !builder.completed() && builder.so_far().tool_calls.is_empty();
             let mut pending = std::pin::pin!(async {
@@ -1102,8 +1097,7 @@ impl Run {
             let next = match ready {
                 std::task::Poll::Ready(next) => next,
                 std::task::Poll::Pending => {
-                    let on_wire = gate.open_while_waiting(builder.completed());
-                    output_waited |= on_wire && self.output_window.is_some();
+                    gate.open_while_waiting(builder.completed());
                     let next = identity
                         .deliver_stages(or_cancelled(&self.cancel, pending), |stage, payload| self.deliver_raised(stage, payload))
                         .await
@@ -1124,7 +1118,6 @@ impl Run {
                     self.show_notices(&error);
                     // The stream is issued anew by the retry: the provider's once-per-ladder `requesting` is raised again.
                     identity.reissue();
-                    self.settle_output_window(output_waited);
                     return Ok(fail(error, builder, true, shown));
                 }
                 Some(Ok(event)) => event,
@@ -1142,17 +1135,6 @@ impl Run {
             }
             if is_semantic_output(&event) {
                 identity.observe(mixdog_core_api::domain::provider::Boundary::FirstSemanticOutput);
-            }
-            // The generation window: from the first output a timed provider stamps (its first item or block, reasoning
-            // included) to the stream's last event before the wire closed; what a stream hands over after that (the key pool's
-            // routing and account changes, written to the store first) is no generation.
-            if !matches!(event, StreamEvent::Completed { .. }) && gate.on_wire() {
-                let now = self.env.clock.now_ms();
-                if let Some((_, end)) = &mut self.output_window {
-                    *end = now;
-                } else if matches!(event, StreamEvent::OutputStarted) && mixdog_ai::registry::accounting::times_first_output(provider.id().as_str()) {
-                    self.output_window = Some((now, now));
-                }
             }
             identity.deliver_pending(|stage, payload| self.deliver_raised(stage, payload));
             self.show_stream_event(&event, &mut shown, &mut cards);
@@ -1175,22 +1157,13 @@ impl Run {
             // A stream may only end with its terminal event.
             let mut error = ProviderError::transport(TransportFault::TruncatedStream, stream.delivery());
             error.exposure.text_emitted = shown.chars > 0;
-            self.settle_output_window(output_waited);
             return Ok(fail(error, builder, true, shown));
         }
         self.last_streamed_chars = shown.chars;
-        self.settle_output_window(output_waited);
         if keeps_its_run(provider.id().as_str()) {
             *self.open_run.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(stream);
         }
         Ok(Ok(builder.finish()))
-    }
-
-    /// The stream is over, ended or failed: a generation window it never waited on the wire through is no window.
-    fn settle_output_window(&mut self, waited: bool) {
-        if !waited {
-            self.output_window = None;
-        }
     }
 
     /// What the owner is shown of one stream event, and what it changes of the run's provider state and route.
@@ -2009,19 +1982,11 @@ impl WireGate {
         Self { gate: gate.clone(), wire_left }
     }
 
-    /// A `next` waits with every byte received handled: the gate opens while the response is still open. Returns whether
-    /// this wait is one for the wire (not for the ledger's write or the key pool after the wire's terminal event).
-    fn open_while_waiting(&self, completed: bool) -> bool {
-        let on_wire = !completed && self.on_wire();
-        if on_wire {
+    /// A `next` waits with every byte received handled: the gate opens while the response is still open.
+    fn open_while_waiting(&self, completed: bool) {
+        if !completed && !self.wire_left.load(std::sync::atomic::Ordering::Acquire) {
             self.gate.send_replace(true);
         }
-        on_wire
-    }
-
-    /// The wire's terminal event is not in yet.
-    fn on_wire(&self) -> bool {
-        !self.wire_left.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// The `next` that waited returned.

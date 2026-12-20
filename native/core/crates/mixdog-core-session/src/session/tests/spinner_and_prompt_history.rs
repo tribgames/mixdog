@@ -237,19 +237,19 @@ async fn the_spinner_shows_a_task_wait_until_it_settles() {
     assert_eq!(modes, ["requesting", "tool-use", "task-wait", "tool-use", "requesting"]);
 }
 
-/// The live speed is the turn's billed output over its calls' generation time (`spinner.turnSpeed`): every token a call was
-/// billed (hidden thinking, a tool's arguments) over the time it generated, whatever of it streamed and however bunched, and a
-/// turn counts its own calls only, not the session's earlier ones.
+/// The live speed is the turn's billed output over its calls' request time (`spinner.turnSpeed`): every token a call was
+/// billed (hidden thinking, a tool's arguments), whatever of it streamed and however bunched, and a turn counts its own calls
+/// only, not the session's earlier ones.
 #[tokio::test(start_paused = true)]
-async fn the_live_speed_is_the_turns_billed_output_over_its_generation_time() {
+async fn the_live_speed_is_the_turns_billed_output_over_its_request_time() {
     let turns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let rig = Rig::new();
     rig.set_script(Arc::new(move |run| {
         let turn = turns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async move {
             run.port.input_durable().await.expect("input durable");
-            let calls: &[(u64, u64, Option<u64>)] = if turn == 0 { &[(900, 9000, Some(2000))] } else { &[(1100, 10_000, Some(9000)), (330, 4000, Some(3000))] };
-            for &(output, request_ms, generation_ms) in calls {
+            let calls: &[(u64, u64)] = if turn == 0 { &[(900, 9000)] } else { &[(1100, 10_000), (330, 4000)] };
+            for &(output, request_ms) in calls {
                 let report = crate::session::UsageReport {
                     iteration: 1,
                     usage: mixdog_core_api::domain::provider::Usage { input_tokens: 10, output_tokens: output, ..Default::default() },
@@ -257,7 +257,6 @@ async fn the_live_speed_is_the_turns_billed_output_over_its_generation_time() {
                     requested_model: "m".into(),
                     delta_tool_calls: 0,
                     request_ms,
-                    generation_ms,
                     delta_prompt: 10,
                     send_tools: Default::default(),
                     reasoning_tokens: None,
@@ -280,7 +279,7 @@ async fn the_live_speed_is_the_turns_billed_output_over_its_generation_time() {
     eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
     assert_eq!(
         turn_speeds(&rig, handle.id.as_str()),
-        [json!({ "outputTokens": 900.0, "ms": 2000.0 }), json!({ "outputTokens": 1100.0, "ms": 9000.0 }), json!({ "outputTokens": 1430.0, "ms": 12_000.0 }),]
+        [json!({ "outputTokens": 900.0, "ms": 9000.0 }), json!({ "outputTokens": 1100.0, "ms": 10_000.0 }), json!({ "outputTokens": 1430.0, "ms": 14_000.0 }),]
     );
 }
 
@@ -306,10 +305,10 @@ fn spinner_values(rig: &Rig, thread: &str, key: &str) -> Vec<Value> {
 }
 
 /// A thinking block that shows no text opens the spinner's thinking clock from the call's request, and output that follows
-/// closes it; the live output count estimates a tool call's streamed arguments and takes the call's bill in its place, here
-/// below the estimate.
+/// closes it; the live output count estimates a tool call's streamed arguments and keeps its estimate when the call's bill
+/// comes in below it.
 #[tokio::test(start_paused = true)]
-async fn hidden_thinking_runs_the_clock_and_the_live_count_takes_the_bill() {
+async fn hidden_thinking_runs_the_clock_and_the_live_count_keeps_its_estimate() {
     use super::super::run::CallMark;
     let rig = Rig::new();
     rig.set_script(Arc::new(move |run| {
@@ -317,24 +316,7 @@ async fn hidden_thinking_runs_the_clock_and_the_live_count_takes_the_bill() {
             run.port.input_durable().await.expect("input durable");
             run.port.call_mark(CallMark::Thinking).await.expect("shown");
             run.port.call_mark(CallMark::ToolArgs(400)).await.expect("shown");
-            let report = crate::session::UsageReport {
-                iteration: 1,
-                usage: mixdog_core_api::domain::provider::Usage { input_tokens: 10, output_tokens: 60, ..Default::default() },
-                model: "m".into(),
-                requested_model: "m".into(),
-                delta_tool_calls: 1,
-                request_ms: 900,
-                generation_ms: Some(200),
-                delta_prompt: 10,
-                send_tools: Default::default(),
-                reasoning_tokens: None,
-                reasoning_tokens_complete: false,
-                outgoing: Vec::new().into(),
-                sent_at_ms: 0,
-                input_excludes_cache: false,
-                tail_book: None,
-            };
-            run.port.usage(report).await.expect("the call's usage");
+            run.port.usage(billed_output(1, 60)).await.expect("the call's usage");
             RunOutcome::Completed(Default::default())
         })
     }));
@@ -346,7 +328,83 @@ async fn hidden_thinking_runs_the_clock_and_the_live_count_takes_the_bill() {
     assert!(segments.len() == 1 && segments[0].is_number(), "the hidden block opened one segment: {segments:?}");
     let totals = spinner_values(&rig, handle.id.as_str(), "thinkingAccumulatedMs");
     assert!(!totals.is_empty() && totals.iter().all(Value::is_number), "the clock's total is published: {totals:?}");
-    assert_eq!(spinner_values(&rig, handle.id.as_str(), "liveOutputTokens"), [json!(100), json!(60)]);
+    assert_eq!(spinner_values(&rig, handle.id.as_str(), "liveOutputTokens"), [json!(100)], "a bill below the estimate lowers nothing");
+    assert_eq!(spinner_values(&rig, handle.id.as_str(), "outputTokens").last(), Some(&json!(60)), "the turn's billed output is still told");
+}
+
+/// A usage report of one call billed `output_tokens`.
+fn billed_output(iteration: u32, output_tokens: u64) -> crate::session::UsageReport {
+    crate::session::UsageReport {
+        iteration,
+        usage: mixdog_core_api::domain::provider::Usage { input_tokens: 10, output_tokens, ..Default::default() },
+        model: "m".into(),
+        requested_model: "m".into(),
+        delta_tool_calls: 1,
+        request_ms: 900,
+        delta_prompt: 10,
+        send_tools: Default::default(),
+        reasoning_tokens: None,
+        reasoning_tokens_complete: false,
+        outgoing: Vec::new().into(),
+        sent_at_ms: 0,
+        input_excludes_cache: false,
+        tail_book: None,
+    }
+}
+
+/// The live count is what the turn's calls streamed (reasoning, text and tool-call arguments, in UTF-16 units) / 4, rounded:
+/// a bill above the estimate does not jump it and one below does not lower it, while the billed output stays the turn's
+/// `outputTokens`.
+#[tokio::test(start_paused = true)]
+async fn the_live_count_estimates_what_streamed_and_no_bill_moves_it() {
+    use super::super::run::CallMark;
+    let rig = Rig::new();
+    rig.set_script(Arc::new(move |run| {
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let reasoning = ItemId::from("r1".to_owned());
+            let item = ThreadItem::Reasoning { id: reasoning.clone(), summary: Vec::new(), content: Vec::new(), meta: Default::default() };
+            run.port.item_started(item).await.expect("started");
+            run.port.reasoning_delta(reasoning, "a".repeat(400)).await.expect("reasoning streams");
+            // An emoji is two UTF-16 units.
+            run.port.delta(ItemId::from("reply"), "\u{1F600}".repeat(100)).await.expect("text streams");
+            run.port.call_mark(CallMark::ToolArgs(398)).await.expect("tool arguments stream");
+            run.port.usage(billed_output(1, 742)).await.expect("a bill above the estimate");
+            run.port.call_mark(CallMark::ToolArgs(2)).await.expect("the next call streams");
+            run.port.usage(billed_output(2, 1)).await.expect("a bill below it");
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "reason, answer, call a tool", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    assert_eq!(spinner_values(&rig, handle.id.as_str(), "liveOutputTokens"), [json!(100), json!(250)], "998 units, then 1000, round to 250");
+    assert_eq!(spinner_values(&rig, handle.id.as_str(), "outputTokens").last(), Some(&json!(743)));
+}
+
+/// A failed attempt that is replayed is counted once: the figure holds while the replay streams what was already counted,
+/// and rises again once the replay passes it.
+#[tokio::test(start_paused = true)]
+async fn a_retried_attempt_is_counted_once_and_the_count_never_drops() {
+    use super::super::run::CallMark;
+    let rig = Rig::new();
+    rig.set_script(Arc::new(move |run| {
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            run.port.call_mark(CallMark::ToolArgs(400)).await.expect("the first attempt streams");
+            run.port.call_mark(CallMark::AttemptDiscarded(0)).await.expect("it fails and is not kept");
+            run.port.call_mark(CallMark::ToolArgs(400)).await.expect("the replay streams it again");
+            run.port.call_mark(CallMark::ToolArgs(40)).await.expect("and more");
+            run.port.usage(billed_output(1, 110)).await.expect("the call's usage");
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "call a tool, retried", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    assert_eq!(spinner_values(&rig, handle.id.as_str(), "liveOutputTokens"), [json!(100), json!(110)], "440 units, the replayed 400 once");
 }
 
 /// The marks of `marks`, each at its time, then the turn ends: the thinking figures the spinner published.
@@ -433,7 +491,6 @@ async fn a_summary_call_counts_in_the_turns_speed_when_it_is_billed() {
                 requested_model: "m".into(),
                 delta_tool_calls: 0,
                 request_ms: 9000,
-                generation_ms: Some(2000),
                 delta_prompt: 10,
                 send_tools: Default::default(),
                 reasoning_tokens: None,
@@ -460,7 +517,7 @@ async fn a_summary_call_counts_in_the_turns_speed_when_it_is_billed() {
     let handle = start_thread(&directory).await;
     turn(&handle, "call, then compact", "op-1").await;
     eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    assert_eq!(turn_speeds(&rig, handle.id.as_str()), [json!({ "outputTokens": 900.0, "ms": 2000.0 }), json!({ "outputTokens": 1200.0, "ms": 3000.0 })]);
+    assert_eq!(turn_speeds(&rig, handle.id.as_str()), [json!({ "outputTokens": 900.0, "ms": 9000.0 }), json!({ "outputTokens": 1200.0, "ms": 10_000.0 })]);
 }
 
 /// The streaming call's live output estimate (`spinner.liveCall`) a tool call withdraws comes back with what the model streams

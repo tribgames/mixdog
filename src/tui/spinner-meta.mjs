@@ -12,38 +12,18 @@ function formatSpinnerTokens(value) {
   return String(Math.round(tokens));
 }
 
-// `auto` is the absence of a choice, so it never becomes a visible level —
-// only an explicitly picked level earns "thinking (high)".
-function effortLevel(effort) {
-  const level = String(effort || '')
-    .trim()
-    .toLowerCase();
-  if (!level || level === 'auto' || level === 'default' || level === 'off' || level === 'none') return '';
-  return level;
-}
-
 /**
- * Structured thinking label: `{ kind: 'thinking', effort }` while live,
- * `{ kind: 'thought', seconds }` for a finished span (sub-second spans are
- * noise and stay hidden), or null. Each surface formats it: the TUI through
+ * Structured thinking label: `{ kind: 'thinking' }` while a thinking block is open (the core's segment, or the older
+ * `thinking` flag), null otherwise: a finished block leaves nothing behind. Each surface formats it: the TUI through
  * spinnerThinkingLabel (lowercase English), the desktop through its i18n.
  */
-export function spinnerThinkingParts({ thinking = false, thinkingSince = 0, thinkingMs = 0, effort = '' } = {}) {
-  if (thinking || Number(thinkingSince) > 0) return { kind: 'thinking', effort: effortLevel(effort) };
-  const ms = Math.max(0, Number(thinkingMs) || 0);
-  if (ms >= 1000) return { kind: 'thought', seconds: Math.max(1, Math.round(ms / 1000)) };
-  return null;
+export function spinnerThinkingParts({ thinking = false, thinkingSince = 0 } = {}) {
+  return thinking || Number(thinkingSince) > 0 ? { kind: 'thinking' } : null;
 }
 
-/**
- * Live thinking reads as `thinking`; a finished thinking span reads as
- * `thought for Ns` until the next one starts.
- */
+/** `thinking` while a thinking block is open, nothing otherwise. */
 export function spinnerThinkingLabel(options = {}) {
-  const parts = spinnerThinkingParts(options);
-  if (!parts) return '';
-  if (parts.kind === 'thinking') return `thinking${parts.effort ? ` (${parts.effort})` : ''}`;
-  return `thought for ${parts.seconds}s`;
+  return spinnerThinkingParts(options) ? 'thinking' : '';
 }
 
 /**
@@ -56,8 +36,6 @@ export function buildSpinnerMeta({
   outputTokens = 0,
   thinking = false,
   thinkingSince = 0,
-  thinkingMs = 0,
-  effort = '',
   // The turn's published quiet state (`spinner.quiet`) and the clock it is read at.
   quiet = null,
   now = Date.now(),
@@ -65,8 +43,7 @@ export function buildSpinnerMeta({
 } = {}) {
   const tokens = Math.max(0, Number(outputTokens) || 0);
   const quietParts = quietProgressParts(quiet, now, quiet?.warnMs);
-  const thinkingParts = spinnerThinkingParts({ thinking, thinkingSince, thinkingMs, effort });
-  const thinkingText = spinnerThinkingLabel({ thinking, thinkingSince, thinkingMs, effort });
+  const thinkingParts = spinnerThinkingParts({ thinking, thinkingSince });
   return {
     // Structured twins of tokensText / thinkingText for surfaces that translate them.
     tokensCount: tokens > 0 ? formatSpinnerTokens(tokens) : '',
@@ -76,8 +53,8 @@ export function buildSpinnerMeta({
     // Elapsed is never gated, so showing tokens with the first token keeps the
     // byline from growing a second field mid-turn; both arrive together.
     showTokens: tokens > 0,
-    thinkingText,
-    thinkingActive: Boolean(thinking || Number(thinkingSince) > 0),
+    thinkingText: thinkingParts ? 'thinking' : '',
+    thinkingActive: Boolean(thinkingParts),
     // Quiet-time cue: structured for the desktop's i18n, English for the TUI;
     // `escalated` once the silence reaches the stall watchdog's warn point.
     quietParts,

@@ -224,7 +224,7 @@ impl SessionActor {
         let now = self.deps.clock.now_ms();
         let output = self.run.as_mut().and_then(|run| {
             run.live.usage(report.usage.output_tokens, now);
-            run.live_output.billed(report.usage.output_tokens, now)
+            run.live_output.call_ended(now)
         });
         self.publish_live(output);
         let usage = super::super::live_rows::usage_delta(self.id.as_str(), &report, now);
@@ -294,9 +294,8 @@ impl SessionActor {
         self.publish_turn_speed();
     }
 
-    /// The turn's speed so far (`spinner.turnSpeed`): the output its calls were billed over their generation time, the
-    /// hidden thinking a summary stands for and a tool's arguments counted, the wait for each call's first token left out;
-    /// the calls the settled average counts, a compaction's summary call included.
+    /// The turn's speed so far (`spinner.turnSpeed`): the output its calls were billed over their request time, the calls
+    /// the settled average counts, a compaction's summary call included.
     fn publish_turn_speed(&mut self) {
         let Some(run) = self.run.as_ref() else { return };
         let (speed_tokens, speed_ms) = self.stats.speed_sums();
@@ -375,9 +374,9 @@ impl SessionActor {
                 self.publish_live(None);
             }
             super::super::run::CallMark::AttemptDiscarded(kept_units) => {
-                let now = self.deps.clock.now_ms();
-                let output = self.run.as_mut().and_then(|run| run.live_output.discarded(kept_units, now));
-                self.publish_live(output);
+                if let Some(run) = self.run.as_mut() {
+                    run.live_output.discarded(kept_units);
+                }
             }
             super::super::run::CallMark::TaskWait(waiting) => {
                 let mode = self.spinner().and_then(|spinner| spinner.get("mode")).and_then(Value::as_str);

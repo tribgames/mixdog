@@ -259,19 +259,8 @@ pub(super) fn elapse(clock: &Arc<FixedClock>, ms: i64) -> Step {
     let clock = Arc::clone(clock);
     let wire: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> = Box::pin(async move {
         clock.0.fetch_add(ms, Ordering::Relaxed);
-        tokio::task::yield_now().await;
     });
     Step::Wire(wire, "the clock")
-}
-
-/// A stream step that moves the run's clock on by `ms` with no wait on the wire: the time the consumer spends on what it
-/// was handed.
-pub(super) fn work(clock: &Arc<FixedClock>, ms: i64) -> Step {
-    let clock = Arc::clone(clock);
-    let busy: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> = Box::pin(async move {
-        clock.0.fetch_add(ms, Ordering::Relaxed);
-    });
-    Step::Wire(busy, "the clock")
 }
 
 pub(super) fn overloaded() -> Attempt {

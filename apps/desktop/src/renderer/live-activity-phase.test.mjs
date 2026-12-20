@@ -495,11 +495,11 @@ test('response phases preserve the turn-total clock and normal verbs until stall
   await countUp();
   assert.equal(host.querySelector('.live-activity'), band);
   assert.equal(shimmer(), normalVerb);
-  assert.equal(meta(), '5분 1초 · 420 토큰 · 생각 중(High)');
+  assert.equal(meta(), '5분 1초 · 420 토큰 · 생각 중');
   assert.doesNotMatch(status(), /Comparing two branches/);
   assert.ok(host.querySelector('.live-activity-reasoning details.thinking-disclosure'));
   await act(async () => sleep(2_000));
-  assert.equal(meta(), '5분 3초 · 420 토큰 · 생각 중(High)');
+  assert.equal(meta(), '5분 3초 · 420 토큰 · 생각 중');
 
   // A new model request after a tool call never restarts the clock or flips to "응답 대기 중".
   await show({ mode: 'tool-use', response: null });

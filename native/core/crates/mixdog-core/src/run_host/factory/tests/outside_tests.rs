@@ -218,7 +218,6 @@ impl OutsideAgents for Agent {
                 requested_model: "default".to_owned(),
                 delta_tool_calls: 0,
                 request_ms: 1_000,
-                generation_ms: None,
                 delta_prompt: 0,
                 send_tools: Arc::from(Vec::new()),
                 reasoning_tokens: None,

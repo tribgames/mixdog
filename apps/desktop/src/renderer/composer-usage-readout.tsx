@@ -28,8 +28,7 @@ interface SessionUsageTotals {
   output: number | null;
   /** Output of the timed calls (positive output and positive duration). */
   speedOutputTokens: number;
-  /** Generation time of those calls: first output → end of response, the wait for the first token left out (request
-   *  time on a record saved before the generation sums). */
+  /** Request time of those calls: request start → end of response. */
   speedMs: number;
 }
 
@@ -42,25 +41,18 @@ function count(value: unknown): number {
 export function sessionUsageTotals(stats: unknown): SessionUsageTotals | null {
   const totals = asRecord(asRecord(stats)?.usageReadout);
   if (!totals) return null;
-  const generationMs = count(totals.generationMs);
   const requestMs = count(totals.requestMs);
-  const [speedOutputTokens, speedMs] =
-    generationMs > 0
-      ? [count(totals.generationOutputTokens), generationMs]
-      : requestMs > 0
-        ? [count(totals.requestOutputTokens), requestMs]
-        : [count(totals.speedOutputTokens), count(totals.speedMs)];
   return {
     input: count(totals.input),
     cacheRead: count(totals.cacheRead),
     cacheWrite: count(totals.cacheWrite),
     output: totals.output == null ? null : count(totals.output),
-    speedOutputTokens,
-    speedMs,
+    speedOutputTokens: requestMs > 0 ? count(totals.requestOutputTokens) : count(totals.speedOutputTokens),
+    speedMs: requestMs > 0 ? requestMs : count(totals.speedMs),
   };
 }
 
-/** Timed output tokens per second of generation time; null with no timed call. */
+/** Timed output tokens per second of request time; null with no timed call. */
 export function outputTokensPerSecond(totals: SessionUsageTotals | null): number | null {
   if (!totals || totals.speedMs <= 0 || totals.speedOutputTokens <= 0) return null;
   return (totals.speedOutputTokens * 1000) / totals.speedMs;
@@ -102,10 +94,9 @@ export function formatCompactTokens(value: number): string {
   return `${rounded}${COMPACT_UNITS[unit]}`;
 }
 
-/** The live rate while a turn runs: the output its calls were billed over their generation time so far
- *  (`spinner.turnSpeed`), hidden thinking and a tool's arguments counted, each call's wait for its first token left out.
- *  What a call streams arrives in bursts behind its thinking, so its text times nothing; null until a call of the turn
- *  reported its usage, and once the turn ends. */
+/** The live rate while a turn runs: the output its calls were billed over their request time so far
+ *  (`spinner.turnSpeed`), hidden thinking and a tool's arguments counted. What a call streams arrives in bursts behind
+ *  its thinking, so its text times nothing; null until a call of the turn reported its usage, and once the turn ends. */
 export function liveTokensPerSecond(spinner: unknown): number | null {
   const record = asRecord(spinner);
   if (!record || record.active === false) return null;
@@ -207,7 +198,7 @@ export function composerReadoutParts(usage: SessionUsageTotals | null, liveSpeed
 }
 
 /** The readout's three items, null where there is no data. `liveSpeed` (the running turn's billed output over its calls'
- *  generation time) replaces the session speed once a call of the turn is billed, until the turn ends. */
+ *  request time) replaces the session speed once a call of the turn is billed, until the turn ends. */
 export function usageReadoutParts(usage: SessionUsageTotals | null, liveSpeed: number | null = null): ReadoutParts {
   const total = totalTokens(usage);
   const speed = liveSpeed ?? outputTokensPerSecond(usage);

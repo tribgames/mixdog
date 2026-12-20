@@ -90,7 +90,6 @@ pub use status::summarize_messages;
 pub use status::unanchored_after_restart;
 pub use status::usage_totals;
 pub use usage_metrics::ContextSize;
-pub use usage_metrics::MAX_DECODE_TOKENS_PER_SECOND;
 pub use usage_metrics::TerminalUsage;
 pub use usage_metrics::bump_epoch;
 pub use usage_metrics::bump_turn_id;
@@ -100,7 +99,6 @@ pub use usage_metrics::first_hop;
 pub use usage_metrics::fold_usage_readout;
 pub use usage_metrics::iteration_metrics;
 pub use usage_metrics::measured_context_tokens;
-pub use usage_metrics::readout_speed_keys;
 pub use usage_metrics::terminal_usage;
 pub use usage_metrics::uncached_input_tokens;
 

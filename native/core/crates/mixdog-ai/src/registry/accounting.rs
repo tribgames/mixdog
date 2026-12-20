@@ -41,11 +41,6 @@ pub const NO_USAGE_COST_SOURCE: &str = "none";
 /// first-output time.
 const TIMED_PROVIDERS: [&str; 5] = ["anthropic", "anthropic-oauth", "openai", "openai-oauth", "mixdog-local"];
 
-/// Whether the provider's streamed first output (`StreamEvent::OutputStarted`) marks when its generation starts.
-pub fn times_first_output(provider: &str) -> bool {
-    TIMED_PROVIDERS.contains(&provider)
-}
-
 /// Prices a usage (`priceUsage`).
 pub trait UsagePricing: Send + Sync {
     fn price_usage(&self, args: &UsageArgs) -> PricedUsage;
@@ -549,7 +544,7 @@ pub fn usage_request_status(failed: bool, substituted: bool, attempts: u32) -> &
 /// The first-output time within the request, when its provider is timed.
 fn first_output_ms(provider: &str, generation_ms: Option<f64>, stream_ms: f64) -> Option<f64> {
     let generation = generation_ms.filter(|g| g.is_finite())?;
-    if times_first_output(provider) && generation >= 0.0 && generation <= stream_ms { Some(stream_ms - generation) } else { None }
+    if TIMED_PROVIDERS.contains(&provider) && generation >= 0.0 && generation <= stream_ms { Some(stream_ms - generation) } else { None }
 }
 
 #[cfg(test)]

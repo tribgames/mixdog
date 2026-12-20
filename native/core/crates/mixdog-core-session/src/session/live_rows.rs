@@ -194,7 +194,6 @@ mod tests {
             requested_model: "m".into(),
             delta_tool_calls: 0,
             request_ms: 0,
-            generation_ms: None,
             delta_prompt: 1000,
             send_tools: Default::default(),
             reasoning_tokens: None,
@@ -385,9 +384,6 @@ pub(crate) fn usage_delta(session_id: &str, report: &super::run::UsageReport, ts
     // What the call cost, where the report states it: the session's spend is what the usage ledger records.
     if let Some(cost) = usage.cost {
         delta["costUsd"] = json!(cost.0 as f64 / mixdog_core_api::domain::provider::UsdTicks::PER_USD as f64);
-    }
-    if let Some(generation_ms) = report.generation_ms {
-        delta["generationMs"] = json!(generation_ms);
     }
     delta
 }

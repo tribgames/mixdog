@@ -34,6 +34,8 @@ const FRAME_COUNT: usize = SPINNER_FRAMES.len() - 1;
 const INTERRUPT_HINT: &str = "esc to interrupt";
 /// The thinking shimmer starts after this delay.
 const THINKING_DELAY_MS: f64 = 3000.0;
+/// How long the running turn has worked before its row names its time and output.
+const LIVE_META_AFTER_MS: f64 = 2000.0;
 /// A wider trail turns the highlight into a wipe travelling across the phrase instead of one bright character.
 const GLIMMER_TRAIL: f64 = 6.0;
 const THINKING_GLIMMER_SPEED_MS: f64 = 120.0;
@@ -56,8 +58,6 @@ pub struct SpinnerProps {
     pub tokens: f64,
     pub thinking: bool,
     pub thinking_active_since: f64,
-    pub thinking_ms: f64,
-    pub effort: String,
     /// The turn's quiet state (`spinner.quiet`), shown as the quiet-time cue.
     pub quiet: Option<Quiet>,
     pub has_active_tools: bool,
@@ -80,8 +80,6 @@ impl Default for SpinnerProps {
             tokens: 0.0,
             thinking: false,
             thinking_active_since: 0.0,
-            thinking_ms: 0.0,
-            effort: String::new(),
             quiet: None,
             has_active_tools: false,
             paused: false,
@@ -337,8 +335,6 @@ pub struct BylineProps<'a> {
     pub displayed_output_tokens: f64,
     pub thinking: bool,
     pub thinking_active_since: f64,
-    pub thinking_ms: f64,
-    pub effort: &'a str,
     pub quiet: Option<Quiet>,
     pub now: f64,
     pub interruptible: bool,
@@ -367,7 +363,7 @@ pub fn byline_runs(props: &BylineProps<'_>) -> Vec<Run> {
         }
     }
 
-    let thinking = Thinking { thinking: props.thinking, thinking_since: props.thinking_active_since, thinking_ms: props.thinking_ms, effort: props.effort };
+    let thinking = Thinking { thinking: props.thinking, thinking_since: props.thinking_active_since };
     let meta = build_spinner_meta(&SpinnerMetaInput { output_tokens: props.displayed_output_tokens, thinking, quiet: props.quiet.clone(), now: props.now });
     let token_glyph = token_mode_glyph(props.mode);
     let token_text = if meta.tokens_text.is_empty() {
@@ -382,7 +378,9 @@ pub fn byline_runs(props: &BylineProps<'_>) -> Vec<Run> {
     // Glyph (2) + ' (' + ')'.
     let avail = props.columns - message_len - 5.0;
 
-    let timer_label = format_duration(props.elapsed_ms, DurationOptions::default());
+    // The time and the output count are named once the turn has worked LIVE_META_AFTER_MS.
+    let meta_shown = props.elapsed_ms >= LIVE_META_AFTER_MS;
+    let timer_label = if meta_shown { format_duration(props.elapsed_ms, DurationOptions::default()) } else { String::new() };
     let timer_w = utf16_len(&timer_label) as f64;
     let thinking_status_text = meta.thinking_text.clone();
     let thinking_status_w = utf16_len(&thinking_status_text) as f64;
@@ -401,7 +399,7 @@ pub fn byline_runs(props: &BylineProps<'_>) -> Vec<Run> {
     let show_timer = !timer_label.is_empty() && avail > used_after_thinking + timer_w;
     let used_after_timer = used_after_thinking + if show_timer { timer_w + SEP_WIDTH } else { 0.0 };
     // Tokens keep a short-turn gate: they only appear once the turn counted one.
-    let show_tokens = meta.show_tokens && !token_text.is_empty() && avail > used_after_timer + token_w;
+    let show_tokens = meta_shown && meta.show_tokens && !token_text.is_empty() && avail > used_after_timer + token_w;
 
     let mut segments: Vec<Vec<Run>> = Vec::new();
     if show_timer {
@@ -496,8 +494,6 @@ pub fn spinner_runs(progress: &mut SpinnerProgress, props: &SpinnerProps, now: f
         displayed_output_tokens: display.displayed_output_tokens,
         thinking: props.thinking,
         thinking_active_since: props.thinking_active_since,
-        thinking_ms: props.thinking_ms,
-        effort: &props.effort,
         quiet: props.quiet.clone(),
         now,
         interruptible: props.interruptible,
@@ -642,6 +638,41 @@ mod tests {
     }
 
     #[test]
+    fn the_row_names_an_open_thinking_block_plainly_and_nothing_once_it_ended() {
+        let text = |since: f64| {
+            let props = SpinnerProps { started_at: 1_000.0, thinking_active_since: since, columns: 200.0, ..SpinnerProps::default() };
+            spinner_runs(&mut SpinnerProgress::new(1_000.0, 1_000.0), &props, 9_000.0, true).into_iter().map(|(text, _)| text).collect::<String>()
+        };
+        let open = text(1_500.0);
+        assert!(open.ends_with("\u{b7} thinking)"), "{open}");
+        let ended = text(0.0);
+        assert!(!ended.contains("\u{b7} thinking") && !ended.contains("thought for"), "{ended}");
+    }
+
+    #[test]
+    fn the_time_and_the_count_appear_once_the_turn_has_worked_two_seconds() {
+        let byline = |elapsed_ms: f64| {
+            let runs = byline_runs(&BylineProps {
+                display_verb: "Working",
+                mode: "responding",
+                raw_elapsed_ms: elapsed_ms,
+                elapsed_ms,
+                displayed_output_tokens: 12.0,
+                thinking: false,
+                thinking_active_since: 0.0,
+                quiet: None,
+                now: 10000.0,
+                interruptible: false,
+                columns: 160.0,
+                reduced_motion: true,
+            });
+            runs.into_iter().map(|(text, _)| text).collect::<String>()
+        };
+        assert_eq!(byline(1_999.0), "Working");
+        assert_eq!(byline(2_000.0), "Working (2s \u{b7} \u{2193} 12 tokens)");
+    }
+
+    #[test]
     fn the_byline_drops_what_does_not_fit_and_the_hint_wins() {
         let byline = |columns: f64, mode: &'static str| {
             let runs = byline_runs(&BylineProps {
@@ -652,8 +683,6 @@ mod tests {
                 displayed_output_tokens: 12.0,
                 thinking: true,
                 thinking_active_since: 0.0,
-                thinking_ms: 0.0,
-                effort: "high",
                 quiet: None,
                 now: 10000.0,
                 interruptible: true,
@@ -662,9 +691,9 @@ mod tests {
             });
             runs.into_iter().map(|(text, _)| text).collect::<String>()
         };
-        assert_eq!(byline(160.0, "requesting"), "Working (9s \u{b7} \u{2191} 12 tokens \u{b7} thinking (high) \u{b7} esc to interrupt)");
-        assert_eq!(byline(160.0, "responding"), "Working (9s \u{b7} \u{2193} 12 tokens \u{b7} thinking (high) \u{b7} esc to interrupt)");
-        assert_eq!(byline(40.0, "compacting"), "Working (9s \u{b7} esc to interrupt)");
+        assert_eq!(byline(160.0, "requesting"), "Working (9s \u{b7} \u{2191} 12 tokens \u{b7} thinking \u{b7} esc to interrupt)");
+        assert_eq!(byline(160.0, "responding"), "Working (9s \u{b7} \u{2193} 12 tokens \u{b7} thinking \u{b7} esc to interrupt)");
+        assert_eq!(byline(36.0, "compacting"), "Working (9s \u{b7} esc to interrupt)");
         assert_eq!(byline(30.0, "responding"), "Working (esc to interrupt)");
         assert_eq!(byline(12.0, "responding"), "Working");
     }

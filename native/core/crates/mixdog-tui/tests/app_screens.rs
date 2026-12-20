@@ -96,7 +96,6 @@ fn live_spinner_of(spinner: &Value) -> LiveSpinner {
         tokens: spinner.get("tokens").and_then(Value::as_f64),
         thinking: spinner.get("thinking").and_then(Value::as_bool).unwrap_or(false),
         thinking_segment_started_at: number(spinner, "thinkingSegmentStartedAt"),
-        thinking_accumulated_ms: number(spinner, "thinkingAccumulatedMs"),
         quiet: present(spinner, "quiet").map(|quiet| Quiet {
             since: number(quiet, "since"),
             wait: text(quiet, "wait"),
@@ -198,7 +197,6 @@ fn scene_spinner_lines(scene: &Scene, layout: &ShellLayout) -> Vec<Line> {
         let props = spinner_props(&SpinnerContext {
             live,
             thinking: false,
-            effort: "high",
             web_search_active: false,
             approval_pending: scene.request.is_some(),
             busy: true,

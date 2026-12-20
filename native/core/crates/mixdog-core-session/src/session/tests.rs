@@ -1335,7 +1335,6 @@ async fn run_live_events() -> LiveEvents {
                     requested_model: "gpt-asked".into(),
                     delta_tool_calls: 2,
                     request_ms: 340,
-                    generation_ms: None,
                     delta_prompt: 15,
                     send_tools: vec![tool].into(),
                     reasoning_tokens: Some(4),

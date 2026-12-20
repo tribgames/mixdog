@@ -362,10 +362,6 @@ pub struct UsageDelta {
     /// `requestMs`: the send, from before the first attempt to the end of the response (retries and
     /// the wait for the first token included).
     pub request_ms: u64,
-    /// `generationMs`: from the answering exchange's first output (its first item or block, hidden reasoning included) to
-    /// the stream's end, the wait for the first token left out; `None` where no timed window was streamed (a provider whose
-    /// first streamed token may follow unseen reasoning, or a response delivered whole).
-    pub generation_ms: Option<u64>,
     /// `deltaPrompt`: the call's prompt tokens (cache included).
     pub delta_prompt: u64,
     /// The usage convention of the adapter that produced this call's usage (`providerInputExcludesCache`).
@@ -509,7 +505,7 @@ pub enum RunEvent {
         preview: serde_json::Value,
     },
     /// A fragment of a tool call's arguments streamed ([`StreamEvent::ToolCallArgsDelta`]), its length in UTF-16 units: output
-    /// the turn's live count estimates until the call's usage arrives. Display only.
+    /// the turn's live count estimates. Display only.
     ToolArgsStreamed(u64),
     /// A failed attempt of a model call is not kept: what it streamed is streamed again or not at all, save `kept_units`
     /// (UTF-16 units) of text its recovery committed. Raised once its recovery is decided, before the next attempt.

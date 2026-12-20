@@ -63,7 +63,6 @@ fn live_spinner_of(state: &Value) -> Option<LiveSpinner> {
         tokens: live.get("tokens").and_then(Value::as_f64),
         thinking: live.get("thinking").is_some_and(|thinking| *thinking == Value::Bool(true)),
         thinking_segment_started_at: number(live, "thinkingSegmentStartedAt"),
-        thinking_accumulated_ms: number(live, "thinkingAccumulatedMs"),
         quiet: quiet_of(live.get("quiet")),
         mode: text_member(live, "mode").unwrap_or_default(),
     })
@@ -175,11 +174,9 @@ impl AppState {
         let now = epoch_ms();
         let progress = self.spinner_progress.get_or_insert_with(|| SpinnerProgress::new(now, live.started_at));
         let thinking = state.get("thinking") == Some(&Value::Bool(true));
-        let effort = state.get("effort").and_then(Value::as_str).unwrap_or("").to_owned();
         let props = spinner_props(&SpinnerContext {
             live: &live,
             thinking,
-            effort: &effort,
             web_search_active: web_search_active(state),
             approval_pending,
             busy: state.get("busy") == Some(&Value::Bool(true)),

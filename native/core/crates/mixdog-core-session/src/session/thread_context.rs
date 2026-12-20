@@ -302,7 +302,6 @@ mod tests {
                 requested_model: "m".into(),
                 delta_tool_calls: 0,
                 request_ms: 10,
-                generation_ms: None,
                 delta_prompt: 1200,
                 send_tools: Default::default(),
                 reasoning_tokens: None,

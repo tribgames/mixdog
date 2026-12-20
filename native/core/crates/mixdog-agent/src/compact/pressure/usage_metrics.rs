@@ -64,29 +64,14 @@ fn positive(value: Option<&Value>) -> f64 {
     if n.is_finite() && n > 0.0 { n } else { 0.0 }
 }
 
-/// The fastest rate a generation window is trusted to show: a response that arrives in one burst after it was generated
-/// (its body spread over a few reads of the wire) divides its whole output by milliseconds, a rate no model decodes at, so
-/// its request time stands instead (OpenCode's `MAX_DECODE_TOKENS_PER_SECOND`).
-pub const MAX_DECODE_TOKENS_PER_SECOND: f64 = 3_000.0;
-
-/// The sums a stored readout's speed goes on from: its generation sums, or its request sums over the same calls where it has
-/// none or where they read faster than any model decodes (a record from a build that timed every call's burst).
-pub fn readout_speed_keys(record: &Map<String, Value>) -> (&'static str, &'static str) {
-    let trusted = record.contains_key("generationMs")
-        && positive(record.get("generationOutputTokens")) * 1000.0 <= MAX_DECODE_TOKENS_PER_SECOND * positive(record.get("generationMs"));
-    if trusted { ("generationOutputTokens", "generationMs") } else { ("requestOutputTokens", "requestMs") }
-}
-
 /// `foldUsageReadout(totals, delta, requestMs)`: the session-cumulative cache hit and speed, one fold
-/// per model call; a new record, `totals` untouched. The speed is read over generation time (`generationMs`, the wait for
-/// the first token left out), or the request time of a call that states none; a record saved before the generation sums
-/// starts them from its request sums.
+/// per model call; a new record, `totals` untouched.
 pub fn fold_usage_readout(totals: Option<&Value>, delta: &Value, request_ms: Option<&Value>) -> Value {
     let base: Map<String, Value> = match totals.and_then(Value::as_object) {
         Some(record) => record.clone(),
         None => {
             let mut empty = Map::new();
-            for key in ["input", "cacheRead", "cacheWrite", "output", "requestOutputTokens", "requestMs", "generationOutputTokens", "generationMs"] {
+            for key in ["input", "cacheRead", "cacheWrite", "output", "requestOutputTokens", "requestMs"] {
                 empty.insert(key.to_owned(), json!(0));
             }
             empty
@@ -111,10 +96,6 @@ pub fn fold_usage_readout(totals: Option<&Value>, delta: &Value, request_ms: Opt
     if ms > 0.0 && output > 0.0 {
         next.insert("requestOutputTokens".into(), num(positive(base.get("requestOutputTokens")) + output));
         next.insert("requestMs".into(), num(positive(base.get("requestMs")) + ms));
-        let (tokens_key, ms_key) = readout_speed_keys(&base);
-        let generation = positive(delta.get("generationMs"));
-        next.insert("generationOutputTokens".into(), num(positive(base.get(tokens_key)) + output));
-        next.insert("generationMs".into(), num(positive(base.get(ms_key)) + if generation > 0.0 { generation } else { ms }));
     }
     Value::Object(next)
 }

@@ -272,14 +272,14 @@ test('tok/s is the timed output over its time; cache hit is read over the whole 
   assert.equal(cacheHitShare(null), null);
 });
 
-test('tok/s is the generation-time rate (first-token wait left out); older records fall back to their sums', () => {
+test('tok/s is the request-time rate (first-token wait included); a record without it falls back to the older speed', () => {
   const base = { input: 1200, cacheRead: 38000, cacheWrite: 2100, output: 800 };
   // Saved before the request-time sums: the first-token speed still reads.
   assert.equal(
     outputTokensPerSecond(sessionUsageTotals({ usageReadout: { ...base, speedOutputTokens: 720, speedMs: 4000 } })),
     180
   );
-  // Saved before the generation sums: the request-time sums read, ignoring the older pair: 720 tokens over 8 s.
+  // Request-time sums take over, ignoring the older pair: 720 tokens over 8 s.
   const both = {
     ...base,
     speedOutputTokens: 720,
@@ -294,18 +294,18 @@ test('tok/s is the generation-time rate (first-token wait left out); older recor
   );
 });
 
-// Two calls that each waited 3 s for the first token and generated 120 tokens in 2 s: the turn's figure read 60 tok/s once
-// each was billed, and the figure after the turn reads the same, not 24 over request time.
-test('the settled tok/s leaves out the first-token wait, matching the turn’s figure', () => {
+// A call whose 87 billed tokens arrived in one burst 37 ms before the end of its 7 s request reads 12.4 tok/s, not 2,351:
+// a record that also carries sums timed from the first output reads its request sums.
+test('a burst-delivered call reads its billed output over request time', () => {
   const usageReadout = {
-    input: 2000,
-    output: 240,
-    requestOutputTokens: 240,
-    requestMs: 10_000,
-    generationOutputTokens: 240,
-    generationMs: 4000,
+    input: 671,
+    output: 87,
+    requestOutputTokens: 87,
+    requestMs: 7000,
+    generationOutputTokens: 87,
+    generationMs: 37,
   };
-  assert.equal(outputTokensPerSecond(sessionUsageTotals({ usageReadout })), 60);
+  assert.equal(outputTokensPerSecond(sessionUsageTotals({ usageReadout })), 87_000 / 7000);
 });
 
 test('total tokens sum input, cache read, cache write and output; compact like 12.3k / 1.2M', () => {
@@ -357,11 +357,11 @@ test('the figures are the session sums, not a mean of per-turn rates', () => {
 });
 
 /** A spinner as the runtime publishes it while a turn runs: the streaming call's estimate (`liveCall`) and, once a call of
- *  the turn reported its usage, the turn's billed output over its calls' generation time (`turnSpeed`). */
+ *  the turn reported its usage, the turn's billed output over its calls' request time (`turnSpeed`). */
 const turnSpinner = (turnSpeed, liveCall = null) => ({ active: true, liveCall, ...(turnSpeed ? { turnSpeed } : {}) });
 
 // Recorded on an Opus turn with summarized thinking: the second call's summary came in two bursts, it thought unseen for
-// 6.7 s, then its whole 957-token reply landed within 3 ms; the provider billed it 1,422 tokens over 12.3 s of generation.
+// 6.7 s, then its whole 957-token reply landed within 3 ms; the provider billed it 1,422 tokens over 12.3 s.
 const burstCall = [
   { startedAt: 423_040, at: 425_901, outputTokens: 38 },
   { startedAt: 423_040, at: 428_052, outputTokens: 87 },
@@ -371,7 +371,7 @@ const burstCall = [
 const firstCall = { outputTokens: 439, ms: 3344 };
 const bothCalls = { outputTokens: 439 + 1422, ms: 3344 + 12_334 };
 
-test('the live rate is the turn’s billed output over its calls’ generation time, however its text arrived', () => {
+test('the live rate is the turn’s billed output over its calls’ request time, however its text arrived', () => {
   assert.deepEqual(
     burstCall.map((call) => liveTokensPerSecond(turnSpinner(null, call))),
     [null, null, null, null],

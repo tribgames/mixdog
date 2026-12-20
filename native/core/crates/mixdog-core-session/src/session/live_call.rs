@@ -75,33 +75,32 @@ impl LiveCall {
     }
 }
 
-/// The turn's output so far, as one count every surface shows (`spinner.liveOutputTokens`): the calls that ended at what
-/// they were billed, and what was not billed yet estimated from what it streamed (text, reasoning and tool-call arguments,
-/// UTF-16 units / 4) until a bill that covers it replaces the estimate, lower or higher. A call billed nothing is billed later
-/// with the calls after it (a route that bills a prompt's calls together): its estimate stands until that bill. What a failed
-/// attempt streamed leaves the estimate, save the text its recovery kept, which no later call's bill covers. A compaction
-/// starts it over.
+/// The turn's output so far, as one count every surface shows (`spinner.liveOutputTokens`): an estimate of everything its
+/// calls streamed (text, reasoning and tool-call arguments, UTF-16 units / 4, rounded), so it only rises while the turn runs.
+/// No bill moves it: one above or below the estimate would jump the figure or take it back, and the billed output has its
+/// own fields. A failed attempt's replay is counted once: the call counts the most any of its attempts reached, its kept
+/// text and the replay that follows it together. A compaction starts it over.
 #[derive(Default)]
 pub(crate) struct LiveOutput {
-    billed: u64,
-    /// Text a failed attempt's recovery kept: no bill of the calls after it covers it.
-    kept_units: u64,
-    /// What calls billed nothing streamed: the next bill covers it.
-    pending_units: u64,
-    /// What the attempt streaming now streamed.
-    attempt_units: u64,
+    /// The calls that ended.
+    ended: u64,
+    /// The most the streaming call's discarded attempts reached.
+    reached: u64,
+    /// Text the streaming call's failed attempts kept: the replay streams on after it.
+    kept: u64,
+    attempt: u64,
     published_at: Option<i64>,
     shown: Option<u64>,
 }
 
 impl LiveOutput {
-    fn tokens(&self) -> u64 {
-        self.billed + estimate_units(self.kept_units + self.pending_units + self.attempt_units)
+    fn call_units(&self) -> u64 {
+        self.reached.max(self.kept + self.attempt)
     }
 
     fn publish(&mut self, now: i64) -> Option<u64> {
         self.published_at = Some(now);
-        let tokens = self.tokens();
+        let tokens = estimate_units(self.ended + self.call_units());
         (self.shown != Some(tokens)).then(|| {
             self.shown = Some(tokens);
             tokens
@@ -113,36 +112,30 @@ impl LiveOutput {
         if units == 0 {
             return None;
         }
-        self.attempt_units += units;
+        self.attempt += units;
         if self.published_at.is_some_and(|at| now - at < PUBLISH_MS) {
             return None;
         }
         self.publish(now)
     }
 
-    /// A call ended billed for `output_tokens`: the bill stands for it and for the calls billed nothing before it. A call billed
-    /// nothing keeps its estimate for the bill that will cover it.
-    pub(crate) fn billed(&mut self, output_tokens: u64, now: i64) -> Option<u64> {
-        if output_tokens > 0 {
-            self.billed += output_tokens;
-            self.pending_units = 0;
-        } else {
-            self.pending_units += self.attempt_units;
-        }
-        self.attempt_units = 0;
-        self.publish(now)
+    /// The streaming attempt failed and is not kept, save `kept_units` of its text: its replay is not counted again.
+    pub(crate) fn discarded(&mut self, kept_units: u64) {
+        self.reached = self.call_units();
+        self.kept += kept_units.min(self.attempt);
+        self.attempt = 0;
     }
 
-    /// The attempt streaming now failed and is not kept, save `kept_units` of its text: the rest leaves the estimate.
-    pub(crate) fn discarded(&mut self, kept_units: u64, now: i64) -> Option<u64> {
-        self.kept_units += kept_units.min(self.attempt_units);
-        self.attempt_units = 0;
+    /// A call ended: what it streamed since the last figure is published.
+    pub(crate) fn call_ended(&mut self, now: i64) -> Option<u64> {
+        self.ended += self.call_units();
+        (self.reached, self.kept, self.attempt) = (0, 0, 0);
         self.publish(now)
     }
 
     /// The context was compacted: the count starts over.
     pub(crate) fn reset(&mut self, now: i64) -> Option<u64> {
-        (self.billed, self.kept_units, self.pending_units, self.attempt_units) = (0, 0, 0, 0);
+        (self.ended, self.reached, self.kept, self.attempt) = (0, 0, 0, 0);
         self.publish(now)
     }
 }
@@ -171,57 +164,38 @@ mod tests {
         assert!(!live.next());
     }
 
-    /// The live count: what each call streamed (text, reasoning, tool arguments) / 4 until its bill replaces it, lower or
-    /// higher; the calls before it kept; a call billed nothing keeps its estimate; a compaction starts it over.
+    /// The live count: what the turn's calls streamed (text, reasoning, tool arguments) / 4, rounded half up, one figure per
+    /// window, the rest when a call ends; a compaction starts it over.
     #[test]
-    fn the_live_count_takes_each_calls_bill_and_keeps_the_calls_before() {
+    fn the_live_count_estimates_what_the_calls_streamed() {
         let mut out = LiveOutput::default();
         assert_eq!(out.streamed(0, 1000), None);
         assert_eq!(out.streamed(398, 1000), Some(100), "398 units round to 100 tokens");
         assert_eq!(out.streamed(400, 1000 + PUBLISH_MS - 1), None, "one figure per window");
         assert_eq!(out.streamed(2, 1000 + PUBLISH_MS), Some(200));
-        assert_eq!(out.billed(150, 1300), Some(150), "the bill replaces the estimate, down as well");
-        assert_eq!(out.streamed(40, 1600), Some(160), "the next call counts on top of the billed one");
-        assert_eq!(out.billed(0, 1700), None, "a call billed nothing keeps its estimate");
+        assert_eq!(out.streamed(5, 1300), None);
+        assert_eq!(out.call_ended(1300), Some(201), "805 units: the call's end publishes what the window held");
+        assert_eq!(out.call_ended(1400), None, "nothing new");
+        assert_eq!(out.streamed(1, 1700), Some(202), "806 units round half up");
         assert_eq!(out.reset(1800), Some(0));
         assert_eq!(out.streamed(8, 2100), Some(2));
     }
 
-    /// Calls billed nothing (a route that bills a prompt's calls together, at its end) keep their estimates until the bill
-    /// that covers them, which replaces them rather than adding to them.
+    /// A discarded attempt's replay holds the figure until it passes what was counted; text a failed attempt kept counts
+    /// with the replay that streams on after it; a later call counts on top.
     #[test]
-    fn a_bill_for_calls_billed_together_replaces_their_estimates() {
+    fn a_replayed_attempt_is_counted_once_and_never_lowers_the_count() {
         let mut out = LiveOutput::default();
         assert_eq!(out.streamed(400, 1000), Some(100));
-        assert_eq!(out.billed(0, 1100), None, "the handoff is billed later");
-        assert_eq!(out.streamed(400, 1400), Some(200));
-        assert_eq!(out.billed(130, 1500), Some(130), "the prompt's bill stands for both calls");
-    }
-
-    /// A failed attempt that is not kept leaves the estimate, save the text its recovery committed; the replay counts anew.
-    #[test]
-    fn a_discarded_attempt_leaves_the_estimate() {
-        let mut out = LiveOutput::default();
-        assert_eq!(out.streamed(80, 1000), Some(20));
-        assert_eq!(out.billed(20, 1100), None, "billed as estimated");
-        assert_eq!(out.streamed(400, 1400), Some(120));
-        assert_eq!(out.discarded(0, 1500), Some(20), "the cut tool input is gone");
-        assert_eq!(out.streamed(400, 1800), Some(120), "its replay counts once");
-        assert_eq!(out.discarded(40, 1900), Some(30), "the kept text stays");
-    }
-
-    /// Text a cut attempt's recovery kept is in no later call's bill: it stays counted when the next call is billed, and the
-    /// handoffs a combined bill covers are still replaced by it.
-    #[test]
-    fn kept_recovery_text_outlives_the_next_calls_bill() {
-        let mut out = LiveOutput::default();
-        assert_eq!(out.streamed(400, 1000), Some(100));
-        assert_eq!(out.discarded(40, 1100), Some(10), "the text before the cut tool input is kept");
-        assert_eq!(out.streamed(400, 1400), Some(110));
-        assert_eq!(out.billed(150, 1500), Some(160), "the replay's bill covers the replay alone");
-        assert_eq!(out.streamed(400, 1800), Some(260));
-        assert_eq!(out.billed(0, 1900), None, "a handoff waits for the combined bill");
-        assert_eq!(out.billed(70, 2000), Some(230), "which replaces the handoff's estimate, not the kept text");
+        out.discarded(0);
+        assert_eq!(out.streamed(200, 1400), None, "the replay holds the figure");
+        assert_eq!(out.streamed(240, 1700), Some(110), "and passes it");
+        out.discarded(40);
+        assert_eq!(out.streamed(400, 2000), None, "kept 40 and a replay of 400 reach the 440 counted");
+        assert_eq!(out.streamed(4, 2300), Some(111));
+        out.discarded(0);
+        assert_eq!(out.call_ended(2400), None, "a call that ended on a hold counts what it reached");
+        assert_eq!(out.streamed(4, 2700), Some(112), "the next call counts on top");
     }
 
     /// A call is told by its request's start; a call whose request start was not told is told by its first chunk.

@@ -7,7 +7,7 @@ import {
   activityVerb,
   activityVerbPool,
   reconnectActivityVerb,
-  thinkingEffortLabel,
+  thinkingLabel,
 } from './activity-verbs';
 import { SPINNER_VERBS } from '../../../../src/tui/spinner-verbs.mjs';
 
@@ -101,7 +101,7 @@ test('non-English UI never yields an English verb in any mode', async () => {
           }
         }
       }
-      const label = thinkingEffortLabel('');
+      const label = thinkingLabel();
       if (NON_LATIN.has(language)) assert.doesNotMatch(label, /[A-Za-z]/, `${language}: ${label}`);
     }
   } finally {
@@ -113,7 +113,7 @@ test('the verb pool follows the active language and updates on a switch', async 
   try {
     await i18n.changeLanguage('en');
     assert.equal(activityVerbPool(), SPINNER_VERBS);
-    assert.equal(thinkingEffortLabel('High'), 'Thinking (High)');
+    assert.equal(thinkingLabel(), 'Thinking');
     await switchLanguage('ko');
     assert.equal(activityVerbPool(), LOCALIZED_ACTIVITY_VERBS);
   } finally {

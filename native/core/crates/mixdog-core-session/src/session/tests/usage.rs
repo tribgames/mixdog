@@ -61,7 +61,6 @@ async fn a_model_calls_usage_reaches_the_header_when_it_is_reported() {
                     requested_model: "m".into(),
                     delta_tool_calls: 2,
                     request_ms: 340,
-                    generation_ms: Some(140),
                     delta_prompt: 15,
                     send_tools: Default::default(),
                     reasoning_tokens: Some(4),
@@ -99,13 +98,7 @@ async fn a_model_calls_usage_reaches_the_header_when_it_is_reported() {
         ("lastIterationIndex", json!(1)),
         ("lastProviderSendAt", json!(4242)),
         ("reasoningUsage", json!({ "reasoningTokens": 4, "reasoningTokensComplete": true })),
-        (
-            "usageReadout",
-            json!({
-                "input": 10, "cacheRead": 3, "cacheWrite": 2, "output": 5, "requestOutputTokens": 5, "requestMs": 340,
-                "generationOutputTokens": 5, "generationMs": 140,
-            }),
-        ),
+        ("usageReadout", json!({ "input": 10, "cacheRead": 3, "cacheWrite": 2, "output": 5, "requestOutputTokens": 5, "requestMs": 340 })),
     ] {
         assert_eq!(header.get(key), Some(&want), "{key}");
     }
@@ -137,7 +130,6 @@ async fn a_streaming_tool_call_stamps_the_stored_heartbeat_once_a_minute() {
                         requested_model: "m".into(),
                         delta_tool_calls: 0,
                         request_ms: 0,
-                        generation_ms: None,
                         delta_prompt: 1,
                         send_tools: Default::default(),
                         reasoning_tokens: None,
@@ -185,7 +177,6 @@ async fn a_compaction_passs_summary_usage_reaches_the_header_totals() {
                     requested_model: "m".into(),
                     delta_tool_calls: 0,
                     request_ms: 1000,
-                    generation_ms: None,
                     delta_prompt: 10,
                     send_tools: Default::default(),
                     reasoning_tokens: None,
@@ -244,7 +235,6 @@ async fn a_compaction_inside_a_turn_leaves_the_reading_pending_until_the_next_ca
                     requested_model: "m".into(),
                     delta_tool_calls: 0,
                     request_ms: 0,
-                    generation_ms: None,
                     delta_prompt: 495_000,
                     send_tools: Default::default(),
                     reasoning_tokens: None,

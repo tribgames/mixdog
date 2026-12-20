@@ -1,5 +1,5 @@
 //! The spinner byline contract (`src/tui/spinner-meta.mjs`), shared by the terminal UI's spinner row and the desktop's
-//! live-activity band: what is worth showing after the verb (the token count, "thinking" / "thought for Ns", the
+//! live-activity band: what is worth showing after the verb (the token count, "thinking" while a thinking block is open, the
 //! quiet-time cue) and how it reads. Width gating stays with each surface. Also the quiet-time parts and label of
 //! `runtime/shared/quiet-progress.mjs` that the byline uses.
 //!
@@ -14,22 +14,20 @@ use serde::{Serialize, Serializer};
 /// escalates it.
 pub const QUIET_PROGRESS_CUE_MS: f64 = 120_000.0;
 
-/// The structured thinking label: live, or a finished span (sub-second spans are noise and stay hidden). Each surface
-/// formats it: the terminal UI through [`spinner_thinking_label`], the desktop through its own translations.
+/// The structured thinking label: shown while a thinking block is open, nothing once it ended. Each surface formats it: the
+/// terminal UI through [`spinner_thinking_label`], the desktop through its own translations.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum ThinkingParts {
-    Thinking { effort: String },
-    Thought { seconds: u64 },
+    Thinking,
 }
 
-/// The input of [`spinner_thinking_parts`].
+/// The input of [`spinner_thinking_parts`]: the older `thinking` flag and the open segment's start
+/// (`thinkingSegmentStartedAt`, 0 for none).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Thinking<'a> {
+pub struct Thinking {
     pub thinking: bool,
     pub thinking_since: f64,
-    pub thinking_ms: f64,
-    pub effort: &'a str,
 }
 
 /// The quiet state of a running turn as the core publishes it (`spinner.quiet`).
@@ -63,9 +61,9 @@ fn serialize_number<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, 
 /// The input of [`build_spinner_meta`]. `elapsedMs` and `verbose` of the Node signature are accepted and ignored there
 /// (elapsed is never gated), so they are not carried here.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct SpinnerMetaInput<'a> {
+pub struct SpinnerMetaInput {
     pub output_tokens: f64,
-    pub thinking: Thinking<'a>,
+    pub thinking: Thinking,
     pub quiet: Option<Quiet>,
     pub now: f64,
 }
@@ -160,34 +158,14 @@ fn format_spinner_tokens(value: f64) -> String {
     number_to_string(round(tokens))
 }
 
-/// `effortLevel`: `auto` is the absence of a choice, so it never becomes a visible level; only an explicitly picked
-/// level earns "thinking (high)".
-fn effort_level(effort: &str) -> String {
-    let level = js_to_lowercase(js_trim(effort));
-    if matches!(level.as_str(), "" | "auto" | "default" | "off" | "none") { String::new() } else { level }
+/// `spinnerThinkingParts`: `Thinking` while a thinking block is open, nothing otherwise.
+pub fn spinner_thinking_parts(input: &Thinking) -> Option<ThinkingParts> {
+    (input.thinking || input.thinking_since > 0.0).then_some(ThinkingParts::Thinking)
 }
 
-/// `spinnerThinkingParts`: `Thinking` while live, `Thought` for a finished span of a second or more, nothing otherwise.
-pub fn spinner_thinking_parts(input: &Thinking<'_>) -> Option<ThinkingParts> {
-    if input.thinking || input.thinking_since > 0.0 {
-        return Some(ThinkingParts::Thinking { effort: effort_level(input.effort) });
-    }
-    let ms = or_zero(input.thinking_ms).max(0.0);
-    if ms >= 1000.0 {
-        return Some(ThinkingParts::Thought { seconds: round(ms / 1000.0).max(1.0) as u64 });
-    }
-    None
-}
-
-/// `spinnerThinkingLabel`: `thinking` / `thinking (high)` while live, `thought for 12s` for a finished span, empty
-/// otherwise (lowercase English).
-pub fn spinner_thinking_label(input: &Thinking<'_>) -> String {
-    match spinner_thinking_parts(input) {
-        None => String::new(),
-        Some(ThinkingParts::Thinking { effort }) if effort.is_empty() => "thinking".to_owned(),
-        Some(ThinkingParts::Thinking { effort }) => format!("thinking ({effort})"),
-        Some(ThinkingParts::Thought { seconds }) => format!("thought for {seconds}s"),
-    }
+/// `spinnerThinkingLabel`: `thinking` while a thinking block is open, empty otherwise (lowercase English).
+pub fn spinner_thinking_label(input: &Thinking) -> String {
+    if spinner_thinking_parts(input).is_some() { "thinking".to_owned() } else { String::new() }
 }
 
 /// `quietProgressParts(quiet, now, warnMs)`: nothing until the silence reaches the cue window.
@@ -235,7 +213,7 @@ pub fn quiet_progress_label(parts: Option<&QuietParts>) -> String {
 }
 
 /// `buildSpinnerMeta`: the byline pieces for one live turn.
-pub fn build_spinner_meta(input: &SpinnerMetaInput<'_>) -> SpinnerMeta {
+pub fn build_spinner_meta(input: &SpinnerMetaInput) -> SpinnerMeta {
     let tokens = or_zero(input.output_tokens).max(0.0);
     let quiet_parts = quiet_progress_parts(input.quiet.as_ref(), input.now);
     let thinking_parts = spinner_thinking_parts(&input.thinking);
@@ -247,7 +225,7 @@ pub fn build_spinner_meta(input: &SpinnerMetaInput<'_>) -> SpinnerMeta {
         thinking_parts,
         show_tokens: tokens > 0.0,
         thinking_text,
-        thinking_active: input.thinking.thinking || input.thinking.thinking_since > 0.0,
+        thinking_active: spinner_thinking_parts(&input.thinking).is_some(),
         quiet_text: quiet_progress_label(quiet_parts.as_ref()),
         quiet_parts,
     }
@@ -271,25 +249,34 @@ mod tests {
 
     #[test]
     fn the_tui_byline_stays_lowercase_english() {
-        let live = |effort| Thinking { thinking: true, effort, ..Thinking::default() };
-        assert_eq!(spinner_thinking_label(&live("High")), "thinking (high)");
-        assert_eq!(spinner_thinking_label(&live("auto")), "thinking");
-        assert_eq!(spinner_thinking_label(&Thinking { thinking_ms: 12_400.0, ..Thinking::default() }), "thought for 12s");
-        assert_eq!(spinner_thinking_label(&Thinking { thinking_ms: 400.0, ..Thinking::default() }), "");
         assert_eq!(meta(340.0).tokens_text, "340 tokens");
         assert_eq!(meta(12_000.0).tokens_text, "12k tokens");
     }
 
     #[test]
-    fn structured_parts_carry_kind_and_values_for_translating_surfaces() {
-        let thinking = |effort| Thinking { thinking: true, effort, ..Thinking::default() };
-        assert_eq!(spinner_thinking_parts(&thinking("medium")), Some(ThinkingParts::Thinking { effort: "medium".into() }));
-        assert_eq!(spinner_thinking_parts(&thinking("")), Some(ThinkingParts::Thinking { effort: String::new() }));
-        assert_eq!(spinner_thinking_parts(&Thinking { thinking_ms: 3000.0, ..Thinking::default() }), Some(ThinkingParts::Thought { seconds: 3 }));
+    fn an_open_thinking_block_reads_just_thinking() {
+        assert_eq!(spinner_thinking_label(&Thinking { thinking_since: 900.0, ..Thinking::default() }), "thinking");
+        assert_eq!(spinner_thinking_label(&Thinking { thinking: true, ..Thinking::default() }), "thinking");
+        let built =
+            build_spinner_meta(&SpinnerMetaInput { thinking: Thinking { thinking_since: 900.0, ..Thinking::default() }, ..SpinnerMetaInput::default() });
+        assert_eq!((built.thinking_text.as_str(), built.thinking_active), ("thinking", true));
+    }
+
+    #[test]
+    fn a_finished_thinking_block_leaves_nothing_behind() {
+        let built = build_spinner_meta(&SpinnerMetaInput::default());
+        assert_eq!((built.thinking_text.as_str(), built.thinking_parts, built.thinking_active), ("", None, false));
+    }
+
+    #[test]
+    fn structured_parts_carry_the_kind_for_translating_surfaces() {
+        let thinking = Thinking { thinking: true, ..Thinking::default() };
+        assert_eq!(spinner_thinking_parts(&thinking), Some(ThinkingParts::Thinking));
         assert_eq!(spinner_thinking_parts(&Thinking::default()), None);
-        let built = build_spinner_meta(&SpinnerMetaInput { output_tokens: 340.0, thinking: thinking("low"), ..SpinnerMetaInput::default() });
+        assert_eq!(serde_json::to_value(ThinkingParts::Thinking).ok(), Some(serde_json::json!({ "kind": "thinking" })));
+        let built = build_spinner_meta(&SpinnerMetaInput { output_tokens: 340.0, thinking, ..SpinnerMetaInput::default() });
         assert_eq!(built.tokens_count, "340");
-        assert_eq!(built.thinking_parts, Some(ThinkingParts::Thinking { effort: "low".into() }));
+        assert_eq!(built.thinking_parts, Some(ThinkingParts::Thinking));
         assert_eq!(meta(0.0).tokens_count, "");
     }
 
