@@ -24,6 +24,19 @@ pub async fn forgotten(review: &TurnReview) {
     }
 }
 
+/// Returns once `session_id`'s turn-start raw capture, which runs after `begin_turn` returns and
+/// keeps its project busy until it ends, has finished.
+pub async fn start_capture_done(review: &TurnReview, session_id: &str) {
+    let done = review
+        .inner
+        .tracker_of(session_id)
+        .and_then(|tracker| tracker.start_recovery())
+        .and_then(|start| start.background_done.lock().unwrap_or_else(|e| e.into_inner()).clone());
+    if let Some(mut done) = done {
+        done.wait_for(|done| *done).await.expect("the start raw capture ended without publishing");
+    }
+}
+
 /// A turn review over the real lane disk and Git, with the `CapturedBases` it records into.
 pub fn review_with_bases(data: &Path) -> (TurnReview, Arc<CapturedBases>) {
     let tokens = mixdog_rt::testing::tokens();

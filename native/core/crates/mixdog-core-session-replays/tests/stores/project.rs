@@ -266,6 +266,7 @@ async fn seed_project_shadow(review: &mixdog_core_review::turn_review::TurnRevie
     std::fs::write(repo.join("snapshot-seed.txt"), vec![b's'; 4096]).unwrap();
     let token = review.begin_turn(&repo_text, session, TurnOpen { checkpoint_id: checkpoint.to_owned() }).await.expect("turn opens");
     assert!(review.complete_turn(session, Some(&token)).await, "turn seals");
+    mixdog_core_review::turn_review::testing::start_capture_done(review, session).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -435,6 +436,7 @@ async fn project_undo_snapshot_cleanup_refuses_while_work_is_active_in_project()
     assert_eq!(shadow_dirs(&rig.data), before_dirs, "shadow repo remains intact while turn is unsealed");
 
     assert!(review.complete_turn("lead", Some(&active_token)).await, "active turn seals cleanly");
+    mixdog_core_review::turn_review::testing::start_capture_done(&review, "lead").await;
     let mut read_idle = testing::request("project/getProjectUndoSnapshots", json!({ "projectPath": repo }), None);
     read_idle.ctx = CallContext::connection(ConnectionId(1), Origin::Local, CancellationToken::new());
     let idle = call_project(&service, read_idle).await.expect("getProjectUndoSnapshots after seal");
