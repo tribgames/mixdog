@@ -73,6 +73,15 @@ struct Feed {
     drawn: Option<Drawn>,
 }
 
+impl Drop for Feed {
+    /// The source's read task holds it too: only a stop ends the capture.
+    fn drop(&mut self) {
+        if let Some(shared) = &self.shared {
+            shared.stop();
+        }
+    }
+}
+
 /// One event of a session, in the order it happened.
 enum Op {
     Geometry(String, Option<Value>),
@@ -255,7 +264,7 @@ impl ScreenLive {
         let mut feeds = lock(&self.core.feeds);
         let feed = feeds.entry(format!("{KEY_PREFIX}{screen_id}")).or_default();
         if feed.viewer.as_ref().is_none_or(|active| active.id() != page.viewer.id()) {
-            *feed = Feed { size, viewer: Some(page.viewer.clone()), ..Feed::default() };
+            *feed = Feed { size, viewer: Some(page.viewer.clone()), shared: None, drawn: None };
         }
         Some(Arc::new(page))
     }
