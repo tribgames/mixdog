@@ -4,6 +4,8 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
+## v1.5.8 - 2026-12-20
+
 Mit dem verbesserten Agenten-Harness von Mixdog lassen sich alle Harness-Prompts in den Einstellungen anpassen, und die stärkere Wiederverwendung gespeicherter Texte erhöht die Trefferquote im Prompt-Cache.
 
 ### Neue Funktionen
