@@ -264,7 +264,7 @@ jobs:
         working-directory: apps/desktop
       - name: Desktop typecheck
         if: matrix.suite == 'desktop' && matrix.shard == 1
-        run: npx tsc -p tsconfig.json --noEmit
+        run: npm run typecheck
         working-directory: apps/desktop
       - name: Upload test logs
         if: always()
