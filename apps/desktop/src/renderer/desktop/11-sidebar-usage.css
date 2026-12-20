@@ -155,7 +155,7 @@
   display: grid;
   place-items: center;
   width: var(--mx-icon-md);
-  height: 20px;
+  height: var(--mx-icon-md);
   flex: 0 0 var(--mx-icon-md);
   border-radius: 50%;
   color: var(--mx-text);
