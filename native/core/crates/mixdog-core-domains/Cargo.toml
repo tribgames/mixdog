@@ -54,8 +54,8 @@ mixdog-services = { workspace = true }
 mixdog-workspace-hack = { version = "0.1", path = "../mixdog-workspace-hack" }
 
 [features]
-# Test-only: the credential reads of this crate move `mixdog_ai::work`'s counter. A test build of this crate (the
-# self dev-dependency below) or of a crate that depends on it turns it on; no normal build does.
+# Test-only: the credential reads of this crate move `mixdog_ai::work`'s counter. A test build of this crate (its
+# [package.metadata.mixdog] test-features) or of a crate that depends on it turns it on; no normal build does.
 count-work = ["mixdog-ai/count-work"]
 
 [target.'cfg(unix)'.dependencies]
@@ -68,7 +68,6 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Network
 
 [dev-dependencies]
 mixdog-testkit = { workspace = true }
-mixdog-core-domains = { path = ".", features = ["count-work"] }
 bytes = { workspace = true }
 image = { workspace = true }
 tempfile = { workspace = true }
@@ -120,3 +119,8 @@ mixdog-browser-engine = { workspace = true, features = ["test-support"] }
 mixdog-image-egress = { workspace = true, features = ["test-support"] }
 mixdog-imaging = { workspace = true, features = ["test-support"] }
 mixdog-graph-host = { workspace = true, features = ["test-support"] }
+
+[package.metadata.mixdog]
+# What a test build of this crate needs on it: cargo-gate passes them with --features, lib.rs refuses a lib test
+# build without them (<build-tools>\unify-test-features.py writes it).
+test-features = ["count-work"]

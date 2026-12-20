@@ -40,4 +40,4 @@ jobs:
         working-directory: native/core
         env:
           MIXDOG_ORT_LIBRARY: ${{ github.workspace }}/node_modules/onnxruntime-node/bin/napi-v6/${{ matrix.platform }}/${{ matrix.arch }}/${{ matrix.library }}
-        run: cargo test --locked -p mixdog-services the_shipped_model_installs_and_embeds_a_probe_string -- --ignored
+        run: cargo test --locked -p mixdog-services --features assigned-pg-port,test-support the_shipped_model_installs_and_embeds_a_probe_string -- --ignored

@@ -164,8 +164,8 @@ repository manifest `src/runtime/memory/data/runtime-manifest.json` names for th
 node scripts/ci/provision-pg-runtime.mjs <folder>                 # downloads, hash-checks and unpacks it; prints MIXDOG_PG_RUNTIME=<folder>
 export MIXDOG_PG_RUNTIME=<folder>
 cd native/core
-cargo nextest run --profile services-pg --run-ignored only -p mixdog-services
-cargo nextest run --profile pg --run-ignored only -p mixdog-app-server-daemon
+cargo nextest run --profile services-pg --run-ignored only -p mixdog-services --features assigned-pg-port,test-support
+cargo nextest run --profile pg --run-ignored only -p mixdog-app-server-daemon --features replay-controls,test-hooks
 ```
 
 The postmaster refuses to run as root or as an elevated user. Tests of both profiles share the `pg-cluster` group, so the tests

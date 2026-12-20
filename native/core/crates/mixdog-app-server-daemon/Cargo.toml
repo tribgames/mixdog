@@ -166,7 +166,6 @@ mixdog-core-rooms = { workspace = true, features = ["test-support"] }
 mixdog-ledger = { workspace = true }
 # Every workspace crate this crate's tests build, with its test-only features, so a test build has one feature set
 # whatever packages are selected (<build-tools>\unify-test-features.py).
-mixdog-app-server-daemon = { path = ".", features = ["replay-controls", "test-hooks"] }
 mixdog-app-server = { workspace = true, features = ["replay-controls"] }
 mixdog-services = { workspace = true, features = ["assigned-pg-port", "test-support"] }
 # Every workspace crate this crate's tests build, with its test-only features, so a test build has one feature set
@@ -186,3 +185,8 @@ mixdog-launch = { workspace = true, features = ["fake-core"] }
 [target.'cfg(windows)'.dev-dependencies]
 # The composed tests' child process and what it starts, in a job object of the test (`compose_test_support::Tree`).
 windows-sys = { workspace = true, features = ["Win32_System_JobObjects"] }
+
+[package.metadata.mixdog]
+# What a test build of this crate needs on it: cargo-gate passes them with --features, lib.rs refuses a lib test
+# build without them (<build-tools>\unify-test-features.py writes it).
+test-features = ["replay-controls", "test-hooks"]

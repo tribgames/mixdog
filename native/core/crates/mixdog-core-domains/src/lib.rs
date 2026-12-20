@@ -1,3 +1,6 @@
+#[cfg(all(test, not(feature = "count-work")))]
+compile_error!("mixdog-core-domains' tests need its test features: run them through cargo-gate, or add `--features mixdog-core-domains/count-work`");
+
 mod attachments;
 pub mod domains;
 pub mod notify;

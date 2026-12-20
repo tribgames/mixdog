@@ -378,8 +378,9 @@ impl Heard {
 
 /// The message of a runner started outside nextest (module doc).
 const ONE_TEST_PER_PROCESS: &str = "the composed-test runner needs a process of its own per test (on Linux its reaper, `waitid(P_ALL)`, takes every \
-     child of the process, another test's too): run it under nextest, `cargo nextest run --profile pg --run-ignored only -p mixdog-app-server-daemon` \
-     for the composed tests or `cargo nextest run -p mixdog-app-server-daemon compose_test_support::runner_tests` for the runner's own";
+     child of the process, another test's too): run it under nextest, `cargo nextest run --profile pg --run-ignored only -p mixdog-app-server-daemon \
+     --features replay-controls,test-hooks` for the composed tests or `cargo nextest run -p mixdog-app-server-daemon --features replay-controls,test-hooks \
+     compose_test_support::runner_tests` for the runner's own";
 
 /// One run of `test` (the parent's side of the contract, module doc).
 #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test harness: runs the test's child process and removes the test's own directory")]

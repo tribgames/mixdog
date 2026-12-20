@@ -1,3 +1,8 @@
+#[cfg(all(test, not(all(feature = "assigned-pg-port", feature = "test-support"))))]
+compile_error!(
+    "mixdog-services' tests need its test features: run them through cargo-gate, or add `--features mixdog-services/assigned-pg-port,mixdog-services/test-support`"
+);
+
 pub mod bots;
 pub mod channels;
 pub mod connectors;

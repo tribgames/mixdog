@@ -91,10 +91,10 @@ jobs:
       # the `pg` profile (the same command the merge check runs).
       - name: Composed core over Postgres
         timeout-minutes: 20
-        run: cargo nextest run --profile pg --run-ignored only -p mixdog-app-server-daemon
+        run: cargo nextest run --profile pg --run-ignored only -p mixdog-app-server-daemon --features replay-controls,test-hooks
 
       - name: Clippy
-        run: cargo clippy -p mixdog-app-server-daemon --all-targets -- -D warnings
+        run: cargo clippy -p mixdog-app-server-daemon --features replay-controls,test-hooks --all-targets -- -D warnings
 
       # WP-INSTALL's slow test: the real trimmed staging and `npm ci`, then the pptxgenjs authoring entry and the skill scripts from
       # the payload under the pinned node.

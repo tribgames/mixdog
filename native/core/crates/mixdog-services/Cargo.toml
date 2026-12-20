@@ -85,8 +85,6 @@ mixdog-spawn = { workspace = true, features = ["core"] }
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Threading", "Win32_System_JobObjects"] }
 
 [dev-dependencies]
-# The channel bridge's publication is replayed through the host domain's publisher the composition wires.
-mixdog-core-domains = { workspace = true, features = ["count-work"] }
 mixdog-core-api = { workspace = true, features = ["mock"] }
 mixdog-rt = { workspace = true, features = ["test-support", "virtual-clock"] }
 mixdog-testkit = { workspace = true }
@@ -112,9 +110,6 @@ mixdog-protocol = { workspace = true }
 # Every workspace crate this crate's tests build, with its test-only features, so a test build has one feature set
 # whatever packages are selected (<build-tools>\unify-test-features.py).
 mixdog-agent = { workspace = true, features = ["test-support"] }
-# Every workspace crate this crate's tests build, with its test-only features, so a test build has one feature set
-# whatever packages are selected (<build-tools>\unify-test-features.py).
-mixdog-core-config = { workspace = true, features = ["count-work"] }
 mixdog-mcp = { workspace = true, features = ["test-support"] }
 mixdog-scm = { workspace = true, features = ["write-queue-hook"] }
 # Every workspace crate this crate's tests build, with its test-only features, so a test build has one feature set
@@ -123,7 +118,6 @@ mixdog-tools = { workspace = true, features = ["policy-observer", "test-support"
 mixdog-fsio = { workspace = true, features = ["elide-syncs"] }
 # Every workspace crate this crate's tests build, with its test-only features, so a test build has one feature set
 # whatever packages are selected (<build-tools>\unify-test-features.py).
-mixdog-services = { path = ".", features = ["assigned-pg-port", "test-support"] }
 fancy-regex = { workspace = true, features = ["perf", "probe", "std", "unicode", "variable-lookbehinds"] }
 mixdog-exthost = { workspace = true, features = ["test-support"] }
 # Every workspace crate this crate's tests build, with its test-only features, so a test build has one feature set
@@ -133,7 +127,11 @@ mixdog-trace = { workspace = true, features = ["flush-probe"] }
 # whatever packages are selected (<build-tools>\unify-test-features.py).
 mixdog-app-server = { workspace = true, features = ["replay-controls"] }
 mixdog-browser-engine = { workspace = true, features = ["test-support"] }
-mixdog-migrate = { workspace = true, features = ["crash-hook"] }
 mixdog-image-egress = { workspace = true, features = ["test-support"] }
 mixdog-imaging = { workspace = true, features = ["test-support"] }
 mixdog-graph-host = { workspace = true, features = ["test-support"] }
+
+[package.metadata.mixdog]
+# What a test build of this crate needs on it: cargo-gate passes them with --features, lib.rs refuses a lib test
+# build without them (<build-tools>\unify-test-features.py writes it).
+test-features = ["assigned-pg-port", "test-support"]
