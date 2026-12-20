@@ -26,7 +26,6 @@ Le harness d’agents amélioré de Mixdog permet de personnaliser tous ses prom
 - La dictée utilise votre langue et la détection vocale de Silero pour distinguer les réponses courtes du bruit ambiant. Sur Android, elle importe correctement les enregistrements WAV.
 - Le temps de réflexion inclut la réflexion masquée. Le temps de travail exclut désormais l’attente de vos réponses ou approbations.
 - Le compteur de tokens en direct inclut les arguments des outils et le raisonnement, s’aligne sur la sortie facturée après chaque appel et repart de zéro après compactage.
-- Les tok/s en direct et par session correspondent aux tokens de sortie facturés divisés par la durée de génération, si elle est connue, plutôt que par la durée totale de la requête.
 - Pour économiser la mémoire quand de nombreuses discussions sont ouvertes, Mixdog décharge la plupart des discussions masquées après environ une minute au lieu de dix.
 - Mixdog écrit moins sur disque : listes de discussions et cookies inchangés ignorés, mises à jour de l’index regroupées et suivi des modifications sans copies répétées.
 - Utilisation présente des tableaux simplifiés sur ordinateur et téléphone, un résumé en grille 2×2 sur téléphone et des icônes de fournisseurs rondes dans la barre latérale.
@@ -56,6 +55,11 @@ Le harness d’agents amélioré de Mixdog permet de personnaliser tous ses prom
 - Les sessions des bots ignoraient les réglages de contexte du modèle ou les modifications de `AGENT.md` et d’autres instructions (#638, #587).
 - La liste des webhooks restait vide jusqu’à l’ouverture de Projets et les tâches planifiées ou déclenchées par webhook ne renvoyaient pas leurs résultats au bot (#614, #629).
 - Les dépassements de délai du compactage étaient signalés comme des dépassements de la capacité du contexte (#583).
+- Si la demande de résumé en cache était indisponible, une erreur de compactage interrompait la réponse au lieu de relancer le compactage sans cache (#661, thanks @Lahai-Roi).
+- Sous Windows, des commandes pouvaient encore s’exécuter et modifier des fichiers après expiration du délai de démarrage (#663, thanks @Lahai-Roi).
+- Sous Windows, la fusion des modifications d’un agent isolé échouait si le projet suivait des liens symboliques vers des fichiers (#665, thanks @Lahai-Roi).
+- Sur mobile, les requêtes en cours pouvaient échouer si vous changiez d’application au moment de la déconnexion (#667).
+- Sur les tablettes et téléphones dépliés, Entrée envoyait le message au lieu d’insérer un saut de ligne et Retour fermait l’application plutôt que l’écran actuel (#668).
 
 ## v1.5.7 - 2026-12-17
 

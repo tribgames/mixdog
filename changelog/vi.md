@@ -25,7 +25,6 @@ Mixdog cải tiến Harness của agent để bạn có thể tùy chỉnh mọi
 - Nhập liệu bằng giọng nói dùng ngôn ngữ của bạn và tính năng phát hiện giọng nói của Silero để phân biệt câu trả lời ngắn với tạp âm. Trên Android, bản ghi WAV đã được nhập đúng cách.
 - Thời gian suy nghĩ bao gồm cả phần suy luận ẩn. Thời gian làm việc không còn tính thời gian chờ bạn trả lời hoặc phê duyệt.
 - Bộ đếm token trực tiếp tính cả đối số công cụ và phần suy luận, điều chỉnh theo lượng đầu ra tính phí sau mỗi lần gọi và đặt lại về 0 sau khi nén.
-- Tốc độ tok/s tức thời và của cả phiên được tính bằng số token đầu ra tính phí chia cho thời gian tạo nội dung, nếu đo được, thay vì tổng thời gian xử lý yêu cầu.
 - Để tiết kiệm bộ nhớ, Mixdog dỡ hầu hết các cuộc trò chuyện bạn không xem sau khoảng 1 phút thay vì 10 phút.
 - Mixdog giảm ghi đĩa: bỏ qua danh sách chat và cookie không đổi, gộp cập nhật chỉ mục và tránh sao chép lặp khi theo dõi thay đổi.
 - Mục Mức dùng có bảng đơn giản hơn trên máy tính và điện thoại, phần tóm tắt 2×2 trên điện thoại và biểu tượng nhà cung cấp hình tròn ở thanh bên.
@@ -55,6 +54,11 @@ Mixdog cải tiến Harness của agent để bạn có thể tùy chỉnh mọi
 - Sửa lỗi phiên bot bỏ qua cài đặt ngữ cảnh của mô hình hoặc các thay đổi trong `AGENT.md` và những hướng dẫn khác (#638, #587).
 - Sửa lỗi danh sách webhook bị trống cho đến khi mở Dự án và các tác vụ chạy theo lịch hoặc qua webhook không trả kết quả về cho bot (#614, #629).
 - Sửa lỗi hết thời gian chờ khi nén nhưng lại báo vượt giới hạn ngữ cảnh (#583).
+- Sửa lỗi phản hồi bị ngắt do lỗi nén thay vì thử lại theo cách thông thường khi không dùng được yêu cầu tóm tắt trong bộ nhớ đệm (#661, thanks @Lahai-Roi).
+- Sửa lỗi trên Windows khiến lệnh vẫn chạy và thay đổi tệp sau khi hết thời gian chờ khởi động (#663, thanks @Lahai-Roi).
+- Sửa lỗi trên Windows khiến thay đổi của agent biệt lập không thể hợp nhất vào dự án theo dõi liên kết tượng trưng đến tệp (#665, thanks @Lahai-Roi).
+- Sửa lỗi yêu cầu đang xử lý có thể thất bại khi bạn chuyển ứng dụng trên thiết bị di động đúng lúc mất kết nối (#667).
+- Sửa lỗi trên máy tính bảng và điện thoại gập đang mở: Enter gửi tin thay vì xuống dòng, nút Quay lại đóng ứng dụng thay vì màn hình hiện tại (#668).
 
 ## v1.5.7 - 2026-12-17
 

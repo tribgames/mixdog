@@ -25,7 +25,6 @@ Mit dem verbesserten Agenten-Harness von Mixdog lassen sich alle Harness-Prompts
 - Die Diktierfunktion nutzt Ihre Sprache und die Spracherkennung von Silero, um kurze Antworten von Hintergrundgeräuschen zu unterscheiden. Unter Android werden WAV-Aufnahmen jetzt korrekt importiert.
 - Die Denkzeit umfasst auch verborgene Denkschritte. Die Arbeitszeit schließt Wartezeiten auf Ihre Antworten oder Freigaben nicht mehr ein.
 - Der Live-Tokenzähler erfasst auch Tool-Argumente und Denkschritte, wird nach jedem Aufruf an die abgerechnete Ausgabe angepasst und nach der Komprimierung zurückgesetzt.
-- Die tok/s für den laufenden Vorgang und die Sitzung berechnen sich aus abgerechneten Ausgabetokens geteilt durch die Generierungsdauer, sofern verfügbar, sonst durch die gesamte Anfragedauer.
 - Mixdog entlädt die meisten nicht angezeigten Chats nach etwa einer statt zehn Minuten. Das spart Arbeitsspeicher bei vielen offenen Chats.
 - Mixdog schreibt seltener auf den Datenträger: Unveränderte Chatlisten und Cookies werden übersprungen, Suchindexänderungen gebündelt und wiederholte Kopien bei der Änderungsverfolgung vermieden.
 - „Nutzung“ zeigt auf Desktop und Smartphone einfachere Tabellen, auf dem Smartphone eine 2×2-Übersicht und in der Seitenleiste runde Anbietersymbole.
@@ -55,6 +54,11 @@ Mit dem verbesserten Agenten-Harness von Mixdog lassen sich alle Harness-Prompts
 - Bot-Sitzungen ignorierten die Kontexteinstellungen des Modells oder Änderungen an `AGENT.md` und anderen Anweisungen (#638, #587).
 - Die Webhook-Liste blieb bis zum Öffnen von „Projekte“ leer. Zeit- oder Webhook-gesteuerte Aufgaben meldeten ihre Ergebnisse nicht an den Bot zurück (#614, #629).
 - Zeitüberschreitungen bei der Komprimierung wurden als Überschreitung des Kontextlimits angezeigt (#583).
+- War die zwischengespeicherte Anfrage zur Zusammenfassung nicht verfügbar, brach die Antwort mit einem Komprimierungsfehler ab, statt die Komprimierung erneut zu versuchen (#661, thanks @Lahai-Roi).
+- Unter Windows konnten Befehle trotz Zeitüberschreitung beim Start später noch ausgeführt werden und Dateien ändern (#663, thanks @Lahai-Roi).
+- Unter Windows scheiterte das Zusammenführen von Änderungen isolierter Agenten, wenn das Projekt symbolische Links auf Dateien versionierte (#665, thanks @Lahai-Roi).
+- In der mobilen App konnten laufende Anfragen fehlschlagen, wenn Sie beim Verbindungsabbruch die App wechselten (#667).
+- Auf Tablets und aufgeklappten Faltgeräten sendete die Eingabetaste die Nachricht statt eines Zeilenumbruchs. „Zurück“ schloss die App statt der aktuellen Ansicht (#668).
 
 ## v1.5.7 - 2026-12-17
 

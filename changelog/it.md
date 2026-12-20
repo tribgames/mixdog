@@ -25,7 +25,6 @@ Il nuovo harness degli agenti di Mixdog consente di personalizzare tutti i suoi 
 - La dettatura usa la tua lingua e il rilevamento vocale di Silero per distinguere le risposte brevi dai rumori di fondo. Su Android importa correttamente le registrazioni WAV.
 - Il tempo di ragionamento include anche quello nascosto. Il tempo di lavoro non include più l’attesa delle tue risposte o approvazioni.
 - Il conteggio dei token in tempo reale include gli argomenti degli strumenti e il ragionamento, si allinea all’output fatturato dopo ogni chiamata e si azzera dopo la compattazione.
-- I tok/s in tempo reale e della sessione si calcolano dividendo i token di output fatturati per il tempo di generazione, se disponibile, anziché per la durata totale della richiesta.
 - Con molte chat aperte, Mixdog risparmia memoria scaricando la maggior parte delle chat non visualizzate dopo circa un minuto anziché dieci.
 - Mixdog scrive meno su disco: salta elenchi di chat e cookie invariati, raggruppa gli aggiornamenti dell’indice di ricerca ed evita copie ripetute nel rilevamento delle modifiche.
 - Utilizzo presenta tabelle semplificate su computer e telefono, un riepilogo 2×2 sul telefono e icone circolari dei provider nella barra laterale.
@@ -55,6 +54,11 @@ Il nuovo harness degli agenti di Mixdog consente di personalizzare tutti i suoi 
 - Le sessioni dei bot ignoravano le impostazioni del contesto del modello o le modifiche a `AGENT.md` e ad altre istruzioni (#638, #587).
 - L’elenco dei webhook restava vuoto fino all’apertura di Progetti e le attività pianificate o avviate da webhook non restituivano i risultati al bot (#614, #629).
 - I timeout della compattazione venivano segnalati come superamenti del limite di contesto (#583).
+- Se la richiesta di riepilogo in cache non era disponibile, la risposta si interrompeva con un errore di compattazione anziché riprovare senza cache (#661, thanks @Lahai-Roi).
+- Su Windows i comandi potevano essere eseguiti e modificare file anche dopo la scadenza del tempo di avvio (#663, thanks @Lahai-Roi).
+- Su Windows l’integrazione delle modifiche degli agenti isolati non riusciva nei progetti che tenevano traccia di collegamenti simbolici a file (#665, thanks @Lahai-Roi).
+- Nell’app mobile le richieste in corso potevano non riuscire se si cambiava app proprio mentre cadeva la connessione (#667).
+- Su tablet e pieghevoli aperti, Invio inviava il messaggio anziché andare a capo e Indietro chiudeva l’app anziché la schermata corrente (#668).
 
 ## v1.5.7 - 2026-12-17
 

@@ -25,7 +25,6 @@ Com as melhorias no harness de agentes do Mixdog, você pode personalizar todos 
 - O ditado usa seu idioma e a detecção de voz do Silero para distinguir respostas curtas do ruído de fundo. No Android, agora importa gravações WAV corretamente.
 - O tempo de raciocínio inclui o raciocínio oculto. O tempo de trabalho não inclui mais a espera pela sua resposta ou aprovação.
 - A contagem de tokens em tempo real inclui argumentos de ferramentas e raciocínio, reflete a saída faturada após cada chamada e volta a zero após a compactação.
-- O cálculo de tok/s em tempo real e por sessão divide os tokens de saída faturados pelo tempo de geração, quando disponível, em vez da duração total da solicitação.
 - Com muitos chats abertos, o Mixdog economiza memória liberando a maioria dos chats fora de vista após cerca de um minuto em vez de dez.
 - O Mixdog grava menos no disco: ignora listas de chats e cookies inalterados, agrupa atualizações do índice de busca e evita cópias repetidas ao rastrear alterações.
 - Uso agora tem tabelas mais simples no computador e no celular, um resumo em grade 2×2 no celular e ícones redondos dos provedores na barra lateral.
@@ -55,6 +54,11 @@ Com as melhorias no harness de agentes do Mixdog, você pode personalizar todos 
 - Sessões de bots ignoravam as configurações de contexto do modelo ou alterações em `AGENT.md` e em outras instruções (#638, #587).
 - A lista de webhooks ficava vazia até abrir Projetos, e tarefas agendadas ou acionadas por webhooks não retornavam os resultados ao bot (#614, #629).
 - O tempo limite da compactação era exibido como estouro do limite de contexto (#583).
+- Se a solicitação de resumo em cache estivesse indisponível, um erro de compactação interrompia a resposta em vez de haver nova tentativa sem cache (#661, thanks @Lahai-Roi).
+- No Windows, comandos ainda podiam ser executados e alterar arquivos após o tempo limite de inicialização (#663, thanks @Lahai-Roi).
+- No Windows, a integração das alterações de agentes isolados falhava em projetos que rastreiam links simbólicos para arquivos (#665, thanks @Lahai-Roi).
+- No aplicativo móvel, solicitações em andamento podiam falhar se você trocasse de aplicativo no momento da queda da conexão (#667).
+- Em tablets e celulares dobráveis abertos, Enter enviava a mensagem em vez de inserir uma quebra de linha e Voltar fechava o aplicativo em vez da tela atual (#668).
 
 ## v1.5.7 - 2026-12-17
 

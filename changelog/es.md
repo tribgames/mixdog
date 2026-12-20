@@ -26,7 +26,6 @@ El harness de agentes mejorado de Mixdog permite personalizar todos sus prompts 
 - El dictado usa tu idioma y la detección de voz de Silero para distinguir respuestas breves del ruido de fondo. En Android ya importa correctamente grabaciones WAV.
 - El tiempo de razonamiento incluye el razonamiento oculto. El tiempo de trabajo excluye la espera de tus respuestas o aprobaciones.
 - El recuento de tokens en tiempo real incluye argumentos de herramientas y razonamiento, se ajusta a la salida facturada tras cada llamada y se reinicia tras la compactación.
-- Los tok/s en tiempo real y de la sesión se calculan dividiendo los tokens de salida facturados entre el tiempo de generación, si se conoce, en lugar del tiempo total de solicitud.
 - Con muchos chats abiertos, Mixdog ahorra memoria al liberar la mayoría de los chats que no estás viendo tras un minuto en vez de diez.
 - Mixdog reduce las escrituras en disco: omite listas de chats y cookies sin cambios, agrupa actualizaciones del índice de búsqueda y evita copias al rastrear cambios.
 - Uso muestra tablas más sencillas en ordenadores y teléfonos, un resumen de 2×2 en teléfonos e iconos redondos de los proveedores en la barra lateral.
@@ -56,6 +55,11 @@ El harness de agentes mejorado de Mixdog permite personalizar todos sus prompts 
 - Las sesiones de bots ignoraban la configuración de contexto del modelo o los cambios en `AGENT.md` y otras instrucciones (#638, #587).
 - La lista de webhooks aparecía vacía hasta abrir Proyectos, y las tareas programadas o iniciadas por webhooks no devolvían sus resultados al bot (#614, #629).
 - Los tiempos de espera agotados durante la compactación se mostraban como desbordamientos del contexto (#583).
+- Si la solicitud de resumen en caché no estaba disponible, la respuesta se interrumpía por un error de compactación en lugar de reintentarla sin caché (#661, thanks @Lahai-Roi).
+- En Windows, los comandos podían ejecutarse y modificar archivos incluso después de agotar el tiempo de espera al iniciarse (#663, thanks @Lahai-Roi).
+- En Windows, fallaba la integración de cambios de agentes aislados en proyectos con enlaces simbólicos a archivos bajo control de versiones (#665, thanks @Lahai-Roi).
+- En la aplicación móvil, las solicitudes en curso podían fallar si cambiabas de aplicación justo al perder la conexión (#667).
+- En tabletas y móviles plegables abiertos, Intro enviaba el mensaje en vez de insertar un salto de línea y Atrás cerraba la aplicación en vez de la pantalla actual (#668).
 
 ## v1.5.7 - 2026-12-17
 

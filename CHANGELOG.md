@@ -26,7 +26,6 @@ Mixdog’s improved agent harness lets you customize every harness prompt in Set
 - Changed dictation to use your language and Silero speech detection for short answers and background noise. Android dictation now imports WAV recordings correctly.
 - Changed the thinking timer to include hidden thinking. The work timer now excludes time spent waiting for you to answer or approve a request.
 - Changed the live token count to include tool arguments and reasoning, match billed output after each call, and reset after compaction.
-- Changed live and session tok/s to divide billed output tokens by generation time rather than total request time when timing is available.
 - Changed Mixdog to unload most chats you aren’t viewing after about a minute instead of ten, reducing memory use with many chats open.
 - Adjusted Mixdog to reduce disk writes by skipping unchanged chat lists and cookies, batching search index updates, and avoiding repeated copies when tracking changes.
 - Adjusted Usage on desktop and phones with simpler tables, a two-by-two phone summary, and round provider icons in the sidebar.
@@ -56,6 +55,11 @@ Mixdog’s improved agent harness lets you customize every harness prompt in Set
 - Fixed bot sessions ignoring model context settings or changes to `AGENT.md` and other instructions (#638, #587).
 - Fixed the webhook list appearing empty until you opened Projects and scheduled or webhook tasks not reporting results back to the bot (#614, #629).
 - Fixed compaction timeouts appearing as context overflows (#583).
+- Fixed turns ending in a compaction error instead of retrying without the cached summary request (#661, thanks @Lahai-Roi).
+- Fixed Windows commands running and changing files after timing out during startup (#663, thanks @Lahai-Roi).
+- Fixed merges from isolated agents failing on Windows in projects that track file symlinks (#665, thanks @Lahai-Roi).
+- Fixed pending mobile requests failing when you switched apps as the connection dropped (#667).
+- Fixed Enter sending instead of inserting a newline and Back exiting the app instead of closing the current screen on tablets and unfolded foldables (#668).
 
 ## v1.5.7 - 2026-12-17
 
