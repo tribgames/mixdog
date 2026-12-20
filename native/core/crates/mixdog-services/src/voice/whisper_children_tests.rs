@@ -137,6 +137,27 @@ async fn one_transcription_converts_the_audio_starts_the_server_and_posts_the_wa
     server.stop().await;
 }
 
+/// Defect caught: a `.wav` take (Android native dictation) was converted onto itself, which ffmpeg refuses.
+#[tokio::test]
+async fn a_wav_take_converts_into_a_distinct_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (pipeline, server, manager) = pipeline(dir.path(), json!({"enabled": true, "language": "ko"}));
+    let take = dir.path().join("in").join("take.wav");
+    std::fs::write(&take, b"RIFF").unwrap();
+    let text = pipeline.transcribe(&take, Some("att-wav"), &CancellationToken::new()).await.unwrap();
+    assert_eq!(text.as_deref(), Some("hello world"));
+
+    let ffmpeg = &calls_of(&manager, "ffmpeg")[0];
+    let args: Vec<String> = ffmpeg["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_owned()).collect();
+    let input = &args[args.iter().position(|a| a == "-i").unwrap() + 1];
+    let output = args.last().unwrap();
+    assert_eq!(std::path::Path::new(input), take);
+    assert_ne!(input, output, "ffmpeg cannot edit a file in place");
+    assert!(output.ends_with("take.converted.wav"), "{output}");
+    assert_eq!(std::fs::read(&take).unwrap(), b"RIFF", "the take itself is left as it was");
+    server.stop().await;
+}
+
 /// Defect caught: Vulkan whisper-server runs with flash attention and verbose_json language probabilities enabled,
 /// turning short utterances into ~17 s stalls, or `-nfa` leaks onto Metal builds or is guessed from directory names.
 #[test]

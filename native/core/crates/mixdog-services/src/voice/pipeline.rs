@@ -314,7 +314,7 @@ pub struct VoicePipeline {
     transcribing: SingleFlight<Result<Option<String>, VoiceError>>,
     wav_by_attachment: Mutex<HashMap<String, PathBuf>>,
     attachments: Mutex<AttachmentState>,
-    /// `Ok(false)`: the converted take holds no speech.
+    /// `Ok(false)`: the converted take holds no samples.
     converting: SingleFlight<Result<bool, VoiceError>>,
     /// The lane every file read and write of the voice path runs on.
     lane: DurabilityIo,
@@ -324,6 +324,11 @@ pub struct VoicePipeline {
 #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
 fn file_size(path: &Path) -> Option<u64> {
     std::fs::metadata(path).ok().map(|m| m.len())
+}
+
+/// Where `audio` is converted to; a take that is already a `.wav` gets a distinct file, since ffmpeg cannot convert in place.
+pub(crate) fn converted_wav_path(audio: &Path) -> PathBuf {
+    if audio.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav")) { audio.with_extension("converted.wav") } else { audio.with_extension("wav") }
 }
 
 #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
@@ -672,13 +677,13 @@ impl VoicePipeline {
                 self.wav_by_attachment.lock().unwrap().remove(id);
             }
         }
-        let wav = audio.with_extension("wav");
+        let wav = converted_wav_path(audio);
         let key = attachment_id.map_or_else(|| wav.to_string_lossy().into_owned(), str::to_owned);
         let ffmpeg = runtime.ffmpeg_path.clone().expect("installed implies ffmpeg");
         let threads = settings.whisper_threads();
         let (tools, lane, audio, converted, liveness) = (Arc::clone(&self.tools), self.lane, audio.to_owned(), wav.clone(), liveness.clone());
         let (sample_rate, channels) = (settings.sample_rate, settings.channels);
-        let speech = self
+        let has_samples = self
             .converting
             .run_cancellable(&key, move |convert_cancel| async move {
                 tools.convert_to_wav_with_liveness(&ffmpeg, &audio, &converted, WavSpec { sample_rate, channels, threads }, &convert_cancel, &liveness).await?;
@@ -686,7 +691,7 @@ impl VoicePipeline {
                 on_lane(lane, move || prepare_wav(&prepared)).await.map_err(|e| VoiceError::conversion_failed(e.to_string()))?
             })
             .await?;
-        if !speech {
+        if !has_samples {
             return Ok(None);
         }
         if let Some(run) = run {

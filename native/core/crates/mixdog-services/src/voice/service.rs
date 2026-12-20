@@ -15,7 +15,7 @@ use mixdog_core_api::{Caller, ConnectionNotifier, CoreError, CoreRequest, Domain
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use super::pipeline::{Liveness, VoiceError, VoiceErrorCode, VoicePipeline};
+use super::pipeline::{Liveness, VoiceError, VoiceErrorCode, VoicePipeline, converted_wav_path};
 use super::prompt::{PromptContext, build_prompt_hint};
 use super::setup::{ProgressHint, VoiceSetup, VoiceVocabularyStore};
 use crate::lane::{io_on_lane, on_lane};
@@ -120,7 +120,7 @@ fn write_recording(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> 
 #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
 fn remove_recording(path: &std::path::Path) {
     let _ = std::fs::remove_file(path);
-    let _ = std::fs::remove_file(path.with_extension("wav"));
+    let _ = std::fs::remove_file(converted_wav_path(path));
 }
 
 pub(crate) fn audio_extension(mime: &str) -> &'static str {
