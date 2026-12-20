@@ -177,8 +177,9 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
     if (disabled || !ids || !event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
     const target = event.target as HTMLElement;
     if (!event.currentTarget.contains(target)) return;
-    // Alt+Arrow in a text field is the field's own (word and line moves).
-    if (target.closest('input, textarea, select') || target.isContentEditable) return;
+    // Alt+Arrow in a text field is the field's own (word and line moves); on a
+    // dropdown it opens the menu.
+    if (target.closest('input, textarea, select, [role="combobox"]') || target.isContentEditable) return;
     event.preventDefault();
     const from = ids.indexOf(id);
     const to = from + (event.key === 'ArrowUp' ? -1 : 1);

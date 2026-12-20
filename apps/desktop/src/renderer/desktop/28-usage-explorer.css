@@ -422,7 +422,7 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
   border: var(--mx-hairline) solid var(--mx-border-muted);
   box-shadow: none;
 }
-:root :is(.stats-provider-row td, .quota-history-pager, .quota-history-table tr[data-active="true"] td) {
+:root :is(.stats-provider-row td, .quota-history-pager) {
   background: transparent;
 }
 /* The usage dialog's tables wear no card: the header names its columns over a
@@ -562,9 +562,10 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
   white-space: nowrap;
 }
 
-/* Token mix and daily trend share a card shell. Cache outweighs real traffic
-   by orders of magnitude on a long session, which is exactly why it is shown
-   as a proportion here instead of being folded into the token total. */
+/* Token mix and daily trend sit on the dialog surface with no card. Cache
+   outweighs real traffic by orders of magnitude on a long session, which is
+   exactly why it is shown as a proportion here instead of being folded into
+   the token total. */
 .stats-mix,
 .stats-trend {
   display: flex;
@@ -1467,8 +1468,11 @@ button.quota-chart-slot[aria-expanded="true"] {
   color: var(--mx-text-faint);
   font-size: var(--mx-font-micro);
 }
-.quota-history-table tr[data-active="true"] td {
-  background: var(--mx-bg-layer-1);
+/* The open window reads like a selected tab: bolder, over a 2px rule. */
+.quota-history-table tr[aria-current="true"] .quota-history-open {
+  font-weight: var(--mx-weight-semibold);
+  text-decoration: underline 2px;
+  text-underline-offset: 4px;
 }
 .quota-history-open {
   display: inline-flex;
@@ -1662,8 +1666,8 @@ button.quota-chart-slot[aria-expanded="true"] {
   }
 }
 
-/* A table its component marks two-line (both subscription tables on a phone)
-   reads as rows of exactly two lines: the name or range with its key figure, then the other figures in
+/* A table its component marks two-line (every usage table on a phone) reads
+   as rows of exactly two lines: the name or range with its key figure, then the other figures in
    column order, each behind its column's mark. The header band names the
    first and key columns and keys the marks once. */
 .usage-table.usage-two-line {

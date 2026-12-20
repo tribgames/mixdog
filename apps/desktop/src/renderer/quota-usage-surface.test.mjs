@@ -121,7 +121,9 @@ test('the window history pages ten windows at a time and opens the one clicked',
   await act(async () => document.querySelectorAll('.quota-history-open')[1].click());
   assert.equal(calls.at(-1).anchor, String(readAt(0)), 'the oldest window opens');
   assert.equal(pageText(), '2 / 2', 'on the page it was picked from');
-  assert.equal(document.querySelector('.quota-history-table tr[data-active="true"]').cells[1].textContent, '1%');
+  const current = document.querySelectorAll('.quota-history-table tr[aria-current="true"]');
+  assert.equal(current.length, 1, 'one window is marked as the open one');
+  assert.equal(current[0].cells[1].textContent, '1%');
 });
 
 test('a provider meter opens its own subscription window', async (context) => {
@@ -132,7 +134,7 @@ test('a provider meter opens its own subscription window', async (context) => {
   assert.equal(peekQuotaFocus(), null, 'the request is consumed by the opening it asked for');
   assert.equal(tab('OAuth usage').getAttribute('aria-selected'), 'true');
   assert.deepEqual(calls[0], { provider: 'anthropic-oauth', account: '', window: '7D', view: 'window' });
-  assert.equal(document.querySelector('.quota-window[aria-pressed="true"]').textContent, '7D');
+  assert.equal(document.querySelector('.quota-windows [aria-pressed="true"]').textContent, '7D');
   assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '12%');
 });
 
@@ -152,14 +154,14 @@ test('the allowance to reset never spreads the rest past what is left', async (c
   });
   window.localStorage.setItem('mixdog.desktop.usage-surface-mode.v1', 'quota');
   await render({ surface: 'stats', open: true, onClose() {}, api });
-  assert.equal(document.querySelector('.quota-window[aria-pressed="true"]').textContent, '7D');
+  assert.equal(document.querySelector('.quota-windows [aria-pressed="true"]').textContent, '7D');
   // Under a day left: 60 % over 12 h reads per hour, not 120 % a day.
   assert.equal(
     document.querySelectorAll('.stats-card > b')[1].textContent,
     t('{{percent}} an hour', { percent: '5%' })
   );
   await act(async () =>
-    [...document.querySelectorAll('.quota-window')].find((node) => node.textContent === '5H').click()
+    [...document.querySelectorAll('.quota-windows button')].find((node) => node.textContent === '5H').click()
   );
   // Under an hour left: the rest itself, not 120 % an hour.
   assert.equal(
@@ -332,8 +334,8 @@ test('subscription usage opens on the weekly window beside its selectors, every 
   await act(async () => document.querySelector('.quota-subscription [role="combobox"]').click());
   assert.deepEqual(texts('.mx-menu [role="option"]'), ['Claude', 'Codex'], 'the one shown, then the flyout order');
   await act(async () => document.querySelector('.quota-subscription [role="combobox"]').click());
-  assert.deepEqual(texts('.quota-window'), ['5H', '7D']);
-  assert.equal(document.querySelector('.quota-window[aria-pressed="true"]').textContent, '7D', 'weekly opens first');
+  assert.deepEqual(texts('.quota-windows button'), ['5H', '7D']);
+  assert.equal(document.querySelector('.quota-windows [aria-pressed="true"]').textContent, '7D', 'weekly opens first');
   assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '12%');
   assert.equal(document.querySelectorAll('.stats-card > b')[1].textContent, t('{{percent}} a day', { percent: '17%' }));
 });

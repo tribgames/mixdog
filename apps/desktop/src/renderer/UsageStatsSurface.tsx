@@ -356,11 +356,7 @@ function ProviderRows({
           >
             <b>{usageProviderLabel(resolveProviderDisplayName(id, providerNames))}</b>
             <ChevronDown className="stats-provider-chevron" aria-hidden="true" />
-            {plan && (
-              <span className="usage-plan" data-plan={plan}>
-                {statsPlanLabel(plan)}
-              </span>
-            )}
+            {plan && <span className="usage-plan">{statsPlanLabel(plan)}</span>}
           </button>
           <div className="stats-provider-share" aria-hidden="true">
             <i className="stats-share">

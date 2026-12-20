@@ -69,8 +69,8 @@ export function UsagePeriodControls({
   /** Controls at the end of the chip row in place of the served period
    *  (the request log's filters). */
   trailing?: ReactNode;
-  /** What the period applies to. It takes the served period's row, and the
-   *  chips move to a row of their own below it. */
+  /** What the period applies to. It leads the row, and the period dropdown
+   *  names the served period between the arrows at its end. */
   leading?: ReactNode;
   views: ReadonlyArray<PeriodOption>;
   /** The view the served period belongs to. */

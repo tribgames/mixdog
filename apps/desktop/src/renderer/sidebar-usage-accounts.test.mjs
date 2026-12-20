@@ -114,6 +114,13 @@ test('collapsed: the picker trigger reads "name · N accounts", and a single-acc
   assert.equal(codex.querySelector('.sidebar-usage-account-count'), null);
   await waitFor(() => codex.querySelector('.provider-account-picker-trigger.has-label'));
   assert.equal(text(codex.querySelector('.provider-account-picker-trigger.has-label')), 'Default');
+  // The spoken name starts with the text on screen.
+  for (const [trigger, shown] of [
+    [codex.querySelector('.provider-account-picker-trigger'), 'Default'],
+    [claudeRow().querySelector('.provider-account-picker-trigger'), 'Personal · 3 accounts'],
+  ]) {
+    assert.ok(trigger.getAttribute('aria-label').startsWith(`${shown}, `), trigger.getAttribute('aria-label'));
+  }
 });
 
 test('expanded: one block per account with no index badge, name, email, in-use dot and red reset', async (t) => {

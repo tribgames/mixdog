@@ -683,6 +683,38 @@ test('on a phone each subscription row is exactly two lines, every figure named 
   assert.deepEqual(errors, [], 'no renderer errors');
 });
 
+test('the open window in the history reads apart from the others on a phone and a wide window', async (t) => {
+  const quota = { ...phoneQuotaAnswer(), period: { ...quotaAnswer().period, anchor: 'new-year' } };
+  const { page, errors } = await openSurface(t);
+  for (const width of [412, 1160]) {
+    await page.setViewport({ width, height: 844 });
+    await page.evaluate((mobile) => {
+      document.documentElement.toggleAttribute('data-mixdog-mobile-tabs', mobile);
+    }, width < 681);
+    await page.evaluate((value) => window.renderQuota(value), quota);
+    await page.waitForFunction(() => document.querySelectorAll('.quota-history-table tbody tr').length === 2, {
+      timeout: 5000,
+    });
+    const looks = await page.evaluate(() =>
+      [...document.querySelectorAll('.quota-history-table tbody tr')].map((row) => {
+        const style = getComputedStyle(row.querySelector('.quota-history-open'));
+        return {
+          current: row.getAttribute('aria-current'),
+          look: `${style.fontWeight} ${style.textDecorationLine} ${style.textDecorationThickness}`,
+        };
+      })
+    );
+    const label = `at ${width}px: ${JSON.stringify(looks)}`;
+    assert.deepEqual(
+      looks.map((row) => row.current),
+      [null, 'true'],
+      `only the open window is marked current ${label}`
+    );
+    assert.notEqual(looks[1].look, looks[0].look, `the open window looks selected ${label}`);
+  }
+  assert.deepEqual(errors, [], 'no renderer errors');
+});
+
 test('on a phone each request log row reads as its model and cost over the rest, inside the screen; a wide window keeps the columns', async (t) => {
   const { page, errors } = await openSurface(t);
   for (const width of [320, 375, 412, 1160]) {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import React, { act } from 'react';
+import { OpenSelect } from './OpenSelect.tsx';
 import { usePointerReorder } from './pointer-reorder.ts';
 import { installTestDom } from './test-support/test-dom.mjs';
 
@@ -178,6 +179,38 @@ test('Alt+Arrow inside a text field stays with the field', async (t) => {
       .querySelector('input')
       .dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true }))
   );
+  assert.deepEqual(moves, []);
+});
+
+// An account row's cap dropdown opened on Alt+Down and the same key moved the account.
+test('Alt+Arrow on a dropdown in a row opens the dropdown and moves nothing', async (t) => {
+  const { root, window } = installTestDom(t, { rootId: 'root' });
+  const moves = [];
+  function Row() {
+    const { keyDown } = usePointerReorder({ ids: ['a', 'b'], onReorder: (from, to) => moves.push([from, to]) });
+    return React.createElement(
+      'div',
+      { onKeyDown: (event) => keyDown(event, 'a') },
+      React.createElement(OpenSelect, {
+        ariaLabel: 'Cap',
+        value: '50',
+        options: [
+          { value: '50', label: '50%' },
+          { value: '100', label: 'None' },
+        ],
+        onChange: () => {},
+      })
+    );
+  }
+  await act(async () => root.render(React.createElement(Row)));
+  const trigger = window.document.querySelector('[role="combobox"]');
+  trigger.focus();
+  await act(async () =>
+    trigger.dispatchEvent(
+      new window.KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true })
+    )
+  );
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true', 'the dropdown opens');
   assert.deepEqual(moves, []);
 });
 

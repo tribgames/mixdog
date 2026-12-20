@@ -96,7 +96,7 @@ export function ProviderAccountPicker({
         ref={trigger}
         type="button"
         className={label ? 'provider-account-picker-trigger has-label' : 'provider-account-picker-trigger'}
-        aria-label={t('Select account for {{provider}}', { provider })}
+        aria-label={`${label ? `${label}, ` : ''}${t('Select account for {{provider}}', { provider })}`}
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >

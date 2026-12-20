@@ -493,7 +493,7 @@ function QuotaHistory({
             const full = quotaValue(row, true);
             const range = rangeLabel(row.startMs, row.endMs);
             return (
-              <tr key={key} data-active={key === anchor ? 'true' : undefined}>
+              <tr key={key} aria-current={key === anchor ? 'true' : undefined}>
                 <td>
                   <button
                     type="button"
@@ -837,7 +837,6 @@ export function QuotaUsageBody({ api }: { api: QuotaApi }) {
           <button
             key={option}
             type="button"
-            className="quota-window"
             aria-pressed={option === label}
             disabled={busy}
             onClick={() => {
