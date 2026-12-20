@@ -277,7 +277,7 @@ pub fn warm_read(warmer: &Warmer, session_id: &str, provider_name: &str, model: 
         return None;
     }
     let chain = warmer.chain_state(session_id)?;
-    (chain.touch_at.is_finite() && chain.touch_at > 0.0).then(|| WarmRead { at: chain.touch_at as u64, account_id: chain.account_id })
+    (chain.touch_at.is_finite() && chain.touch_at > 0.0).then_some(WarmRead { at: chain.touch_at as u64, account_id: chain.account_id })
 }
 
 impl SessionWarmth {

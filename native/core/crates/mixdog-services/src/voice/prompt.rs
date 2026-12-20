@@ -162,7 +162,7 @@ pub fn build_prompt_hint(context: &PromptContext, vocabulary: &[String], languag
         .iter()
         .find(|(code, _)| Some(*code) == language)
         .map(|(_, sentence)| *sentence)
-        .filter(|sentence| collector.bytes + sentence.len() + 1 <= MAX_PROMPT_BYTES);
+        .filter(|sentence| collector.bytes + sentence.len() < MAX_PROMPT_BYTES);
     if let Some(sentence) = lead {
         collector.bytes += sentence.len() + 1;
     }

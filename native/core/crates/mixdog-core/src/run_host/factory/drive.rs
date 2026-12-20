@@ -1003,6 +1003,7 @@ struct LoopRoute {
 
 /// Assembles the loop's run on its route. A route that hops off an agent leaves it once the hop is made: with no fallback
 /// the turn fails, and the session keeps the agent's own session for the turn the agent can run.
+#[allow(clippy::result_large_err, reason = "the run's outcome, moved out once")]
 async fn assemble_on_route(
     ctx: &DriveContext,
     route: LoopRoute,

@@ -473,6 +473,7 @@ impl StepCalls {
 }
 
 /// Where one call of a batch stands.
+#[allow(clippy::large_enum_variant, reason = "a short-lived per-call state; the outcome is moved out once, when recorded")]
 enum CallState {
     /// Not decided yet.
     Pending,

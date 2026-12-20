@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// A drain's candidates: the steered entries with their inputs, then the rest.
+type Candidates = (Vec<(Vec<String>, QueuedId, Value, SteerInput)>, Vec<(Vec<String>, QueuedId, Value)>);
+
 impl SessionActor {
     /// `drainPendingSteering` for a run's boundary. A queued Goal entry is delivered only while
     /// its Goal still wants it (`canDeliverSteeringEntry`); the check reads the Goal runtime, so
@@ -163,7 +166,7 @@ impl SessionActor {
         filter: Option<&[QueuedId]>,
         now_ms: i64,
         prepared: &std::collections::HashMap<Vec<QueuedId>, (Value, RowFacts)>,
-    ) -> (Vec<(Vec<String>, QueuedId, Value, SteerInput)>, Vec<(Vec<String>, QueuedId, Value)>) {
+    ) -> Candidates {
         let max_priority = request.max_priority;
         let mut candidate_steered: Vec<(Vec<String>, QueuedId, Value, SteerInput)> = Vec::new();
         for qid in self.steer_candidates(filter) {
@@ -1359,7 +1362,7 @@ impl SessionActor {
         qids: &[QueuedId],
         now_ms: i64,
         prepared: &std::collections::HashMap<Vec<QueuedId>, (Value, RowFacts)>,
-    ) -> (Vec<(Vec<String>, QueuedId, Value, SteerInput)>, Vec<(Vec<String>, QueuedId, Value)>) {
+    ) -> Candidates {
         let max_priority = request.max_priority;
         let mut candidate_steered: Vec<(Vec<String>, QueuedId, Value, SteerInput)> = Vec::new();
         for qid in self.steer_candidates(Some(qids)) {

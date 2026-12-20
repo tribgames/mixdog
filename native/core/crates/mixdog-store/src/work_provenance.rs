@@ -391,6 +391,7 @@ struct DiskBacking {
     path: PathBuf,
     lane: DurabilityIo,
     /// Held across each write, its lane job included even when the write is no longer awaited: writes land in order.
+    #[allow(clippy::disallowed_types, reason = "one write at a time, the owned guard moved into the lane job it awaits")]
     journal: Arc<tokio::sync::Mutex<Journal>>,
 }
 
@@ -500,7 +501,8 @@ fn load<P: mixdog_fsio::ReadProof + mixdog_fsio::WriteProof>(proof: &P, path: &P
         len: bytes.len() as u64,
         base_len: mixdog_fsio::metadata(proof, path).map_or(0, |meta| meta.len()),
         compact: persisted.is_none() || folded.is_none() || ended < bytes.len(),
-        ..Journal::default()
+        #[cfg(test)]
+        written: 0,
     };
     let mut entries = Vec::new();
     for line in bytes[..ended].split(|byte| *byte == b'\n').filter(|line| !line.is_empty()) {
@@ -567,7 +569,9 @@ impl WorkProvenanceStore {
             .map_err(|_| "work provenance open job was dropped".to_owned())??;
 
         let (state, reconciled_agents) = loaded.map_or_else(|| (StoreState::default(), false), StoreState::restored);
-        let store = Self::over(state, Some(DiskBacking { path, lane, journal: Arc::new(tokio::sync::Mutex::new(journal)) }));
+        #[allow(clippy::disallowed_types, reason = "see DiskBacking::journal")]
+        let journal = Arc::new(tokio::sync::Mutex::new(journal));
+        let store = Self::over(state, Some(DiskBacking { path, lane, journal }));
         if reconciled_agents {
             let _ = store.flush().await;
         }

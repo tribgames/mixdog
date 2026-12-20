@@ -1863,6 +1863,7 @@ impl ShellTool {
 
 /// Takes a foreground shell slot for `plan`, waiting up to `slot_wait`. `Err` is the call's answer: cancelled, the queue
 /// full, or the wait over, which queues the command as a background task when the background is on.
+#[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 async fn take_shell_slot(
     runtime: &Arc<ExecRuntime>,
     ctx: &ToolContext,

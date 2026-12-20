@@ -6590,10 +6590,10 @@ impl mixdog_services::voice::SessionPromptSource for DirectoryVoicePromptSource 
                             context.recent_texts.push(display_text.as_str().to_owned());
                         }
                     }
-                    mixdog_protocol::ThreadItem::AgentMessage { text: mixdog_protocol::MaybeBlob::Inline(text), .. } if context.recent_texts.len() < 10 => {
-                        if !text.trim().is_empty() {
-                            context.recent_texts.push(text.clone());
-                        }
+                    mixdog_protocol::ThreadItem::AgentMessage { text: mixdog_protocol::MaybeBlob::Inline(text), .. }
+                        if context.recent_texts.len() < 10 && !text.trim().is_empty() =>
+                    {
+                        context.recent_texts.push(text.clone());
                     }
                     _ => {}
                 }

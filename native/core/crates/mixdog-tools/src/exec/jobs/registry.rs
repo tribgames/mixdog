@@ -208,6 +208,7 @@ pub struct ExecRuntime {
     pub(super) check_ins: Mutex<HashMap<ThreadId, CheckIns>>,
     /// Held while a check-in is decided and delivered, and by a job's end before it withdraws its check-in, so a check-in
     /// reaches the queue only while its job runs and is withdrawn after it lands.
+    #[allow(clippy::disallowed_types, reason = "held across the awaited delivery or withdrawal of a check-in")]
     pub(super) check_in_gate: tokio::sync::Mutex<()>,
     /// Off: a test looks at the owners' shells itself instead of their watchers.
     #[cfg(test)]
@@ -349,6 +350,7 @@ impl ExecRuntime {
         Self::with_admission(config, Arc::new(LocalShellAdmission::from_env(&|k| std::env::var(k).ok())))
     }
 
+    #[allow(clippy::disallowed_types, reason = "see ExecRuntime::check_in_gate")]
     pub fn with_admission(config: ExecConfig, admission: Arc<dyn ShellAdmission>) -> Arc<Self> {
         Arc::new_cyclic(|weak| Self {
             config,

@@ -92,7 +92,7 @@ pub(super) fn push_builtin_tools(
     let web_lanes = mixdog_tools::web::WebLanes { extract: b.tokens.cpu_interactive, dns: b.tokens.interactive_io };
     let page_extractor: Arc<dyn mixdog_tools::web::PageExtractor> = Arc::new(mixdog_tools::web::HostExtractor::new(b.ext_host.clone()));
     let page_renderer: Arc<dyn mixdog_tools::web::PageRenderer> =
-        mixdog_tools::web::BrowserRenderer::extracting_with(Arc::new(b.ext_host.render_browser()), &build_version, web_lanes, page_extractor.clone())
+        mixdog_tools::web::BrowserRenderer::extracting_with(Arc::new(b.ext_host.render_browser()), build_version, web_lanes, page_extractor.clone())
             .map_err(|e| ComposeError::Config(format!("the web page renderer could not be built: {e}")))?;
     let mut web_config = mixdog_tools::web::WebConfig::new(build_version.clone(), web_lanes);
     web_config.renderer = Some(page_renderer);
@@ -113,7 +113,7 @@ pub(super) fn push_builtin_tools(
             pricing: Arc::new(mixdog_ai::catalog::CatalogPricing(b.catalog.clone())),
             ledger: Some(usage_sink.clone()), // the one ledger source, asked per row
             sinks: search_usage.clone(),      // the registry the runs register their turn in (`TurnPathParts.search_usage`)
-            lane: mixdog_tools::web::SenderDeps::default_lane(&broker),
+            lane: mixdog_tools::web::SenderDeps::default_lane(broker),
             account: Arc::new(account_store.clone()), // the roster each row's account is read from
             now: mixdog_tools::web::SenderDeps::system_clock(),
         },

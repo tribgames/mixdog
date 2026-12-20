@@ -857,6 +857,7 @@ struct SkillPreload<'a> {
 impl SkillPreload<'_> {
     /// Commits the skill update notices and the selected skills' rows hidden after the input, and returns the texts the
     /// first prompt carries for them.
+    #[allow(clippy::result_large_err, reason = "the run's outcome, moved out once")]
     async fn run(&self, selector: &dyn SkillSelector, input_body: &Value, committed_after_input: &mut Vec<(ItemId, Value)>) -> Result<Vec<String>, RunOutcome> {
         let mut extras: Vec<String> = Vec::new();
         let update_notices = selector.update_notices(self.prior_messages).await;
@@ -1478,6 +1479,7 @@ impl PreparedOutside {
     /// Reserves queued Terminal steering input in one actor transition before completion checks and Stop hooks, and
     /// continues the turn with it. When ACP send-now (`turn/steer` -> prioritize) cancelled the round, only that single
     /// entry is reserved, so it goes out alone as the next `session/prompt`.
+    #[allow(clippy::result_large_err, reason = "the run's outcome, moved out once")]
     async fn take_terminal_steers(mut self: Box<Self>, send_now_qid: Option<mixdog_core_api::ids::QueuedId>) -> SettleStep {
         let prefix = self.report.pending_final.as_ref().and_then(|slot| lock(slot).clone());
         let drain_req = DrainRequest { stage: DrainStage::Terminal, max_priority: Priority::Next };
@@ -1525,6 +1527,7 @@ impl PreparedOutside {
     }
 
     /// The turn-completion Todo and Goal reminder audit: an open reminder continues the turn with it.
+    #[allow(clippy::result_large_err, reason = "the run's outcome, moved out once")]
     async fn completion_reminder(mut self: Box<Self>) -> SettleStep {
         if self.hidden_agent {
             return Ok(self);
@@ -1547,6 +1550,7 @@ impl PreparedOutside {
     }
 
     /// Stop / SubagentStop hook enforcement: a blocking hook continues the turn within the turn's continuation budget.
+    #[allow(clippy::result_large_err, reason = "the run's outcome, moved out once")]
     async fn stop_hooks(mut self: Box<Self>) -> SettleStep {
         let Some(hooks) = &self.hooks else { return Ok(self) };
         let active = self.stop_continuations > 0;

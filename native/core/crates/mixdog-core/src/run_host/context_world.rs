@@ -49,8 +49,11 @@ pub struct LiveContextWorld {
     pub host: Arc<dyn SurfaceHost>,
     pub lowering: Arc<LoweringFor>,
     /// The whole window of a provider's model, whose headroom the trigger keeps free.
-    pub model_window: Arc<dyn Fn(&str, &str) -> Option<u64> + Send + Sync>,
+    pub model_window: Arc<ModelWindow>,
 }
+
+/// A provider's and model's whole window, when known.
+pub type ModelWindow = dyn Fn(&str, &str) -> Option<u64> + Send + Sync;
 
 /// The rows of the transcript signature: each message's own stored row (`message_of` keeps it), as
 /// the session's messages carry them in Node. A message no row was read for (the system prompt's blocks, built from

@@ -548,7 +548,7 @@ impl Warmer {
         let Some(chain) = self.state().chains.get(session_id).cloned() else { return };
         let timer = {
             let mut c = chain.inner();
-            if !(at > c.touch_at) || c.controller.is_some() {
+            if at.partial_cmp(&c.touch_at) != Some(std::cmp::Ordering::Greater) || c.controller.is_some() {
                 return;
             }
             c.touch_at = at;

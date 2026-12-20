@@ -44,7 +44,7 @@ use crate::run_host::tool_pool::model_surface::model_internal_tools;
 /// The class of `session` for its harness tool list: an agent owner is a sub-agent (read-only when its agent says
 /// `noFileEdits`), a bot-mode chat (Mixy, a home chat, a room seat, a heartbeat) is `Bot`, anything else, and no session, `Lead`.
 pub fn session_class(session: Option<&Header>, no_file_edits: bool) -> SessionClass {
-    let agent_owned = session.is_some_and(|header| is_agent_owner(header));
+    let agent_owned = session.is_some_and(is_agent_owner);
     let bot_mode = session.is_some_and(|header| session_mode_of(header) == "agent");
     SessionClass::from_flags(agent_owned, bot_mode, no_file_edits)
 }
