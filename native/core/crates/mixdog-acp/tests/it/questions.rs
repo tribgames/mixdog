@@ -68,3 +68,14 @@ async fn a_routed_question_can_replace_an_absent_or_exhausted_agent_but_not_a_re
     assert!(matches!(quota, Err(AgentAskError::Unavailable(message)) if message.starts_with("Usage Limit Reached")));
     assert!(matches!(routed_question(&world, "stopreason_n 2 refusal").await, Err(AgentAskError::Failed(_))));
 }
+
+/// A title the agent's output limit stopped is told from other failures, so the next route is asked for it.
+#[tokio::test]
+async fn a_title_question_the_output_limit_stops_is_an_output_limit_not_a_failure() {
+    let world = World::new(&[]);
+    let capped = routed_question(&world, "stopreason max_tokens").await;
+    assert!(matches!(&capped, Err(AgentAskError::OutputLimit(message)) if message.contains("output tokens")), "{capped:?}");
+    for other in ["stopreason refusal", "stopreason max_turn_requests"] {
+        assert!(matches!(routed_question(&world, other).await, Err(AgentAskError::Failed(_))), "{other}");
+    }
+}

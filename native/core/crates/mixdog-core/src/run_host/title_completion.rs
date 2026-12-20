@@ -170,7 +170,7 @@ mod tests {
         use mixdog_core_api::domain::provider::{DeliveryState, ErrorKind, ModelRequest, ModelStream, ProviderAdapter, ProviderError, Usage, WireCodec};
         use mixdog_core_api::domain::retry::RetryPolicy;
         use mixdog_core_api::domain::tool::ToolIo;
-        use mixdog_core_ports::ports::route_facts::{AgentAnswer, AgentAsk, RouteFacts};
+        use mixdog_core_ports::ports::route_facts::{AgentAnswer, AgentAsk, AgentAskError, RouteFacts};
         use mixdog_protocol::ProviderId;
 
         struct FixedClock;
@@ -189,13 +189,21 @@ mod tests {
             }
         }
 
-        /// The second field, when set, is the text and stop reason model `capped` answers with.
+        /// The second field, when set, is the text and stop reason model `capped` answers with; one the output limit
+        /// stopped is the error an ACP agent's question ends in.
         struct RecordingAgent(Mutex<Vec<(String, Option<String>)>>, Mutex<Option<(&'static str, &'static str)>>);
         #[async_trait]
         impl AgentAsk for RecordingAgent {
-            async fn ask(&self, model: &str, effort: Option<&str>, _system: &str, _prompt: &str) -> Result<AgentAnswer, String> {
+            async fn ask(&self, model: &str, effort: Option<&str>, system: &str, prompt: &str) -> Result<AgentAnswer, String> {
+                self.ask_routed(model, effort, system, prompt).await.map_err(AgentAskError::into_message)
+            }
+
+            async fn ask_routed(&self, model: &str, effort: Option<&str>, _system: &str, _prompt: &str) -> Result<AgentAnswer, AgentAskError> {
                 self.0.lock().unwrap().push((model.to_owned(), effort.map(str::to_owned)));
                 let (text, stop) = self.1.lock().unwrap().filter(|_| model == "capped").unwrap_or(("  Concise Title  ", "end_turn"));
+                if stop == "max_tokens" {
+                    return Err(AgentAskError::OutputLimit("Agent stopped before it answered: it reached its limit of output tokens.".into()));
+                }
                 Ok(AgentAnswer {
                     text: text.into(),
                     stop_reason: Some(stop.into()),
@@ -325,10 +333,9 @@ mod tests {
         assert_eq!(rows[1].source_type, "session-title");
         drop(rows);
 
-        // The cap stopped the answer inside a character, which the provider sent as U+FFFD, or a finished answer holds
-        // one: no title is made of it, and the next configured route is asked.
-        for cut in [("깔끔한 대시보드와 \u{FFFD}", "max_tokens"), ("Ship the launch 🚀 \u{FFFD}", "max_tokens"), ("깔끔한 \u{FFFD} 대시보드", "end_turn")]
-        {
+        // The output limit stopped the answer (a clean fragment, or one ending in half a character), or a finished
+        // answer holds U+FFFD: no title is made of it, and the next configured route is asked.
+        for cut in [("깔끔한 대시보드와", "max_tokens"), ("Ship the launch", "max_tokens"), ("깔끔한 \u{FFFD} 대시보드", "end_turn")] {
             *agent.1.lock().unwrap() = Some(cut);
             *active_cfg.lock().unwrap() = config(json!({ "agents": { "maintainer": { "provider": "acp-agent", "model": "capped" } } }));
             let out = title.generate("깔끔한 대시보드를 만들어 주세요 🚀", "sess_cut", "ko", &CancellationToken::new()).await;

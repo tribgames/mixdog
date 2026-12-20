@@ -2170,7 +2170,8 @@ pub(crate) async fn ask_routed<'a>(
         match end {
             TurnEnd::Completed { text, stop_reason, .. } => {
                 if let Some(why) = crate::turn::cut_short(stop_reason.as_deref()) {
-                    Err(AgentAskError::Failed(format!("{} stopped before it answered: {why}.", preset.label)))
+                    let message = format!("{} stopped before it answered: {why}.", preset.label);
+                    Err(if stop_reason.as_deref() == Some("max_tokens") { AgentAskError::OutputLimit(message) } else { AgentAskError::Failed(message) })
                 } else {
                     let usage = lock(&surface.0).take();
                     Ok(Answered { text, stop_reason, usage })

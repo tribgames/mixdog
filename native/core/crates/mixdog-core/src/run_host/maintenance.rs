@@ -67,7 +67,7 @@ pub(super) fn configured_routes(config: &Map<String, Value>, include_default: bo
 }
 
 pub(super) fn agent_can_fallback(error: &AgentAskError) -> bool {
-    let AgentAskError::Failed(error) = error else { return true };
+    let (AgentAskError::Failed(error) | AgentAskError::OutputLimit(error)) = error else { return true };
     match classify_notice_reason(error) {
         "quota_exhausted" | "rate_limited" | "overloaded" | "auth" | "permission" | "billing" | "entitlement" | "transient" => true,
         "unknown" => names_unavailable_model(error),
@@ -121,6 +121,10 @@ impl MaintenanceCall<'_> {
                     let started_at = deps.clock.now_ms();
                     let answer = match agent.ask_routed(&route.model, Some(effort), system, user).await {
                         Ok(answer) => answer,
+                        Err(AgentAskError::OutputLimit(_)) if matches!(self, Self::Title { .. }) => {
+                            (last_error, unusable) = (cut_off(label), true);
+                            continue;
+                        }
                         Err(error) if agent_can_fallback(&error) => {
                             last_error = error.into_message();
                             other = true;
@@ -201,8 +205,12 @@ impl MaintenanceCall<'_> {
             return None;
         }
         if cut || is_output_limit(stop) {
-            return Some(format!("{label} answer was cut off before it ended"));
+            return Some(cut_off(label));
         }
         text.contains('\u{FFFD}').then(|| format!("{label} answer holds an undecodable character"))
     }
+}
+
+fn cut_off(label: &str) -> String {
+    format!("{label} answer was cut off before it ended")
 }

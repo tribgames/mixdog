@@ -173,12 +173,14 @@ pub trait AgentAsk: Send + Sync {
 pub enum AgentAskError {
     Unavailable(String),
     Failed(String),
+    /// The agent's output limit stopped it before it ended its answer.
+    OutputLimit(String),
 }
 
 impl AgentAskError {
     pub fn into_message(self) -> String {
         match self {
-            Self::Unavailable(message) | Self::Failed(message) => message,
+            Self::Unavailable(message) | Self::Failed(message) | Self::OutputLimit(message) => message,
         }
     }
 }
