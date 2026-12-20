@@ -162,7 +162,9 @@ function usePendingSetupFollow(api: DesktopApi, pending: boolean, setProviderSet
     const poll = () => {
       timer = setTimeout(async () => {
         try {
-          const [result] = await readCapabilityBatch(api, [{ capability: 'getProviderSetup', args: [{ force: false }] }]);
+          const [result] = await readCapabilityBatch(api, [
+            { capability: 'getProviderSetup', args: [{ force: false }] },
+          ]);
           if (result?.ok && adopt(result.value)) return;
         } catch {
           // A failed read is retried like a provisional answer.

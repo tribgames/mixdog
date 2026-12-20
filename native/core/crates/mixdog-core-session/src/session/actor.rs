@@ -220,8 +220,8 @@ pub(super) const IDLE_EVICT: Duration = Duration::from_secs(60);
 /// The same for a bot's home thread: its routines fire into it every few minutes, and each unload releases its MCP scope and
 /// sends its context to memory, so it keeps the longer delay between fires.
 pub(super) const BOT_HOME_IDLE_EVICT: Duration = Duration::from_secs(10 * 60);
-/// How long a thread nobody watches stays loaded when its route writes idle summaries: the delay every such thread was
-/// kept before [`IDLE_EVICT`] shortened it, so a summary that ran in time then still does.
+/// How long a thread nobody watches stays loaded when its route writes idle summaries, so a summary due within it runs
+/// before the thread unloads.
 pub(super) const IDLE_PREP_RETAIN: Duration = Duration::from_secs(10 * 60);
 /// The same for a worker (an agent task's session): nobody opens it again once its result is handed back, and a loaded thread
 /// holds its window, feed ring and model context. Codex unloads a thread nobody follows after 60 s (`thread_unload_delay`).

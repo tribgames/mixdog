@@ -316,7 +316,7 @@ test('a push does not queue on busy Mac build runners; a release keeps the warm 
     { name: 'mixdog-m4-gate', status: 'offline', busy: false },
     { name: 'mixdog-pc', status: 'online', busy: true },
   ];
-  const push = select([], { all: true, event: 'push', ownMachines: gateRunners(runners, 'push') });
+  const push = select([], { all: true, ownMachines: gateRunners(runners, 'push') });
   assert.equal(push.macos_build, 'macos-15');
   assert.equal(push.macos_side, 'mixdog-m4-build2', 'side jobs stay on the own Mac rather than wait for a hosted one');
   assert.equal(JSON.parse(push.lint_matrix).include.find(({ os }) => os === 'macos').runner, 'mixdog-m4-build2');

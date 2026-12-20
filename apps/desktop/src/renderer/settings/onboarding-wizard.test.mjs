@@ -522,11 +522,15 @@ test('a provisional setup is never shown as connected and is followed through sa
       if (!requests.some(({ capability }) => capability === 'getProviderSetup')) return [];
       const answer = answers[reads++];
       if (answer === 'throw') throw new Error('bridge gone');
-      return requests.map(({ capability }) => (capability === 'getProviderSetup' ? answer : { ok: true, value: profile }));
+      return requests.map(({ capability }) =>
+        capability === 'getProviderSetup' ? answer : { ok: true, value: profile }
+      );
     },
   });
   const offersConnect = () =>
-    [...document.querySelectorAll('button')].some((entry) => /^(Connect|Replace|Forget)$/.test(entry.textContent.trim()));
+    [...document.querySelectorAll('button')].some((entry) =>
+      /^(Connect|Replace|Forget)$/.test(entry.textContent.trim())
+    );
   const advance = async () => {
     await act(async () => t.mock.timers.tick(2_000));
     await act(async () => new Promise((resolve) => setImmediate(resolve)));

@@ -2489,8 +2489,14 @@ test('release-gate.yml: a push of shared inputs is a full run, any other push se
     assert.ok(selected([shared], { eventName: 'push' }).includes('full'), shared);
   assert.deepEqual(selected(['docs/notes.md'], { eventName: 'push' }), []);
   const renderer = selected(['apps/desktop/src/renderer/app.tsx'], { eventName: 'push' });
-  assert.ok(!renderer.includes('full') && renderer.includes('desktop') && !renderer.includes('rustfmt'), renderer.join());
-  assert.deepEqual(selected(['apps/desktop/src/renderer/app.css'], { eventName: 'push' }), ['desktop', 'desktop_css_only']);
+  assert.ok(
+    !renderer.includes('full') && renderer.includes('desktop') && !renderer.includes('rustfmt'),
+    renderer.join()
+  );
+  assert.deepEqual(selected(['apps/desktop/src/renderer/app.css'], { eventName: 'push' }), [
+    'desktop',
+    'desktop_css_only',
+  ]);
   assert.deepEqual(
     selected(['apps/desktop/src/renderer/app.css'], { eventName: 'push' }),
     selected(['apps/desktop/src/renderer/app.css'], { eventName: 'pull_request' })
@@ -2510,10 +2516,13 @@ test('release-gate.yml: every file outside the crates that a Rust job runs or re
     .split('\n')
     .filter(Boolean);
   const known = new Set(tracked);
-  const crate = (file) => file.startsWith('native/core/crates/') && !file.startsWith('native/core/crates/mixdog-workspace-hack/');
+  const crate = (file) =>
+    file.startsWith('native/core/crates/') && !file.startsWith('native/core/crates/mixdog-workspace-hack/');
   const seen = new Set();
   for (const job of Object.entries(gate.jobs).flatMap(([name, job]) => (/^(core|mixdogd)-/.test(name) ? [job] : []))) {
-    for (const [, ref] of JSON.stringify(job).matchAll(/((?:scripts|\.github|native|benchmarks|apps|packages|src|bin)\/[\w.\/-]*[\w-])/g)) {
+    for (const [, ref] of JSON.stringify(job).matchAll(
+      /((?:scripts|\.github|native|benchmarks|apps|packages|src|bin)\/[\w./-]*[\w-])/g
+    )) {
       // the core's own folder is a working directory; its files are classified by core-select.mjs
       if (ref === 'native/core') continue;
       for (const file of tracked) if ((file === ref || file.startsWith(`${ref}/`)) && !crate(file)) seen.add(file);

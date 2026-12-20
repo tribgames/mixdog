@@ -140,7 +140,15 @@ test('the local provider fix opens the built-in local model controls, not the pr
   window.addEventListener('mixdog:open-built-in-feature', listen);
   try {
     await render({
-      checks: [{ id: 'localProvider', label: 'local provider', level: 'warn', detail: 'no model installed', fix: { command: '/providers' } }],
+      checks: [
+        {
+          id: 'localProvider',
+          label: 'local provider',
+          level: 'warn',
+          detail: 'no model installed',
+          fix: { command: '/providers' },
+        },
+      ],
     });
     await act(async () => container.querySelector('.doctor-check-fix').click());
     assert.deepEqual(opened, ['plugins']);

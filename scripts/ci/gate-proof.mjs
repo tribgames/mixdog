@@ -3,9 +3,10 @@
 //
 // A deploy makes its release commit from a commit of the default branch (deploy.yml `prepare-app`): the version and the dated
 // changelog heading. A push to the default branch that changes a shared input is the full gate of its commit (any other push
-// runs the lanes its change selects and proves nothing here), so the lanes of the release commit would run the same sources a second time. A release's call of the gate names that
-// commit (`base`); when both checks below hold the call runs only what is the release's own (the shipped programs), and
-// otherwise the full gate, as a call without a base does. Nothing here fails the call: an answer of "no" is the full gate.
+// runs the lanes its change selects and proves nothing here), so the lanes of the release commit would run the same sources a
+// second time. A release's call of the gate names that commit (`base`); when both checks below hold the call runs only what is
+// the release's own (the shipped programs), and otherwise the full gate, as a call without a base does. Nothing here fails the
+// call: an answer of "no" is the full gate.
 //
 //   1. The release commit descends from the base and differs from it by the stamp alone: only the files the deploy commits, each
 //      exactly what its writer makes of the base's copy (the version of the packages and of the lock entries those writers

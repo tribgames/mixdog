@@ -350,8 +350,9 @@ pub(super) fn write_offload_refs(tx: &Transaction<'_>, head: &CatalogHead) -> ru
         }
     }
     let holds_set = sets::holds_set(&head.header);
+    let sources = sets::sources(&head.header);
     if holds_set {
-        let keys: Vec<String> = sets::sources(&head.header).iter().map(|source| sets::segment_key(source)).collect();
+        let keys: Vec<String> = sources.iter().map(|source| sets::segment_key(source)).collect();
         let held: Vec<String> = tx
             .prepare_cached("SELECT source FROM offload_refs WHERE session = ?1")?
             .query_map([&head.session], |r| r.get(0))?
@@ -360,8 +361,8 @@ pub(super) fn write_offload_refs(tx: &Transaction<'_>, head: &CatalogHead) -> ru
             tx.prepare_cached("DELETE FROM offload_refs WHERE source = ?1 AND session = ?2")?.execute([gone, &head.session])?;
         }
     }
-    for source in sets::sources(&head.header) {
-        add_offload_ref(tx, &head.session, &source)?;
+    for source in &sources {
+        add_offload_ref(tx, &head.session, source)?;
     }
     if holds_set {
         tx.prepare_cached(

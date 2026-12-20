@@ -123,7 +123,11 @@ test('on a core connection a pending setup takes the pushed authoritative setup 
   });
   await act(async () => new Promise((resolve) => setImmediate(resolve)));
   assert.equal(seen.hook.providerSetup, pending);
-  const entry = (revision, value) => ({ section: 'providerSetup', key: null, entry: { section: 'providerSetup', key: null, revision, value } });
+  const entry = (revision, value) => ({
+    section: 'providerSetup',
+    key: null,
+    entry: { section: 'providerSetup', key: null, revision, value },
+  });
   await act(async () => push({ kind: 'sections', changes: [entry(2, { ...pending })] }));
   assert.equal(seen.hook.providerSetup.pendingSecrets, true);
   const real = { api: [{ id: 'gemini', authenticated: false }] };

@@ -526,7 +526,12 @@ function ProviderStep({
                     {provider.authenticated ? t('Replace') : t('Connect')}
                   </button>
                   {Boolean(provider.stored || (!provider.env && provider.authenticated)) && (
-                    <button type="button" className="ghost" disabled={Boolean(pending)} onClick={() => forget(provider)}>
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={Boolean(pending)}
+                      onClick={() => forget(provider)}
+                    >
                       {t('Forget')}
                     </button>
                   )}

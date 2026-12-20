@@ -80,7 +80,8 @@ const reason = (error: unknown): string =>
 
 /** The reason Git is unavailable: a look that did not run (`localGitChecked: false`, no code) before the code. */
 function localGitUnavailableMessage(entry: Record<string, unknown>, enabled: boolean): string {
-  if (entry.localGitChecked === false) return t('Whether Git is on PATH could not be checked. It is checked again at the next refresh.');
+  if (entry.localGitChecked === false)
+    return t('Whether Git is on PATH could not be checked. It is checked again at the next refresh.');
   switch (entry.localGitUnavailableCode) {
     case 'notFound':
       // A card that is off already reads Disabled.

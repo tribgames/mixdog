@@ -565,8 +565,8 @@ async fn an_idle_threads_summary_starts_at_its_lead_before_expiry_and_is_not_app
     directory.shutdown().await;
 }
 
-/// A thread nobody watches whose route writes idle summaries stays loaded for the delay such a thread was kept before, so
-/// a summary due within it runs, then unloads.
+/// A thread nobody watches whose route writes idle summaries stays loaded for `IDLE_PREP_RETAIN`, so a summary due within
+/// it runs, then unloads.
 #[tokio::test(start_paused = true)]
 async fn an_unwatched_thread_stays_loaded_until_its_idle_summary_ran() {
     let rig = Rig::new();
