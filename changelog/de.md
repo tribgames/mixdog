@@ -8,7 +8,7 @@ Mit dem verbesserten Agenten-Harness von Mixdog lassen sich alle Harness-Prompts
 
 ### Neue Funktionen
 
-- **System-Prompt** — Unter Einstellungen › Harness-Konfiguration können Sie jetzt Systemregeln bearbeiten und umsortieren, die Antwortsprache festlegen und den vollständigen Prompt in der Vorschau ansehen.
+- **System-Prompt** — Unter Einstellungen › Harness-Konfiguration können Sie jetzt Systemregeln bearbeiten und umsortieren, eigene Regeln hinzufügen oder löschen, die Antwortsprache festlegen und den vollständigen Prompt in der Vorschau ansehen.
 - **Rollenanweisungen** — Neue Editoren für die gemeinsamen Regeln von Lead und Bots sowie für Sub-Agenten. Auch die Prompts für Ausgabestil und Delegationsmodus lassen sich bearbeiten.
 - **Modellanweisungen** — Regeln nach Anbieter, Modell, Rolle und Antwortsprache hinzugefügt. Eine Vorschau zeigt, für welche Modelle sie gelten.
 - **Tool-Nutzung** — Unter Harness-Konfiguration gibt es jetzt Schalter für einzelne Tools. Legen Sie je Sitzungstyp fest, welche Tools in neuen Chats sofort oder bei Bedarf laden.
@@ -38,6 +38,7 @@ Mit dem verbesserten Agenten-Harness von Mixdog lassen sich alle Harness-Prompts
 - Behoben, dass die Speicherdatenbank unter Arch Linux oder auf Systemen mit russischen Gebietseinstellungen nicht startete (#642, #643).
 - Nach einem Commit blieb über dem Nachrichtenfeld eine Lücke oder die Git-Schaltfläche verschwand.
 - Tool-Aufrufe und spätere Nachrichten erschienen vor dem vorangehenden Antworttext.
+- Nach Abschluss eines Hintergrundschritts stand statt seines Namens „Tool“. Verborgene Werkzeuge wie Rückfragen zeigen auch in bestehenden Chats keine Abschlussmeldung mehr.
 - Bei vorzeitigem Abbruch der Generierung endeten Unterhaltungstitel mitten in einem Zeichen. Mixdog versucht es jetzt mit dem nächsten konfigurierten Modell.
 - Nach erneuter Verbindung oder Rückkehr aus dem Hintergrund spielten Smartphones Antworten erneut ab oder verloren die Leseposition. Die Unterhaltung aktualisiert sich jetzt in einem Schritt.
 - „Suchen“ ließ Treffer in langen Antworten außerhalb des sichtbaren Bereichs. Jetzt wird die Fundstelle zentriert (#648).

@@ -8,7 +8,7 @@ Mixdog cải tiến Harness của agent để bạn có thể tùy chỉnh mọi
 
 ### Tính năng mới
 
-- **Prompt hệ thống** — Thêm mục Cài đặt › Cấu hình Harness để bạn chỉnh sửa, sắp xếp lại quy tắc hệ thống, chọn ngôn ngữ phản hồi và xem trước toàn bộ prompt.
+- **Prompt hệ thống** — Thêm mục Cài đặt › Cấu hình Harness để sửa và sắp xếp lại quy tắc hệ thống, thêm hoặc xóa quy tắc riêng, chọn ngôn ngữ trả lời và xem trước toàn bộ prompt.
 - **Hướng dẫn theo vai trò** — Thêm trình chỉnh sửa riêng cho quy tắc chung của Lead và bot và quy tắc của agent phụ. Bạn cũng có thể sửa prompt của Kiểu đầu ra và Chế độ giao việc.
 - **Hướng dẫn theo mô hình** — Thêm quy tắc theo nhà cung cấp, mô hình, vai trò và ngôn ngữ phản hồi, kèm bản xem trước các mô hình phù hợp.
 - **Dùng công cụ** — Thêm công tắc cho từng công cụ trong Cấu hình Harness. Với mỗi loại phiên, bạn có thể chọn công cụ tải ngay khi mở cuộc trò chuyện mới hoặc chỉ tải khi cần.
@@ -38,6 +38,7 @@ Mixdog cải tiến Harness của agent để bạn có thể tùy chỉnh mọi
 - Sửa lỗi cơ sở dữ liệu bộ nhớ không khởi động trên Arch Linux hoặc trên hệ thống dùng thiết lập vùng tiếng Nga (#642, #643).
 - Sửa lỗi để lại khoảng trống hoặc làm biến mất nút Git phía trên ô nhập tin nhắn sau khi tạo commit.
 - Sửa lỗi lệnh gọi công cụ và tin nhắn sau đó xuất hiện trước phần trả lời lẽ ra phải hiển thị trước.
+- Sửa lỗi hiện “Tool” thay cho tên bước khi bước chạy nền hoàn tất. Công cụ ẩn như đặt câu hỏi không còn báo hoàn tất, kể cả trong cuộc trò chuyện cũ.
 - Sửa lỗi tiêu đề cuộc trò chuyện bị cắt giữa một ký tự khi quá trình tạo tiêu đề dừng sớm. Mixdog nay thử mô hình tiếp theo trong cấu hình.
 - Sửa lỗi điện thoại phát lại câu trả lời hoặc mất vị trí đang đọc khi kết nối lại hoặc mở lại ứng dụng từ nền. Giờ đây, cuộc trò chuyện cập nhật trong một lần.
 - Sửa lỗi Tìm để kết quả nằm ngoài màn hình trong câu trả lời dài. Giờ đây, đoạn văn bản khớp nằm giữa màn hình (#648).

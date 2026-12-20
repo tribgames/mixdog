@@ -9,7 +9,7 @@ Le harness d’agents amélioré de Mixdog permet de personnaliser tous ses prom
 
 ### Nouvelles fonctionnalités
 
-- **Prompt système** — Ajout de Réglages › Configuration du harness pour modifier et réorganiser les règles système, choisir la langue de réponse et prévisualiser le prompt complet.
+- **Prompt système** — Ajout de Réglages › Configuration du harness pour modifier et réorganiser les règles système, ajouter ou supprimer les vôtres, choisir la langue de réponse et prévisualiser le prompt complet.
 - **Instructions par rôle** — Ajout d’éditeurs pour les règles du Lead et des bots et celles des sous-agents. Les prompts de Style de sortie et Mode de délégation sont aussi modifiables.
 - **Instructions du modèle** — Ajout de règles par fournisseur, modèle, rôle et langue de réponse, avec un aperçu des modèles concernés.
 - **Utilisation des outils** — Ajout d’interrupteurs par outil dans Configuration du harness. Pour les nouvelles discussions, choisissez par type de session les outils à charger immédiatement ou à la demande.
@@ -39,6 +39,7 @@ Le harness d’agents amélioré de Mixdog permet de personnaliser tous ses prom
 - La base de données de mémoire ne démarrait pas sous Arch Linux ou sur les systèmes utilisant les paramètres régionaux russes (#642, #643).
 - Après un commit, un espace vide persistait ou le bouton Git disparaissait au-dessus du champ de message.
 - Des appels d’outils et des messages ultérieurs s’affichaient avant le texte de réponse qui les précédait.
+- Les étapes en arrière-plan terminées affichaient « Tool » au lieu de leur nom. Les outils masqués comme les questions n’affichent plus d’avis de fin, même dans les conversations existantes.
 - Un arrêt prématuré de la génération pouvait couper le dernier caractère du titre d’une conversation. Mixdog essaie maintenant le modèle configuré suivant.
 - Sur téléphone, après une reconnexion ou un retour au premier plan, les réponses se rejouaient ou la position de lecture se perdait. La conversation s’actualise désormais en une fois.
 - Dans les réponses longues, Rechercher laissait les résultats hors champ. Le texte trouvé est désormais centré (#648).

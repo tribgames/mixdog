@@ -8,7 +8,7 @@ Com as melhorias no harness de agentes do Mixdog, você pode personalizar todos 
 
 ### Novos recursos
 
-- **Prompt do sistema** — Adicionada a seção Configurações › Configuração do harness para editar e reordenar regras do sistema, definir o idioma de resposta e visualizar o prompt completo.
+- **Prompt do sistema** — Adicionada a seção Configurações › Configuração do harness para editar e reordenar regras do sistema, adicionar ou excluir suas próprias regras, definir o idioma de resposta e visualizar o prompt completo.
 - **Instruções por função** — Adicionados editores para as regras do Lead e dos bots e para as dos subagentes. Você também pode editar os prompts de Estilo de saída e Modo de delegação.
 - **Instruções do modelo** — Adicionadas regras por provedor, modelo, função e idioma de resposta, com prévia dos modelos aos quais se aplicam.
 - **Uso de ferramentas** — Adicionados controles individuais em Configuração do harness. Escolha, por tipo de sessão, quais ferramentas carregar de imediato ou sob demanda nas novas conversas.
@@ -38,6 +38,7 @@ Com as melhorias no harness de agentes do Mixdog, você pode personalizar todos 
 - O banco de dados de memória não iniciava no Arch Linux nem em sistemas com configurações regionais em russo (#642, #643).
 - Após um commit, sobrava um espaço em branco ou o botão do Git desaparecia acima da caixa de mensagem.
 - Chamadas de ferramentas e mensagens posteriores apareciam antes do texto da resposta que as precedia.
+- Ao concluir uma etapa em segundo plano, aparecia “Tool” em vez do nome da etapa. Ferramentas ocultas, como perguntas, não exibem mais avisos de conclusão, mesmo em conversas existentes.
 - Quando a geração terminava antes da hora, o último caractere do título da conversa podia ficar incompleto. O Mixdog agora tenta o próximo modelo configurado.
 - No celular, as respostas se repetiam ou a posição de leitura se perdia na reconexão ou ao voltar ao aplicativo. Agora a conversa é atualizada de uma só vez.
 - Localizar deixava os resultados fora da tela em respostas longas. Agora centraliza o texto encontrado (#648).

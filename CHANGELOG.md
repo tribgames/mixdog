@@ -9,7 +9,7 @@ Mixdog’s improved agent harness lets you customize every harness prompt in Set
 
 ### New features
 
-- **System prompt** — Added Settings › Harness configuration, where you can edit and reorder system rules, set the response language, and preview the full prompt.
+- **System prompt** — Added Settings › Harness configuration to edit and reorder system rules, add or delete your own, set the response language, and preview the full prompt.
 - **Role instructions** — Added editors for Lead and bot rules and for sub-agent rules. You can also edit Output style and Delegation mode prompts.
 - **Model instructions** — Added rules by provider, model, role, and response language, with a preview of which models match.
 - **Tool use** — Added per-tool switches under Harness configuration. For new chats, choose which tools load immediately or on demand for each session type.
@@ -39,6 +39,7 @@ Mixdog’s improved agent harness lets you customize every harness prompt in Set
 - Fixed the memory database failing to start on Arch Linux or systems using a Russian locale (#642, #643).
 - Fixed blank space or a disappearing Git button above the message box after a commit.
 - Fixed tool calls and later messages appearing before the preceding reply text.
+- Fixed completed background steps showing “Tool” instead of their names. Hidden tools like questions no longer show completion notices, even in existing chats.
 - Fixed conversation titles ending mid-character when generation stopped early. Mixdog now tries the next configured model.
 - Fixed phones replaying replies or losing your reading position after reconnecting or returning from the background. The conversation now updates all at once.
 - Fixed Find leaving matches offscreen in long replies. It now centers the matching text (#648).

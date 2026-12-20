@@ -9,7 +9,7 @@ El harness de agentes mejorado de Mixdog permite personalizar todos sus prompts 
 
 ### Nuevas funciones
 
-- **Prompt del sistema** — Se añadió Configuración › Configuración del harness para editar y reordenar las reglas del sistema, elegir el idioma de respuesta y previsualizar el prompt completo.
+- **Prompt del sistema** — Se añadió Configuración › Configuración del harness para editar y reordenar reglas del sistema, añadir o eliminar las tuyas, elegir el idioma de respuesta y previsualizar el prompt completo.
 - **Instrucciones por rol** — Se añadieron editores para las reglas de Lead y los bots y las de los subagentes. También puedes editar los prompts de Estilo de salida y Modo de delegación.
 - **Instrucciones del modelo** — Se añadieron reglas por proveedor, modelo, rol e idioma de respuesta, con una vista previa de los modelos que cumplen los criterios.
 - **Uso de herramientas** — Configuración del harness incluye interruptores para cada herramienta. Elige por tipo de sesión qué herramientas se cargan al iniciar un chat o bajo demanda.
@@ -39,6 +39,7 @@ El harness de agentes mejorado de Mixdog permite personalizar todos sus prompts 
 - Se corrigió un fallo que impedía iniciar la base de datos de memoria en Arch Linux o en sistemas con configuración regional rusa (#642, #643).
 - Tras un commit, quedaba un espacio en blanco o desaparecía el botón de Git sobre el cuadro de mensaje.
 - Las llamadas a herramientas y los mensajes posteriores aparecían antes que el texto de respuesta que los precedía.
+- Los pasos en segundo plano mostraban «Tool» en vez de su nombre al terminar. Las herramientas ocultas, como las preguntas, ya no avisan al terminar, ni en chats anteriores.
 - Los títulos de conversación podían terminar a mitad de un carácter si la generación se interrumpía. Mixdog ahora prueba el siguiente modelo configurado.
 - Al reconectar el teléfono o volver a la aplicación, se repetían las respuestas o se perdía la posición de lectura. Ahora la conversación se actualiza de una vez.
 - Buscar dejaba las coincidencias fuera de la vista en respuestas largas. Ahora centra el texto encontrado (#648).

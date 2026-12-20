@@ -8,7 +8,7 @@ Il nuovo harness degli agenti di Mixdog consente di personalizzare tutti i suoi 
 
 ### Nuove funzionalità
 
-- **Prompt di sistema** — Aggiunta la sezione Impostazioni › Configurazione harness per modificare e riordinare le regole di sistema, scegliere la lingua delle risposte e visualizzare l’anteprima del prompt completo.
+- **Prompt di sistema** — Aggiunta la sezione Impostazioni › Configurazione harness per modificare e riordinare le regole di sistema, aggiungere o eliminare le proprie, scegliere la lingua delle risposte e vedere l’anteprima del prompt completo.
 - **Istruzioni per ruolo** — Aggiunti editor separati per le regole di Lead e bot e quelle dei sotto-agenti. Puoi modificare anche i prompt di Stile di output e Modalità di delega.
 - **Istruzioni del modello** — Aggiunte regole per provider, modello, ruolo e lingua delle risposte, con un’anteprima dei modelli a cui si applicano.
 - **Uso degli strumenti** — Aggiunti interruttori per i singoli strumenti in Configurazione harness. Per le nuove chat, scegli per tipo di sessione quali strumenti caricare subito o su richiesta.
@@ -38,6 +38,7 @@ Il nuovo harness degli agenti di Mixdog consente di personalizzare tutti i suoi 
 - Il database della memoria non si avviava su Arch Linux o sui sistemi con impostazioni locali russe (#642, #643).
 - Dopo un commit rimaneva uno spazio vuoto o scompariva il pulsante Git sopra il campo del messaggio.
 - Le chiamate agli strumenti e i messaggi successivi apparivano prima del testo della risposta che li precedeva.
+- Al termine dei passaggi in background appariva «Tool» anziché il nome del passaggio. Gli strumenti nascosti come le domande non mostrano più avvisi di completamento, nemmeno nelle chat esistenti.
 - Se la generazione si interrompeva in anticipo, l’ultimo carattere del titolo della conversazione poteva risultare troncato. Mixdog ora prova il modello configurato successivo.
 - Dopo la riconnessione o il ritorno in primo piano sul telefono, le risposte venivano riprodotte o si perdeva il punto di lettura. Ora la conversazione si aggiorna in una volta sola.
 - Nelle risposte lunghe, Trova lasciava le corrispondenze fuori dallo schermo. Ora centra il testo trovato (#648).
