@@ -150,7 +150,7 @@ let mermaidCount = 0;
 
 async function renderMermaid(source: string, theme: InlineTheme): Promise<InlineRender> {
   const run = async (): Promise<InlineRender> => {
-    const { default: mermaid } = await import('mermaid');
+    const { default: mermaid } = await import('mermaid/dist/mermaid.esm.min.mjs');
     // Strict: Mermaid itself drops scripts, event handlers and click bindings.
     mermaid.initialize({
       startOnLoad: false,
@@ -196,7 +196,7 @@ async function renderChart(source: string, theme: InlineTheme): Promise<InlineRe
   if (!option || typeof option !== 'object' || Array.isArray(option)) {
     return { ok: false, error: 'A chart source must be a JSON object (an ECharts option).' };
   }
-  const echarts = await import('echarts');
+  const echarts = await import('echarts/dist/echarts.esm.min');
   // Server-side rendering: a static SVG, no DOM, no animation, no scripts.
   const chart = echarts.init(null, theme.scheme === 'dark' ? 'dark' : undefined, {
     renderer: 'svg',
