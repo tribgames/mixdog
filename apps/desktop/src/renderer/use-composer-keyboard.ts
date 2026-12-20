@@ -6,7 +6,7 @@ import { foldAttachmentTokens } from './composer-attachment-restore';
 import type { ComposerAttachment, ComposerHistoryEntry } from './composer-support';
 import type { DesktopSlashCommand } from './slash-commands';
 import { t } from './i18n';
-import { isMobileRemoteSurface } from './mobile-surface';
+import { isMobileDeviceSurface } from './mobile-surface';
 import type { SkillMentionResult } from './composer-skill-mentions';
 import type { ComposerImeNewline } from './use-composer-ime';
 import { leavePromptHistory, type PromptHistoryNavigation } from './use-composer-history';
@@ -460,9 +460,10 @@ export function useComposerKeyboard({
   const onKeyDown = useCallback(
     (event: TextareaKeyEvent) => {
       if (event.key !== 'Escape') runtime.escapeClearAt.current = 0;
-      // Phone keyboards have no Shift+Enter, so Enter keeps its native line
-      // break there and the send button submits.
-      const mobile = isMobileRemoteSurface();
+      // Touch keyboards (phones, tablets, unfolded foldables) have no
+      // Shift+Enter, so Enter keeps its native line break there and the send
+      // button submits.
+      const mobile = isMobileDeviceSurface();
       const composing = event.nativeEvent.isComposing || ime.composing.current || event.nativeEvent.keyCode === 229;
       // Windows names a key the IME takes `Process`; its code still says Enter.
       const imeEnter = composing && (event.code === 'Enter' || event.code === 'NumpadEnter');

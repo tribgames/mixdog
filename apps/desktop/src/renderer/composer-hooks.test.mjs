@@ -1036,6 +1036,25 @@ test('keyboard hook: plain Enter keeps its native line break on phones', async (
     await composer.cleanup();
   }
 });
+
+test('keyboard hook: plain Enter keeps its native line break on a wide unfolded/tablet touch screen', async () => {
+  const composer = await mountKeyboardComposer();
+  const originalWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+  Object.defineProperty(navigator, 'userAgent', {
+    configurable: true,
+    get: () => 'Mozilla/5.0 (Linux; Android 14; SM-F956N) AppleWebKit/537.36 Chrome/126.0',
+  });
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
+  try {
+    assert.equal(await composer.pressKey('Enter', 13), false);
+    assert.equal(composer.sent.count, 0);
+  } finally {
+    delete navigator.userAgent;
+    if (originalWidth) Object.defineProperty(window, 'innerWidth', originalWidth);
+    else delete window.innerWidth;
+    await composer.cleanup();
+  }
+});
 test('a shared payload lands only in the composer the user can see', async () => {
   resetSharedIntake();
   const attached = [];

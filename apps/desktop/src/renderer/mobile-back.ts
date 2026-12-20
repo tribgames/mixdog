@@ -639,12 +639,12 @@ function onPopState(): void {
   }
 }
 
+// Android has a hardware/gesture Back at every width (unfolded foldables and
+// tablets get the desktop layout), so its layers register without the phone marker.
 function mobileBackSurface(): boolean {
-  return (
-    typeof document !== 'undefined' &&
-    document.documentElement.hasAttribute('data-mixdog-mobile-tabs') &&
-    typeof history !== 'undefined'
-  );
+  if (typeof document === 'undefined' || typeof history === 'undefined') return false;
+  if (document.documentElement.hasAttribute('data-mixdog-mobile-tabs')) return true;
+  return typeof navigator !== 'undefined' && /Android/iu.test(navigator.userAgent);
 }
 
 function closeWatcherConstructor(): CloseWatcherConstructor | null {

@@ -875,6 +875,56 @@ test('on a phone surface, Enter keeps a line break and the send button generates
   assert.equal(runs, 1, 'send button submits on phone');
 });
 
+function remoteWideSurface(t, userAgent, maxTouchPoints) {
+  const originalDesktop = window.mixdogDesktop;
+  const originalUA = Object.getOwnPropertyDescriptor(window.navigator, 'userAgent');
+  const originalTouch = Object.getOwnPropertyDescriptor(window.navigator, 'maxTouchPoints');
+  const originalWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+  window.mixdogDesktop = { remoteMode: true };
+  Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: userAgent });
+  Object.defineProperty(window.navigator, 'maxTouchPoints', { configurable: true, value: maxTouchPoints });
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1200 });
+  t.after(() => {
+    window.mixdogDesktop = originalDesktop;
+    if (originalUA) Object.defineProperty(window.navigator, 'userAgent', originalUA);
+    else delete window.navigator.userAgent;
+    if (originalTouch) Object.defineProperty(window.navigator, 'maxTouchPoints', originalTouch);
+    else delete window.navigator.maxTouchPoints;
+    if (originalWidth) Object.defineProperty(window, 'innerWidth', originalWidth);
+    else delete window.innerWidth;
+  });
+}
+
+async function pressStudioEnter(t) {
+  let runs = 0;
+  const view = mountStudioComposer(t, {
+    initialPrompt: 'Ocean wave',
+    onGenerate: () => {
+      runs += 1;
+    },
+  });
+  await view.render();
+  const field = view.textarea();
+  field.focus();
+  const enter = new window.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true });
+  await act(async () => field.dispatchEvent(enter));
+  return { prevented: enter.defaultPrevented, runs };
+}
+
+test('on a wide unfolded/tablet touch surface, Enter keeps a line break instead of generating', async (t) => {
+  remoteWideSurface(t, 'Mozilla/5.0 (Linux; Android 14; SM-X910) AppleWebKit/537.36 Chrome/126.0', 5);
+  const { prevented, runs } = await pressStudioEnter(t);
+  assert.equal(prevented, false, 'Enter leaves the native line break on a wide touch screen');
+  assert.equal(runs, 0, 'Enter does not generate on a wide touch screen');
+});
+
+test('on a wide desktop surface with a physical keyboard, Enter still generates', async (t) => {
+  remoteWideSurface(t, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0', 0);
+  const { prevented, runs } = await pressStudioEnter(t);
+  assert.equal(prevented, true);
+  assert.equal(runs, 1);
+});
+
 test('opening Studio on a coarse-pointer touch device does not auto-focus the prompt textarea', async (t) => {
   const originalMatchMedia = window.matchMedia;
   const setCoarse = (coarse) => {

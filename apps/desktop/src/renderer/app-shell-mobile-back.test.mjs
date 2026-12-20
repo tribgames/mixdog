@@ -588,3 +588,96 @@ test('Back on an open dock lets its content go back first and keeps the dock arm
     }
   }
 });
+
+async function mountWideSurface(userAgent) {
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://mixdog.test/' });
+  const prior = new Map(
+    ['window', 'document', 'history', 'navigator', 'IS_REACT_ACT_ENVIRONMENT'].map((key) => [
+      key,
+      Object.getOwnPropertyDescriptor(globalThis, key),
+    ])
+  );
+  for (const [key, value] of Object.entries({
+    window: dom.window,
+    document: dom.window.document,
+    history: dom.window.history,
+    navigator: { userAgent },
+    IS_REACT_ACT_ENVIRONMENT: true,
+  }))
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+
+  const events = [];
+  let state = { nonConversationTabOpen: true, settingsOpen: true };
+  function TestHarness({ current }) {
+    useAppMobileBack({
+      nonConversationTabOpen: current.nonConversationTabOpen,
+      returnFromNonConversationTab: () => {
+        events.push('return-tab');
+        state = { ...state, nonConversationTabOpen: false };
+      },
+      sidebarOpen: false,
+      applySidebarOpen: () => {},
+      bottomPanelOpen: false,
+      setBottomPanelOpen: () => {},
+      focusedPaneDockOpen: false,
+      closeFocusedPaneDock: () => {},
+      settingsOpen: current.settingsOpen,
+      setSettingsOpen: (open) => {
+        events.push(`settings:${open}`);
+        state = { ...state, settingsOpen: open };
+      },
+      commandSurface: null,
+      closeCommandSurface: () => {},
+      onboardingOpen: false,
+      setOnboardingOpen: () => {},
+      quickAccessMode: null,
+      closeQuickAccess: () => {},
+      pendingUnsavedClose: false,
+      cancelPendingTabClose: () => {},
+      updateDialogOpen: false,
+      updaterState: { status: 'idle' },
+      closeDesktopUpdate: () => {},
+    });
+    return null;
+  }
+  const root = createRoot(dom.window.document.getElementById('root'));
+  const rerender = async () => {
+    await act(async () => root.render(React.createElement(TestHarness, { current: state })));
+  };
+  const dispose = async () => {
+    await act(async () => root.unmount());
+    dom.window.close();
+    for (const [key, descriptor] of prior) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  };
+  return { dom, events, rerender, dispose };
+}
+
+test('Android Back on a wide (unfolded/tablet) screen without the phone marker closes Settings first', async () => {
+  const view = await mountWideSurface('Mozilla/5.0 (Linux; Android 14; SM-F956N) AppleWebKit/537.36 Chrome/126.0');
+  try {
+    await view.rerender();
+    assert.equal(view.dom.window.document.documentElement.hasAttribute('data-mixdog-mobile-tabs'), false);
+    assert.equal(view.dom.window.history.state?.mixdogBack, 2, 'Settings and the tab arm the sentinel');
+    await afterPopState(view.dom, () => view.dom.window.history.back());
+    await view.rerender();
+    assert.deepEqual(view.events, ['settings:false']);
+    await afterPopState(view.dom, () => view.dom.window.history.back());
+    await view.rerender();
+    assert.deepEqual(view.events, ['settings:false', 'return-tab']);
+  } finally {
+    await view.dispose();
+  }
+});
+
+test('a wide desktop surface without the phone marker registers no Back layers', async () => {
+  const view = await mountWideSurface('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0');
+  try {
+    await view.rerender();
+    assert.equal(view.dom.window.history.state?.mixdogBack, undefined);
+  } finally {
+    await view.dispose();
+  }
+});
