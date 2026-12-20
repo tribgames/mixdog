@@ -1453,6 +1453,11 @@ try {
         }
         New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
         Copy-Item -LiteralPath $cacheDir -Destination $destination -Recurse -Force
+        if ($Target -eq 'renderer') {
+            # The marker is written by the build (electron.vite.config.ts); deploy-remote.ps1 ships out/renderer by it.
+            $marker = "{`"minified`":$(if ($mode -eq 'minified') { 'true' } else { 'false' })}`n"
+            [IO.File]::WriteAllText((Join-Path $desktopDir 'out\.renderer-build-mode.json'), $marker, [Text.UTF8Encoding]::new($false))
+        }
         return (Test-Path -LiteralPath (Join-Path $desktopDir $EntryRelativePath) -PathType Leaf)
     }
     catch {
