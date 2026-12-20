@@ -36,16 +36,74 @@ export const NOT_READS = {
   'scripts/ci/gate-proof.mjs': 'reads its files at the two commits under proof through git; its tests pass their own',
 };
 
-/** The test files of a lane and every module they import by a relative path, transitively. */
-function laneSources(tracked, read, inLane) {
+// What the lanes' loaders (tsx, electron-vite, Node) try for a relative specifier: the path itself, with each extension, a
+// `.js` written for its TypeScript source, and a folder's index file.
+const EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.mjs', '.js', '.cjs', '.jsx'];
+function resolveSpecifier(known, from, spec) {
+  const base = posix.normalize(posix.join(posix.dirname(from), spec.replace(/[?#].*$/, '')));
+  const candidates = [base, ...EXTENSIONS.map((ext) => base + ext), ...EXTENSIONS.map((ext) => `${base}/index${ext}`)];
+  if (/\.[cm]?jsx?$/.test(base)) {
+    const stem = base.replace(/\.[cm]?jsx?$/, '');
+    candidates.push(...['.ts', '.tsx', '.mts', '.cts'].map((ext) => stem + ext));
+  }
+  return candidates.find((path) => known.has(path) && CODE.test(path));
+}
+
+// Static and dynamic imports, re-exports, side-effect imports and require().
+const SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g;
+
+/**
+ * The files the named npm scripts of a package start (a path token of their command), following `npm run <name>`: what the
+ * lanes run through npm (the install hooks, the test lanes, the desktop's typecheck and build).
+ */
+function scriptEntries(known, read, dir, names) {
+  const manifest = posix.join(dir, 'package.json');
+  if (!known.has(manifest)) return [];
+  const scripts = JSON.parse(read(manifest)).scripts ?? {};
+  const entries = [];
+  const pending = [...names];
+  const done = new Set();
+  while (pending.length) {
+    const name = pending.pop();
+    if (done.has(name) || scripts[name] === undefined) continue;
+    done.add(name);
+    const command = String(scripts[name]);
+    pending.push(`pre${name}`, `post${name}`);
+    for (const [, next] of command.matchAll(/\bnpm (?:run |run-script )?([\w:.-]+)/g)) pending.push(next);
+    for (const [token] of command.matchAll(/[\w./-]+\.(?:[cm]?js|[cm]?ts|tsx)\b/g)) {
+      const path = posix.normalize(posix.join(dir, token));
+      if (known.has(path)) entries.push(path);
+    }
+  }
+  return entries;
+}
+const LANE_SCRIPTS = {
+  '.': ['preinstall', 'install', 'postinstall', 'prepare', 'test', 'test:slow'],
+  'apps/desktop': ['preinstall', 'install', 'postinstall', 'prepare', 'test', 'test:slow', 'typecheck', 'build', 'build:fast'],
+  'apps/mixdogd-npm': ['preinstall', 'install', 'postinstall', 'prepare', 'test'],
+};
+
+/**
+ * What a lane runs or loads: its tests, the scripts its packages' npm scripts start, the desktop's build config and every
+ * source the desktop's typecheck and bundle compile, and every module those import by a relative path, transitively.
+ */
+export function laneSources(tracked, read, inLane) {
   const known = new Set(tracked);
-  const seen = new Set(tracked.filter((path) => inLane(path) && TEST.test(path)));
+  const seeds = tracked.filter(
+    (path) =>
+      inLane(path) &&
+      CODE.test(path) &&
+      (TEST.test(path) || /^apps\/desktop\/(?:src\/|[^/]+\.config\.[cm]?[jt]s$)/.test(path))
+  );
+  for (const [dir, names] of Object.entries(LANE_SCRIPTS))
+    seeds.push(...scriptEntries(known, read, dir, names).filter(inLane));
+  const seen = new Set(seeds);
   const queue = [...seen];
   while (queue.length) {
     const file = queue.pop();
-    for (const [, spec] of read(file).matchAll(/(?:from|import\()\s*['"](\.{1,2}\/[^'"]+)['"]/g)) {
-      const target = posix.normalize(posix.join(posix.dirname(file), spec));
-      if (known.has(target) && CODE.test(target) && !seen.has(target)) {
+    for (const [, spec] of read(file).matchAll(SPECIFIER)) {
+      const target = resolveSpecifier(known, file, spec);
+      if (target && !seen.has(target)) {
         seen.add(target);
         queue.push(target);
       }

@@ -11,7 +11,7 @@ import { SHIPPED_MIXDOGD, SHIPPED_RELAY } from './coverage/wiring.mjs';
 import { fileURLToPath } from 'node:url';
 import { buildScriptReads, inputProblems, isCoreInput, outsideReads } from './core-inputs.mjs';
 import { readWorkspace, selectCore, STORES, storeInputs } from './core-select.mjs';
-import { laneReadProblems, WHOLE_CORE_READERS } from './lane-core-reads.mjs';
+import { LANES, laneReadProblems, laneSources, WHOLE_CORE_READERS } from './lane-core-reads.mjs';
 import { familyOfKey } from './prune-predecessor-cache.mjs';
 
 // The wiring of .github/workflows/release-gate.yml and rust-core-unix.yml that a typo breaks silently: a job that needs a job that
@@ -2569,19 +2569,36 @@ test('release-gate.yml: the desktop and root lane patterns cover every core path
       "readFileSync(new URL('../../../../native/core/crates/mixdog-scm/src/desktop.rs', import.meta.url));\n" +
       "readdirSync(join(root, 'native', 'core', 'crates', 'mixdog-tools', 'src', 'exec'));\n" +
       '// native/core/crates/mixdog-mcp/src/lib.rs is prose\n',
-    'src/runtime/new-reader.test.mjs': "import { x } from './new-reader-lib.mjs';\n",
+    // resolved as the lanes' loaders resolve them: a side-effect import, an extensionless folder import, a `.js` written
+    // for its TypeScript source, require()
+    'apps/desktop/scripts/new-reader.test.mjs':
+      "import './new-side-effect';\nimport { y } from './new-extless';\nimport { z } from './new-ts-source.js';\n",
+    'apps/desktop/scripts/new-side-effect.ts': "readFileSync('native/core/crates/mixdog-cli/src/main.rs');\n",
+    'apps/desktop/scripts/new-extless/index.ts': "export const y = 'native/core/crates/mixdog-relay/src/lib.rs';\n",
+    'apps/desktop/scripts/new-ts-source.ts': "export const z = 'native/core/crates/mixdog-core-api/src/lib.rs';\n",
+    'src/runtime/new-reader.test.mjs':
+      "import { x } from './new-reader-lib.mjs';\nconst { w } = require('./new-required.cjs');\n",
     'src/runtime/new-reader-lib.mjs': "export const x = readFileSync('native/core/crates/mixdog-ai/src/lib.rs');\n",
+    'src/runtime/new-required.cjs': "exports.w = 'native/core/crates/mixdog-services/src/lib.rs';\n",
   };
   const withExtra = [...tracked, ...Object.keys(extra)];
   const problems = laneReadProblems(withExtra, (path) => extra[path] ?? read(path), patterns);
   assert.deepEqual(
-    problems.map((problem) => problem.split(', and ')[0]),
+    problems.map((problem) => problem.split(', and ')[0]).sort(),
     [
+      'apps/desktop/scripts/new-extless/index.ts reads native/core/crates/mixdog-relay/src/lib.rs',
+      'apps/desktop/scripts/new-side-effect.ts reads native/core/crates/mixdog-cli/src/main.rs',
+      'apps/desktop/scripts/new-ts-source.ts reads native/core/crates/mixdog-core-api/src/lib.rs',
       'apps/desktop/src/main/new-reader.test.mjs reads native/core/crates/mixdog-scm/src/desktop.rs',
       'apps/desktop/src/main/new-reader.test.mjs reads native/core/crates/mixdog-tools/src/exec',
       'src/runtime/new-reader-lib.mjs reads native/core/crates/mixdog-ai/src/lib.rs',
+      'src/runtime/new-required.cjs reads native/core/crates/mixdog-services/src/lib.rs',
     ]
   );
+  // the scripts the lanes run through npm count too: the desktop tests' pretest hook and the build's config
+  const desktop = laneSources(tracked, read, LANES.DESKTOP_RE);
+  for (const file of ['apps/desktop/scripts/build-test-native.mjs', 'apps/desktop/electron.vite.config.ts'])
+    assert.ok(desktop.includes(file), file);
   const steps = stepsOf(gate.jobs.changes);
   const check = steps.find((step) => step.run === 'node scripts/ci/lane-core-reads.mjs');
   assert.deepEqual(check.env, {
