@@ -136,8 +136,8 @@ async fn the_shell_and_its_foreign_names_classify_a_gh_write_for_the_outbound_ga
 }
 
 /// On a Windows PowerShell host the shell and its `run` name read the command as PowerShell does; its `bash` name, which runs in
-/// bash only where one resolves, reads it both ways. A write hidden from either reading is outbound everywhere; a help request
-/// excuses one only where every reading sees it.
+/// bash only where one resolves, reads it both ways. A write hidden from either reading is outbound everywhere, and a help
+/// request asks too.
 #[tokio::test]
 async fn a_powershell_host_classifies_a_gh_write_as_its_shell_reads_it() {
     use mixdog_core_api::domain::approval::ActionKind::Delete;
@@ -150,11 +150,9 @@ async fn a_powershell_host_classifies_a_gh_write_as_its_shell_reads_it() {
     let (bash, run) = (&foreign[0], &foreign[1]);
     assert_eq!((bash.spec().name.as_str(), run.spec().name.as_str()), ("bash", "run"));
     let kind = |tool: &dyn Tool, command: &str| tool.bot_outbound_kind(&serde_json::json!({ "command": command }));
-    // PowerShell passes `--help` to gh as a flag of its own; a POSIX shell reads the backtick as a substitution.
-    let powershell_help = "gh pr merge 7 `--help";
-    for (tool, help_kind) in [(shell.as_ref() as &dyn Tool, None), (run.as_ref(), None), (bash.as_ref(), Some(Delete))] {
+    for tool in [shell.as_ref() as &dyn Tool, run.as_ref(), bash.as_ref()] {
         let name = tool.spec().name.clone();
-        assert_eq!(kind(tool, powershell_help), help_kind, "{name}");
+        assert_eq!(kind(tool, "gh pr merge 7 `--help"), Some(Delete), "{name}");
         assert_eq!(kind(tool, "echo \"a`\" # \"; gh pr merge 7"), Some(Delete), "{name}");
         assert_eq!(kind(tool, "echo \"\\\" #\"; gh pr merge 7"), Some(Delete), "{name}");
         assert_eq!(kind(tool, "gh pr view 7"), None, "{name}");
