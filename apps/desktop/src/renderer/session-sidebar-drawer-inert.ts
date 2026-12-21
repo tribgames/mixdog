@@ -87,6 +87,9 @@ export function usePhoneDrawerReach(
       const focused = frame.ownerDocument.activeElement;
       if (focused instanceof HTMLElement && frame.contains(focused)) focused.blur();
       if (pending !== 0 || panel.hasAttribute('inert')) return;
+      // A release's held open paint still pins the sheet: the slide starts when
+      // it clears, which this observer sees.
+      if (frame.getAttribute(DRAWER_LIVE_ATTRIBUTE) === 'open') return;
       pending = requestAnimationFrame(() => {
         pending = requestAnimationFrame(() => {
           pending = 0;
