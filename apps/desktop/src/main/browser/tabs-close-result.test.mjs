@@ -230,7 +230,7 @@ test('with two tabs, closing one keeps the panel and counts the other', async (t
 
 test('an aborted about:blank load (superseded by an address) does not fail initialization', async () => {
   const attachment = createGuestDebuggerAttachment({
-    state: {},
+    state: { onChange() {} },
     onCdpEvent() {},
     initializeTargetSession: async () => {},
   });
