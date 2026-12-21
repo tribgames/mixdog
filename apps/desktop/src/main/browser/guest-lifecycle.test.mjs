@@ -210,6 +210,8 @@ test('a primary page is wired, in order, before its debugger comes up', async ()
   assert.deepEqual(guest.loads, ['about:blank']);
   assert.deepEqual(h.guests, [guest]);
   assert.deepEqual(guest.listenerOrder, [
+    'once:close',
+    'once:destroyed',
     'did-navigate',
     'once:destroyed',
     'dom-ready',
