@@ -15,7 +15,7 @@ use mixdog_agent::response::ModelResponse;
 use mixdog_ai::service::model_proxy_inline::AttachmentReader;
 use mixdog_core_api::domain::cache_tail::{Admission, Claim, ColdRequest, Counters, Permit, Resolution, TailGate, TailGateHandle, Unreduced, Verdict};
 use mixdog_core_api::domain::ext::DocumentText;
-use mixdog_core_api::domain::provider::{ModelRequest, ProviderAdapter, Usage};
+use mixdog_core_api::domain::provider::{DeliveryState, ErrorKind, ModelRequest, ProviderAdapter, Usage};
 use mixdog_core_api::ids::ThreadId;
 use mixdog_protocol::ProviderId;
 use mixdog_rt::CancellationToken;
@@ -194,8 +194,14 @@ impl RequestFork {
                 })
             }
             Ok(None) => Err(SummaryFailure::Aborted),
-            // A refusal of a resend after an admitted write: that write may have reached the provider.
-            Err(error) if error.tail_refusal.is_some() && !admitted.is_some_and(|gate| gate.any.load(Ordering::SeqCst)) => Err(SummaryFailure::NotSent),
+            // A refusal of a resend after an admitted write: that write may have reached the provider. A prompt the provider
+            // judged too large before sending it (agy's prompt limit) reached nobody either: the smaller fallback is tried.
+            Err(error)
+                if (error.tail_refusal.is_some() || (error.kind == ErrorKind::ContextOverflow && error.delivery == DeliveryState::NotSent))
+                    && !admitted.is_some_and(|gate| gate.any.load(Ordering::SeqCst)) =>
+            {
+                Err(SummaryFailure::NotSent)
+            }
             Err(error) => {
                 mixdog_ai::service::error_text::trace_compaction_error(self.thread.as_str(), &self.provider_name, &self.request.model, "fork", &error);
                 Err(SummaryFailure::Failed(mixdog_ai::service::error_text::provider_cause_text(&error)))
@@ -468,6 +474,49 @@ mod tests {
             let got = fork.send_fork().await;
             assert_eq!(matches!(got, Err(SummaryFailure::NotSent)), unsent, "{script:?}");
             assert_eq!(matches!(got, Err(SummaryFailure::Failed(_))), !unsent, "{script:?}");
+        }
+    }
+
+    /// A prompt the provider refused as too large before sending it (agy's prompt limit) is unsent, so the route's smaller
+    /// isolated summary is tried; an overflow the provider answered after the send is a failure of the route.
+    #[tokio::test]
+    async fn a_fork_refused_as_too_large_before_its_send_is_unsent() {
+        use mixdog_core_api::domain::provider::ProviderError;
+
+        struct Overflowing(MockProvider, DeliveryState);
+
+        #[async_trait]
+        impl ProviderAdapter for Overflowing {
+            fn release_send(&self, _group: &str) {}
+            fn id(&self) -> &ProviderId {
+                self.0.id()
+            }
+            fn codec(&self) -> &dyn mixdog_core_api::domain::provider::WireCodec {
+                self.0.codec()
+            }
+            fn retry_policy(&self) -> &mixdog_core_api::domain::retry::RetryPolicy {
+                self.0.retry_policy()
+            }
+            fn keepalive(&self) -> &mixdog_core_api::domain::keepalive::KeepaliveSchedule {
+                self.0.keepalive()
+            }
+            async fn attempt(&self, _: Arc<ModelRequest>) -> Result<Box<dyn mixdog_core_api::domain::provider::ModelStream>, ProviderError> {
+                Err(ProviderError::new(ErrorKind::ContextOverflow, self.1))
+            }
+        }
+
+        let _ = mixdog_rt::testing::tokens();
+        for (delivery, unsent) in [(DeliveryState::NotSent, true), (DeliveryState::Accepted, false)] {
+            let fork = RequestFork {
+                thread: ThreadId::from("t"),
+                provider_name: "mock".into(),
+                provider: Arc::new(Overflowing(MockProvider::new([]), delivery)),
+                request: Arc::new(request("hi")),
+                reply: Arc::new(Mutex::new(Some(reply("ok")))),
+            };
+            let got = fork.send_fork().await;
+            assert_eq!(matches!(got, Err(SummaryFailure::NotSent)), unsent, "{delivery:?}");
+            assert_eq!(matches!(got, Err(SummaryFailure::Failed(_))), !unsent, "{delivery:?}");
         }
     }
 
