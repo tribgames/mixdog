@@ -29,6 +29,9 @@ const COMPACTION_RUNNING: &str = "compact skipped: compaction in progress";
 /// What a given-up idle clear's compaction is aborted with when the next compaction starts.
 const CLEAR_SUPERSEDED: &str = "auto-clear given up: another compaction started";
 
+/// What an idle clear's compaction still running past its wait is aborted with as the turn it held back starts.
+const CLEAR_GIVEN_UP: &str = "auto-clear given up: the turn started";
+
 /// A manual compaction's answer to its actor. A session closed, deleted or shut down under the compaction has no actor
 /// left to take it: the compaction's result (Node returns it after the close) goes straight to the request waiting for it.
 fn answer(jobs: &mpsc::UnboundedSender<JobDone>, job: JobDone) {
@@ -542,8 +545,8 @@ impl SessionActor {
         self.after_compaction = Some(AfterCompaction { waiting: Vec::new(), goal_active: false });
         self.idle_clear_compaction = self.compact_start(None, tx, Some(json!({ "requireReduction": true })), false);
         let jobs = self.jobs_tx.clone();
-        // `compactWithinTimeout`: the wait is bounded, not the compaction. One that outlasts it keeps running; its result is
-        // applied only if no turn has begun by then (`compaction_rows`), and the turn does not wait for it.
+        // `compactWithinTimeout`: the wait is bounded, not the compaction. One that outlasts it is aborted as the turn goes on
+        // (`idle_clear_ended`), and the turn does not wait for it.
         tokio::spawn(async move {
             let bound = Duration::from_millis(super::super::idle_auto_clear::AUTO_CLEAR_COMPACT_TIMEOUT_MS);
             let skipped = match mixdog_rt::time::timeout(bound, rx).await {
@@ -560,12 +563,13 @@ impl SessionActor {
     /// transcript notice), and the turn that waited goes on once what was asked meanwhile ran.
     pub(super) fn idle_clear_ended(&mut self, skipped: Option<String>) {
         self.idle_cleared = true;
-        // Still running, its wait gave up: it holds nothing back from here, though a Stop, a close or a delete still reaches it.
+        // Still running, its wait gave up: the turn takes over, so the compaction is aborted rather than left to commit beside it.
         if let Some(id) = self.idle_clear_compaction.take() {
+            self.cell.abort_compaction(&mixdog_agent::cancel::Abort { message: CLEAR_GIVEN_UP.into(), reason: mixdog_agent::interrupt::AbortReason::Unnamed });
             self.given_up.push(id);
         }
-        // `performAutoClear`'s `finally`: the wait that blocked the turn ended (the compaction did, or the wait gave up and a
-        // slow compaction runs on), and the command's status ends with it.
+        // `performAutoClear`'s `finally`: the wait that blocked the turn ended (the compaction did, or the wait gave up and the
+        // slow compaction was aborted), and the command's status ends with it.
         self.end_command_status();
         if let Some(reason) = skipped {
             tracing::warn!(session = self.id.as_str(), reason = %reason, "auto-clear skipped");
@@ -1117,6 +1121,7 @@ impl SessionActor {
         snapshot: Vec<mixdog_core_api::ids::ItemId>,
         compaction: super::super::run::Compaction,
         header: Option<super::super::turn_ops::CompactionHeader>,
+        cancel: Option<mixdog_agent::cancel::Cancel>,
         tx: oneshot::Sender<Result<super::super::turn_ops::CompactionCommit, CoreError>>,
     ) {
         use super::super::turn_ops::CompactionCommit;
@@ -1133,7 +1138,7 @@ impl SessionActor {
         let (jobs, begun) = (self.jobs_tx.clone(), self.runs_begun);
         tokio::spawn(async move {
             let rows = context.read().await;
-            let _ = jobs.send(JobDone::CompactionRows(Box::new(CommitRows { snapshot, compaction, header, begun, rows, tx })));
+            let _ = jobs.send(JobDone::CompactionRows(Box::new(CommitRows { snapshot, compaction, header, cancel, begun, rows, tx })));
         });
     }
 
@@ -1144,13 +1149,15 @@ impl SessionActor {
 
     pub(super) fn compaction_rows(&mut self, done: CommitRows) {
         use super::super::turn_ops::CompactionCommit;
-        let CommitRows { snapshot, mut compaction, header, begun, rows, tx } = done;
+        let CommitRows { snapshot, mut compaction, header, cancel, begun, rows, tx } = done;
         let rows = match rows {
             Ok(rows) => rows,
             Err(error) => return drop(tx.send(Err(error))),
         };
         let extends = rows.len() >= snapshot.len() && rows.iter().zip(&snapshot).all(|((iid, _), planned)| iid == planned);
-        if self.compaction_blocked() || self.runs_begun != begun || !extends {
+        // An aborted compaction's result never lands: a given-up clear's summary that finished after the turn took over included.
+        let aborted = cancel.as_ref().is_some_and(mixdog_agent::cancel::Cancel::is_aborted);
+        if aborted || self.compaction_blocked() || self.runs_begun != begun || !extends {
             return drop(tx.send(Ok(CompactionCommit::Moved)));
         }
         let appended: Vec<_> = rows.into_iter().skip(snapshot.len()).collect();

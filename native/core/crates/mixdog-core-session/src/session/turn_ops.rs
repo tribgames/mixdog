@@ -122,12 +122,25 @@ impl super::SessionDirectory {
         compaction: super::run::Compaction,
         header: Option<CompactionHeader>,
     ) -> Result<CompactionCommit, CoreError> {
+        self.commit_compaction_unless_aborted(thread, snapshot, compaction, header, None).await
+    }
+
+    /// [`Self::commit_compaction`] of a compaction run under `cancel`: refused (`Moved`) once `cancel` is aborted, as the
+    /// actor decides the commit.
+    pub async fn commit_compaction_unless_aborted(
+        &self,
+        thread: &ThreadId,
+        snapshot: Vec<mixdog_core_api::ids::ItemId>,
+        compaction: super::run::Compaction,
+        header: Option<CompactionHeader>,
+        cancel: Option<mixdog_agent::cancel::Cancel>,
+    ) -> Result<CompactionCommit, CoreError> {
         let ctx = mixdog_core_api::call::CallContext::internal("compaction");
         let handle = self.open_handle(thread, &ctx).await?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle
             .inbox
-            .send(super::actor::Inbox::CommitCompaction { snapshot, compaction, header, tx })
+            .send(super::actor::Inbox::CommitCompaction { snapshot, compaction, header, cancel, tx })
             .await
             .map_err(|_| CoreError::Internal { incident_id: "compaction-closed".into() })?;
         rx.await.map_err(|_| CoreError::Internal { incident_id: "compaction-dropped".into() })?

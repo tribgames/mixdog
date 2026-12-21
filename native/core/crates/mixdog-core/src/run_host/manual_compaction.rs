@@ -422,7 +422,14 @@ impl HostManualCompaction {
 #[async_trait]
 pub(crate) trait PassTranscript: Send + Sync {
     async fn context(&self, thread: &ThreadId) -> Result<Vec<(ItemId, Value)>, CoreError>;
-    async fn commit(&self, thread: &ThreadId, snapshot: Vec<ItemId>, compaction: Compaction, header: CompactionHeader) -> Result<CompactionCommit, CoreError>;
+    async fn commit(
+        &self,
+        thread: &ThreadId,
+        snapshot: Vec<ItemId>,
+        compaction: Compaction,
+        header: CompactionHeader,
+        cancel: &Cancel,
+    ) -> Result<CompactionCommit, CoreError>;
 }
 
 #[async_trait]
@@ -430,8 +437,15 @@ impl PassTranscript for mixdog_core_session::session::SessionDirectory {
     async fn context(&self, thread: &ThreadId) -> Result<Vec<(ItemId, Value)>, CoreError> {
         self.model_context(thread).read().await
     }
-    async fn commit(&self, thread: &ThreadId, snapshot: Vec<ItemId>, compaction: Compaction, header: CompactionHeader) -> Result<CompactionCommit, CoreError> {
-        self.commit_compaction(thread, snapshot, compaction, Some(header)).await
+    async fn commit(
+        &self,
+        thread: &ThreadId,
+        snapshot: Vec<ItemId>,
+        compaction: Compaction,
+        header: CompactionHeader,
+        cancel: &Cancel,
+    ) -> Result<CompactionCommit, CoreError> {
+        self.commit_compaction_unless_aborted(thread, snapshot, compaction, Some(header), Some(cancel.clone())).await
     }
 }
 
@@ -652,7 +666,7 @@ impl HostManualCompaction {
             header_change(header, &working)
         });
         let snapshot_ids: Vec<ItemId> = context.iter().map(|(iid, _)| iid.clone()).collect();
-        match transcript.commit(thread, snapshot_ids, compaction, header).await? {
+        match transcript.commit(thread, snapshot_ids, compaction, header, cancel).await? {
             CompactionCommit::Applied => {
                 compactor.adopted(&adopted).await;
                 // `compaction-runner.mjs:699`: `resetReadStateAfterCompaction` once the changed transcript is adopted.
@@ -663,9 +677,12 @@ impl HostManualCompaction {
                 }
                 result.map(Some).ok_or_else(|| failed(DOMAIN, "the commit answered without a result"))
             }
-            // The conversation moved: nothing was applied, the summary's usage still counts.
+            // The conversation moved, or the compaction was aborted before its commit: nothing was applied, the summary's
+            // usage still counts.
             CompactionCommit::Moved => {
-                self.record_failure(thread, &snapshot, &session_messages, &plan, usage.as_ref(), (TRANSCRIPT_MOVED_ERROR, None)).await.map(Some)
+                let reason = cancel.is_aborted().then(|| cancel.reason());
+                let message = reason.as_deref().unwrap_or(TRANSCRIPT_MOVED_ERROR);
+                self.record_failure(thread, &snapshot, &session_messages, &plan, usage.as_ref(), (message, None)).await.map(Some)
             }
         }
     }

@@ -1301,6 +1301,8 @@ pub(crate) enum Inbox {
         snapshot: Vec<mixdog_core_api::ids::ItemId>,
         compaction: super::run::Compaction,
         header: Option<super::turn_ops::CompactionHeader>,
+        /// The compaction's own cancel: once aborted (a turn took over from a given-up clear), its result is not applied.
+        cancel: Option<mixdog_agent::cancel::Cancel>,
         tx: oneshot::Sender<Result<super::turn_ops::CompactionCommit, CoreError>>,
     },
     /// `pushNotice(text, tone)` of the hosted runtime with no `transcript` option: the polished
@@ -1687,6 +1689,7 @@ pub(crate) struct CommitRows {
     snapshot: Vec<mixdog_core_api::ids::ItemId>,
     compaction: super::run::Compaction,
     header: Option<super::turn_ops::CompactionHeader>,
+    cancel: Option<mixdog_agent::cancel::Cancel>,
     /// `runs_begun` when the read started: a turn begun since owns the context.
     begun: u64,
     rows: Result<Vec<(mixdog_core_api::ids::ItemId, Value)>, CoreError>,
@@ -4912,7 +4915,7 @@ impl SessionActor {
                     .collect();
                 let _ = tx.send(rows);
             }
-            Inbox::CommitCompaction { snapshot, compaction, header, tx } => self.commit_compaction(snapshot, compaction, header, tx),
+            Inbox::CommitCompaction { snapshot, compaction, header, cancel, tx } => self.commit_compaction(snapshot, compaction, header, cancel, tx),
             Inbox::PushToast { text, tone, notice, tx } => {
                 // The caller is told when the toast is published, not when it is queued: an earlier unacknowledged record holds it back.
                 self.push_toast_with(&super::live_rows::polish_notice_text(&text), &tone, None, notice.as_ref(), vec![Effect::AfterPublish(tx)]);

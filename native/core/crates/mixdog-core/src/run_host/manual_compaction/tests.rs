@@ -209,7 +209,14 @@ async fn scheduled_pre_switch_pass_respects_acp_failed_room_guard_unlike_manual_
         async fn context(&self, _: &ThreadId) -> Result<Vec<(ItemId, Value)>, CoreError> {
             Ok(self.rows.lock().unwrap().clone())
         }
-        async fn commit(&self, _: &ThreadId, _: Vec<ItemId>, compaction: Compaction, header: CompactionHeader) -> Result<CompactionCommit, CoreError> {
+        async fn commit(
+            &self,
+            _: &ThreadId,
+            _: Vec<ItemId>,
+            compaction: Compaction,
+            header: CompactionHeader,
+            _: &Cancel,
+        ) -> Result<CompactionCommit, CoreError> {
             let _ = header(&self.header, &[]);
             *self.rows.lock().unwrap() = compaction.replacement;
             self.commits.fetch_add(1, Ordering::SeqCst);

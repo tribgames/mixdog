@@ -516,9 +516,10 @@ async fn a_running_compaction_publishes_its_command_status_from_its_start() {
 }
 
 /// The idle auto-clear's status belongs to the wait that blocks the turn (`performAutoClear`'s `finally`): once the wait gives
-/// up at its bound and the turn goes on, `commandBusy` and `commandStatus` are released while the slow compaction still runs.
+/// up at its bound and the turn goes on, `commandBusy` and `commandStatus` are released and the slow compaction is aborted, so
+/// it never commits beside the turn.
 #[tokio::test(start_paused = true)]
-async fn an_auto_clear_that_outlasts_its_wait_releases_the_command_status_when_the_turn_goes_on() {
+async fn an_auto_clear_that_outlasts_its_wait_releases_the_command_status_and_is_aborted_when_the_turn_goes_on() {
     let rig = Rig::new();
     let directory = SessionDirectory::new(rig.deps());
     let handle = start_thread(&directory).await;
@@ -543,8 +544,9 @@ async fn an_auto_clear_that_outlasts_its_wait_releases_the_command_status_when_t
     assert_eq!((status["mode"].clone(), status["verb"].clone()), (json!("auto-clear"), json!("Auto-clearing idle conversation")));
     assert!(status["startedAt"].as_i64().is_some_and(|at| at > 0));
     assert_eq!((frames[1]["commandBusy"].clone(), frames[1]["commandStatus"].clone()), (json!(false), Value::Null), "the wait gave up and released the status");
-    assert!(handle.cell.compacting.load(std::sync::atomic::Ordering::SeqCst), "the compaction itself runs on");
-    assert_eq!(*super::super::testing::lock(&rig.compaction.calls), ["compact auto_clear true"], "it is still parked in the engine");
+    let cancel = super::super::testing::lock(&rig.compaction.cancels)[0].clone();
+    assert!(cancel.is_aborted(), "the given-up compaction is aborted as the turn takes over");
+    assert_eq!(*super::super::testing::lock(&rig.compaction.calls), ["compact auto_clear true"], "no second compaction started");
     let notices: Vec<_> = rig
         .feeds
         .frames(handle.id.as_str())
@@ -554,6 +556,47 @@ async fn an_auto_clear_that_outlasts_its_wait_releases_the_command_status_when_t
     assert!(notices.is_empty(), "a timed-out idle auto-clear emits no transcript notice: {notices:?}");
     *super::super::testing::lock(&rig.compaction.hold) = None;
     hold.notify_one();
+}
+
+/// An idle clear given up for the turn does not commit a summary that finishes only after the turn took over, even once that
+/// turn ended: the takeover aborted it, and the commit is refused where the session decides it.
+#[tokio::test(start_paused = true)]
+async fn an_auto_clear_given_up_for_the_turn_does_not_commit_a_summary_that_finishes_later() {
+    use super::super::testing::lock;
+    type Commit = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<Value>, mixdog_core_api::CoreError>> + Send>>;
+    let rig = Rig::new();
+    let directory = Arc::new(SessionDirectory::new(rig.deps()));
+    let handle = start_thread(&directory).await;
+    turn(&handle, "first", "op-0").await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    *lock(&rig.compaction.route) = mixdog_app_protocol::v2::thread::ThreadRoute {
+        auto_clear: Some(json!({ "enabled": true, "idleMs": 0, "minContextPercent": 0 })),
+        ..Default::default()
+    };
+    let hold = Arc::new(tokio::sync::Notify::new());
+    *lock(&rig.compaction.hold) = Some(hold.clone());
+    let outcome = Arc::new(std::sync::Mutex::new(None));
+    let (dir, engine, seen) = (directory.clone(), rig.compaction.clone(), outcome.clone());
+    *lock(&rig.compaction.commits) = Some(Arc::new(move |thread: mixdog_core_api::ids::ThreadId| -> Commit {
+        let (directory, engine, seen) = (dir.clone(), engine.clone(), seen.clone());
+        Box::pin(async move {
+            let snapshot = directory.model_context(&thread).read().await?.into_iter().map(|(iid, _)| iid).collect();
+            let summary = (mixdog_core_api::ids::ItemId::from("msum".to_owned()), json!({ "role": "user", "content": "[summary] late" }));
+            let compaction = super::super::run::Compaction { replacement: vec![summary], at: 9_000, dropped_count: 1, dropped: None };
+            let cancel = lock(&engine.cancels)[0].clone();
+            *lock(&seen) = Some(directory.commit_compaction_unless_aborted(&thread, snapshot, compaction, None, Some(cancel)).await?);
+            Ok(Some(json!({ "changed": false })))
+        })
+    }));
+    turn(&handle, "work", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || lock(&rig.compaction.cancels).first().is_some_and(|cancel| cancel.is_aborted()).then_some(())).await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    *lock(&rig.compaction.hold) = None;
+    hold.notify_one();
+    let committed = eventually_on!(&[&handle.cell.stepped], || lock(&outcome).take()).await;
+    assert_eq!(committed, super::super::turn_ops::CompactionCommit::Moved, "the aborted compaction's summary is not applied");
+    let context = directory.model_context(&handle.id).read().await.expect("context");
+    assert!(context.iter().all(|(iid, _)| iid.as_str() != "msum"), "the turn's history stays");
 }
 
 /// A manual compaction admitted while the idle clear's meter is read owns the status: the clear does not run beside it (its
