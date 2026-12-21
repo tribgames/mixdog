@@ -6394,6 +6394,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let browser_engine = crate::browser_engine_service::BrowserEngineService::new(
         engine_sink.clone(),
         Arc::new(crate::compose_browser_engine::OutgoingClaimants(b.outgoing.clone())),
+    live_view.follow_presence(built_remote.registry.clone());
     );
     #[cfg(feature = "test-hooks")]
     let browser_engine = browser_engine.with_test_hook(&*b.env, Arc::new(crate::compose_browser_engine::EngineToolRunner(engine_tool_host.clone())));

@@ -447,6 +447,10 @@ impl MediaFrameSource for LockedCapture {
             }
         }
     }
+
+    fn only_changes(&self) -> bool {
+        self.inner.only_changes()
+    }
 }
 #[async_trait]
 impl MediaFrameSource for DrawnSource {

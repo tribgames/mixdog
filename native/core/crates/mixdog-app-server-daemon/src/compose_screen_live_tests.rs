@@ -1,22 +1,34 @@
 use std::collections::VecDeque;
 use std::sync::OnceLock;
 use std::sync::Weak;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
+use mixdog_app_server::HostMedia;
+use mixdog_core_api::ConnectionNotifier;
+use mixdog_core_api::CoreError;
+use mixdog_core_api::CoreRequest;
+use mixdog_core_api::DomainService;
+use mixdog_core_api::call::CallContext;
 use mixdog_core_api::domain::computer::ScreenInput as InputOp;
 use mixdog_core_api::domain::media::FrameSourceKind;
 use mixdog_core_api::domain::media::MediaError;
 use mixdog_core_api::domain::media::PixelFormat;
 use mixdog_core_api::domain::media::VideoFrame;
 use mixdog_core_api::domain::mock::MockComputerBackend;
+use mixdog_core_api::ids::Method;
+use mixdog_protocol::Origin;
+use mixdog_remote::registry::DeviceRegistry;
 use mixdog_remote::webrtc::capture::Shot;
 use mixdog_remote::webrtc::config::Candidate;
 use mixdog_remote::webrtc::config::IceServer;
 use mixdog_remote::webrtc::host::HostEnv;
 use mixdog_remote::webrtc::host::Picture;
 use mixdog_remote::webrtc::signal::ClientSignal;
+use mixdog_remote::webrtc::signal::CloseReason;
 use mixdog_remote::webrtc::signal::DesktopSignal;
 use mixdog_remote::webrtc::signal::Source;
 use mixdog_tools::desktop::pc_access_helper::PcAccessHelper;
@@ -33,7 +45,12 @@ use mixdog_tools::desktop::screen_source::VideoArea;
 use serde_json::json;
 
 use super::*;
+use crate::live_view::LiveViewService;
+use crate::live_view::PairedScreenAccess;
 use crate::live_view::ScreenEnd;
+use crate::live_view::tests::DummyHost;
+use crate::live_view::tests::Scripted;
+use crate::live_view::tests::runtime;
 
 const KEY: &str = "screen:0";
 const PHONE: ConnectionId = ConnectionId(7);
@@ -223,7 +240,7 @@ async fn the_end_of_a_screen_ends_its_track_and_tells_the_host() {
 }
 
 /// A capture that says when it is let go.
-struct Watched(Arc<std::sync::atomic::AtomicBool>);
+struct Watched(Arc<AtomicBool>);
 
 #[async_trait]
 impl MediaFrameSource for Watched {
@@ -238,7 +255,7 @@ impl MediaFrameSource for Watched {
 
 impl Drop for Watched {
     fn drop(&mut self) {
-        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.0.store(true, Ordering::SeqCst);
     }
 }
 
@@ -246,13 +263,13 @@ impl Drop for Watched {
 async fn the_end_of_a_screen_lets_its_capture_go() {
     let ends: [fn(&ScreenLive); 2] = [|live| live.sink().geometry_changed(KEY, None), |live| live.closed(KEY, None)];
     for end in ends {
-        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dropped = Arc::new(AtomicBool::new(false));
         let screens = Arc::new(Screens { capture: Mutex::new(Some(Ok(Box::new(Watched(dropped.clone()))))) });
         let (live, _env) = live(screens);
         live.sink().geometry_changed(KEY, Some(geometry(8, 4)));
         let shared = until(|| live.track(KEY).ok()).await;
         end(&live);
-        until(|| dropped.load(std::sync::atomic::Ordering::SeqCst).then_some(())).await;
+        until(|| dropped.load(Ordering::SeqCst).then_some(())).await;
         drop(shared);
     }
 }
@@ -378,8 +395,26 @@ fn a_frame_of_an_ended_session_does_not_displace_the_current_one_and_a_closed_qu
     assert!(queue.take().is_none());
 }
 
+/// What a session has let go of.
+#[derive(Clone, Default)]
+struct Released {
+    capture: Arc<AtomicBool>,
+    input: Arc<AtomicBool>,
+    pill: Arc<AtomicBool>,
+}
+
+impl Released {
+    fn all(&self) -> bool {
+        [&self.capture, &self.input, &self.pill].iter().all(|part| part.load(Ordering::SeqCst))
+    }
+
+    fn none(&self) -> bool {
+        [&self.capture, &self.input, &self.pill].iter().all(|part| !part.load(Ordering::SeqCst))
+    }
+}
+
 /// A session's input host: it serves at once and reports nothing.
-struct InputHost;
+struct InputHost(Arc<AtomicBool>);
 
 impl ScreenInputHost for InputHost {
     fn start(&self) -> BoxFuture<'static, Result<(), String>> {
@@ -411,20 +446,25 @@ impl ScreenInputHost for InputHost {
     }
 
     fn stop(&self) -> BoxFuture<'static, ()> {
+        self.0.store(true, Ordering::SeqCst);
         Box::pin(async {})
     }
 
-    fn kill(&self) {}
+    fn kill(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
-struct Pill;
+struct Pill(Arc<AtomicBool>);
 
 impl ScreenIndicatorPort for Pill {
     fn show(&self, _state: IndicatorState) {}
 
     fn update(&self, _controlling: bool) {}
 
-    fn hide(&self) {}
+    fn hide(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 /// The live view's sink, bound once the live view exists: the sessions are made before it.
@@ -471,6 +511,7 @@ impl ScreenSink for Bound {
 struct Sessions {
     sources: ScreenSources,
     sink: Arc<Bound>,
+    released: Released,
 }
 
 #[async_trait]
@@ -495,7 +536,8 @@ impl PhoneScreens for Sessions {
     }
 
     fn capture(&self, screen_id: &str) -> Result<Box<dyn MediaFrameSource>, String> {
-        self.sources.capture(screen_id).map_err(|error| format!("{error:?}"))
+        self.sources.capture(screen_id).map_err(|error| format!("{error:?}"))?;
+        Ok(Box::new(Watched(self.released.capture.clone())))
     }
 
     fn attach(&self, sink: Arc<dyn ScreenSink>) {
@@ -503,22 +545,28 @@ impl PhoneScreens for Sessions {
     }
 }
 
-/// A granted phone, the PC's real screen sessions and the live-view host the phone's signals reach.
-async fn phone() -> (Arc<ScreenLive>, Arc<Env>, Arc<Sessions>) {
+fn sessions() -> Arc<Sessions> {
     mixdog_rt::testing::tokens();
     let sink = Arc::new(Bound::default());
+    let released = Released::default();
+    let (input, pill) = (released.input.clone(), released.pill.clone());
     let sources = ScreenSources::new(ScreenSourcesDeps {
         backend: Arc::new(MockComputerBackend::default()),
         displays: None,
         installer: Arc::new(PcAccessHelper::new(std::env::temp_dir().join("mixdog-screen-live-tests-no-helper.exe"))),
-        input_host: Arc::new(|| Arc::new(InputHost) as Arc<dyn ScreenInputHost>),
-        indicator: Arc::new(|| Arc::new(Pill) as Arc<dyn ScreenIndicatorPort>),
+        input_host: Arc::new(move || Arc::new(InputHost(input.clone())) as Arc<dyn ScreenInputHost>),
+        indicator: Arc::new(move || Arc::new(Pill(pill.clone())) as Arc<dyn ScreenIndicatorPort>),
         pc_access: None,
         pixels: None,
         sink: sink.clone(),
         log: Arc::new(|_| {}),
     });
-    let screens = Arc::new(Sessions { sources, sink });
+    Arc::new(Sessions { sources, sink, released })
+}
+
+/// A granted phone, the PC's real screen sessions and the live-view host the phone's signals reach.
+async fn phone() -> (Arc<ScreenLive>, Arc<Env>, Arc<Sessions>) {
+    let screens = sessions();
     let env = Arc::new(Env::default());
     let live = ScreenLive::new(LiveHost::new(env.clone()), screens.clone());
     screens.attach(live.sink());
@@ -563,4 +611,201 @@ async fn a_fresh_session_takes_its_own_geometry_not_the_size_of_the_session_befo
         assert_eq!(page.screen_session(), Some(next.id()));
         assert_eq!(size_of(&live), Some(LockedSize { width: 1920, height: 1080 }));
     });
+}
+
+const PEER: &str = "p";
+const OTHER_PHONE: &str = "8";
+
+/// The signals pushed to the phone. Those of a parked connection wait in its session and reach the phone on its return.
+#[derive(Default)]
+struct Inbox(Mutex<Vec<Value>>);
+
+impl ConnectionNotifier for Inbox {
+    fn notify(&self, _connection: ConnectionId, _method: Method, params: Value) -> Result<(), CoreError> {
+        lock(&self.0).push(params["signal"].clone());
+        Ok(())
+    }
+}
+
+/// A paired phone whose screen the live view has opened over the PC's real sessions, with a scripted peer connection.
+struct Viewing {
+    service: LiveViewService,
+    inbox: Arc<Inbox>,
+    peers: Arc<Scripted>,
+    registry: Arc<DeviceRegistry>,
+    screens: Arc<Sessions>,
+    _dir: tempfile::TempDir,
+}
+
+impl Viewing {
+    async fn start() -> Self {
+        let screens = sessions();
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(DeviceRegistry::default());
+        registry.attach_peer_in(1, PEER, "cred", "Pixel", "Safari");
+        registry.connect_relay_in(PHONE.0, PEER, 1);
+        registry.set_peer_transport_in(1, PEER);
+        let peers = Arc::new(Scripted::default());
+        let inbox = Arc::new(Inbox::default());
+        let service = LiveViewService::with_peers(
+            Arc::new(DummyHost),
+            inbox.clone(),
+            HostMedia::new(1 << 20),
+            runtime(dir.path()),
+            peers.clone(),
+            Arc::new(PairedScreenAccess::new(Arc::new(|_| Some("cred".to_owned())), Arc::new(|_| false), Arc::new(|_| true))),
+        );
+        assert!(service.bind_screens(screens.clone()).is_ok(), "the screens are bound once");
+        service.follow_presence(registry.clone());
+        let this = Self { service, inbox, peers, registry, screens, _dir: dir };
+        this.ready().await;
+        assert!(this.screens.released.none());
+        this
+    }
+
+    /// The phone's signal `body` of its screen.
+    async fn signal(&self, mut body: Value) {
+        body["v"] = json!(1);
+        body["source"] = json!({ "kind": "screen", "screenId": "0" });
+        let call = CoreRequest {
+            method: Method("browser/webrtcSignal"),
+            params: json!({ "signal": body }),
+            op: None,
+            ctx: CallContext::connection(PHONE, Origin::Relay, tokio_util::sync::CancellationToken::new()),
+        };
+        self.service.call(call).await.expect("the signal is taken");
+    }
+
+    async fn ready(&self) {
+        self.signal(json!({ "type": "ready", "receiveCodecs": ["video/VP8"] })).await;
+    }
+
+    /// The newest signal of `kind` the phone was sent.
+    async fn sent(&self, kind: &str) -> Value {
+        until(|| lock(&self.inbox.0).iter().rfind(|signal| signal["type"] == kind).cloned()).await
+    }
+
+    /// The peer of [`start`](Self::start) comes up and is promoted: the phone watches.
+    async fn watches(&self) {
+        const ID: &str = "connection-id-0001";
+        let value = vec!["AB"; 32].join(":");
+        let sdp = format!("v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\na=fingerprint:sha-256 {value}\r\n");
+        let of_peer = |mut body: Value| {
+            body["connectionId"] = json!(ID);
+            body["generation"] = json!(1);
+            self.signal(body)
+        };
+        self.peers.tell(ID, SenderEvent::Offer { connection_id: ID.into(), sdp: sdp.clone() });
+        let geometry = self.sent("offer").await["geometry"].clone();
+        of_peer(json!({ "type": "answer", "sdp": sdp, "fingerprints": [{ "algorithm": "sha-256", "value": value }] })).await;
+        let certificate = json!({ "fingerprintAlgorithm": "sha-256", "fingerprint": value });
+        self.peers.tell(ID, SenderEvent::Connected { connection_id: ID.into(), certificate: Some(certificate) });
+        self.peers.tell(ID, SenderEvent::CaptureOk { source_key: KEY.into() });
+        self.signal(json!({ "type": "geometry-ack", "geometryGeneration": geometry["generation"] })).await;
+        of_peer(json!({
+            "type": "media-ready",
+            "documentId": null,
+            "geometryGeneration": geometry["generation"],
+            "pixelWidth": geometry["pixelWidth"],
+            "pixelHeight": geometry["pixelHeight"],
+        }))
+        .await;
+        let epoch = self.sent("promote").await["inputEpoch"].clone();
+        of_peer(json!({ "type": "promote-ack", "inputEpoch": epoch })).await;
+    }
+
+    /// The phone takes its kept session up and finds what was sent meanwhile. Its app then does what every version of it does, told
+    /// nothing of the resume (`remote-webrtc-viewer.ts` `closedByDesktop`): it asks for the screen again if the last close says it may.
+    async fn comes_back(&self) {
+        self.returned();
+        let close = self.sent("close").await;
+        if close["retryAfterMs"] == json!(0) {
+            self.ready().await;
+        }
+    }
+
+    /// The phone's screen runs again, over a second peer.
+    async fn has_a_new_view(&self) {
+        assert!(self.holds_the_display(), "the phone asked for its screen");
+        const ID: &str = "connection-id-0002";
+        let sdp = format!("v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\na=fingerprint:sha-256 {}\r\n", vec!["AB"; 32].join(":"));
+        self.peers.tell(ID, SenderEvent::Offer { connection_id: ID.into(), sdp });
+        until(|| lock(&self.inbox.0).iter().any(|signal| signal["type"] == "offer" && signal["connectionId"] == ID).then_some(())).await;
+    }
+
+    fn peer_fails(&self) {
+        let failed = SenderEvent::Failed { connection_id: "connection-id-0001".into(), reason: CloseReason::IceFailed, detail: None };
+        self.peers.tell("connection-id-0001", failed);
+    }
+
+    /// The phone's relay leg ends and its session is kept for its return.
+    fn parked(&self) {
+        self.registry.set_peer_background_in(1, PEER);
+    }
+
+    /// The phone took its kept session up again.
+    fn returned(&self) {
+        self.registry.set_peer_transport_in(1, PEER);
+    }
+
+    fn holds_the_display(&self) -> bool {
+        self.screens.sources.resolve("0", &PHONE.0.to_string(), false).is_some()
+    }
+
+    async fn ended(&self) {
+        until(|| self.screens.released.all().then_some(())).await;
+        self.screens.sources.grant(OTHER_PHONE, OTHER_PHONE, "Other").expect("the other phone is granted");
+        until(|| self.screens.sources.resolve("0", OTHER_PHONE, true)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_phone_that_vanished_ends_its_screen_when_its_peer_fails_on_a_parked_connection() {
+    let viewing = Viewing::start().await;
+    viewing.parked();
+    viewing.peer_fails();
+    viewing.ended().await;
+}
+
+#[tokio::test]
+async fn a_phone_whose_peer_had_failed_ends_its_screen_when_its_connection_is_parked() {
+    let viewing = Viewing::start().await;
+    viewing.peer_fails();
+    assert!(viewing.holds_the_display(), "the phone is still there and may try again");
+    viewing.parked();
+    viewing.ended().await;
+}
+
+#[tokio::test]
+async fn a_short_loss_of_the_relay_leaves_a_working_view_and_its_screen_alone() {
+    let viewing = Viewing::start().await;
+    viewing.parked();
+    // The change is applied by a task of its own; that nothing follows can only be waited for.
+    mixdog_rt::time::sleep(Duration::from_millis(50)).await;
+    assert!(viewing.holds_the_display() && viewing.screens.released.none());
+    viewing.returned();
+    // Back on a leg, a peer that fails is the phone's to try again.
+    viewing.peer_fails();
+    assert!(viewing.holds_the_display() && viewing.screens.released.none());
+}
+
+#[tokio::test]
+async fn a_phone_that_vanished_while_it_watched_gets_its_picture_again_by_itself() {
+    let viewing = Viewing::start().await;
+    viewing.watches().await;
+    viewing.parked();
+    viewing.peer_fails();
+    until(|| viewing.screens.released.all().then_some(())).await;
+    viewing.comes_back().await;
+    viewing.has_a_new_view().await;
+}
+
+#[tokio::test]
+async fn a_phone_that_vanished_while_its_view_came_up_gets_its_picture_by_itself() {
+    let viewing = Viewing::start().await;
+    viewing.parked();
+    viewing.peer_fails();
+    until(|| viewing.screens.released.all().then_some(())).await;
+    viewing.comes_back().await;
+    viewing.has_a_new_view().await;
 }

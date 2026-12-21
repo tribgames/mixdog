@@ -283,6 +283,14 @@ impl DeviceRegistry {
         matches!(inner.connections.get(&connection), Some(Link::Relay { peer_id, generation, .. }) if inner.attached(peer_id, *generation))
     }
 
+    /// Whether the phone behind `connection` is away: its relay leg ended and its session is kept for its return
+    /// ([`set_peer_background_in`](Self::set_peer_background_in)), or it said it was leaving. Its connection stays open for as long.
+    pub fn peer_away(&self, connection: u64) -> bool {
+        let inner = self.inner();
+        let Some(Link::Relay { peer_id, generation, .. }) = inner.connections.get(&connection) else { return false };
+        inner.transport.get(peer_id).is_some_and(|leg| leg.background && (generation.is_none() || leg.generation == *generation))
+    }
+
     /// The relay client id behind `connection` while its peer is attached.
     pub fn attached_peer(&self, connection: u64) -> Option<String> {
         let inner = self.inner();
@@ -546,6 +554,23 @@ mod tests {
         assert!(registry.connections_of("cred") == vec![11]);
         registry.report_screen(11, report(&["thread"]));
         assert!(registry.any_device_shows("thread") && registry.peer_attached(11));
+    }
+
+    /// A phone is away from the end of its leg until its kept session is taken up again, and only on the connection of that open.
+    #[test]
+    fn a_phone_is_away_while_its_session_is_kept_for_its_return() {
+        let registry = DeviceRegistry::default();
+        registry.attach_peer_in(1, "p", "cred", "Pixel", "Safari");
+        registry.connect_relay_in(10, "p", 1);
+        registry.set_peer_transport_in(1, "p");
+        assert!(!registry.peer_away(10));
+        registry.set_peer_background_in(1, "p");
+        assert!(registry.peer_away(10));
+        registry.set_peer_transport_in(1, "p");
+        assert!(!registry.peer_away(10), "it is back");
+        registry.set_peer_background_in(1, "p");
+        registry.connect_relay_in(11, "p", 2);
+        assert!(!registry.peer_away(11) && !registry.peer_away(99), "another open's connection, and none at all");
     }
 
     /// A visualize change goes to the connections whose page registered the visualize lane (Node's `clientReadsLane`), not to those

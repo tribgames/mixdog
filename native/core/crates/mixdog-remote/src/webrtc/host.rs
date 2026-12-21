@@ -123,6 +123,10 @@ pub trait HostEnv: Send + Sync + 'static {
     /// Runs `run(handle)` after `ms` unless cleared; returns the handle.
     fn set_timer(&self, ms: u64, run: Arc<dyn Fn(u64) + Send + Sync>) -> u64;
     fn clear_timer(&self, handle: u64);
+    /// Whether the phone of `client` is away, its relay connection kept for its return.
+    fn away(&self, _client: &str) -> bool {
+        false
+    }
 }
 
 /// What a peer connection tells the host.
@@ -470,6 +474,10 @@ impl ViewerEffects for Effects {
     fn helper_credential(&self, controller_key: String, credential: HelperCredential) {
         self.source.helper_credential(controller_key, credential);
     }
+
+    fn phone_away(&self) -> bool {
+        self.shared.env.away(&self.client)
+    }
 }
 
 /// The host: cheap to clone, shared by the signal handler and the peers' event pumps.
@@ -691,6 +699,28 @@ impl LiveHost {
     /// The client stopped streaming the source (or left the relay).
     pub fn viewer_left(&self, client: &str, source_key: &str) {
         self.stop_viewer(&viewer_key(client, source_key));
+    }
+
+    /// Ends each screen whose phone vanished: its peer connection is given up and the phone is away. Either alone ends nothing: a phone
+    /// that is there may try again, and a view that still works outlives a short loss of the relay. Asked after a change of either, so
+    /// whichever comes second finds both.
+    ///
+    /// A peer is given up once its `close` is on its way: a phone that returns finds there that it may try again, where the end of a
+    /// view still handing back would tell it that its viewer left. The phone's own signals wait meanwhile, so none is handled for a
+    /// screen on its way out.
+    pub fn end_vanished_screens(&self) {
+        let _turn = lock(&self.shared.turn);
+        let given_up: Vec<(String, String)> = lock(&self.shared.state)
+            .viewers
+            .iter()
+            .filter(|(_, entry)| entry.source_key.starts_with("screen:") && *lock(&entry.state) == TransportState::Cooldown)
+            .map(|(key, entry)| (key.clone(), entry.client.clone()))
+            .collect();
+        for (key, client) in given_up {
+            if self.shared.env.away(&client) {
+                self.stop_viewer(&key);
+            }
+        }
     }
 
     /// A source locked a new geometry generation, or ended (`None`).

@@ -170,6 +170,13 @@ Why:
 - **DPI.** Geometry uses the display's physical pixels, and capture is pinned
   to them. A monitor scaled to 150 % streams and maps at its true resolution.
 - **Cursor.** Chromium's desktop capturer draws the cursor into the frames.
+- **Still screen.** The core's own capture
+  (`native/core/crates/mixdog-tools/src/desktop/computer_screen/monitors.rs`)
+  looks at the display once per frame interval while a picture is asked for and
+  compares it with the last one it handed over. An equal one is dropped there:
+  a compare costs 1 to 1.6 ms at 1440p, the copy it saves about 4.5 ms and the
+  conversion and encode behind it 23 ms. The still picture is sharpened by the
+  encoder (`docs/remote-webrtc.md`, "Sender").
 
 Geometry is locked when the stream starts. A new generation is created only
 when the display is removed or its native size changes. It is announced through
@@ -976,8 +983,17 @@ it; Windows only):
     window handles the service's requests in order, so the session is bound
     to `origin`'s access.
   - **Deny, at once.** A connection leaving the relay client registry by any
-    path (leg closed, replaced under the same id, cleared, parked: the
+    path (leg closed for good, replaced under the same id, cleared: the
     registry's `onRemoved`) is denied synchronously.
+  - **Parked.** A connection whose leg ended while its session is kept for the
+    phone's return stays in the registry and keeps its access: a direct view
+    does not need the relay and runs on through a short loss of it. Once its
+    peer connection has failed too, in either order, the phone is gone and that
+    screen ends as when its viewer leaves (`LiveHost::end_vanished_screens`),
+    as soon as the view handed back (at most the 1.5 s of `demote-ack`). Another
+    display it still sees runs on. The last signal it finds on its return is the
+    failed view's `close`, which welcomes another attempt, so it asks for the
+    screen again by itself.
   - **Unpair.** Unpairing does not remove anything on the desktop's E2EE
     side: a phone authenticates with this PC's pairing secret, and only the
     relay's per-device credential tells devices apart. So the unpair is kept
@@ -1040,8 +1056,9 @@ it; Windows only):
   session; another client's are refused while it lives. One session per
   display.
 - **Exits.** Viewer leave, a failed connection (the host stops the source when
-  no viewer wants it), demote (`release`), unpair, disconnect and quit all
-  reach the session's release points.
+  no viewer wants it), a phone that vanished (see "Parked"), demote
+  (`release`), unpair, disconnect and quit all reach the session's release
+  points.
 - **Close.** `stopForQuit` and `dispose` latch the set closed synchronously,
   before taking the snapshot of sessions to stop, and the latch is permanent.
   Every session still running or releasing is stopped under

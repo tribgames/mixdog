@@ -618,6 +618,95 @@ async fn collect_frames(remote: Arc<dyn TrackRemote>, tx: mpsc::UnboundedSender<
     }
 }
 
+fn push_shade(sink: &mut super::sources::FrameSink, shade: u8) {
+    sink.push(PixelFormat::Bgrx, 64, 48, 256, Bytes::from(vec![shade; 64 * 48 * 4])).unwrap();
+}
+
+/// A phone starts to watch `shared` and `change` makes the next picture once the first arrived: the step of their RTP stamps, in seconds.
+async fn step_to_the_next_picture(shared: &Arc<SharedSource>, change: impl AsyncFnOnce()) -> f64 {
+    let media = mixdog_rt::testing::tokens().media_thread;
+    let (live, mut events) = LiveViewConnection::spawn(loopback(), vec!["video/vp8".to_owned()], Arc::clone(shared), media).unwrap();
+    let mut phone = Phone::new(true).await;
+    let (stamps_tx, mut stamps_rx) = mpsc::unbounded_channel::<u32>();
+    let mut change = Some(change);
+    let mut stamps = Vec::new();
+    mixdog_rt::time::timeout(BOUND, async {
+        while stamps.len() < 2 {
+            tokio::select! {
+                Some(event) = events.recv() => match event {
+                    LiveViewEvent::Offer { sdp } => live.answer(phone.answer(sdp).await),
+                    LiveViewEvent::Candidate { candidate: Some(candidate) } => {
+                        let _ = phone.pc.add_ice_candidate(candidate.into_init()).await;
+                    }
+                    LiveViewEvent::Failed(fault) => panic!("live view failed: {fault}"),
+                    _ => {}
+                },
+                Some(event) = phone.events.recv() => match event {
+                    PhoneEvent::Candidate(init) => live.candidate(Some(to_candidate(init))),
+                    PhoneEvent::Channel(_) => {}
+                    PhoneEvent::Track(remote) => {
+                        let tx = stamps_tx.clone();
+                        tokio::spawn(async move {
+                            while let Some(event) = remote.poll().await {
+                                if let TrackRemoteEvent::OnRtpPacket(packet) = event
+                                    && packet.header.marker
+                                {
+                                    let _ = tx.send(packet.header.timestamp);
+                                }
+                            }
+                        });
+                    }
+                },
+                Some(stamp) = stamps_rx.recv() => {
+                    stamps.push(stamp);
+                    if let Some(change) = change.take() {
+                        change().await;
+                    }
+                },
+            }
+        }
+    })
+    .await
+    .expect("two pictures within the bound");
+    f64::from(stamps[1].wrapping_sub(stamps[0])) / 90_000.0
+}
+
+/// The step to the first change after a pause is the pause itself, not the step before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_after_a_pause_is_stamped_with_its_own_time() {
+    const PAUSE: Duration = Duration::from_millis(300);
+    mixdog_rt::testing::tokens();
+    let (mut sink, source) = frame_feed(FrameSourceKind::Screen { display: 0 });
+    let shared = SharedSource::start(Box::new(source));
+    push_shade(&mut sink, 0);
+    let step = step_to_the_next_picture(&shared, async || {
+        mixdog_rt::time::sleep(PAUSE).await;
+        push_shade(&mut sink, 200);
+    })
+    .await;
+    assert!(step >= PAUSE.as_secs_f64(), "{step} s");
+    shared.stop();
+}
+
+/// The picture a late viewer starts on may be old; its age is no part of the stream.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_stamps_of_a_viewer_that_joins_a_still_screen_never_run_ahead_of_the_clock() {
+    /// Longer than the connection takes to come up, which the bound below includes.
+    const STILL: Duration = Duration::from_secs(1);
+    mixdog_rt::testing::tokens();
+    let (mut sink, source) = frame_feed(FrameSourceKind::Screen { display: 0 });
+    let shared = SharedSource::start(Box::new(source));
+    let mut other = shared.subscribe();
+    push_shade(&mut sink, 0);
+    other.changed().await.unwrap();
+    mixdog_rt::time::sleep(STILL).await;
+    let joined = std::time::Instant::now();
+    let step = step_to_the_next_picture(&shared, async || push_shade(&mut sink, 200)).await;
+    let clock = joined.elapsed().as_secs_f64();
+    assert!(step <= clock, "{step} s of stamps in {clock} s");
+    shared.stop();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_phone_without_vp8_gets_no_offer() {
     let tokens = mixdog_rt::testing::tokens();

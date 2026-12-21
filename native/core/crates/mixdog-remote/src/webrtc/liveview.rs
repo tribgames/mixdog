@@ -13,8 +13,9 @@
 //! [`PeerBudget`], and coming up under [`peer::SETUP_BUDGET`].
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+#[cfg(test)]
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 use std::time::Instant;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -55,6 +56,7 @@ use rtc::shared::error::Error as RtcError;
 use tokio::sync::Notify;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
+use tokio::sync::watch;
 use webrtc::data_channel::DataChannel;
 use webrtc::data_channel::DataChannelEvent;
 use webrtc::media_stream::Track;
@@ -81,6 +83,7 @@ use super::peer;
 use super::peer::MediaSetup;
 use super::peer::PeerBudget;
 use super::peer::PeerEvent;
+use super::track::EncodedSample;
 use super::track::Subscription;
 use super::track::TrackStats;
 use super::track::Vp8Track;
@@ -273,15 +276,16 @@ impl Interceptor for KeyframeRequests {
     fn unbind_remote_stream(&mut self, _info: &StreamInfo) {}
 }
 
-/// Publishes the wrapped estimator's target after every update, where the writer reads it.
+/// Publishes the wrapped estimator's target after every change, where the writer waits for it.
 struct ReportingEstimator<E: BandwidthEstimator> {
     inner: E,
-    target: Arc<AtomicU64>,
+    target: watch::Sender<f64>,
 }
 
 impl<E: BandwidthEstimator> ReportingEstimator<E> {
     fn publish(&self) {
-        self.target.store(self.inner.target_bitrate().to_bits(), Ordering::Relaxed);
+        let target = self.inner.target_bitrate();
+        self.target.send_if_modified(|held| std::mem::replace(held, target) != target);
     }
 }
 
@@ -322,7 +326,7 @@ fn vp8_codec() -> RTCRtpCodecParameters {
     }
 }
 
-fn media_setup(target: Arc<AtomicU64>) -> Result<MediaSetup, PeerFault> {
+fn media_setup(target: watch::Sender<f64>) -> Result<MediaSetup, PeerFault> {
     let fault = |e: RtcError| PeerFault::new(PeerFailure::PeerHostUnavailable, e.to_string());
     let mut engine = MediaEngine::default();
     // The only codec the core implements.
@@ -364,8 +368,8 @@ async fn run(
     if negotiate_codec(&receive_codecs).is_none() {
         return emit(LiveViewEvent::Failed(PeerFault::new(PeerFailure::Unsupported, "no common video codec")));
     }
-    let estimate = Arc::new(AtomicU64::new(INITIAL_BITRATE_BPS.to_bits()));
-    let setup = match media_setup(Arc::clone(&estimate)) {
+    let (target, estimate) = watch::channel(INITIAL_BITRATE_BPS);
+    let setup = match media_setup(target) {
         Ok(setup) => setup,
         Err(fault) => return emit(LiveViewEvent::Failed(fault)),
     };
@@ -526,14 +530,14 @@ async fn start_writer(
     live: &Live,
     local_track: &Arc<TrackLocalStaticSample>,
     key_wanted: &Arc<Notify>,
-    estimate: &Arc<AtomicU64>,
+    estimate: &watch::Receiver<f64>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let payload_type = live.sender.get_parameters().await.ok()?.rtp_parameters.codecs.first()?.payload_type;
     let ssrc = *local_track.ssrcs().await.first()?;
     let mut subscription = live.track.subscribe();
     let local_track = Arc::clone(local_track);
     let key_wanted = Arc::clone(key_wanted);
-    let estimate = Arc::clone(estimate);
+    let estimate = estimate.clone();
     Some(mixdog_rt::spawn("webrtc-liveview-writer", TaskClass::Work, async move {
         write_loop(local_track, ssrc, payload_type, &mut subscription, key_wanted, estimate).await;
     }))
@@ -545,12 +549,15 @@ async fn write_loop(
     payload_type: u8,
     subscription: &mut Subscription,
     key_wanted: Arc<Notify>,
-    estimate: Arc<AtomicU64>,
+    mut estimate: watch::Receiver<f64>,
 ) {
+    let mut clock = StreamClock::default();
     loop {
         tokio::select! {
             biased;
             () = key_wanted.notified() => subscription.need_keyframe(),
+            // A picture that waits for its slot is timed by the path as it is now.
+            Ok(()) = estimate.changed() => subscription.report_bitrate(*estimate.borrow_and_update() as u32),
             next = subscription.next() => {
                 let Some(picture) = next else { break };
                 // Interop check: the viewer never sees the first keyframe, so it has to ask.
@@ -558,20 +565,49 @@ async fn write_loop(
                 if picture.keyframe && SKIP_FIRST_KEYFRAME.swap(false, Ordering::Relaxed) {
                     continue;
                 }
-                let sample = Sample {
-                    data: picture.data.clone(),
-                    duration: picture.duration,
-                    ..Sample::new(Instant::now())
-                };
-                if let Err(error) = local_track.sample_writer(ssrc, payload_type).write_sample(&sample).await {
+                if let Err(error) = write_picture(&local_track, ssrc, payload_type, clock.step(picture.at), &picture).await {
                     tracing::debug!(%error, "webrtc live view: write ended");
                     break;
                 }
-                let target = f64::from_bits(estimate.load(Ordering::Relaxed));
-                subscription.report_bitrate(target as u32);
+                subscription.report_bitrate(*estimate.borrow_and_update() as u32);
             }
         }
     }
+}
+
+/// The longest step of the stream's clock: under half the round of the 90 kHz RTP clock (6.6 h), past which a receiver reads a
+/// step as one back.
+const MAX_STEP: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// Where the stamps of this viewer's stream stand: at the time of the last picture it was sent, whatever it was not sent in between.
+#[derive(Default)]
+struct StreamClock(Option<Instant>);
+
+impl StreamClock {
+    /// The step to the picture taken at `at`, always one forward; none to the first, the stamps begin anywhere.
+    fn step(&mut self, at: Instant) -> Duration {
+        let step = self.0.map_or(Duration::ZERO, |last| at.saturating_duration_since(last).clamp(Duration::from_millis(1), MAX_STEP));
+        self.0 = Some(self.0.unwrap_or(at) + step);
+        step
+    }
+}
+
+/// One picture, stamped with its own time, `step` after the last one. The packetizer stamps a sample with its clock and moves the clock
+/// on by the sample's duration afterwards, so the step goes in ahead, on a sample without data, which makes no packet. Given with the
+/// picture it would show in the next one's stamp: the first change after a still minute would look a minute late and the one behind it a
+/// minute early, and a receiver holds an early picture back.
+async fn write_picture(
+    local_track: &TrackLocalStaticSample,
+    ssrc: u32,
+    payload_type: u8,
+    step: Duration,
+    picture: &EncodedSample,
+) -> Result<(), webrtc::error::Error> {
+    for (data, duration) in [(bytes::Bytes::new(), step), (picture.data.clone(), Duration::ZERO)] {
+        let sample = Sample { data, duration, ..Sample::new(Instant::now()) };
+        local_track.sample_writer(ssrc, payload_type).write_sample(&sample).await?;
+    }
+    Ok(())
 }
 
 fn fail(live: &mut Live, emit: &impl Fn(LiveViewEvent), fault: PeerFault) {
@@ -641,6 +677,18 @@ async fn sender_stats(live: &Live) -> SenderStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stamps_step_from_picture_sent_to_picture_sent() {
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        let mut clock = StreamClock::default();
+        assert_eq!(clock.step(start), Duration::ZERO);
+        // The pictures of the time between were not sent (the viewer waited for a keyframe): it is in the step all the same.
+        assert_eq!(clock.step(after(5_000)), Duration::from_millis(5_000));
+        assert_eq!(clock.step(after(4_000)), Duration::from_millis(1), "taken before the last one, yet not stamped before it");
+        assert_eq!(clock.step(after(6_001)), Duration::from_millis(1_000), "and the clock is right again");
+    }
 
     #[tokio::test(start_paused = true)]
     async fn stats_from_a_connection_that_never_answers_end_at_the_step_budget() {

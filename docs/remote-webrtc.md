@@ -210,6 +210,10 @@ source the client does not stream (`browserRemoteStream` subscription).
 The desktop never retries on a timer. Every attempt ends with `close`:
 `retryAfterMs: 0` when another attempt is welcome (the viewer had reached
 `webrtc`, or was superseded), absent when not (the path never worked). A demotion ends with that `close` once the phone's `demote-ack` arrives.
+An attempt that ends while the phone is away (its relay leg ended, its session
+kept for its return) says nothing of the path, so its `close` welcomes another
+as well: a phone that takes the session up again hears of no new connection,
+and this `close` is what makes it start again.
 `viewer-left` closes without a demotion. The phone's only automatic retry is
 `ready` after a `close` with `retryAfterMs`; otherwise a new stream or relay
 connection is a new viewer.
@@ -419,6 +423,35 @@ rate change with `setParameters` (`encoding` command), never by restarting.
 When a connection comes up, the newest picture is sent again so a static page
 still has a frame to decode. This first slice feeds the captured JPEGs; the
 next one feeds guest shared textures as `VideoFrame`s.
+
+The core's sender (`native/core/crates/mixdog-remote/src/webrtc/track.rs`), one
+encoder per viewer on one shared capture:
+
+- **When a picture is encoded.** One `maxFramerate` interval after the last one,
+  and not before the path has carried the last one at its estimated rate, a
+  tenth of a second of it ahead (the connection's pacer works by the same rule,
+  so a picture made earlier would only wait there). Only the newest frame waits;
+  motion the path can't carry costs frames and never shows late. A keyframe a
+  viewer asks for waits for neither.
+- **Before an estimate** the frame rate alone decides. The first estimate comes
+  with the first picture sent and is 1 Mbps, the rate the pacer opens at; each
+  later one times what still waits anew.
+- **Keyframes** are made only on request (a new viewer, picture loss, a viewer
+  that fell behind) and for a new size, never on a timer. Another display is
+  another session with a stream of its own, and so starts on one; a new source
+  of the same size (the secure desktop) goes on in the same stream, which costs
+  the viewer neither the bytes nor the coarser first picture of a keyframe.
+- **A still picture.** A source that hands over only changes is silent on a
+  still screen. The encoder then takes the last picture again until it is sharp:
+  10 times after a small change, 120 after one that took more than its share of
+  the bitrate (a scroll, a keyframe), then once a second. The repeat keeps the
+  receiver from taking the silence for a loss and lets it notice a lost last
+  packet.
+- **Time stamps**: the step to a picture is the time since the last one this
+  viewer was sent, however long the screen stood still and whatever was skipped.
+  The picture a new viewer starts on may be old; it counts from the start.
+- **The capture** is read only while a viewer's encoder is there. A new viewer
+  starts on the last picture at once, as a keyframe.
 
 ## Source interface (for other video sources)
 

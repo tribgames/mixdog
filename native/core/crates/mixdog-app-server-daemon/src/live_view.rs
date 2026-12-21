@@ -56,6 +56,7 @@ use mixdog_core_api::ids::ConnectionId;
 use mixdog_core_api::ids::Method;
 use mixdog_core_api::service::Admit;
 use mixdog_remote::access::RemoteRuntime;
+use mixdog_remote::registry::DeviceRegistry;
 use mixdog_remote::webrtc::capture::SharedSource;
 use mixdog_remote::webrtc::config::IceServer;
 use mixdog_remote::webrtc::config::PeerConfig;
@@ -211,6 +212,8 @@ struct Inner {
     timer_seq: AtomicU64,
     /// The phone's whole-PC screen, bound once it is composed.
     screens: OnceLock<Arc<dyn PhoneScreens>>,
+    /// Which phones are away, bound by [`LiveViewService::follow_presence`].
+    presence: OnceLock<Arc<DeviceRegistry>>,
     /// The sessions of `screens` as the host streams them, made when they are bound.
     #[cfg(windows)]
     screen_live: OnceLock<Arc<ScreenLive>>,
@@ -759,7 +762,11 @@ impl HostEnv for LiveEnv {
         let (weak, id) = (self.0.clone(), connection_id.to_owned());
         let events: Box<dyn Fn(SenderEvent) + Send + Sync> = Box::new(move |event| {
             if let Some(inner) = weak.upgrade() {
+                let failed = matches!(event, SenderEvent::Failed { .. });
                 inner.host().sender_event(event);
+                if failed {
+                    inner.host().end_vanished_screens();
+                }
             }
         });
         let started = shared.and_then(|shared| inner.peers.open(connection_id, ice_servers, receive_codecs, shared, events));
@@ -767,6 +774,7 @@ impl HostEnv for LiveEnv {
             // The viewer is locked while it opens its connection: the failure reaches it from a task of its own.
             mixdog_rt::spawn("live-view-peer-failed", TaskClass::Work, async move {
                 inner.host().sender_event(SenderEvent::Failed { connection_id: id, reason: CloseReason::SenderFailed, detail: Some(detail) });
+                inner.host().end_vanished_screens();
             });
         }
     }
@@ -850,6 +858,10 @@ impl HostEnv for LiveEnv {
                 lock(&inner.state).timers.remove(&handle);
             }
             run(handle);
+            // A viewer's timer may have given its peer up.
+            if let Some(inner) = weak.upgrade() {
+                inner.host().end_vanished_screens();
+            }
         });
         state.timers.insert(handle, task);
         handle
@@ -859,6 +871,11 @@ impl HostEnv for LiveEnv {
         if let Some(task) = self.inner().and_then(|inner| lock(&inner.state).timers.remove(&handle)) {
             task.abort();
         }
+    }
+
+    fn away(&self, client: &str) -> bool {
+        let Some(inner) = self.inner() else { return false };
+        inner.presence.get().zip(client_connection(client)).is_some_and(|(registry, connection)| registry.peer_away(connection.0))
     }
 }
 
@@ -912,6 +929,7 @@ impl LiveViewService {
             streams: OnceLock::new(),
             timer_seq: AtomicU64::new(0),
             screens: OnceLock::new(),
+            presence: OnceLock::new(),
             #[cfg(windows)]
             screen_live: OnceLock::new(),
             view_gate: Mutex::default(),
@@ -1033,6 +1051,21 @@ impl LiveViewService {
         Ok(())
     }
 
+    /// Which phones are away is read from `registry` (once): the screen of one that vanished ends from here on.
+    pub fn follow_presence(&self, registry: Arc<DeviceRegistry>) {
+        let mut changes = registry.watch();
+        if self.inner.presence.set(registry).is_err() {
+            return;
+        }
+        let inner = Arc::downgrade(&self.inner);
+        mixdog_rt::spawn("live-view-presence", TaskClass::Work, async move {
+            while changes.changed().await.is_ok() {
+                let Some(inner) = inner.upgrade() else { return };
+                inner.host().end_vanished_screens();
+            }
+        });
+    }
+
     /// The relay closed: every phone's browser stream ends (`remote-relay.ts:658`, `browserStreams.dispose()`).
     pub fn relay_closed(&self) {
         self.inner.streams().dispose();
@@ -1063,7 +1096,7 @@ impl ConnectionOwner for LiveViewService {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! The service end to end against Node's recorded host scenarios (`fixtures/live-view-host`):
     //! a phone's `browser/stream` and `browser/webrtcSignal` calls, the host's `host/browser/page`
     //! and X17 pictures, and the peers' events drive the relay, host and viewer, and what reaches the
@@ -1080,7 +1113,6 @@ mod tests {
     use mixdog_remote::bridge::Upstream;
     use mixdog_remote::pair_code::PairCodeEffects;
     use mixdog_remote::pair_code::PairCodeView;
-    use mixdog_remote::registry::DeviceRegistry;
     use mixdog_remote::section::RemoteSection;
     use mixdog_remote::section::RemoteSectionValue;
     use mixdog_remote::webrtc::signal::candidate_json;
@@ -1090,7 +1122,7 @@ mod tests {
     type SenderListener = Box<dyn Fn(SenderEvent) + Send + Sync>;
 
     #[derive(Default)]
-    pub(super) struct Scripted {
+    pub(crate) struct Scripted {
         log: Mutex<Vec<Value>>,
         logged: tokio::sync::Notify,
         events: Mutex<HashMap<String, SenderListener>>,
@@ -1101,6 +1133,12 @@ mod tests {
         fn record(&self, command: Value) {
             lock(&self.log).push(command);
             self.logged.notify_waiters();
+        }
+
+        /// The peer `connection_id` tells the host `event`.
+        #[cfg(windows)]
+        pub(crate) fn tell(&self, connection_id: &str, event: SenderEvent) {
+            lock(&self.events).get(connection_id).expect("an opened peer")(event);
         }
     }
 
@@ -1164,7 +1202,7 @@ mod tests {
         fn wake_at(&mut self, _: u64) {}
     }
 
-    pub(super) fn runtime(dir: &std::path::Path) -> Arc<RemoteRuntime> {
+    pub(crate) fn runtime(dir: &std::path::Path) -> Arc<RemoteRuntime> {
         Arc::new(RemoteRuntime::new(
             RuntimeConfig {
                 dir: dir.to_path_buf(),
@@ -1183,7 +1221,7 @@ mod tests {
         ))
     }
 
-    struct DummyHost;
+    pub(crate) struct DummyHost;
 
     #[async_trait]
     impl HostChannel for DummyHost {

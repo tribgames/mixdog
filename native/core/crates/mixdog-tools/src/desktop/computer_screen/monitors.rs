@@ -2,13 +2,18 @@
 //!
 //! Every monitor is read and captured at its own size and in its own pixels: the calling thread is made per-monitor DPI aware for
 //! the length of the call, so the rectangles `EnumDisplayMonitors` reports and the coordinates `BitBlt` takes are the physical ones
-//! whatever the process's own awareness is. A monitor is captured from a thread of its own that follows the input desktop; its
-//! pictures come at [`FRAME_INTERVAL`] (thirty a second, the rate of the phone's screen track), each one the monitor's whole
-//! rectangle, with no scaling and no re-encoding.
+//! whatever the process's own awareness is. A monitor is captured from a thread of its own that follows the input desktop. While a
+//! picture is asked for it looks at the monitor's whole rectangle every [`FRAME_INTERVAL`] (thirty times a second, the rate of the
+//! phone's screen track) and hands over a picture that differs from the last one, with no scaling and no re-encoding; while none is
+//! asked for it does nothing.
 
 use std::ffi::c_void;
 use std::io;
-use std::sync::mpsc;
+use std::sync::Arc;
+use std::sync::Condvar;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -25,7 +30,7 @@ use mixdog_core_api::domain::media::VideoFrame;
 use mixdog_secure_desktop::capture;
 use mixdog_secure_desktop::desktop;
 use mixdog_secure_desktop::winutil::OwnedDesktop;
-use tokio::sync::mpsc as async_mpsc;
+use tokio::sync::mpsc;
 use windows_sys::Win32::Foundation::LPARAM;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::BI_RGB;
@@ -56,7 +61,7 @@ use windows_sys::Win32::UI::HiDpi::MDT_EFFECTIVE_DPI;
 use windows_sys::Win32::UI::HiDpi::SetThreadDpiAwarenessContext;
 use windows_sys::core::BOOL;
 
-/// The pause from the start of one picture to the start of the next: thirty pictures a second. A picture that took longer
+/// The pause from one look at the monitor to the next: thirty a second. A look that took longer
 /// is followed by the next one at once.
 const FRAME_INTERVAL: Duration = Duration::from_micros(33_333);
 
@@ -152,7 +157,7 @@ pub(super) fn displays() -> Vec<DisplayInfo> {
 }
 
 /// The GDI objects that read one rectangle of the screen: a screen device context and a memory one over a DIB section the size of the
-/// rectangle, so a picture is one `BitBlt` and one copy. They belong to the desktop their thread was attached to when they were made.
+/// rectangle, so a look is one `BitBlt` and a picture one copy more. They belong to the desktop their thread was attached to when they were made.
 struct Grabber {
     screen: HDC,
     memory: HDC,
@@ -214,8 +219,8 @@ impl Grabber {
         Ok(Self { screen, memory, bitmap, previous, bits: bits.cast_const().cast(), x: area.x, y: area.y, width, height })
     }
 
-    /// One picture of the rectangle: BGRA rows of `width * 4` bytes, top down.
-    fn grab(&self) -> io::Result<Vec<u8>> {
+    /// Reads the rectangle as it is now.
+    fn read(&mut self) -> io::Result<()> {
         // SAFETY: both contexts are live; the copy is of the rectangle this grabber was made for.
         let copied = unsafe { BitBlt(self.memory, 0, 0, self.width, self.height, self.screen, self.x, self.y, SRCCOPY | CAPTUREBLT) };
         // The section's memory is read below: the batched drawing is finished first.
@@ -224,10 +229,15 @@ impl Grabber {
         if copied == 0 {
             return Err(io::Error::other("BitBlt failed"));
         }
+        Ok(())
+    }
+
+    /// The picture last read: BGRA rows of `width * 4` bytes, top down.
+    fn pixels(&self) -> &[u8] {
         let length = self.width as usize * self.height as usize * 4;
-        // SAFETY: the section holds `width * height` 32-bit pixels (see `new`) for as long as the bitmap lives, and the copy is made
-        // before anything draws into it again (the same thread does both).
-        Ok(unsafe { std::slice::from_raw_parts(self.bits, length) }.to_vec())
+        // SAFETY: the section holds `width * height` 32-bit pixels (see `new`) for as long as the bitmap lives, and only `read` draws
+        // into it, which cannot run while this borrow lasts.
+        unsafe { std::slice::from_raw_parts(self.bits, length) }
     }
 }
 
@@ -243,14 +253,65 @@ impl Drop for Grabber {
     }
 }
 
-/// The pause between two pictures: it ends at once, with `false`, when the source is dropped (its end of `stopped` goes away);
-/// `true` means `wait` passed.
-fn next_frame_due(stopped: &mpsc::Receiver<()>, wait: Duration) -> bool {
-    matches!(stopped.recv_timeout(wait), Err(mpsc::RecvTimeoutError::Timeout))
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Ask {
+    /// Nobody waits for a picture.
+    #[default]
+    None,
+    Picture,
+    /// The source was dropped.
+    End,
+}
+
+/// What the capture thread is asked for.
+#[derive(Default)]
+struct Demand {
+    ask: Mutex<Ask>,
+    changed: Condvar,
+}
+
+impl Demand {
+    fn lock(&self) -> MutexGuard<'_, Ask> {
+        self.ask.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `End` stands: a wait that is dropped after it changes nothing.
+    fn set(&self, ask: Ask) {
+        let mut held = self.lock();
+        if *held != Ask::End {
+            *held = ask;
+            self.changed.notify_all();
+        }
+    }
+
+    /// Blocks for `pause`, then until a picture is asked for; `false`, at once, when the source is dropped.
+    fn next(&self, pause: Duration) -> bool {
+        let (held, _) = self.changed.wait_timeout_while(self.lock(), pause, |ask| *ask != Ask::End).unwrap_or_else(PoisonError::into_inner);
+        *self.changed.wait_while(held, |ask| *ask == Ask::None).unwrap_or_else(PoisonError::into_inner) == Ask::Picture
+    }
+}
+
+/// A picture is asked for until this is dropped, with the wait for it.
+struct Asking<'a>(&'a Demand);
+
+impl<'a> Asking<'a> {
+    fn new(demand: &'a Demand) -> Self {
+        demand.set(Ask::Picture);
+        Self(demand)
+    }
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        self.0.set(Ask::None);
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+
     use super::*;
 
     fn found(left: i32, top: i32, right: i32, bottom: i32, primary: bool, scale_percent: u32) -> Found {
@@ -258,15 +319,69 @@ mod tests {
     }
 
     #[test]
-    fn the_pause_between_pictures_is_the_time_left_of_the_interval_and_ends_at_once_when_the_source_is_dropped() {
-        let (stop, stopped) = mpsc::channel::<()>();
+    fn the_pause_between_looks_is_the_time_left_of_the_interval_and_ends_at_once_when_the_source_is_dropped() {
+        let demand = Demand::default();
+        demand.set(Ask::Picture);
         let started = Instant::now();
-        assert!(next_frame_due(&stopped, FRAME_INTERVAL));
+        assert!(demand.next(FRAME_INTERVAL));
         assert!(started.elapsed() >= FRAME_INTERVAL);
-        // A picture that took the whole interval is followed at once.
-        assert!(next_frame_due(&stopped, Duration::ZERO));
-        drop(stop);
-        assert!(!next_frame_due(&stopped, FRAME_INTERVAL));
+        // A look that took the whole interval is followed at once.
+        assert!(demand.next(Duration::ZERO));
+        demand.set(Ask::End);
+        assert!(!demand.next(Duration::from_secs(86_400)));
+        // A wait dropped after the end does not undo it.
+        demand.set(Ask::None);
+        assert!(!demand.next(Duration::ZERO));
+    }
+
+    /// Shows the scripted pictures one look each, the last one from then on.
+    struct Shown {
+        pictures: Vec<[u8; 4]>,
+        looks: Arc<AtomicUsize>,
+    }
+
+    impl Screen for Shown {
+        fn look(&mut self) -> io::Result<&[u8]> {
+            let look = self.looks.fetch_add(1, Ordering::SeqCst);
+            Ok(&self.pictures[look.min(self.pictures.len() - 1)])
+        }
+    }
+
+    fn capture_of(pictures: Vec<[u8; 4]>) -> (MonitorSource, Arc<AtomicUsize>) {
+        let looks = Arc::new(AtomicUsize::new(0));
+        let mut screen = Shown { pictures, looks: looks.clone() };
+        let area = DisplayInfo { id: DisplayId(0), x: 0, y: 0, width: 1, height: 1, scale_percent: 100 };
+        (MonitorSource::start(area, move |area, demand, tx| capture(area, &mut screen, demand, tx)), looks)
+    }
+
+    #[tokio::test]
+    async fn a_still_screen_is_looked_at_and_only_a_change_is_handed_over() {
+        let (mut source, looks) = capture_of(vec![[1; 4], [1; 4], [1; 4], [2; 4]]);
+        assert!(source.only_changes());
+        let first = source.next_frame().await.unwrap().unwrap();
+        assert_eq!((first.seq, &first.data[..]), (1, &[1u8; 4][..]));
+        let second = source.next_frame().await.unwrap().unwrap();
+        assert_eq!((second.seq, &second.data[..]), (2, &[2u8; 4][..]), "the looks between the two found nothing new");
+        assert!(looks.load(Ordering::SeqCst) >= 4);
+    }
+
+    #[tokio::test]
+    async fn the_screen_is_not_looked_at_while_no_picture_is_asked_for() {
+        let (mut source, looks) = capture_of(vec![[1; 4], [2; 4], [3; 4]]);
+        source.next_frame().await.unwrap().unwrap();
+        let asked = looks.load(Ordering::SeqCst);
+        mixdog_rt::time::sleep(FRAME_INTERVAL * 4).await;
+        assert_eq!(looks.load(Ordering::SeqCst), asked, "nobody waits for a picture");
+        assert_eq!(&source.next_frame().await.unwrap().unwrap().data[..], &[2u8; 4][..], "asked again, it is what the screen shows next");
+    }
+
+    #[tokio::test]
+    async fn a_dropped_wait_leaves_the_source_usable() {
+        let (mut source, _) = capture_of(vec![[1; 4], [1; 4], [1; 4], [1; 4], [2; 4]]);
+        source.next_frame().await.unwrap().unwrap();
+        // The screen is still: this wait ends unanswered.
+        assert!(futures::FutureExt::now_or_never(source.next_frame()).is_none());
+        assert_eq!(&source.next_frame().await.unwrap().unwrap().data[..], &[2u8; 4][..]);
     }
 
     #[test]
@@ -287,69 +402,110 @@ mod tests {
     }
 }
 
-/// The pictures of display `display`, at its size, thirty a second, until the source is dropped.
+/// The pictures of display `display`, at its size, until the source is dropped: the first at once, then each change.
 pub(super) fn source(display: DisplayId) -> Result<Box<dyn MediaFrameSource>, ComputerError> {
     let shown = displays()
         .into_iter()
         .find(|listed| listed.id == display)
         .ok_or_else(|| ComputerError::InvalidInput { reason: format!("unknown display {}", display.0) })?;
-    let (tx, rx) = async_mpsc::channel(1);
-    let (stop, stopped) = mpsc::channel();
-    std::thread::spawn(move || capture_loop(&shown, &tx, &stopped));
-    Ok(Box::new(MonitorSource { display, rx, _stop: stop }))
+    Ok(Box::new(MonitorSource::start(shown, |area, demand, tx| {
+        let _physical = PhysicalPixels::enter();
+        capture(area, &mut Monitor { area, attached: None, grabber: None }, demand, tx);
+    })))
 }
-/// Captures `area` from the thread attached to the current input desktop until the source is dropped.
-fn capture_loop(area: &DisplayInfo, tx: &async_mpsc::Sender<Result<VideoFrame, MediaError>>, stopped: &mpsc::Receiver<()>) {
-    let _physical = PhysicalPixels::enter();
-    let started = Instant::now();
-    let mut attached: Option<(OwnedDesktop, String)> = None;
-    let mut grabber: Option<Grabber> = None;
-    let mut seq = 0u64;
-    loop {
-        let began = Instant::now();
+
+/// What the capture thread looks at.
+trait Screen {
+    /// The picture now: BGRA rows of `width * 4` bytes, top down.
+    fn look(&mut self) -> io::Result<&[u8]>;
+}
+
+/// One monitor, read from the thread attached to the current input desktop.
+struct Monitor<'a> {
+    area: &'a DisplayInfo,
+    attached: Option<(OwnedDesktop, String)>,
+    grabber: Option<Grabber>,
+}
+
+impl Screen for Monitor<'_> {
+    fn look(&mut self) -> io::Result<&[u8]> {
         let current = desktop::input_desktop_name();
-        if current.is_some() && attached.as_ref().map(|(_, name)| name) != current.as_ref() {
+        if current.is_some() && self.attached.as_ref().map(|(_, name)| name) != current.as_ref() {
             // The GDI objects of the desktop that went away are released before the thread leaves it.
-            grabber = None;
-            attached = desktop::attach_to_input_desktop().ok();
+            self.grabber = None;
+            self.attached = desktop::attach_to_input_desktop().ok();
         }
-        let picture = match grabber.as_ref() {
-            Some(held) => held.grab(),
-            None => Grabber::new(area).and_then(|made| {
-                let picture = made.grab();
-                grabber = Some(made);
-                picture
-            }),
+        // Taken out while it is read: after a failure the next look makes a new one.
+        let mut grabber = match self.grabber.take() {
+            Some(held) => held,
+            None => Grabber::new(self.area)?,
         };
-        let sent = match picture {
+        grabber.read()?;
+        Ok(self.grabber.insert(grabber).pixels())
+    }
+}
+
+type Frames = mpsc::Sender<Result<VideoFrame, MediaError>>;
+
+/// Looks at `screen` while a picture is asked for and hands over each that differs from the last, until the source is dropped.
+///
+/// The comparison reads the picture in place: it ends at the first difference, and on a still screen it stands in for the copy, the
+/// conversion and the encode of a picture nobody needs.
+fn capture(area: &DisplayInfo, screen: &mut dyn Screen, demand: &Demand, tx: &Frames) {
+    let started = Instant::now();
+    let mut last: Option<Bytes> = None;
+    let mut seq = 0u64;
+    let mut pause = Duration::ZERO;
+    while demand.next(pause) {
+        let began = Instant::now();
+        let picture = match screen.look() {
+            Ok(pixels) if last.as_deref() == Some(pixels) => None,
             Ok(pixels) => {
                 seq += 1;
-                tx.blocking_send(Ok(VideoFrame {
+                let data = Bytes::copy_from_slice(pixels);
+                last = Some(data.clone());
+                Some(Ok(VideoFrame {
                     width: area.width,
                     height: area.height,
                     stride: area.width * 4,
                     format: PixelFormat::Bgra,
-                    data: Bytes::from(pixels),
+                    data,
                     seq,
                     captured_at: started.elapsed(),
                 }))
             }
-            Err(error) => {
-                grabber = None;
-                tx.blocking_send(Err(MediaError::Unavailable { reason: error.to_string() }))
-            }
+            Err(error) => Some(Err(MediaError::Unavailable { reason: error.to_string() })),
         };
-        if sent.is_err() || !next_frame_due(stopped, FRAME_INTERVAL.saturating_sub(began.elapsed())) {
+        if picture.is_some_and(|picture| tx.blocking_send(picture).is_err()) {
             return;
         }
+        pause = FRAME_INTERVAL.saturating_sub(began.elapsed());
     }
 }
+
 struct MonitorSource {
     display: DisplayId,
-    rx: async_mpsc::Receiver<Result<VideoFrame, MediaError>>,
-    /// Dropped with the source, which wakes the capture thread out of its pause.
-    _stop: mpsc::Sender<()>,
+    rx: mpsc::Receiver<Result<VideoFrame, MediaError>>,
+    demand: Arc<Demand>,
 }
+
+impl MonitorSource {
+    /// The pictures `run` hands over from a thread of its own.
+    fn start(area: DisplayInfo, run: impl FnOnce(&DisplayInfo, &Demand, &Frames) + Send + 'static) -> Self {
+        let (tx, rx) = mpsc::channel(1);
+        let demand = Arc::new(Demand::default());
+        let source = Self { display: area.id, rx, demand: demand.clone() };
+        std::thread::spawn(move || run(&area, &demand, &tx));
+        source
+    }
+}
+
+impl Drop for MonitorSource {
+    fn drop(&mut self) {
+        self.demand.set(Ask::End);
+    }
+}
+
 #[async_trait]
 impl MediaFrameSource for MonitorSource {
     fn kind(&self) -> FrameSourceKind {
@@ -357,6 +513,11 @@ impl MediaFrameSource for MonitorSource {
     }
 
     async fn next_frame(&mut self) -> Result<Option<VideoFrame>, MediaError> {
+        let _asking = Asking::new(&self.demand);
         self.rx.recv().await.transpose()
+    }
+
+    fn only_changes(&self) -> bool {
+        true
     }
 }

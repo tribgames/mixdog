@@ -3,7 +3,7 @@
 //! stopping releases both the running and the waiting source at once.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -90,6 +90,45 @@ async fn every_viewer_of_the_source_sees_the_same_newest_picture_of_generation_z
     shared.stop();
 }
 
+/// A source that counts how often it is asked for a picture and always has one.
+struct Counting(Arc<AtomicU64>);
+
+#[async_trait]
+impl MediaFrameSource for Counting {
+    fn kind(&self) -> FrameSourceKind {
+        FrameSourceKind::Screen { display: 0 }
+    }
+
+    async fn next_frame(&mut self) -> Result<Option<VideoFrame>, MediaError> {
+        mixdog_rt::time::sleep(Duration::from_millis(1)).await;
+        Ok(Some(picture(self.0.fetch_add(1, Ordering::SeqCst))))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_source_is_read_only_while_a_viewer_is_there_and_the_next_one_finds_the_last_picture() {
+    mixdog_rt::testing::tokens();
+    let taken = Arc::new(AtomicU64::new(0));
+    let shared = SharedSource::start(Box::new(Counting(taken.clone())));
+    let idle = || async {
+        mixdog_rt::time::sleep(Duration::from_millis(50)).await;
+        taken.load(Ordering::SeqCst)
+    };
+    assert_eq!(idle().await, 0, "nobody watches yet");
+
+    let viewer = shared.subscribe();
+    until("the source is read", || taken.load(Ordering::SeqCst) >= 3).await;
+    drop(viewer);
+    // One picture may have been on its way as the viewer left.
+    let after = idle().await;
+    assert_eq!(idle().await, after, "the viewer left");
+
+    let late = shared.subscribe();
+    assert!(late.borrow().is_some(), "the last picture is there at once");
+    until("the source is read again", || taken.load(Ordering::SeqCst) > after).await;
+    shared.stop();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_replacement_source_clears_the_old_picture_and_starts_generation_one() {
     mixdog_rt::testing::tokens();
@@ -115,6 +154,7 @@ async fn a_source_that_ends_or_fails_is_reported_and_a_replacement_makes_it_live
     mixdog_rt::testing::tokens();
     let (ending, ending_handle) = scripted();
     let shared = SharedSource::start(Box::new(ending));
+    let _viewer = shared.subscribe();
     ending_handle.feed.send(Ok(None)).unwrap();
     until("the end is seen", || shared.state() == SourceState::Ended).await;
 

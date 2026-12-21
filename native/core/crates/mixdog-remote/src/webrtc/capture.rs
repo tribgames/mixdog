@@ -1,10 +1,12 @@
 //! The shared capture of one frame source. Every viewer of the source has its own encoder
 //! pipeline ([`super::track::Vp8Track`]); they all read the newest picture from here, so capture
 //! runs once however many phones watch and a slow encoder only ever skips pictures for itself.
+//! With no pipeline reading, no picture is asked of the source; the last one stays for the next.
 
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
+use std::time::Instant;
 
 use mixdog_core_api::domain::media::MediaError;
 use mixdog_core_api::domain::media::MediaFrameSource;
@@ -27,6 +29,10 @@ pub enum SourceState {
 pub struct Shot {
     pub generation: u64,
     pub frame: Arc<VideoFrame>,
+    /// [`MediaFrameSource::only_changes`] of the source.
+    pub only_changes: bool,
+    /// When the source handed it over. Each source counts `captured_at` from a start of its own.
+    pub taken_at: Instant,
 }
 
 struct Control {
@@ -70,9 +76,11 @@ impl SharedSource {
         self.wake.notify_one();
     }
 
-    /// A viewer's feed of the newest picture.
+    /// A viewer's feed of the newest picture: the source is read while one is held.
     pub fn subscribe(&self) -> watch::Receiver<Option<Shot>> {
-        self.shots.subscribe()
+        let shots = self.shots.subscribe();
+        self.wake.notify_one();
+        shots
     }
 
     pub fn state(&self) -> SourceState {
@@ -118,12 +126,15 @@ async fn read_loop(shared: Arc<SharedSource>, mut source: Box<dyn MediaFrameSour
             shared.shots.send_replace(None);
             *lock(&shared.state) = SourceState::Live;
         }
+        let watched = shared.shots.receiver_count() > 0;
         tokio::select! {
             biased;
             () = shared.wake.notified() => {}
-            next = source.next_frame(), if live => match next {
+            () = shared.shots.closed(), if watched => {}
+            next = source.next_frame(), if live && watched => match next {
                 Ok(Some(frame)) => {
-                    shared.shots.send_replace(Some(Shot { generation, frame: Arc::new(frame) }));
+                    let shot = Shot { generation, frame: Arc::new(frame), only_changes: source.only_changes(), taken_at: Instant::now() };
+                    shared.shots.send_replace(Some(shot));
                 }
                 Ok(None) => {
                     live = false;

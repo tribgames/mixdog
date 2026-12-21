@@ -90,6 +90,10 @@ pub trait ViewerEffects: Send + Sync {
     fn helper_install(&self, _controller_key: String) {}
     /// The same with the Windows password it typed: no UAC prompt on the PC.
     fn helper_credential(&self, _controller_key: String, _credential: HelperCredential) {}
+    /// The phone is away, its relay connection kept for its return: what is signalled now reaches it then.
+    fn phone_away(&self) -> bool {
+        false
+    }
 }
 
 struct Connection {
@@ -130,7 +134,8 @@ struct Inner {
     last_seq: u64,
     acked_geometry: u64,
     /// A failed attempt that never reached `webrtc` means the path does not work: no new attempt
-    /// until the viewer comes back. One that did may retry.
+    /// until the viewer comes back. One that did may retry, and so may one that ended while the
+    /// phone was away: that says nothing of the path, and this close is all the phone finds.
     retry_allowed: bool,
     timer: Option<(u64, Timer)>,
     pending_ready: Option<(Vec<String>, Vec<IceServer>)>,
@@ -252,6 +257,7 @@ impl<E: ViewerEffects> Machine<'_, E> {
     /// `close` for the current connection; `retryAfterMs: 0` exactly when another attempt is
     /// welcome (never a timer of ours).
     fn close_connection(&mut self, reason: CloseReason) {
+        self.i.retry_allowed |= self.e.phone_away();
         let connection = self.connection_ref();
         self.e.signal(&DesktopSignal::Close { connection, reason, retry_after_ms: self.i.retry_allowed.then_some(0) });
         self.i.connection = None;

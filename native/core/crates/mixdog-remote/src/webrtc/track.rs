@@ -4,9 +4,15 @@
 //!
 //! The thread never waits on the viewer. Encoded pictures go through a small bounded ring; a
 //! viewer that falls behind loses pictures, asks for a keyframe and skips deltas until it gets
-//! one. A source that outpaces the encoder is coalesced to its newest frame, and
-//! `max_framerate` holds only the newest frame of a burst until its slot, so a still screen's
-//! last picture is never lost.
+//! one. A source that outpaces the encoder is coalesced to its newest frame.
+//!
+//! A picture is encoded when its slot opens: one `max_framerate` interval after the last one, and
+//! not before the connection's pacer has sent the last one ([`LinkQueue`]). Until then only the
+//! newest frame is held, so motion the path cannot carry costs frames and never builds a queue of
+//! old pictures. A requested keyframe waits for neither.
+//!
+//! A source that hands over only changes ([`Shot::only_changes`]) leaves the still picture to this
+//! thread: it is encoded again until it is sharp, and then once a second ([`Still`]).
 
 use std::collections::HashMap;
 use std::io;
@@ -21,7 +27,6 @@ use mixdog_core_api::domain::media::EncodingParams;
 use mixdog_core_api::domain::media::MediaError;
 use mixdog_core_api::domain::media::MediaFrameSource;
 use mixdog_core_api::domain::media::VideoCodec;
-use mixdog_core_api::domain::media::VideoFrame;
 use mixdog_core_api::domain::media::VideoTrack;
 use mixdog_rt::MediaThread;
 use mixdog_rt::ThreadToken;
@@ -36,21 +41,36 @@ pub use super::capture::SourceState;
 use super::convert::I420Buf;
 use super::encoder::DEFAULT_BITRATE_BPS;
 use super::encoder::EncodedFrame;
+use super::encoder::RATE_CONTROL_FPS;
 use super::encoder::Vp8Encoder;
 
 /// Pictures a viewer may fall behind before it loses some.
 const RING: usize = 4;
-/// Duration of the first picture, before there is a cadence to measure.
-const FIRST_DURATION: Duration = Duration::from_millis(33);
-const MAX_DURATION: Duration = Duration::from_secs(1);
+/// The pause between encodes of a still picture when no frame rate is set.
+const UNCAPPED_PAUSE: Duration = Duration::from_millis(33);
+
+/// Encodes a still picture gets after a change that fitted one picture's share of the bitrate. Text that stops moving goes from
+/// 31 dB to its first plateau of 39 dB in eight at 1440p; the rest of the picture was sharp already.
+const TOUCH_UP: u32 = 10;
+/// The same after a picture that took more than its share, a scroll or a keyframe: the rate control then coarsens everything until
+/// it has made up for it. At 1440p and 2.5 Mbps the picture is as sharp as it gets (42 to 45 dB) after 90 to 120.
+const SHARPEN: u32 = 120;
+/// How often a picture that is sharp is sent again. A receiver takes three seconds without a picture for a loss and asks for a
+/// keyframe, and the loss of the last packets of a picture shows only when something follows them.
+const STILL_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Payload bytes of one RTP packet of a picture, and what each packet adds to them: the 1200-byte packet less its header and the VP8
+/// descriptor.
+const PACKET_PAYLOAD: usize = 1187;
+const PACKET_OVERHEAD: usize = 13;
 
 /// One encoded picture of one viewer.
 #[derive(Debug)]
 pub struct EncodedSample {
     pub data: Bytes,
     pub keyframe: bool,
-    /// Time since the previous picture on the source's clock (RTP timestamp step).
-    pub duration: Duration,
+    /// The moment it shows the screen at: when the picture was taken, or, for one encoded again, when that was.
+    pub at: Instant,
     pub width: u32,
     pub height: u32,
 }
@@ -137,6 +157,8 @@ impl Vp8Track {
 
     /// A viewer's feed. It starts at the next keyframe, which this requests.
     pub fn subscribe(&self) -> Subscription {
+        // Taken before the request: the keyframe it brings would otherwise find no receiver.
+        let rx = self.shared.out.subscribe();
         let id = {
             let mut control = lock(&self.shared.control);
             let id = control.next_subscription;
@@ -145,7 +167,7 @@ impl Vp8Track {
             id
         };
         self.shared.wake.notify_one();
-        Subscription { id, rx: self.shared.out.subscribe(), shared: Arc::clone(&self.shared), need_keyframe: true }
+        Subscription { id, rx, shared: Arc::clone(&self.shared), need_keyframe: true }
     }
 
     pub fn stats(&self) -> TrackStats {
@@ -265,35 +287,139 @@ struct Round {
     /// A keyframe is requested and not yet encoded (the encode takes the request).
     keyframe_pending: bool,
     target_bps: u32,
+    /// The lowest estimate of what a viewer's path carries; `None` before the first one.
+    path_bps: Option<u32>,
 }
 
 fn read_control(shared: &Shared) -> Round {
     let control = lock(&shared.control);
     let ceiling = control.params.max_bitrate_bps.unwrap_or(DEFAULT_BITRATE_BPS);
-    let target_bps = control.estimates.values().copied().min().map_or(ceiling, |estimate| estimate.min(ceiling));
-    Round { stopped: control.stopped, params: control.params, keyframe_pending: control.keyframe, target_bps }
+    let path_bps = control.estimates.values().copied().min();
+    let target_bps = path_bps.map_or(ceiling, |estimate| estimate.min(ceiling));
+    Round { stopped: control.stopped, params: control.params, keyframe_pending: control.keyframe, target_bps, path_bps }
+}
+
+/// What the connection's pacer still holds of this viewer's pictures, by the pacer's own rule: it sends them in order at the path's
+/// estimate, and up to a tenth of a second of it at once after a pause. A picture encoded before this is empty would wait there behind
+/// older ones, so waiting for the slot here makes none later.
+///
+/// Before the first estimate nothing waits here. It comes with the first picture written: the rate the pacer opens at, which is right
+/// for its queue however wrong for the path, and every later one times what is left of the queue anew.
+struct LinkQueue {
+    /// Bits waiting; below zero, what may still go at once.
+    bits: f64,
+    path_bps: Option<u32>,
+    at: Instant,
+}
+
+impl LinkQueue {
+    fn new(now: Instant) -> Self {
+        Self { bits: 0.0, path_bps: None, at: now }
+    }
+
+    /// The pacer's bucket: a tenth of a second, at least one full packet.
+    fn burst(path_bps: u32) -> f64 {
+        (f64::from(path_bps) / 10.0).max(12_000.0)
+    }
+
+    /// Time passes to `now`; from then on the path carries `path_bps`.
+    fn follow(&mut self, path_bps: Option<u32>, now: Instant) {
+        let passed = now.saturating_duration_since(self.at).as_secs_f64();
+        self.bits = match (self.path_bps, path_bps) {
+            (Some(before), Some(from_now)) => (self.bits - passed * f64::from(before)).max(-Self::burst(from_now)),
+            (None, Some(from_now)) => self.bits - Self::burst(from_now),
+            (Some(_), None) => 0.0,
+            (None, None) => self.bits,
+        };
+        self.path_bps = path_bps;
+        self.at = now;
+    }
+
+    /// A picture of `bytes` goes to the pacer.
+    fn add(&mut self, bytes: usize, now: Instant) {
+        self.follow(self.path_bps, now);
+        // The packets' own bytes count too: left out, their one percent adds up over a long scroll.
+        self.bits += ((bytes + bytes.div_ceil(PACKET_PAYLOAD) * PACKET_OVERHEAD) * 8) as f64;
+    }
+
+    /// When the pacer has sent all of it; `None` when nothing waits.
+    fn empty_at(&self) -> Option<Instant> {
+        let path_bps = self.path_bps?.max(1);
+        (self.bits > 0.0).then(|| self.at + Duration::from_secs_f64(self.bits / f64::from(path_bps)))
+    }
+}
+
+/// What a still picture still needs when its source hands over only changes.
+#[derive(Default)]
+struct Still {
+    /// Encodes left until it is sharp.
+    left: u32,
+    /// The last encode was of a change, or a keyframe.
+    changed: bool,
+}
+
+impl Still {
+    fn encoded(&mut self, changed: bool, overspent: bool) {
+        self.left = match (changed, overspent) {
+            (true, true) => SHARPEN,
+            (true, false) => self.left.max(TOUCH_UP),
+            (false, _) => self.left.saturating_sub(1),
+        };
+        self.changed = changed;
+    }
+
+    /// From the last encode to the next one of the same picture. After a change the source gets one interval more: in motion its next
+    /// picture is on its way, and would have to wait for this one's slot.
+    fn pause(&self, interval: Duration) -> Duration {
+        match (self.left, self.changed) {
+            (0, _) => STILL_INTERVAL.max(interval),
+            (_, true) => interval * 2,
+            (_, false) => interval,
+        }
+    }
 }
 
 struct Pipeline {
     shared: Arc<Shared>,
     picture: I420Buf,
     encoder: Option<Vp8Encoder>,
-    /// `captured_at` of the last picture that was encoded and of the one before.
-    last_encoded: Option<Duration>,
+    /// When this viewer came: a picture taken before that is shown as of now.
+    began: Instant,
     /// When the last picture was encoded, on this thread's clock (the frame-rate cap's reference).
     last_encode_at: Option<Instant>,
-    /// Whether `picture` holds the current source's newest picture (for keyframe re-encodes).
-    picture_captured_at: Option<Duration>,
+    /// `picture` is one of the current source's (for encoding it again).
+    has_picture: bool,
+    link: LinkQueue,
+    still: Still,
+    /// [`Shot::only_changes`] of the current source.
+    only_changes: bool,
 }
 
 impl Pipeline {
-    /// Encodes `frame`, or the newest picture again when `frame` is `None`. Takes a pending
+    fn new(shared: Arc<Shared>) -> Self {
+        let began = Instant::now();
+        Self {
+            shared,
+            picture: I420Buf::new(),
+            encoder: None,
+            began,
+            last_encode_at: None,
+            has_picture: false,
+            link: LinkQueue::new(began),
+            still: Still::default(),
+            only_changes: false,
+        }
+    }
+
+    /// Encodes `shot`, or the newest picture again when `shot` is `None`. Takes a pending
     /// keyframe request.
-    fn encode(&mut self, frame: Option<&VideoFrame>, target_bps: u32) {
-        let mut force_keyframe = std::mem::take(&mut lock(&self.shared.control).keyframe);
-        let Some(captured_at) = self.load_picture(frame) else {
+    fn encode(&mut self, shot: Option<&Shot>, target_bps: u32) {
+        if !self.load_picture(shot) {
             return;
-        };
+        }
+        let mut force_keyframe = std::mem::take(&mut lock(&self.shared.control).keyframe);
+        let started = Instant::now();
+        self.last_encode_at = Some(started);
         let (width, height) = (self.picture.width, self.picture.height);
         if !self.encoder.as_ref().is_some_and(|e| e.fits(width, height)) {
             // A new size starts a new stream: a keyframe at the new geometry.
@@ -309,40 +435,34 @@ impl Pipeline {
         if let Err(error) = encoder.set_bitrate(target_bps) {
             return self.encoder_failed(error);
         }
-        let started = Instant::now();
-        self.last_encode_at = Some(started);
         let encoded = match encoder.encode(&self.picture, force_keyframe) {
             Ok(Some(encoded)) => encoded,
             Ok(None) => return,
             Err(error) => return self.encoder_failed(error),
         };
         let elapsed = started.elapsed();
-        let duration = match (frame, self.last_encoded) {
-            (Some(_), Some(previous)) => captured_at.saturating_sub(previous).clamp(Duration::from_millis(1), MAX_DURATION),
-            _ => FIRST_DURATION,
-        };
-        if frame.is_some() {
-            self.last_encoded = Some(captured_at);
-        }
-        self.picture_captured_at = Some(captured_at);
         let bitrate_bps = encoder.bitrate_bps();
-        self.publish(encoded, duration, elapsed, bitrate_bps);
+        let overspent = encoded.data.len() * 8 > bitrate_bps as usize / RATE_CONTROL_FPS;
+        self.still.encoded(shot.is_some() || encoded.keyframe, overspent);
+        self.has_picture = true;
+        let at = shot.map_or(started, |shot| shot.taken_at.max(self.began));
+        self.publish(encoded, at, elapsed, bitrate_bps);
     }
 
-    /// Fills `picture` from `frame`, or keeps the current one when `frame` is `None`; returns when it was captured.
-    fn load_picture(&mut self, frame: Option<&VideoFrame>) -> Option<Duration> {
-        let Some(frame) = frame else {
-            return self.picture_captured_at;
+    /// Fills `picture` from `shot`, or keeps the current one when `shot` is `None`; false when there is none to encode.
+    fn load_picture(&mut self, shot: Option<&Shot>) -> bool {
+        let Some(shot) = shot else {
+            return self.has_picture;
         };
-        if let Err(error) = self.picture.fill(frame) {
+        if let Err(error) = self.picture.fill(&shot.frame) {
             tracing::warn!(?error, "webrtc live view: frame refused");
             self.count_failed();
-            return None;
+            return false;
         }
-        Some(frame.captured_at)
+        true
     }
 
-    fn publish(&self, encoded: EncodedFrame, duration: Duration, elapsed: Duration, bitrate_bps: u32) {
+    fn publish(&mut self, encoded: EncodedFrame, at: Instant, elapsed: Duration, bitrate_bps: u32) {
         let (width, height) = (self.picture.width as u32, self.picture.height as u32);
         {
             let mut stats = lock(&self.shared.stats);
@@ -355,8 +475,11 @@ impl Pipeline {
         }
         #[cfg(test)]
         self.shared.stats_changed.notify_waiters();
+        let bytes = encoded.data.len();
         // No receiver is normal (no viewer yet); the next subscriber asks for a keyframe.
-        let _ = self.shared.out.send(Arc::new(EncodedSample { data: encoded.data, keyframe: encoded.keyframe, duration, width, height }));
+        if self.shared.out.send(Arc::new(EncodedSample { data: encoded.data, keyframe: encoded.keyframe, at, width, height })).is_ok() {
+            self.link.add(bytes, Instant::now());
+        }
     }
 
     fn encoder_failed(&mut self, error: MediaError) {
@@ -373,9 +496,22 @@ impl Pipeline {
     }
 
     fn reset_for_new_source(&mut self) {
-        self.last_encoded = None;
         self.last_encode_at = None;
-        self.picture_captured_at = None;
+        self.has_picture = false;
+    }
+
+    /// When the next encode's slot opens, on this thread's clock: that of a newer frame (`held`), else the still picture's next one.
+    /// Encodes are at least one interval apart however late frames arrive, so load can delay pictures but never exceed the cap.
+    fn next_encode(&self, params: &EncodingParams, held: bool) -> Option<Instant> {
+        let interval = min_interval(params);
+        let slot = if held {
+            self.last_encode_at.zip(interval).map(|(last, interval)| last + interval)
+        } else {
+            let watched = self.shared.out.receiver_count() > 0;
+            let last = self.last_encode_at.filter(|_| self.only_changes && watched && self.has_picture)?;
+            Some(last + self.still.pause(interval.unwrap_or(UNCAPPED_PAUSE)))
+        };
+        Some(slot.max(self.link.empty_at()).unwrap_or_else(Instant::now))
     }
 }
 
@@ -384,36 +520,30 @@ fn min_interval(params: &EncodingParams) -> Option<Duration> {
 }
 
 async fn media_loop(shared: Arc<Shared>, mut frames: watch::Receiver<Option<Shot>>) {
-    let mut pipeline =
-        Pipeline { shared: Arc::clone(&shared), picture: I420Buf::new(), encoder: None, last_encoded: None, last_encode_at: None, picture_captured_at: None };
+    let mut pipeline = Pipeline::new(Arc::clone(&shared));
     // The picture already on the source when this viewer joined is its first.
     frames.mark_changed();
     let mut source_open = true;
     let mut generation = None;
     let mut last_seq = 0u64;
-    // The newest frame that arrived inside its predecessor's slot, and when its slot opens.
-    let mut held: Option<Arc<VideoFrame>> = None;
-    let mut held_until: Option<tokio::time::Instant> = None;
+    // The newest frame not yet encoded: it waits for its slot, and a newer one takes its place.
+    let mut held: Option<Shot> = None;
     loop {
         let round = read_control(&shared);
         if round.stopped {
             break;
         }
-        if round.keyframe_pending {
+        pipeline.link.follow(round.path_bps, Instant::now());
+        // A request made before there is a picture waits for the first one.
+        if round.keyframe_pending && (held.is_some() || pipeline.has_picture) {
             // The newest picture again: a still screen sends no new frame to carry it.
-            held_until = None;
-            let frame = held.take();
-            pipeline.encode(frame.as_deref(), round.target_bps);
+            let shot = held.take();
+            pipeline.encode(shot.as_ref(), round.target_bps);
         }
+        let slot = pipeline.next_encode(&round.params, held.is_some()).map(tokio::time::Instant::from_std);
         tokio::select! {
             biased;
             _ = shared.wake.notified() => {}
-            _ = mixdog_rt::time::sleep_until(held_until.unwrap_or_else(tokio::time::Instant::now)), if held_until.is_some() => {
-                held_until = None;
-                if let Some(frame) = held.take() {
-                    pipeline.encode(Some(&frame), round.target_bps);
-                }
-            }
             changed = frames.changed(), if source_open => {
                 if changed.is_err() {
                     source_open = false;
@@ -423,53 +553,224 @@ async fn media_loop(shared: Arc<Shared>, mut frames: watch::Receiver<Option<Shot
                 let Some(shot) = shot else {
                     // The source was replaced and has no picture yet.
                     held = None;
-                    held_until = None;
                     pipeline.reset_for_new_source();
                     continue;
                 };
                 if generation != Some(shot.generation) {
                     generation = Some(shot.generation);
                     held = None;
-                    held_until = None;
                     pipeline.reset_for_new_source();
                     last_seq = shot.frame.seq.saturating_sub(1);
                 }
+                pipeline.only_changes = shot.only_changes;
                 // Frames the source made while this viewer was busy were replaced by this one.
                 let skipped = shot.frame.seq.saturating_sub(last_seq).max(1);
                 last_seq = shot.frame.seq;
+                let replaced = held.replace(shot).is_some();
                 {
                     let mut stats = lock(&shared.stats);
                     stats.frames_captured += skipped;
-                    stats.frames_superseded += skipped - 1;
+                    stats.frames_superseded += skipped - 1 + u64::from(replaced);
                 }
-                let newest = shot.frame;
-                // The cap is on the encoder's own clock: encodes are at least one interval apart
-                // however late frames arrive, so load can delay pictures but never exceed the cap.
-                let slot = min_interval(&round.params)
-                    .zip(pipeline.last_encode_at)
-                    .map(|(interval, last)| last + interval)
-                    .filter(|slot| *slot > Instant::now());
-                match slot {
-                    Some(slot) => {
-                        // Too soon after the last picture: only the newest of a burst is kept.
-                        if held.replace(newest).is_some() {
-                            lock(&shared.stats).frames_superseded += 1;
-                            #[cfg(test)]
-                            shared.stats_changed.notify_waiters();
-                        }
-                        // The slot opens once; later frames of the burst replace the held picture
-                        // without pushing the slot back.
-                        held_until.get_or_insert_with(|| tokio::time::Instant::from_std(slot));
-                    }
-                    None => {
-                        if held.take().is_some() {
-                            lock(&shared.stats).frames_superseded += 1;
-                        }
-                        held_until = None;
-                        pipeline.encode(Some(&newest), round.target_bps);
-                    }
-                }
+                #[cfg(test)]
+                shared.stats_changed.notify_waiters();
+            }
+            _ = mixdog_rt::time::sleep_until(slot.unwrap_or_else(tokio::time::Instant::now)), if slot.is_some() => {
+                let shot = held.take();
+                pipeline.encode(shot.as_ref(), round.target_bps);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use async_trait::async_trait;
+    use mixdog_core_api::domain::media::FrameSourceKind;
+    use mixdog_core_api::domain::media::PixelFormat;
+    use mixdog_core_api::domain::media::VideoFrame;
+    use tokio::sync::mpsc;
+
+    use super::*;
+
+    /// A test bound, not a protocol timer.
+    const BOUND: Duration = Duration::from_secs(20);
+
+    /// A capture that hands over what the test sends.
+    struct Scripted {
+        frames: mpsc::UnboundedReceiver<VideoFrame>,
+        only_changes: bool,
+    }
+
+    #[async_trait]
+    impl MediaFrameSource for Scripted {
+        fn kind(&self) -> FrameSourceKind {
+            FrameSourceKind::Screen { display: 0 }
+        }
+
+        fn only_changes(&self) -> bool {
+            self.only_changes
+        }
+
+        async fn next_frame(&mut self) -> Result<Option<VideoFrame>, MediaError> {
+            Ok(self.frames.recv().await)
+        }
+    }
+
+    fn capture(only_changes: bool) -> (mpsc::UnboundedSender<VideoFrame>, Arc<SharedSource>) {
+        let (tx, frames) = mpsc::unbounded_channel();
+        (tx, SharedSource::start(Box::new(Scripted { frames, only_changes })))
+    }
+
+    fn frame(width: u32, height: u32, seq: u64, data: Vec<u8>) -> VideoFrame {
+        let captured_at = Duration::from_millis(20) * seq as u32;
+        VideoFrame { width, height, stride: width * 4, format: PixelFormat::Bgrx, data: Bytes::from(data), seq, captured_at }
+    }
+
+    /// A picture with nothing in common with the others: some 9 to 75 kB at any bitrate.
+    fn noise(seq: u64) -> VideoFrame {
+        let mut state = seq;
+        let data = std::iter::repeat_with(|| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 56) as u8
+        });
+        frame(320, 240, seq, data.take(320 * 240 * 4).collect())
+    }
+
+    async fn next(viewer: &mut Subscription) -> Arc<EncodedSample> {
+        mixdog_rt::time::timeout(BOUND, viewer.next()).await.expect("a picture within the bound").expect("the track runs")
+    }
+
+    #[test]
+    fn a_picture_waits_until_the_path_has_carried_the_ones_before_it() {
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        let wait = |link: &LinkQueue, now: Instant| link.empty_at().map_or(0, |empty| empty.saturating_duration_since(now).as_millis());
+        let mut link = LinkQueue::new(start);
+        link.follow(None, start);
+        link.add(100_000, start);
+        assert_eq!(wait(&link, start), 0, "nothing is known of the path");
+        // 100 kB in 85 packets are 808_840 bits, a tenth of a second of the path goes at once.
+        link.follow(Some(1_000_000), start);
+        assert_eq!(wait(&link, start), 708);
+        link.follow(Some(2_000_000), after(100));
+        assert_eq!(wait(&link, after(100)), 304, "what is left goes at the new rate");
+        link.follow(Some(2_000_000), after(500));
+        assert_eq!(wait(&link, after(500)), 0);
+    }
+
+    #[test]
+    fn changes_the_path_carries_never_wait_for_it() {
+        let start = Instant::now();
+        let mut link = LinkQueue::new(start);
+        for n in 0..300 {
+            let now = start + Duration::from_millis(33) * n;
+            link.follow(Some(12_000_000), now);
+            assert!(link.empty_at().is_none_or(|empty| empty <= now), "picture {n}");
+            link.add(45_000, now);
+        }
+    }
+
+    #[test]
+    fn a_still_picture_is_encoded_again_for_a_bounded_run_and_then_once_a_second() {
+        let interval = Duration::from_millis(33);
+        let run = |mut still: Still| {
+            let mut encodes = 0;
+            while still.pause(interval) < STILL_INTERVAL {
+                still.encoded(false, false);
+                encodes += 1;
+            }
+            encodes
+        };
+        let after = |changes: &[bool]| {
+            let mut still = Still::default();
+            changes.iter().for_each(|overspent| still.encoded(true, *overspent));
+            still
+        };
+        assert_eq!(run(after(&[false])), TOUCH_UP);
+        assert_eq!(run(after(&[true])), SHARPEN);
+        assert_eq!(run(after(&[true, false])), SHARPEN, "a caret after a scroll leaves the scroll's run alone");
+        assert_eq!(after(&[false]).pause(interval), interval * 2, "the source's next picture comes first");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn motion_the_path_cannot_carry_costs_frames_and_the_newest_one_still_arrives() {
+        const PATH_BPS: u32 = 2_000_000;
+        let tokens = mixdog_rt::testing::tokens();
+        let (frames, shared) = capture(false);
+        let track = Vp8Track::start(tokens.media_thread, Arc::clone(&shared)).unwrap();
+        let mut viewer = track.subscribe();
+        viewer.report_bitrate(PATH_BPS);
+        let start = Instant::now();
+        let motion = tokio::spawn(async move {
+            for seq in 0..15 {
+                frames.send(noise(seq)).unwrap();
+                mixdog_rt::time::sleep(Duration::from_millis(20)).await;
+            }
+            // The newest one is told by its size.
+            frames.send(frame(64, 48, 15, vec![90; 64 * 48 * 4])).unwrap();
+            frames
+        });
+        let mut older_bits = 0.0;
+        loop {
+            let picture = next(&mut viewer).await;
+            let carried = f64::from(PATH_BPS) * start.elapsed().as_secs_f64() + LinkQueue::burst(PATH_BPS);
+            assert!(older_bits <= carried, "a picture queues behind older ones: {older_bits} bits, {carried} carried");
+            older_bits += (picture.data.len() * 8) as f64;
+            if picture.width == 64 {
+                break;
+            }
+        }
+        drop(motion.await);
+        shared.stop();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_requested_keyframe_does_not_wait_for_the_path() {
+        const PATH_BPS: u32 = 10_000;
+        let tokens = mixdog_rt::testing::tokens();
+        let (frames, shared) = capture(false);
+        let track = Vp8Track::start(tokens.media_thread, Arc::clone(&shared)).unwrap();
+        let mut viewer = track.subscribe();
+        viewer.report_bitrate(PATH_BPS);
+        frames.send(noise(0)).unwrap();
+        let first = next(&mut viewer).await;
+        assert!(first.keyframe && (first.data.len() * 8) as u64 > u64::from(PATH_BPS) * BOUND.as_secs(), "the path is busy past the test's bound");
+        viewer.need_keyframe();
+        assert!(next(&mut viewer).await.keyframe);
+        shared.stop();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_source_of_the_same_size_goes_on_in_the_stream() {
+        let tokens = mixdog_rt::testing::tokens();
+        let (frames, shared) = capture(false);
+        let track = Vp8Track::start(tokens.media_thread, Arc::clone(&shared)).unwrap();
+        let mut viewer = track.subscribe();
+        frames.send(noise(0)).unwrap();
+        assert!(next(&mut viewer).await.keyframe);
+        let (tx, frames) = mpsc::unbounded_channel();
+        shared.set_source(Box::new(Scripted { frames, only_changes: false }));
+        tx.send(noise(1)).unwrap();
+        assert!(!next(&mut viewer).await.keyframe);
+        shared.stop();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_still_picture_goes_on_getting_sharper_and_a_late_viewer_gets_it_whole() {
+        let tokens = mixdog_rt::testing::tokens();
+        let (frames, shared) = capture(true);
+        let track = Vp8Track::start(tokens.media_thread, Arc::clone(&shared)).unwrap();
+        let mut viewer = track.subscribe();
+        frames.send(noise(0)).unwrap();
+        assert!(next(&mut viewer).await.keyframe);
+        for _ in 0..3 {
+            assert!(!next(&mut viewer).await.keyframe, "the same picture again, without a new frame");
+        }
+        let late = Vp8Track::start(tokens.media_thread, Arc::clone(&shared)).unwrap();
+        let whole = next(&mut late.subscribe()).await;
+        assert!(whole.keyframe && (whole.width, whole.height) == (320, 240));
+        assert_eq!(track.stats().frames_captured, 1);
+        shared.stop();
     }
 }

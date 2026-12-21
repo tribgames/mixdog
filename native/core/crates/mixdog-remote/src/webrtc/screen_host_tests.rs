@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
@@ -132,6 +133,10 @@ struct Env {
     reports: Log,
     session: AtomicU64,
     peers: AtomicU64,
+    /// The phone's relay connection is only kept for its return.
+    away: AtomicBool,
+    /// The armed timer, run by hand as handle 1.
+    timer: Mutex<Option<Arc<dyn Fn(u64) + Send + Sync>>>,
 }
 
 impl Env {
@@ -150,11 +155,14 @@ impl HostEnv for Env {
         if let DesktopSignal::Offer { connection, .. } = signal {
             self.note(format!("offer {client} {}", connection.generation));
         }
+        if let DesktopSignal::Close { reason, retry_after_ms, .. } = signal {
+            self.note(format!("told {} retry {retry_after_ms:?}", reason.wire_name()));
+        }
         Box::pin(async { Ok(()) })
     }
 
     fn source(&self, source: &Source, _client: &str, _signal: &str) -> Option<Arc<dyn VideoSource>> {
-        matches!(source, Source::Screen { screen_id } if screen_id == "0")
+        matches!(source, Source::Screen { screen_id } if screen_id == "0" || screen_id == "1")
             .then(|| Arc::new(Screen { log: self.log.clone(), session: self.session.load(Ordering::Relaxed) }) as Arc<dyn VideoSource>)
     }
 
@@ -199,16 +207,28 @@ impl HostEnv for Env {
         0.0
     }
 
-    fn set_timer(&self, _ms: u64, _run: Arc<dyn Fn(u64) + Send + Sync>) -> u64 {
+    fn set_timer(&self, _ms: u64, run: Arc<dyn Fn(u64) + Send + Sync>) -> u64 {
+        *self.timer.lock().unwrap() = Some(run);
         1
     }
 
     fn clear_timer(&self, _handle: u64) {}
+
+    fn away(&self, _client: &str) -> bool {
+        self.away.load(Ordering::Relaxed)
+    }
 }
 
 fn host_with_env() -> (LiveHost, Arc<Env>) {
     let log = Log::default();
-    let env = Arc::new(Env { log, reports: Log::default(), session: AtomicU64::new(1), peers: AtomicU64::new(0) });
+    let env = Arc::new(Env {
+        log,
+        reports: Log::default(),
+        session: AtomicU64::new(1),
+        peers: AtomicU64::new(0),
+        away: AtomicBool::new(false),
+        timer: Mutex::default(),
+    });
     (LiveHost::new(env.clone()), env)
 }
 
@@ -311,6 +331,58 @@ async fn a_newer_screen_start_after_failure_opens_a_fresh_viewer_without_stoppin
     host.sender_event(SenderEvent::Offer { connection_id: "connection-id-0002".into(), sdp: sdp() });
     assert!(saw(&log, "offer client-1 1"), "the replacement starts with generation one");
     assert!(!saw(&log, "stop session 1"));
+}
+
+fn peer_fails(host: &LiveHost, connection_id: &str) {
+    host.sender_event(SenderEvent::Failed { connection_id: connection_id.into(), reason: super::signal::CloseReason::IceFailed, detail: None });
+}
+
+#[tokio::test]
+async fn an_away_phone_is_told_it_may_try_again_before_its_failed_screen_ends() {
+    let (host, env) = host_with_env();
+    promoted(&host, &env.log).await;
+    env.away.store(true, Ordering::Relaxed);
+    peer_fails(&host, CONNECTION);
+    host.end_vanished_screens();
+    assert!(!saw(&env.log, "stop session"), "the view is still handing back");
+    let demoted = env.timer.lock().unwrap().take().expect("the hand-back is timed");
+    demoted(1);
+    host.end_vanished_screens();
+    assert!(saw(&env.log, "stop session 1"));
+    let told: Vec<String> = entries(&env.log).into_iter().filter(|entry| entry.starts_with("told ")).collect();
+    assert_eq!(told, ["told ice-failed retry Some(0)"], "the only close the phone finds on its return");
+}
+
+#[tokio::test]
+async fn a_start_that_fails_while_the_phone_is_away_says_nothing_of_the_path() {
+    let (host, env) = host_with_env();
+    host.signal(CLIENT, &screen_ready(1), &[]).await.unwrap();
+    peer_fails(&host, CONNECTION);
+    assert!(saw(&env.log, "told ice-failed retry None"), "the phone is there and the path does not work");
+    host.signal(CLIENT, &screen_ready(2), &[]).await.unwrap();
+    env.away.store(true, Ordering::Relaxed);
+    peer_fails(&host, "connection-id-0002");
+    assert!(saw(&env.log, "told ice-failed retry Some(0)"));
+}
+
+#[tokio::test]
+async fn only_the_screens_whose_view_failed_end_with_a_phone_that_is_away() {
+    let (host, env) = host_with_env();
+    let other = ClientSignal::Ready {
+        source: Source::Screen { screen_id: "1".into() },
+        receive_codecs: vec!["video/VP8".into()],
+        video_limit: None,
+        viewer_attempt: Some(2),
+    };
+    host.signal(CLIENT, &screen_ready(1), &[]).await.unwrap();
+    host.signal(CLIENT, &other, &[]).await.unwrap();
+    peer_fails(&host, CONNECTION);
+    host.end_vanished_screens();
+    assert!(!saw(&env.log, "source-closed"), "the phone is there and may try again");
+    env.away.store(true, Ordering::Relaxed);
+    host.end_vanished_screens();
+    assert!(saw(&env.log, "source-closed screen:0 session 1"));
+    assert!(!saw(&env.log, "source-closed screen:1") && !saw(&env.log, "close connection-id-0002"), "the other display's view works on");
 }
 
 #[tokio::test]

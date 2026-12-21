@@ -13,8 +13,8 @@ use super::convert::I420Buf;
 pub const MIN_BITRATE_BPS: u32 = 100_000;
 /// Target before any limit or estimate narrows it.
 pub const DEFAULT_BITRATE_BPS: u32 = 2_500_000;
-/// Cadence libvpx's rate control assumes; the actual pacing is the track's `max_framerate`.
-const RATE_CONTROL_FPS: usize = 30;
+/// Cadence libvpx's rate control assumes; the actual pacing is the track's.
+pub(super) const RATE_CONTROL_FPS: usize = 30;
 
 pub struct EncodedFrame {
     pub data: Bytes,
@@ -45,7 +45,8 @@ impl Vp8Encoder {
         config.cpu_used = Some(8);
         config.threads = NonZeroUsize::new(2);
         // No keyframe timer: keyframes come from requests (new viewer, picture loss, size
-        // change); loss is repaired by NACK.
+        // change); loss is repaired by NACK. Left out, libvpx makes one every 128 pictures.
+        config.keyframe_interval = NonZeroUsize::new(i32::MAX as usize);
         config.error_resilient = false;
         vpx::Encoder::new(config).map_err(|e| encoder_error("vp8 init", e))
     }
@@ -122,6 +123,14 @@ mod tests {
         assert!(!delta.keyframe);
         let forced = encoder.encode(&gradient(64, 48, 2), true).unwrap().unwrap();
         assert!(forced.keyframe);
+    }
+
+    #[test]
+    fn no_keyframe_comes_unasked() {
+        let mut encoder = Vp8Encoder::new(64, 48, 500_000).unwrap();
+        let picture = gradient(64, 48, 0);
+        let keyframes: Vec<_> = (0..300).filter(|_| encoder.encode(&picture, false).unwrap().unwrap().keyframe).collect();
+        assert_eq!(keyframes, [0]);
     }
 
     #[test]
