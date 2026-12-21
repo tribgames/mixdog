@@ -7,13 +7,17 @@
 //! task of its own, so a caller that goes away cannot leave the disk and the shared state apart.
 //!
 //! Client activity (`touch_client`, version reports) is not a credential: it is applied to the shared state at once and written on
-//! a 250 ms beat, so a fleet redial is not one whole-file rewrite per desktop.
+//! a 250 ms beat, so a fleet redial is not one whole-file rewrite per desktop. The time a browser was last seen is only shown and
+//! sorted by: with nothing else changed it is written when the one in the file is an hour old ([`SEEN_REFRESH_MS`]), with any other
+//! write and at an orderly stop, so after a crash it can be up to an hour behind. An unchanged version report within that hour is
+//! dropped.
 
 mod auth;
 mod devices;
 mod persistence;
 mod version;
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -57,13 +61,25 @@ pub struct RegisteredClient {
 /// The write did not land (already logged); the mutation was not applied.
 struct NotPersisted;
 
+/// The `lastSeenAt` the file holds, by device and browser id.
+type StoredSeen = HashMap<(String, String), f64>;
+
 struct State {
     devices: Devices,
     /// Client activity applied to `devices` since start, and how much of it is on disk.
     dirty: u64,
     saved: u64,
+    /// The browsers seen since the file was last written.
+    stored_seen: StoredSeen,
     /// The pending debounced write, if any.
     timer: Option<tokio::task::AbortHandle>,
+}
+
+impl State {
+    /// Puts back what a write took and did not land: the file still holds those times, whatever was seen since.
+    fn not_written(&mut self, stored_seen: StoredSeen) {
+        self.stored_seen.extend(stored_seen);
+    }
 }
 
 struct Inner {
@@ -104,15 +120,20 @@ impl Inner {
     /// Applies `apply` to a copy, writes the copy and, only once it is on disk, applies `apply` to the shared state.
     async fn commit<R: Send + 'static>(&self, apply: impl Fn(&mut Devices) -> Change<R>) -> Result<R, NotPersisted> {
         let _queue = self.writer.lock().await;
-        let (mut draft, generation) = {
-            let state = self.state();
-            (state.devices.clone(), state.dirty)
+        let (mut draft, generation, stored_seen) = {
+            let mut state = self.state();
+            let stored_seen = std::mem::take(&mut state.stored_seen);
+            (state.devices.clone(), state.dirty, stored_seen)
         };
         let result = match apply(&mut draft) {
-            Change::Keep(result) => return Ok(result),
+            Change::Keep(result) => {
+                self.state().not_written(stored_seen);
+                return Ok(result);
+            }
             Change::Write(result) => result,
         };
         if let Err(error) = self.write_rows(draft.into_rows()).await {
+            self.state().not_written(stored_seen);
             log_failure(&error);
             return Err(NotPersisted);
         }
@@ -131,15 +152,20 @@ impl Inner {
     /// `save`: the shared state to disk, whatever is pending. The pending beat is cleared first.
     async fn save(&self) -> io::Result<()> {
         let _queue = self.writer.lock().await;
-        let (rows, generation) = {
+        let (rows, generation, stored_seen) = {
             let mut state = self.state();
             if let Some(timer) = state.timer.take() {
                 timer.abort();
             }
-            (state.devices.rows().clone(), state.dirty)
+            let stored_seen = std::mem::take(&mut state.stored_seen);
+            (state.devices.rows().clone(), state.dirty, stored_seen)
         };
-        self.write_rows(rows).await?;
+        let written = self.write_rows(rows).await;
         let mut state = self.state();
+        if let Err(error) = written {
+            state.not_written(stored_seen);
+            return Err(error);
+        }
         state.saved = state.saved.max(generation);
         Ok(())
     }
@@ -178,7 +204,7 @@ impl DeviceStore {
         let path = data_dir.join("devices.json");
         let read_path = path.clone();
         let rows = lane_job(io, move |lane| persistence::load(lane, &read_path)).await.map_err(|error| LoadError(error.to_string()))?.map_err(LoadError)?;
-        let state = State { devices: Devices::from_rows(rows), dirty: 0, saved: 0, timer: None };
+        let state = State { devices: Devices::from_rows(rows), dirty: 0, saved: 0, stored_seen: StoredSeen::new(), timer: None };
         Ok(Self { inner: Arc::new(Inner { path, io, state: Mutex::new(state), writer: tokio::sync::Mutex::new(()) }) })
     }
 
@@ -296,14 +322,23 @@ impl DeviceStore {
         Some(RegisteredClient { token, client })
     }
 
-    /// `touchClient`: the browser was seen now; a profile field that is set replaces the stored one. Persisted on the debounced beat.
+    /// `touchClient`: the browser was seen now; a profile field that is set replaces the stored one. Persisted on the debounced beat
+    /// when a field changed or the time in the file is older than [`SEEN_REFRESH_MS`], else with the next write.
     pub fn touch_client(&self, device_id: &str, client_id: &str, profile: &ProfileInput) -> bool {
+        self.touch_client_at(device_id, client_id, profile, now_ms())
+    }
+
+    /// [`Self::touch_client`] at a given time.
+    pub fn touch_client_at(&self, device_id: &str, client_id: &str, profile: &ProfileInput, now: i64) -> bool {
         let mut state = self.inner.state();
-        if !state.devices.touch_client(device_id, client_id, profile, now_ms()) {
-            return false;
+        let Some(touched) = state.devices.touch_client(device_id, client_id, profile, now) else { return false };
+        let stored = *state.stored_seen.entry((device_id.to_owned(), client_id.to_owned())).or_insert(touched.previously_seen);
+        // Activity whose write failed is tried again with whatever comes next.
+        let owed = state.saved < state.dirty;
+        if touched.renamed || owed || now as f64 - stored >= SEEN_REFRESH_MS {
+            state.dirty += 1;
+            schedule_save(&self.inner, &mut state);
         }
-        state.dirty += 1;
-        schedule_save(&self.inner, &mut state);
         true
     }
 

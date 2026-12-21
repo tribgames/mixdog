@@ -19,8 +19,8 @@ use tokio::task::JoinHandle;
 
 use super::codec::{FrameError, OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, Receiver, ReceiverError, ReceiverEvent, close_payload, frame_header};
 
-/// The size of one read from the transport (Node reads sockets in chunks of up to 64 KiB).
-const READ_CHUNK: usize = 64 * 1024;
+/// The size of one read from the transport, held by every open socket: one TLS record, the most a TLS stream hands over at once.
+const READ_CHUNK: usize = 16 * 1024;
 /// A frame up to this size is written as one buffer (header and payload), as a corked pair of writes leaves it.
 const COALESCE_LIMIT: usize = 64 * 1024;
 

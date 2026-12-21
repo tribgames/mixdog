@@ -2,8 +2,8 @@
 //! diagnostics, and returns the [`RunningRelay`]; [`router`] routes requests, [`upgrade`] handles the `/desktop` and `/hookleg`
 //! upgrades, and [`run_cli`] is the command line entry. [`spawn`] starts a relay inside a process that already runs the executors.
 //!
-//! The process installs no SIGTERM or SIGINT handler: a stop from systemd ends it, and the debounce window of the device store can
-//! be lost.
+//! A stop from systemd (SIGTERM) saves the device store and ends the process: what is only in memory by then is the client activity
+//! the store has not written yet. The legs are not closed one by one, since every moment of that would be downtime of a restart.
 
 mod router;
 mod start;
@@ -49,7 +49,22 @@ mod tests {
     }
 }
 
-/// Runs the relay from the process environment until the process ends.
+/// Resolves when the system asks the process to stop. Until this has been called, and where there is no such request, the default
+/// action ends the process.
+#[cfg(unix)]
+fn stop_requested() -> std::io::Result<impl Future<Output = ()>> {
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    Ok(async move {
+        terminate.recv().await;
+    })
+}
+
+#[cfg(not(unix))]
+fn stop_requested() -> std::io::Result<impl Future<Output = ()>> {
+    Ok(std::future::pending())
+}
+
+/// Runs the relay from the process environment until the system asks it to stop.
 pub fn run_cli() -> ExitCode {
     let config = Config::from_process();
     let (executors, tokens) = match mixdog_rt::exec::boot(RtConfig::detect()) {
@@ -60,8 +75,21 @@ pub fn run_cli() -> ExitCode {
         }
     };
     executors.handle(TaskClass::Work).block_on(async move {
-        match report(&config, spawn(&config, tokens).await) {
-            Ok(_relay) => std::future::pending::<ExitCode>().await,
+        let started = spawn(&config, tokens).await;
+        // Before the listening line, so that whoever has read it can stop the relay in order.
+        let stop = match stop_requested() {
+            Ok(stop) => stop,
+            Err(error) => {
+                logline::emit(&logline::failed_to_start(&error.to_string()));
+                return ExitCode::from(1);
+            }
+        };
+        match report(&config, started) {
+            Ok(relay) => {
+                stop.await;
+                relay.store().save_or_log().await;
+                ExitCode::SUCCESS
+            }
             Err(code) => code,
         }
     })

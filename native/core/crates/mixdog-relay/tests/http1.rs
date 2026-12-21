@@ -12,6 +12,9 @@ use mixdog_rt::time::{sleep, timeout};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+mod support;
+use support::nothing_listens_on;
+
 // ---- the handler of node-http-echo.mjs ----
 
 #[derive(Default)]
@@ -352,7 +355,7 @@ async fn a_panic_in_a_handler_answers_500_and_the_server_keeps_serving() {
     })
     .await;
     let text = exchange_open(addr, b"GET /boom HTTP/1.1\r\nHost: h\r\n\r\nGET /ok HTTP/1.1\r\nHost: h\r\n\r\n", 2).await;
-    let expected_500 = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain; charset=utf-8\r\nDate: <date>\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nTransfer-Encoding: chunked\r\n\r\nf\r\nInternal error.\r\n0\r\n\r\n";
+    let expected_500 = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain; charset=utf-8\r\nDate: <date>\r\nConnection: keep-alive\r\nKeep-Alive: timeout=60\r\nTransfer-Encoding: chunked\r\n\r\nf\r\nInternal error.\r\n0\r\n\r\n";
     assert!(text.starts_with(expected_500), "{text:?}");
     assert!(text.ends_with("\r\n\r\nfine"), "{text:?}");
     server.terminate_connections();
@@ -490,7 +493,84 @@ async fn closing_the_server_closes_idle_connections_and_stops_listening() {
     assert_eq!(latin1_text(&body), "ok", "{head}");
     assert!(timeout(Duration::from_secs(5), server.close()).await.is_ok(), "close() resolved");
     assert_eq!(stream.read(&mut chunk).await.unwrap_or(0), 0, "the idle connection was closed");
-    assert!(TcpStream::connect(addr).await.is_err(), "nothing listens any more");
+    assert!(nothing_listens_on(addr.port()).await, "nothing listens any more");
+}
+
+#[test]
+fn an_idle_connection_lives_65_s_and_the_client_is_told_to_close_it_first() {
+    let limits = Limits::default();
+    assert_eq!(limits.keep_alive_timeout + limits.keep_alive_buffer, Duration::from_secs(65));
+    assert!(limits.keep_alive_buffer >= Duration::from_secs(1), "a request sent at the client's own limit still arrives in time");
+}
+
+/// A server whose idle connections end after `told` and `buffer`, and a client that has had one answer from it.
+async fn idle_client(told: Duration, buffer: Duration) -> (Server, TcpStream) {
+    let limits = Limits { keep_alive_timeout: told, keep_alive_buffer: buffer, ..Limits::default() };
+    let server = Server::start(0, None, Arc::new(EchoHandler::default()), limits).await.unwrap();
+    let mut stream = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, server.port())).await.unwrap();
+    stream.write_all(GET).await.unwrap();
+    read_framed_response(&mut stream).await;
+    (server, stream)
+}
+
+#[tokio::test]
+async fn a_request_sent_when_the_time_the_client_was_told_is_over_is_still_answered() {
+    let told = Duration::from_millis(50);
+    let (server, mut stream) = idle_client(told, Duration::from_secs(30)).await;
+    sleep(told * 2).await;
+    stream.write_all(GET).await.unwrap();
+    let (head, _) = timeout(Duration::from_secs(5), read_framed_response(&mut stream)).await.expect("an answer");
+    assert!(head.starts_with("HTTP/1.1 404 "), "{head}");
+    server.terminate_connections();
+}
+
+#[tokio::test]
+async fn a_request_that_crosses_the_idle_close_meets_an_end_and_not_a_reset() {
+    let (server, mut stream) = idle_client(Duration::from_millis(50), Duration::ZERO).await;
+    let mut chunk = [0u8; 64];
+    assert_eq!(timeout(Duration::from_secs(5), stream.read(&mut chunk)).await.expect("the idle close").unwrap(), 0);
+    // The request was on its way when the relay closed.
+    stream.write_all(GET).await.unwrap();
+    assert_eq!(timeout(Duration::from_secs(5), stream.read(&mut chunk)).await.expect("no answer comes").unwrap(), 0);
+    // The connection does not outlive the moment it lingers for.
+    drop(stream);
+    assert!(timeout(Duration::from_secs(5), server.close()).await.is_ok(), "close() resolved");
+}
+
+#[test]
+fn from_4096_connections_on_an_idle_one_lives_6_s() {
+    let limits = Limits::default();
+    assert_eq!(limits.crowd, 4096);
+    assert_eq!(limits.crowded_keep_alive_timeout + limits.crowded_keep_alive_buffer, Duration::from_secs(6));
+}
+
+#[tokio::test]
+async fn a_connection_already_idle_when_the_server_fills_is_closed_after_the_short_time() {
+    let short = Duration::from_millis(50);
+    let limits = Limits {
+        keep_alive_timeout: Duration::from_secs(30),
+        crowd: 3,
+        crowded_keep_alive_timeout: short,
+        crowded_keep_alive_buffer: Duration::ZERO,
+        ..Limits::default()
+    };
+    let server = Server::start(0, None, Arc::new(EchoHandler::default()), limits).await.unwrap();
+    let connect = || TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, server.port()));
+    let mut idle = connect().await.unwrap();
+    idle.write_all(GET).await.unwrap();
+    let (head, _) = read_framed_response(&mut idle).await;
+    assert!(head.contains("Keep-Alive: timeout=30\r\n"), "{head}");
+    let mut chunk = [0u8; 64];
+    assert!(timeout(short * 4, idle.read(&mut chunk)).await.is_err(), "with few connections it stays open");
+
+    // The one that asks comes last, so the server holds all three of these by then, whether or not the idle one has gone.
+    let _waiting = [connect().await.unwrap(), connect().await.unwrap()];
+    let mut asking = connect().await.unwrap();
+    asking.write_all(GET).await.unwrap();
+    let (head, _) = read_framed_response(&mut asking).await;
+    assert!(!head.contains("timeout=30"), "{head}");
+    assert_eq!(timeout(Duration::from_secs(5), idle.read(&mut chunk)).await.expect("the idle close").unwrap(), 0);
+    server.terminate_connections();
 }
 
 // ---- TLS ----
@@ -556,7 +636,7 @@ async fn a_connection_is_kept_alive_across_requests_until_a_response_says_close(
     let text = exchange(addr, b"GET /hello HTTP/1.1\r\nHost: h\r\n\r\nGET /close HTTP/1.1\r\nHost: h\r\n\r\nGET /hello HTTP/1.1\r\nHost: h\r\n\r\n").await;
     // The third request is never read: the second response closes the connection.
     assert_eq!(status_lines(&text), ["HTTP/1.1 200 OK", "HTTP/1.1 200 OK"], "{text}");
-    assert!(text.contains("Connection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 5\r\n\r\nhello"), "{text}");
+    assert!(text.contains("Connection: keep-alive\r\nKeep-Alive: timeout=60\r\nContent-Length: 5\r\n\r\nhello"), "{text}");
     assert!(text.contains("Connection: close\r\n"), "{text}");
     assert!(text.ends_with("bye"), "{text}");
     server.terminate_connections();

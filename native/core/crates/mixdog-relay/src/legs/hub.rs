@@ -932,7 +932,6 @@ impl Hub {
             .iter()
             .map(|(device_id, entry)| DesktopSockets {
                 device_id: device_id.clone(),
-                socket_attached: entry.conn.is_some(),
                 socket_buffered: entry.conn.as_ref().map_or(0, |conn| conn.socket.buffered_amount() as u64),
                 phones: entry
                     .clients

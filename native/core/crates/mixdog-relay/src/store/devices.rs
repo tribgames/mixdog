@@ -20,6 +20,14 @@ pub(super) enum Change<R> {
     Write(R),
 }
 
+/// What [`Devices::touch_client`] did to a browser's record.
+pub(super) struct Touched {
+    /// The `lastSeenAt` it replaced.
+    pub previously_seen: f64,
+    /// A profile field is no longer what it was.
+    pub renamed: bool,
+}
+
 /// `{ deviceId, clientId }` of a per-browser token; the pairing token names no client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientAccess {
@@ -243,24 +251,24 @@ impl Devices {
     }
 
     /// `touchClient`: the browser was seen now, and a profile field that is set replaces the stored one. In memory only: the
-    /// store persists it on its debounced beat.
-    pub(super) fn touch_client(&mut self, device_id: &str, client_id: &str, profile: &ProfileInput, now: i64) -> bool {
-        let Some(client) = self
-            .row_mut(device_id)
-            .and_then(|row| row.get_mut("clients"))
+    /// store decides when it is written. `None` for a browser that is not paired.
+    pub(super) fn touch_client(&mut self, device_id: &str, client_id: &str, profile: &ProfileInput, now: i64) -> Option<Touched> {
+        let client = self
+            .row_mut(device_id)?
+            .get_mut("clients")
             .and_then(Value::as_object_mut)
             .and_then(|clients| clients.get_mut(client_id))
-            .and_then(Value::as_object_mut)
-        else {
-            return false;
-        };
+            .and_then(Value::as_object_mut)?;
+        let mut touched = Touched { previously_seen: finite(client.get("lastSeenAt")).unwrap_or(0.0), renamed: false };
         client.insert("lastSeenAt".to_owned(), Value::Number(Number::from(now)));
         for (key, value) in [("name", &profile.name), ("platform", &profile.platform), ("browser", &profile.browser)] {
             if auth::truthy(value) {
-                client.insert(key.to_owned(), Value::String(clip_field(Some(value), "")));
+                let field = Value::String(clip_field(Some(value), ""));
+                touched.renamed |= client.get(key) != Some(&field);
+                client.insert(key.to_owned(), field);
             }
         }
-        true
+        Some(touched)
     }
 
     /// `listClients`: newest `lastSeenAt` first, equal ones in the order of the file.

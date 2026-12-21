@@ -62,6 +62,8 @@ mixdog-workspace-hack = { version = "0.1", path = "../mixdog-workspace-hack" }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+# The SIGTERM of an orderly stop.
+tokio = { workspace = true, features = ["signal"] }
 
 [dev-dependencies]
 mixdog-rt = { workspace = true, features = ["test-support", "virtual-clock"] }

@@ -25,20 +25,28 @@ use super::head::{self, HeadError, Headers, Parse, ParsedHead};
 use super::response::{ResponseMeta, ResponseWriter, has_word, status_message};
 use super::{Handler, RawIo, Request, UpgradeRequest, refusal_bytes};
 use crate::logline;
+use crate::net::MAX_CONNECTIONS;
 
-/// How long a socket that has been refused or answered with `Connection: close` is read for after its write side is shut,
-/// so that a client still sending does not meet a reset that discards the answer.
+/// How long a socket that has been refused, answered with `Connection: close` or idle too long is read for after its write side is
+/// shut, so that a client still sending does not meet a reset that discards the answer.
 const LINGER: Duration = Duration::from_secs(1);
 
-/// Node's server timeouts.
+/// Node's server timeouts, with a longer keep-alive.
 #[derive(Debug, Clone)]
 pub struct Limits {
     /// `--max-http-header-size`.
     pub max_header_bytes: usize,
-    /// `server.keepAliveTimeout`.
+    /// `server.keepAliveTimeout`: what the client is told (`Keep-Alive: timeout=`), so that it closes an idle socket first. Only a
+    /// client knows whether a request of its own is on the way, so its close cannot cut one off.
     pub keep_alive_timeout: Duration,
-    /// `server.keepAliveTimeoutBuffer`: the idle socket is closed this long after `keep_alive_timeout`.
+    /// `server.keepAliveTimeoutBuffer`: the idle socket is closed this long after `keep_alive_timeout`. It covers the last answer
+    /// still travelling to the client and a request sent just before the client's own limit.
     pub keep_alive_buffer: Duration,
+    /// From this many open connections on, idle sockets have the crowded times (Node's own) instead. An idle TLS socket holds about
+    /// 50 KiB: this many are 200 MiB, a quarter of the service file's `MemoryMax=800M`.
+    pub crowd: usize,
+    pub crowded_keep_alive_timeout: Duration,
+    pub crowded_keep_alive_buffer: Duration,
     /// `server.headersTimeout`.
     pub headers_timeout: Duration,
     /// `server.requestTimeout`.
@@ -49,8 +57,11 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_header_bytes: head::MAX_HEADER_BYTES,
-            keep_alive_timeout: Duration::from_secs(5),
-            keep_alive_buffer: Duration::from_secs(1),
+            keep_alive_timeout: Duration::from_secs(60),
+            keep_alive_buffer: Duration::from_secs(5),
+            crowd: 4096,
+            crowded_keep_alive_timeout: Duration::from_secs(5),
+            crowded_keep_alive_buffer: Duration::from_secs(1),
             headers_timeout: Duration::from_secs(60),
             request_timeout: Duration::from_secs(300),
         }
@@ -221,7 +232,7 @@ impl Lifecycle {
     fn register(self: &Arc<Self>, shared: &Arc<Shared>, permit: Option<OwnedSemaphorePermit>) -> ConnGuard {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         self.live().insert(id, shared.clone());
-        ConnGuard { lifecycle: self.clone(), id, _permit: permit }
+        ConnGuard { lifecycle: self.clone(), id, permit }
     }
 
     pub fn is_closing(&self) -> bool {
@@ -269,7 +280,7 @@ pub struct ConnGuard {
     lifecycle: Arc<Lifecycle>,
     id: u64,
     /// The server's place for this connection, which lasts as long as its descriptor: an upgraded socket keeps it.
-    _permit: Option<OwnedSemaphorePermit>,
+    permit: Option<OwnedSemaphorePermit>,
 }
 
 impl Drop for ConnGuard {
@@ -282,6 +293,8 @@ impl Drop for ConnGuard {
 enum Next {
     Head(Box<ParsedHead>, Instant),
     Refuse(u16),
+    /// The keep-alive time is over.
+    Idle,
     Close,
 }
 
@@ -353,6 +366,12 @@ where
                     self.close_with(Some(refusal_bytes(status, status_message(status)))).await;
                     return;
                 }
+                // Ended, not dropped: a request that crosses the close meets an end with no answer, which a client may send again, and not
+                // a reset. The whole of it is bounded, since a peer that is gone may leave no room even for the end.
+                Next::Idle => {
+                    let _ = timeout(LINGER, self.close_with(None)).await;
+                    return;
+                }
                 Next::Close => return,
             };
             // A request that asks for an upgrade is handed over (an `upgrade` listener exists); `CONNECT` has no listener and
@@ -374,6 +393,18 @@ where
         }
     }
 
+    /// What the client is told of the keep-alive time, and how much later the idle socket is closed, with the connections the server
+    /// holds now (handshakes and upgraded sockets included).
+    fn keep_alive(&self) -> (Duration, Duration) {
+        let place = self.guard.as_ref().and_then(|guard| guard.permit.as_ref());
+        let open = place.map_or(0, |place| MAX_CONNECTIONS - place.semaphore().available_permits());
+        if open >= self.limits.crowd {
+            (self.limits.crowded_keep_alive_timeout, self.limits.crowded_keep_alive_buffer)
+        } else {
+            (self.limits.keep_alive_timeout, self.limits.keep_alive_buffer)
+        }
+    }
+
     /// Reads the next request head: the idle and header timeouts, and what Node answers raw.
     async fn read_head(&mut self) -> Next {
         enum Wake {
@@ -383,6 +414,7 @@ where
             Notified,
         }
         let mut started: Option<Instant> = None;
+        let mut quiet_since = Instant::now();
         loop {
             if !self.buf.is_empty() {
                 let at = *started.get_or_insert_with(Instant::now);
@@ -404,8 +436,18 @@ where
             if shared.is_destroyed() || (self.lifecycle.is_closing() && self.buf.is_empty()) {
                 return Next::Close;
             }
-            // After a response the socket idles for keepAliveTimeout; before the first request it waits for ever.
-            let inactivity = (self.served > 0).then(|| self.limits.keep_alive_timeout + self.limits.keep_alive_buffer);
+            // After a response the socket idles for the keep-alive time; before the first request it waits for ever. The time is looked
+            // at again after every crowded one, so a socket already waiting when the server fills stays that much longer at most.
+            let inactivity = if self.served > 0 {
+                let (told, buffer) = self.keep_alive();
+                let left = (told + buffer).saturating_sub(quiet_since.elapsed());
+                if left.is_zero() {
+                    return Next::Idle;
+                }
+                Some(left.min(self.limits.crowded_keep_alive_timeout + self.limits.crowded_keep_alive_buffer))
+            } else {
+                None
+            };
             let headers_deadline = started.map(|at| at + self.limits.headers_timeout);
             let wake = {
                 let read = async {
@@ -429,12 +471,11 @@ where
                 }
             };
             match wake {
-                Wake::Read(Ok(read)) if read > 0 => {}
+                Wake::Read(Ok(read)) if read > 0 => quiet_since = Instant::now(),
                 // The peer closed: half a head is a bad request, nothing is a quiet end.
                 Wake::Read(_) => return if self.buf.is_empty() { Next::Close } else { Next::Refuse(400) },
-                Wake::Inactive => return Next::Close,
                 Wake::HeadersTimeout => return Next::Refuse(408),
-                Wake::Notified => {}
+                Wake::Inactive | Wake::Notified => {}
             }
         }
     }
@@ -466,7 +507,8 @@ where
             headers: head.headers,
             remote_address: info.remote_address,
             encrypted: info.encrypted,
-            leftover: buf.freeze(),
+            // Copied, so that a leg does not keep the request buffer for its whole life: almost always there is nothing past the head.
+            leftover: Bytes::copy_from_slice(&buf),
             io: Box::new(rd.unsplit(wr)) as Box<dyn RawIo>,
             guard,
         };
@@ -483,7 +525,7 @@ where
             head_request: method == "HEAD",
             keep_alive: keep_alive && !self.lifecycle.is_closing(),
             chunked_by_default: minor == 1 || headers.get("te").is_some_and(|te| has_word(te, "chunked")),
-            keep_alive_secs: self.limits.keep_alive_timeout.as_secs(),
+            keep_alive_secs: self.keep_alive().0.as_secs(),
         };
         let (pump, body) = Pump::new(framing);
         let epoch = self.shared.begin_response();

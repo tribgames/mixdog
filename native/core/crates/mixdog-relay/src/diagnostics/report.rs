@@ -1,7 +1,7 @@
 //! The 30 s socket line: `[relay] sockets 30s phones=N buffered desktop:<8>=..KB phone:<8>=.. loop-p50=..ms ...`, written only
-//! while at least one phone is attached. A cheap watch tick (5 s) starts the lag probe when the first connection (a desktop
-//! leg or a phone) appears and stops it when the last one is gone; each report covers the window since the previous one (or
-//! since sampling started). The buffered values come from a snapshot the legs code passes in.
+//! while at least one phone is attached. A cheap watch tick (5 s) starts the lag probe when the first phone appears and stops it
+//! when the last one is gone, so the probe runs only while its result is written; each report covers the window since the previous
+//! one (or since sampling started). The buffered values come from a snapshot the legs code passes in.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -13,7 +13,7 @@ use crate::js::js_slice;
 use crate::logline::{self, Line, LoopDelay, SocketBuffer};
 
 pub const SOCKET_REPORT_INTERVAL: Duration = Duration::from_secs(30);
-/// How often the relay looks for a connection to start or stop sampling.
+/// How often the relay looks for a phone to start or stop sampling.
 const WATCH_INTERVAL: Duration = Duration::from_secs(5);
 
 /// One phone's socket.
@@ -24,11 +24,10 @@ pub struct PhoneSocket {
     pub buffered: u64,
 }
 
-/// One live desktop entry: its leg socket (if attached) and its phones.
+/// One live desktop entry: its leg socket and its phones.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopSockets {
     pub device_id: String,
-    pub socket_attached: bool,
     /// The leg socket's `buffered_amount` in bytes; 0 when no socket is attached.
     pub socket_buffered: u64,
     pub phones: Vec<PhoneSocket>,
@@ -57,11 +56,6 @@ pub fn collect_sockets(desktops: &[DesktopSockets]) -> (usize, Vec<SocketBuffer>
         }
     }
     (phones, sockets)
-}
-
-/// A desktop leg or a phone is attached.
-fn any_connection(desktops: &[DesktopSockets]) -> bool {
-    desktops.iter().any(|desktop| desktop.socket_attached || !desktop.phones.is_empty())
 }
 
 /// The probe the report reads: [`LagProbe`] in the relay, a scripted one in tests.
@@ -99,7 +93,7 @@ struct State {
 impl State {
     fn tick(&mut self) {
         let desktops = (self.snapshot)();
-        if !any_connection(&desktops) {
+        if desktops.iter().all(|desktop| desktop.phones.is_empty()) {
             if self.sampling {
                 self.probe.stop();
             }
@@ -119,9 +113,6 @@ impl State {
         self.ticks = 0;
         let loop_delay = self.probe.take();
         let (phones, sockets) = collect_sockets(&desktops);
-        if phones == 0 {
-            return;
-        }
         let interval_ms = u64::try_from(self.interval.as_millis()).unwrap_or(u64::MAX);
         (self.write)(&logline::sockets_report(phones, &sockets, &loop_delay, interval_ms));
     }

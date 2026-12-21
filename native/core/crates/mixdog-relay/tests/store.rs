@@ -291,6 +291,87 @@ async fn a_credential_write_carries_pending_activity_and_cancels_the_beat() {
     assert!(!store.save_pending());
     assert_eq!(parsed(&data)[DEVICE]["clients"]["bbbbbbbb"]["name"], "Quiet");
 }
+
+/// The phone of [`node_file_text`], and the time that file holds for it.
+const PHONE: &str = "12345678";
+const PHONE_SEEN: i64 = 1_700_000_000_001;
+const MINUTE: i64 = 60_000;
+
+/// A store opened on a file that holds [`PHONE`], and the directory of the file.
+async fn open_with_a_phone(dir: &Path) -> (DeviceStore, PathBuf) {
+    let data = dir.join("data");
+    testkit::create_dir_all(&data);
+    testkit::write(devices_file(&data), node_file_text("iPhone"));
+    (open(&data).await, data)
+}
+
+fn listed_as_seen_at(store: &DeviceStore, client_id: &str) -> f64 {
+    store.list_clients(DEVICE, &|_| false).into_iter().find(|client| client.id == client_id).expect("the browser is paired").last_seen_at
+}
+
+fn stored_as_seen_at(data: &Path, client_id: &str) -> Option<i64> {
+    parsed(data)[DEVICE]["clients"][client_id]["lastSeenAt"].as_i64()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_phone_that_comes_back_is_written_only_when_the_time_in_the_file_is_an_hour_old() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, data) = open_with_a_phone(dir.path()).await;
+    let seen_at = |minutes: i64| {
+        let now = PHONE_SEEN + minutes * MINUTE;
+        assert!(store.touch_client_at(DEVICE, PHONE, &ProfileInput::default(), now));
+        assert_eq!(listed_as_seen_at(&store, PHONE), now as f64, "the list the PC reads is always exact");
+        store.save_pending()
+    };
+    for minutes in [1, 30, 59] {
+        assert!(!seen_at(minutes), "{minutes} minutes after the stored time nothing is written");
+    }
+    // The hour counts from the time in the file, not from the last connection a minute ago.
+    assert!(seen_at(60));
+    store.save().await.unwrap();
+    assert_eq!(stored_as_seen_at(&data, PHONE), Some(PHONE_SEEN + 60 * MINUTE));
+    // And from the new one after that.
+    assert!(!seen_at(119));
+    assert!(seen_at(120));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_save_of_an_orderly_stop_and_any_credential_write_carry_the_times_not_yet_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, data) = open_with_a_phone(dir.path()).await;
+    assert!(store.touch_client_at(DEVICE, PHONE, &ProfileInput::default(), PHONE_SEEN + 10 * MINUTE));
+    assert!(!store.save_pending());
+    assert!(store.save_or_log().await);
+    assert_eq!(stored_as_seen_at(&data, PHONE), Some(PHONE_SEEN + 10 * MINUTE));
+    assert!(store.touch_client_at(DEVICE, PHONE, &ProfileInput::default(), PHONE_SEEN + 20 * MINUTE));
+    assert!(store.revoke_client(DEVICE, "bbbbbbbb").await);
+    assert_eq!(stored_as_seen_at(&data, PHONE), Some(PHONE_SEEN + 20 * MINUTE));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_write_that_failed_leaves_the_hour_and_an_owed_name_as_they_were() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, data) = open_with_a_phone(dir.path()).await;
+    let seen = ProfileInput::default();
+    assert!(store.touch_client_at(DEVICE, PHONE, &seen, PHONE_SEEN + 30 * MINUTE));
+    block_writes(&data);
+    assert!(store.save().await.is_err());
+    assert!(!store.set_client_token(DEVICE, TOKEN).await);
+    // The file still holds the first time: an hour after that one is due, half an hour after the last is not what counts.
+    assert!(store.touch_client_at(DEVICE, PHONE, &seen, PHONE_SEEN + 60 * MINUTE));
+    assert!(store.save_pending());
+    testkit::remove_file(&data);
+    store.save().await.unwrap();
+    // A new name whose write failed is written with the next thing the phone does, inside the hour or not.
+    block_writes(&data);
+    assert!(store.touch_client_at(DEVICE, PHONE, &ProfileInput::text("Renamed", "", ""), PHONE_SEEN + 61 * MINUTE));
+    assert!(!store.save_or_log().await);
+    testkit::remove_file(&data);
+    assert!(store.touch_client_at(DEVICE, PHONE, &seen, PHONE_SEEN + 62 * MINUTE));
+    assert!(store.save_pending());
+    store.save().await.unwrap();
+    assert_eq!(parsed(&data)[DEVICE]["clients"][PHONE]["name"], "Renamed");
+}
 #[tokio::test]
 async fn a_failed_beat_is_logged_and_the_state_stays_in_memory() {
     let dir = tempfile::tempdir().unwrap();

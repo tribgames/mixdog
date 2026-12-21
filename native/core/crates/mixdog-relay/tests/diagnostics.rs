@@ -34,17 +34,16 @@ impl LoopDelayProbe for FakeProbe {
 type Live = Arc<Mutex<Vec<DesktopSockets>>>;
 type Lines = Arc<Mutex<Vec<String>>>;
 
-fn desktop(id: &str, socket: Option<u64>, phones: &[u64]) -> DesktopSockets {
+fn desktop(id: &str, socket_buffered: u64, phones: &[u64]) -> DesktopSockets {
     DesktopSockets {
         device_id: id.to_owned(),
-        socket_attached: socket.is_some(),
-        socket_buffered: socket.unwrap_or(0),
+        socket_buffered,
         phones: phones.iter().enumerate().map(|(index, buffered)| PhoneSocket { client_id: format!("phone-{index}-xxxxxxxx"), buffered: *buffered }).collect(),
     }
 }
 
 fn desktops(phones: &[u64], desktop_buffered: u64) -> Vec<DesktopSockets> {
-    vec![desktop("desktop-id-1", Some(desktop_buffered), phones), desktop("idle-desktop", Some(99), &[])]
+    vec![desktop("desktop-id-1", desktop_buffered, phones), desktop("idle-desktop", 99, &[])]
 }
 
 fn running(live: &Live, calls: &Calls) -> (SocketDiagnostics, Lines) {
@@ -87,11 +86,10 @@ fn a_long_socket_list_names_the_largest_and_sums_the_rest() {
 
 #[test]
 fn an_id_is_named_by_its_first_eight_utf16_units() {
-    let (phones, sockets) = collect_sockets(&[desktop("\u{1F600}\u{1F600}\u{1F600}\u{1F600}x", None, &[7])]);
+    let (phones, sockets) = collect_sockets(&[desktop("\u{1F600}\u{1F600}\u{1F600}\u{1F600}x", 0, &[7])]);
     assert_eq!(phones, 1);
     assert_eq!(sockets.len(), 2);
     assert_eq!(sockets[0].name, "desktop:\u{1F600}\u{1F600}\u{1F600}\u{1F600}");
-    assert_eq!(sockets[0].buffered_bytes, 0.0, "a leg without a socket buffers nothing");
     assert_eq!(sockets[1].name, "phone:phone-0-");
 }
 
@@ -135,31 +133,30 @@ async fn logs_every_interval_while_a_phone_is_connected_with_each_socket_buffer_
     assert!(!lines[0].contains("idle-des"), "a desktop with no phone is not listed");
 }
 #[tokio::test(start_paused = true)]
-async fn the_lag_probe_runs_only_while_a_pc_or_phone_is_connected() {
+async fn the_lag_probe_runs_only_while_a_phone_is_connected() {
     let live: Live = Arc::default();
     let calls = Calls::default();
     let (diagnostics, lines) = running(&live, &calls);
-    assert!(calls_of(&calls).is_empty(), "an idle relay starts no probe");
+    // PCs alone write no line, so nothing is measured for them.
+    *lock(&live) = vec![desktop("desktop-id-1", 0, &[])];
     watch_ticks(20).await;
-    assert!(calls_of(&calls).is_empty());
-    // A desktop alone is a connection: sampled, but nothing is logged without a phone.
-    *lock(&live) = vec![desktop("desktop-id-1", Some(0), &[])];
-    watch_ticks(6).await;
-    assert_eq!(calls_of(&calls), ["start", "take"]);
-    assert!(lock(&lines).is_empty());
+    assert!(calls_of(&calls).is_empty(), "a relay with no phone starts no probe");
     lock(&live)[0].phones.push(PhoneSocket { client_id: "late-phone".into(), buffered: 5 });
-    watch_ticks(6).await;
+    watch_ticks(1).await;
+    assert_eq!(calls_of(&calls), ["start"]);
+    watch_ticks(5).await;
+    assert_eq!(calls_of(&calls), ["start", "take"]);
     assert_eq!(lock(&lines).len(), 1);
     assert!(lock(&lines)[0].contains("phones=1 "));
-    // The last connection leaves: the probe stops at the next watch tick.
-    lock(&live).clear();
+    // The last phone leaves and its PC stays: the probe stops at the next watch tick.
+    lock(&live)[0].phones.clear();
     watch_ticks(1).await;
     assert_eq!(calls_of(&calls).last(), Some(&"stop"));
     let stopped = calls_of(&calls).len();
     watch_ticks(20).await;
     assert_eq!(calls_of(&calls).len(), stopped);
     // And starts again for the next one.
-    *lock(&live) = vec![desktop("desktop-id-2", Some(0), &[])];
+    *lock(&live) = vec![desktop("desktop-id-2", 0, &[0])];
     watch_ticks(1).await;
     assert_eq!(calls_of(&calls).last(), Some(&"start"));
     diagnostics.stop();

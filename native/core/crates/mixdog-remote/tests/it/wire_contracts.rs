@@ -210,14 +210,14 @@ fn framing_refuses_what_a_conforming_peer_cannot_produce() {
 
 #[test]
 fn the_desktop_redials_with_a_doubling_delay_at_once_after_a_stalled_handshake_and_resets_once_a_leg_holds() {
-    let mut redial = Redial::default();
+    let mut redial = Redial::with_share(|| 1.0);
     let delays: Vec<_> = (0..7).map(|_| redial.after_close(None)).collect();
     assert_eq!(delays, [1, 2, 4, 8, 16, 30, 30].map(Duration::from_secs));
     assert_eq!(RETRY_MAX, Duration::from_secs(30));
     redial.on_open();
     assert_eq!(redial.after_close(None), RETRY_MIN, "an open after ordinary drops restarts the backoff");
 
-    let mut stalled = Redial::default();
+    let mut stalled = Redial::with_share(|| 1.0);
     assert_eq!(stalled.after_close(Some(4010)), Duration::ZERO);
     assert_eq!(stalled.after_close(Some(4010)), Duration::ZERO);
     assert_eq!(stalled.after_close(Some(4010)), RETRY_MIN, "the third stalled close backs off");

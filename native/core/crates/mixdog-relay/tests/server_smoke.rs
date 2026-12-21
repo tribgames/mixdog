@@ -17,6 +17,9 @@ use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+mod support;
+use support::nothing_listens_on;
+
 const SECRET: &str = "0123456789abcdef";
 const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
 
@@ -85,7 +88,7 @@ async fn the_relay_starts_on_port_zero_serves_and_stops() {
     relay.close().await;
     // Closing twice does nothing the second time, and nothing listens any more.
     relay.close().await;
-    assert!(TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, relay.port)).await.is_err());
+    assert!(nothing_listens_on(relay.port).await);
 }
 
 #[tokio::test]
@@ -216,6 +219,60 @@ async fn a_new_device_is_registered_by_its_first_dial_and_the_relay_closes_with_
     assert!(relay.store().is_known(&device), "trust on first use bound the id");
     // The leg is still open: close() terminates it and returns.
     assert!(timeout(Duration::from_secs(10), relay.close()).await.is_ok(), "close() resolved");
+}
+
+/// systemd stops the relay of a deploy with SIGTERM. A phone that connected within the hour of its stored time is only in memory then.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_sigterm_saves_when_a_phone_was_last_seen_and_ends_the_process_in_order() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    const PHONE: &str = "bbbbbbbb";
+    const PHONE_TOKEN: &str = "fedcba9876543210";
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+    testkit::create_dir_all(&data);
+    let devices = data.join("devices.json");
+    let device = uuid();
+    let stored = mixdog_relay::rate_limit::now_ms() - 60_000;
+    let row = serde_json::json!({
+        "secretHash": mixdog_relay::store::sha256_hex(SECRET),
+        "clients": { PHONE: { "tokenHash": mixdog_relay::store::sha256_hex(PHONE_TOKEN), "createdAt": stored, "lastSeenAt": stored } },
+    });
+    testkit::write(&devices, serde_json::json!({ device.as_str(): row }).to_string());
+
+    let mut relay = tokio::process::Command::new(env!("CARGO_BIN_EXE_mixdog-relay"))
+        .env("PORT", "0")
+        .env("DATA_DIR", &data)
+        .env_remove("RENDERER_DIR")
+        .env_remove("RENDERER_RELEASES_DIR")
+        .env_remove("TLS_CERT")
+        .env_remove("TLS_KEY")
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("the relay starts");
+    let mut lines = BufReader::new(relay.stdout.take().unwrap()).lines();
+    let port: u16 = loop {
+        let line = timeout(Duration::from_secs(30), lines.next_line()).await.expect("the relay listens").unwrap().expect("the relay is running");
+        if let Some((_, rest)) = line.split_once("listening on :") {
+            break rest.split(' ').next().unwrap().parse().unwrap();
+        }
+    };
+    let phone = upgrade(&format!("/ws?token={PHONE_TOKEN}&hold=1"), None).replacen("\r\n", "\r\nOrigin: http://relay.test\r\n", 1);
+    let mut stream = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    stream.write_all(phone.as_bytes()).await.unwrap();
+    let mut head = [0u8; 12];
+    timeout(Duration::from_secs(5), stream.read_exact(&mut head)).await.expect("the upgrade is answered").unwrap();
+    assert_eq!(&head, b"HTTP/1.1 101");
+
+    // SAFETY: a signal to the child this test started and has not reaped.
+    assert_eq!(unsafe { libc::kill(relay.id().unwrap() as libc::pid_t, libc::SIGTERM) }, 0);
+    let status = timeout(Duration::from_secs(10), relay.wait()).await.expect("the relay ends with a phone attached").unwrap();
+    assert!(status.success(), "{status}");
+    let saved: serde_json::Value = serde_json::from_str(&testkit::read_string(&devices)).unwrap();
+    let seen = saved[device.as_str()]["clients"][PHONE]["lastSeenAt"].as_i64().unwrap();
+    assert!(seen > stored, "the last connection is in the file: {seen} after {stored}");
 }
 
 #[tokio::test]

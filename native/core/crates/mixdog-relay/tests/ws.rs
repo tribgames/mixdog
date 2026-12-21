@@ -342,29 +342,43 @@ const BIG_FRAME_BYTES: usize = 48 * 1024 * 1024;
 
 /// A peer that writes one huge frame stalls while the server does not read, and finishes once every holder let go.
 async fn stalled_until_released(prepare: impl FnOnce(&WebSocket), partial: impl FnOnce(&WebSocket), release: impl FnOnce(&WebSocket)) {
-    let session = open_session(ServerOptions::new(128 * 1024 * 1024), upgrade(), prepare).await;
+    let (sent, taken) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let session = open_session(ServerOptions::new(128 * 1024 * 1024), upgrade(), |ws| {
+        ws.set_raw_tap(Box::new(ByteCount(Arc::clone(&taken))));
+        prepare(ws);
+    })
+    .await;
     let Session { client, ws, events, server: _server, .. } = session;
     let count = counted_messages(events).await;
     let (_read, mut write) = client.into_split();
     let big = frame_masked(0x82, &vec![7u8; BIG_FRAME_BYTES], Some([0; 4]));
+    let written = Arc::clone(&sent);
     let writer = tokio::spawn(async move {
         // In pieces: Winsock takes one huge non-blocking write whole whatever the peer does with it, so only a stream of
         // modest writes feels the receive window that a server which does not read closes.
         for piece in big.chunks(64 * 1024) {
             write.write_all(piece).await.expect("write the frame");
+            written.fetch_add(piece.len(), Ordering::SeqCst);
         }
         write
     });
-    sleep(Duration::from_millis(600)).await;
+    // Bytes are there to be read from here on: a reader that is not held takes them as they arrive.
+    wait_for_count(&sent, 1).await;
+    sleep(READER_CHANCE).await;
+    assert_eq!(taken.load(Ordering::SeqCst), 0, "the held server reads nothing");
     assert!(!writer.is_finished(), "the peer's writes stall while the server does not read");
     assert_eq!(count.load(Ordering::SeqCst), 0);
     partial(&ws);
-    sleep(Duration::from_millis(400)).await;
+    sleep(READER_CHANCE).await;
+    assert_eq!(taken.load(Ordering::SeqCst), 0, "one holder letting go is not enough");
     assert!(!writer.is_finished(), "one holder letting go is not enough");
     release(&ws);
     let _write = timeout(Duration::from_secs(30), writer).await.expect("the writes complete once reading resumes").expect("writer");
     wait_for_count(&count, 1).await;
 }
+
+/// How long a reader with bytes waiting for it is given to take the first of them.
+const READER_CHANCE: Duration = Duration::from_millis(100);
 
 struct ByteCount(Arc<AtomicUsize>);
 
@@ -379,7 +393,7 @@ impl RawTap for ByteCount {
 /// decided by the reader's own gating, not by timing: one read, however much the peer has queued.
 #[tokio::test(flavor = "current_thread")]
 async fn a_slow_owner_stops_the_socket_being_read() {
-    const READ_CHUNK: usize = 64 * 1024;
+    const READ_CHUNK: usize = 16 * 1024;
     let session = open_session(ServerOptions::new(128 * 1024 * 1024), upgrade(), |_| {}).await;
     let Session { client, ws, mut events, server: _server, .. } = session;
     let taken = Arc::new(AtomicUsize::new(0));

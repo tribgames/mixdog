@@ -69,7 +69,7 @@ fn binary_frames_round_trip_and_caps_reset() {
 
 #[test]
 fn redial_backs_off_and_redials_stalled_handshakes_at_once() {
-    let mut redial = Redial::default();
+    let mut redial = Redial::with_share(|| 1.0);
     assert_eq!(redial.after_close(None), Duration::from_secs(1));
     assert_eq!(redial.after_close(None), Duration::from_secs(2));
     redial.on_stable();
