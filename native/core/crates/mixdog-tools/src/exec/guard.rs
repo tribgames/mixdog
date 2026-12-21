@@ -526,7 +526,8 @@ fn is_loose_quote(c: char) -> bool {
 /// ANSI-C and PowerShell escapes decoded, its quotes ([`is_loose_quote`]) removed and lower-cased, once with its line continuations
 /// (backslash or backtick before a line end) joined and once without; when a word of it is a `gh` program, a word that is not a
 /// flag and holds `merge` or `delete` counts as a deletion, `comment` as a comment, `review` as a review, and an `api` with a
-/// method or field flag as a deletion. A mention is read as the write: a search term, a commit message or a help request asks too.
+/// method or field flag, also bundled with other short flags (`-iX`), as a deletion. A mention is read as the write: a search
+/// term, an endpoint path, a commit message or a help request asks too.
 fn loose_kinds(command: &str) -> Vec<ActionKind> {
     let mut kinds = Vec::new();
     for text in command_texts(command) {
@@ -542,13 +543,7 @@ fn loose_kinds(command: &str) -> Vec<ActionKind> {
             if !words.iter().any(|word| program_name(word) == "gh") {
                 continue;
             }
-            // A path (`repos/o/r/pulls/3/comments`) and the value of a read option (`--json comments`) name no subcommand.
-            let read_value = |at: usize| {
-                at.checked_sub(1).is_some_and(|before| ["--json", "--jq", "-q", "--template", "-t", "--search", "-s", "--label", "-l"].contains(&words[before]))
-            };
-            let mentions = |needle: &str| {
-                words.iter().enumerate().any(|(at, word)| !word.starts_with('-') && !word.contains('/') && !read_value(at) && word.contains(needle))
-            };
+            let mentions = |needle: &str| words.iter().any(|word| !word.starts_with('-') && word.contains(needle));
             if mentions("merge") || mentions("delete") {
                 kinds.push(ActionKind::Delete);
             }
@@ -558,9 +553,9 @@ fn loose_kinds(command: &str) -> Vec<ActionKind> {
             if mentions("review") {
                 kinds.push(ActionKind::Review);
             }
-            let sends = |word: &&str| {
-                ["-x", "--method", "-f", "--field", "--raw-field", "--input"].iter().any(|flag| *word == *flag || word.starts_with(&format!("{flag}=")))
-                    || (!word.starts_with("--") && (word.starts_with("-x") || word.starts_with("-f")))
+            let sends = |word: &&str| match word.strip_prefix("--") {
+                Some(long) => ["method", "field", "raw-field", "input"].iter().any(|flag| long == *flag || long.starts_with(&format!("{flag}="))),
+                None => word.strip_prefix('-').is_some_and(|short| short.chars().take_while(char::is_ascii_alphabetic).any(|c| c == 'x' || c == 'f')),
             };
             if words.contains(&"api") && words.iter().any(sends) {
                 kinds.push(ActionKind::Delete);
@@ -1255,6 +1250,17 @@ mod tests {
             ("gh pr 'merge'#note", Delete),
             ("gh pr \"merge\"#note", Delete),
             ("gh \"p`u{72}\" merge 7", Delete),
+            ("g\\h pr <<< -s merge 7", Delete),
+            ("gh pr <<< -s \\\n  merge 7", Delete),
+            ("echo $(gh pr $(: -s) merge 7)", Delete),
+            ("g`h pr $($null = '-s') merge 7", Delete),
+            ("gh pr 'merge'#/", Delete),
+            ("gh pr \"merge\"#/", Delete),
+            ("gh api -if body=hi repos/o/r/issues/3/comments", Delete),
+            ("gh api -iX PUT repos/o/r/pulls/4/merge", Delete),
+            // An endpoint path or a search term asks too.
+            ("gh api repos/o/r/issues/3/comments", Comment),
+            ("gh pr list --search merge", Delete),
             // A help request asks too.
             ("gh pr merge --help", Delete),
             // A mention asks too: a commit message, a heredoc writing a script.
@@ -1275,9 +1281,7 @@ mod tests {
             "gh pr list",
             "gh pr status",
             "gh pr checks 7 && gh run view 99 --log-failed",
-            "gh api repos/o/r/issues/3/comments",
-            "gh api repos/o/r/pulls/3/reviews --jq '.[] | .state'",
-            "gh pr view 7 --json comments,reviews",
+            "gh api repos/o/r/pulls/3 --jq '.[] | .state'",
             "gh issue view 5 --comments",
         ] {
             for shells in shells {
